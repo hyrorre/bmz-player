@@ -300,6 +300,8 @@ pub(super) fn lua_table_to_json(
     }
     let function_metadata = ObjectFunctionMetadata::from_entries(&entries, path, main_state_probe);
     let mut object = JsonMap::new();
+    let mut event_action = None;
+    let mut event_condition = None;
     for LuaTableEntry { key, value } in entries {
         let key = match key {
             LuaTableKey::String(key) => {
@@ -312,6 +314,21 @@ pub(super) fn lua_table_to_json(
         };
         if matches!(value, Value::Nil) {
             continue;
+        }
+        if is_lua_index_path(path, "$.customEvents[")
+            && let Value::Function(f) = &value
+        {
+            match key.as_str() {
+                "action" => {
+                    event_action = Some(f.clone());
+                    continue;
+                }
+                "condition" => {
+                    event_condition = Some(f.clone());
+                    continue;
+                }
+                _ => {}
+            }
         }
         // LuaSkinLoader maps these header fields through LuaValue.toint() /
         // tojstring(). Keep this coercion at the Lua boundary so ordinary JSON
@@ -404,6 +421,22 @@ pub(super) fn lua_table_to_json(
                 table_budget,
             )?,
         );
+    }
+    // Only capture audio after verifying the original guard. Table traversal
+    // order is unspecified, and explicit audio metadata must remain intact.
+    if let Some(condition) = event_condition {
+        instruction_budget.begin_callback();
+        if CallbackShape::inspect(lua, &condition).is_some_and(|s| !s.needs_runtime())
+            && let Some(timer) = infer_timer_on_condition(&condition, main_state_probe)
+        {
+            object.insert("timer".to_string(), JsonValue::from(timer));
+            if let Some(action) = event_action
+                && !object.contains_key("audioActions")
+            {
+                instruction_budget.begin_callback();
+                function_field::infer_action_field(lua, &action, &mut object, main_state_probe);
+            }
+        }
     }
     repair_result_table_title_text(path, &mut object);
     Ok(JsonValue::Object(object))

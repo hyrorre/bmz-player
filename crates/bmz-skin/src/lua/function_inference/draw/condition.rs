@@ -15,7 +15,7 @@ pub(in crate::lua) fn infer_main_state_draw_condition(
         calls
     };
     let ref_id = single_number_call(&calls)?;
-    let samples = [-8, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 99];
+    let samples = NUMBER_SAMPLES;
     let observed = samples
         .iter()
         .map(|sample| {
@@ -57,8 +57,11 @@ pub(in crate::lua) fn single_number_call(calls: &[i32]) -> Option<i32> {
     calls.iter().all(|call| *call == first).then_some(first)
 }
 
-pub(in crate::lua) const ARRANGE_EVENT_INDEX_SAMPLES: [i32; 12] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+pub(in crate::lua) const NUMBER_SAMPLES: [i32; 22] =
+    [i32::MIN, -99, -8, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 99, 100, 1000, i32::MAX];
+
+pub(in crate::lua) const ARRANGE_EVENT_INDEX_SAMPLES: [i32; 13] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 pub(in crate::lua) fn infer_main_state_event_index_draw_condition(
     function: &Function,
@@ -107,7 +110,7 @@ pub(in crate::lua) fn call_draw_with_event_index(
         main_state_probe.lock().ok()?.begin_event_index_recording_with_value(event_id, value);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -214,7 +217,7 @@ pub(in crate::lua) fn call_draw_with_event_index_options(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,

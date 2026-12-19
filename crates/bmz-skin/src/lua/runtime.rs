@@ -111,24 +111,56 @@ pub(super) struct LuaResultPanelBindings {
     e2_panel: std::sync::atomic::AtomicI32,
 }
 
+#[derive(Default)]
+pub(super) struct PanelObservers(pub(super) Vec<Function>);
+
 impl LuaResultPanelBindings {
-    pub(super) fn new(lua: &Lua, callbacks: &[LuaRuntimeCallback]) -> Self {
+    pub(super) fn new(
+        lua: &Lua,
+        callbacks: &[LuaRuntimeCallback],
+        custom_events: &BTreeMap<i32, LuaCustomEvent>,
+    ) -> Result<Self> {
         let global = lua
             .globals()
             .raw_get::<Value>("Expand_op")
             .ok()
             .and_then(lua_result_panel_value)
             .is_some();
+        let observers = lua.remove_app_data::<PanelObservers>();
+        let follow_helpers = observers.is_some();
+        let mut pending = observers.unwrap_or_default().0;
+        pending.extend(callbacks.iter().filter_map(|callback| callback.function.clone()));
+        for event in custom_events.values() {
+            if let Some(LuaCustomEventAction::Function(action)) = &event.action {
+                pending.push(action.function.clone());
+            }
+            if let Some(LuaCustomEventCondition::Function(condition)) = &event.condition {
+                pending.push(condition.function.clone());
+            }
+        }
+        let mut visited = BTreeSet::new();
         let mut seen = BTreeSet::new();
-        let locals = callbacks
-            .iter()
-            .filter_map(|callback| {
-                let function = callback.function.as_ref()?;
-                let (index, _, identity) = lua_result_mode_binding(lua, function)?;
-                seen.insert(identity).then(|| (function.clone(), index))
-            })
-            .collect();
-        Self { global, locals, ..Default::default() }
+        let mut locals = Vec::new();
+        while let Some(f) = pending.pop() {
+            if !visited.insert(f.to_pointer() as usize) || f.info().what != "Lua" {
+                continue;
+            }
+            if visited.len() > LUA_MAX_TABLE_ENTRIES {
+                bail!("Lua panel callback limit");
+            }
+            if let Some((index, _, identity)) = lua_result_mode_binding(lua, &f)
+                && seen.insert(identity)
+            {
+                locals.push((f.clone(), index));
+            }
+            if follow_helpers
+                && let Some(shape) = CallbackShape::inspect(lua, &f)
+                && shape.calls_function()
+            {
+                pending.extend(shape.helpers());
+            }
+        }
+        Ok(Self { global, locals, ..Default::default() })
     }
 
     /// Records the app's panel when a callback reads E2 as held while the
@@ -319,10 +351,21 @@ impl LuaSkinRuntime {
                 let panel =
                     || globals.raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value);
                 let previous_panel = self.result_panel_bindings.global.then(panel).flatten();
+                let local_modes = || {
+                    self.result_panel_bindings
+                        .locals
+                        .iter()
+                        .map(|(f, _)| lua_result_mode_upvalue(&self.lua, f).map(|(_, mode)| mode))
+                };
+                let previous_modes = local_modes().collect::<Vec<_>>();
                 if events.call(&callback, arg1, arg2)
-                    && let Some(previous_panel) = previous_panel
-                    && let Some(id) = panel()
-                        .filter(|&panel| panel != previous_panel)
+                    && let Some(id) = previous_panel
+                        .and_then(|previous| panel().filter(|&p| p != previous))
+                        .or_else(|| {
+                            local_modes().zip(previous_modes).find_map(|(now, before)| {
+                                now.filter(|_| now != before).and_then(result_panel_from_local_mode)
+                            })
+                        })
                         .and_then(result_panel_event)
                 {
                     // The runtime scope restores its injected panel. Send the

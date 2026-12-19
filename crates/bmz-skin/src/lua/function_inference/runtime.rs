@@ -10,6 +10,9 @@ pub(in crate::lua) fn infer_runtime_boolean_field_observe(
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
+    if !CallbackShape::inspect(lua, function)?.simple_observer() {
+        return None;
+    }
     let baseline = match function.call::<Value>(()).ok()? {
         Value::Boolean(value) => value,
         _ => return None,
@@ -103,19 +106,18 @@ pub(in crate::lua) fn infer_timer_on_condition(
 ) -> Option<i32> {
     let timers = collect_timer_refs(function, main_state_probe)?;
     let [timer_id] = timers.as_slice() else { return None };
-    let off = call_draw_with_numbers_and_timers(
-        function,
-        main_state_probe,
-        BTreeMap::new(),
-        BTreeMap::from([(*timer_id, TIMER_OFF_VALUE)]),
-    )?;
-    let on = call_draw_with_numbers_and_timers(
-        function,
-        main_state_probe,
-        BTreeMap::new(),
-        BTreeMap::from([(*timer_id, 123_456)]),
-    )?;
-    (!off && on).then_some(*timer_id)
+    for timestamp in [TIMER_OFF_VALUE, 0, 1, 123_456, 1_000_000] {
+        let actual = call_draw_with_numbers_and_timers(
+            function,
+            main_state_probe,
+            BTreeMap::new(),
+            BTreeMap::from([(*timer_id, timestamp)]),
+        )?;
+        if actual != (timestamp != TIMER_OFF_VALUE) {
+            return None;
+        }
+    }
+    Some(*timer_id)
 }
 
 /// `customEvents.action` を一度だけ sandbox 内で呼び、音声命令以外に
@@ -125,10 +127,14 @@ pub(in crate::lua) fn infer_custom_audio_event_action(
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<Vec<LuaAudioActionProbe>> {
+    if !CallbackShape::inspect(lua, function)?.can_capture_audio(lua) {
+        return None;
+    }
     let customs = lua.globals().get::<Table>("CUSTOMS").ok();
     let before = customs.as_ref().and_then(customs_scalar_snapshot);
     {
         let mut probe = main_state_probe.lock().ok()?;
+        probe.begin_number_call_recording(0);
         probe.audio_actions.clear();
         probe.capture_audio_actions = true;
     }
@@ -136,7 +142,9 @@ pub(in crate::lua) fn infer_custom_audio_event_action(
     let actions = {
         let mut probe = main_state_probe.lock().ok()?;
         probe.capture_audio_actions = false;
-        probe.take_audio_actions()
+        let actions = probe.take_audio_actions();
+        probe.finish_sample()?;
+        actions
     };
     let after = customs.as_ref().and_then(customs_scalar_snapshot);
     if !matches!(result, Some(Value::Nil))
@@ -192,6 +200,9 @@ pub(in crate::lua) fn infer_runtime_toggle_act(
 ) -> Option<i64> {
     let registered = main_state_probe.lock().ok()?.runtime_flags.clone();
     if registered.is_empty() || registered.iter().any(|flag| flag.table != "CUSTOMS") {
+        return None;
+    }
+    if !CallbackShape::inspect(lua, function)?.simple_toggle(lua) {
         return None;
     }
     let customs = lua.globals().get::<Table>("CUSTOMS").ok()?;
@@ -257,8 +268,11 @@ pub(in crate::lua) fn infer_is_gauge_iidx_global_observe(
     lua: &Lua,
     function: &Function,
 ) -> Option<String> {
+    if !CallbackShape::inspect(lua, function)?.simple_observer() {
+        return None;
+    }
     let globals = lua.globals();
-    let previous = globals.get::<Value>("is_gauge_iidx").ok();
+    let previous = globals.raw_get::<Value>("is_gauge_iidx").ok();
     let selected_gauge_display = globals
         .get::<Table>("skin_config")
         .ok()
@@ -274,9 +288,9 @@ pub(in crate::lua) fn infer_is_gauge_iidx_global_observe(
     }
 
     globals.set("is_gauge_iidx", false).ok()?;
-    let when_false = observe_truth(function)?;
+    let when_false = observe_truth(function);
     globals.set("is_gauge_iidx", true).ok()?;
-    let when_true = observe_truth(function)?;
+    let when_true = observe_truth(function);
 
     if let Some(value) = previous {
         globals.set("is_gauge_iidx", value).ok()?;
@@ -284,7 +298,7 @@ pub(in crate::lua) fn infer_is_gauge_iidx_global_observe(
         globals.raw_remove("is_gauge_iidx").ok()?;
     }
 
-    match (when_false, when_true) {
+    match (when_false?, when_true?) {
         (false, true) if selected_gauge_display == Some(930) => Some("number(0) < 0".to_string()),
         (true, false) if selected_gauge_display == Some(930) => Some("number(0) >= 0".to_string()),
         (false, true) => Some("gauge_type() == 4 or gauge_type() == 5".to_string()),
@@ -304,7 +318,7 @@ pub(in crate::lua) fn infer_boolean_predicate(
     // 定数falseへ畳み込まれるため、対象objectは専用推論を最初に行う。
     if object_id.is_some_and(|id| id.starts_with("key-beam-"))
         && let Some(predicate) =
-            infer_keybeam_timer_event_draw_condition(function, main_state_probe)
+            infer_keybeam_timer_event_draw_condition(lua, function, main_state_probe)
     {
         return Some(predicate);
     }
@@ -339,12 +353,14 @@ pub(in crate::lua) fn infer_boolean_predicate(
         .or_else(|| infer_main_state_event_index_draw_condition(function, main_state_probe))
         .or_else(|| infer_main_state_option_draw_condition(function, main_state_probe))
         .or_else(|| infer_main_state_gauge_type_draw_condition(function, main_state_probe))
-        .or_else(|| infer_keybeam_timer_event_draw_condition(function, main_state_probe))
+        .or_else(|| infer_keybeam_timer_event_draw_condition(lua, function, main_state_probe))
         .or_else(|| infer_main_state_timer_option_draw_condition(function, main_state_probe))
         .or_else(|| infer_end_of_note_shadow_draw_condition(function, main_state_probe))
         .or_else(|| infer_os_clock_after_draw_condition(function, main_state_probe))
         .or_else(|| infer_os_clock_after_option_draw_condition(function, main_state_probe))
-        .or_else(|| infer_judge_fast_slow_draw_condition(function, main_state_probe, object_id))
+        .or_else(|| {
+            infer_judge_fast_slow_draw_condition(lua, function, main_state_probe, object_id)
+        })
         .or_else(|| infer_constant_draw_at_load(lua, function, main_state_probe))
 }
 
@@ -399,7 +415,17 @@ pub(in crate::lua) fn infer_constant_text_ref_at_load(
         .strip_suffix(LUA_TEXT_REF_SENTINEL_SUFFIX)?
         .parse::<i32>()
         .ok()?;
-    (1001..=1003).contains(&ref_id).then_some(ref_id)
+    if !(1001..=1003).contains(&ref_id) {
+        return None;
+    }
+    // Captured load-time sentinels do not reread main_state.text.
+    main_state_probe.lock().ok()?.begin_number_call_recording(0);
+    let again = function.call::<Value>(()).ok();
+    main_state_probe.lock().ok()?.finish_sample()?;
+    if !matches!(again, Some(Value::String(s)) if s.to_string_lossy() == text) {
+        return None;
+    }
+    Some(ref_id)
 }
 
 pub(in crate::lua) fn repair_keybeam_destination_draws(

@@ -86,7 +86,12 @@ pub(super) fn handle_function_field(
     let native = lua.app_data_ref::<NativeResultPanel>().is_some();
     match key {
         "value" => {
-            let runtime_supported = runtime_value_field_supported(path);
+            let shape = CallbackShape::inspect(lua, function);
+            let safe = shape.as_ref().is_some_and(|shape| {
+                !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref())
+            });
+            let imageset = path.contains(".imageset[");
+            let runtime_supported = imageset || runtime_value_field_supported(path);
             let compat = main_state_probe
                 .lock()
                 .map_err(|_| anyhow!("main_state probe lock poisoned"))?
@@ -97,7 +102,52 @@ pub(super) fn handle_function_field(
             // those writes from the clean runtime VM used by draw callbacks.
             let shared_rank_state =
                 has_shared_result_rank_state(lua, function, metadata.object_id.as_deref());
-            let inferred = if runtime_supported && (native || compat || shared_rank_state) {
+            let gauge_getter = || lua.named_registry_value::<Function>("bmz_gauge_type").ok();
+            if imageset
+                && (gauge_getter().as_ref() == Some(function)
+                    || safe
+                        && ((!native && !compat && !shared_rank_state)
+                            || shape
+                                .as_ref()
+                                .is_some_and(|s| s.direct_gauge(gauge_getter().as_ref()))))
+                && let Some(id) = infer_gauge_type_imageset_ref(function, main_state_probe)
+            {
+                insert_number(object, "ref", id);
+                return Ok(true);
+            }
+            if !native
+                && !compat
+                && path.contains(".value[")
+                && metadata.object_id.as_deref() == Some("tn_count")
+                && shape.as_ref().is_some_and(CallbackShape::select_chart_ratio)
+                && let Some(expr) =
+                    infer_bmz_builtin_value_expr(function, Some("tn_count"), main_state_probe)
+            {
+                insert_expr(object, "value_expr", expr);
+                return Ok(true);
+            }
+            // Select renders these score bands and the corresponding draws
+            // together from the same score snapshot.
+            if !native
+                && !compat
+                && path.contains(".value[")
+                && matches!(
+                    metadata.object_id.as_deref(),
+                    Some("default_playerdata_diff_count" | "default_playerdata_mode_diff_count")
+                )
+                && shape.as_ref().is_some_and(CallbackShape::select_rank_update)
+                && let Some(expr) = infer_nearest_rank_diff_value_expr(
+                    function,
+                    metadata.object_id.as_deref(),
+                    main_state_probe,
+                )
+            {
+                insert_expr(object, "value_expr", expr);
+                return Ok(true);
+            }
+            let inferred = if imageset
+                || runtime_supported && (native || compat || shared_rank_state || !safe)
+            {
                 false
             } else {
                 let infer = |fields: &mut JsonMap<_, _>| {
@@ -105,7 +155,10 @@ pub(super) fn handle_function_field(
                         lua,
                         function,
                         path,
-                        metadata.object_id.as_deref(),
+                        metadata
+                            .object_id
+                            .as_deref()
+                            .filter(|id| shape.as_ref().is_some_and(|s| s.value_id_matches(id))),
                         fields,
                         main_state_probe,
                     )
@@ -132,7 +185,7 @@ pub(super) fn handle_function_field(
                 )?;
                 insert_expr(
                     object,
-                    "value_expr",
+                    if imageset { "value" } else { "value_expr" },
                     format!("{LUA_VALUE_CALLBACK_PREFIX}{callback_id}"),
                 );
                 tracing::debug!(
@@ -181,12 +234,6 @@ pub(super) fn handle_function_field(
             };
             insert_number(object, "act", i64::from(event_id));
             Ok(true)
-        }
-        "action" if path.contains(".customEvents[") => {
-            Ok(infer_action_field(lua, function, object, main_state_probe))
-        }
-        "condition" if path.contains(".customEvents[") => {
-            Ok(infer_condition_field(function, object, main_state_probe))
         }
         "draw" => {
             if let Some(lane) = metadata.keylogger_button_lane {
@@ -282,13 +329,6 @@ fn infer_value_field(
         insert_expr(object, "value_expr", value_expr);
         return true;
     }
-    if !is_graph
-        && path.contains(".imageset[")
-        && let Some(ref_id) = infer_gauge_type_imageset_ref(function, main_state_probe)
-    {
-        insert_number(object, "ref", ref_id);
-        return true;
-    }
     if !is_graph && path.contains(".text[") {
         if let Some(ref_id) = infer_ir_ranking_name_ref(function, object_id, main_state_probe) {
             insert_number(object, "ref", ref_id);
@@ -303,12 +343,15 @@ fn infer_value_field(
             return true;
         }
     }
-    if !is_graph
-        && path.contains(".slider[")
-        && let Some(value_expr) = infer_slider_value_expr(function, object_id, main_state_probe)
-    {
-        insert_expr(object, "value_expr", value_expr);
-        return true;
+    if path.contains(".slider[") {
+        if let Some(expr) = infer_slider_value_expr(function, object_id, main_state_probe)
+            .or_else(|| infer_value_float_expr(function, main_state_probe))
+            .or_else(|| infer_constant_number_at_load(lua, function, main_state_probe))
+        {
+            insert_expr(object, "value_expr", expr);
+            return true;
+        }
+        return false;
     }
     if !is_graph
         && let Some(inferred) = infer_non_graph_value_field(
@@ -332,17 +375,14 @@ fn infer_value_field(
     {
         insert_number(object, "type", graph_type);
         true
-    } else if !is_graph && let Some(expr) = infer_main_state_number_expr(function, main_state_probe)
+    } else if path.contains(".value[")
+        && let Some(expr) = infer_main_state_number_expr(function, main_state_probe)
     {
         insert_expr(object, "expr", expr);
         true
-    } else if is_graph && matches!(object_id, Some("default_chart_gauge")) {
-        insert_expr(object, "value_expr", "bmz:default_chart_gauge");
-        true
-    } else if !is_graph && matches!(object_id, Some("default_chart_total_count")) {
-        insert_expr(object, "value_expr", "bmz:default_chart_total_count");
-        true
-    } else if let Some(value_expr) = infer_value_float_expr(function, main_state_probe) {
+    } else if !path.contains(".text[")
+        && let Some(value_expr) = infer_value_float_expr(function, main_state_probe)
+    {
         insert_expr(object, "value_expr", value_expr);
         true
     } else if path.contains(".text[")
@@ -396,17 +436,6 @@ fn infer_non_graph_value_field(
         insert_expr(object, "value_expr", value_expr);
         return Some(true);
     }
-    if value_depends_on_option(function, main_state_probe) {
-        // option依存の分岐は、option付きの線形和で表せる場合だけ式へ置き換える。
-        // それ以外はruntime callbackへ残し、option OFFの経路だけに固定しない。
-        if let Some(value_expr) =
-            infer_option_weighted_number_sum_with_all_off(function, main_state_probe)
-        {
-            insert_expr(object, "value_expr", value_expr);
-            return Some(true);
-        }
-        return Some(false);
-    }
     // A text `ref` is a StringProperty, so a text returning a number keeps
     // that number through BMZ's `numberRef` instead.
     if is_text {
@@ -414,9 +443,7 @@ fn infer_non_graph_value_field(
             insert_number(object, "numberRef", ref_id);
             return Some(true);
         }
-    } else if let Some(ref_id) = infer_gated_number_ref(function, main_state_probe)
-        .or_else(|| infer_main_state_number_ref(function, main_state_probe))
-    {
+    } else if let Some(ref_id) = infer_main_state_number_ref(function, main_state_probe) {
         insert_number(object, "ref", ref_id);
         return Some(true);
     }
@@ -430,16 +457,16 @@ fn infer_act_field(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     native: bool,
 ) -> bool {
-    if native && !is_constant_act_candidate(lua, function) {
-        return false;
-    }
-    let event_id = infer_constant_integer_at_load(function, main_state_probe).or_else(|| {
-        if native {
-            return None;
-        }
-        infer_runtime_toggle_act(lua, function, main_state_probe)
-            .or_else(|| infer_result_panel_act_at_load(lua, function, main_state_probe))
-    });
+    let event_id = is_constant_act_candidate(lua, function)
+        .then(|| infer_constant_integer_at_load(function, main_state_probe))
+        .flatten()
+        .or_else(|| {
+            if native {
+                return None;
+            }
+            infer_runtime_toggle_act(lua, function, main_state_probe)
+                .or_else(|| infer_result_panel_act_at_load(lua, function, main_state_probe))
+        });
     if let Some(event_id) = event_id {
         insert_number(object, "act", event_id);
         true
@@ -448,33 +475,20 @@ fn infer_act_field(
     }
 }
 
-fn infer_action_field(
+pub(super) fn infer_action_field(
     lua: &Lua,
     function: &Function,
     object: &mut JsonMap<String, JsonValue>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> bool {
+) {
     let Some(actions) = infer_custom_audio_event_action(lua, function, main_state_probe) else {
-        return false;
+        return;
     };
     object.insert(
         "audioActions".to_string(),
         JsonValue::Array(actions.into_iter().map(lua_audio_action_to_json).collect()),
     );
     object.insert("once".to_string(), JsonValue::Bool(true));
-    true
-}
-
-fn infer_condition_field(
-    function: &Function,
-    object: &mut JsonMap<String, JsonValue>,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> bool {
-    let Some(timer_id) = infer_timer_on_condition(function, main_state_probe) else {
-        return false;
-    };
-    insert_number(object, "timer", timer_id);
-    true
 }
 
 fn infer_draw_field(
@@ -500,40 +514,66 @@ fn infer_draw_field(
     }
     // Keep readers of the same rank state in Lua too: ID-based nearest-rank
     // inference cannot preserve rank_plus on/off branches or Lua boundaries.
-    let draw = if native || compat || has_shared_result_rank_state(lua, function, object_id) {
+    let shape = CallbackShape::inspect(lua, function);
+    let draw = if native
+        || compat
+        || has_shared_result_rank_state(lua, function, object_id)
+        || shape.as_ref().is_none_or(|s| s.indirect_panel(lua))
+    {
         None
+    } else if shape.as_ref().is_some_and(CallbackShape::select_score_guard)
+        && let Some(draw) =
+            infer_select_score_available_draw_condition(lua, function, main_state_probe)
+    {
+        Some(draw)
+    } else if shape.as_ref().is_some_and(|s| !s.writes_state() && !s.calls_function())
+        && let Some(draw) =
+            infer_luxe_flat_select_score_draw(lua, function, object_id, main_state_probe)
+    {
+        Some(draw)
+    } else if shape.as_ref().is_some_and(|s| s.needs_draw_runtime() && !s.tracker(object_id)) {
+        // The "after" helpers intentionally initialize a private clock.
+        if shape.as_ref().is_some_and(CallbackShape::private_clock) {
+            infer_os_clock_after_draw_condition(function, main_state_probe)
+                .or_else(|| infer_os_clock_after_option_draw_condition(function, main_state_probe))
+        } else {
+            None
+        }
+    } else if is_closed_lua_function(lua, function) {
+        infer_constant_draw_at_load(lua, function, main_state_probe)
     } else {
         infer_result_panel_draw_condition(lua, function, object_id, main_state_probe).ok().and_then(
             |draw| {
-                draw.or_else(|| {
-                    infer_luxe_flat_select_score_draw(lua, function, object_id, main_state_probe)
-                })
-                .or_else(|| infer_result_score_draw(function, object_id, main_state_probe))
-                .or_else(|| {
-                    metadata.gauge_lead_glow.as_ref().map(|(group, below_border, part)| {
-                        format!(
-                            "gauge_lead_glow({group},{part},{})",
-                            if *below_border { "below" } else { "above" }
+                draw.or_else(|| infer_result_score_draw(function, object_id, main_state_probe))
+                    .or_else(|| {
+                        metadata.gauge_lead_glow.as_ref().map(|(group, below_border, part)| {
+                            format!(
+                                "gauge_lead_glow({group},{part},{})",
+                                if *below_border { "below" } else { "above" }
+                            )
+                        })
+                    })
+                    .or_else(|| {
+                        let keylogger = metadata.keylogger.as_ref()?;
+                        Some(format!(
+                            "keylogger_{}({},{},{})",
+                            keylogger.graph_kind,
+                            keylogger.lane,
+                            keylogger.slot?,
+                            keylogger.kind.as_deref()?
+                        ))
+                    })
+                    .or_else(|| {
+                        infer_gauge_value_digit_draw_condition(
+                            function,
+                            object_id,
+                            main_state_probe,
                         )
                     })
-                })
-                .or_else(|| {
-                    let keylogger = metadata.keylogger.as_ref()?;
-                    Some(format!(
-                        "keylogger_{}({},{},{})",
-                        keylogger.graph_kind,
-                        keylogger.lane,
-                        keylogger.slot?,
-                        keylogger.kind.as_deref()?
-                    ))
-                })
-                .or_else(|| {
-                    infer_gauge_value_digit_draw_condition(function, object_id, main_state_probe)
-                })
-                .or_else(|| {
-                    infer_select_score_available_draw_condition(lua, function, main_state_probe)
-                })
-                .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
+                    .or_else(|| {
+                        infer_select_score_available_draw_condition(lua, function, main_state_probe)
+                    })
+                    .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
             },
         )
     };
@@ -561,11 +601,14 @@ fn infer_timer_field(
     warnings: &mut Vec<String>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Result<bool> {
-    if let Some(lane) = metadata.keylogger_chattering_lane {
+    let shape = CallbackShape::inspect(lua, function);
+    let special = shape.as_ref().is_some_and(CallbackShape::calls_function);
+    if special && let Some(lane) = metadata.keylogger_chattering_lane {
         insert_expr(object, "timer_expr", format!("bmz:keylogger_chattering:{lane}"));
         return Ok(true);
     }
-    if let Some(keylogger) = &metadata.keylogger
+    if special
+        && let Some(keylogger) = &metadata.keylogger
         && let Some(slot) = keylogger.slot
     {
         insert_expr(object, "timer_expr", format!("bmz:keylogger_event:{}:{slot}", keylogger.lane));
@@ -579,6 +622,9 @@ fn infer_timer_field(
         .runtime_mode
         == LuaSkinRuntimeMode::Compat;
     if custom_timer
+        && shape.as_ref().is_some_and(|shape| {
+            !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref())
+        })
         && !compat
         && let Some(id) = metadata.object_id.as_deref().and_then(|id| id.parse::<i32>().ok())
         && let Some((source_timer, delay_ms)) = infer_fixed_delay_timer(function, main_state_probe)
@@ -639,7 +685,11 @@ fn infer_timer_field(
         insert_number(object, "timer", timer_id);
         return Ok(true);
     }
-    if let Some(timer_id) = infer_timer_function_ref(function, main_state_probe) {
+    if shape
+        .as_ref()
+        .is_some_and(|shape| !shape.needs_runtime() || shape.tracker(metadata.object_id.as_deref()))
+        && let Some(timer_id) = infer_timer_function_ref(lua, function, main_state_probe)
+    {
         insert_number(object, "timer", timer_id);
         return Ok(true);
     }

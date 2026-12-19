@@ -114,7 +114,7 @@ pub(in crate::lua) fn call_draw_with_float_and_number(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -132,22 +132,25 @@ pub(in crate::lua) fn infer_float_number_and_number_and_draw(
     }
     let float_ref = float_refs[0];
     let number_ref = number_refs[0];
-    let zero_zero =
-        call_draw_with_float_and_number(function, main_state_probe, float_ref, 0.0, number_ref, 0);
-    let zero_pos =
-        call_draw_with_float_and_number(function, main_state_probe, float_ref, 0.0, number_ref, 5);
-    let pos_pos =
-        call_draw_with_float_and_number(function, main_state_probe, float_ref, 1.0, number_ref, 5);
-    if zero_pos == Some(true) && zero_zero == Some(false) && pos_pos == Some(false) {
-        return Some(format!("float_number({float_ref}) == 0 && number({number_ref}) != 0"));
+    let zero =
+        call_draw_with_float_and_number(function, main_state_probe, float_ref, 0.0, number_ref, 5)?;
+    for float in [0.0, -1.0, 0.25, 1.0] {
+        for n in NUMBER_SAMPLES {
+            let actual = call_draw_with_float_and_number(
+                function,
+                main_state_probe,
+                float_ref,
+                float,
+                number_ref,
+                n,
+            )?;
+            if actual != ((float == 0.0) == zero && n != 0) {
+                return None;
+            }
+        }
     }
-    if pos_pos == Some(true) && zero_pos == Some(false) && zero_zero == Some(false) {
-        return Some(format!("float_number({float_ref}) != 0 && number({number_ref}) != 0"));
-    }
-    if zero_zero == Some(true) && zero_pos == Some(false) && pos_pos == Some(false) {
-        return Some(format!("number({number_ref}) == 0"));
-    }
-    None
+    let op = if zero { "==" } else { "!=" };
+    Some(format!("float_number({float_ref}) {op} 0 && number({number_ref}) != 0"))
 }
 
 pub(in crate::lua) fn collect_float_number_refs(

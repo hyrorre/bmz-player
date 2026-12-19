@@ -82,8 +82,10 @@ pub(in crate::lua) fn infer_select_score_available_draw_condition(
     };
     let evaluate = |value: bool| -> Option<bool> {
         set_guard(value).then_some(())?;
-        main_state_probe.lock().ok()?.end_recording();
-        function.call::<bool>(()).ok()
+        main_state_probe.lock().ok()?.begin_number_call_recording(0);
+        let result = function.call::<bool>(()).ok();
+        main_state_probe.lock().ok()?.finish_sample()?;
+        result
     };
     let when_unavailable = evaluate(false);
     let when_available = evaluate(true);

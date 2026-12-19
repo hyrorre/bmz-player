@@ -64,7 +64,7 @@ pub(in crate::lua) fn call_timer_function_with_values(
         main_state_probe.lock().ok()?.begin_timer_recording_with_values(timer_values);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Integer(value) => i32::try_from(value).ok(),
         Value::Number(value) if value.is_finite() && value.fract() == 0.0 => {
@@ -89,7 +89,7 @@ pub(in crate::lua) fn call_timer_function_with_values_at_time(
     {
         let mut probe = main_state_probe.lock().ok()?;
         probe.time_value_us = 1_000_000;
-        probe.end_recording();
+        probe.finish_timed_sample()?;
     }
     match result? {
         Value::Integer(value) => i32::try_from(value).ok(),
@@ -119,6 +119,7 @@ pub(in crate::lua) fn event_index_calls_with_timer_values(
 }
 
 pub(in crate::lua) fn call_draw_with_timer_event(
+    tracker: bool,
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     timer_values: BTreeMap<i32, i32>,
@@ -133,7 +134,7 @@ pub(in crate::lua) fn call_draw_with_timer_event(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_keybeam_sample(tracker)?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -149,10 +150,15 @@ pub(in crate::lua) fn is_keybeam_keyoff_timer(timer_id: i32) -> bool {
 }
 
 pub(in crate::lua) fn infer_keybeam_timer_event_draw_condition(
+    lua: &Lua,
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
     let timers = collect_timer_refs(function, main_state_probe)?;
+    let tracker = CallbackShape::inspect(lua, function)?.keybeam_tracker();
+    if !tracker && timers.len() != 2 {
+        return None;
+    }
     for keyon_timer in timers.iter().copied() {
         let Some(hold_timer) = keybeam_hold_timer_for_keyon_timer(keyon_timer) else {
             continue;
@@ -161,15 +167,16 @@ pub(in crate::lua) fn infer_keybeam_timer_event_draw_condition(
             continue;
         }
 
-        let active_timers = BTreeMap::from([(keyon_timer, 1)]);
+        let active_timers = BTreeMap::from([(keyon_timer, 1), (hold_timer, TIMER_OFF_VALUE)]);
         let event_calls =
             event_index_calls_with_timer_values(function, main_state_probe, active_timers.clone())?;
         let event_id = single_number_call(&event_calls)?;
-        let samples = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let samples = ARRANGE_EVENT_INDEX_SAMPLES;
         let observed = samples
             .iter()
             .map(|sample| {
                 call_draw_with_timer_event(
+                    tracker,
                     function,
                     main_state_probe,
                     active_timers.clone(),
@@ -187,6 +194,20 @@ pub(in crate::lua) fn infer_keybeam_timer_event_draw_condition(
             continue;
         }
 
+        if timers.len() == 2 {
+            for (key, hold) in [(TIMER_OFF_VALUE, TIMER_OFF_VALUE), (1, 1), (TIMER_OFF_VALUE, 1)] {
+                if call_draw_with_timer_event(
+                    tracker,
+                    function,
+                    main_state_probe,
+                    BTreeMap::from([(keyon_timer, key), (hold_timer, hold)]),
+                    event_id,
+                    enabled[0],
+                )? {
+                    return None;
+                }
+            }
+        }
         let prefix =
             format!("timer({keyon_timer}) != timer_off and timer({hold_timer}) == timer_off and ");
         return Some(
@@ -201,18 +222,43 @@ pub(in crate::lua) fn infer_keybeam_timer_event_draw_condition(
 }
 
 pub(in crate::lua) fn infer_timer_function_ref(
+    lua: &Lua,
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<i32> {
     let timers = collect_timer_refs(function, main_state_probe)?;
+    let tracker = CallbackShape::inspect(lua, function)?.keybeam_tracker();
     for timer_id in timers.into_iter().filter(|timer_id| is_keybeam_keyoff_timer(*timer_id)) {
-        let sample = main_state_probe.lock().ok()?.time_value_us.saturating_sub(1);
-        if call_timer_function_with_values(
-            function,
-            main_state_probe,
-            BTreeMap::from([(timer_id, sample)]),
-        ) == Some(sample)
+        // PeacefulPlay updates all lanes together. Check two fresh releases
+        // without accepting option-dependent filters on the key-off timer.
+        main_state_probe
+            .lock()
+            .ok()?
+            .begin_timer_recording_with_values(BTreeMap::from([(timer_id, TIMER_OFF_VALUE)]));
+        let off = function.call::<Value>(()).ok();
+        // An off branch may read a fallback timer or return a different timestamp.
+        let validated = main_state_probe.lock().ok()?.finish_keybeam_sample(tracker);
+        if validated.is_none()
+            || !matches!(off, Some(Value::Integer(n)) if n == i64::from(TIMER_OFF_VALUE))
         {
+            continue;
+        }
+        let mut matches = true;
+        for age in [1, 1234] {
+            let sample = {
+                let mut probe = main_state_probe.lock().ok()?;
+                let sample = probe.time_value_us.saturating_sub(age);
+                probe.begin_timer_recording_with_values(BTreeMap::from([(timer_id, sample)]));
+                sample
+            };
+            let result = function.call::<Value>(()).ok();
+            main_state_probe.lock().ok()?.finish_keybeam_sample(tracker)?;
+            if !matches!(result, Some(Value::Integer(value)) if value == i64::from(sample)) {
+                matches = false;
+                break;
+            }
+        }
+        if matches {
             return Some(timer_id);
         }
     }
@@ -245,31 +291,28 @@ pub(in crate::lua) fn infer_fixed_delay_timer(
     if delay_ms > 60_000 {
         return None;
     }
-    let before = returned_start.checked_sub(1)?;
+    for source in [source_time_us, 0, 765_432] {
+        let start = source.checked_add(delay_us)?;
+        for (now, expected) in
+            [(start - 1, TIMER_OFF_VALUE), (start, start), (start + 123_000, start)]
+        {
+            if call_timer_function_with_values_at_time(
+                function,
+                main_state_probe,
+                BTreeMap::from([(source_timer, source)]),
+                now,
+            )? != expected
+            {
+                return None;
+            }
+        }
+    }
     if call_timer_function_with_values_at_time(
         function,
         main_state_probe,
-        BTreeMap::from([(source_timer, source_time_us)]),
-        before,
-    ) != Some(TIMER_OFF_VALUE)
-        || call_timer_function_with_values_at_time(
-            function,
-            main_state_probe,
-            BTreeMap::from([(source_timer, source_time_us)]),
-            returned_start,
-        ) != Some(returned_start)
-        || call_timer_function_with_values_at_time(
-            function,
-            main_state_probe,
-            BTreeMap::from([(source_timer, source_time_us)]),
-            returned_start.saturating_add(123_000),
-        ) != Some(returned_start)
-        || call_timer_function_with_values_at_time(
-            function,
-            main_state_probe,
-            BTreeMap::new(),
-            returned_start.saturating_add(123_000),
-        ) != Some(TIMER_OFF_VALUE)
+        BTreeMap::from([(source_timer, TIMER_OFF_VALUE)]),
+        returned_start + 123_000,
+    )? != TIMER_OFF_VALUE
     {
         return None;
     }
@@ -287,7 +330,7 @@ pub(in crate::lua) fn infer_custom_timer_alias(
         return None;
     }
 
-    for sample in [123_456, 765_432] {
+    for sample in [0, 123_456, 765_432] {
         if call_timer_function_with_values(
             function,
             main_state_probe,
@@ -326,7 +369,7 @@ pub(in crate::lua) fn call_draw_with_timer_option(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -347,7 +390,7 @@ pub(in crate::lua) fn call_draw_with_timer_options(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,

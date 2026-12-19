@@ -1687,10 +1687,19 @@ runtime callback内でだけ読むskinは再decodeせず、closure stateを維�
 単独のheader走査・変換など描画先のない用途では0も扱えるように記述してください。
 
 通常の`auto`モードはLua functionをロード時に宣言的なref/式へ変換し、推論できない
-対応済みfieldだけ永続Lua VMのruntime callbackへ残します。推論用VMの`main_state.option`は
-falseを返すため、数字の`value`がoptionの真偽で戻り値を変える場合は、OFF側の経路だけを
-式にしません。1つのoptionだけがONになる重み付き和（全option OFFで0）として表せる場合を除き、
-runtime callbackで評価します。
+対応済みfieldだけ永続Lua VMのruntime callbackへ残します。試行時に候補の式が扱わない
+参照やタイマーを読んだ場合や、Resultの一部のパネルで条件を判別できなかった場合は、
+その分岐を省かずにLuaで評価します。`skin_config.option`だけを参照する条件には、
+スキン読み込み時の選択値を使います。
+
+数値やグラフでは、ゼロ以外の切片や上限、分子と分母の比率、複数のoptionを同時に
+有効にした場合などを確認します。スライダーもグラフと同じ小数式を使い、表示範囲を
+0〜1に収めます。`imageset[].value`はゲージ種別を直接返す場合にref 44を使い、
+それ以外の関数を整数プロパティとして実行時に評価します。
+
+代入のある関数や、入力で切り替わるフラグを参照する関数は、状態の変化を保てる
+専用処理がある場合を除き、実行時に評価します。判別には同梱Lua 5.4の命令も参照します。
+推論は有限の入力で行うため、任意のLuaプログラムとの等価性を保証するものではありません。
 
 単一の `main_state.number(id)` を使う `draw` のゼロ判定は、ゼロに加えて正数と負数を
 それぞれ複数試してから式に変換します。例えば `main_state.number(344) == 5` は
@@ -1868,8 +1877,10 @@ table.insert(skin.destination, {
 
 `resultPanel` 未指定時のパネル切替は、推論済みの`result_panel(...)`とLua runtime callbackで同じ
 現在状態を参照します。既存のパネル互換処理が認識するグローバル`Expand_op`
-（0=非表示、1=IR、2=GRAPH）と、callbackが直接保持するローカル`result_mode`
+（0=非表示、1=IR、2=GRAPH）と、callbackが保持するローカル`result_mode`
 （0=GRAPH、1=IR）を評価中に同期します。GRAPH/IRを表示しない状態では後者に2を渡します。
+リザルトのタイマー監視関数やカスタムイベント、読み込み時に呼び出し先を特定できる
+補助関数だけが`result_mode`を参照する場合も、同じパネル状態を使います。
 `auto` / `compat`の両方で、配置設定や別のローカル変数を含む複合条件を維持します。
 Lua評価が入れ子になった場合や例外時には元のパネル値を復元し、他のclosure stateは
 リセットしません。E2によるパネル切替はBMZのリザルト入力が行い、入力待機中は切り替えません。
@@ -1919,8 +1930,8 @@ skin catalogのJSON候補はinclude・条件・数値正規化後に数値の`ty
 beatorajaの`SkinLuaAccessor.loadEvent`・`CustomEvent`・`MainState.executeEvent`と同じく、
 functionの`act`と`customEvents`を永続VMで実行します。`auto` / `compat`で共通です。
 
-- 定数の`act`と、既存の推論で組み込みイベントへ置き換えられる`act`（固定IDを返すfunction、
-  Resultパネル切替等）は組み込みイベントのままです。それ以外のfunctionはクリック時に
+- 定数の`act`、引数と外部変数を持たず固定IDを返す関数、Resultパネル番号を直接代入する
+  関数等は組み込みイベントのままです。それ以外のfunctionはクリック時に
   `act(arg1, arg2)`として呼びます。`arg1`は`click`に従う方向で組み込みイベントと同じ値、
   `arg2`は0です。closureとmodule stateは描画callbackと共有します。
 - クリックはそのsceneの次フレームで、custom timer・`customEvents`の更新と描画より先に
@@ -1944,7 +1955,8 @@ functionの`act`と`customEvents`を永続VMで実行します。`auto` / `compa
   他のIDは無視します。入れ子は16段までです（beatorajaは上限が無くstack overflowになります）。
 - Result / Course Resultのtimer 2（fadeout）条件で、ロード時に`audioActions`へ変換できた定義は、
   従来の宣言的な経路で再生し、毎フレームは評価しません。`event_exec`からは実行します。
-  他のscene・timerの音声イベントは永続VMで評価します。
+  optionなどの追加条件や、他の表示に使う変数への代入を検出した場合は、条件と処理を
+  一緒に永続VMで実行します。他のscene・timerの音声イベントも永続VMで評価します。
 - `act` / `action` / `condition`の例外は定義ごとに1回だけログに出して無視します
   （beatorajaの`loadEvent`と同じ）。命令数・メモリの上限は描画callbackと同じです。
 - function の`act`や毎フレーム評価する`customEvents`を持つskinは永続VMを使うため、

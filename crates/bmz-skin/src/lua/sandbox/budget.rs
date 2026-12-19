@@ -315,6 +315,9 @@ pub(super) fn create_skin_config_option_table(
         Ok((next, pairs_table, Value::Nil))
     })?;
     let metatable = lua.create_table()?;
+    // The option proxy has no raw entries. Keep its trusted getter for
+    // constant probes so only the selected options actually read are tracked.
+    lua.set_named_registry_value("bmz_config_option_index", &index)?;
     metatable.set("__index", index)?;
     metatable.set("__pairs", pairs)?;
     option.set_metatable(Some(metatable));

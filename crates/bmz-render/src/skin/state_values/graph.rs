@@ -220,6 +220,7 @@ pub(super) fn skin_slider_progress(slider: &SkinSliderDef, state: &SkinDrawState
     }
     if !slider.value_expr.trim().is_empty()
         && let Some(progress) = skin_builtin_value_f32(&slider.value_expr, state)
+            .or_else(|| skin_state_float_expr(&slider.value_expr, state))
     {
         return Some(progress.clamp(0.0, 1.0));
     }

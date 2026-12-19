@@ -150,6 +150,9 @@ fn infers_wmii_result_score_runtime_expressions() {
                         end
                         return math.max(0, upper_score - ex)
                     end,
+                    aaa_plus = function()
+                        local i=info(); return i and i.target == "AAA" and i.sign == "+"
+                    end,
                     aaa_minus = function()
                         local i=info(); return i and i.target == "AAA" and i.sign == "-"
                     end,
@@ -216,12 +219,22 @@ fn infers_wmii_result_score_runtime_expressions() {
     );
     assert_eq!(
         infer_result_score_draw(
-            &functions.get::<Function>("plus").unwrap(),
+            &functions.get::<Function>("aaa_plus").unwrap(),
             Some("rank_diff_aaa_plus"),
             &probe,
         )
         .as_deref(),
         Some("nearest_rank(AAA,plus)")
+    );
+    assert_eq!(
+        infer_result_score_draw(
+            &functions.get::<Function>("plus").unwrap(),
+            Some("rank_diff_aaa_plus"),
+            &probe,
+        )
+        .as_deref(),
+        // The ID says AAA but this function checks the sign for every grade.
+        Some("nearest_rank_sign(plus)")
     );
     assert_eq!(
         infer_text_concat_expr(&functions.get::<Function>("text").unwrap(), &probe).as_deref(),

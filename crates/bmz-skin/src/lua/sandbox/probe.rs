@@ -24,6 +24,7 @@ pub(super) struct MainStateProbe {
     pub(super) os_clock_calls: usize,
     pub(super) os_clock_value: Option<f64>,
     pub(super) time_value_us: i32,
+    pub(super) time_called: bool,
     pub(super) next_dynamic_timer_id: i32,
     pub(super) dynamic_timers: Vec<(i32, String)>,
     pub(super) dynamic_timer_ids_by_observe: BTreeMap<String, i32>,
@@ -83,6 +84,7 @@ impl Default for MainStateProbe {
             os_clock_calls: 0,
             os_clock_value: None,
             time_value_us: 1_000_000,
+            time_called: false,
             next_dynamic_timer_id: SKIN_DYNAMIC_TIMER_BASE,
             dynamic_timers: Vec::new(),
             dynamic_timer_ids_by_observe: BTreeMap::new(),
@@ -117,9 +119,6 @@ impl Default for MainStateProbe {
 pub(super) enum MainStateProbeMode {
     #[default]
     RuntimeStub,
-    SymbolicNumbers {
-        base_value: i32,
-    },
     RecordNumbers {
         default_value: i32,
     },
@@ -240,6 +239,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn clear_aux_calls(&mut self) {
+        self.time_called = false;
         self.float_number_calls.clear();
         self.float_number_values.clear();
         self.text_calls.clear();
@@ -250,22 +250,8 @@ impl MainStateProbe {
         self.event_index_values.clear();
     }
 
-    pub(super) fn begin_number_recording(&mut self, default_value: i32) {
-        self.mode = MainStateProbeMode::SymbolicNumbers { base_value: default_value };
-        self.number_calls.clear();
-        self.number_values.clear();
-        self.option_calls.clear();
-        self.option_values.clear();
-        self.timer_calls.clear();
-        self.timer_values.clear();
-        self.event_index_calls.clear();
-        self.event_index_values.clear();
-        self.gauge_type_calls = 0;
-        self.gauge_type_value = 0;
-        self.clear_aux_calls();
-    }
-
     pub(super) fn begin_number_call_recording(&mut self, default_value: i32) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value };
         self.number_calls.clear();
         self.number_values.clear();
@@ -277,7 +263,6 @@ impl MainStateProbe {
         self.event_index_values.clear();
         self.gauge_type_calls = 0;
         self.gauge_type_value = 0;
-        self.clear_aux_calls();
     }
 
     pub(super) fn begin_number_call_recording_with_option_value(
@@ -291,6 +276,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_number_recording_with_values(&mut self, values: BTreeMap<i32, i32>) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values = values;
@@ -330,6 +316,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_option_call_recording(&mut self, default_value: bool) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -345,6 +332,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_option_recording_with_value(&mut self, option_id: i32, value: bool) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -360,6 +348,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_timer_option_call_recording(&mut self) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -374,6 +363,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_timer_call_recording(&mut self, default_value: i32) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -392,6 +382,7 @@ impl MainStateProbe {
         &mut self,
         mut timer_values: BTreeMap<i32, i32>,
     ) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -423,6 +414,7 @@ impl MainStateProbe {
         option_id: i32,
         option_value: bool,
     ) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -448,6 +440,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_gauge_type_call_recording(&mut self, value: i32) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -466,6 +459,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_event_index_call_recording(&mut self, default_value: i32) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value };
         self.number_calls.clear();
         self.number_values.clear();
@@ -477,7 +471,6 @@ impl MainStateProbe {
         self.event_index_values.clear();
         self.gauge_type_calls = 0;
         self.gauge_type_value = 0;
-        self.clear_aux_calls();
     }
 
     pub(super) fn begin_event_index_recording_with_value(&mut self, event_id: i32, value: i32) {
@@ -498,6 +491,7 @@ impl MainStateProbe {
     }
 
     pub(super) fn begin_os_clock_recording(&mut self, value: f64) {
+        self.clear_aux_calls();
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();
         self.number_values.clear();
@@ -529,6 +523,64 @@ impl MainStateProbe {
         }
     }
 
+    /// Reject a candidate that consumed an input outside the sampled domain.
+    /// Discovery calls can intentionally use defaults and use end_recording directly.
+    pub(super) fn finish_sample(&mut self) -> Option<()> {
+        let valid = self.number_calls.iter().all(|id| self.number_values.contains_key(id))
+            && self.option_calls.iter().all(|id| self.option_values.contains_key(id))
+            && self.timer_calls.iter().all(|id| self.timer_values.contains_key(id))
+            && self.event_index_calls.iter().all(|id| self.event_index_values.contains_key(id))
+            && self.float_number_calls.iter().all(|id| self.float_number_values.contains_key(id))
+            && self.text_calls.iter().all(|id| self.text_values.contains_key(id))
+            && self.gauge_type_calls == 0
+            && self.os_clock_calls == 0
+            && !self.time_called;
+        self.end_recording();
+        valid.then_some(())
+    }
+
+    pub(super) fn finish_gauge_sample(&mut self) -> Option<()> {
+        self.gauge_type_calls = 0;
+        self.finish_sample()
+    }
+
+    pub(super) fn finish_keybeam_sample(&mut self, tracker: bool) -> Option<()> {
+        // Only the multi-lane tracker reads keys from other lanes and time
+        // while polling a single release. Ordinary callbacks must account
+        // for every additional timer (including guards on another lane).
+        let tracker = tracker
+            && self.time_called
+            && self.timer_calls.iter().all(|&id| {
+                SkinKeyProperty::KeyOn.contains(id)
+                    || SkinKeyProperty::KeyOff.contains(id)
+                    || SkinKeyProperty::Hold.contains(id)
+            })
+            && self
+                .timer_calls
+                .iter()
+                .filter(|&&id| SkinKeyProperty::KeyOff.contains(id))
+                .copied()
+                .collect::<BTreeSet<_>>()
+                .len()
+                >= 2
+            && self.timer_calls.iter().any(|&id| SkinKeyProperty::KeyOn.contains(id));
+        if tracker {
+            self.timer_calls.clear();
+            self.time_called = false;
+        }
+        self.finish_sample()
+    }
+
+    pub(super) fn finish_clock_sample(&mut self) -> Option<()> {
+        self.os_clock_calls = 0;
+        self.finish_sample()
+    }
+
+    pub(super) fn finish_timed_sample(&mut self) -> Option<()> {
+        self.time_called = false;
+        self.finish_sample()
+    }
+
     pub(super) fn end_recording(&mut self) {
         self.mode = MainStateProbeMode::RuntimeStub;
         self.number_values.clear();
@@ -552,10 +604,6 @@ impl MainStateProbe {
                     .unwrap_or_else(|| lua_runtime_stub_number(ref_id));
                 self.record_load_time_number_dependency(ref_id, value);
                 value
-            }
-            MainStateProbeMode::SymbolicNumbers { base_value } => {
-                self.number_calls.push(ref_id);
-                self.number_values.get(&ref_id).copied().unwrap_or(base_value + ref_id)
             }
             MainStateProbeMode::RecordNumbers { default_value } => {
                 self.number_calls.push(ref_id);
@@ -655,7 +703,10 @@ impl MainStateProbe {
     }
 
     pub(super) fn volume_number(&mut self, ref_id: i32) -> f64 {
-        if matches!(self.mode, MainStateProbeMode::RuntimeStub) {
+        // Scene audio applies the current system volume at playback time.
+        if matches!(self.mode, MainStateProbeMode::RuntimeStub)
+            || self.capture_audio_actions && ref_id == 57
+        {
             return 1.0;
         }
         f64::from(self.number(ref_id)) / 100.0
@@ -690,10 +741,6 @@ impl MainStateProbe {
                 self.record_load_time_event_index_dependency(event_id, value);
                 value
             }
-            MainStateProbeMode::SymbolicNumbers { base_value } => {
-                self.event_index_calls.push(event_id);
-                self.event_index_values.get(&event_id).copied().unwrap_or(base_value + event_id)
-            }
             MainStateProbeMode::RecordNumbers { default_value } => {
                 self.event_index_calls.push(event_id);
                 self.event_index_values.get(&event_id).copied().unwrap_or(default_value)
@@ -705,6 +752,7 @@ impl MainStateProbe {
         if matches!(self.mode, MainStateProbeMode::RuntimeStub) {
             return lua_load_now_micros();
         }
+        self.time_called = true;
         let value = self.time_value_us;
         self.time_value_us = self.time_value_us.saturating_add(1_000);
         value

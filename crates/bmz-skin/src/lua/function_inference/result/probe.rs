@@ -68,14 +68,13 @@ pub(in crate::lua) fn infer_config_or_panel_constant_draw(
     }
     let values = lua.create_table().ok()?;
     if let Ok(config) = lua.globals().get::<Table>("skin_config") {
-        let options = config.get::<Table>("option").ok()?;
-        let copied = lua.create_table().ok()?;
-        for pair in options.pairs::<String, i32>() {
-            let (key, value) = pair.ok()?;
-            copied.raw_set(key, value).ok()?;
+        let options = config.raw_get::<Table>("option").ok()?;
+        let index = lua.named_registry_value::<Function>("bmz_config_option_index").ok()?;
+        if options.metatable()?.raw_get::<Function>("__index").ok()? != index {
+            return None;
         }
         let config = lua.create_table().ok()?;
-        config.raw_set("option", readonly_probe_table(lua, copied, false)?).ok()?;
+        config.raw_set("option", readonly_probe_table(lua, options, false)?).ok()?;
         values.raw_set("skin_config", readonly_probe_table(lua, config, true)?).ok()?;
     }
     if panel {
@@ -101,7 +100,13 @@ fn readonly_probe_table(lua: &Lua, values: Table, reject_missing: bool) -> Optio
     meta.set(
         "__index",
         lua.create_function(move |_, (_, key): (Value, Value)| {
-            let value = values.raw_get::<Value>(key)?;
+            // Only the option proxy permits missing keys. A skin can override
+            // individual entries, so reject reads of those mutable values
+            // without disabling inference for unrelated configuration.
+            if !reject_missing && !matches!(values.raw_get::<Value>(key.clone())?, Value::Nil) {
+                return Err(mlua::Error::runtime("overridden option in constant probe"));
+            }
+            let value = values.get::<Value>(key)?;
             if reject_missing && matches!(value, Value::Nil) {
                 Err(mlua::Error::runtime("dynamic state in constant probe"))
             } else {
@@ -144,7 +149,9 @@ fn clone_constant_probe_function(
         };
         let value = match (name.as_str(), value) {
             ("_ENV", _) => Value::Table(environment.clone()),
-            ("result_mode", Value::Integer(value)) if panel => Value::Integer(value),
+            ("result_mode" | "pattern_mode", Value::Integer(value)) if panel => {
+                Value::Integer(value)
+            }
             (_, Value::Function(helper)) => Value::Function(clone_constant_probe_function(
                 lua,
                 &helper,
@@ -161,8 +168,10 @@ fn clone_constant_probe_function(
     Some(copied)
 }
 
-unsafe extern "C-unwind" fn get_probe_upvalue(state: *mut mlua::lua_State) -> std::ffi::c_int {
-    // SAFETY: caller supplies (Function, bounded integer). Return (name, value).
+pub(in crate::lua) unsafe extern "C-unwind" fn get_probe_upvalue(
+    state: *mut mlua::lua_State,
+) -> std::ffi::c_int {
+    // SAFETY: caller supplies (Function, bounded integer). Return (name, value, shared cell identity).
     unsafe {
         let index = mlua::ffi::lua_tointeger(state, 2) as std::ffi::c_int;
         let name = mlua::ffi::lua_getupvalue(state, 1, index);
@@ -172,6 +181,9 @@ unsafe extern "C-unwind" fn get_probe_upvalue(state: *mut mlua::lua_State) -> st
         } else {
             mlua::ffi::lua_pushstring(state, name);
             mlua::ffi::lua_insert(state, -2);
+            let cell = mlua::ffi::lua_upvalueid(state, 1, index);
+            mlua::ffi::lua_pushlightuserdata(state, cell);
+            return 3;
         }
         2
     }
@@ -237,13 +249,15 @@ pub(in crate::lua) fn infer_result_panel_act_at_load(
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<i64> {
-    if let Some(current) =
-        lua.globals().raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value)
-    {
+    let shape = CallbackShape::inspect(lua, function)?;
+    if lua.globals().raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value).is_some() {
+        if !shape.panel_assignment(true) {
+            return None;
+        }
         // WMII の tab callback は `Expand_op = 1/2` だけを行う。元の Lua state を
         // 実行時まで保持せず、隔離 state で代入先を観測して BMZ 内部 event に変換する。
         let isolated = isolated_probe_lua()?;
-        isolated.globals().raw_set("Expand_op", current).ok()?;
+        // Leave Expand_op unset: a write to any other global is not a panel action.
         let dumped = function.dump(true);
         let isolated_function =
             isolated.load(&dumped).set_mode(ChunkMode::Binary).into_function().ok()?;
@@ -257,6 +271,9 @@ pub(in crate::lua) fn infer_result_panel_act_at_load(
     // Luxe Flat keeps the active tab in a local closure upvalue instead of the
     // global used by WMII. Preserve upvalue names in the dumped callback, seed
     // its isolated copy, and observe only the resulting `result_mode` value.
+    if !shape.panel_assignment(false) {
+        return None;
+    }
     let (upvalue_index, current_mode) = lua_result_mode_upvalue(lua, function)?;
     record_local_result_panel_default(main_state_probe, current_mode)?;
     let isolated = isolated_probe_lua()?;
@@ -347,12 +364,7 @@ pub(in crate::lua) fn call_draw_with_numbers(
         main_state_probe.lock().ok()?.begin_number_recording_with_values(values);
     }
     let result = function.call::<Value>(()).ok();
-    let mut probe = main_state_probe.lock().ok()?;
-    let read_option = !probe.option_calls.is_empty();
-    probe.end_recording();
-    if read_option {
-        return None;
-    }
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -369,7 +381,7 @@ pub(in crate::lua) fn call_draw_with_numbers_and_timers(
         main_state_probe.lock().ok()?.begin_number_timer_recording_with_values(values, timers);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         Value::Nil => Some(false),
@@ -392,7 +404,7 @@ pub(in crate::lua) fn call_draw_with_number_option(
         );
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -417,7 +429,7 @@ pub(in crate::lua) fn call_number_float_raw_with_values(
         main_state_probe.lock().ok()?.begin_number_recording_with_values(values);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Integer(value) => Some(value as f64),
         Value::Number(value) => Some(value),
@@ -430,7 +442,7 @@ pub(in crate::lua) fn call_number_float_with_values_and_options(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     values: BTreeMap<i32, i32>,
     options: BTreeMap<i32, bool>,
-) -> Option<f64> {
+) -> Option<Option<f64>> {
     {
         main_state_probe
             .lock()
@@ -438,10 +450,11 @@ pub(in crate::lua) fn call_number_float_with_values_and_options(
             .begin_number_recording_with_values_and_options(values, options);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
-    match result? {
-        Value::Integer(value) => Some(value as f64),
-        Value::Number(value) if value.is_finite() => Some(value),
+    main_state_probe.lock().ok()?.finish_sample()?;
+    match result {
+        Some(Value::Integer(value)) => Some(Some(value as f64)),
+        Some(Value::Number(value)) if value.is_finite() => Some(Some(value)),
+        None | Some(Value::Nil) => Some(None),
         _ => None,
     }
 }
@@ -454,7 +467,7 @@ pub(in crate::lua) fn call_draw_with_numbers_and_options(
 ) -> Option<bool> {
     main_state_probe.lock().ok()?.begin_number_recording_with_values_and_options(values, options);
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         Value::Nil => Some(false),
@@ -475,6 +488,22 @@ pub(in crate::lua) fn verify_draw_condition(
     // by `infer_two_number_compare_and`. Without 4/6, an always-false draw can
     // spuriously match `left > right and right >= 4/5` because the verifier has
     // no sampled pair that can satisfy those predicates.
+    if refs.len() > 16 {
+        return false;
+    }
+    for id in refs {
+        for base in [0, 1] {
+            let mut values = refs.iter().map(|&r| (r, base)).collect::<BTreeMap<_, _>>();
+            for sample in [-8, -1, 0, 1, 5, 9, 11, 99] {
+                values.insert(*id, sample);
+                if call_draw_with_numbers(function, main_state_probe, values.clone())
+                    != Some(expected(&values))
+                {
+                    return false;
+                }
+            }
+        }
+    }
     let samples = [-1, 0, 1, 2, 3, 4, 5, 6];
     for &left in &samples {
         for &right in &samples {

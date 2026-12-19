@@ -25,6 +25,14 @@ pub(in crate::lua) fn infer_ir_ranking_name_ref(
     let slot = ir_ranking_slot_from_id(object_id?, "ir_username")?;
     let expected_ref = 119 + slot;
     let refs = collect_text_refs(function, main_state_probe)?;
+    for (current, own) in [("Player name ★123", "Me"), ("Same", "Same"), ("", "Me")] {
+        matches_text_sample(
+            function,
+            main_state_probe,
+            BTreeMap::from([(expected_ref, current.into()), (1021, own.into())]),
+            current,
+        )?;
+    }
     (refs.contains(&expected_ref)
         && refs.iter().all(|ref_id| matches!(*ref_id, 1021) || *ref_id == expected_ref))
     .then_some(expected_ref)
@@ -59,7 +67,7 @@ pub(in crate::lua) fn call_draw_with_text_values(
 ) -> Option<bool> {
     main_state_probe.lock().ok()?.begin_text_recording_with_values(values);
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
