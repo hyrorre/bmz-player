@@ -310,13 +310,10 @@ export async function deleteLocalBackfillScores(
   }
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const profile = await db.query.profiles.findFirst({
-      columns: { scoreHistoryRevision: true },
-      where: eq(schema.profiles.id, user.id),
-    })
+    const [profile] = await selectHistoryRevision(user.id)
     if (!profile) throw new IrBackfillCleanupError('profile no longer exists')
     try {
-      return await deleteLocalBackfillSnapshot(user.id, scoreIds, profile.scoreHistoryRevision)
+      return await deleteLocalBackfillSnapshot(user.id, scoreIds, profile.revision)
     } catch (error) {
       if (!isScoreHistoryRevisionMismatch(error)) throw error
     }
@@ -344,15 +341,139 @@ async function deleteLocalBackfillSnapshot(
 
   const foundIds = new Set(rows.map((row) => row.id))
   const { localBackfillRows, retainedScoreIds } = partitionLocalBackfillRows(rows)
-  const deletedScoreIds = localBackfillRows.map((row) => row.id)
-  if (deletedScoreIds.length === 0) {
+  if (localBackfillRows.length === 0) {
     return {
       deleted_score_ids: [],
       missing_score_ids: scoreIds.filter((id) => !foundIds.has(id)),
       retained_score_ids: retainedScoreIds,
     }
   }
-  const affectedKeys = uniqueBestScoreKeys(localBackfillRows)
+  const { deletedScoreIds, affectedWhere, rebuilt } = await planBestScoreRebuild(
+    playerId,
+    localBackfillRows,
+  )
+  const updatedAt = new Date()
+  const statements = [
+    guardHistoryRevision(playerId, revision),
+    db.delete(schema.bestScores).where(affectedWhere),
+    db
+      .delete(schema.scores)
+      .where(and(eq(schema.scores.playerId, playerId), inArray(schema.scores.id, deletedScoreIds))),
+    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, updatedAt)),
+  ] as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+  await db.batch(statements)
+
+  return {
+    deleted_score_ids: deletedScoreIds,
+    missing_score_ids: scoreIds.filter((id) => !foundIds.has(id)),
+    retained_score_ids: retainedScoreIds,
+  }
+}
+
+/**
+ * 本人による単一スコア（score_id）の明示的削除。
+ * 削除した投稿キーの tombstone を原子的に記録し、残存 accepted 履歴から独立した各 BEST を再計算する。
+ */
+export async function deleteSelfScoreById(
+  user: IrRequestUser,
+  requestedScoreId: string,
+): Promise<SelfScoreDeleteResult> {
+  const scoreId = requestedScoreId.trim()
+  if (!scoreId) {
+    throw new IrScoreNotFoundError('score not found')
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const [profile] = await selectHistoryRevision(user.id)
+    if (!profile) {
+      throw new IrScoreDeleteConflictError('profile no longer exists')
+    }
+    try {
+      return await deleteSelfScoreByIdSnapshot(user.id, scoreId, profile.revision)
+    } catch (error) {
+      if (!isScoreHistoryRevisionMismatch(error)) throw error
+    }
+  }
+  throw new IrScoreDeleteConflictError('score history changed during deletion; retry the request')
+}
+
+async function deleteSelfScoreByIdSnapshot(
+  playerId: string,
+  scoreId: string,
+  revision: number,
+): Promise<SelfScoreDeleteResult> {
+  const [target] = await db
+    .select({
+      id: schema.scores.id,
+      idempotency_key: schema.scores.idempotencyKey,
+      chart_sha256: schema.scores.chartSha256,
+      ln_policy: schema.scores.lnPolicy,
+      double_option: schema.scores.doubleOption,
+      rule_mode: schema.scores.ruleMode,
+      scoring: schema.scores.scoring,
+    })
+    .from(schema.scores)
+    .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, scoreId)))
+    .limit(1)
+
+  if (!target) {
+    throw new IrScoreNotFoundError('score not found')
+  }
+
+  const { affectedWhere, rebuilt } = await planBestScoreRebuild(playerId, [target])
+  const now = new Date()
+  const statements: BatchItem<'sqlite'>[] = [guardHistoryRevision(playerId, revision)]
+  if (target.idempotency_key) {
+    statements.push(
+      db
+        .insert(deletedScoreTombstones)
+        .values({
+          playerId,
+          idempotencyKey: target.idempotency_key,
+          deletedAt: now,
+        })
+        .onConflictDoNothing(),
+    )
+  }
+  statements.push(
+    db.delete(schema.bestScores).where(affectedWhere),
+    db
+      .delete(schema.scores)
+      .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, target.id))),
+    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, now)),
+  )
+
+  await db.batch(statements as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]])
+
+  return {
+    deleted_count: 1,
+    deleted_score_ids: [target.id],
+    chart_sha256: target.chart_sha256,
+  }
+}
+
+// Score writes advance the revision in their own transaction. Keep this first in
+// each D1 batch so the NOT NULL constraint aborts all writes from a stale snapshot.
+function guardHistoryRevision(playerId: string, revision: number) {
+  const profiles = schema.profiles
+  return db
+    .update(profiles)
+    .set({
+      scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
+      then ${profiles.scoreHistoryRevision} else null end`,
+    })
+    .where(eq(profiles.id, playerId))
+}
+
+// Rebuild only the affected buckets. Exclude IDs in memory so 19 distinct keys
+// still fit under D1's per-statement bind limit.
+async function planBestScoreRebuild(
+  playerId: string,
+  deletedRows: Array<ScoreHistoryKey & { id: string }>,
+) {
+  // An empty or() would drop the bucket filter from the best-score DELETE.
+  if (deletedRows.length === 0) throw new Error('cannot rebuild best scores without targets')
+  const deletedScoreIds = deletedRows.map((row) => row.id)
+  const affectedKeys = uniqueBestScoreKeys(deletedRows)
   const affectedConditions = affectedKeys.map(bestScoreKeyCondition)
   const affectedWhere = and(eq(schema.bestScores.playerId, playerId), or(...affectedConditions))
   const remainingWhere = and(
@@ -392,167 +513,7 @@ async function deleteLocalBackfillSnapshot(
       .filter((row) => !deletedScoreIdSet.has(row.id))
       .map((row) => ({ ...rowToBestScoreRow({ ...row, score_id: row.id }), id: row.id })),
   )
-  const updatedAt = new Date()
-  const profiles = schema.profiles
-  const statements = [
-    // Score writes advance the revision inside their own transaction. A stale
-    // snapshot fails the NOT NULL constraint and rolls back the entire D1 batch.
-    db
-      .update(profiles)
-      .set({
-        scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
-          then ${profiles.scoreHistoryRevision} else null end`,
-      })
-      .where(eq(profiles.id, playerId)),
-    db.delete(schema.bestScores).where(affectedWhere),
-    db
-      .delete(schema.scores)
-      .where(and(eq(schema.scores.playerId, playerId), inArray(schema.scores.id, deletedScoreIds))),
-    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, updatedAt)),
-  ] as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
-  await db.batch(statements)
-
-  return {
-    deleted_score_ids: deletedScoreIds,
-    missing_score_ids: scoreIds.filter((id) => !foundIds.has(id)),
-    retained_score_ids: retainedScoreIds,
-  }
-}
-
-/**
- * 本人による単一スコア（score_id）の明示的削除。
- * 削除した投稿キーの tombstone を原子的に記録し、残存 accepted 履歴から独立した各 BEST を再計算する。
- */
-export async function deleteSelfScoreById(
-  user: IrRequestUser,
-  requestedScoreId: string,
-): Promise<SelfScoreDeleteResult> {
-  const scoreId = requestedScoreId.trim()
-  if (!scoreId) {
-    throw new IrScoreNotFoundError('score not found')
-  }
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const profile = await db.query.profiles.findFirst({
-      columns: { scoreHistoryRevision: true },
-      where: eq(schema.profiles.id, user.id),
-    })
-    if (!profile) {
-      throw new IrScoreDeleteConflictError('profile no longer exists')
-    }
-    try {
-      return await deleteSelfScoreByIdSnapshot(user.id, scoreId, profile.scoreHistoryRevision)
-    } catch (error) {
-      if (!isScoreHistoryRevisionMismatch(error)) throw error
-    }
-  }
-  throw new IrScoreDeleteConflictError('score history changed during deletion; retry the request')
-}
-
-async function deleteSelfScoreByIdSnapshot(
-  playerId: string,
-  scoreId: string,
-  revision: number,
-): Promise<SelfScoreDeleteResult> {
-  const [target] = await db
-    .select({
-      id: schema.scores.id,
-      idempotency_key: schema.scores.idempotencyKey,
-      chart_sha256: schema.scores.chartSha256,
-      ln_policy: schema.scores.lnPolicy,
-      double_option: schema.scores.doubleOption,
-      rule_mode: schema.scores.ruleMode,
-      scoring: schema.scores.scoring,
-    })
-    .from(schema.scores)
-    .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, scoreId)))
-    .limit(1)
-
-  if (!target) {
-    throw new IrScoreNotFoundError('score not found')
-  }
-
-  const key: BestScoreKey = {
-    chartSha256: target.chart_sha256,
-    lnPolicy: target.ln_policy as LnScorePolicy,
-    doubleOption: target.double_option,
-    ruleMode: target.rule_mode,
-    scoring: target.scoring as 'bms_ex_score_v1',
-  }
-  const affectedWhere = and(eq(schema.bestScores.playerId, playerId), bestScoreKeyCondition(key))
-  const remainingWhere = and(
-    eq(schema.scores.playerId, playerId),
-    eq(schema.scores.accepted, true),
-    scoreHistoryKeyCondition(key),
-  )
-
-  const remainingRows = await db
-    .select({
-      id: schema.scores.id,
-      player_id: schema.scores.playerId,
-      chart_sha256: schema.scores.chartSha256,
-      ex_score: schema.scores.exScore,
-      clear_type: schema.scores.clearType,
-      clear_rank: schema.scores.clearRank,
-      max_combo: schema.scores.maxCombo,
-      min_bp: schema.scores.minBp,
-      min_cb: schema.scores.minCb,
-      device_type: schema.scores.deviceType,
-      gauge: schema.scores.gauge,
-      ln_policy: schema.scores.lnPolicy,
-      effective_ln_mode: schema.scores.effectiveLnMode,
-      double_option: schema.scores.doubleOption,
-      rule_mode: schema.scores.ruleMode,
-      scoring: schema.scores.scoring,
-      played_at: schema.scores.playedAt,
-      server_received_at: schema.scores.serverReceivedAt,
-      verification: schema.scores.verification,
-    })
-    .from(schema.scores)
-    .where(remainingWhere)
-
-  const rebuilt = bestRowsFromHistory(
-    remainingRows
-      .filter((row) => row.id !== target.id)
-      .map((row) => ({ ...rowToBestScoreRow({ ...row, score_id: row.id }), id: row.id })),
-  )
-  const now = new Date()
-  const profiles = schema.profiles
-  const statements: BatchItem<'sqlite'>[] = [
-    db
-      .update(profiles)
-      .set({
-        scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
-          then ${profiles.scoreHistoryRevision} else null end`,
-      })
-      .where(eq(profiles.id, playerId)),
-  ]
-  if (target.idempotency_key) {
-    statements.push(
-      db
-        .insert(deletedScoreTombstones)
-        .values({
-          playerId,
-          idempotencyKey: target.idempotency_key,
-          deletedAt: now,
-        })
-        .onConflictDoNothing(),
-    )
-  }
-  statements.push(
-    db.delete(schema.bestScores).where(affectedWhere),
-    db
-      .delete(schema.scores)
-      .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, target.id))),
-    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, now)),
-  )
-
-  await db.batch(statements as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]])
-
-  return {
-    deleted_count: 1,
-    deleted_score_ids: [target.id],
-    chart_sha256: target.chart_sha256,
-  }
+  return { deletedScoreIds, affectedWhere, rebuilt }
 }
 
 function selectHistoryRevision(playerId: string) {
@@ -617,7 +578,6 @@ export async function deleteSelfChartScores(
   const deletedCount = Number(countRow.total)
   if (deletedCount === 0) return { deleted_count: 0, chart_sha256: chartSha256 }
 
-  const profiles = schema.profiles
   // D1 batch requires a bindable query builder. Use the exact deletion predicate
   // so that only keys belonging to the selected scope are retired.
   const insertTombstones = db
@@ -635,13 +595,7 @@ export async function deleteSelfChartScores(
     .onConflictDoNothing()
 
   const statements = [
-    db
-      .update(profiles)
-      .set({
-        scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
-          then ${profiles.scoreHistoryRevision} else null end`,
-      })
-      .where(eq(profiles.id, playerId)),
+    guardHistoryRevision(playerId, revision),
     insertTombstones,
     db.delete(schema.bestScores).where(bestWhere),
     db.delete(schema.scores).where(scoreWhere),
@@ -771,15 +725,15 @@ export function partitionLocalBackfillRows<
   }
 }
 
-export function uniqueBestScoreKeys(
-  rows: Array<{
-    chart_sha256: string
-    ln_policy: string
-    double_option: string
-    rule_mode: string
-    scoring: string
-  }>,
-): BestScoreKey[] {
+type ScoreHistoryKey = {
+  chart_sha256: string
+  ln_policy: string
+  double_option: string
+  rule_mode: string
+  scoring: string
+}
+
+export function uniqueBestScoreKeys(rows: ScoreHistoryKey[]): BestScoreKey[] {
   const keys = new Map<string, BestScoreKey>()
   for (const row of rows) {
     const key: BestScoreKey = {

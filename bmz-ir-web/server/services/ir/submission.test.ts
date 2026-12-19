@@ -49,6 +49,7 @@ const {
 } = await import('./submission')
 const { isDeletedScoreTriggerError } = await import('../../utils/db_errors')
 const {
+  IrBackfillCleanupError,
   IrDeletedScoreSubmissionError,
   IrScoreDeleteConflictError,
   IrScoreNotFoundError,
@@ -484,6 +485,83 @@ test.each([false, true])(
     expect(history?.id).not.toBe(backfill.score_id)
     expect(best).toHaveLength(1)
     expect(best[0]).toMatchObject({ exScore: 150, scoreId: history?.id })
+  },
+)
+
+test('cleanup rebuilds 19 distinct buckets from accepted scores of the same player', async () => {
+  const ids: string[] = []
+  for (let i = 0; i < 19; i++) {
+    const entry = submission()
+    entry.chart.sha256 = (i + 1).toString(16).padStart(64, '0')
+    entry.idempotency_key = `cleanup-${i}`
+    entry.play_options.submission_source = 'local_backfill'
+    entry.play_options.source_kind = 'lr2'
+    ids.push((await submitScore(user, validateScoreSubmission(entry), [], 10)).score_id!)
+  }
+  const other = submission()
+  other.chart.sha256 = '1'.padStart(64, '0')
+  const otherBest = await submitScore(secondUser, validateScoreSubmission(other), [], 10)
+  const rejected = await submitScore(user, validateScoreSubmission(other), [], 10)
+  await db
+    .update(schema.scores)
+    .set({ accepted: false })
+    .where(eq(schema.scores.id, rejected.score_id!))
+  const kept = submission()
+  kept.idempotency_key = 'cleanup-kept'
+  kept.chart.sha256 = other.chart.sha256
+  kept.result.ex_score = 150
+  kept.result.judges.fast.pgreat = 50
+  kept.result.judges.fast.great = 50
+  const keptBest = await submitScore(user, validateScoreSubmission(kept), [], 10)
+
+  const result = await deleteLocalBackfillScores(user, ids)
+  expect(result.deleted_score_ids.sort()).toEqual(ids.sort())
+  const best = await db.select().from(schema.bestScores)
+  expect(best).toHaveLength(2)
+  expect(best.find((row) => row.playerId === user.id)).toMatchObject({
+    exScore: 150,
+    scoreId: keptBest.score_id,
+  })
+  expect(best.find((row) => row.playerId === secondUser.id)?.scoreId).toBe(otherBest.score_id!)
+  expect(await db.select().from(schema.deletedScoreTombstones)).toHaveLength(0)
+})
+
+test.each(['backfill', 'single'])(
+  '%s deletion stops after three stale snapshots without retiring keys or deleting bests',
+  async (mode) => {
+    const payload = submission()
+    if (mode === 'backfill') {
+      payload.play_options.submission_source = 'local_backfill'
+      payload.play_options.source_kind = 'lr2'
+    }
+    const { score_id } = await submitScore(user, validateScoreSubmission(payload), [], 10)
+    const commit = db.batch.bind(db)
+    const batch = spyOn(db, 'batch').mockImplementation(async (statements) => {
+      await client.execute({
+        sql: 'UPDATE profiles SET score_history_revision = score_history_revision + 1 WHERE id = ?',
+        args: [user.id],
+      })
+      return commit(statements)
+    })
+    try {
+      if (mode === 'backfill') {
+        await expect(deleteLocalBackfillScores(user, [score_id!])).rejects.toBeInstanceOf(
+          IrBackfillCleanupError,
+        )
+      } else {
+        await expect(deleteSelfScoreById(user, score_id!)).rejects.toBeInstanceOf(
+          IrScoreDeleteConflictError,
+        )
+      }
+      expect(batch).toHaveBeenCalledTimes(3)
+    } finally {
+      batch.mockRestore()
+    }
+    expect((await db.select().from(schema.scores)).map((row) => row.id)).toEqual([score_id])
+    expect((await db.select().from(schema.bestScores)).map((row) => row.scoreId)).toEqual([
+      score_id,
+    ])
+    expect(await db.select().from(schema.deletedScoreTombstones)).toHaveLength(0)
   },
 )
 
