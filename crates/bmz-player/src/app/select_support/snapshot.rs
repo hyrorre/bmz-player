@@ -375,7 +375,9 @@ fn select_chart_snapshot(
         table_text_primary: row.table_text.table_name.clone(),
         table_text_secondary: row.table_text.table_level.clone(),
         table_text_fallback: row.table_text.table_full.clone(),
-        judge_rank: chart.and_then(|chart| chart.judge_rank),
+        judge_rank: Some(
+            chart.map_or(0, |chart| chart.judge_percent(context.profile.play.rule_mode)),
+        ),
         total_notes: scored_total_notes,
         initial_bpm: chart.map(|chart| chart.initial_bpm).unwrap_or(0.0),
         min_bpm: chart.map(|chart| chart.min_bpm).unwrap_or(0.0),

@@ -247,7 +247,10 @@ impl WinitApp {
                     .chart
                     .as_ref()
                     .map(|chart| self.decide_snapshot_for_chart(chart.chart_id))
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| RenderSnapshot {
+                        judge_rank: Some(0),
+                        ..Default::default()
+                    });
                 snapshot.chart_md5 = row.score_md5();
                 snapshot.chart_sha256 = row.score_sha256();
                 snapshot

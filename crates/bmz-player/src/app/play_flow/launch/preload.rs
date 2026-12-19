@@ -984,7 +984,18 @@ impl WinitApp {
             ));
             let total_notes =
                 chart.scored_total_notes_for_setting(self.boot.profile_config.play.ln_mode_policy);
-            apply_chart_metadata_to_snapshot(&mut snapshot, chart, total_notes, *best_ex_score);
+            let rule = self
+                .play
+                .active_course
+                .as_ref()
+                .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
+            apply_chart_metadata_to_snapshot(
+                &mut snapshot,
+                chart,
+                total_notes,
+                *best_ex_score,
+                rule,
+            );
         }
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart_hint).as_tuple();

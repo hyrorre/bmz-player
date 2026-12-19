@@ -219,7 +219,12 @@ impl ResultSummary {
                 metadata.total,
                 result.total_notes,
             ) as f32,
-            judge_rank: metadata.judge_rank,
+            judge_rank: Some(bmz_gameplay::session::skin_judge_percent(
+                chart,
+                None,
+                metadata.key_mode,
+                bmz_gameplay::rule::RuleMode::Beatoraja,
+            )),
             note_judge_window: None,
             key_mode: metadata.key_mode,
             has_long_notes: !chart.long_notes.is_empty(),

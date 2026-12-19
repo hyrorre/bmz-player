@@ -44,7 +44,13 @@ fn course_play_snapshot_uses_fallback_metadata_when_chart_row_is_absent() {
     .expect("library chart metadata");
     let mut snapshot = RenderSnapshot::default();
 
-    apply_chart_metadata_to_snapshot(&mut snapshot, &chart, 123, best_ex_score);
+    apply_chart_metadata_to_snapshot(
+        &mut snapshot,
+        &chart,
+        123,
+        best_ex_score,
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+    );
 
     assert_eq!(snapshot.title, "Resolved Song");
     assert_eq!(snapshot.subtitle, "Resolved Subtitle");
@@ -98,7 +104,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
             max_bpm: 128.0,
             main_bpm: 128.0,
             total_gauge: 260.0,
-            judge_rank: Some(2),
+            judge_rank: Some(75),
             note_judge_window: None,
             key_mode: KeyMode::K7,
             has_long_notes: false,
@@ -377,7 +383,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert!((summary.graph.bpm_graph_segments[1].start_ratio - 1.0 / 3.0).abs() < 0.001);
     assert_eq!(summary.graph.bpm_graph_segments[1].end_ratio, 1.0);
 
-    summary.judge_rank = Some(3);
+    summary.judge_rank = Some(100);
     summary.long_note_mode = bmz_chart::model::LongNoteMode::Hcn;
     summary.arrange = "RANDOM".to_string();
     summary.arrange_2p = "MIRROR".to_string();
@@ -426,6 +432,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(runtime_state.text_values.get(&1003).map(String::as_str), Some("Table ★12"));
     assert_eq!(runtime_state.text_values.get(&150).map(String::as_str), Some("Stage 1"));
     assert_eq!(runtime_state.option_values.get(&180), Some(&false));
+    assert_eq!(runtime_state.number_values[&400], 100);
     assert_eq!(runtime_state.option_values.get(&183), Some(&true));
     assert_eq!(runtime_state.option_values.get(&184), Some(&false));
     assert_eq!(runtime_state.event_index_values.get(&308), Some(&2));

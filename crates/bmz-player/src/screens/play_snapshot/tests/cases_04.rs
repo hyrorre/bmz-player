@@ -24,11 +24,15 @@ fn build_render_snapshot_passes_judge_rank() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
     chart.metadata.judge_rank = Some(0);
+    chart.metadata.judge_rank_spec = Some(bmz_chart::model::JudgeRankSpec {
+        value: 0,
+        kind: bmz_chart::model::JudgeRankKind::BmsRank,
+    });
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
 
-    assert_eq!(snapshot.judge_rank, Some(0));
+    assert_eq!(snapshot.judge_rank, Some(25));
 }
 
 #[test]

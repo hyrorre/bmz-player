@@ -337,20 +337,6 @@ pub(in crate::skin) fn rank_threshold(max_score: u32, rank_step: u32) -> u32 {
     div_ceil(rank_step as i64 * max_score as i64, 27).clamp(0, u32::MAX as i64) as u32
 }
 
-pub(in crate::skin) fn judge_rank_option_matches(op: i32, judge_rank: Option<i32>) -> bool {
-    let Some(rank) = judge_rank else {
-        return op == 182;
-    };
-    match op {
-        180 => rank == 0 || (10..35).contains(&rank),
-        181 => rank == 1 || (35..60).contains(&rank),
-        182 => rank == 2 || (60..85).contains(&rank),
-        183 => rank == 3 || (85..110).contains(&rank),
-        184 => rank == 4 || rank >= 110,
-        _ => false,
-    }
-}
-
 pub(in crate::skin) fn judge_rate_int(count: u32, total_notes: u32) -> Option<i64> {
     if total_notes == 0 {
         return None;

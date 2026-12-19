@@ -322,6 +322,7 @@ pub struct FinishSessionSnapshot {
     replay_lane_mask: bool,
     bokutachi_scoring_scope: Option<crate::ir::bokutachi::ScoringScope>,
     rule_mode: bmz_gameplay::rule::RuleMode,
+    judge_percent: i32,
     note_judge_window: bmz_gameplay::judge::model::JudgeWindow,
     gauge_carry: Vec<GaugeCarryValue>,
     course_combo: u32,
@@ -426,6 +427,12 @@ impl FinishSessionSnapshot {
                         &StoredPlayResult::default(),
                         &other.chart,
                     );
+                    summary.judge_rank = Some(bmz_gameplay::session::skin_judge_percent(
+                        &other.chart,
+                        other.replay_player.as_ref(),
+                        other.primary_key_mode,
+                        other.rule_mode,
+                    ));
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
                     summary.key_mode = other.primary_key_mode;
                     summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
@@ -577,6 +584,12 @@ impl FinishSessionSnapshot {
             replay_playback: session.replay_player.is_some() && session.replay_lane_mask.is_none(),
             replay_lane_mask: session.replay_lane_mask.is_some(),
             rule_mode: session.rule_mode,
+            judge_percent: bmz_gameplay::session::skin_judge_percent(
+                &session.chart,
+                session.replay_player.as_ref(),
+                session.primary_key_mode,
+                session.rule_mode,
+            ),
             note_judge_window: session.judge.core.window_set.note,
             gauge_carry: session.gauge.carry_values(),
             course_combo: session.display_combo(),
@@ -682,6 +695,7 @@ impl FinishSessionSnapshot {
         ) as f32;
         summary.skin_attempt = snapshot.skin_attempt;
         summary.key_mode = snapshot.primary_key_mode;
+        summary.judge_rank = Some(snapshot.judge_percent);
         summary.note_judge_window = Some(snapshot.note_judge_window);
         summary.arrange = applied_arrange.arrange.as_str().to_string();
         summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();

@@ -363,6 +363,10 @@ pub(super) fn frontend_skin_load(
         frontend.lua_runtime_state(None)
     };
     if kind == SkinKind::Select {
+        apply_judge_rank_lua_load_state(
+            &mut runtime_state,
+            frontend_chart.and_then(|chart| chart.judge_rank),
+        );
         apply_chart_hashes_lua_load_state(
             &mut runtime_state,
             frontend_chart.and_then(|chart| chart.chart_md5),
@@ -441,6 +445,7 @@ impl<'a> FrontendLuaLoadInputs<'a> {
     ) -> bmz_skin::LuaLoadRuntimeState {
         let mut state = self.lua_runtime_state(last_played_at);
         apply_scoring_rule_lua_load_state(&mut state, self.rule_mode, None, None);
+        apply_judge_rank_lua_load_state(&mut state, None);
         state
     }
 
