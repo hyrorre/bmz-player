@@ -556,6 +556,8 @@ G-BATTLEの相手を指定したプレイでは、`CHART REPLICATION`で自分�
 - 正規とMIRROR、F-RANDOMとMF-RANDOMは互いに入れ替わります。RANDOM / RANDOM-EX / R-RANDOMは同じオプションのままです。
 - 24K / 48Kでは、反転後のレーンの並びを保存します。他のモードでは、同じ並びになるbeatoraja互換のseedを0から探します。
 - S-RANDOM / SPIRAL / H-RANDOM / ALL-SCR / S-RANDOM-EXは反転せず、`RIVALCHART`と同じ譜面でプレイします。
+- LR2ルールで相手がOpenLR2と同じS-RANDOM（リプレイの`openlr2_v1`）でプレイした場合、`RIVALCHART`は相手と同じ配置で、`RIVALCHART MIRROR`は反転した配置を再現できないためBMZのS-RANDOMで配置します（詳細は[legacy-judge.md](legacy-judge.md#s-randomの配置)）。
+- 7で選択中のIRライバルの`RIVALCHART`で、LR2ルールのS-RANDOMは、ライバルの配置seedではなく自分のLR2のseedでOpenLR2の配置を決めます。
 - 相手のseedとレーンの並びがどちらも取得できない場合は、seedの要らない正規とMIRRORだけを入れ替えます。
 - 7で選択中のIRライバルにも同じ規則で適用します。
 - 自分がDOUBLE BATTLE（BATTLE / BATTLE AUTO SCRATCH）を選んでいる場合は反転しません。`RIVALCHART`と同じ譜面でプレイします。
