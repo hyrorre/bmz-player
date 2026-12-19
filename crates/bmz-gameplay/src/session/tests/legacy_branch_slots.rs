@@ -664,3 +664,109 @@ fn o6_c2f_splitting_between_the_closing_and_the_evaluation_does_not_change_the_o
         assert_eq!(closing_host_opponent(&player, &[1_100_000]), [1, 0, 0, 0, 0, 0]);
     }
 }
+
+/// A beatoraja chart (BPM 120, `#RANK 2`, `#TOTAL 160`) with a KEY1 HCN from 1,000 to 60,000 ms,
+/// a KEY2 note at 11,300 ms in both branches, and a branch evaluated at 11,300.5 ms
+/// (`#CONDITIONAL 5.65025`) that adds a KEY1 note at 12,000 ms.
+fn beatoraja_closing_chart() -> PlayableChart {
+    let branch = bms_line_n(6, "11", 2_000, &[0]);
+    let body = format!(
+        "#RANK 2\n#TOTAL 160\n#HCNOBJ YY\n{}\n#03011:YY\n{}\n#CONDITIONAL 5.65025\n#WHEN SCORE>=0\n{branch}\n#DEFAULT\n#ENDCONDITIONAL",
+        bms_line_n(0, "11", 2_000, &[1_000]),
+        bms_line_n(5, "12", 2_000, &[1_300]),
+    );
+    imported_k7(&body)
+}
+
+/// A beatoraja G-BATTLE host (HARD at 1 %, no input) whose opponent replays a KEY2 press at
+/// `press_us` with the evaluation's position recorded (11,300.499 ms, one input). Returns the
+/// updates' result: the host, after advancing through `updates`.
+fn beatoraja_closing_host(press_us: i64, updates: &[i64]) -> GameSession {
+    let chart = beatoraja_closing_chart();
+    let total = chart.total_notes;
+    let input = vec![
+        press_on(Lane::Key2, InputKind::Press, press_us),
+        press_on(Lane::Key2, InputKind::Release, press_us + 100),
+    ];
+    let mut played = super::session_with_autoplay(chart.clone());
+    played.autoplay = None;
+    played.conditional.pending_inputs.extend(input);
+    super::legacy::advance_at(&mut played, &mut TestAudio::default(), 12_500_000);
+    let mut evaluations = played.conditional.evaluations.clone();
+    assert_eq!(evaluations.len(), 1);
+    evaluations[0].score_position =
+        Some(bmz_core::replay::ReplayScorePosition { time: TimeUs(11_300_499), input_count: 1 });
+    let player = super::legacy_progression::replay_with_branches(
+        played.replay_recorder.events.clone(),
+        evaluations,
+        played.conditional.decisions.clone(),
+    );
+    let mut host = super::session_with_autoplay(chart.clone());
+    host.autoplay = None;
+    host.gauge = GaugeState::new(GaugeType::Hard, 160.0, total);
+    host.conditional.pending_inputs.extend([
+        press_on(Lane::Key1, InputKind::Press, 1_000_000),
+        press_on(Lane::Key1, InputKind::Release, 1_050_000),
+    ]);
+    let windows = crate::judge::window::judge_windows_for_keymode_and_rule_mode(
+        KeyMode::K7,
+        RuleMode::Beatoraja,
+    );
+    host.opponent.independent = Some(BattleOpponentSession {
+        ghost: None,
+        conditional: super::super::conditional::ConditionalRuntime::from_player(Some(&player)),
+        chart: Arc::clone(&host.chart),
+        key_mode: KeyMode::K7,
+        scored_total_notes: host.scored_total_notes,
+        judge: JudgeEngine::new_with_window_set(windows, RuleMode::Beatoraja)
+            .with_chart_index(Arc::clone(&host.chart)),
+        base_judge_windows: windows,
+        rule_mode: RuleMode::Beatoraja,
+        score: ScoreState::default(),
+        gauge: GaugeState::new(GaugeType::Normal, 160.0, total),
+        replay_judge_rate_percent: 100,
+        replay_player: Some(player),
+        autoplay: None,
+        display_uses_primary_arrangement: false,
+        publish_display_judgements: true,
+        gauge_increase_started_at: None,
+        gauge_max_started_at: None,
+        full_combo_started_at: None,
+        lane_keyon_started_at: std::array::from_fn(|_| None),
+        lane_key_hold: std::array::from_fn(|_| Default::default()),
+        lane_hcn_timer: std::array::from_fn(|_| None),
+        last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: std::array::from_fn(|_| None),
+    });
+    let mut audio = TestAudio::default();
+    for &now in updates {
+        super::legacy::advance_at(&mut host, &mut audio, now);
+    }
+    host
+}
+
+/// Under beatoraja judgement the host's closing ends the opponent's scoring at the closing time,
+/// not at the end of its millisecond: a press at 11,300.000 ms (before the closing) scores
+/// (EX 2), one at 11,300.200 ms (after it) does not (EX 0), and the opponent is scored no further
+/// than the closing, though its recorded evaluation (11,300.5 ms, position 11,300.499 ms) lies
+/// in the closing's millisecond.
+#[test]
+fn beatoraja_closing_stops_the_opponent_at_the_closing_time_not_the_end_of_its_millisecond() {
+    // The host closes at 11,300.001 ms, in the update that reaches 11,300.1 ms (or later).
+    for updates in [
+        &[11_299_000, 11_300_100][..],
+        &[11_300_100],
+        &[12_000_000],
+        &[11_299_000, 11_300_100, 11_300_300],
+    ] {
+        for (press, ex) in [(11_300_000, 2), (11_300_200, 0)] {
+            let host = beatoraja_closing_host(press, updates);
+            let label = format!("press {press} {updates:?}");
+            let closed = host.scoring_closed_at.expect("closed");
+            assert_eq!(host.state, PlayState::Failed, "{label}");
+            let rival = host.opponent.independent.as_ref().expect("opponent");
+            assert_eq!(rival.score.ex_score(), ex, "{label}");
+            assert!(rival.conditional.processed_time.is_none_or(|time| time <= closed), "{label}");
+        }
+    }
+}

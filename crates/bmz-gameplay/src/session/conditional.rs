@@ -147,6 +147,7 @@ pub(super) fn next_scoring_step(
     audio_now: TimeUs,
     score_now: TimeUs,
     cutoff: Option<TimeUs>,
+    legacy: bool,
     early_branch: bool,
 ) -> ScoringStep {
     let mut step =
@@ -173,7 +174,9 @@ pub(super) fn next_scoring_step(
         .into_iter()
         .chain(cutoff)
         .min();
-    let in_end_ms = recorded.is_some()
+    // Only the LR2 clock scores the whole millisecond a play ends in.
+    let in_end_ms = legacy
+        && recorded.is_some()
         && end.is_some_and(|end| at > end && at.0.div_euclid(1000) <= end.0.div_euclid(1000));
     let reached = in_end_ms && end.is_some_and(|end| score_now >= end);
     if reached && early_branch {

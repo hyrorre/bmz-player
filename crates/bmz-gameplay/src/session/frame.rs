@@ -322,6 +322,14 @@ fn advance_scoring(
             audio_now,
             score_now,
             cutoff,
+            match &target {
+                ScoringTarget::Primary { .. } => super::input::uses_legacy_poll(session),
+                ScoringTarget::Opponent => session
+                    .opponent
+                    .independent
+                    .as_ref()
+                    .is_some_and(|rival| rival.judge.is_legacy()),
+            },
             matches!(target, ScoringTarget::Opponent),
         );
         match &mut target {
