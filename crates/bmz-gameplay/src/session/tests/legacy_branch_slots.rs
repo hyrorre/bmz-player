@@ -267,3 +267,81 @@ fn o6_c2c_a_replay_with_a_position_plays_the_same_for_both() {
     let (main, opponent) = c2_counts(&c2_player(true));
     assert_eq!(opponent, main);
 }
+
+/// The X14 chart (branch evaluated at 1000.5 ms; KEY1 pressed at 1000.2, KEY2 at 1000.7), recorded
+/// as a replay player with or without the evaluation's position.
+fn x14_player(with_position: bool) -> crate::replay::ReplayPlayer {
+    let mut played = super::legacy_progression::play(
+        super::legacy_progression::imported_k7(&super::legacy_progression::x14_body()),
+        super::legacy_progression::x14_input(),
+    );
+    super::legacy::advance_at(&mut played, &mut TestAudio::default(), 1_100_000);
+    let mut evaluations = played.conditional.evaluations.clone();
+    if !with_position {
+        for evaluation in &mut evaluations {
+            evaluation.score_position = None;
+        }
+    }
+    super::legacy_progression::replay_with_branches(
+        played.replay_recorder.events.clone(),
+        evaluations,
+        played.conditional.decisions.clone(),
+    )
+}
+
+/// The judgement counts of a main session and of a G-BATTLE opponent playing
+/// `player` on the X14 chart, each in every update mode (which must agree).
+fn x14_runs(player: &crate::replay::ReplayPlayer) -> ([u32; 6], [u32; 6]) {
+    let chart = super::legacy_progression::imported_k7(&super::legacy_progression::x14_body());
+    let modes: [Vec<i64>; 3] = [
+        vec![1_100_000],
+        (0..1_100_000).step_by(16_667).chain([1_100_000]).collect(),
+        (0..1_100_000).step_by(400).chain([1_100_000]).collect(),
+    ];
+    let (mut main_out, mut opponent_out) = (None, None);
+    for updates in modes {
+        let mut main = super::legacy_progression::replay_session(chart.clone(), player.clone());
+        let mut audio = TestAudio::default();
+        for &now in &updates {
+            super::legacy::advance_at(&mut main, &mut audio, now);
+        }
+        let mut host = legacy_battle_host_with(
+            chart.clone(),
+            Some(player.events.clone()),
+            GaugeState::new(GaugeType::Normal, 160.0, 2),
+        );
+        let rival = host.opponent.independent.as_mut().expect("opponent");
+        rival.replay_player = Some(player.clone());
+        rival.conditional = super::super::conditional::ConditionalRuntime::from_player(
+            rival.replay_player.as_ref(),
+        );
+        let mut audio = TestAudio::default();
+        for &now in &updates {
+            super::legacy::advance_at(&mut host, &mut audio, now);
+        }
+        let rival = host.opponent.independent.as_ref().expect("opponent");
+        let (main_now, opponent_now) = (judge_counts(&main), judge_counts_of(&rival.score));
+        assert_eq!(*main_out.get_or_insert(main_now), main_now, "main {}", updates.len());
+        assert_eq!(
+            *opponent_out.get_or_insert(opponent_now),
+            opponent_now,
+            "opponent {} (position recorded: {})",
+            updates.len(),
+            player.kaleid.as_ref().unwrap().evaluations.iter().all(|e| e.score_position.is_some())
+        );
+    }
+    (main_out.unwrap(), opponent_out.unwrap())
+}
+
+/// A press before the evaluation in the evaluation's own millisecond (KEY1 at 1000.2 ms, B =
+/// 1000.5 ms) is judged on the old chart by a replay without a recorded position, as with one:
+/// both the main session and the G-BATTLE opponent give the same judgements.
+#[test]
+fn o6_x14_a_replay_without_a_position_keeps_the_press_before_the_evaluation() {
+    let (main, opponent) = x14_runs(&x14_player(true));
+    assert_eq!(main, [2, 0, 0, 0, 0, 0], "main with position");
+    assert_eq!(opponent, main, "opponent with position");
+    let (main_none, opponent_none) = x14_runs(&x14_player(false));
+    assert_eq!(main_none, main, "main without position");
+    assert_eq!(opponent_none, main, "opponent without position");
+}

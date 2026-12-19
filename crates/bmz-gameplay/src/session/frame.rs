@@ -898,6 +898,17 @@ fn score_battle_opponent_through(
     let opponent = session.opponent.independent.as_ref().unwrap();
     let mut ticks =
         opponent.replay_player.as_ref().map(|p| p.scoring_times_through(step.until, cutoff));
+    // An LR2 replay without a recorded position (`input_limit` is `usize::MAX`) delivers its edges
+    // of the evaluation's millisecond only up to the evaluation, which the final call below
+    // reaches. A tick at that millisecond would poll it first, with the edges before the
+    // evaluation still undelivered, and they would never be polled. The ticks before it leave the
+    // polling through the branch to the final call, as the main session's single call does.
+    let hold_back = opponent.conditional.legacy_poll_through
+        && opponent.replay_player.is_some()
+        && step.input_limit == usize::MAX;
+    if hold_back {
+        session.opponent.independent.as_mut().unwrap().conditional.legacy_poll_through = false;
+    }
     while !session.play_end_reached() && !session.apply_play_end_request(false) {
         let time = match &mut ticks {
             Some(ticks) => ticks.next(),
@@ -919,6 +930,9 @@ fn score_battle_opponent_through(
         if opponent_hold_failed(rival) {
             return;
         }
+    }
+    if hold_back {
+        session.opponent.independent.as_mut().unwrap().conditional.legacy_poll_through = true;
     }
     // Conditional charts also finish the exact (possibly fractional) interval, like
     // the primary judge. Two inputs on this boundary can straddle the chart change.
