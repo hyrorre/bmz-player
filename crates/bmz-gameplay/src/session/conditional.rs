@@ -516,12 +516,11 @@ fn scored_heads(chart: &PlayableChart) -> i64 {
 
 /// One lane of a chart in OpenLR2's order, which is not sorted by time (a note less than a
 /// millisecond after another can come first), after a branch: the notes of the replacing chart
-/// that stay, in its order, and the protected notes of the replaced one. A protected note the
-/// replacing chart has takes its place there (with the content of the replaced chart; the
-/// protected notes keep their relative order from it), unless the branch moved it behind a note
-/// that is a millisecond or more later than it (a BPM change or a STOP); that one, and one the
-/// replacing chart has not, go before the first note that is later than it, after the one
-/// placed before them.
+/// that stay, in its order, and the protected notes of the replaced one, in the order they had
+/// there, merged in one pass. A note a millisecond or more earlier than the other comes first
+/// (a BPM change or a STOP of the branch moves notes). Inside a millisecond a protected note the
+/// replacing chart has keeps its place among the notes that stay, and one it has not goes before
+/// the first note that is later than it.
 fn ordered_lane(
     old: &[NoteEvent],
     new: Vec<NoteEvent>,
@@ -531,44 +530,46 @@ fn ordered_lane(
     removed: &std::collections::HashSet<NoteId>,
     early_heads: &std::collections::HashSet<(Lane, TimeUs)>,
 ) -> Vec<NoteEvent> {
+    const MS: i64 = 1000;
     let old_protected: Vec<&NoteEvent> = old.iter().filter(|n| protected.contains(&n.id)).collect();
     let old_ids: std::collections::HashSet<NoteId> = old_protected.iter().map(|n| n.id).collect();
-    let new_ids: std::collections::HashSet<NoteId> = new.iter().map(|n| n.id).collect();
-    let mut placed: std::collections::VecDeque<&NoteEvent> =
-        old_protected.iter().copied().filter(|n| new_ids.contains(&n.id)).collect();
-    let mut moved = std::collections::HashSet::new();
-    let mut result = Vec::with_capacity(new.len());
+    // The notes that stay, and for each protected note the replacing chart has, how many of them
+    // come before its place.
+    let mut anchors = std::collections::HashMap::new();
+    let mut staying = Vec::with_capacity(new.len());
     for note in new {
         if old_ids.contains(&note.id) {
-            let Some(kept) = placed.pop_front() else { continue };
-            let behind_later = result.iter().any(|n: &NoteEvent| {
-                !protected.contains(&n.id) && n.time.0 >= kept.time.0.saturating_add(1000)
-            });
-            if behind_later {
-                moved.insert(kept.id);
-            } else {
-                result.push(kept.clone());
-            }
+            anchors.insert(note.id, staying.len());
         } else if !protected.contains(&note.id)
             && !removed.contains(&note.id)
             && note.time >= at
             && !(note.kind.is_scored_head() && early_heads.contains(&(lane, note.time)))
         {
-            result.push(note);
+            staying.push(note);
         }
     }
-    // They keep the relative order of the replaced chart: each goes after the one before it.
-    let mut from = 0;
-    for note in
-        old_protected.into_iter().filter(|n| !new_ids.contains(&n.id) || moved.contains(&n.id))
-    {
-        let index = result[from..]
-            .iter()
-            .position(|n| n.time > note.time)
-            .map_or(result.len(), |i| from + i);
-        result.insert(index, note.clone());
-        from = index + 1;
+    let mut result = Vec::with_capacity(staying.len() + old_protected.len());
+    let mut staying = staying.into_iter().enumerate().peekable();
+    for kept in old_protected {
+        while let Some((index, note)) = staying.peek() {
+            let first = if note.time.0 + MS <= kept.time.0 {
+                true
+            } else if kept.time.0 + MS <= note.time.0 {
+                false
+            } else {
+                match anchors.get(&kept.id) {
+                    Some(&anchor) => *index < anchor,
+                    None => note.time <= kept.time,
+                }
+            };
+            if !first {
+                break;
+            }
+            result.extend(staying.next().map(|(_, note)| note));
+        }
+        result.push(kept.clone());
     }
+    result.extend(staying.map(|(_, note)| note));
     result
 }
 

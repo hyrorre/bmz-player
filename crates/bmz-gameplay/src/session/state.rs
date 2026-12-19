@@ -851,8 +851,10 @@ impl AutoKeysoundScheduler {
             let done: std::collections::HashSet<NoteId> = walked.iter().map(|n| n.id).collect();
             let new_notes = new.notes_for_lane(lane);
             let cursor = new_notes.iter().take_while(|n| done.contains(&n.id)).count();
+            let remaining: std::collections::HashSet<NoteId> =
+                new_notes[cursor..].iter().map(|n| n.id).collect();
             for note in walked {
-                if new_notes[cursor..].iter().any(|n| n.id == note.id) {
+                if remaining.contains(&note.id) {
                     self.skip.extend(note.sounds().map(|sound| (note.id, sound)));
                 }
             }

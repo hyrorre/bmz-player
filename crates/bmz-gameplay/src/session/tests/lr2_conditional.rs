@@ -1486,3 +1486,93 @@ fn g16b_protected_notes_the_branch_removes_keep_their_relative_order() {
     );
     assert_eq!(after, initial);
 }
+
+/// A scratch edge of `kind` at `time` µs in `direction`.
+fn scratch_edge(kind: InputKind, time: i64, direction: ScratchDirection) -> InputEvent {
+    InputEvent { scratch_direction: Some(direction), ..press_on(Lane::Scratch, kind, time) }
+}
+
+/// The chart of G17: a FREE ZONE (1000 to 3000 ms) on the scratch lane with a common tap at 2900
+/// ms (`common`, or the same line in DEFAULT), and a branch at 1800 ms with a BPM change (240 from
+/// 2000 ms) that adds a tap at 2600 ms.
+fn g17_body(common: bool) -> String {
+    let tap = "#00116:0000000000000000000100000000000000000000\n";
+    format!(
+        "#000SG:0001\n#001SG:0001\n{}#CONDITIONAL 0.9\n#WHEN SCORE>=0\n#00103:F0\n\
+         #00116:0000000200\n#DEFAULT\n{}#ENDCONDITIONAL\n#00411:01\n",
+        if common { tap } else { "" },
+        if common { "" } else { tap },
+    )
+}
+
+/// G17: a branch's BPM rise moves an added tap (2600 ms) before a protected tap of the common part
+/// (2900 ms) that follows it in the new chart: the stored order is the time order, and a play by
+/// hand judges both taps (no miss), whether the tap is in the common part or in DEFAULT.
+#[test]
+fn g17_an_added_tap_moved_before_a_protected_tap_by_the_branch_keeps_the_time_order() {
+    let mut orders = Vec::new();
+    for common in [true, false] {
+        let body = g17_body(common);
+        let chart = lr2_chart(&body);
+        assert_eq!(chart.metadata.conditional_evaluation_times[0].0, 1_800_000, "{common}");
+        let total = chart.total_notes;
+        let input = vec![
+            scratch_edge(InputKind::Press, 2_600_000, ScratchDirection::Up),
+            scratch_edge(InputKind::Release, 2_650_000, ScratchDirection::Up),
+            scratch_edge(InputKind::Press, 2_900_000, ScratchDirection::Down),
+            scratch_edge(InputKind::Release, 2_950_000, ScratchDirection::Down),
+        ];
+        let updates: Vec<i64> = (0..4_500_000).step_by(1000).collect();
+        let (_, session) = frames(normal_session(chart, total, input), &updates);
+        let lane = scratch_lane(&session.chart);
+        let times: Vec<i64> = lane.iter().map(|n| n.1).collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "{common}: {lane:?}");
+        assert_eq!(times.len(), 3, "{common}: {lane:?}");
+        assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "{common}");
+        assert_eq!(session.score.ex_score(), 4, "{common}");
+        orders.push(lane);
+    }
+    assert_eq!(orders[0], orders[1]);
+}
+
+/// The scratch lane and the scratch keysounds AUTO scheduled for the chart of `body`, played
+/// through the branch with 1 ms updates.
+fn scratch_and_sounds(body: &str) -> (Vec<(NoteKind, i64)>, Vec<u32>) {
+    let chart = lr2_chart(body);
+    let sounds: std::collections::HashSet<u32> = chart.lane_notes[Lane::Scratch.index()]
+        .iter()
+        .filter_map(|n| n.sound.map(|s| s.0))
+        .collect();
+    let total = chart.total_notes;
+    let mut session = auto_session(chart, total);
+    let mut audio = TestAudio::default();
+    for now in (0..4_500_000).step_by(1000) {
+        advance_at(&mut session, &mut audio, now);
+    }
+    let scheduled = audio.scheduled.iter().map(|s| s.sound_id.0).filter(|s| sounds.contains(s));
+    (scratch_lane(&session.chart), scheduled.collect())
+}
+
+/// G18: of two protected taps stored a fraction of a millisecond reversed (2002.25, then 2001.5
+/// ms), one in the common part (kept in the new chart) and one in DEFAULT (put back), the order of
+/// the stored lane and of AUTO's keysounds (two different sounds) is the order before the branch,
+/// whichever of the two is in the common part.
+#[test]
+fn g18_protected_notes_the_new_chart_has_and_has_not_keep_one_relative_order() {
+    let head = "#00418:01\n#00004:00\n#00102:0.001\n#00202:0.001\n#001SG:01\n#003SG:01\n\
+                #00316:01\n";
+    let (first, second) = ("#00116:00000002\n", "#00216:0001000000000000\n");
+    let block = |inside: &str| {
+        format!("#CONDITIONAL 1.2\n#WHEN SCORE>=0\n#00512:03\n#DEFAULT\n{inside}#ENDCONDITIONAL\n")
+    };
+    let all_default = format!("{head}{}", block(&format!("{first}{second}")));
+    let (expected_lane, expected_sounds) = scratch_and_sounds(&all_default);
+    assert_eq!(expected_sounds.len(), 4, "{expected_sounds:?}");
+    assert_ne!(expected_sounds[0], expected_sounds[1]);
+    for (common, inside) in [(first, second), (second, first)] {
+        let body = format!("{head}{common}{}", block(inside));
+        let (lane, sounds) = scratch_and_sounds(&body);
+        assert_eq!(lane, expected_lane, "{common}");
+        assert_eq!(sounds, expected_sounds, "{common}");
+    }
+}

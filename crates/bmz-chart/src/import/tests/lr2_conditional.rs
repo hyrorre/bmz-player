@@ -560,3 +560,40 @@ fn u6_evaluation_cost_on_a_dense_chart() {
     });
     println!("u6: {notes} notes, materialize with OpenLR2 {with:?}, without {without:?}");
 }
+
+/// A18: a branch holds only channel rows, so the `#RANK` of a dynamic chart is the one of its common
+/// part: the chart of each choice has the rank (and the LR2 rank, and the rank the replays of
+/// revision 7 and older use) of the chart written statically with it, and a DEFEXRANK of the file
+/// does not count. Before the re-read the chart of the song list has no LR2 rank
+/// (`uses_lr2_headers` is false); after it, it has.
+#[test]
+fn a18_the_rank_of_a_dynamic_chart_is_the_rank_of_the_static_chart() {
+    use crate::import::openlr2::uses_lr2_headers;
+
+    let text = format!(
+        "{HEAD}#RANK 1\n#DEFEXRANK 150\n#00111:01\n#CONDITIONAL 1\n#WHEN SCORE>=1\n\
+         #00211:01\n#ELSEWHEN SCORE>=2\n#00311:01\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n"
+    );
+    let path = Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(1);
+    let imported =
+        import_chart_bytes_with_assets(path, text.as_bytes(), source, AssetLookup::Declared)
+            .unwrap()
+            .chart;
+    assert!(imported.metadata.conditional.is_some());
+    assert!(!uses_lr2_headers(&imported));
+    let dynamic = read(&text);
+    assert!(uses_lr2_headers(&dynamic));
+    let program = dynamic.metadata.conditional.clone().expect("a dynamic chart");
+    let ranks = |chart: &PlayableChart| {
+        let m = &chart.metadata;
+        (m.lr2_rank, m.judge_rank, m.judge_rank_spec, m.legacy_judge_rank_spec)
+    };
+    for choices in [vec![Some(0)], vec![Some(1)], vec![None]] {
+        let branch = program.materialize(&choices).unwrap();
+        let fixed = read(&static_text(&text, &choices));
+        assert_eq!(ranks(&branch), ranks(&fixed), "choices {choices:?}");
+        assert_eq!(branch.metadata.lr2_rank, Some(1), "choices {choices:?}");
+    }
+    assert_eq!(ranks(&dynamic), ranks(&read(&static_text(&text, &[None]))));
+}
