@@ -388,6 +388,17 @@ fn build_obs_command_editor(
                     }
                     _ => {}
                 }
+                if rule.has_unsupported_key_mode() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            tr!(text, "settings-obs-unsupported-key-mode"),
+                        );
+                        if ui.button(tr!(text, "settings-obs-clear-key-mode")).clicked() {
+                            rule.key_mode = None;
+                        }
+                    });
+                }
                 if !rule.action.is_valid() {
                     ui.colored_label(
                         egui::Color32::YELLOW,
@@ -445,6 +456,50 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_key_mode_warns_until_explicitly_cleared() {
+        let mut config: crate::config::app_config::ObsConfig = toml::from_str(
+            "[[rules]]\ntrigger = 'RESULT_START'\nkey_mode = '7K'\naction = 'StopRecord'",
+        )
+        .unwrap();
+        let before = config.clone();
+        let text = Localizer::new(AppLocale::En);
+        let ctx = egui::Context::default();
+        let mut picker = ObsScenePickerState::default();
+        let mut frame = |config: &mut crate::config::app_config::ObsConfig, events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                build_obs_command_editor(ui, config, &mut picker, text);
+            })
+        };
+        let output = frame(&mut config, vec![]);
+        let label = |key: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(s) if s.galley.job.text == text.text(key) => Some(s.pos),
+                _ => None,
+            })
+        };
+        assert_eq!(config, before);
+        assert!(label("settings-obs-unsupported-key-mode").is_some());
+        let pos = label("settings-obs-clear-key-mode").unwrap() + egui::vec2(2., 2.);
+        for pressed in [true, false] {
+            frame(
+                &mut config,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let mut expected = before;
+        expected.rules.as_mut().unwrap()[0].key_mode = None;
+        assert_eq!(config, expected);
+    }
+
+    #[test]
     fn clear_commands_waits_for_confirmation() {
         let mut config = crate::config::app_config::ObsConfig {
             rules: Some(vec![ObsRule {
@@ -476,6 +531,8 @@ mod tests {
             }
             for key in [
                 "settings-obs-all-key-modes",
+                "settings-obs-unsupported-key-mode",
+                "settings-obs-clear-key-mode",
                 "settings-obs-clear-commands-confirm-title",
                 "settings-obs-clear-commands-confirm-body",
             ] {

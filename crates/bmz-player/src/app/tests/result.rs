@@ -2003,6 +2003,8 @@ fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
             kind: BgaEventKind::Base,
         });
     });
+    // The seek source was captured before the test added the BGA event.
+    started.running.seek_chart = Arc::clone(&started.running.session.chart);
     started.running.render_snapshot_cache =
         crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(
             &started.running.session.chart,
@@ -2028,11 +2030,15 @@ fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
     let natural_end =
         || result_play_ending(Instant::now(), false, false, PlayEndingCompletion::ViewerWait);
 
+    app.integrations.applied_obs_config.rules = Some(vec![]);
+    app.notify_obs_scene(AppSceneKind::Play);
     assert!(app.route_viewer_mouse_wheel(wheel_back));
     assert_eq!(generation(&app), initial_generation);
     app.play.play_ending = Some(natural_end());
     app.advance_play_ending();
     assert!(!app.viewer_waiting);
+    assert_eq!(app.integrations.last_obs_event_key, None);
+    app.notify_obs_scene(AppSceneKind::Play);
     assert!(app.play.play_ending.is_none());
     let seek_generation = generation(&app);
     assert_ne!(seek_generation, initial_generation);
@@ -2054,6 +2060,7 @@ fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
     assert!(app.route_viewer_mouse_wheel(wheel_back));
     assert!(app.apply_pending_viewer_seek(true));
     let seek_generation = generation(&app);
+    assert_eq!(app.integrations.last_obs_event_key, Some(crate::obs::ObsEventKey::Play));
     let seek_time = app.play.last_play_snapshot.as_ref().unwrap().time;
     assert!(app.play.last_play_snapshot.as_ref().unwrap().bga_base.is_none());
     let displayed = crate::screens::play_snapshot::display_bga_frame(late_bga, 32, 16);
@@ -2076,6 +2083,18 @@ fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
     app.apply_pending_viewer_seek(true);
     assert_eq!(generation(&app), seek_generation);
     assert_eq!(app.play.play_ending.as_ref().unwrap().completion, PlayEndingCompletion::ViewerExit);
+
+    // An external stop interrupts the exit fade before its normal end notification.
+    crate::app::integrations::clear_obs_notice_log();
+    app.run_viewer_command(crate::viewer_ipc::ViewerCommand::Stop);
+    app.run_viewer_command(crate::viewer_ipc::ViewerCommand::Stop);
+    assert_eq!(crate::app::integrations::obs_notice_log(), ["play_ended"]);
+    assert!(app.viewer_waiting);
+    assert!(app.play.play_ending.is_none());
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(app.apply_pending_viewer_seek(true));
+    assert!(!app.viewer_waiting);
+    assert_eq!(app.integrations.last_obs_event_key, None);
 }
 
 #[cfg(target_os = "windows")]

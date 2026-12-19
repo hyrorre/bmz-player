@@ -353,6 +353,7 @@ pub(super) struct IntegrationRuntimeState {
     pub(super) discord_presence: Option<DiscordPresenceHandle>,
     pub(super) discord_presence_config: Option<DiscordPresenceConfig>,
     pub(super) last_obs_event_key: Option<crate::obs::ObsEventKey>,
+    pub(super) last_obs_viewer_play: Option<(PathBuf, KeyMode)>,
 }
 
 pub(super) struct SmokeRuntime {

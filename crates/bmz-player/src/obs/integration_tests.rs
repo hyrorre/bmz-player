@@ -247,6 +247,42 @@ async fn play_rules_keep_order_and_pair_each_end_with_its_start_mode() -> Result
 }
 
 #[tokio::test]
+async fn viewer_replacement_runs_old_end_before_new_start_in_one_transition() -> Result<()> {
+    let state = ObsConnectionState::new(config(vec![
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K7),
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K14),
+        ObsRule {
+            trigger: ObsTrigger::PlayEnd,
+            key_mode: Some(KeyMode::K7),
+            action: ObsRuleAction::HideSource {
+                scene_name: "Play".into(),
+                source_name: "Key overlay".into(),
+            },
+        },
+        mode_scene(ObsTrigger::PlayEnd, KeyMode::K14),
+        scene_rule(ObsTrigger::ResultStart),
+    ]));
+    let (tx, worker, mut server) = start(state, VecDeque::new(), false).await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K7)))?;
+    expect_named_scene(&mut server, "7K").await?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    // The completed preload repeats Play while the old overlay lookup is pending.
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K14)))?;
+    expect_hide_play_overlay(&mut server).await?;
+    expect_named_scene(&mut server, "14K").await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
+    expect_named_scene(&mut server, "14K").await?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K7))?;
+    expect_named_scene(&mut server, "7K").await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
+    expect_hide_play_overlay(&mut server).await?;
+    expect_scene(&mut server, ObsTrigger::ResultStart).await?;
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn worker_emits_main_and_screen_lifecycle_in_order_without_duplicate_play_end() -> Result<()>
 {
     let state =
@@ -321,6 +357,7 @@ async fn reconnect_syncs_only_current_visual_rules_without_replaying_startup_or_
 #[derive(Clone, Copy)]
 enum ReconnectPlay {
     NewPlay,
+    ViewerReplacement,
     SameEndedPlay,
     EndedOffline,
     DeferredRetry,
@@ -401,7 +438,7 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
             let stop = request(&mut server).await?;
             assert_eq!(stop["d"]["requestType"], "StopRecord");
         }
-        ReconnectPlay::EndedOffline => {}
+        ReconnectPlay::EndedOffline | ReconnectPlay::ViewerReplacement => {}
         _ => {
             obs.play_ended();
             expect_hide_play_overlay(&mut server).await?;
@@ -418,16 +455,24 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
             }
             obs.scene_with_mode(ObsEventKey::Play, Some(KeyMode::K14));
         }
+        ReconnectPlay::ViewerReplacement => obs.replace_play(KeyMode::K14),
         ReconnectPlay::EndedOffline => obs.play_ended(),
         ReconnectPlay::OfflineRetry => obs.retry_play(),
         ReconnectPlay::SameEndedPlay | ReconnectPlay::DeferredRetry => {}
     }
     let mut server = accept_mock(&listener, matches!(case, ReconnectPlay::EndedOffline)).await?;
-    let expected = if matches!(case, ReconnectPlay::NewPlay) { "14K" } else { "7K" };
+    let expected = if matches!(case, ReconnectPlay::NewPlay | ReconnectPlay::ViewerReplacement) {
+        "14K"
+    } else {
+        "7K"
+    };
     expect_named_scene(&mut server, expected).await?;
     if matches!(
         case,
-        ReconnectPlay::NewPlay | ReconnectPlay::DeferredRetry | ReconnectPlay::OfflineRetry
+        ReconnectPlay::NewPlay
+            | ReconnectPlay::ViewerReplacement
+            | ReconnectPlay::DeferredRetry
+            | ReconnectPlay::OfflineRetry
     ) {
         obs.play_ended();
         expect_hide_play_overlay(&mut server).await?;
@@ -444,6 +489,11 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
     assert!(close.is_close());
     tokio::time::timeout(Duration::from_secs(4), &mut obs.task).await??;
     Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_syncs_only_the_replacement_viewer_chart() -> Result<()> {
+    reconnect_play(ReconnectPlay::ViewerReplacement).await
 }
 
 #[tokio::test]
@@ -602,6 +652,26 @@ async fn transition_during_retry_stop_cancels_delayed_recording_restart() -> Res
     tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
     expect_scene(&mut server, ObsTrigger::ResultStart).await?;
     assert!(tokio::time::timeout(Duration::from_millis(600), server.next()).await.is_err());
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewer_replacement_flushes_old_stop_even_without_matching_start_rules() -> Result<()> {
+    let mut cfg = config(vec![ObsRule {
+        trigger: ObsTrigger::PlayEnd,
+        key_mode: Some(KeyMode::K7),
+        action: ObsRuleAction::StopRecord,
+    }]);
+    cfg.record_stop_wait_ms = 10_000;
+    let mut state = ObsConnectionState::new(cfg);
+    state.main_started = true;
+    state.lifecycle.transition(ObsEventKey::Play, Some(KeyMode::K7));
+    let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    // The mock times out after four seconds, well before the configured delay.
+    expect_record_request(&mut server, "StopRecord").await?;
     tx.send(ObsCommand::Close)?;
     worker.await??;
     Ok(())

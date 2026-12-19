@@ -50,6 +50,9 @@ impl ObsConnectionState {
             ObsCommand::ApplyEvent(key, key_mode) => {
                 self.lifecycle.transition(key, key_mode);
             }
+            ObsCommand::ReplacePlay(mode) => {
+                self.lifecycle.replace_play(Some(mode));
+            }
             ObsCommand::RetryPlay => {
                 self.lifecycle.retry();
             }

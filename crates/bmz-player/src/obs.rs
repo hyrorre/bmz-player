@@ -169,6 +169,10 @@ impl ObsController {
         self.scene(ObsEventKey::PlayEnded);
     }
 
+    pub(crate) fn replace_play(&self, mode: KeyMode) {
+        let _ = self.tx.send(ObsCommand::ReplacePlay(mode));
+    }
+
     pub fn retry_play(&self) {
         let _ = self.tx.send(ObsCommand::RetryPlay);
     }
@@ -202,6 +206,7 @@ impl Drop for ObsController {
 #[derive(Debug)]
 enum ObsCommand {
     ApplyEvent(ObsEventKey, Option<KeyMode>),
+    ReplacePlay(KeyMode),
     RetryScene { key: ObsEventKey, retry_count: u8, generation: u64 },
     RetryPlay,
     RetryPlayStart { generation: u64 },

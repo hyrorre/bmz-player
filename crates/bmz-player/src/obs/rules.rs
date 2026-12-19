@@ -10,6 +10,7 @@ mod tests;
 
 struct QueuedRule {
     action: ObsRuleAction,
+    allow_stop_wait: bool,
     generation: Option<u64>,
     retry_count: u8,
     ready_at: TokioInstant,
@@ -66,6 +67,15 @@ impl RuleQueue {
         }
     }
 
+    fn begin_transition(&mut self, state: &mut ObsConnectionState) {
+        self.advance();
+        self.retry = None;
+        state.restart_recording = false;
+        if state.pending_stop_deadline.is_some() {
+            state.pending_stop_deadline = Some(TokioInstant::now());
+        }
+    }
+
     fn advance(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.queue.retain(|rule| !rule.action.is_visual() || rule.generation.is_none());
@@ -84,9 +94,14 @@ impl RuleQueue {
         visual_only: bool,
     ) {
         for trigger in events {
+            // A later event flushes a queued stop even when none of its own
+            // rules match (e.g. a viewer switch from a recorded 7K to 14K).
+            if let Some(last) = self.queue.back_mut() {
+                last.allow_stop_wait = false;
+            }
             for rule in config.rules.iter().flatten().take(512).filter(|r| r.trigger == *trigger) {
-                if rule.key_mode.is_some()
-                    && (!trigger.supports_key_mode() || rule.key_mode != play_key_mode)
+                if rule.has_unsupported_key_mode()
+                    || rule.key_mode.is_some_and(|mode| Some(mode) != play_key_mode)
                 {
                     continue;
                 }
@@ -99,6 +114,7 @@ impl RuleQueue {
                 }
                 self.queue.push_back(QueuedRule {
                     action: rule.action.clone(),
+                    allow_stop_wait: true,
                     generation: (!matches!(trigger, ObsTrigger::MainStart | ObsTrigger::MainEnd))
                         .then_some(self.generation),
                     retry_count: 0,
@@ -155,6 +171,7 @@ impl RuleQueue {
                 self.retry = Some(RetryRecording::Starting);
                 let rule = QueuedRule {
                     action: ObsRuleAction::StartRecord,
+                    allow_stop_wait: false,
                     generation: Some(self.generation),
                     retry_count: 0,
                     ready_at: TokioInstant::now(),
@@ -173,6 +190,7 @@ impl RuleQueue {
                 state.pending_stop_deadline = None;
                 let rule = QueuedRule {
                     action: ObsRuleAction::StopRecord,
+                    allow_stop_wait: false,
                     generation: None,
                     retry_count: 0,
                     ready_at: TokioInstant::now(),
@@ -193,6 +211,7 @@ impl RuleQueue {
                     state.restart_recording = true;
                     let rule = QueuedRule {
                         action: ObsRuleAction::StopRecord,
+                        allow_stop_wait: false,
                         generation: Some(self.generation),
                         retry_count: 0,
                         ready_at: TokioInstant::now(),
@@ -229,7 +248,7 @@ impl RuleQueue {
                     // A later screen event already arrived (e.g. while the initial
                     // GetRecordStatus held the queue), so the stop wait is over.
                     let superseded = rule.generation.is_some_and(|g| g != self.generation);
-                    let delay = if self.shutdown.is_some() || superseded {
+                    let delay = if self.shutdown.is_some() || superseded || !rule.allow_stop_wait {
                         0
                     } else {
                         state.config.record_stop_wait_ms.min(10_000)
@@ -450,11 +469,19 @@ pub(super) async fn run_rules_connected(
                             && (queue.retry.is_some() || deferred_retry.is_some());
                         if !events.is_empty() || ended_deferred_retry {
                             deferred_retry = None;
-                            queue.advance(); queue.retry = None; state.restart_recording = false;
-                            if state.pending_stop_deadline.is_some() {
-                                state.pending_stop_deadline = Some(TokioInstant::now());
-                            }
+                            queue.begin_transition(state);
                             queue.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
+                        }
+                    }
+                    Some(ObsCommand::ReplacePlay(mode)) => {
+                        deferred_retry = None;
+                        queue.begin_transition(state);
+                        // One generation keeps the old end's source lookup alive until
+                        // it completes, before applying the replacement's start rules.
+                        let previous_mode = state.lifecycle.play_key_mode;
+                        for event in state.lifecycle.replace_play(Some(mode)) {
+                            let key_mode = if event == ObsTrigger::PlayEnd { previous_mode } else { Some(mode) };
+                            queue.enqueue(&state.config, &[event], key_mode, false);
                         }
                     }
                     Some(ObsCommand::RetryPlay) => {

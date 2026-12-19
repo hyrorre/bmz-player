@@ -53,8 +53,13 @@ impl ObsLifecycle {
     }
 
     pub(super) fn retry(&mut self) -> Vec<ObsTrigger> {
+        self.replace_play(self.play_key_mode)
+    }
+
+    pub(super) fn replace_play(&mut self, mode: Option<KeyMode>) -> Vec<ObsTrigger> {
         let mut events = self.end_play();
         self.scene = Some(ObsEventKey::Play);
+        self.play_key_mode = mode;
         self.play_ended = false;
         self.play_start_deferred = false;
         events.push(ObsTrigger::PlayStart);

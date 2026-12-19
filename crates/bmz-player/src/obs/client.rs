@@ -428,6 +428,12 @@ pub(super) async fn handle_command(
             }
             state.apply_event(sink, key).await?;
         }
+        ObsCommand::ReplacePlay(mode) => {
+            if state.lifecycle.replace_play(Some(mode)).contains(&ObsTrigger::PlayEnd) {
+                state.apply_event(sink, ObsEventKey::PlayEnded).await?;
+            }
+            state.apply_event(sink, ObsEventKey::Play).await?;
+        }
         ObsCommand::RetryScene { key, retry_count, generation } => {
             state.retry_scene(sink, key, retry_count, generation).await?
         }

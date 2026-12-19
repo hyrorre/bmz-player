@@ -39,6 +39,20 @@ fn config(actions: Vec<ObsRuleAction>) -> ObsConfig {
 }
 
 #[test]
+fn unsupported_key_mode_skips_only_the_invalid_rule_even_if_the_previous_play_matches() {
+    let mut cfg = config(vec![ObsRuleAction::StopRecord, ObsRuleAction::StartRecord]);
+    let rules = cfg.rules.as_mut().unwrap();
+    for rule in rules.iter_mut() {
+        rule.trigger = ObsTrigger::ResultStart;
+    }
+    rules[0].key_mode = Some(KeyMode::K7);
+    let mut queue = RuleQueue::default();
+    queue.enqueue(&cfg, &[ObsTrigger::ResultStart], Some(KeyMode::K7), false);
+    assert_eq!(queue.queue.len(), 1);
+    assert_eq!(queue.queue[0].action, ObsRuleAction::StartRecord);
+}
+
+#[test]
 fn deferred_retry_filters_all_actions_by_the_original_mode() {
     let mut cfg = config(vec![
         ObsRuleAction::StartRecord,

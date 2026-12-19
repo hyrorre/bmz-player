@@ -358,6 +358,12 @@ pub struct ObsRule {
     pub action: ObsRuleAction,
 }
 
+impl ObsRule {
+    pub(crate) fn has_unsupported_key_mode(&self) -> bool {
+        self.key_mode.is_some() && !self.trigger.supports_key_mode()
+    }
+}
+
 // Keep OBS rules readable as "7K" without changing KeyMode's shared wire format.
 mod obs_key_mode {
     use super::*;
