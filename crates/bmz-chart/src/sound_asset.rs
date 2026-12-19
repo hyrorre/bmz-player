@@ -49,6 +49,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resource_case_archive_retries_only_distinct_audio_entries() {
+        let set = std::sync::Arc::new(bmz_song_resource::SongResourceSet::new(
+            "case-retry.zip",
+            "audio",
+            ["Song/A.WAV".into(), "Song/A.OGG".into()],
+        ));
+        bmz_song_resource::install(set.clone());
+        assert_eq!(
+            sound_asset_candidates(&set.path("song/a.WAV")),
+            [set.path("Song/A.WAV"), set.path("Song/A.OGG")]
+        );
+    }
+
+    #[test]
     fn candidates_follow_beatoraja_audio_order() {
         let temp = temp_dir("audio-order");
         let dir = temp.path().to_path_buf();

@@ -208,7 +208,8 @@ pub(crate) fn archive_asset_entry(
 }
 
 /// beatoraja's image order, then WebP as a BMZ extension.
-const CHART_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "gif", "bmp", "png", "tga", "webp"];
+pub(crate) const CHART_IMAGE_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "gif", "bmp", "png", "tga", "webp"];
 pub(crate) const PREVIEW_AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
 
 #[cfg(test)]
@@ -217,7 +218,13 @@ pub(crate) mod archive_tests;
 /// BMS ヘッダで指定された相対パスを曲フォルダ基準で解決する。
 /// 書庫内の譜面では、読み込み済みの書庫一覧から仮想パスを返す。
 pub fn resolve_chart_asset_path(folder_path: &str, relative: &str) -> Option<PathBuf> {
-    resolve_header_asset(Path::new(folder_path), relative, CHART_IMAGE_EXTENSIONS)
+    let folder = Path::new(folder_path);
+    resolve_header_asset(
+        &bmz_song_resource::FileResolver::for_chart(folder),
+        folder,
+        relative,
+        CHART_IMAGE_EXTENSIONS,
+    )
 }
 
 pub fn normalize_preview_file(chart_path: &Path, preview_file: &str) -> String {
@@ -270,10 +277,20 @@ pub fn resolve_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf
 }
 
 pub(crate) fn resolve_declared_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
-    resolve_header_asset(folder, preview_file, PREVIEW_AUDIO_EXTENSIONS)
+    resolve_header_asset(
+        &bmz_song_resource::FileResolver::for_chart(folder),
+        folder,
+        preview_file,
+        PREVIEW_AUDIO_EXTENSIONS,
+    )
 }
 
-fn resolve_header_asset(folder: &Path, relative: &str, extensions: &[&str]) -> Option<PathBuf> {
+pub(crate) fn resolve_header_asset(
+    resolver: &bmz_song_resource::FileResolver,
+    folder: &Path,
+    relative: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
     let relative = relative.trim();
     if relative.is_empty() {
         return None;
@@ -283,7 +300,6 @@ fn resolve_header_asset(folder: &Path, relative: &str, extensions: &[&str]) -> O
     } else {
         folder.join(relative.replace('\\', "/"))
     };
-    let resolver = bmz_song_resource::FileResolver::default();
     resolver.resolve(&base).or_else(|| {
         extensions.iter().find_map(|extension| resolver.resolve(&base.with_extension(extension)))
     })
@@ -355,6 +371,20 @@ mod tests {
                 asset_cache_key(dir.path().join("A").to_str().unwrap(), &format!("B|{file}"))
             );
             assert_eq!(resolve_cached_asset(&key, dir.path(), preview).unwrap(), Some(path));
+        }
+    }
+
+    #[test]
+    fn resource_case_archive_headers_cannot_resolve_host_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("pack.zip!/song");
+        let host = temp.path().join("Host.png");
+        fs::write(&host, []).unwrap();
+        for request in
+            [host.to_string_lossy().into_owned(), host.to_string_lossy().replace('/', "\\")]
+        {
+            assert!(resolve_chart_asset_path(folder.to_str().unwrap(), &request).is_none());
+            assert!(resolve_declared_preview_file(&folder, &request).is_none());
         }
     }
 

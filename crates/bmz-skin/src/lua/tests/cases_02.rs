@@ -505,6 +505,23 @@ fn infers_peaceful_play_gauge_value_builtins() {
 }
 
 #[test]
+fn resource_case_io_alias_stays_within_authorized_roots() {
+    let outer = unique_skin_test_dir("outer");
+    let root = outer.join("Theme");
+    fs::create_dir_all(root.join("Skin/pkg")).unwrap();
+    fs::write(root.join("Skin/pkg/local.txt"), "local").unwrap();
+    fs::write(root.join("local.txt"), "alias").unwrap();
+    fs::write(outer.join("secret.txt"), "outside").unwrap();
+    let context = SkinPathContext::for_directory(&root).unwrap();
+    for (request, expected) in [("Skin/pkg/local.txt", "local"), ("skin/pkg/local.txt", "alias")] {
+        let path = resolve_skin_io_path(&context, request).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    }
+    let package = outer.file_name().unwrap().to_string_lossy().to_ascii_uppercase();
+    assert!(resolve_skin_io_path(&context, &format!("skin/{package}/secret.txt")).is_err());
+}
+
+#[test]
 fn beatoraja_skin_alias_accepts_renamed_skin_root() {
     let root_dir = unique_skin_test_dir("renamed-root");
     let root = root_dir.join("mz-select");

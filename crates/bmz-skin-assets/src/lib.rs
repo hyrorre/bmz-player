@@ -35,15 +35,11 @@ pub fn wildcard_prefix_rank(definition: &str, asset: &str) -> Option<u8> {
     let (prefix, _) = definition.split_once('*')?;
     let (requested, _) = asset.split_once('*')?;
     if definition.contains('|') || asset.contains('|') {
-        if !definition.contains('|')
-            || !same_path_pattern(definition, asset.get(..definition.len())?)
-        {
-            return None;
-        }
-    } else if !prefix.eq_ignore_ascii_case(requested) {
-        return None;
+        let matched = asset.get(..definition.len())?;
+        return (definition.contains('|') && same_path_pattern(definition, matched))
+            .then_some(u8::from(definition != matched));
     }
-    Some(u8::from(prefix != requested))
+    prefix.eq_ignore_ascii_case(requested).then_some(u8::from(prefix != requested))
 }
 
 pub fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
@@ -79,7 +75,7 @@ impl SkinAsset {
     /// Validate the canonical backing file before reading any archive bytes.
     /// Physical files take precedence over entries in same-named archives.
     pub fn resolve_with(path: &Path, mut allowed: impl FnMut(&Path) -> bool) -> Result<Self> {
-        Self::resolve_using(path, |candidate| {
+        Self::resolve_using(path, None, |candidate| {
             let physical = case_insensitive_path(candidate, &mut allowed);
             if !physical.is_file() {
                 return Ok(None);
@@ -101,25 +97,24 @@ impl SkinAsset {
 
     /// The policy must approve each physical path before we probe an archive.
     fn resolve_in(path: &Path, policy: &SkinPathPolicy, fallback: bool) -> Result<Option<Self>> {
-        // With multiple roots, check exact physical overrides before probing DXAs.
-        if !fallback && zip_assets::split_path(path)?.is_none() {
-            return Ok(policy
-                .resolve_existing_components(path, false)?
-                .filter(|p| p.is_file())
-                .map(|backing| Self { logical: backing.clone(), backing, entry: None }));
-        }
-        let file = |candidate: &Path| {
+        let file = |candidate: &Path, correct_case: bool| {
             // DXA lookup can ascend past the root. Never probe such a sibling.
             if policy.lexical_candidate(candidate).is_err() {
                 return Ok(None);
             }
-            Ok(policy.resolve_existing_components(candidate, fallback)?.filter(|p| p.is_file()))
+            Ok(policy.resolve_existing_components(candidate, correct_case)?.filter(|p| p.is_file()))
         };
-        let Some(asset) = Self::resolve_using(path, file)? else { return Ok(None) };
+        let exact_pass = (!fallback).then_some(policy);
+        let Some(asset) = Self::resolve_using(path, exact_pass, |p| file(p, fallback))? else {
+            return Ok(None);
+        };
         // Consumers reopen the logical name, which may have different spelling
         // or a different parent after resolving the archive's own links.
         if matches!(asset.entry, Some(ArchiveEntry::Dxa(_))) && asset.logical != path {
-            let Some(reopened) = Self::resolve_using(&asset.logical, file)? else {
+            // Mirror the consumer's full lookup, including folded physical
+            // overrides at the link target, even on the first pass.
+            let Some(reopened) = Self::resolve_using(&asset.logical, None, |p| file(p, true))?
+            else {
                 return Ok(None);
             };
             if reopened.is_archived() && reopened.logical != asset.logical {
@@ -132,6 +127,7 @@ impl SkinAsset {
 
     fn resolve_using(
         path: &Path,
+        exact_pass: Option<&SkinPathPolicy>,
         mut file: impl FnMut(&Path) -> Result<Option<PathBuf>>,
     ) -> Result<Option<Self>> {
         let normalized = ordinary_windows_path(path);
@@ -147,13 +143,24 @@ impl SkinAsset {
         if let Some(backing) = file(path)? {
             return Ok(Some(Self { logical: backing.clone(), backing, entry: None }));
         }
-        for directory in path.ancestors().skip(1) {
-            let Some(name) = directory.file_name() else { continue };
-            let mut archive_name = name.to_os_string();
-            archive_name.push(".dxa");
-            let Some(backing) = file(&directory.with_file_name(archive_name))? else {
+        for (directory, archive) in dxa_candidates(path) {
+            let Some(backing) = file(&archive)? else {
                 continue;
             };
+            // Readers try a physical file, then the nearest DXA, with case
+            // correction. Check any overrides skipped by the exact pass
+            // before parsing an outer DXA or handing out its logical path.
+            if let Some(policy) = exact_pass {
+                let nearer = dxa_candidates(path).take_while(|(dir, _)| *dir != directory);
+                for candidate in std::iter::once(path.to_owned()).chain(nearer.map(|(_, p)| p)) {
+                    if policy
+                        .resolve_existing_components(&candidate, true)?
+                        .is_some_and(|p| p.is_file())
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
             let relative = path.strip_prefix(directory)?;
             let requested = entry_name(relative)?;
             let Some(entry) = archive_entry(dxa::find_entry(&backing, &requested))
@@ -161,6 +168,11 @@ impl SkinAsset {
             else {
                 return Ok(None);
             };
+            // The backing path was already matched component by component.
+            // An authorized link can change its canonical name.
+            if exact_pass.is_some() && entry.name != requested {
+                return Ok(None);
+            }
             let logical = backing.with_extension("").join(&entry.name);
             return Ok(Some(Self { logical, backing, entry: Some(ArchiveEntry::Dxa(entry)) }));
         }
@@ -228,6 +240,14 @@ pub fn read(path: &Path) -> Result<Vec<u8>> {
 
 pub fn is_file(path: &Path) -> bool {
     SkinAsset::resolve(path).is_ok()
+}
+
+fn dxa_candidates(path: &Path) -> impl Iterator<Item = (&Path, PathBuf)> {
+    path.ancestors().skip(1).filter_map(|directory| {
+        let mut name = directory.file_name()?.to_os_string();
+        name.push(".dxa");
+        Some((directory, directory.with_file_name(name)))
+    })
 }
 
 fn entry_name(path: &Path) -> Result<String> {

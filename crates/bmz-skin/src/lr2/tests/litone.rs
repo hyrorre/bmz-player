@@ -8,11 +8,15 @@ fn lr2_customfile_tags_preserve_extensions_and_child_paths() {
         ("parts/*|1P|.png", "parts/*|1P|.PNG", "parts/blue.png", "parts/blue.PNG"),
         ("parts/*|1P|", "parts/*|1P|/part.csv", "parts/blue", "parts/blue/part.csv"),
     ] {
-        assert_eq!(bmz_skin_assets::wildcard_prefix_rank(definition, asset), Some(0));
+        let rank = u8::from(!asset.starts_with(definition));
+        assert_eq!(bmz_skin_assets::wildcard_prefix_rank(definition, asset), Some(rank));
         assert_eq!(substitute_wildcard(asset, definition, selected), expected);
         assert_eq!(substitute_wildcard_default(asset, definition, "blue"), expected);
     }
     assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*|1P|", "parts/*|2P|/part.csv"), None);
+    let child = "parts/*a|1P|/part.csv";
+    assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*A|1P|", child), Some(1));
+    assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*a|1P|", child), Some(0));
     assert_eq!(
         bmz_skin_assets::wildcard_prefix_rank("parts/*|1P|.png", "PARTS/*|1P|.PNG"),
         Some(1)

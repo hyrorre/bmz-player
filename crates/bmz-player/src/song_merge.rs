@@ -328,12 +328,18 @@ impl Reference {
                 bmz_chart::sound_asset::sound_candidates_with(resolver, &root.join(rel)).next()
             }
             Resource::Bga => bmz_chart::bga_asset::resolve_bga_with(resolver, root, rel),
-            Resource::Image => crate::chart_asset::resolve_chart_asset_path(
-                &root.to_string_lossy(),
-                &rel.to_string_lossy(),
-            ),
-            Resource::Preview => {
-                crate::chart_asset::resolve_declared_preview_file(root, &rel.to_string_lossy())
+            Resource::Image | Resource::Preview => {
+                let extensions = if matches!(kind, Resource::Image) {
+                    crate::chart_asset::CHART_IMAGE_EXTENSIONS
+                } else {
+                    crate::chart_asset::PREVIEW_AUDIO_EXTENSIONS
+                };
+                crate::chart_asset::resolve_header_asset(
+                    resolver,
+                    root,
+                    &rel.to_string_lossy(),
+                    extensions,
+                )
             }
         }?;
         Some(path.strip_prefix(root).ok()?.to_owned())

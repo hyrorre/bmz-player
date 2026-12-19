@@ -38,22 +38,30 @@ impl FileResolver {
     }
 
     pub fn resolve(&self, path: &Path) -> Option<PathBuf> {
-        if let Some((source, source_id)) = &self.archive {
+        if self.archive.is_some() || path.as_os_str().as_encoded_bytes().contains(&b'!') {
             let (parsed, id) = crate::parse_path(path);
-            let (
-                crate::SongPath::Archive { container: expected, .. },
-                crate::SongPath::Archive { container, entry },
-            ) = (source, parsed)
-            else {
-                return None;
-            };
-            if expected != &container || *source_id != id {
-                return None;
+            match parsed {
+                crate::SongPath::File if self.archive.is_none() => {}
+                crate::SongPath::Archive { container, entry } => {
+                    if let Some((source, source_id)) = &self.archive
+                        && (!matches!(source, crate::SongPath::Archive { container: expected, .. }
+                            if expected == &container)
+                            || *source_id != id)
+                    {
+                        return None;
+                    }
+                    // The decoder keys its cache by path. Preserve the binding
+                    // while giving aliases of a single entry the same key.
+                    let set = crate::resolve(&container, id).ok()?;
+                    let name = set.entry_name(&entry)?;
+                    return Some(if id.is_some() {
+                        set.path(name)
+                    } else {
+                        PathBuf::from(format!("{}!/{name}", container.display()))
+                    });
+                }
+                _ => return None,
             }
-            return crate::resolve(&container, id).ok()?.contains(&entry).then(|| path.to_owned());
-        }
-        if let Some(exists) = crate::exists(path) {
-            return exists.then(|| path.to_owned());
         }
         if path.is_file() {
             return Some(path.to_owned());
@@ -83,9 +91,13 @@ impl FileResolver {
     }
 
     fn child(&self, parent: &Path, name: &OsStr, kind: fn(&Path) -> bool) -> Option<PathBuf> {
+        let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
         let cell = {
             let mut directories = self.directories.lock().unwrap_or_else(|e| e.into_inner());
-            directories.entry(parent.to_owned()).or_default().clone()
+            directories
+                .get(dir)
+                .cloned()
+                .unwrap_or_else(|| directories.entry(dir.to_owned()).or_default().clone())
         };
         // The map lock is released before I/O. Cache empty and unreadable
         // directories too, so missing fallback extensions cost no more listings.
@@ -93,7 +105,6 @@ impl FileResolver {
             #[cfg(test)]
             self.listings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut index = Directory::default();
-            let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     index.insert(entry.file_name());
@@ -108,6 +119,15 @@ impl FileResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_names_share_the_current_directory_index() {
+        let resolver = FileResolver::default();
+        for path in ["bmz-missing-a.wav", "./bmz-missing-b.wav"] {
+            assert!(resolver.resolve(Path::new(path)).is_none());
+        }
+        assert_eq!(resolver.listings.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn workers_list_one_directory_at_most_once_per_load() {

@@ -129,6 +129,10 @@ fn resource_case_local_skin_directory_beats_a_folded_alias() {
     fs::write(root.path().join("page.png"), b"alias").unwrap();
     let context = SkinPathContext::new(&theme.join("main.json"), [root.path().to_owned()]).unwrap();
     assert_eq!(fs::read(context.resolve_asset("Skin/page.png").unwrap()).unwrap(), b"local");
+    for path in ["Skin/", "Skin\\"] {
+        assert_eq!(context.resolve_directory(path).unwrap(), context.entry_dir().join("Skin"));
+    }
+    assert!(context.resolve_directory("skin/").is_err());
     assert_eq!(fs::read(context.resolve_file("skin/page.png").unwrap()).unwrap(), b"alias");
     assert_eq!(fs::read(context.resolve_file("SKIN/Theme/main.json").unwrap()).unwrap(), b"{}");
 }

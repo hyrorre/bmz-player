@@ -110,7 +110,13 @@ fn pinned_paths_keep_their_set_across_reloads_and_expire_without_fallback() {
     assert!(!old.owns_path(Path::new("C:/registry-generations/pack.zip!/song/a.wav")));
     let other = Arc::new(set("other.zip", &["song/a.wav"]));
     install(other.clone());
-    assert_eq!(resolver.resolve(&old_path), Some(old_path.clone()));
+    assert_eq!(resolver.resolve(&old_path), Some(old.path("song/a.wav")));
+    let decoder = FileResolver::default();
+    assert_eq!(decoder.resolve(&old.path("song/A.WAV")), Some(old.path("song/a.wav")));
+    assert_eq!(
+        decoder.resolve(Path::new("other.zip!/Song/A.wav")),
+        Some("other.zip!/song/a.wav".into())
+    );
     assert!(resolver.resolve(&new.path("song/a.wav")).is_none());
     assert!(resolver.resolve(&other.path("song/a.wav")).is_none());
     assert!(resolver.resolve(Path::new("other.zip!/song/a.wav")).is_none());

@@ -391,10 +391,11 @@ impl SkinPathContext {
         }
         let raw = if path.is_absolute() {
             vec![path.to_path_buf()]
-        } else if let Some(relative) = crate::strip_path_prefix(&requested, "skin/") {
-            if relative.is_empty() {
-                bail!("skin path alias is empty");
-            }
+        } else if requested == "skin/" {
+            bail!("skin path alias is empty");
+        } else if let Some(relative) =
+            crate::strip_path_prefix(&requested, "skin/").filter(|rest| !rest.is_empty())
+        {
             let mut paths = Vec::with_capacity(self.library_roots.len() + 1);
             // Only the literal "skin/" is reserved. A real relative "Skin/"
             // used to be addressable and must beat a case-corrected alias.

@@ -476,6 +476,8 @@ mod tests {
             let path = root.join(name.to_ascii_lowercase());
             let font = load_bitmap_font_with_context(&path, &context).unwrap();
             assert_eq!(font.pages[&0].image.width, 1);
+            assert_eq!(load_bitmap_font(&path).unwrap().pages[&0].path, font.pages[&0].path);
+            assert_eq!(bitmap_font_page_paths(&path).unwrap(), [font.pages[&0].path.clone()]);
             assert_eq!(
                 bitmap_font_page_paths_with_context(&path, &context).unwrap(),
                 [font.pages[&0].path.clone()]

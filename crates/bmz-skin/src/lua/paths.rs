@@ -108,25 +108,27 @@ pub(super) fn resolve_selected_skin_path_for_wildcard_child(
 ) -> Option<PathBuf> {
     let (requested_prefix, requested_suffix) =
         strip_beatoraja_asset_filter(requested).split_once('*')?;
-    let (configured, selected) = wildcard_definition(skin_files, requested)?;
-    let (prefix, suffix) = strip_beatoraja_asset_filter(configured).split_once('*')?;
-    let selected = selected.replace('\\', "/");
-    let wildcard = wildcard_from_selection(prefix, suffix, &selected)?;
-    path_context.resolve_path(&format!("{requested_prefix}{wildcard}{requested_suffix}")).ok()
+    wildcard_definitions(skin_files, requested).find_map(|(configured, selected)| {
+        if selected == RANDOM_FILE_SELECTION {
+            return None;
+        }
+        let (prefix, suffix) = strip_beatoraja_asset_filter(configured).split_once('*')?;
+        let selected = selected.replace('\\', "/");
+        let wildcard = wildcard_from_selection(prefix, suffix, &selected)?;
+        path_context.resolve_path(&format!("{requested_prefix}{wildcard}{requested_suffix}")).ok()
+    })
 }
 
-pub(super) fn wildcard_definition<'a>(
+// Try every matching selection in map order within each spelling rank.
+pub(super) fn wildcard_definitions<'a>(
     files: &'a BTreeMap<String, String>,
-    requested: &str,
-) -> Option<(&'a String, &'a String)> {
-    files
-        .iter()
-        .filter_map(|(pattern, value)| {
-            bmz_skin_assets::wildcard_prefix_rank(pattern, requested)
-                .map(|rank| (rank, pattern, value))
+    requested: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a String)> {
+    [0, 1].into_iter().flat_map(move |rank| {
+        files.iter().filter(move |(pattern, _)| {
+            bmz_skin_assets::wildcard_prefix_rank(pattern, requested) == Some(rank)
         })
-        .min_by_key(|(rank, ..)| *rank)
-        .map(|(_, pattern, value)| (pattern, value))
+    })
 }
 
 pub(super) fn resolve_selected_skin_path_for_pattern(
