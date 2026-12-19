@@ -1134,8 +1134,13 @@ fn g10_the_opponent_does_not_search_decided_branches_each_poll() {
 
 /// The chart of [`potion_body`] with a second, empty block evaluated at `second`.
 fn two_evaluation_potion_body(second: &str) -> String {
+    two_evaluation_potion_body_when(second, "SCORE>=0")
+}
+
+/// [`two_evaluation_potion_body`] with the second block's condition `when`.
+fn two_evaluation_potion_body_when(second: &str, when: &str) -> String {
     format!(
-        "{}\n{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n#CONDITIONAL {second}\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n{}",
+        "{}\n{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n#CONDITIONAL {second}\n#WHEN {when}\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n{}",
         line(0, "F1", &[(slot_of_ms(1500.8), "0A")]),
         line(0, "12", &[(slot_of_ms(1500.8), "01")]),
         line(1, "11", &[(0, "01")]),
@@ -1172,5 +1177,126 @@ fn g11_a_second_evaluation_neither_passes_the_potion_early_nor_drops_it() {
         assert_eq!(session.conditional.decisions.len(), 2, "{second}");
         let (value, expected) = (session.gauge.current().value, expected.gauge.current().value);
         assert!((value - expected).abs() < 1e-4, "{second}: {value} != {expected}");
+    }
+}
+
+/// G12: with key 1 held from 1000 ms to 1500.95 ms, an input of another lane between the two
+/// evaluations of the potion's millisecond (1500.6 and 1500.899 ms) does not pass key 1's potion
+/// (1500.8 ms) before the release: the gauge is the static chart's (60 %) whether key 2 is pressed
+/// before the first evaluation or between them, and the second block (`GAUGE>=65`) chooses
+/// DEFAULT in both. Played and replayed, updated at once and split.
+#[test]
+fn g12_an_input_between_two_evaluations_of_a_millisecond_does_not_pass_the_potion() {
+    for when in ["SCORE>=0", "GAUGE>=65"] {
+        let body = two_evaluation_potion_body_when("0.75045", when);
+        let chart = lr2_chart(&body);
+        let times = &chart.metadata.conditional_evaluation_times;
+        assert_eq!((times[0].0, times[1].0), (1_500_600, 1_500_899), "{when}");
+        let total = chart.total_notes;
+        let wanted = if when == "SCORE>=0" { 0 } else { default_of(&body, 1) };
+        let static_chart = lr2_chart(&static_body(&body, &[Some(0), Some(wanted)]));
+        for key2 in [1_500_100, 1_500_700] {
+            let input = vec![
+                press_on(Lane::Key1, InputKind::Press, 1_000_000),
+                press_on(Lane::Key1, InputKind::Release, 1_500_950),
+                press_on(Lane::Key2, InputKind::Press, key2),
+            ];
+            // The gauge of a play with the release in the potion's millisecond depends on the
+            // update that polls it before the release arrives (the static chart's too), so it is
+            // compared updated at once; the branches and judgements in every way of updating.
+            for updates in update_modes(1_700_000) {
+                let tag = format!("{when} key 2 at {key2}, {} updates", updates.len());
+                let (run, session) =
+                    frames(normal_session(chart.clone(), total, input.clone()), &updates);
+                let branches: Vec<_> =
+                    session.conditional.decisions.iter().map(|d| d.branch).collect();
+                let gauge_decides = when != "SCORE>=0" && updates.len() != 1;
+                if !gauge_decides {
+                    assert_eq!(branches, [0, wanted], "{tag}");
+                }
+                let mut replay = replay_of(&chart, &session);
+                let replayed = drive(&mut replay, &updates);
+                let branches: Vec<_> =
+                    replay.conditional.decisions.iter().map(|d| d.branch).collect();
+                if !gauge_decides {
+                    assert_eq!(branches, [0, wanted], "{tag} replay");
+                }
+                let (value, replay_value) =
+                    (session.gauge.current().value, replay.gauge.current().value);
+                if updates.len() == 1 {
+                    let (expected_run, expected) = frames(
+                        normal_session(static_chart.clone(), total, input.clone()),
+                        &updates,
+                    );
+                    let mut expected_replay = replay_of(&static_chart, &expected);
+                    drive(&mut expected_replay, &updates);
+                    let (target, replay_target) =
+                        (expected.gauge.current().value, expected_replay.gauge.current().value);
+                    assert!((value - target).abs() < 1e-4, "{tag}: {value} != {target}");
+                    assert!((value - 60.0).abs() < 1e-2, "{tag}: {value}");
+                    assert!(
+                        (replay_value - replay_target).abs() < 1e-4,
+                        "{tag} replay: {replay_value} != {replay_target}"
+                    );
+                    assert_eq!(judged(&run), judged(&expected_run), "{tag}");
+                    assert_eq!(judge_counts(&session), judge_counts(&expected), "{tag}");
+                }
+                assert_eq!(judge_counts(&session)[0], 1, "{tag}");
+                assert_eq!(judge_counts(&session)[4], 0, "{tag}");
+                assert!(replayed.iter().all(|j| j.1 == Judge::PGreat), "{tag}: {replayed:?}");
+            }
+        }
+    }
+}
+
+/// The chart of H1: a long note on key 1 (1000 to 3000 ms) and a tap at 3500 ms that a BPM change of
+/// the branch (240 from measure 1) moves to 2750 ms, inside the long note, under a block at 1500 ms.
+const H1_BODY: &str = "#00051:0001\n#00151:0001\n#00111:00000001\n#00418:01\n\
+    #CONDITIONAL 0.75\n#WHEN SCORE>=0\n#00103:F0\n#DEFAULT\n#ENDCONDITIONAL\n";
+
+/// An AUTO session of `chart` under `rule`.
+fn auto_session_for_rule(chart: PlayableChart, total: u32, rule: RuleMode) -> GameSession {
+    let mut session = auto_session(chart, total);
+    if rule != RuleMode::Lr2 {
+        let windows =
+            crate::judge::window::judge_windows_for_keymode_and_rule_mode(KeyMode::K7, rule);
+        session.rule_mode = rule;
+        session.base_judge_windows = windows;
+        session.base_judge_window = windows.note;
+        session.judge = JudgeEngine::new_with_window_set(windows, rule)
+            .with_chart_index(Arc::clone(&session.chart));
+    }
+    session
+}
+
+/// H1: a tap the branch's BPM change moves into the interval of a started long note (3500 to
+/// 2750 ms in 1000 to 3000 ms) is removed, as one the branch adds there: AUTO scores the long
+/// note and the tap that stays outside it, with no miss, under each rule and update step.
+#[test]
+fn h1_a_tap_moved_into_a_started_long_note_by_the_branch_is_removed() {
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        let chart = lr2_chart(H1_BODY);
+        assert_eq!(chart.metadata.conditional_evaluation_times[0].0, 1_500_000);
+        let total = chart.total_notes;
+        for step in [1_000, 16_667] {
+            let updates: Vec<i64> = (0..6_000_000).step_by(step).chain([6_000_000]).collect();
+            let tag = format!("{rule:?} {step}");
+            let (_, session) = frames(auto_session_for_rule(chart.clone(), total, rule), &updates);
+            assert_eq!(session.conditional.decisions.len(), 1, "{tag}");
+            assert_eq!(
+                long_note_spans(&session.chart),
+                [(Lane::Key1, 1_000_000, 3_000_000)],
+                "{tag}"
+            );
+            let taps: Vec<_> = session.chart.lane_notes[Lane::Key1.index()]
+                .iter()
+                .filter(|n| n.time.0 > 1_000_000 && n.time.0 < 3_000_000)
+                .map(|n| n.time.0)
+                .collect();
+            assert!(taps.is_empty(), "{tag}: {taps:?}");
+            assert_eq!(session.scored_total_notes, 2, "{tag}");
+            assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "{tag}");
+            assert_eq!(session.score.bp(), 0, "{tag}");
+        }
     }
 }

@@ -582,6 +582,8 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
             new.metadata.free_zones.push(zone.clone());
         }
     }
+    // The lane and time of each note of the replaced chart, built once for the started long notes.
+    let mut old_at: Option<std::collections::HashMap<NoteId, (Lane, TimeUs)>> = None;
     for pair in &old.long_notes {
         if protected.contains(&pair.start_note_id) || protected.contains(&pair.end_note_id) {
             protected.insert(pair.start_note_id);
@@ -602,15 +604,22 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
                 notes.retain(|n| !removed.contains(&n.id));
             }
             new.long_notes.push(pair.clone());
-            // Notes the replaced chart also has in this lane stay: only what the branch adds
-            // inside the interval of the started long note is removed.
-            let common: std::collections::HashSet<NoteId> =
-                old.lane_notes[pair.lane.index()].iter().map(|n| n.id).collect();
+            // Notes the replaced chart already had inside this interval stay: what the branch
+            // adds, or moves into it (a BPM change), is removed.
+            let old_at = old_at.get_or_insert_with(|| {
+                old.lane_notes
+                    .iter()
+                    .flatten()
+                    .map(|n| (n.id, (n.lane, n.time)))
+                    .collect::<std::collections::HashMap<NoteId, (Lane, TimeUs)>>()
+            });
             new.lane_notes[pair.lane.index()].retain(|n| {
                 n.time < pair.start_time
                     || n.time > pair.end_time
                     || protected.contains(&n.id)
-                    || common.contains(&n.id)
+                    || old_at.get(&n.id).is_some_and(|&(lane, time)| {
+                        lane == pair.lane && time >= pair.start_time && time <= pair.end_time
+                    })
             });
         }
     }

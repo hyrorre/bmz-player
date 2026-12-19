@@ -324,7 +324,15 @@ fn legacy_poll<P: LegacyPolling>(
     now: TimeUs,
     events: &mut Vec<P::Event>,
 ) {
-    if player.conditional().legacy_potion_settle == Some(time) {
+    // Another evaluation of this millisecond is still to come in this step: a re-poll before it
+    // takes its inputs but leaves the held-back potions for the poll after the last evaluation,
+    // which may still release the key.
+    let hold_potions = player.conditional().legacy_potion_settle == Some(time)
+        && player
+            .conditional()
+            .legacy_poll_branch
+            .is_some_and(|branch| branch.0.div_euclid(1000) * 1000 == time.0);
+    if !hold_potions && player.conditional().legacy_potion_settle == Some(time) {
         // This poll of the millisecond offers its potions on every lane.
         player.conditional_mut().legacy_potion_settle = None;
     }
@@ -402,7 +410,9 @@ fn legacy_poll<P: LegacyPolling>(
         if judged.is_empty() {
             events.extend(player.poll_legacy_lane(lane, time));
         }
-        events.extend(player.pass_legacy_potions(lane, time));
+        if !hold_potions {
+            events.extend(player.pass_legacy_potions(lane, time));
+        }
     }
     events.extend(player.settle_legacy_poll(time));
     // LR2 checks gauge failure only after polling all lanes, so a gauge that
