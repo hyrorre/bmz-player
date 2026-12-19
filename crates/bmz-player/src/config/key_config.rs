@@ -507,27 +507,23 @@ fn target_controls(
                 .map(|control| (slot.device().to_string(), control))
                 .collect(),
         },
-        KeyBindingTarget::Key { lane, slot } => resolve_play_bindings(&profile.input, key_mode)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| {
-                entry.lane == Some(lane)
-                    && devices_conflict(&entry.device, slot.device())
-                    && (!slot.is_keyboard()
-                        || entry.keyboard_slot.is_none()
-                        || entry.keyboard_slot
-                            == Some(match slot {
-                                KeyBindingSlot::KeyboardPrimary => {
-                                    KeyboardBindingSlotConfig::Primary
-                                }
-                                KeyBindingSlot::KeyboardSecondary => {
-                                    KeyboardBindingSlotConfig::Secondary
-                                }
-                                _ => unreachable!(),
-                            }))
-            })
-            .map(|entry| (entry.device, entry.control))
-            .collect(),
+        KeyBindingTarget::Key { lane, slot } => {
+            let bindings = resolve_play_bindings(&profile.input, key_mode).unwrap_or_default();
+            if slot.is_keyboard() {
+                return read_lane_keyboard_slots(&bindings, lane)
+                    .get(slot)
+                    .into_iter()
+                    .map(|control| ("keyboard".to_string(), control))
+                    .collect();
+            }
+            bindings
+                .into_iter()
+                .filter(|entry| {
+                    entry.lane == Some(lane) && devices_conflict(&entry.device, slot.device())
+                })
+                .map(|entry| (entry.device, entry.control))
+                .collect()
+        }
         KeyBindingTarget::Scratch { lane, direction, slot } => {
             let bindings = resolve_play_bindings(&profile.input, key_mode).unwrap_or_default();
             match slot {
