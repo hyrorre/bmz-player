@@ -1690,7 +1690,13 @@ runtime callback内でだけ読むskinは再decodeせず、closure stateを維�
 対応済みfieldだけ永続Lua VMのruntime callbackへ残します。推論用VMの`main_state.option`は
 falseを返すため、数字の`value`がoptionの真偽で戻り値を変える場合は、OFF側の経路だけを
 式にしません。1つのoptionだけがONになる重み付き和（全option OFFで0）として表せる場合を除き、
-runtime callbackで評価します。スキン開発・beatoraja比較では
+runtime callbackで評価します。
+
+単一の `main_state.number(id)` を使う `draw` のゼロ判定は、ゼロに加えて正数と負数を
+それぞれ複数試してから式に変換します。例えば `main_state.number(344) == 5` は
+runtime callbackで評価し、1Pの配置がSPIRALのときだけ表示します。
+
+スキン開発・beatoraja比較では
 `--lua-skin-runtime compat`を指定すると、次のfunction fieldを推論せず実行時に評価します。
 
 - destination `draw`

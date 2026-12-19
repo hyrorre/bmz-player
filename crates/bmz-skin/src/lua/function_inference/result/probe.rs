@@ -468,6 +468,9 @@ pub(in crate::lua) fn verify_draw_condition(
     refs: &[i32],
     expected: impl Fn(&BTreeMap<i32, i32>) -> bool,
 ) -> bool {
+    let [first, second, rest @ ..] = refs else {
+        return false;
+    };
     // Keep consecutive values through one past the largest threshold inferred
     // by `infer_two_number_compare_and`. Without 4/6, an always-false draw can
     // spuriously match `left > right and right >= 4/5` because the verifier has
@@ -475,16 +478,8 @@ pub(in crate::lua) fn verify_draw_condition(
     let samples = [-1, 0, 1, 2, 3, 4, 5, 6];
     for &left in &samples {
         for &right in &samples {
-            let mut values = BTreeMap::new();
-            if refs.len() == 1 {
-                values.insert(refs[0], left);
-            } else if refs.len() >= 2 {
-                values.insert(refs[0], left);
-                values.insert(refs[1], right);
-                for extra in refs.iter().skip(2) {
-                    values.insert(*extra, 0);
-                }
-            }
+            let mut values = BTreeMap::from([(*first, left), (*second, right)]);
+            values.extend(rest.iter().map(|id| (*id, 0)));
             let Some(got) = call_draw_with_numbers(function, main_state_probe, values.clone())
             else {
                 return false;

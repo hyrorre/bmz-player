@@ -638,6 +638,80 @@ fn lua_inferable_draw_keeps_compiled_path() {
     assert!(loaded.lua_runtime.is_none());
 }
 
+fn load_result_draw_fixture(draw_source: &str) -> LoadedSkinDocument {
+    let root = unique_test_dir("bmz-skin-arrange-draw");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("result.luaskin");
+    fs::write(
+        &path,
+        format!(
+            r#"
+            local main_state = require("main_state")
+            {draw_source}
+            return {{ type = 7, destination = {{{{ id = "option", draw = draw }}}} }}
+            "#
+        ),
+    )
+    .unwrap();
+    load_lua_skin(&path, SkinKind::Result, &BTreeMap::new(), &BTreeMap::new()).unwrap()
+}
+
+#[test]
+fn lua_result_draw_preserves_nonzero_comparisons() {
+    fn check(id: i32, predicate: &str, expected: fn(i64) -> bool) {
+        let mut loaded = load_result_draw_fixture(&format!(
+            "local function draw()
+                 local n = main_state.number({id})
+                 return {predicate}
+             end"
+        ));
+        assert_eq!(only_destination_draw(&loaded), "bmz:lua_draw_callback:0", "{id}: {predicate}");
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        for n in -2..=11 {
+            let state =
+                TestLuaMainState { numbers: BTreeMap::from([(id, n)]), ..Default::default() };
+            runtime.begin_frame();
+            assert_eq!(runtime.evaluate_draw(0, &state), expected(n), "{id}: {predicate} at {n}");
+        }
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
+
+    for id in [344, 345, 42, 43] {
+        check(id, "n == 5", |n| n == 5);
+        check(id, "n ~= 5", |n| n != 5);
+    }
+    check(344, "n == 1", |n| n == 1);
+    check(344, "n ~= 1", |n| n != 1);
+    check(344, "n == -1", |n| n == -1);
+    check(344, "n ~= -1", |n| n != -1);
+    check(344, "n == 9", |n| n == 9);
+    check(344, "n ~= 9", |n| n != 9);
+    check(344, "n >= 2", |n| n >= 2);
+    check(344, "n < 5", |n| n < 5);
+    check(344, "n > 0 and n < 7", |n| (1..7).contains(&n));
+}
+
+#[test]
+fn lua_draw_keeps_zero_comparisons_compiled() {
+    for (lua_op, compiled_op) in
+        [("==", "=="), ("~=", "!="), ("<", "<"), (">", ">"), ("<=", "<="), (">=", ">=")]
+    {
+        for tail in ["", " and flag"] {
+            let source = format!(
+                "local flag = true
+                 local draw = function() return main_state.number(344) {lua_op} 0{tail} end"
+            );
+            for loaded in [
+                load_runtime_draw_fixture("bmz-skin-zero-draw", &source),
+                load_result_draw_fixture(&source),
+            ] {
+                assert_eq!(only_destination_draw(&loaded), format!("number(344) {compiled_op} 0"));
+                assert!(loaded.lua_runtime.is_none());
+            }
+        }
+    }
+}
+
 #[test]
 fn lua_compat_mode_keeps_inferable_draw_in_runtime_vm() {
     let root = unique_test_dir("bmz-skin-compat-draw");

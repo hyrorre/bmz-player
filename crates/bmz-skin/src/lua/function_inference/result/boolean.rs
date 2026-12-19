@@ -5,7 +5,7 @@ pub(in crate::lua) fn infer_or_of_number_gt_zero(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
     let refs = collect_number_refs(function, main_state_probe)?;
-    if refs.is_empty() {
+    if refs.len() < 2 {
         return None;
     }
     let all_zero = refs.iter().copied().map(|ref_id| (ref_id, 0)).collect::<BTreeMap<_, _>>();
@@ -35,16 +35,8 @@ pub(in crate::lua) fn infer_or_of_number_lt_zero(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
     let refs = collect_number_refs(function, main_state_probe)?;
-    if refs.is_empty() {
+    if refs.len() < 2 {
         return None;
-    }
-    if refs.len() == 1 {
-        let ref_id = refs[0];
-        let condition = format!("number({ref_id}) < 0");
-        return verify_draw_condition(function, main_state_probe, &refs, |values| {
-            values.get(&ref_id).copied().unwrap_or(0) < 0
-        })
-        .then_some(condition);
     }
     let all_zero = refs.iter().copied().map(|ref_id| (ref_id, 0)).collect::<BTreeMap<_, _>>();
     if call_draw_with_numbers(function, main_state_probe, all_zero) != Some(false) {
@@ -173,27 +165,6 @@ pub(in crate::lua) fn infer_two_number_compare_and(
                 return Some(gt_condition);
             }
         }
-    }
-    None
-}
-
-pub(in crate::lua) fn infer_number_eq_zero_with_constant_tail(
-    function: &Function,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> Option<String> {
-    let refs = collect_number_refs(function, main_state_probe)?;
-    if refs.len() != 1 {
-        return None;
-    }
-    let ref_id = refs[0];
-    let zero = call_draw_with_numbers(function, main_state_probe, BTreeMap::from([(ref_id, 0)]))?;
-    let nonzero =
-        call_draw_with_numbers(function, main_state_probe, BTreeMap::from([(ref_id, 5)]))?;
-    if zero && !nonzero {
-        return Some(format!("number({ref_id}) == 0"));
-    }
-    if !zero && nonzero {
-        return Some(format!("number({ref_id}) != 0"));
     }
     None
 }

@@ -321,6 +321,8 @@ pub(in crate::lua) fn infer_boolean_predicate(
     let refs = collect_number_refs(function, main_state_probe).unwrap_or_default();
     infer_result_average_timing_sign_draw_condition(function, main_state_probe)
         .or_else(|| {
+            // Single-ref draws use infer_main_state_draw_condition below. Do not retry
+            // them with the smaller multi-ref sample set (e.g. -1 is its only negative).
             if refs.len() >= 2 {
                 infer_or_of_number_gt_zero(function, main_state_probe)
                     .or_else(|| infer_or_of_number_eq_zero(function, main_state_probe))
@@ -343,11 +345,6 @@ pub(in crate::lua) fn infer_boolean_predicate(
         .or_else(|| infer_os_clock_after_draw_condition(function, main_state_probe))
         .or_else(|| infer_os_clock_after_option_draw_condition(function, main_state_probe))
         .or_else(|| infer_judge_fast_slow_draw_condition(function, main_state_probe, object_id))
-        .or_else(|| infer_or_of_number_gt_zero(function, main_state_probe))
-        .or_else(|| infer_or_of_number_eq_zero(function, main_state_probe))
-        .or_else(|| infer_or_of_number_lt_zero(function, main_state_probe))
-        .or_else(|| infer_two_number_compare_and(function, main_state_probe))
-        .or_else(|| infer_number_eq_zero_with_constant_tail(function, main_state_probe))
         .or_else(|| infer_constant_draw_at_load(lua, function, main_state_probe))
 }
 
