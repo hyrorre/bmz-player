@@ -56,6 +56,7 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
         s_random_scheme: Default::default(),
         s_random_scheme_2p: None,
         h_random_threshold_ms: None,
+        conditional_keeps_bmz_clock: false,
     };
     let ghost = BattleOpponentOptions {
         ghost: Some(Arc::from([Judge::PGreat, Judge::Great, Judge::Poor, Judge::Good, Judge::Bad])),

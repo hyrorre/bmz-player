@@ -40,12 +40,28 @@ impl LegacyPoll<'_> {
         let notes = chart.notes_for_lane(lane);
         let state = &mut self.core.lanes[lane.index()];
         while let Some(note) = notes.get(state.next_mine_index) {
-            if note.kind == NoteKind::Mine {
+            if note.kind == NoteKind::Mine && !self.legacy.consumed_mines.contains(&note.id) {
                 return Some(state.next_mine_index);
             }
             state.next_mine_index += 1;
         }
         None
+    }
+
+    /// Moves the lane's mine cursor past the mine at `index`: it has been hit or let go.
+    pub(in super::super) fn consume_mine(
+        &mut self,
+        chart: &PlayableChart,
+        lane: Lane,
+        index: usize,
+    ) {
+        self.core.lanes[lane.index()].next_mine_index = index + 1;
+        // A branch replaces the chart and its cursors; the mine stays consumed.
+        if chart.metadata.conditional.is_some()
+            && let Some(note) = chart.notes_for_lane(lane).get(index)
+        {
+            self.legacy.consumed_mines.insert(note.id);
+        }
     }
 
     /// The mine at the lane cursor, when it comes before the next note. An
@@ -113,7 +129,7 @@ impl LegacyPoll<'_> {
             return Some(JudgeOutcome { consumed_input, ..Default::default() });
         }
 
-        self.core.lanes[lane.index()].next_mine_index = index + 1;
+        self.consume_mine(chart, lane, index);
         let mut outcome = JudgeOutcome { consumed_input, ..Default::default() };
         if hit {
             outcome.mine_hits.push(MineHitEvent {

@@ -25,7 +25,13 @@ pub const REPLAY_FILE_VERSION: u32 = 8;
 /// scoring position at each branch evaluation.
 /// Revision 5 extends DX POP early-release windows and the re-press margin.
 /// Revision 6 treats BMSON judge_rank 0..=4 as BMS rank indices.
-pub const REPLAY_JUDGE_REVISION: u32 = 6;
+/// Revision 7 reads the branches of a dynamic `#CONDITIONAL` chart with OpenLR2's clock under
+/// LR2 (older replays play them on BMZ's clock).
+pub const REPLAY_JUDGE_REVISION: u32 = 7;
+
+/// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
+/// OpenLR2's clock under LR2.
+pub const CONDITIONAL_OPENLR2_CLOCK_REVISION: u32 = 7;
 pub const SEED_SCHEME_BEATORAJA_24BIT_V1: &str = "beatoraja_24bit_v1";
 pub const SEED_SCHEME_LEGACY_SHARED_V3: &str = "legacy_shared_v3";
 pub const S_RANDOM_SCHEME_LEGACY_40MS_V1: &str = SRandomScheme::LEGACY_40MS_V1;
@@ -122,6 +128,11 @@ impl From<Vec<ReplayEvent>> for ReplayInputs {
 }
 
 impl ReplayFile {
+    /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
+    pub fn conditional_keeps_bmz_clock(&self) -> bool {
+        self.judge_revision < CONDITIONAL_OPENLR2_CLOCK_REVISION
+    }
+
     pub fn player(&self) -> ReplayPlayer {
         ReplayPlayer {
             ready_holds: self.ready_holds.clone(),
@@ -705,6 +716,19 @@ fn hex_digit(byte: u8) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conditional_clock_follows_the_judge_revision() {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        assert!(!replay.conditional_keeps_bmz_clock());
+        for (revision, keeps) in
+            [(0, true), (6, true), (7, false), (REPLAY_JUDGE_REVISION, false), (8, false)]
+        {
+            replay.judge_revision = revision;
+            assert_eq!(replay.conditional_keeps_bmz_clock(), keeps, "revision {revision}");
+        }
+    }
+
     #[test]
     fn judge_revision_and_recorded_rates_survive_round_trip() {
         use bmz_gameplay::judge::window::JudgeWindowRates;

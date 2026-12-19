@@ -148,6 +148,27 @@ pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
     let mut pending: std::collections::VecDeque<_> = inputs.into();
     let mut events = Vec::new();
     player.start_legacy_polls();
+    // The potions of the evaluation's millisecond that waited for the branch pass before a later
+    // millisecond is polled, whether or not another lane repolls it. A step that ends before the
+    // next evaluation passes them only when that evaluation is in a later millisecond: one in the
+    // same millisecond still takes this millisecond's inputs after it.
+    let next_branch_later = through
+        && player.conditional().legacy_poll_branch.is_some_and(|branch| {
+            player
+                .conditional()
+                .legacy_potion_settle
+                .is_some_and(|settle| ms_of(branch) != settle.0)
+        });
+    if let Some(settle) = player.conditional().legacy_potion_settle
+        && previous.is_some_and(|at| at.0 >= settle.0)
+        && !repoll_previous
+        && (tick <= last_tick || next_branch_later)
+        && player.legacy_playing()
+    {
+        player.sync_legacy_windows(settle);
+        settle_branch_potions(player, settle, &mut events);
+        player.conditional_mut().legacy_potion_settle = None;
+    }
     while tick <= last_tick && player.legacy_playing() {
         let time = TimeUs(tick);
         player.sync_legacy_windows(time);
@@ -268,6 +289,19 @@ fn take_legacy_poll(
     group
 }
 
+/// The potions of millisecond `time` that waited for a branch evaluation, on every lane in the
+/// poll's order, with the keys as they are: no input is applied.
+fn settle_branch_potions<P: LegacyPolling>(
+    player: &mut P,
+    time: TimeUs,
+    events: &mut Vec<P::Event>,
+) {
+    let extra = player.legacy_key_mode().legacy_extra_lanes();
+    for lane in crate::judge::engine::LEGACY_LANE_ORDER.iter().chain(extra).copied() {
+        events.extend(player.pass_legacy_potions(lane, time));
+    }
+}
+
 /// One OpenLR2 loop over all lanes at `time` with the edges of this poll.
 fn legacy_poll<P: LegacyPolling>(
     player: &mut P,
@@ -276,6 +310,10 @@ fn legacy_poll<P: LegacyPolling>(
     now: TimeUs,
     events: &mut Vec<P::Event>,
 ) {
+    if player.conditional().legacy_potion_settle == Some(time) {
+        // This poll of the millisecond offers its potions on every lane.
+        player.conditional_mut().legacy_potion_settle = None;
+    }
     let projected = player.project_legacy_edges(group);
     let group = &projected[..];
     player.conditional_mut().legacy_polling = true;
@@ -468,7 +506,9 @@ impl LegacyPolling for GameSession {
         let held = self.scoring_held(lane.index())
             && !self.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let judge_time = self.timing_map.reflected_judge_time(time);
-        let outcome = self.judge.pass_legacy_potions(&self.chart, lane, judge_time, held);
+        // The potions from the next branch evaluation on are the replacing chart's.
+        let before = super::conditional::next_evaluation_for(&self.chart, &self.conditional);
+        let outcome = self.judge.pass_legacy_potions(&self.chart, lane, judge_time, held, before);
         apply_judge_outcome(self, outcome)
     }
     fn settle_legacy_poll(&mut self, time: TimeUs) -> Vec<JudgementEvent> {
@@ -663,7 +703,10 @@ impl LegacyPolling for LegacyOpponent<'_> {
         let held = opponent.lane_key_hold[lane.index()].is_held()
             && !opponent.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let judge_time = opponent_reflected_time(opponent, time).unwrap_or(time);
-        let outcome = opponent.judge.pass_legacy_potions(&opponent.chart, lane, judge_time, held);
+        let before =
+            super::conditional::next_evaluation_for(&opponent.chart, &opponent.conditional);
+        let outcome =
+            opponent.judge.pass_legacy_potions(&opponent.chart, lane, judge_time, held, before);
         apply_battle_opponent_outcome(opponent, outcome)
     }
     fn settle_legacy_poll(&mut self, time: TimeUs) -> Vec<DisplayJudgementEvent> {
