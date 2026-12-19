@@ -51,7 +51,8 @@ pub(crate) fn library_path_key(path: &Path) -> String {
 
 // v13 re-imports unchanged charts with the extended CJK text detection.
 // Version 14 was used by development builds for nanosecond timestamps. Reserve it.
-pub const CHART_IMPORT_VERSION: i64 = 13;
+// v15 refreshes cached preview selections and resource warnings after case fallback.
+pub const CHART_IMPORT_VERSION: i64 = 15;
 pub(super) const NANOSECOND_IMPORT_VERSION: i64 = 14;
 
 pub(super) fn metadata_version(version: i64) -> i64 {

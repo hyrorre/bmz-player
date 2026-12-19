@@ -24,34 +24,43 @@ pub fn is_bga_video_extension(extension: &str) -> bool {
 }
 
 pub fn resolve_bga_asset_path(base_dir: &Path, declared: &Path) -> Option<PathBuf> {
-    let base =
-        if declared.is_absolute() { declared.to_path_buf() } else { base_dir.join(declared) };
-    let extension = declared.extension().and_then(|extension| extension.to_str());
+    resolve_bga_with(&Default::default(), base_dir, declared)
+}
 
-    if bmz_song_resource::file_exists(&base)
-        && let Some(extension) = extension
+pub fn resolve_bga_with(
+    resolver: &bmz_song_resource::FileResolver,
+    base_dir: &Path,
+    declared: &Path,
+) -> Option<PathBuf> {
+    let base = base_dir.join(declared);
+    let extension = declared.extension().and_then(|ext| ext.to_str());
+    let existing = resolver.resolve(&base);
+    if let Some(ext) = extension
+        && existing.is_some()
     {
-        if is_beatoraja_video_extension(extension) {
-            if let Some(resolved) =
-                resolve_same_stem_with_extensions(&base, BEATORAJA_BGA_VIDEO_EXTENSIONS)
-            {
-                return Some(resolved);
-            }
-        } else if is_beatoraja_image_extension(extension)
-            && let Some(resolved) =
-                resolve_same_stem_with_extensions(&base, BEATORAJA_BGA_IMAGE_EXTENSIONS)
-        {
-            return Some(resolved);
+        // The extension order outranks path spelling. At the declared
+        // extension's position, retain the original (possibly mixed) case.
+        let order = if is_beatoraja_video_extension(ext) {
+            BEATORAJA_BGA_VIDEO_EXTENSIONS
+        } else if is_beatoraja_image_extension(ext) {
+            BEATORAJA_BGA_IMAGE_EXTENSIONS
         } else {
-            return Some(base);
-        }
+            return existing;
+        };
+        return order
+            .iter()
+            .take_while(|other| !ext.eq_ignore_ascii_case(other))
+            .find_map(|other| resolver.resolve(&base.with_extension(other)))
+            .or(existing);
     }
 
-    let stem_base = if extension.is_some() { strip_extension(&base).unwrap_or(base) } else { base };
-    resolve_same_stem_with_extensions(&stem_base, BEATORAJA_BGA_VIDEO_EXTENSIONS)
-        .or_else(|| resolve_same_stem_with_extensions(&stem_base, BMZ_EXTRA_BGA_VIDEO_EXTENSIONS))
-        .or_else(|| resolve_same_stem_with_extensions(&stem_base, BEATORAJA_BGA_IMAGE_EXTENSIONS))
-        .or_else(|| resolve_same_stem_with_extensions(&stem_base, BMZ_EXTRA_BGA_IMAGE_EXTENSIONS))
+    BEATORAJA_BGA_VIDEO_EXTENSIONS
+        .iter()
+        .chain(BMZ_EXTRA_BGA_VIDEO_EXTENSIONS)
+        .chain(BEATORAJA_BGA_IMAGE_EXTENSIONS)
+        .chain(BMZ_EXTRA_BGA_IMAGE_EXTENSIONS)
+        .find_map(|ext| resolver.resolve(&base.with_extension(ext)))
+        .or(existing)
 }
 
 fn is_beatoraja_video_extension(extension: &str) -> bool {
@@ -60,28 +69,6 @@ fn is_beatoraja_video_extension(extension: &str) -> bool {
 
 fn is_beatoraja_image_extension(extension: &str) -> bool {
     BEATORAJA_BGA_IMAGE_EXTENSIONS.iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
-}
-
-fn strip_extension(path: &Path) -> Option<PathBuf> {
-    let stem = path.file_stem()?;
-    let parent = path.parent();
-    Some(match parent {
-        Some(parent) => parent.join(stem),
-        None => PathBuf::from(stem),
-    })
-}
-
-fn resolve_same_stem_with_extensions(
-    base_without_extension: &Path,
-    extensions: &[&str],
-) -> Option<PathBuf> {
-    for extension in extensions {
-        let candidate = base_without_extension.with_extension(extension);
-        if bmz_song_resource::file_exists(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -179,6 +166,39 @@ mod tests {
     fn keeps_bmz_extra_video_extensions() {
         assert_eq!(bga_asset_kind(Path::new("movie.mkv")), BgaAssetKind::Video);
         assert_eq!(bga_asset_kind(Path::new("movie.mov")), BgaAssetKind::Video);
+    }
+
+    #[test]
+    fn resource_case_respects_declared_kind_and_extension_order() {
+        let root = temp_dir("case");
+        let dir = root.path().join("Layer.V2");
+        std::fs::create_dir(&dir).unwrap();
+        for name in [
+            "a.PNG",
+            "a.jpg",
+            "a.MP4",
+            "Miss.PnG",
+            "Miss.Mp4",
+            "clip.v2.MoV",
+            "clip.v2.WeBP",
+            "only.MkV",
+        ] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        for (requested, expected) in [
+            ("a.PNG", "a.jpg"),
+            ("a.png", "a.jpg"),
+            ("miss.png", "Miss.PnG"),
+            ("miss.bmp", "Miss.Mp4"),
+            ("miss", "Miss.Mp4"),
+            ("clip.v2.png", "clip.v2.MoV"),
+            ("clip.v2.webp", "clip.v2.WeBP"),
+            ("only", "only.MkV"),
+        ] {
+            let found = resolve_bga_asset_path(root.path(), &Path::new("layer.v2").join(requested))
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(found).unwrap(), expected);
+        }
     }
 
     fn temp_dir(label: &str) -> tempfile::TempDir {

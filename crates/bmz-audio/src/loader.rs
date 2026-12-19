@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bmz_chart::model::{PlayableChart, SoundAssetRef};
-use bmz_chart::sound_asset::{first_sound_asset_candidate, sound_asset_candidates};
+#[cfg(test)]
+use bmz_chart::sound_asset::sound_asset_candidates;
+use bmz_chart::sound_asset::sound_candidates_with;
 use bmz_chart::volume::volwav_factor;
 use thiserror::Error;
 
@@ -166,6 +168,7 @@ enum CachedDecode {
 }
 
 struct ChartLoadState {
+    resolver: bmz_song_resource::FileResolver,
     candidates: HashMap<PathBuf, Vec<PathBuf>>,
     decoded: HashMap<PathBuf, CachedDecode>,
     budget: Arc<ChartDecodeBudget>,
@@ -173,7 +176,12 @@ struct ChartLoadState {
 
 impl ChartLoadState {
     fn new(budget: Arc<ChartDecodeBudget>) -> Self {
-        Self { candidates: HashMap::new(), decoded: HashMap::new(), budget }
+        Self {
+            resolver: Default::default(),
+            candidates: HashMap::new(),
+            decoded: HashMap::new(),
+            budget,
+        }
     }
 }
 
@@ -258,6 +266,7 @@ fn load_chart_samples_parallel_with_budget(
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 let sender = sender.clone();
+                let resolver = &state.resolver;
                 let (next, paths, shared, budget) = (&next, &paths, &shared, &state.budget);
                 scope.spawn(move || {
                     let mut loader = (decode.make_loader)();
@@ -269,7 +278,8 @@ fn load_chart_samples_parallel_with_budget(
                         let Some(path) = paths.get(index) else {
                             break;
                         };
-                        let first = first_sound_asset_candidate(path);
+                        let mut remaining = sound_candidates_with(resolver, path);
+                        let first = remaining.next();
                         let decoded = first.map(|first| {
                             let cell =
                                 shared.lock().unwrap().entry(first.clone()).or_default().clone();
@@ -288,7 +298,9 @@ fn load_chart_samples_parallel_with_budget(
                         });
                         let candidates = match &decoded {
                             Some((first, CachedDecode::Loaded(_))) => vec![first.clone()],
-                            Some((_, CachedDecode::Failed(_))) => sound_asset_candidates(path),
+                            Some((first, CachedDecode::Failed(_))) => {
+                                std::iter::once(first.clone()).chain(remaining).collect()
+                            }
                             None => Vec::new(),
                         };
                         if sender.send(((*path).clone(), candidates, decoded)).is_err() {
@@ -418,7 +430,7 @@ fn load_asset(
     let candidates = state
         .candidates
         .entry(asset.path.clone())
-        .or_insert_with(|| sound_asset_candidates(&asset.path));
+        .or_insert_with(|| sound_candidates_with(&state.resolver, &asset.path).collect());
     if candidates.is_empty() {
         let error = SampleLoadError::Io {
             path: asset.path.clone(),
@@ -1396,6 +1408,35 @@ mod tests {
         assert_eq!(report[0].path, fallback);
         assert!(matches!(report[0].status, LoadedSampleStatus::Loaded));
         assert!(engine.samples.get(SoundId(1)).is_some());
+    }
+
+    #[test]
+    fn resource_case_parallel_corrupt_declared_file_retries_real_pcm() {
+        let root = temp_dir("corrupt-case");
+        let mut sounds = Vec::new();
+        for id in 0..2 {
+            std::fs::write(root.path().join(format!("Note{id}.OgG")), b"corrupt").unwrap();
+            let mut bytes = wav_header(1, 1, 44_100, 16, 4);
+            bytes.extend_from_slice(&[0, 0, 255, 127]);
+            std::fs::write(root.path().join(format!("Note{id}.WaV")), bytes).unwrap();
+            sounds.push(SoundAssetRef {
+                id: SoundId(id),
+                path: root.path().join(format!("note{id}.ogg")),
+                slice: None,
+            });
+        }
+        let reports = load_chart_samples_parallel_with_progress(
+            &mut AudioEngine::default(),
+            &chart_with_sounds(sounds),
+            ParallelSampleDecode { threads: 2, make_loader: &|| Box::new(WavSampleLoader) },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(reports.len(), 2);
+        for report in reports {
+            assert!(matches!(report.status, LoadedSampleStatus::Loaded));
+            assert!(report.path.extension().unwrap().eq_ignore_ascii_case("wav"));
+        }
     }
 
     fn chart_with_sounds(sounds: Vec<SoundAssetRef>) -> PlayableChart {

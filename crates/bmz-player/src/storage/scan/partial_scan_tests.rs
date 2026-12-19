@@ -36,7 +36,7 @@ fn chart(path: &Path, title: &str) {
 }
 
 #[test]
-fn rescans_reuse_second_precision_and_development_fingerprints() {
+fn rescans_reuse_second_precision_and_refresh_old_development_metadata() {
     use std::time::{Duration, UNIX_EPOCH};
     let root = temp();
     let path = root.path().join("chart.bms");
@@ -53,7 +53,10 @@ fn rescans_reuse_second_precision_and_development_fingerprints() {
     write("Alpha", 1_700_000_000, 100_000_000);
     assert_eq!(scan(&mut library).imported, 1);
     let fingerprint = library.chart_file_fingerprint(&path).unwrap().unwrap();
-    assert_eq!((fingerprint.import_version, fingerprint.modified_at), (13, 1_700_000_000));
+    assert_eq!(
+        (fingerprint.import_version, fingerprint.modified_at),
+        (CHART_IMPORT_VERSION, 1_700_000_000)
+    );
 
     write("Bravo", 1_700_000_000, 900_000_000);
     assert_eq!(scan(&mut library).skipped, 1);
@@ -64,6 +67,8 @@ fn rescans_reuse_second_precision_and_development_fingerprints() {
              UPDATE chart_files SET modified_at = 1700000000100000000;",
         )
         .unwrap();
+    // Development timestamps still represent v13 metadata, including stale previews.
+    assert_eq!(scan(&mut library).imported, 1);
     assert_eq!(scan(&mut library).skipped, 1);
     write("Bravo", 1_700_000_001, 0);
     assert_eq!(scan(&mut library).imported, 1);
@@ -370,8 +375,10 @@ fn partial_and_full_scans_reuse_unchanged_loose_and_archived_files() {
     let mut db = db();
     let roots = [entry(base.path(), true)];
     configure_and_scan(&mut db, &roots);
-    // An unchanged archive scanned by the development importer has the same metadata.
+    // Refresh old archive previews once, then resume skipping unchanged charts.
     db.conn().execute("UPDATE song_archive_scans SET import_version = 14", []).unwrap();
+    let report = partial_scan(&mut db, entry(&child, true), 2);
+    assert_eq!((report.summary.imported, report.summary.skipped), (1, 1));
     let report = partial_scan(&mut db, entry(&child, true), 2);
     assert_eq!((report.summary.imported, report.summary.skipped), (0, 2));
 

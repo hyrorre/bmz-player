@@ -1,6 +1,11 @@
 use super::*;
 
-pub(super) fn chart_asset_folder(chart: &PlayableChart) -> Option<PathBuf> {
+pub(super) fn chart_asset_folder(chart: &PlayableChart, source: Option<&Path>) -> Option<PathBuf> {
+    // #WAV and #BMP may live several levels below the chart. Their parents
+    // are only a fallback for in-memory sessions without a source locator.
+    if let Some(folder) = source.and_then(Path::parent) {
+        return Some(folder.to_owned());
+    }
     chart
         .sounds
         .iter()

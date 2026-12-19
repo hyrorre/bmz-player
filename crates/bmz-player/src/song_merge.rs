@@ -321,11 +321,13 @@ fn chart_use(root: &Path, name: &Path, info: &FileInfo, db: &LibraryDatabase) ->
 }
 
 impl Reference {
-    fn resolve(&self, root: &Path) -> Option<PathBuf> {
+    fn resolve(&self, root: &Path, resolver: &bmz_song_resource::FileResolver) -> Option<PathBuf> {
         let Self(kind, rel) = self;
         let path = match kind {
-            Resource::Sound => bmz_chart::sound_asset::first_sound_asset_candidate(&root.join(rel)),
-            Resource::Bga => bmz_chart::bga_asset::resolve_bga_asset_path(root, rel),
+            Resource::Sound => {
+                bmz_chart::sound_asset::sound_candidates_with(resolver, &root.join(rel)).next()
+            }
+            Resource::Bga => bmz_chart::bga_asset::resolve_bga_with(resolver, root, rel),
             Resource::Image => crate::chart_asset::resolve_chart_asset_path(
                 &root.to_string_lossy(),
                 &rel.to_string_lossy(),
@@ -341,8 +343,9 @@ impl Reference {
 pub(crate) fn check_standalone(root: &Path, name: &Path, db: &LibraryDatabase) -> Result<u32> {
     let c = chart_use(root, name, &fingerprint(&root.join(name))?, db)?;
     if !c.conditional {
+        let resolver = Default::default();
         for r in c.assets {
-            ensure!(r.resolve(root).is_some(), "missing resource: {}", r.1.display());
+            ensure!(r.resolve(root, &resolver).is_some(), "missing resource: {}", r.1.display());
         }
     }
     Ok(c.notes)
@@ -365,11 +368,12 @@ pub(crate) fn check_separate_append_audio(
     if c.metadata.has_bms_random || c.metadata.conditional.is_some() {
         return Ok(());
     }
+    let resolver = Default::default();
     let mut missing = 0;
     for sound in used_sound_paths(&c) {
         // External references cannot establish that this download contains only an append.
         let Some(rel) = relative_asset_path(sound) else { return Ok(()) };
-        if Reference(Resource::Sound, rel).resolve(root).is_some() {
+        if Reference(Resource::Sound, rel).resolve(root, &resolver).is_some() {
             return Ok(());
         }
         missing += 1;

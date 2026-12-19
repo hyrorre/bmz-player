@@ -87,13 +87,14 @@ fn normalize_stage_timing() {
             }};
         }
         let metadata = timed!("metadata", pipeline::normalize_metadata(&intermediate.metadata));
+        let resolver = bmz_song_resource::FileResolver::default();
         let sound_table = timed!(
             "sound table",
-            build_sound_table(path, &intermediate, &mut warnings, bench_lookup())
+            build_sound_table(path, &intermediate, &mut warnings, bench_lookup(), &resolver)
         );
         let bga_table = timed!(
             "bga table",
-            build_bga_table(path, &intermediate, &mut warnings, bench_lookup())
+            build_bga_table(path, &intermediate, &mut warnings, bench_lookup(), &resolver)
         );
         let Ok(tick_objects) = timed!("tick objects", materialize_tick_objects(&intermediate))
         else {

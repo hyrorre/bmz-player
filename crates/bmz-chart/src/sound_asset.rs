@@ -8,26 +8,32 @@ pub const BEATORAJA_SOUND_EXTENSIONS: &[&str] = &["wav", "flac", "ogg", "mp3"];
 /// 指定ファイルが存在する場合も先頭候補に入れ、その後に同じ stem の別拡張子を
 /// `wav -> flac -> ogg -> mp3` で追加する。書庫内のパスは読み込み済みの書庫一覧で判定する。
 pub fn sound_asset_candidates(path: &Path) -> Vec<PathBuf> {
-    existing_candidates(path).collect()
+    sound_candidates_with(&Default::default(), path).collect()
 }
 
 /// Finds the first candidate without stat-ing later fallbacks. A decoder that
 /// fails must then request the full list to retain beatoraja's fallback order.
 pub fn first_sound_asset_candidate(path: &Path) -> Option<PathBuf> {
-    existing_candidates(path).next()
+    sound_candidates_with(&Default::default(), path).next()
 }
 
-fn existing_candidates(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+/// Share the resolver across a batch, stopping at the first successful decode.
+pub fn sound_candidates_with<'a>(
+    resolver: &'a bmz_song_resource::FileResolver,
+    path: &'a Path,
+) -> impl Iterator<Item = PathBuf> + 'a {
     let original_ext = path.extension().and_then(|ext| ext.to_str());
     std::iter::once(path.to_path_buf())
         .chain(
             BEATORAJA_SOUND_EXTENSIONS
                 .iter()
                 .copied()
-                .filter(move |extension| original_ext != Some(*extension))
+                .filter(move |extension| {
+                    !original_ext.is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                })
                 .map(move |extension| path.with_extension(extension)),
         )
-        .filter(|candidate| bmz_song_resource::file_exists(candidate))
+        .filter_map(|candidate| resolver.resolve(&candidate))
 }
 
 pub fn sound_asset_exists(path: &Path) -> bool {
@@ -73,6 +79,42 @@ mod tests {
         let dir = temp.path().to_path_buf();
 
         assert!(sound_asset_candidates(&dir.join("missing.wav")).is_empty());
+    }
+
+    #[test]
+    fn resource_case_nested_names_and_extension_order() {
+        let root = temp_dir("case");
+        let dir = root.path().join("Music.V2/音Sound");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Kick.WaV", "BGM.OGG", "Bgm.FlAc", "test.wav", "HEY.WAV"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let base = root.path().join("music.v2/音sound");
+        for (requested, expected) in [
+            ("kick.wav", "Kick.WaV"),
+            ("bgm.wav", "Bgm.FlAc"),
+            ("bgm.ogg", "BGM.OGG"),
+            ("test.WAV", "test.wav"),
+            ("HEY.wav", "HEY.WAV"),
+        ] {
+            let found = first_sound_asset_candidate(&base.join(requested)).unwrap();
+            assert_eq!(std::fs::read_to_string(found).unwrap(), expected);
+        }
+        if !dir.join("kick.wav").exists() {
+            std::fs::write(dir.join("kick.wav"), "exact").unwrap();
+            assert_eq!(
+                first_sound_asset_candidate(&dir.join("kick.wav")).unwrap(),
+                dir.join("kick.wav")
+            );
+            assert_eq!(
+                first_sound_asset_candidate(&base.join("kick.wav")).unwrap(),
+                dir.join("kick.wav")
+            );
+            assert_eq!(
+                first_sound_asset_candidate(&dir.join("KICK.WAV")).unwrap(),
+                dir.join("Kick.WaV")
+            );
+        }
     }
 
     fn temp_dir(label: &str) -> tempfile::TempDir {

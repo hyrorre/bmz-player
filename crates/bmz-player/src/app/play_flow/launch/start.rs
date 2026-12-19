@@ -592,7 +592,7 @@ impl WinitApp {
             }
         }
         let chart = &active_play.running.session.chart;
-        let folder = chart_asset_folder(chart)
+        let folder = chart_asset_folder(chart, active_play.running.ir_privacy.source.as_deref())
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         self.sync_play_stagefile_texture(&folder, &chart.metadata.stage_file);

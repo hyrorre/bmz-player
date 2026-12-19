@@ -153,23 +153,40 @@ pub(crate) fn archive_asset_entry(
         let joined =
             if folder.is_empty() { relative.to_owned() } else { format!("{folder}/{relative}") };
         let name = crate::chart_source::normalize_entry(&joined)?;
-        if exists(&name) {
-            return Ok(Some(name));
+        // Only return real, validated entry names, never a reconstructed path.
+        let find = |requested: &str| {
+            if exists(requested) {
+                return Some(requested.to_owned());
+            }
+            let folded = requested.to_lowercase();
+            index
+                .entries
+                .iter()
+                .filter(|entry| !entry.is_directory)
+                .map(|entry| &entry.name)
+                .filter(|name| {
+                    name.eq_ignore_ascii_case(requested)
+                        || (!name.is_ascii() || !requested.is_ascii())
+                            && name.to_lowercase() == folded
+                })
+                .min()
+                .cloned()
+        };
+        if let Some(found) = find(&name) {
+            return Ok(Some(found));
         }
         let (parent, file) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
         if let Some(stem) = Path::new(file).file_stem().and_then(|stem| stem.to_str()) {
             let extensions =
                 if preview { PREVIEW_AUDIO_EXTENSIONS } else { CHART_IMAGE_EXTENSIONS };
             for extension in extensions {
-                for extension in [extension.to_string(), extension.to_ascii_uppercase()] {
-                    let candidate = if parent.is_empty() {
-                        format!("{stem}.{extension}")
-                    } else {
-                        format!("{parent}/{stem}.{extension}")
-                    };
-                    if exists(&candidate) {
-                        return Ok(Some(candidate));
-                    }
+                let candidate = if parent.is_empty() {
+                    format!("{stem}.{extension}")
+                } else {
+                    format!("{parent}/{stem}.{extension}")
+                };
+                if let Some(found) = find(&candidate) {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -192,7 +209,7 @@ pub(crate) fn archive_asset_entry(
 
 /// beatoraja's image order, then WebP as a BMZ extension.
 const CHART_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "gif", "bmp", "png", "tga", "webp"];
-const PREVIEW_AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
+pub(crate) const PREVIEW_AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
 
 #[cfg(test)]
 pub(crate) mod archive_tests;
@@ -200,17 +217,7 @@ pub(crate) mod archive_tests;
 /// BMS ヘッダで指定された相対パスを曲フォルダ基準で解決する。
 /// 書庫内の譜面では、読み込み済みの書庫一覧から仮想パスを返す。
 pub fn resolve_chart_asset_path(folder_path: &str, relative: &str) -> Option<PathBuf> {
-    let relative = relative.trim();
-    if relative.is_empty() {
-        return None;
-    }
-    let path = Path::new(relative);
-    let resolved =
-        if path.is_absolute() { path.to_path_buf() } else { Path::new(folder_path).join(path) };
-    if bmz_song_resource::is_file(&resolved) {
-        return Some(resolved);
-    }
-    resolve_same_stem_image_file(Path::new(folder_path), path)
+    resolve_header_asset(Path::new(folder_path), relative, CHART_IMAGE_EXTENSIONS)
 }
 
 pub fn normalize_preview_file(chart_path: &Path, preview_file: &str) -> String {
@@ -240,52 +247,23 @@ pub fn resolve_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf
 }
 
 pub(crate) fn resolve_declared_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
-    let preview_file = preview_file.trim();
-    if !preview_file.is_empty() {
-        let path = Path::new(preview_file);
-        let resolved = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
-        if bmz_song_resource::is_file(&resolved) {
-            return Some(resolved);
-        }
-        if let Some(path) = resolve_same_stem_audio_file(folder, path) {
-            return Some(path);
-        }
-    }
-    None
+    resolve_header_asset(folder, preview_file, PREVIEW_AUDIO_EXTENSIONS)
 }
 
-fn resolve_same_stem_audio_file(folder: &Path, relative: &Path) -> Option<PathBuf> {
-    let base = if relative.is_absolute() { relative.to_path_buf() } else { folder.join(relative) };
-    let stem = base.file_stem()?.to_str()?;
-    let parent = base.parent().unwrap_or(folder);
-    for extension in PREVIEW_AUDIO_EXTENSIONS {
-        let candidate = parent.join(format!("{stem}.{extension}"));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-        let candidate = parent.join(format!("{stem}.{}", extension.to_ascii_uppercase()));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
+fn resolve_header_asset(folder: &Path, relative: &str, extensions: &[&str]) -> Option<PathBuf> {
+    let relative = relative.trim();
+    if relative.is_empty() {
+        return None;
     }
-    None
-}
-
-fn resolve_same_stem_image_file(folder: &Path, relative: &Path) -> Option<PathBuf> {
-    let base = if relative.is_absolute() { relative.to_path_buf() } else { folder.join(relative) };
-    let stem = base.file_stem()?.to_str()?;
-    let parent = base.parent().unwrap_or(folder);
-    for extension in CHART_IMAGE_EXTENSIONS {
-        let candidate = parent.join(format!("{stem}.{extension}"));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-        let candidate = parent.join(format!("{stem}.{}", extension.to_ascii_uppercase()));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    let base = if std::path::MAIN_SEPARATOR == '\\' {
+        folder.join(relative)
+    } else {
+        folder.join(relative.replace('\\', "/"))
+    };
+    let resolver = bmz_song_resource::FileResolver::default();
+    resolver.resolve(&base).or_else(|| {
+        extensions.iter().find_map(|extension| resolver.resolve(&base.with_extension(extension)))
+    })
 }
 
 pub(crate) fn find_preview_prefix_audio_file(folder: &Path, prefix: &str) -> Option<PathBuf> {
@@ -300,7 +278,7 @@ pub(crate) fn find_preview_prefix_audio_file(folder: &Path, prefix: &str) -> Opt
         }
         candidates.push(path);
     }
-    candidates.sort_by_key(|path| preview_sort_key(path));
+    candidates.sort_by_cached_key(|path| (preview_sort_key(path), path.clone()));
     candidates.into_iter().next()
 }
 
