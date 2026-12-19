@@ -518,33 +518,11 @@ pub(crate) fn enabled_options_from_selections(
         .property
         .iter()
         .filter_map(|property| {
-            let selected = selected_property_item(property, selections)
-                .or_else(|| default_property_item(property));
-            selected.map(|item| item.op)
+            let selected = selections.get(&property.name).map(String::as_str);
+            property.selected_item(selected).map(|item| item.op)
         })
         .collect();
     document.with_internal_enabled_options(options)
-}
-
-pub(in crate::skin_loader) fn selected_property_item<'a>(
-    property: &'a bmz_render::skin::SkinPropertyDef,
-    selections: &BTreeMap<String, String>,
-) -> Option<&'a bmz_render::skin::SkinPropertyItemDef> {
-    let value = selections.get(&property.name)?;
-    if let Ok(op) = value.parse::<i32>() {
-        return property.item.iter().find(|item| item.op == op);
-    }
-    property.item.iter().find(|item| &item.name == value)
-}
-
-pub(in crate::skin_loader) fn default_property_item(
-    property: &bmz_render::skin::SkinPropertyDef,
-) -> Option<&bmz_render::skin::SkinPropertyItemDef> {
-    property
-        .item
-        .iter()
-        .find(|item| !property.def.is_empty() && item.name == property.def)
-        .or_else(|| property.item.first())
 }
 
 pub fn is_decodable_skin_path(path: &Path) -> bool {

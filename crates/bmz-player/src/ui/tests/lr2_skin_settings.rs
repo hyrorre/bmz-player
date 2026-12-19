@@ -92,6 +92,11 @@ fn lr2_skin_items_list_options_then_files_and_cycle_with_wraparound() {
     // Options wrap around.
     assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 0, 1));
     assert_eq!(skin.select_options.get("Lane").map(String::as_str), Some("Off"));
+    // An old numeric op displays the item name and steps from that item.
+    skin.select_options.insert("Lane".into(), "901".into());
+    assert_eq!(rows(&skin)[0].1, "On");
+    assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 0, 1));
+    assert_eq!(skin.select_options.get("Lane").map(String::as_str), Some("Off"));
     // Files step through RANDOM and the matching files.
     assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 1, 1));
     assert_eq!(rows(&skin)[1].1, "RANDOM");

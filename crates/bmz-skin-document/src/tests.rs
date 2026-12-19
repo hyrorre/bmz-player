@@ -7,6 +7,19 @@ use super::*;
 mod songlist_diagnostics;
 
 #[test]
+fn property_defaults_use_names_and_fall_back_to_the_first_item() {
+    let value = serde_json::json!({"property": [
+        {"def": "2", "item": [{"name":"other","op":2},{"name":"2","op":932}]},
+        {"def": "902", "item": [{"name":"first","op":901},{"name":"second","op":902}]},
+        {"item": []}
+    ]});
+    let expected = default_enabled_options(&value);
+    assert_eq!(expected, [932, 901]);
+    let document: SkinDocument = serde_json::from_value(value).unwrap();
+    assert_eq!(document.enabled_options(), expected);
+}
+
+#[test]
 fn lua_numeric_normalization_preserves_singleton_offset_definitions() {
     for count in 0..=2 {
         let offsets = (0..count)

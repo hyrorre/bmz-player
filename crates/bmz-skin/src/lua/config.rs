@@ -51,16 +51,10 @@ pub(super) fn skin_config_enabled_options_from_header(
 }
 
 pub(super) fn option_value_to_op(items: &[JsonValue], value: &str) -> Option<i64> {
-    if let Ok(op) = value.parse::<i64>() {
-        return items
-            .iter()
-            .find_map(|item| (item.get("op").and_then(json_integer) == Some(op)).then_some(op));
-    }
-    items.iter().find_map(|item| {
-        (item.get("name").and_then(JsonValue::as_str) == Some(value))
-            .then(|| item.get("op").and_then(json_integer))
-            .flatten()
-    })
+    let items = items.iter().map(|item| {
+        (item.get("name").and_then(JsonValue::as_str), item.get("op").and_then(json_integer))
+    });
+    bmz_skin_document::resolve_skin_option(value, items).map(|(_, op)| op)
 }
 
 pub(super) fn default_property_op(property: &JsonValue, items: &[JsonValue]) -> Option<i64> {

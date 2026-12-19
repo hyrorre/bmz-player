@@ -176,7 +176,7 @@ pub(crate) fn lr2_skin_items(
         .flatten();
     let properties = defs.property.iter().map(|prop| Lr2SkinItem {
         name: prop.name.clone(),
-        value: options.get(&prop.name).cloned().unwrap_or_else(|| property_default(prop)),
+        value: property_selection_name(prop, options),
     });
     let file_items = defs.filepath.iter().map(|filepath| {
         let selected = files.get(&filepath.name).cloned().or_else(|| {
@@ -212,7 +212,7 @@ pub(crate) fn lr2_cycle_skin_item(
             return false;
         }
         let options = skin_slot_options_mut(skin, target.0);
-        let current = options.get(&prop.name).cloned().unwrap_or_else(|| property_default(prop));
+        let current = property_selection_name(prop, options);
         let position = prop.item.iter().position(|item| item.name == current).unwrap_or(0);
         let next = prop.item[step_index(position, prop.item.len(), direction)].name.clone();
         // A single choice keeps its value; saving the default would only reload the skin.

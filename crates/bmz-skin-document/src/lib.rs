@@ -456,14 +456,7 @@ impl SkinDocument {
         } else {
             self.property
                 .iter()
-                .filter_map(|property| {
-                    let selected = if property.def.is_empty() {
-                        property.item.first()
-                    } else {
-                        property.item.iter().find(|item| item.name == property.def)
-                    };
-                    selected.map(|item| item.op)
-                })
+                .filter_map(|property| property.default_item().map(|item| item.op))
                 .collect()
         };
         self.with_internal_enabled_options(options)

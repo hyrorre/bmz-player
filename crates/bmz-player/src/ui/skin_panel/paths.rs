@@ -220,29 +220,27 @@ pub(in crate::ui) fn next_filepath_selection(
 /// property の既定選択肢名。beatoraja と同じく `def` が item name と一致する
 /// ときだけ採用し、未指定/不一致なら先頭 item を使う。
 pub(in crate::ui) fn property_default(prop: &SkinPropertyDef) -> String {
-    prop.item
-        .iter()
-        .find(|item| !prop.def.is_empty() && item.name == prop.def)
-        .or_else(|| prop.item.first())
+    prop.default_item().map(|item| item.name.clone()).unwrap_or_default()
+}
+
+pub(in crate::ui) fn property_selection_name(
+    prop: &SkinPropertyDef,
+    options: &BTreeMap<String, String>,
+) -> String {
+    prop.selected_item(options.get(&prop.name).map(String::as_str))
         .map(|item| item.name.clone())
         .unwrap_or_default()
 }
 
 pub(in crate::ui) fn property_selection_is_valid(prop: &SkinPropertyDef, selected: &str) -> bool {
-    property_selection_index(prop, selected).is_some()
-}
-
-fn property_selection_index(prop: &SkinPropertyDef, selected: &str) -> Option<usize> {
-    prop.item.iter().position(|item| item.name == selected).or_else(|| {
-        selected.parse::<i32>().ok().and_then(|op| prop.item.iter().position(|item| item.op == op))
-    })
+    prop.selection_index(selected).is_some()
 }
 
 pub(in crate::ui) fn previous_property_selection<'a>(
     prop: &'a SkinPropertyDef,
     selected: &str,
 ) -> Option<&'a str> {
-    let index = property_selection_index(prop, selected)?.checked_sub(1)?;
+    let index = prop.selection_index(selected)?.checked_sub(1)?;
     Some(prop.item.get(index)?.name.as_str())
 }
 
@@ -250,7 +248,7 @@ pub(in crate::ui) fn next_property_selection<'a>(
     prop: &'a SkinPropertyDef,
     selected: &str,
 ) -> Option<&'a str> {
-    let index = property_selection_index(prop, selected)?.checked_add(1)?;
+    let index = prop.selection_index(selected)?.checked_add(1)?;
     Some(prop.item.get(index)?.name.as_str())
 }
 

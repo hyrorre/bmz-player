@@ -733,6 +733,49 @@ pub struct SkinPropertyItemDef {
     pub op: i32,
 }
 
+/// 保存した項目名を優先し、一致しない場合だけ旧形式の op を使う。
+/// Lua ヘッダは型変換前なので、op が読めない項目を飛ばしつつ元の位置を返す。
+pub fn resolve_skin_option<'a>(
+    selected: &str,
+    items: impl IntoIterator<Item = (Option<&'a str>, Option<i64>)>,
+) -> Option<(usize, i64)> {
+    let legacy_op = selected.parse::<i64>().ok();
+    let mut fallback = None;
+    for (index, (name, op)) in items.into_iter().enumerate() {
+        let Some(op) = op else { continue };
+        if name == Some(selected) {
+            return Some((index, op));
+        }
+        if fallback.is_none() && legacy_op == Some(op) {
+            fallback = Some((index, op));
+        }
+    }
+    fallback
+}
+
+impl SkinPropertyDef {
+    pub fn selection_index(&self, selected: &str) -> Option<usize> {
+        let items =
+            self.item.iter().map(|item| (Some(item.name.as_str()), Some(i64::from(item.op))));
+        resolve_skin_option(selected, items).map(|(index, _)| index)
+    }
+
+    /// ヘッダの def は項目名だけを指定できる。未指定・不一致なら先頭に戻す。
+    pub fn default_item(&self) -> Option<&SkinPropertyItemDef> {
+        self.item
+            .iter()
+            .find(|item| !self.def.is_empty() && item.name == self.def)
+            .or_else(|| self.item.first())
+    }
+
+    pub fn selected_item(&self, selected: Option<&str>) -> Option<&SkinPropertyItemDef> {
+        selected
+            .and_then(|value| self.selection_index(value))
+            .and_then(|index| self.item.get(index))
+            .or_else(|| self.default_item())
+    }
+}
+
 /// Locale code (`ja`, `en`, ...) to display text for one property and its items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SkinPropertyLabels {

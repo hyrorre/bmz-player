@@ -172,6 +172,69 @@ fn enabled_options_includes_unselected_property_default_for_real_skin() {
 }
 
 #[test]
+fn numeric_item_names_and_legacy_ops_agree_in_lua_json_and_cached_options() {
+    let root = unique_test_dir("bmz-numeric-skin-option");
+    std::fs::create_dir_all(&root).unwrap();
+    let lua = root.join("play.luaskin");
+    let json = root.join("play.json");
+    std::fs::write(
+        &lua,
+        r#"
+local op = skin_config and skin_config.option.Wait or 931
+return {
+    type = 0,
+    property = {{name = "Wait", def = "1", item = {
+        {name = "Other", op = 2}, {name = "1", op = 931}, {name = "2", op = 932}
+    }}},
+    source = {{id = "bg", path = op == 932 and "two.png" or "one.png"}}
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &json,
+        r#"{
+            "type": 0,
+            "property": [{"name":"Wait", "def":"1", "item":[
+                {"name":"Other","op":2}, {"name":"1","op":931}, {"name":"2","op":932}
+            ]}],
+            "source": [
+                {"if":[932], "value":{"id":"bg","path":"two.png"}},
+                {"if":[-932], "value":{"id":"bg","path":"one.png"}}
+            ]
+        }"#,
+    )
+    .unwrap();
+    for path in [json, lua] {
+        let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+        for (value, op, source) in [
+            ("1", 931, "one.png"),
+            ("2", 932, "two.png"),
+            ("932", 932, "two.png"),
+            ("999", 931, "one.png"),
+            ("Other", 2, "one.png"),
+        ] {
+            let options = BTreeMap::from([("Wait".to_owned(), value.to_owned())]);
+            let loaded = load_skin_document(
+                &path,
+                SkinKind::Play,
+                &options,
+                &BTreeMap::new(),
+                &LuaLoadRuntimeState::default(),
+                Some(cache.clone()),
+            )
+            .unwrap();
+            assert_eq!(loaded.document.enabled_options(), vec![op], "{path:?} {value}");
+            if is_lua_skin_path(&path) && value == "932" {
+                assert_eq!(loaded.cache_status, DocumentCacheStatus::Hit);
+            }
+            assert_eq!(loaded.document.source.len(), 1, "{path:?} {value}");
+            assert_eq!(loaded.document.source[0].path, source, "{path:?} {value}");
+        }
+    }
+}
+
+#[test]
 fn enabled_options_rejects_stale_numeric_selection() {
     let document: SkinDocument = serde_json::from_str(
         r#"

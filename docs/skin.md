@@ -2165,6 +2165,11 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 （beatoraja最新版は0 / false / 空文字、EDはID 0として扱います）。未知のIDや名前は
 0 / false / 空文字 / 0.0です。
 
+BMZはスキン設定の選択肢を項目名で保存します。数字だけの項目名も名前として優先し、
+名前が一致しないときだけ旧形式の数値opとして探します。たとえば「2」のopが932なら、
+保存値「2」は別の項目にop 2があっても「2」を選びます。どちらにも一致しない場合は
+スキンの既定値を使います。
+
 `skin_config.enabled_options`はヘッダの`property`順に選択中のopを並べた1始まりの
 配列です。`#`、添字、`ipairs`、`pairs`、`table.concat`、`table.unpack`で読めます。
 読んだopだけを文書の依存値に記録するread-only proxyのため、`rawget` / `next`では空です。
