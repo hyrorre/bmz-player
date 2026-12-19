@@ -520,6 +520,7 @@ impl WinitApp {
                 discord_presence: None,
                 discord_presence_config: None,
                 last_obs_event_key: None,
+                last_obs_viewer_play: None,
             },
             screenshots: Default::default(),
             smoke: SmokeRuntime {

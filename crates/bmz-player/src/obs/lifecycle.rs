@@ -4,24 +4,34 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ObsLifecycle {
     pub(super) scene: Option<ObsEventKey>,
+    // Keep the last attempt's mode through PLAY_END, quick retry and reconnect.
+    pub(super) play_key_mode: Option<KeyMode>,
     play_ended: bool,
     /// A retry attempt whose PLAY_START waits for the recording restart.
     play_start_deferred: bool,
 }
 
 impl ObsLifecycle {
-    pub(super) fn transition(&mut self, scene: ObsEventKey) -> Vec<ObsTrigger> {
+    pub(super) fn transition(
+        &mut self,
+        scene: ObsEventKey,
+        key_mode: Option<KeyMode>,
+    ) -> Vec<ObsTrigger> {
         if scene == ObsEventKey::PlayEnded {
             return self.end_play();
         }
         if self.scene == Some(scene) {
             if scene == ObsEventKey::Play && self.play_ended {
                 self.play_ended = false;
+                self.play_key_mode = key_mode;
                 return vec![ObsTrigger::PlayStart];
             }
             return Vec::new();
         }
         let mut events = self.end_scene();
+        if scene == ObsEventKey::Play {
+            self.play_key_mode = key_mode;
+        }
         self.scene = Some(scene);
         self.play_ended = false;
         self.play_start_deferred = false;
@@ -43,8 +53,13 @@ impl ObsLifecycle {
     }
 
     pub(super) fn retry(&mut self) -> Vec<ObsTrigger> {
+        self.replace_play(self.play_key_mode)
+    }
+
+    pub(super) fn replace_play(&mut self, mode: Option<KeyMode>) -> Vec<ObsTrigger> {
         let mut events = self.end_play();
         self.scene = Some(ObsEventKey::Play);
+        self.play_key_mode = mode;
         self.play_ended = false;
         self.play_start_deferred = false;
         events.push(ObsTrigger::PlayStart);
@@ -107,32 +122,48 @@ mod tests {
     #[test]
     fn lifecycle_orders_end_start_and_deduplicates_terminal_notifications() {
         let mut state = ObsLifecycle::default();
-        assert_eq!(state.transition(ObsEventKey::MusicSelect), [ObsTrigger::MusicSelectStart]);
         assert_eq!(
-            state.transition(ObsEventKey::Decide),
+            state.transition(ObsEventKey::MusicSelect, None),
+            [ObsTrigger::MusicSelectStart]
+        );
+        assert_eq!(
+            state.transition(ObsEventKey::Decide, None),
             [ObsTrigger::MusicSelectEnd, ObsTrigger::DecideStart]
         );
         assert_eq!(
-            state.transition(ObsEventKey::Play),
+            state.transition(ObsEventKey::Play, None),
             [ObsTrigger::DecideEnd, ObsTrigger::PlayStart]
         );
         assert_eq!(state.end_play(), [ObsTrigger::PlayEnd]);
         assert!(state.end_play().is_empty());
-        assert_eq!(state.transition(ObsEventKey::Result), [ObsTrigger::ResultStart]);
+        assert_eq!(state.transition(ObsEventKey::Result, None), [ObsTrigger::ResultStart]);
         assert_eq!(
-            state.transition(ObsEventKey::CourseResult),
+            state.transition(ObsEventKey::CourseResult, None),
             [ObsTrigger::ResultEnd, ObsTrigger::CourseResultStart]
         );
+    }
+
+    #[test]
+    fn implicit_play_end_keeps_the_attempt_mode_until_the_next_play() {
+        let mut state = ObsLifecycle::default();
+        state.transition(ObsEventKey::Play, Some(KeyMode::K7));
+        assert_eq!(
+            state.transition(ObsEventKey::Result, None),
+            [ObsTrigger::PlayEnd, ObsTrigger::ResultStart]
+        );
+        assert_eq!(state.play_key_mode, Some(KeyMode::K7));
+        state.transition(ObsEventKey::Play, Some(KeyMode::K14));
+        assert_eq!(state.play_key_mode, Some(KeyMode::K14));
     }
 
     #[test]
     fn retries_manual_exit_and_course_stages_end_each_attempt_once() {
         for destination in [ObsEventKey::MusicSelect, ObsEventKey::Decide, ObsEventKey::Result] {
             let mut state = ObsLifecycle::default();
-            state.transition(ObsEventKey::Play);
+            state.transition(ObsEventKey::Play, None);
             assert_eq!(state.retry(), [ObsTrigger::PlayEnd, ObsTrigger::PlayStart]);
             assert_eq!(
-                state.transition(destination),
+                state.transition(destination, None),
                 [ObsTrigger::PlayEnd, destination.start_trigger()]
             );
             assert!(state.end_play().is_empty());
@@ -142,14 +173,17 @@ mod tests {
     #[test]
     fn deferred_retry_start_is_not_paired_with_a_play_end_until_it_runs() {
         let mut state = ObsLifecycle::default();
-        state.transition(ObsEventKey::Play);
+        state.transition(ObsEventKey::Play, None);
         assert_eq!(state.retry(), [ObsTrigger::PlayEnd, ObsTrigger::PlayStart]);
         state.defer_play_start();
-        assert!(state.transition(ObsEventKey::Play).is_empty());
-        assert_eq!(state.transition(ObsEventKey::MusicSelect), [ObsTrigger::MusicSelectStart]);
+        assert!(state.transition(ObsEventKey::Play, None).is_empty());
+        assert_eq!(
+            state.transition(ObsEventKey::MusicSelect, None),
+            [ObsTrigger::MusicSelectStart]
+        );
         assert!(!state.start_deferred_play());
 
-        state.transition(ObsEventKey::Play);
+        state.transition(ObsEventKey::Play, None);
         state.retry();
         state.defer_play_start();
         assert!(state.start_deferred_play());

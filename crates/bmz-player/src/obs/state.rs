@@ -47,8 +47,11 @@ impl ObsConnectionState {
     /// Observe app events in order without replaying any OBS commands later.
     pub(super) fn apply_offline_command(&mut self, command: ObsCommand) {
         match command {
-            ObsCommand::ApplyEvent(key) => {
-                self.lifecycle.transition(key);
+            ObsCommand::ApplyEvent(key, key_mode) => {
+                self.lifecycle.transition(key, key_mode);
+            }
+            ObsCommand::ReplacePlay(mode) => {
+                self.lifecycle.replace_play(Some(mode));
             }
             ObsCommand::RetryPlay => {
                 self.lifecycle.retry();

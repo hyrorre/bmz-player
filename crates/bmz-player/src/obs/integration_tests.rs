@@ -121,30 +121,42 @@ async fn recording_cleanup_requires_ownership_directory_and_video_file() -> Resu
         };
         std::fs::write(&path, b"mock recording")?;
         let mut cfg = config(vec![
-            ObsRule { trigger: ObsTrigger::PlayStart, action: ObsRuleAction::StartRecord },
-            ObsRule { trigger: ObsTrigger::PlayEnd, action: ObsRuleAction::StopRecord },
-            ObsRule { trigger: ObsTrigger::ResultStart, action: ObsRuleAction::StartRecord },
+            ObsRule {
+                trigger: ObsTrigger::PlayStart,
+                key_mode: None,
+                action: ObsRuleAction::StartRecord,
+            },
+            ObsRule {
+                trigger: ObsTrigger::PlayEnd,
+                key_mode: None,
+                action: ObsRuleAction::StopRecord,
+            },
+            ObsRule {
+                trigger: ObsTrigger::ResultStart,
+                key_mode: None,
+                action: ObsRuleAction::StartRecord,
+            },
         ]);
         cfg.recording_mode =
             if case == "keep" { ObsRecordingMode::KeepAll } else { ObsRecordingMode::OnScreenshot };
         let (tx, worker, mut server) =
             start(ObsConnectionState::new(cfg), VecDeque::new(), false).await?;
         if case != "manual" {
-            tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play))?;
+            tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None))?;
             expect_record_request(&mut server, "StartRecord").await?;
         }
         recording_event(&mut server, "OBS_WEBSOCKET_OUTPUT_STARTED", &path).await?;
         record_directory(&mut server, (case != "unknown").then_some(directory.as_path())).await?;
         if case == "manual" {
-            tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play))?;
+            tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None))?;
         }
-        tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded))?;
+        tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
         let stop = request(&mut server).await?;
         assert_eq!(stop["d"]["requestType"], "StopRecord");
         recording_event(&mut server, "OBS_WEBSOCKET_OUTPUT_STOPPED", &path).await?;
         respond(&mut server, &stop, json!({"outputPath": path})).await?;
         // The pending StopRecord serializes the next rule after the STOPPED event.
-        tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result))?;
+        tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
         expect_record_request(&mut server, "StartRecord").await?;
         recording_event(&mut server, "OBS_WEBSOCKET_OUTPUT_STARTED", &path).await?;
         record_directory(&mut server, Some(&directory)).await?;
@@ -177,14 +189,97 @@ async fn recording_cleanup_rejects_links_outside_the_recording_directory() -> Re
 }
 
 fn scene_rule(trigger: ObsTrigger) -> ObsRule {
-    ObsRule { trigger, action: ObsRuleAction::SwitchScene { scene_name: format!("{trigger:?}") } }
+    ObsRule {
+        trigger,
+        key_mode: None,
+        action: ObsRuleAction::SwitchScene { scene_name: format!("{trigger:?}") },
+    }
 }
 
 async fn expect_scene(server: &mut MockSocket, trigger: ObsTrigger) -> Result<()> {
+    expect_named_scene(server, &format!("{trigger:?}")).await
+}
+
+async fn expect_named_scene(server: &mut MockSocket, name: &str) -> Result<()> {
     let req = request(server).await?;
     assert_eq!(req["d"]["requestType"], "SetCurrentProgramScene");
-    assert_eq!(req["d"]["requestData"]["sceneName"], format!("{trigger:?}"));
+    assert_eq!(req["d"]["requestData"]["sceneName"], name);
     respond(server, &req, json!({})).await
+}
+
+fn mode_scene(trigger: ObsTrigger, mode: KeyMode) -> ObsRule {
+    ObsRule {
+        trigger,
+        key_mode: Some(mode),
+        action: ObsRuleAction::SwitchScene { scene_name: mode.as_str().into() },
+    }
+}
+
+#[tokio::test]
+async fn play_rules_keep_order_and_pair_each_end_with_its_start_mode() -> Result<()> {
+    use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
+    let mut rules = Vec::new();
+    for trigger in [ObsTrigger::PlayStart, ObsTrigger::PlayEnd] {
+        rules.extend(PLAY_MODE_CONFIG_MODES.map(|mode| mode_scene(trigger, mode)));
+        rules.push(scene_rule(trigger));
+    }
+    rules.push(scene_rule(ObsTrigger::ResultStart));
+    let (tx, worker, mut server) =
+        start(ObsConnectionState::new(config(rules)), VecDeque::new(), false).await?;
+    for mode in PLAY_MODE_CONFIG_MODES {
+        tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(mode)))?;
+        expect_named_scene(&mut server, mode.as_str()).await?;
+        expect_scene(&mut server, ObsTrigger::PlayStart).await?;
+        // Installing the loaded session repeats Play. It must not restart or replace the attempt.
+        tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None))?;
+        tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
+        expect_named_scene(&mut server, mode.as_str()).await?;
+        expect_scene(&mut server, ObsTrigger::PlayEnd).await?;
+    }
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None))?;
+    expect_scene(&mut server, ObsTrigger::PlayStart).await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
+    expect_scene(&mut server, ObsTrigger::PlayEnd).await?;
+    expect_scene(&mut server, ObsTrigger::ResultStart).await?;
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn viewer_replacement_runs_old_end_before_new_start_in_one_transition() -> Result<()> {
+    let state = ObsConnectionState::new(config(vec![
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K7),
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K14),
+        ObsRule {
+            trigger: ObsTrigger::PlayEnd,
+            key_mode: Some(KeyMode::K7),
+            action: ObsRuleAction::HideSource {
+                scene_name: "Play".into(),
+                source_name: "Key overlay".into(),
+            },
+        },
+        mode_scene(ObsTrigger::PlayEnd, KeyMode::K14),
+        scene_rule(ObsTrigger::ResultStart),
+    ]));
+    let (tx, worker, mut server) = start(state, VecDeque::new(), false).await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K7)))?;
+    expect_named_scene(&mut server, "7K").await?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    // The completed preload repeats Play while the old overlay lookup is pending.
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K14)))?;
+    expect_hide_play_overlay(&mut server).await?;
+    expect_named_scene(&mut server, "14K").await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
+    expect_named_scene(&mut server, "14K").await?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K7))?;
+    expect_named_scene(&mut server, "7K").await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
+    expect_hide_play_overlay(&mut server).await?;
+    expect_scene(&mut server, ObsTrigger::ResultStart).await?;
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
 }
 
 #[tokio::test]
@@ -202,12 +297,12 @@ async fn worker_emits_main_and_screen_lifecycle_in_order_without_duplicate_play_
         (ObsEventKey::Result, vec![ObsTrigger::ResultStart]),
         (ObsEventKey::CourseResult, vec![ObsTrigger::ResultEnd, ObsTrigger::CourseResultStart]),
     ] {
-        tx.send(ObsCommand::ApplyEvent(scene))?;
+        tx.send(ObsCommand::ApplyEvent(scene, None))?;
         for trigger in expected {
             expect_scene(&mut server, trigger).await?;
         }
         if scene == ObsEventKey::PlayEnded {
-            tx.send(ObsCommand::ApplyEvent(scene))?;
+            tx.send(ObsCommand::ApplyEvent(scene, None))?;
         }
     }
     tx.send(ObsCommand::Shutdown)?;
@@ -225,11 +320,19 @@ async fn reconnect_syncs_only_current_visual_rules_without_replaying_startup_or_
 -> Result<()> {
     let cfg = config(vec![
         scene_rule(ObsTrigger::MainStart),
-        ObsRule { trigger: ObsTrigger::PlayStart, action: ObsRuleAction::StartRecord },
+        ObsRule {
+            trigger: ObsTrigger::PlayStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
         scene_rule(ObsTrigger::ResultStart),
-        ObsRule { trigger: ObsTrigger::ResultStart, action: ObsRuleAction::StartRecord },
+        ObsRule {
+            trigger: ObsTrigger::ResultStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
     ]);
-    let pending = VecDeque::from([ObsCommand::ApplyEvent(ObsEventKey::Play)]);
+    let pending = VecDeque::from([ObsCommand::ApplyEvent(ObsEventKey::Play, None)]);
     let (_, worker, mut server) = start(ObsConnectionState::new(cfg), pending, false).await?;
     expect_scene(&mut server, ObsTrigger::MainStart).await?;
     let req = request(&mut server).await?;
@@ -239,9 +342,9 @@ async fn reconnect_syncs_only_current_visual_rules_without_replaying_startup_or_
     let (state, action) = worker.await??;
     assert_eq!(action, ConnectionAction::Reconnect);
     let pending = VecDeque::from([
-        ObsCommand::ApplyEvent(ObsEventKey::Decide),
+        ObsCommand::ApplyEvent(ObsEventKey::Decide, None),
         ObsCommand::RetryPlay,
-        ObsCommand::ApplyEvent(ObsEventKey::Result),
+        ObsCommand::ApplyEvent(ObsEventKey::Result, None),
     ]);
     let (tx, worker, mut server) = start(state, pending, true).await?;
     expect_scene(&mut server, ObsTrigger::ResultStart).await?;
@@ -254,6 +357,7 @@ async fn reconnect_syncs_only_current_visual_rules_without_replaying_startup_or_
 #[derive(Clone, Copy)]
 enum ReconnectPlay {
     NewPlay,
+    ViewerReplacement,
     SameEndedPlay,
     EndedOffline,
     DeferredRetry,
@@ -294,27 +398,33 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let mut cfg = config(vec![
         scene_rule(ObsTrigger::MainStart),
-        scene_rule(ObsTrigger::PlayStart),
-        ObsRule { trigger: ObsTrigger::PlayStart, action: ObsRuleAction::StartRecord },
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K7),
+        mode_scene(ObsTrigger::PlayStart, KeyMode::K14),
         ObsRule {
+            trigger: ObsTrigger::PlayStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
+        ObsRule {
+            key_mode: None,
             trigger: ObsTrigger::PlayEnd,
             action: ObsRuleAction::HideSource {
                 scene_name: "Play".into(),
                 source_name: "Key overlay".into(),
             },
         },
-        ObsRule { trigger: ObsTrigger::PlayEnd, action: ObsRuleAction::StopRecord },
+        ObsRule { trigger: ObsTrigger::PlayEnd, key_mode: None, action: ObsRuleAction::StopRecord },
         scene_rule(ObsTrigger::ResultStart),
         scene_rule(ObsTrigger::MainEnd),
     ]);
     cfg.enabled = true;
     cfg.host = format!("ws://{}", listener.local_addr()?);
     let mut obs = ObsController::spawn(cfg).unwrap();
-    obs.scene(ObsEventKey::Play);
+    obs.scene_with_mode(ObsEventKey::Play, Some(KeyMode::K7));
     let already_recording = matches!(case, ReconnectPlay::DeferredRetry);
     let mut server = accept_mock(&listener, already_recording).await?;
     expect_scene(&mut server, ObsTrigger::MainStart).await?;
-    expect_scene(&mut server, ObsTrigger::PlayStart).await?;
+    expect_named_scene(&mut server, "7K").await?;
     if !already_recording {
         expect_record_request(&mut server, "StartRecord").await?;
     }
@@ -328,7 +438,7 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
             let stop = request(&mut server).await?;
             assert_eq!(stop["d"]["requestType"], "StopRecord");
         }
-        ReconnectPlay::EndedOffline => {}
+        ReconnectPlay::EndedOffline | ReconnectPlay::ViewerReplacement => {}
         _ => {
             obs.play_ended();
             expect_hide_play_overlay(&mut server).await?;
@@ -340,24 +450,29 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
         .await??;
     match case {
         ReconnectPlay::NewPlay => {
-            for scene in [
-                ObsEventKey::Result,
-                ObsEventKey::MusicSelect,
-                ObsEventKey::Decide,
-                ObsEventKey::Play,
-            ] {
+            for scene in [ObsEventKey::Result, ObsEventKey::MusicSelect, ObsEventKey::Decide] {
                 obs.scene(scene);
             }
+            obs.scene_with_mode(ObsEventKey::Play, Some(KeyMode::K14));
         }
+        ReconnectPlay::ViewerReplacement => obs.replace_play(KeyMode::K14),
         ReconnectPlay::EndedOffline => obs.play_ended(),
         ReconnectPlay::OfflineRetry => obs.retry_play(),
         ReconnectPlay::SameEndedPlay | ReconnectPlay::DeferredRetry => {}
     }
     let mut server = accept_mock(&listener, matches!(case, ReconnectPlay::EndedOffline)).await?;
-    expect_scene(&mut server, ObsTrigger::PlayStart).await?;
+    let expected = if matches!(case, ReconnectPlay::NewPlay | ReconnectPlay::ViewerReplacement) {
+        "14K"
+    } else {
+        "7K"
+    };
+    expect_named_scene(&mut server, expected).await?;
     if matches!(
         case,
-        ReconnectPlay::NewPlay | ReconnectPlay::DeferredRetry | ReconnectPlay::OfflineRetry
+        ReconnectPlay::NewPlay
+            | ReconnectPlay::ViewerReplacement
+            | ReconnectPlay::DeferredRetry
+            | ReconnectPlay::OfflineRetry
     ) {
         obs.play_ended();
         expect_hide_play_overlay(&mut server).await?;
@@ -374,6 +489,11 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
     assert!(close.is_close());
     tokio::time::timeout(Duration::from_secs(4), &mut obs.task).await??;
     Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_syncs_only_the_replacement_viewer_chart() -> Result<()> {
+    reconnect_play(ReconnectPlay::ViewerReplacement).await
 }
 
 #[tokio::test]
@@ -406,13 +526,18 @@ async fn timed_out_source_lookup_does_not_apply_late_visibility_and_next_command
 {
     let cfg = config(vec![
         ObsRule {
+            key_mode: None,
             trigger: ObsTrigger::MainStart,
             action: ObsRuleAction::ShowSource {
                 scene_name: "Overlay".into(),
                 source_name: "Source".into(),
             },
         },
-        ObsRule { trigger: ObsTrigger::MainStart, action: ObsRuleAction::StartRecord },
+        ObsRule {
+            trigger: ObsTrigger::MainStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
     ]);
     let (tx, worker, mut server) =
         start(ObsConnectionState::new(cfg), VecDeque::new(), false).await?;
@@ -430,8 +555,11 @@ async fn timed_out_source_lookup_does_not_apply_late_visibility_and_next_command
 
 #[tokio::test]
 async fn main_end_is_sent_and_shutdown_is_bounded_when_obs_never_responds() -> Result<()> {
-    let cfg =
-        config(vec![ObsRule { trigger: ObsTrigger::MainEnd, action: ObsRuleAction::StopRecord }]);
+    let cfg = config(vec![ObsRule {
+        trigger: ObsTrigger::MainEnd,
+        key_mode: None,
+        action: ObsRuleAction::StopRecord,
+    }]);
     let (tx, worker, mut server) =
         start(ObsConnectionState::new(cfg), VecDeque::new(), true).await?;
     tx.send(ObsCommand::Shutdown)?;
@@ -485,7 +613,7 @@ async fn legacy_delayed_retry_start_cannot_override_a_new_result_screen() -> Res
     cfg.scenes.insert("PLAY".into(), "Play".into());
     cfg.scenes.insert("RESULT".into(), "Result".into());
     let mut state = ObsConnectionState::new(cfg);
-    state.lifecycle.transition(ObsEventKey::Play);
+    state.lifecycle.transition(ObsEventKey::Play, None);
     let (tx, worker, mut server) = start(state, VecDeque::new(), false).await?;
     let play = request(&mut server).await?;
     assert_eq!(play["d"]["requestData"]["sceneName"], "Play");
@@ -494,7 +622,7 @@ async fn legacy_delayed_retry_start_cannot_override_a_new_result_screen() -> Res
     let select = request(&mut server).await?;
     assert_eq!(select["d"]["requestData"]["sceneName"], "Select");
     respond(&mut server, &select, json!({})).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
     let result = request(&mut server).await?;
     assert_eq!(result["d"]["requestData"]["sceneName"], "Result");
     respond(&mut server, &result, json!({})).await?;
@@ -507,17 +635,21 @@ async fn legacy_delayed_retry_start_cannot_override_a_new_result_screen() -> Res
 #[tokio::test]
 async fn transition_during_retry_stop_cancels_delayed_recording_restart() -> Result<()> {
     let mut state = ObsConnectionState::new(config(vec![
-        ObsRule { trigger: ObsTrigger::PlayStart, action: ObsRuleAction::StartRecord },
+        ObsRule {
+            trigger: ObsTrigger::PlayStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
         scene_rule(ObsTrigger::ResultStart),
     ]));
     state.main_started = true;
-    state.lifecycle.transition(ObsEventKey::Play);
+    state.lifecycle.transition(ObsEventKey::Play, None);
     let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
     tx.send(ObsCommand::RetryPlay)?;
     let stop = request(&mut server).await?;
     assert_eq!(stop["d"]["requestType"], "StopRecord");
     respond(&mut server, &stop, json!({})).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
     expect_scene(&mut server, ObsTrigger::ResultStart).await?;
     assert!(tokio::time::timeout(Duration::from_millis(600), server.next()).await.is_err());
     tx.send(ObsCommand::Close)?;
@@ -526,17 +658,40 @@ async fn transition_during_retry_stop_cancels_delayed_recording_restart() -> Res
 }
 
 #[tokio::test]
-async fn transition_without_commands_flushes_a_delayed_stop() -> Result<()> {
-    let mut cfg =
-        config(vec![ObsRule { trigger: ObsTrigger::PlayEnd, action: ObsRuleAction::StopRecord }]);
+async fn viewer_replacement_flushes_old_stop_even_without_matching_start_rules() -> Result<()> {
+    let mut cfg = config(vec![ObsRule {
+        trigger: ObsTrigger::PlayEnd,
+        key_mode: Some(KeyMode::K7),
+        action: ObsRuleAction::StopRecord,
+    }]);
     cfg.record_stop_wait_ms = 10_000;
     let mut state = ObsConnectionState::new(cfg);
     state.main_started = true;
-    state.lifecycle.transition(ObsEventKey::Play);
+    state.lifecycle.transition(ObsEventKey::Play, Some(KeyMode::K7));
     let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded))?;
+    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    // The mock times out after four seconds, well before the configured delay.
+    expect_record_request(&mut server, "StopRecord").await?;
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn transition_without_commands_flushes_a_delayed_stop() -> Result<()> {
+    let mut cfg = config(vec![ObsRule {
+        trigger: ObsTrigger::PlayEnd,
+        key_mode: None,
+        action: ObsRuleAction::StopRecord,
+    }]);
+    cfg.record_stop_wait_ms = 10_000;
+    let mut state = ObsConnectionState::new(cfg);
+    state.main_started = true;
+    state.lifecycle.transition(ObsEventKey::Play, None);
+    let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
     assert!(tokio::time::timeout(Duration::from_millis(25), server.next()).await.is_err());
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
     let stop = request(&mut server).await?;
     assert_eq!(stop["d"]["requestType"], "StopRecord");
     respond(&mut server, &stop, json!({})).await?;
@@ -549,14 +704,19 @@ async fn transition_without_commands_flushes_a_delayed_stop() -> Result<()> {
 async fn shutdown_discards_queued_starts_and_gives_main_end_a_send_opportunity() -> Result<()> {
     let cfg = config(vec![
         ObsRule {
+            key_mode: None,
             trigger: ObsTrigger::MainStart,
             action: ObsRuleAction::ShowSource {
                 scene_name: "Overlay".into(),
                 source_name: "Missing".into(),
             },
         },
-        ObsRule { trigger: ObsTrigger::MainStart, action: ObsRuleAction::StartRecord },
-        ObsRule { trigger: ObsTrigger::MainEnd, action: ObsRuleAction::StopRecord },
+        ObsRule {
+            trigger: ObsTrigger::MainStart,
+            key_mode: None,
+            action: ObsRuleAction::StartRecord,
+        },
+        ObsRule { trigger: ObsTrigger::MainEnd, key_mode: None, action: ObsRuleAction::StopRecord },
     ]);
     let (tx, worker, mut server) =
         start(ObsConnectionState::new(cfg), VecDeque::new(), false).await?;
@@ -594,7 +754,7 @@ async fn legacy_retry_restarts_recording_when_stop_finishes_after_half_the_selec
     cfg.scenes.insert("MUSICSELECT".into(), "Select".into());
     cfg.scenes.insert("PLAY".into(), "Play".into());
     let mut state = ObsConnectionState::new(cfg);
-    state.lifecycle.transition(ObsEventKey::Play);
+    state.lifecycle.transition(ObsEventKey::Play, None);
     // RetryPlay may race the GetRecordStatus response inside the worker.
     state.is_recording = true;
     let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
@@ -631,12 +791,12 @@ async fn legacy_retry_after_play_ended_resumes_play_and_recording() -> Result<()
     cfg.actions.insert("PLAY".into(), crate::config::app_config::ObsActionConfig::StartRecord);
     let (tx, worker, mut server) =
         start(ObsConnectionState::new(cfg), VecDeque::new(), false).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None))?;
     let play = request(&mut server).await?;
     assert_eq!(play["d"]["requestData"]["sceneName"], "Play");
     respond(&mut server, &play, json!({})).await?;
     expect_record_request(&mut server, "StartRecord").await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
     expect_record_request(&mut server, "StopRecord").await?;
     record_stopped(&mut server).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -661,7 +821,7 @@ async fn leaving_play_before_retry_restart_does_not_repeat_play_end() -> Result<
         scene_rule(ObsTrigger::MusicSelectStart),
     ]));
     state.main_started = true;
-    state.lifecycle.transition(ObsEventKey::Play);
+    state.lifecycle.transition(ObsEventKey::Play, None);
     let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
     expect_scene(&mut server, ObsTrigger::PlayStart).await?;
     tx.send(ObsCommand::RetryPlay)?;
@@ -669,7 +829,7 @@ async fn leaving_play_before_retry_restart_does_not_repeat_play_end() -> Result<
     let stop = request(&mut server).await?;
     assert_eq!(stop["d"]["requestType"], "StopRecord");
     respond(&mut server, &stop, json!({})).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect, None))?;
     // The deferred attempt never emitted PLAY_START, so it must not emit PLAY_END.
     expect_scene(&mut server, ObsTrigger::MusicSelectStart).await?;
     assert!(tokio::time::timeout(Duration::from_millis(700), server.next()).await.is_err());

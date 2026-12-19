@@ -716,6 +716,17 @@ impl WinitApp {
         match command {
             crate::viewer_ipc::ViewerCommand::Stop => {
                 tracing::info!("external viewer playback stopped; waiting for next command");
+                if self.integrations.applied_obs_config.rules.is_some()
+                    && !self.viewer_waiting
+                    // ViewerWait already sent PLAY_END. Stop cancels ViewerExit
+                    // before its completion handler can send the notification.
+                    && !self.play.play_ending.as_ref().is_some_and(|ending| {
+                        ending.completion == PlayEndingCompletion::ViewerWait
+                    })
+                    && (self.play.active_play.is_some() || self.play.pending_play_start.is_some())
+                {
+                    self.notify_obs_play_ended();
+                }
                 self.stop_viewer_playback();
                 self.request_redraw();
             }

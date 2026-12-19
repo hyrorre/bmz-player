@@ -271,6 +271,11 @@ impl WinitApp {
         self.viewer_bms_random_seed = Some(seed);
         self.viewer_paused = paused_play_elapsed.is_some();
         self.viewer_paused_play_elapsed = paused_play_elapsed;
+        // A resident viewer can replace Play without leaving it. Recheck the chart
+        // on the first displayed frame, even if the audio is still loading.
+        if self.integrations.applied_obs_config.rules.is_some() {
+            self.integrations.last_obs_event_key = None;
+        }
         self.start_play_preload(id, options.clone());
         self.begin_preloaded_play_scene_with_presentation(id, options, presentation);
         Ok(())
@@ -626,6 +631,14 @@ impl WinitApp {
         self.play.viewer_ready_timer_offset = self.viewer_ready_elapsed_time().unwrap_or(TimeUs(0));
         self.play.play_entry_presentation = PlayEntryPresentation::ViewerSeek;
         self.play.play_ready_sound_started_at = Some(Instant::now());
+        // A successful seek out of ViewerWait resumes an already ended play.
+        // Ordinary seeks within an active play must not fire another start.
+        if self.viewer_mode
+            && (self.viewer_waiting || self.play.play_ending.is_some())
+            && self.integrations.applied_obs_config.rules.is_some()
+        {
+            self.integrations.last_obs_event_key = None;
+        }
         self.play.play_ending = None;
         self.result.finished_play = None;
         self.viewer_waiting = false;

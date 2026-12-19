@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::app_config::{ObsRule, ObsRuleAction, ObsTrigger};
+use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 
 pub(in crate::ui) fn build_obs_settings_section(
     ui: &mut egui::Ui,
@@ -254,6 +255,7 @@ fn build_obs_command_editor(
     ui.horizontal(|ui| {
         if ui.add_enabled(rules.len() < 512, egui::Button::new(tr!(text, "common-add"))).clicked() {
             rules.push(ObsRule {
+                key_mode: None,
                 trigger: ObsTrigger::PlayStart,
                 action: ObsRuleAction::SwitchScene { scene_name: String::new() },
             });
@@ -283,13 +285,34 @@ fn build_obs_command_editor(
                         .selected_text(trigger_label(rule.trigger, text))
                         .show_ui(ui, |ui| {
                             for trigger in ObsTrigger::ALL {
-                                ui.selectable_value(
-                                    &mut rule.trigger,
-                                    trigger,
-                                    trigger_label(trigger, text),
-                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut rule.trigger,
+                                        trigger,
+                                        trigger_label(trigger, text),
+                                    )
+                                    .changed()
+                                    && !trigger.supports_key_mode()
+                                {
+                                    rule.key_mode = None;
+                                }
                             }
                         });
+                    if rule.trigger.supports_key_mode() {
+                        let all = tr!(text, "settings-obs-all-key-modes");
+                        egui::ComboBox::from_id_salt("key_mode")
+                            .selected_text(rule.key_mode.map(|mode| mode.as_str()).unwrap_or(&all))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut rule.key_mode, None, all);
+                                for mode in PLAY_MODE_CONFIG_MODES {
+                                    ui.selectable_value(
+                                        &mut rule.key_mode,
+                                        Some(mode),
+                                        mode.as_str(),
+                                    );
+                                }
+                            });
+                    }
                     let mut kind = action_kind(&rule.action);
                     egui::ComboBox::from_id_salt("action")
                         .selected_text(action_label(kind, text))
@@ -365,6 +388,17 @@ fn build_obs_command_editor(
                     }
                     _ => {}
                 }
+                if rule.has_unsupported_key_mode() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(
+                            egui::Color32::YELLOW,
+                            tr!(text, "settings-obs-unsupported-key-mode"),
+                        );
+                        if ui.button(tr!(text, "settings-obs-clear-key-mode")).clicked() {
+                            rule.key_mode = None;
+                        }
+                    });
+                }
                 if !rule.action.is_valid() {
                     ui.colored_label(
                         egui::Color32::YELLOW,
@@ -407,6 +441,7 @@ mod tests {
         });
         assert_eq!(config, before);
         config.rules = Some(vec![ObsRule {
+            key_mode: None,
             trigger: ObsTrigger::MainEnd,
             action: ObsRuleAction::HideSource {
                 scene_name: "Removed".into(),
@@ -421,9 +456,54 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_key_mode_warns_until_explicitly_cleared() {
+        let mut config: crate::config::app_config::ObsConfig = toml::from_str(
+            "[[rules]]\ntrigger = 'RESULT_START'\nkey_mode = '7K'\naction = 'StopRecord'",
+        )
+        .unwrap();
+        let before = config.clone();
+        let text = Localizer::new(AppLocale::En);
+        let ctx = egui::Context::default();
+        let mut picker = ObsScenePickerState::default();
+        let mut frame = |config: &mut crate::config::app_config::ObsConfig, events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                build_obs_command_editor(ui, config, &mut picker, text);
+            })
+        };
+        let output = frame(&mut config, vec![]);
+        let label = |key: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(s) if s.galley.job.text == text.text(key) => Some(s.pos),
+                _ => None,
+            })
+        };
+        assert_eq!(config, before);
+        assert!(label("settings-obs-unsupported-key-mode").is_some());
+        let pos = label("settings-obs-clear-key-mode").unwrap() + egui::vec2(2., 2.);
+        for pressed in [true, false] {
+            frame(
+                &mut config,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let mut expected = before;
+        expected.rules.as_mut().unwrap()[0].key_mode = None;
+        assert_eq!(config, expected);
+    }
+
+    #[test]
     fn clear_commands_waits_for_confirmation() {
         let mut config = crate::config::app_config::ObsConfig {
             rules: Some(vec![ObsRule {
+                key_mode: Some(bmz_core::lane::KeyMode::K14),
                 trigger: ObsTrigger::PlayStart,
                 action: ObsRuleAction::StartRecord,
             }]),
@@ -450,6 +530,9 @@ mod tests {
                 assert!(!action_label(kind, text).contains("settings-obs-"));
             }
             for key in [
+                "settings-obs-all-key-modes",
+                "settings-obs-unsupported-key-mode",
+                "settings-obs-clear-key-mode",
                 "settings-obs-clear-commands-confirm-title",
                 "settings-obs-clear-commands-confirm-body",
             ] {

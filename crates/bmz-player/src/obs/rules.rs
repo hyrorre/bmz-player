@@ -10,6 +10,7 @@ mod tests;
 
 struct QueuedRule {
     action: ObsRuleAction,
+    allow_stop_wait: bool,
     generation: Option<u64>,
     retry_count: u8,
     ready_at: TokioInstant,
@@ -52,12 +53,26 @@ impl RuleQueue {
         } else {
             state.lifecycle.start_deferred_play();
         }
-        self.enqueue(&state.config, &events, false);
+        self.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
     }
 
     fn start_deferred_play(&mut self, state: &mut ObsConnectionState) {
         if state.lifecycle.start_deferred_play() {
-            self.enqueue(&state.config, &[ObsTrigger::PlayStart], false);
+            self.enqueue(
+                &state.config,
+                &[ObsTrigger::PlayStart],
+                state.lifecycle.play_key_mode,
+                false,
+            );
+        }
+    }
+
+    fn begin_transition(&mut self, state: &mut ObsConnectionState) {
+        self.advance();
+        self.retry = None;
+        state.restart_recording = false;
+        if state.pending_stop_deadline.is_some() {
+            state.pending_stop_deadline = Some(TokioInstant::now());
         }
     }
 
@@ -71,9 +86,25 @@ impl RuleQueue {
         }
     }
 
-    fn enqueue(&mut self, config: &ObsConfig, events: &[ObsTrigger], visual_only: bool) {
+    fn enqueue(
+        &mut self,
+        config: &ObsConfig,
+        events: &[ObsTrigger],
+        play_key_mode: Option<KeyMode>,
+        visual_only: bool,
+    ) {
         for trigger in events {
+            // A later event flushes a queued stop even when none of its own
+            // rules match (e.g. a viewer switch from a recorded 7K to 14K).
+            if let Some(last) = self.queue.back_mut() {
+                last.allow_stop_wait = false;
+            }
             for rule in config.rules.iter().flatten().take(512).filter(|r| r.trigger == *trigger) {
+                if rule.has_unsupported_key_mode()
+                    || rule.key_mode.is_some_and(|mode| Some(mode) != play_key_mode)
+                {
+                    continue;
+                }
                 if self.queue.len() >= MAX_QUEUED_RULES {
                     tracing::warn!("OBS command queue limit reached");
                     return;
@@ -83,6 +114,7 @@ impl RuleQueue {
                 }
                 self.queue.push_back(QueuedRule {
                     action: rule.action.clone(),
+                    allow_stop_wait: true,
                     generation: (!matches!(trigger, ObsTrigger::MainStart | ObsTrigger::MainEnd))
                         .then_some(self.generation),
                     retry_count: 0,
@@ -139,6 +171,7 @@ impl RuleQueue {
                 self.retry = Some(RetryRecording::Starting);
                 let rule = QueuedRule {
                     action: ObsRuleAction::StartRecord,
+                    allow_stop_wait: false,
                     generation: Some(self.generation),
                     retry_count: 0,
                     ready_at: TokioInstant::now(),
@@ -157,6 +190,7 @@ impl RuleQueue {
                 state.pending_stop_deadline = None;
                 let rule = QueuedRule {
                     action: ObsRuleAction::StopRecord,
+                    allow_stop_wait: false,
                     generation: None,
                     retry_count: 0,
                     ready_at: TokioInstant::now(),
@@ -177,6 +211,7 @@ impl RuleQueue {
                     state.restart_recording = true;
                     let rule = QueuedRule {
                         action: ObsRuleAction::StopRecord,
+                        allow_stop_wait: false,
                         generation: Some(self.generation),
                         retry_count: 0,
                         ready_at: TokioInstant::now(),
@@ -213,7 +248,7 @@ impl RuleQueue {
                     // A later screen event already arrived (e.g. while the initial
                     // GetRecordStatus held the queue), so the stop wait is over.
                     let superseded = rule.generation.is_some_and(|g| g != self.generation);
-                    let delay = if self.shutdown.is_some() || superseded {
+                    let delay = if self.shutdown.is_some() || superseded || !rule.allow_stop_wait {
                         0
                     } else {
                         state.config.record_stop_wait_ms.min(10_000)
@@ -353,14 +388,19 @@ pub(super) async fn run_rules_connected(
     let initial = !state.main_started;
     if initial {
         state.main_started = true;
-        queue.enqueue(&state.config, &[ObsTrigger::MainStart], false);
+        queue.enqueue(&state.config, &[ObsTrigger::MainStart], None, false);
     }
     if let Some(scene) = state.lifecycle.scene {
         // The old socket owned the deferred recording restart. Synchronizing
         // this attempt's visuals completes its start for lifecycle purposes.
         state.lifecycle.start_deferred_play();
         let visual_only = !initial || state.lifecycle.has_ended_play();
-        queue.enqueue(&state.config, &[scene.start_trigger()], visual_only);
+        queue.enqueue(
+            &state.config,
+            &[scene.start_trigger()],
+            state.lifecycle.play_key_mode,
+            visual_only,
+        );
     }
     let status_deadline = TokioInstant::now() + REQUEST_TIMEOUT;
     let mut deferred_retry = None;
@@ -423,17 +463,25 @@ pub(super) async fn run_rules_connected(
             }
             command = rx.recv(), if queue.shutdown.is_none() => {
                 match command {
-                    Some(ObsCommand::ApplyEvent(key)) => {
-                        let events = state.lifecycle.transition(key);
+                    Some(ObsCommand::ApplyEvent(key, key_mode)) => {
+                        let events = state.lifecycle.transition(key, key_mode);
                         let ended_deferred_retry = key == ObsEventKey::PlayEnded
                             && (queue.retry.is_some() || deferred_retry.is_some());
                         if !events.is_empty() || ended_deferred_retry {
                             deferred_retry = None;
-                            queue.advance(); queue.retry = None; state.restart_recording = false;
-                            if state.pending_stop_deadline.is_some() {
-                                state.pending_stop_deadline = Some(TokioInstant::now());
-                            }
-                            queue.enqueue(&state.config, &events, false);
+                            queue.begin_transition(state);
+                            queue.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
+                        }
+                    }
+                    Some(ObsCommand::ReplacePlay(mode)) => {
+                        deferred_retry = None;
+                        queue.begin_transition(state);
+                        // One generation keeps the old end's source lookup alive until
+                        // it completes, before applying the replacement's start rules.
+                        let previous_mode = state.lifecycle.play_key_mode;
+                        for event in state.lifecycle.replace_play(Some(mode)) {
+                            let key_mode = if event == ObsTrigger::PlayEnd { previous_mode } else { Some(mode) };
+                            queue.enqueue(&state.config, &[event], key_mode, false);
                         }
                     }
                     Some(ObsCommand::RetryPlay) => {
@@ -457,7 +505,7 @@ pub(super) async fn run_rules_connected(
                         queue.retry = None; state.restart_recording = false;
                         let mut events = state.lifecycle.end_scene();
                         events.push(ObsTrigger::MainEnd);
-                        queue.enqueue(&state.config, &events, false);
+                        queue.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
                         queue.shutdown = Some(TokioInstant::now() + SHUTDOWN_TIMEOUT);
                     }
                     Some(ObsCommand::Close) => return Ok(ConnectionAction::Shutdown),

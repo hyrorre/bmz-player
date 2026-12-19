@@ -145,7 +145,7 @@ async fn pending_events_wait_for_identified_before_sending_requests() -> Result<
     config.scenes.insert(ObsEventKey::MusicSelect.config_key().to_string(), "Select".to_string());
     let mut state = ObsConnectionState::new(config);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect, None))?;
     let (status_tx, _) = watch::channel(ObsConnectionStatus::default());
 
     assert_eq!(
@@ -231,7 +231,7 @@ async fn scene_request_retries_when_obs_is_temporarily_not_ready() -> Result<()>
     config.scenes.insert(ObsEventKey::MusicSelect.config_key().to_string(), "Select".to_string());
     let mut state = ObsConnectionState::new(config);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::MusicSelect, None))?;
     let (status_tx, status_rx) = watch::channel(ObsConnectionStatus::default());
 
     assert_eq!(
@@ -247,8 +247,8 @@ async fn scene_request_retries_when_obs_is_temporarily_not_ready() -> Result<()>
 #[tokio::test]
 async fn reconnect_wait_observes_play_end_before_shutdown() {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play)).unwrap();
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded)).unwrap();
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, None)).unwrap();
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None)).unwrap();
     tx.send(ObsCommand::Shutdown).unwrap();
     let mut state = ObsConnectionState::new(ObsConfig::default());
 
