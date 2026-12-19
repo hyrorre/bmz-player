@@ -269,6 +269,9 @@ pub struct BattleOpponentOptions {
     pub s_random_scheme: SRandomScheme,
     pub s_random_scheme_2p: Option<SRandomScheme>,
     pub h_random_threshold_ms: Option<u32>,
+    /// The opponent's own clock for a dynamic `#CONDITIONAL` chart: see
+    /// `PlaySessionOptions::conditional_keeps_bmz_clock`. From the opponent's replay.
+    pub conditional_keeps_bmz_clock: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

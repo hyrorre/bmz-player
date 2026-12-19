@@ -179,6 +179,7 @@ fn g_battle_keeps_primary_input_offset_auto_adjust_enabled() {
                 s_random_scheme: SRandomScheme::default(),
                 s_random_scheme_2p: None,
                 h_random_threshold_ms: None,
+                conditional_keeps_bmz_clock: false,
             }),
             opponent_chart: Some(opponent_chart),
             ..PlaySessionOptions::default()
@@ -309,6 +310,7 @@ fn assert_battle_target_session_mode(mode: SessionMode, index: u8) {
                 s_random_scheme: SRandomScheme::default(),
                 s_random_scheme_2p: None,
                 h_random_threshold_ms: None,
+                conditional_keeps_bmz_clock: false,
             }),
             opponent_chart: Some(Arc::new(opponent)),
             ..PlaySessionOptions::default()

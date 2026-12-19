@@ -220,7 +220,7 @@ fn autoplay_scratch_hold_keeps_an_overlapping_hln_pressed_until_its_own_tail() {
     let split = TimeUs(250_000);
     let end = TimeUs(1_500_000);
     let first = auto.poll_until(&chart, split)[0].scratch_direction;
-    auto.resume_at(&chart, split);
+    auto.rebind_chart(&chart, &chart);
     let edges = auto.poll_until(&chart, end);
     assert_eq!(edges[1].scratch_direction, first);
     assert_eq!(edges[2].scratch_direction, edges[0].scratch_direction);

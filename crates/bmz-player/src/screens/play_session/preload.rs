@@ -690,6 +690,48 @@ pub(crate) fn prepare_play_chart(
     prepare_play_chart_with_verified_bytes(library_db, chart_id, options, prefetch_assets, None)
 }
 
+/// The options the opponent's chart is read with: the host's, with the opponent's own arrangement
+/// and clock.
+fn opponent_play_options(
+    options: &PlaySessionOptions,
+    opponent: &BattleOpponentOptions,
+    source_key_mode: KeyMode,
+) -> PlaySessionOptions {
+    let mut opponent_options = options.clone();
+    opponent_options.session_mode = SessionMode::Normal;
+    opponent_options.autoplay = false;
+    opponent_options.key_mode_conversion = KeyModeConversionConfig::Off;
+    opponent_options.score_save_disabled = true;
+    opponent_options.assist = AssistOptionConfig::default();
+    opponent_options.assist_runtime = Default::default();
+    opponent_options.replay_player = None;
+    opponent_options.battle_opponent = None;
+    opponent_options.opponent_chart = None;
+    opponent_options.arrange = opponent.arrange;
+    opponent_options.arrange_2p = opponent.arrange_2p;
+    opponent_options.double_option = opponent.double_option;
+    opponent_options.arrange_seed = opponent.arrange_seed;
+    opponent_options.arrange_seed_2p = opponent.arrange_seed_2p;
+    opponent_options.legacy_arrange_seed = opponent.legacy_arrange_seed;
+    if let Some(packed) = opponent.packed_seed.and_then(|seed| u64::try_from(seed).ok())
+        && let Some(seeds) = RandomOptionSeeds::unpack(packed, source_key_mode.is_double())
+    {
+        opponent_options.arrange_seed = Some(i64::from(seeds.p1.value()));
+        opponent_options.arrange_seed_2p = seeds.p2.map(|seed| i64::from(seed.value()));
+    }
+    opponent_options.lr2_seed = opponent.lr2_seed;
+    opponent_options.mirror_lr2_arrangement = false;
+    opponent_options.bms_random_choices = opponent.bms_random_choices.clone();
+    opponent_options.bms_switch_choices = opponent.bms_switch_choices.clone();
+    opponent_options.arrange_pattern = opponent.arrange_pattern.clone();
+    opponent_options.reuse_applied_arrangement = false;
+    opponent_options.s_random_scheme = opponent.s_random_scheme;
+    opponent_options.s_random_scheme_2p = opponent.s_random_scheme_2p;
+    opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
+    opponent_options.conditional_keeps_bmz_clock = opponent.conditional_keeps_bmz_clock;
+    opponent_options
+}
+
 pub(crate) fn prepare_play_chart_with_verified_bytes(
     library_db: &LibraryDatabase,
     chart_id: i64,
@@ -708,38 +750,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         verified_bytes,
     )?;
     let opponent_chart = if let Some(opponent) = &options.battle_opponent {
-        let mut opponent_options = options.clone();
-        opponent_options.session_mode = SessionMode::Normal;
-        opponent_options.autoplay = false;
-        opponent_options.key_mode_conversion = KeyModeConversionConfig::Off;
-        opponent_options.score_save_disabled = true;
-        opponent_options.assist = AssistOptionConfig::default();
-        opponent_options.assist_runtime = Default::default();
-        opponent_options.replay_player = None;
-        opponent_options.battle_opponent = None;
-        opponent_options.opponent_chart = None;
-        opponent_options.arrange = opponent.arrange;
-        opponent_options.arrange_2p = opponent.arrange_2p;
-        opponent_options.double_option = opponent.double_option;
-        opponent_options.arrange_seed = opponent.arrange_seed;
-        opponent_options.arrange_seed_2p = opponent.arrange_seed_2p;
-        opponent_options.legacy_arrange_seed = opponent.legacy_arrange_seed;
-        if let Some(packed) = opponent.packed_seed.and_then(|seed| u64::try_from(seed).ok())
-            && let Some(seeds) =
-                RandomOptionSeeds::unpack(packed, imported.source_key_mode.is_double())
-        {
-            opponent_options.arrange_seed = Some(i64::from(seeds.p1.value()));
-            opponent_options.arrange_seed_2p = seeds.p2.map(|seed| i64::from(seed.value()));
-        }
-        opponent_options.lr2_seed = opponent.lr2_seed;
-        opponent_options.mirror_lr2_arrangement = false;
-        opponent_options.bms_random_choices = opponent.bms_random_choices.clone();
-        opponent_options.bms_switch_choices = opponent.bms_switch_choices.clone();
-        opponent_options.arrange_pattern = opponent.arrange_pattern.clone();
-        opponent_options.reuse_applied_arrangement = false;
-        opponent_options.s_random_scheme = opponent.s_random_scheme;
-        opponent_options.s_random_scheme_2p = opponent.s_random_scheme_2p;
-        opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
+        let opponent_options = opponent_play_options(options, opponent, imported.source_key_mode);
         Some(Arc::new(
             load_play_chart_with_verified_bytes(
                 library_db,
@@ -2313,6 +2324,74 @@ mod legacy_reread_tests {
         assert!(old_read.chart.metadata.legacy_note_ms.is_none());
     }
 
+    /// The D5 chart read with the options a queued course replay of `revision` makes.
+    fn course_replay_read(revision: u32) -> TransformedPlayChart {
+        use crate::screens::play_start::{
+            PlayStartOptions, apply_queued_replay, play_session_options_from_start,
+        };
+        use crate::storage::replay::{QueuedCourseReplay, ReplayFile};
+
+        let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
+            #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        let mut replay =
+            ReplayFile::new([0; 32], 0, None, ArrangeOption::Normal, None, None, Vec::new());
+        replay.judge_revision = revision;
+        let replay =
+            crate::storage::replay::parse_replay(&toml::to_string(&replay).unwrap()).unwrap();
+        assert_eq!(replay.judge_revision, revision);
+        let queued = QueuedCourseReplay { position: 0, chart_id: 1, chart_sha256: [0; 32], replay };
+        let mut start = PlayStartOptions::default();
+        apply_queued_replay(&mut start, &queued).unwrap();
+        let mut options = play_session_options_from_start(&Default::default(), start);
+        options.rule_mode = RuleMode::Lr2;
+        options.ln_policy_setting = LnPolicySetting::AutoLn;
+        read(text, &options)
+    }
+
+    /// D5b: a queued course replay of revision 6 reads the dynamic chart with BMZ's clock, and one
+    /// of revision 7 with OpenLR2's (the course path, from `apply_queued_replay`).
+    #[test]
+    fn d5b_a_queued_course_replay_of_revision_6_keeps_the_bmz_clock() {
+        let old = course_replay_read(6);
+        assert_eq!(old.chart.metadata.start_note_margin, TimeUs(500_000));
+        assert_eq!(old.chart.lane_notes.iter().flatten().map(|n| n.time.0).min(), Some(1_000_000));
+        assert_eq!(old.chart.metadata.conditional_evaluation_times[0], TimeUs(2_500_000));
+        assert!(old.chart.metadata.legacy_note_ms.is_none());
+
+        let current = course_replay_read(7);
+        assert_eq!(current.chart.metadata.start_note_margin, TimeUs(0));
+        assert_eq!(
+            current.chart.lane_notes.iter().flatten().map(|n| n.time.0).min(),
+            Some(500_000)
+        );
+        assert_eq!(current.chart.metadata.conditional_evaluation_times[0], TimeUs(2_000_000));
+    }
+
+    /// D5c: a G-BATTLE reads each chart with its own clock: the host's from the host's options,
+    /// the opponent's from its own replay.
+    #[test]
+    fn d5c_a_g_battle_reads_each_chart_with_its_own_clock() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
+            #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        for (host_keeps, opponent_keeps) in [(false, true), (true, false)] {
+            let mut host = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
+            host.conditional_keeps_bmz_clock = host_keeps;
+            let opponent = BattleOpponentOptions {
+                replay_player: None,
+                conditional_keeps_bmz_clock: opponent_keeps,
+                ..battle_opponent_options()
+            };
+            let opponent_options = opponent_play_options(&host, &opponent, KeyMode::K7);
+            let margin = |keeps| TimeUs(if keeps { 500_000 } else { 0 });
+            let host_read = read(text, &host);
+            let opponent_read = read(text, &opponent_options);
+            assert_eq!(host_read.chart.metadata.start_note_margin, margin(host_keeps));
+            assert_eq!(opponent_read.chart.metadata.start_note_margin, margin(opponent_keeps));
+            assert_eq!(opponent_read.chart.metadata.legacy_note_ms.is_none(), opponent_keeps);
+            assert_eq!(host_read.chart.metadata.legacy_note_ms.is_none(), host_keeps);
+        }
+    }
+
     /// L17: the L16 chart without `#CONDITIONAL`, read by LR2: the start margin is 0 (as L7).
     #[test]
     fn l17_without_the_conditional_the_legacy_start_margin_is_zero() {
@@ -3052,6 +3131,7 @@ mod legacy_reread_tests {
             s_random_scheme: SRandomScheme::default(),
             s_random_scheme_2p: None,
             h_random_threshold_ms: None,
+            conditional_keeps_bmz_clock: false,
         }
     }
 
