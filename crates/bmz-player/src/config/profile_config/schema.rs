@@ -200,8 +200,8 @@ pub const fn default_select_exit_hold_ms() -> u32 {
 pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub rule_mode: RuleMode,
-    /// Rules whose scores are compared in the same play. LR2 is never one of them: a stored
-    /// LR2 entry is dropped on load.
+    /// Explicit checkbox choices, including any choice masked by the current primary.
+    /// LR2 suspends comparisons without changing these choices.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -309,17 +309,6 @@ pub struct PlayDefaultsConfig {
 }
 
 impl PlayDefaultsConfig {
-    pub(crate) fn set_primary_rule(&mut self, next: RuleMode) {
-        if self.rule_mode != next && self.additional_rules.contains(&next) {
-            self.additional_rules.retain(|rule| *rule != next && *rule != self.rule_mode);
-            // LR2 cannot be an additional rule.
-            if self.rule_mode != RuleMode::Lr2 {
-                self.additional_rules.push(self.rule_mode);
-            }
-        }
-        self.rule_mode = next;
-    }
-
     /// AUTO SCRATCH を切り替える。DP OPTION の BATTLE は AUTO SCRATCH 併用時に
     /// BATTLE AS として扱うため、LR2 の D-BATTLE と同じく両者を連動させる。
     pub fn set_auto_scratch(&mut self, enabled: bool) {

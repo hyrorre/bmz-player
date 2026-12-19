@@ -810,7 +810,7 @@ fn result_rule_settings_keep_same_song_retry_media() {
             let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
             let generation = app.play.play_preload_generation;
             if primary_change {
-                app.boot.profile_config.play.set_primary_rule(RuleMode::Dx);
+                app.boot.profile_config.play.rule_mode = RuleMode::Dx;
             } else {
                 app.boot.profile_config.play.additional_rules.push(RuleMode::Dx);
             }

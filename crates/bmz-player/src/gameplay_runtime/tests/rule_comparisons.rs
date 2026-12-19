@@ -14,6 +14,32 @@ fn summary(s: &GameSession) -> ResultSummary {
 }
 
 #[test]
+fn scoring_rules_resume_after_reloading_an_lr2_profile() {
+    use crate::config::profile_config::ProfileConfig;
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.additional_rules.push(RuleMode::Dx);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let mut loaded: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+    assert_eq!(loaded.play.rule_mode, RuleMode::Lr2);
+    assert_eq!(loaded.play.additional_rules, [RuleMode::Dx]);
+    for primary in [RuleMode::Lr2, RuleMode::Dx, RuleMode::Lr2Oraja, RuleMode::Beatoraja] {
+        loaded.play.rule_mode = primary;
+        let session = prepared_for_rules(
+            SharedInputBackend::default(),
+            super::result_settlement::single_note_chart(),
+            &loaded,
+        );
+        assert_eq!(session.rule_mode, primary);
+        if matches!(primary, RuleMode::Lr2 | RuleMode::Dx) {
+            assert!(session.comparisons.is_empty());
+        } else {
+            assert_eq!(session.comparisons.len(), 1);
+            assert_eq!(session.comparisons[0].session.rule_mode, RuleMode::Dx);
+        }
+    }
+}
+
+#[test]
 fn finish_after_last_note_settles_comparisons_instead_of_interrupting_them() {
     use super::result_settlement::{key, single_note_chart};
     let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);

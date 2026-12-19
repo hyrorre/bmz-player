@@ -1002,7 +1002,7 @@ pub(crate) fn result_video_export_profile(
             snapshot.sync_active_play_mode();
         }
     }
-    snapshot.play.set_primary_rule(play.rule_mode);
+    snapshot.play.rule_mode = play.rule_mode;
     snapshot.play.ln_mode_policy = play.ln_policy.as_setting();
     snapshot.play.key_mode_conversion = applied.key_mode_conversion;
     snapshot.play.seven_to_nine_pattern = applied.seven_to_nine_pattern;

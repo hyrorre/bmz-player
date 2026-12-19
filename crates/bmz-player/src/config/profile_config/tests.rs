@@ -1,32 +1,21 @@
 use super::*;
 
 #[test]
-fn additional_rules_default_off_and_follow_the_selected_primary() {
-    use bmz_gameplay::rule::RuleMode;
+fn explicit_scoring_choices_roundtrip_even_when_the_primary_is_checked() {
     let profile = ProfileConfig::new_default("default", "Player", 0);
     let legacy = toml::Value::try_from(&profile).unwrap();
     assert!(legacy["play"].get("additional_rules").is_none());
     let mut decoded: ProfileConfig = legacy.try_into().unwrap();
     assert!(decoded.play.additional_rules.is_empty());
     decoded.play.additional_rules = vec![RuleMode::Dx];
-    decoded.play.set_primary_rule(RuleMode::Dx);
+    decoded.play.rule_mode = RuleMode::Dx;
     let restored: ProfileConfig = toml::from_str(&toml::to_string(&decoded).unwrap()).unwrap();
     assert_eq!(restored.play.rule_mode, RuleMode::Dx);
-    assert_eq!(restored.play.additional_rules, [RuleMode::Beatoraja]);
+    assert_eq!(restored.play.additional_rules, [RuleMode::Dx]);
 }
 
-/// LR2 is never an additional rule: leaving it as the primary rule does not add it, and a
-/// stored LR2 entry is dropped on load.
 #[test]
 fn legacy_never_becomes_an_additional_rule() {
-    use bmz_gameplay::rule::RuleMode;
-    let mut profile = ProfileConfig::new_default("default", "Player", 0);
-    profile.play.rule_mode = RuleMode::Lr2;
-    profile.play.additional_rules = vec![RuleMode::Beatoraja];
-    profile.play.set_primary_rule(RuleMode::Beatoraja);
-    assert_eq!(profile.play.rule_mode, RuleMode::Beatoraja);
-    assert!(profile.play.additional_rules.is_empty(), "{:?}", profile.play.additional_rules);
-
     let mut value =
         toml::Value::try_from(ProfileConfig::new_default("default", "Player", 0)).unwrap();
     value["play"].as_table_mut().unwrap().insert(

@@ -101,6 +101,29 @@ mod tests {
     use crate::select_options::SessionMode;
 
     #[test]
+    fn editing_the_primary_rule_preserves_every_checkbox_combination() {
+        use bmz_gameplay::rule::RuleMode;
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        for mask in 0..(1 << RuleMode::ALL.len()) {
+            let checked: Vec<_> = RuleMode::ALL
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, rule)| (mask & (1 << i) != 0).then_some(rule))
+                .collect();
+            profile.play.additional_rules.clone_from(&checked);
+            let session = SettingsEditSession::capture(&profile, SettingsEntryId::RuleMode);
+            for next in [RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+                assert!(adjust_settings_draft(&mut profile, &session, 1));
+                assert_eq!(profile.play.rule_mode, next);
+                assert_eq!(profile.play.additional_rules, checked);
+            }
+            session.restore(&mut profile);
+            assert_eq!(profile.play.rule_mode, RuleMode::Beatoraja);
+            assert_eq!(profile.play.additional_rules, checked);
+        }
+    }
+
+    #[test]
     fn every_setting_cancel_restores_its_values_and_preserves_unrelated_edits() {
         let mut default = ProfileConfig::new_default("default", "Default", 0);
         // Direction editing materializes this optional section even when the
