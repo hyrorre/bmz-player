@@ -289,11 +289,17 @@ async fn rian_http_date_retry_after_schedules_queue_retry() {
     assert_eq!(server.await.unwrap().len(), 2);
 }
 
+fn refused_endpoint() -> (tokio::net::TcpSocket, String) {
+    // Bind without listening so parallel mock servers cannot reuse the refused port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    (socket, url)
+}
+
 #[tokio::test]
 async fn rian_connect_failure_stays_retryable_with_normal_backoff() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_port, closed_url) = refused_endpoint();
 
     for kind in [IrJobKind::Score, IrJobKind::Course] {
         let data = ProfileTestDir::new();
@@ -504,9 +510,7 @@ async fn rian_unknown_outcome_explicit_resend_preserves_hold_on_pre_send_errors(
     assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
 
     // 3. Explicit resend hitting a connect failure must also keep the unknown-outcome hold.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_port, closed_url) = refused_endpoint();
     let (closed_config, _) = setup_provider(root, closed_url);
     let closed_ctx = IrSyncContext {
         score_db,
