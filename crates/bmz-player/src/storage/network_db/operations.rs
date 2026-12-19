@@ -1774,7 +1774,7 @@ impl NetworkDatabase {
     /// 指定した local score id に紐付く、全 provider の受理済み単曲 score を返す。
     ///
     /// cleanup 実行前に、選択した provider 以外へ送信済みの履歴を見落とさないために
-    /// provider / account を絞らない。
+    /// provider / account を絞らず、リモート ID が記録されていない成功も含める。
     pub fn successful_ir_score_submissions_for_local_scores(
         &self,
         local_score_ids: &[i64],
@@ -1787,7 +1787,6 @@ impl NetworkDatabase {
                 "SELECT DISTINCT provider, account_id, local_score_id, remote_score_id
                  FROM ir_score_success_ledger
                  WHERE kind = 'score'
-                   AND remote_score_id != ''
                    AND local_score_id IN ({placeholders})
                  ORDER BY provider, account_id, local_score_id, remote_score_id"
             );
@@ -1827,31 +1826,27 @@ impl NetworkDatabase {
                     .chain(std::iter::once(&account_id as &dyn rusqlite::ToSql))
                     .chain(ids.iter().map(|id| id as &dyn rusqlite::ToSql))
             };
-            let submissions_sql = format!(
-                "DELETE FROM ir_score_submissions
-                 WHERE provider = ?1
-                   AND account_id = ?2
-                   AND local_score_id IN ({placeholders})"
+            // course_scores と score_history は別採番。同じ ID のコース送信は保持する。
+            let filter = format!(
+                "provider = ?1 AND account_id = ?2
+                 AND kind IN ('score', 'replay', 'attestation')
+                 AND local_score_id IN ({placeholders})"
             );
-            report.removed_submissions = report.removed_submissions.saturating_add(
-                tx.execute(&submissions_sql, params_from_iter(parameters()))? as u32,
-            );
-            let ledger_sql = format!(
-                "DELETE FROM ir_score_success_ledger
-                 WHERE provider = ?1
-                   AND account_id = ?2
-                   AND local_score_id IN ({placeholders})"
-            );
-            tx.execute(&ledger_sql, params_from_iter(parameters()))?;
-            let jobs_sql = format!(
-                "DELETE FROM ir_score_jobs
-                 WHERE provider = ?1
-                   AND account_id = ?2
-                   AND local_score_id IN ({placeholders})"
-            );
-            report.removed_jobs = report
-                .removed_jobs
-                .saturating_add(tx.execute(&jobs_sql, params_from_iter(parameters()))? as u32);
+            let removed_submissions = tx.execute(
+                &format!("DELETE FROM ir_score_submissions WHERE {filter}"),
+                params_from_iter(parameters()),
+            )?;
+            report.removed_submissions =
+                report.removed_submissions.saturating_add(removed_submissions as u32);
+            tx.execute(
+                &format!("DELETE FROM ir_score_success_ledger WHERE {filter}"),
+                params_from_iter(parameters()),
+            )?;
+            let removed_jobs = tx.execute(
+                &format!("DELETE FROM ir_score_jobs WHERE {filter}"),
+                params_from_iter(parameters()),
+            )?;
+            report.removed_jobs = report.removed_jobs.saturating_add(removed_jobs as u32);
         }
         tx.commit()?;
         Ok(report)

@@ -1,19 +1,114 @@
 use super::download::now_unix_seconds;
+use super::*;
+use crate::ir::sync::credentials_for_account;
+use crate::storage::network_db::IrSubmittedScoreLink;
+
+#[cfg(test)]
+mod tests;
+
+const REMOTE_DELETE_BATCH_SIZE: usize = 19;
+const REMOTE_DELETE_BATCH_SPACING_MS: u64 = 200;
+
+#[derive(Default)]
+struct CleanupTargets {
+    remote_ids: BTreeSet<String>,
+    other_accounts: BTreeSet<String>,
+}
+
+fn cleanup_targets(
+    links: Vec<IrSubmittedScoreLink>,
+    provider_key: &str,
+    account_id: &str,
+) -> CleanupTargets {
+    let mut targets = CleanupTargets::default();
+    for link in links {
+        if link.provider != provider_key || link.account_id != account_id {
+            targets.other_accounts.insert(format!("{}/{}", link.provider, link.account_id));
+        } else if !link.remote_score_id.trim().is_empty() {
+            targets.remote_ids.insert(link.remote_score_id);
+        }
+    }
+    targets
+}
+
+/// 全バッチの応答を確認してから呼び出し元がローカル履歴を削除する。
+/// 中断後に同じコマンドを再実行できるよう、削除済みの missing も成功に含める。
+async fn delete_remote_backfills(
+    profile_paths: &ProfilePaths,
+    ir: &IrConfig,
+    provider_key: &str,
+    account_id: &str,
+    remote_ids: BTreeSet<String>,
+) -> Result<()> {
+    if remote_ids.is_empty() {
+        return Ok(());
+    }
+    let provider = crate::ir::provider_key::provider_config_for_key(ir, provider_key)
+        .context("configured cleanup provider is not available; run `bmz ir login` first")?;
+    let credentials =
+        credentials_for_account(&profile_paths.root_dir, provider, account_id, now_unix_seconds())
+            .await?;
+    let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
+    let batches = remote_ids.into_iter().collect::<Vec<_>>();
+    let batch_count = batches.len().div_ceil(REMOTE_DELETE_BATCH_SIZE);
+    let mut retained_remote_score_ids = BTreeSet::new();
+    for (index, score_ids) in batches.chunks(REMOTE_DELETE_BATCH_SIZE).enumerate() {
+        if index > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(REMOTE_DELETE_BATCH_SPACING_MS))
+                .await;
+        }
+        println!(
+            "[{}/{}] deleting {} IR local backfill scores",
+            index + 1,
+            batch_count,
+            score_ids.len()
+        );
+        for score_id in score_ids {
+            crate::ir::folder_privacy::check_remote_score(
+                profile_paths,
+                Some(provider_key),
+                account_id,
+                score_id,
+            )?;
+        }
+        let response = client
+            .delete_local_backfill_scores(score_ids)
+            .await
+            .with_context(|| format!("failed to delete IR local backfill batch {}", index + 1))?;
+        let requested = score_ids.iter().collect::<BTreeSet<_>>();
+        let returned = response
+            .deleted_score_ids
+            .iter()
+            .chain(&response.missing_score_ids)
+            .chain(&response.retained_score_ids)
+            .collect::<BTreeSet<_>>();
+        if requested != returned {
+            bail!(
+                "IR local backfill cleanup batch {} returned an unexpected score set; local history was not changed",
+                index + 1
+            );
+        }
+        retained_remote_score_ids.extend(response.retained_score_ids);
+    }
+    if !retained_remote_score_ids.is_empty() {
+        println!(
+            "retained IR scores not marked local_backfill: {}",
+            retained_remote_score_ids.len()
+        );
+    }
+    Ok(())
+}
+
 /// 再import済み Beatoraja 行と照合できる、source_kind 導入前の Local 履歴を整理する。
 ///
 /// IR 本体を先に削除し、成功後にネットワーク台帳と score.db を更新する。中断時は
 /// リモート削除 API の missing 応答を成功として扱うため、同じコマンドを再実行できる。
-use super::*;
-
 pub(super) async fn cleanup_imported_scores(
     profile_paths: &ProfilePaths,
     profile: &ProfileConfig,
     requested_provider: Option<&str>,
     apply: bool,
 ) -> Result<()> {
-    const REMOTE_DELETE_BATCH_SIZE: usize = 19;
-    const REMOTE_DELETE_BATCH_SPACING_MS: u64 = 200;
-
     crate::storage::migration::migrate_score_db(&profile_paths.score_db)?;
     crate::storage::migration::migrate_network_db(&profile_paths.network_db)?;
 
@@ -23,16 +118,7 @@ pub(super) async fn cleanup_imported_scores(
     let mut network_db = NetworkDatabase::open(&profile_paths.network_db)?;
     let submitted_links =
         network_db.successful_ir_score_submissions_for_local_scores(&plan.legacy_history_ids)?;
-    let selected_remote_score_ids = submitted_links
-        .iter()
-        .filter(|link| link.provider == provider_key && link.account_id == account_id)
-        .map(|link| link.remote_score_id.clone())
-        .collect::<BTreeSet<_>>();
-    let unselected_targets = submitted_links
-        .iter()
-        .filter(|link| link.provider != provider_key || link.account_id != account_id)
-        .map(|link| format!("{}/{}", link.provider, link.account_id))
-        .collect::<BTreeSet<_>>();
+    let targets = cleanup_targets(submitted_links, &provider_key, &account_id);
 
     println!("provider: {provider_key}");
     println!("account: {account_id}");
@@ -40,13 +126,13 @@ pub(super) async fn cleanup_imported_scores(
     println!("retained Beatoraja rows: {}", plan.retained_beatoraja_history_ids.len());
     println!(
         "submitted IR scores linked to old Local candidates for selected provider: {}",
-        selected_remote_score_ids.len()
+        targets.remote_ids.len()
     );
-    if !unselected_targets.is_empty() {
+    if !targets.other_accounts.is_empty() {
         println!(
             "submitted scores for other IR accounts: {} ({})",
-            unselected_targets.len(),
-            unselected_targets.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            targets.other_accounts.len(),
+            targets.other_accounts.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
         );
     }
     if plan.legacy_history_ids.is_empty() {
@@ -57,74 +143,20 @@ pub(super) async fn cleanup_imported_scores(
         println!("dry-run only; rerun with `bmz ir cleanup-imported --apply` to delete them");
         return Ok(());
     }
-    if !unselected_targets.is_empty() {
+    if !targets.other_accounts.is_empty() {
         bail!(
-            "cleanup stopped: matching Local rows were submitted to other IR accounts; rerun once per account with --provider before deleting local history"
+            "cleanup stopped: matching Local rows were submitted to other IR accounts; no scores were deleted"
         );
     }
 
-    if !selected_remote_score_ids.is_empty() {
-        let provider = crate::ir::provider_key::provider_config_for_key(&profile.ir, &provider_key)
-            .context("configured cleanup provider is not available; run `bmz ir login` first")?;
-        let credentials = ensure_fresh_credentials(
-            profile_paths.root_dir.as_path(),
-            &provider_key,
-            &provider.base_url,
-            now_unix_seconds(),
-        )
-        .await?;
-        let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
-        let batches = selected_remote_score_ids.iter().cloned().collect::<Vec<_>>();
-        let batch_count = batches.len().div_ceil(REMOTE_DELETE_BATCH_SIZE);
-        let mut retained_remote_score_ids = BTreeSet::new();
-        for (index, score_ids) in batches.chunks(REMOTE_DELETE_BATCH_SIZE).enumerate() {
-            if index > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    REMOTE_DELETE_BATCH_SPACING_MS,
-                ))
-                .await;
-            }
-            println!(
-                "[{}/{}] deleting {} IR local backfill scores",
-                index + 1,
-                batch_count,
-                score_ids.len()
-            );
-            for score_id in score_ids {
-                crate::ir::folder_privacy::check_remote_score(
-                    profile_paths,
-                    Some(&provider_key),
-                    &account_id,
-                    score_id,
-                )?;
-            }
-            let response =
-                client.delete_local_backfill_scores(score_ids).await.with_context(|| {
-                    format!("failed to delete IR local backfill batch {}", index + 1)
-                })?;
-            let requested = score_ids.iter().cloned().collect::<BTreeSet<_>>();
-            let returned = response
-                .deleted_score_ids
-                .iter()
-                .chain(&response.missing_score_ids)
-                .chain(&response.retained_score_ids)
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            if requested != returned {
-                bail!(
-                    "IR local backfill cleanup batch {} returned an unexpected score set; local history was not changed",
-                    index + 1
-                );
-            }
-            retained_remote_score_ids.extend(response.retained_score_ids);
-        }
-        if !retained_remote_score_ids.is_empty() {
-            println!(
-                "retained IR scores not marked local_backfill: {}",
-                retained_remote_score_ids.len()
-            );
-        }
-    }
+    delete_remote_backfills(
+        profile_paths,
+        &profile.ir,
+        &provider_key,
+        &account_id,
+        targets.remote_ids,
+    )
+    .await?;
 
     let network_report = network_db.purge_ir_records_for_local_scores(
         &provider_key,
@@ -155,9 +187,6 @@ pub(super) async fn cleanup_duplicate_score_history(
     history_id: i64,
     apply: bool,
 ) -> Result<()> {
-    const REMOTE_DELETE_BATCH_SIZE: usize = 19;
-    const REMOTE_DELETE_BATCH_SPACING_MS: u64 = 200;
-
     if !apply {
         bail!("duplicate cleanup requires --apply");
     }
@@ -178,21 +207,12 @@ pub(super) async fn cleanup_duplicate_score_history(
     let mut network_db = NetworkDatabase::open(&profile_paths.network_db)?;
     let submitted_links =
         network_db.successful_ir_score_submissions_for_local_scores(&[history_id])?;
-    let selected_remote_score_ids = submitted_links
-        .iter()
-        .filter(|link| link.provider == provider_key && link.account_id == account_id)
-        .map(|link| link.remote_score_id.clone())
-        .collect::<BTreeSet<_>>();
-    let unselected_targets = submitted_links
-        .iter()
-        .filter(|link| link.provider != provider_key || link.account_id != account_id)
-        .map(|link| format!("{}/{}", link.provider, link.account_id))
-        .collect::<BTreeSet<_>>();
+    let targets = cleanup_targets(submitted_links, &provider_key, &account_id);
 
-    if !unselected_targets.is_empty() {
+    if !targets.other_accounts.is_empty() {
         bail!(
             "cleanup stopped: score_history {history_id} was submitted to other IR accounts ({})",
-            unselected_targets.into_iter().collect::<Vec<_>>().join(", ")
+            targets.other_accounts.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
 
@@ -200,70 +220,16 @@ pub(super) async fn cleanup_duplicate_score_history(
     println!("account: {account_id}");
     println!("removing duplicate score_history: {history_id}");
     println!("retained duplicate score_history: {retained_history_id}");
-    println!("submitted IR scores for the removed history: {}", selected_remote_score_ids.len());
+    println!("submitted IR scores for the removed history: {}", targets.remote_ids.len());
 
-    if !selected_remote_score_ids.is_empty() {
-        let provider = crate::ir::provider_key::provider_config_for_key(&profile.ir, &provider_key)
-            .context("configured cleanup provider is not available; run `bmz ir login` first")?;
-        let credentials = ensure_fresh_credentials(
-            profile_paths.root_dir.as_path(),
-            &provider_key,
-            &provider.base_url,
-            now_unix_seconds(),
-        )
-        .await?;
-        let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
-        let batches = selected_remote_score_ids.iter().cloned().collect::<Vec<_>>();
-        let batch_count = batches.len().div_ceil(REMOTE_DELETE_BATCH_SIZE);
-        let mut retained_remote_score_ids = BTreeSet::new();
-        for (index, score_ids) in batches.chunks(REMOTE_DELETE_BATCH_SIZE).enumerate() {
-            if index > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(
-                    REMOTE_DELETE_BATCH_SPACING_MS,
-                ))
-                .await;
-            }
-            println!(
-                "[{}/{}] deleting {} IR local backfill scores",
-                index + 1,
-                batch_count,
-                score_ids.len()
-            );
-            for score_id in score_ids {
-                crate::ir::folder_privacy::check_remote_score(
-                    profile_paths,
-                    Some(&provider_key),
-                    &account_id,
-                    score_id,
-                )?;
-            }
-            let response =
-                client.delete_local_backfill_scores(score_ids).await.with_context(|| {
-                    format!("failed to delete IR local backfill batch {}", index + 1)
-                })?;
-            let requested = score_ids.iter().cloned().collect::<BTreeSet<_>>();
-            let returned = response
-                .deleted_score_ids
-                .iter()
-                .chain(&response.missing_score_ids)
-                .chain(&response.retained_score_ids)
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            if requested != returned {
-                bail!(
-                    "IR local backfill cleanup batch {} returned an unexpected score set; local history was not changed",
-                    index + 1
-                );
-            }
-            retained_remote_score_ids.extend(response.retained_score_ids);
-        }
-        if !retained_remote_score_ids.is_empty() {
-            println!(
-                "retained IR scores not marked local_backfill: {}",
-                retained_remote_score_ids.len()
-            );
-        }
-    }
+    delete_remote_backfills(
+        profile_paths,
+        &profile.ir,
+        &provider_key,
+        &account_id,
+        targets.remote_ids,
+    )
+    .await?;
 
     let network_report =
         network_db.purge_ir_records_for_local_scores(&provider_key, &account_id, &[history_id])?;

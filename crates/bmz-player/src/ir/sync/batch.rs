@@ -285,7 +285,7 @@ async fn send_claimed_batch(
     }
 
     // 認証情報と device key は、要求ごとではなくバッチごとに1回だけ確かめる。
-    let credentials = match credentials_for_job(profile_root, provider, &account_id, job_now())
+    let credentials = match credentials_for_account(profile_root, provider, &account_id, job_now())
         .await
     {
         Ok(credentials) => credentials,

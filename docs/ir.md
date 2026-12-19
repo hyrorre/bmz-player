@@ -1098,7 +1098,9 @@ payloadと署名は次のとおりです。
 - `--apply`は、選んだprovider / accountの明示的な`local_backfill` scoreだけをサーバーで削除し、影響する`best_scores`を残りの履歴から作り直します。ローカルの重複に対応する通常のプレイや、旧形式のIRのscoreは残します。
 - 再集計中に同じプレイヤーの履歴が変わった場合は、最新の履歴を読み直してやり直します。3回続けて競合した場合はHTTP 409を返します。
 - 次に、ローカルのIRのjob / submissionの台帳を削除してから、`score.db`の履歴、`score_best`、`player_stats`を集計し直します。
-- 別のIR accountへの送信済みの候補がある場合は、ローカルの削除を止めます。
+- 単曲の履歴と同じ番号のコース送信記録は残します。
+- 別のIR accountへの送信済みの候補がある場合は、IR側のscore IDが未記録でも削除を止めます。選んだaccountのID未記録分は、ローカルだけを整理します。
+- サーバーへの削除対象がある場合は、選んだ送信先のaccountとログイン中のaccountが一致することも確かめます。一致しない場合はサーバーにもローカルにも削除を適用しません。
 - サーバーへの削除は1 requestあたり最大19 scoreで、batch間を200ms空けます。
 
 `bmz-player ir cleanup-duplicate <HISTORY_ID> [--apply]`は、同じsource kindの中で、譜面のhash、プレイ日時、EX、全判定の内訳、BP、CB、最大コンボ、random seedが一致する履歴がちょうど1件だけあることを確かめてから、指定した履歴を削除します。
