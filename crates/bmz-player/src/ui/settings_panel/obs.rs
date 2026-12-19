@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::app_config::{ObsRule, ObsRuleAction, ObsTrigger};
+use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 
 pub(in crate::ui) fn build_obs_settings_section(
     ui: &mut egui::Ui,
@@ -254,6 +255,7 @@ fn build_obs_command_editor(
     ui.horizontal(|ui| {
         if ui.add_enabled(rules.len() < 512, egui::Button::new(tr!(text, "common-add"))).clicked() {
             rules.push(ObsRule {
+                key_mode: None,
                 trigger: ObsTrigger::PlayStart,
                 action: ObsRuleAction::SwitchScene { scene_name: String::new() },
             });
@@ -283,13 +285,34 @@ fn build_obs_command_editor(
                         .selected_text(trigger_label(rule.trigger, text))
                         .show_ui(ui, |ui| {
                             for trigger in ObsTrigger::ALL {
-                                ui.selectable_value(
-                                    &mut rule.trigger,
-                                    trigger,
-                                    trigger_label(trigger, text),
-                                );
+                                if ui
+                                    .selectable_value(
+                                        &mut rule.trigger,
+                                        trigger,
+                                        trigger_label(trigger, text),
+                                    )
+                                    .changed()
+                                    && !trigger.supports_key_mode()
+                                {
+                                    rule.key_mode = None;
+                                }
                             }
                         });
+                    if rule.trigger.supports_key_mode() {
+                        let all = tr!(text, "settings-obs-all-key-modes");
+                        egui::ComboBox::from_id_salt("key_mode")
+                            .selected_text(rule.key_mode.map(|mode| mode.as_str()).unwrap_or(&all))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut rule.key_mode, None, all);
+                                for mode in PLAY_MODE_CONFIG_MODES {
+                                    ui.selectable_value(
+                                        &mut rule.key_mode,
+                                        Some(mode),
+                                        mode.as_str(),
+                                    );
+                                }
+                            });
+                    }
                     let mut kind = action_kind(&rule.action);
                     egui::ComboBox::from_id_salt("action")
                         .selected_text(action_label(kind, text))
@@ -407,6 +430,7 @@ mod tests {
         });
         assert_eq!(config, before);
         config.rules = Some(vec![ObsRule {
+            key_mode: None,
             trigger: ObsTrigger::MainEnd,
             action: ObsRuleAction::HideSource {
                 scene_name: "Removed".into(),
@@ -424,6 +448,7 @@ mod tests {
     fn clear_commands_waits_for_confirmation() {
         let mut config = crate::config::app_config::ObsConfig {
             rules: Some(vec![ObsRule {
+                key_mode: Some(bmz_core::lane::KeyMode::K14),
                 trigger: ObsTrigger::PlayStart,
                 action: ObsRuleAction::StartRecord,
             }]),
@@ -450,6 +475,7 @@ mod tests {
                 assert!(!action_label(kind, text).contains("settings-obs-"));
             }
             for key in [
+                "settings-obs-all-key-modes",
                 "settings-obs-clear-commands-confirm-title",
                 "settings-obs-clear-commands-confirm-body",
             ] {

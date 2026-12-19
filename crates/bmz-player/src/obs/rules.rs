@@ -52,12 +52,17 @@ impl RuleQueue {
         } else {
             state.lifecycle.start_deferred_play();
         }
-        self.enqueue(&state.config, &events, false);
+        self.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
     }
 
     fn start_deferred_play(&mut self, state: &mut ObsConnectionState) {
         if state.lifecycle.start_deferred_play() {
-            self.enqueue(&state.config, &[ObsTrigger::PlayStart], false);
+            self.enqueue(
+                &state.config,
+                &[ObsTrigger::PlayStart],
+                state.lifecycle.play_key_mode,
+                false,
+            );
         }
     }
 
@@ -71,9 +76,20 @@ impl RuleQueue {
         }
     }
 
-    fn enqueue(&mut self, config: &ObsConfig, events: &[ObsTrigger], visual_only: bool) {
+    fn enqueue(
+        &mut self,
+        config: &ObsConfig,
+        events: &[ObsTrigger],
+        play_key_mode: Option<KeyMode>,
+        visual_only: bool,
+    ) {
         for trigger in events {
             for rule in config.rules.iter().flatten().take(512).filter(|r| r.trigger == *trigger) {
+                if rule.key_mode.is_some()
+                    && (!trigger.supports_key_mode() || rule.key_mode != play_key_mode)
+                {
+                    continue;
+                }
                 if self.queue.len() >= MAX_QUEUED_RULES {
                     tracing::warn!("OBS command queue limit reached");
                     return;
@@ -353,14 +369,19 @@ pub(super) async fn run_rules_connected(
     let initial = !state.main_started;
     if initial {
         state.main_started = true;
-        queue.enqueue(&state.config, &[ObsTrigger::MainStart], false);
+        queue.enqueue(&state.config, &[ObsTrigger::MainStart], None, false);
     }
     if let Some(scene) = state.lifecycle.scene {
         // The old socket owned the deferred recording restart. Synchronizing
         // this attempt's visuals completes its start for lifecycle purposes.
         state.lifecycle.start_deferred_play();
         let visual_only = !initial || state.lifecycle.has_ended_play();
-        queue.enqueue(&state.config, &[scene.start_trigger()], visual_only);
+        queue.enqueue(
+            &state.config,
+            &[scene.start_trigger()],
+            state.lifecycle.play_key_mode,
+            visual_only,
+        );
     }
     let status_deadline = TokioInstant::now() + REQUEST_TIMEOUT;
     let mut deferred_retry = None;
@@ -423,8 +444,8 @@ pub(super) async fn run_rules_connected(
             }
             command = rx.recv(), if queue.shutdown.is_none() => {
                 match command {
-                    Some(ObsCommand::ApplyEvent(key)) => {
-                        let events = state.lifecycle.transition(key);
+                    Some(ObsCommand::ApplyEvent(key, key_mode)) => {
+                        let events = state.lifecycle.transition(key, key_mode);
                         let ended_deferred_retry = key == ObsEventKey::PlayEnded
                             && (queue.retry.is_some() || deferred_retry.is_some());
                         if !events.is_empty() || ended_deferred_retry {
@@ -433,7 +454,7 @@ pub(super) async fn run_rules_connected(
                             if state.pending_stop_deadline.is_some() {
                                 state.pending_stop_deadline = Some(TokioInstant::now());
                             }
-                            queue.enqueue(&state.config, &events, false);
+                            queue.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
                         }
                     }
                     Some(ObsCommand::RetryPlay) => {
@@ -457,7 +478,7 @@ pub(super) async fn run_rules_connected(
                         queue.retry = None; state.restart_recording = false;
                         let mut events = state.lifecycle.end_scene();
                         events.push(ObsTrigger::MainEnd);
-                        queue.enqueue(&state.config, &events, false);
+                        queue.enqueue(&state.config, &events, state.lifecycle.play_key_mode, false);
                         queue.shutdown = Some(TokioInstant::now() + SHUTDOWN_TIMEOUT);
                     }
                     Some(ObsCommand::Close) => return Ok(ConnectionAction::Shutdown),

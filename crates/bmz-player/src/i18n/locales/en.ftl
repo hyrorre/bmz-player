@@ -1522,6 +1522,7 @@ settings-obs-show-source = Show source
 settings-obs-hide-source = Hide source
 settings-obs-main = BMZ Player
 settings-obs-start = Start
+settings-obs-all-key-modes = All key modes
 settings-obs-end = End
 settings-obs-trigger = { $screen }: { $edge }
 settings-obs-choose = Choose

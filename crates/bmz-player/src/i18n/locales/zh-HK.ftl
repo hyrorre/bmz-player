@@ -1511,6 +1511,7 @@ settings-obs-show-source = 顯示來源
 settings-obs-hide-source = 隱藏來源
 settings-obs-main = BMZ Player
 settings-obs-start = 開始
+settings-obs-all-key-modes = 所有鍵數
 settings-obs-end = 結束
 settings-obs-trigger = { $screen }：{ $edge }
 settings-obs-choose = 選擇

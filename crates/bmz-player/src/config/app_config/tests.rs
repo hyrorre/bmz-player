@@ -34,6 +34,7 @@ fn obs_rules_preserve_legacy_empty_and_ordered_settings() {
     assert!(!toml::to_string(&old).unwrap().contains("rules"));
     let migrated = old.effective_rules();
     assert_eq!(migrated.len(), 3);
+    assert!(migrated.iter().all(|rule| rule.key_mode.is_none()));
     assert_eq!(migrated[0].trigger, ObsTrigger::PlayStart);
     assert!(matches!(migrated[0].action, ObsRuleAction::SwitchScene { .. }));
     assert_eq!(migrated[1].action, ObsRuleAction::StartRecord);
@@ -46,6 +47,21 @@ fn obs_rules_preserve_legacy_empty_and_ordered_settings() {
     assert_eq!(loaded.rules, Some(vec![]));
     assert!(loaded.effective_rules().is_empty());
     assert!(!loaded.scenes.is_empty());
+}
+
+#[test]
+fn obs_key_mode_round_trips_display_names_and_defaults_to_all() {
+    let raw = "trigger = 'PLAY_START'\naction = 'StartRecord'";
+    let mut rule: ObsRule = toml::from_str(raw).unwrap();
+    assert_eq!(rule.key_mode, None);
+    assert!(!toml::to_string(&rule).unwrap().contains("key_mode"));
+    for mode in crate::config::profile_config::PLAY_MODE_CONFIG_MODES {
+        rule.key_mode = Some(mode);
+        let serialized = toml::to_string(&rule).unwrap();
+        assert!(serialized.contains(&format!("key_mode = \"{}\"", mode.as_str())));
+        assert_eq!(toml::from_str::<ObsRule>(&serialized).unwrap(), rule);
+    }
+    assert!(toml::from_str::<ObsRule>(&format!("{raw}\nkey_mode = '17K'")).is_err());
 }
 
 #[test]
@@ -67,6 +83,7 @@ fn obs_rules_reject_unknown_variants_and_validate_names() {
     for trigger in ObsTrigger::ALL {
         let config = ObsConfig {
             rules: Some(vec![ObsRule {
+                key_mode: None,
                 trigger,
                 action: ObsRuleAction::HideSource {
                     scene_name: "Overlay".into(),

@@ -416,8 +416,8 @@ pub(super) async fn handle_command(
         return Ok(ConnectionAction::Shutdown);
     };
     match command {
-        ObsCommand::ApplyEvent(key) => {
-            let events = state.lifecycle.transition(key);
+        ObsCommand::ApplyEvent(key, key_mode) => {
+            let events = state.lifecycle.transition(key, key_mode);
             if key == ObsEventKey::PlayEnded && events.is_empty() {
                 return Ok(ConnectionAction::Continue);
             }

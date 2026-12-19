@@ -167,7 +167,22 @@ impl WinitApp {
         }
         self.integrations.last_obs_event_key = Some(key);
         if let Some(obs) = &self.integrations.obs_controller {
-            obs.scene(key);
+            // Play can already be visible while audio is still loading.
+            let key_mode = if key == crate::obs::ObsEventKey::Play {
+                crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
+                    self.play
+                        .active_play
+                        .as_ref()
+                        .map(|play| play.running.session.play_config_key_mode),
+                    self.play
+                        .pending_play_start
+                        .as_ref()
+                        .map(|pending| pending.play_config_key_mode),
+                )
+            } else {
+                None
+            };
+            obs.scene_with_mode(key, key_mode);
         }
     }
 

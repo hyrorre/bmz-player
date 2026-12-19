@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use bmz_core::lane::KeyMode;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::normalize_library_path;
@@ -328,6 +329,10 @@ pub enum ObsTrigger {
 }
 
 impl ObsTrigger {
+    pub fn supports_key_mode(self) -> bool {
+        matches!(self, Self::PlayStart | Self::PlayEnd)
+    }
+
     pub const ALL: [Self; 12] = [
         Self::MainStart,
         Self::MainEnd,
@@ -347,8 +352,31 @@ impl ObsTrigger {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObsRule {
     pub trigger: ObsTrigger,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "obs_key_mode")]
+    pub key_mode: Option<KeyMode>,
     #[serde(flatten)]
     pub action: ObsRuleAction,
+}
+
+// Keep OBS rules readable as "7K" without changing KeyMode's shared wire format.
+mod obs_key_mode {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        mode: &Option<KeyMode>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        mode.map(KeyMode::as_str).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<KeyMode>, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        KeyMode::from_str_opt(&value)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown OBS key mode: {value}")))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +423,7 @@ impl ObsConfig {
             if let Some(scene) = self.scenes.get(key).filter(|scene| !scene.trim().is_empty()) {
                 rules.push(ObsRule {
                     trigger,
+                    key_mode: None,
                     action: ObsRuleAction::SwitchScene { scene_name: scene.trim().to_owned() },
                 });
             }
@@ -403,7 +432,7 @@ impl ObsConfig {
                 ObsActionConfig::StartRecord => ObsRuleAction::StartRecord,
                 ObsActionConfig::StopRecord => ObsRuleAction::StopRecord,
             };
-            rules.push(ObsRule { trigger, action });
+            rules.push(ObsRule { trigger, key_mode: None, action });
         }
         rules
     }

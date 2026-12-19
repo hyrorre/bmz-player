@@ -31,11 +31,36 @@ fn config(actions: Vec<ObsRuleAction>) -> ObsConfig {
         rules: Some(
             actions
                 .into_iter()
-                .map(|action| ObsRule { trigger: ObsTrigger::PlayStart, action })
+                .map(|action| ObsRule { trigger: ObsTrigger::PlayStart, key_mode: None, action })
                 .collect(),
         ),
         ..ObsConfig::default()
     }
+}
+
+#[test]
+fn deferred_retry_filters_all_actions_by_the_original_mode() {
+    let mut cfg = config(vec![
+        ObsRuleAction::StartRecord,
+        ObsRuleAction::HideSource { scene_name: "Overlay".into(), source_name: "DP".into() },
+        ObsRuleAction::StopRecord,
+        ObsRuleAction::ShowSource { scene_name: "Overlay".into(), source_name: "SP".into() },
+    ]);
+    let rules = cfg.rules.as_mut().unwrap();
+    rules[1].key_mode = Some(KeyMode::K7);
+    rules[2].key_mode = Some(KeyMode::K14);
+    rules[3].key_mode = Some(KeyMode::K7);
+    let mut state = ObsConnectionState::new(cfg);
+    state.lifecycle.transition(ObsEventKey::Play, Some(KeyMode::K7));
+    state.is_recording = true;
+    let mut queue = RuleQueue::default();
+    let events = state.lifecycle.retry();
+    queue.begin_retry(&mut state, events);
+    assert!(queue.queue.is_empty());
+    queue.start_deferred_play(&mut state);
+    let actions: Vec<_> = queue.queue.iter().map(|rule| &rule.action).collect();
+    let rules = state.config.rules.as_ref().unwrap();
+    assert_eq!(actions, [&rules[0].action, &rules[1].action, &rules[3].action]);
 }
 
 #[tokio::test]
@@ -49,7 +74,7 @@ async fn commands_wait_for_matching_responses_and_resolve_sources_in_each_scene(
     ]);
     let mut state = ObsConnectionState::new(config.clone());
     let mut queue = RuleQueue::default();
-    queue.enqueue(&config, &[ObsTrigger::PlayStart], false);
+    queue.enqueue(&config, &[ObsTrigger::PlayStart], None, false);
     let (mut sink, mut server) = sockets().await?;
     let (status, _) = watch::channel(ObsConnectionStatus::default());
     for (kind, id) in [
@@ -99,7 +124,7 @@ async fn late_lookup_cannot_change_new_screen_and_failure_continues_commands() -
     ]);
     let mut state = ObsConnectionState::new(config.clone());
     let mut queue = RuleQueue::default();
-    queue.enqueue(&config, &[ObsTrigger::PlayStart], false);
+    queue.enqueue(&config, &[ObsTrigger::PlayStart], None, false);
     let (mut sink, mut server) = sockets().await?;
     let (status, status_rx) = watch::channel(ObsConnectionStatus::default());
     queue.pump(&mut state, &mut sink).await?;
@@ -135,7 +160,7 @@ async fn missing_sources_and_deleted_items_do_not_block_independent_commands() -
         let mut queue = RuleQueue::default();
         let (mut sink, mut server) = sockets().await?;
         let (status, _) = watch::channel(ObsConnectionStatus::default());
-        queue.enqueue(&cfg, &[ObsTrigger::PlayStart], false);
+        queue.enqueue(&cfg, &[ObsTrigger::PlayStart], None, false);
         queue.pump(&mut state, &mut sink).await?;
         let mut req = request(&mut server).await?;
         if failed_kind == "SetSceneItemEnabled" {
@@ -165,7 +190,7 @@ async fn scene_not_ready_retries_are_bounded_and_new_generations_cancel_retries(
     ]);
     let mut state = ObsConnectionState::new(cfg.clone());
     let mut queue = RuleQueue::default();
-    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], false);
+    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], None, false);
     let (mut sink, mut server) = sockets().await?;
     let (status, _) = watch::channel(ObsConnectionStatus::default());
     for _ in 0..=MAX_SCENE_NOT_READY_RETRIES {
@@ -192,14 +217,14 @@ async fn delayed_stop_waits_and_is_flushed_before_following_start() -> Result<()
     cfg.record_stop_wait_ms = 10_000;
     let mut state = ObsConnectionState::new(cfg.clone());
     let mut queue = RuleQueue::default();
-    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], false);
+    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], None, false);
     let (mut sink, mut server) = sockets().await?;
     let (status, _) = watch::channel(ObsConnectionStatus::default());
     queue.pump(&mut state, &mut sink).await?;
     assert!(state.pending_stop_deadline.is_some());
     assert!(tokio::time::timeout(Duration::from_millis(10), server.next()).await.is_err());
     let cfg = config(vec![ObsRuleAction::StartRecord]);
-    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], false);
+    queue.enqueue(&cfg, &[ObsTrigger::PlayStart], None, false);
     queue.pump(&mut state, &mut sink).await?;
     let stop = request(&mut server).await?;
     assert_eq!(stop["d"]["requestType"], "StopRecord");
