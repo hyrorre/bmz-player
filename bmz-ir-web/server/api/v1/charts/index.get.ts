@@ -9,12 +9,12 @@ import {
   difficultyFilterLabel,
   lookupDifficultyLabels,
 } from '../../../services/difficulty_tables'
+import { parseListPagination } from '../../../services/ir/common'
 import { publicChartCondition } from '../../../services/moderation/visibility'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
-  const limit = Math.max(1, Math.min(100, Number(query.limit ?? 50) || 50))
-  const offset = Math.max(0, Number(query.offset ?? 0) || 0)
+  const { limit, offset } = parseListPagination(query)
   const search = typeof query.q === 'string' ? query.q.trim() : ''
   const difficulty = readDifficultyFilter(query)
   const { sort, order } = readListSort('charts', query)

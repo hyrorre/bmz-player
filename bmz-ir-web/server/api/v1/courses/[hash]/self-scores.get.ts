@@ -3,6 +3,7 @@ import { getQuery } from 'h3'
 import { db, schema } from 'hub:db'
 import { courseComboBreaks } from '../../../../services/course_ranking'
 import { asRuleMode, normalizeGaugeName, requireHex } from '../../../../services/ir'
+import { parseListPagination } from '../../../../services/ir/common'
 import { requireIrUser } from '../../../../utils/auth'
 
 export default defineEventHandler(async (event) => {
@@ -26,8 +27,7 @@ export default defineEventHandler(async (event) => {
     typeof query.rule_mode === 'string' && query.rule_mode && query.rule_mode !== 'ALL'
       ? asRuleMode(query.rule_mode)
       : null
-  const limit = Math.max(1, Math.min(100, Number(query.limit ?? 50) || 50))
-  const offset = Math.max(0, Number(query.offset ?? 0) || 0)
+  const { limit, offset } = parseListPagination(query)
   const conditions = [
     eq(schema.courseScores.playerId, user.id),
     eq(schema.courseScores.courseHash, courseHash),

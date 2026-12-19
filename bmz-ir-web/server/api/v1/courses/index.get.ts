@@ -2,12 +2,12 @@ import { and, asc, desc, sql, type SQL } from 'drizzle-orm'
 import { getQuery } from 'h3'
 import { db, schema } from 'hub:db'
 import { readListSort } from '../../../../shared/utils/list_sort'
+import { parseListPagination } from '../../../services/ir/common'
 import { publicCourseCondition } from '../../../services/moderation/visibility'
 
 export default defineEventHandler(async (event) => {
   const query = getQuery(event)
-  const limit = Math.max(1, Math.min(100, Number(query.limit ?? 50) || 50))
-  const offset = Math.max(0, Number(query.offset ?? 0) || 0)
+  const { limit, offset } = parseListPagination(query)
   const search = typeof query.q === 'string' ? query.q.trim() : ''
   const { sort, order } = readListSort('courses', query)
   const direction = order === 'asc' ? asc : desc

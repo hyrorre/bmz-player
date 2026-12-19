@@ -8,7 +8,7 @@ import type {
   IrRuleMode,
   LnScorePolicy,
 } from '../../../../shared/types/ir'
-import { arrangeOptionsFromPlayOptions } from '../../../services/ir'
+import { arrangeOptionsFromPlayOptions, clampInteger } from '../../../services/ir/common'
 import { requireIrUser } from '../../../utils/auth'
 import {
   optionalHexQuery,
@@ -125,14 +125,6 @@ export default defineEventHandler(async (event): Promise<IrOwnScoreHistoryResult
     },
   }
 })
-
-function clampInteger(value: unknown, defaultValue: number, min: number, max: number): number {
-  const parsed = Number(value ?? defaultValue)
-  if (!Number.isFinite(parsed)) {
-    return defaultValue
-  }
-  return Math.min(max, Math.max(min, Math.trunc(parsed)))
-}
 
 function unixSeconds(value: Date): number {
   return Math.floor(value.getTime() / 1000)

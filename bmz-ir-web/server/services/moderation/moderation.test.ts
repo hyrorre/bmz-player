@@ -83,6 +83,7 @@ const {
   changeUserModeration,
   getChartModerationDetail,
   listAuditLogs,
+  parsePage,
   searchCharts,
   searchUsers,
 } = await import('./admin')
@@ -91,6 +92,7 @@ const refreshHandler = (await import('../../api/v1/auth/refresh.post')).default 
 const logoutHandler = (await import('../../api/v1/auth/logout.post')).default as Handler
 const registerHandler = (await import('../../api/v1/auth/register.post')).default as Handler
 const scoresPostHandler = (await import('../../api/v1/scores.post')).default as Handler
+const ownScoresHandler = (await import('../../api/v1/me/scores.get')).default as Handler
 const accountDeleteHandler = (await import('../../api/v1/account/index.delete')).default as Handler
 const chartDeleteHandler = (await import('../../api/v1/charts/[sha256]/self-scores.delete'))
   .default as Handler
@@ -1791,6 +1793,53 @@ function coursePayload(charts: string[], key: string, exScore = 100) {
 }
 
 describe('rankings, courses, and aggregates', () => {
+  test('list pagination normalizes fractional parameters before querying SQLite', async () => {
+    const hash = computeCourseHash([CHART_A], {})
+    const { accessToken: token } = await createAuthTokens('alice')
+    const routes = [
+      [chartsIndexHandler, '/api/v1/charts'],
+      [coursesIndexHandler, '/api/v1/courses'],
+      [playersIndexHandler, '/api/v1/players'],
+      [courseSelfScoresHandler, `/api/v1/courses/${hash}/self-scores`],
+    ] as const
+
+    for (const [handler, path] of routes) {
+      const load = (query: string) =>
+        handler(event({ path: `${path}?${query}`, token, params: { hash } }))
+      const page = await load('limit=1.9&offset=1.5')
+      expect(page.pagination).toMatchObject({ limit: 1, offset: 1 })
+      expect(page).toEqual(await load('limit=1&offset=1'))
+      expect((await load('limit=0&offset=-1')).pagination).toMatchObject({ limit: 50, offset: 0 })
+      expect((await load('limit=invalid&offset=Infinity')).pagination).toMatchObject({
+        limit: 50,
+        offset: 0,
+      })
+      expect((await load('limit=123&offset=100001')).pagination).toMatchObject({
+        limit: 100,
+        offset: 100001,
+      })
+      expect((await load('limit=-1&offset=1e30')).pagination).toMatchObject({
+        limit: 1,
+        offset: Number.MAX_SAFE_INTEGER,
+      })
+    }
+  })
+
+  test('account and admin pagination keep their own defaults and bounds', async () => {
+    const { accessToken: token } = await createAuthTokens('alice')
+    const load = (query: string) =>
+      ownScoresHandler(event({ path: `/api/v1/me/scores?${query}`, token }))
+    expect((await load('')).pagination).toMatchObject({ limit: 100, offset: 0 })
+    expect((await load('limit=600&offset=123456')).pagination).toMatchObject({
+      limit: 500,
+      offset: 100000,
+    })
+    expect((await load('limit=0&offset=1.5')).pagination).toMatchObject({ limit: 1, offset: 1 })
+    expect(parsePage({}, 25)).toEqual({ limit: 25, offset: 0 })
+    expect(parsePage({ limit: '500', offset: '123456' })).toEqual({ limit: 100, offset: 100000 })
+    expect(parsePage({ limit: '0', offset: '1.5' })).toEqual({ limit: 1, offset: 1 })
+  })
+
   test('course details use public score policies when chart metadata is incomplete', async () => {
     const charts = [CHART_A, CHART_B]
     for (const [id, policy] of [

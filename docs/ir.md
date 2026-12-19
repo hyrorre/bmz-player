@@ -763,6 +763,8 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 
 一覧APIの`sort`で種別を、`order=asc`または`order=desc`で方向を指定します。検索と公開範囲の絞り込みを反映し、ソートしてから`limit`と`offset`を適用します。
 
+下表の3つの一覧と`/api/v1/courses/{course_hash}/self-scores`は、`limit`を1〜100件（既定50件）、`offset`を0以上（既定0）で受け付けます。`limit=0`は既定の50件です。小数は整数部を使い、有限の数値に変換できない指定は既定値に戻します。
+
 | API | 既定 | ほかの`sort`と既定方向 |
 |---|---|---|
 | `/api/v1/players` | `last_score_at desc` | `display_name asc`、`created_at desc`、`best_score_count desc`、`best_course_score_count desc` |
