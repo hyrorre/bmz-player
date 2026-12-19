@@ -3,6 +3,7 @@ use bmz_core::replay::BranchDecision;
 
 #[derive(Debug, Default)]
 pub struct ConditionalRuntime {
+    /// Only ever grows; `next_evaluation_for` relies on it.
     pub decisions: Vec<BranchDecision>,
     pub evaluations: Vec<bmz_core::replay::BranchEvaluation>,
     pub replay_decisions: Option<Vec<BranchDecision>>,
@@ -20,6 +21,8 @@ pub struct ConditionalRuntime {
     /// poll then reaches the millisecond of the evaluation (see
     /// `legacy_last_tick`).
     pub(super) legacy_poll_through: bool,
+    /// The time of the branch evaluation that ends the step while `legacy_poll_through` is set.
+    pub(super) legacy_poll_branch: Option<TimeUs>,
     /// Set while a step is scored whose recorded end lies before a recorded evaluation of the
     /// same millisecond, which is not due yet: the replay has not reached its end until the
     /// branch is evaluated, so that millisecond's edges after it stay for the new chart.
@@ -31,6 +34,12 @@ pub struct ConditionalRuntime {
     /// The time of the hold event that first brought the gauge to 0 during
     /// the poll, which becomes `scoring_closed_at` when the poll ends.
     pub(super) legacy_hold_closed_at: Option<TimeUs>,
+    /// Set by a branch evaluation under the LR2 poll: the millisecond of the evaluation, whose
+    /// potions at or after the evaluation have not been offered to the replacing chart yet (see
+    /// `legacy_poll::settle_branch_potions`).
+    pub(super) legacy_potion_settle: Option<TimeUs>,
+    /// `next_evaluation_for` of (the chart's `conditional_revision`, `decisions.len()`).
+    next_evaluation: std::cell::Cell<Option<(usize, usize, Option<TimeUs>)>>,
     pub(super) bgm_seek_history: Option<Box<BgmSeekHistory>>,
 }
 
@@ -66,10 +75,49 @@ pub(super) fn next_evaluation_for(
     runtime: &ConditionalRuntime,
 ) -> Option<TimeUs> {
     let program = chart.metadata.conditional.as_ref()?;
-    (0..program.blocks.len())
-        .filter(|index| !runtime.decisions.iter().any(|d| d.block == *index))
-        .map(|i| program.evaluation_time(i, chart))
+    let key = (chart.metadata.conditional_revision, runtime.decisions.len());
+    if let Some((revision, decided, value)) = runtime.next_evaluation.get()
+        && (revision, decided) == key
+    {
+        debug_assert_eq!(value, scan_next_evaluation(program, chart, runtime, false));
+        return value;
+    }
+    let value = scan_next_evaluation(program, chart, runtime, true);
+    runtime.next_evaluation.set(Some((key.0, key.1, value)));
+    value
+}
+
+/// The earliest evaluation time of a block that is not decided yet, in one pass over the blocks
+/// and the decisions. `counted` is whether the scan counts for `NEXT_EVALUATION_SCANS`.
+fn scan_next_evaluation(
+    program: &bmz_chart::conditional::ConditionalProgram,
+    chart: &PlayableChart,
+    runtime: &ConditionalRuntime,
+    counted: bool,
+) -> Option<TimeUs> {
+    #[cfg(test)]
+    if counted {
+        NEXT_EVALUATION_SCANS.with(|scans| scans.set(scans.get() + 1));
+    }
+    #[cfg(not(test))]
+    let _ = counted;
+    let mut decided = vec![false; program.blocks.len()];
+    for decision in &runtime.decisions {
+        if let Some(slot) = decided.get_mut(decision.block) {
+            *slot = true;
+        }
+    }
+    decided
+        .iter()
+        .enumerate()
+        .filter(|(_, decided)| !**decided)
+        .map(|(index, _)| program.evaluation_time(index, chart))
         .min()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static NEXT_EVALUATION_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// At an early terminal state the still-visible DEFAULT suffix becomes final.
@@ -251,6 +299,9 @@ fn select_chart(
             from_replay: runtime.replay_decisions.is_some(),
         });
     }
+    if judge.is_legacy() {
+        runtime.legacy_potion_settle = Some(TimeUs(at.0.div_euclid(1000) * 1000));
+    }
     if mismatch {
         let message =
             "Replayの記録枝または評価時刻が再計算と一致しません。記録枝で参考再生しています。";
@@ -286,12 +337,9 @@ fn select_chart(
     judge.rebind_chart(old, &chart);
     cursors.restore(judge, &chart, at);
     if let Some(auto) = autoplay {
-        // `processed_time` is the last whole-ms poll under LR2, which can lie
-        // before notes the AUTO already pressed. Resume after whichever of the
-        // two is later so no note is pressed twice.
-        let passed = [runtime.processed_time, auto.polled_until()].into_iter().flatten().max();
-        let next = passed.map_or(TimeUs(i64::MIN), |time| TimeUs(time.0.saturating_add(1)));
-        auto.resume_at(&chart, next.min(at));
+        // AUTO continues after the notes it has walked, by ID. A note before `at` that the lane
+        // stores behind a later one has not been pressed yet and stays.
+        auto.rebind_chart(old, &chart);
     }
     Some(chart)
 }
@@ -554,8 +602,15 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
                 notes.retain(|n| !removed.contains(&n.id));
             }
             new.long_notes.push(pair.clone());
+            // Notes the replaced chart also has in this lane stay: only what the branch adds
+            // inside the interval of the started long note is removed.
+            let common: std::collections::HashSet<NoteId> =
+                old.lane_notes[pair.lane.index()].iter().map(|n| n.id).collect();
             new.lane_notes[pair.lane.index()].retain(|n| {
-                n.time < pair.start_time || n.time > pair.end_time || protected.contains(&n.id)
+                n.time < pair.start_time
+                    || n.time > pair.end_time
+                    || protected.contains(&n.id)
+                    || common.contains(&n.id)
             });
         }
     }

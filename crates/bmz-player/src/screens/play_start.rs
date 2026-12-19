@@ -427,6 +427,10 @@ pub fn play_session_options_from_start(
             s_random_scheme: arrangement.s_random_scheme,
             s_random_scheme_2p: arrangement.s_random_scheme_2p,
             h_random_threshold_ms: arrangement.h_random_threshold_ms,
+            conditional_keeps_bmz_clock: match &target.playback {
+                BattleTargetPlayback::Replay(replay) => replay.conditional_keeps_bmz_clock(),
+                BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => false,
+            },
         }
     });
 
@@ -1248,6 +1252,93 @@ mod tests {
         assert!(options.replay_player.is_some());
         assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);
         assert_eq!(options.seven_to_nine_rule_mode, SevenToNineRuleMode::Keys7);
+    }
+
+    #[test]
+    fn queued_replay_carries_the_conditional_clock_of_its_revision() {
+        for (revision, keeps) in [(7, true), (8, false)] {
+            let mut replay =
+                ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
+            replay.judge_revision = revision;
+            let queued = crate::storage::replay::QueuedCourseReplay {
+                position: 0,
+                chart_id: 1,
+                chart_sha256: [1; 32],
+                replay,
+            };
+            let mut options = PlayStartOptions::default();
+            apply_queued_replay(&mut options, &queued).unwrap();
+            assert_eq!(options.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+            let session = play_session_options_from_start(&AppConfig::default(), options);
+            assert_eq!(session.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+        }
+    }
+
+    #[test]
+    fn battle_opponent_takes_the_conditional_clock_of_its_own_replay() {
+        let target = |playback| BattleTarget {
+            provider: String::new(),
+            score_id: String::new(),
+            player_id: String::new(),
+            player_name: String::new(),
+            rank: 1,
+            ex_score: 0,
+            gauge: None,
+            playback,
+        };
+        let replay = |revision| {
+            let mut replay =
+                ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
+            replay.judge_revision = revision;
+            BattleTargetPlayback::Replay(Box::new(replay))
+        };
+        for (host, revision, host_expected, opponent_expected) in
+            [(false, 7, false, true), (true, 8, true, false), (false, 8, false, false)]
+        {
+            let options = PlayStartOptions {
+                conditional_keeps_bmz_clock: host,
+                battle_target: Some(target(replay(revision))),
+                ..Default::default()
+            };
+            let session = play_session_options_from_start(&AppConfig::default(), options);
+            assert_eq!(session.conditional_keeps_bmz_clock, host_expected);
+            let opponent = session.battle_opponent.unwrap();
+            assert_eq!(opponent.conditional_keeps_bmz_clock, opponent_expected, "{revision}");
+        }
+        let seed = BattleTargetPlayback::Seed {
+            arrange: ArrangeOption::Normal,
+            arrange_2p: ArrangeOption::Normal,
+            double_option: DoubleOption::Off,
+            packed_seed: None,
+            seed_scheme: SeedScheme::Beatoraja24,
+        };
+        let ghost = BattleTargetPlayback::Ghost {
+            arrangement: BattleTargetArrangement {
+                arrange: ArrangeOption::Normal,
+                arrange_2p: ArrangeOption::Normal,
+                double_option: DoubleOption::Off,
+                arrange_seed: None,
+                arrange_seed_2p: None,
+                packed_seed: None,
+                lr2_seed: None,
+                arrange_pattern: None,
+                legacy_arrange_seed: false,
+                s_random_scheme: SRandomScheme::default(),
+                s_random_scheme_2p: None,
+                h_random_threshold_ms: None,
+            },
+            judges: std::sync::Arc::from(Vec::new()),
+        };
+        for playback in [seed, ghost] {
+            let options = PlayStartOptions {
+                conditional_keeps_bmz_clock: true,
+                battle_target: Some(target(playback)),
+                ..Default::default()
+            };
+            let session = play_session_options_from_start(&AppConfig::default(), options);
+            assert!(session.conditional_keeps_bmz_clock);
+            assert!(!session.battle_opponent.unwrap().conditional_keeps_bmz_clock);
+        }
     }
 
     fn default_constraints() -> CourseConstraints {

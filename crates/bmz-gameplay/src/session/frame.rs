@@ -385,6 +385,7 @@ fn advance_scoring(
                     }
                 } else {
                     session.conditional.legacy_poll_through = legacy && step.branch.is_some();
+                    session.conditional.legacy_poll_branch = step.branch.filter(|_| legacy);
                     session.conditional.legacy_end_held = legacy && step.end_held;
                     score_primary_at(
                         session,
@@ -394,6 +395,7 @@ fn advance_scoring(
                         judgements.as_deref_mut(),
                     );
                     session.conditional.legacy_poll_through = false;
+                    session.conditional.legacy_poll_branch = None;
                     session.conditional.legacy_end_held = false;
                 }
                 let Some(at) = step.branch else { return };
@@ -417,10 +419,13 @@ fn advance_scoring(
                 let rival = session.opponent.independent.as_mut().unwrap();
                 rival.conditional.legacy_poll_through =
                     rival.judge.is_legacy() && step.branch.is_some();
+                rival.conditional.legacy_poll_branch =
+                    step.branch.filter(|_| rival.conditional.legacy_poll_through);
                 rival.conditional.legacy_end_held = rival.judge.is_legacy() && step.end_held;
                 score_battle_opponent_through(session, &step, cutoff);
                 if let Some(rival) = session.opponent.independent.as_mut() {
                     rival.conditional.legacy_poll_through = false;
+                    rival.conditional.legacy_poll_branch = None;
                     rival.conditional.legacy_end_held = false;
                 }
                 let Some(at) = step.branch else { return };

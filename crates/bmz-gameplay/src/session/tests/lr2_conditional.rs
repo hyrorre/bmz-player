@@ -2,7 +2,7 @@
 //! like the session of the chart written statically with that branch (issue #290). Charts have
 //! 20000 slots per measure (0.1 ms each at 120 BPM) so an evaluation can lie inside a millisecond.
 use bmz_chart::import::{AssetLookup, BmsRandomSource};
-use bmz_chart::model::NoteKind;
+use bmz_chart::model::{LongNoteMode, NoteKind};
 use bmz_core::clear::GaugeType;
 use bmz_core::input::InputKind;
 use bmz_core::lane::{KeyMode, Lane};
@@ -798,5 +798,379 @@ fn f3_the_notes_left_after_the_total_are_still_judged() {
         let all = judged(&run);
         assert_eq!(all.len(), 3, "{updates:?}: {all:?}");
         assert!(all.iter().all(|j| j.1 == Judge::PGreat), "{all:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// G: review 1 of #308.
+
+/// The chart of G1: a scratch long note (1000 to 2002 ms) with a tap stored behind its end that is
+/// earlier in time (2001.5 ms), under a block at `position`.
+fn g1_body(position: &str) -> String {
+    format!(
+        "#00004:00\n#00056:0001\n#00102:0.001\n#00116:00000001\n#00202:0.001\n#00256:01\n\
+         #00216:0001000000000000\n#00418:01\n#00316:01\n#CONDITIONAL {position}\n\
+         #WHEN SCORE>=0\n#00512:01\n#DEFAULT\n#00512:01\n#ENDCONDITIONAL\n"
+    )
+}
+
+/// The `(kind, time)` of the scratch lane of `chart`, in stored order.
+fn scratch_lane(chart: &PlayableChart) -> Vec<(NoteKind, i64)> {
+    chart.lane_notes[Lane::Scratch.index()].iter().map(|n| (n.kind, n.time.0)).collect()
+}
+
+/// The `(lane, start, end)` of the long notes of `chart`.
+fn long_note_spans(chart: &PlayableChart) -> Vec<(Lane, i64, i64)> {
+    chart.long_notes.iter().map(|p| (p.lane, p.start_time.0, p.end_time.0)).collect()
+}
+
+/// The long note mode a chart is read with: the chart and the charts of its branches.
+fn with_long_note_mode(mut chart: PlayableChart, mode: LongNoteMode) -> PlayableChart {
+    fn apply(chart: &mut PlayableChart, mode: LongNoteMode) {
+        chart.metadata.long_note_mode = mode;
+        for pair in &mut chart.long_notes {
+            pair.mode = Some(mode);
+        }
+    }
+    apply(&mut chart, mode);
+    if let Some(program) = chart.metadata.conditional.take() {
+        let mut program = (*program).clone();
+        program.transform = Some(Arc::new(move |chart| apply(chart, mode)));
+        chart.metadata.conditional = Some(Arc::new(program));
+    }
+    chart
+}
+
+/// G1: AUTO on a chart with a tap stored behind the end of a long note and earlier in time than it,
+/// with the branch evaluated just before the tap (1.9, 2001.8 ms) and inside the long note (0.75,
+/// 1500 ms). The notes, the judgements and the score are those of the static chart, and nothing
+/// panics (the AUTO press of 2004 ms must name the next note of its lane). In LN and CN mode.
+#[test]
+fn g1_auto_with_a_tap_inside_a_long_note_matches_the_static_chart_at_each_evaluation() {
+    for (mode, scored, ex) in [(LongNoteMode::Ln, 6, 12), (LongNoteMode::Cn, 7, 14)] {
+        for (position, evaluation) in [("1.9", 2_001_800), ("0.75", 1_500_000)] {
+            let body = g1_body(position);
+            let chart = with_long_note_mode(lr2_chart(&body), mode);
+            assert_eq!(chart.metadata.conditional_evaluation_times[0].0, evaluation);
+            assert_eq!(
+                scratch_lane(&chart).iter().map(|n| n.1).collect::<Vec<_>>(),
+                [1_000_000, 2_002_000, 2_002_250, 2_001_500, 2_004_000],
+                "{mode:?} {position}"
+            );
+            let total = chart.total_notes;
+            let static_chart =
+                with_long_note_mode(lr2_chart(&static_body(&body, &[Some(0)])), mode);
+            assert!(static_chart.metadata.conditional.is_none());
+            for updates in update_modes(7_000_000) {
+                let tag = format!("{mode:?} {position} {} updates", updates.len());
+                let (expected_run, expected) =
+                    frames(auto_session(static_chart.clone(), total), &updates);
+                let (run, session) = frames(auto_session(chart.clone(), total), &updates);
+                assert_eq!(session.conditional.decisions.len(), 1, "{tag}");
+                assert_eq!(session.conditional.decisions[0].branch, 0, "{tag}");
+                assert_eq!(session.chart.metadata.long_note_mode, mode, "{tag}");
+                assert_eq!(scratch_lane(&session.chart), scratch_lane(&expected.chart), "{tag}");
+                assert!(
+                    scratch_lane(&session.chart).iter().any(|n| n.1 == 2_001_500),
+                    "{tag}: the tap is gone"
+                );
+                assert_eq!(
+                    long_note_spans(&session.chart),
+                    long_note_spans(&expected.chart),
+                    "{tag}"
+                );
+                assert_eq!(session.scored_total_notes, expected.scored_total_notes, "{tag}");
+                assert_eq!(session.chart.total_notes, expected.chart.total_notes, "{tag}");
+                assert_eq!(judged(&run), judged(&expected_run), "{tag}");
+                assert!(judged(&run).iter().all(|j| j.1 == Judge::PGreat), "{tag}");
+                assert_eq!(session.score.bp(), 0, "{tag}");
+                assert_eq!(judge_counts(&session), judge_counts(&expected), "{tag}");
+                assert_eq!(session.score.ex_score(), expected.score.ex_score(), "{tag}");
+                assert_eq!(judge_counts(&session)[0], scored, "{tag}");
+                assert_eq!(session.score.ex_score(), ex, "{tag}");
+            }
+        }
+    }
+}
+
+/// G2: the independent AUTO opponent of the G1 chart (`evaluate_opponent`) ends with the score of
+/// the static chart's play at both evaluation positions.
+#[test]
+fn g2_auto_opponent_with_a_tap_inside_a_long_note_matches_the_static_chart() {
+    for position in ["1.9", "0.75"] {
+        let body = g1_body(position);
+        let chart = lr2_chart(&body);
+        let total = chart.total_notes;
+        let (_, expected) =
+            frames(auto_session(lr2_chart(&static_body(&body, &[Some(0)])), total), &[7_000_000]);
+        let runs = run_in_three_updates(7_000_000, || {
+            legacy_battle_host_with(
+                chart.clone(),
+                None,
+                GaugeState::new(GaugeType::Normal, 160.0, total),
+            )
+        });
+        assert_same_in_three_updates(&runs);
+        let opponent = runs[0].1.opponent.independent.as_ref().expect("opponent");
+        assert_eq!(opponent.conditional.decisions.len(), 1, "{position}");
+        assert_eq!(score_counts(&opponent.score), judge_counts(&expected), "{position}");
+        assert_eq!(opponent.score.ex_score(), 12, "{position}");
+        assert_eq!(opponent.score.ex_score(), expected.score.ex_score(), "{position}");
+    }
+}
+
+/// The chart of G3 to G6: a potion on key 1 at 1500.8 ms and a note on key 2 at the same time, a
+/// block evaluated at 1500.6 ms whose branches differ only in key 1's first note.
+fn potion_body() -> String {
+    format!(
+        "{}\n{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n{}",
+        line(0, "F1", &[(slot_of_ms(1500.8), "0A")]),
+        line(0, "12", &[(slot_of_ms(1500.8), "01")]),
+        line(1, "11", &[(0, "01")]),
+        line(1, "11", &[(0, "02")]),
+        line(2, "11", &[(0, "01")]),
+    )
+}
+
+/// The dynamic and the static session of [`potion_body`] with `input`, updated through `updates`:
+/// both gauges after the play, and the dynamic session.
+fn potion_gauges(input: &[InputEvent], updates: &[i64]) -> (f32, f32, GameSession) {
+    let body = potion_body();
+    let chart = lr2_chart(&body);
+    assert_eq!(chart.metadata.conditional_evaluation_times[0].0, 1_500_600);
+    assert_eq!(chart.total_notes, 3);
+    assert!(chart.metadata.conditional.as_ref().unwrap().uses_openlr2_clock());
+    let static_chart = lr2_chart(&static_body(&body, &[Some(0)]));
+    let (_, expected) = play_updates(normal_session(static_chart, 3, input.to_vec()), updates);
+    let (_, session) = play_updates(normal_session(chart, 3, input.to_vec()), updates);
+    assert_eq!(session.conditional.decisions.len(), 1);
+    (session.gauge.current().value, expected.gauge.current().value, session)
+}
+
+const KEY2_PRESSES: [i64; 3] = [1_500_100, 1_500_800, 1_501_100];
+
+/// G3: a potion after the evaluation in its millisecond recovers with its key held through the
+/// millisecond whatever another lane does: key 2's press before it, at its time and after it
+/// gives the static chart's 83.33 %.
+#[test]
+fn g3_a_potion_after_the_evaluation_recovers_whatever_another_lane_does() {
+    for key2 in KEY2_PRESSES {
+        let input = vec![
+            press_on(Lane::Key1, InputKind::Press, 1_000_000),
+            press_on(Lane::Key1, InputKind::Release, 1_501_000),
+            press_on(Lane::Key2, InputKind::Press, key2),
+        ];
+        for updates in update_modes(1_700_000) {
+            let (value, expected, _) = potion_gauges(&input, &updates);
+            let tag = format!("key 2 at {key2}, {} updates", updates.len());
+            assert!((value - expected).abs() < 1e-4, "{tag}: {value} != {expected}");
+            assert!((value - 83.3333).abs() < 1e-2, "{tag}: {value}");
+        }
+    }
+}
+
+/// G4: the key released before the potion's millisecond does not recover the potion, whatever
+/// another lane does (73.33 %).
+#[test]
+fn g4_a_potion_after_the_evaluation_does_not_recover_when_its_key_is_up() {
+    for key2 in KEY2_PRESSES {
+        let input = vec![
+            press_on(Lane::Key1, InputKind::Press, 1_000_000),
+            press_on(Lane::Key1, InputKind::Release, 1_499_500),
+            press_on(Lane::Key2, InputKind::Press, key2),
+        ];
+        for updates in update_modes(1_700_000) {
+            let (value, expected, _) = potion_gauges(&input, &updates);
+            let tag = format!("key 2 at {key2}, {} updates", updates.len());
+            assert!((value - expected).abs() < 1e-4, "{tag}: {value} != {expected}");
+            assert!((value - 73.3333).abs() < 1e-2, "{tag}: {value}");
+        }
+    }
+}
+
+/// G5: an input of the potion's own lane after the evaluation, in the potion's millisecond,
+/// decides it: a press recovers, a release does not. As the static chart (updated at once).
+#[test]
+fn g5_an_input_of_the_potions_lane_after_the_evaluation_decides_it() {
+    let gauge = |input: Vec<InputEvent>| {
+        let (value, expected, _) = potion_gauges(&input, &[1_700_000]);
+        assert!((value - expected).abs() < 1e-4, "{value} != {expected}");
+        value
+    };
+    let pressed = gauge(vec![
+        press_on(Lane::Key1, InputKind::Press, 1_500_700),
+        press_on(Lane::Key1, InputKind::Release, 1_600_000),
+        press_on(Lane::Key2, InputKind::Press, 1_500_100),
+    ]);
+    let released = gauge(vec![
+        press_on(Lane::Key1, InputKind::Press, 1_000_000),
+        press_on(Lane::Key1, InputKind::Release, 1_500_700),
+        press_on(Lane::Key2, InputKind::Press, 1_500_100),
+    ]);
+    // The release before the evaluation, in the potion's millisecond.
+    let early = gauge(vec![
+        press_on(Lane::Key1, InputKind::Press, 1_000_000),
+        press_on(Lane::Key1, InputKind::Release, 1_500_200),
+        press_on(Lane::Key2, InputKind::Press, 1_500_100),
+    ]);
+    // The press at 1500.7 is an empty POOR (-2) that the potion's +10 outweighs.
+    assert!((pressed - released - 8.0).abs() < 1e-3, "{pressed} {released}");
+    assert!((early - released).abs() < 1e-4, "{early} {released}");
+}
+
+/// G6: the replay opponent of the G3 play passes the potion like the primary.
+///
+/// The key 2 presses are after the evaluation (1500.6 ms): a replay built from its events alone
+/// has no recorded score position, and a press before the evaluation in its millisecond is not
+/// delivered to the opponent before the evaluation then (as for the static chart's opponent
+/// only through its own polls; not part of the potion rule).
+#[test]
+fn g6_the_battle_opponent_passes_the_potion_like_the_primary() {
+    for key2 in [1_500_800, 1_501_100, 1_502_000] {
+        let input = vec![
+            press_on(Lane::Key1, InputKind::Press, 1_000_000),
+            press_on(Lane::Key1, InputKind::Release, 1_501_000),
+            press_on(Lane::Key2, InputKind::Press, key2),
+        ];
+        let (_, expected, played) = potion_gauges(&input, &[4_000_000]);
+        let events = played.replay_recorder.events.clone();
+        let chart = lr2_chart(&potion_body());
+        let runs = run_in_three_updates(4_000_000, || {
+            legacy_battle_host_with(
+                chart.clone(),
+                Some(events.clone()),
+                GaugeState::new(GaugeType::Normal, 160.0, 3),
+            )
+        });
+        assert_same_in_three_updates(&runs);
+        let opponent = runs[0].1.opponent.independent.as_ref().expect("opponent");
+        assert_eq!(score_counts(&opponent.score), judge_counts(&played), "key 2 at {key2}");
+        let value = opponent.gauge.current().value;
+        assert!((value - expected).abs() < 1e-4, "key 2 at {key2}: {value} != {expected}");
+    }
+}
+
+/// The chart of G8 to G10: two ordinary notes (key 1 at 500 and 3000 ms), `blocks` empty blocks
+/// evaluated at 200 ms, and with `late` a block evaluated at 6000 ms.
+fn many_blocks_body(blocks: usize, late: bool) -> String {
+    let mut body = format!(
+        "{}\n{}\n",
+        line(0, "11", &[(slot_of_ms(500.0), "01")]),
+        line(1, "11", &[(slot_of_ms(1000.0), "01")]),
+    );
+    for _ in 0..blocks {
+        body.push_str("#CONDITIONAL 0.1\n#WHEN SCORE>=0\n#DEFAULT\n#ENDCONDITIONAL\n");
+    }
+    if late {
+        body.push_str("#CONDITIONAL 3\n#WHEN SCORE>=0\n#DEFAULT\n#ENDCONDITIONAL\n");
+    }
+    body
+}
+
+fn next_evaluation_scans() -> u64 {
+    super::super::conditional::NEXT_EVALUATION_SCANS.with(|scans| scans.get())
+}
+
+/// Advances `steps` times by 100 ms from `from` and returns how many scans for the next
+/// evaluation they ran.
+fn scans_while_advancing(
+    session: &mut GameSession,
+    audio: &mut TestAudio,
+    from: i64,
+    steps: i64,
+) -> u64 {
+    let before = next_evaluation_scans();
+    for step in 1..=steps {
+        advance_at(session, audio, from + step * 100_000);
+    }
+    next_evaluation_scans() - before
+}
+
+/// G8: once every block is decided, a poll does not search for the next evaluation again.
+#[test]
+fn g8_decided_branches_are_not_searched_again_each_poll() {
+    let chart = lr2_chart(&many_blocks_body(256, false));
+    let total = chart.total_notes;
+    let mut session = normal_session(chart, total, Vec::new());
+    let mut audio = TestAudio::default();
+    advance_at(&mut session, &mut audio, 900_000);
+    assert_eq!(session.conditional.decisions.len(), 256);
+    assert!(super::super::conditional::next_evaluation(&session).is_none());
+    assert_eq!(scans_while_advancing(&mut session, &mut audio, 900_000, 7), 0);
+    assert_eq!(session.conditional.decisions.len(), 256);
+}
+
+/// G9: with a branch still pending the search runs once, not for every lane and poll, and again
+/// only when a block has been decided.
+#[test]
+fn g9_a_pending_branch_is_searched_once_not_each_poll() {
+    let chart = lr2_chart(&many_blocks_body(256, true));
+    let total = chart.total_notes;
+    let mut session = normal_session(chart, total, Vec::new());
+    let mut audio = TestAudio::default();
+    advance_at(&mut session, &mut audio, 900_000);
+    assert_eq!(session.conditional.decisions.len(), 256);
+    assert_eq!(super::super::conditional::next_evaluation(&session), Some(TimeUs(6_000_000)));
+    assert_eq!(scans_while_advancing(&mut session, &mut audio, 900_000, 7), 0);
+    advance_at(&mut session, &mut audio, 6_100_000);
+    assert_eq!(session.conditional.decisions.len(), 257);
+    assert!(super::super::conditional::next_evaluation(&session).is_none());
+}
+
+/// G10: the G-BATTLE opponent's runtime does not search either.
+#[test]
+fn g10_the_opponent_does_not_search_decided_branches_each_poll() {
+    let chart = lr2_chart(&many_blocks_body(256, false));
+    let total = chart.total_notes;
+    let mut session =
+        legacy_battle_host_with(chart, None, GaugeState::new(GaugeType::Normal, 160.0, total));
+    let mut audio = TestAudio::default();
+    advance_at(&mut session, &mut audio, 900_000);
+    assert_eq!(session.conditional.decisions.len(), 256);
+    let opponent = session.opponent.independent.as_ref().expect("opponent");
+    assert_eq!(opponent.conditional.decisions.len(), 256);
+    assert_eq!(scans_while_advancing(&mut session, &mut audio, 900_000, 7), 0);
+}
+
+/// The chart of [`potion_body`] with a second, empty block evaluated at `second`.
+fn two_evaluation_potion_body(second: &str) -> String {
+    format!(
+        "{}\n{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n#CONDITIONAL {second}\n#WHEN SCORE>=0\n{}\n#DEFAULT\n{}\n#ENDCONDITIONAL\n{}",
+        line(0, "F1", &[(slot_of_ms(1500.8), "0A")]),
+        line(0, "12", &[(slot_of_ms(1500.8), "01")]),
+        line(1, "11", &[(0, "01")]),
+        line(1, "11", &[(0, "02")]),
+        line(1, "13", &[(0, "01")]),
+        line(1, "13", &[(0, "02")]),
+        line(2, "11", &[(0, "01")]),
+    )
+}
+
+/// G11: a second evaluation in the potion's millisecond does not pass the potion before that
+/// millisecond's later inputs (key 1 released after it), and one in the next millisecond does
+/// not drop it (key 1 held). Both as the static chart, updated at once.
+#[test]
+fn g11_a_second_evaluation_neither_passes_the_potion_early_nor_drops_it() {
+    for (second, release, evaluated) in
+        [("0.75045", 1_500_950, 1_500), ("0.7505", 1_502_000, 1_501)]
+    {
+        let body = two_evaluation_potion_body(second);
+        let chart = lr2_chart(&body);
+        let times = &chart.metadata.conditional_evaluation_times;
+        assert_eq!(times[0].0, 1_500_600, "{second}");
+        assert_eq!(times[1].0.div_euclid(1000), evaluated, "{second}: {:?}", times[1]);
+        let total = chart.total_notes;
+        let static_chart = lr2_chart(&static_body(&body, &[Some(0), Some(0)]));
+        let input = vec![
+            press_on(Lane::Key1, InputKind::Press, 1_000_000),
+            press_on(Lane::Key1, InputKind::Release, release),
+            press_on(Lane::Key2, InputKind::Press, 1_501_100),
+        ];
+        let (_, expected) =
+            play_updates(normal_session(static_chart, total, input.clone()), &[1_700_000]);
+        let (_, session) = play_updates(normal_session(chart, total, input), &[1_700_000]);
+        assert_eq!(session.conditional.decisions.len(), 2, "{second}");
+        let (value, expected) = (session.gauge.current().value, expected.gauge.current().value);
+        assert!((value - expected).abs() < 1e-4, "{second}: {value} != {expected}");
     }
 }
