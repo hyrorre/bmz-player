@@ -2,7 +2,42 @@ use super::*;
 use super::seven_to_six::{MovableUnit, push_note_sounds_as_bgm};
 use std::collections::HashMap;
 
-/// First pass for ordinary DP charts. Reject unsupported objects atomically.
+// Return (DP side, one-based key). Scratches never compete for keys.
+fn side_key(lane: Lane) -> Option<(usize, usize)> {
+    match lane {
+        Lane::Scratch | Lane::Scratch2 => None,
+        Lane::Key8 | Lane::Key9 | Lane::Key10 | Lane::Key11
+        | Lane::Key12 | Lane::Key13 | Lane::Key14 => {
+            Some((1, lane.index() - Lane::Key8.index() + 1))
+        }
+        _ => Some((0, lane.index() - Lane::Key1.index() + 1)),
+    }
+}
+
+// Translate whole runs rather than stretching individual intervals.
+// Prefer even shifts (same key colour) and leave single-side passages alone.
+fn phrase_shifts(units: &[MovableUnit], width: usize) -> [isize; 2] {
+    let mut low = [width + 1; 2];
+    let mut high = [0; 2];
+    for unit in units {
+        if let Some((side, key)) = side_key(unit.notes[0].lane) {
+            low[side] = low[side].min(key);
+            high[side] = high[side].max(key);
+        }
+    }
+    if high.contains(&0) {
+        return [0, 0];
+    }
+    let mid = width / 2 + 1;
+    let left = high[0].saturating_sub(mid - 1).min(low[0] - 1);
+    let right = (mid + 1).saturating_sub(low[1]).min(width - high[1]);
+    let shift = |amount: usize, room: usize| {
+        if amount % 2 == 1 && amount < room { amount + 1 } else { amount }
+    };
+    [-(shift(left, low[0] - 1) as isize), shift(right, width - high[1]) as isize]
+}
+
+/// Reject unsupported objects atomically.
 pub(super) fn apply_dp_to_sp(chart: &mut PlayableChart) -> bool {
     let target = match chart.metadata.key_mode {
         KeyMode::K10 => KeyMode::K5,
@@ -39,29 +74,43 @@ pub(super) fn apply_dp_to_sp(chart: &mut PlayableChart) -> bool {
         (n.time, u.long_note.is_none(), n.lane.index(), n.id)
     });
 
+    // Look ahead up to 1.2 seconds, splitting at rests. Keep chords together.
+    let mut plan = Vec::with_capacity(units.len());
+    while plan.len() < units.len() {
+        let start = plan.len();
+        let at = |i: usize| units[i].notes[0].time.0;
+        let mut end = start + 1;
+        while end < units.len()
+            && at(end).abs_diff(at(start)) < 1_200_000
+            && at(end).abs_diff(at(end - 1)) < 400_000
+        {
+            end += 1;
+        }
+        plan.resize(end, phrase_shifts(&units[start..end], lanes.len() - 1));
+    }
+
     let mut busy = vec![None; lanes.len()];
     let mut last_source = vec![None; lanes.len()];
     let mut used = vec![0usize; lanes.len()];
     chart.lane_notes = std::array::from_fn(|_| Vec::new());
     chart.long_notes.clear();
     chart.total_notes = 0;
-    for mut unit in units {
+    for (mut unit, shifts) in units.into_iter().zip(plan) {
         let n = &unit.notes[0];
         let source = n.lane;
-        let preferred = match source {
-            Lane::Scratch | Lane::Scratch2 => 0,
-            Lane::Key8 | Lane::Key9 | Lane::Key10 | Lane::Key11
-            | Lane::Key12 | Lane::Key13 | Lane::Key14 => source.index() - Lane::Key8.index() + 1,
-            _ => source.index() - Lane::Key1.index() + 1,
-        };
+        let preferred = side_key(source)
+            .map(|(side, key)| (key as isize + shifts[side]) as usize)
+            .unwrap_or(0);
         let time = n.time;
         let dest = (0..lanes.len())
             .filter(|&i| (i == 0) == (preferred == 0) && busy[i].is_none_or(|t| t < time))
             .min_by_key(|&i| {
-                // Avoid new jacks under 65 ms. Preserve original repeated keys.
-                let jack = last_source[i] != Some(source)
-                    && busy[i].is_some_and(|t: TimeUs| time.0.abs_diff(t.0) < 65_000);
-                (jack, i.abs_diff(preferred), used[i], i)
+                let age = busy[i].map(|t: TimeUs| time.0.abs_diff(t.0));
+                let same = last_source[i] == Some(source);
+                let jack = !same && age.is_some_and(|dt| dt < 180_000);
+                // Keep a recent binding across phrase boundaries and after conflicts.
+                let repeat = same && age.is_some_and(|dt| dt < 400_000);
+                (jack, !repeat, i.abs_diff(preferred), used[i], i)
             });
         let Some(i) = dest else {
             for note in &unit.notes {
@@ -181,11 +230,10 @@ mod tests {
         assert_eq!(layout(&c), layout(&other));
     }
 
-    #[test]
-    fn held_lane_is_reserved_until_release() {
+    fn held_chart(end: i64) -> PlayableChart {
         let mut c = chart(KeyMode::K14);
         let mut a = note(1, Lane::Key8, 100000, 1);
-        let mut b = note(2, Lane::Key8, 300000, 2);
+        let mut b = note(2, Lane::Key8, end, 2);
         a.kind = NoteKind::LongStart;
         b.kind = NoteKind::LongEnd;
         c.long_notes.push(LongNotePair {
@@ -197,10 +245,87 @@ mod tests {
         add(&mut c, a);
         add(&mut c, b);
         add(&mut c, note(3, Lane::Key1, 200000, 3));
-        assert!(apply_dp_to_sp(&mut c));
-        assert_eq!(c.long_notes[0].lane, Lane::Key1);
-        assert_eq!(c.lane_notes[Lane::Key1.index()].len(), 2);
-        assert_eq!(c.total_notes, 2);
+        c
+    }
+
+    fn check_hold(c: &PlayableChart) {
+        assert_eq!(c.long_notes.len(), 1);
+        let lane = c.long_notes[0].lane;
+        let held = &c.lane_notes[lane.index()];
+        assert!(held.len() >= 2);
+        assert_eq!(held[0].id, NoteId(1));
+        assert_eq!(held[1].id, NoteId(2));
+        assert_eq!(held[0].lane, lane);
+        assert_eq!(held[1].lane, lane);
+        let tap = c.lane_notes.iter().flatten().find(|n| n.id == NoteId(3)).unwrap();
+        assert_ne!(tap.lane, lane);
         assert!(c.bgm_events.is_empty());
+    }
+
+    #[test]
+    fn held_lane_is_reserved_until_release() {
+        let mut c = held_chart(300_000);
+        assert!(apply_dp_to_sp(&mut c));
+        check_hold(&c);
+        assert_eq!(c.total_notes, 2);
+    }
+
+    #[test]
+    fn forced_conflict_blocks_tap_and_releases_lane() {
+        let mut c = held_chart(600_000);
+        // Span all seven 2P keys so the hold cannot shift. The tap is
+        // 400 ms before release, outside the artificial jack guard.
+        add(&mut c, note(4, Lane::Key14, 350_000, 4));
+        add(&mut c, note(5, Lane::Key8, 800_000, 5));
+        assert!(apply_dp_to_sp(&mut c));
+        check_hold(&c);
+        assert_eq!(c.long_notes[0].lane, Lane::Key1);
+        assert_eq!(c.lane_notes[Lane::Key1.index()][2].id, NoteId(5));
+        assert_eq!(c.total_notes, 4);
+    }
+
+    fn converted_keys(input: &[Lane], spacing: i64) -> Vec<Lane> {
+        let mut c = chart(KeyMode::K14);
+        for (i, &lane) in input.iter().enumerate() {
+            add(&mut c, note(i as u32, lane, i as i64 * spacing, 1));
+        }
+        assert!(apply_dp_to_sp(&mut c));
+        assert!(c.bgm_events.is_empty());
+        let mut taps = c.lane_notes.iter().flatten().collect::<Vec<_>>();
+        taps.sort_by_key(|n| n.time);
+        assert_eq!(taps.len(), input.len());
+        taps.into_iter().map(|n| n.lane).collect()
+    }
+
+    #[test]
+    fn alternating_thirds_stay_a_trill_across_windows() {
+        let input = [Lane::Key3, Lane::Key10].repeat(8);
+        let keys = converted_keys(&input, 100_000);
+        assert!(keys[0].index() < Lane::Key4.index());
+        assert!(keys[1].index() > Lane::Key4.index());
+        assert_eq!(keys, keys[..2].repeat(8));
+        assert_eq!(keys, converted_keys(&input, 100_000));
+    }
+
+    #[test]
+    fn two_left_heavy_runs_spread_without_breaking_stairs() {
+        use super::Lane::*;
+        let input = [Key1, Key8, Key2, Key9, Key3, Key10];
+        assert_eq!(converted_keys(&input, 100_000), vec![Key1, Key5, Key2, Key6, Key3, Key7]);
+    }
+
+    #[test]
+    fn original_jacks_and_same_colour_stairs_survive() {
+        use super::Lane::*;
+        let input = [Key1, Key3, Key5, Key7, Key7, Key7];
+        assert_eq!(converted_keys(&input, 50_000), input.to_vec());
+    }
+
+    #[test]
+    fn wide_runs_cannot_shift_but_still_avoid_new_jacks() {
+        use super::Lane::*;
+        let input = [Key1, Key8, Key7, Key14];
+        let keys = converted_keys(&input, 100_000);
+        assert!(keys.windows(2).all(|pair| pair[0] != pair[1]));
     }
 }
