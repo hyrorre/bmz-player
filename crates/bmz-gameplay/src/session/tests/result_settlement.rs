@@ -1480,7 +1480,10 @@ fn missed_long_notes_keep_settlement_past_the_tail_in_every_mode() {
     }
 }
 
-fn independent_replay(rival: GameSession, replay: ReplayPlayer) -> BattleOpponentSession {
+pub(super) fn independent_replay(
+    rival: GameSession,
+    replay: ReplayPlayer,
+) -> BattleOpponentSession {
     BattleOpponentSession {
         ghost: None,
         conditional: Default::default(),
