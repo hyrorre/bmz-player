@@ -105,6 +105,15 @@ impl SkinPathPolicy {
         path: &Path,
         ascii_case_fallback: bool,
     ) -> Result<Option<PathBuf>> {
+        self.walk(path, ascii_case_fallback, false)
+    }
+
+    fn walk(
+        &self,
+        path: &Path,
+        ascii_case_fallback: bool,
+        allow_missing: bool,
+    ) -> Result<Option<PathBuf>> {
         let candidate = self.lexical_candidate(path)?;
         let root = self
             .roots
@@ -113,7 +122,8 @@ impl SkinPathPolicy {
             .max_by_key(|root| root.components().count())
             .context("skin path has no authorized root")?;
         let mut directory = self.resolve(root)?;
-        for part in candidate.strip_prefix(root)?.components() {
+        let mut parts = candidate.strip_prefix(root)?.components();
+        while let Some(part) = parts.next() {
             let name = part.as_os_str();
             let exact = directory.join(name);
             let child = match fs::symlink_metadata(&exact) {
@@ -123,7 +133,13 @@ impl SkinPathPolicy {
                         return Ok(None);
                     }
                     let Some(found) = crate::find_ascii_case_child(&directory, name) else {
-                        return Ok(None);
+                        return Ok(allow_missing.then(|| {
+                            if parts.as_path().as_os_str().is_empty() {
+                                exact
+                            } else {
+                                exact.join(parts.as_path())
+                            }
+                        }));
                     };
                     found
                 }
@@ -139,28 +155,6 @@ impl SkinPathPolicy {
 
     /// Names for the memory overlay, never permission to create disk files.
     pub fn resolve_or_missing(&self, path: &Path) -> Result<PathBuf> {
-        let candidate = self.lexical_candidate(path)?;
-        let mut existing = candidate.as_path();
-        let mut tail = Vec::new();
-        loop {
-            match std::fs::symlink_metadata(existing) {
-                Ok(_) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    tail.push(
-                        existing
-                            .file_name()
-                            .context("skin path has no existing parent")?
-                            .to_os_string(),
-                    );
-                    existing = existing.parent().context("skin path has no existing parent")?;
-                }
-                Err(error) => return Err(error).context("failed to resolve skin path parent"),
-            }
-        }
-        let mut resolved = self.resolve(existing)?;
-        for part in tail.into_iter().rev() {
-            resolved.push(part);
-        }
-        Ok(resolved)
+        self.walk(path, true, true)?.context("skin path parent is not a directory")
     }
 }

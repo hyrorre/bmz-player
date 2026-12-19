@@ -136,6 +136,46 @@ fn archive_asset_workers_resolve_fallbacks_and_confine_shared_resources() {
 }
 
 #[test]
+fn resource_case_select_archive_and_loose_assets_use_the_same_priority() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("case.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+    std::fs::create_dir(dir.path().join("Assets")).unwrap();
+    for name in [
+        "Assets/音Stage.JpG",
+        "Assets/音Stage.Png",
+        "Assets/Intro.OGg",
+        "Assets/Intro.FLaC",
+        "preview.wav",
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(name.as_bytes()).unwrap();
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    zip.finish().unwrap();
+    let index = crate::song_archive::inspect(&archive, &Default::default()).unwrap();
+    for (requested, expected, preview) in [
+        (r"assets\音stage.png", "Assets/音Stage.Png", false),
+        ("assets/音stage.bmp", "Assets/音Stage.JpG", false),
+        ("ASSETS/intro.wav", "Assets/Intro.OGg", true),
+        ("assets/intro.flac", "Assets/Intro.FLaC", true),
+    ] {
+        let loose = if preview {
+            resolve_preview_file(dir.path(), requested)
+        } else {
+            resolve_chart_asset_path(dir.path().to_str().unwrap(), requested)
+        }
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(loose).unwrap(), expected);
+        assert_eq!(archive_asset_entry(&index, "", requested, preview).unwrap().unwrap(), expected);
+        if preview {
+            let previews = crate::chart_source::ArchivePreviewFiles::new(&index);
+            assert_eq!(previews.resolve("chart.bms", requested), expected);
+        }
+    }
+}
+
+#[test]
 fn archive_root_chart_resolves_images_and_explicit_preview() {
     let fixture = ArchiveFixture::new();
     let archive = fixture.root.path().join("root.zip");

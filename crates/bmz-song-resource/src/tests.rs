@@ -48,6 +48,14 @@ fn parses_archive_entries_and_rejects_escapes() {
 }
 
 #[test]
+fn resource_case_archive_keeps_unicode_and_prefers_exact_names() {
+    let files = set("case.zip", &["音/Ä.wav", "音/Kick.wav", "音/kick.wav"]);
+    assert_eq!(files.entry_name("音/ä.WAV"), Some("音/Ä.wav"));
+    assert_eq!(files.entry_name("音/kick.wav"), Some("音/kick.wav"));
+    assert_eq!(files.entry_name("音/KICK.WAV"), Some("音/Kick.wav"));
+}
+
+#[test]
 fn entry_lookup_prefers_exact_names_then_ignores_case() {
     let set = set("C:/case/pack.zip", &["song/KICK.wav", "song/snare.WAV"]);
     assert_eq!(set.entry_name("song/KICK.wav"), Some("song/KICK.wav"));

@@ -17,6 +17,24 @@ mod path_policy_tests;
 pub use path_context::{SkinPathContext, canonicalize_skin_path};
 pub use path_policy::SkinPathPolicy;
 
+/// Compare the path only. Filters/tags after '|' are skin identifiers.
+pub fn same_path_pattern(left: &str, right: &str) -> bool {
+    let split = |s: &str| s.find('|').unwrap_or(s.len());
+    let (a, a_tag) = left.split_at(split(left));
+    let (b, b_tag) = right.split_at(split(right));
+    a.eq_ignore_ascii_case(b) && a_tag == b_tag
+}
+
+pub fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = path.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+pub fn strip_path_suffix<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    let (rest, tail) = path.split_at_checked(path.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(rest)
+}
+
 /// A physical file or a file inside a DX/ZIP archive. The logical identity includes
 /// the entry name; the backing file supplies metadata for cache invalidation.
 #[derive(Debug, Clone)]
@@ -40,50 +58,72 @@ impl SkinAsset {
     /// Validate the canonical backing file before reading any archive bytes.
     /// Physical files take precedence over entries in same-named archives.
     pub fn resolve_with(path: &Path, mut allowed: impl FnMut(&Path) -> bool) -> Result<Self> {
-        let normalized = ordinary_windows_path(path);
-        let path = normalized.as_path();
-        if let Some((archive, entry)) = zip_assets::split_path(path)? {
-            let backing = fs::canonicalize(case_insensitive_path(&archive, &mut allowed))?;
-            if !allowed(&backing) {
-                bail!("skin archive escapes allowed roots: {}", backing.display());
+        Self::resolve_using(path, |candidate| {
+            let physical = case_insensitive_path(candidate, &mut allowed);
+            if !physical.is_file() {
+                return Ok(None);
             }
-            let name = zip_assets::find_entry(&backing, &entry)?;
-            let logical = PathBuf::from(format!("{}!skin/{name}", backing.display()));
-            return Ok(Self { logical, backing, entry: Some(ArchiveEntry::Zip(name)) });
-        }
-        let physical = case_insensitive_path(path, &mut allowed);
-        if physical.is_file() {
             let backing = fs::canonicalize(&physical)?;
             if !allowed(&backing) {
                 bail!("skin asset escapes allowed roots: {}", backing.display());
             }
-            return Ok(Self { logical: backing.clone(), backing, entry: None });
+            Ok(Some(backing))
+        })?
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("skin asset not found: {}", path.display()),
+            )
+            .into()
+        })
+    }
+
+    /// The policy must approve each physical path before we probe an archive.
+    fn resolve_in(path: &Path, policy: &SkinPathPolicy, fallback: bool) -> Result<Option<Self>> {
+        Self::resolve_using(path, |candidate| {
+            // DXA lookup can ascend past the root. Never probe such a sibling.
+            if policy.lexical_candidate(candidate).is_err() {
+                return Ok(None);
+            }
+            Ok(policy.resolve_existing_components(candidate, fallback)?.filter(|p| p.is_file()))
+        })
+    }
+
+    fn resolve_using(
+        path: &Path,
+        mut file: impl FnMut(&Path) -> Result<Option<PathBuf>>,
+    ) -> Result<Option<Self>> {
+        let normalized = ordinary_windows_path(path);
+        let path = normalized.as_path();
+        if let Some((archive, entry)) = zip_assets::split_path(path)? {
+            let Some(backing) = file(&archive)? else { return Ok(None) };
+            let Some(name) = archive_entry(zip_assets::find_entry(&backing, &entry))? else {
+                return Ok(None);
+            };
+            let logical = PathBuf::from(format!("{}!skin/{name}", backing.display()));
+            return Ok(Some(Self { logical, backing, entry: Some(ArchiveEntry::Zip(name)) }));
+        }
+        if let Some(backing) = file(path)? {
+            return Ok(Some(Self { logical: backing.clone(), backing, entry: None }));
         }
         for directory in path.ancestors().skip(1) {
             let Some(name) = directory.file_name() else { continue };
             let mut archive_name = name.to_os_string();
             archive_name.push(".dxa");
-            let archive_path =
-                case_insensitive_path(&directory.with_file_name(archive_name), &mut allowed);
-            if !archive_path.is_file() {
+            let Some(backing) = file(&directory.with_file_name(archive_name))? else {
                 continue;
-            }
-            let backing = fs::canonicalize(archive_path)?;
-            if !allowed(&backing) {
-                bail!("skin archive escapes allowed roots: {}", backing.display());
-            }
+            };
             let relative = path.strip_prefix(directory)?;
             let requested = entry_name(relative)?;
-            let entry = dxa::find_entry(&backing, &requested)
-                .with_context(|| format!("failed to resolve DXA asset: {}", path.display()))?;
+            let Some(entry) = archive_entry(dxa::find_entry(&backing, &requested))
+                .with_context(|| format!("failed to resolve DXA asset: {}", path.display()))?
+            else {
+                return Ok(None);
+            };
             let logical = backing.with_extension("").join(&entry.name);
-            return Ok(Self { logical, backing, entry: Some(ArchiveEntry::Dxa(entry)) });
+            return Ok(Some(Self { logical, backing, entry: Some(ArchiveEntry::Dxa(entry)) }));
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("skin asset not found: {}", path.display()),
-        )
-        .into())
+        Ok(None)
     }
 
     pub fn logical_path(&self) -> &Path {
@@ -126,6 +166,21 @@ fn ordinary_windows_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+// Only a missing member is optional. A NotFound error from walking the
+// backing path (e.g. a dangling link) must still fail the policy check.
+fn archive_entry<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     SkinAsset::resolve(path)?.read()
 }
@@ -160,12 +215,16 @@ fn case_insensitive_path(path: &Path, allowed: &mut impl FnMut(&Path) -> bool) -
         return path.to_path_buf();
     };
     let parent = case_insensitive_path(parent, allowed);
-    let Ok(canonical_parent) = fs::canonicalize(&parent) else { return parent.join(name) };
-    if !allowed(&canonical_parent) {
-        return parent.join(name);
+    let exact = parent.join(name);
+    if exact.exists() {
+        return exact;
     }
-    find_ascii_case_child(&canonical_parent, std::ffi::OsStr::new(name))
-        .unwrap_or_else(|| parent.join(name))
+    let dir = if parent.as_os_str().is_empty() { Path::new(".") } else { &parent };
+    let Ok(canonical_parent) = fs::canonicalize(dir) else { return exact };
+    if !allowed(&canonical_parent) {
+        return exact;
+    }
+    find_ascii_case_child(&canonical_parent, std::ffi::OsStr::new(name)).unwrap_or(exact)
 }
 
 fn find_ascii_case_child(directory: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {

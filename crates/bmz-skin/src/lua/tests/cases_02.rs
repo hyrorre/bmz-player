@@ -511,8 +511,11 @@ fn beatoraja_skin_alias_accepts_renamed_skin_root() {
     fs::create_dir_all(root.join("customize/advanced")).unwrap();
     fs::write(root.join("customize/advanced/enable.txt"), "parts.lua\n").unwrap();
 
-    let resolved =
-        resolve_skin_io_path(&root, "skin/m_select/customize/advanced/enable.txt").unwrap();
+    let resolved = resolve_skin_io_path(
+        &SkinPathContext::for_directory(&root).unwrap(),
+        "skin/m_select/customize/advanced/enable.txt",
+    )
+    .unwrap();
 
     assert_eq!(
         resolved,

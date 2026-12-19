@@ -406,3 +406,19 @@ fn unmatched_glob_cannot_read_a_literal_star_link_outside_the_root() {
     assert!(loaded.warnings.is_empty());
     assert_eq!(loaded.value["source"][0]["path"], "public.png");
 }
+
+#[test]
+fn resource_case_lr2_includes_and_saved_customfile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("Parts/Set")).unwrap();
+    fs::write(root.join("Parts/Set/A.CSV"), "#IMAGE,wrong.png\n").unwrap();
+    fs::write(root.join("Parts/Set/B.CsV"), "#IMAGE,Choice.png\n").unwrap();
+    fs::write(root.join("Parts/Header.CSV"), "#IMAGE,Header.png\n").unwrap();
+    let path = root.join("main.LR2Skin");
+    fs::write(&path, "#INFORMATION,0,test,test\n#CUSTOMFILE,Style,parts/set/*.csv,A\n#INCLUDE,parts/header.csv\n#INCLUDE,PARTS/Set/*.CSV\n").unwrap();
+    let files = BTreeMap::from([("Style".into(), "Parts/SET/b.csv".into())]);
+    let loaded = load_lr2_csv_skin_value(&path, &BTreeMap::new(), &files).unwrap();
+    assert_eq!(loaded.value["source"][0]["path"], "Header.png");
+    assert_eq!(loaded.value["source"][1]["path"], "Choice.png");
+}

@@ -242,16 +242,17 @@ pub(crate) fn archive_folder_has_document(index: &song_archive::ArchiveIndex, en
 }
 
 pub(crate) struct ArchivePreviewFiles<'a> {
-    files: std::collections::HashSet<&'a str>,
+    files: std::collections::HashMap<String, &'a str>,
     first_in_folder: std::collections::HashMap<&'a Path, &'a std::ffi::OsStr>,
 }
 
 impl<'a> ArchivePreviewFiles<'a> {
     pub(crate) fn new(index: &'a song_archive::ArchiveIndex) -> Self {
-        let mut files = std::collections::HashSet::new();
+        let mut files = std::collections::HashMap::new();
         let mut first_in_folder = std::collections::HashMap::new();
         for entry in index.entries.iter().filter(|entry| !entry.is_directory) {
-            files.insert(entry.name.as_str());
+            // Archive validation rejects case collisions before this index is built.
+            files.insert(entry.name.to_lowercase(), entry.name.as_str());
             let path = Path::new(&entry.name);
             if let (Some(folder), Some(name)) = (path.parent(), path.file_name())
                 && name
@@ -274,16 +275,29 @@ impl<'a> ArchivePreviewFiles<'a> {
     pub(crate) fn resolve(&self, entry: &str, preview: &str) -> String {
         let folder = Path::new(entry).parent().unwrap_or(Path::new(""));
         let find = |relative: &str| -> Option<String> {
-            let joined = folder.join(relative.replace('\\', "/"));
+            let relative = relative.replace('\\', "/");
+            if relative.starts_with('/') || relative.contains(':') {
+                return None;
+            }
+            let joined = folder.join(&relative);
             let name = normalize_entry(&joined.to_string_lossy()).ok()?;
-            self.files.contains(name.as_str()).then(|| relative.to_string())
+            let actual = self.files.get(&name.to_lowercase())?;
+            // Keep shared ../ paths relative to the chart.
+            Some(
+                Path::new(actual)
+                    .strip_prefix(folder)
+                    .ok()
+                    .and_then(Path::to_str)
+                    .unwrap_or(&relative)
+                    .to_owned(),
+            )
         };
         let preview = preview.trim();
         if !preview.is_empty() {
             if let Some(found) = find(preview) {
                 return found;
             }
-            for ext in ["wav", "WAV", "ogg", "OGG", "mp3", "MP3", "flac", "FLAC"] {
+            for ext in crate::chart_asset::PREVIEW_AUDIO_EXTENSIONS {
                 if let Some(found) = find(&Path::new(preview).with_extension(ext).to_string_lossy())
                 {
                     return found;

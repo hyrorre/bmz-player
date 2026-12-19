@@ -71,8 +71,15 @@ pub(super) fn resolve_json_skin_asset_path_with_context(
             .ok();
     }
 
-    let filepath =
-        document.filepath.iter().find(|filepath| filepath.path.replace('\\', "/") == normalized);
+    let filepath = document
+        .filepath
+        .iter()
+        .find(|filepath| filepath.path.replace('\\', "/") == normalized)
+        .or_else(|| {
+            document.filepath.iter().find(|filepath| {
+                bmz_skin_assets::same_path_pattern(&filepath.path.replace('\\', "/"), &normalized)
+            })
+        });
 
     // 0. ユーザが明示的に「ランダム」を選んだときは、def を無視して候補から
     //    ランダムに選ぶ (beatoraja のファイル選択 "Random" 相当)。
@@ -146,7 +153,7 @@ pub(super) fn substitute_filepath_choice(
         let Some((def_prefix, def_suffix)) = def_path.split_once('*') else {
             continue;
         };
-        if def_prefix != asset_before {
+        if !def_prefix.eq_ignore_ascii_case(asset_before) {
             continue;
         }
         let Some(selected) = files
@@ -156,14 +163,10 @@ pub(super) fn substitute_filepath_choice(
             continue;
         };
         let selected = selected.replace('\\', "/");
-        let wildcard_value = selected
-            .strip_prefix(def_prefix)
-            .and_then(|stripped| stripped.strip_suffix(def_suffix).or(Some(stripped)))
-            .or_else(|| {
-                selected
-                    .strip_prefix(def_prefix.rsplit('/').next().unwrap_or_default())
-                    .and_then(|stripped| stripped.strip_suffix(def_suffix).or(Some(stripped)))
-            })?;
+        let basename = def_prefix.rsplit('/').next().unwrap_or_default();
+        let rest = bmz_skin_assets::strip_path_prefix(&selected, def_prefix)
+            .or_else(|| bmz_skin_assets::strip_path_prefix(&selected, basename))?;
+        let wildcard_value = bmz_skin_assets::strip_path_suffix(rest, def_suffix).unwrap_or(rest);
         return Some(format!("{asset_before}{wildcard_value}{asset_after}"));
     }
     None

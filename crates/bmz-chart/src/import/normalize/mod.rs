@@ -12,7 +12,6 @@ use crate::model::{
     NoteEvent, NoteKind, PlayableChart, ScrollEvent, SoundAssetRef, SoundEvent, SpeedEvent,
     SwBgaDefinition, TimingEvent, TimingEventKind,
 };
-use crate::sound_asset::sound_asset_exists;
 use crate::timing::{
     IMPORT_TICK_SCALE, TickTimingEvent, TickTimingEventKind, TimingMap,
     build_timing_map_with_tick_scale,

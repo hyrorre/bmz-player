@@ -36,6 +36,18 @@ pub(super) fn candidate_file_name(candidate: &str) -> String {
     Path::new(candidate).file_name().and_then(|name| name.to_str()).unwrap_or(candidate).to_string()
 }
 
+pub(super) fn file_for_pattern<'a>(
+    files: &'a BTreeMap<String, String>,
+    pattern: &str,
+) -> Option<&'a String> {
+    files.get(pattern).or_else(|| {
+        files
+            .iter()
+            .find(|(key, _)| bmz_skin_assets::same_path_pattern(key, pattern))
+            .map(|(_, value)| value)
+    })
+}
+
 pub(super) fn skin_config_get_path(
     path_context: &SkinPathContext,
     requested: &str,
@@ -50,7 +62,7 @@ pub(super) fn skin_config_get_path(
     // ユーザがスキン設定パネルで選んだファイルを最優先で返す。
     // 選択が存在しない / ファイルが消えている場合は従来通り候補解決へ委ねる。
     if !want_random {
-        if let Some(selected) = skin_files.get(&requested.replace('\\', "/"))
+        if let Some(selected) = file_for_pattern(skin_files, &requested.replace('\\', "/"))
             && let Some(path) =
                 resolve_selected_skin_path_for_pattern(path_context, requested_path, selected)
         {
@@ -83,8 +95,7 @@ pub(super) fn skin_config_path_uses_random_selection(
     requested: &str,
     skin_files: &BTreeMap<String, String>,
 ) -> bool {
-    skin_files
-        .get(&requested.replace('\\', "/"))
+    file_for_pattern(skin_files, &requested.replace('\\', "/"))
         .is_some_and(|selected| selected == RANDOM_FILE_SELECTION)
 }
 
@@ -95,8 +106,10 @@ pub(super) fn resolve_selected_skin_path_for_wildcard_child(
 ) -> Option<PathBuf> {
     let (requested_prefix, requested_suffix) = requested.split_once('*')?;
     for (configured, selected) in skin_files {
-        let (configured_prefix, configured_suffix) = configured.split_once('*')?;
-        if requested_prefix != configured_prefix {
+        let Some((configured_prefix, configured_suffix)) = configured.split_once('*') else {
+            continue;
+        };
+        if !requested_prefix.eq_ignore_ascii_case(configured_prefix) {
             continue;
         }
         let wildcard = wildcard_from_selection(configured_prefix, configured_suffix, selected)?;
@@ -121,34 +134,45 @@ pub(super) fn wildcard_from_selection<'a>(
     configured_suffix: &str,
     selected: &'a str,
 ) -> Option<&'a str> {
-    selected
-        .strip_prefix(configured_prefix)
-        .and_then(|rest| rest.strip_suffix(configured_suffix).or(Some(rest)))
-        .or_else(|| {
-            let name_prefix = configured_prefix.rsplit(['/', '\\']).next().unwrap_or_default();
-            selected
-                .strip_prefix(name_prefix)
-                .and_then(|rest| rest.strip_suffix(configured_suffix).or(Some(rest)))
-        })
+    let basename = configured_prefix.rsplit(['/', '\\']).next().unwrap_or_default();
+    let rest = bmz_skin_assets::strip_path_prefix(selected, configured_prefix)
+        .or_else(|| bmz_skin_assets::strip_path_prefix(selected, basename))?;
+    Some(bmz_skin_assets::strip_path_suffix(rest, configured_suffix).unwrap_or(rest))
 }
 
 pub(super) fn strip_beatoraja_asset_filter(path: &str) -> &str {
     path.split_once('|').map_or(path, |(asset_path, _)| asset_path)
 }
 
-pub(super) fn resolve_skin_io_path(root: &Path, requested: &str) -> Result<PathBuf> {
+pub(super) fn resolve_skin_io_path(context: &SkinPathContext, requested: &str) -> Result<PathBuf> {
     let relative = normalize_skin_io_relative_path(requested)?;
-
-    if let Some(path) = resolve_beatoraja_skin_alias(root, &relative) {
-        return Ok(path);
+    // Relative io keeps the entry-local alias and matching ancestor rules.
+    // A matching ancestor name does not itself grant a new library root.
+    let local = |base: &Path, name: &str| {
+        context
+            .resolve_file(&base.join(name).to_string_lossy())
+            .ok()
+            .filter(|path| path.starts_with(base))
+    };
+    if let Some((package, child)) =
+        bmz_skin_assets::strip_path_prefix(&relative, "skin/").and_then(|path| path.split_once('/'))
+    {
+        if let Some(path) = local(context.entry_dir(), child) {
+            return Ok(path);
+        }
+        for ancestor in context.entry_dir().ancestors().skip(1) {
+            if ancestor.file_name().is_some_and(|name| name.eq_ignore_ascii_case(package))
+                && let Some(path) = local(ancestor, child)
+            {
+                return Ok(path);
+            }
+        }
     }
-
-    let path = root.join(&relative);
-    let canonical = canonicalize_skin_path(&path)?;
-    if !canonical.starts_with(root) {
-        bail!("io path escapes skin root: {}", canonical.display());
+    let path = context.resolve_file(&context.entry_dir().join(relative).to_string_lossy())?;
+    if !path.starts_with(context.entry_dir()) {
+        bail!("io path escapes skin root: {}", path.display());
     }
-    Ok(canonical)
+    Ok(path)
 }
 
 pub(super) fn normalize_skin_io_relative_path(requested: &str) -> Result<String> {
@@ -229,37 +253,6 @@ pub(super) fn mark_load_dependency_opaque(dependencies: Option<&Arc<Mutex<SkinLo
         // created after this load.
         dependencies.opaque = true;
     }
-}
-
-pub(super) fn resolve_beatoraja_skin_alias(root: &Path, relative: &str) -> Option<PathBuf> {
-    let rest = relative.strip_prefix("skin/")?;
-    let (skin_name, skin_relative) = rest.split_once('/')?;
-    if let Some(canonical) = canonicalize_skin_child(root, skin_relative) {
-        return Some(canonical);
-    }
-    for ancestor in root.ancestors() {
-        if ancestor.file_name().and_then(|name| name.to_str()) != Some(skin_name) {
-            continue;
-        }
-        if let Some(canonical) = canonicalize_skin_child(ancestor, skin_relative) {
-            return Some(canonical);
-        }
-    }
-    None
-}
-
-pub(super) fn canonicalize_skin_child(root: &Path, relative: &str) -> Option<PathBuf> {
-    let path = root.join(relative);
-    if !path.is_file() {
-        return None;
-    }
-    let Ok(root) = canonicalize_skin_path(root) else {
-        return None;
-    };
-    let Ok(canonical) = canonicalize_skin_path(&path) else {
-        return None;
-    };
-    canonical.starts_with(&root).then_some(canonical)
 }
 
 pub(super) fn is_unsupported_json_field_value(value: &Value) -> bool {

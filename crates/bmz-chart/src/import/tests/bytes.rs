@@ -44,6 +44,59 @@ fn utf8_bom_preserves_the_first_command_for_utf8_and_cp932_bodies() {
 }
 
 #[test]
+fn resource_case_bmson_uses_the_same_sound_and_video_lookup() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("Data")).unwrap();
+    for name in ["Data/Key.WAV", "Data/Clip.Mp4"] {
+        std::fs::write(root.path().join(name), []).unwrap();
+    }
+    let bytes = br#"{"version":"1.0.0","info":{"title":"Assets","artist":"Test","genre":"Test","level":5,"init_bpm":120.0,"judge_rank":100.0,"total":200.0,"resolution":240},
+        "sound_channels":[{"name":"data/key.wav","notes":[{"x":1,"y":240,"l":0,"c":false}]}],
+        "bga":{"bga_header":[{"id":1,"name":"data/clip.bmp"}],"bga_events":[{"y":0,"id":1}],"layer_events":[],"poor_events":[]}}"#;
+    let result = import_chart_bytes_with_assets(
+        &root.path().join("test.bmson"),
+        bytes,
+        BmsRandomSource::Seed(None),
+        AssetLookup::Resolve { warn_missing: true },
+    )
+    .unwrap();
+    assert_eq!(result.chart.sounds.len(), 1);
+    assert!(crate::sound_asset::sound_asset_exists(&result.chart.sounds[0].path));
+    assert_eq!(result.chart.bga_assets[0].kind, crate::model::BgaAssetKind::Video);
+    assert!(result.chart.bga_assets[0].path.is_file());
+}
+
+#[test]
+fn resource_case_import_resolves_poor_layers_video_and_sound_without_false_warnings() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Part.V2");
+    std::fs::create_dir(&dir).unwrap();
+    for name in ["Key.OgG", "Poor.PNG", "Layer.PnG", "Movie.Mp4"] {
+        std::fs::write(dir.join(name), []).unwrap();
+    }
+    let bytes = b"#TITLE case\n#BPM 120\n#WAV01 part.v2\\key.wav\n#BMP00 part.v2/poor.png\n#BMP01 part.v2/movie.bmp\n#BMP02 part.v2/layer.png\n#00111:01\n#00104:01\n#00107:02\n#0010A:02\n";
+    let result = import_chart_bytes_with_assets(
+        &root.path().join("test.bms"),
+        bytes,
+        BmsRandomSource::Seed(None),
+        AssetLookup::Resolve { warn_missing: true },
+    )
+    .unwrap();
+    assert_eq!(result.chart.identity, compute_chart_identity(bytes));
+    assert!(
+        !result.warnings.iter().any(|w| matches!(
+            w,
+            ImportWarning::MissingSoundFile { .. } | ImportWarning::MissingBmpFile { .. }
+        )),
+        "{:?}",
+        result.warnings
+    );
+    assert_eq!(result.chart.bga_assets.len(), 3);
+    assert!(result.chart.bga_assets.iter().all(|a| a.path.is_file()));
+    assert!(result.chart.bga_assets.iter().any(|a| a.kind == crate::model::BgaAssetKind::Video));
+}
+
+#[test]
 fn utf16_and_utf32_both_byte_orders_import_with_and_without_bom() {
     type Encode = fn(&str) -> Vec<u8>;
     let encoders: [(Encode, &[u8]); 4] = [

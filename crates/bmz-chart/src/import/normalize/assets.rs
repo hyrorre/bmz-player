@@ -1,10 +1,21 @@
 use super::*;
 
+fn resource_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    if std::path::MAIN_SEPARATOR != '\\'
+        && let Some(text) = path.to_str()
+        && text.contains('\\')
+    {
+        return std::borrow::Cow::Owned(text.replace('\\', "/").into());
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 pub(super) fn build_sound_table(
     source_path: &Path,
     intermediate: &IntermediateChart,
     warnings: &mut Vec<ImportWarning>,
     lookup: AssetLookup,
+    resolver: &bmz_song_resource::FileResolver,
 ) -> SoundTable {
     let check_resource_existence = lookup == AssetLookup::Resolve { warn_missing: true };
     let mut by_wav_key = HashMap::new();
@@ -14,11 +25,11 @@ pub(super) fn build_sound_table(
 
     for wav in &intermediate.resources.wavs {
         let id = SoundId(assets.len() as u32);
-        let path = if wav.path.is_absolute() { wav.path.clone() } else { base_dir.join(&wav.path) };
+        let path = base_dir.join(resource_path(&wav.path).as_ref());
         if check_resource_existence {
-            let exists = *resource_exists_by_path
-                .entry(path.clone())
-                .or_insert_with(|| sound_asset_exists(&path));
+            let exists = *resource_exists_by_path.entry(path.clone()).or_insert_with(|| {
+                crate::sound_asset::sound_candidates_with(resolver, &path).next().is_some()
+            });
             if !exists {
                 warnings.push(ImportWarning::MissingSoundFile { path: path.clone() });
             }
@@ -35,6 +46,7 @@ pub(super) fn build_bga_table(
     intermediate: &IntermediateChart,
     warnings: &mut Vec<ImportWarning>,
     lookup: AssetLookup,
+    resolver: &bmz_song_resource::FileResolver,
 ) -> BgaTable {
     let mut by_bmp_key = HashMap::new();
     let mut assets = Vec::new();
@@ -45,20 +57,20 @@ pub(super) fn build_bga_table(
 
     for bmp in bmps {
         let id = BgaAssetId(assets.len() as u32);
-        let unresolved =
-            if bmp.path.is_absolute() { bmp.path.clone() } else { base_dir.join(&bmp.path) };
+        let declared = resource_path(&bmp.path);
+        let unresolved = base_dir.join(declared.as_ref());
         let path = match lookup {
-            AssetLookup::Resolve { .. } => {
-                crate::bga_asset::resolve_bga_asset_path(base_dir, &bmp.path)
-                    .unwrap_or_else(|| unresolved.clone())
-            }
-            AssetLookup::Declared => unresolved.clone(),
+            AssetLookup::Resolve { warn_missing } => crate::bga_asset::resolve_bga_with(
+                resolver, base_dir, &declared,
+            )
+            .unwrap_or_else(|| {
+                if warn_missing {
+                    warnings.push(ImportWarning::MissingBmpFile { path: unresolved.clone() });
+                }
+                unresolved
+            }),
+            AssetLookup::Declared => unresolved,
         };
-        if lookup == (AssetLookup::Resolve { warn_missing: true })
-            && !bmz_song_resource::file_exists(&path)
-        {
-            warnings.push(ImportWarning::MissingBmpFile { path: path.clone() });
-        }
         by_bmp_key.insert(bmp.key, id);
         assets.push(BgaAssetRef { id, kind: crate::bga_asset::bga_asset_kind(&path), path });
     }

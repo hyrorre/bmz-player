@@ -400,8 +400,11 @@ fn sound_files(chart: &PlayableChart) -> Result<Vec<(PathBuf, SoundFileStamp)>> 
     use std::os::windows::fs::MetadataExt;
 
     let requested: BTreeSet<_> = chart.sounds.iter().map(|sound| sound.path.as_path()).collect();
-    let paths: BTreeSet<_> =
-        requested.into_iter().flat_map(bmz_chart::sound_asset::sound_asset_candidates).collect();
+    let resolver = bmz_song_resource::FileResolver::default();
+    let paths: BTreeSet<_> = requested
+        .into_iter()
+        .flat_map(|path| bmz_chart::sound_asset::sound_candidates_with(&resolver, path))
+        .collect();
     let mut files = Vec::new();
     for path in paths {
         let metadata = std::fs::metadata(&path)?;
