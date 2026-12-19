@@ -371,6 +371,7 @@ fn advance_scoring(
                     }
                 } else {
                     session.conditional.legacy_poll_through = legacy && step.branch.is_some();
+                    session.conditional.legacy_end_held = legacy && step.end_held;
                     score_primary_at(
                         session,
                         step.until,
@@ -379,6 +380,7 @@ fn advance_scoring(
                         judgements.as_deref_mut(),
                     );
                     session.conditional.legacy_poll_through = false;
+                    session.conditional.legacy_end_held = false;
                 }
                 let Some(at) = step.branch else { return };
                 if session.state != PlayState::Playing {
@@ -396,9 +398,11 @@ fn advance_scoring(
                 let rival = session.opponent.independent.as_mut().unwrap();
                 rival.conditional.legacy_poll_through =
                     rival.judge.is_legacy() && step.branch.is_some();
+                rival.conditional.legacy_end_held = rival.judge.is_legacy() && step.end_held;
                 score_battle_opponent_through(session, &step, cutoff);
                 if let Some(rival) = session.opponent.independent.as_mut() {
                     rival.conditional.legacy_poll_through = false;
+                    rival.conditional.legacy_end_held = false;
                 }
                 let Some(at) = step.branch else { return };
                 if session.play_end_reached() || session.apply_play_end_request(false) {
@@ -896,16 +900,20 @@ fn score_battle_opponent_through(
     cutoff: Option<TimeUs>,
 ) {
     let opponent = session.opponent.independent.as_ref().unwrap();
-    let mut ticks =
-        opponent.replay_player.as_ref().map(|p| p.scoring_times_through(step.until, cutoff));
     // An LR2 replay without a recorded position (`input_limit` is `usize::MAX`) delivers its edges
     // of the evaluation's millisecond only up to the evaluation, which the final call below
     // reaches. A tick at that millisecond would poll it first, with the edges before the
-    // evaluation still undelivered, and they would never be polled. The ticks before it leave the
-    // polling through the branch to the final call, as the main session's single call does.
+    // evaluation still undelivered, and they would never be polled; with a stop or a closed host
+    // at that millisecond it would even deliver the edges after the evaluation. So the ticks stop
+    // before that millisecond, and leave the polling through the branch to the final call, as the
+    // main session's single call does.
     let hold_back = opponent.conditional.legacy_poll_through
         && opponent.replay_player.is_some()
         && step.input_limit == usize::MAX;
+    let first_held = if hold_back { step.until.0.div_euclid(1000) * 1000 } else { i64::MAX };
+    let mut ticks = opponent.replay_player.as_ref().map(|p| {
+        p.scoring_times_through(step.until, cutoff).take_while(move |time| time.0 < first_held)
+    });
     if hold_back {
         session.opponent.independent.as_mut().unwrap().conditional.legacy_poll_through = false;
     }

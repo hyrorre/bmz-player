@@ -113,6 +113,16 @@ pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
                 .filter(|last| ms_of(*last) == at.0)
                 .map_or(at.0, |last| (last.0 + 1).min(at.0 + 999)),
         );
+        // The latest branch evaluation in the polled millisecond. A replay edge at or after
+        // it, with no recorded boundary, is polled again here: the replay was recorded without
+        // the repoll boundary, or comes from elsewhere, and nothing else polls it.
+        let evaluated_at = player
+            .conditional()
+            .decisions
+            .iter()
+            .map(|decision| decision.time)
+            .filter(|time| ms_of(*time) == at.0)
+            .max();
         let mut recorded = false;
         for timed in &mut inputs {
             // AUTO never arrives late, except in the step before a branch
@@ -121,7 +131,10 @@ pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
             // polled again for them. An update split anywhere then judges them
             // as one that is not.
             let repolled = match timed.input.source {
-                InputSource::Replay => false,
+                InputSource::Replay => {
+                    timed.applied_after.is_none()
+                        && evaluated_at.is_some_and(|time| timed.input.time >= time)
+                }
                 InputSource::Auto => through,
                 _ => true,
             };
@@ -249,7 +262,8 @@ fn through_branch<P: LegacyPolling>(player: &P) -> bool {
 /// Whether a stopped or explicitly finished replay has reached the time it
 /// was scored through.
 fn legacy_replay_end_reached<P: LegacyPolling>(player: &P, now: TimeUs) -> bool {
-    player.legacy_replay_end().is_some_and(|end| now >= end)
+    !player.conditional().legacy_end_held
+        && player.legacy_replay_end().is_some_and(|end| now >= end)
 }
 
 /// Removes the edges of one poll from `pending`, in order.

@@ -345,3 +345,197 @@ fn o6_x14_a_replay_without_a_position_keeps_the_press_before_the_evaluation() {
     assert_eq!(main_none, main, "main without position");
     assert_eq!(opponent_none, main, "opponent without position");
 }
+
+/// The update sequences every test below compares: all at once, split once at `split`, every
+/// 16.667 ms and every 1 ms, each ending at `end`.
+fn split_modes(split: i64, end: i64) -> [Vec<i64>; 4] {
+    [
+        vec![end],
+        vec![split, end],
+        (0..end).step_by(16_667).chain([end]).collect(),
+        (0..end).step_by(1_000).chain([end]).collect(),
+    ]
+}
+
+/// The C2 chart (branch at 1000.5 ms) with a KEY7 note at 1150 ms in both branches.
+fn closing_chart() -> PlayableChart {
+    let branch = bms_line_n(0, "11", 2_000, &[1_001]);
+    let body = format!(
+        "{}\n#CONDITIONAL 0.50025\n#WHEN AUTO==0\n{branch}\n#DEFAULT\n#ENDCONDITIONAL",
+        bms_line_n(0, "19", 2_000, &[1_150])
+    );
+    imported_k7(&body)
+}
+
+/// The recording of the C2 inputs on the closing chart, without its evaluation position (the
+/// repoll boundaries stay), as the opponent's replay.
+fn closing_player() -> crate::replay::ReplayPlayer {
+    let mut played = super::legacy_progression::play(closing_chart(), c2_input());
+    super::legacy::advance_at(&mut played, &mut TestAudio::default(), 1_100_000);
+    let mut evaluations = played.conditional.evaluations.clone();
+    for evaluation in &mut evaluations {
+        evaluation.score_position = None;
+    }
+    super::legacy_progression::replay_with_branches(
+        played.replay_recorder.events.clone(),
+        evaluations,
+        played.conditional.decisions.clone(),
+    )
+}
+
+/// A G-BATTLE host whose HARD gauge (1 %) closes at the 1000 ms poll (an early KEY7 BAD at
+/// 1000.2 ms), with `player` as the opponent, advanced through `updates`: the opponent's judgement
+/// counts.
+fn closing_host_opponent(player: &crate::replay::ReplayPlayer, updates: &[i64]) -> [u32; 6] {
+    let chart = closing_chart();
+    let total = chart.total_notes;
+    let mut host = legacy_battle_host_with(
+        chart,
+        Some(player.events.clone()),
+        GaugeState::new(GaugeType::Hard, 160.0, total),
+    );
+    let mut press = super::human_press(TimeUs(1_000_200));
+    press.lane = Lane::Key7;
+    host.conditional.pending_inputs.push(press);
+    host.gauge = GaugeState::new(GaugeType::Hard, 160.0, total);
+    host.gauge.set_initial_value(1.0);
+    let rival = host.opponent.independent.as_mut().expect("opponent");
+    rival.replay_player = Some(player.clone());
+    rival.conditional =
+        super::super::conditional::ConditionalRuntime::from_player(rival.replay_player.as_ref());
+    let mut audio = TestAudio::default();
+    for &now in updates {
+        super::legacy::advance_at(&mut host, &mut audio, now);
+    }
+    assert_eq!(host.state, PlayState::Failed, "{updates:?}");
+    assert_eq!(host.scoring_closed_at, Some(TimeUs(1_000_000)), "{updates:?}");
+    judge_counts_of(&host.opponent.independent.as_ref().expect("opponent").score)
+}
+
+/// An opponent replay without a position that is scored through a closing at the evaluation's
+/// own millisecond (the host's closing poll, or the opponent's manual stop) keeps the edges
+/// after the evaluation for the chart of the branch: the press at 1000.7 ms judges the KEY1 note
+/// of branch A, as when the update is split at 1000 ms.
+#[test]
+fn o6_c2d_a_closing_at_the_evaluation_millisecond_keeps_the_edges_after_it_for_the_new_chart() {
+    let player = closing_player();
+    for updates in split_modes(1_000_000, 1_100_000) {
+        assert_eq!(
+            closing_host_opponent(&player, &updates),
+            [1, 0, 0, 0, 0, 0],
+            "host {updates:?}"
+        );
+    }
+    let mut stopped = player.clone();
+    let evidence = stopped.kaleid.as_mut().expect("evidence");
+    evidence.manually_stopped = true;
+    evidence.scored_through = Some(TimeUs(1_000_000));
+    evidence.ended_at = TimeUs(1_000_950);
+    let chart = closing_chart();
+    for updates in split_modes(1_000_000, 1_100_000) {
+        let mut host = legacy_battle_host_with(
+            chart.clone(),
+            Some(stopped.events.clone()),
+            GaugeState::new(GaugeType::Normal, 160.0, chart.total_notes),
+        );
+        let rival = host.opponent.independent.as_mut().expect("opponent");
+        rival.replay_player = Some(stopped.clone());
+        rival.conditional = super::super::conditional::ConditionalRuntime::from_player(
+            rival.replay_player.as_ref(),
+        );
+        let mut audio = TestAudio::default();
+        for &now in &updates {
+            super::legacy::advance_at(&mut host, &mut audio, now);
+        }
+        let rival = host.opponent.independent.as_ref().expect("opponent");
+        assert_eq!(judge_counts_of(&rival.score), [1, 0, 0, 0, 0, 0], "stop {updates:?}");
+    }
+}
+
+/// #312: BPM 120, a branch evaluated at 1500.6 ms (`#CONDITIONAL 0.7503`), a KEY2 note at
+/// 1500.8 ms in both branches and KEY1 notes at 2000 and 4000 ms in the branch.
+fn issue_312_chart() -> PlayableChart {
+    let body = format!(
+        "{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n{}\n{}\n#DEFAULT\n#ENDCONDITIONAL",
+        bms_line_n(0, "12", 20_000, &[15_008]),
+        bms_line_n(1, "11", 1, &[0]),
+        bms_line_n(2, "11", 1, &[0]),
+    );
+    imported_k7(&body)
+}
+
+/// A replay of a KEY2 press at `press_us` (released 100 us later) on the #312 chart, with the
+/// branch decision but neither the evaluation's position nor any repoll boundary: as a replay of
+/// an old or an external record.
+fn issue_312_player(press_us: i64) -> crate::replay::ReplayPlayer {
+    let input = vec![
+        press_on(Lane::Key2, InputKind::Press, press_us),
+        press_on(Lane::Key2, InputKind::Release, press_us + 100),
+    ];
+    let mut played = super::legacy_progression::play(issue_312_chart(), input);
+    super::legacy::advance_at(&mut played, &mut TestAudio::default(), 1_900_000);
+    let mut events = played.replay_recorder.events.clone();
+    assert_eq!(events.len(), 2, "{events:?}");
+    for event in &mut events {
+        event.applied_after = None;
+    }
+    crate::replay::ReplayPlayer {
+        events,
+        kaleid: Some(bmz_chart::kaleid::KaleidPlayEvidence {
+            ended_at: TimeUs(4_100_000),
+            ..Default::default()
+        }),
+        branch_decisions: Some(played.conditional.decisions.clone()),
+        ..Default::default()
+    }
+}
+
+/// Judgement counts, EX and gauge of a main session and of a G-BATTLE opponent playing `player`
+/// on the #312 chart at 1900 ms, for every update sequence (which must agree).
+fn issue_312_runs(player: &crate::replay::ReplayPlayer) -> ([u32; 6], u32, f32) {
+    let chart = issue_312_chart();
+    let total = chart.total_notes;
+    let mut outcome = None;
+    for updates in split_modes(1_501_000, 1_900_000) {
+        let mut main = super::legacy_progression::replay_session(chart.clone(), player.clone());
+        main.gauge = GaugeState::new(GaugeType::Normal, 160.0, total);
+        let mut audio = TestAudio::default();
+        for &now in &updates {
+            super::legacy::advance_at(&mut main, &mut audio, now);
+        }
+        let mut host = legacy_battle_host_with(
+            chart.clone(),
+            Some(player.events.clone()),
+            GaugeState::new(GaugeType::Normal, 160.0, total),
+        );
+        let rival = host.opponent.independent.as_mut().expect("opponent");
+        rival.replay_player = Some(player.clone());
+        rival.conditional = super::super::conditional::ConditionalRuntime::from_player(
+            rival.replay_player.as_ref(),
+        );
+        let mut audio = TestAudio::default();
+        for &now in &updates {
+            super::legacy::advance_at(&mut host, &mut audio, now);
+        }
+        let rival = host.opponent.independent.as_ref().expect("opponent");
+        let main_now = (judge_counts(&main), main.score.ex_score(), main.gauge.current().value);
+        let rival_now =
+            (judge_counts_of(&rival.score), rival.score.ex_score(), rival.gauge.current().value);
+        assert_eq!(rival_now, main_now, "opponent {updates:?}");
+        assert_eq!(*outcome.get_or_insert(main_now), main_now, "main {updates:?}");
+    }
+    outcome.unwrap()
+}
+
+/// #312: with neither a position nor a repoll boundary, a KEY2 press at the evaluation (1500.6 ms)
+/// or after it in its millisecond (1500.9 ms) judges the note of 1500.8 ms once (PGREAT) on the
+/// chart of the branch, for a main session and an opponent, in every update.
+#[test]
+fn issue_312_edges_at_and_after_the_evaluation_are_judged_once_without_any_record() {
+    for press in [1_500_600, 1_500_900] {
+        let (counts, ex, gauge) = issue_312_runs(&issue_312_player(press));
+        assert_eq!(counts, [1, 0, 0, 0, 0, 0], "press {press}");
+        assert_eq!(ex, 2, "press {press}");
+        assert!(gauge > 50.0, "press {press}: {gauge}");
+    }
+}
