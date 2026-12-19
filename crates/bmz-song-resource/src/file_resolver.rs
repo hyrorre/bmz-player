@@ -7,25 +7,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Virtual paths must never fall through to host directory enumeration.
 #[derive(Default)]
 pub struct FileResolver {
-    archive_only: bool,
+    archive: Option<(crate::SongPath, Option<u64>)>,
     #[cfg(test)]
     listings: std::sync::atomic::AtomicUsize,
     directories: Mutex<HashMap<PathBuf, Arc<OnceLock<Directory>>>>,
 }
 
 #[derive(Default)]
-struct Directory(HashMap<OsString, OsString>);
+struct Directory(HashMap<OsString, Vec<OsString>>);
 
 impl Directory {
     fn insert(&mut self, name: OsString) {
-        let best = self.0.entry(name.to_ascii_lowercase()).or_insert_with(|| name.clone());
-        if name < *best {
-            *best = name;
-        }
+        self.0.entry(name.to_ascii_lowercase()).or_default().push(name);
     }
 
-    fn find(&self, name: &OsStr) -> Option<&OsString> {
-        self.0.get(&name.to_ascii_lowercase())
+    fn find(&self, name: &OsStr, matches: impl Fn(&OsStr) -> bool) -> Option<&OsString> {
+        self.0.get(&name.to_ascii_lowercase())?.iter().filter(|n| matches(n)).min()
     }
 }
 
@@ -33,18 +30,30 @@ impl FileResolver {
     /// Import validates the complete archive manifest after normalization.
     /// Until then an absolute declaration must not probe the host filesystem.
     pub fn for_chart(source: &Path) -> Self {
+        let parsed = crate::parse_path(source);
         Self {
-            archive_only: !matches!(crate::SongPath::parse(source), crate::SongPath::File),
+            archive: (!matches!(parsed.0, crate::SongPath::File)).then_some(parsed),
             ..Self::default()
         }
     }
 
     pub fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        if let Some((source, source_id)) = &self.archive {
+            let (parsed, id) = crate::parse_path(path);
+            let (
+                crate::SongPath::Archive { container: expected, .. },
+                crate::SongPath::Archive { container, entry },
+            ) = (source, parsed)
+            else {
+                return None;
+            };
+            if expected != &container || *source_id != id {
+                return None;
+            }
+            return crate::resolve(&container, id).ok()?.contains(&entry).then(|| path.to_owned());
+        }
         if let Some(exists) = crate::exists(path) {
             return exists.then(|| path.to_owned());
-        }
-        if self.archive_only {
-            return None;
         }
         if path.is_file() {
             return Some(path.to_owned());
@@ -60,7 +69,7 @@ impl FileResolver {
             directory = if exact.is_dir() {
                 exact
             } else {
-                self.child(&directory, part.as_os_str()).filter(|p| p.is_dir())?
+                self.child(&directory, part.as_os_str(), Path::is_dir)?
             };
         }
         let name = path.file_name()?;
@@ -70,10 +79,10 @@ impl FileResolver {
                 return Some(exact);
             }
         }
-        self.child(&directory, name).filter(|p| p.is_file())
+        self.child(&directory, name, Path::is_file)
     }
 
-    fn child(&self, parent: &Path, name: &OsStr) -> Option<PathBuf> {
+    fn child(&self, parent: &Path, name: &OsStr, kind: fn(&Path) -> bool) -> Option<PathBuf> {
         let cell = {
             let mut directories = self.directories.lock().unwrap_or_else(|e| e.into_inner());
             directories.entry(parent.to_owned()).or_default().clone()
@@ -92,7 +101,7 @@ impl FileResolver {
             }
             index
         });
-        Some(parent.join(index.find(name)?))
+        Some(parent.join(index.find(name, |n| kind(&parent.join(n)))?))
     }
 }
 
@@ -151,8 +160,10 @@ mod tests {
                 dir.insert(name.into());
             }
             dir.insert("Ä.wav".into());
-            assert_eq!(dir.find(OsStr::new("音kick.wav")).unwrap(), "音KICK.WAV");
-            assert!(dir.find(OsStr::new("ä.wav")).is_none());
+            let name = OsStr::new("音kick.wav");
+            assert_eq!(dir.find(name, |_| true).unwrap(), "音KICK.WAV");
+            assert_eq!(dir.find(name, |n| n != "音KICK.WAV").unwrap(), "音Kick.WaV");
+            assert!(dir.find(OsStr::new("ä.wav"), |_| true).is_none());
         }
     }
 }

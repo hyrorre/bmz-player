@@ -104,6 +104,17 @@ fn pinned_paths_keep_their_set_across_reloads_and_expire_without_fallback() {
     let new = Arc::new(SongResourceSet::new(container, "new", ["song/a.wav".into()]));
     new.insert("song/a.wav", b"new".to_vec());
     install(new.clone());
+    let resolver = FileResolver::for_chart(&old.path("song/chart.bms"));
+    assert!(old.owns_path(&old_path));
+    assert!(!new.owns_path(&old_path));
+    assert!(!old.owns_path(Path::new("C:/registry-generations/pack.zip!/song/a.wav")));
+    let other = Arc::new(set("other.zip", &["song/a.wav"]));
+    install(other.clone());
+    assert_eq!(resolver.resolve(&old_path), Some(old_path.clone()));
+    assert!(resolver.resolve(&new.path("song/a.wav")).is_none());
+    assert!(resolver.resolve(&other.path("song/a.wav")).is_none());
+    assert!(resolver.resolve(Path::new("other.zip!/song/a.wav")).is_none());
+    assert!(resolver.resolve(&old.path("../outside.wav")).is_none());
     assert_eq!(&*read(&new.path("song/a.wav")).unwrap().unwrap(), b"new");
     // A stale worker installing its earlier set must not redirect a newer play.
     install(old.clone());

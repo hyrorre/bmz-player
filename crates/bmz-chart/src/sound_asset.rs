@@ -23,17 +23,21 @@ pub fn sound_candidates_with<'a>(
     path: &'a Path,
 ) -> impl Iterator<Item = PathBuf> + 'a {
     let original_ext = path.extension().and_then(|ext| ext.to_str());
-    std::iter::once(path.to_path_buf())
-        .chain(
-            BEATORAJA_SOUND_EXTENSIONS
-                .iter()
-                .copied()
-                .filter(move |extension| {
-                    !original_ext.is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-                })
-                .map(move |extension| path.with_extension(extension)),
-        )
-        .filter_map(|candidate| resolver.resolve(&candidate))
+    let declared = resolver.resolve(path);
+    // On case-sensitive volumes a corrupt a.WAV and a valid a.wav may
+    // coexist. Keep the original lowercase retry, skipping resolved aliases.
+    let retry_of = declared
+        .as_ref()
+        .filter(|_| original_ext.is_some_and(|ext| ext.bytes().any(|b| b.is_ascii_uppercase())))
+        .cloned();
+    declared.into_iter().chain(
+        BEATORAJA_SOUND_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(move |extension| original_ext != Some(*extension))
+            .filter_map(move |extension| resolver.resolve(&path.with_extension(extension)))
+            .filter(move |candidate| Some(candidate) != retry_of.as_ref()),
+    )
 }
 
 pub fn sound_asset_exists(path: &Path) -> bool {

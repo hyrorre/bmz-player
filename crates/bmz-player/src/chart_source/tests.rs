@@ -111,7 +111,7 @@ fn archive_preview_metadata_uses_declared_extension_fallback_before_prefix() {
     };
     let previews = ArchivePreviewFiles::new(&index);
     assert_eq!(previews.resolve("folder/song.bms", "custom.wav"), "custom.ogg");
-    assert_eq!(previews.resolve("folder/song.bms", ""), "Preview-a.OGG");
+    assert_eq!(previews.resolve("folder/song.bms", ""), "preview.wav");
     assert_eq!(previews.resolve("other/song.bms", ""), "preview.wav");
     assert_eq!(previews.resolve("song.bms", "missing.wav"), "missing.wav");
 }

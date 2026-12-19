@@ -193,6 +193,13 @@ impl SongResourceSet {
         PathBuf::from(format!("{container}!@{:x}/{entry}", self.id))
     }
 
+    /// Check a runtime path without opening or consulting any other archive.
+    pub fn owns_path(&self, path: &Path) -> bool {
+        matches!(parse_path(path),
+            (SongPath::Archive { container, .. }, Some(id))
+            if id == self.id && container == Path::new(&normalize_separators(&self.container.to_string_lossy())))
+    }
+
     /// The archive's own name for `entry`. BMS authors rely on case-insensitive file
     /// systems, so an exact match wins and a case-folded match follows.
     pub fn entry_name(&self, entry: &str) -> Option<&str> {

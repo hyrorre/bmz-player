@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use bmz_chart::model::PlayableChart;
 
 use crate::song_archive::{self, ArchiveControl};
@@ -177,17 +177,14 @@ impl ResolvedChartSource {
 
     /// Archive chart assets must stay inside their own archive.
     pub fn validate_asset_path(&self, path: &Path) -> Result<()> {
-        let ChartLocator::Archive { container, .. } = &self.locator else {
-            return Ok(());
-        };
-        match bmz_song_resource::SongPath::parse(path) {
-            bmz_song_resource::SongPath::Archive { container: parsed, .. }
-                if parsed == crate::paths::normalize_library_path(&container.to_string_lossy()) =>
-            {
-                Ok(())
-            }
-            _ => bail!("song asset escapes archive root: {}", path.display()),
+        if let Some(resources) = self.resources() {
+            ensure!(
+                resources.owns_path(path),
+                "song asset escapes archive root: {}",
+                path.display()
+            );
         }
+        Ok(())
     }
 
     pub fn validate_chart_assets(&self, chart: &PlayableChart) -> Result<()> {
@@ -255,18 +252,14 @@ impl<'a> ArchivePreviewFiles<'a> {
             files.insert(entry.name.to_lowercase(), entry.name.as_str());
             let path = Path::new(&entry.name);
             if let (Some(folder), Some(name)) = (path.parent(), path.file_name())
-                && name
-                    .as_encoded_bytes()
-                    .get(..7)
-                    .is_some_and(|s| s.eq_ignore_ascii_case(b"preview"))
-                && path.extension().is_some_and(|ext| {
-                    ["wav", "ogg", "mp3", "flac"]
-                        .iter()
-                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-                })
+                && crate::chart_asset::is_preview_audio_file(path, "preview")
             {
                 let first = first_in_folder.entry(folder).or_insert(name);
-                *first = name.min(*first);
+                if crate::chart_asset::preview_sort_key(path)
+                    < crate::chart_asset::preview_sort_key(Path::new(*first))
+                {
+                    *first = name;
+                }
             }
         }
         Self { files, first_in_folder }
@@ -275,11 +268,10 @@ impl<'a> ArchivePreviewFiles<'a> {
     pub(crate) fn resolve(&self, entry: &str, preview: &str) -> String {
         let folder = Path::new(entry).parent().unwrap_or(Path::new(""));
         let find = |relative: &str| -> Option<String> {
-            let relative = relative.replace('\\', "/");
             if relative.starts_with('/') || relative.contains(':') {
                 return None;
             }
-            let joined = folder.join(&relative);
+            let joined = folder.join(relative);
             let name = normalize_entry(&joined.to_string_lossy()).ok()?;
             let actual = self.files.get(&name.to_lowercase())?;
             // Keep shared ../ paths relative to the chart.
@@ -288,17 +280,18 @@ impl<'a> ArchivePreviewFiles<'a> {
                     .strip_prefix(folder)
                     .ok()
                     .and_then(Path::to_str)
-                    .unwrap_or(&relative)
+                    .unwrap_or(relative)
                     .to_owned(),
             )
         };
-        let preview = preview.trim();
+        let preview = preview.trim().replace('\\', "/");
         if !preview.is_empty() {
-            if let Some(found) = find(preview) {
+            if let Some(found) = find(&preview) {
                 return found;
             }
             for ext in crate::chart_asset::PREVIEW_AUDIO_EXTENSIONS {
-                if let Some(found) = find(&Path::new(preview).with_extension(ext).to_string_lossy())
+                if let Some(found) =
+                    find(&Path::new(&preview).with_extension(ext).to_string_lossy())
                 {
                     return found;
                 }
@@ -306,7 +299,7 @@ impl<'a> ArchivePreviewFiles<'a> {
         }
         self.first_in_folder
             .get(folder)
-            .map_or_else(|| preview.to_owned(), |name| name.to_string_lossy().into_owned())
+            .map_or_else(|| preview, |name| name.to_string_lossy().into_owned())
     }
 }
 

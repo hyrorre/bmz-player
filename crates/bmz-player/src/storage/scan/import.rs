@@ -57,7 +57,7 @@ pub fn scan_song_roots_with_pause(
         path: PathBuf,
         file_size: u64,
         modified_at: i64,
-        preview_fallback: Arc<OnceLock<Option<PathBuf>>>,
+        preview_fallback: Arc<crate::chart_asset::ScanPreviews>,
     }
 
     struct ParsedFile {
@@ -277,9 +277,8 @@ pub fn scan_song_roots_with_pause(
                 unchanged_count = unchanged_count.saturating_add(1);
                 continue;
             }
-            let preview_fallback = preview_fallbacks
-                .entry(entry.path.parent().unwrap_or(Path::new("")))
-                .or_insert_with(|| Arc::new(OnceLock::new()));
+            let preview_fallback =
+                preview_fallbacks.entry(entry.path.parent().unwrap_or(Path::new(""))).or_default();
             to_import.push(FileTodo {
                 path: entry.path.clone(),
                 file_size: entry.file_size,

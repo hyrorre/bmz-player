@@ -141,7 +141,12 @@ fn resource_case_select_archive_and_loose_assets_use_the_same_priority() {
     let archive = dir.path().join("case.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
     std::fs::create_dir(dir.path().join("Assets")).unwrap();
+    std::fs::create_dir(dir.path().join("Assets.V2")).unwrap();
     for name in [
+        "Assets.V2/Intro.Ogg",
+        "Assets/Ärt.PnG",
+        "Preview-a.OGG",
+        "preview.ogg",
         "Assets/音Stage.JpG",
         "Assets/音Stage.Png",
         "Assets/Intro.OGg",
@@ -154,11 +159,18 @@ fn resource_case_select_archive_and_loose_assets_use_the_same_priority() {
     }
     zip.finish().unwrap();
     let index = crate::song_archive::inspect(&archive, &Default::default()).unwrap();
+    assert_eq!(
+        archive_asset_entry(&index, "", "assets/ärt.bmp", false).unwrap().as_deref(),
+        Some("Assets/Ärt.PnG")
+    );
     for (requested, expected, preview) in [
         (r"assets\音stage.png", "Assets/音Stage.Png", false),
         ("assets/音stage.bmp", "Assets/音Stage.JpG", false),
         ("ASSETS/intro.wav", "Assets/Intro.OGg", true),
         ("assets/intro.flac", "Assets/Intro.FLaC", true),
+        (r"assets.v2\INTRO", "Assets.V2/Intro.Ogg", true),
+        ("", "preview.wav", true),
+        ("missing.wav", "preview.wav", true),
     ] {
         let loose = if preview {
             resolve_preview_file(dir.path(), requested)
