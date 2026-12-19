@@ -347,7 +347,9 @@ fn import_with_layout<T: KeyLayoutMapper>(
             random_source,
             warnings,
         )?;
-        apply_raw_judge_rank_headers(&mut chart, &bms_headers);
+        if let Some(spec) = legacy_defexrank(&bms_headers) {
+            chart.metadata.legacy_judge_rank_spec = Some(spec);
+        }
         if chart.metadata.source_url.is_empty() {
             chart.metadata.source_url = bms_headers.get("URL").cloned().unwrap_or_default();
         }
@@ -492,7 +494,8 @@ fn parse_prepared_with_layout<T: KeyLayoutMapper>(
     let bms_headers = source.bms_headers;
     intermediate.metadata.has_bms_random = source.has_bms_random;
     intermediate.metadata.miss_text = source_texts.miss_text;
-    apply_raw_judge_rank_headers(&mut intermediate, &bms_headers);
+    apply_rank_headers(&mut intermediate, source.judge_rank, &bms_headers);
+    intermediate.metadata.lr2_rank = source.lr2_rank;
     intermediate.metadata.source_url = bms
         .metadata
         .url

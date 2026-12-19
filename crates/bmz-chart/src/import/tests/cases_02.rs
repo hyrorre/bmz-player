@@ -70,6 +70,26 @@ fn imports_rank_as_bms_rank_source() {
 }
 
 #[test]
+fn rank_follows_the_last_valid_active_header_and_keeps_the_replay_value() {
+    use JudgeRankKind::{BmsRank, DefExRank};
+    for (headers, expected, legacy) in [
+        ("#RANK 3\n#DEFEXRANK 110", (110, DefExRank), 110),
+        ("#DEFEXRANK 110\n#RANK 3", (3, BmsRank), 110),
+        ("#RANK 3\n#DEFEXRANK 0", (3, BmsRank), 0),
+        ("#RANK 1\n#DEFEXRANK 110 x", (1, BmsRank), 110),
+        ("#DEFEXRANK 3\n#RANK 9", (3, DefExRank), 3),
+        ("#RANK 2\n#RANDOM 1\n#IF 2\n#DEFEXRANK 150\n#ENDIF\n#ENDRANDOM", (2, BmsRank), 150),
+    ] {
+        let path = write_temp_bms(&format!("#BPM 120\n{headers}\n#00111:01\n"));
+        let metadata = import_bms_chart(&path, None, false).unwrap().chart.metadata;
+        let rank = metadata.judge_rank_spec.unwrap();
+        assert_eq!((rank.value, rank.kind), expected, "{headers}");
+        assert_eq!(metadata.legacy_judge_rank_spec.unwrap().value, legacy);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn imports_defexrank_as_judge_rank_source() {
     let text = "\
 #TITLE Defexrank Song
@@ -296,9 +316,20 @@ fn imports_bmson_into_playable_chart() {
 }
 
 #[test]
+fn explicit_bmson_null_is_rank_zero() {
+    let result = import_chart_bytes_with_random_source(
+        Path::new("rank.bmson"),
+        br#"{"version":"1.0.0","info":{"title":"Rank","artist":"","genre":"","level":1,"init_bpm":120,"judge_rank":null},"sound_channels":[]}"#,
+        BmsRandomSource::Seed(None), false,
+    ).unwrap();
+    let spec = result.chart.metadata.judge_rank_spec.unwrap();
+    assert_eq!((spec.kind, spec.value), (JudgeRankKind::BmsRank, 0));
+}
+
+#[test]
 fn bmson_judge_rank_distinguishes_rank_indices_from_percentages() {
     for (raw, value, kind) in [
-        (Some(-1), -1, JudgeRankKind::BmsonJudgeRank),
+        (Some(-1), 2, JudgeRankKind::BmsRank),
         (Some(0), 0, JudgeRankKind::BmsRank),
         (Some(1), 1, JudgeRankKind::BmsRank),
         (Some(2), 2, JudgeRankKind::BmsRank),

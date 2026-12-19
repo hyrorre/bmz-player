@@ -193,7 +193,8 @@ fn parse_bmson_intermediate(
         &boundaries,
         bmson.info.resolution.get(),
     )?;
-    let judge_rank = bmson.info.judge_rank.as_f64() as i32;
+    let raw = bmson.info.judge_rank.as_f64() as i32;
+    let judge_rank = if raw < 0 { 2 } else { raw };
     intermediate.metadata.judge_rank = Some(judge_rank);
     let kind = if (0..=4).contains(&judge_rank) {
         JudgeRankKind::BmsRank
@@ -201,6 +202,10 @@ fn parse_bmson_intermediate(
         JudgeRankKind::BmsonJudgeRank
     };
     intermediate.metadata.judge_rank_spec = Some(JudgeRankSpec { value: judge_rank, kind });
+    intermediate.metadata.legacy_judge_rank_spec = Some(JudgeRankSpec {
+        value: raw,
+        kind: if raw < 0 { JudgeRankKind::BmsonJudgeRank } else { kind },
+    });
     Ok(intermediate)
 }
 
@@ -312,6 +317,10 @@ fn prepare_bmson_text(text: &str) -> Result<PreparedBmson, String> {
     let ln_type = value.pointer("/info/ln_type").and_then(parse_ln_type_json);
     if let Some(info) = value.get_mut("info").and_then(serde_json::Value::as_object_mut) {
         info.remove("ln_type");
+        // jbms-parser's integer field defaults to 100 when omitted, but null is 0.
+        if info.get("judge_rank").is_some_and(serde_json::Value::is_null) {
+            info.insert("judge_rank".into(), 0.into());
+        }
     }
     let hln_notes = normalize_note_ln_type_fields(&mut value);
     let sanitized = serde_json::to_string(&value)

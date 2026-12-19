@@ -24,6 +24,8 @@ pub(super) fn build_metadata(bms: &Bms) -> IntermediateMetadata {
         difficulty_name: bms.metadata.difficulty.map(|v| v.to_string()).unwrap_or_default(),
         judge_rank,
         judge_rank_spec,
+        legacy_judge_rank_spec: judge_rank_spec,
+        lr2_rank: None,
         initial_bpm,
         total,
         total_is_bmson_percent: false,
@@ -95,16 +97,44 @@ pub(super) fn insert_bms_header_line(headers: &mut BTreeMap<String, String>, lin
     }
 }
 
-pub(super) fn apply_raw_judge_rank_headers(
-    intermediate: &mut IntermediateChart,
-    bms_headers: &BTreeMap<String, String>,
-) {
-    let Some(value) = bms_headers.get("DEFEXRANK").and_then(|value| parse_header_i32(value)) else {
-        return;
+/// jbms-parser accepts the last valid command in the selected branch.
+pub(super) fn parse_rank_header(line: &str) -> Option<JudgeRankSpec> {
+    let body = line.strip_prefix('#')?;
+    if !matches!(body.as_bytes().first(), Some(b'R' | b'r' | b'D' | b'd')) {
+        return None;
+    }
+    let (name, arg) = split_bms_header_command(body);
+    let kind = if name.eq_ignore_ascii_case("RANK") {
+        JudgeRankKind::BmsRank
+    } else if name.eq_ignore_ascii_case("DEFEXRANK") {
+        JudgeRankKind::DefExRank
+    } else {
+        return None;
     };
-    intermediate.metadata.judge_rank = Some(value);
-    intermediate.metadata.judge_rank_spec =
-        Some(JudgeRankSpec { value, kind: JudgeRankKind::DefExRank });
+    let value = arg.trim().parse::<i32>().ok()?;
+    match kind {
+        JudgeRankKind::BmsRank if !(0..=4).contains(&value) => None,
+        JudgeRankKind::DefExRank if value < 1 => None,
+        _ => Some(JudgeRankSpec { value, kind }),
+    }
+}
+
+/// Older recordings used bms-rs' rank overridden by the last raw DEFEXRANK,
+/// even when that header was in an inactive branch.
+pub(super) fn legacy_defexrank(headers: &BTreeMap<String, String>) -> Option<JudgeRankSpec> {
+    let value = parse_header_i32(headers.get("DEFEXRANK")?)?;
+    Some(JudgeRankSpec { value, kind: JudgeRankKind::DefExRank })
+}
+
+pub(super) fn apply_rank_headers(
+    chart: &mut IntermediateChart,
+    rank: Option<JudgeRankSpec>,
+    headers: &BTreeMap<String, String>,
+) {
+    let metadata = &mut chart.metadata;
+    metadata.legacy_judge_rank_spec = legacy_defexrank(headers).or(metadata.judge_rank_spec);
+    metadata.judge_rank_spec = rank;
+    metadata.judge_rank = rank.map(|spec| spec.value);
 }
 
 pub(super) fn parse_header_i32(value: &str) -> Option<i32> {

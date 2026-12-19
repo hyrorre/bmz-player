@@ -180,7 +180,8 @@ fn import_stage_timing() {
             let headers = source.bms_headers;
             intermediate.metadata.has_bms_random = source.has_bms_random;
             intermediate.metadata.miss_text = source_texts.miss_text;
-            apply_raw_judge_rank_headers(&mut intermediate, &headers);
+            apply_rank_headers(&mut intermediate, source.judge_rank, &headers);
+            intermediate.metadata.lr2_rank = source.lr2_rank;
             intermediate.metadata.source_url = bms
                 .metadata
                 .url

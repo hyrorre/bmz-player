@@ -247,14 +247,8 @@ fn apply(
     // LR2 recognizes #RANK here, not beatoraja's #DEFEXRANK.
     // Like #TOTAL: the first six characters are "#RANK ", the value is read by
     // atol and a later line overrides.
-    let rank = text
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim_start();
-            let head = line.get(..6)?;
-            head.eq_ignore_ascii_case("#RANK ").then(|| atol(&line[6..]))
-        })
-        .next_back();
+    let rank = text.lines().filter_map(rank_header).next_back();
+    chart.metadata.lr2_rank = rank;
     // LR2 stores #TOTAL as an int read by atol: "160.5" is 160. A missing
     // value is left for the gauge to replace with LR2's integer default.
     chart.metadata.total = text
@@ -395,6 +389,11 @@ fn rebuild_events(
     chart.bgm_events = bgm;
     chart.bga_events = bga;
     chart.timing_events = timing;
+}
+
+pub(super) fn rank_header(line: &str) -> Option<i32> {
+    let line = line.trim_start();
+    line.get(..6)?.eq_ignore_ascii_case("#RANK ").then(|| atol(&line[6..]))
 }
 
 /// C `atol` limited to `int`: leading white space, an optional sign, then
