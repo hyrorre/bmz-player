@@ -742,6 +742,10 @@ mod tests {
         assert_eq!(profile.play.double_option, DoubleOptionConfig::Off);
         assert_eq!(format_settings_value(&profile, SettingsEntryId::KeyModeConversion), "SP TO DP");
 
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::KeyModeConversion, 1));
+        assert_eq!(profile.play.key_mode_conversion, KeyModeConversionConfig::DpToSp);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::KeyModeConversion), "DP TO SP");
+
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::SevenToNinePattern, 1));
         assert_eq!(profile.play.seven_to_nine_pattern, SevenToNinePattern::Sc9Key2To8);
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::SevenToNineType, 1));

@@ -3,7 +3,7 @@ use super::seven_to_six::{MovableUnit, push_note_sounds_as_bgm};
 use std::collections::HashMap;
 
 /// First pass for ordinary DP charts. Reject unsupported objects atomically.
-fn apply_dp_to_sp(chart: &mut PlayableChart) -> bool {
+pub(super) fn apply_dp_to_sp(chart: &mut PlayableChart) -> bool {
     let target = match chart.metadata.key_mode {
         KeyMode::K10 => KeyMode::K5,
         KeyMode::K14 => KeyMode::K7,

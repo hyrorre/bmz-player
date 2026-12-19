@@ -1254,6 +1254,17 @@ fn transform_chart_import_with_source(
         }
     }
     let mut result = transform_chart_for_play(import, options, true, legacy_source);
+    if result.applied_arrange.key_mode_conversion == KeyModeConversionConfig::DpToSp {
+        // Dynamic branches cannot report a failed conversion through their callback.
+        anyhow::ensure!(
+            result.chart.metadata.conditional.is_none(),
+            "DP TO SP: conditional charts are not supported yet"
+        );
+        anyhow::ensure!(
+            matches!(result.chart.metadata.key_mode, KeyMode::K5 | KeyMode::K7),
+            "DP TO SP: unsupported notes or invalid long-note pairs"
+        );
+    }
     result.applied_arrange.lr2_seed = lr2_seed;
     // An explicit LR2-derived pattern that could not be converted overrides all side seeds.
     if lr2_seed.is_some() && options.arrange_pattern.is_some() {
@@ -1508,7 +1519,11 @@ fn transform_chart_for_play(
         options.arrange
     };
     let arrange_seed = effective_arrange_seed(
-        source_key_mode,
+        if key_mode_conversion == KeyModeConversionConfig::DpToSp {
+            key_mode_conversion.effective_key_mode(source_key_mode)
+        } else {
+            source_key_mode
+        },
         arrange,
         options.arrange_seed,
         options.random_trainer_seed,
@@ -1531,6 +1546,9 @@ fn transform_chart_for_play(
         );
     } else if sp_to_dp {
         apply_sp_to_dp(&mut chart);
+    } else if key_mode_conversion == KeyModeConversionConfig::DpToSp {
+        // Failure leaves the chart in DP mode, rejected by transform_chart_import_with_source.
+        dp_to_sp::apply_dp_to_sp(&mut chart);
     }
     // DP BATTLE is one SP chart played twice. Select BGM additions once before
     // cloning, then let the existing independent side arrangements act on both.
@@ -1564,6 +1582,7 @@ fn transform_chart_for_play(
     let second_arrange = if matches!(
         key_mode_conversion,
         KeyModeConversionConfig::SevenToNine
+            | KeyModeConversionConfig::DpToSp
             | KeyModeConversionConfig::SevenToSix
             | KeyModeConversionConfig::SevenToEight
     ) {

@@ -1926,6 +1926,37 @@ fn cli_auto_scratch_keeps_branch_bgm_and_leaves_new_scratches_unscored() {
 }
 
 #[test]
+fn dp_to_sp_loads_as_single_and_disables_score_saving() {
+    let path = write_temp_bms(
+        "#PLAYER 3\n#TITLE DP Conversion\n#BPM 120\n#00011:01\n#00019:01\n#00021:01\n#00029:01\n",
+    );
+    let input = import_bms_chart(&path, None, true).unwrap();
+    assert_eq!(input.chart.metadata.key_mode, KeyMode::K14);
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+    let mut db = LibraryDatabase::from_connection(conn);
+    let id = db.upsert_chart_import(&ChartImportRecord {
+        root_id: None,
+        file_path: &path,
+        file_size: 1,
+        modified_at: 1,
+        scanned_at: 1,
+        chart: &input.chart,
+    }).unwrap();
+    let conversion = KeyModeConversionConfig::DpToSp;
+    let options = PlaySessionOptions { key_mode_conversion: conversion, ..Default::default() };
+    let result = load_transformed_chart_for_play(&db, id, &options).unwrap();
+    assert_eq!(result.chart.metadata.key_mode, KeyMode::K7);
+    assert_eq!(result.applied_arrange.key_mode_conversion, conversion);
+    assert!(result.score_save_disabled);
+    assert_eq!(result.chart.total_notes, 4);
+    assert_eq!(conversion.effective_key_mode(KeyMode::K10), KeyMode::K5);
+    assert!(!conversion.applies_to(KeyMode::K7));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn load_transformed_chart_applies_only_compatible_key_mode_conversions() {
     let seven_key_path = write_temp_bms(
         "\
