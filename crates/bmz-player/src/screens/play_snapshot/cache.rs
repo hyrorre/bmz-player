@@ -74,6 +74,20 @@ impl PlayRenderSnapshotCache {
         events[..end].last()
     }
     pub fn from_chart(chart: &PlayableChart) -> Self {
+        Self::for_rule(
+            chart,
+            None,
+            chart.metadata.key_mode,
+            bmz_gameplay::rule::RuleMode::Beatoraja,
+        )
+    }
+
+    pub(crate) fn for_rule(
+        chart: &PlayableChart,
+        replay: Option<&bmz_gameplay::replay::ReplayPlayer>,
+        mode: KeyMode,
+        rule: bmz_gameplay::rule::RuleMode,
+    ) -> Self {
         let judge_graph_density = Arc::from(build_judge_graph_density(chart).into_boxed_slice());
         let bpm_graph_segments = Arc::from(build_bpm_graph_segments(chart).into_boxed_slice());
         let play_note_graphs = play_note_graphs_for_chart(chart);
@@ -128,7 +142,9 @@ impl PlayRenderSnapshotCache {
                 genre: chart.metadata.genre.clone(),
                 difficulty_name: chart.metadata.difficulty_name.clone(),
                 play_level: chart.metadata.play_level.clone(),
-                judge_rank: chart.metadata.judge_rank,
+                judge_rank: Some(bmz_gameplay::session::skin_judge_percent(
+                    chart, replay, mode, rule,
+                )),
                 has_long_notes: !chart.long_notes.is_empty(),
                 min_bpm,
                 max_bpm,

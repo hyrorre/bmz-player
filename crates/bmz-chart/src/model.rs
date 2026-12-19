@@ -70,6 +70,10 @@ pub struct ChartMetadata {
     pub difficulty_name: String,
     pub judge_rank: Option<i32>,
     pub judge_rank_spec: Option<JudgeRankSpec>,
+    /// Rank used by BMZ recordings before replay judge revision 7.
+    pub legacy_judge_rank_spec: Option<JudgeRankSpec>,
+    /// Original #RANK for LR2, independent of the effective DEFEXRANK.
+    pub lr2_rank: Option<i32>,
     pub play_level: String,
     pub initial_bpm: f64,
     /// Effective BMS-scale TOTAL after BMSON percentage normalization.
@@ -187,6 +191,8 @@ impl Default for ChartMetadata {
             difficulty_name: String::new(),
             judge_rank: None,
             judge_rank_spec: None,
+            legacy_judge_rank_spec: None,
+            lr2_rank: None,
             play_level: String::new(),
             initial_bpm: 0.0,
             total: None,

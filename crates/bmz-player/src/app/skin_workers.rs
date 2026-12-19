@@ -183,7 +183,11 @@ pub(super) fn spawn_skin_decode(pipeline: &SkinPipelineRuntime, mut request: Ski
                     }
                     let skin_path = resolved_path.as_deref().unwrap_or(&path);
                     if let Some(facts) = chart_facts.map_err(anyhow::Error::msg)? {
-                        apply_play_chart_facts_lua_load_state(&mut runtime_state, &facts);
+                        if kind == SkinKind::Decide {
+                            apply_judge_rank_lua_load_state(&mut runtime_state, facts.judge_rank);
+                        } else {
+                            apply_play_chart_facts_lua_load_state(&mut runtime_state, &facts);
+                        }
                     }
                     if let Some(fallback) = lr2_continue_fallback {
                         let assets = bmz_skin::SkinPathContext::new(

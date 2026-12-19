@@ -582,20 +582,6 @@ fn result_best_rank_option_id(ex_score: u32, total_notes: u32) -> Option<i32> {
     Some(320 + rank)
 }
 
-pub(super) fn result_judge_rank_option_id(judge_rank: Option<i32>) -> Option<i32> {
-    let Some(rank) = judge_rank else {
-        return Some(182);
-    };
-    match rank {
-        0 | 10..=34 => Some(180),
-        1 | 35..=59 => Some(181),
-        2 | 60..=84 => Some(182),
-        3 | 85..=109 => Some(183),
-        4 | 110.. => Some(184),
-        _ => None,
-    }
-}
-
 pub(super) fn result_long_note_mode_index(mode: bmz_chart::model::LongNoteMode) -> usize {
     match mode {
         bmz_chart::model::LongNoteMode::Ln => 0,
@@ -711,14 +697,15 @@ fn apply_chart_text_lua_load_state(
     ]);
 }
 
-fn apply_judge_rank_lua_load_state(
+pub(super) fn apply_judge_rank_lua_load_state(
     state: &mut bmz_skin::LuaLoadRuntimeState,
     judge_rank: Option<i32>,
 ) {
     for option in 180..=184 {
         state.option_values.insert(option, false);
     }
-    if let Some(option) = result_judge_rank_option_id(judge_rank) {
+    state.number_values.insert(400, judge_rank.unwrap_or(i32::MIN));
+    if let Some(option) = bmz_render::chart_graph::judge_rank_option_id(judge_rank) {
         state.option_values.insert(option, true);
     }
 }
@@ -995,6 +982,7 @@ pub(super) fn apply_decide_chart_lua_load_state(
     snapshot: &RenderSnapshot,
 ) {
     apply_chart_hashes_lua_load_state(runtime_state, snapshot.chart_md5, snapshot.chart_sha256);
+    apply_judge_rank_lua_load_state(runtime_state, snapshot.judge_rank);
     apply_chart_difficulty_lua_load_state(
         runtime_state,
         &snapshot.difficulty_name,

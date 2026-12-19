@@ -57,6 +57,8 @@ pub struct IntermediateMetadata {
     pub difficulty_name: String,
     pub judge_rank: Option<i32>,
     pub judge_rank_spec: Option<JudgeRankSpec>,
+    pub legacy_judge_rank_spec: Option<JudgeRankSpec>,
+    pub lr2_rank: Option<i32>,
     pub initial_bpm: f64,
     pub total: Option<f64>,
     /// BMSON `info.total` is a percentage of beatoraja's default BMS TOTAL.

@@ -20,6 +20,24 @@ pub fn sync_judge_windows(session: &mut GameSession, now: TimeUs) {
     );
 }
 
+/// SongData.judge is the chart percentage, before assist and playback-rate
+/// adjustments. DX fixes its windows but still exposes the chart's rank.
+pub fn skin_judge_percent(
+    chart: &PlayableChart,
+    replay: Option<&ReplayPlayer>,
+    key_mode: KeyMode,
+    rule: RuleMode,
+) -> i32 {
+    if rule == RuleMode::Dx {
+        return crate::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
+            chart.metadata.judge_rank_spec,
+            key_mode,
+            rule,
+        );
+    }
+    judge_percent_for_play(chart, replay, TimeUs(0), key_mode, rule)
+}
+
 /// Use the recording's interpretation for both initial and runtime windows,
 /// including when the active chart is replaced by a conditional branch.
 pub fn judge_percent_for_play(
@@ -31,7 +49,10 @@ pub fn judge_percent_for_play(
 ) -> i32 {
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind};
 
-    let mut rank = chart.metadata.judge_rank_spec;
+    let legacy = replay.is_some_and(|player| player.legacy_rank_headers);
+    // None on an older recording means NORMAL, even if today's parser finds a rank.
+    let mut rank =
+        if legacy { chart.metadata.legacy_judge_rank_spec } else { chart.metadata.judge_rank_spec };
     if replay.is_some_and(|player| player.legacy_bmson_rank)
         && chart.metadata.source_format == ChartSourceFormat::Bmson
         && let Some(spec) = &mut rank
@@ -39,7 +60,9 @@ pub fn judge_percent_for_play(
     {
         spec.kind = JudgeRankKind::BmsonJudgeRank;
     }
-    judge_percent_at_time_for_keymode(rank, &chart.judge_rank_events, now, key_mode, rule)
+    let percent =
+        judge_percent_at_time_for_keymode(rank, &chart.judge_rank_events, now, key_mode, rule);
+    if legacy { percent } else { crate::judge::window::loaded_judge_percent(percent, rule) }
 }
 use super::judgement::{
     apply_mine_hit, update_failed_state_from_gauge, update_gauge_increase_timer_state,

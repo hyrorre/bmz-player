@@ -886,6 +886,8 @@ mod tests {
                 difficulty_name: String::new(),
                 judge_rank: None,
                 judge_rank_spec: None,
+                legacy_judge_rank_spec: None,
+                lr2_rank: None,
                 play_level: String::new(),
                 initial_bpm: 120.0,
                 total: None,

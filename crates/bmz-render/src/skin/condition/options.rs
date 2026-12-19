@@ -471,8 +471,9 @@ pub(in crate::skin) fn test_skin_op(
         // OPTION_JUDGE_VERYHARD..VERYEASY (180..184)
         180..=184 => {
             !(state.select_screen && state.in_settings)
-                && select_chart_metadata_available(state)
-                && judge_rank_option_matches(op, state.judge_rank)
+                && (!state.select_screen
+                    || (state.select_row_kind == SelectRowKind::Song && !state.select_is_folder))
+                && crate::chart_graph::judge_rank_option_id(state.judge_rank) == Some(op)
         }
         // OPTION_RESULT_CLEAR=90, OPTION_RESULT_FAIL=91
         // Result 画面以外 (result_failed == None) では両方 false。

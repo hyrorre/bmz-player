@@ -304,6 +304,8 @@ mod tests {
             has_mines: false,
             has_bms_random: false,
             judge_rank: None,
+            judge_rank_kind: None,
+            lr2_rank: None,
             bms_total: 0.0,
             ln_profile: Default::default(),
             ln_counts: Default::default(),

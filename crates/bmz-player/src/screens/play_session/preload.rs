@@ -803,8 +803,11 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
     }
     let chart = Arc::new(primary_chart);
     let prepared_chart = PreparedPlayChart {
-        render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(
+        render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache::for_rule(
             &chart,
+            options.replay_player.as_ref(),
+            effective_primary_key_mode(chart.metadata.key_mode, options),
+            options.rule_mode,
         ),
         chart,
         skin_attempt,

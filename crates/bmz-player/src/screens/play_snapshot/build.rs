@@ -34,7 +34,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     snapshot.subartist.clone_from(&chart.metadata.subartist);
     snapshot.genre.clone_from(&chart.metadata.genre);
     snapshot.difficulty_name.clone_from(&chart.metadata.difficulty_name);
-    snapshot.judge_rank = chart.metadata.judge_rank;
+    snapshot.judge_rank = cache.skin_chart.judge_rank;
     snapshot.play_level.clone_from(&chart.metadata.play_level);
     snapshot.total_notes = total_notes;
     snapshot.chart_total_gauge =
@@ -61,7 +61,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
         chart.metadata.key_mode
     };
     snapshot.skin_attempt.effective_key_mode = Some(primary_key_mode);
-    snapshot.fs_threshold_ms = rm_skin_fs_threshold_ms(chart.metadata.judge_rank, primary_key_mode);
+    snapshot.fs_threshold_ms = rm_skin_fs_threshold_ms(snapshot.judge_rank, primary_key_mode);
     snapshot.judge_graph_density = Arc::clone(&cache.judge_graph_density);
     snapshot.play_note_graphs.clone_from(&cache.play_note_graphs);
     snapshot.bpm_graph_segments = Arc::clone(&cache.bpm_graph_segments);
@@ -196,6 +196,17 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
     let refreshed = (cache.conditional_revision != session.chart.metadata.conditional_revision)
         .then(|| PlayRenderSnapshotCache::from_chart(&session.chart));
     let cache = refreshed.as_ref().unwrap_or(cache);
+    // Practice overrides the live window but SongData retains the loaded chart.
+    let judge_rank = if session.practice_source_hidden_notes.is_some() {
+        cache.skin_chart.judge_rank
+    } else {
+        Some(bmz_gameplay::session::skin_judge_percent(
+            &session.chart,
+            session.replay_player.as_ref(),
+            session.primary_key_mode,
+            session.rule_mode,
+        ))
+    };
     let projected_best_ex_score =
         best_ghost.map(|ghost| ghost_ex_score_at_progress(ghost, session.score.past_notes));
     let lane_render_now = lane_render_time(session, chart_now);
@@ -325,7 +336,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         subartist: session.chart.metadata.subartist.clone(),
         genre: session.chart.metadata.genre.clone(),
         difficulty_name: session.chart.metadata.difficulty_name.clone(),
-        judge_rank: session.chart.metadata.judge_rank,
+        judge_rank,
         note_judge_window: Some(session.judge.core.window_set.note),
         play_level: session.chart.metadata.play_level.clone(),
         arrange: "NORMAL".to_string(),
@@ -430,10 +441,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         judge_timing_auto_adjust: session.input_offset_auto_adjust_enabled,
         main_bpm: session.chart.metadata.initial_bpm,
         hsfix_index: session.hsfix_index,
-        fs_threshold_ms: rm_skin_fs_threshold_ms(
-            session.chart.metadata.judge_rank,
-            session.primary_key_mode,
-        ),
+        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.play_config_key_mode),
         adjusted_cover_progress,
         adjusted_rate,
         adjusted_rate_adot: adjusted_rate.map(|rate| (rate * 100.0).floor() as i32),

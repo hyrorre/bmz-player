@@ -259,10 +259,22 @@ pub fn compute_adjusted_rate(
     }
 }
 
+/// beatoraja SongData option IDs. Values 5..9 have no matching option.
+pub fn judge_rank_option_id(judge_rank: Option<i32>) -> Option<i32> {
+    match judge_rank? {
+        0 | 10..=34 => Some(180),
+        1 | 35..=59 => Some(181),
+        2 | 60..=84 => Some(182),
+        3 | 85..=109 => Some(183),
+        4 | 110.. => Some(184),
+        _ => None,
+    }
+}
+
 pub fn rm_skin_fs_threshold_ms(judge_rank: Option<i32>, key_mode: KeyMode) -> i32 {
     let is_5_or_7 = matches!(key_mode, KeyMode::K5 | KeyMode::K7);
     if is_5_or_7 {
-        match judge_rank {
+        match judge_rank_option_id(judge_rank) {
             Some(183) => 20,
             Some(182) => 15,
             Some(181) => 10,
@@ -404,7 +416,9 @@ mod tests {
 
     #[test]
     fn rm_skin_fs_threshold_ms_maps_judge_rank_options() {
-        assert_eq!(rm_skin_fs_threshold_ms(Some(180), KeyMode::K7), 5);
+        for (percent, ms) in [(25, 5), (50, 10), (82, 15), (100, 20), (125, 25), (180, 25)] {
+            assert_eq!(rm_skin_fs_threshold_ms(Some(percent), KeyMode::K7), ms);
+        }
         assert_eq!(rm_skin_fs_threshold_ms(None, KeyMode::K10), 20);
     }
 

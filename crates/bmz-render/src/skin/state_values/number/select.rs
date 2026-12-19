@@ -53,7 +53,6 @@ pub(in crate::skin) fn select_chart_score_number_requires_song(ref_id: i32) -> b
             | 170..=178
             | 183
             | 184
-            | 400
             | 410..=427
     )
 }

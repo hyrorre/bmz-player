@@ -159,7 +159,7 @@ pub fn apply_placeholder_session_visuals(
     snapshot.main_bpm = snapshot.now_bpm;
     snapshot.playback_rate_percent = Some(options.playback_rate_percent);
     snapshot.fs_threshold_ms =
-        bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, rule_key_mode);
+        bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, play_config_key_mode);
     snapshot.judge_timing_offset_ms = (play_offsets_from_profile_for_mode(
         profile,
         play_config_key_mode,

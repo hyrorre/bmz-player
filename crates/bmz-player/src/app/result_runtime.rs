@@ -390,7 +390,7 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
         max_bpm: 192.0,
         main_bpm: 171.0,
         total_gauge: 363.0,
-        judge_rank: Some(2),
+        judge_rank: Some(75),
         note_judge_window: None,
         key_mode: KeyMode::K7,
         has_long_notes: true,

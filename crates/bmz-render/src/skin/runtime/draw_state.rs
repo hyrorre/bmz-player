@@ -335,7 +335,7 @@ pub struct SkinDrawState {
     pub difficulty_tables: crate::snapshot::DifficultyTableMemberships,
     /// 現在の曲の #DIFFICULTY code。0=OTHER, 1=BEGINNER, 2=NORMAL, 3=HYPER, 4=ANOTHER, 5=INSANE。
     pub difficulty: i64,
-    /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
+    /// 現在の曲の判定倍率（%）。SongData.judge と同じく変換済み。
     pub judge_rank: Option<i32>,
     /// Effective note judge window in chart time for timing graph bands.
     pub note_judge_window: Option<bmz_gameplay::judge::model::JudgeWindow>,

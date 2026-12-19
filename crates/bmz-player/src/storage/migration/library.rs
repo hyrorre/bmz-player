@@ -1079,4 +1079,11 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
         version: 49,
         statements: &[RETRY_BMSON_SOUND_IMPORT],
     },
+    Migration {
+        version: 50,
+        statements: &[
+            "ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;",
+            "ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
+        ],
+    },
 ];

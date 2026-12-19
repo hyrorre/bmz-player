@@ -177,12 +177,18 @@ key modeからbeatorajaのplayer ruleに対応する`JudgeProperty`を選びま�
 | 3 | 100 |
 | 4 | 133 |
 
-BMSの未指定・範囲外は各ruleの `#RANK 2`（NORMALは75%、PMSは70%）になります。BMSONの `judge_rank` の既定値は100%です。
+BMSでは、選ばれた分岐の中で最後に有効な `#RANK`（0～4）または `#DEFEXRANK`（1以上）を使います。
+`#RANK:3` のようなコロン区切りや、`#RANK ４`、`#DEFEXRANK:１１０` のような全角数字も読み取ります。
+不正な値は直前の指定を上書きしません。有効な指定がなければ `#RANK 2`（通常は75%、PMSは70%）です。
 
 `#DEFEXRANK`はbeatoraja `BMSPlayerRule.validate`と同じく、そのruleの`#RANK 2`
 を基準にします。たとえば`#DEFEXRANK 100`は`NORMAL=75%`, `PMS=70%`です。
 BMSON `judge_rank` の整数値が0～4のときは、同じ値の `#RANK` として扱います。
-5以上は指定値をそのまま百分率として使い、負の値は100%にフォールバックします。
+5以上は整数部を百分率として使い、未指定は100%、負の整数は `#RANK 2`、明示的なnullは `#RANK 0` として扱います。
+たとえば7KEYの `#DEFEXRANK 110` は整数除算で82%、BMSONの `judge_rank: 110` は110%です。
+`#DEFEXRANK 1` は整数除算で一度0%になります。beatorajaとLR2orajaでは譜面読み込み時に再検証し、通常プレイとPracticeの初期値に100%を使います。
+旧形式のPractice設定は、保存値が旧版の譜面由来の初期値と一致する場合に限り、現在の初期値に変換します。
+スキンへの渡し方は[判定ランクの表示](skin.md#判定ランクの表示)を参照してください。
 
 判定窓の倍率適用もbeatoraja `JudgeWindowRule.create`に合わせます。`PMS`では
 PGREAT / BAD / MISSが固定、GREAT / GOODだけがrankで変化します。`NORMAL`でも
@@ -252,7 +258,7 @@ LN end / long scratch end:
 たとえば`#DEFEXRANK 100`は75%、`#DEFEXRANK 125`は整数除算で93%です。
 
 BMSON `judge_rank` の整数値が0～4のときは上表を使うため、4は75%です。
-5以上は指定値をそのまま百分率として使い、未指定・負の値は100%になります。
+5以上は指定値の整数部を百分率として使い、未指定は100%、負の整数は75%、明示的なnullは25%になります。
 
 `#EXRANKxx` / chA0はimportしてもruntimeでは無視します。
 LR2orajaのjbms-parser経路ではchA0がruntimeの判定ランク変更として使われないためです。
@@ -540,7 +546,7 @@ replay再生結果はローカルスコアを更新せず、IRにも送信しま
 - DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。BMS-IRはDX非対応です。
 - beatorajaの`#DEFEXRANK`実機挙動は、必要になった時点で改めて
   beatoraja実行結果と突き合わせます。LR2oraja modeは元種別を保持して実装済みです。
-- LR2 csvskinは未対応です。現在のrule modeはgameplay / score / gaugeの切替だけを対象にします。
+- ルールの選択は判定・スコア・ゲージに加え、スキンに渡す[判定倍率](skin.md#判定ランクの表示)にも反映されます。LR2 CSVスキンの対応範囲は[スキン互換性](skin-compatibility.md)を参照してください。
 
 ## 実装の入口
 

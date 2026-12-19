@@ -402,7 +402,9 @@ fn library_migration_merges_windows_separator_variant_paths() {
         .execute_batch(
             "ALTER TABLE charts ADD COLUMN has_defined_hln INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE charts ADD COLUMN defined_hln_pairs INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';",
+        ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';
+        ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;
+        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
         )
         .unwrap();
 
@@ -469,7 +471,9 @@ fn library_migration_merges_windows_separator_variant_paths() {
         .execute_batch(
             "ALTER TABLE charts DROP COLUMN has_defined_hln;
         ALTER TABLE charts DROP COLUMN defined_hln_pairs;
-        ALTER TABLE charts DROP COLUMN kaleid_json;",
+        ALTER TABLE charts DROP COLUMN kaleid_json;
+        ALTER TABLE charts DROP COLUMN judge_rank_kind;
+        ALTER TABLE charts DROP COLUMN lr2_rank;",
         )
         .unwrap();
     run_migrations(db.conn_mut(), &LIBRARY_MIGRATIONS[migration_index..]).unwrap();
@@ -534,7 +538,9 @@ fn library_migration_removes_windows_extended_path_prefixes() {
         .execute_batch(
             "ALTER TABLE charts ADD COLUMN has_defined_hln INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE charts ADD COLUMN defined_hln_pairs INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';",
+        ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';
+        ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;
+        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
         )
         .unwrap();
 
@@ -604,7 +610,9 @@ fn library_migration_removes_windows_extended_path_prefixes() {
         .execute_batch(
             "ALTER TABLE charts DROP COLUMN has_defined_hln;
         ALTER TABLE charts DROP COLUMN defined_hln_pairs;
-        ALTER TABLE charts DROP COLUMN kaleid_json;",
+        ALTER TABLE charts DROP COLUMN kaleid_json;
+        ALTER TABLE charts DROP COLUMN judge_rank_kind;
+        ALTER TABLE charts DROP COLUMN lr2_rank;",
         )
         .unwrap();
     run_migrations(db.conn_mut(), &LIBRARY_MIGRATIONS[migration_index..]).unwrap();

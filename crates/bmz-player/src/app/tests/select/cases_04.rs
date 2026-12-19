@@ -474,7 +474,7 @@ fn select_snapshot_rows_centers_selection_and_copies_score_summary() {
     assert_eq!(snapshot_rows[3].bp, Some(12));
     assert_eq!(snapshot_rows[3].cb, Some(8));
     assert_eq!(snapshot_rows[3].max_combo, Some(345));
-    assert_eq!(snapshot_rows[3].judge_rank, Some(1));
+    assert_eq!(snapshot_rows[3].judge_rank, Some(50));
     assert_eq!(snapshot_rows[3].play_count, 42);
     assert_eq!(snapshot_rows[3].clear_count, 31);
     assert_eq!(snapshot_rows[3].replay_slots, [true, false, false, false]);

@@ -1,4 +1,13 @@
 use super::*;
+use bmz_chart::model::JudgeRankKind;
+
+fn rank_kind_name(kind: JudgeRankKind) -> &'static str {
+    match kind {
+        JudgeRankKind::BmsRank => "BmsRank",
+        JudgeRankKind::DefExRank => "DefExRank",
+        JudgeRankKind::BmsonJudgeRank => "BmsonJudgeRank",
+    }
+}
 
 /// Keep batched hash lookups below SQLite's historical 999-variable default.
 pub(super) const CHART_HASH_LOOKUP_BATCH_SIZE: usize = 500;
@@ -82,7 +91,7 @@ pub(super) const CHART_LIST_ITEM_COLUMNS: &str = "
     has_bms_random,
     has_defined_hln,
     defined_hln_pairs,
-    kaleid_json";
+    kaleid_json, judge_rank_kind, lr2_rank";
 
 pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.id,
@@ -123,7 +132,7 @@ pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.has_bms_random,
     c.has_defined_hln,
     c.defined_hln_pairs,
-    c.kaleid_json";
+    c.kaleid_json, c.judge_rank_kind, c.lr2_rank";
 
 pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChartListItem> {
     let md5_hex: String = row.get(1)?;
@@ -155,6 +164,15 @@ pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Res
         has_long_notes: row.get(20)?,
         has_mines: row.get(21)?,
         judge_rank: row.get(22)?,
+        judge_rank_kind: match row.get_ref(39)? {
+            rusqlite::types::ValueRef::Text(b"BmsRank") => Some(JudgeRankKind::BmsRank),
+            rusqlite::types::ValueRef::Text(b"DefExRank") => Some(JudgeRankKind::DefExRank),
+            rusqlite::types::ValueRef::Text(b"BmsonJudgeRank") => {
+                Some(JudgeRankKind::BmsonJudgeRank)
+            }
+            _ => None,
+        },
+        lr2_rank: row.get(40)?,
         ln_profile: ChartLnProfile {
             has_undefined_ln: row.get(23)?,
             has_defined_ln: row.get(24)?,
@@ -240,11 +258,11 @@ pub(super) fn insert_chart(
             has_undefined_ln, has_defined_ln, has_defined_cn, has_defined_hcn,
             undefined_ln_pairs, defined_ln_pairs, defined_cn_pairs, defined_hcn_pairs,
             has_bms_random, source_url, append_url, headers_json, import_version,
-            has_defined_hln, defined_hln_pairs, kaleid_json
+            has_defined_hln, defined_hln_pairs, kaleid_json, judge_rank_kind, lr2_rank
         ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
             ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-            ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43
+            ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45
         )",
     )?
     .execute(params![
@@ -295,6 +313,8 @@ pub(super) fn insert_chart(
         stats.ln_profile.has_defined_hln,
         stats.ln_counts.defined_hln_pairs,
         chart.kaleid_json.as_str(),
+        chart.metadata.judge_rank_kind.map(rank_kind_name),
+        chart.metadata.lr2_rank,
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -327,8 +347,8 @@ pub(super) fn update_chart(
             defined_cn_pairs = ?34, defined_hcn_pairs = ?35, has_bms_random = ?36,
             source_url = ?37, append_url = ?38, headers_json = ?39,
             import_version = ?40, has_defined_hln = ?41, defined_hln_pairs = ?42,
-            kaleid_json = ?43
-         WHERE id = ?44",
+            kaleid_json = ?43, judge_rank_kind = ?44, lr2_rank = ?45
+         WHERE id = ?46",
     )?
     .execute(params![
         chart.sha256.as_str(),
@@ -378,6 +398,8 @@ pub(super) fn update_chart(
         stats.ln_profile.has_defined_hln,
         stats.ln_counts.defined_hln_pairs,
         chart.kaleid_json.as_str(),
+        chart.metadata.judge_rank_kind.map(rank_kind_name),
+        chart.metadata.lr2_rank,
         chart_id,
     ])?;
     Ok(())
@@ -424,6 +446,11 @@ impl ChartImportAnalysis {
                 backbmp_file: source.backbmp_file.clone(),
                 preview_file: source.preview_file.clone(),
                 judge_rank: source.judge_rank,
+                judge_rank_kind: source.judge_rank_spec.map(|spec| spec.kind),
+                // Only ordinary BMS files are re-read by OpenLR2. A missing
+                // #RANK there defaults to NORMAL even when DEFEXRANK is set.
+                lr2_rank: bmz_chart::import::openlr2::uses_lr2_headers(chart)
+                    .then_some(source.lr2_rank.unwrap_or(2)),
                 has_bga: source.has_bga,
                 has_bms_random: source.has_bms_random,
                 source_url: source.source_url.clone(),
@@ -523,6 +550,8 @@ struct StoredChartMetadata {
     backbmp_file: String,
     preview_file: String,
     judge_rank: Option<i32>,
+    judge_rank_kind: Option<JudgeRankKind>,
+    lr2_rank: Option<i32>,
     has_bga: bool,
     has_bms_random: bool,
     source_url: String,

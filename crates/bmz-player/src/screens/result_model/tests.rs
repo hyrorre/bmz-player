@@ -19,7 +19,7 @@ fn result_summary_uses_play_and_storage_values() {
     let stored = stored_result();
     let chart = chart();
 
-    let summary = ResultSummary::from_play_result(&result, &stored, &chart);
+    let summary = ResultSummary::from_play_result(&result, &stored, &chart, 75);
 
     assert_eq!(summary.arrange, "NORMAL");
     assert_eq!(summary.arrange_2p, "NORMAL");
@@ -50,7 +50,7 @@ fn failed_result_summary_uses_record_bp_and_cb() {
     let stored = stored_result();
     let chart = chart();
 
-    let summary = ResultSummary::from_play_result(&result, &stored, &chart);
+    let summary = ResultSummary::from_play_result(&result, &stored, &chart, 75);
 
     assert_eq!(summary.bp, chart.total_notes);
     assert_eq!(summary.cb, chart.total_notes);
@@ -152,7 +152,7 @@ fn result_summary_keeps_effective_long_note_state() {
         sound: None,
     });
 
-    let summary = ResultSummary::from_play_result(&result, &stored, &chart);
+    let summary = ResultSummary::from_play_result(&result, &stored, &chart, 75);
 
     assert!(summary.has_long_notes);
     assert_eq!(summary.long_note_mode, LongNoteMode::Hcn);

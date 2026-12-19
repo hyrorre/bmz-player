@@ -1383,11 +1383,19 @@ fn result_judge_rank_options_match_beatoraja_ranges() {
         (Some(109), Some(183)),
         (Some(4), Some(184)),
         (Some(110), Some(184)),
-        (None, Some(182)),
+        (None, None),
     ] {
-        assert_eq!(result_judge_rank_option_id(rank), expected, "rank {rank:?}");
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        apply_decide_chart_lua_load_state(
+            &mut state,
+            &RenderSnapshot { judge_rank: rank, ..Default::default() },
+        );
+        assert_eq!(state.number_values[&400], rank.unwrap_or(i32::MIN));
+        for op in 180..=184 {
+            assert_eq!(state.option_values[&op], Some(op) == expected, "rank {rank:?}");
+        }
     }
-    assert_eq!(result_judge_rank_option_id(Some(9)), None);
+    assert_eq!(bmz_render::chart_graph::judge_rank_option_id(Some(9)), None);
 }
 
 #[test]

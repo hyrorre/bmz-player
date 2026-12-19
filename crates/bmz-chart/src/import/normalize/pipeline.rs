@@ -169,6 +169,8 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         difficulty_name: input.difficulty_name.clone(),
         judge_rank: input.judge_rank,
         judge_rank_spec: input.judge_rank_spec,
+        legacy_judge_rank_spec: input.legacy_judge_rank_spec,
+        lr2_rank: input.lr2_rank,
         play_level: input.play_level.clone(),
         initial_bpm: input.initial_bpm,
         total: input.total,

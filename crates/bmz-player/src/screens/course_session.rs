@@ -529,6 +529,7 @@ mod tests {
                                 device_type: bmz_core::input::InputDeviceKind::Keyboard,
                             },
                             &make_result_chart(total_notes),
+                            75,
                         ),
                         gauge_carry: Vec::new(),
                         course_combo,
@@ -785,6 +786,7 @@ mod tests {
                     &result,
                     &stored,
                     &make_result_chart(total_notes),
+                    75,
                 );
                 CourseEntryResult {
                     chart_id: i as i64 + 1,

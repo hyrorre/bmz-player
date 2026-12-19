@@ -67,6 +67,16 @@ pub fn judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
     }
 }
 
+/// SongData validates the percentage from the decoder again when loading the
+/// chart. A tiny DEFEXRANK can round to zero, and a Java int can overflow.
+pub fn loaded_judge_percent(percent: i32, rule: RuleMode) -> i32 {
+    if percent <= 0 && matches!(rule, RuleMode::Beatoraja | RuleMode::Lr2Oraja) {
+        100
+    } else {
+        percent
+    }
+}
+
 fn beatoraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>, key_mode: KeyMode) -> i32 {
     match spec {
         None => beatoraja_judge_rank_to_percent_for_keymode(2, key_mode),
@@ -75,7 +85,7 @@ fn beatoraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>, key_mode: K
         }
         Some(JudgeRankSpec { value, kind: JudgeRankKind::DefExRank }) => {
             let normal = beatoraja_judge_rank_to_percent_for_keymode(2, key_mode);
-            if value > 0 { value * normal / 100 } else { normal }
+            if value > 0 { value.wrapping_mul(normal) / 100 } else { normal }
         }
         Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsonJudgeRank }) if value > 0 => value,
         Some(JudgeRankSpec { kind: JudgeRankKind::BmsonJudgeRank, .. }) => 100,
@@ -101,7 +111,7 @@ fn lr2oraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>) -> i32 {
             lr2oraja_judge_rank_to_percent(value)
         }
         Some(JudgeRankSpec { value, kind: JudgeRankKind::DefExRank }) if value > 0 => {
-            value * 75 / 100
+            value.wrapping_mul(75) / 100
         }
         Some(JudgeRankSpec { kind: JudgeRankKind::DefExRank, .. }) => 75,
         Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsonJudgeRank }) => {

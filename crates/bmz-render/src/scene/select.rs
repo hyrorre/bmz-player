@@ -449,7 +449,7 @@ pub struct SelectRowSnapshot {
     /// songlist のレベル装飾を表示するか。G-BATTLEの固定行など、
     /// Song 行の描画を使いつつレベル欄だけ隠す場合に false。
     pub show_level: bool,
-    /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
+    /// 現在の曲の判定倍率（%）。SongData.judge と同じく変換済み。
     pub judge_rank: Option<i32>,
     pub total_notes: u32,
     pub initial_bpm: f64,

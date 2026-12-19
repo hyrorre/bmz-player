@@ -42,6 +42,7 @@ pub(in crate::app) fn apply_chart_metadata_to_snapshot(
     chart: &ChartListItem,
     total_notes: u32,
     best_ex_score: Option<u32>,
+    rule: bmz_gameplay::rule::RuleMode,
 ) {
     snapshot.title.clone_from(&chart.title);
     snapshot.chart_md5 = Some(chart.md5);
@@ -52,7 +53,7 @@ pub(in crate::app) fn apply_chart_metadata_to_snapshot(
     snapshot.genre.clone_from(&chart.genre);
     snapshot.difficulty_name.clone_from(&chart.difficulty_name);
     snapshot.play_level.clone_from(&chart.play_level);
-    snapshot.judge_rank = chart.judge_rank;
+    snapshot.judge_rank = Some(chart.judge_percent(rule));
     snapshot.total_notes = total_notes;
     snapshot.duration = TimeUs(chart.length_ms.saturating_mul(1_000));
     snapshot.min_bpm = chart.min_bpm;
