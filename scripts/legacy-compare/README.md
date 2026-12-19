@@ -59,7 +59,7 @@ python scripts/legacy-compare/compare.py --profile lightning_23k --md5 751738dea
 
 - SP 5K/7K・DP 10K/14K、NORMAL/MIRROR/RANDOM（randFixを含む）、標準LNと標準LNのスクラッチに対応します。RANDOMは記録seedとLR2乱数実装で復元し、正解判定からの配置推測はしません。DPはop 210/211を合わせて比較します。
 - 地雷は、BMZ LR2のレーン内処理で再計算し、OpenLR2が`ApplyJudgeMine`で記録した被弾（op 214/215、値はダメージ）と回数・ダメージを比較します。被弾数が違えば`mismatch`です。`mine_hit_ms_deltas`に各被弾の時刻差、`bmz_mine_hit_list`・`reference_mine_hit_list`・`chart_mines`に全件を出します。押しっぱなしの判定には、リプレイの押下・解放から求めた保持状態を使います。計測ログ（`--poll-trace`）では保持状態を照合できないため、地雷入り譜面は除外します。
-- S-RANDOM、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。
+- S-RANDOMとS-RANDOM-EXは、譜面の読み込みでOpenLR2の配置を再現します（記録した`seed`、op 103 / 153、op 106 / 156を使います）。配置を終えられない譜面（OpenLR2が止まらない譜面）は`would_not_terminate`として除外します。DPフリップの併用、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。
 - OpenLR2を新しく起動して採点するツールではありません。記録したOpenLR2の実行バージョンはリプレイだけでは確定できません。
 - BMZの実際のimportとLR2 JudgeEngineを使いますが、GameSession全体、HAZARD等のゲージによる途中終了、スコア保存処理は再現しません。
 - LR2専用のBMS時刻を使い、1ms周期でレーンごとに入力・見逃しを処理します。元のOpenLR2の全ポーリング時刻は保存されていません。また、記録は時計41、実際の判定は時計142で行われるため、記録の入力時刻をそのまま実際の判定引数とはみなせません。結果の完全一致を確認するには以下の計測経路を使います。
@@ -141,8 +141,19 @@ python scripts/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle
 ```
 
 - `--sample N`で無作為にN譜面、`--only <ファイル>`でファイルに書いたMD5の譜面だけを比べます。
+- `--keymodes 10 14`のように、鍵数を絞れます。
 - 結果は`results.jsonl`（譜面ごと）と`summary.json`（集計）です。
 - オラクルへ`objects 1`を与えると、OpenLR2が読み込んだ全オブジェクトを、最終的な並び順で`O,番号,チャンネル,時刻,値`として出力します。イベント時刻の比較に使います。あわせて、時刻計算の中で作るBPMの推移を、作った順に`T,番号,BPM,時刻`として出力します。
+
+### S-RANDOMの配置の比較
+
+`--config P1,P2[,randSC1,randSC2[,flip]]`で、配置を指定して読み込みます（繰り返せます）。P1とP2は各サイドのOPTION_RANDOM（0 正規、1 MIRROR、2 RANDOM、3 S-RANDOM）、`randSC`は皿の配置（1でS-RANDOM-EX）、`flip`はDPフリップです。`--lr2-seed`でLR2の乱数のseedを複数指定できます（既定は1）。配置を指定したときは、各レーンのノーツの並び順と、OpenLR2の`realtime`と同じ倍精度の時刻まで比べます。結果は設定とseedごとのフォルダ`<output>/<設定>-seed<N>/`に書きます。
+
+```powershell
+python scripts/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/loader-srandom --jobs 10 --config 3,0 --config 3,0,1,0 --config 0,3 --config 3,3 --config 3,2 --lr2-seed 1 2 3
+```
+
+OpenLR2は、置けるレーンが無い譜面でS-RANDOMの引き直しを終えません。オラクルが`--hang-timeout`秒（既定30）で終わらないとき、BMZのランナーが`would_not_terminate`を返していれば`wont_terminate`（一致）、そうでなければ`differs`です。BMZ拡張のノート（`F1`〜`O9`チャンネルのPOTIONとdummy）を含む譜面は、OpenLR2の配置を使わないので`not_placed`として比べません。
 
 ## 合成入力での差分テスト
 
@@ -150,7 +161,9 @@ python scripts/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle
 
 - 譜面には、LR2の読み込みで扱いが変わる要素を混ぜます。BPM・拡張BPM・STOPの変化、小節長、細かい分割、LNチャンネル、`#LNOBJ`、地雷、不可視ノート、同じ位置のオブジェクト、`#RANDOM`、0小節目先頭のオブジェクト、範囲外の文字などです。
 - キーモードは、LR2が曲を登録するときの規則をPythonで別に移植して決め、BMZの判定と比べます。
-- プレイは、正確な押下・早押し・遅押し・見逃し、LNの保持と早離し、地雷の被弾、無関係な押下を混ぜ、配置（正規・MIRROR・RANDOM）とゲージも乱数で選びます。
+- 同じ時刻の複数のノーツ、同じ鍵の通常ノートとLNの重なり、LNの途中のノーツ、1ms未満の間隔、14Kの皿と鍵の同時押しも混ぜます。
+- プレイは、正確な押下・早押し・遅押し・見逃し、LNの保持と早離し、地雷の被弾、無関係な押下を混ぜ、配置（正規・MIRROR・RANDOM・S-RANDOM。DPは両サイドを別々に選びます。皿の配置`randSC`も）とゲージも乱数で選びます。`--s-random-share`でS-RANDOMを含む件の割合を指定できます。
+- S-RANDOMを含む件は、NORMALの読み込みの後に、その配置でも読み込んで、各レーンの並びと時刻を比べます（`s_random_differs`）。オラクルが`--hang-timeout`秒で終わらない譜面は、BMZが`would_not_terminate`と答えていれば`wont_terminate`で一致です。
 - 読み込みは`loader_vs_oracle.py`、プレイは`oracle_vs_bmz.py`と同じ方法で、許容誤差0で比べます。
 
 ```powershell
@@ -166,7 +179,8 @@ python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_ora
 | `oracle_unplayable` | OpenLR2でも時刻が無限大・NaNになる譜面（BPM 0など） |
 | `oracle_undefined` | OpenLR2がレーンの配列の外を読んだプレイ。OpenLR2の結果が実行ごとに変わり、ヒープ破壊で落ちることもある |
 | `skipped_over_one_hour` | ランナーの1時間の上限を超える譜面 |
-| `load_differs` / `play_differs` / `bmz_play_error` | 調べるべき差 |
+| `wont_terminate` | OpenLR2がS-RANDOMの配置を終えられない譜面。BMZの検出と1対1で対応し、プレイは比べない |
+| `load_differs` / `s_random_differs` / `play_differs` / `bmz_play_error` | 調べるべき差 |
 
 ## テスト
 
@@ -176,4 +190,4 @@ python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_ora
 python -I -m unittest discover -s scripts/legacy-compare
 ```
 
-`OPENLR2_ORACLE`にビルド済みの`openlr2_oracle.exe`を指定すると、`test_oracle_cases.py`が`cases/`の全件をオラクルで確かめます。未設定のときは、その1件だけを飛ばします。
+`OPENLR2_ORACLE`にビルド済みの`openlr2_oracle.exe`を指定すると、`test_oracle_cases.py`が`cases/`の全件をオラクルで確かめます。未設定のときは、その1件だけを飛ばします。`cases/`の`case.json`には、任意で`seed`（LR2の乱数のseed。既定は1）、`arrange_2p`、`randsc`、`randsc_2p`を書けます。`srandom_*`の6件は、S-RANDOM（SP、DP、皿の配置、2P側だけ、SPの2P側がRANDOM）の配置が判定のレーンに現れる例で、期待する判定は、オラクルの出力から作りました。`srandom_7k_p2_random`と`srandom_5k_p2_random`は、1P側がS-RANDOM、2P側がRANDOMのSPで、全レーンをノートごとに押して、ノートが置かれたレーンを判定に出します。BMZのプレイヤー側の配置（`lr2_arrange_plan`）も、同じ`expected.csv`と照合します（`bmz-player`の`the_player_places_the_shared_single_play_random_second_side_cases_as_openlr2_does`）。

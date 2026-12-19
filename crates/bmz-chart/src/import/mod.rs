@@ -8,6 +8,7 @@ pub mod long_note;
 pub mod normalize;
 pub mod openlr2;
 pub(crate) mod openlr2_objects;
+mod openlr2_placement;
 
 use std::path::Path;
 

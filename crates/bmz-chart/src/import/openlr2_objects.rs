@@ -21,6 +21,10 @@
 //!    dropped unless it starts an LN, which then replaces the earlier one.
 //!    Mines take part but are not counted as notes. Dropped objects play no
 //!    sound, as in LR2.
+//! 6. The placement ([`super::openlr2_placement`]) puts every kept object on
+//!    its lane. With an S-RANDOM option it is the loop of `ParseBmsFile` that
+//!    draws a lane for each object in real-time order; without one the lanes
+//!    stay as written.
 use std::collections::HashMap;
 
 use bmz_core::ids::{NoteId, SoundId};
@@ -29,6 +33,7 @@ use bmz_core::time::{ChartTick, TimeUs};
 
 use super::intermediate::{IntermediateChart, IntermediateObject, IntermediateObjectKind};
 use super::normalize::object_to_tick;
+use super::openlr2_placement::{Placed, PlacedObject};
 use crate::model::{LongNoteMode, LongNotePair, LongNoteStyle, NoteEvent, NoteKind, PlayableChart};
 
 /// `fgets(buf, 102400, file)` stores at most 102,399 characters per call.
@@ -458,6 +463,19 @@ pub(super) fn ucrt_qsort<T>(v: &mut [T], mut cmp: impl FnMut(&T, &T) -> i32) {
     }
 }
 
+/// The implicit `double` to `int` conversion of a comparator's return value, as
+/// x64 `cvttsd2si` does it: truncation toward zero, and `INT_MIN` for NaN or
+/// a value outside the `int` range. Rust's `as i32` saturates instead, which
+/// turns a difference above `INT_MAX` (a chart whose last measure is over 24
+/// days in) from "n1 sorts first" into "n1 sorts last".
+fn c_double_to_int(value: f64) -> i32 {
+    if value.is_nan() || value >= 2_147_483_648.0 || value <= -2_147_483_649.0 {
+        i32::MIN
+    } else {
+        value as i32
+    }
+}
+
 /// `CMP_NotesByBmsTiming`.
 fn cmp_bms_timing(n1: &LrObject, n2: &LrObject) -> i32 {
     let (a, b) = (n1.position, n2.position);
@@ -473,12 +491,12 @@ fn cmp_bms_timing(n1: &LrObject, n2: &LrObject) -> i32 {
     if b == a {
         return n1.op - n2.op;
     }
-    (a * 100000.0 - b * 100000.0) as i32
+    c_double_to_int(a * 100000.0 - b * 100000.0)
 }
 
 /// `CMP_NotesByRealTiming`.
 fn cmp_real_timing(n1: &LrObject, n2: &LrObject) -> i32 {
-    (n1.realtime - n2.realtime) as i32
+    c_double_to_int(n1.realtime - n2.realtime)
 }
 
 /// The resolved chart text split as `fgets` reads it.
@@ -852,6 +870,17 @@ fn kept_from_bmz(kind: NoteKind) -> bool {
         || kind.is_dummy()
 }
 
+/// Whether the chart has BMZ's extension notes (POTION, FREE ZONE, dummy notes), which
+/// are not in OpenLR2's object list and stay on the lane they are written on.
+pub(super) fn has_bmz_extension_notes(chart: &PlayableChart) -> bool {
+    !chart.metadata.free_zones.is_empty()
+        || chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .any(|n| kept_from_bmz(n.kind) && n.kind != NoteKind::Invisible)
+}
+
 /// Step 5: rebuilds `lane_notes` / `long_notes` / `total_notes` from the
 /// loaded objects. `shift_ticks` is the origin measure BMZ inserts for the
 /// origin shift. Notes LR2 has no channel for are kept as imported (see
@@ -861,6 +890,7 @@ pub(super) fn rebuild(
     source: &IntermediateChart,
     loaded: &Loaded,
     shift_ticks: u64,
+    placed: &Placed,
     ids: &mut dyn NoteIds,
 ) {
     let objects = &loaded.objects;
@@ -872,43 +902,10 @@ pub(super) fn rebuild(
         .enumerate()
         .map(|(index, wav)| (wav.key, SoundId(index as u32)))
         .collect();
-    let mut last: [Option<usize>; 20] = [None; 20];
-    let mut placed: Vec<Vec<usize>> = vec![Vec::new(); 20];
-    let mut note_count: i64 = 0;
-    for (i, o) in objects.iter().enumerate() {
-        if !(10..=29).contains(&o.op) {
-            continue;
-        }
-        let lane = (o.op - 10) as usize;
-        let mine = o.mine > 0.0;
-        match last[lane] {
-            None => {
-                placed[lane].push(i);
-                last[lane] = Some(i);
-                note_count += i64::from(!mine);
-            }
-            Some(previous) if o.realtime > objects[previous].realtime_ln => {
-                if o.realtime != objects[previous].realtime {
-                    placed[lane].push(i);
-                    last[lane] = Some(i);
-                    note_count += i64::from(!mine);
-                } else if o.realtime < o.realtime_ln {
-                    // A long note replaces a single note at the same time; LR2
-                    // decrements the count even if the replaced object was a mine.
-                    note_count -= 1;
-                    placed[lane].pop();
-                    placed[lane].push(i);
-                    last[lane] = Some(i);
-                    note_count += i64::from(!mine);
-                }
-            }
-            Some(_) => {}
-        }
-    }
-
     // The rebuilt notes take their IDs from `ids`: for a chart text read alone 0.. in LR2's
     // order, so adding a BMZ extension never moves them, and the notes kept from BMZ follow (see
-    // below); for a conditional program the ID of the note's key.
+    // below); for a conditional program the ID of the note's key. `placed` has decided which
+    // objects stay and on which lane.
     // BMZ's loader moves the lanes of a `#4K` / `#6K` / `#8K` chart's standard notes (invisible notes
     // included); OpenLR2 does not read the declaration. The invisible notes go back to the lane they
     // were declared on, like the rebuilt notes, by the record the loader left (when two lanes
@@ -962,12 +959,13 @@ pub(super) fn rebuild(
         std::array::from_fn(|_| Vec::new());
     let mut long_notes = Vec::new();
     let mut exact_ms = HashMap::new();
-    for (lane_index, indices) in placed.iter().enumerate() {
+    let note_count = placed.note_count;
+    for (lane_index, kept_objects) in placed.lanes.iter().enumerate() {
         let Some(lane) = lane_of(lane_index as i32 + 10) else {
             continue;
         };
-        for &i in indices {
-            let o = objects[i];
+        for &PlacedObject { index, source_op } in kept_objects {
+            let o = objects[index];
             // An object BMZ has no tick for (beyond its measures) still counts.
             let Some(tick) = o.tick else {
                 continue;
@@ -1042,7 +1040,9 @@ pub(super) fn rebuild(
                     // A typed end names its kind; otherwise BMZ's reading of the
                     // same pair decides, and none leaves the kind undefined.
                     mode: o.end_mode.or_else(|| {
-                        let bmz_lane = super::bms_rs_adapter::qwilight_lane(key_mode, lane);
+                        // The lane the object is written on, not the one S-RANDOM gave it.
+                        let written = lane_of(source_op).unwrap_or(lane);
+                        let bmz_lane = super::bms_rs_adapter::qwilight_lane(key_mode, written);
                         bmz_modes.get(&(bmz_lane, tick.0, o.sub_tick)).copied().flatten()
                     }),
                     start_note_id: start_id,

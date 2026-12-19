@@ -1,7 +1,7 @@
 """The shared cases of `cases/` through the headless OpenLR2 oracle.
 
 Each case is a chart (`chart.bms`), its input (`case.json`: key mode, the placement option
-that a replay stores as op 103, and key edges as `[ms, lane, 1|0]`) and the judgements (`J`
+that a replay stores as op 103 (and optionally `seed`, `arrange_2p`, `randsc`, `randsc_2p`), and key edges as `[ms, lane, 1|0]`) and the judgements (`J`
 lines) and mine hits (`M` lines) expected of it (`expected.csv`). The BMZ runner gives the same
 lines for the same cases: `cargo test --package bmz-gameplay --example legacy_compare`.
 
@@ -22,12 +22,15 @@ from replay_to_oracle import oracle_input  # noqa: E402
 CASES = Path(__file__).with_name("cases")
 ORACLE = os.environ.get("OPENLR2_ORACLE")
 
-HEADER = [(105, 0), (106, 0), (107, 0), (201, 0), (202, 0), (204, 0), (205, 0), (206, 0), (90, 0)]
+HEADER = [(105, 0), (107, 0), (201, 0), (202, 0), (204, 0), (205, 0), (206, 0), (90, 0)]
 
 
 def replay(case: dict) -> bytes:
+    """The replay of a case. `seed`, `arrange_2p`, `randsc` and `randsc_2p` are optional."""
     rows = [(0, op, value) for op, value in HEADER]
-    rows += [(0, 103, case["arrange"]), (0, 200, 1), (0, 153, 0), (0, 155, 0), (0, 156, 0), (0, 157, 0), (0, 101, 0)]
+    rows += [(0, 103, case["arrange"]), (0, 200, case.get("seed", 1)), (0, 153, case.get("arrange_2p", 0)),
+             (0, 106, case.get("randsc", 0)), (0, 156, case.get("randsc_2p", 0)),
+             (0, 155, 0), (0, 157, 0), (0, 101, 0)]
     rows += [tuple(edge) for edge in case["edges"]]
     return b"".join(struct.pack("<iB3xi", *row) for row in rows)
 

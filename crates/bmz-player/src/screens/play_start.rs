@@ -26,8 +26,8 @@ use crate::input::gamepad::GamepadSlotMap;
 use crate::input::shared::SharedInputBackend;
 use crate::random_option_seed::RandomOptionSeeds;
 use crate::screens::play_session::{
-    BattleOpponentOptions, PlaySessionOptions, PreloadedPlaySession, PreparedPlaySession,
-    SRandomScheme, build_practice_prepared_from_preloaded,
+    BattleOpponentOptions, Lr2PlacementMode, PlaySessionOptions, PreloadedPlaySession,
+    PreparedPlaySession, SRandomScheme, build_practice_prepared_from_preloaded,
     build_prepared_play_session_from_preloaded,
     load_prepared_play_session_for_chart_with_input_backend,
 };
@@ -323,6 +323,9 @@ pub struct PlayStartOptions {
     /// LR2 branch seed from a battle target or previously played arrangement.
     pub lr2_seed: Option<u32>,
     pub mirror_lr2_arrangement: bool,
+    /// Fresh plays take OpenLR2's S-RANDOM placement under the LR2 rule; everything else only
+    /// reproduces what was recorded.
+    pub lr2_placement: crate::screens::play_session::Lr2PlacementMode,
     pub bms_random_choices: Option<Vec<i32>>,
     pub bms_switch_choices: Option<Vec<u64>>,
     pub arrange_pattern: Option<Vec<u8>>,
@@ -522,6 +525,7 @@ pub fn play_session_options_from_start(
         bms_random_seed: start_options.bms_random_seed,
         lr2_seed: start_options.lr2_seed,
         mirror_lr2_arrangement: start_options.mirror_lr2_arrangement,
+        lr2_placement: start_options.lr2_placement,
         bms_random_choices: start_options.bms_random_choices,
         bms_switch_choices: start_options.bms_switch_choices,
         arrange_pattern: start_options.arrange_pattern,
@@ -935,6 +939,10 @@ fn apply_replay_settings(
     options.bms_random_choices = replay.bms_random_choices.clone();
     options.bms_switch_choices = replay.bms_switch_choices.clone();
     options.lr2_seed = replay.lr2_seed;
+    // A replay places the notes as it was recorded (the version's placement), never by a
+    // mirrored copy of a G-BATTLE opponent.
+    options.mirror_lr2_arrangement = false;
+    options.lr2_placement = Lr2PlacementMode::Recorded;
     options.arrange_pattern = replay.lane_shuffle_pattern.clone();
     options.conditional_keeps_bmz_clock = replay.conditional_keeps_bmz_clock();
     // Play back at the recorded rate, not the player's current FREQ.
