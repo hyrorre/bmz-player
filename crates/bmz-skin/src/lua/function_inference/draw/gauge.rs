@@ -50,7 +50,7 @@ pub(in crate::lua) fn call_draw_with_gauge_type(
         main_state_probe.lock().ok()?.begin_gauge_type_recording_with_value(value);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    main_state_probe.lock().ok()?.finish_gauge_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
@@ -58,6 +58,7 @@ pub(in crate::lua) fn call_draw_with_gauge_type(
 }
 
 pub(in crate::lua) fn infer_judge_fast_slow_draw_condition(
+    lua: &Lua,
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     object_id: Option<&str>,
@@ -85,6 +86,32 @@ pub(in crate::lua) fn infer_judge_fast_slow_draw_condition(
     let fast = calls[1];
     let slow = calls[2];
 
+    // ADFX and ECFN read the three counts before the immutable setting.
+    // Verify the guard separately, since only the enabled branch matches
+    // the fast/slow formula and a suffix alone cannot prove a constant.
+    let disabled = matches!(object_id.split_once('_')?.0, "PF" | "GR" | "GD" | "BD" | "PR" | "FL")
+        && CallbackShape::inspect(lua, function)
+            .is_some_and(|s| s.config_guard_is_off(lua, "is_judge_count_enabled"));
+    for (a, b, c) in [(0, 0, 0), (3, 2, 1), (2, 2, 0), (1, 0, 1), (3, 1, 1)] {
+        let expected = !disabled
+            && match suffix {
+                "N" => b == c || (object_id == "PF_N" && a == b),
+                "F" => b > c && (object_id != "PF_F" || c >= 1),
+                "S" => c > b,
+                _ => return None,
+            };
+        if call_draw_with_numbers(
+            function,
+            main_state_probe,
+            BTreeMap::from([(total, a), (fast, b), (slow, c)]),
+        )? != expected
+        {
+            return None;
+        }
+    }
+    if disabled {
+        return Some("number(0) < 0".into());
+    }
     match suffix {
         "N" if object_id == "PF_N" => {
             Some(format!("number({fast}) == number({slow}) or number({total}) == number({fast})"))

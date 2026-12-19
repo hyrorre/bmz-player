@@ -173,6 +173,7 @@ pub(super) fn execute_lua_skin(
         actions
     };
     instruction_budget.begin_inference();
+    record_input_callbacks(&lua, &value, &main_state_probe)?;
     let root_value = value.clone();
     let mut json = lua_value_to_json(
         &lua,
@@ -184,8 +185,11 @@ pub(super) fn execute_lua_skin(
         &instruction_budget,
         &mut table_budget,
     )?;
-    let result_panel_default = initial_result_panel
-        .or_else(|| main_state_probe.lock().ok().and_then(|probe| probe.result_panel_default));
+    let local_panel_default = main_state_probe
+        .lock()
+        .map_err(|_| anyhow!("main_state probe lock poisoned"))?
+        .result_panel_default;
+    let result_panel_default = initial_result_panel.or(local_panel_default);
     record_static_skin_config_option_dependencies(&source, &skin_options, &dependencies);
 
     if let JsonValue::Object(ref mut root) = json {
@@ -353,6 +357,7 @@ pub(super) fn execute_lua_skin(
                 runtime_state
             },
             virtual_io_files,
+            local_panel: !native_panel && local_panel_default.is_some(),
             runtime_callbacks: &runtime_callbacks,
             declarative_custom_event_ids: &declarative_custom_event_ids,
         }) {
@@ -411,6 +416,7 @@ pub(super) struct LuaSkinRuntimeRequest<'a> {
     pub(super) skin_offsets: &'a BTreeMap<String, LuaSkinOffsetValue>,
     pub(super) runtime_state: &'a LuaLoadRuntimeState,
     pub(super) virtual_io_files: &'a BTreeMap<String, String>,
+    pub(super) local_panel: bool,
     pub(super) runtime_callbacks: &'a [LuaRuntimeCallbackSpec],
     pub(super) declarative_custom_event_ids: &'a BTreeSet<i32>,
 }
@@ -429,6 +435,7 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         runtime_state,
         virtual_io_files,
         runtime_callbacks,
+        local_panel,
         declarative_custom_event_ids,
     } = request;
     let lua = Lua::new();
@@ -451,6 +458,9 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         true;
     install_skin_config_enabled_options(&lua, skin_config_enabled_options, None)?;
     let main_state_dispatch = install_runtime_main_state_dispatch(&lua)?;
+    if local_panel {
+        lua.set_app_data(PanelObservers::default());
+    }
     let value = eval_skin_source(&lua, source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute runtime Lua skin: {}", input.display()))?;
     apply_lua_scene_boolean_state(&lua, runtime_state, None)?;
@@ -533,6 +543,8 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
             }
         }
     }
+    let custom_events = lua_custom_events_from_root(&value, declarative_custom_event_ids)
+        .with_context(|| format!("failed to read Lua customEvents: {}", input.display()))?;
     let result_panel_bindings = Arc::new(
         if value
             .as_table()
@@ -540,11 +552,9 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         {
             LuaResultPanelBindings::default()
         } else {
-            LuaResultPanelBindings::new(&lua, &callbacks)
+            LuaResultPanelBindings::new(&lua, &callbacks, &custom_events)?
         },
     );
-    let custom_events = lua_custom_events_from_root(&value, declarative_custom_event_ids)
-        .with_context(|| format!("failed to read Lua customEvents: {}", input.display()))?;
     let events = Arc::new(LuaRuntimeEvents::new(input, Some(path_context.clone()), custom_events));
     Ok(LuaSkinRuntime {
         lua,

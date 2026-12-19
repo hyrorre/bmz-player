@@ -68,20 +68,16 @@ pub(in crate::lua) fn infer_main_state_option_number_draw_condition(
                 return None;
             }
             for ref_id in &number_refs {
-                let positive = call_draw_with_numbers_and_options(
-                    function,
-                    main_state_probe,
-                    number_values(Some(*ref_id), 5),
-                    option_values(option_value),
-                )?;
-                let negative = call_draw_with_numbers_and_options(
-                    function,
-                    main_state_probe,
-                    number_values(Some(*ref_id), -5),
-                    option_values(option_value),
-                )?;
-                if positive != option_value || negative {
-                    return None;
+                for sample in [-5, 1, 5, 9, 11, 99] {
+                    let actual = call_draw_with_numbers_and_options(
+                        function,
+                        main_state_probe,
+                        number_values(Some(*ref_id), sample),
+                        option_values(option_value),
+                    )?;
+                    if actual != (option_value && sample > 0) {
+                        return None;
+                    }
                 }
             }
         }
@@ -104,6 +100,21 @@ pub(in crate::lua) fn infer_main_state_option_number_draw_condition(
     let true_nonzero =
         call_draw_with_number_option(function, main_state_probe, number_ref, 5, option_id, true)?;
 
+    for (option, expected) in [(false, false_nonzero), (true, true_nonzero)] {
+        for n in NUMBER_SAMPLES.into_iter().filter(|&n| n != 0) {
+            if call_draw_with_number_option(
+                function,
+                main_state_probe,
+                number_ref,
+                n,
+                option_id,
+                option,
+            )? != expected
+            {
+                return None;
+            }
+        }
+    }
     match (false_zero, false_nonzero, true_zero, true_nonzero) {
         (false, false, false, true) => {
             Some(format!("option({option_id}) && number({number_ref}) != 0"))
@@ -127,32 +138,9 @@ pub(in crate::lua) fn call_draw_with_option(
     option_id: i32,
     value: bool,
 ) -> Option<bool> {
-    {
-        let mut probe = main_state_probe.lock().ok()?;
-        probe.begin_option_recording_with_value(option_id, value);
-        probe.text_calls.clear();
-        probe.float_number_calls.clear();
-        probe.os_clock_calls = 0;
-    }
+    main_state_probe.lock().ok()?.begin_option_recording_with_value(option_id, value);
     let result = function.call::<Value>(()).ok();
-    let option_only = {
-        let mut probe = main_state_probe.lock().ok()?;
-        let option_only = probe.option_calls.iter().all(|id| *id == option_id)
-            && probe.number_calls.is_empty()
-            && probe.timer_calls.is_empty()
-            && probe.event_index_calls.is_empty()
-            && probe.text_calls.is_empty()
-            && probe.float_number_calls.is_empty()
-            && probe.gauge_type_calls == 0
-            && probe.os_clock_calls == 0;
-        probe.end_recording();
-        option_only
-    };
-    // Both short-circuit branches must depend exclusively on this option.
-    // Otherwise a successful probe at number=0 can erase a numeric threshold.
-    if !option_only {
-        return None;
-    }
+    main_state_probe.lock().ok()?.finish_sample()?;
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,

@@ -48,13 +48,17 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
             return Err(());
         }
         let specialized = infer_result_score_draw(function, object_id, main_state_probe);
-        conditions.push(if result_score_draw_object(object_id) {
+        let condition = if result_score_draw_object(object_id) {
             specialized.or_else(|| infer_config_or_panel_constant_draw(lua, function, true))
         } else {
             specialized
                 .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
                 .or_else(|| infer_config_or_panel_constant_draw(lua, function, true))
-        });
+        };
+        conditions.push(condition.or_else(|| {
+            inactive_result_branch(function, main_state_probe, object_id)
+                .then(|| ALWAYS_FALSE.to_string())
+        }));
         // A callback can change the active panel when IR becomes unavailable.
         // An inferred predicate would otherwise depend on the order of probes.
         if global_original.is_some()
@@ -76,19 +80,65 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
         return Ok(None);
     }
 
+    // An unknown branch can be visible. Only an evaluated false may be dropped.
     let branches = conditions
         .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(())?
+        .into_iter()
         .enumerate()
-        .flat_map(|(panel, condition)| match condition.as_deref() {
-            None | Some(ALWAYS_FALSE) => Vec::new(),
-            Some(ALWAYS_TRUE) => vec![format!("result_panel({panel})")],
-            Some(condition) => condition
+        .flat_map(|(panel, condition)| match condition.as_str() {
+            ALWAYS_FALSE => Vec::new(),
+            ALWAYS_TRUE => vec![format!("result_panel({panel})")],
+            condition => condition
                 .split(" or ")
                 .map(|branch| format!("result_panel({panel}) and {branch}"))
                 .collect(),
         })
         .collect::<Vec<_>>();
     Ok((!branches.is_empty()).then(|| branches.join(" or ")))
+}
+
+// WMII often computes the score or player name *before* checking the panel.
+// Verify the inactive branch over the same inputs as the specialized matcher.
+// An arbitrary unrecognized draw must never be interpreted as a disabled tab.
+fn inactive_result_branch(
+    function: &Function,
+    probe: &Arc<Mutex<MainStateProbe>>,
+    id: Option<&str>,
+) -> bool {
+    if id == Some("irYouFrame") {
+        let Some(refs) = collect_text_refs(function, probe) else { return false };
+        let Some(&user) = refs.iter().find(|&&id| (120..=129).contains(&id)) else { return false };
+        return ["", "same", "other"].iter().all(|&name| {
+            call_draw_with_text_values(
+                function,
+                probe,
+                BTreeMap::from([(user, name.into()), (1021, "same".into())]),
+            ) == Some(false)
+        });
+    }
+    let Some(refs) = collect_number_refs(function, probe) else { return false };
+    let off = |a, b| {
+        call_draw_with_numbers(function, probe, BTreeMap::from([(refs[0], a), (refs[1], b)]))
+            == Some(false)
+    };
+    match refs.as_slice() {
+        [374, 375] => {
+            [-12, -1, 0, 1, 12].iter().all(|&a| [-34, -1, 0, 1, 34].iter().all(|&b| off(a, b)))
+        }
+        [74, score]
+            if id.and_then(|id| ir_ranking_slot_from_id(id, "ir_scoreGraph"))
+                == score.checked_sub(379)
+                && (380..=389).contains(score) =>
+        {
+            [9, 10, 37].iter().all(|&n| (0..=2 * n).all(|s| off(n, s)))
+        }
+        [71, 74] if result_score_draw_object(id) => {
+            [9, 10, 37].iter().all(|&n| (0..=2 * n).all(|s| off(s, n)))
+        }
+        _ => false,
+    }
 }
 
 pub(in crate::lua) fn restore_result_panel_probe_state(

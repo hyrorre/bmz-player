@@ -2,6 +2,8 @@
 //! `SkinLuaAccessor.loadEvent`, `CustomEvent`, `MainState.executeEvent`).
 
 use super::*;
+#[path = "lua_inference.rs"]
+mod inference;
 use bmz_skin_document::{
     SkinAudioActionDef, SkinAudioActionKind, SkinLuaEffect, SkinVolumeChannel, lua_act_callback_id,
 };

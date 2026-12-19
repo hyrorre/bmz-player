@@ -68,7 +68,11 @@ pub(in crate::lua) fn infer_os_clock_after_draw_condition(
         saw_false = true;
     }
     let first_true_ms = first_true_ms?;
-    (saw_clock && saw_false).then(|| format!("timer(0) >= {first_true_ms}"))
+    if !saw_clock || !saw_false {
+        return None;
+    }
+    verify_clock_threshold(function, main_state_probe, first_true_ms, &[])?;
+    Some(format!("timer(0) >= {first_true_ms}"))
 }
 
 pub(in crate::lua) fn infer_os_clock_after_option_draw_condition(
@@ -125,6 +129,7 @@ pub(in crate::lua) fn infer_os_clock_after_option_draw_condition(
             continue;
         }
         if value && !option_ids.is_empty() {
+            verify_clock_threshold(function, main_state_probe, first_option_ms, &option_ids)?;
             let mut condition = format!("timer(0) >= {first_option_ms}");
             for option_id in option_ids {
                 condition.push_str(&format!(" and option({option_id})"));
@@ -162,4 +167,37 @@ pub(in crate::lua) fn call_draw_with_os_clock_options(
         (calls, value)
     };
     Some((calls, value))
+}
+
+// The coarse search proposes a boundary. Check the preceding millisecond,
+// later frames and each disabled option before replacing Lua by a timer.
+fn verify_clock_threshold(
+    function: &Function,
+    main_state_probe: &Arc<Mutex<MainStateProbe>>,
+    threshold: i32,
+    options: &[i32],
+) -> Option<()> {
+    for elapsed in
+        [0, threshold - 1, threshold, threshold + 1, threshold + 250, threshold + 1000, 60_000]
+    {
+        for disabled in (0..options.len()).map(Some).chain([None]) {
+            let values = options
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, Some(i) != disabled))
+                .collect::<Vec<_>>();
+            main_state_probe.lock().ok()?.begin_os_clock_options_recording(
+                f64::from(elapsed) / 1000.0,
+                &values,
+                false,
+            );
+            let result = function.call::<Value>(()).ok();
+            main_state_probe.lock().ok()?.finish_clock_sample()?;
+            if !matches!(result, Some(Value::Boolean(v)) if v == (elapsed >= threshold && disabled.is_none()))
+            {
+                return None;
+            }
+        }
+    }
+    Some(())
 }

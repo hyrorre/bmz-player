@@ -5,13 +5,11 @@ pub(in crate::lua) fn infer_slider_value_expr(
     object_id: Option<&str>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
-    match object_id {
-        Some("adjustedcover") | Some("adjusted-cover") | Some("adjusted_cover") => {
-            Some(SKIN_EXPR_ADJUSTED_COVER.to_string())
-        }
-        _ => infer_hsfix_dependent_float(function, main_state_probe)
-            .map(|_| SKIN_EXPR_ADJUSTED_COVER.to_string()),
+    if !matches!(object_id, Some("adjustedcover" | "adjusted-cover" | "adjusted_cover")) {
+        return None;
     }
+    let options = collect_option_calls(function, main_state_probe)?;
+    options.contains(&273).then(|| SKIN_EXPR_ADJUSTED_COVER.to_string())
 }
 
 pub(in crate::lua) fn infer_bmz_builtin_value_expr(
@@ -50,39 +48,7 @@ pub(in crate::lua) fn infer_bmz_builtin_value_expr(
                 .to_string(),
             )
         }
-        _ => {
-            let refs = collect_number_refs(function, main_state_probe)?;
-            if refs.iter().any(|ref_id| matches!(ref_id, 160 | 90 | 91 | 314 | 14)) {
-                infer_hsfix_dependent_float(function, main_state_probe).map(|_| {
-                    if object_id.is_some_and(|id| id.contains("adot") || id.contains("dot")) {
-                        SKIN_EXPR_ADJUSTED_RATE_ADOT.to_string()
-                    } else {
-                        SKIN_EXPR_ADJUSTED_RATE.to_string()
-                    }
-                })
-            } else if collect_option_calls(function, main_state_probe)
-                .is_some_and(|options| options.iter().any(|option| (180..=183).contains(option)))
-            {
-                Some(SKIN_EXPR_FS_THRESHOLD.to_string())
-            } else {
-                None
-            }
-        }
-    }
-}
-
-pub(in crate::lua) fn infer_hsfix_dependent_float(
-    function: &Function,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> Option<f64> {
-    let number_refs = collect_number_refs(function, main_state_probe)?;
-    let float_refs = collect_float_number_refs(function, main_state_probe)?;
-    if number_refs.iter().any(|ref_id| matches!(ref_id, 160 | 90 | 91))
-        || float_refs.iter().any(|ref_id| matches!(ref_id, 14 | 314))
-    {
-        Some(0.0)
-    } else {
-        None
+        _ => None,
     }
 }
 
@@ -101,52 +67,6 @@ pub(in crate::lua) fn collect_option_calls(
         calls
     };
     (!calls.is_empty()).then_some(calls)
-}
-
-/// optionの真偽で戻り値が変わる数値functionか。推論用VMのoptionは常にfalseのため、
-/// 単一経路の推論ではoption ON時の分岐（例: BMZ Floating中だけ`number(1902)`を返す）を失う。
-pub(in crate::lua) fn value_depends_on_option(
-    function: &Function,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> bool {
-    let Some(mut options) = collect_option_calls(function, main_state_probe) else {
-        return false;
-    };
-    options.sort_unstable();
-    options.dedup();
-    if options.len() > 12 {
-        return false;
-    }
-    let base_refs = collect_number_refs(function, main_state_probe).unwrap_or_default();
-    options.iter().any(|&option_id| {
-        let mut refs = base_refs.clone();
-        refs.extend(
-            collect_number_refs_with_option(function, main_state_probe, option_id)
-                .unwrap_or_default(),
-        );
-        // 0では `0.6*number(a)` と `number(b)` が一致するため、refごとに異なる値で比べる。
-        let values = refs
-            .into_iter()
-            .map(|ref_id| (ref_id, ref_id.rem_euclid(97) + 3))
-            .collect::<BTreeMap<_, _>>();
-        let off = call_number_float_with_values_and_options(
-            function,
-            main_state_probe,
-            values.clone(),
-            BTreeMap::new(),
-        );
-        let on = call_number_float_with_values_and_options(
-            function,
-            main_state_probe,
-            values,
-            BTreeMap::from([(option_id, true)]),
-        );
-        match (off, on) {
-            (Some(off), Some(on)) => !approx_float_eq(off, on),
-            (None, None) => false,
-            _ => true,
-        }
-    })
 }
 
 pub(in crate::lua) fn infer_value_float_expr(
@@ -207,11 +127,10 @@ pub(in crate::lua) fn infer_remain_rate_scaled(
         let total = values.get(&106).copied().unwrap_or(0) as f64;
         if total.abs() < f64::EPSILON { 0.0 } else { remain / total * scale }
     };
-    for test_values in [
-        probe_values.clone(),
-        BTreeMap::from([(106, 20), (110, 5)]),
-        BTreeMap::from([(106, 30), (110, 10), (111, 5)]),
-    ] {
+    for (total, id) in (110..=114).map(|id| (10, id)).chain([(23, 110), (111, 114)]) {
+        let mut test_values = probe_values.clone();
+        test_values.insert(106, total);
+        test_values.insert(id, 3);
         let actual =
             call_number_float_with_values(function, main_state_probe, test_values.clone())?;
         if !approx_float_eq(actual, expected(&test_values)) {
@@ -230,17 +149,20 @@ pub(in crate::lua) fn infer_number_scalar_multiply(
         return None;
     }
     let ref_id = refs[0];
-    let baseline = call_number_float_with_values(function, main_state_probe, BTreeMap::new())?;
-    let at_one =
+    let coefficient =
         call_number_float_with_values(function, main_state_probe, BTreeMap::from([(ref_id, 1)]))?;
-    let coefficient = at_one - baseline;
     if coefficient.abs() < f64::EPSILON {
         return None;
     }
-    let at_three =
-        call_number_float_with_values(function, main_state_probe, BTreeMap::from([(ref_id, 3)]))?;
-    if !approx_float_eq(at_three - baseline, coefficient * 3.0) {
-        return None;
+    for sample in [0, -1, 3, 37, 1000] {
+        let actual = call_number_float_with_values(
+            function,
+            main_state_probe,
+            BTreeMap::from([(ref_id, sample)]),
+        )?;
+        if !approx_float_eq(actual, coefficient * f64::from(sample)) {
+            return None;
+        }
     }
     Some(format!("{coefficient}*number({ref_id})"))
 }
@@ -249,14 +171,16 @@ pub(in crate::lua) fn infer_option_weighted_number_sum(
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<String> {
-    let options = collect_option_calls(function, main_state_probe)?;
-    if options.is_empty() || options.len() > 12 {
+    let mut options = collect_option_calls(function, main_state_probe)?;
+    options.sort_unstable();
+    options.dedup();
+    // Bound the truth table. Unknown nested options also fail finish_sample.
+    if options.is_empty() || options.len() > 6 {
         return None;
     }
-
-    let mut refs = Vec::new();
-    for option_id in &options {
-        refs.extend(collect_number_refs_with_option(function, main_state_probe, *option_id)?);
+    let mut refs = collect_number_refs(function, main_state_probe)?;
+    for &option in &options {
+        refs.extend(collect_number_refs_with_option(function, main_state_probe, option)?);
     }
     refs.sort_unstable();
     refs.dedup();
@@ -265,27 +189,18 @@ pub(in crate::lua) fn infer_option_weighted_number_sum(
     }
 
     let mut terms = Vec::new();
-    for option_id in &options {
-        let option_values = BTreeMap::from([(*option_id, true)]);
-        let zero_values = refs.iter().copied().map(|ref_id| (ref_id, 0)).collect();
-        let baseline = call_number_float_with_values_and_options(
-            function,
-            main_state_probe,
-            zero_values,
-            option_values.clone(),
-        )?;
-        for ref_id in &refs {
-            let mut values = refs.iter().copied().map(|id| (id, 0)).collect::<BTreeMap<_, _>>();
-            values.insert(*ref_id, 1);
-            let at_one = call_number_float_with_values_and_options(
+    for &option in &options {
+        let enabled = options.iter().map(|&id| (id, id == option)).collect::<BTreeMap<_, _>>();
+        for &id in &refs {
+            let values = refs.iter().map(|&r| (r, i32::from(id == r))).collect();
+            let factor = call_number_float_with_values_and_options(
                 function,
                 main_state_probe,
                 values,
-                option_values.clone(),
-            )?;
-            let coefficient = at_one - baseline;
-            if coefficient.abs() > f64::EPSILON {
-                terms.push(format!("{coefficient}*option({option_id})*number({ref_id})"));
+                enabled.clone(),
+            )??;
+            if factor.abs() > f64::EPSILON {
+                terms.push((factor, option, id));
             }
         }
     }
@@ -293,74 +208,50 @@ pub(in crate::lua) fn infer_option_weighted_number_sum(
         return None;
     }
 
-    for option_id in &options {
-        let option_values = BTreeMap::from([(*option_id, true)]);
-        for sample in [1, 3, 7] {
-            let values = refs.iter().copied().map(|ref_id| (ref_id, sample)).collect();
+    // Judge rank options are mutually exclusive. Some legacy graphs leave
+    // the multiplier unset without a rank. Their no-rank width is zero.
+    let ranks = options.iter().all(|id| (180..=183).contains(id));
+    for mask in 0..(1usize << options.len()) {
+        if ranks && mask.count_ones() > 1 {
+            continue;
+        }
+        let enabled = options
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, mask & (1 << i) != 0))
+            .collect::<BTreeMap<_, _>>();
+        for sample in [0, 3, 37] {
+            let values = refs
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| (r, sample * (i as i32 + 1)))
+                .collect::<BTreeMap<_, _>>();
+            let expected = terms
+                .iter()
+                .filter(|(_, op, _)| enabled[op])
+                .map(|(factor, _, id)| factor * f64::from(values[id]))
+                .sum();
             let actual = call_number_float_with_values_and_options(
                 function,
                 main_state_probe,
                 values,
-                option_values.clone(),
+                enabled.clone(),
             )?;
-            let expected = evaluate_option_weighted_number_terms(
-                &terms,
-                *option_id,
-                &refs.iter().copied().map(|ref_id| (ref_id, sample)).collect(),
-            )?;
-            if !approx_float_eq(actual, expected) {
+            if ranks && mask == 0 && actual.is_none() {
+                continue;
+            }
+            if !approx_float_eq(actual?, expected) {
                 return None;
             }
         }
     }
-
-    Some(terms.join("+"))
-}
-
-/// `infer_option_weighted_number_sum` は1つのoptionだけがONの状態で係数を求める。
-/// 全option OFFでは式が0になるため、実際の戻り値も0の場合だけ採用する。
-pub(in crate::lua) fn infer_option_weighted_number_sum_with_all_off(
-    function: &Function,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> Option<String> {
-    let expr = infer_option_weighted_number_sum(function, main_state_probe)?;
-    let refs = collect_number_refs(function, main_state_probe)?;
-    for sample in [1, 3, 7] {
-        let values = refs.iter().copied().map(|ref_id| (ref_id, sample)).collect();
-        let actual = call_number_float_with_values_and_options(
-            function,
-            main_state_probe,
-            values,
-            BTreeMap::new(),
-        )?;
-        if !approx_float_eq(actual, 0.0) {
-            return None;
-        }
-    }
-    Some(expr)
-}
-
-pub(in crate::lua) fn evaluate_option_weighted_number_terms(
-    terms: &[String],
-    active_option: i32,
-    values: &BTreeMap<i32, i32>,
-) -> Option<f64> {
-    let mut total = 0.0;
-    for term in terms {
-        let mut factors = term.split('*');
-        let coefficient = factors.next()?.parse::<f64>().ok()?;
-        let option = factors.next()?.trim();
-        let number = factors.next()?.trim();
-        if factors.next().is_some() {
-            return None;
-        }
-        let option_id = option.strip_prefix("option(")?.strip_suffix(')')?.parse::<i32>().ok()?;
-        let ref_id = number.strip_prefix("number(")?.strip_suffix(')')?.parse::<i32>().ok()?;
-        if option_id == active_option {
-            total += coefficient * f64::from(values.get(&ref_id).copied().unwrap_or(0));
-        }
-    }
-    Some(total)
+    Some(
+        terms
+            .into_iter()
+            .map(|(factor, op, id)| format!("{factor}*option({op})*number({id})"))
+            .collect::<Vec<_>>()
+            .join("+"),
+    )
 }
 
 pub(in crate::lua) fn infer_weighted_number_ratio_scaled(
@@ -414,24 +305,17 @@ pub(in crate::lua) fn infer_weighted_number_ratio_scaled_with_denominator(
         return None;
     }
 
-    let test_cases = [
-        refs.iter().copied().map(|ref_id| (ref_id, 0)).collect::<BTreeMap<_, _>>(),
-        terms
-            .iter()
-            .map(|(ref_id, _)| (*ref_id, 1))
-            .chain(std::iter::once((denominator_ref, PROBE_DENOMINATOR)))
-            .collect::<BTreeMap<_, _>>(),
-        terms
-            .iter()
-            .map(|(ref_id, _)| (*ref_id, 3))
-            .chain(std::iter::once((denominator_ref, PROBE_DENOMINATOR)))
-            .collect::<BTreeMap<_, _>>(),
-        terms
-            .iter()
-            .map(|(ref_id, _)| (*ref_id, 1))
-            .chain(std::iter::once((denominator_ref, 74)))
-            .collect::<BTreeMap<_, _>>(),
-    ];
+    let mut test_cases = vec![refs.iter().map(|&id| (id, 0)).collect::<BTreeMap<_, _>>()];
+    for (den, sample) in [(1000, 1), (1000, 3), (74, 1), (97, 37)] {
+        test_cases.push(
+            refs.iter().map(|&id| (id, if id == denominator_ref { den } else { sample })).collect(),
+        );
+    }
+    for &id in refs {
+        let mut values = base_values.clone();
+        values.insert(id, 37);
+        test_cases.push(values);
+    }
     for values in test_cases {
         let expected = weighted_ratio_floor(&terms, denominator_ref, &values) as f64;
         let actual = match call_number_float_with_values(function, main_state_probe, values) {
@@ -503,10 +387,7 @@ pub(in crate::lua) fn infer_fast_slow_ratio_graph_type(
 }
 
 pub(in crate::lua) fn approx_float_eq(actual: f64, expected: f64) -> bool {
-    if expected.abs() < f64::EPSILON && (!actual.is_finite() || actual.abs() < f64::EPSILON) {
-        return true;
-    }
-    (actual - expected).abs() <= 0.02
+    actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= 1e-8
 }
 
 pub(in crate::lua) fn verify_fast_slow_ratio(
@@ -535,12 +416,16 @@ pub(in crate::lua) fn verify_fast_slow_ratio(
     for ref_id in numerator_refs.keys() {
         complement_only.insert(*ref_id, 0);
     }
+    let mixed =
+        refs.iter().map(|&id| (id, if numerator_refs.contains_key(&id) { 3 } else { 1 })).collect();
+    let ratio_mixed = ratio(&mixed);
     let ratio_all_one = ratio(&all_one);
     let ratio_numerator_only = ratio(&numerator_only);
     let ratio_complement_only = ratio(&complement_only);
     for (values, expected) in [
         (all_zero, 0.0),
         (all_one, ratio_all_one),
+        (mixed, ratio_mixed),
         (numerator_only, ratio_numerator_only),
         (complement_only, ratio_complement_only),
     ] {
@@ -605,6 +490,7 @@ pub(in crate::lua) fn infer_division_of_number_sums(
     }
     let test_cases = [
         zero_values,
+        refs.iter().map(|&id| (id, if numerator_refs.contains(&id) { 3 } else { 1 })).collect(),
         refs.iter().copied().map(|id| (id, 1)).collect(),
         refs.iter().copied().map(|id| (id, 3)).collect(),
         numerator_only,

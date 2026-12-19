@@ -26,6 +26,20 @@ fn chart_hashes_support_numeric_and_named_text_properties_without_changing_optio
 }
 
 #[test]
+fn inferred_slider_expressions_use_the_same_float_values_as_graphs() {
+    let doc: SkinDocument = serde_json::from_value(json!({
+        "slider": [{"value_expr":"0.4"}, {"value_expr":"0.01*number(71)"}]
+    }))
+    .unwrap();
+    for (score, progress) in [(0, 0.0), (40, 0.4), (125, 1.0)] {
+        let state = SkinDrawState { ex_score: score, ..Default::default() };
+        assert_eq!(skin_slider_progress(&doc.slider[0], &state), Some(0.4));
+        let actual = skin_slider_progress(&doc.slider[1], &state).unwrap();
+        assert!((actual - progress).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn typed_integer_string_and_rate_names_follow_existing_id_evaluators() {
     let document: SkinDocument = serde_json::from_value(json!({
         "value": [{"value":"score"}, {"value":71}, {"value":"number(71) + 1"}, {"value":"unknown"}],

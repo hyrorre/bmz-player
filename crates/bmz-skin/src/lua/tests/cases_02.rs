@@ -403,7 +403,7 @@ fn infers_keybeam_keyoff_timer_function() {
             .eval::<Function>()
             .unwrap();
 
-    assert_eq!(infer_timer_function_ref(&function, &probe), Some(121));
+    assert_eq!(infer_timer_function_ref(&lua, &function, &probe), Some(121));
 }
 
 #[test]

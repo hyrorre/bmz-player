@@ -321,6 +321,8 @@ pub(super) fn create_main_state_stub(
                 .gauge_type())
         })?,
     )?;
+    lua.set_named_registry_value("bmz_text", table.raw_get::<Function>("text")?)?;
+    lua.set_named_registry_value("bmz_gauge_type", table.raw_get::<Function>("gauge_type")?)?;
     let probe_for_volume_sys = probe.clone();
     table.set(
         "volume_sys",
