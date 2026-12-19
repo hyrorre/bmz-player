@@ -82,6 +82,28 @@ pub enum SRandomScheme {
     /// LR2: no interval threshold; only simultaneous notes and held long notes
     /// keep a lane busy.
     NoThresholdV1,
+    /// OpenLR2's own placement (the S-RANDOM loop of `ParseBmsFile`), run by the chart loader
+    /// from the replay's LR2 seed. The side is not arranged by BMZ: this value only records
+    /// where its lanes came from, so a replay or a retry can ask for the same placement.
+    OpenLr2V1,
+}
+
+/// Whether a play takes OpenLR2's own S-RANDOM placement under the LR2 rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lr2PlacementMode {
+    /// A fresh play: every S-RANDOM side that can be placed as OpenLR2 does is, whatever the
+    /// profile's S-RANDOM correction says. A side that cannot be keeps the correction's scheme.
+    Auto,
+    /// Only the sides whose recorded scheme is [`SRandomScheme::OpenLr2V1`] are placed;
+    /// the others keep the scheme they were recorded with. The default, so that nothing
+    /// that is not a fresh play changes.
+    #[default]
+    Recorded,
+    /// The arrangement was copied from another play (a battle target): a recorded
+    /// [`SRandomScheme::OpenLr2V1`] asks for the placement as in `Recorded`, but a play that
+    /// cannot take it (a mirrored copy, another rule, a chart OpenLR2 cannot place) falls back
+    /// to BMZ's own S-RANDOM with a warning instead of failing to start.
+    Copied,
 }
 
 #[derive(Debug)]
@@ -99,12 +121,14 @@ impl SRandomScheme {
     pub const LEGACY_40MS_V1: &'static str = "legacy_40ms_v1";
     pub const LM_120HZ_V1: &'static str = "lm_120hz_v1";
     pub const NO_THRESHOLD_V1: &'static str = "no_threshold_v1";
+    pub const OPENLR2_V1: &'static str = "openlr2_v1";
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Legacy40MsV1 => Self::LEGACY_40MS_V1,
             Self::Lm120HzV1 => Self::LM_120HZ_V1,
             Self::NoThresholdV1 => Self::NO_THRESHOLD_V1,
+            Self::OpenLr2V1 => Self::OPENLR2_V1,
         }
     }
 
@@ -122,6 +146,7 @@ impl SRandomScheme {
             Self::LEGACY_40MS_V1 => Ok(Self::Legacy40MsV1),
             Self::LM_120HZ_V1 => Ok(Self::Lm120HzV1),
             Self::NO_THRESHOLD_V1 => Ok(Self::NoThresholdV1),
+            Self::OPENLR2_V1 => Ok(Self::OpenLr2V1),
             _ => bail!(UnsupportedSRandomScheme(value.to_owned())),
         }
     }
@@ -207,6 +232,9 @@ pub struct PlaySessionOptions {
     pub lr2_seed: Option<u32>,
     /// Reflect the copied layout after resolving the LR2 branch and lane sequence.
     pub mirror_lr2_arrangement: bool,
+    /// Whether this play takes OpenLR2's S-RANDOM placement by itself (a fresh play) or only
+    /// where the recorded scheme asks for it.
+    pub lr2_placement: Lr2PlacementMode,
     /// Recorded `#RANDOM` decisions, in source order, for exact replay.
     pub bms_random_choices: Option<Vec<i32>>,
     /// Recorded `#SWITCH` decisions, in source order, for exact replay.
@@ -504,6 +532,7 @@ impl Default for PlaySessionOptions {
             bms_random_seed: None,
             lr2_seed: None,
             mirror_lr2_arrangement: false,
+            lr2_placement: Lr2PlacementMode::Recorded,
             bms_random_choices: None,
             bms_switch_choices: None,
             arrange_pattern: None,

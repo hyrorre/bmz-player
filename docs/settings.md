@@ -359,6 +359,8 @@ ONにすると、AUTO SCRATCHやBATTLE ASで自動演奏するスクラッチレ
 「BMZ メニュー → プレイ」の「S-RANDOM 補正」、または「選曲画面の 設定 → PLAY」の`S-RANDOM CORRECTION`で、S-RANDOM / S-RANDOM-EXが同じレーンへの連続を避ける方法を選べます。どちらもSESSION MODEとKEY CONVERSIONの間にあります。
 プロファイルごとに`play.s_random_correction`へ保存し、既定はLM 120HZです。
 
+LR2ルールでは、S-RANDOM / S-RANDOM-EXをOpenLR2と同じ配置にするため、この設定を使いません。バトル、KEY CONVERSIONなどでOpenLR2の配置にできないときだけ、この設定で配置します。
+
 | 選択肢 | 動作 |
 | --- | --- |
 | OFF (LR2) | 間隔を見ません。同時刻のノーツと押している最中のLNだけを避けるため、どれだけ狭い間隔でも縦連になりえます |

@@ -178,7 +178,9 @@ impl NoteArrangeGroup {
 
         let s_random_threshold = match s_random_scheme {
             // beatoraja S_RANDOM_NO_THRESHOLD / LR2: any later note may repeat.
-            SRandomScheme::NoThresholdV1 => TimeUs(0),
+            // `OpenLr2V1` sides are placed by the chart loader and never reach this arrangement;
+            // the closest one is the fallback should a caller pass such a side.
+            SRandomScheme::NoThresholdV1 | SRandomScheme::OpenLr2V1 => TimeUs(0),
             SRandomScheme::Legacy40MsV1 | SRandomScheme::Lm120HzV1 => TimeUs(40_000),
         };
         let threshold = match arrange {

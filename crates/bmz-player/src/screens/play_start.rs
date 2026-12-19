@@ -297,6 +297,9 @@ pub struct PlayStartOptions {
     /// LR2 branch seed from a battle target or previously played arrangement.
     pub lr2_seed: Option<u32>,
     pub mirror_lr2_arrangement: bool,
+    /// Fresh plays take OpenLR2's S-RANDOM placement under the LR2 rule; everything else only
+    /// reproduces what was recorded.
+    pub lr2_placement: crate::screens::play_session::Lr2PlacementMode,
     pub bms_random_choices: Option<Vec<i32>>,
     pub bms_switch_choices: Option<Vec<u64>>,
     pub arrange_pattern: Option<Vec<u8>>,
@@ -478,6 +481,7 @@ pub fn play_session_options_from_start(
         bms_random_seed: start_options.bms_random_seed,
         lr2_seed: start_options.lr2_seed,
         mirror_lr2_arrangement: start_options.mirror_lr2_arrangement,
+        lr2_placement: start_options.lr2_placement,
         bms_random_choices: start_options.bms_random_choices,
         bms_switch_choices: start_options.bms_switch_choices,
         arrange_pattern: start_options.arrange_pattern,

@@ -110,6 +110,8 @@ def main() -> int:
     parser.add_argument("--runner", required=True, help="legacy_compare example executable")
     parser.add_argument("--openlr2", default=os.environ.get("OPENLR2_DIR"), required="OPENLR2_DIR" not in os.environ)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--hang-timeout", type=float, default=120.0,
+                        help="seconds after which the oracle counts as never finishing (an S-RANDOM it cannot place)")
     parser.add_argument("--tolerance", type=float, default=1e-3, help="gauge value tolerance (BMZ uses f32)")
     args = parser.parse_args()
     modes = keymodes(Path(args.openlr2))
@@ -134,13 +136,25 @@ def main() -> int:
     for r, runner_line in zip(plays, runner_results):
         replay = Path(r["replay_path"]).read_bytes()
         keymode = modes.get(r["md5"].lower())
-        proc = subprocess.run([str(oracle)], input=oracle_input(r["chart_path"], replay, keymode).encode("utf-8"),
-                              capture_output=True, cwd=oracle.parent, timeout=600)
-        oracle_lines = proc.stdout.decode("utf-8", "replace").splitlines()
-        (out_dir / f"{r['profile']}-{r['md5']}.oracle.csv").write_text("\n".join(oracle_lines), encoding="utf-8")
         runner_result = json.loads(runner_line)
         row = {"md5": r["md5"], "title": r.get("title"), "keymode": keymode, "notes": r.get("chart_notes")}
-        if runner_result.get("status") == "unsupported_or_error" or not r["bmz_path"].is_file():
+        try:
+            proc = subprocess.run([str(oracle)], input=oracle_input(r["chart_path"], replay, keymode).encode("utf-8"),
+                                  capture_output=True, cwd=oracle.parent, timeout=args.hang_timeout)
+        except subprocess.TimeoutExpired:
+            # OpenLR2 never finishes its S-RANDOM placement of this chart; BMZ must have known.
+            hung_ok = runner_result.get("status") == "would_not_terminate"
+            row.update(status="wont_terminate" if hung_ok else "differs",
+                       reason=f"the oracle gives no result in {args.hang_timeout} s; "
+                              f"BMZ says {runner_result.get('status')}")
+            rows.append(row)
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+            continue
+        oracle_lines = proc.stdout.decode("utf-8", "replace").splitlines()
+        (out_dir / f"{r['profile']}-{r['md5']}.oracle.csv").write_text("\n".join(oracle_lines), encoding="utf-8")
+        if runner_result.get("status") == "would_not_terminate":
+            row.update(status="differs", reason="BMZ says would_not_terminate but the oracle finished")
+        elif runner_result.get("status") == "unsupported_or_error" or not r["bmz_path"].is_file():
             row.update(status="unsupported", reason=runner_result.get("reason"))
         else:
             o, b = parse(oracle_lines), parse(r["bmz_path"].read_text(encoding="utf-8").splitlines())
@@ -154,6 +168,7 @@ def main() -> int:
         "plays": len(rows),
         "equal": sum(r["status"] == "equal" for r in rows),
         "differs": sum(r["status"] == "differs" for r in rows),
+        "wont_terminate": sum(r["status"] == "wont_terminate" for r in rows),
         "unsupported": sum(r["status"] == "unsupported" for r in rows),
         "judgements_equal": sum(r.get("judgements", 0) is None for r in rows),
         "mines_equal": sum(r.get("mines", 0) is None for r in rows),
