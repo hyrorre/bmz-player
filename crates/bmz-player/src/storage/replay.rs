@@ -25,7 +25,8 @@ pub const REPLAY_FILE_VERSION: u32 = 8;
 /// scoring position at each branch evaluation.
 /// Revision 5 extends DX POP early-release windows and the re-press margin.
 /// Revision 6 treats BMSON judge_rank 0..=4 as BMS rank indices.
-pub const REPLAY_JUDGE_REVISION: u32 = 6;
+/// Revision 7 resolves rank commands in active source order and honors BMSON defaults.
+pub const REPLAY_JUDGE_REVISION: u32 = 7;
 pub const SEED_SCHEME_BEATORAJA_24BIT_V1: &str = "beatoraja_24bit_v1";
 pub const SEED_SCHEME_LEGACY_SHARED_V3: &str = "legacy_shared_v3";
 pub const S_RANDOM_SCHEME_LEGACY_40MS_V1: &str = SRandomScheme::LEGACY_40MS_V1;
@@ -130,6 +131,7 @@ impl ReplayFile {
             judge_algorithm: self.judge_algorithm,
             // Imported beatoraja replays already used rank indices, including revision 0.
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
+            legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,

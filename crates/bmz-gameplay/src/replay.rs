@@ -102,6 +102,8 @@ pub struct ReplayPlayer {
     pub dx_pop_judge_revision: DxPopJudgeRevision,
     /// Older BMZ recordings interpreted BMSON rank indices as percentages.
     pub legacy_bmson_rank: bool,
+    /// BMZ before revision 7 used unfiltered DEFEXRANK headers.
+    pub legacy_rank_headers: bool,
     /// The source recorded input relative to the chart before the start-note margin.
     pub input_excludes_start_margin: bool,
     pub next_index: usize,

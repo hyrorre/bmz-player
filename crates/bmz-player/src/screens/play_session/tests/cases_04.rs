@@ -440,6 +440,53 @@ fn build_freq_replay_keeps_recorded_windows_after_viewing_speed_changes() {
 }
 
 #[test]
+fn nonpositive_defexrank_results_are_revalidated_for_beatoraja_play() {
+    use bmz_chart::model::{JudgeRankKind, JudgeRankSpec};
+    let mut source = chart();
+    source.metadata.judge_rank_spec =
+        Some(JudgeRankSpec { kind: JudgeRankKind::DefExRank, value: 1 });
+    let rule = RuleMode::Beatoraja;
+    assert_eq!(
+        bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_rule_mode(
+            source.metadata.judge_rank_spec,
+            rule,
+        ),
+        0
+    );
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
+    // Java int multiplication can overflow before division.
+    source.metadata.judge_rank_spec.as_mut().unwrap().value = 30_000_000;
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
+}
+
+#[test]
+fn old_replays_keep_the_pre_revision_seven_header_precedence() {
+    use bmz_chart::model::{JudgeRankKind, JudgeRankSpec};
+    let mut source = chart();
+    source.metadata.judge_rank_spec =
+        Some(JudgeRankSpec { kind: JudgeRankKind::BmsRank, value: 3 });
+    source.metadata.legacy_judge_rank_spec =
+        Some(JudgeRankSpec { kind: JudgeRankKind::DefExRank, value: 110 });
+    let mut file = crate::storage::replay::ReplayFile::new(
+        [0; 32],
+        1,
+        None,
+        ArrangeOption::Normal,
+        None,
+        None,
+        vec![],
+    );
+    let percent = |replay| {
+        judge_percent_for_play(&source, Some(&replay), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja)
+    };
+    assert_eq!(percent(file.player()), 100);
+    file.judge_revision = 6;
+    assert_eq!(percent(file.player()), 82);
+    file.input_excludes_start_margin = true;
+    assert_eq!(percent(file.player()), 100);
+}
+
+#[test]
 fn bmson_rank_indices_follow_rule_and_replay_origin() {
     use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec};
