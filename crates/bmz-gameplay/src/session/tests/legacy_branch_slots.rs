@@ -387,7 +387,15 @@ fn closing_player() -> crate::replay::ReplayPlayer {
 /// 1000.2 ms), with `player` as the opponent, advanced through `updates`: the opponent's judgement
 /// counts.
 fn closing_host_opponent(player: &crate::replay::ReplayPlayer, updates: &[i64]) -> [u32; 6] {
-    let chart = closing_chart();
+    closing_host_opponent_on(closing_chart(), player, updates).0
+}
+
+/// `closing_host_opponent` on `chart`, with the opponent's EX score too.
+fn closing_host_opponent_on(
+    chart: PlayableChart,
+    player: &crate::replay::ReplayPlayer,
+    updates: &[i64],
+) -> ([u32; 6], u32) {
     let total = chart.total_notes;
     let mut host = legacy_battle_host_with(
         chart,
@@ -409,7 +417,8 @@ fn closing_host_opponent(player: &crate::replay::ReplayPlayer, updates: &[i64]) 
     }
     assert_eq!(host.state, PlayState::Failed, "{updates:?}");
     assert_eq!(host.scoring_closed_at, Some(TimeUs(1_000_000)), "{updates:?}");
-    judge_counts_of(&host.opponent.independent.as_ref().expect("opponent").score)
+    let score = &host.opponent.independent.as_ref().expect("opponent").score;
+    (judge_counts_of(score), score.ex_score())
 }
 
 /// An opponent replay without a position that is scored through a closing at the evaluation's
@@ -537,5 +546,121 @@ fn issue_312_edges_at_and_after_the_evaluation_are_judged_once_without_any_recor
         assert_eq!(counts, [1, 0, 0, 0, 0, 0], "press {press}");
         assert_eq!(ex, 2, "press {press}");
         assert!(gauge > 50.0, "press {press}: {gauge}");
+    }
+}
+
+/// The closing chart with a KEY2 note at 1000 ms in both branches, which the KEY2 press at
+/// 1000.2 ms (before the evaluation, in its millisecond) judges. The KEY1 press at 1000.7 ms
+/// (after it) judges the note of branch A at 1001 ms.
+fn pressed_chart() -> PlayableChart {
+    let branch = bms_line_n(0, "11", 2_000, &[1_001]);
+    let body = format!(
+        "{}\n{}\n#CONDITIONAL 0.50025\n#WHEN AUTO==0\n{branch}\n#DEFAULT\n#ENDCONDITIONAL",
+        bms_line_n(0, "12", 2_000, &[1_000]),
+        bms_line_n(0, "19", 2_000, &[1_150])
+    );
+    imported_k7(&body)
+}
+
+/// The recording of KEY2 at 1000.2 ms and KEY1 at 1000.7 ms on `pressed_chart`, as the opponent's
+/// replay with or without the evaluation's position (the repoll boundaries stay).
+fn pressed_player(with_position: bool) -> crate::replay::ReplayPlayer {
+    let input = vec![
+        press_on(Lane::Key2, InputKind::Press, 1_000_200),
+        press_on(Lane::Key2, InputKind::Release, 1_000_400),
+        press_on(Lane::Key1, InputKind::Press, 1_000_700),
+        press_on(Lane::Key1, InputKind::Release, 1_000_900),
+    ];
+    let mut played = super::legacy_progression::play(pressed_chart(), input);
+    super::legacy::advance_at(&mut played, &mut TestAudio::default(), 1_100_000);
+    assert_eq!(judge_counts(&played), [2, 0, 0, 0, 0, 0]);
+    let mut evaluations = played.conditional.evaluations.clone();
+    for evaluation in &mut evaluations {
+        if !with_position {
+            evaluation.score_position = None;
+        }
+    }
+    super::legacy_progression::replay_with_branches(
+        played.replay_recorder.events.clone(),
+        evaluations,
+        played.conditional.decisions.clone(),
+    )
+}
+
+/// An edge before the evaluation in the millisecond a play ends in is judged on the old chart,
+/// one after it on the new chart, once each: PGREAT 2, EX 4, for a main session and an opponent
+/// of a recorded manual stop (`scored_through` 1000 ms) and for an opponent of a host that closes
+/// at the 1000 ms poll, at once or split.
+#[test]
+fn o6_c2e_a_closing_at_the_evaluation_millisecond_judges_each_edge_on_its_own_chart() {
+    for with_position in [true, false] {
+        let player = pressed_player(with_position);
+        let mut stopped = player.clone();
+        let evidence = stopped.kaleid.as_mut().expect("evidence");
+        evidence.manually_stopped = true;
+        evidence.scored_through = Some(TimeUs(1_000_000));
+        evidence.ended_at = TimeUs(1_000_950);
+        let chart = pressed_chart();
+        for updates in split_modes(1_000_000, 1_100_000) {
+            let mut main =
+                super::legacy_progression::replay_session(chart.clone(), stopped.clone());
+            let mut audio = TestAudio::default();
+            for &now in &updates {
+                super::legacy::advance_at(&mut main, &mut audio, now);
+            }
+            let label = format!("position {with_position} {updates:?}");
+            assert_eq!(judge_counts(&main), [2, 0, 0, 0, 0, 0], "stopped main {label}");
+            assert_eq!(main.score.ex_score(), 4, "stopped main {label}");
+            let mut host = legacy_battle_host_with(
+                chart.clone(),
+                Some(stopped.events.clone()),
+                GaugeState::new(GaugeType::Normal, 160.0, chart.total_notes),
+            );
+            let rival = host.opponent.independent.as_mut().expect("opponent");
+            rival.replay_player = Some(stopped.clone());
+            rival.conditional = super::super::conditional::ConditionalRuntime::from_player(
+                rival.replay_player.as_ref(),
+            );
+            let mut audio = TestAudio::default();
+            for &now in &updates {
+                super::legacy::advance_at(&mut host, &mut audio, now);
+            }
+            let score = &host.opponent.independent.as_ref().expect("opponent").score;
+            assert_eq!(judge_counts_of(score), [2, 0, 0, 0, 0, 0], "stopped opponent {label}");
+            assert_eq!(score.ex_score(), 4, "stopped opponent {label}");
+            let (counts, ex) = closing_host_opponent_on(pressed_chart(), &player, &updates);
+            assert_eq!((counts, ex), ([2, 0, 0, 0, 0, 0], 4), "closed host {label}");
+        }
+    }
+}
+
+/// The host closes at 1000.2 ms and the opponent's branch is evaluated at 1000.5 ms, in the
+/// closing millisecond: however the first update splits that span, the opponent is scored through
+/// the closing poll, branch included, and judges the press of 1000.7 ms on the new chart (PGREAT 1).
+#[test]
+fn o6_c2f_splitting_between_the_closing_and_the_evaluation_does_not_change_the_opponent() {
+    for with_position in [true, false] {
+        let mut player = closing_player();
+        if !with_position {
+            // `closing_player` already drops the position.
+        } else {
+            let chart = closing_chart();
+            let mut played = super::legacy_progression::play(chart, c2_input());
+            super::legacy::advance_at(&mut played, &mut TestAudio::default(), 1_100_000);
+            player = super::legacy_progression::replay_with_branches(
+                played.replay_recorder.events.clone(),
+                played.conditional.evaluations.clone(),
+                played.conditional.decisions.clone(),
+            );
+            assert!(player.kaleid.as_ref().unwrap().evaluations[0].score_position.is_some());
+        }
+        for first in [1_000_000, 1_000_199, 1_000_200, 1_000_300, 1_000_499, 1_000_500] {
+            assert_eq!(
+                closing_host_opponent(&player, &[first, 1_100_000]),
+                [1, 0, 0, 0, 0, 0],
+                "position {with_position}, first update {first}"
+            );
+        }
+        assert_eq!(closing_host_opponent(&player, &[1_100_000]), [1, 0, 0, 0, 0, 0]);
     }
 }

@@ -316,7 +316,13 @@ fn advance_scoring(
             }
         };
         let step = super::conditional::next_scoring_step(
-            chart, runtime, player, audio_now, score_now, cutoff,
+            chart,
+            runtime,
+            player,
+            audio_now,
+            score_now,
+            cutoff,
+            matches!(target, ScoringTarget::Opponent),
         );
         match &mut target {
             ScoringTarget::Primary { audio, judgements, idle } => {

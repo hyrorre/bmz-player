@@ -147,6 +147,7 @@ pub(super) fn next_scoring_step(
     audio_now: TimeUs,
     score_now: TimeUs,
     cutoff: Option<TimeUs>,
+    early_branch: bool,
 ) -> ScoringStep {
     let mut step =
         ScoringStep { until: score_now, input_limit: usize::MAX, branch: None, end_held: false };
@@ -161,6 +162,26 @@ pub(super) fn next_scoring_step(
     }
     step.until = step.until.min(TimeUs(at.0.saturating_sub(1)));
     step.branch = (at <= audio_now).then_some(at);
+    // A recorded evaluation inside the millisecond the replay, or the host's closing poll, scores
+    // through: that millisecond is scored whole, so its evaluation is not left to the audio
+    // clock, and the edges before it are scored on the old chart however the scoring limit is
+    // cut at the millisecond's start.
+    let end = replay
+        .and_then(|player| player.kaleid.as_ref())
+        .filter(|evidence| evidence.manually_stopped || evidence.finished_early)
+        .map(|evidence| evidence.scored_through.unwrap_or(evidence.ended_at))
+        .into_iter()
+        .chain(cutoff)
+        .min();
+    let in_end_ms = recorded.is_some()
+        && end.is_some_and(|end| at > end && at.0.div_euclid(1000) <= end.0.div_euclid(1000));
+    let reached = in_end_ms && end.is_some_and(|end| score_now >= end);
+    if reached && early_branch {
+        step.branch = Some(at);
+    }
+    if reached && step.branch.is_some() {
+        step.until = TimeUs(at.0.saturating_sub(1)).max(step.until);
+    }
     if let Some(position) = recorded.and_then(|e| e.score_position) {
         step.until = step.until.min(position.time);
         step.input_limit = position.input_count;
@@ -168,14 +189,7 @@ pub(super) fn next_scoring_step(
             step.branch = None;
         }
     }
-    // A recorded evaluation inside the millisecond the replay is scored through is still to come.
-    let end = replay
-        .and_then(|player| player.kaleid.as_ref())
-        .filter(|evidence| evidence.manually_stopped || evidence.finished_early)
-        .map(|evidence| evidence.scored_through.unwrap_or(evidence.ended_at));
-    step.end_held = step.branch.is_none()
-        && recorded.is_some()
-        && end.is_some_and(|end| at > end && at.0.div_euclid(1000) <= end.0.div_euclid(1000));
+    step.end_held = step.branch.is_none() && in_end_ms;
     step
 }
 
