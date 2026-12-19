@@ -1,7 +1,37 @@
 use super::*;
 use crate::app::difficulty_table_memberships::ChartTableHashes;
 
+pub(super) fn result_skin_counts(
+    summary: &ResultSummary,
+) -> (DisplayJudgeCounts, FastSlowJudgeCounts) {
+    (
+        DisplayJudgeCounts {
+            pgreat: summary.judge_counts.pgreat,
+            great: summary.judge_counts.great,
+            good: summary.judge_counts.good,
+            bad: summary.judge_counts.bad,
+            poor: summary.judge_counts.poor,
+            empty_poor: summary.judge_counts.empty_poor,
+        },
+        FastSlowJudgeCounts {
+            fast_pgreat: summary.fast_slow_counts.fast_pgreat,
+            slow_pgreat: summary.fast_slow_counts.slow_pgreat,
+            fast_great: summary.fast_slow_counts.fast_great,
+            slow_great: summary.fast_slow_counts.slow_great,
+            fast_good: summary.fast_slow_counts.fast_good,
+            slow_good: summary.fast_slow_counts.slow_good,
+            fast_bad: summary.fast_slow_counts.fast_bad,
+            slow_bad: summary.fast_slow_counts.slow_bad,
+            fast_poor: summary.fast_slow_counts.fast_poor,
+            slow_poor: summary.fast_slow_counts.slow_poor,
+            fast_empty_poor: summary.fast_slow_counts.fast_empty_poor,
+            slow_empty_poor: summary.fast_slow_counts.slow_empty_poor,
+        },
+    )
+}
+
 pub(super) fn result_snapshot(summary: &ResultSummary, profile: &ProfileConfig) -> ResultSnapshot {
+    let (judge_counts, fast_slow_counts) = result_skin_counts(summary);
     ResultSnapshot {
         chart_md5: summary.chart_md5,
         chart_sha256: summary.chart_sha256,
@@ -57,28 +87,8 @@ pub(super) fn result_snapshot(summary: &ResultSummary, profile: &ProfileConfig) 
         result_panel_changed_at_ms: Default::default(),
         favorite_chart: Default::default(),
         favorite_song: Default::default(),
-        judge_counts: DisplayJudgeCounts {
-            pgreat: summary.judge_counts.pgreat,
-            great: summary.judge_counts.great,
-            good: summary.judge_counts.good,
-            bad: summary.judge_counts.bad,
-            poor: summary.judge_counts.poor,
-            empty_poor: summary.judge_counts.empty_poor,
-        },
-        fast_slow_counts: FastSlowJudgeCounts {
-            fast_pgreat: summary.fast_slow_counts.fast_pgreat,
-            slow_pgreat: summary.fast_slow_counts.slow_pgreat,
-            fast_great: summary.fast_slow_counts.fast_great,
-            slow_great: summary.fast_slow_counts.slow_great,
-            fast_good: summary.fast_slow_counts.fast_good,
-            slow_good: summary.fast_slow_counts.slow_good,
-            fast_bad: summary.fast_slow_counts.fast_bad,
-            slow_bad: summary.fast_slow_counts.slow_bad,
-            fast_poor: summary.fast_slow_counts.fast_poor,
-            slow_poor: summary.fast_slow_counts.slow_poor,
-            fast_empty_poor: summary.fast_slow_counts.fast_empty_poor,
-            slow_empty_poor: summary.fast_slow_counts.slow_empty_poor,
-        },
+        judge_counts,
+        fast_slow_counts,
         score_save_enabled: Default::default(),
         assist_flags: profile.play.assist.flags(),
         assist_extra_note_depth: profile.play.assist.extra_note_depth,

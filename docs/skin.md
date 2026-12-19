@@ -3247,6 +3247,14 @@ Play開始時に現在のScoreKey（SHA256、LN方針、DP区分、rule mode）�
 存在しなければtrueになります。Resultでも保存前の状態を維持します。JSON skinは`op: [1986]`、
 Lua skinは`main_state.option(1986)`で参照でき、`op: [-1986]`は既プレイ時に有効になります。
 
+### Resultの判定数とコンボ切断数
+
+単曲・コースのResultでは、Luaの読み込み時と描画時に同じ判定数を使います。
+数値ID `76` / `177` は記録用BP、`425` / `427` は記録用CB、`426` はPOORと空POORの合計です。
+beatorajaの `427` はBAD・POOR・空POORの合計です。BMZのResultでは途中終了時の未処理ノーツを
+反映するため、従来の描画と同じく `427` も記録用CBを返します。空POORはCBに含めません。
+AUTO PLAY中はPGREATのFAST / SLOW（`410` / `411`）を0とします。
+
 ### Result Autoplay Options
 
 beatorajaの`OPTION_AUTOPLAYOFF` (`32`) / `OPTION_AUTOPLAYON` (`33`)はプレイ画面でのみ

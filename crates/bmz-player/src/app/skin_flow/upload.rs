@@ -367,13 +367,15 @@ impl WinitApp {
             }
         };
         let key_mode = summary.map(|summary| summary.key_mode).unwrap_or_default();
-        let number_values =
-            summary.map(result_lua_runtime_number_values_for_summary).unwrap_or_default();
+        let autoplay = self.current_result_autoplay();
+        let number_values = summary
+            .map(|summary| result_lua_runtime_number_values_for_summary(summary, autoplay))
+            .unwrap_or_default();
         let mut runtime_state = lua_runtime_state_for_result(
             table_song,
             ir_name,
             self.result_score_save_enabled_for_slot(slot),
-            self.current_result_autoplay(),
+            autoplay,
             key_mode,
             number_values,
             self.result_lane_scores_for_slot(slot),
@@ -465,11 +467,7 @@ impl WinitApp {
         };
         let slot = *slot;
         let Ok(resolved) = self.boot.app_paths.resolve_path_ref(path) else { return };
-        if !resolved
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| matches!(ext, "lua" | "luaskin"))
-        {
+        if !crate::skin_loader::is_lua_skin_path(&resolved) {
             return;
         }
         let current = self.result_lua_runtime_state(
