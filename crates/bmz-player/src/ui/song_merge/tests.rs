@@ -99,7 +99,7 @@ fn click_merge_button(
 
 #[test]
 fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir::canonical_tempdir("bmz-merge-ui-");
     let paths = AppPaths::from_dirs(
         dir.path().into(),
         dir.path().join("data"),
@@ -226,7 +226,7 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
 
 #[test]
 fn library_backup_button_confirms_backups_from_enabled_and_disabled_roots() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::test_dir::canonical_tempdir("bmz-merge-ui-");
     let base = temp.path();
     let paths =
         AppPaths::from_dirs(base.into(), base.join("data"), base.join("cache"), base.join("logs"));
@@ -283,7 +283,7 @@ fn library_backup_button_confirms_backups_from_enabled_and_disabled_roots() {
 
 #[test]
 fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_dir::canonical_tempdir("bmz-merge-ui-");
     let paths = AppPaths::from_dirs(
         dir.path().into(),
         dir.path().join("data"),

@@ -408,7 +408,12 @@ fn invalid_detail_menu_keeps_the_full_error_in_the_log_and_summarizes_the_unknow
             entry.level == LogLevel::Warn && entry.message.contains("using legacy Assist panel")
         })
         .expect("falling back to legacy Assist should log a warning");
-    assert!(entry.message.contains(&format!("path={}", path.display())), "{}", entry.message);
+    let expected_path = bmz_skin_assets::canonicalize_skin_path(&path).unwrap();
+    assert!(
+        entry.message.contains(&format!("path={}", expected_path.display())),
+        "{}",
+        entry.message
+    );
     assert_eq!(
         decoded.detail_menu_warning.as_deref(),
         Some("bmzDetailMenu.rows[0]: unknown field `categroies`")

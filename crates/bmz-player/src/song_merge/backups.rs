@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn stale_and_incomplete_priority_hints_only_reorder_native_discovery() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_dir::canonical_tempdir("bmz-backups-");
         let songs = temp.path().join("songs");
         let roots = [PathEntry {
             path: display_path(&songs),

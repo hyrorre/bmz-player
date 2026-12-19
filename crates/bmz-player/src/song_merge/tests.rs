@@ -208,7 +208,7 @@ fn configured_merge_preferences_are_ordered_absolute_paths() {
 
 impl Folders {
     fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::test_dir::canonical_tempdir("bmz-merge-");
         let path = temp.path().canonicalize().unwrap();
         let paths = AppPaths::from_dirs(
             path.join("resources"),

@@ -1304,10 +1304,7 @@ mod tests {
     use super::*;
 
     fn temporary_path_root(label: &str) -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::Builder::new()
-            .prefix(&format!("bmz-player-migration-{label}-"))
-            .tempdir()
-            .unwrap();
+        let temp = crate::test_dir::canonical_tempdir(&format!("bmz-player-migration-{label}-"));
         let root = temp.path().join("root");
         (temp, root)
     }
