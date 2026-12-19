@@ -61,7 +61,7 @@ fn resolve_pm_chara_source_path(
     let filepath = document
         .filepath
         .iter()
-        .find(|filepath| normalize_pm_chara_path(&filepath.path) == normalized);
+        .find(|filepath| normalize_pm_chara_path(&filepath.path).eq_ignore_ascii_case(&normalized));
     let selected = filepath
         .and_then(|filepath| resolved_files.get(&filepath.name))
         .filter(|selected| !selected.is_empty() && selected.as_str() != RANDOM_FILE_SELECTION)

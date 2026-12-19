@@ -25,6 +25,7 @@ use bmz_skin_document::{
     resolve_boolean_property_name, resolve_property_name,
 };
 
+#[cfg(test)]
 use crate::path_context::canonicalize_skin_path;
 use crate::{
     LoadedLuaSkinValue, LuaLoadRuntimeState, LuaMainState, LuaSkinOffsetValue, LuaSkinRuntimeMode,

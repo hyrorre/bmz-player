@@ -414,13 +414,13 @@ pub(super) fn skin_config_file_dependency_name(
     requested: &str,
     skin_file_dependency_names: &BTreeMap<String, String>,
 ) -> Option<String> {
-    if let Some(name) = skin_file_dependency_names.get(requested) {
+    if let Some(name) = file_for_pattern(skin_file_dependency_names, requested) {
         return Some(name.clone());
     }
     let (requested_prefix, _) = requested.split_once('*')?;
     skin_file_dependency_names.iter().find_map(|(configured, name)| {
         let (configured_prefix, _) = configured.split_once('*')?;
-        (requested_prefix == configured_prefix).then(|| name.clone())
+        (requested_prefix.eq_ignore_ascii_case(configured_prefix)).then(|| name.clone())
     })
 }
 

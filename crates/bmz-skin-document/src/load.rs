@@ -717,6 +717,22 @@ mod include_tests {
     use super::*;
 
     #[test]
+    fn resource_case_json_includes_use_each_files_directory() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("Parts"))?;
+        std::fs::write(root.path().join("Parts/A.Json"), r#"{"include":"b.json"}"#)?;
+        std::fs::write(root.path().join("Parts/B.JSON"), r#"{"id":"CaseSensitive"}"#)?;
+        let value = expand_json_skin_value(
+            serde_json::json!({"include":"parts/a.JSON"}),
+            root.path(),
+            root.path(),
+            &[],
+        )?;
+        assert_eq!(value["id"], "CaseSensitive");
+        Ok(())
+    }
+
+    #[test]
     fn nested_skin_conditions_pick_one_branch_and_flat_conditions_keep_all_matches() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let raw = serde_json::json!({

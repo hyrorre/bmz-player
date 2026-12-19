@@ -137,7 +137,7 @@ pub(in crate::ui) fn normalize_filepath_selection(
         return (normalized != selected).then_some(normalized);
     }
     if normalized.contains('/') {
-        return None;
+        return candidates.iter().find(|path| path.eq_ignore_ascii_case(&normalized)).cloned();
     }
     candidates
         .iter()

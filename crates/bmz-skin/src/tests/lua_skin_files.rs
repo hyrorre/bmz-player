@@ -301,3 +301,27 @@ fn load_store_span_tells_whether_other_writes_reached_the_store() {
     // Loads without a session store report no span.
     assert!(load(&path, None).unwrap().dependencies.file_store_span.is_none());
 }
+
+#[test]
+fn resource_case_lua_imports_and_disk_io_preserve_identifiers() {
+    let root = skin_dir();
+    let path = root.join("main.LuaSkin");
+    fs::write(root.join("parts/Module.LuA"), "return 'Mod'").unwrap();
+    fs::write(root.join("parts/Entry.LUA"), "return 'Entry'").unwrap();
+    fs::write(root.join("io/Value.TXT"), "Text").unwrap();
+    fs::write(
+        &path,
+        r#"
+        local Mod = require('PARTS.module')
+        local entry = dofile('Parts/entry.lua')
+        local again = assert(loadfile('PARTS/ENTRY.lua'))()
+        local f = assert(io.open('IO/value.txt','r'))
+        local text = f:read('*a')
+        f:close()
+        assert(require('main_state').file_exists('IO/VALUE.txt'))
+        return { type=5, name = Mod .. entry .. again .. text }
+    "#,
+    )
+    .unwrap();
+    assert_eq!(load(&path, None).unwrap().document.name, "ModEntryEntryText");
+}

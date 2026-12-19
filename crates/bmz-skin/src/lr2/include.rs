@@ -18,7 +18,7 @@ pub(super) fn resolve(
     } else {
         normalized.clone()
     };
-    if let Some(relative) = cleaned.strip_prefix("LR2files/Theme/")
+    if let Some(relative) = bmz_skin_assets::strip_path_prefix(&cleaned, "LR2files/Theme/")
         && Path::new(relative).components().all(|c| matches!(c, std::path::Component::Normal(_)))
         && let Some(themes) = builder.skin_root.parent()
     {
@@ -55,32 +55,20 @@ pub(super) fn resolve(
 }
 
 fn candidate(builder: &mut CsvBuilder<'_>, pattern: PathBuf) -> Option<PathBuf> {
-    let name = pattern.file_name()?.to_str()?;
-    let Some((prefix, suffix)) = name.split_once('*') else {
-        return builder.path_context.policy().resolve(&pattern).ok().filter(|path| path.is_file());
-    };
-    if suffix.contains('*') {
-        return None;
+    let requested = pattern.to_str()?;
+    if !requested.contains('*') {
+        return builder.path_context.resolve_file(requested).ok();
     }
     if let Some(path) = builder.include_choices.get(&pattern) {
         return Some(path.clone());
     }
-    let prefix = prefix.to_ascii_lowercase();
-    let suffix = suffix.to_ascii_lowercase();
-    let directory = builder.path_context.policy().resolve(pattern.parent()?).ok()?;
-    let mut matches = fs::read_dir(directory)
+    let mut matches = builder
+        .path_context
+        .wildcard_candidates(requested)
         .ok()?
-        .flatten()
-        .filter(|entry| entry.path().is_file())
-        .filter(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.len() >= prefix.len() + suffix.len()
-                && name.starts_with(&prefix)
-                && name.ends_with(&suffix)
-        })
-        .filter_map(|entry| builder.path_context.policy().resolve(&entry.path()).ok())
+        .into_iter()
+        .filter(|path| path.is_file())
         .collect::<Vec<_>>();
-    matches.sort();
     if matches.is_empty() {
         return None;
     }

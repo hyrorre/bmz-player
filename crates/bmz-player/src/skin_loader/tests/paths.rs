@@ -45,6 +45,27 @@ fn skin_audio_path_stays_inside_skin_root() {
 }
 
 #[test]
+fn resource_case_filepath_selection_and_audio_use_physical_assets() {
+    let root = tempfile::tempdir().unwrap();
+    for name in ["Blue", "Red"] {
+        let dir = root.path().join("Parts").join(name).join("Sub");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Page.PnG"), name).unwrap();
+    }
+    let document: SkinDocument =
+        serde_json::from_str(r#"{"filepath":[{"name":"Theme","path":"parts/*","def":"Red"}]}"#)
+            .unwrap();
+    let files = BTreeMap::from([("Theme".to_owned(), "PARTS/blue".to_owned())]);
+    let path =
+        resolve_json_skin_source_path(root.path(), "Parts/*/sub/page.png", &document, &files)
+            .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "Blue");
+    fs::write(root.path().join("Parts/Play.OgG"), "sound").unwrap();
+    let path = resolve_skin_audio_path(root.path(), "parts/play.ogg").unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "sound");
+}
+
+#[test]
 fn substitute_filepath_choice_replaces_wildcard_in_asset_path() {
     let filepaths = vec![filepath_def("レーザー", "custom/laser/*", "default")];
     let mut files = BTreeMap::new();

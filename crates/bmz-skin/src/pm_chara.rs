@@ -41,7 +41,7 @@ pub fn load_pm_chara_with_context(
     chara_type: i32,
     color: i32,
 ) -> Result<LoadedPmChara> {
-    let source_path = context.policy().resolve(source_path)?;
+    let source_path = context.resolve_path(&source_path.to_string_lossy())?;
     if !(0..=15).contains(&chara_type) {
         bail!("unsupported PMchara type: {chara_type}");
     }

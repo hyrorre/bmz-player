@@ -473,7 +473,7 @@ pub(super) fn clean_lr2_asset_path(path: &str) -> String {
 
 pub(super) fn normalize_lr2_asset_path(path: &str) -> String {
     let normalized = clean_lr2_asset_path(path);
-    if let Some(stripped) = normalized.strip_prefix("LR2files/Theme/") {
+    if let Some(stripped) = bmz_skin_assets::strip_path_prefix(&normalized, "LR2files/Theme/") {
         let mut parts = stripped.splitn(2, '/');
         let _theme = parts.next();
         return parts.next().unwrap_or_default().to_string();
@@ -501,7 +501,9 @@ pub(super) fn relative_to_skin_directory(
                 Path::new(prefix).parent().unwrap_or_else(|| Path::new("."))
             };
             !prefix.as_os_str().is_empty()
-                && context.policy().resolve(&base.join(prefix)).is_ok_and(|path| path.is_dir())
+                && context
+                    .resolve_directory(&base.join(prefix).to_string_lossy())
+                    .is_ok_and(|path| path.is_dir())
         } else {
             context.resolve_asset(&base.join(normalized).to_string_lossy()).is_ok()
         }
@@ -532,7 +534,7 @@ pub(super) fn same_wildcard_prefix(a: &str, b: &str) -> bool {
     // Tags distinguish CUSTOMFILE entries sharing one directory (e.g. 1P/2P).
     // beatoraja matches the complete definition before removing its tag.
     if a.contains('|') || b.contains('|') {
-        return b.starts_with(a);
+        return b.get(..a.len()).is_some_and(|head| bmz_skin_assets::same_path_pattern(a, head));
     }
     let Some((a_prefix, _)) = a.split_once('*') else {
         return false;
@@ -540,7 +542,7 @@ pub(super) fn same_wildcard_prefix(a: &str, b: &str) -> bool {
     let Some((b_prefix, _)) = b.split_once('*') else {
         return false;
     };
-    a_prefix == b_prefix
+    a_prefix.eq_ignore_ascii_case(b_prefix)
 }
 
 pub(super) fn substitute_wildcard(asset_path: &str, definition: &str, selected: &str) -> String {
@@ -558,8 +560,8 @@ pub(super) fn selected_wildcard_value(definition: &str, selected: &str) -> Optio
     let definition = strip_lr2_asset_tag(definition);
     let (def_prefix, def_suffix) = definition.split_once('*')?;
     let selected = selected.replace('\\', "/");
-    let stripped = selected.strip_prefix(def_prefix)?;
-    let wildcard = stripped.strip_suffix(def_suffix)?;
+    let stripped = bmz_skin_assets::strip_path_prefix(&selected, def_prefix)?;
+    let wildcard = bmz_skin_assets::strip_path_suffix(stripped, def_suffix)?;
     Some(wildcard.to_string())
 }
 
