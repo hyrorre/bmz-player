@@ -64,6 +64,7 @@ fn related(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && (variant(a, b) || variant(b, a))
 }
 struct Folder {
+    resolver: bmz_song_resource::FileResolver,
     root: PathBuf,
     files: Inventory,
     charts: BTreeMap<PathBuf, Result<ChartUse, String>>,
@@ -93,6 +94,7 @@ impl Folder {
         let fallback_preview = crate::chart_asset::find_preview_prefix_audio_file(&root, "preview")
             .and_then(|p| p.strip_prefix(&root).ok().map(Path::to_owned));
         let mut this = Self {
+            resolver: Default::default(),
             root,
             files,
             names,
@@ -161,11 +163,12 @@ impl Folder {
         self.resolved
             .entry(r.clone())
             .or_insert_with(|| {
-                let path = r.resolve(&self.root)?;
+                let path = r.resolve(&self.root, &self.resolver)?;
                 if self.files.files.contains_key(&path) {
                     return Some(path);
                 }
-                #[cfg(windows)]
+                // A case-insensitive volume may have accepted the declared
+                // spelling directly. Use the inventory's actual spelling.
                 if let Some(real) = self.names.get(&key(&path))
                     && self.files.files.contains_key(real)
                 {

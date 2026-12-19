@@ -6,10 +6,12 @@
 //! [`exists`] / [`read`] before touching the file system, so no archive is extracted to disk.
 //! Playback uses [`SongResourceSet::path`] to bind those reads to the loaded set.
 //! Its runtime-only tag is never stored in the library or replay metadata.
-//! Ordinary paths are not handled here and callers keep their own file system access.
+//! [`FileResolver`] also locates ordinary song assets with load-scoped ASCII case fallback.
 
 mod archive_format;
+mod file_resolver;
 pub use archive_format::{ARCHIVE_EXTENSIONS, ArchiveFormat, archive_extension, archive_stem};
+pub use file_resolver::FileResolver;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -147,7 +149,13 @@ impl SongResourceSet {
     ) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let exact: HashSet<Arc<str>> = names.into_iter().map(Arc::from).collect();
-        let folded = exact.iter().map(|name| (fold(name), name.clone())).collect();
+        let mut folded = HashMap::new();
+        for name in &exact {
+            let best = folded.entry(fold(name)).or_insert_with(|| name.clone());
+            if name < best {
+                *best = name.clone();
+            }
+        }
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             container: container.into(),
@@ -183,6 +191,13 @@ impl SongResourceSet {
     pub fn path(&self, entry: &str) -> PathBuf {
         let container = normalize_separators(&self.container.to_string_lossy());
         PathBuf::from(format!("{container}!@{:x}/{entry}", self.id))
+    }
+
+    /// Check a runtime path without opening or consulting any other archive.
+    pub fn owns_path(&self, path: &Path) -> bool {
+        matches!(parse_path(path),
+            (SongPath::Archive { container, .. }, Some(id))
+            if id == self.id && container == Path::new(&normalize_separators(&self.container.to_string_lossy())))
     }
 
     /// The archive's own name for `entry`. BMS authors rely on case-insensitive file

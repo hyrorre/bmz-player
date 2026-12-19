@@ -363,26 +363,18 @@ fn parse_bitmap_font(
 }
 
 fn resolve_case_insensitive_path(path: &Path) -> PathBuf {
-    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-        return path.to_path_buf();
+    // Legacy callers have no SkinPathContext. Use the same deterministic
+    // component matching as other assets, preserving missing page names.
+    // Keep the ordinary path format used by page lists and cache keys on
+    // Windows. Archive entries have logical paths and cannot be canonicalized.
+    let Ok(asset) = bmz_skin_assets::SkinAsset::resolve(path) else {
+        return path.to_owned();
     };
-    let Some(parent) = path.parent() else {
-        return path.to_path_buf();
-    };
-    let parent = resolve_case_insensitive_path(parent);
-    let Ok(entries) = std::fs::read_dir(&parent) else {
-        return parent.join(file_name);
-    };
-    entries
-        .filter_map(|entry| entry.ok())
-        .find(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(file_name))
-        })
-        .map(|entry| entry.path())
-        .unwrap_or_else(|| parent.join(file_name))
+    if asset.is_archived() {
+        return asset.logical_path().to_owned();
+    }
+    bmz_skin_assets::canonicalize_skin_path(asset.logical_path())
+        .unwrap_or_else(|_| path.to_owned())
 }
 
 fn parse_fields(line: &str) -> HashMap<String, String> {
@@ -463,6 +455,35 @@ fn bitmap_font_cap_height(glyphs: &HashMap<char, BitmapFontGlyph>, pad_y: i32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_case_font_and_lr2font_pages_resolve_nested_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("Pages")).unwrap();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))
+            .save_with_format(root.join("Pages/Ink.PnG"), image::ImageFormat::Png)
+            .unwrap();
+        let context = bmz_skin_assets::SkinPathContext::for_directory(root).unwrap();
+        for (name, text) in [
+            (
+                "Main.FnT",
+                "info size=1\ncommon lineHeight=1 base=1 scaleW=1 scaleH=1\npage id=0 file=pages/ink.png\nchar id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=1 page=0\n",
+            ),
+            ("Main.LR2Font", "#S,1\n#T,0,pages/ink.png\n#R,65,0,0,0,1,1\n"),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+            let path = root.join(name.to_ascii_lowercase());
+            let font = load_bitmap_font_with_context(&path, &context).unwrap();
+            assert_eq!(font.pages[&0].image.width, 1);
+            assert_eq!(load_bitmap_font(&path).unwrap().pages[&0].path, font.pages[&0].path);
+            assert_eq!(bitmap_font_page_paths(&path).unwrap(), [font.pages[&0].path.clone()]);
+            assert_eq!(
+                bitmap_font_page_paths_with_context(&path, &context).unwrap(),
+                [font.pages[&0].path.clone()]
+            );
+        }
+    }
 
     #[test]
     fn lr2_missing_pages_are_optional_but_fnt_pages_are_required() {

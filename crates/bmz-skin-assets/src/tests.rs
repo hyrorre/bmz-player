@@ -21,6 +21,101 @@ fn optional_assets_skip_only_missing_files_and_archive_entries() {
 }
 
 #[test]
+fn resource_case_dxa_prefers_exact_then_sorted_entry_names() {
+    let root = tempfile::tempdir().unwrap();
+    let context = SkinPathContext::for_directory(root.path()).unwrap();
+    fs::write(
+        root.path().join("font.dxa"),
+        archive(3, &[("page.png", b"lower", false), ("PAGE.png", b"upper", false)]),
+    )
+    .unwrap();
+    for (request, expected) in
+        [("font/page.png", "lower"), ("font/PAGE.png", "upper"), ("font/Page.PNG", "upper")]
+    {
+        assert_eq!(read(&context.resolve_asset(request).unwrap()).unwrap(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn resource_case_exact_dxa_entry_keeps_package_priority_over_shared_files() {
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir(&theme).unwrap();
+    fs::write(theme.join("main.json"), "{}").unwrap();
+    fs::create_dir(root.path().join("font")).unwrap();
+    fs::write(root.path().join("font/page.png"), b"shared").unwrap();
+    let context = SkinPathContext::new(&theme.join("main.json"), [root.path().to_owned()]).unwrap();
+    let page = || read(&context.resolve_asset("font/page.png").unwrap()).unwrap();
+    for (name, expected) in [("PAGE.PNG", "shared"), ("page.png", "package")] {
+        fs::write(theme.join("font.dxa"), archive(3, &[(name, b"package", false)])).unwrap();
+        assert_eq!(page(), expected.as_bytes());
+    }
+    fs::create_dir(theme.join("font")).unwrap();
+    fs::write(theme.join("font/page.png"), b"override").unwrap();
+    assert_eq!(page(), b"override");
+    fs::write(theme.join("font.dxa"), b"broken").unwrap();
+    fs::write(theme.join("font/OTHER.PNG"), b"physical").unwrap();
+    let other = context.resolve_asset("font/other.png").unwrap();
+    assert_eq!(read(&other).unwrap(), b"physical");
+}
+
+#[cfg(unix)]
+#[test]
+fn resource_case_exact_linked_dxa_keeps_priority_and_checks_target_overrides() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir(&theme).unwrap();
+    fs::write(theme.join("main.json"), "{}").unwrap();
+    fs::create_dir(root.path().join("font")).unwrap();
+    fs::write(root.path().join("font/page.png"), b"shared").unwrap();
+    fs::write(theme.join("actual.DXA"), archive(3, &[("page.png", b"package", false)])).unwrap();
+    symlink("actual.DXA", theme.join("font.dxa")).unwrap();
+    let context = SkinPathContext::new(&theme.join("main.json"), [root.path().to_owned()]).unwrap();
+    let page = || context.resolve_asset("font/page.png");
+    assert_eq!(read(&page().unwrap()).unwrap(), b"package");
+
+    fs::create_dir(theme.join("actual")).unwrap();
+    let physical = theme.join("actual/PAGE.PNG");
+    fs::write(&physical, b"override").unwrap();
+    assert_eq!(read(&page().unwrap()).unwrap(), b"override");
+    fs::remove_file(&physical).unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    symlink(outside.path(), physical).unwrap();
+    assert!(page().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn resource_case_dxa_overrides_must_be_authorized_before_reopening() {
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir_all(theme.join("Font")).unwrap();
+    let entry = theme.join("main.json");
+    fs::write(&entry, "{}").unwrap();
+    fs::write(theme.join("font.dxa"), archive(3, &[("page.png", b"archive", false)])).unwrap();
+    let page = theme.join("Font/PAGE.PNG");
+    fs::write(&page, b"override").unwrap();
+    let context = SkinPathContext::new(&entry, [root.path().to_owned()]).unwrap();
+    assert_eq!(
+        context.resolve_asset("font/page.png").unwrap(),
+        canonicalize_skin_path(&page).unwrap()
+    );
+    fs::remove_file(&page).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("other.png"), b"outside").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("other.png"), &page).unwrap();
+    assert!(context.resolve_optional_asset("font/page.png").is_err());
+    // The archive may use different spelling from the original request.
+    if !theme.join("font").exists() {
+        fs::create_dir(theme.join("font")).unwrap();
+        fs::rename(theme.join("font.dxa"), theme.join("Font.dxa")).unwrap();
+        assert!(context.resolve_optional_asset("font/page.png").is_err());
+    }
+}
+
+#[test]
 fn explicit_file_choices_keep_case_unicode_and_archive_compatibility() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("日本語.PNG"), b"image").unwrap();
@@ -44,9 +139,7 @@ fn edit_v3(bytes: &mut [u8], edit: impl FnOnce(&mut [u8])) {
     }
 }
 
-#[test]
-fn nested_directories_resolve_and_directory_cycles_are_rejected() {
-    let root = root();
+fn nested_archive() -> Vec<u8> {
     let mut bytes = archive(3, &[("sub", b"", false), ("a.txt", b"nested", false)]);
     let old_len = bytes.len();
     bytes.extend([0; 16]);
@@ -62,6 +155,35 @@ fn nested_directories_resolve_and_directory_cycles_are_rejected() {
         data[old_len + 8..old_len + 12].copy_from_slice(&1u32.to_le_bytes());
         data[old_len + 12..old_len + 16].copy_from_slice(&44u32.to_le_bytes());
     });
+    bytes
+}
+
+#[cfg(unix)]
+#[test]
+fn resource_case_nearer_dxa_is_checked_even_for_an_exact_outer_entry() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir_all(theme.join("font")).unwrap();
+    fs::write(theme.join("main.json"), "{}").unwrap();
+    fs::write(theme.join("font.dxa"), nested_archive()).unwrap();
+    let context = SkinPathContext::new(&theme.join("main.json"), [root.path().to_owned()]).unwrap();
+    let page = || context.resolve_asset("font/sub/a.txt");
+    assert_eq!(read(&page().unwrap()).unwrap(), b"nested");
+    let nearer = theme.join("font/SUB.DXA");
+    fs::write(&nearer, archive(3, &[("a.txt", b"nearer", false)])).unwrap();
+    assert_eq!(read(&page().unwrap()).unwrap(), b"nearer");
+    fs::remove_file(&nearer).unwrap();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    symlink(outside.path(), nearer).unwrap();
+    assert!(page().is_err());
+}
+
+#[test]
+fn nested_directories_resolve_and_directory_cycles_are_rejected() {
+    let root = root();
+    let mut bytes = nested_archive();
     fs::write(root.join("font.dxa"), &bytes).unwrap();
     assert_eq!(read(&root.join("font/SUB/a.txt")).unwrap(), b"nested");
     edit_v3(&mut bytes, |data| {

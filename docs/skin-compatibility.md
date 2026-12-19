@@ -239,6 +239,7 @@ closure/module stateを維持し、frameごとのmain_stateを参照します。
 | `main_state.volume_*` / `set_volume_*` | runtime VMで現在のマスター / キー / BGM音量を読み書きします。書き込みはSelectの音量スライダーと同じくプロファイルへ保存します。[runtimeテスト](../crates/bmz-skin/src/tests/lua_runtime_events.rs) |
 | `skin_config.enabled_options` | ヘッダのproperty順の選択opです。読んだopだけを文書の依存値に記録します |
 | file / module解決 | Lua / JSON / LR2共通の`SkinPathContext`の許可rootに限定します。require / dofile / loadfile、include、source、font/page、audio、PMchara、DXA、wildcardを扱う。ライブラリ外の既存指定は[entryごとの再許可](skin.md#スキンのファイル参照と外部スキンの許可)が必要 |
+| パスの大小文字 | 完全一致を優先し、ASCIIの大小文字の差を階層ごとに補正します。入れ子のwildcardと保存済みの選択にも対応します。[許可範囲とリンクの回帰テスト](../crates/bmz-skin-assets/src/path_policy_tests.rs) |
 | `filepath`で選択したフォルダ内の素材 | Lua / JSONの`source.path`と`font.path`で選択先に子素材がない場合は、beatorajaと同様に欠損として扱います。[仕様](skin.md#スキンのファイル参照と外部スキンの許可)、[回帰テスト](../crates/bmz-player/src/skin_loader/tests/paths.rs) |
 | `os` / `io` | clock / date / time / difftime等の限定API、仮想ファイル読込です。`io`の書き込みはディスクへ書かずメモリに残し、同じ起動中は後のロードでも読み戻せます。`os.date`はLuaJの書式指定子に対応します。任意のOS操作を許可しない。[仕様](skin.md#メモリ上のスキンファイル)、[回帰テスト](../crates/bmz-skin/src/tests/lua_skin_files.rs) |
 | `bit32` | LuaJ（Lua 5.2）のbit32です。[LuaJ実行結果との比較テスト](../crates/bmz-skin/src/tests/lua_stdlib_compat.rs) |

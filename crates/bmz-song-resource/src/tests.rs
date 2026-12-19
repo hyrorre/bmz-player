@@ -48,6 +48,14 @@ fn parses_archive_entries_and_rejects_escapes() {
 }
 
 #[test]
+fn resource_case_archive_keeps_unicode_and_prefers_exact_names() {
+    let files = set("case.zip", &["音/Ä.wav", "音/Kick.wav", "音/kick.wav"]);
+    assert_eq!(files.entry_name("音/ä.WAV"), Some("音/Ä.wav"));
+    assert_eq!(files.entry_name("音/kick.wav"), Some("音/kick.wav"));
+    assert_eq!(files.entry_name("音/KICK.WAV"), Some("音/Kick.wav"));
+}
+
+#[test]
 fn entry_lookup_prefers_exact_names_then_ignores_case() {
     let set = set("C:/case/pack.zip", &["song/KICK.wav", "song/snare.WAV"]);
     assert_eq!(set.entry_name("song/KICK.wav"), Some("song/KICK.wav"));
@@ -96,6 +104,23 @@ fn pinned_paths_keep_their_set_across_reloads_and_expire_without_fallback() {
     let new = Arc::new(SongResourceSet::new(container, "new", ["song/a.wav".into()]));
     new.insert("song/a.wav", b"new".to_vec());
     install(new.clone());
+    let resolver = FileResolver::for_chart(&old.path("song/chart.bms"));
+    assert!(old.owns_path(&old_path));
+    assert!(!new.owns_path(&old_path));
+    assert!(!old.owns_path(Path::new("C:/registry-generations/pack.zip!/song/a.wav")));
+    let other = Arc::new(set("other.zip", &["song/a.wav"]));
+    install(other.clone());
+    assert_eq!(resolver.resolve(&old_path), Some(old.path("song/a.wav")));
+    let decoder = FileResolver::default();
+    assert_eq!(decoder.resolve(&old.path("song/A.WAV")), Some(old.path("song/a.wav")));
+    assert_eq!(
+        decoder.resolve(Path::new("other.zip!/Song/A.wav")),
+        Some("other.zip!/song/a.wav".into())
+    );
+    assert!(resolver.resolve(&new.path("song/a.wav")).is_none());
+    assert!(resolver.resolve(&other.path("song/a.wav")).is_none());
+    assert!(resolver.resolve(Path::new("other.zip!/song/a.wav")).is_none());
+    assert!(resolver.resolve(&old.path("../outside.wav")).is_none());
     assert_eq!(&*read(&new.path("song/a.wav")).unwrap().unwrap(), b"new");
     // A stale worker installing its earlier set must not redirect a newer play.
     install(old.clone());

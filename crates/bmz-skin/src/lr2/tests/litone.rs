@@ -5,13 +5,24 @@ fn lr2_customfile_tags_preserve_extensions_and_child_paths() {
     for (definition, asset, selected, expected) in [
         ("parts/*.png|1P|", "parts/*.png|1P|", "parts/blue.png", "parts/blue.png"),
         ("parts/*|1P|.png", "parts/*|1P|.png", "parts/blue.png", "parts/blue.png"),
+        ("parts/*|1P|.png", "parts/*|1P|.PNG", "parts/blue.png", "parts/blue.PNG"),
         ("parts/*|1P|", "parts/*|1P|/part.csv", "parts/blue", "parts/blue/part.csv"),
     ] {
-        assert!(same_wildcard_prefix(definition, asset));
+        let rank = u8::from(!asset.starts_with(definition));
+        assert_eq!(bmz_skin_assets::wildcard_prefix_rank(definition, asset), Some(rank));
         assert_eq!(substitute_wildcard(asset, definition, selected), expected);
         assert_eq!(substitute_wildcard_default(asset, definition, "blue"), expected);
     }
-    assert!(!same_wildcard_prefix("parts/*|1P|", "parts/*|2P|/part.csv"));
+    assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*|1P|", "parts/*|2P|/part.csv"), None);
+    let child = "parts/*a|1P|/part.csv";
+    assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*A|1P|", child), Some(1));
+    assert_eq!(bmz_skin_assets::wildcard_prefix_rank("parts/*a|1P|", child), Some(0));
+    assert_eq!(
+        bmz_skin_assets::wildcard_prefix_rank("parts/*|1P|.png", "PARTS/*|1P|.PNG"),
+        Some(1)
+    );
+    assert!(!bmz_skin_assets::same_path_pattern("parts/*|1P|.png", "parts/*|1p|.PNG"));
+    assert!(!bmz_skin_assets::same_path_pattern("parts/*|1P|", "parts/*|1P"));
 }
 
 fn tagged_directory_skin() -> (crate::tests::TestDir, PathBuf) {

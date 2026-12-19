@@ -156,22 +156,39 @@ pub(crate) fn archive_asset_entry(
         if exists(&name) {
             return Ok(Some(name));
         }
+        // Rank all extensions in one pass. Large packs can have thousands of
+        // Unicode names, so fold each entry at most once per asset lookup.
+        let extensions = if preview { PREVIEW_AUDIO_EXTENSIONS } else { CHART_IMAGE_EXTENSIONS };
+        let mut candidates = vec![(name.clone(), name.to_lowercase())];
         let (parent, file) = name.rsplit_once('/').unwrap_or(("", name.as_str()));
         if let Some(stem) = Path::new(file).file_stem().and_then(|stem| stem.to_str()) {
-            let extensions =
-                if preview { PREVIEW_AUDIO_EXTENSIONS } else { CHART_IMAGE_EXTENSIONS };
             for extension in extensions {
-                for extension in [extension.to_string(), extension.to_ascii_uppercase()] {
-                    let candidate = if parent.is_empty() {
-                        format!("{stem}.{extension}")
-                    } else {
-                        format!("{parent}/{stem}.{extension}")
-                    };
-                    if exists(&candidate) {
-                        return Ok(Some(candidate));
-                    }
-                }
+                let candidate = if parent.is_empty() {
+                    format!("{stem}.{extension}")
+                } else {
+                    format!("{parent}/{stem}.{extension}")
+                };
+                let folded = candidate.to_lowercase();
+                candidates.push((candidate, folded));
             }
+        }
+        let best = index
+            .entries
+            .iter()
+            .filter(|e| !e.is_directory)
+            .filter_map(|entry| {
+                let actual = &entry.name;
+                let folded = (!actual.is_ascii()).then(|| actual.to_lowercase());
+                let rank = candidates.iter().position(|(_, wanted)| {
+                    folded
+                        .as_ref()
+                        .map_or_else(|| actual.eq_ignore_ascii_case(wanted), |s| s == wanted)
+                })?;
+                Some((rank, actual != &candidates[rank].0, actual))
+            })
+            .min();
+        if let Some((_, _, actual)) = best {
+            return Ok(Some(actual.clone()));
         }
     }
     if !preview {
@@ -191,8 +208,9 @@ pub(crate) fn archive_asset_entry(
 }
 
 /// beatoraja's image order, then WebP as a BMZ extension.
-const CHART_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "gif", "bmp", "png", "tga", "webp"];
-const PREVIEW_AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
+pub(crate) const CHART_IMAGE_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "gif", "bmp", "png", "tga", "webp"];
+pub(crate) const PREVIEW_AUDIO_EXTENSIONS: &[&str] = &["wav", "ogg", "mp3", "flac"];
 
 #[cfg(test)]
 pub(crate) mod archive_tests;
@@ -200,38 +218,57 @@ pub(crate) mod archive_tests;
 /// BMS ヘッダで指定された相対パスを曲フォルダ基準で解決する。
 /// 書庫内の譜面では、読み込み済みの書庫一覧から仮想パスを返す。
 pub fn resolve_chart_asset_path(folder_path: &str, relative: &str) -> Option<PathBuf> {
-    let relative = relative.trim();
-    if relative.is_empty() {
-        return None;
-    }
-    let path = Path::new(relative);
-    let resolved =
-        if path.is_absolute() { path.to_path_buf() } else { Path::new(folder_path).join(path) };
-    if bmz_song_resource::is_file(&resolved) {
-        return Some(resolved);
-    }
-    resolve_same_stem_image_file(Path::new(folder_path), path)
+    let folder = Path::new(folder_path);
+    resolve_header_asset(
+        &bmz_song_resource::FileResolver::for_chart(folder),
+        folder,
+        relative,
+        CHART_IMAGE_EXTENSIONS,
+    )
 }
 
 pub fn normalize_preview_file(chart_path: &Path, preview_file: &str) -> String {
     normalize_preview_file_with_fallback(chart_path, preview_file, &Default::default())
 }
 
+/// Only keep the small set of preview declarations per song during a scan.
+/// Keeping every folder's full WAV index until the root finishes is unbounded.
+#[derive(Default)]
+pub(crate) struct ScanPreviews {
+    declared: std::sync::Mutex<std::collections::HashMap<String, Option<PathBuf>>>,
+    fallback: std::sync::OnceLock<Option<PathBuf>>,
+}
+
 pub(crate) fn normalize_preview_file_with_fallback(
     chart_path: &Path,
     preview_file: &str,
-    fallback: &std::sync::OnceLock<Option<PathBuf>>,
+    cache: &ScanPreviews,
 ) -> String {
     let Some(folder) = chart_path.parent() else {
         return preview_file.trim().to_string();
     };
-    resolve_declared_preview_file(folder, preview_file)
+    let preview_file = preview_file.trim();
+    let declared = if preview_file.is_empty() {
+        None
+    } else {
+        cache
+            .declared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(preview_file.to_owned())
+            .or_insert_with(|| resolve_declared_preview_file(folder, preview_file))
+            .clone()
+    };
+    declared
         .as_ref()
         .or_else(|| {
-            fallback.get_or_init(|| find_preview_prefix_audio_file(folder, "preview")).as_ref()
+            cache
+                .fallback
+                .get_or_init(|| find_preview_prefix_audio_file(folder, "preview"))
+                .as_ref()
         })
         .and_then(|path| relative_to_folder(folder, path))
-        .unwrap_or_else(|| preview_file.trim().to_string())
+        .unwrap_or_else(|| preview_file.to_string())
 }
 
 pub fn resolve_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
@@ -240,52 +277,32 @@ pub fn resolve_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf
 }
 
 pub(crate) fn resolve_declared_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
-    let preview_file = preview_file.trim();
-    if !preview_file.is_empty() {
-        let path = Path::new(preview_file);
-        let resolved = if path.is_absolute() { path.to_path_buf() } else { folder.join(path) };
-        if bmz_song_resource::is_file(&resolved) {
-            return Some(resolved);
-        }
-        if let Some(path) = resolve_same_stem_audio_file(folder, path) {
-            return Some(path);
-        }
-    }
-    None
+    resolve_header_asset(
+        &bmz_song_resource::FileResolver::for_chart(folder),
+        folder,
+        preview_file,
+        PREVIEW_AUDIO_EXTENSIONS,
+    )
 }
 
-fn resolve_same_stem_audio_file(folder: &Path, relative: &Path) -> Option<PathBuf> {
-    let base = if relative.is_absolute() { relative.to_path_buf() } else { folder.join(relative) };
-    let stem = base.file_stem()?.to_str()?;
-    let parent = base.parent().unwrap_or(folder);
-    for extension in PREVIEW_AUDIO_EXTENSIONS {
-        let candidate = parent.join(format!("{stem}.{extension}"));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-        let candidate = parent.join(format!("{stem}.{}", extension.to_ascii_uppercase()));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
+pub(crate) fn resolve_header_asset(
+    resolver: &bmz_song_resource::FileResolver,
+    folder: &Path,
+    relative: &str,
+    extensions: &[&str],
+) -> Option<PathBuf> {
+    let relative = relative.trim();
+    if relative.is_empty() {
+        return None;
     }
-    None
-}
-
-fn resolve_same_stem_image_file(folder: &Path, relative: &Path) -> Option<PathBuf> {
-    let base = if relative.is_absolute() { relative.to_path_buf() } else { folder.join(relative) };
-    let stem = base.file_stem()?.to_str()?;
-    let parent = base.parent().unwrap_or(folder);
-    for extension in CHART_IMAGE_EXTENSIONS {
-        let candidate = parent.join(format!("{stem}.{extension}"));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-        let candidate = parent.join(format!("{stem}.{}", extension.to_ascii_uppercase()));
-        if bmz_song_resource::is_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+    let base = if std::path::MAIN_SEPARATOR == '\\' {
+        folder.join(relative)
+    } else {
+        folder.join(relative.replace('\\', "/"))
+    };
+    resolver.resolve(&base).or_else(|| {
+        extensions.iter().find_map(|extension| resolver.resolve(&base.with_extension(extension)))
+    })
 }
 
 pub(crate) fn find_preview_prefix_audio_file(folder: &Path, prefix: &str) -> Option<PathBuf> {
@@ -300,15 +317,15 @@ pub(crate) fn find_preview_prefix_audio_file(folder: &Path, prefix: &str) -> Opt
         }
         candidates.push(path);
     }
-    candidates.sort_by_key(|path| preview_sort_key(path));
+    candidates.sort_by_cached_key(|path| (preview_sort_key(path), path.clone()));
     candidates.into_iter().next()
 }
 
-fn is_preview_audio_file(path: &Path, prefix: &str) -> bool {
+pub(crate) fn is_preview_audio_file(path: &Path, prefix: &str) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    if !name.to_ascii_lowercase().starts_with(prefix) {
+    if !name.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(prefix)) {
         return false;
     }
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
@@ -317,7 +334,7 @@ fn is_preview_audio_file(path: &Path, prefix: &str) -> bool {
     PREVIEW_AUDIO_EXTENSIONS.iter().any(|candidate| extension.eq_ignore_ascii_case(candidate))
 }
 
-fn preview_sort_key(path: &Path) -> (String, usize, String) {
+pub(crate) fn preview_sort_key(path: &Path) -> (String, usize, String) {
     let stem =
         path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_ascii_lowercase();
     let name =
@@ -354,6 +371,20 @@ mod tests {
                 asset_cache_key(dir.path().join("A").to_str().unwrap(), &format!("B|{file}"))
             );
             assert_eq!(resolve_cached_asset(&key, dir.path(), preview).unwrap(), Some(path));
+        }
+    }
+
+    #[test]
+    fn resource_case_archive_headers_cannot_resolve_host_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("pack.zip!/song");
+        let host = temp.path().join("Host.png");
+        fs::write(&host, []).unwrap();
+        for request in
+            [host.to_string_lossy().into_owned(), host.to_string_lossy().replace('/', "\\")]
+        {
+            assert!(resolve_chart_asset_path(folder.to_str().unwrap(), &request).is_none());
+            assert!(resolve_declared_preview_file(&folder, &request).is_none());
         }
     }
 
@@ -471,6 +502,12 @@ mod tests {
             "custom.ogg"
         );
         assert_eq!(normalize_preview_file(&dir.join("b.bms"), ""), "preview.ogg");
+        fs::remove_file(dir.join("custom.ogg")).unwrap();
+        assert_eq!(
+            normalize_preview_file_with_fallback(&dir.join("c.bms"), "custom.wav", &fallback),
+            "custom.ogg"
+        );
+        assert_eq!(normalize_preview_file(&dir.join("c.bms"), "custom.wav"), "preview.ogg");
     }
 
     fn temp_dir(label: &str) -> tempfile::TempDir {

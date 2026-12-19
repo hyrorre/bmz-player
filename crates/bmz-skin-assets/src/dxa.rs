@@ -99,6 +99,7 @@ pub(super) fn find_entry(path: &Path, requested: &str) -> Result<Entry> {
     let mut visited = HashSet::new();
     let mut total_entries = 0usize;
     let mut total_name_bytes = 0usize;
+    let mut fallback: Option<Entry> = None;
     while let Some((directory, prefix, depth)) = pending.pop() {
         ensure!(
             depth <= MAX_DEPTH && visited.insert(directory),
@@ -147,22 +148,30 @@ pub(super) fn find_entry(path: &Path, requested: &str) -> Result<Entry> {
                     offset.checked_add(stored_size as u64).is_some_and(|end| end <= index.data_end),
                     "invalid DXA entry range"
                 );
-                return Ok(Entry {
+                let entry = Entry {
                     name: full_name,
                     offset,
                     size,
                     stored_size,
                     compressed,
                     key: index.key,
-                });
+                };
+                if entry.name == requested {
+                    return Ok(entry);
+                }
+                if fallback.as_ref().is_none_or(|old| entry.name < old.name) {
+                    fallback = Some(entry);
+                }
             }
         }
     }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        format!("DXA entry not found: {requested}"),
-    )
-    .into())
+    fallback.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("DXA entry not found: {requested}"),
+        )
+        .into()
+    })
 }
 
 impl Index {

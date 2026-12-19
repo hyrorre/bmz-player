@@ -372,7 +372,7 @@ pub(super) fn read_lua_skin_file(
     // Relative paths keep the entry-directory rules; absolute paths, such as
     // `skin_config.get_path` results, must stay inside the skin roots.
     let path = match &relative {
-        Some(relative) => resolve_skin_io_path(path_context.entry_dir(), relative),
+        Some(relative) => resolve_skin_io_path(path_context, relative),
         None if Path::new(requested).is_absolute() => path_context.resolve_file(requested),
         None => return Ok(None),
     };

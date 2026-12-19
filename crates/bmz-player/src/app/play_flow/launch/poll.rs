@@ -256,7 +256,7 @@ impl WinitApp {
 
         // Archive metadata becomes an absolute generation path in the worker.
         // Publish these images during Decide/LOAD, before audio completes.
-        let folder = chart_asset_folder(&prepared.chart)
+        let folder = chart_asset_folder(&prepared.chart, prepared.ir_source.as_deref())
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         if Path::new(&prepared.chart.metadata.stage_file).is_absolute() {

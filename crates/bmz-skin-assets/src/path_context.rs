@@ -30,7 +30,9 @@ impl SkinPathContext {
         library_roots: impl IntoIterator<Item = PathBuf>,
     ) -> Result<Self> {
         let policy = SkinPathPolicy::new(library_roots)?;
-        let entry_file = policy.resolve(entry_file)?;
+        let entry_file = policy
+            .resolve_existing_components(entry_file, true)?
+            .with_context(|| format!("failed to resolve skin path: {}", entry_file.display()))?;
         let entry_dir = entry_file
             .parent()
             .ok_or_else(|| anyhow!("skin entry has no parent: {}", entry_file.display()))?
@@ -132,44 +134,22 @@ impl SkinPathContext {
     /// Resolve a static image/font, including legacy DXA virtual folders.
     /// Lua modules and ordinary file APIs continue to require physical files.
     pub fn resolve_asset(&self, requested: &str) -> Result<PathBuf> {
-        crate::zip_assets::split_path(Path::new(requested))?;
-        let candidates = self.candidate_paths(requested)?;
-        let mut failure = None;
-        for candidate in candidates {
-            match crate::SkinAsset::resolve_with(&candidate, |backing| {
-                // Normalize Windows extended prefixes exactly as other paths.
-                canonicalize_skin_path(backing)
-                    .is_ok_and(|path| self.library_roots.iter().any(|root| path.starts_with(root)))
-            }) {
-                Ok(asset) => return Ok(simplify_verbatim_path(asset.logical_path().to_path_buf())),
-                Err(error) => failure = Some(error),
-            }
-        }
-        Err(failure.unwrap_or_else(|| anyhow!("skin asset not found: {requested}")))
+        self.resolve_optional_asset(requested)?
+            .ok_or_else(|| anyhow!("skin asset not found: {requested}"))
     }
 
     /// Optional assets may be absent, but their existing parents must still be
     /// authorized. Broken links, root escapes and malformed archives are errors.
     pub fn resolve_optional_asset(&self, requested: &str) -> Result<Option<PathBuf>> {
         crate::zip_assets::split_path(Path::new(requested))?;
-        for candidate in self.candidate_paths(requested)? {
-            let mut allowed = |backing: &Path| {
-                canonicalize_skin_path(backing)
-                    .is_ok_and(|path| self.library_roots.iter().any(|root| path.starts_with(root)))
-            };
-            // Check the case-corrected path as well: a missing page below an
-            // outward link must not be mistaken for an ordinary missing file.
-            let physical = crate::case_insensitive_path(&candidate, &mut allowed);
-            self.policy.resolve_or_missing(&physical)?;
-            match crate::SkinAsset::resolve_with(&physical, allowed) {
-                Ok(asset) => {
+        let candidates = self.candidate_paths(requested)?;
+        for &fallback in passes(&candidates) {
+            for candidate in &candidates {
+                if let Some(asset) =
+                    crate::SkinAsset::resolve_in(candidate, &self.policy, fallback)?
+                {
                     return Ok(Some(simplify_verbatim_path(asset.logical_path().to_path_buf())));
                 }
-                Err(error)
-                    if error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
-                Err(error) => return Err(error),
             }
         }
         Ok(None)
@@ -183,15 +163,7 @@ impl SkinPathContext {
     /// Resolves a physical path, preferring exact spelling and correcting ASCII
     /// case only below the configured roots and their explicit aliases.
     pub fn resolve_path_with_ascii_case(&self, requested: &str) -> Result<PathBuf> {
-        let candidates = self.candidate_paths_with_case(requested, true)?;
-        for fallback in [false, true] {
-            for candidate in &candidates {
-                if let Some(path) = self.policy.resolve_existing_components(candidate, fallback)? {
-                    return Ok(path);
-                }
-            }
-        }
-        bail!("skin path not found: {requested}")
+        self.resolve_path(requested)
     }
 
     /// Resolves a path that may not exist yet using the common sandbox rules.
@@ -201,10 +173,8 @@ impl SkinPathContext {
     /// sandbox; callers must use an existing-path resolver before reading it.
     pub fn resolve_path_or_missing(&self, requested: &str) -> Result<PathBuf> {
         let candidates = self.candidate_paths(requested)?;
-        for candidate in &candidates {
-            if fs::symlink_metadata(candidate).is_ok() {
-                return self.validate_existing(candidate, ExistingKind::Any);
-            }
+        if let Some(found) = self.first_existing(&candidates, ExistingKind::Any)? {
+            return Ok(found);
         }
         self.policy.resolve_or_missing(&candidates[0])
     }
@@ -229,42 +199,17 @@ impl SkinPathContext {
         let module_path = module_name.replace(['.', '\\'], "/");
         let requested = template.replace('\\', "/").replace('?', &module_path);
         let candidates = self.candidate_paths(&requested)?;
-        for candidate in candidates {
-            if !candidate.is_file() {
-                continue;
-            }
-            return self.validate_existing(&candidate, ExistingKind::File).map(Some);
-        }
-        Ok(None)
+        self.first_existing(&candidates, ExistingKind::File)
     }
 
     /// Enumerates a single-wildcard path below the sandbox roots.
     pub fn wildcard_candidates(&self, requested: &str) -> Result<Vec<PathBuf>> {
-        self.wildcard_candidates_with_case(requested, false)
-    }
-
-    /// Enumerates wildcard matches with ASCII case fallback for the parent
-    /// directory and every component of a nested suffix.
-    pub fn wildcard_candidates_with_ascii_case(&self, requested: &str) -> Result<Vec<PathBuf>> {
-        self.wildcard_candidates_with_case(requested, true)
-    }
-
-    fn wildcard_candidates_with_case(
-        &self,
-        requested: &str,
-        ascii_case_fallback: bool,
-    ) -> Result<Vec<PathBuf>> {
         let requested = strip_beatoraja_asset_filter(requested).replace('\\', "/");
         if requested.contains('\0') {
             bail!("skin wildcard path contains NUL");
         }
         let Some((prefix, suffix)) = requested.split_once('*') else {
-            let resolved = if ascii_case_fallback {
-                self.resolve_path_with_ascii_case(&requested)
-            } else {
-                self.resolve_path(&requested)
-            };
-            return resolved.map(|path| vec![path]);
+            return self.resolve_path(&requested).map(|path| vec![path]);
         };
         if suffix.contains('*') {
             bail!("skin paths support only one wildcard: {requested}");
@@ -273,11 +218,22 @@ impl SkinPathContext {
         let slash = prefix.rfind('/').map(|index| index + 1).unwrap_or(0);
         let (directory_request, name_prefix) = prefix.split_at(slash);
         let directory_request = directory_request.trim_end_matches('/');
-        let directories = self.existing_candidates(
-            if directory_request.is_empty() { "." } else { directory_request },
-            ExistingKind::Directory,
-            ascii_case_fallback,
-        )?;
+        let candidates = self.candidate_paths(if directory_request.is_empty() {
+            "."
+        } else {
+            directory_request
+        })?;
+        let mut directories = Vec::new();
+        for &fallback in passes(&candidates) {
+            for candidate in &candidates {
+                if let Some(dir) = self.policy.resolve_existing_components(candidate, fallback)?
+                    && dir.is_dir()
+                    && !directories.contains(&dir)
+                {
+                    directories.push(dir);
+                }
+            }
+        }
         let suffix = suffix.trim_start_matches('/');
         let nested =
             !suffix.is_empty() && requested.as_bytes().get(prefix.len() + 1) == Some(&b'/');
@@ -300,22 +256,17 @@ impl SkinPathContext {
                 let candidate = if nested {
                     entry.path().join(suffix)
                 } else {
-                    if !name
-                        .get(name.len().saturating_sub(suffix.len())..)
-                        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+                    if name.len() < name_prefix.len() + suffix.len()
+                        || !name
+                            .get(name.len().saturating_sub(suffix.len())..)
+                            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
                     {
                         continue;
                     }
                     entry.path()
                 };
-                let canonical = if ascii_case_fallback {
-                    self.policy.resolve_existing_components(&candidate, nested).ok().flatten()
-                } else {
-                    if !candidate.exists() {
-                        continue;
-                    }
-                    self.validate_existing(&candidate, ExistingKind::Any).ok()
-                };
+                let canonical =
+                    self.policy.resolve_existing_components(&candidate, nested).ok().flatten();
                 let Some(canonical) = canonical else {
                     continue;
                 };
@@ -327,6 +278,10 @@ impl SkinPathContext {
             resolved.extend(group);
         }
         Ok(resolved)
+    }
+
+    pub fn wildcard_candidates_with_ascii_case(&self, requested: &str) -> Result<Vec<PathBuf>> {
+        self.wildcard_candidates(requested)
     }
 
     /// Returns portable selection strings for the physical wildcard matches.
@@ -344,15 +299,17 @@ impl SkinPathContext {
         let candidates = self.wildcard_candidates(&pattern)?;
         let mut values = Vec::with_capacity(candidates.len());
         for candidate in candidates {
+            let name_prefix = prefix.rsplit('/').next().unwrap_or(prefix);
             let wildcard = if let Some(nested_suffix) = suffix.strip_prefix('/') {
                 let suffix_components = Path::new(nested_suffix).components().count();
                 let wildcard_path = (0..suffix_components)
                     .try_fold(candidate.as_path(), |path, _| path.parent())
                     .and_then(Path::file_name)
                     .and_then(|name| name.to_str());
-                wildcard_path.map(str::to_string)
+                wildcard_path
+                    .and_then(|name| crate::strip_path_prefix(name, name_prefix))
+                    .map(str::to_string)
             } else {
-                let name_prefix = prefix.rsplit('/').next().unwrap_or(prefix);
                 candidate
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -395,61 +352,32 @@ impl SkinPathContext {
 
     fn resolve_existing(&self, requested: &str, kind: ExistingKind) -> Result<PathBuf> {
         let candidates = self.candidate_paths(requested)?;
-        for candidate in &candidates {
-            if kind.matches(candidate) {
-                return self.validate_existing(candidate, kind);
-            }
+        if let Some(path) = self.first_existing(&candidates, kind)? {
+            return Ok(path);
         }
         let tried =
             candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ");
         bail!("skin path not found: {requested} (tried: {tried})")
     }
 
-    fn existing_candidates(
+    fn first_existing(
         &self,
-        requested: &str,
+        candidates: &[PathBuf],
         kind: ExistingKind,
-        ascii_case_fallback: bool,
-    ) -> Result<Vec<PathBuf>> {
-        let mut resolved = Vec::new();
-        let mut seen = BTreeSet::new();
-        let candidates = self.candidate_paths_with_case(requested, ascii_case_fallback)?;
-        let passes: &[_] = if ascii_case_fallback { &[false, true] } else { &[false] };
-        for &fallback in passes {
-            for candidate in &candidates {
-                let canonical = if ascii_case_fallback {
-                    let Some(path) =
-                        self.policy.resolve_existing_components(candidate, fallback)?
-                    else {
-                        continue;
-                    };
-                    if !kind.matches(&path) {
-                        continue;
-                    }
-                    path
-                } else {
-                    if !kind.matches(candidate) {
-                        continue;
-                    }
-                    self.validate_existing(candidate, kind)?
-                };
-                if seen.insert(canonical.clone()) {
-                    resolved.push(canonical);
+    ) -> Result<Option<PathBuf>> {
+        for &fallback in passes(candidates) {
+            for candidate in candidates {
+                if let Some(path) = self.policy.resolve_existing_components(candidate, fallback)?
+                    && kind.matches(&path)
+                {
+                    return Ok(Some(path));
                 }
             }
         }
-        Ok(resolved)
+        Ok(None)
     }
 
     fn candidate_paths(&self, requested: &str) -> Result<Vec<PathBuf>> {
-        self.candidate_paths_with_case(requested, false)
-    }
-
-    fn candidate_paths_with_case(
-        &self,
-        requested: &str,
-        ascii_case_fallback: bool,
-    ) -> Result<Vec<PathBuf>> {
         if requested.is_empty() || requested.contains('\0') {
             bail!("skin path contains NUL");
         }
@@ -463,19 +391,23 @@ impl SkinPathContext {
         }
         let raw = if path.is_absolute() {
             vec![path.to_path_buf()]
-        } else if let Some(relative) = requested.strip_prefix("skin/") {
-            if relative.is_empty() {
-                bail!("skin path alias is empty");
-            }
+        } else if requested == "skin/" {
+            bail!("skin path alias is empty");
+        } else if let Some(relative) =
+            crate::strip_path_prefix(&requested, "skin/").filter(|rest| !rest.is_empty())
+        {
             let mut paths = Vec::with_capacity(self.library_roots.len() + 1);
+            // Only the literal "skin/" is reserved. A real relative "Skin/"
+            // used to be addressable and must beat a case-corrected alias.
+            if !requested.starts_with("skin/") {
+                paths.push(self.entry_dir.join(&requested));
+                paths.extend(self.library_roots.iter().map(|root| root.join(&requested)));
+            }
             if let Some((package, package_relative)) = relative.split_once('/') {
                 let entry_only =
                     self.library_roots.len() == 1 && self.library_roots[0] == self.entry_dir;
                 let package_exists = self.library_roots.iter().any(|root| {
                     let path = root.join(package);
-                    if !ascii_case_fallback {
-                        return path.is_dir();
-                    }
                     match self.policy.resolve_existing_components(&path, true) {
                         Ok(Some(path)) => path.is_dir(),
                         Ok(None) => false,
@@ -527,14 +459,12 @@ impl SkinPathContext {
             package_root.is_dir().then_some(package_root)
         })
     }
+}
 
-    fn validate_existing(&self, path: &Path, kind: ExistingKind) -> Result<PathBuf> {
-        let canonical = self.policy.resolve(path)?;
-        if !kind.matches(&canonical) {
-            bail!("skin path has unexpected type: {}", canonical.display());
-        }
-        Ok(canonical)
-    }
+// Within one path, the policy already tries the exact component first.
+// With several roots, try all exact paths before correcting any spelling.
+fn passes(candidates: &[PathBuf]) -> &'static [bool] {
+    if candidates.len() == 1 { &[true] } else { &[false, true] }
 }
 
 #[derive(Debug, Clone, Copy)]

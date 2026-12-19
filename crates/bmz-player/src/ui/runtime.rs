@@ -650,6 +650,7 @@ impl EguiLayer {
                 let build_contents = |ui: &mut egui::Ui, page| {
                     if *last_menu_page != Some(page) {
                         *last_menu_page = Some(page);
+                        self.skin_ui_path_cache.clear();
                         self.storage_description = None;
                         self.profile_manager.summaries.invalidate();
                     }

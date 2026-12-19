@@ -11,7 +11,7 @@ use bmz_audio::loader::{
 use bmz_audio::queue::{RestartPolicy, ScheduledSound};
 use bmz_audio::sample::DecodedSample;
 use bmz_chart::model::{NoteKind, PlayableChart};
-use bmz_chart::sound_asset::sound_asset_candidates;
+use bmz_chart::sound_asset::sound_candidates_with;
 use bmz_chart::volume::{chart_channel_volume_factor, chart_volume_at_time};
 
 use crate::storage::library_db::{ChartDistributionSecond, LibraryDatabase};
@@ -416,6 +416,7 @@ fn preview_bgm_event_indices(
         .filter(|event| event.time.0 >= note_preroll_start_us && event.time.0 <= end_us)
         .map(|event| event.sound)
         .collect::<HashSet<_>>();
+    let resolver = bmz_song_resource::FileResolver::default();
     let mut duration_candidates = Vec::new();
     for (index, event) in chart.bgm_events.iter().enumerate().rev() {
         if event.time.0 >= note_preroll_start_us || !seen_sound_ids.insert(event.sound) {
@@ -427,7 +428,7 @@ fn preview_bgm_event_indices(
         let Some(path) = sound_paths.get(&event.sound) else {
             continue;
         };
-        let Some(resolved_path) = sound_asset_candidates(path).into_iter().next() else {
+        let Some(resolved_path) = sound_candidates_with(&resolver, path).next() else {
             continue;
         };
         let file_bytes = bmz_song_resource::file_len(&resolved_path).unwrap_or(0);

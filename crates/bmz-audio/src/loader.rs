@@ -1,10 +1,12 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bmz_chart::model::{PlayableChart, SoundAssetRef};
-use bmz_chart::sound_asset::{first_sound_asset_candidate, sound_asset_candidates};
+#[cfg(test)]
+use bmz_chart::sound_asset::sound_asset_candidates;
+use bmz_chart::sound_asset::sound_candidates_with;
 use bmz_chart::volume::volwav_factor;
 use thiserror::Error;
 
@@ -166,14 +168,20 @@ enum CachedDecode {
 }
 
 struct ChartLoadState {
-    candidates: HashMap<PathBuf, Vec<PathBuf>>,
+    resolver: bmz_song_resource::FileResolver,
+    resolved: HashMap<PathBuf, Option<PathBuf>>,
     decoded: HashMap<PathBuf, CachedDecode>,
     budget: Arc<ChartDecodeBudget>,
 }
 
 impl ChartLoadState {
     fn new(budget: Arc<ChartDecodeBudget>) -> Self {
-        Self { candidates: HashMap::new(), decoded: HashMap::new(), budget }
+        Self {
+            resolver: Default::default(),
+            resolved: HashMap::new(),
+            decoded: HashMap::new(),
+            budget,
+        }
     }
 }
 
@@ -258,6 +266,7 @@ fn load_chart_samples_parallel_with_budget(
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 let sender = sender.clone();
+                let resolver = &state.resolver;
                 let (next, paths, shared, budget) = (&next, &paths, &shared, &state.budget);
                 scope.spawn(move || {
                     let mut loader = (decode.make_loader)();
@@ -269,8 +278,7 @@ fn load_chart_samples_parallel_with_budget(
                         let Some(path) = paths.get(index) else {
                             break;
                         };
-                        let first = first_sound_asset_candidate(path);
-                        let decoded = first.map(|first| {
+                        let decoded = sound_candidates_with(resolver, path).next().map(|first| {
                             let cell =
                                 shared.lock().unwrap().entry(first.clone()).or_default().clone();
                             let decoded = cell
@@ -286,12 +294,7 @@ fn load_chart_samples_parallel_with_budget(
                                 .clone();
                             (first, decoded)
                         });
-                        let candidates = match &decoded {
-                            Some((first, CachedDecode::Loaded(_))) => vec![first.clone()],
-                            Some((_, CachedDecode::Failed(_))) => sound_asset_candidates(path),
-                            None => Vec::new(),
-                        };
-                        if sender.send(((*path).clone(), candidates, decoded)).is_err() {
+                        if sender.send(((*path).clone(), decoded)).is_err() {
                             break;
                         }
                     }
@@ -299,10 +302,15 @@ fn load_chart_samples_parallel_with_budget(
             }
             drop(sender);
             // Report decode progress in sound units; the ordered pass continues from here.
-            for (done, (path, candidates, decoded)) in receiver.iter().enumerate() {
-                state.candidates.insert(path, candidates);
-                if let Some((path, decoded)) = decoded {
-                    state.decoded.insert(path, decoded);
+            for (done, (path, decoded)) in receiver.iter().enumerate() {
+                if let Some((first, decoded)) = decoded {
+                    // A failed first candidate still needs the ordered fallback pass.
+                    if matches!(decoded, CachedDecode::Loaded(_)) {
+                        state.resolved.insert(path, Some(first.clone()));
+                    }
+                    state.decoded.insert(first, decoded);
+                } else {
+                    state.resolved.insert(path, None);
                 }
                 let reached = (done + 1) * total / paths.len();
                 if reached > progress && reached < total {
@@ -413,13 +421,25 @@ fn load_asset(
     volwav: f32,
     state: &mut ChartLoadState,
 ) -> LoadedSampleReport {
-    // 同じ宣言pathの各 SoundId は同じ候補列を使う。特に `stronger` の多数
-    // region では、毎回 filesystem 上の候補を stat しない。
-    let candidates = state
-        .candidates
-        .entry(asset.path.clone())
-        .or_insert_with(|| sound_asset_candidates(&asset.path));
-    if candidates.is_empty() {
+    // Cache the successful candidate (or final error) for every slice of the
+    // same declaration. Never probe alternative extensions after success.
+    let path = state.resolved.entry(asset.path.clone()).or_insert_with(|| {
+        let mut last = None;
+        for path in sound_candidates_with(&state.resolver, &asset.path) {
+            if state.budget.check().is_err() {
+                break;
+            }
+            let decoded = state.decoded.entry(path.clone()).or_insert_with(|| {
+                decode_for_engine(loader, &path, volwav, engine.output_sample_rate(), &state.budget)
+            });
+            last = Some(path);
+            if matches!(decoded, CachedDecode::Loaded(_)) {
+                break;
+            }
+        }
+        last
+    });
+    let Some(path) = path else {
         let error = SampleLoadError::Io {
             path: asset.path.clone(),
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "sample file not found"),
@@ -428,54 +448,18 @@ fn load_asset(
             path: asset.path.clone(),
             status: LoadedSampleStatus::Failed(error.to_string()),
         };
-    }
-
-    let mut last_error = None;
-    let mut last_path = asset.path.clone();
-    for path in candidates.iter() {
-        if state.budget.check().is_err() {
-            break;
+    };
+    let status = match &state.decoded[path] {
+        CachedDecode::Failed(error) => LoadedSampleStatus::Failed(error.clone()),
+        CachedDecode::Loaded(source) => {
+            let (start_frame, end_frame) = asset
+                .slice
+                .map_or((0, source.frame_count()), |slice| slice_frame_range(source, slice));
+            engine.insert_shared_sample_region(asset.id, source.clone(), start_frame, end_frame);
+            LoadedSampleStatus::Loaded
         }
-        last_path = path.clone();
-        let source = match state.decoded.entry(path.clone()) {
-            Entry::Occupied(entry) => match entry.into_mut() {
-                CachedDecode::Loaded(sample) => sample.clone(),
-                CachedDecode::Failed(error) => {
-                    last_error = Some(error.clone());
-                    continue;
-                }
-            },
-            // 同一pathの VOLWAV 適用・出力レート化は最初の1回だけ行う。
-            Entry::Vacant(entry) => {
-                match entry.insert(decode_for_engine(
-                    loader,
-                    path,
-                    volwav,
-                    engine.output_sample_rate(),
-                    &state.budget,
-                )) {
-                    CachedDecode::Loaded(sample) => sample.clone(),
-                    CachedDecode::Failed(error) => {
-                        last_error = Some(error.clone());
-                        continue;
-                    }
-                }
-            }
-        };
-
-        let (start_frame, end_frame) = asset
-            .slice
-            .map_or((0, source.frame_count()), |slice| slice_frame_range(&source, slice));
-        engine.insert_shared_sample_region(asset.id, source, start_frame, end_frame);
-        return LoadedSampleReport { path: path.clone(), status: LoadedSampleStatus::Loaded };
-    }
-
-    LoadedSampleReport {
-        path: last_path,
-        status: LoadedSampleStatus::Failed(
-            last_error.unwrap_or_else(|| "sample file not found".to_string()),
-        ),
-    }
+    };
+    LoadedSampleReport { path: path.clone(), status }
 }
 
 fn decode_wav(
@@ -1396,6 +1380,50 @@ mod tests {
         assert_eq!(report[0].path, fallback);
         assert!(matches!(report[0].status, LoadedSampleStatus::Loaded));
         assert!(engine.samples.get(SoundId(1)).is_some());
+    }
+
+    #[test]
+    fn resource_case_parallel_corrupt_declared_file_retries_real_pcm() {
+        let root = temp_dir("corrupt-case");
+        let mut sounds = Vec::new();
+        for id in 0..2 {
+            std::fs::write(root.path().join(format!("Note{id}.OgG")), b"corrupt").unwrap();
+            let mut bytes = wav_header(1, 1, 44_100, 16, 4);
+            bytes.extend_from_slice(&[0, 0, 255, 127]);
+            std::fs::write(root.path().join(format!("Note{id}.WaV")), bytes).unwrap();
+            sounds.push(SoundAssetRef {
+                id: SoundId(id),
+                path: root.path().join(format!("note{id}.ogg")),
+                slice: None,
+            });
+        }
+        let upper = root.path().join("Twin.WAV");
+        let lower = root.path().join("Twin.wav");
+        std::fs::write(&upper, b"corrupt").unwrap();
+        if !lower.exists() {
+            std::fs::copy(root.path().join("Note0.WaV"), &lower).unwrap();
+            sounds.push(SoundAssetRef { id: SoundId(2), path: upper, slice: None });
+        }
+        let chart = chart_with_sounds(sounds);
+        let sequential =
+            load_chart_samples(&mut AudioEngine::default(), &chart, &mut WavSampleLoader).unwrap();
+        let reports = load_chart_samples_parallel_with_progress(
+            &mut AudioEngine::default(),
+            &chart,
+            ParallelSampleDecode { threads: 2, make_loader: &|| Box::new(WavSampleLoader) },
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(reports.len(), chart.sounds.len());
+        assert_eq!(sequential.len(), chart.sounds.len());
+        for (one, many) in sequential.iter().zip(&reports) {
+            assert!(matches!(one.status, LoadedSampleStatus::Loaded));
+            assert_eq!(one.path, many.path);
+        }
+        for report in reports {
+            assert!(matches!(report.status, LoadedSampleStatus::Loaded));
+            assert!(report.path.extension().unwrap().eq_ignore_ascii_case("wav"));
+        }
     }
 
     fn chart_with_sounds(sounds: Vec<SoundAssetRef>) -> PlayableChart {

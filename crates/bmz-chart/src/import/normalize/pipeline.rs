@@ -23,8 +23,9 @@ pub fn normalize_chart_with_assets(
     assets: AssetLookup,
 ) -> Result<PlayableChart, ImportError> {
     let metadata = normalize_metadata(&intermediate.metadata);
-    let sound_table = build_sound_table(source_path, &intermediate, warnings, assets);
-    let bga_table = build_bga_table(source_path, &intermediate, warnings, assets);
+    let resolver = bmz_song_resource::FileResolver::for_chart(source_path);
+    let sound_table = build_sound_table(source_path, &intermediate, warnings, assets, &resolver);
+    let bga_table = build_bga_table(source_path, &intermediate, warnings, assets, &resolver);
     let tick_objects = materialize_tick_objects(&intermediate)?;
     let tick_timing_events = collect_timing_events(&intermediate, warnings)?;
     let timing_map = build_timing_map_with_tick_scale(
