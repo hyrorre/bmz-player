@@ -266,6 +266,8 @@ pub(super) fn select_chart_row(index: usize) -> SelectChartRow {
             has_mines: false,
             has_bms_random: false,
             judge_rank: Some(1),
+            judge_rank_kind: Some(bmz_chart::model::JudgeRankKind::BmsRank),
+            lr2_rank: None,
             bms_total: 200.0,
             ln_profile: Default::default(),
             ln_counts: Default::default(),

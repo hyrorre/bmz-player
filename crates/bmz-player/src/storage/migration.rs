@@ -519,6 +519,17 @@ mod tests {
         assert!(versions.windows(2).all(|pair| pair[0] < pair[1]), "{versions:?}");
     }
 
+    // The current scanner writes rank columns. Remove those columns after
+    // seeding rows so migration tests reopen a genuine pre-v50 schema.
+    fn restore_pre_rank_library(conn: &Connection, version: i32) {
+        conn.execute_batch(
+            "ALTER TABLE charts DROP COLUMN judge_rank_kind;
+             ALTER TABLE charts DROP COLUMN lr2_rank;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+    }
+
     #[test]
     fn lnmode_migration_reimports_only_charts_with_stale_lnmode_diagnostics() {
         use crate::config::app_config::{PathEntry, ScanConfig};
@@ -539,11 +550,7 @@ mod tests {
             .unwrap();
         }
         let path = folder.path().join("library.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let before =
-            LIBRARY_MIGRATIONS.partition_point(|m| m.version < library::LNMODE_REIMPORT_VERSION);
-        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
-        drop(conn);
+        migrate_library_db(&path).unwrap();
         let roots = [PathEntry {
             path: songs.to_string_lossy().into_owned(),
             enabled: true,
@@ -591,6 +598,7 @@ mod tests {
         // An unchanged file keeps its saved provenance on an ordinary rescan.
         assert_eq!(scan(&mut db).skipped, 3);
         assert!(chart(&db, "padded").1.partial());
+        restore_pre_rank_library(db.conn(), library::LNMODE_REIMPORT_VERSION - 1);
         drop(db);
 
         migrate_library_db(&path).unwrap();
@@ -654,11 +662,7 @@ mod tests {
             .unwrap();
         }
         let path = folder.path().join("library.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let before =
-            LIBRARY_MIGRATIONS.partition_point(|m| m.version < library::BASE62_REIMPORT_VERSION);
-        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
-        drop(conn);
+        migrate_library_db(&path).unwrap();
         let roots = [PathEntry {
             path: songs.to_string_lossy().into_owned(),
             enabled: true,
@@ -710,6 +714,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(scan(&mut db).skipped, 3);
+        restore_pre_rank_library(db.conn(), library::BASE62_REIMPORT_VERSION - 1);
         drop(db);
 
         migrate_library_db(&path).unwrap();
@@ -747,11 +752,7 @@ mod tests {
                 .unwrap();
         }
         let path = folder.path().join("library.db");
-        let mut conn = Connection::open(&path).unwrap();
-        let before = LIBRARY_MIGRATIONS
-            .partition_point(|m| m.version < library::BMSON_SOUND_REIMPORT_VERSION);
-        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
-        drop(conn);
+        migrate_library_db(&path).unwrap();
         let roots = [PathEntry {
             path: songs.to_string_lossy().into_owned(),
             enabled: true,
@@ -776,7 +777,7 @@ mod tests {
                 ELSE 'BmsonToBmsBgaEventObjIdOutOfRange' END, 'legacy warning', 0
             FROM chart_file_links links JOIN charts ON charts.id = links.chart_id;").unwrap();
         assert_eq!(scan(&mut db).skipped, 2);
-        db.conn().pragma_update(None, "user_version", old_version).unwrap();
+        restore_pre_rank_library(db.conn(), old_version);
         drop(db);
 
         migrate_library_db(&path).unwrap();

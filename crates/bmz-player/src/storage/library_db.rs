@@ -52,7 +52,8 @@ pub(crate) fn library_path_key(path: &Path) -> String {
 // v13 re-imports unchanged charts with the extended CJK text detection.
 // Version 14 was used by development builds for nanosecond timestamps. Reserve it.
 // v15 refreshes cached preview selections and resource warnings after case fallback.
-pub const CHART_IMPORT_VERSION: i64 = 15;
+// v16 keeps rank provenance and resolves rank commands in active branch order.
+pub const CHART_IMPORT_VERSION: i64 = 16;
 pub(super) const NANOSECOND_IMPORT_VERSION: i64 = 14;
 
 pub(super) fn metadata_version(version: i64) -> i64 {
@@ -114,6 +115,8 @@ pub struct ChartListItem {
     pub has_mines: bool,
     pub has_bms_random: bool,
     pub judge_rank: Option<i32>,
+    pub judge_rank_kind: Option<bmz_chart::model::JudgeRankKind>,
+    pub lr2_rank: Option<i32>,
     /// Effective BMS-scale TOTAL (`model.getTotal()` after BMSON normalization).
     /// Unset BMS charts store `0.0`.
     pub bms_total: f64,
@@ -123,6 +126,29 @@ pub struct ChartListItem {
 }
 
 impl ChartListItem {
+    pub(crate) fn judge_percent(&self, rule: bmz_gameplay::rule::RuleMode) -> i32 {
+        use bmz_chart::model::{JudgeRankKind, JudgeRankSpec};
+        let mode = bmz_core::lane::KeyMode::from_str_opt(&self.mode).unwrap_or_default();
+        let spec = if rule == bmz_gameplay::rule::RuleMode::Lr2
+            && let Some(value) = self.lr2_rank
+        {
+            Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsRank })
+        } else {
+            // Before the first v16 scan the old DB only knows the raw number.
+            self.judge_rank.map(|value| JudgeRankSpec {
+                value,
+                kind: self.judge_rank_kind.unwrap_or(if value >= 5 {
+                    JudgeRankKind::BmsonJudgeRank
+                } else {
+                    JudgeRankKind::BmsRank
+                }),
+            })
+        };
+        bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
+            spec, mode, rule,
+        )
+    }
+
     pub const fn scored_total_notes(&self, policy: LnScorePolicy) -> u32 {
         self.ln_counts.scored_total_notes(self.total_notes, policy)
     }

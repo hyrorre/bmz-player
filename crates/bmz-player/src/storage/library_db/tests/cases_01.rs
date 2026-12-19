@@ -449,6 +449,47 @@ fn upsert_chart_import_persists_ln_profile_and_pair_counts() {
 }
 
 #[test]
+fn judge_rank_source_survives_insert_and_update() {
+    use bmz_chart::model::{
+        ChartSourceFormat::{Bms, Bmson},
+        JudgeRankKind::*,
+        JudgeRankSpec,
+    };
+    use bmz_gameplay::rule::RuleMode;
+    let mut conn = Connection::open_in_memory().unwrap();
+    run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+    let mut db = LibraryDatabase { conn };
+    let mut chart = chart("rank");
+    for (format, kind, value, percent, lr2) in [
+        (Bms, BmsRank, 3, 100, 100),
+        (Bms, DefExRank, 3, 2, 100),
+        (Bms, DefExRank, 110, 82, 100),
+        (Bmson, BmsonJudgeRank, 110, 110, 110),
+        (Bmson, BmsRank, 1, 50, 50),
+    ] {
+        chart.metadata.source_format = format;
+        chart.metadata.judge_rank = Some(value);
+        chart.metadata.judge_rank_spec = Some(JudgeRankSpec { value, kind });
+        chart.metadata.lr2_rank = (format == Bms).then_some(3);
+        let id = db
+            .upsert_chart_import(&ChartImportRecord {
+                root_id: None,
+                file_path: Path::new("/songs/rank.bms"),
+                file_size: 100,
+                modified_at: 1,
+                scanned_at: 2,
+                chart: &chart,
+            })
+            .unwrap();
+        let row = db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+        assert_eq!(row.judge_rank_kind, Some(kind));
+        assert_eq!(row.judge_rank, Some(value));
+        assert_eq!(row.judge_percent(RuleMode::Beatoraja), percent);
+        assert_eq!(row.judge_percent(RuleMode::Lr2), lr2);
+    }
+}
+
+#[test]
 fn upsert_chart_import_persists_source_url_without_raw_headers() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
