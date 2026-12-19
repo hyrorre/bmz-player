@@ -291,11 +291,18 @@ impl WinitApp {
         if !self.select.ir_battle.active {
             self.apply_select_task_progress(&mut rows);
         }
+        let selection_time = self.select_bar_time();
         if matches!(selected, Some(SelectItem::Chart(_)))
             && !self.select.ir_battle.active
             && let Some(selected_row) =
                 rows.iter_mut().find(|row| row.index as usize == self.select.selected_index)
         {
+            selected_row.judge_rank = selected_judge_rank(
+                selected_row.judge_rank,
+                selected_row.in_library,
+                selection_time,
+                self.boot.profile_config.play.rule_mode,
+            );
             selected_row.replay_slots = self.selected_chart_replay_slots();
             selected_row.same_folder_difficulties = self.selected_same_folder_difficulties();
             selected_row.lr2_option_history = self.selected_lr2_option_history();
@@ -365,7 +372,7 @@ impl WinitApp {
             skin_offsets: skin_offset_values_from_config(
                 &self.boot.profile_config.skin.select_offsets,
             ),
-            selection_time: self.select_bar_time(),
+            selection_time,
             option_panel_time: self.option_panel_time(),
             option_panel_off_times: self
                 .select

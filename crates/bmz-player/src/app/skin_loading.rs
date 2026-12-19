@@ -251,6 +251,7 @@ pub(super) fn reload_skin_textures(
     experimental_detail_options: bool,
     select_last_played_at: Option<i64>,
     frontend_chart: Option<&RenderSnapshot>,
+    decide_rank: Option<PlaySkinChartState>,
 ) -> (bool, bool, bool) {
     let mut pending_select = false;
     let mut pending_decide = false;
@@ -277,7 +278,8 @@ pub(super) fn reload_skin_textures(
         ) else {
             continue;
         };
-        spawn_frontend_skin_decode(app_paths, pipeline, skin, generation, kind, load);
+        let chart_state = if kind == SkinKind::Decide { decide_rank.clone() } else { None };
+        spawn_frontend_skin_decode(app_paths, pipeline, skin, generation, kind, load, chart_state);
         match kind {
             SkinKind::Select => pending_select = true,
             SkinKind::Decide => pending_decide = true,
@@ -399,6 +401,7 @@ pub(super) fn spawn_frontend_skin_decode(
     generation: u64,
     kind: SkinKind,
     load: FrontendSkinLoad,
+    chart_state: Option<PlaySkinChartState>,
 ) {
     spawn_skin_decode(
         pipeline,
@@ -410,6 +413,7 @@ pub(super) fn spawn_frontend_skin_decode(
             load.files,
             load.runtime_state,
         )
+        .with_play_chart_state(chart_state)
         .with_skin_access(app_paths, skin)
         .reuse_installed_fonts(pipeline),
     );

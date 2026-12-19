@@ -441,7 +441,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         judge_timing_auto_adjust: session.input_offset_auto_adjust_enabled,
         main_bpm: session.chart.metadata.initial_bpm,
         hsfix_index: session.hsfix_index,
-        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.primary_key_mode),
+        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.play_config_key_mode),
         adjusted_cover_progress,
         adjusted_rate,
         adjusted_rate_adot: adjusted_rate.map(|rate| (rate * 100.0).floor() as i32),

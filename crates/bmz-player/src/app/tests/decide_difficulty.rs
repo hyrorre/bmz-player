@@ -18,6 +18,7 @@ local label = s.number(96)
 if s.option(150) then label = 'UNKNOWN' .. label .. ' ' .. s.text(1003)
 elseif s.option(153) then label = 'HYPER' .. label .. ' ' .. s.text(1003)
 end
+if s.option(183) then label = label .. ' J' .. s.number(400) end
 local duration = s.number(312)
 if duration > 0 then label = label .. string.format(' | %d ms | %d', duration, s.number(313)) end
 return {type=6, name=string.format('%d,%d,%d|%s', rgb[1], rgb[2], rgb[3], label)}
@@ -80,34 +81,44 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
     let skin = SkinConfig { decide: path.to_string_lossy().into_owned(), ..Default::default() };
     let mut pipeline = SkinPipelineRuntime::new();
     let decoded = pipeline.decode_rx.take().unwrap();
-    let decide = |pipeline: &mut SkinPipelineRuntime, chart: Option<&RenderSnapshot>| {
-        let (_, pending_decide, _) = reload_skin_textures(
-            &paths,
-            pipeline,
-            SkinReloadRequest { decide: true, ..Default::default() },
-            FrontendLuaLoadInputs {
-                rule_mode: Default::default(),
-                player_name: "Player",
-                ir_name: None,
-                select_rival_name: Some("Alice"),
-                player_stats: &PlayerStatsSnapshot::default(),
-            },
-            &skin,
-            bmz_skin::LuaSkinRuntimeMode::Auto,
-            false,
-            None,
-            chart,
-        );
-        assert!(pending_decide);
-        let request = pipeline.screen_request(SkinKind::Decide).unwrap();
-        let result = decoded.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert_eq!(result.generation, request.generation);
-        (request.runtime_state, result.result)
-    };
+    let decide =
+        |pipeline: &mut SkinPipelineRuntime, chart: Option<&RenderSnapshot>, rank: Option<i32>| {
+            let chart_state = rank.map(|percent| {
+                let state = PlaySkinChartState::default();
+                state.finish(Ok(Arc::new(crate::screens::play_snapshot::PlaySkinChartFacts {
+                    judge_rank: Some(percent),
+                    ..Default::default()
+                })));
+                state
+            });
+            let (_, pending_decide, _) = reload_skin_textures(
+                &paths,
+                pipeline,
+                SkinReloadRequest { decide: true, ..Default::default() },
+                FrontendLuaLoadInputs {
+                    rule_mode: Default::default(),
+                    player_name: "Player",
+                    ir_name: None,
+                    select_rival_name: Some("Alice"),
+                    player_stats: &PlayerStatsSnapshot::default(),
+                },
+                &skin,
+                bmz_skin::LuaSkinRuntimeMode::Auto,
+                false,
+                None,
+                chart,
+                chart_state,
+            );
+            assert!(pending_decide);
+            let request = pipeline.screen_request(SkinKind::Decide).unwrap();
+            let result = decoded.recv_timeout(Duration::from_secs(30)).unwrap();
+            assert_eq!(result.generation, request.generation);
+            (request.runtime_state, result.result)
+        };
 
     // Without a selected chart the load reads undefined difficulty (150), so the
     // color lookup that beatoraja never runs without a song does not index nil.
-    let (state, result) = decide(&mut pipeline, None);
+    let (state, result) = decide(&mut pipeline, None, None);
     assert_eq!(state.text_values[&1], "");
     assert_eq!(state.option_values.get(&150), Some(&true));
     assert!((151..=155).all(|option| state.option_values.get(&option) == Some(&false)));
@@ -115,13 +126,18 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
 
     let hyper =
         RenderSnapshot { note_display_duration_ms: 472, ..decide_snapshot("HYPER", "12", "★12") };
-    let (state, result) = decide(&mut pipeline, Some(&hyper));
+    let (state, result) = decide(&mut pipeline, Some(&hyper), None);
     assert_eq!(state.option_values.get(&153), Some(&true));
     assert_eq!(result.unwrap().document.name, "255,192,0|HYPER12 ★12 | 472 ms | 283");
 
+    // A different RANDOM branch from the scan must reach both Lua properties.
+    let branched = RenderSnapshot { judge_rank: Some(75), ..hyper };
+    let (_, result) = decide(&mut pipeline, Some(&branched), Some(100));
+    assert_eq!(result.unwrap().document.name, "255,192,0|HYPER12 ★12 J100 | 472 ms | 283");
+
     // The difficulty is a document dependency, so a different chart reloads.
     let unknown = decide_snapshot("", "", "");
-    let (_, result) = decide(&mut pipeline, Some(&unknown));
+    let (_, result) = decide(&mut pipeline, Some(&unknown), None);
     assert_eq!(result.unwrap().document.name, "195,195,195|UNKNOWN0 ");
 }
 

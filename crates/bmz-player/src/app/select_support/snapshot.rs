@@ -292,6 +292,32 @@ fn select_folder_snapshot(
     }
 }
 
+/// MusicSelector refreshes the selected song's model after notesGraphDuration.
+/// Revalidate the cached percentage without opening the chart on the UI thread.
+pub(in crate::app) fn selected_judge_rank(
+    rank: Option<i32>,
+    in_library: bool,
+    elapsed: TimeUs,
+    rule: bmz_gameplay::rule::RuleMode,
+) -> Option<i32> {
+    if in_library && elapsed.0 / 1_000 > 350 {
+        rank.map(|value| bmz_gameplay::judge::window::loaded_judge_percent(value, rule))
+    } else {
+        rank
+    }
+}
+
+#[test]
+fn selected_judge_rank_revalidates_only_registered_songs_after_the_delay() {
+    let rank = |present, time| {
+        selected_judge_rank(Some(0), present, TimeUs(time), bmz_gameplay::rule::RuleMode::Beatoraja)
+    };
+    assert_eq!(rank(true, 350_000), Some(0));
+    assert_eq!(rank(true, 350_999), Some(0));
+    assert_eq!(rank(true, 351_000), Some(100));
+    assert_eq!(rank(false, 351_000), Some(0));
+}
+
 fn select_chart_snapshot(
     index: usize,
     row: &SelectChartRow,

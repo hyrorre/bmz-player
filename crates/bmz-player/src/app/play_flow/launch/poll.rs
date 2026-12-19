@@ -254,6 +254,12 @@ impl WinitApp {
             return;
         };
 
+        if let Some(decide) = &mut self.play.pending_decide
+            && decide.chart_id == chart_id
+        {
+            decide.snapshot.judge_rank = prepared.render_snapshot_cache.skin_chart.judge_rank;
+        }
+
         // Archive metadata becomes an absolute generation path in the worker.
         // Publish these images during Decide/LOAD, before audio completes.
         let folder = chart_asset_folder(&prepared.chart, prepared.ir_source.as_deref())

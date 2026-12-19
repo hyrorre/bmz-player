@@ -36,6 +36,29 @@ fn build_render_snapshot_passes_judge_rank() {
 }
 
 #[test]
+fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
+    use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut chart = chart();
+    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.judge_rank_spec = Some(bmz_chart::model::JudgeRankSpec {
+        value: 2,
+        kind: bmz_chart::model::JudgeRankKind::BmsRank,
+    });
+    let options = PlaySessionOptions {
+        key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+        seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
+        play_config_key_mode: Some(KeyMode::K9),
+        ..Default::default()
+    };
+    let session = build_game_session(Arc::new(chart), &profile, options);
+    let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
+    assert_eq!(session.primary_key_mode, KeyMode::K7);
+    assert_eq!(snapshot.judge_rank, Some(75));
+    assert_eq!(snapshot.fs_threshold_ms, 20);
+}
+
+#[test]
 fn build_render_snapshot_passes_best_ex_score() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let session = build_game_session(Arc::new(chart()), &profile, PlaySessionOptions::default());

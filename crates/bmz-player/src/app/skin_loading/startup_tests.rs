@@ -95,6 +95,7 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             false,
             None,
             None,
+            None,
         );
         assert!(pending_decide);
         let decoded = pipeline
@@ -154,6 +155,7 @@ return skin
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
             false,
+            None,
             None,
             None,
         );
@@ -218,6 +220,7 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         &skin,
         bmz_skin::LuaSkinRuntimeMode::default(),
         false,
+        None,
         None,
         None,
     );
@@ -294,6 +297,7 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
             false,
+            None,
             None,
             None,
         );

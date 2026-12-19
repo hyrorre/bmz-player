@@ -400,7 +400,15 @@ impl WinitApp {
         };
         snapshot.difficulty_tables =
             decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
-        self.reload_decide_skin_for_chart(&snapshot);
+        snapshot.judge_rank = snapshot
+            .judge_rank
+            .map(|percent| bmz_gameplay::judge::window::loaded_judge_percent(percent, rule_mode));
+        // Only a branch, replay or mode change can replace the scanned rank.
+        // Let the Decide decoder share Play's chart notification in those cases.
+        let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
+            || options.replay_player.is_some()
+            || options.key_mode_conversion != KeyModeConversionConfig::Off;
+        self.reload_decide_skin_for_chart(&snapshot, needs_chart_rank);
         // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
         // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
         let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);

@@ -1,6 +1,13 @@
 use super::*;
 
 impl WinitApp {
+    fn current_play_preload(&self) -> Option<&PendingPlayPreload> {
+        self.play
+            .pending_play_preload
+            .as_ref()
+            .filter(|pending| pending.generation == self.play.play_preload_generation)
+    }
+
     /// 現在の profile config のスキンパスを renderer へ再適用する。
     ///
     /// 起動時と同じ `load_skin_textures` 経路を使い、JSON スキンは
@@ -50,6 +57,11 @@ impl WinitApp {
         } else {
             request.select.then(|| self.select_load_chart_snapshot())
         };
+        let decide_rank = self.play.pending_decide.as_ref().and_then(|decide| {
+            self.current_play_preload()
+                .filter(|pending| pending.chart_id == decide.chart_id)
+                .map(|pending| pending.skin_chart_state.clone())
+        });
         let (pending_select, pending_decide, _pending_result) = reload_skin_textures(
             &self.boot.app_paths,
             &mut self.skin.skin_pipeline,
@@ -66,6 +78,7 @@ impl WinitApp {
             self.boot.app_config.select.experimental_detail_options,
             select_last_played_at,
             frontend_chart.as_ref(),
+            decide_rank,
         );
         if request.select {
             self.skin.skin_pipeline.set_pending(SkinKind::Select, pending_select);
@@ -194,7 +207,7 @@ impl WinitApp {
             return;
         }
         self.discard_skin_prewarm(kind);
-        self.reload_skin_for_scene_entry_with_chart(kind, None);
+        self.reload_skin_for_scene_entry_with_chart(kind, None, None);
         self.request_scene_skin(kind);
     }
 
@@ -225,8 +238,16 @@ impl WinitApp {
     /// 決めるskinがある。起動時のdecodeは選択曲を持たず、難易度未定義（150）として読む。
     /// Queue only: the caller starts Play decoding and prepares presentation
     /// images before waiting for this Decide skin.
-    pub(super) fn reload_decide_skin_for_chart(&mut self, snapshot: &RenderSnapshot) {
-        self.reload_skin_for_scene_entry_with_chart(SkinKind::Decide, Some(snapshot));
+    pub(super) fn reload_decide_skin_for_chart(
+        &mut self,
+        snapshot: &RenderSnapshot,
+        needs_chart_rank: bool,
+    ) {
+        let chart_state = self
+            .current_play_preload()
+            .filter(|_| needs_chart_rank)
+            .map(|pending| pending.skin_chart_state.clone());
+        self.reload_skin_for_scene_entry_with_chart(SkinKind::Decide, Some(snapshot), chart_state);
     }
 
     /// Decide進入以外（skin設定パネル、profile切替等）のDecide再decodeに渡す選択譜面。
@@ -251,6 +272,12 @@ impl WinitApp {
                         judge_rank: Some(0),
                         ..Default::default()
                     });
+                snapshot.judge_rank = selected_judge_rank(
+                    snapshot.judge_rank,
+                    row.chart.is_some(),
+                    self.select_bar_time(),
+                    self.boot.profile_config.play.rule_mode,
+                );
                 snapshot.chart_md5 = row.score_md5();
                 snapshot.chart_sha256 = row.score_sha256();
                 snapshot
@@ -263,6 +290,7 @@ impl WinitApp {
         &mut self,
         kind: SkinKind,
         decide_chart: Option<&RenderSnapshot>,
+        decide_rank: Option<PlaySkinChartState>,
     ) {
         if matches!(kind, SkinKind::Select) {
             self.discard_cli_play_on_select();
@@ -296,6 +324,7 @@ impl WinitApp {
             self.boot.app_config.select.experimental_detail_options,
             select_last_played_at,
             Some(&frontend_chart),
+            decide_rank,
         );
         let pending = match kind {
             SkinKind::Select => pending_select,
@@ -436,10 +465,7 @@ impl WinitApp {
         }
 
         let chart_state = self
-            .play
-            .pending_play_preload
-            .as_ref()
-            .filter(|pending| pending.generation == self.play.play_preload_generation)
+            .current_play_preload()
             .map(|pending| pending.skin_chart_state.clone())
             .or_else(|| {
                 let facts = self

@@ -179,6 +179,7 @@ impl ResultSummary {
         result: &PlayResult,
         stored: &StoredPlayResult,
         chart: &bmz_chart::model::PlayableChart,
+        judge_percent: i32,
     ) -> Self {
         let metadata = &chart.metadata;
         let duration_ms = (chart.end_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
@@ -219,12 +220,7 @@ impl ResultSummary {
                 metadata.total,
                 result.total_notes,
             ) as f32,
-            judge_rank: Some(bmz_gameplay::session::skin_judge_percent(
-                chart,
-                None,
-                metadata.key_mode,
-                bmz_gameplay::rule::RuleMode::Beatoraja,
-            )),
+            judge_rank: Some(judge_percent),
             note_judge_window: None,
             key_mode: metadata.key_mode,
             has_long_notes: !chart.long_notes.is_empty(),

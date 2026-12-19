@@ -217,6 +217,7 @@ impl WinitApp {
             generation,
             SkinKind::Select,
             load.clone(),
+            None,
         );
         pipeline.set_pending(SkinKind::Select, true);
         self.skin.select_skin_prewarm = Some(PrewarmedSceneSkin::new(generation, Some(load)));

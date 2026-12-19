@@ -426,13 +426,13 @@ impl FinishSessionSnapshot {
                         &result,
                         &StoredPlayResult::default(),
                         &other.chart,
+                        bmz_gameplay::session::skin_judge_percent(
+                            &other.chart,
+                            other.replay_player.as_ref(),
+                            other.primary_key_mode,
+                            other.rule_mode,
+                        ),
                     );
-                    summary.judge_rank = Some(bmz_gameplay::session::skin_judge_percent(
-                        &other.chart,
-                        other.replay_player.as_ref(),
-                        other.primary_key_mode,
-                        other.rule_mode,
-                    ));
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
                     summary.key_mode = other.primary_key_mode;
                     summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
@@ -687,7 +687,8 @@ impl FinishSessionSnapshot {
     ) -> ResultSummary {
         let snapshot = self;
         let result = &self.result;
-        let mut summary = ResultSummary::from_play_result(result, stored, &self.chart);
+        let mut summary =
+            ResultSummary::from_play_result(result, stored, &self.chart, snapshot.judge_percent);
         summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
             &snapshot.chart.metadata,
             snapshot.reference_total.unwrap_or(result.total_notes),
@@ -695,7 +696,6 @@ impl FinishSessionSnapshot {
         ) as f32;
         summary.skin_attempt = snapshot.skin_attempt;
         summary.key_mode = snapshot.primary_key_mode;
-        summary.judge_rank = Some(snapshot.judge_percent);
         summary.note_judge_window = Some(snapshot.note_judge_window);
         summary.arrange = applied_arrange.arrange.as_str().to_string();
         summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
