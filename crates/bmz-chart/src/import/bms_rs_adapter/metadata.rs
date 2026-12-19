@@ -103,15 +103,34 @@ pub(super) fn parse_rank_header(line: &str) -> Option<JudgeRankSpec> {
     if !matches!(body.as_bytes().first(), Some(b'R' | b'r' | b'D' | b'd')) {
         return None;
     }
-    let (name, arg) = split_bms_header_command(body);
-    let kind = if name.eq_ignore_ascii_case("RANK") {
-        JudgeRankKind::BmsRank
-    } else if name.eq_ignore_ascii_case("DEFEXRANK") {
-        JudgeRankKind::DefExRank
+    // BMSDecoder skips one separator after the keyword (including ':').
+    let (kind, tail) = if let Some((key, tail)) = body.split_at_checked(4)
+        && key.eq_ignore_ascii_case("RANK")
+    {
+        (JudgeRankKind::BmsRank, tail)
+    } else if let Some((key, tail)) = body.split_at_checked(9)
+        && key.eq_ignore_ascii_case("DEFEXRANK")
+    {
+        (JudgeRankKind::DefExRank, tail)
     } else {
         return None;
     };
-    let value = arg.trim().parse::<i32>().ok()?;
+    let mut chars = tail.chars();
+    chars.next()?;
+    let arg = chars.as_str().trim();
+    let value = if arg.is_ascii() {
+        arg.parse::<i32>().ok()?
+    } else {
+        // Integer.parseInt also accepts full-width decimal digits.
+        arg.chars()
+            .map(|c| match c {
+                '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+                _ => c,
+            })
+            .collect::<String>()
+            .parse::<i32>()
+            .ok()?
+    };
     match kind {
         JudgeRankKind::BmsRank if !(0..=4).contains(&value) => None,
         JudgeRankKind::DefExRank if value < 1 => None,

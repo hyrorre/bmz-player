@@ -67,6 +67,16 @@ pub fn judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
     }
 }
 
+/// SongData validates the percentage from the decoder again when loading the
+/// chart. A tiny DEFEXRANK can round to zero, and a Java int can overflow.
+pub fn loaded_judge_percent(percent: i32, rule: RuleMode) -> i32 {
+    if percent <= 0 && matches!(rule, RuleMode::Beatoraja | RuleMode::Lr2Oraja) {
+        100
+    } else {
+        percent
+    }
+}
+
 fn beatoraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>, key_mode: KeyMode) -> i32 {
     match spec {
         None => beatoraja_judge_rank_to_percent_for_keymode(2, key_mode),

@@ -70,6 +70,28 @@ fn imports_rank_as_bms_rank_source() {
 }
 
 #[test]
+fn rank_accepts_beatoraja_separators_and_full_width_digits() {
+    use JudgeRankKind::{BmsRank, DefExRank};
+    for (header, kind, value) in [
+        ("#RANK:3", BmsRank, 3),
+        ("#rank ４", BmsRank, 4),
+        ("#DEFEXRANK:１1０", DefExRank, 110),
+        ("#defexrank　１２５", DefExRank, 125),
+        ("#RANK 1\n#RANK:５", BmsRank, 1),
+        ("#RANK 1\n#DEFEXRANK:３x", BmsRank, 1),
+    ] {
+        let path = write_temp_bms(&format!("#BPM 120\n{header}\n#00111:01\n"));
+        let result = import_bms_chart(&path, None, false).unwrap();
+        assert_eq!(
+            result.chart.metadata.judge_rank_spec,
+            Some(crate::model::JudgeRankSpec { kind, value }),
+            "{header}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn rank_follows_the_last_valid_active_header_and_keeps_the_replay_value() {
     use JudgeRankKind::{BmsRank, DefExRank};
     for (headers, expected, legacy) in [
@@ -87,6 +109,15 @@ fn rank_follows_the_last_valid_active_header_and_keeps_the_replay_value() {
         assert_eq!(metadata.legacy_judge_rank_spec.unwrap().value, legacy);
         std::fs::remove_file(path).unwrap();
     }
+}
+
+#[test]
+fn invalid_final_raw_header_keeps_legacy_rank_absent() {
+    let path = write_temp_bms("#BPM 120\n#DEFEXRANK 110\n#DEFEXRANK invalid\n#00111:01\n");
+    let metadata = import_bms_chart(&path, None, false).unwrap().chart.metadata;
+    assert_eq!(metadata.judge_rank, Some(110));
+    assert_eq!(metadata.legacy_judge_rank_spec, None);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

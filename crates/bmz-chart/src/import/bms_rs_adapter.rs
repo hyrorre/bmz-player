@@ -195,7 +195,7 @@ pub(super) fn import_bms_bytes_to_intermediate(
 ) -> Result<IntermediateChart, ImportError> {
     let identity = compute_chart_identity(source.0);
     let text = decode_bms_source(source_path, source, warnings)?;
-    import_with_layout::<KeyLayoutBeat>(
+    let mut chart = import_with_layout::<KeyLayoutBeat>(
         source_path,
         (&text, identity),
         ChartKeyLayout::beat(),
@@ -204,7 +204,22 @@ pub(super) fn import_bms_bytes_to_intermediate(
         bms_switch_choices,
         lr2_random_state,
         warnings,
-    )
+    )?;
+    if super::openlr2::wide_text_bom(source.0) {
+        chart.metadata.lr2_rank = None;
+    } else if source.0.starts_with(&[0xEF, 0xBB, 0xBF])
+        && (chart.metadata.has_bms_random
+            || text.lines().next().and_then(super::openlr2::rank_header).is_some())
+    {
+        // The first line was visible to BMZ but not to OpenLR2. It may even
+        // select a different branch. Resolve the same bytes as the play loader.
+        chart.metadata.lr2_rank =
+            openlr2_resolved_text(source_path, source.0, source.1, random_source)?
+                .lines()
+                .filter_map(super::openlr2::rank_header)
+                .next_back();
+    }
+    Ok(chart)
 }
 
 pub fn import_pms_to_intermediate(

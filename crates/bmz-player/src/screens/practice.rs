@@ -9,7 +9,6 @@ use bmz_core::clear::GaugeType;
 use bmz_core::lane::KeyMode;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::{GaugeProperty, GaugeState};
-use bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode;
 use bmz_gameplay::rule::RuleMode;
 use bmz_render::snapshot::ResultGraphSnapshot;
 use serde::{Deserialize, Serialize};
@@ -343,11 +342,7 @@ pub fn load_practice_property(
 }
 
 fn practice_judgerank_percent(chart: &PlayableChart, rule_mode: RuleMode) -> i32 {
-    judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
-        chart.metadata.judge_rank_spec,
-        chart.metadata.key_mode,
-        rule_mode,
-    )
+    bmz_gameplay::session::skin_judge_percent(chart, None, chart.metadata.key_mode, rule_mode)
 }
 
 fn migrate_legacy_practice_property(
@@ -362,7 +357,7 @@ fn migrate_legacy_practice_property(
     // BMZ の旧形式は初回値に BMS の生 #RANK / #DEFEXRANK を保存し、
     // 次回開始時に BMSON の倍率 (%) として再解釈していた。譜面由来の
     // 旧初期値と一致する場合だけ移行し、ユーザーが変更した値は保持する。
-    if let Some(spec) = chart.metadata.judge_rank_spec
+    if let Some(spec) = chart.metadata.legacy_judge_rank_spec
         && matches!(spec.kind, JudgeRankKind::BmsRank | JudgeRankKind::DefExRank)
         && property.judgerank == spec.value.clamp(1, 400)
     {
@@ -877,21 +872,36 @@ mod tests {
     }
 
     #[test]
+    fn new_practice_revalidates_small_defexrank_but_keeps_saved_one_percent() {
+        let mut chart = empty_chart(120_000);
+        chart.metadata.judge_rank_spec =
+            Some(JudgeRankSpec { value: 1, kind: JudgeRankKind::DefExRank });
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja] {
+            assert_eq!(practice_judgerank_percent(&chart, rule), 100);
+            let mut saved = PracticeProperty { judgerank: 1, ..Default::default() };
+            migrate_legacy_practice_property(&mut saved, &chart, rule);
+            assert_eq!(saved.judgerank, 1);
+        }
+    }
+
+    #[test]
     fn legacy_practice_judgerank_migrates_only_unchanged_source_default() {
         let mut chart = empty_chart(120_000);
         chart.metadata.judge_rank_spec =
             Some(JudgeRankSpec { value: 3, kind: JudgeRankKind::BmsRank });
 
+        chart.metadata.legacy_judge_rank_spec =
+            Some(JudgeRankSpec { value: 110, kind: JudgeRankKind::DefExRank });
         let mut legacy_default =
-            PracticeProperty { format_version: 0, judgerank: 3, ..Default::default() };
+            PracticeProperty { format_version: 0, judgerank: 110, ..Default::default() };
         migrate_legacy_practice_property(&mut legacy_default, &chart, RuleMode::Beatoraja);
         assert_eq!(legacy_default.judgerank, 100);
         assert_eq!(legacy_default.format_version, 1);
 
         let mut customized =
-            PracticeProperty { format_version: 0, judgerank: 2, ..Default::default() };
+            PracticeProperty { format_version: 0, judgerank: 3, ..Default::default() };
         migrate_legacy_practice_property(&mut customized, &chart, RuleMode::Beatoraja);
-        assert_eq!(customized.judgerank, 2);
+        assert_eq!(customized.judgerank, 3);
         assert_eq!(customized.format_version, 1);
     }
 

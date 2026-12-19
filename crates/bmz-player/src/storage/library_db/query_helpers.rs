@@ -449,9 +449,8 @@ impl ChartImportAnalysis {
                 judge_rank_kind: source.judge_rank_spec.map(|spec| spec.kind),
                 // Only ordinary BMS files are re-read by OpenLR2. A missing
                 // #RANK there defaults to NORMAL even when DEFEXRANK is set.
-                lr2_rank: (source.source_format == bmz_chart::model::ChartSourceFormat::Bms
-                    && !bmz_chart::import::openlr2::keeps_bmz_clock(chart))
-                .then_some(source.lr2_rank.unwrap_or(2)),
+                lr2_rank: bmz_chart::import::openlr2::uses_lr2_headers(chart)
+                    .then_some(source.lr2_rank.unwrap_or(2)),
                 has_bga: source.has_bga,
                 has_bms_random: source.has_bms_random,
                 source_url: source.source_url.clone(),

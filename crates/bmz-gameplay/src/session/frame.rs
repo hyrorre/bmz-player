@@ -50,14 +50,9 @@ pub fn judge_percent_for_play(
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind};
 
     let legacy = replay.is_some_and(|player| player.legacy_rank_headers);
-    let mut rank = chart.metadata.judge_rank_spec;
-    if legacy
-        && (rule != RuleMode::Lr2
-            || chart.metadata.source_format != ChartSourceFormat::Bms
-            || bmz_chart::import::openlr2::keeps_bmz_clock(chart))
-    {
-        rank = chart.metadata.legacy_judge_rank_spec.or(rank);
-    }
+    // None on an older recording means NORMAL, even if today's parser finds a rank.
+    let mut rank =
+        if legacy { chart.metadata.legacy_judge_rank_spec } else { chart.metadata.judge_rank_spec };
     if replay.is_some_and(|player| player.legacy_bmson_rank)
         && chart.metadata.source_format == ChartSourceFormat::Bmson
         && let Some(spec) = &mut rank
@@ -67,9 +62,7 @@ pub fn judge_percent_for_play(
     }
     let percent =
         judge_percent_at_time_for_keymode(rank, &chart.judge_rank_events, now, key_mode, rule);
-    // PlayerResource validates again after SongData. DEFEXRANK 1 truncates to 0
-    // on the first pass and the second pass treats that percentage as missing.
-    if !legacy && percent <= 0 && rule == RuleMode::Beatoraja { 100 } else { percent }
+    if legacy { percent } else { crate::judge::window::loaded_judge_percent(percent, rule) }
 }
 use super::judgement::{
     apply_mine_hit, update_failed_state_from_gauge, update_gauge_increase_timer_state,

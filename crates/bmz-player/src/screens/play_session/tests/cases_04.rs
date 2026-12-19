@@ -454,6 +454,10 @@ fn nonpositive_defexrank_results_are_revalidated_for_beatoraja_play() {
         0
     );
     assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
+    assert_eq!(
+        judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, RuleMode::Lr2Oraja),
+        100
+    );
     // Java int multiplication can overflow before division.
     source.metadata.judge_rank_spec.as_mut().unwrap().value = 30_000_000;
     assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
@@ -484,6 +488,20 @@ fn old_replays_keep_the_pre_revision_seven_header_precedence() {
     assert_eq!(percent(file.player()), 82);
     file.input_excludes_start_margin = true;
     assert_eq!(percent(file.player()), 100);
+    // Old import discarded DEFEXRANK when the final raw header was malformed.
+    source.metadata.legacy_judge_rank_spec = None;
+    source.metadata.judge_rank_spec =
+        Some(JudgeRankSpec { kind: JudgeRankKind::DefExRank, value: 110 });
+    file.input_excludes_start_margin = false;
+    let old = file.player();
+    assert_eq!(
+        judge_percent_for_play(&source, Some(&old), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
+        75
+    );
+    assert_eq!(
+        judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
+        82
+    );
 }
 
 #[test]
@@ -512,6 +530,7 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
         for (value, expected) in (0..=4).zip(expected) {
             source.metadata.judge_rank_spec =
                 Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
+            source.metadata.legacy_judge_rank_spec = source.metadata.judge_rank_spec;
             let percent =
                 |replay| judge_percent_for_play(&source, replay, TimeUs(0), key_mode, rule);
             assert_eq!(percent(None), expected);

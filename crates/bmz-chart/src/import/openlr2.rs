@@ -23,7 +23,7 @@ pub fn apply_from_bytes(
     random_source: &BmsRandomSource,
     encoding: Option<BmsTextEncoding>,
 ) -> Result<(), ImportError> {
-    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
+    if !uses_lr2_headers(chart) {
         return Ok(());
     }
     let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
@@ -40,15 +40,7 @@ pub fn apply_from_bytes(
             message: "chart source changed while preparing LR2 timing".into(),
         });
     }
-    if keeps_bmz_clock(chart) {
-        return Ok(());
-    }
-    // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
-    // with a NUL or BOM byte instead of '#', so nothing is loaded.
-    let utf16 = bytes.starts_with(&[0xFF, 0xFE])
-        || bytes.starts_with(&[0xFE, 0xFF])
-        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]);
-    let text = if utf16 {
+    let text = if wide_text_bom(bytes) {
         String::new()
     } else {
         bms_rs_adapter::openlr2_resolved_text(path, bytes, encoding, random_source)?
@@ -64,6 +56,17 @@ pub fn apply_from_bytes(
         chart.metadata.key_mode = lr2_scan_key_mode(bytes);
     }
     Ok(())
+}
+
+// OpenLR2 reads lines as bytes, so UTF-16/32 headers are not commands.
+pub(super) fn wide_text_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
+}
+
+pub fn uses_lr2_headers(chart: &PlayableChart) -> bool {
+    chart.metadata.source_format == crate::model::ChartSourceFormat::Bms && !keeps_bmz_clock(chart)
 }
 
 /// Whether the chart keeps BMZ's clock instead of OpenLR2's. A dynamic
@@ -262,6 +265,8 @@ fn apply(
     chart.metadata.judge_rank = rank;
     chart.metadata.judge_rank_spec =
         rank.map(|value| JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
+    // The LR2 loader already used this interpretation before replay revision 7.
+    chart.metadata.legacy_judge_rank_spec = chart.metadata.judge_rank_spec;
     chart.judge_rank_events.clear();
     Ok(())
 }
@@ -910,6 +915,27 @@ mod tests {
         let text = "#00111:01\n#BPM 120\n#00211:01\n";
         assert_eq!(load_bytes(&with_utf8_bom(text)).total_notes, 1);
         assert_eq!(load_bytes(text.as_bytes()).total_notes, 2);
+    }
+
+    #[test]
+    fn scan_and_lr2_play_agree_on_rank_after_bom() {
+        for (text, expected) in [
+            ("#RANK 3\n#BPM 120\n#00111:01\n", None),
+            ("#RANK 3\n#RANK 1\n#BPM 120\n#00111:01\n", Some(1)),
+        ] {
+            let bytes = with_utf8_bom(text);
+            let scan = import_chart_bytes_with_assets(
+                Path::new("legacy.bms"),
+                &bytes,
+                BmsRandomSource::Lr2Seed(1),
+                AssetLookup::Declared,
+            )
+            .unwrap();
+            assert_eq!(scan.chart.metadata.lr2_rank, expected);
+            let played = load_bytes(&bytes);
+            assert_eq!(played.metadata.judge_rank, expected);
+            assert_eq!(played.metadata.legacy_judge_rank_spec, played.metadata.judge_rank_spec);
+        }
     }
 
     /// S7-2: the key mode scan and the re-read both lose the BOM line.
