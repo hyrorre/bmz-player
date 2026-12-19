@@ -143,15 +143,20 @@ pub(super) fn lua_skin_offset_value(
         .unwrap_or_default()
 }
 
-/// スキン設定パネルで選んだファイル選択を、filepath 定義の `path` グロブごとに
-/// 集める。キーは `path` グロブ (区切りを `/` に正規化)、値は選択ファイルの
-/// スキンルート相対パス。選択が無い / 空の定義は含めない。
+/// Header file choices shared by both Lua VMs and the document loader.
+#[derive(Default)]
+pub(super) struct SkinFileSelections {
+    pub(super) by_pattern: BTreeMap<String, String>,
+    pub(super) by_name: BTreeMap<String, String>,
+    pub(super) declared: BTreeSet<String>,
+}
+
 pub(super) fn skin_files_from_header(
     path_context: &SkinPathContext,
     header: &JsonValue,
     selected: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
+) -> SkinFileSelections {
+    let mut result = SkinFileSelections::default();
     let Some(filepaths) = header.get("filepath").and_then(JsonValue::as_array) else {
         return result;
     };
@@ -162,61 +167,17 @@ pub(super) fn skin_files_from_header(
         let Some(path) = filepath.get("path").and_then(JsonValue::as_str) else {
             continue;
         };
-        let normalized_path = path.replace('\\', "/");
-        let choice =
-            selected.get(name).filter(|choice| !choice.is_empty()).cloned().or_else(|| {
-                default_skin_file_from_filepath(path_context, &normalized_path, filepath)
-            });
+        result.declared.insert(name.to_string());
+        let pattern = path.replace('\\', "/");
+        let choice = selected
+            .get(name)
+            .filter(|choice| !choice.is_empty())
+            .cloned()
+            .or_else(|| default_skin_file_from_filepath(path_context, &pattern, filepath));
         if let Some(choice) = choice {
-            result.insert(normalized_path, choice);
+            result.by_pattern.insert(pattern, choice.clone());
+            result.by_name.insert(name.to_string(), choice);
         }
-    }
-    result
-}
-
-pub(super) fn skin_named_files_from_header(
-    path_context: &SkinPathContext,
-    header: &JsonValue,
-    selected: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
-    let Some(filepaths) = header.get("filepath").and_then(JsonValue::as_array) else {
-        return result;
-    };
-    for filepath in filepaths {
-        let Some(name) = filepath.get("name").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        let Some(path) = filepath.get("path").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        let normalized_path = path.replace('\\', "/");
-        let choice =
-            selected.get(name).filter(|choice| !choice.is_empty()).cloned().or_else(|| {
-                default_skin_file_from_filepath(path_context, &normalized_path, filepath)
-            });
-        if let Some(choice) = choice {
-            result.insert(name.to_string(), choice);
-        }
-    }
-    result
-}
-
-pub(super) fn skin_file_dependency_names_from_header(
-    header: &JsonValue,
-) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
-    let Some(filepaths) = header.get("filepath").and_then(JsonValue::as_array) else {
-        return result;
-    };
-    for filepath in filepaths {
-        let Some(name) = filepath.get("name").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        let Some(path) = filepath.get("path").and_then(JsonValue::as_str) else {
-            continue;
-        };
-        result.insert(path.replace('\\', "/"), name.to_string());
     }
     result
 }

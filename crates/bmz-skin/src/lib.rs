@@ -77,6 +77,8 @@ pub struct SkinLoadDependencies {
     pub event_index_values: BTreeMap<i32, i32>,
     pub offset_values: BTreeMap<String, LuaSkinOffsetValue>,
     pub offset_id_values: BTreeMap<i32, LuaSkinOffsetValue>,
+    /// Settings that can affect the document. Lua exposes every declared
+    /// filepath through a plain table, including previously missing choices.
     pub files: BTreeSet<String>,
     /// Random `skin_config.get_path` results, in call order for each normalized pattern.
     /// Result refreshes can replay these selections before rebuilding the Lua document.

@@ -1091,6 +1091,81 @@ return {
 }
 
 #[test]
+fn lua_document_cache_tracks_plain_file_path_reads_and_cleared_overrides() {
+    let root = unique_test_dir("bmz-lua-document-cache-file-path");
+    std::fs::create_dir_all(root.join("parts")).unwrap();
+    for name in ["blue.png", "red.png"] {
+        std::fs::write(root.join("parts").join(name), []).unwrap();
+    }
+    let skin_path = root.join("play.luaskin");
+    std::fs::write(
+        &skin_path,
+        r#"
+local selected = "header"
+local missing = "none"
+if skin_config then
+    local files = skin_config.file_path
+    selected = files.Parts
+    missing = files.Missing or "none"
+    -- Both names remain visible. The last choice controls get_path for the shared pattern.
+    assert(files.OtherParts == "red.png")
+    assert(string.find(skin_config.get_path("parts/*.png"), "red.png", 1, true))
+    assert(rawget(files, "Parts") == selected)
+    assert(next(files) ~= nil)
+    local seen = false
+    for name, choice in pairs(files) do
+        if name == "Parts" then seen = choice == selected end
+    end
+    assert(seen)
+end
+return {
+    type = 0,
+    name = missing,
+    filepath = {
+        { name = "Parts", path = "parts/*.png", def = "blue" },
+        { name = "OtherParts", path = "parts/*.png", def = "red" },
+        { name = "Missing", path = "absent/*.png" },
+    },
+    source = {{ id = "bg", path = "parts/" .. selected }},
+}
+"#,
+    )
+    .unwrap();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    let load = |overrides: &[(&str, &str)]| {
+        let files = overrides.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())).collect();
+        load_skin_document(
+            &skin_path,
+            SkinKind::Play,
+            &BTreeMap::new(),
+            &files,
+            &LuaLoadRuntimeState::default(),
+            Some(cache.clone()),
+        )
+        .unwrap()
+    };
+    let initial = load(&[("Other", "stale.png")]);
+    assert_eq!(initial.cache_status, DocumentCacheStatus::Miss);
+    assert_eq!(initial.document.source[0].path, "parts/blue.png");
+    assert_eq!(
+        initial.dependencies.files,
+        ["Parts".into(), "OtherParts".into(), "Missing".into()].into()
+    );
+    let changed = load(&[("Parts", "red.png")]);
+    assert_eq!(changed.cache_status, DocumentCacheStatus::Miss);
+    assert_eq!(changed.document.source[0].path, "parts/red.png");
+    for cleared in [load(&[]), load(&[("Parts", "")])] {
+        assert_eq!(cleared.cache_status, DocumentCacheStatus::Hit);
+        assert_eq!(cleared.document.source[0].path, "parts/blue.png");
+        assert_eq!(cleared.files["Parts"], "blue.png");
+        assert!(!cleared.files.contains_key("Other"));
+    }
+    let added = load(&[("Missing", "new.png")]);
+    assert_eq!(added.cache_status, DocumentCacheStatus::Miss);
+    assert_eq!(added.document.name, "new.png");
+}
+
+#[test]
 fn lua_document_cache_misses_when_used_file_selection_changes() {
     let root = unique_test_dir("bmz-lua-document-cache-file");
     std::fs::create_dir_all(root.join("parts")).unwrap();

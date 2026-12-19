@@ -113,9 +113,12 @@ impl SkinDocumentCache {
         key: SkinDocumentCacheKey,
         fingerprint: SkinDocumentDependencyFingerprint,
         document: SkinDocument,
-        files: BTreeMap<String, String>,
+        mut files: BTreeMap<String, String>,
         dependencies: SkinLoadDependencies,
     ) {
+        // Unrelated profile overrides are applied afresh on a hit. Keeping them
+        // here would resurrect a removed override from an earlier load.
+        files.retain(|name, _| dependencies.files.contains(name));
         self.insert(key, fingerprint, document, files, dependencies);
     }
 

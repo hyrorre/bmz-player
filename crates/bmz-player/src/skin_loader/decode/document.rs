@@ -311,7 +311,9 @@ pub(in crate::skin_loader) fn load_skin_document_with_path_context(
                 cache.get_lua(&key, options, files, runtime_state)
         {
             for (name, selected) in files {
-                resolved_files.insert(name.clone(), selected.clone());
+                if !selected.is_empty() {
+                    resolved_files.insert(name.clone(), selected.clone());
+                }
             }
             document.user_selected_options =
                 Some(enabled_options_from_selections(&document, options));
@@ -491,7 +493,9 @@ pub(in crate::skin_loader) fn load_skin_document_uncached_with_path_context(
             }
         };
     for (name, selected) in files {
-        resolved_files.insert(name.clone(), selected.clone());
+        if !selected.is_empty() || !is_lua_skin_path(skin_path) {
+            resolved_files.insert(name.clone(), selected.clone());
+        }
     }
     // レンダー時の `enabled_options()` がユーザ選択を反映するように、
     // 選択値から算出した op コード列を document に格納する。
