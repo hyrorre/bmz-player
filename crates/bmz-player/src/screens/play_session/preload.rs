@@ -1584,6 +1584,9 @@ fn transform_chart_for_play(
         options.arrange_pattern.as_deref(),
     );
     applied_arrange.source_key_mode = Some(source_key_mode);
+    if lr2 && !duplicate_primary_for_battle {
+        apply_lr2_single_play_second_side_mirror(&mut chart, second_arrange);
+    }
     if let Some(taken) = kept_invisible {
         restore_invisible_notes(&mut chart, taken);
     }
@@ -2666,6 +2669,61 @@ mod legacy_reread_tests {
             assert_eq!(judgements, poors, "{double:?}");
             assert_eq!((ex, bp), (0, 2), "{double:?}");
         }
+    }
+
+    /// The chart LR2 plays as single play with notes on the 2P lanes: an unclosed `#IF 2` (here a
+    /// lower-case `#endif`) keeps the song list's key mode scan from seeing the 2P channels.
+    /// 1P key 1 once; 2P key 1 once, key 2 twice, key 5 three times; `#RANDOM 2` has to draw 2.
+    const SP_WITH_SECOND_SIDE_NOTES: &str = concat!(
+        "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#00111:01\n#RANDOM 2\n#IF 2\n",
+        "#00121:01\n#00222:01\n#00322:01\n#00425:01\n#00525:01\n#00625:01\n#endif\n"
+    );
+
+    /// The notes of 1P keys 1-5 and of 2P keys 1-5 (lanes 8-12) of the chart read under `rule_mode`
+    /// with the options, for the first seed that makes `#RANDOM 2` draw 2.
+    fn sp_second_side_counts(
+        rule_mode: RuleMode,
+        arrange: ArrangeOption,
+        arrange_2p: ArrangeOption,
+    ) -> (KeyMode, [usize; 5], [usize; 5]) {
+        (1..64)
+            .find_map(|seed| {
+                let options = PlaySessionOptions {
+                    arrange,
+                    arrange_2p,
+                    lr2_seed: Some(seed),
+                    ..no_assist_options(rule_mode)
+                };
+                let read = read(SP_WITH_SECOND_SIDE_NOTES, &options);
+                let count =
+                    |lanes: [Lane; 5]| lanes.map(|lane| read.chart.lane_notes[lane.index()].len());
+                (read.chart.total_notes == 7).then(|| {
+                    (
+                        read.chart.metadata.key_mode,
+                        count([Lane::Key1, Lane::Key2, Lane::Key3, Lane::Key4, Lane::Key5]),
+                        count([Lane::Key8, Lane::Key9, Lane::Key10, Lane::Key11, Lane::Key12]),
+                    )
+                })
+            })
+            .expect("a seed that selects the `#IF 2` branch")
+    }
+
+    /// OpenLR2 builds the 2P note table for a chart it plays as single play too
+    /// (`LR2_bmsload.cpp`, `noteRandomTable[1]`): the 2P option MIRROR reverses the keys of the
+    /// notes written on the 2P lanes (lane 11 <-> 15, 12 <-> 14), whatever the 1P option is.
+    #[test]
+    fn o9_4_single_play_second_side_mirror_reverses_the_second_side_notes() {
+        use ArrangeOption::{Mirror, Normal};
+        let (mode, first, second) = sp_second_side_counts(RuleMode::Lr2, Normal, Mirror);
+        assert_eq!(mode, KeyMode::K5);
+        assert_eq!(first, [1, 0, 0, 0, 0], "the 1P option is NORMAL");
+        assert_eq!(second, [3, 0, 0, 2, 1], "2P keys 1, 2, 5 move to keys 5, 4, 1");
+        let (_, first, second) = sp_second_side_counts(RuleMode::Lr2, Mirror, Mirror);
+        assert_eq!(first, [0, 0, 0, 0, 1]);
+        assert_eq!(second, [3, 0, 0, 2, 1]);
+        let (_, first, second) = sp_second_side_counts(RuleMode::Lr2, Mirror, Normal);
+        assert_eq!(first, [0, 0, 0, 0, 1]);
+        assert_eq!(second, [1, 2, 0, 0, 3], "NORMAL keeps the 2P lanes");
     }
 
     /// O9-1d: 1P MIRROR, 2P NORMAL: the first side's mine moves to KEY5, off its invisible note's lane.

@@ -56,3 +56,22 @@ fn lr2_shuffle_side(rng: &mut Lr2Mt19937, key_mode: KeyMode, side: ArrangeSide) 
     }
     perm
 }
+
+/// OpenLR2 builds the 2P note table for a chart it plays as single play too, so the 2P option
+/// MIRROR still reverses the keys of the notes written on the 2P lanes (`LR2_bmsload.cpp`
+/// `noteRandomTable[1]`, 5 keys on 5K and 7 keys on 7K). The other 2P options are not applied here.
+pub(super) fn apply_lr2_single_play_second_side_mirror(
+    chart: &mut PlayableChart,
+    arrange_2p: ArrangeOption,
+) {
+    if arrange_2p != ArrangeOption::Mirror {
+        return;
+    }
+    let double = match chart.metadata.key_mode {
+        KeyMode::K5 => KeyMode::K10,
+        KeyMode::K7 => KeyMode::K14,
+        _ => return,
+    };
+    let perm = mirror_lane_permutation_for_side(double, ArrangeSide::P2);
+    apply_lane_permutation(chart, &perm);
+}

@@ -218,6 +218,13 @@ fn compare(req: &Request) -> Result<Value> {
             table[side * 7 + key] = side * 7 + side_table[key];
         }
     }
+    // OpenLR2 builds the 2P note table for a chart it plays as single play too: MIRROR on the
+    // 2P option reverses the keys of the notes written on the 2P lanes.
+    if sides == 1 && headers.get(&153) == Some(&1) {
+        for key in 1..=keys {
+            table[7 + key] = 7 + keys + 1 - key;
+        }
+    }
     // Source chart lane -> replay input lane. Apply identically to LN pairs.
     let mut lanes = std::array::from_fn(|_| Vec::new());
     for notes in &chart.lane_notes {
@@ -633,6 +640,75 @@ mod tests {
             let actual = std::fs::read_to_string(&out_path).unwrap();
             assert_eq!(judged(&actual), judged(&expected), "{name}");
         }
+    }
+
+    #[test]
+    fn single_play_second_side_mirror_moves_the_second_side_notes_like_openlr2() {
+        // An unclosed `#IF 2` (lower-case `#endif`) hides the 2P channels from LR2's key mode scan,
+        // so this chart is single play with notes on the 2P lanes: key 1 once, key 2 twice, key 5
+        // three times.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sp2p.bms");
+        std::fs::write(
+            &path,
+            concat!(
+                "#PLAYER 1\n#BPM 120\n#RANK 3\n#WAV01 k.wav\n#00111:01\n#RANDOM 2\n#IF 2\n",
+                "#00121:01\n#00222:01\n#00322:01\n#00425:01\n#00525:01\n#00625:01\n#endif\n"
+            ),
+        )
+        .unwrap();
+        // 2P keys 1, 2, 5 are lanes 8, 9, 12.
+        let lane_counts = |seed: u32, second_option: i32| -> Option<[usize; 3]> {
+            let imported = import_chart_with_assets(
+                &path,
+                BmsRandomSource::Lr2Seed(seed),
+                AssetLookup::Declared,
+            )
+            .unwrap();
+            let md5: String =
+                imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
+            let replay_path = dir.path().join("sp2p.lr2rep");
+            let mut bytes = Vec::new();
+            for (op, val) in [
+                (105_u8, 0_i32),
+                (106, 0),
+                (107, 0),
+                (201, 0),
+                (202, 0),
+                (204, 0),
+                (205, 0),
+                (206, 0),
+                (90, 0),
+                (103, 0),
+                (200, seed as i32),
+                (153, second_option),
+            ] {
+                bytes.extend_from_slice(&0_i32.to_le_bytes());
+                bytes.extend_from_slice(&[op, 0, 0, 0]);
+                bytes.extend_from_slice(&val.to_le_bytes());
+            }
+            std::fs::write(&replay_path, bytes).unwrap();
+            let result = compare(&Request {
+                chart_path: path.to_string_lossy().into_owned(),
+                replay_path: replay_path.to_string_lossy().into_owned(),
+                md5,
+                trace_path: None,
+                poll_trace: None,
+                analysis_only: true,
+                oracle_output_path: None,
+                dump_path: None,
+                seed,
+            })
+            .unwrap();
+            let notes = result["notes"].as_array().unwrap();
+            let on = |lane: i64| notes.iter().filter(|n| n["lane"] == lane).count();
+            (notes.len() == 7).then(|| [on(8), on(9), on(12)])
+        };
+        // `#RANDOM 2` has to draw 2 for the 2P notes to exist.
+        let seed = (1..64).find(|&seed| lane_counts(seed, 0).is_some()).unwrap();
+        assert_eq!(lane_counts(seed, 0), Some([1, 2, 3]));
+        // Lane 8 <-> 12, 9 <-> 11: 2P keys 1, 2, 5 end on keys 5, 4, 1.
+        assert_eq!(lane_counts(seed, 1), Some([3, 0, 1]));
     }
 
     #[test]
