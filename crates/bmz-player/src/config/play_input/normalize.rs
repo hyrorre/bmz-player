@@ -19,18 +19,21 @@ pub fn normalize_profile_input(input: &mut ProfileInputConfig) {
         input.legacy_bindings.clear();
     }
     normalize_play_map_keys(&mut input.play);
-    if input.ui.bindings.is_empty() {
-        input.ui.bindings = crate::config::profile_config::default_ui_bindings();
-    }
-    migrate_configurable_shortcut_bindings(&mut input.ui);
+    migrate_configurable_shortcut_bindings(&mut input.ui, input.start_key.as_deref());
 }
 
-fn migrate_configurable_shortcut_bindings(ui: &mut crate::config::profile_config::UiInputConfig) {
+fn migrate_configurable_shortcut_bindings(
+    ui: &mut crate::config::profile_config::UiInputConfig,
+    start_key: Option<&str>,
+) {
     use crate::config::profile_config::{
         CONFIGURABLE_SHORTCUT_MIGRATIONS, UI_INPUT_BINDING_VERSION,
         default_configurable_shortcut_bindings,
     };
 
+    if ui.version < 8 && ui.bindings.is_empty() {
+        ui.bindings = crate::config::profile_config::default_ui_bindings();
+    }
     if ui.version >= UI_INPUT_BINDING_VERSION {
         return;
     }
@@ -61,7 +64,55 @@ fn migrate_configurable_shortcut_bindings(ui: &mut crate::config::profile_config
             }
         }
     }
+    if ui.version < 8 {
+        migrate_select_fallbacks(ui, &defaults, start_key);
+    }
     ui.version = UI_INPUT_BINDING_VERSION;
+}
+
+/// v7 まで選曲時に暗黙に追加していた割り当てを、一度だけ設定に反映する。
+fn migrate_select_fallbacks(
+    ui: &mut crate::config::profile_config::UiInputConfig,
+    defaults: &[BindingConfigEntry],
+    start_key: Option<&str>,
+) {
+    use InputActionConfig::*;
+
+    for default in defaults.iter().filter(|entry| {
+        entry.device == "keyboard"
+            && matches!(
+                entry.action,
+                Some(
+                    SelectFavoriteSong
+                        | SelectFavoriteChart
+                        | SelectDifficultyFilter
+                        | SelectReplayPlay
+                )
+            )
+    }) {
+        let matches_key = |key: &str| {
+            key == default.control || numeric_keypad_alias(key) == Some(default.control.as_str())
+        };
+        if start_key.is_some_and(matches_key)
+            || ui.bindings.iter().any(|entry| {
+                let device = entry.device.trim();
+                let keyboard = device.eq_ignore_ascii_case("keyboard");
+                if matches!(entry.action, Some(E1 | E2 | E3 | E4)) {
+                    return keyboard && matches_key(&entry.control);
+                }
+                entry.action == default.action
+                    && !entry.control.is_empty()
+                    && (keyboard
+                        || device.eq_ignore_ascii_case("midi")
+                        || device.eq_ignore_ascii_case("hid")
+                        || device.eq_ignore_ascii_case("gamepad")
+                        || matches!(gamepad_player_index(device), Some(1 | 2)))
+            })
+        {
+            continue;
+        }
+        ui.bindings.push(default.clone());
+    }
 }
 
 fn migrate_select_digit_shortcuts(

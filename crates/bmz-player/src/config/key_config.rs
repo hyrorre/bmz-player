@@ -5,8 +5,9 @@ use bmz_core::lane::KeyMode;
 
 use super::play::{lane_from_config, lane_to_config};
 use super::play_input::{
-    default_play_bindings, gamepad_play_binding_for_device, is_gamepad_device, play_binding,
-    resolve_play_bindings, resolve_play_bindings_with_markers, scratch_play_binding,
+    default_play_bindings, gamepad_play_binding_for_device, is_gamepad_device,
+    numeric_keypad_alias, play_binding, resolve_play_bindings, resolve_play_bindings_with_markers,
+    scratch_play_binding,
 };
 use super::profile_config::{
     BindingConfigEntry, InputActionConfig, KeyboardBindingSlotConfig, LaneConfig,
@@ -482,32 +483,6 @@ fn controls_conflict(left_device: &str, left: &str, right_device: &str, right: &
                 && right_device.eq_ignore_ascii_case("keyboard")
                 && (numeric_keypad_alias(left) == Some(right)
                     || numeric_keypad_alias(right) == Some(left))))
-}
-
-fn numeric_keypad_alias(control: &str) -> Option<&'static str> {
-    match control {
-        "0" => Some("Numpad0"),
-        "1" => Some("Numpad1"),
-        "2" => Some("Numpad2"),
-        "3" => Some("Numpad3"),
-        "4" => Some("Numpad4"),
-        "5" => Some("Numpad5"),
-        "6" => Some("Numpad6"),
-        "7" => Some("Numpad7"),
-        "8" => Some("Numpad8"),
-        "9" => Some("Numpad9"),
-        "Numpad0" => Some("0"),
-        "Numpad1" => Some("1"),
-        "Numpad2" => Some("2"),
-        "Numpad3" => Some("3"),
-        "Numpad4" => Some("4"),
-        "Numpad5" => Some("5"),
-        "Numpad6" => Some("6"),
-        "Numpad7" => Some("7"),
-        "Numpad8" => Some("8"),
-        "Numpad9" => Some("9"),
-        _ => None,
-    }
 }
 
 fn target_controls(

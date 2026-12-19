@@ -34,6 +34,85 @@ fn profile() -> ProfileConfig {
 }
 
 #[test]
+fn select_defaults_migrate_once_and_stay_cleared_after_reload() {
+    use crate::config::play_input::normalize_profile_input;
+    use InputActionConfig::*;
+
+    let shortcuts = [
+        (SelectFavoriteSong, KeyCode::F8),
+        (SelectFavoriteChart, KeyCode::F9),
+        (SelectDifficultyFilter, KeyCode::Digit0),
+        (SelectDifficultyFilter, KeyCode::Numpad0),
+        (SelectReplayPlay, KeyCode::Digit5),
+        (SelectReplayPlay, KeyCode::Numpad5),
+    ];
+    let mut input = profile().input;
+    input.ui.version = 7;
+    input
+        .ui
+        .bindings
+        .retain(|entry| !shortcuts.iter().any(|(action, _)| entry.action == Some(*action)));
+    normalize_profile_input(&mut input);
+    let mut pipeline = Pipeline::new(input.clone(), both_slots());
+    for (action, code) in shortcuts {
+        assert!(pipeline.press(key(code, true)).has_shortcut(action), "{code:?}");
+    }
+    for action in
+        [SelectFavoriteSong, SelectFavoriteChart, SelectDifficultyFilter, SelectReplayPlay]
+    {
+        clear_action(&mut input, action, KeyBindingSlot::KeyboardPrimary);
+    }
+    let mut reloaded = toml::from_str(&toml::to_string(&input).unwrap()).unwrap();
+    normalize_profile_input(&mut reloaded);
+    for config in [input, reloaded] {
+        let mut pipeline = Pipeline::new(config, both_slots());
+        for (action, code) in shortcuts {
+            assert!(!pipeline.press(key(code, true)).has_shortcut(action), "{code:?}");
+        }
+    }
+}
+
+#[test]
+fn select_migration_respects_legacy_start_e_keys_and_reassigned_actions() {
+    use InputActionConfig::*;
+
+    let mut input = profile().input;
+    input.ui.version = 7;
+    input.start_key = Some("F8".into());
+    for action in
+        [SelectFavoriteSong, SelectFavoriteChart, SelectDifficultyFilter, SelectReplayPlay]
+    {
+        clear_action(&mut input, action, KeyBindingSlot::KeyboardPrimary);
+    }
+    set_action(&mut input, E3, KeyBindingSlot::KeyboardPrimary, "Numpad0");
+    set_action(&mut input, SelectFavoriteChart, KeyBindingSlot::KeyboardPrimary, "F2");
+    set_action(&mut input, SelectReplayPlay, KeyBindingSlot::Controller, "Button22");
+    crate::config::play_input::normalize_profile_input(&mut input);
+    let mut pipeline = Pipeline::new(input, both_slots());
+    for (action, code) in [
+        (SelectFavoriteSong, KeyCode::F8),
+        (SelectFavoriteChart, KeyCode::F9),
+        (SelectDifficultyFilter, KeyCode::Digit0),
+        (SelectReplayPlay, KeyCode::Digit5),
+    ] {
+        assert!(!pipeline.press(key(code, true)).has_shortcut(action), "{code:?}");
+    }
+    assert!(pipeline.press(key(KeyCode::F2, true)).has_shortcut(SelectFavoriteChart));
+    assert!(pipeline.press(pad(LEFT, "Button22", true)).has_shortcut(SelectReplayPlay));
+}
+
+#[test]
+fn empty_current_ui_bindings_are_distinct_from_missing_legacy_bindings() {
+    let mut input = profile().input;
+    input.ui.bindings.clear();
+    crate::config::play_input::normalize_profile_input(&mut input);
+    assert!(input.ui.bindings.is_empty());
+    let mut legacy: ProfileInputConfig = toml::from_str("").unwrap();
+    crate::config::play_input::normalize_profile_input(&mut legacy);
+    assert_eq!(legacy.ui, profile().input.ui);
+}
+
+#[test]
 fn midi_input_resolves_separately_from_pads_and_survives_pad_resync() {
     use crate::config::key_config::restore_key_mode_defaults;
     let mut input = profile().input;

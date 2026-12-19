@@ -1,5 +1,32 @@
 use super::*;
 
+/// 数字キーとテンキーは UI 操作では同じ割り当てとして扱う。
+pub(crate) fn numeric_keypad_alias(control: &str) -> Option<&'static str> {
+    match control {
+        "0" => Some("Numpad0"),
+        "1" => Some("Numpad1"),
+        "2" => Some("Numpad2"),
+        "3" => Some("Numpad3"),
+        "4" => Some("Numpad4"),
+        "5" => Some("Numpad5"),
+        "6" => Some("Numpad6"),
+        "7" => Some("Numpad7"),
+        "8" => Some("Numpad8"),
+        "9" => Some("Numpad9"),
+        "Numpad0" => Some("0"),
+        "Numpad1" => Some("1"),
+        "Numpad2" => Some("2"),
+        "Numpad3" => Some("3"),
+        "Numpad4" => Some("4"),
+        "Numpad5" => Some("5"),
+        "Numpad6" => Some("6"),
+        "Numpad7" => Some("7"),
+        "Numpad8" => Some("8"),
+        "Numpad9" => Some("9"),
+        _ => None,
+    }
+}
+
 pub fn is_gamepad_device(device: &str) -> bool {
     gamepad_player_index(device).is_some() || device.trim().eq_ignore_ascii_case("gamepad")
 }
