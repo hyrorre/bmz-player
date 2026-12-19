@@ -49,6 +49,29 @@ fn get_path_accepts_beatoraja_filename_selection() {
 }
 
 #[test]
+fn resource_case_get_path_and_dependency_use_the_same_exact_prefix() {
+    let root = unique_skin_test_dir("case-child");
+    for color in ["Blue", "Red"] {
+        let dir = root.join("parts").join(color);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ICON.PNG"), color).unwrap();
+    }
+    let files = BTreeMap::from([
+        ("Parts/*".to_string(), "parts/Red".to_string()),
+        ("parts/*".to_string(), r"parts\Blue".to_string()),
+        ("parts/*|A|".to_string(), "parts/Red".to_string()),
+    ]);
+    let context = test_skin_path_context(&root);
+    let chosen = skin_config_get_path(&context, r"parts\*\icon.png", &files).unwrap();
+    assert_eq!(fs::read_to_string(chosen).unwrap(), "Blue");
+    assert_eq!(
+        skin_config_file_dependency_name("parts/*/icon.png", &files),
+        Some(r"parts\Blue".into())
+    );
+    assert_eq!(skin_config_file_dependency_name("parts/*|a|", &files), None);
+}
+
+#[test]
 fn get_path_randomizes_when_selection_is_random_sentinel() {
     let root = unique_skin_test_dir("random-getpath");
     fs::create_dir_all(root.join("bg")).unwrap();

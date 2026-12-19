@@ -448,7 +448,9 @@ pub(super) fn infer_skin_root(path: &Path, context: &crate::SkinPathContext) -> 
             return path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         };
         if name.eq_ignore_ascii_case("WMII_FHD")
-            || current.join("play").is_dir() && current.join("font").is_dir()
+            || ["play", "font"]
+                .iter()
+                .all(|dir| context.resolve_directory(&current.join(dir).to_string_lossy()).is_ok())
         {
             return current;
         }
@@ -528,21 +530,6 @@ pub(super) fn normalize_selected_skin_file(selected: &str) -> Option<String> {
         return None;
     }
     Some(selected)
-}
-
-pub(super) fn same_wildcard_prefix(a: &str, b: &str) -> bool {
-    // Tags distinguish CUSTOMFILE entries sharing one directory (e.g. 1P/2P).
-    // beatoraja matches the complete definition before removing its tag.
-    if a.contains('|') || b.contains('|') {
-        return b.get(..a.len()).is_some_and(|head| bmz_skin_assets::same_path_pattern(a, head));
-    }
-    let Some((a_prefix, _)) = a.split_once('*') else {
-        return false;
-    };
-    let Some((b_prefix, _)) = b.split_once('*') else {
-        return false;
-    };
-    a_prefix.eq_ignore_ascii_case(b_prefix)
 }
 
 pub(super) fn substitute_wildcard(asset_path: &str, definition: &str, selected: &str) -> String {

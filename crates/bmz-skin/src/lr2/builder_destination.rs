@@ -317,8 +317,16 @@ impl<'a> CsvBuilder<'a> {
                 return selected_path;
             }
         }
-        if let Some(file) =
-            self.header.files.iter().find(|file| same_wildcard_prefix(&file.path, &normalized))
+        if let Some(file) = self
+            .header
+            .files
+            .iter()
+            .filter_map(|file| {
+                bmz_skin_assets::wildcard_prefix_rank(&file.path, &normalized)
+                    .map(|rank| (rank, file))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, file)| file)
         {
             let file_name = file.name.clone();
             let file_path = file.path.clone();

@@ -162,7 +162,7 @@ pub(in crate::ui) fn build_scene_skin_defs(
                     }
                     show_culled_skin_row(ui, (index, filepath.name.as_str()), row_height, |ui| {
                         let candidates = path_context
-                            .map(|context| glob_candidates_for_skin(context, &filepath.path))
+                            .map(|context| context.choices(&filepath.path))
                             .unwrap_or_default();
                         let mut selected = files.get(&filepath.name).cloned().unwrap_or_default();
                         let before = selected.clone();
@@ -177,14 +177,10 @@ pub(in crate::ui) fn build_scene_skin_defs(
                                 )
                                 .on_hover_text(tr!(text, "skin-option-previous"))
                                 .clicked()
-                                && let Some(context) = path_context
-                            {
-                                let candidates = glob_candidates_for_skin(context, &filepath.path);
-                                if let Some(previous) =
+                                && let Some(previous) =
                                     previous_filepath_selection(&selected, &candidates)
-                                {
-                                    selected = previous;
-                                }
+                            {
+                                selected = previous;
                             }
                             let display = if selected.is_empty() {
                                 tr!(text, "skin-file-none")
@@ -222,8 +218,8 @@ pub(in crate::ui) fn build_scene_skin_defs(
                                     if candidates.is_empty() {
                                         ui.label(tr!(text, "skin-file-no-candidates"));
                                     }
-                                    for candidate in candidates {
-                                        let label = filepath_selection_label(&candidate);
+                                    for candidate in candidates.iter() {
+                                        let label = filepath_selection_label(candidate);
                                         ui.selectable_value(
                                             &mut selected,
                                             candidate.clone(),
@@ -235,13 +231,9 @@ pub(in crate::ui) fn build_scene_skin_defs(
                                 .add_enabled(can_step, egui::Button::new("▶"))
                                 .on_hover_text(tr!(text, "skin-option-next"))
                                 .clicked()
-                                && let Some(context) = path_context
+                                && let Some(next) = next_filepath_selection(&selected, &candidates)
                             {
-                                let candidates = glob_candidates_for_skin(context, &filepath.path);
-                                if let Some(next) = next_filepath_selection(&selected, &candidates)
-                                {
-                                    selected = next;
-                                }
+                                selected = next;
                             }
                         });
                         if selected != before {
@@ -511,7 +503,7 @@ pub(in crate::ui) fn fill_missing_skin_defaults_with_context(
             continue;
         }
         let current = current.map(|value| value.replace('\\', "/"));
-        let candidates = glob_candidates_for_skin(path_context, &filepath.path);
+        let candidates = path_context.choices(&filepath.path);
         if let Some(default) = filepath_default(filepath, &candidates) {
             if current.as_deref() != Some(default.as_str()) {
                 files.insert(filepath.name.clone(), default);

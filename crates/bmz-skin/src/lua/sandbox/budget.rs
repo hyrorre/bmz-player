@@ -417,11 +417,7 @@ pub(super) fn skin_config_file_dependency_name(
     if let Some(name) = file_for_pattern(skin_file_dependency_names, requested) {
         return Some(name.clone());
     }
-    let (requested_prefix, _) = requested.split_once('*')?;
-    skin_file_dependency_names.iter().find_map(|(configured, name)| {
-        let (configured_prefix, _) = configured.split_once('*')?;
-        (requested_prefix.eq_ignore_ascii_case(configured_prefix)).then(|| name.clone())
-    })
+    wildcard_definition(skin_file_dependency_names, requested).map(|(_, name)| name.clone())
 }
 
 pub(super) fn record_lua_loaded_file_dependency(

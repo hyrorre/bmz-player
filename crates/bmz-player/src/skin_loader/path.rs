@@ -71,15 +71,7 @@ pub(super) fn resolve_json_skin_asset_path_with_context(
             .ok();
     }
 
-    let filepath = document
-        .filepath
-        .iter()
-        .find(|filepath| filepath.path.replace('\\', "/") == normalized)
-        .or_else(|| {
-            document.filepath.iter().find(|filepath| {
-                bmz_skin_assets::same_path_pattern(&filepath.path.replace('\\', "/"), &normalized)
-            })
-        });
+    let filepath = matching_filepath(&document.filepath, &normalized);
 
     // 0. ユーザが明示的に「ランダム」を選んだときは、def を無視して候補から
     //    ランダムに選ぶ (beatoraja のファイル選択 "Random" 相当)。
@@ -122,7 +114,7 @@ pub(super) fn resolve_json_skin_asset_path_with_context(
             && suffix.starts_with('/')
             && !suffix.contains('*')
             && let Some(directory) = substituted.strip_suffix(suffix)
-            && path_context.resolve_path_with_ascii_case(directory).is_ok_and(|path| path.is_dir())
+            && path_context.resolve_directory(directory).is_ok()
         {
             return None;
         }
@@ -134,6 +126,16 @@ pub(super) fn resolve_json_skin_asset_path_with_context(
         (!filepath.def.is_empty() && filepath.def != "Random").then_some(filepath.def.as_str())
     });
     resolve_wildcard_path_with_context(skin_root, Some(path_context), &normalized, preferred)
+}
+
+pub(super) fn matching_filepath<'a>(
+    defs: &'a [SkinFilepathDef],
+    normalized: &str,
+) -> Option<&'a SkinFilepathDef> {
+    defs.iter().find(|f| f.path.replace('\\', "/") == normalized).or_else(|| {
+        defs.iter()
+            .find(|f| bmz_skin_assets::same_path_pattern(&f.path.replace('\\', "/"), normalized))
+    })
 }
 
 /// filepath 定義のワイルドカードと一致するユーザ選択値を `asset_path` の
@@ -148,28 +150,24 @@ pub(super) fn substitute_filepath_choice(
     files: &BTreeMap<String, String>,
 ) -> Option<String> {
     let (asset_before, asset_after) = asset_path.split_once('*')?;
-    for filepath in filepaths {
-        let def_path = filepath.path.replace('\\', "/");
-        let Some((def_prefix, def_suffix)) = def_path.split_once('*') else {
-            continue;
-        };
-        if !def_prefix.eq_ignore_ascii_case(asset_before) {
-            continue;
-        }
-        let Some(selected) = files
-            .get(&filepath.name)
-            .filter(|selected| !selected.is_empty() && selected.as_str() != RANDOM_FILE_SELECTION)
-        else {
-            continue;
-        };
-        let selected = selected.replace('\\', "/");
-        let basename = def_prefix.rsplit('/').next().unwrap_or_default();
-        let rest = bmz_skin_assets::strip_path_prefix(&selected, def_prefix)
-            .or_else(|| bmz_skin_assets::strip_path_prefix(&selected, basename))?;
-        let wildcard_value = bmz_skin_assets::strip_path_suffix(rest, def_suffix).unwrap_or(rest);
-        return Some(format!("{asset_before}{wildcard_value}{asset_after}"));
-    }
-    None
+    let (_, def_path, selected) = filepaths
+        .iter()
+        .filter_map(|filepath| {
+            let def_path = filepath.path.replace('\\', "/");
+            let rank = bmz_skin_assets::wildcard_prefix_rank(&def_path, asset_path)?;
+            let selected = files.get(&filepath.name).filter(|selected| {
+                !selected.is_empty() && selected.as_str() != RANDOM_FILE_SELECTION
+            })?;
+            Some((rank, def_path, selected))
+        })
+        .min_by_key(|(rank, ..)| *rank)?;
+    let (def_prefix, def_suffix) = def_path.split_once('*')?;
+    let selected = selected.replace('\\', "/");
+    let basename = def_prefix.rsplit('/').next().unwrap_or_default();
+    let rest = bmz_skin_assets::strip_path_prefix(&selected, def_prefix)
+        .or_else(|| bmz_skin_assets::strip_path_prefix(&selected, basename))?;
+    let wildcard_value = bmz_skin_assets::strip_path_suffix(rest, def_suffix).unwrap_or(rest);
+    Some(format!("{asset_before}{wildcard_value}{asset_after}"))
 }
 
 pub(super) fn resolve_selected_skin_file_for_pattern_with_context(

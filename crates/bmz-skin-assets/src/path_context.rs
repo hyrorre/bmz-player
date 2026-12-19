@@ -299,15 +299,17 @@ impl SkinPathContext {
         let candidates = self.wildcard_candidates(&pattern)?;
         let mut values = Vec::with_capacity(candidates.len());
         for candidate in candidates {
+            let name_prefix = prefix.rsplit('/').next().unwrap_or(prefix);
             let wildcard = if let Some(nested_suffix) = suffix.strip_prefix('/') {
                 let suffix_components = Path::new(nested_suffix).components().count();
                 let wildcard_path = (0..suffix_components)
                     .try_fold(candidate.as_path(), |path, _| path.parent())
                     .and_then(Path::file_name)
                     .and_then(|name| name.to_str());
-                wildcard_path.map(str::to_string)
+                wildcard_path
+                    .and_then(|name| crate::strip_path_prefix(name, name_prefix))
+                    .map(str::to_string)
             } else {
-                let name_prefix = prefix.rsplit('/').next().unwrap_or(prefix);
                 candidate
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -394,6 +396,12 @@ impl SkinPathContext {
                 bail!("skin path alias is empty");
             }
             let mut paths = Vec::with_capacity(self.library_roots.len() + 1);
+            // Only the literal "skin/" is reserved. A real relative "Skin/"
+            // used to be addressable and must beat a case-corrected alias.
+            if !requested.starts_with("skin/") {
+                paths.push(self.entry_dir.join(&requested));
+                paths.extend(self.library_roots.iter().map(|root| root.join(&requested)));
+            }
             if let Some((package, package_relative)) = relative.split_once('/') {
                 let entry_only =
                     self.library_roots.len() == 1 && self.library_roots[0] == self.entry_dir;

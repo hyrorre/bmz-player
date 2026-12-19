@@ -17,12 +17,33 @@ mod path_policy_tests;
 pub use path_context::{SkinPathContext, canonicalize_skin_path};
 pub use path_policy::SkinPathPolicy;
 
-/// Compare the path only. Filters/tags after '|' are skin identifiers.
+/// LR2 can put a case-sensitive tag before the file extension.
 pub fn same_path_pattern(left: &str, right: &str) -> bool {
-    let split = |s: &str| s.find('|').unwrap_or(s.len());
-    let (a, a_tag) = left.split_at(split(left));
-    let (b, b_tag) = right.split_at(split(right));
-    a.eq_ignore_ascii_case(b) && a_tag == b_tag
+    fn parts(s: &str) -> (&str, &str, &str) {
+        let Some(start) = s.find('|') else { return (s, "", "") };
+        let end = s.rfind('|').filter(|&pos| pos > start).map_or(s.len(), |pos| pos + 1);
+        (&s[..start], &s[start..end], &s[end..])
+    }
+    let (a, a_tag, a_tail) = parts(left);
+    let (b, b_tag, b_tail) = parts(right);
+    a.eq_ignore_ascii_case(b) && a_tag == b_tag && a_tail.eq_ignore_ascii_case(b_tail)
+}
+
+/// Rank a wildcard definition for a child asset. Prefer the exact prefix,
+/// while tags distinguishing e.g. 1P/2P stay case sensitive.
+pub fn wildcard_prefix_rank(definition: &str, asset: &str) -> Option<u8> {
+    let (prefix, _) = definition.split_once('*')?;
+    let (requested, _) = asset.split_once('*')?;
+    if definition.contains('|') || asset.contains('|') {
+        if !definition.contains('|')
+            || !same_path_pattern(definition, asset.get(..definition.len())?)
+        {
+            return None;
+        }
+    } else if !prefix.eq_ignore_ascii_case(requested) {
+        return None;
+    }
+    Some(u8::from(prefix != requested))
 }
 
 pub fn strip_path_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
@@ -80,13 +101,33 @@ impl SkinAsset {
 
     /// The policy must approve each physical path before we probe an archive.
     fn resolve_in(path: &Path, policy: &SkinPathPolicy, fallback: bool) -> Result<Option<Self>> {
-        Self::resolve_using(path, |candidate| {
+        // With multiple roots, check exact physical overrides before probing DXAs.
+        if !fallback && zip_assets::split_path(path)?.is_none() {
+            return Ok(policy
+                .resolve_existing_components(path, false)?
+                .filter(|p| p.is_file())
+                .map(|backing| Self { logical: backing.clone(), backing, entry: None }));
+        }
+        let file = |candidate: &Path| {
             // DXA lookup can ascend past the root. Never probe such a sibling.
             if policy.lexical_candidate(candidate).is_err() {
                 return Ok(None);
             }
             Ok(policy.resolve_existing_components(candidate, fallback)?.filter(|p| p.is_file()))
-        })
+        };
+        let Some(asset) = Self::resolve_using(path, file)? else { return Ok(None) };
+        // Consumers reopen the logical name, which may have different spelling
+        // or a different parent after resolving the archive's own links.
+        if matches!(asset.entry, Some(ArchiveEntry::Dxa(_))) && asset.logical != path {
+            let Some(reopened) = Self::resolve_using(&asset.logical, file)? else {
+                return Ok(None);
+            };
+            if reopened.is_archived() && reopened.logical != asset.logical {
+                bail!("ambiguous skin archive path: {}", asset.logical.display());
+            }
+            return Ok(Some(reopened));
+        }
+        Ok(Some(asset))
     }
 
     fn resolve_using(

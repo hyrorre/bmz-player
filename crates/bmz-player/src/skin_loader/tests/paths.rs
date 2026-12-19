@@ -66,6 +66,28 @@ fn resource_case_filepath_selection_and_audio_use_physical_assets() {
 }
 
 #[test]
+fn resource_case_filepath_prefers_exact_definition_and_keeps_tags() {
+    let definitions = vec![
+        filepath_def("other", "Parts/*", ""),
+        filepath_def("current", "parts/*", ""),
+        filepath_def("tagged", "parts/*|A|", ""),
+    ];
+    let files = BTreeMap::from([
+        ("other".into(), "Red".into()),
+        ("current".into(), "Blue".into()),
+        ("tagged".into(), "Yellow".into()),
+    ]);
+    assert_eq!(matching_filepath(&definitions, "parts/*").unwrap().name, "current");
+    assert_eq!(matching_filepath(&definitions, "PARTS/*|A|").unwrap().name, "tagged");
+    assert!(matching_filepath(&definitions, "PARTS/*|a|").is_none());
+    assert_eq!(
+        substitute_filepath_choice("parts/*/icon.png", &definitions, &files).as_deref(),
+        Some("parts/Blue/icon.png")
+    );
+    assert!(substitute_filepath_choice("PARTS/*|a|", &definitions, &files).is_none());
+}
+
+#[test]
 fn substitute_filepath_choice_replaces_wildcard_in_asset_path() {
     let filepaths = vec![filepath_def("レーザー", "custom/laser/*", "default")];
     let mut files = BTreeMap::new();

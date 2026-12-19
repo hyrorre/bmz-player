@@ -408,6 +408,17 @@ fn unmatched_glob_cannot_read_a_literal_star_link_outside_the_root() {
 }
 
 #[test]
+fn resource_case_lr2_recognizes_theme_above_a_custom_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["Theme/Play", "Theme/Font", "Theme/Other"] {
+        fs::create_dir_all(dir.path().join(name)).unwrap();
+    }
+    let context = crate::SkinPathContext::for_directory(dir.path()).unwrap();
+    let theme = context.entry_dir().join("Theme");
+    assert_eq!(infer_skin_root(&theme.join("Other/play.lr2skin"), &context), theme);
+}
+
+#[test]
 fn resource_case_lr2_includes_and_saved_customfile() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

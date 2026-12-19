@@ -21,6 +21,51 @@ fn optional_assets_skip_only_missing_files_and_archive_entries() {
 }
 
 #[test]
+fn resource_case_dxa_prefers_exact_then_sorted_entry_names() {
+    let root = tempfile::tempdir().unwrap();
+    let context = SkinPathContext::for_directory(root.path()).unwrap();
+    fs::write(
+        root.path().join("font.dxa"),
+        archive(3, &[("page.png", b"lower", false), ("PAGE.png", b"upper", false)]),
+    )
+    .unwrap();
+    for (request, expected) in
+        [("font/page.png", "lower"), ("font/PAGE.png", "upper"), ("font/Page.PNG", "upper")]
+    {
+        assert_eq!(read(&context.resolve_asset(request).unwrap()).unwrap(), expected.as_bytes());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn resource_case_dxa_overrides_must_be_authorized_before_reopening() {
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir_all(theme.join("Font")).unwrap();
+    let entry = theme.join("main.json");
+    fs::write(&entry, "{}").unwrap();
+    fs::write(theme.join("font.dxa"), archive(3, &[("page.png", b"archive", false)])).unwrap();
+    let page = theme.join("Font/PAGE.PNG");
+    fs::write(&page, b"override").unwrap();
+    let context = SkinPathContext::new(&entry, [root.path().to_owned()]).unwrap();
+    assert_eq!(
+        context.resolve_asset("font/page.png").unwrap(),
+        canonicalize_skin_path(&page).unwrap()
+    );
+    fs::remove_file(&page).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("other.png"), b"outside").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("other.png"), &page).unwrap();
+    assert!(context.resolve_optional_asset("font/page.png").is_err());
+    // The archive may use different spelling from the original request.
+    if !theme.join("font").exists() {
+        fs::create_dir(theme.join("font")).unwrap();
+        fs::rename(theme.join("font.dxa"), theme.join("Font.dxa")).unwrap();
+        assert!(context.resolve_optional_asset("font/page.png").is_err());
+    }
+}
+
+#[test]
 fn explicit_file_choices_keep_case_unicode_and_archive_compatibility() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("日本語.PNG"), b"image").unwrap();

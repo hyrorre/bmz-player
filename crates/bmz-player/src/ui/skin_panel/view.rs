@@ -148,6 +148,7 @@ pub(in crate::ui) fn build_skin_panel(
         editor.search = search;
     }
     if editor.slot != previous_slot || reload.any() {
+        path_cache.clear();
         // このフレームのメタデータは変更前の対象に対応する。古い定義で
         // options / offsets を正規化せず、次フレームのロードを待つ。
         editor.store(ui.ctx());

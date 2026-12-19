@@ -120,6 +120,20 @@ fn explicit_shared_roots_are_available_without_parent_fallback() {
 }
 
 #[test]
+fn resource_case_local_skin_directory_beats_a_folded_alias() {
+    let root = tempfile::tempdir().unwrap();
+    let theme = root.path().join("Theme");
+    fs::create_dir_all(theme.join("Skin")).unwrap();
+    fs::write(theme.join("main.json"), "{}").unwrap();
+    fs::write(theme.join("Skin/page.png"), b"local").unwrap();
+    fs::write(root.path().join("page.png"), b"alias").unwrap();
+    let context = SkinPathContext::new(&theme.join("main.json"), [root.path().to_owned()]).unwrap();
+    assert_eq!(fs::read(context.resolve_asset("Skin/page.png").unwrap()).unwrap(), b"local");
+    assert_eq!(fs::read(context.resolve_file("skin/page.png").unwrap()).unwrap(), b"alias");
+    assert_eq!(fs::read(context.resolve_file("SKIN/Theme/main.json").unwrap()).unwrap(), b"{}");
+}
+
+#[test]
 fn resource_case_nested_wildcards_and_saved_paths() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("Skins/音Blue/Sub.Dir");
@@ -128,6 +142,10 @@ fn resource_case_nested_wildcards_and_saved_paths() {
     let context = SkinPathContext::for_directory(root.path()).unwrap();
     let actual = canonicalize_skin_path(&dir.join("Page.PnG")).unwrap();
     let pattern = "skins/*/sub.dir/page.png";
+    assert_eq!(
+        context.wildcard_candidate_values("skins/音b*/sub.dir/page.png").unwrap(),
+        ["skins/音blue/sub.dir/page.png"]
+    );
     assert_eq!(
         context.wildcard_candidate_values(pattern).unwrap(),
         ["skins/音Blue/sub.dir/page.png"]

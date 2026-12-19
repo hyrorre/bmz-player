@@ -53,6 +53,8 @@ pub(super) fn skin_config_get_path(
     requested: &str,
     skin_files: &BTreeMap<String, String>,
 ) -> Result<PathBuf> {
+    let normalized = requested.replace('\\', "/");
+    let requested = normalized.as_str();
     let requested_path = strip_beatoraja_asset_filter(requested);
 
     // ユーザがスキン設定パネルで「ランダム」を選んだときは、候補からロードごとに
@@ -62,14 +64,14 @@ pub(super) fn skin_config_get_path(
     // ユーザがスキン設定パネルで選んだファイルを最優先で返す。
     // 選択が存在しない / ファイルが消えている場合は従来通り候補解決へ委ねる。
     if !want_random {
-        if let Some(selected) = file_for_pattern(skin_files, &requested.replace('\\', "/"))
+        if let Some(selected) = file_for_pattern(skin_files, requested)
             && let Some(path) =
                 resolve_selected_skin_path_for_pattern(path_context, requested_path, selected)
         {
             return Ok(path);
         }
         if let Some(path) =
-            resolve_selected_skin_path_for_wildcard_child(path_context, requested_path, skin_files)
+            resolve_selected_skin_path_for_wildcard_child(path_context, requested, skin_files)
         {
             return Ok(path);
         }
@@ -104,21 +106,27 @@ pub(super) fn resolve_selected_skin_path_for_wildcard_child(
     requested: &str,
     skin_files: &BTreeMap<String, String>,
 ) -> Option<PathBuf> {
-    let (requested_prefix, requested_suffix) = requested.split_once('*')?;
-    for (configured, selected) in skin_files {
-        let Some((configured_prefix, configured_suffix)) = configured.split_once('*') else {
-            continue;
-        };
-        if !requested_prefix.eq_ignore_ascii_case(configured_prefix) {
-            continue;
-        }
-        let wildcard = wildcard_from_selection(configured_prefix, configured_suffix, selected)?;
-        let candidate = format!("{requested_prefix}{wildcard}{requested_suffix}");
-        if let Ok(path) = path_context.resolve_path(&candidate) {
-            return Some(path);
-        }
-    }
-    None
+    let (requested_prefix, requested_suffix) =
+        strip_beatoraja_asset_filter(requested).split_once('*')?;
+    let (configured, selected) = wildcard_definition(skin_files, requested)?;
+    let (prefix, suffix) = strip_beatoraja_asset_filter(configured).split_once('*')?;
+    let selected = selected.replace('\\', "/");
+    let wildcard = wildcard_from_selection(prefix, suffix, &selected)?;
+    path_context.resolve_path(&format!("{requested_prefix}{wildcard}{requested_suffix}")).ok()
+}
+
+pub(super) fn wildcard_definition<'a>(
+    files: &'a BTreeMap<String, String>,
+    requested: &str,
+) -> Option<(&'a String, &'a String)> {
+    files
+        .iter()
+        .filter_map(|(pattern, value)| {
+            bmz_skin_assets::wildcard_prefix_rank(pattern, requested)
+                .map(|rank| (rank, pattern, value))
+        })
+        .min_by_key(|(rank, ..)| *rank)
+        .map(|(_, pattern, value)| (pattern, value))
 }
 
 pub(super) fn resolve_selected_skin_path_for_pattern(
@@ -157,6 +165,11 @@ pub(super) fn resolve_skin_io_path(context: &SkinPathContext, requested: &str) -
     if let Some((package, child)) =
         bmz_skin_assets::strip_path_prefix(&relative, "skin/").and_then(|path| path.split_once('/'))
     {
+        if !relative.starts_with("skin/")
+            && let Some(path) = local(context.entry_dir(), &relative)
+        {
+            return Ok(path);
+        }
         if let Some(path) = local(context.entry_dir(), child) {
             return Ok(path);
         }

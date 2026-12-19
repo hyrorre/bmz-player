@@ -53,15 +53,12 @@ fn resolve_pm_chara_source_path(
 ) -> Option<PathBuf> {
     let normalized = normalize_pm_chara_path(source_path);
     if !normalized.contains('*') {
-        return context.resolve_path_with_ascii_case(&normalized)
+        return context.resolve_path(&normalized)
             .inspect_err(|error| tracing::debug!(path = %normalized, %error, "PMchara path rejected or unresolved"))
             .ok();
     }
 
-    let filepath = document
-        .filepath
-        .iter()
-        .find(|filepath| normalize_pm_chara_path(&filepath.path).eq_ignore_ascii_case(&normalized));
+    let filepath = matching_filepath(&document.filepath, &source_path.replace('\\', "/"));
     let selected = filepath
         .and_then(|filepath| resolved_files.get(&filepath.name))
         .filter(|selected| !selected.is_empty() && selected.as_str() != RANDOM_FILE_SELECTION)
@@ -77,7 +74,7 @@ fn resolve_pm_chara_source_path(
         return Some(path);
     }
 
-    let candidates = context.wildcard_candidates_with_ascii_case(&normalized).ok()?;
+    let candidates = context.wildcard_candidates(&normalized).ok()?;
     if let Some(selected) = selected
         && let Some(path) = candidates.iter().find(|path| {
             path.file_name()
@@ -107,9 +104,9 @@ fn resolve_pm_chara_selection(
         let directory = prefix.rfind('/').map_or("", |slash| &prefix[..=slash]);
         let nested_suffix = if suffix.starts_with('/') { suffix } else { "" };
         let relative = format!("{directory}{selected}{nested_suffix}");
-        if let Ok(path) = context.resolve_path_with_ascii_case(&relative) {
+        if let Ok(path) = context.resolve_path(&relative) {
             return Some(path);
         }
     }
-    context.resolve_path_with_ascii_case(&selected).ok()
+    context.resolve_path(&selected).ok()
 }

@@ -1,5 +1,7 @@
 pub(in crate::ui) struct SkinUiPathContext {
     package: Option<bmz_skin::SkinPathContext>,
+    // Cache labels only. The loader validates the selected path again.
+    choices: std::cell::RefCell<BTreeMap<String, std::sync::Arc<[String]>>>,
 }
 
 pub(in crate::ui) struct SkinUiAccess<'a> {
@@ -76,15 +78,42 @@ impl SkinUiPathCache {
 }
 
 impl SkinUiPathContext {
+    pub(super) fn choices(&self, pattern: &str) -> std::sync::Arc<[String]> {
+        if let Some(values) = self.choices.borrow().get(pattern) {
+            return values.clone();
+        }
+        let values: std::sync::Arc<[String]> = glob_candidates_for_skin(self, pattern).into();
+        self.choices.borrow_mut().insert(pattern.to_owned(), values.clone());
+        values
+    }
+
     #[cfg(test)]
     pub(in crate::ui) fn legacy(root: &Path) -> Self {
-        Self { package: bmz_skin::SkinPathContext::for_directory(root).ok() }
+        Self {
+            package: bmz_skin::SkinPathContext::for_directory(root).ok(),
+            choices: Default::default(),
+        }
     }
 
     #[cfg(test)]
     pub(in crate::ui) fn package(_root: &Path, package: bmz_skin::SkinPathContext) -> Self {
-        Self { package: Some(package) }
+        Self { package: Some(package), choices: Default::default() }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resource_case_choices_refresh_with_the_skin_ui_context() {
+    let root = tempfile::tempdir().unwrap();
+    let context = SkinUiPathContext::legacy(root.path());
+    let empty = context.choices("*.png");
+    assert!(empty.is_empty());
+    std::fs::write(root.path().join("Blue.PnG"), []).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&empty, &context.choices("*.png")));
+    let fresh = SkinUiPathContext::legacy(root.path());
+    assert_eq!(&*fresh.choices("*.png"), &["Blue.png"]);
+    let candidates = vec!["dir/BLUE.png".to_string(), "dir/Blue.png".to_string()];
+    assert_eq!(normalize_filepath_selection("Blue.png", &candidates), Some(candidates[1].clone()));
 }
 
 /// スキンパス文字列から設定 UI 用のパス context を得る。
@@ -100,7 +129,7 @@ pub(in crate::ui) fn skin_root_path(
     let path = app_paths.resolve_path_ref(trimmed).ok()?;
     let context = app_paths.skin_path_context_with_access(access, &path).ok()?;
     let package = Some(context);
-    Some(SkinUiPathContext { package })
+    Some(SkinUiPathContext { package, choices: Default::default() })
 }
 
 pub(in crate::ui) fn glob_candidates_for_skin(
@@ -141,8 +170,11 @@ pub(in crate::ui) fn normalize_filepath_selection(
     }
     candidates
         .iter()
-        .find(|candidate| {
-            filepath_selection_label(candidate).eq_ignore_ascii_case(normalized.as_str())
+        .find(|candidate| filepath_selection_label(candidate) == normalized)
+        .or_else(|| {
+            candidates.iter().find(|candidate| {
+                filepath_selection_label(candidate).eq_ignore_ascii_case(normalized.as_str())
+            })
         })
         .cloned()
 }
