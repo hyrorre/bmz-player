@@ -400,7 +400,7 @@ fn timing_judge_areas_follow_beatoraja_mode_windows() {
 fn timing_judge_areas_apply_pms_rank_rule() {
     let areas = beatoraja_timing_judge_areas(&SkinDrawState {
         key_mode: KeyMode::K9,
-        judge_rank: Some(0),
+        judge_rank: Some(33),
         ..SkinDrawState::default()
     });
 
@@ -460,7 +460,7 @@ fn timing_judge_areas_without_session_follow_rule_mode() {
             assert_eq!(areas[2], TimingJudgeArea { late_ms: -good, early_ms: good });
         }
     }
-    for rank in [None, Some(2), Some(4)] {
+    for rank in [None, Some(75)] {
         let areas = timing_judge_areas(&SkinDrawState {
             judge_rank: rank,
             rule_mode_index: 1,
