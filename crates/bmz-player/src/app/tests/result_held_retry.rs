@@ -128,7 +128,9 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         assert_eq!(app.view_state(), AppViewState::Select);
         assert!(app.jobs.dropped_replay.is_none());
         assert!(app.smoke.left_overlay_toast.is_none());
-        save_replay(&file, &replay(hash)).unwrap();
+        app.boot.profile_config.play.assist.auto_scratch = true;
+        app.boot.profile_config.play.assist.mark_note = true;
+        save_replay(&file, &replay(hash).with_freq_semitones(-3)).unwrap();
         let bytes = std::fs::read(&file).unwrap();
         app.set_search_mode(true);
         app.open_dropped_file(path);
@@ -149,6 +151,11 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
             app.boot.library_db.verified_chart_source_with_bytes(pending.chart_id).unwrap();
         assert_eq!(source.source.chart.sha256, hash);
         assert!(pending.options.replay_player.is_some());
+        assert!(pending.options.read_archive_assets);
+        assert!(pending.options.assist.mark_note);
+        assert!(!pending.options.assist.auto_scratch);
+        assert_eq!(pending.options.freq_semitones, -3);
+        assert_eq!(pending.options.playback_rate_percent, 84);
         assert!(!app.select.search.is_active());
         assert!(!app.can_open_select_drop());
         assert_eq!(std::fs::read(file).unwrap(), bytes);
@@ -625,6 +632,15 @@ fn result_replay_digits_and_skin_save_with_auto_save_off() {
         .unwrap();
         assert_eq!(file.events.len(), 1);
         assert_eq!(file.events[0].time, bmz_core::time::TimeUs(10));
+
+        app.result.finished_play = None;
+        app.boot.profile_config.play.rule_mode = key.rule_mode;
+        app.boot.profile_config.play.freq_semitones = 5;
+        assert!(app.try_start_replay_for_chart(chart_id, 0, false));
+        let options = &app.play.pending_play_start.as_ref().unwrap().options;
+        assert!(!options.autoplay);
+        assert_eq!(options.freq_semitones, file.recorded_freq_semitones());
+        assert_eq!(options.replay_player.as_ref().unwrap().events[0].time, file.events[0].time);
     });
 }
 

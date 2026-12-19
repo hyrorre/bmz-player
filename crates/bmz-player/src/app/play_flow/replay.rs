@@ -207,77 +207,39 @@ impl WinitApp {
                 return;
             }
         };
-        let s_random_scheme = match replay_file.effective_s_random_scheme() {
-            Ok(scheme) => scheme,
+        let options = match self.chart_replay_options(&replay_file) {
+            Ok(options) => options,
             Err(error) => {
-                tracing::warn!(%error, "replay arrangement scheme is unsupported");
+                tracing::warn!(?error, "unsupported replay arrangement");
                 self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
                 return;
             }
-        };
-        let s_random_scheme_2p = match replay_file.effective_s_random_scheme_2p() {
-            Ok(scheme) => Some(scheme),
-            Err(error) => {
-                tracing::warn!(%error, "replay 2P arrangement scheme is unsupported");
-                self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
-                return;
-            }
-        };
-        let player = replay_file.player();
-        let freq_semitones = replay_file.recorded_freq_semitones();
-        let options = PlayStartOptions {
-            read_archive_assets: true,
-            session_mode: SessionMode::Normal,
-            autoplay: false,
-            key_mode_conversion: self.boot.profile_config.play.key_mode_conversion,
-            seven_to_nine_pattern: self.boot.profile_config.play.seven_to_nine_pattern,
-            seven_to_nine_type: self.boot.profile_config.play.seven_to_nine_type,
-            seven_to_nine_rule_mode: self.boot.profile_config.play.seven_to_nine_rule_mode,
-            score_save_disabled: false,
-            playback_rate_percent: crate::config::play::freq_playback_rate_percent(freq_semitones),
-            freq_semitones,
-            freq_audio_mode: replay_file.freq_audio_mode,
-            assist: self.boot.profile_config.play.assist.replay_display_options(),
-            replay_player: Some(player),
-            battle_target: None,
-            chart_zero_time: TimeUs(0),
-            gauge: Some(self.select.gauge_option),
-            replay_gauge_override: replay_file.recorded_gauge_type(),
-            gauge_auto_shift: self.select.gauge_auto_shift_option,
-            bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
-            arrange: replay_file.arrange_option(),
-            arrange_2p: replay_file.arrange_2p_option(),
-            double_option: replay_file.double_option(),
-            hs_fix: self.select.hs_fix_option,
-            target: self.select.target_option,
-            resolved_target: None,
-            arrange_seed: replay_file.arrange_seed,
-            arrange_seed_2p: replay_file.arrange_seed_2p,
-            random_trainer_seed: None,
-            legacy_arrange_seed: replay_file.uses_legacy_seed_scheme(),
-            s_random_scheme,
-            s_random_scheme_2p,
-            h_random_threshold_ms: replay_file.h_random_threshold_ms,
-            bms_random_seed: None,
-            lr2_seed: replay_file.lr2_seed,
-            mirror_lr2_arrangement: false,
-            bms_random_choices: replay_file.bms_random_choices.clone(),
-            bms_switch_choices: replay_file.bms_switch_choices.clone(),
-            arrange_pattern: replay_file.lane_shuffle_pattern.clone(),
-            reuse_applied_arrangement: false,
-            initial_gauge_value: None,
-            initial_gauge_values: None,
-            initial_course_combo: None,
-            judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
-            speed_constraint: bmz_core::course::CourseSpeedConstraint::Free,
-            ln_mode_override: None,
-            course_gauge_override: None,
-            course_gauge_property_override: None,
         };
         self.start_chart_with_options(chart_id, options);
         if self.select.search.is_active() && self.view_state() == AppViewState::Play {
             self.set_search_mode(false);
         }
+    }
+
+    fn chart_replay_options(&self, replay: &ReplayFile) -> Result<PlayStartOptions> {
+        let play = &self.boot.profile_config.play;
+        let mut options = PlayStartOptions {
+            read_archive_assets: true,
+            session_mode: SessionMode::Normal,
+            key_mode_conversion: play.key_mode_conversion,
+            seven_to_nine_pattern: play.seven_to_nine_pattern,
+            seven_to_nine_type: play.seven_to_nine_type,
+            seven_to_nine_rule_mode: play.seven_to_nine_rule_mode,
+            assist: play.assist,
+            gauge: Some(self.select.gauge_option),
+            gauge_auto_shift: self.select.gauge_auto_shift_option,
+            bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
+            hs_fix: self.select.hs_fix_option,
+            target: self.select.target_option,
+            ..Default::default()
+        };
+        crate::screens::play_start::apply_replay(&mut options, replay)?;
+        Ok(options)
     }
 
     pub(super) fn start_replay_chart_with_options(
@@ -338,70 +300,12 @@ impl WinitApp {
                 return false;
             }
         };
-        let s_random_scheme = match replay_file.effective_s_random_scheme() {
-            Ok(scheme) => scheme,
+        let options = match self.chart_replay_options(&replay_file) {
+            Ok(options) => options,
             Err(error) => {
-                tracing::warn!(%error, path = %abs_path.display(), "replay arrangement scheme is unsupported");
+                tracing::warn!(?error, path = %abs_path.display(), "unsupported replay arrangement");
                 return false;
             }
-        };
-        let s_random_scheme_2p = match replay_file.effective_s_random_scheme_2p() {
-            Ok(scheme) => Some(scheme),
-            Err(error) => {
-                tracing::warn!(%error, path = %abs_path.display(), "replay 2P arrangement scheme is unsupported");
-                return false;
-            }
-        };
-        let player = replay_file.player();
-        let freq_semitones = replay_file.recorded_freq_semitones();
-        let options = PlayStartOptions {
-            read_archive_assets: true,
-            session_mode: SessionMode::Normal,
-            autoplay: false,
-            key_mode_conversion: self.boot.profile_config.play.key_mode_conversion,
-            seven_to_nine_pattern: self.boot.profile_config.play.seven_to_nine_pattern,
-            seven_to_nine_type: self.boot.profile_config.play.seven_to_nine_type,
-            seven_to_nine_rule_mode: self.boot.profile_config.play.seven_to_nine_rule_mode,
-            score_save_disabled: false,
-            playback_rate_percent: crate::config::play::freq_playback_rate_percent(freq_semitones),
-            freq_semitones,
-            freq_audio_mode: replay_file.freq_audio_mode,
-            assist: self.boot.profile_config.play.assist.replay_display_options(),
-            replay_player: Some(player),
-            battle_target: None,
-            chart_zero_time: TimeUs(0),
-            gauge: Some(self.select.gauge_option),
-            replay_gauge_override: replay_file.recorded_gauge_type(),
-            gauge_auto_shift: self.select.gauge_auto_shift_option,
-            bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
-            arrange: replay_file.arrange_option(),
-            arrange_2p: replay_file.arrange_2p_option(),
-            double_option: replay_file.double_option(),
-            hs_fix: self.select.hs_fix_option,
-            target: self.select.target_option,
-            resolved_target: None,
-            arrange_seed: replay_file.arrange_seed,
-            arrange_seed_2p: replay_file.arrange_seed_2p,
-            random_trainer_seed: None,
-            legacy_arrange_seed: replay_file.uses_legacy_seed_scheme(),
-            s_random_scheme,
-            s_random_scheme_2p,
-            h_random_threshold_ms: replay_file.h_random_threshold_ms,
-            bms_random_seed: None,
-            lr2_seed: replay_file.lr2_seed,
-            mirror_lr2_arrangement: false,
-            bms_random_choices: replay_file.bms_random_choices.clone(),
-            bms_switch_choices: replay_file.bms_switch_choices.clone(),
-            arrange_pattern: replay_file.lane_shuffle_pattern.clone(),
-            reuse_applied_arrangement: false,
-            initial_gauge_value: None,
-            initial_gauge_values: None,
-            initial_course_combo: None,
-            judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
-            speed_constraint: bmz_core::course::CourseSpeedConstraint::Free,
-            ln_mode_override: None,
-            course_gauge_override: None,
-            course_gauge_property_override: None,
         };
         self.start_replay_chart_with_options(chart_id, options, show_decide);
         true

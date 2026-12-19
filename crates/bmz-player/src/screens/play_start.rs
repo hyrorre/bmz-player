@@ -787,12 +787,6 @@ pub(crate) fn course_gauge_for(gauge: GaugeTypeConfig) -> GaugeType {
     }
 }
 
-/// Attach a queued course replay to `PlayStartOptions`.
-///
-/// Sets the replay player and copies the recorded arrange / arrange_seed /
-/// lane_shuffle_pattern from the replay file so the chart unfolds exactly as
-/// it did at record time.  Must be called *after* `apply_course_constraints`
-/// so that constraints don't overwrite the replay's arrange.
 /// Reproduce a recorded arrange (option / seed / lane shuffle pattern) on a
 /// fresh PLAY start.  Unlike [`apply_queued_replay`] this attaches no replay
 /// player, so the chart is actually played, not played back.  Must be called
@@ -834,29 +828,44 @@ pub fn apply_arrange_override(
     options.score_save_disabled |= arrange.score_persistence_disabled();
 }
 
+/// Apply the recorded arrangement after the course constraints have been set.
 pub fn apply_queued_replay(
     options: &mut PlayStartOptions,
     replay: &crate::storage::replay::QueuedCourseReplay,
 ) -> Result<()> {
-    let player = replay.replay.player();
-    options.replay_player = Some(player);
-    options.arrange = replay.replay.arrange_option();
-    options.arrange_2p = replay.replay.arrange_2p_option();
-    options.double_option = replay.replay.double_option();
-    options.arrange_seed = replay.replay.arrange_seed;
-    options.arrange_seed_2p = replay.replay.arrange_seed_2p;
-    options.legacy_arrange_seed = replay.replay.uses_legacy_seed_scheme();
-    options.s_random_scheme = replay.replay.effective_s_random_scheme()?;
-    options.s_random_scheme_2p = Some(replay.replay.effective_s_random_scheme_2p()?);
-    options.h_random_threshold_ms = replay.replay.h_random_threshold_ms;
-    options.replay_gauge_override = replay.replay.recorded_gauge_type();
-    options.bms_random_choices = replay.replay.bms_random_choices.clone();
-    options.bms_switch_choices = replay.replay.bms_switch_choices.clone();
-    options.lr2_seed = replay.replay.lr2_seed;
-    options.arrange_pattern = replay.replay.lane_shuffle_pattern.clone();
+    apply_replay(options, &replay.replay)
+}
+
+/// Restore recorded playback settings without replacing the caller's display
+/// options or course constraints. Validate both sides before changing anything.
+pub(crate) fn apply_replay(options: &mut PlayStartOptions, replay: &ReplayFile) -> Result<()> {
+    let s_random_scheme = replay.effective_s_random_scheme()?;
+    let s_random_scheme_2p = replay
+        .effective_s_random_scheme_2p()
+        .map_err(|error| error.context("unsupported 2P arrangement scheme"))?;
+    options.replay_player = Some(replay.player());
+    // Course entries start with fresh play options. Keep current overlays,
+    // but never let a trainer layout or a new random draw replace the recording.
+    options.assist = options.assist.replay_display_options();
+    options.random_trainer_seed = None;
+    options.bms_random_seed = None;
+    options.arrange = replay.arrange_option();
+    options.arrange_2p = replay.arrange_2p_option();
+    options.double_option = replay.double_option();
+    options.arrange_seed = replay.arrange_seed;
+    options.arrange_seed_2p = replay.arrange_seed_2p;
+    options.legacy_arrange_seed = replay.uses_legacy_seed_scheme();
+    options.s_random_scheme = s_random_scheme;
+    options.s_random_scheme_2p = Some(s_random_scheme_2p);
+    options.h_random_threshold_ms = replay.h_random_threshold_ms;
+    options.replay_gauge_override = replay.recorded_gauge_type();
+    options.bms_random_choices = replay.bms_random_choices.clone();
+    options.bms_switch_choices = replay.bms_switch_choices.clone();
+    options.lr2_seed = replay.lr2_seed;
+    options.arrange_pattern = replay.lane_shuffle_pattern.clone();
     // Play back at the recorded rate, not the player's current FREQ.
-    options.freq_semitones = replay.replay.recorded_freq_semitones();
-    options.freq_audio_mode = replay.replay.freq_audio_mode;
+    options.freq_semitones = replay.recorded_freq_semitones();
+    options.freq_audio_mode = replay.freq_audio_mode;
     options.playback_rate_percent = freq_playback_rate_percent(options.freq_semitones);
     // Replays of past plays were recorded by a human; never autoplay them.
     options.autoplay = false;
@@ -1138,6 +1147,68 @@ mod tests {
         assert_eq!(options.random_trainer_seed, Some(322));
         assert_eq!(options.s_random_scheme, SRandomScheme::Lm120HzV1);
         assert!(options.replay_player.is_none());
+    }
+
+    #[test]
+    fn replay_restores_both_sides_without_overriding_course_constraints() {
+        let mut replay = ReplayFile::new(
+            [1; 32],
+            1,
+            None,
+            ArrangeOption::Random,
+            Some(42),
+            Some(vec![1, 0]),
+            vec![],
+        )
+        .with_randomization(Some(24), vec![3], vec![7])
+        .with_playback_metadata(DoubleOption::Flip, GaugeType::Hard, Some(120))
+        .with_s_random_schemes(SRandomScheme::Legacy40MsV1, Some(SRandomScheme::Lm120HzV1));
+        replay.arrange_2p = ArrangeOption::Mirror.to_persistent_str().into();
+        replay.lr2_seed = Some(31);
+        let mut options = PlayStartOptions { autoplay: true, ..Default::default() };
+        apply_course_constraints(
+            &mut options,
+            &CourseConstraints {
+                judge: CourseJudgeConstraint::NoGood,
+                speed: CourseSpeedConstraint::NoSpeed,
+                ..default_constraints()
+            },
+        );
+        apply_replay(&mut options, &replay).unwrap();
+
+        assert!(!options.autoplay);
+        assert!(options.replay_player.is_some());
+        assert_eq!(
+            (options.arrange, options.arrange_2p),
+            (ArrangeOption::Random, ArrangeOption::Mirror)
+        );
+        assert_eq!(options.double_option, DoubleOption::Flip);
+        assert_eq!((options.arrange_seed, options.arrange_seed_2p), (Some(42), Some(24)));
+        assert_eq!(options.s_random_scheme, SRandomScheme::Legacy40MsV1);
+        assert_eq!(options.s_random_scheme_2p, Some(SRandomScheme::Lm120HzV1));
+        assert_eq!(options.h_random_threshold_ms, Some(120));
+        assert_eq!(options.bms_random_choices, Some(vec![3]));
+        assert_eq!(options.bms_switch_choices, Some(vec![7]));
+        assert_eq!(options.lr2_seed, Some(31));
+        assert_eq!(options.arrange_pattern, Some(vec![1, 0]));
+        assert_eq!(options.replay_gauge_override, Some(GaugeType::Hard));
+        let session = play_session_options_from_start(&AppConfig::default(), options);
+        assert_eq!(session.gauge_override, Some(GaugeType::Class));
+        assert_eq!(session.judge_constraint, CourseJudgeConstraint::NoGood);
+        assert_eq!(session.speed_constraint, CourseSpeedConstraint::NoSpeed);
+    }
+
+    #[test]
+    fn invalid_second_side_leaves_start_options_untouched() {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Random, Some(42), None, vec![]);
+        replay.s_random_scheme_2p = "future".into();
+        let mut options = PlayStartOptions { autoplay: true, ..Default::default() };
+        let error = apply_replay(&mut options, &replay).unwrap_err();
+        assert!(error.is::<crate::screens::play_session::UnsupportedSRandomScheme>());
+        assert!(options.autoplay);
+        assert!(options.replay_player.is_none());
+        assert_eq!(options.arrange_seed, None);
     }
 
     #[test]
