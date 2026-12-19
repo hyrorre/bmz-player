@@ -27,6 +27,8 @@ pub(super) trait LegacyPolling {
     fn legacy_playing(&self) -> bool;
     /// The key mode of the chart being polled.
     fn legacy_key_mode(&self) -> KeyMode;
+    /// The earliest branch evaluation not made yet.
+    fn next_legacy_evaluation(&self) -> Option<TimeUs>;
     /// Whether every lane comes from one recorded replay.
     fn legacy_full_replay(&self) -> bool;
     /// The time a stopped or explicitly finished replay was scored through.
@@ -324,14 +326,13 @@ fn legacy_poll<P: LegacyPolling>(
     now: TimeUs,
     events: &mut Vec<P::Event>,
 ) {
-    // Another evaluation of this millisecond is still to come in this step: a re-poll before it
-    // takes its inputs but leaves the held-back potions for the poll after the last evaluation,
-    // which may still release the key.
+    // Another evaluation of this millisecond has not been made yet, in this update or a later
+    // one: a re-poll before it takes its inputs but leaves the held-back potions for the poll
+    // after the last evaluation, which may still release the key.
     let hold_potions = player.conditional().legacy_potion_settle == Some(time)
         && player
-            .conditional()
-            .legacy_poll_branch
-            .is_some_and(|branch| branch.0.div_euclid(1000) * 1000 == time.0);
+            .next_legacy_evaluation()
+            .is_some_and(|next| next.0.div_euclid(1000) * 1000 == time.0);
     if !hold_potions && player.conditional().legacy_potion_settle == Some(time) {
         // This poll of the millisecond offers its potions on every lane.
         player.conditional_mut().legacy_potion_settle = None;
@@ -432,6 +433,9 @@ impl LegacyPolling for GameSession {
     }
     fn legacy_key_mode(&self) -> KeyMode {
         self.chart.metadata.key_mode
+    }
+    fn next_legacy_evaluation(&self) -> Option<TimeUs> {
+        super::conditional::next_evaluation_for(&self.chart, &self.conditional)
     }
     fn legacy_playing(&self) -> bool {
         self.state == PlayState::Playing && !self.play_end_reached()
@@ -613,6 +617,9 @@ impl LegacyPolling for LegacyOpponent<'_> {
     }
     fn legacy_key_mode(&self) -> KeyMode {
         self.opponent.chart.metadata.key_mode
+    }
+    fn next_legacy_evaluation(&self) -> Option<TimeUs> {
+        super::conditional::next_evaluation_for(&self.opponent.chart, &self.opponent.conditional)
     }
     fn legacy_playing(&self) -> bool {
         !self.opponent.gauge.current_closes_play_on_zero()

@@ -1300,3 +1300,48 @@ fn h1_a_tap_moved_into_a_started_long_note_by_the_branch_is_removed() {
         }
     }
 }
+
+/// G13: the evaluations of a played chart and of its recorded replay agree when the updates split
+/// the potion's millisecond between the two evaluations (key 2 pressed at 1500.7 ms, between
+/// them, and key 1 released after the potion): the `GAUGE` each evaluation saw, its calculated
+/// branch and the gauge after the update, all NORMAL (20 %), and the replay reports no mismatch.
+#[test]
+fn g13_a_replay_split_between_two_evaluations_of_a_millisecond_agrees_with_the_play() {
+    let body = two_evaluation_potion_body_when("0.75045", "GAUGE>=65");
+    let chart = lr2_chart(&body);
+    let total = chart.total_notes;
+    let input = vec![
+        press_on(Lane::Key1, InputKind::Press, 1_000_000),
+        press_on(Lane::Key1, InputKind::Release, 1_500_950),
+        press_on(Lane::Key2, InputKind::Press, 1_500_700),
+    ];
+    let split = (0..1_700_000).step_by(400).chain([1_700_000]).collect::<Vec<i64>>();
+    for updates in [vec![1_700_000], split, vec![1_500_800, 1_700_000]] {
+        let tag = format!("{} updates", updates.len());
+        let (_, played) = frames(normal_session(chart.clone(), total, input.clone()), &updates);
+        assert_eq!(played.conditional.evaluations.len(), 2, "{tag}");
+        let mut replay = replay_of(&chart, &played);
+        replay.gauge = GaugeState::new(GaugeType::Normal, 160.0, total);
+        replay.gauge.set_initial_value(20.0);
+        drive(&mut replay, &updates);
+        let evaluations = |session: &GameSession| {
+            session
+                .conditional
+                .evaluations
+                .iter()
+                .map(|e| (format!("{:?}", e.values), e.calculated_branch, e.decision.branch))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(evaluations(&replay), evaluations(&played), "{tag}");
+        assert_eq!(replay.gauge.current().value, played.gauge.current().value, "{tag}");
+        assert!(
+            replay.chart.metadata.kaleid.diagnostics.iter().all(|d| !d.contains("一致しません")),
+            "{tag}: {:?}",
+            replay.chart.metadata.kaleid.diagnostics
+        );
+        assert!(
+            replay.conditional.evaluations.iter().all(|e| e.calculated_branch == e.decision.branch),
+            "{tag}"
+        );
+    }
+}
