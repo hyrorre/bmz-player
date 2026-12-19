@@ -130,11 +130,11 @@ fn play_visualizers_follow_live_history_in_installed_skins() {
         };
         let _ = render(&mut renderer, &frame);
         let before = render(&mut renderer, &frame);
-        for i in 1..=80 {
-            frame.hit_error_ring.values[i] =
-                ((i * 17 % 43) as i64 - 21) * if i % 7 == 0 { 4 } else { 1 };
-        }
         frame.hit_error_ring.index = 80;
+        let history = &mut frame.hit_error_ring.values[..=frame.hit_error_ring.index];
+        for (i, value) in history.iter_mut().enumerate().skip(1) {
+            *value = ((i * 17 % 43) as i64 - 21) * if i % 7 == 0 { 4 } else { 1 };
+        }
         let after = render(&mut renderer, &frame);
         if let Some(dir) = &output {
             image::save_buffer(
