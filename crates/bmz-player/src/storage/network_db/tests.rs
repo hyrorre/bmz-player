@@ -923,6 +923,25 @@ fn claiming_ir_jobs_marks_the_whole_batch_sending() {
 }
 
 #[test]
+fn failed_claim_rolls_back_the_entire_batch() {
+    let mut db = open_network_db();
+    let first = enqueue_test_job(&mut db, 1, 100);
+    let second = enqueue_test_job(&mut db, 2, 100);
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_second_claim BEFORE UPDATE OF status ON ir_score_jobs
+         WHEN NEW.status = 'sending' AND OLD.local_score_id = 2
+         BEGIN SELECT RAISE(ABORT, 'test claim failure'); END;",
+        )
+        .unwrap();
+    let error = db.claim_pending_ir_score_jobs(101, 2, false).unwrap_err();
+    assert!(error.to_string().contains("test claim failure"));
+    let pending = db.pending_ir_score_jobs(101, 2).unwrap();
+    assert_eq!(pending.iter().map(|job| job.id).collect::<Vec<_>>(), [first, second]);
+    assert!(pending.iter().all(|job| job.status == "pending" && job.updated_at == 100));
+}
+
+#[test]
 fn claiming_ir_jobs_for_kind_keeps_other_jobs_pending() {
     let mut db = open_network_db();
     let score = enqueue_test_job(&mut db, 1, 100);
@@ -1204,6 +1223,27 @@ fn stale_sending_ir_score_jobs_are_retried() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, job_id);
     assert_eq!(pending[0].status, "sending");
+
+    let (provider, account, kind) = ("bmz-official", "account-1", IrJobKind::Score);
+    let retry = IrJobRetryFilter::RespectBackoff;
+    for (now, eligible) in [(499, false), (500, true)] {
+        let listed =
+            db.pending_ir_score_jobs_for_kind(provider, account, kind, now, 1, retry).unwrap();
+        let backlog =
+            db.ir_score_job_backlog_for_kind(provider, account, kind, now, retry).unwrap();
+        assert_eq!(backlog.claimable, u32::from(eligible));
+        assert_eq!(backlog.leased, u32::from(!eligible));
+        assert_eq!(listed.len(), usize::from(eligible));
+        let claimed = db
+            .claim_pending_ir_score_jobs_for_kind(provider, account, kind, now, 1, retry)
+            .unwrap();
+        assert_eq!(claimed.len(), listed.len());
+        if eligible {
+            assert_eq!((listed[0].id, claimed[0].id), (job_id, job_id));
+            assert_eq!((claimed[0].status.as_str(), claimed[0].updated_at), ("sending", 200));
+        }
+    }
+    assert!(db.claim_pending_ir_score_jobs(500, 10, true).unwrap().is_empty());
 }
 
 #[test]
