@@ -104,7 +104,7 @@ Not covered:
 - playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
 - courses, GAS, maniac options
 - PMS (9 keys), BMSON, CN / HCN of `#LNMODE`
-- BMZ extensions (dynamic `#CONDITIONAL`, POTION, FREE ZONE, HLN, `#CNOBJ` / `#HCNOBJ` / `#HLNOBJ`) and long notes that the LN setting turns into CN / HCN. OpenLR2 has no such features, so they are outside this comparison. Their LR2 behaviour is BMZ's own specification in [legacy-judge.md](legacy-judge.md) (Japanese), and BMZ's tests guarantee it. The same tests check that adding an extension to a chart does not change the times or judgements of its plain notes
+- BMZ extensions (dynamic `#CONDITIONAL`, POTION, FREE ZONE, HLN, `#CNOBJ` / `#HCNOBJ` / `#HLNOBJ`) and long notes that the LN setting turns into CN / HCN. OpenLR2 has no such features, so they are outside this comparison. Their LR2 behaviour is BMZ's own specification in [legacy-judge.md](legacy-judge.md) (Japanese), and BMZ's tests guarantee it. The same tests check that adding an extension to a chart does not change the times or judgements of its plain notes. For a chart with a dynamic `#CONDITIONAL`, BMZ's tests check that the times of its notes and events, the stored order of its lanes and its note count match the chart written statically with the branches chosen. A chart written statically is compared with OpenLR2 like any other chart
 
 ### Levels of verification
 
@@ -154,7 +154,7 @@ D-BATTLE and BATTLE AS are outside this comparison. In DBATTLE, OpenLR2 copies o
 
 OpenLR2 keeps each lane's notes in a buffer of 100 slots and may judge the free slots as notes at -1 ms (a lane of only mines, or the judgements that follow a BAD on the last note). BMZ reproduces these judgements too.
 
-A chart with a dynamic `#CONDITIONAL` is outside this comparison: BMZ applies neither the free slots nor the processed-note cap to it, because the last object of a lane and the count of scored notes are not decided before the branches are evaluated.
+A chart with a dynamic `#CONDITIONAL` is outside this comparison: BMZ applies neither the free slots nor the processed-note cap to it, because the last object of a lane and the count of scored notes are not decided before the branches are evaluated. The times are matched to OpenLR2 branch by branch, but this handling does not change.
 
 Once the free slots run out, OpenLR2 reads past the buffer. The result changes from run to run; the output can be corrupted or the program can crash from heap corruption.
 BMZ detects the same situation and marks it, and the comparison excludes such plays as undefined. 14 of the 6,500 generated plays were affected; it is rare in real charts.

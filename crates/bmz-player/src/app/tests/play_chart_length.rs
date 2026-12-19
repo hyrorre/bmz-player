@@ -714,8 +714,14 @@ fn play_preload_reuse_checks_the_audio_mode_and_prepared_rate() {
         PlayStartOptions { freq_audio_mode: FreqAudioMode::Unprocessed, ..options.clone() };
     assert!(!preloaded_matches_start(&preloaded, chart_id, &different_mode));
 
-    let different_rate = PlayStartOptions { playback_rate_percent: 100, ..options };
+    let different_rate = PlayStartOptions { playback_rate_percent: 100, ..options.clone() };
     assert!(!preloaded_matches_start(&preloaded, chart_id, &different_rate));
+
+    let different_clock = PlayStartOptions {
+        conditional_keeps_bmz_clock: !options.conditional_keeps_bmz_clock,
+        ..options
+    };
+    assert!(!preloaded_matches_start(&preloaded, chart_id, &different_clock));
 }
 
 #[test]

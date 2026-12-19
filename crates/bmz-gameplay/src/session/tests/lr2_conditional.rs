@@ -1345,3 +1345,144 @@ fn g13_a_replay_split_between_two_evaluations_of_a_millisecond_agrees_with_the_p
         );
     }
 }
+
+/// The `(sound, note ID)` pairs AUTO's keysounds scheduled while `session` was updated at `updates`
+/// (sorted).
+fn scheduled_keysounds(mut session: GameSession, updates: &[i64]) -> Vec<(u32, u32)> {
+    let mut audio = TestAudio::default();
+    for &now in updates {
+        advance_at(&mut session, &mut audio, now);
+    }
+    let mut sounds: Vec<_> =
+        audio.scheduled.iter().map(|s| (s.sound_id.0, s.note_id.map_or(0, |id| id.0))).collect();
+    sounds.sort_unstable();
+    sounds
+}
+
+/// G14: the scratch notes AUTO's keysounds are scheduled for after a branch just before a tap that
+/// is stored behind a later note (1.9: 2001.8 ms, G1's chart) are the static chart's, whatever the
+/// update.
+#[test]
+fn g14_the_keysounds_of_a_lane_stored_out_of_time_order_are_scheduled_after_a_branch() {
+    for position in ["1.9", "0.75"] {
+        let body = g1_body(position);
+        let chart = lr2_chart(&body);
+        let total = chart.total_notes;
+        let static_chart = lr2_chart(&static_body(&body, &[Some(0)]));
+        for updates in update_modes(7_000_000) {
+            let tag = format!("{position} {} updates", updates.len());
+            let expected = scheduled_keysounds(auto_session(static_chart.clone(), total), &updates);
+            let sounds = scheduled_keysounds(auto_session(chart.clone(), total), &updates);
+            assert!(!expected.is_empty(), "{tag}");
+            let sound_ids = |v: &[(u32, u32)]| v.iter().map(|s| s.0).collect::<Vec<_>>();
+            assert_eq!(sound_ids(&sounds), sound_ids(&expected), "{tag}: {sounds:?} {expected:?}");
+        }
+    }
+}
+
+/// The body of G15: a potion on key 1 at `potion_ms`, a block `first` (a position, or `None`) that
+/// decides nothing, and a block at `second` whose `WHEN` needs `GAUGE>=25`, then one note on key 1.
+fn integer_boundary_body(potion_ms: f64, first: Option<&str>, second: &str) -> String {
+    let empty = first.map_or(String::new(), |position| {
+        format!("#CONDITIONAL {position}\n#WHEN SCORE>=0\n#DEFAULT\n#ENDCONDITIONAL\n")
+    });
+    format!(
+        "{}\n{}\n{empty}#CONDITIONAL {second}\n#WHEN GAUGE>=25\n#DEFAULT\n#ENDCONDITIONAL\n",
+        line(0, "F1", &[(slot_of_ms(potion_ms), "0A")]),
+        line(1, "11", &[(0, "01")]),
+    )
+}
+
+/// G15: a block at an integer millisecond (1500.0 ms, or 0 ms) has no potion of its millisecond
+/// to hold back, because that millisecond is polled for the first time with the replacing chart.
+/// A potion before the next block (a note at 1500.2 ms) recovers, so the next block sees the
+/// same gauge and chooses the same branch with or without the block before it.
+#[test]
+fn g15_a_block_at_an_integer_millisecond_does_not_hold_back_the_potion_before_the_next_block() {
+    // (potion, blocks before, the second block, the key 1 press)
+    for (potion_ms, positions, second, press) in
+        [(1500.2, ["0.75", "0.74995"], "0.7503", 1_000_000), (0.2, ["0", "0"], "0.0003", -100_000)]
+    {
+        let input = vec![
+            press_on(Lane::Key1, InputKind::Press, press),
+            press_on(Lane::Key1, InputKind::Release, 2_000_000),
+        ];
+        let seen = |first: Option<&str>, updates: &[i64]| {
+            let chart = lr2_chart(&integer_boundary_body(potion_ms, first, second));
+            let total = chart.total_notes;
+            let (_, session) = frames(normal_session(chart, total, input.clone()), updates);
+            let last = session.conditional.evaluations.last().expect("the second block");
+            (format!("{:?}", last.values), last.decision.branch)
+        };
+        for updates in update_modes(2_500_000) {
+            let tag = format!("{potion_ms} {} updates", updates.len());
+            let baseline = seen(None, &updates);
+            assert_eq!(baseline.1, 0, "{tag}: {baseline:?}");
+            assert!(baseline.0.contains("30"), "{tag}: {baseline:?}");
+            for position in positions {
+                assert_eq!(seen(Some(position), &updates), baseline, "{tag} block at {position}");
+            }
+        }
+    }
+}
+
+/// The scratch lane of `body` after AUTO has played it through the branch (kind, µs).
+fn scratch_after_branch(
+    body: &str,
+    evaluation: i64,
+) -> (Vec<(NoteKind, i64)>, Vec<(NoteKind, i64)>) {
+    let chart = lr2_chart(body);
+    assert_eq!(chart.metadata.conditional_evaluation_times[0].0, evaluation);
+    let initial = scratch_lane(&chart);
+    let total = chart.total_notes;
+    let mut session = auto_session(chart, total);
+    let mut audio = TestAudio::default();
+    for now in (0..4_500_000).step_by(1000) {
+        advance_at(&mut session, &mut audio, now);
+    }
+    assert_eq!(session.conditional.decisions.len(), 1);
+    (initial, scratch_lane(&session.chart))
+}
+
+/// G16a: a branch with a STOP moves an inner tap (2100 ms) of a started FREE ZONE behind a new tap
+/// (3040 ms): the lane stays in the time order of the notes the zone protects (the inner tap, the
+/// end of the zone, then the new tap).
+#[test]
+fn g16a_a_protected_note_moved_behind_a_later_note_by_the_branch_keeps_its_time_order() {
+    let moved = format!(
+        "#000SG:0001\n#001SG:0001\n{}\n#CONDITIONAL 0.9\n#WHEN SCORE>=0\n#00109:01\n{}\n\
+         #DEFAULT\n#ENDCONDITIONAL\n",
+        line(1, "16", &[(slot_of_ms(100.0), "01")]),
+        line(1, "16", &[(slot_of_ms(40.0), "01")]),
+    );
+    let (initial, after) = scratch_after_branch(&moved, 1_800_000);
+    assert_eq!(initial, [(NoteKind::Tap, 2_100_000), (NoteKind::FreeZoneEnd, 3_000_000)]);
+    assert_eq!(
+        after,
+        [
+            (NoteKind::Tap, 2_100_000),
+            (NoteKind::FreeZoneEnd, 3_000_000),
+            (NoteKind::Tap, 3_040_000)
+        ]
+    );
+}
+
+/// G16b: two inner taps of a started FREE ZONE stored in an order less than a millisecond reversed
+/// (2002.25 then 2001.5 ms) that the branch removes keep that order.
+#[test]
+fn g16b_protected_notes_the_branch_removes_keep_their_relative_order() {
+    let removed = "#00418:01\n#00004:00\n#00102:0.001\n#00202:0.001\n#001SG:01\n#003SG:01\n\
+         #00316:01\n#CONDITIONAL 1.2\n#WHEN SCORE>=0\n#00512:01\n#DEFAULT\n#00116:00000001\n\
+         #00216:0001000000000000\n#ENDCONDITIONAL\n";
+    let (initial, after) = scratch_after_branch(removed, 2_000_400);
+    assert_eq!(
+        initial,
+        [
+            (NoteKind::Tap, 2_002_250),
+            (NoteKind::Tap, 2_001_500),
+            (NoteKind::Tap, 2_004_000),
+            (NoteKind::FreeZoneEnd, 2_004_000)
+        ]
+    );
+    assert_eq!(after, initial);
+}

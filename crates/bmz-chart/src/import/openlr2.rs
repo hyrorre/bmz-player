@@ -102,20 +102,25 @@ fn apply_dynamic(
     };
     let lines: Vec<(LineOwner, Box<str>)> =
         owners.into_iter().zip(resolved.lines().map(Box::from)).collect();
-    // The notes of every branch, to give each key an ID the same in every branch.
-    let mut union = String::new();
-    for (owner, line) in &lines {
-        if *owner != LineOwner::Directive {
-            union.push_str(line);
-            union.push('\n');
-        }
-    }
-    let union = bms_rs_adapter::blank_extension_lines(&union);
     let default = program.intermediate(&[]);
-    let keys: std::collections::BTreeSet<_> =
-        openlr2_objects::load(&union, &default, pms).note_keys().into_iter().collect();
     let base = program.note_id_base();
-    let note_ids: BTreeMap<_, _> = keys.into_iter().zip(base..).collect();
+    // The notes of every branch, to give each key an ID the same in every branch. A chart whose
+    // lanes OpenLR2 does not rebuild (#FP/DSC) has no use for them.
+    let note_ids: BTreeMap<_, _> = if rebuild_lanes {
+        let mut union = String::new();
+        for (owner, line) in &lines {
+            if *owner != LineOwner::Directive {
+                union.push_str(line);
+                union.push('\n');
+            }
+        }
+        let union = bms_rs_adapter::blank_extension_lines(&union);
+        let keys: std::collections::BTreeSet<_> =
+            openlr2_objects::load(&union, &default, pms).note_keys().into_iter().collect();
+        keys.into_iter().zip(base..).collect()
+    } else {
+        BTreeMap::new()
+    };
     let first_extra_id = base.saturating_add(note_ids.len() as u32);
     let source = OpenLr2Source {
         lines,

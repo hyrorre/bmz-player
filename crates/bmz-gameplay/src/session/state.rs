@@ -839,6 +839,27 @@ impl AutoKeysoundScheduler {
         scheduler
     }
 
+    /// A conditional branch replaced `old` with `new`. Each lane continues after the notes it has
+    /// already walked, found by ID, so a note stored behind the cursor with an earlier time is
+    /// still scheduled. The sounds of the walked notes that `new` keeps are not scheduled again,
+    /// and `not_before` is kept.
+    pub(super) fn rebind_chart(&mut self, old: &PlayableChart, new: &PlayableChart) {
+        for lane in Lane::ALL {
+            let index = lane.index();
+            let old_notes = old.notes_for_lane(lane);
+            let walked = &old_notes[..self.next_note_index[index].min(old_notes.len())];
+            let done: std::collections::HashSet<NoteId> = walked.iter().map(|n| n.id).collect();
+            let new_notes = new.notes_for_lane(lane);
+            let cursor = new_notes.iter().take_while(|n| done.contains(&n.id)).count();
+            for note in walked {
+                if new_notes[cursor..].iter().any(|n| n.id == note.id) {
+                    self.skip.extend(note.sounds().map(|sound| (note.id, sound)));
+                }
+            }
+            self.next_note_index[index] = cursor;
+        }
+    }
+
     pub fn schedule_until(
         &mut self,
         chart: &PlayableChart,

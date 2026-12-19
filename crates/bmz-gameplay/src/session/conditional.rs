@@ -300,7 +300,12 @@ fn select_chart(
         });
     }
     if judge.is_legacy() {
-        runtime.legacy_potion_settle = Some(TimeUs(at.0.div_euclid(1000) * 1000));
+        // Only a millisecond that was polled before the evaluation has potions to hold back: one
+        // at an integer millisecond is polled for the first time with the replacing chart.
+        let ms = at.0.div_euclid(1000) * 1000;
+        if runtime.processed_time.is_some_and(|polled| polled.0 >= ms) {
+            runtime.legacy_potion_settle = Some(TimeUs(ms));
+        }
     }
     if mismatch {
         let message =
@@ -513,8 +518,10 @@ fn scored_heads(chart: &PlayableChart) -> i64 {
 /// millisecond after another can come first), after a branch: the notes of the replacing chart
 /// that stay, in its order, and the protected notes of the replaced one. A protected note the
 /// replacing chart has takes its place there (with the content of the replaced chart; the
-/// protected notes keep their relative order from it); one it has not goes before the first note
-/// that is later than it.
+/// protected notes keep their relative order from it), unless the branch moved it behind a note
+/// that is a millisecond or more later than it (a BPM change or a STOP); that one, and one the
+/// replacing chart has not, go before the first note that is later than it, after the one
+/// placed before them.
 fn ordered_lane(
     old: &[NoteEvent],
     new: Vec<NoteEvent>,
@@ -529,10 +536,19 @@ fn ordered_lane(
     let new_ids: std::collections::HashSet<NoteId> = new.iter().map(|n| n.id).collect();
     let mut placed: std::collections::VecDeque<&NoteEvent> =
         old_protected.iter().copied().filter(|n| new_ids.contains(&n.id)).collect();
+    let mut moved = std::collections::HashSet::new();
     let mut result = Vec::with_capacity(new.len());
     for note in new {
         if old_ids.contains(&note.id) {
-            result.extend(placed.pop_front().cloned());
+            let Some(kept) = placed.pop_front() else { continue };
+            let behind_later = result.iter().any(|n: &NoteEvent| {
+                !protected.contains(&n.id) && n.time.0 >= kept.time.0.saturating_add(1000)
+            });
+            if behind_later {
+                moved.insert(kept.id);
+            } else {
+                result.push(kept.clone());
+            }
         } else if !protected.contains(&note.id)
             && !removed.contains(&note.id)
             && note.time >= at
@@ -541,9 +557,17 @@ fn ordered_lane(
             result.push(note);
         }
     }
-    for note in old_protected.into_iter().filter(|n| !new_ids.contains(&n.id)) {
-        let index = result.iter().position(|n| n.time > note.time).unwrap_or(result.len());
+    // They keep the relative order of the replaced chart: each goes after the one before it.
+    let mut from = 0;
+    for note in
+        old_protected.into_iter().filter(|n| !new_ids.contains(&n.id) || moved.contains(&n.id))
+    {
+        let index = result[from..]
+            .iter()
+            .position(|n| n.time > note.time)
+            .map_or(result.len(), |i| from + i);
         result.insert(index, note.clone());
+        from = index + 1;
     }
     result
 }
@@ -717,19 +741,7 @@ fn rebind_audio(session: &mut GameSession, new: &PlayableChart, at: TimeUs) {
             session.bgm_scheduler.skip.insert(i);
         }
     }
-    let mut sounds = std::mem::take(&mut session.auto_keysound_scheduler.skip);
-    for lane in Lane::ALL {
-        for note in old.lane_notes[lane.index()]
-            .iter()
-            .take(session.auto_keysound_scheduler.next_note_index[lane.index()])
-        {
-            for sound in note.sounds() {
-                sounds.insert((note.id, sound));
-            }
-        }
-    }
-    session.auto_keysound_scheduler = AutoKeysoundScheduler::starting_at(new, at);
-    session.auto_keysound_scheduler.skip = sounds;
+    session.auto_keysound_scheduler.rebind_chart(old, new);
 }
 
 /// Split held-note intervals even when the owner crosses an entire LN in one wake.
