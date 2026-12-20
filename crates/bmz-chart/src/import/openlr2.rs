@@ -8,14 +8,24 @@ use bmz_core::{
     time::{ChartTick, TimeUs},
 };
 
+use std::sync::Arc;
+
 use super::{
-    BmsRandomSource, BmsTextEncoding, bms_rs_adapter, error::ImportError,
+    BmsRandomSource, BmsTextEncoding, bms_rs_adapter,
+    error::ImportError,
     intermediate::IntermediateChart,
+    openlr2_objects::{self, Loaded, NoteIds, SequentialIds, SourcePos},
 };
-use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart};
+use crate::conditional::{BgmKey, LineOwner, OpenLr2Source};
+use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 
 /// Re-evaluate the same source branches, without changing the import identity,
 /// sounds or random layout. All playback events share the resulting clock.
+///
+/// A dynamic `#CONDITIONAL` is read by the same steps: the program gets what it needs to read the
+/// text of the branches it chooses (see [`apply_conditional`]), and the chart it holds is the
+/// DEFAULT branch read that way. A program whose structure the text does not show (a UTF-8 BOM
+/// that hides a directive line) keeps BMZ's clock.
 pub fn apply_from_bytes(
     chart: &mut PlayableChart,
     path: &Path,
@@ -23,7 +33,7 @@ pub fn apply_from_bytes(
     random_source: &BmsRandomSource,
     encoding: Option<BmsTextEncoding>,
 ) -> Result<(), ImportError> {
-    if !uses_lr2_headers(chart) {
+    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
         return Ok(());
     }
     let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
@@ -40,21 +50,137 @@ pub fn apply_from_bytes(
             message: "chart source changed while preparing LR2 timing".into(),
         });
     }
-    let text = if wide_text_bom(bytes) {
+    if chart.metadata.conditional.as_ref().is_some_and(|program| program.uses_openlr2_clock()) {
+        // Already read.
+        return Ok(());
+    }
+    // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
+    // with a NUL or BOM byte instead of '#', so nothing is loaded.
+    let resolved = if wide_text_bom(bytes) {
         String::new()
     } else {
-        bms_rs_adapter::openlr2_resolved_text(path, bytes, encoding, random_source)?
+        bms_rs_adapter::openlr2_resolved_source(path, bytes, encoding, random_source)?
     };
     // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
     // channel layout is rebuilt with LR2's lane construction.
     let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
-    let dsc = text
+    let dsc = resolved
         .lines()
         .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
-    apply(chart, &intermediate, &text, pms, !pms && !dsc)?;
-    if !pms && !dsc {
+    let rebuild_lanes = !pms && !dsc;
+    if chart.metadata.conditional.is_some() {
+        return apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes);
+    }
+    let text = bms_rs_adapter::blank_extension_lines(&resolved);
+    apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
+    if rebuild_lanes {
         chart.metadata.key_mode = lr2_scan_key_mode(bytes);
     }
+    Ok(())
+}
+
+/// The first read of a dynamic `#CONDITIONAL` chart: gives its program the lines of the text and
+/// the table of its notes' IDs, then reads the DEFAULT branch as every other branch is read.
+fn apply_dynamic(
+    chart: &mut PlayableChart,
+    resolved: &str,
+    bytes: &[u8],
+    pms: bool,
+    rebuild_lanes: bool,
+) -> Result<(), ImportError> {
+    let Some(program) = chart.metadata.conditional.clone() else { return Ok(()) };
+    // A UTF-16 file has no lines for LR2: every branch is empty.
+    let owners =
+        if resolved.is_empty() { Some(Vec::new()) } else { program.classify_lines(resolved) };
+    let Some(owners) = owners else {
+        chart.metadata.kaleid.diagnostics.push(
+            "LR2: the branches of the #CONDITIONAL cannot be found in the text OpenLR2 reads; \
+             they keep BMZ's clock"
+                .into(),
+        );
+        return Ok(());
+    };
+    let lines: Vec<(LineOwner, Box<str>)> =
+        owners.into_iter().zip(resolved.lines().map(Box::from)).collect();
+    let default = program.intermediate(&[]);
+    let base = program.note_id_base();
+    // The notes of every branch, to give each key an ID the same in every branch. A chart whose
+    // lanes OpenLR2 does not rebuild (#FP/DSC) has no use for them.
+    let note_ids: BTreeMap<_, _> = if rebuild_lanes {
+        let mut union = String::new();
+        for (owner, line) in &lines {
+            if *owner != LineOwner::Directive {
+                union.push_str(line);
+                union.push('\n');
+            }
+        }
+        let union = bms_rs_adapter::blank_extension_lines(&union);
+        let keys: std::collections::BTreeSet<_> =
+            openlr2_objects::load(&union, &default, pms).note_keys().into_iter().collect();
+        keys.into_iter().zip(base..).collect()
+    } else {
+        BTreeMap::new()
+    };
+    let first_extra_id = base.saturating_add(note_ids.len() as u32);
+    let source = OpenLr2Source {
+        lines,
+        pms,
+        rebuild_lanes,
+        key_mode: rebuild_lanes.then(|| lr2_scan_key_mode(bytes)),
+        note_ids,
+        first_extra_id,
+    };
+    if let Some(program) = &mut chart.metadata.conditional {
+        Arc::make_mut(program).set_openlr2(source);
+    }
+    let program = chart.metadata.conditional.clone().expect("the program is still there");
+    apply_conditional(chart, &program, &default, &[])
+}
+
+/// Reads the branches `choices` select as the chart written statically with them: the text of
+/// those branches goes through OpenLR2's steps and the chart (which BMZ loaded from `source`, the
+/// same branches) takes OpenLR2's times, lanes and note count. Notes keep the IDs their positions
+/// have in the program, and the evaluation times and BGM keys follow the new clock.
+pub(crate) fn apply_conditional(
+    chart: &mut PlayableChart,
+    program: &crate::conditional::ConditionalProgram,
+    source: &IntermediateChart,
+    choices: &[Option<usize>],
+) -> Result<(), ImportError> {
+    let (Some(text), Some(lr2)) = (program.selected_text(choices), program.openlr2()) else {
+        return Ok(());
+    };
+    let mut ids = openlr2_objects::KeyedIds::new(&lr2.note_ids, lr2.first_extra_id);
+    let (loaded, bgm_keys) = apply(chart, source, &text, lr2.pms, lr2.rebuild_lanes, &mut ids)?;
+    if let Some(key_mode) = lr2.key_mode {
+        chart.metadata.key_mode = key_mode;
+    }
+    // A block is evaluated where the text puts its position. A block at position 0 is evaluated
+    // at 0, whether or not the origin shift moves the measures after it.
+    let shift = if loaded.origin_shift { 1.0 } else { 0.0 };
+    let times: Vec<TimeUs> = program
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            if block.position == 0.0 {
+                return TimeUs(0);
+            }
+            loaded.time_ms_at_position(block.position + shift).map_or_else(
+                || {
+                    chart
+                        .metadata
+                        .conditional_evaluation_times
+                        .get(index)
+                        .copied()
+                        .unwrap_or_default()
+                },
+                |ms| TimeUs((ms * 1000.0).floor() as i64),
+            )
+        })
+        .collect();
+    chart.metadata.conditional_evaluation_times = times;
+    chart.metadata.conditional_bgm_keys = bgm_keys;
     Ok(())
 }
 
@@ -65,17 +191,18 @@ pub(super) fn wide_text_bom(bytes: &[u8]) -> bool {
         || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
 }
 
+/// Whether the LR2 header values (`#RANK` and the like) of a chart are read the OpenLR2 way: a BMS
+/// chart that does not keep BMZ's clock. A dynamic `#CONDITIONAL` chart is one only after the
+/// re-read of [`apply_from_bytes`].
 pub fn uses_lr2_headers(chart: &PlayableChart) -> bool {
     chart.metadata.source_format == crate::model::ChartSourceFormat::Bms && !keeps_bmz_clock(chart)
 }
 
-/// Whether the chart keeps BMZ's clock instead of OpenLR2's. A dynamic
-/// #CONDITIONAL is BMZ's own extension: LR2 has no such branch, and BMZ selects
-/// the branch during play, so the chart keeps BMZ's clock and branches.
-/// (Provisional: the open question is whether the branches get OpenLR2's clock
-/// too; this one function is the place to change.)
+/// Whether the chart keeps BMZ's clock instead of OpenLR2's after the LR2 re-read. A dynamic
+/// #CONDITIONAL takes OpenLR2's clock in its branches too, unless its program could not read the
+/// branches in the text (see [`apply_from_bytes`]). Call it after the re-read.
 pub fn keeps_bmz_clock(chart: &PlayableChart) -> bool {
-    chart.metadata.conditional.is_some()
+    chart.metadata.conditional.as_ref().is_some_and(|program| !program.uses_openlr2_clock())
 }
 
 /// The key mode LR2 stores in song.db when it scans the file (`ParseBMSMETA`),
@@ -139,13 +266,16 @@ fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
 /// `fgets(buffer, 102400, ...)` reads at most 102,399 bytes per call.
 const LR2_FGETS_LIMIT: usize = 102_399;
 
+/// Reads `text` as OpenLR2 does into `chart`, which BMZ loaded from `source`. Returns what OpenLR2
+/// loaded and the key of each BGM event.
 fn apply(
     chart: &mut PlayableChart,
     source: &IntermediateChart,
     text: &str,
     pms: bool,
     rebuild_lanes: bool,
-) -> Result<(), ImportError> {
+    ids: &mut dyn NoteIds,
+) -> Result<(Loaded, Vec<BgmKey>), ImportError> {
     let loaded = super::openlr2_objects::load(text, source, pms);
     let origin_shift = loaded.origin_shift;
     // BMZ events are timed by tick. Measure entries define their tick; other
@@ -202,7 +332,7 @@ fn apply(
     for e in chart.timing_events.iter_mut().filter(|e| e.kind.is_bpm_reflection()) {
         e.time = at_ext(e.tick, e.sub_tick, e.time);
     }
-    rebuild_events(chart, source, &loaded.objects, shift_ticks);
+    let bgm_keys = rebuild_events(chart, source, &loaded.objects, shift_ticks);
     // An event keeps only the tick of its position. The source objects of its kind, in order,
     // give the place inside the tick, so the event is timed where it is written, as the plain
     // loader times it.
@@ -243,7 +373,7 @@ fn apply(
         chart.metadata.start_note_margin = times_sub.get(&(0, 0)).copied().unwrap_or(TimeUs(0));
     }
     if rebuild_lanes {
-        super::openlr2_objects::rebuild(chart, source, &loaded, shift_ticks);
+        super::openlr2_objects::rebuild(chart, source, &loaded, shift_ticks, ids);
     }
     chart.end_time =
         chart.lane_notes.iter().flatten().map(|n| n.time).max().unwrap_or(chart.end_time);
@@ -268,7 +398,7 @@ fn apply(
     // The LR2 loader already used this interpretation before replay revision 7.
     chart.metadata.legacy_judge_rank_spec = chart.metadata.judge_rank_spec;
     chart.judge_rank_events.clear();
-    Ok(())
+    Ok((loaded, bgm_keys))
 }
 
 /// The places inside their ticks of the source objects `kind` selects, by tick, in time order.
@@ -302,10 +432,8 @@ fn rebuild_events(
     source: &IntermediateChart,
     objects: &[super::openlr2_objects::LrObject],
     shift_ticks: u64,
-) {
-    use crate::model::{
-        BgaAssetId, BgaEvent, BgaEventKind, SoundEvent, TimingEvent, TimingEventKind,
-    };
+) -> Vec<BgmKey> {
+    use crate::model::{BgaAssetId, BgaEvent, BgaEventKind, TimingEvent, TimingEventKind};
     use bmz_core::ids::SoundId;
     use std::collections::HashMap;
     let floor_us = |ms: f64| TimeUs((ms * 1000.0).floor() as i64);
@@ -330,7 +458,9 @@ fn rebuild_events(
         .iter()
         .filter(|e| e.kind.is_bpm_reflection())
         .map(|e| TimingEvent { tick: ChartTick(e.tick.0.saturating_add(shift_ticks)), ..*e });
-    let mut bgm = Vec::new();
+    // A BGM event's key: where it is written, its sound and its place among the equal ones.
+    let mut bgm: Vec<(SoundEvent, BgmKey)> = Vec::new();
+    let mut bgm_ordinals: HashMap<(SourcePos, u16), u32> = HashMap::new();
     let mut bga = Vec::new();
     let mut timing = Vec::new();
     // LR2's real-time order; stable sorts below keep it for equal times.
@@ -350,8 +480,14 @@ fn rebuild_events(
         };
         match o.op {
             1 => {
-                if let Some(&sound) = o.wav_key.and_then(|key| sound_of.get(&key)) {
-                    bgm.push(SoundEvent { tick, sub_tick: o.sub_tick, time, sound });
+                if let Some((key, &sound)) =
+                    o.wav_key.and_then(|key| Some((key, sound_of.get(&key)?)))
+                {
+                    let pos = o.source.unwrap_or(SourcePos { measure: 0, num: 0, den: 1 });
+                    let ordinal = bgm_ordinals.entry((pos, key)).or_insert(0);
+                    let bgm_key = (pos.measure, pos.num, pos.den, u64::from(key), *ordinal);
+                    *ordinal += 1;
+                    bgm.push((SoundEvent { tick, sub_tick: o.sub_tick, time, sound }, bgm_key));
                 }
             }
             3 | 8 if o.bpm > 0.0 => timing.push((
@@ -389,11 +525,13 @@ fn rebuild_events(
     timing.extend(reflections.map(|e| (usize::MAX, e)));
     timing.sort_by_key(|&(order, e)| (e.time, order));
     let timing = timing.into_iter().map(|(_, e)| e).collect();
-    bgm.sort_by_key(|e| e.time);
+    bgm.sort_by_key(|(event, _)| event.time);
     bga.sort_by_key(|e| e.time);
-    chart.bgm_events = bgm;
+    let (events, keys) = bgm.into_iter().unzip();
+    chart.bgm_events = events;
     chart.bga_events = bga;
     chart.timing_events = timing;
+    keys
 }
 
 pub(super) fn rank_header(line: &str) -> Option<i32> {
@@ -633,8 +771,10 @@ mod tests {
         assert_eq!(ms(map.tick_to_time(tick)), 2_000);
     }
 
+    /// A1: a dynamic #CONDITIONAL keeps its program and its DEFAULT branch has OpenLR2's clock and
+    /// note count, as the chart written statically with DEFAULT has.
     #[test]
-    fn a_dynamic_conditional_keeps_the_bmz_chart_and_its_branches() {
+    fn a_dynamic_conditional_takes_the_openlr2_clock_and_keeps_its_branches() {
         let text = "#BPM 120
 #WAV01 key.wav
 #00111:01
@@ -645,21 +785,23 @@ mod tests {
 #00313:01
 #ENDCONDITIONAL
 ";
-        let path = Path::new("legacy.bms");
-        let source = BmsRandomSource::Lr2Seed(1);
-        let imported =
-            import_chart_bytes_with_assets(path, text.as_bytes(), source, AssetLookup::Declared)
-                .unwrap()
-                .chart;
         let legacy = load(text);
-        assert!(legacy.metadata.conditional.is_some());
-        // Only the shared note and the DEFAULT branch, as without LR2.
+        let program = legacy.metadata.conditional.as_ref().expect("the program is kept");
+        assert!(program.uses_openlr2_clock());
+        assert!(!keeps_bmz_clock(&legacy));
+        assert!(legacy.metadata.legacy_note_ms.is_some());
+        // The shared note and the DEFAULT branch.
         assert_eq!(legacy.total_notes, 2);
-        assert_eq!(legacy.total_notes, imported.total_notes);
+        let fixed = load("#BPM 120\n#WAV01 key.wav\n#00111:01\n#00313:01\n");
         let notes = |chart: &PlayableChart| {
             chart.lane_notes.iter().flatten().map(|n| (n.lane, n.time)).collect::<Vec<_>>()
         };
-        assert_eq!(notes(&legacy), notes(&imported));
+        assert_eq!(notes(&legacy), notes(&fixed));
+        // The other branch is read the same way.
+        let other = program.materialize(&[Some(0)]).unwrap();
+        let fixed = load("#BPM 120\n#WAV01 key.wav\n#00111:01\n#00312:01\n");
+        assert_eq!(notes(&other), notes(&fixed));
+        assert_eq!(other.total_notes, 2);
     }
 
     #[test]

@@ -422,6 +422,8 @@ mod legacy_seven_to_nine;
 mod legacy_start;
 #[path = "tests/long_end.rs"]
 mod long_end_tests;
+#[path = "tests/lr2_conditional.rs"]
+mod lr2_conditional;
 #[path = "tests/lr2_hln_free_zone.rs"]
 mod lr2_hln_free_zone;
 #[path = "tests/optional_play_behaviors.rs"]

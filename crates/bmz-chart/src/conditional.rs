@@ -222,6 +222,33 @@ pub struct ConditionalBlock {
 
 type ChartTransform = dyn Fn(&mut PlayableChart) + Send + Sync;
 
+/// Which part of the source text a line belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineOwner {
+    /// Read whichever branches are chosen.
+    Common,
+    /// `#CONDITIONAL` / `#WHEN` / `#ELSEWHEN` / `#DEFAULT` / `#ENDCONDITIONAL`.
+    Directive,
+    /// A line of one branch of one block.
+    Branch { block: u32, branch: u32 },
+}
+
+/// What a program needs to give its branches OpenLR2's clock: the source text split by owner, and
+/// the notes' IDs by the key OpenLR2's object they are made from has.
+#[derive(Debug)]
+pub(crate) struct OpenLr2Source {
+    /// The lines of the text OpenLR2 reads, before the BMZ extension lines are blanked.
+    pub lines: Vec<(LineOwner, Box<str>)>,
+    pub pms: bool,
+    /// Whether the lanes are built with OpenLR2's lane construction (not a `.pms` or `#FP/DSC` chart).
+    pub rebuild_lanes: bool,
+    /// The key mode LR2's scan of the whole file decides, when the lanes are rebuilt.
+    pub key_mode: Option<bmz_core::lane::KeyMode>,
+    pub note_ids: BTreeMap<crate::import::openlr2_objects::Lr2NoteKey, u32>,
+    /// The first ID after the table's.
+    pub first_extra_id: u32,
+}
+
 #[derive(Clone)]
 pub struct ConditionalProgram {
     pub blocks: Vec<ConditionalBlock>,
@@ -235,6 +262,8 @@ pub struct ConditionalProgram {
     bga_assets: Option<Vec<BgaAssetRef>>,
     pub margin: TimeUs,
     pub transform: Option<Arc<ChartTransform>>,
+    /// Set when the branches take OpenLR2's clock (an LR2 re-read of a BMS chart).
+    openlr2: Option<Arc<OpenLr2Source>>,
 }
 
 impl std::fmt::Debug for ConditionalProgram {
@@ -460,6 +489,7 @@ fn compile_checked(
         bga_assets: None,
         margin: TimeUs(0),
         transform: None,
+        openlr2: None,
     };
     finish_program(program, true)
 }
@@ -693,7 +723,94 @@ impl ConditionalProgram {
         }
     }
 
-    fn intermediate(&self, choices: &[Option<usize>]) -> IntermediateChart {
+    /// Whether the branches take OpenLR2's clock instead of BMZ's.
+    pub fn uses_openlr2_clock(&self) -> bool {
+        self.openlr2.is_some()
+    }
+
+    pub(crate) fn openlr2(&self) -> Option<&OpenLr2Source> {
+        self.openlr2.as_deref()
+    }
+
+    pub(crate) fn set_openlr2(&mut self, source: OpenLr2Source) {
+        self.openlr2 = Some(Arc::new(source));
+    }
+
+    /// The first note ID after the positions BMZ's clock gives IDs to.
+    pub(crate) fn note_id_base(&self) -> u32 {
+        self.positions.len() as u32
+    }
+
+    /// Splits the text OpenLR2 reads by owner, line by line, as the program was compiled. `None`
+    /// when its blocks or branches are not the program's.
+    pub(crate) fn classify_lines(&self, text: &str) -> Option<Vec<LineOwner>> {
+        let mut owners = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut inside = false;
+        let mut branch = None;
+        for line in text.lines() {
+            let owner = match directive(line).0.to_ascii_uppercase().as_str() {
+                "CONDITIONAL" => {
+                    if inside {
+                        return None;
+                    }
+                    inside = true;
+                    branch = None;
+                    counts.push(0);
+                    LineOwner::Directive
+                }
+                "WHEN" | "ELSEWHEN" | "DEFAULT" => {
+                    let count = counts.last_mut().filter(|_| inside)?;
+                    branch = Some(*count as u32);
+                    *count += 1;
+                    LineOwner::Directive
+                }
+                "ENDCONDITIONAL" => {
+                    if !inside {
+                        return None;
+                    }
+                    inside = false;
+                    branch = None;
+                    LineOwner::Directive
+                }
+                _ => match branch.filter(|_| inside) {
+                    Some(branch) => LineOwner::Branch { block: counts.len() as u32 - 1, branch },
+                    None => LineOwner::Common,
+                },
+            };
+            owners.push(owner);
+        }
+        (!inside
+            && counts.len() == self.blocks.len()
+            && counts.iter().zip(&self.blocks).all(|(count, block)| *count == block.branches.len()))
+        .then_some(owners)
+    }
+
+    /// The text OpenLR2 reads for a choice of branches: the common lines and the chosen branches'
+    /// lines in their original order, without the directive lines, and with the BMZ extension
+    /// note lines blanked. This is the text of the chart written statically with those branches.
+    pub(crate) fn selected_text(&self, choices: &[Option<usize>]) -> Option<String> {
+        let source = self.openlr2.as_ref()?;
+        let mut text = String::new();
+        for (owner, line) in &source.lines {
+            let keep = match *owner {
+                LineOwner::Common => true,
+                LineOwner::Directive => false,
+                LineOwner::Branch { block, branch } => {
+                    let default = self.blocks.get(block as usize).map_or(0, |b| b.conditions.len());
+                    let chosen = choices.get(block as usize).copied().flatten().unwrap_or(default);
+                    chosen.min(default) == branch as usize
+                }
+            };
+            if keep {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        Some(crate::import::bms_rs_adapter::blank_extension_lines(&text))
+    }
+
+    pub(crate) fn intermediate(&self, choices: &[Option<usize>]) -> IntermediateChart {
         let mut chart = self.common.clone();
         chart.objects.clear();
         chart.layered_note_sounds.clear();
@@ -793,6 +910,24 @@ impl ConditionalProgram {
     }
 
     pub fn materialize(&self, choices: &[Option<usize>]) -> Result<PlayableChart, ImportError> {
+        self.materialize_with(choices, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn materialize_without_openlr2_for_test(
+        &self,
+        choices: &[Option<usize>],
+    ) -> PlayableChart {
+        self.materialize_with(choices, false).unwrap()
+    }
+
+    /// `openlr2` is whether the chart takes OpenLR2's clock (when the program has it). Only the
+    /// sounds do not depend on it, which is all some callers read.
+    fn materialize_with(
+        &self,
+        choices: &[Option<usize>],
+        openlr2: bool,
+    ) -> Result<PlayableChart, ImportError> {
         let intermediate = self.intermediate(choices);
         let mut chart = normalize_chart_with_assets(
             &self.source,
@@ -804,6 +939,9 @@ impl ConditionalProgram {
             chart.bga_assets.clone_from(assets);
         }
         self.stabilize(&intermediate, &mut chart)?;
+        if openlr2 && self.openlr2.is_some() {
+            crate::import::openlr2::apply_conditional(&mut chart, self, &intermediate, choices)?;
+        }
         chart.metadata.conditional_revision = 1;
         crate::start_margin::apply_fixed_start_margin(&mut chart, self.margin);
         if let Some(transform) = &self.transform {
@@ -967,7 +1105,7 @@ impl ConditionalProgram {
             for choice in 0..block.branches.len() {
                 let mut choices = vec![None; self.blocks.len()];
                 choices[i] = Some(choice);
-                for asset in self.materialize(&choices)?.sounds {
+                for asset in self.materialize_with(&choices, false)?.sounds {
                     assets.insert(asset.id.0, asset);
                 }
             }
@@ -980,7 +1118,7 @@ impl ConditionalProgram {
             assets.insert(id.0, asset);
         }
         // The current chart starts on DEFAULT; other paths only supply additional voices.
-        for asset in self.materialize(&[])?.sounds {
+        for asset in self.materialize_with(&[], false)?.sounds {
             assets.insert(asset.id.0, asset);
         }
         Ok(assets.into_values().collect())
@@ -1006,7 +1144,7 @@ impl ConditionalProgram {
                 *choice = (branch < block.conditions.len()).then_some(branch);
                 index /= block.branches.len();
             }
-            visit(&self.materialize(&choices)?.sounds)?;
+            visit(&self.materialize_with(&choices, false)?.sounds)?;
         }
         Ok(())
     }

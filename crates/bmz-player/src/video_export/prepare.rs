@@ -363,6 +363,7 @@ fn play_options(
         play_options.lr2_seed = file.lr2_seed;
         play_options.bms_switch_choices = file.bms_switch_choices.clone();
         play_options.arrange_pattern = file.lane_shuffle_pattern.clone();
+        play_options.conditional_keeps_bmz_clock = file.conditional_keeps_bmz_clock();
         if chart.metadata.has_bms_random
             && file.bms_random_choices.is_none()
             && !file.uses_legacy_seed_scheme()
@@ -582,5 +583,63 @@ impl DirectInputs {
             replay,
             seed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::select_options::ArrangeOption;
+
+    fn options() -> VideoExportOptions {
+        VideoExportOptions {
+            play_overrides: Default::default(),
+            print_effective_options: false,
+            chart: PathBuf::from("chart.bms"),
+            output: PathBuf::from("out.mp4"),
+            width: 320,
+            height: 180,
+            fps: crate::cli::FrameRate::parse("60").unwrap(),
+            replay_slot: None,
+            overwrite: false,
+            metadata: false,
+            battle: false,
+            skip_decide: false,
+            skip_result: false,
+            codec: crate::cli::VideoCodec::default(),
+            encoder: crate::cli::VideoEncoder::default(),
+            bitrate_kbps: None,
+            ffmpeg: PathBuf::from("ffmpeg"),
+            ffmpeg_video_args: Vec::new(),
+            ffmpeg_audio_args: Vec::new(),
+            ffmpeg_mux_args: Vec::new(),
+            seed: Some(1),
+        }
+    }
+
+    #[test]
+    fn play_options_take_the_conditional_clock_of_the_replay() {
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        let chart = bmz_chart::import::import_chart_bytes_with_assets(
+            std::path::Path::new("chart.bms"),
+            b"#BPM 120\n#WAV01 a.wav\n#00111:01\n",
+            bmz_chart::import::BmsRandomSource::Lr2Seed(1),
+            bmz_chart::import::AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart;
+        let replay = |revision| {
+            let mut replay =
+                ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
+            replay.judge_revision = revision;
+            replay
+        };
+        for (revision, keeps) in [(0, true), (6, true), (7, true), (8, false)] {
+            let file = replay(revision);
+            let play = play_options(&options(), &profile, &chart, Some(&file), 1).unwrap();
+            assert_eq!(play.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+        }
+        let play = play_options(&options(), &profile, &chart, None, 1).unwrap();
+        assert!(!play.conditional_keeps_bmz_clock);
     }
 }

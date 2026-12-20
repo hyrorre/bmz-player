@@ -599,7 +599,7 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
 
 /// Gives each copy (`copies`: source note ID to the copy's ID) the OpenLR2 time of its source.
 /// The source is a note of `from`, or of `chart` itself when that is `None`. A chart with no
-/// such times (not LR2, or a dynamic conditional) is left alone.
+/// such times (not an LR2 chart in OpenLR2's order) is left alone.
 fn copy_legacy_note_times(
     chart: &mut PlayableChart,
     from: Option<&PlayableChart>,

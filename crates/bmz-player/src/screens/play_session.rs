@@ -214,6 +214,9 @@ pub struct PlaySessionOptions {
     pub arrange_pattern: Option<Vec<u8>>,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
+    /// A replay of judge revision 7 or older played a dynamic `#CONDITIONAL` chart on BMZ's
+    /// clock (revision 8 reads its branches with OpenLR2's): the LR2 re-read keeps that clock.
+    pub conditional_keeps_bmz_clock: bool,
     /// When set, overrides the gauge's starting value.  Used to carry the
     /// gauge between charts during a course.
     pub initial_gauge_value: Option<f32>,
@@ -266,6 +269,9 @@ pub struct BattleOpponentOptions {
     pub s_random_scheme: SRandomScheme,
     pub s_random_scheme_2p: Option<SRandomScheme>,
     pub h_random_threshold_ms: Option<u32>,
+    /// The opponent's own clock for a dynamic `#CONDITIONAL` chart: see
+    /// `PlaySessionOptions::conditional_keeps_bmz_clock`. From the opponent's replay.
+    pub conditional_keeps_bmz_clock: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -508,6 +514,7 @@ impl Default for PlaySessionOptions {
             bms_switch_choices: None,
             arrange_pattern: None,
             reuse_applied_arrangement: false,
+            conditional_keeps_bmz_clock: false,
             initial_gauge_value: None,
             initial_gauge_values: None,
             initial_course_combo: None,
