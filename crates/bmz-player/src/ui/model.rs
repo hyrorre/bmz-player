@@ -329,49 +329,6 @@ pub struct DebugInfo {
     pub maximum_frame_latency: Option<u32>,
 }
 
-/// `EguiLayer::run` の 1 フレーム出力。
-pub struct EguiOutput {
-    pub download_commands: Vec<DownloadUiCommand>,
-    pub profile_action: Option<ProfileManagerAction>,
-    /// renderer へ渡す描画データ。
-    pub frame: EguiFrame,
-    /// OBS WebSocket の有効/無効変更を実行中のコントローラへ即時反映する要求。
-    pub obs_enabled_changed: bool,
-    /// 本体設定 (`AppConfig`) の保存が要求されたか。
-    pub save_app_config: bool,
-    /// プロファイル設定 (`ProfileConfig`) の保存が要求されたか。
-    pub save_profile_config: bool,
-    /// eguiキー設定から要求された割り当て変更。
-    pub key_config_action: Option<EguiKeyConfigAction>,
-    /// profile.toml からスキン設定を再読込して未保存変更を戻す要求。
-    pub reset_skin_config: bool,
-    /// スキン設定値のうち、再読込や即時反映が必要な対象。
-    pub skin_reload_request: SkinReloadRequest,
-    /// 有効な曲ルートをライブラリ DB へ再スキャンする要求。変更のない譜面は解析しない。
-    pub trigger_song_rescan: bool,
-    /// 変更のない譜面も含めて、有効な曲ルートの全譜面を解析し直す要求。
-    pub trigger_full_song_rescan: bool,
-    /// 曲フォルダのスキャン要求。
-    pub song_scan_requests: Vec<SongScanRequest>,
-    pub merged_songs_changed: bool,
-    pub table_sources_changed: bool,
-    /// 難易度表の取得要求。空なら取得しない。
-    pub table_fetch_urls: Vec<String>,
-    pub score_import_request: Option<ScoreImportRequest>,
-    pub replay_import_request: Option<ImportBeatorajaReplaysRequest>,
-    pub cancel_replay_import: bool,
-    /// 現在の設定で音声出力(cpal ストリーム)を開き直す要求。
-    pub apply_audio_output: bool,
-    pub check_for_update: bool,
-    pub update_dialog_action: Option<UpdateDialogAction>,
-    pub request_open_delete_score_dialog: bool,
-    pub delete_score_dialog_action: Option<DeleteScoreDialogAction>,
-    pub practice_start: bool,
-    pub practice_leave: bool,
-    pub course_editor_action: Option<CourseEditorAction>,
-    pub select_course_builder_action: Option<SelectCourseBuilderAction>,
-}
-
 pub enum DownloadUiCommand {
     Cancel(u64),
     Retry(u64),

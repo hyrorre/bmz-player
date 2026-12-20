@@ -138,8 +138,9 @@ pub use delete_score_dialog::{
 };
 pub(crate) use frame::EguiChartTools;
 pub use frame::{
-    EguiDeviceStatus, EguiLibraryInput, EguiResultInput, EguiRunContext, EguiSelectInput,
-    EguiSettingsInput,
+    EguiDeviceActions, EguiDeviceStatus, EguiImportActions, EguiLibraryActions, EguiLibraryInput,
+    EguiOutput, EguiResultInput, EguiRunContext, EguiSceneActions, EguiSelectInput,
+    EguiSettingsActions, EguiSettingsInput, SkinConfigAction, SongRescan,
 };
 use ir_manual_ui::*;
 use ir_state::*;
@@ -148,10 +149,10 @@ use model::*;
 pub use model::{
     COURSE_EDITOR_CHART_LIMIT, ChartTitles, CourseEditorAction, CourseEditorChart,
     CourseEditorData, CourseEditorResult, DebugInfo, DownloadUiCommand, EguiKeyConfigAction,
-    EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, EguiOutput, ProfileManagerAction,
-    SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData, SkinCandidate,
-    SkinCandidateOrigin, SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta, SkinReloadRequest,
-    SongScanRequest, UpdateDialog, UpdateDialogAction,
+    EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, ProfileManagerAction, SceneSkinDefs,
+    SelectCourseBuilderAction, SelectCourseBuilderData, SkinCandidate, SkinCandidateOrigin,
+    SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta, SkinReloadRequest, SongScanRequest,
+    UpdateDialog, UpdateDialogAction,
 };
 use runtime::AudioDevicePickerState;
 pub use runtime::MenuEscape;

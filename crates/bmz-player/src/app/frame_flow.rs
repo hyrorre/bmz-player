@@ -1,8 +1,9 @@
 use super::*;
+use crate::screens::practice::PracticeCursorAction;
 use crate::screens::select_model::SelectCourseRow;
 use crate::ui::{
-    EguiChartTools, EguiDeviceStatus, EguiLibraryInput, EguiResultInput, EguiSelectInput,
-    EguiSettingsInput,
+    EguiChartTools, EguiDeviceStatus, EguiLibraryActions, EguiLibraryInput, EguiOutput,
+    EguiResultInput, EguiSelectInput, EguiSettingsInput, SkinConfigAction, SongRescan,
 };
 use bmz_render::renderer::WgpuPresentMode;
 
@@ -381,7 +382,7 @@ impl WinitApp {
             self.jobs.config_saver.flush();
         }) {
             // The auth commit already saved this frame's profile edits.
-            output.save_profile_config = false;
+            output.settings.save_profile = false;
             egui.settings_save_finished(false, Ok(()));
         }
         self.ui.egui = Some(egui);
@@ -944,9 +945,10 @@ impl WinitApp {
     fn apply_egui_output(
         &mut self,
         window: &Window,
-        output: crate::ui::EguiOutput,
+        output: EguiOutput,
         profile_before: EguiProfileBefore,
     ) {
+        let EguiOutput { frame, settings, library, scene } = output;
         self.reconcile_rian_table_identity();
         if profile_before.experimental_detail_options
             != self.boot.app_config.select.experimental_detail_options
@@ -956,29 +958,27 @@ impl WinitApp {
         }
         self.apply_profile_settings_changes(&profile_before.settings, None);
         self.apply_egui_input_config(window, &profile_before.app_input);
-        self.renderer.set_egui_frame(output.frame);
-        if let Some(action) = output.key_config_action {
+        self.renderer.set_egui_frame(frame);
+        if let Some(action) = settings.devices.key_config {
             self.apply_egui_key_config_action(action);
         }
-        if output.practice_leave {
-            self.stop_play_like_escape("practice egui leave requested");
-            return;
+        match scene.practice {
+            PracticeCursorAction::Leave => {
+                self.stop_play_like_escape("practice egui leave requested");
+                return;
+            }
+            PracticeCursorAction::Start => self.start_practice_round(),
+            PracticeCursorAction::None => self.refresh_practice_preview_snapshot(),
         }
-        if output.practice_start {
-            self.start_practice_round();
-        } else {
-            self.refresh_practice_preview_snapshot();
-        }
-        if let Some(action) = output.course_editor_action {
+        if let Some(action) = scene.course_editor {
             self.apply_course_editor_action(action);
         }
-        if let Some(action) = output.select_course_builder_action {
+        if let Some(action) = scene.course_builder {
             self.apply_select_course_builder_action(action);
         }
         self.apply_egui_video_config(window);
 
-        let apply_obs_config = output.obs_enabled_changed;
-        if output.save_app_config {
+        if settings.save_app {
             let result = self.save_app_config_now();
             if let Some(egui) = self.ui.egui.as_mut() {
                 egui.settings_save_finished(
@@ -996,49 +996,26 @@ impl WinitApp {
                 Err(error) => tracing::error!(%error, "failed to save app config"),
             }
         }
-        if apply_obs_config {
+        if settings.devices.sync_obs {
             self.sync_obs_controller();
         }
-        if output.check_for_update {
+        if settings.check_for_update {
             self.spawn_update_check("manual update check", true);
         }
-        if let Some(action) = output.update_dialog_action {
+        if let Some(action) = settings.update_dialog {
             self.handle_update_dialog_action(action);
         }
-        if output.request_open_delete_score_dialog {
+        if scene.open_delete_score_dialog {
             self.open_delete_score_dialog_for_selected();
         }
-        if let Some(action) = output.delete_score_dialog_action {
+        if let Some(action) = scene.delete_score_dialog {
             self.handle_delete_score_dialog_action(action);
         }
-        if output.apply_audio_output {
+        if settings.devices.reopen_audio {
             self.reopen_audio_output();
         }
-        if !output.table_fetch_urls.is_empty() {
-            self.spawn_table_fetches(output.table_fetch_urls, "egui table fetch".to_string());
-        }
-        for command in output.download_commands {
-            self.apply_download_command(command);
-        }
-        if output.merged_songs_changed || output.table_sources_changed {
-            self.reload_select_items();
-        }
-        for request in output.song_scan_requests {
-            self.spawn_song_scan_request(request);
-        }
-        if output.trigger_song_rescan || output.trigger_full_song_rescan {
-            self.load_songs_and_reload(output.trigger_full_song_rescan);
-        }
-        if let Some(request) = output.score_import_request {
-            self.import_external_scores(request);
-        }
-        if let Some(request) = output.replay_import_request {
-            self.spawn_beatoraja_replay_import(request);
-        }
-        if output.cancel_replay_import {
-            self.cancel_beatoraja_replay_import();
-        }
-        if output.save_profile_config {
+        self.apply_egui_library_actions(library);
+        if settings.save_profile {
             let result = self.save_profile_config_now();
             if let Some(egui) = self.ui.egui.as_mut() {
                 egui.settings_save_finished(
@@ -1051,18 +1028,48 @@ impl WinitApp {
                 Err(error) => tracing::error!(%error, "failed to save profile config"),
             }
         }
-        if output.reset_skin_config {
-            self.reset_skin_config_from_disk();
-        } else if output.skin_reload_request.any() {
-            if output.skin_reload_request.offsets {
-                self.apply_profile_skin_offsets_to_active_play();
-            }
-            if output.skin_reload_request.any_reload() {
-                self.reload_skins(output.skin_reload_request);
+        match settings.skin {
+            SkinConfigAction::None => {}
+            SkinConfigAction::Reset => self.reset_skin_config_from_disk(),
+            SkinConfigAction::Apply(request) => {
+                if request.offsets {
+                    self.apply_profile_skin_offsets_to_active_play();
+                }
+                if request.any_reload() {
+                    self.reload_skins(request);
+                }
             }
         }
-        if let Some(action) = output.profile_action {
+        // Apply all edits against the profile that produced this frame before switching.
+        if let Some(action) = settings.profile_change {
             self.request_profile_change(action);
+        }
+    }
+
+    fn apply_egui_library_actions(&mut self, library: EguiLibraryActions) {
+        if !library.table_fetch_urls.is_empty() {
+            self.spawn_table_fetches(library.table_fetch_urls, "egui table fetch".to_string());
+        }
+        for command in library.downloads {
+            self.apply_download_command(command);
+        }
+        if library.refresh_select {
+            self.reload_select_items();
+        }
+        for request in library.song_scans {
+            self.spawn_song_scan_request(request);
+        }
+        if let Some(mode) = library.rescan {
+            self.load_songs_and_reload(mode == SongRescan::All);
+        }
+        if let Some(request) = library.imports.score {
+            self.import_external_scores(request);
+        }
+        if let Some(request) = library.imports.replay {
+            self.spawn_beatoraja_replay_import(request);
+        }
+        if library.imports.cancel_replay {
+            self.cancel_beatoraja_replay_import();
         }
     }
 

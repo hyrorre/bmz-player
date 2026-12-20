@@ -1,24 +1,6 @@
 use super::*;
 mod download_sources;
 
-/// 本体設定パネルからのアクション要求。
-pub(super) struct SettingsPanelActions {
-    pub(super) save: bool,
-    pub(super) obs_enabled_changed: bool,
-    pub(super) save_profile: bool,
-    pub(super) check_update: bool,
-    pub(super) rescan: bool,
-    /// Re-parse every chart, including unchanged ones.
-    pub(super) full_rescan: bool,
-    pub(super) song_scan_requests: Vec<SongScanRequest>,
-    pub(super) table_fetch_urls: Vec<String>,
-    pub(super) score_import_request: Option<ScoreImportRequest>,
-    pub(super) replay_import_request: Option<ImportBeatorajaReplaysRequest>,
-    pub(super) cancel_replay_import: bool,
-    /// 音声出力(cpal ストリーム)を現在の設定で開き直す要求。
-    pub(super) apply_audio: bool,
-}
-
 #[derive(Default)]
 pub(super) struct LibrarySettingsState {
     new_root_path: String,
@@ -62,6 +44,8 @@ pub(super) struct ImportFeedback {
 }
 
 pub(super) struct SettingsPanelState<'a> {
+    pub(super) window: &'a Window,
+    pub(super) library_input: &'a EguiLibraryInput<'a>,
     pub(super) library: &'a mut LibrarySettingsState,
     pub(super) devices: &'a EguiDeviceStatus<'a>,
     pub(super) audio_device_picker: &'a mut AudioDevicePickerState,
@@ -296,7 +280,7 @@ mod score_import;
 use audio_video::{AudioVideoSectionContext, build_audio_video_settings_sections};
 use integration::build_integration_settings_sections;
 pub(super) use labels::*;
-use library::{LibrarySettingsActions, build_library_settings_sections};
+use library::build_library_settings_sections;
 pub(super) use main::build_settings_panel;
 pub(super) use obs::build_obs_settings_section;
 use score_import::{build_replay_import_section, build_score_import_section};
@@ -304,6 +288,54 @@ use score_import::{build_replay_import_section, build_score_import_section};
 #[cfg(test)]
 mod library_state_tests {
     use super::*;
+
+    #[test]
+    fn a_later_panel_pass_replaces_imports_and_keeps_queued_library_work() {
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Import);
+        let mut actions = EguiLibraryActions {
+            table_fetch_urls: vec!["table".into()],
+            song_scans: vec![SongScanRequest {
+                roots: vec![],
+                force: false,
+                label: "merge".into(),
+            }],
+            imports: EguiImportActions {
+                score: Some(ScoreImportRequest {
+                    path: "score.db".into(),
+                    kind: ScoreImportKind::default(),
+                    device_type: InputDeviceKind::Keyboard,
+                }),
+                replay: Some(ImportBeatorajaReplaysRequest::new("replay")),
+                cancel_replay: true,
+            },
+            ..Default::default()
+        };
+        let library = EguiLibraryInput {
+            downloads: &Default::default(),
+            download_preview: &Default::default(),
+            download_scope: None,
+            difficulty_tables: &[],
+            song_scan_status: None,
+            table_fetch_status: None,
+        };
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            assert!(!build_library_settings_sections(
+                ui,
+                &mut AppConfig::default(),
+                &library,
+                Localizer::new(AppLocale::En),
+                &mut LibrarySettingsState::default(),
+                Path::new("."),
+                &mut actions,
+            ));
+        });
+        assert!(actions.imports.score.is_none() && actions.imports.replay.is_none());
+        assert!(!actions.imports.cancel_replay);
+        assert_eq!(actions.table_fetch_urls, ["table"]);
+        assert_eq!(actions.song_scans.len(), 1);
+        assert_eq!(actions.song_scans[0].label, "merge");
+    }
 
     #[test]
     fn switching_profiles_clears_import_feedback_but_keeps_form_inputs() {
