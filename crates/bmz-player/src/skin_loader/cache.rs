@@ -26,6 +26,7 @@ pub(super) struct SkinDocumentDependencyFingerprint {
     pub(super) number_values: BTreeMap<i32, i32>,
     pub(super) text_values: BTreeMap<i32, String>,
     pub(super) option_values: BTreeMap<i32, bool>,
+    pub(super) raw_options: Option<BTreeMap<String, String>>,
     pub(super) event_index_values: BTreeMap<i32, i32>,
     pub(super) offset_values: BTreeMap<String, bmz_skin::LuaSkinOffsetValue>,
     pub(super) offset_id_values: BTreeMap<i32, bmz_skin::LuaSkinOffsetValue>,
@@ -113,9 +114,12 @@ impl SkinDocumentCache {
         key: SkinDocumentCacheKey,
         fingerprint: SkinDocumentDependencyFingerprint,
         document: SkinDocument,
-        files: BTreeMap<String, String>,
+        mut files: BTreeMap<String, String>,
         dependencies: SkinLoadDependencies,
     ) {
+        // Unrelated profile overrides are applied afresh on a hit. Keeping them
+        // here would resurrect a removed override from an earlier load.
+        files.retain(|name, _| dependencies.files.contains(name));
         self.insert(key, fingerprint, document, files, dependencies);
     }
 

@@ -1,6 +1,6 @@
 use super::*;
 
-pub const UI_INPUT_BINDING_VERSION: u32 = 7;
+pub const UI_INPUT_BINDING_VERSION: u32 = 8;
 
 pub const PLAY_KEYBOARD_SHORTCUT_ACTIONS: &[InputActionConfig] = &[
     InputActionConfig::PlayHispeedDown,
@@ -54,6 +54,10 @@ pub const CONFIGURABLE_SHORTCUT_MIGRATIONS: &[(u32, &[InputActionConfig])] = &[
 ];
 
 pub const CONFIGURABLE_SHORTCUT_ACTIONS: &[InputActionConfig] = &[
+    InputActionConfig::SelectFavoriteSong,
+    InputActionConfig::SelectFavoriteChart,
+    InputActionConfig::SelectDifficultyFilter,
+    InputActionConfig::SelectReplayPlay,
     InputActionConfig::OpenRandomTrainer,
     InputActionConfig::SelectExportVideo,
     InputActionConfig::PlayHispeedDown,

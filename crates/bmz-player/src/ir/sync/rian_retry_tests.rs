@@ -1,6 +1,7 @@
 use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 use crate::ir::manual::{IrSyncContext, resend_failed_jobs, resend_job};
+use crate::ir::test_http::{MockReply, mock_posts as mock_rian};
 use crate::ln_policy::LnScorePolicy;
 use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, RIAN_UNKNOWN_OUTCOME_MARKER};
 use serde_json::{Value, json};
@@ -9,76 +10,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const TOKEN: &str = "mock-rian-api-token";
 const ACCEPTED: &str = "200 OK";
-type RecordedPosts = Vec<(String, Value)>;
-
-struct MockReply {
-    delay: Duration,
-    response: Option<(String, String, String)>,
-}
-
-impl MockReply {
-    fn drop_connection() -> Self {
-        Self { delay: Duration::ZERO, response: None }
-    }
-
-    fn send(status: &str, headers: &str, body: &str) -> Self {
-        Self {
-            delay: Duration::ZERO,
-            response: Some((status.to_string(), headers.to_string(), body.to_string())),
-        }
-    }
-
-    fn delayed(delay: Duration, status: &str, headers: &str, body: &str) -> Self {
-        Self { delay, response: Some((status.to_string(), headers.to_string(), body.to_string())) }
-    }
-}
-
-/// A mock reads the actual POST, so a missing response models a request whose
-/// acceptance is unknown, not a failure before the server received it.
-async fn mock_rian(replies: Vec<MockReply>) -> (String, tokio::task::JoinHandle<RecordedPosts>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let mut requests = Vec::new();
-        for reply in replies {
-            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-                .await
-                .expect("no rianIR submission reached the mock")
-                .unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).await.unwrap();
-            let mut body_len = 0;
-            loop {
-                let mut header = String::new();
-                assert!(reader.read_line(&mut header).await.unwrap() > 0);
-                if header == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':')
-                    && name.eq_ignore_ascii_case("Content-Length")
-                {
-                    body_len = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; body_len];
-            reader.read_exact(&mut body).await.unwrap();
-            requests.push((request_line, serde_json::from_slice(&body).unwrap()));
-            if !reply.delay.is_zero() {
-                tokio::time::sleep(reply.delay).await;
-            }
-            if let Some((status, headers, body)) = reply.response {
-                let response = format!(
-                    "HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
-            }
-        }
-        requests
-    });
-    (base_url, task)
-}
 
 fn setup_provider(profile_root: &Path, base_url: String) -> (IrConfig, String) {
     let mut provider = IrProviderConfig::rian_ir();
@@ -358,11 +289,17 @@ async fn rian_http_date_retry_after_schedules_queue_retry() {
     assert_eq!(server.await.unwrap().len(), 2);
 }
 
+fn refused_endpoint() -> (tokio::net::TcpSocket, String) {
+    // Bind without listening so parallel mock servers cannot reuse the refused port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    (socket, url)
+}
+
 #[tokio::test]
 async fn rian_connect_failure_stays_retryable_with_normal_backoff() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_port, closed_url) = refused_endpoint();
 
     for kind in [IrJobKind::Score, IrJobKind::Course] {
         let data = ProfileTestDir::new();
@@ -573,9 +510,7 @@ async fn rian_unknown_outcome_explicit_resend_preserves_hold_on_pre_send_errors(
     assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
 
     // 3. Explicit resend hitting a connect failure must also keep the unknown-outcome hold.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed_url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
+    let (_port, closed_url) = refused_endpoint();
     let (closed_config, _) = setup_provider(root, closed_url);
     let closed_ctx = IrSyncContext {
         score_db,

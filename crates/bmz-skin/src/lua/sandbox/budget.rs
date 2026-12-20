@@ -396,28 +396,6 @@ pub(super) fn record_load_dependency_option(
     }
 }
 
-pub(super) fn record_skin_config_file_dependency(
-    requested: &str,
-    skin_file_dependency_names: &BTreeMap<String, String>,
-    dependencies: Option<&Arc<Mutex<SkinLoadDependencies>>>,
-) {
-    if let Some(dependencies) = dependencies
-        && let Ok(mut dependencies) = dependencies.lock()
-    {
-        let requested = requested.replace('\\', "/");
-        // The header includes unselected definitions, while lookup only
-        // sees active choices. Track all potential matches, including those
-        // that could replace a missing child after a settings edit.
-        for (pattern, name) in skin_file_dependency_names {
-            if bmz_skin_assets::same_path_pattern(pattern, &requested)
-                || bmz_skin_assets::wildcard_prefix_rank(pattern, &requested).is_some()
-            {
-                dependencies.files.insert(name.clone());
-            }
-        }
-    }
-}
-
 pub(super) fn record_lua_loaded_file_dependency(
     path: &Path,
     dependencies: Option<&Arc<Mutex<SkinLoadDependencies>>>,

@@ -251,7 +251,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             continue;
         }
         let credentials =
-            match credentials_for_job(profile_root, provider, &job.account_id, job_now).await {
+            match credentials_for_account(profile_root, provider, &job.account_id, job_now).await {
                 Ok(credentials) => credentials,
                 Err(error) => {
                     let message = format!("{error:#}");

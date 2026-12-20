@@ -324,6 +324,37 @@ mod lr2_tests {
         assert_eq!(lr2_table(&retraced.chart), lr2_table(&original.chart));
     }
     #[test]
+    fn course_replay_with_only_a_seed_ignores_fresh_play_modifiers() {
+        use crate::screens::play_start::{
+            PlayStartOptions, apply_queued_replay, play_session_options_from_start,
+        };
+        use crate::storage::replay::{QueuedCourseReplay, ReplayFile};
+
+        let replay =
+            ReplayFile::new([0; 32], 0, None, ArrangeOption::Random, Some(42), None, Vec::new());
+        let queued = QueuedCourseReplay { position: 0, chart_id: 1, chart_sha256: [0; 32], replay };
+        let mut start = PlayStartOptions {
+            random_trainer_seed: Some(4321),
+            bms_random_seed: Some(2179),
+            ..Default::default()
+        };
+        start.assist.judge_area = true;
+        start.assist.extra_note_depth = 1;
+        apply_queued_replay(&mut start, &queued).unwrap();
+        let options = play_session_options_from_start(&Default::default(), start);
+        let recorded = PlaySessionOptions {
+            arrange: ArrangeOption::Random,
+            arrange_seed: Some(42),
+            ..Default::default()
+        };
+        let played = transform("", &options);
+        assert_eq!(lr2_table(&played.chart), lr2_table(&transform("", &recorded).chart));
+        assert_eq!(options.bms_random_seed, None);
+        assert!(options.assist.judge_area);
+        assert_eq!(options.assist.extra_note_depth, 0);
+    }
+
+    #[test]
     fn legacy_keeps_the_random_trainer_layout() {
         let trainer = |rule_mode| PlaySessionOptions {
             rule_mode,

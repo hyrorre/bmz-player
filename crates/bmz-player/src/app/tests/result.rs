@@ -883,7 +883,7 @@ fn result_lua_runtime_values_cover_load_time_result_decisions() {
     graph.timing_distribution.add(-13);
     graph.timing_distribution.add(-12);
 
-    let values = result_lua_runtime_number_values_for_summary(&summary);
+    let values = result_lua_runtime_number_values_for_summary(&summary, false);
 
     assert_eq!(values.get(&150), Some(&760));
     assert_eq!(values.get(&170), Some(&760));
@@ -905,7 +905,7 @@ fn result_lua_runtime_values_cover_load_time_result_decisions() {
     assert_eq!(values.get(&424), Some(&104));
 
     summary.target_ex_score = None;
-    let values = result_lua_runtime_number_values_for_summary(&summary);
+    let values = result_lua_runtime_number_values_for_summary(&summary, false);
     for ref_id in [108, 128, 153] {
         assert!(!values.contains_key(&ref_id), "ref={ref_id}");
     }
@@ -973,6 +973,75 @@ fn result_lua_load_selects_lane_assets_from_the_finished_score() {
 }
 
 #[test]
+fn result_lua_uses_recorded_breaks_before_drawing_even_with_empty_poor() {
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    std::fs::create_dir_all(&data.paths.data_dir).unwrap();
+    let skin_path = data.paths.data_dir.join("result.LUASKIN");
+    std::fs::write(
+        &skin_path,
+        r#"
+        local state = require("main_state")
+        return {type = 7, value = {{id = "breaks", ref = 427, y = state.number(427)}}}
+        "#,
+    )
+    .unwrap();
+    let mut summary = debug_boot_result_summary();
+    summary.judge_counts.bad = 5;
+    summary.judge_counts.poor = 6;
+    summary.judge_counts.empty_poor = 7;
+    for (clear, cb) in [(ClearType::Normal, 11), (ClearType::Failed, 80)] {
+        summary.clear_type = clear;
+        summary.cb = cb;
+        summary.bp = cb + 7;
+        let values = result_lua_runtime_number_values_for_summary(&summary, false);
+        for (id, expected) in [
+            (76, summary.bp),
+            (177, summary.bp),
+            (83, 5),
+            (114, 6),
+            (420, 7),
+            (425, cb),
+            (426, 13),
+            (427, cb),
+        ] {
+            assert_eq!(values[&id], expected as i32, "ref={id}");
+        }
+        let runtime = bmz_skin::LuaLoadRuntimeState { number_values: values, ..Default::default() };
+        let decoded = crate::skin_loader::decode_beatoraja_skin_with_options_and_runtime_state(
+            &skin_path,
+            SkinKind::Result,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &runtime,
+        )
+        .unwrap();
+        assert_eq!(decoded.document.value[0].y, cb as i32);
+        let mut changed = runtime.number_values;
+        changed.insert(427, 0);
+        assert!(decoded.load_dependencies.numbers_changed(&changed));
+    }
+}
+
+#[test]
+fn result_judge_numbers_follow_autoplay_and_saturate_large_counts() {
+    let mut summary = debug_boot_result_summary();
+    summary.fast_slow_counts.fast_pgreat = 8;
+    summary.fast_slow_counts.slow_pgreat = 9;
+    let autoplay = result_lua_runtime_number_values_for_summary(&summary, true);
+    assert_eq!((autoplay[&410], autoplay[&411]), (0, 0));
+    summary.fast_slow_counts.fast_great = u32::MAX;
+    summary.fast_slow_counts.slow_good = u32::MAX;
+    summary.judge_counts.bad = u32::MAX;
+    summary.judge_counts.poor = u32::MAX;
+    summary.judge_counts.empty_poor = 1;
+    let values = result_lua_runtime_number_values_for_summary(&summary, false);
+    assert_eq!((values[&410], values[&411]), (8, 9));
+    for id in [113, 114, 423, 424, 426] {
+        assert_eq!(values[&id], i32::MAX, "ref={id}");
+    }
+}
+
+#[test]
 fn result_lua_next_rank_matches_rendering_before_skin_load() {
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
     std::fs::create_dir_all(&data.paths.data_dir).unwrap();
@@ -991,7 +1060,7 @@ fn result_lua_next_rank_matches_rendering_before_skin_load() {
     // Legacy Result skins use ref 154 == 0 to choose their MAX sheet at load time.
     for (score, expected) in [(2969, 135), (3104, 0), (2759, 1), (2760, 344)] {
         summary.ex_score = score;
-        let values = result_lua_runtime_number_values_for_summary(&summary);
+        let values = result_lua_runtime_number_values_for_summary(&summary, false);
         assert_eq!(values.get(&154), Some(&expected), "EX SCORE {score}");
         let state = bmz_render::skin::SkinDrawState {
             ex_score: score,
@@ -1035,7 +1104,7 @@ fn first_play_result_lua_values_match_beatoraja_missing_score_sentinels() {
     summary.previous_best_ex_score = None;
     summary.previous_best_bp = None;
 
-    let values = result_lua_runtime_number_values_for_summary(&summary);
+    let values = result_lua_runtime_number_values_for_summary(&summary, false);
     assert_eq!(values.get(&150), Some(&0));
     assert_eq!(values.get(&170), Some(&0));
     assert_eq!(values.get(&176), Some(&i32::MIN));
@@ -2519,17 +2588,14 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
 }
 
 #[cfg(target_os = "windows")]
-#[test]
-#[ignore = "creates an isolated Winit event loop; run alone"]
-fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
-    use winit::platform::windows::EventLoopBuilderExtWindows;
-    let event_loop =
-        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+fn isolated_result_app(
+    event_loop: &EventLoop<AppUserEvent>,
+    data: &crate::bootstrap::profile_tests::ProfileTestDir,
+) -> Box<WinitApp> {
     let mut boot = data.boot();
     boot.app_config.input.gamepad_enabled = false;
     let (maintenance_tx, _) = tokio::sync::watch::channel(false);
-    let mut app = WinitApp::new(
+    WinitApp::new(
         boot,
         AppOptions { viewer_play: true, ..Default::default() },
         Instant::now(),
@@ -2541,7 +2607,62 @@ fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
         maintenance_tx,
         None,
     )
+    .unwrap()
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone"]
+fn result_refresh_queues_uppercase_lua_skin_when_recorded_cb_changes() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut app = isolated_result_app(&event_loop, &data);
+    app.skin.skin_pipeline.shutdown_workers();
+    *app.skin.skin_pipeline = SkinPipelineRuntime::new();
+    let root = data.paths.data_dir.join("skins");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("result.LUASKIN");
+    std::fs::write(&path, r#"return {type = 7, scene = require("main_state").number(427)}"#)
+        .unwrap();
+    app.boot.profile_config.skin.result = "data:skins/result.LUASKIN".into();
+    let finished = debug_boot_finished_play_session();
+    let cb = finished.displayed_summary().cb as i32;
+    app.result.finished_play = Some(finished);
+    let slot = ResultSkinSlot::Normal;
+    let mut previous = app.result_lua_runtime_state(slot, false, None);
+    previous.number_values.insert(427, cb - 1);
+    let decoded = crate::skin_loader::decode_beatoraja_skin_with_options_and_runtime_state(
+        &path,
+        SkinKind::Result,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &previous,
+    )
     .unwrap();
+    app.skin.skin_pipeline.install_result_load_dependencies(decoded.load_dependencies, false);
+    app.skin.last_result_skin_signature = Some(Box::new(result_skin_signature_for_config(
+        &app.boot.profile_config.skin,
+        slot,
+        previous,
+    )));
+    app.refresh_result_skin_load_numbers();
+    let request = app.skin.skin_pipeline.screen_request(SkinKind::Result).unwrap();
+    assert_eq!(request.runtime_state.number_values[&427], cb);
+    assert_eq!(app.skin.skin_pipeline.result_refresh_generation, Some(request.generation));
+    app.skin.skin_pipeline.shutdown_workers();
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone"]
+fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut app = isolated_result_app(&event_loop, &data);
     app.viewer_mode = false;
     app.viewer_waiting = false;
     app.skin.default_skin_manifest = Some(bmz_render::skin::default_skin_manifest());

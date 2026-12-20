@@ -72,8 +72,7 @@ pub(super) fn execute_lua_skin(
         path_context,
         options,
         None,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
+        &SkinFileSelections::default(),
         &BTreeMap::new(),
         &LuaLoadRuntimeState { screen_size: runtime_state.screen_size, ..Default::default() },
         virtual_io_files,
@@ -100,7 +99,6 @@ pub(super) fn execute_lua_skin(
     )?;
     let skin_options = skin_config_options_from_header(&header_json, options, &mut warnings);
     let skin_files = skin_files_from_header(path_context, &header_json, files);
-    let skin_named_files = skin_named_files_from_header(path_context, &header_json, files);
     let skin_offsets = skin_config_offsets_from_header(&header_json, runtime_state);
     let mut resolved_runtime_state = runtime_state.clone();
     // Build the same complete destination list in both VMs. Runtime callbacks
@@ -138,7 +136,6 @@ pub(super) fn execute_lua_skin(
         options,
         Some(&skin_options),
         &skin_files,
-        &skin_file_dependency_names_from_header(&header_json),
         &skin_offsets,
         &resolved_runtime_state,
         virtual_io_files,
@@ -349,7 +346,6 @@ pub(super) fn execute_lua_skin(
             skin_config_options: &skin_options,
             skin_config_enabled_options: &skin_enabled_options,
             skin_files: &skin_files,
-            skin_file_dependency_names: &skin_file_dependency_names_from_header(&header_json),
             skin_offsets: &skin_offsets,
             runtime_state: if dead_point.is_some() {
                 &resolved_runtime_state
@@ -373,6 +369,11 @@ pub(super) fn execute_lua_skin(
     };
     let mut dependencies =
         dependencies.lock().map_err(|_| anyhow!("lua dependency tracker lock poisoned"))?.clone();
+    // file_path is a regular Lua table, including pairs, next and rawget.
+    // Any declared key can affect the document, even a key currently missing.
+    dependencies.files = skin_files.declared;
+    dependencies.uses_raw_options = header_lua.app_data_ref::<source::RawOptionAccess>().is_some()
+        || lua.app_data_ref::<source::RawOptionAccess>().is_some();
     // A cached document cannot safely clone its sidecar VM. Keeping runtime
     // callback documents out of the document cache preserves registry/VM IDs.
     dependencies.opaque |= needs_runtime;
@@ -397,7 +398,7 @@ pub(super) fn execute_lua_skin(
     Ok(ExecutedLuaSkin {
         value: json,
         warnings,
-        files: skin_named_files,
+        files: skin_files.by_name,
         dependencies,
         lua_runtime,
         runtime_callbacks,
@@ -411,8 +412,7 @@ pub(super) struct LuaSkinRuntimeRequest<'a> {
     pub(super) options: &'a BTreeMap<String, String>,
     pub(super) skin_config_options: &'a BTreeMap<String, i64>,
     pub(super) skin_config_enabled_options: &'a [i64],
-    pub(super) skin_files: &'a BTreeMap<String, String>,
-    pub(super) skin_file_dependency_names: &'a BTreeMap<String, String>,
+    pub(super) skin_files: &'a SkinFileSelections,
     pub(super) skin_offsets: &'a BTreeMap<String, LuaSkinOffsetValue>,
     pub(super) runtime_state: &'a LuaLoadRuntimeState,
     pub(super) virtual_io_files: &'a BTreeMap<String, String>,
@@ -430,7 +430,6 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         skin_config_options,
         skin_config_enabled_options,
         skin_files,
-        skin_file_dependency_names,
         skin_offsets,
         runtime_state,
         virtual_io_files,
@@ -448,7 +447,6 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         options,
         Some(skin_config_options),
         skin_files,
-        skin_file_dependency_names,
         skin_offsets,
         runtime_state,
         virtual_io_files,

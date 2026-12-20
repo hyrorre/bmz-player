@@ -351,17 +351,21 @@ pub(super) fn select_chart_main_bpm(state: &SkinDrawState) -> Option<f64> {
 }
 
 pub(super) fn current_bp(state: &SkinDrawState) -> u32 {
-    if state.result_failed.is_some() {
-        return state.result_bp.unwrap_or(state.judge_counts.bad + state.judge_counts.poor);
+    if state.result_failed.is_some()
+        && let Some(bp) = state.result_bp
+    {
+        return bp;
     }
-    state.judge_counts.bad + state.judge_counts.poor
+    state.judge_counts.bad.saturating_add(state.judge_counts.poor)
 }
 
 pub(super) fn current_cb(state: &SkinDrawState) -> u32 {
-    if state.result_failed.is_some() {
-        return state.result_cb.unwrap_or(state.judge_counts.bad + state.judge_counts.poor);
+    if state.result_failed.is_some()
+        && let Some(cb) = state.result_cb
+    {
+        return cb;
     }
-    state.judge_counts.bad + state.judge_counts.poor
+    state.judge_counts.bad.saturating_add(state.judge_counts.poor)
 }
 
 pub(super) fn result_mybest_bp(state: &SkinDrawState) -> Option<u32> {

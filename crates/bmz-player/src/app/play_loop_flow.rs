@@ -1,5 +1,64 @@
 use super::*;
+use crate::audio::RunningPlaySession;
+use crate::screens::play_finish::{FinishResultMode, FinishSessionResultOnceRequest};
 use bmz_gameplay::session::PlayEndRequest;
+
+// Split the cache from the fields borrowed by the request. The background
+// worker publishes its result later, while a terminal save uses the cache now.
+fn play_result_request<'a>(
+    running: &'a mut RunningPlaySession,
+    paths: &'a crate::paths::ProfilePaths,
+    profile: &'a ProfileConfig,
+    in_course: bool,
+    play_duration_ms: u64,
+) -> (FinishSessionResultOnceRequest<'a>, &'a mut Option<FinishedPlaySession>) {
+    let request = FinishSessionResultOnceRequest {
+        ir_privacy: Some(&running.ir_privacy),
+        profile_paths: paths,
+        replay_config: &profile.replay,
+        ir_config: &profile.ir,
+        session: &running.gameplay,
+        played_at: now_unix_seconds(),
+        applied_arrange: &running.applied_arrange,
+        source_ln_profile: running.source_ln_profile,
+        chart_length_ms: Some(running.chart_length_ms),
+        play_duration_ms: Some(play_duration_ms),
+        effective_target: running.effective_target.as_ref(),
+        target: running.target_option,
+        score_key: running.score_key,
+        practice_mode: running.practice_mode || running.score_save_disabled,
+        finish_mode: if in_course {
+            FinishResultMode::CourseStage
+        } else {
+            FinishResultMode::Normal
+        },
+    };
+    (request, &mut running.finished)
+}
+
+pub(super) fn finish_terminal_play(
+    boot: &mut BootstrappedApp,
+    running: &mut RunningPlaySession,
+    in_course: bool,
+    play_duration_ms: u64,
+) -> Result<FinishedPlaySession> {
+    let (request, cached) = play_result_request(
+        running,
+        &boot.profile_paths,
+        &boot.profile_config,
+        in_course,
+        play_duration_ms,
+    );
+    let mut finished = crate::screens::play_finish::finish_session_result_once(
+        cached,
+        &mut boot.score_db,
+        &mut boot.network_db,
+        request,
+    )?;
+    finished.summary.skin_attempt = running.skin_attempt;
+    finished.summary.graph = Arc::new(running.result_graph.snapshot_for_source(&running.gameplay));
+    Ok(finished)
+}
 
 /// プレイ中の E1〜E3 の押下状態を更新した結果。
 #[derive(Debug, Clone, Copy)]
@@ -149,12 +208,6 @@ impl WinitApp {
                     self.update_play_ending_snapshot();
                     return;
                 }
-                let finish_mode = if self.play.active_course.is_some() {
-                    crate::screens::play_finish::FinishResultMode::CourseStage
-                } else {
-                    crate::screens::play_finish::FinishResultMode::Normal
-                };
-                let chart_length_ms = active_play.running.chart_length_ms;
                 let play_duration_ms = active_play.running.finish_play_duration_ms();
                 let finish_requested = active_play.running.gameplay.finish_requested();
                 let failed = frame.state == bmz_gameplay::session::PlayState::Failed;
@@ -167,39 +220,13 @@ impl WinitApp {
                 } else if requested_fade || active_play.running.pending_finished.is_some() {
                     None
                 } else {
-                    match crate::screens::play_finish::finish_session_result_once(
-                        &mut active_play.running.finished,
-                        &mut self.boot.score_db,
-                        &mut self.boot.network_db,
-                        crate::screens::play_finish::FinishSessionResultOnceRequest {
-                            ir_privacy: Some(&active_play.running.ir_privacy),
-                            profile_paths: &self.boot.profile_paths,
-                            replay_config: &self.boot.profile_config.replay,
-                            ir_config: &self.boot.profile_config.ir,
-                            session: &active_play.running.gameplay,
-                            played_at: now_unix_seconds(),
-                            applied_arrange: &active_play.running.applied_arrange,
-                            source_ln_profile: active_play.running.source_ln_profile,
-                            chart_length_ms: Some(chart_length_ms),
-                            play_duration_ms: Some(play_duration_ms),
-                            effective_target: active_play.running.effective_target.as_ref(),
-                            target: active_play.running.target_option,
-                            score_key: active_play.running.score_key,
-                            practice_mode: active_play.running.practice_mode
-                                || active_play.running.score_save_disabled,
-                            finish_mode,
-                        },
+                    match finish_terminal_play(
+                        &mut self.boot,
+                        &mut active_play.running,
+                        self.play.active_course.is_some(),
+                        play_duration_ms,
                     ) {
-                        Ok(mut finished) => {
-                            finished.summary.skin_attempt = active_play.running.skin_attempt;
-                            finished.summary.graph = Arc::new(
-                                active_play
-                                    .running
-                                    .result_graph
-                                    .snapshot_for_source(&active_play.running.gameplay),
-                            );
-                            Some(finished)
-                        }
+                        Ok(finished) => Some(finished),
                         Err(error) => {
                             tracing::error!(%error, "failed to finish play session at play end");
                             None
@@ -275,52 +302,37 @@ impl WinitApp {
         if self.select.autoplay_folder.is_some() {
             return;
         }
-        let finish_mode = if self.play.active_course.is_some() {
-            crate::screens::play_finish::FinishResultMode::CourseStage
-        } else {
-            crate::screens::play_finish::FinishResultMode::Normal
-        };
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };
-        if active_play.running.finished.is_some()
-            || active_play.running.pending_finished.is_some()
-            || active_play.running.finish_error.is_some()
+        let running = &mut active_play.running;
+        if running.finished.is_some()
+            || running.pending_finished.is_some()
+            || running.finish_error.is_some()
         {
             return;
         }
-        let chart_length_ms = active_play.running.chart_length_ms;
-        let Some(result) = &active_play.running.gameplay.result else { return };
-        // 保存値は判定確定時刻を使うが、RunningPlaySession の terminal duration は
-        // 従来どおり実際に Finished/Failed へ入った時点まで凍結しない。
-        let play_duration_ms = active_play.running.play_duration_ms.unwrap_or_else(|| {
-            (active_play.running.audio.clock().elapsed_since(TimeUs(0)).0.max(0) / 1_000) as u64
+        let Some(settled_at) = running.gameplay.result.as_ref().map(|result| result.settled_at)
+        else {
+            return;
+        };
+        // 判定確定後の先行保存では、Finished/Failed 時点のプレイ時間をまだ凍結しない。
+        let play_duration_ms = running.play_duration_ms.unwrap_or_else(|| {
+            (running.audio.clock().elapsed_since(TimeUs(0)).0.max(0) / 1_000) as u64
         });
-        match crate::screens::play_finish::spawn_settled_session_result(
-            crate::screens::play_finish::FinishSessionResultOnceRequest {
-                ir_privacy: Some(&active_play.running.ir_privacy),
-                profile_paths: &self.boot.profile_paths,
-                replay_config: &self.boot.profile_config.replay,
-                ir_config: &self.boot.profile_config.ir,
-                session: &active_play.running.gameplay,
-                played_at: now_unix_seconds(),
-                applied_arrange: &active_play.running.applied_arrange,
-                source_ln_profile: active_play.running.source_ln_profile,
-                chart_length_ms: Some(chart_length_ms),
-                play_duration_ms: Some(play_duration_ms),
-                effective_target: active_play.running.effective_target.as_ref(),
-                target: active_play.running.target_option,
-                score_key: active_play.running.score_key,
-                practice_mode: active_play.running.practice_mode
-                    || active_play.running.score_save_disabled,
-                finish_mode,
-            },
-            result.settled_at,
-            active_play.running.result_graph.clone(),
-        ) {
-            Ok(pending) => active_play.running.pending_finished = Some(pending),
+        let graph = running.result_graph.clone();
+        let (request, _) = play_result_request(
+            running,
+            &self.boot.profile_paths,
+            &self.boot.profile_config,
+            self.play.active_course.is_some(),
+            play_duration_ms,
+        );
+        match crate::screens::play_finish::spawn_settled_session_result(request, settled_at, graph)
+        {
+            Ok(pending) => running.pending_finished = Some(pending),
             Err(error) => {
-                active_play.running.finish_error = Some(error.to_string());
+                running.finish_error = Some(error.to_string());
                 tracing::error!(%error, "failed to start settled play result save");
             }
         }

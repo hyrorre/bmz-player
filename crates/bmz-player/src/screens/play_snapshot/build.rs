@@ -160,8 +160,7 @@ pub fn build_render_snapshot_with_target_and_bga_frames_cached(
     bga_frames: &BgaFrameCatalog,
     cache: &PlayRenderSnapshotCache,
 ) -> RenderSnapshot {
-    let refreshed = (cache.conditional_revision != session.chart.metadata.conditional_revision)
-        .then(|| PlayRenderSnapshotCache::from_chart(&session.chart));
+    let refreshed = cache.refreshed_for_branch(&session.chart);
     let cache = refreshed.as_ref().unwrap_or(cache);
     let mut snapshot = build_render_state_with_target_and_bga_frames_cached(
         session,
@@ -193,8 +192,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
     bga_frames: &BgaFrameCatalog,
     cache: &PlayRenderSnapshotCache,
 ) -> RenderSnapshot {
-    let refreshed = (cache.conditional_revision != session.chart.metadata.conditional_revision)
-        .then(|| PlayRenderSnapshotCache::from_chart(&session.chart));
+    let refreshed = cache.refreshed_for_branch(&session.chart);
     let cache = refreshed.as_ref().unwrap_or(cache);
     // Practice overrides the live window but SongData retains the loaded chart.
     let judge_rank = if session.practice_source_hidden_notes.is_some() {

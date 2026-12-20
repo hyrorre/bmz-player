@@ -329,90 +329,6 @@ pub struct DebugInfo {
     pub maximum_frame_latency: Option<u32>,
 }
 
-/// `EguiLayer::run` の 1 フレーム入力。
-pub struct EguiRunContext<'a, 'practice> {
-    pub downloads: &'a crate::song_download::ChartDownloadManager,
-    pub download_preview: &'a crate::song_download::BulkDownloadPreview,
-    pub download_scope: Option<crate::song_download::BulkDownloadScope>,
-    pub info: &'a DebugInfo,
-    pub log_buffer: &'a LogBuffer,
-    pub app_config: &'a mut AppConfig,
-    pub profile_config: &'a mut ProfileConfig,
-    pub random_trainer: &'a mut RandomTrainerState,
-    pub skin_meta: &'a SkinConfigMeta,
-    pub skin_catalog: &'a SkinCatalog,
-    pub course_result: Option<&'a CourseResultSummary>,
-    pub play_result: Option<&'a FinishedPlaySession>,
-    pub result_started_at: std::time::Instant,
-    pub course_stage_result: bool,
-    pub course_preview: Option<&'a SelectCourseRow>,
-    pub(crate) chart_tool_target: Option<super::chart_tools::VideoExportTarget<'a>>,
-    pub(crate) chart_tool_profile: &'a dyn Fn(&ProfileConfig) -> ProfileConfig,
-    pub(crate) video_export: &'a mut super::chart_tools::VideoExportPanel,
-    pub course_editor: &'a CourseEditorData,
-    pub select_course_builder: Option<SelectCourseBuilderData<'a>>,
-    pub practice: Option<&'a mut PracticePanelContext<'practice>>,
-    pub result_ir: Option<&'a mut crate::screens::result_ir::ResultIrState>,
-    pub profile_root: &'a Path,
-    pub app_paths: &'a AppPaths,
-    /// 取得済み難易度表のメタデータ。設定済み URL の表示名解決に使う。
-    pub difficulty_tables: &'a [DifficultyTableRecord],
-    pub song_scan_status: Option<&'a str>,
-    pub table_fetch_status: Option<&'a str>,
-    pub update_dialog: Option<UpdateDialog<'a>>,
-    pub delete_score_dialog: Option<&'a mut DeleteScoreDialogState>,
-    pub obs_connection_status: &'a crate::obs::ObsConnectionStatus,
-    /// 現在の backend が認識しているゲームパッド一覧。未初期化時は空。
-    pub connected_gamepads: &'a [crate::input::gamepad::ConnectedGamepad],
-    pub active_keyboard_backend: &'static str,
-    pub active_gamepad_backend: Option<&'static str>,
-    pub audio_stream_info: Option<&'a bmz_audio::backend::cpal::CpalStreamInfo>,
-    pub audio_open_error: Option<&'a str>,
-}
-
-/// `EguiLayer::run` の 1 フレーム出力。
-pub struct EguiOutput {
-    pub download_commands: Vec<DownloadUiCommand>,
-    pub profile_action: Option<ProfileManagerAction>,
-    /// renderer へ渡す描画データ。
-    pub frame: EguiFrame,
-    /// OBS WebSocket の有効/無効変更を実行中のコントローラへ即時反映する要求。
-    pub obs_enabled_changed: bool,
-    /// 本体設定 (`AppConfig`) の保存が要求されたか。
-    pub save_app_config: bool,
-    /// プロファイル設定 (`ProfileConfig`) の保存が要求されたか。
-    pub save_profile_config: bool,
-    /// eguiキー設定から要求された割り当て変更。
-    pub key_config_action: Option<EguiKeyConfigAction>,
-    /// profile.toml からスキン設定を再読込して未保存変更を戻す要求。
-    pub reset_skin_config: bool,
-    /// スキン設定値のうち、再読込や即時反映が必要な対象。
-    pub skin_reload_request: SkinReloadRequest,
-    /// 有効な曲ルートをライブラリ DB へ再スキャンする要求。変更のない譜面は解析しない。
-    pub trigger_song_rescan: bool,
-    /// 変更のない譜面も含めて、有効な曲ルートの全譜面を解析し直す要求。
-    pub trigger_full_song_rescan: bool,
-    /// 曲フォルダのスキャン要求。
-    pub song_scan_requests: Vec<SongScanRequest>,
-    pub merged_songs_changed: bool,
-    pub table_sources_changed: bool,
-    /// 難易度表の取得要求。空なら取得しない。
-    pub table_fetch_urls: Vec<String>,
-    pub score_import_request: Option<ScoreImportRequest>,
-    pub replay_import_request: Option<ImportBeatorajaReplaysRequest>,
-    pub cancel_replay_import: bool,
-    /// 現在の設定で音声出力(cpal ストリーム)を開き直す要求。
-    pub apply_audio_output: bool,
-    pub check_for_update: bool,
-    pub update_dialog_action: Option<UpdateDialogAction>,
-    pub request_open_delete_score_dialog: bool,
-    pub delete_score_dialog_action: Option<DeleteScoreDialogAction>,
-    pub practice_start: bool,
-    pub practice_leave: bool,
-    pub course_editor_action: Option<CourseEditorAction>,
-    pub select_course_builder_action: Option<SelectCourseBuilderAction>,
-}
-
 pub enum DownloadUiCommand {
     Cancel(u64),
     Retry(u64),
@@ -603,23 +519,7 @@ pub struct EguiLayer {
     pub(super) license_notice_text: Option<String>,
     pub(super) update_dialog_active: bool,
     pub(super) delete_score_dialog_active: bool,
-    /// 本体設定パネル: 曲フォルダ追加用の入力欄。
-    pub(super) settings_new_root_path: String,
-    /// 本体設定パネル: 曲フォルダ追加の直近エラー。
-    pub(super) settings_add_root_error: String,
-    pub(super) settings_new_table_url: String,
-    pub(super) settings_add_table_error: String,
-    pub(super) score_import_path: String,
-    pub(super) score_import_kind: ScoreImportKind,
-    pub(super) score_import_device_type: InputDeviceKind,
-    pub(super) score_import_status: String,
-    pub(super) score_import_error: String,
-    pub(super) replay_import_path: String,
-    pub(super) replay_import_device_type: InputDeviceKind,
-    pub(super) replay_import_overwrite: bool,
-    pub(super) replay_import_status: String,
-    pub(super) replay_import_error: String,
-    pub(super) replay_import_progress: Option<ReplayImportProgress>,
+    pub(super) library_settings: LibrarySettingsState,
     /// 本体設定パネル: 出力デバイス選択用の列挙キャッシュ。
     pub(super) audio_device_picker: AudioDevicePickerState,
     /// 本体設定パネル: OBS scene list 取得状態。

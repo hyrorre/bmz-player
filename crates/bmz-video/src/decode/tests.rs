@@ -383,6 +383,46 @@ fn export_yuv420_uses_the_same_frame_times_after_restart() {
 }
 
 #[test]
+fn channel_catch_up_publishes_the_same_final_picture_as_full_decode() {
+    bmz_ffmpeg::ensure_init().unwrap();
+    let decode = |target_us| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/export-restart.m1v");
+        let (sender, receiver) = sync_channel(2);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            decode_video_restartable(
+                &path,
+                sender,
+                worker_stop,
+                Arc::new(ChannelDecodeState::default()),
+                Arc::new(AtomicI64::new(target_us)),
+            )
+        });
+        let mut frames = Vec::new();
+        loop {
+            worker.thread().unpark();
+            let message = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            let Some(frame) = message.frame else { break };
+            frames.push((frame.pts_us, frame.pixels));
+        }
+        stop.store(true, Ordering::Release);
+        worker.thread().unpark();
+        worker.join().unwrap().unwrap();
+        frames
+    };
+
+    // MPEG-1 delays the final picture until the decoder is flushed.
+    let all = decode(0);
+    assert_eq!(all.len(), 16);
+    assert_ne!(all[14].1, all[15].1);
+    let caught_up = decode(1_000_000);
+    assert_eq!(caught_up.len(), 2);
+    assert_eq!(caught_up[0], all[0]);
+    assert_eq!(caught_up[1], all[15]);
+}
+
+#[test]
 fn channel_catch_up_preserves_latest_skipped_frame_for_eof() {
     let mut catch_up = ChannelFrameCatchUp::default();
 

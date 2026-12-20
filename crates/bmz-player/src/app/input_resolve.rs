@@ -19,7 +19,8 @@ use bmz_gameplay::input::backend::{DeviceId, DeviceTimestamp, PhysicalControl};
 
 use super::input_runtime::ControlInputEvent;
 use crate::config::play_input::{
-    control_from_config, gamepad_player_index, resolve_play_bindings_with_markers,
+    control_from_config, gamepad_player_index, numeric_keypad_alias,
+    resolve_play_bindings_with_markers,
 };
 use crate::config::profile_config::{
     BindingConfigEntry, InputActionConfig, LaneConfig, ProfileInputConfig, ScratchDirectionConfig,
@@ -264,10 +265,6 @@ const E_ACTIONS: [InputActionConfig; 4] =
 
 fn shortcut_bit(action: InputActionConfig) -> Option<u32> {
     SHORTCUT_ACTIONS.iter().position(|candidate| *candidate == action).map(|index| 1 << index)
-}
-
-fn e_action_index(action: InputActionConfig) -> Option<usize> {
-    E_ACTIONS.iter().position(|candidate| *candidate == action)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -878,52 +875,24 @@ impl ActionTable {
             }
         }
         if let Some(legacy_start) = input.start_key.as_ref().filter(|key| !key.is_empty()) {
-            table.push_keyboard_default(InputActionConfig::E1, legacy_start, true);
+            table.push_keyboard_default(InputActionConfig::E1, legacy_start);
         }
         if !table.entries.iter().any(|entry| {
             entry.action == InputActionConfig::E1 && entry.device != BindingDevice::Midi
         }) {
-            table.push_keyboard_default(InputActionConfig::E1, "Q", true);
+            table.push_keyboard_default(InputActionConfig::E1, "Q");
         }
         table
     }
 
-    /// 選曲用の既定ショートカット (F8 / F9 / 0 / 5)。
-    ///
-    /// 設定されておらず、そのキーを E1〜E4 が使っていないときだけ追加する。
-    pub(super) fn with_select_defaults(mut self) -> Self {
-        for (action, default) in [
-            (InputActionConfig::SelectFavoriteSong, "F8"),
-            (InputActionConfig::SelectFavoriteChart, "F9"),
-            (InputActionConfig::SelectDifficultyFilter, "0"),
-            (InputActionConfig::SelectReplayPlay, "5"),
-        ] {
-            if self.entries.iter().any(|entry| entry.action == action) {
-                continue;
-            }
-            let default_control = PhysicalControl::KeyboardKey(default.to_string());
-            let used_by_e_action = self.entries.iter().any(|entry| {
-                e_action_index(entry.action).is_some()
-                    && entry.device == BindingDevice::Keyboard
-                    && entry.control == default_control
-            });
-            if !used_by_e_action {
-                self.push_keyboard_default(action, default, false);
-            }
-        }
-        self
-    }
-
-    fn push_keyboard_default(&mut self, action: InputActionConfig, control: &str, unique: bool) {
+    fn push_keyboard_default(&mut self, action: InputActionConfig, control: &str) {
         for alias in keyboard_aliases(BindingDevice::Keyboard, control) {
             let control = PhysicalControl::KeyboardKey(alias);
-            if unique
-                && self.entries.iter().any(|entry| {
-                    entry.action == action
-                        && entry.device == BindingDevice::Keyboard
-                        && entry.control == control
-                })
-            {
+            if self.entries.iter().any(|entry| {
+                entry.action == action
+                    && entry.device == BindingDevice::Keyboard
+                    && entry.control == control
+            }) {
                 continue;
             }
             self.entries.push(ActionEntry { device: BindingDevice::Keyboard, control, action });
@@ -1005,16 +974,7 @@ impl ActionTable {
 fn keyboard_aliases(device: BindingDevice, control: &str) -> Vec<String> {
     let mut controls = vec![control.to_string()];
     if device == BindingDevice::Keyboard {
-        let alias = match control {
-            "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
-                Some(format!("Numpad{control}"))
-            }
-            _ => control
-                .strip_prefix("Numpad")
-                .filter(|digit| digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()))
-                .map(str::to_string),
-        };
-        controls.extend(alias);
+        controls.extend(numeric_keypad_alias(control).map(str::to_string));
     }
     controls
 }
@@ -1134,7 +1094,7 @@ pub(super) struct SceneInputResolver {
 impl SceneInputResolver {
     pub(super) fn from_profile(input: &ProfileInputConfig) -> Self {
         let nine_key = input.select_input_mode == SelectInputModeConfig::Key9;
-        let actions = ActionTable::from_config(input).with_select_defaults();
+        let actions = ActionTable::from_config(input);
         let (primary, double) = if nine_key {
             (LaneTable::from_config(input, KeyMode::K9), LaneTable::default())
         } else {

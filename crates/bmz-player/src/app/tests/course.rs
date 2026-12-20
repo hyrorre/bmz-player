@@ -342,14 +342,17 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     let aggregate = course_result_summary_for_skin(&prepared.course_result);
     assert_eq!(aggregate.target_ex_score, Some(370));
     assert_eq!(aggregate.effective_target_name.as_deref(), Some("COURSE TARGET"));
-    let number_values = result_lua_runtime_number_values_for_summary(&summary);
+    let number_values = result_lua_runtime_number_values_for_summary(&summary, false);
     assert_eq!(summary.last_played_at, None);
     assert_eq!(number_values.get(&243), Some(&i32::MIN));
     let mut saved_course = course.clone();
     saved_course.course_played_at = Some(1_700_000_000);
     let saved_summary = course_result_summary_for_skin(&saved_course);
     assert_eq!(saved_summary.last_played_at, Some(1_700_000_000));
-    assert_eq!(result_lua_runtime_number_values_for_summary(&saved_summary)[&243], 1_700_000_000);
+    assert_eq!(
+        result_lua_runtime_number_values_for_summary(&saved_summary, false)[&243],
+        1_700_000_000
+    );
     assert_eq!(number_values.get(&74), Some(&400));
     assert_eq!(number_values.get(&110), Some(&160));
     assert_eq!(number_values.get(&113), Some(&2));
@@ -410,7 +413,9 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     course.bp = 217;
     let failed = course_result_summary_for_skin(&course);
     assert_eq!((failed.bp, failed.cb), (217, 212));
-    assert_eq!(result_lua_runtime_number_values_for_summary(&failed)[&425], 212);
+    let values = result_lua_runtime_number_values_for_summary(&failed, false);
+    assert_eq!(values[&425], 212);
+    assert_eq!(values[&427], 212);
     course.stage_charts = [("12", "ANOTHER"), ("", ""), ("9", "HYPER")]
         .map(|(play_level, difficulty_name)| crate::screens::course_session::CourseStageChartInfo {
             play_level: play_level.to_string(),

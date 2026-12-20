@@ -188,6 +188,7 @@ pub(super) fn result_skin_signature_for_config(
 
 pub(super) fn result_lua_runtime_number_values_for_summary(
     summary: &ResultSummary,
+    autoplay: bool,
 ) -> BTreeMap<i32, i32> {
     let mut number_values = BTreeMap::new();
     number_values.extend(
@@ -206,26 +207,26 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
             number_values.insert(2320 + index as i32, value(point.measure));
         }
     }
-    // Lua skins choose number sheets while loading; use the same next-rank
-    // calculation as rendering rather than letting ref 154 fall back to zero.
-    let grade_state = bmz_render::skin::SkinDrawState {
+    // Resolve the same judge values and next-rank sheet while loading and drawing.
+    let (judge_counts, fast_slow_counts) = super::scene_state::result_skin_counts(summary);
+    let state = bmz_render::skin::SkinDrawState {
         ex_score: summary.ex_score,
         total_notes: summary.total_notes,
+        result_failed: Some(result_failed_for_skin_ops(summary.clear_type, None)),
+        result_bp: Some(summary.bp),
+        result_cb: Some(summary.cb),
+        autoplay,
+        judge_counts,
+        fast_slow_counts: Some(fast_slow_counts),
         ..Default::default()
     };
-    number_values.insert(
-        154,
-        bmz_render::skin::lua_main_state_number(154, &grade_state)
-            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-    );
+    for id in [76, 154, 177].into_iter().chain(80..=84).chain(110..=114).chain(410..=427) {
+        let number = bmz_render::skin::lua_main_state_number(id, &state);
+        number_values.insert(id, number.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+    }
     number_values.insert(101, value(summary.ex_score));
     number_values.insert(171, value(summary.ex_score));
     number_values.insert(107, summary.gauge_value.floor().clamp(0.0, i32::MAX as f32) as i32);
-    number_values.insert(110, value(summary.judge_counts.pgreat));
-    number_values.insert(111, value(summary.judge_counts.great));
-    number_values.insert(112, value(summary.judge_counts.good));
-    number_values.insert(113, value(summary.judge_counts.bad));
-    number_values.insert(114, value(summary.judge_counts.poor));
     let previous_best_ex_score = summary.previous_best_ex_score.unwrap_or(0);
     number_values.insert(150, value(previous_best_ex_score));
     number_values.insert(170, value(previous_best_ex_score));
@@ -237,58 +238,6 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
         let target_diff = difference(summary.ex_score, target_ex_score);
         number_values.extend([(108, target_diff), (128, target_diff), (153, target_diff)]);
     }
-    number_values.insert(177, value(summary.bp));
-    let counts = summary.fast_slow_counts;
-    number_values.insert(410, value(counts.fast_pgreat));
-    number_values.insert(411, value(counts.slow_pgreat));
-    number_values.insert(412, value(counts.fast_great));
-    number_values.insert(413, value(counts.slow_great));
-    number_values.insert(414, value(counts.fast_good));
-    number_values.insert(415, value(counts.slow_good));
-    number_values.insert(416, value(counts.fast_bad));
-    number_values.insert(417, value(counts.slow_bad));
-    number_values.insert(418, value(counts.fast_poor));
-    number_values.insert(419, value(counts.slow_poor));
-    number_values.insert(420, value(summary.judge_counts.empty_poor));
-    number_values.insert(421, value(counts.fast_empty_poor));
-    number_values.insert(422, value(counts.slow_empty_poor));
-    number_values.insert(
-        423,
-        value(
-            counts
-                .fast_great
-                .saturating_add(counts.fast_good)
-                .saturating_add(counts.fast_bad)
-                .saturating_add(counts.fast_poor)
-                .saturating_add(counts.fast_empty_poor),
-        ),
-    );
-    number_values.insert(
-        424,
-        value(
-            counts
-                .slow_great
-                .saturating_add(counts.slow_good)
-                .saturating_add(counts.slow_bad)
-                .saturating_add(counts.slow_poor)
-                .saturating_add(counts.slow_empty_poor),
-        ),
-    );
-    number_values.insert(425, i32::try_from(summary.cb).unwrap_or(i32::MAX));
-    number_values.insert(
-        426,
-        value(summary.judge_counts.poor.saturating_add(summary.judge_counts.empty_poor)),
-    );
-    number_values.insert(
-        427,
-        value(
-            summary
-                .judge_counts
-                .bad
-                .saturating_add(summary.judge_counts.poor)
-                .saturating_add(summary.judge_counts.empty_poor),
-        ),
-    );
     number_values.insert(370, summary.clear_type as i32);
     number_values.insert(371, summary.previous_best_clear_type.unwrap_or(ClearType::NoPlay) as i32);
     if let Some((average_timing_ms, _)) = summary.graph.timing_distribution.stats() {

@@ -444,6 +444,44 @@ fn conflicting_bindings_are_kept_and_reported_with_priority() {
 }
 
 #[test]
+fn lane_conflicts_follow_the_displayed_legacy_keyboard_slots() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 0);
+    let common = action_target(InputActionConfig::E1, KeyBindingSlot::KeyboardPrimary);
+    apply_play_binding(&mut profile.input, KeyMode::K7, common, "Z").unwrap();
+    let check = |profile: &ProfileConfig, primary, secondary| {
+        for (slot, expected) in [
+            (KeyBindingSlot::KeyboardPrimary, primary),
+            (KeyBindingSlot::KeyboardSecondary, secondary),
+        ] {
+            let target = key_target(LaneConfig::Key1, slot);
+            assert_eq!(format_play_binding(profile, KeyMode::K7, target), expected);
+            let conflict = key_binding_conflict_description(profile, KeyMode::K7, target);
+            if expected == "Z" {
+                assert!(conflict.unwrap().contains("E1"));
+            } else {
+                assert_eq!(conflict, None);
+            }
+        }
+    };
+    check(&profile, "Z", "(none)");
+
+    let bindings = &mut profile.input.play.get_mut("7k").unwrap().bindings;
+    let mut extra = bindings
+        .iter()
+        .find(|entry| entry.device == "keyboard" && entry.lane == Some(LaneConfig::Key1))
+        .unwrap()
+        .clone();
+    extra.control = "F2".into();
+    bindings.push(extra);
+    check(&profile, "Z", "F2");
+
+    // 明示した主キーが先に確定し、スロット未指定の Z は副キーに回る。
+    profile.input.play.get_mut("7k").unwrap().bindings.last_mut().unwrap().keyboard_slot =
+        Some(KeyboardBindingSlotConfig::Primary);
+    check(&profile, "F2", "Z");
+}
+
+#[test]
 fn key_mode_binding_wins_over_common_binding() {
     let mut profile = ProfileConfig::new_default("default", "Default", 0);
     let target = key_target(LaneConfig::Key1, KeyBindingSlot::KeyboardPrimary);

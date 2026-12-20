@@ -1,6 +1,18 @@
 use mlua::{ChunkMode, Error, Function, Lua, Value};
 
+/// `bmz.option` is a plain table. Proxying it would change rawget and iteration.
+/// Mark VMs that can reach it, including through the global environment.
+pub(super) struct RawOptionAccess;
+
 pub(super) fn compile_skin_source(lua: &Lua, source: &str, name: &str) -> mlua::Result<Function> {
+    // Match whole identifiers so common names such as OP_GRAPH do not count as _G.
+    if lua.app_data_ref::<RawOptionAccess>().is_none()
+        && source
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| matches!(word, "bmz" | "_G" | "_ENV" | "package"))
+    {
+        lua.set_app_data(RawOptionAccess);
+    }
     let compile =
         |source: &str| lua.load(source).set_name(name).set_mode(ChunkMode::Text).into_function();
     match compile(source) {
@@ -155,6 +167,17 @@ fn skip_long_bracket(bytes: &[u8], start: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_option_access_matches_whole_lua_identifiers() {
+        for name in ["bmz", "_G", "_ENV", "package"] {
+            let lua = Lua::new();
+            eval_skin_source(&lua, "local OP_GRAPH = 'bmz_select_mode'", "skin").unwrap();
+            assert!(lua.app_data_ref::<RawOptionAccess>().is_none());
+            eval_skin_source(&lua, &format!("return ({name})"), "skin").unwrap();
+            assert!(lua.app_data_ref::<RawOptionAccess>().is_some(), "{name}");
+        }
+    }
 
     #[test]
     fn retries_unknown_escapes_in_short_strings_only() {

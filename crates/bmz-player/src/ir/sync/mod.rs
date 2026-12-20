@@ -176,7 +176,7 @@ pub async fn ensure_fresh_credentials(
     Ok(refreshed)
 }
 
-async fn credentials_for_job(
+pub(crate) async fn credentials_for_account(
     profile_root: &Path,
     provider: &IrProviderConfig,
     account_id: &str,
@@ -187,7 +187,7 @@ async fn credentials_for_job(
     let credentials =
         ensure_fresh_credentials(profile_root, provider_key, &provider.base_url, now).await?;
     if credentials.account_id != account_id {
-        bail!("IR job belongs to account '{account_id}'; sign in to that account to retry");
+        bail!("IR request belongs to account '{account_id}'; sign in to that account to retry");
     }
     Ok(credentials)
 }
@@ -338,12 +338,12 @@ mod tests {
             expires_at: None,
         };
         save_credentials(&root, &credentials).unwrap();
-        let error = credentials_for_job(&root, &provider, "account-a", 100).await.unwrap_err();
+        let error = credentials_for_account(&root, &provider, "account-a", 100).await.unwrap_err();
         assert!(error.to_string().contains("belongs to account 'account-a'"));
         credentials.account_id = "account-a".into();
         credentials.access_token = "token-a".into();
         save_credentials(&root, &credentials).unwrap();
-        let checked = credentials_for_job(&root, &provider, "account-a", 100).await.unwrap();
+        let checked = credentials_for_account(&root, &provider, "account-a", 100).await.unwrap();
         credentials.account_id = "account-b".into();
         save_credentials(&root, &credentials).unwrap();
         assert_eq!(checked.account_id, "account-a");

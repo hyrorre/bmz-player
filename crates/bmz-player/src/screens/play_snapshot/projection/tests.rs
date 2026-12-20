@@ -297,6 +297,112 @@ fn mixed_chart() -> PlayableChart {
 }
 
 #[test]
+fn dummy_flags_match_lane_search_for_all_kinds_and_missing_starts() {
+    let mut chart = mixed_chart();
+    let id = chart.long_notes[0].start_note_id;
+    chart.long_notes[1].start_note_id = id;
+    chart.long_notes.push(chart.long_notes[0].clone());
+    for kind in [
+        NoteKind::LongStart,
+        NoteKind::DummyTap,
+        NoteKind::DummyMine,
+        NoteKind::DummyPotion,
+        NoteKind::DummyLongStart,
+        NoteKind::DummyLongEnd,
+    ] {
+        chart.lane_notes[Lane::Key3.index()][0].kind = kind;
+        let expected: Vec<_> =
+            chart.long_notes.iter().map(|pair| chart.is_dummy_long(pair)).collect();
+        assert_eq!(chart.dummy_long_flags(), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn reverse_scroll_rebuilds_a_shorter_pair_index_even_at_the_same_revision() {
+    let mut chart = mixed_chart();
+    chart.scroll_events.push(ScrollEvent {
+        tick: ChartTick(3_840),
+        time: TimeUs(2_000_000),
+        factor: -1.0,
+    });
+    let last = chart.long_notes.pop().unwrap();
+    let stale = PlayRenderSnapshotCache::from_chart(&chart);
+    chart.long_notes.push(last);
+    let session = session(chart);
+    let now = TimeUs(900_000);
+    let [projection, ..] = PlayfieldProjection::pool(&session, &stale);
+    let mut snapshot = base(&session, now, &stale);
+    projection.project(&mut snapshot, now, &mut Default::default());
+    assert_eq!(snapshot.visible_long_notes.len(), 3);
+}
+
+#[test]
+fn dummy_long_bodies_follow_pair_indices_and_refresh_when_a_branch_changes() {
+    let now = TimeUs(900_000);
+    let body = |snapshot: &RenderSnapshot, lane| {
+        snapshot.visible_long_notes.iter().find(|note| note.lane == lane).unwrap().body_state
+    };
+    for reverse_scroll in [false, true] {
+        let mut chart = mixed_chart();
+        // Key3 starts after Key5 but comes first in chart order. They share an ID.
+        let id = chart.long_notes[2].start_note_id;
+        let pair = &mut chart.long_notes[0];
+        pair.start_note_id = id;
+        pair.mode = Some(LongNoteMode::Hcn);
+        pair.start_tick = ChartTick(1_344);
+        pair.start_time = TimeUs(700_000);
+        let head = &mut chart.lane_notes[Lane::Key3.index()][0];
+        head.id = id;
+        head.tick = pair.start_tick;
+        head.time = pair.start_time;
+        if reverse_scroll {
+            chart.scroll_events.push(ScrollEvent {
+                tick: ChartTick(3_840),
+                time: TimeUs(2_000_000),
+                factor: -1.0,
+            });
+        }
+        let mut session = session(chart);
+        for lane in [Lane::Key3, Lane::Key5] {
+            session.lane_hcn_timer[lane.index()] = Some(HcnLaneTimer {
+                source: bmz_gameplay::session::HoldTimerSource::Hcn(id),
+                inclease: true,
+                since: TimeUs(700_000),
+                passing_count_us: 0,
+            });
+        }
+        let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+        let [mut projection, ..] = PlayfieldProjection::pool(&session, &cache);
+        let mut snapshot = base(&session, now, &cache);
+        projection.project(&mut snapshot, now, &mut Default::default());
+        assert_eq!(body(&snapshot, Lane::Key5), LongBodyState::HcnActive);
+        // A later dummy sharing the same ID on Key5 must only suppress that lane.
+        let chart = Arc::make_mut(&mut session.chart);
+        let lane = &mut chart.lane_notes[Lane::Key5.index()];
+        lane.insert(1, NoteEvent { kind: NoteKind::DummyLongStart, ..lane[0].clone() });
+        chart.metadata.conditional_revision += 1;
+        let direct = build_render_snapshot_with_target_and_bga_frames_cached(
+            &session,
+            now,
+            &[],
+            None,
+            None,
+            None,
+            &BgaFrameCatalog::new(),
+            &cache,
+        );
+        assert_eq!(body(&direct, Lane::Key3), LongBodyState::HcnActive);
+        assert_eq!(body(&direct, Lane::Key5), LongBodyState::Inactive);
+        Arc::get_mut(&mut projection).unwrap().update(&session, now);
+        projection.project(&mut snapshot, now, &mut Default::default());
+        assert_eq!(snapshot.visible_long_notes, direct.visible_long_notes);
+        let [fresh, ..] = PlayfieldProjection::pool(&session, &cache);
+        fresh.project(&mut snapshot, now, &mut Default::default());
+        assert_eq!(snapshot.visible_long_notes, direct.visible_long_notes);
+    }
+}
+
+#[test]
 fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
     use crate::config::profile_config::AssistOptionConfig;
     use crate::select_options::DoubleOption;

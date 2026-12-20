@@ -1,34 +1,15 @@
 use super::*;
 
-pub(super) struct LibrarySettingsActions<'a> {
-    pub(super) save_clicked: &'a mut bool,
-    pub(super) rescan_clicked: &'a mut bool,
-    pub(super) full_rescan_clicked: &'a mut bool,
-    pub(super) song_scan_requests: &'a mut Vec<SongScanRequest>,
-    pub(super) table_fetch_urls: &'a mut Vec<String>,
-    pub(super) score_import_request: &'a mut Option<ScoreImportRequest>,
-    pub(super) replay_import_request: &'a mut Option<ImportBeatorajaReplaysRequest>,
-    pub(super) cancel_replay_import: &'a mut bool,
-}
-
 pub(super) fn build_library_settings_sections(
     ui: &mut egui::Ui,
     config: &mut AppConfig,
-    difficulty_tables: &[DifficultyTableRecord],
+    library: &EguiLibraryInput<'_>,
     text: Localizer,
-    state: &mut SettingsPanelState<'_>,
-    actions: LibrarySettingsActions<'_>,
-) {
-    let LibrarySettingsActions {
-        save_clicked,
-        rescan_clicked,
-        full_rescan_clicked,
-        song_scan_requests,
-        table_fetch_urls,
-        score_import_request,
-        replay_import_request,
-        cancel_replay_import,
-    } = actions;
+    state: &mut LibrarySettingsState,
+    data_dir: &Path,
+    actions: &mut EguiLibraryActions,
+) -> bool {
+    let mut save_clicked = false;
     SettingsSection::new(SettingsPage::Library, tr!(text, "settings-song-folders"))
         .scope(tr!(text, "settings-scope-app"))
         .id_salt("settings_song_folders")
@@ -66,7 +47,7 @@ pub(super) fn build_library_settings_sections(
                                             )
                                             .clicked()
                                         {
-                                            song_scan_requests.push(SongScanRequest {
+                                            actions.song_scans.push(SongScanRequest {
                                                 roots: vec![root.clone()],
                                                 force: false,
                                                 label: "egui song reload".to_string(),
@@ -138,7 +119,7 @@ pub(super) fn build_library_settings_sections(
             ui.horizontal(|ui| {
                 ui.label(tr!(text, "common-path"));
                 ui.add(
-                    egui::TextEdit::singleline(state.new_root_path)
+                    egui::TextEdit::singleline(&mut state.new_root_path)
                         .desired_width(240.0)
                         .hint_text("/path/to/bms"),
                 );
@@ -147,17 +128,17 @@ pub(super) fn build_library_settings_sections(
                 if ui.button(tr!(text, "common-choose-folder")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
-                    *state.new_root_path = folder.to_string_lossy().into_owned();
+                    state.new_root_path = folder.to_string_lossy().into_owned();
                     state.add_root_error.clear();
                 }
                 if ui.button(tr!(text, "common-add")).clicked() {
                     let path = state.new_root_path.trim().to_string();
                     if path.is_empty() {
-                        *state.add_root_error = tr!(text, "settings-song-path-required");
+                        state.add_root_error = tr!(text, "settings-song-path-required");
                     } else {
                         match add_song_root_entry(&mut config.songs.roots, &path, true, true) {
                             Ok(()) => {
-                                song_scan_requests.push(SongScanRequest {
+                                actions.song_scans.push(SongScanRequest {
                                     roots: vec![PathEntry {
                                         path,
                                         enabled: true,
@@ -167,11 +148,11 @@ pub(super) fn build_library_settings_sections(
                                     force: false,
                                     label: "egui song load".to_string(),
                                 });
-                                *save_clicked = true;
+                                save_clicked = true;
                                 state.new_root_path.clear();
                                 state.add_root_error.clear();
                             }
-                            Err(error) => *state.add_root_error = error.to_string(),
+                            Err(error) => state.add_root_error = error.to_string(),
                         }
                     }
                 }
@@ -181,13 +162,13 @@ pub(super) fn build_library_settings_sections(
             }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(tr!(text, "settings-library-rescan")).clicked() {
-                    *rescan_clicked = true;
+                    actions.request_rescan(SongRescan::Changed);
                 }
                 if ui.button(tr!(text, "settings-library-reparse-all")).clicked() {
-                    *full_rescan_clicked = true;
+                    actions.request_rescan(SongRescan::All);
                 }
             });
-            if let Some(status) = state.song_scan_status {
+            if let Some(status) = library.song_scan_status {
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(status);
@@ -246,7 +227,7 @@ pub(super) fn build_library_settings_sections(
                 &mut config.tables.auto_fetch_on_startup,
                 tr!(text, "settings-tables-fetch-on-startup"),
             );
-            if let Some(status) = state.table_fetch_status {
+            if let Some(status) = library.table_fetch_status {
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(status);
@@ -257,7 +238,7 @@ pub(super) fn build_library_settings_sections(
             for (index, source) in config.tables.sources.iter_mut().enumerate() {
                 ui.push_id(("table_source", index), |ui| {
                     let source_label =
-                        difficulty_table_source_label(&source.url, difficulty_tables);
+                        difficulty_table_source_label(&source.url, library.difficulty_tables);
                     let label_width = (ui.available_width()
                         - SETTINGS_TABLE_LIST_BUTTONS_WIDTH
                         - SETTINGS_TABLE_ENABLED_WIDTH
@@ -289,7 +270,7 @@ pub(super) fn build_library_settings_sections(
                                             table_action = Some(SettingsListAction::Remove(index));
                                         }
                                         if ui.button(tr!(text, "common-fetch")).clicked() {
-                                            table_fetch_urls.push(source.url.clone());
+                                            actions.table_fetch_urls.push(source.url.clone());
                                         }
                                         if ui
                                             .add_enabled(
@@ -356,12 +337,12 @@ pub(super) fn build_library_settings_sections(
                 )
                 .clicked()
             {
-                table_fetch_urls.extend(enabled_table_urls);
+                actions.table_fetch_urls.extend(enabled_table_urls);
             }
             ui.horizontal(|ui| {
                 ui.label("URL");
                 ui.add(
-                    egui::TextEdit::singleline(state.new_table_url)
+                    egui::TextEdit::singleline(&mut state.new_table_url)
                         .desired_width(300.0)
                         .hint_text("https://.../header.json"),
                 );
@@ -370,12 +351,12 @@ pub(super) fn build_library_settings_sections(
                 let url = state.new_table_url.trim().to_string();
                 match add_difficulty_table_source(&mut config.tables.sources, &url, text) {
                     Ok(()) => {
-                        table_fetch_urls.push(url);
-                        *save_clicked = true;
+                        actions.table_fetch_urls.push(url);
+                        save_clicked = true;
                         state.new_table_url.clear();
                         state.add_table_error.clear();
                     }
-                    Err(error) => *state.add_table_error = error,
+                    Err(error) => state.add_table_error = error,
                 }
             }
             if !state.add_table_error.is_empty() {
@@ -433,31 +414,21 @@ pub(super) fn build_library_settings_sections(
                 "sha256" => "{sha256}"
             ));
             ui.separator();
-            build_download_save_dir_setting(ui, &mut config.downloads, state.data_dir, text);
+            build_download_save_dir_setting(ui, &mut config.downloads, data_dir, text);
         });
 
-    build_score_import_section(
-        ui,
-        state.score_import_path,
-        state.score_import_kind,
-        state.score_import_device_type,
-        state.score_import_status,
-        state.score_import_error,
-        score_import_request,
-        text,
-    );
+    // スキャンと表取得はパスをまたいで蓄積する。インポート要求は最後のパスで置き換える。
+    let mut imports = EguiImportActions::default();
+    build_score_import_section(ui, &mut state.score, &mut imports.score, text);
     build_replay_import_section(
         ui,
-        state.replay_import_path,
-        state.replay_import_device_type,
-        state.replay_import_overwrite,
-        state.replay_import_status,
-        state.replay_import_error,
-        state.replay_import_progress,
-        replay_import_request,
-        cancel_replay_import,
+        &mut state.replay,
+        &mut imports.replay,
+        &mut imports.cancel_replay,
         text,
     );
+    actions.imports = imports;
+    save_clicked
 }
 
 fn build_download_save_dir_setting(

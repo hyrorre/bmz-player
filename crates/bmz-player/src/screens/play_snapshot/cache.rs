@@ -28,7 +28,7 @@ pub struct PlaySkinChartFacts {
 #[derive(Debug, Clone)]
 pub struct PlayRenderSnapshotCache {
     pub(crate) skin_chart: Arc<PlaySkinChartFacts>,
-    pub(super) conditional_revision: usize,
+    conditional_revision: usize,
     pub(super) judge_graph_density: Arc<[u8]>,
     pub(super) bpm_graph_segments: Arc<[bmz_render::chart_graph::BpmGraphSegment]>,
     /// All notes unjudged; the gameplay thread publishes later judge states.
@@ -44,6 +44,8 @@ pub struct PlayRenderSnapshotCache {
     pub(super) speed_segments: Arc<[(f64, f64)]>,
     /// 始点 tick 順。判定の保持状態を参照するために元のペア番号を記録する。
     pub(super) long_note_index: Arc<[LongNoteIndexEntry]>,
+    /// 元のペア番号順。逆スクロールでは始点順の索引を使わない。
+    pub(super) dummy_longs: Arc<[bool]>,
     pub(super) bga_events: BgaEventCache,
 }
 
@@ -73,6 +75,14 @@ impl PlayRenderSnapshotCache {
         let end = events.partition_point(|event| event.time <= time);
         events[..end].last()
     }
+
+    pub(super) fn refreshed_for_branch(&self, chart: &PlayableChart) -> Option<Self> {
+        (self.conditional_revision != chart.metadata.conditional_revision
+            || self.dummy_longs.len() != chart.long_notes.len())
+        .then(|| Self::from_chart(chart))
+    }
+
+    /// Cache a single transformed chart. Build a new cache for a different chart or layout.
     pub fn from_chart(chart: &PlayableChart) -> Self {
         Self::for_rule(
             chart,
@@ -163,6 +173,7 @@ impl PlayRenderSnapshotCache {
             missed_notes,
             speed_segments,
             long_note_index: long_note_index.into(),
+            dummy_longs: chart.dummy_long_flags().into(),
             bga_events,
         }
     }

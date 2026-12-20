@@ -94,10 +94,7 @@ pub(in crate::ui) fn build_scene_skin_defs(
                         .collect();
                     let combo_width = combo_width_for_labels(ui, item_labels.iter().copied());
                     show_culled_skin_row(ui, (index, prop.name.as_str()), row_height, |ui| {
-                        let mut selected = options
-                            .get(&prop.name)
-                            .cloned()
-                            .unwrap_or_else(|| property_default(prop));
+                        let mut selected = property_selection_name(prop, options);
                         let before = selected.clone();
                         let label = defs.property_label(&prop.name, locale);
                         ui.add(egui::Label::new(label).truncate()).on_hover_text(label);

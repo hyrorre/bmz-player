@@ -22,6 +22,7 @@ mod inheritance;
 mod normalize;
 
 pub use defaults::*;
+pub(crate) use device::numeric_keypad_alias;
 pub use device::{control_from_config, gamepad_player_index, is_gamepad_device};
 pub use inheritance::*;
 pub use normalize::*;

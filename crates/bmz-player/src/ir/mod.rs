@@ -21,4 +21,6 @@ pub mod rian_ir;
 pub mod secret_store;
 pub mod sync;
 pub mod table;
+#[cfg(test)]
+pub(crate) mod test_http;
 pub mod types;

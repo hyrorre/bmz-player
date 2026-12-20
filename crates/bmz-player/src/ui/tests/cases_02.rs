@@ -476,6 +476,20 @@ fn property_selection_neighbors_follow_item_order_and_stop_at_ends() {
 }
 
 #[test]
+fn property_selection_prefers_a_numeric_item_name_to_a_matching_op() {
+    let prop: SkinPropertyDef = serde_json::from_str(
+        r#"{"name":"Wait","def":"932","item":[
+            {"name":"Other","op":2},{"name":"1","op":931},{"name":"2","op":932}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(previous_property_selection(&prop, "2"), Some("1"));
+    assert_eq!(next_property_selection(&prop, "2"), None);
+    assert_eq!(previous_property_selection(&prop, "932"), Some("1"));
+    assert_eq!(property_default(&prop), "Other");
+}
+
+#[test]
 fn property_selection_neighbors_accept_legacy_numeric_selection() {
     let prop = SkinPropertyDef {
         category: String::new(),

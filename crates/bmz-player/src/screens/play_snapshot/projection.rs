@@ -94,6 +94,8 @@ pub(crate) struct PlayfieldProjection {
 
 impl PlayfieldProjection {
     pub(crate) fn pool(session: &GameSession, cache: &PlayRenderSnapshotCache) -> [Arc<Self>; 3] {
+        let refreshed = cache.refreshed_for_branch(&session.chart);
+        let cache = refreshed.as_ref().unwrap_or(cache);
         let timing_map = Arc::clone(&session.timing_map);
         let capacity = session.chart.lane_notes.iter().map(Vec::len).sum();
         std::array::from_fn(|_| {

@@ -199,46 +199,47 @@ pub(crate) fn decode_video_channel_pass(
     let codec = selected.codec_params.id();
     let mut warned_about_skipped_packet = false;
 
-    for (stream, packet) in ictx.packets() {
-        if stop_decode.load(Ordering::Acquire) {
-            return Ok(ChannelDecodePassEnd::Stop);
-        }
-        if channel.generation() != generation {
-            return Ok(ChannelDecodePassEnd::Restart);
-        }
-        if stream.index() != selected.index {
-            continue;
+    let mut packets = ictx.packets();
+    let mut draining = false;
+    'decode: while !draining {
+        if let Some((stream, packet)) = packets.next() {
+            if stop_decode.load(Ordering::Acquire) {
+                return Ok(ChannelDecodePassEnd::Stop);
+            }
+            if channel.generation() != generation {
+                return Ok(ChannelDecodePassEnd::Restart);
+            }
+            if stream.index() != selected.index {
+                continue;
+            }
+
+            if let Err(error) = decoder.send_packet(&packet) {
+                if !is_skippable_video_packet_error(codec, error) {
+                    return Err(error.into());
+                }
+                if !warned_about_skipped_packet {
+                    tracing::warn!(
+                        path = %path.display(),
+                        packet_dts = ?packet.dts(),
+                        %error,
+                        "skipping VC-1 video packet after a decoder error"
+                    );
+                    warned_about_skipped_packet = true;
+                }
+                continue;
+            }
+        } else {
+            // Feed EOF once. Delayed pictures use the same timestamp and catch-up
+            // state as packet output, including the last skipped picture.
+            decoder.send_eof()?;
+            draining = true;
         }
 
-        if let Err(error) = decoder.send_packet(&packet) {
-            if !is_skippable_video_packet_error(codec, error) {
-                return Err(error.into());
-            }
-            if !warned_about_skipped_packet {
-                tracing::warn!(
-                    path = %path.display(),
-                    packet_dts = ?packet.dts(),
-                    %error,
-                    "skipping VC-1 video packet after a decoder error"
-                );
-                warned_about_skipped_packet = true;
-            }
-            continue;
-        }
         loop {
             match decoder.receive_frame(decoded) {
                 Ok(()) => {}
                 Err(ffmpeg_next::Error::Other { errno: ffmpeg_next::error::EAGAIN }) => break,
-                Err(ffmpeg_next::Error::Eof) => {
-                    return publish_last_skipped_channel_frame(
-                        &mut catch_up,
-                        scaler,
-                        sender,
-                        generation,
-                        stop_decode,
-                        channel,
-                    );
-                }
+                Err(ffmpeg_next::Error::Eof) => break 'decode,
                 Err(e) => return Err(e.into()),
             }
 
@@ -272,47 +273,6 @@ pub(crate) fn decode_video_channel_pass(
                 ChannelDecodePassEnd::Restart => return Ok(ChannelDecodePassEnd::Restart),
                 ChannelDecodePassEnd::Eof => catch_up.record_published(),
             }
-        }
-    }
-
-    decoder.send_eof()?;
-    loop {
-        match decoder.receive_frame(decoded) {
-            Ok(()) => {}
-            Err(ffmpeg_next::Error::Other { errno: ffmpeg_next::error::EAGAIN })
-            | Err(ffmpeg_next::Error::Eof) => break,
-            Err(e) => return Err(e.into()),
-        }
-
-        if stop_decode.load(Ordering::Acquire) {
-            return Ok(ChannelDecodePassEnd::Stop);
-        }
-        if channel.generation() != generation {
-            return Ok(ChannelDecodePassEnd::Restart);
-        }
-
-        validate_video_dimensions(decoded.width(), decoded.height())?;
-        let pts_us = timestamp_normalizer.frame_pts_us(
-            decoded,
-            selected.time_base_num,
-            selected.time_base_den,
-        );
-        if catch_up.should_skip(pts_us, playback_target_us.load(Ordering::Acquire)) {
-            catch_up.record_skipped((decoded.clone(), pts_us));
-            continue;
-        }
-        let frame = playback_frame(
-            decoded,
-            pts_us,
-            scaler,
-            channel.take_pixels(),
-            channel.canvas_size(),
-            channel.allow_yuv,
-        )?;
-        match send_decoded_frame(sender, frame, generation, stop_decode, channel)? {
-            ChannelDecodePassEnd::Stop => return Ok(ChannelDecodePassEnd::Stop),
-            ChannelDecodePassEnd::Restart => return Ok(ChannelDecodePassEnd::Restart),
-            ChannelDecodePassEnd::Eof => catch_up.record_published(),
         }
     }
 

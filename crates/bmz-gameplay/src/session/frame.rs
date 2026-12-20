@@ -407,6 +407,11 @@ fn advance_scoring(
                     return;
                 }
                 super::conditional::evaluate(session, at);
+                // An empty suffix can complete a combo without another judgement.
+                // Don't replay old effects when restoring a viewer seek prefix.
+                if judgements.is_some() {
+                    update_full_combo_timer_at(session, &[], at);
+                }
             }
             ScoringTarget::Opponent => {
                 let rival = session.opponent.independent.as_mut().unwrap();
@@ -427,6 +432,7 @@ fn advance_scoring(
                     return;
                 }
                 super::conditional::evaluate_opponent(rival, at);
+                update_battle_opponent_full_combo_timer(rival, &[], at);
             }
         }
     }
@@ -775,6 +781,7 @@ fn apply_battle_opponent_viewer_pgreat_prefix(
     if opponent.scored_total_notes != 0
         && opponent.score.past_notes == opponent.scored_total_notes
         && opponent.score.combo == opponent.scored_total_notes
+        && super::conditional::next_evaluation_for(&opponent.chart, &opponent.conditional).is_none()
     {
         opponent.full_combo_started_at = Some(start_time);
     }
@@ -1463,12 +1470,24 @@ fn update_battle_opponent_skin_timers(
         current.definition.max,
         now,
     );
+    update_battle_opponent_full_combo_timer(opponent, display_judgements, now);
+}
+
+fn update_battle_opponent_full_combo_timer(
+    opponent: &mut BattleOpponentSession,
+    display_judgements: &[DisplayJudgementEvent],
+    now: TimeUs,
+) {
     if opponent.full_combo_started_at.is_some()
-        || opponent.scored_total_notes == 0
-        || opponent.score.past_notes < opponent.scored_total_notes
-        || opponent.score.combo < opponent.scored_total_notes
         || opponent.ghost.as_ref().is_some_and(|ghost| !ghost.is_finished())
-        || opponent.judge.has_hln_after(&opponent.chart, now)
+        || !full_combo_ready(
+            &opponent.score,
+            opponent.scored_total_notes,
+            &opponent.chart,
+            &opponent.conditional,
+            &opponent.judge,
+            now,
+        )
     {
         return;
     }
@@ -1480,43 +1499,62 @@ fn update_battle_opponent_skin_timers(
         .or(Some(TimeUs(now.0.max(0))));
 }
 
-pub(super) fn update_full_combo_timer(session: &mut GameSession, judgements: &[JudgementEvent]) {
-    update_opponent_full_combo_timer(session, judgements);
-    if session.full_combo_started_at.is_some()
-        || super::conditional::next_evaluation(session).is_some()
-        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
-        || session.scored_total_notes == 0
-        || session.score.past_notes < session.scored_total_notes
-        || session.score.combo < session.scored_total_notes
-    {
-        return;
-    }
-    session.full_combo_started_at = judgements
-        .iter()
-        .rev()
-        .find(|event| event.affects_score && event.note_id.is_some())
-        .map(|event| event.time)
-        .or_else(|| Some(session.audio_clock.now()));
+fn full_combo_ready(
+    score: &ScoreState,
+    total: u32,
+    chart: &PlayableChart,
+    conditional: &super::conditional::ConditionalRuntime,
+    judge: &JudgeEngine,
+    now: TimeUs,
+) -> bool {
+    // The current DEFAULT may still be replaced by a longer suffix.
+    total != 0
+        && score.past_notes >= total
+        && score.combo >= total
+        && super::conditional::next_evaluation_for(chart, conditional).is_none()
+        && !judge.has_hln_after(chart, now)
 }
 
-fn update_opponent_full_combo_timer(session: &mut GameSession, judgements: &[JudgementEvent]) {
-    let Some(score) = &session.opponent.score else {
-        return;
+pub(super) fn update_full_combo_timer(session: &mut GameSession, judgements: &[JudgementEvent]) {
+    update_full_combo_timer_at(session, judgements, session.audio_clock.now());
+}
+
+fn update_full_combo_timer_at(
+    session: &mut GameSession,
+    judgements: &[JudgementEvent],
+    now: TimeUs,
+) {
+    // Display-only 2P shares the primary chart and branch decisions.
+    let ready = |score: &ScoreState| {
+        full_combo_ready(
+            score,
+            session.scored_total_notes,
+            &session.chart,
+            &session.conditional,
+            &session.judge,
+            now,
+        )
     };
-    if session.opponent.full_combo_started_at.is_some()
-        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
-        || session.scored_total_notes == 0
-        || score.past_notes < session.scored_total_notes
-        || score.combo < session.scored_total_notes
+    if session.opponent.full_combo_started_at.is_none()
+        && session.opponent.score.as_ref().is_some_and(ready)
     {
-        return;
+        session.opponent.full_combo_started_at = judgements
+            .iter()
+            .rev()
+            .find(|event| {
+                session.display_only_lane_mask[event.lane.index()] && event.note_id.is_some()
+            })
+            .map(|event| event.time)
+            .or(Some(now));
     }
-    session.opponent.full_combo_started_at = judgements
-        .iter()
-        .rev()
-        .find(|event| session.display_only_lane_mask[event.lane.index()] && event.note_id.is_some())
-        .map(|event| event.time)
-        .or_else(|| Some(session.audio_clock.now()));
+    if session.full_combo_started_at.is_none() && ready(&session.score) {
+        session.full_combo_started_at = judgements
+            .iter()
+            .rev()
+            .find(|event| event.affects_score && event.note_id.is_some())
+            .map(|event| event.time)
+            .or(Some(now));
+    }
 }
 
 pub fn should_finish(session: &GameSession, audio_now: TimeUs) -> bool {

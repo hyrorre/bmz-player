@@ -167,6 +167,14 @@ export interface LocalBackfillDeleteResult {
   retained_score_ids: string[]
 }
 
+export function parseListPagination(query: Record<string, unknown>) {
+  // 一覧では limit=0 も既定件数を指定する。ランキング用の offset 上限は適用しない。
+  return {
+    limit: clampInteger(Number(query.limit) || 50, 50, 1, 100),
+    offset: clampInteger(query.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+  }
+}
+
 export function parseRankingQuery(query: Record<string, unknown>): RankingQuery {
   const scope = asScope(String(query.scope ?? 'global'))
   const limit = clampInteger(query.limit, 100, 1, 200)

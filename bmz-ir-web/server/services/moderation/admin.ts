@@ -18,6 +18,7 @@ import type { BatchItem } from 'drizzle-orm/batch'
 import { db, schema } from 'hub:db'
 import { banSessionStatements } from '../../utils/auth_tokens'
 import { inChunks } from '../../utils/d1'
+import { clampInteger } from '../ir/common'
 import {
   CHART_MODERATION_STATUSES,
   MAX_CHART_MODERATION_BATCH_SIZE,
@@ -171,8 +172,8 @@ export function parseChartModerationItems(value: unknown): ChartModerationItem[]
 }
 
 export function parsePage(query: Record<string, unknown>, defaultLimit = 50) {
-  const limit = clamp(query.limit, defaultLimit, 1, MAX_ADMIN_PAGE_SIZE)
-  const offset = clamp(query.offset, 0, 0, 100_000)
+  const limit = clampInteger(query.limit, defaultLimit, 1, MAX_ADMIN_PAGE_SIZE)
+  const offset = clampInteger(query.offset, 0, 0, 100_000)
   return { limit, offset }
 }
 
@@ -189,12 +190,6 @@ export function parseSearch(value: unknown): string {
     )
   }
   return search
-}
-
-function clamp(value: unknown, fallback: number, min: number, max: number) {
-  const parsed = Number(value ?? fallback)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.max(min, Math.min(max, Math.trunc(parsed)))
 }
 
 function likePattern(value: string) {

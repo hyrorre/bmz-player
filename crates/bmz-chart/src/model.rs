@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use bmz_core::chart::ChartIdentity;
@@ -598,6 +598,25 @@ impl PlayableChart {
         self.lane_notes[pair.lane.index()]
             .iter()
             .any(|note| note.id == pair.start_note_id && note.kind.is_dummy())
+    }
+
+    /// `is_dummy_long` for every pair in chart order. Rebuild after changing notes or pairs.
+    /// Only index dummy IDs on lanes with long notes. An ID can have several placements.
+    pub fn dummy_long_flags(&self) -> Vec<bool> {
+        let mut dummy_ids: [Option<HashSet<NoteId>>; LANE_COUNT] = std::array::from_fn(|_| None);
+        self.long_notes
+            .iter()
+            .map(|pair| {
+                let ids = dummy_ids[pair.lane.index()].get_or_insert_with(|| {
+                    self.notes_for_lane(pair.lane)
+                        .iter()
+                        .filter(|note| note.kind.is_dummy())
+                        .map(|note| note.id)
+                        .collect()
+                });
+                ids.contains(&pair.start_note_id)
+            })
+            .collect()
     }
 
     pub fn long_note_starts(&self) -> LongNoteStarts {

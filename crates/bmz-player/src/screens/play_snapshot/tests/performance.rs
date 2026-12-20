@@ -41,6 +41,88 @@ fn measure(label: &str, samples: usize, mut run: impl FnMut()) {
 
 #[test]
 #[ignore = "release CPU probe; run alone with --ignored --nocapture"]
+fn profile_long_note_snapshot() -> anyhow::Result<()> {
+    use bmz_chart::model::{LongNotePair, LongNoteStyle};
+
+    anyhow::ensure!(!cfg!(debug_assertions), "run with --release");
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    for (count, with_dummy) in [(14_000, false), (56_000, false), (14_000, true), (56_000, true)] {
+        let mut chart = large_chart(count);
+        for notes in &mut chart.lane_notes {
+            for [start, end] in notes.as_chunks_mut::<2>().0 {
+                if with_dummy && start.lane == Lane::Key1 {
+                    start.kind = NoteKind::DummyLongStart;
+                    end.kind = NoteKind::DummyLongEnd;
+                } else {
+                    start.kind = NoteKind::LongStart;
+                    end.kind = NoteKind::LongEnd;
+                }
+                chart.long_notes.push(LongNotePair {
+                    lane: start.lane,
+                    style: LongNoteStyle::ChannelPair,
+                    mode: Some(LongNoteMode::Ln),
+                    start_note_id: start.id,
+                    end_note_id: end.id,
+                    start_tick: start.tick,
+                    start_sub_tick: 0,
+                    end_tick: end.tick,
+                    end_sub_tick: 0,
+                    start_time: start.time,
+                    end_time: end.time,
+                    sound: None,
+                });
+            }
+        }
+        chart.total_notes = if with_dummy { count / 14 * 6 } else { count / 2 };
+        let mut session =
+            build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+        session.hispeed = 1.0;
+        let pairs = session.chart.long_notes.len();
+        let dummy = session
+            .chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind == NoteKind::DummyLongStart)
+            .count();
+        assert_eq!(dummy, if with_dummy { pairs / 7 } else { 0 });
+        measure(&format!("LN cache pairs={pairs} dummy={dummy}"), 40, || {
+            black_box(PlayRenderSnapshotCache::from_chart(&session.chart));
+        });
+        let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+        let bga = BgaFrameCatalog::new();
+        for fraction in [0.1, 0.9] {
+            let now = TimeUs((session.chart.end_time.0 as f64 * fraction) as i64);
+            let snapshot = || {
+                build_render_snapshot_with_target_and_bga_frames_cached(
+                    &session,
+                    now,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    &bga,
+                    &cache,
+                )
+            };
+            let visible = snapshot().visible_long_notes.len();
+            assert!(visible > 0);
+            measure(
+                &format!(
+                    "LN snapshot pairs={pairs} dummy={dummy} progress={fraction} visible={visible}"
+                ),
+                500,
+                || {
+                    black_box(snapshot());
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "release CPU probe; run alone with --ignored --nocapture"]
 fn profile_positive_scroll_snapshot() -> anyhow::Result<()> {
     anyhow::ensure!(!cfg!(debug_assertions), "run with --release");
     for count in [10_000, 50_000] {

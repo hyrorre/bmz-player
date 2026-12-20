@@ -243,17 +243,13 @@ impl LibraryDatabase {
             None
         };
 
-        let chart_id = if let Some(existing_id) = existing_chart_id {
-            update_chart(conn, existing_id, source, prepared)?;
-            existing_id
-        } else {
-            let new_id = insert_chart(conn, source, prepared)?;
+        let chart_id = write_chart(conn, existing_chart_id, source, prepared)?;
+        if existing_chart_id.is_none() {
             conn.prepare_cached(
                 "INSERT INTO chart_file_links (chart_id, chart_file_id) VALUES (?1, ?2)",
             )?
-            .execute(params![new_id, chart_file_id])?;
-            new_id
-        };
+            .execute(params![chart_id, chart_file_id])?;
+        }
 
         write_chart_analysis(conn, chart_id, prepared)?;
         if let Some((old_sha256, old_md5)) = previous_hashes

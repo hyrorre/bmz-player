@@ -80,6 +80,7 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
         number_values: BTreeMap::new(),
         text_values: BTreeMap::new(),
         option_values,
+        raw_options: None,
         event_index_values: BTreeMap::new(),
         offset_values: BTreeMap::new(),
         offset_id_values: BTreeMap::new(),
@@ -153,6 +154,7 @@ pub(in crate::skin_loader) fn document_dependency_fingerprint(
         number_values,
         text_values,
         option_values,
+        raw_options: dependencies.uses_raw_options.then(|| options.clone()),
         event_index_values,
         offset_values: runtime_state.offset_values.clone(),
         offset_id_values: runtime_state.offset_id_values.clone(),
@@ -311,7 +313,9 @@ pub(in crate::skin_loader) fn load_skin_document_with_path_context(
                 cache.get_lua(&key, options, files, runtime_state)
         {
             for (name, selected) in files {
-                resolved_files.insert(name.clone(), selected.clone());
+                if !selected.is_empty() {
+                    resolved_files.insert(name.clone(), selected.clone());
+                }
             }
             document.user_selected_options =
                 Some(enabled_options_from_selections(&document, options));
@@ -491,7 +495,9 @@ pub(in crate::skin_loader) fn load_skin_document_uncached_with_path_context(
             }
         };
     for (name, selected) in files {
-        resolved_files.insert(name.clone(), selected.clone());
+        if !selected.is_empty() || !is_lua_skin_path(skin_path) {
+            resolved_files.insert(name.clone(), selected.clone());
+        }
     }
     // レンダー時の `enabled_options()` がユーザ選択を反映するように、
     // 選択値から算出した op コード列を document に格納する。
@@ -518,33 +524,11 @@ pub(crate) fn enabled_options_from_selections(
         .property
         .iter()
         .filter_map(|property| {
-            let selected = selected_property_item(property, selections)
-                .or_else(|| default_property_item(property));
-            selected.map(|item| item.op)
+            let selected = selections.get(&property.name).map(String::as_str);
+            property.selected_item(selected).map(|item| item.op)
         })
         .collect();
     document.with_internal_enabled_options(options)
-}
-
-pub(in crate::skin_loader) fn selected_property_item<'a>(
-    property: &'a bmz_render::skin::SkinPropertyDef,
-    selections: &BTreeMap<String, String>,
-) -> Option<&'a bmz_render::skin::SkinPropertyItemDef> {
-    let value = selections.get(&property.name)?;
-    if let Ok(op) = value.parse::<i32>() {
-        return property.item.iter().find(|item| item.op == op);
-    }
-    property.item.iter().find(|item| &item.name == value)
-}
-
-pub(in crate::skin_loader) fn default_property_item(
-    property: &bmz_render::skin::SkinPropertyDef,
-) -> Option<&bmz_render::skin::SkinPropertyItemDef> {
-    property
-        .item
-        .iter()
-        .find(|item| !property.def.is_empty() && item.name == property.def)
-        .or_else(|| property.item.first())
 }
 
 pub fn is_decodable_skin_path(path: &Path) -> bool {
