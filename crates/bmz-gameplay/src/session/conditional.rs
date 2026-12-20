@@ -20,6 +20,10 @@ pub struct ConditionalRuntime {
     /// poll then reaches the millisecond of the evaluation (see
     /// `legacy_last_tick`).
     pub(super) legacy_poll_through: bool,
+    /// Set while a step is scored whose recorded end lies before a recorded evaluation of the
+    /// same millisecond, which is not due yet: the replay has not reached its end until the
+    /// branch is evaluated, so that millisecond's edges after it stay for the new chart.
+    pub(super) legacy_end_held: bool,
     /// Set while an LR2 poll runs. OpenLR2 checks the gauge only after all
     /// lanes, so a gauge that reaches 0 mid-poll closes play at the end of the
     /// poll (see `update_failed_state_from_gauge` and `opponent_hold_failed`).
@@ -132,6 +136,8 @@ pub(super) struct ScoringStep {
     pub until: TimeUs,
     pub input_limit: usize,
     pub branch: Option<TimeUs>,
+    /// See `ConditionalRuntime::legacy_end_held`.
+    pub end_held: bool,
 }
 
 pub(super) fn next_scoring_step(
@@ -141,8 +147,11 @@ pub(super) fn next_scoring_step(
     audio_now: TimeUs,
     score_now: TimeUs,
     cutoff: Option<TimeUs>,
+    legacy: bool,
+    early_branch: bool,
 ) -> ScoringStep {
-    let mut step = ScoringStep { until: score_now, input_limit: usize::MAX, branch: None };
+    let mut step =
+        ScoringStep { until: score_now, input_limit: usize::MAX, branch: None, end_held: false };
     let Some(at) = next_evaluation_for(chart, runtime) else { return step };
     let recorded = replay
         .and_then(|player| player.kaleid.as_ref())
@@ -154,6 +163,28 @@ pub(super) fn next_scoring_step(
     }
     step.until = step.until.min(TimeUs(at.0.saturating_sub(1)));
     step.branch = (at <= audio_now).then_some(at);
+    // A recorded evaluation inside the millisecond the replay, or the host's closing poll, scores
+    // through: that millisecond is scored whole, so its evaluation is not left to the audio
+    // clock, and the edges before it are scored on the old chart however the scoring limit is
+    // cut at the millisecond's start.
+    let end = replay
+        .and_then(|player| player.kaleid.as_ref())
+        .filter(|evidence| evidence.manually_stopped || evidence.finished_early)
+        .map(|evidence| evidence.scored_through.unwrap_or(evidence.ended_at))
+        .into_iter()
+        .chain(cutoff)
+        .min();
+    // Only the LR2 clock scores the whole millisecond a play ends in.
+    let in_end_ms = legacy
+        && recorded.is_some()
+        && end.is_some_and(|end| at > end && at.0.div_euclid(1000) <= end.0.div_euclid(1000));
+    let reached = in_end_ms && end.is_some_and(|end| score_now >= end);
+    if reached && early_branch {
+        step.branch = Some(at);
+    }
+    if reached && step.branch.is_some() {
+        step.until = TimeUs(at.0.saturating_sub(1)).max(step.until);
+    }
     if let Some(position) = recorded.and_then(|e| e.score_position) {
         step.until = step.until.min(position.time);
         step.input_limit = position.input_count;
@@ -161,6 +192,7 @@ pub(super) fn next_scoring_step(
             step.branch = None;
         }
     }
+    step.end_held = step.branch.is_none() && in_end_ms;
     step
 }
 
