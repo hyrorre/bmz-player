@@ -555,32 +555,42 @@ fn ordered_lane(
     for (i, note) in staying.iter().enumerate().rev() {
         earliest[i] = earliest[i + 1].min(note.time.0);
     }
+    // The same for the protected notes still to be placed.
+    let mut earliest_kept = vec![i64::MAX; old_protected.len() + 1];
+    for (i, note) in old_protected.iter().enumerate().rev() {
+        earliest_kept[i] = earliest_kept[i + 1].min(note.time.0);
+    }
+    // Each list is in time order but for notes less than a millisecond apart. A note may be placed
+    // when no note still to come in the other list is a millisecond or more earlier than it; one of
+    // the two heads can always be placed. When both can, the place of the protected note in the
+    // replacing chart decides (or the time, for one the replacing chart has not).
     let mut result = Vec::with_capacity(staying.len() + old_protected.len());
     let mut staying = staying.into_iter().enumerate().peekable();
-    for kept in old_protected {
-        while let Some((index, note)) = staying.peek() {
-            // Positive: the note that stays is later than the protected one.
-            let later = i128::from(note.time.0) - i128::from(kept.time.0);
-            let first = if later <= -MS {
-                true
-            } else if later >= MS {
-                false
-            } else if i128::from(earliest[*index]) - i128::from(kept.time.0) <= -MS {
-                true
-            } else {
-                match anchors.get(&kept.id) {
-                    Some(&anchor) => *index < anchor,
-                    None => later <= 0,
+    let mut protected_notes = old_protected.into_iter().enumerate().peekable();
+    loop {
+        let take_staying = match (protected_notes.peek(), staying.peek()) {
+            (None, None) => break,
+            (Some(_), None) => false,
+            (None, Some(_)) => true,
+            (Some(&(position, kept)), Some(&(index, ref note))) => {
+                let can_keep = i128::from(earliest[index]) > i128::from(kept.time.0) - MS;
+                let can_stay = i128::from(earliest_kept[position]) > i128::from(note.time.0) - MS;
+                match (can_keep, can_stay) {
+                    (true, false) => false,
+                    (false, true) => true,
+                    _ => match anchors.get(&kept.id) {
+                        Some(&anchor) => index < anchor,
+                        None => note.time <= kept.time,
+                    },
                 }
-            };
-            if !first {
-                break;
             }
+        };
+        if take_staying {
             result.extend(staying.next().map(|(_, note)| note));
+        } else {
+            result.extend(protected_notes.next().map(|(_, kept)| kept.clone()));
         }
-        result.push(kept.clone());
     }
-    result.extend(staying.map(|(_, note)| note));
     result
 }
 

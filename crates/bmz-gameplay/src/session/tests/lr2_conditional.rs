@@ -1638,3 +1638,161 @@ fn g20_three_close_taps_are_merged_in_one_order_whatever_the_protected_one_is_wr
     }
     assert_eq!(orders[0], orders[1]);
 }
+
+/// The chart of G21: a FREE ZONE on the scratch lane from 0 ms (to the 4 ms measure 3), taps at the
+/// 64-slot positions `common` of measure 1 (4 ms long), a block at 1500 ms whose WHEN adds taps
+/// at `added` (measure 1) and `added2` (measure 2) and the BPM change `extra`. `in_default`: the
+/// `common` taps are written in DEFAULT instead of the common part.
+fn g21_body(
+    common: &[usize],
+    added: &[usize],
+    added2: &[usize],
+    extra: &str,
+    in_default: bool,
+) -> String {
+    let taps = |bar: u32, at: &[usize], value: &str| {
+        if at.is_empty() {
+            return String::new();
+        }
+        let mut data = vec!["00"; 64];
+        for &slot in at {
+            data[slot] = value;
+        }
+        format!("#{bar:03}16:{}\n", data.concat())
+    };
+    let common_line = taps(1, common, "01");
+    let (outside, inside) =
+        if in_default { (String::new(), common_line) } else { (common_line, String::new()) };
+    format!(
+        "#00418:01\n#00004:00\n#000SG:0001\n#00102:0.002\n#00202:0.002\n#003SG:01\n#00316:01\n\
+         {outside}#CONDITIONAL 0.75\n#WHEN SCORE>=0\n{extra}{}{}#DEFAULT\n{inside}#ENDCONDITIONAL\n",
+        taps(1, added, "02"),
+        taps(2, added2, "02"),
+    )
+}
+
+/// G21: protected FREE ZONE taps in the common part and the taps a branch adds (a BPM of 60 puts
+/// them in a different order than the notes of the zone): no two notes of the scratch lane a
+/// millisecond or more apart are reversed after the branch, and the judgements and the EX score of
+/// AUTO are the same with the protected taps written in the common part or in DEFAULT.
+#[test]
+fn g21_protected_free_zone_taps_and_a_slow_branch_keep_the_time_order() {
+    let mut cases: Vec<(Vec<usize>, Vec<usize>, Vec<usize>)> = vec![
+        (vec![49, 60], vec![9, 26, 36], vec![11, 23]),
+        (vec![9, 40, 54], vec![17, 29, 53], vec![3, 22]),
+        (vec![40], vec![29], vec![]),
+        (vec![9, 40], vec![17, 29], vec![]),
+    ];
+    let mut seed = 987_654_321u64;
+    let mut rand = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) % n) as usize
+    };
+    for _ in 0..30 {
+        let mut pick = |count: usize| {
+            let mut slots: Vec<usize> = (0..count).map(|_| rand(64)).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            slots
+        };
+        let (common, added, added2) = (pick(3), pick(3), pick(2));
+        if !added.iter().any(|slot| common.contains(slot)) {
+            cases.push((common, added, added2));
+        }
+    }
+    for (common, added, added2) in cases {
+        let tag = format!("{common:?}/{added:?}/{added2:?}");
+        let mut results = Vec::new();
+        for in_default in [false, true] {
+            let chart = lr2_chart(&g21_body(&common, &added, &added2, "#00103:3C\n", in_default));
+            let total = chart.total_notes;
+            let mut session = auto_session(chart, total);
+            let mut audio = TestAudio::default();
+            for now in (0..3_000_000).step_by(1000) {
+                advance_at(&mut session, &mut audio, now);
+            }
+            assert_eq!(session.conditional.decisions.len(), 1, "{tag}");
+            let lane = scratch_lane(&session.chart);
+            for (i, a) in lane.iter().enumerate() {
+                for b in &lane[i + 1..] {
+                    assert!(a.1 - b.1 < 1000, "{tag} in DEFAULT {in_default}: {lane:?}");
+                }
+            }
+            results.push((judge_counts(&session), session.score.ex_score(), lane));
+        }
+        assert_eq!(results[0].0, results[1].0, "{tag}");
+        assert_eq!(results[0].1, results[1].1, "{tag}");
+    }
+}
+
+/// The `(id, time µs)` of the scratch lane of `chart`, in stored order.
+fn scratch_ids(chart: &PlayableChart) -> Vec<(u32, i64)> {
+    chart.lane_notes[Lane::Scratch.index()].iter().map(|n| (n.id.0, n.time.0)).collect()
+}
+
+/// G22: a sweep of FREE ZONE charts with taps in the common part (protected) and in a branch that
+/// raises or lowers the BPM or adds a STOP: after the branch, (1) no two notes of the scratch lane
+/// a millisecond or more apart are reversed, (2) the protected notes (those of the chart before
+/// the branch) keep their order from it, (3) the other notes keep the order of the replacing
+/// chart.
+#[test]
+fn g22_a_sweep_keeps_the_time_order_and_the_order_of_each_kind_of_note() {
+    let mut seed = 20_241_219u64;
+    let mut rand = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) % n) as usize
+    };
+    let extras = ["#00103:F0\n", "#00103:3C\n", "#00109:01\n", "#00103:78\n#00109:02\n"];
+    let mut tried = 0;
+    let mut checked = 0;
+    for i in 0..400 {
+        let mut pick = |count: usize| {
+            let mut slots: Vec<usize> = (0..count).map(|_| rand(64)).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            slots
+        };
+        let (common, added, added2) = (pick(1 + i % 4), pick(1 + i % 3), pick(i % 3));
+        if added.iter().any(|slot| common.contains(slot)) {
+            continue;
+        }
+        let extra = extras[i % extras.len()];
+        let in_default = i % 2 == 0;
+        let body = g21_body(&common, &added, &added2, extra, in_default);
+        let tag = format!("{common:?}/{added:?}/{added2:?} {extra:?} default {in_default}");
+        let chart = lr2_chart(&body);
+        if chart.metadata.conditional.is_none() {
+            continue;
+        }
+        tried += 1;
+        let before = scratch_ids(&chart);
+        let total = chart.total_notes;
+        let mut session = auto_session(chart, total);
+        let mut audio = TestAudio::default();
+        for now in (0..1_700_000).step_by(1000) {
+            advance_at(&mut session, &mut audio, now);
+        }
+        assert_eq!(session.conditional.decisions.len(), 1, "{tag}");
+        let after = scratch_ids(&session.chart);
+        let replacing = lr2_chart(&static_body(&body, &[Some(0)]));
+        let consistent = |lane: &[(u32, i64)]| {
+            lane.iter().enumerate().all(|(n, a)| lane[n + 1..].iter().all(|b| a.1 - b.1 < 1000))
+        };
+        // The merge can only keep the order when both lists are in order to begin with (a chart
+        // that a STOP and a BPM change put out of order is out of order as a static chart too).
+        if consistent(&before) && consistent(&scratch_ids(&replacing)) {
+            checked += 1;
+            assert!(consistent(&after), "{tag}: {after:?} before {before:?}");
+        }
+        let old_ids: Vec<u32> = before.iter().map(|n| n.0).collect();
+        let kept: Vec<u32> = after.iter().map(|n| n.0).filter(|id| old_ids.contains(id)).collect();
+        assert_eq!(kept, old_ids, "{tag}: protected order {after:?}");
+        let replacing = lr2_chart(&static_body(&body, &[Some(0)]));
+        // Ids are per chart, so the notes that stay are compared by time.
+        let got: Vec<i64> = after.iter().filter(|n| !old_ids.contains(&n.0)).map(|n| n.1).collect();
+        let expected: Vec<i64> =
+            scratch_ids(&replacing).iter().map(|n| n.1).filter(|time| got.contains(time)).collect();
+        assert_eq!(got, expected, "{tag}: the notes that stay {after:?}");
+    }
+    assert!(tried > 100 && checked > 100, "{tried} {checked}");
+}
