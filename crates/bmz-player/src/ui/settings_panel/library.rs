@@ -14,9 +14,10 @@ pub(super) struct LibrarySettingsActions<'a> {
 pub(super) fn build_library_settings_sections(
     ui: &mut egui::Ui,
     config: &mut AppConfig,
-    difficulty_tables: &[DifficultyTableRecord],
+    library: &EguiLibraryInput<'_>,
     text: Localizer,
-    state: &mut SettingsPanelState<'_>,
+    state: &mut LibrarySettingsState,
+    data_dir: &Path,
     actions: LibrarySettingsActions<'_>,
 ) {
     let LibrarySettingsActions {
@@ -138,7 +139,7 @@ pub(super) fn build_library_settings_sections(
             ui.horizontal(|ui| {
                 ui.label(tr!(text, "common-path"));
                 ui.add(
-                    egui::TextEdit::singleline(state.new_root_path)
+                    egui::TextEdit::singleline(&mut state.new_root_path)
                         .desired_width(240.0)
                         .hint_text("/path/to/bms"),
                 );
@@ -147,13 +148,13 @@ pub(super) fn build_library_settings_sections(
                 if ui.button(tr!(text, "common-choose-folder")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
-                    *state.new_root_path = folder.to_string_lossy().into_owned();
+                    state.new_root_path = folder.to_string_lossy().into_owned();
                     state.add_root_error.clear();
                 }
                 if ui.button(tr!(text, "common-add")).clicked() {
                     let path = state.new_root_path.trim().to_string();
                     if path.is_empty() {
-                        *state.add_root_error = tr!(text, "settings-song-path-required");
+                        state.add_root_error = tr!(text, "settings-song-path-required");
                     } else {
                         match add_song_root_entry(&mut config.songs.roots, &path, true, true) {
                             Ok(()) => {
@@ -171,7 +172,7 @@ pub(super) fn build_library_settings_sections(
                                 state.new_root_path.clear();
                                 state.add_root_error.clear();
                             }
-                            Err(error) => *state.add_root_error = error.to_string(),
+                            Err(error) => state.add_root_error = error.to_string(),
                         }
                     }
                 }
@@ -187,7 +188,7 @@ pub(super) fn build_library_settings_sections(
                     *full_rescan_clicked = true;
                 }
             });
-            if let Some(status) = state.song_scan_status {
+            if let Some(status) = library.song_scan_status {
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(status);
@@ -246,7 +247,7 @@ pub(super) fn build_library_settings_sections(
                 &mut config.tables.auto_fetch_on_startup,
                 tr!(text, "settings-tables-fetch-on-startup"),
             );
-            if let Some(status) = state.table_fetch_status {
+            if let Some(status) = library.table_fetch_status {
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(status);
@@ -257,7 +258,7 @@ pub(super) fn build_library_settings_sections(
             for (index, source) in config.tables.sources.iter_mut().enumerate() {
                 ui.push_id(("table_source", index), |ui| {
                     let source_label =
-                        difficulty_table_source_label(&source.url, difficulty_tables);
+                        difficulty_table_source_label(&source.url, library.difficulty_tables);
                     let label_width = (ui.available_width()
                         - SETTINGS_TABLE_LIST_BUTTONS_WIDTH
                         - SETTINGS_TABLE_ENABLED_WIDTH
@@ -361,7 +362,7 @@ pub(super) fn build_library_settings_sections(
             ui.horizontal(|ui| {
                 ui.label("URL");
                 ui.add(
-                    egui::TextEdit::singleline(state.new_table_url)
+                    egui::TextEdit::singleline(&mut state.new_table_url)
                         .desired_width(300.0)
                         .hint_text("https://.../header.json"),
                 );
@@ -375,7 +376,7 @@ pub(super) fn build_library_settings_sections(
                         state.new_table_url.clear();
                         state.add_table_error.clear();
                     }
-                    Err(error) => *state.add_table_error = error,
+                    Err(error) => state.add_table_error = error,
                 }
             }
             if !state.add_table_error.is_empty() {
@@ -433,27 +434,13 @@ pub(super) fn build_library_settings_sections(
                 "sha256" => "{sha256}"
             ));
             ui.separator();
-            build_download_save_dir_setting(ui, &mut config.downloads, state.data_dir, text);
+            build_download_save_dir_setting(ui, &mut config.downloads, data_dir, text);
         });
 
-    build_score_import_section(
-        ui,
-        state.score_import_path,
-        state.score_import_kind,
-        state.score_import_device_type,
-        state.score_import_status,
-        state.score_import_error,
-        score_import_request,
-        text,
-    );
+    build_score_import_section(ui, &mut state.score, score_import_request, text);
     build_replay_import_section(
         ui,
-        state.replay_import_path,
-        state.replay_import_device_type,
-        state.replay_import_overwrite,
-        state.replay_import_status,
-        state.replay_import_error,
-        state.replay_import_progress,
+        &mut state.replay,
         replay_import_request,
         cancel_replay_import,
         text,

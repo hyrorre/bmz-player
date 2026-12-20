@@ -1,15 +1,21 @@
 use super::*;
 
-pub(in crate::ui) fn build_score_import_section(
+impl ImportFeedback {
+    fn show(&self, ui: &mut egui::Ui) {
+        if !self.message.is_empty() {
+            let color = if self.error { egui::Color32::RED } else { egui::Color32::LIGHT_GREEN };
+            ui.colored_label(color, &self.message);
+        }
+    }
+}
+
+pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
-    path: &mut String,
-    kind: &mut ScoreImportKind,
-    device_type: &mut InputDeviceKind,
-    status: &str,
-    error: &str,
+    form: &mut ScoreImportForm,
     request: &mut Option<ScoreImportRequest>,
     text: Localizer,
 ) {
+    let ScoreImportForm { path, kind, device_type, feedback } = form;
     SettingsSection::new(SettingsPage::Import, tr!(text, "settings-score-import-title"))
         .scope(tr!(text, "settings-scope-profile"))
         .id_salt("settings_score_import")
@@ -78,27 +84,18 @@ pub(in crate::ui) fn build_score_import_section(
                     });
                 }
             }
-            if !status.is_empty() {
-                ui.colored_label(egui::Color32::LIGHT_GREEN, status);
-            }
-            if !error.is_empty() {
-                ui.colored_label(egui::Color32::RED, error);
-            }
+            feedback.show(ui);
         });
 }
 
-pub(in crate::ui) fn build_replay_import_section(
+pub(super) fn build_replay_import_section(
     ui: &mut egui::Ui,
-    path: &mut String,
-    device_type: &mut InputDeviceKind,
-    overwrite: &mut bool,
-    status: &str,
-    error: &str,
-    progress: Option<ReplayImportProgress>,
+    form: &mut ReplayImportForm,
     request: &mut Option<ImportBeatorajaReplaysRequest>,
     cancel: &mut bool,
     text: Localizer,
 ) {
+    let ReplayImportForm { path, device_type, overwrite, progress, feedback } = form;
     SettingsSection::new(SettingsPage::Import, "beatoraja Replay Import (.brd)")
         .scope(tr!(text, "settings-scope-profile"))
         .subpage(1)
@@ -160,11 +157,6 @@ pub(in crate::ui) fn build_replay_import_section(
                     *cancel = true;
                 }
             }
-            if !status.is_empty() {
-                ui.colored_label(egui::Color32::LIGHT_GREEN, status);
-            }
-            if !error.is_empty() {
-                ui.colored_label(egui::Color32::RED, error);
-            }
+            feedback.show(ui);
         });
 }

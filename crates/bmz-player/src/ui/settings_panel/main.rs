@@ -7,7 +7,7 @@ pub(in crate::ui) fn build_settings_panel(
     profile: &mut ProfileConfig,
     show_fps: &mut bool,
     editable: bool,
-    difficulty_tables: &[DifficultyTableRecord],
+    library: &EguiLibraryInput<'_>,
     text: Localizer,
     mut state: SettingsPanelState<'_>,
 ) -> SettingsPanelActions {
@@ -36,9 +36,10 @@ pub(in crate::ui) fn build_settings_panel(
         build_library_settings_sections(
             ui,
             config,
-            difficulty_tables,
+            library,
             text,
-            &mut state,
+            state.library,
+            state.data_dir,
             LibrarySettingsActions {
                 save_clicked: &mut save_clicked,
                 rescan_clicked: &mut rescan_clicked,

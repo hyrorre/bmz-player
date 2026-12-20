@@ -27,11 +27,7 @@ impl EguiLayer {
         self.profile_manager.summaries.invalidate();
         self.settings_diff.clear();
         self.show_fps = profile.ui.show_fps;
-        self.score_import_status.clear();
-        self.score_import_error.clear();
-        self.replay_import_status.clear();
-        self.replay_import_error.clear();
-        self.replay_import_progress = None;
+        self.library_settings.clear_import_feedback();
         SettingsFeedback::profile_changed(&self.ctx, &profile.id);
     }
 

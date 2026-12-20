@@ -19,34 +19,55 @@ pub(super) struct SettingsPanelActions {
     pub(super) apply_audio: bool,
 }
 
+#[derive(Default)]
+pub(super) struct LibrarySettingsState {
+    new_root_path: String,
+    add_root_error: String,
+    new_table_url: String,
+    add_table_error: String,
+    pub(super) score: ScoreImportForm,
+    pub(super) replay: ReplayImportForm,
+}
+
+impl LibrarySettingsState {
+    /// 入力中のパスやデバイスは維持し、前のプロファイルの処理結果だけを消す。
+    pub(super) fn clear_import_feedback(&mut self) {
+        self.score.feedback = ImportFeedback::default();
+        self.replay.feedback = ImportFeedback::default();
+        self.replay.progress = None;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ScoreImportForm {
+    path: String,
+    kind: ScoreImportKind,
+    device_type: InputDeviceKind,
+    pub(super) feedback: ImportFeedback,
+}
+
+#[derive(Default)]
+pub(super) struct ReplayImportForm {
+    path: String,
+    device_type: InputDeviceKind,
+    overwrite: bool,
+    pub(super) feedback: ImportFeedback,
+    pub(super) progress: Option<ReplayImportProgress>,
+}
+
+#[derive(Default)]
+pub(super) struct ImportFeedback {
+    pub(super) message: String,
+    pub(super) error: bool,
+}
+
 pub(super) struct SettingsPanelState<'a> {
-    pub(super) new_root_path: &'a mut String,
-    pub(super) add_root_error: &'a mut String,
-    pub(super) new_table_url: &'a mut String,
-    pub(super) add_table_error: &'a mut String,
-    pub(super) score_import_path: &'a mut String,
-    pub(super) score_import_kind: &'a mut ScoreImportKind,
-    pub(super) score_import_device_type: &'a mut InputDeviceKind,
-    pub(super) score_import_status: &'a str,
-    pub(super) score_import_error: &'a str,
-    pub(super) replay_import_path: &'a mut String,
-    pub(super) replay_import_device_type: &'a mut InputDeviceKind,
-    pub(super) replay_import_overwrite: &'a mut bool,
-    pub(super) replay_import_status: &'a str,
-    pub(super) replay_import_error: &'a str,
-    pub(super) replay_import_progress: Option<ReplayImportProgress>,
-    pub(super) song_scan_status: Option<&'a str>,
-    pub(super) table_fetch_status: Option<&'a str>,
+    pub(super) library: &'a mut LibrarySettingsState,
+    pub(super) devices: &'a EguiDeviceStatus<'a>,
     pub(super) audio_device_picker: &'a mut AudioDevicePickerState,
     pub(super) obs_scene_picker: &'a mut ObsScenePickerState,
-    pub(super) obs_connection_status: &'a crate::obs::ObsConnectionStatus,
-    pub(super) connected_gamepads: &'a [crate::input::gamepad::ConnectedGamepad],
-    pub(super) active_keyboard_backend: &'static str,
-    pub(super) active_gamepad_backend: Option<&'static str>,
     pub(super) key_config: &'a mut EguiKeyConfigUiState,
-    pub(super) audio_stream_info: Option<&'a bmz_audio::backend::cpal::CpalStreamInfo>,
-    pub(super) audio_open_error: Option<&'a str>,
-    pub(super) data_dir: &'a std::path::Path,
+    pub(super) data_dir: &'a Path,
 }
 
 #[derive(Default)]
@@ -278,7 +299,41 @@ pub(super) use labels::*;
 use library::{LibrarySettingsActions, build_library_settings_sections};
 pub(super) use main::build_settings_panel;
 pub(super) use obs::build_obs_settings_section;
-pub(super) use score_import::{build_replay_import_section, build_score_import_section};
+use score_import::{build_replay_import_section, build_score_import_section};
+
+#[cfg(test)]
+mod library_state_tests {
+    use super::*;
+
+    #[test]
+    fn switching_profiles_clears_import_feedback_but_keeps_form_inputs() {
+        let mut state = LibrarySettingsState::default();
+        assert_eq!(state.score.device_type, InputDeviceKind::Keyboard);
+        assert_eq!(state.replay.device_type, InputDeviceKind::Keyboard);
+        assert!(!state.replay.overwrite);
+
+        state.new_root_path = "songs".into();
+        state.score.path = "score.db".into();
+        state.score.device_type = InputDeviceKind::Midi;
+        state.score.feedback = ImportFeedback { message: "done".into(), error: false };
+        state.replay.path = "replay".into();
+        state.replay.device_type = InputDeviceKind::Controller;
+        state.replay.overwrite = true;
+        state.replay.feedback = ImportFeedback { message: "failed".into(), error: true };
+        state.replay.progress = Some(ReplayImportProgress { done: 1, total: 2 });
+        state.clear_import_feedback();
+
+        assert!(state.score.feedback.message.is_empty());
+        assert!(state.replay.feedback.message.is_empty());
+        assert!(state.replay.progress.is_none());
+        assert_eq!(state.new_root_path, "songs");
+        assert_eq!(state.score.path, "score.db");
+        assert_eq!(state.score.device_type, InputDeviceKind::Midi);
+        assert_eq!(state.replay.path, "replay");
+        assert_eq!(state.replay.device_type, InputDeviceKind::Controller);
+        assert!(state.replay.overwrite);
+    }
+}
 
 #[cfg(test)]
 mod list_label_tests {

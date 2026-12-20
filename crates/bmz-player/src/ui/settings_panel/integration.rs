@@ -156,7 +156,7 @@ pub(super) fn build_integration_settings_sections(
         ui,
         config,
         state.obs_scene_picker,
-        state.obs_connection_status,
+        state.devices.obs_connection_status,
         text,
     );
 
@@ -200,7 +200,7 @@ pub(super) fn build_integration_settings_sections(
                     }
                 });
             if cfg!(windows) {
-                ui.label(state.active_keyboard_backend);
+                ui.label(state.devices.active_keyboard_backend);
             }
             #[cfg(target_os = "macos")]
             if config.input.backend == InputBackendKind::MacOsGameController {
@@ -298,7 +298,7 @@ pub(super) fn build_integration_settings_sections(
                     });
                 setting_help(ui, text, &label, "settings-input-gamepad-backend-help");
             });
-            let backend = match state.active_gamepad_backend {
+            let backend = match state.devices.active_gamepad_backend {
                 Some(name) if name != crate::input::capture::InputCapture::KEYBOARD_ONLY => {
                     name.to_owned()
                 }
@@ -335,15 +335,16 @@ pub(super) fn build_integration_settings_sections(
         .scope(tr!(text, "settings-scope-app"))
         .id_salt("settings_gamepad_assignment")
         .show(ui, |ui| {
+            let connected_gamepads = state.devices.connected_gamepads;
             ui.label(tr!(
                 text,
                 "settings-input-connected-count",
-                "count" => state.connected_gamepads.iter().filter(|pad| pad.is_connected).count()
+                "count" => connected_gamepads.iter().filter(|pad| pad.is_connected).count()
             ));
-            if state.connected_gamepads.is_empty() {
+            if connected_gamepads.is_empty() {
                 ui.label(tr!(text, "settings-input-no-gamepads"));
             } else {
-                for pad in state.connected_gamepads {
+                for pad in connected_gamepads {
                     let status = if pad.is_connected {
                         tr!(text, "common-connected")
                     } else {
@@ -358,8 +359,7 @@ pub(super) fn build_integration_settings_sections(
             ] {
                 let current = config.input.gamepad_slot_device_ids[slot_index].as_deref();
                 let selected_text = match current {
-                    Some(stable_id) => state
-                        .connected_gamepads
+                    Some(stable_id) => connected_gamepads
                         .iter()
                         .find(|pad| pad.stable_id == stable_id)
                         .map(|pad| format!("#{} {}", pad.backend_id, pad.name))
@@ -373,15 +373,13 @@ pub(super) fn build_integration_settings_sections(
                         }),
                     None => config.input.gamepad_slot_gilrs_ids[slot_index]
                         .and_then(|id| {
-                            state.connected_gamepads.iter().find(|pad| pad.backend_id == id).map(
-                                |pad| {
-                                    tr!(
-                                        text,
-                                        "settings-input-legacy-device",
-                                        "device" => format!("#{} {}", pad.backend_id, pad.name)
-                                    )
-                                },
-                            )
+                            connected_gamepads.iter().find(|pad| pad.backend_id == id).map(|pad| {
+                                tr!(
+                                    text,
+                                    "settings-input-legacy-device",
+                                    "device" => format!("#{} {}", pad.backend_id, pad.name)
+                                )
+                            })
                         })
                         .unwrap_or_else(|| tr!(text, "settings-input-auto-order")),
                 };
@@ -396,7 +394,7 @@ pub(super) fn build_integration_settings_sections(
                     {
                         config.input.gamepad_slot_gilrs_ids[slot_index] = None;
                     }
-                    for pad in state.connected_gamepads {
+                    for pad in connected_gamepads {
                         if ui
                             .selectable_value(
                                 &mut config.input.gamepad_slot_device_ids[slot_index],
@@ -412,8 +410,7 @@ pub(super) fn build_integration_settings_sections(
             }
             ui.horizontal(|ui| {
                 if ui.button(tr!(text, "settings-input-auto-assign")).clicked() {
-                    let connected: Vec<String> = state
-                        .connected_gamepads
+                    let connected: Vec<String> = connected_gamepads
                         .iter()
                         .filter(|pad| pad.is_connected)
                         .map(|pad| pad.stable_id.clone())

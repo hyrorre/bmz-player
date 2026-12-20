@@ -121,6 +121,7 @@ mod delete_score_dialog;
 mod download_task_list;
 mod downloads;
 mod fonts;
+mod frame;
 mod ir_manual_ui;
 mod ir_state;
 mod menu;
@@ -135,6 +136,11 @@ pub use delete_score_dialog::{
     DeleteScoreBucketSummary, DeleteScoreDialogAction, DeleteScoreDialogState,
     DeleteScoreScopeChoice,
 };
+pub(crate) use frame::EguiChartTools;
+pub use frame::{
+    EguiDeviceStatus, EguiLibraryInput, EguiResultInput, EguiRunContext, EguiSelectInput,
+    EguiSettingsInput,
+};
 use ir_manual_ui::*;
 use ir_state::*;
 use menu::*;
@@ -142,10 +148,10 @@ use model::*;
 pub use model::{
     COURSE_EDITOR_CHART_LIMIT, ChartTitles, CourseEditorAction, CourseEditorChart,
     CourseEditorData, CourseEditorResult, DebugInfo, DownloadUiCommand, EguiKeyConfigAction,
-    EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, EguiOutput, EguiRunContext,
-    ProfileManagerAction, SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData,
-    SkinCandidate, SkinCandidateOrigin, SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta,
-    SkinReloadRequest, SongScanRequest, UpdateDialog, UpdateDialogAction,
+    EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, EguiOutput, ProfileManagerAction,
+    SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData, SkinCandidate,
+    SkinCandidateOrigin, SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta, SkinReloadRequest,
+    SongScanRequest, UpdateDialog, UpdateDialogAction,
 };
 use runtime::AudioDevicePickerState;
 pub use runtime::MenuEscape;

@@ -1,5 +1,9 @@
 use super::*;
 use crate::screens::select_model::SelectCourseRow;
+use crate::ui::{
+    EguiChartTools, EguiDeviceStatus, EguiLibraryInput, EguiResultInput, EguiSelectInput,
+    EguiSettingsInput,
+};
 use bmz_render::renderer::WgpuPresentMode;
 
 mod render;
@@ -284,13 +288,12 @@ impl WinitApp {
         } else {
             None
         };
-        let mut practice_panel_ctx = practice_panel_context(
+        let practice = practice_panel_context(
             self.play.practice_session.as_mut(),
             practice_media_ready,
             practice_input_enabled,
             practice_default_position,
         );
-        let result_ir_panel = self.result.result_ir.as_mut();
         let update_dialog = self.jobs.updates.dialog().filter(|_| update_allowed);
         let obs_connection_status = self
             .integrations
@@ -312,50 +315,66 @@ impl WinitApp {
         let mut output = egui.run(
             &window,
             EguiRunContext {
-                downloads: &self.jobs.chart_downloads,
-                download_preview: &self.jobs.bulk_download,
-                download_scope,
                 info: &info,
-                app_config: &mut self.boot.app_config,
-                profile_config: &mut self.boot.profile_config,
-                random_trainer: &mut self.select.random_trainer,
-                skin_meta: &skin_meta,
-                skin_catalog: self.skin.skin_catalog.get(),
-                course_result,
-                play_result,
-                result_started_at: self.result.result_scene_started_at,
-                course_stage_result,
-                course_preview: course_preview.as_ref(),
-                chart_tool_target,
-                chart_tool_profile: &export_profile,
-                video_export: &mut self.ui.video_export,
-                course_editor,
-                select_course_builder: self.select.course_builder.as_mut().map(|builder| {
-                    SelectCourseBuilderData {
-                        definition: &mut builder.definition,
-                        chart_titles: &builder.chart_titles,
-                        max_entries: crate::course::LOCAL_COURSE_MAX_ENTRIES,
-                    }
-                }),
-                practice: practice_panel_ctx.as_mut(),
-                result_ir: result_ir_panel,
-                profile_root: &self.boot.profile_paths.root_dir,
-                app_paths: &self.boot.app_paths,
-                difficulty_tables: &self.select.difficulty_tables,
-                song_scan_status: song_scan_status.filter(|_| system_progress_visible),
-                table_fetch_status: table_fetch_status.as_deref(),
                 log_buffer: &self.ui.log_buffer,
+                settings: EguiSettingsInput {
+                    app_config: &mut self.boot.app_config,
+                    profile_config: &mut self.boot.profile_config,
+                    app_paths: &self.boot.app_paths,
+                    profile_root: &self.boot.profile_paths.root_dir,
+                    skin_meta: &skin_meta,
+                    skin_catalog: self.skin.skin_catalog.get(),
+                },
+                devices: EguiDeviceStatus {
+                    obs_connection_status: &obs_connection_status,
+                    connected_gamepads: &connected_gamepads,
+                    active_keyboard_backend: keyboard_backend_status,
+                    active_gamepad_backend: self
+                        .gamepad
+                        .as_ref()
+                        .map(crate::input::capture::InputCapture::name),
+                    audio_stream_info: self
+                        .audio
+                        .audio_runtime
+                        .as_ref()
+                        .map(AudioRuntime::stream_info),
+                    audio_open_error: self.audio.audio_open_error.as_deref(),
+                },
+                library: EguiLibraryInput {
+                    downloads: &self.jobs.chart_downloads,
+                    download_preview: &self.jobs.bulk_download,
+                    download_scope,
+                    difficulty_tables: &self.select.difficulty_tables,
+                    song_scan_status: song_scan_status.filter(|_| system_progress_visible),
+                    table_fetch_status: table_fetch_status.as_deref(),
+                },
+                select: EguiSelectInput {
+                    random_trainer: &mut self.select.random_trainer,
+                    course_preview: course_preview.as_ref(),
+                    course_editor,
+                    course_builder: self.select.course_builder.as_mut().map(|builder| {
+                        SelectCourseBuilderData {
+                            definition: &mut builder.definition,
+                            chart_titles: &builder.chart_titles,
+                            max_entries: crate::course::LOCAL_COURSE_MAX_ENTRIES,
+                        }
+                    }),
+                    delete_score_dialog: self.select.delete_score_dialog.as_mut(),
+                },
+                result: EguiResultInput {
+                    course: course_result,
+                    play: play_result,
+                    started_at: self.result.result_scene_started_at,
+                    course_stage: course_stage_result,
+                    ir: self.result.result_ir.as_mut(),
+                },
+                practice,
                 update_dialog,
-                delete_score_dialog: self.select.delete_score_dialog.as_mut(),
-                obs_connection_status: &obs_connection_status,
-                connected_gamepads: &connected_gamepads,
-                active_keyboard_backend: keyboard_backend_status,
-                active_gamepad_backend: self
-                    .gamepad
-                    .as_ref()
-                    .map(crate::input::capture::InputCapture::name),
-                audio_stream_info: self.audio.audio_runtime.as_ref().map(AudioRuntime::stream_info),
-                audio_open_error: self.audio.audio_open_error.as_deref(),
+                chart_tools: EguiChartTools {
+                    target: chart_tool_target,
+                    profile: &export_profile,
+                    video_export: &mut self.ui.video_export,
+                },
             },
         );
         if egui.finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, || {
