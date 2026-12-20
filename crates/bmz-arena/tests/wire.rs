@@ -1,14 +1,15 @@
 //! What the wire format does with unknown, missing and broken input.
 
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ErrorCode, PeerMessage, PlayEndReason, PlayId, PlayResult, RoomRules,
+    AbortReason, AttemptBody, AttemptId, ErrorCode, PeerMessage, PlayEndReason, PlayId, PlayResult,
+    RoomRules,
 };
 use serde_json::{Value, json};
 
 fn result_with(gauge: f32, score_rate: f32) -> PeerMessage {
-    PeerMessage::Result {
+    PeerMessage::Attempt {
         attempt_id: AttemptId(1),
-        result: PlayResult {
+        body: AttemptBody::Result(PlayResult {
             play_id: PlayId(1),
             ex: 0,
             max_combo: 0,
@@ -17,7 +18,7 @@ fn result_with(gauge: f32, score_rate: f32) -> PeerMessage {
             clear: 0,
             gauge,
             score_rate,
-        },
+        }),
     }
 }
 
@@ -106,22 +107,34 @@ fn a_new_scene_in_a_status_reads() {
 fn catch_alls_hold() {
     let m: PeerMessage = serde_json::from_value(json!({"type": "future", "x": 1})).unwrap();
     assert_eq!(m, PeerMessage::Unknown);
-    let m: PeerMessage = serde_json::from_value(
-        json!({"type": "abort", "attempt_id": 3, "reason": {"code": "future_code"}, "x": 1}),
-    )
+    let m: PeerMessage = serde_json::from_value(json!({"type": "attempt", "attempt_id": 3, "x": 1,
+               "body": {"type": "abort", "reason": {"code": "future_code"}, "x": 1}}))
     .unwrap();
     assert_eq!(
         m,
-        PeerMessage::Abort {
+        PeerMessage::Attempt {
             attempt_id: AttemptId(3),
-            reason: AbortReason { code: ErrorCode::Unknown, seat: None, stage: None }
+            body: AttemptBody::Abort {
+                reason: AbortReason { code: ErrorCode::Unknown, seat: None, stage: None }
+            }
         }
     );
+    let m: PeerMessage = serde_json::from_value(json!({"type": "attempt", "attempt_id": 3,
+        "body": {"type": "play_end", "play_id": 4, "reason": "retired"}}))
+    .unwrap();
+    assert!(matches!(
+        m,
+        PeerMessage::Attempt {
+            body: AttemptBody::PlayEnd { reason: PlayEndReason::Unknown, .. },
+            ..
+        }
+    ));
+    // A body this version does not know is read as `Unknown`, not as an error.
     let m: PeerMessage = serde_json::from_value(
-        json!({"type": "play_end", "attempt_id": 3, "play_id": 4, "reason": "retired"}),
+        json!({"type": "attempt", "attempt_id": 3, "body": {"type": "future_body", "x": 1}}),
     )
     .unwrap();
-    assert!(matches!(m, PeerMessage::PlayEnd { reason: PlayEndReason::Unknown, .. }));
+    assert_eq!(m, PeerMessage::Attempt { attempt_id: AttemptId(3), body: AttemptBody::Unknown });
     let rules: RoomRules =
         serde_json::from_value(json!({"rules_revision": 2, "options": {"future": 1}})).unwrap();
     assert_eq!(rules.rules_revision, 2);
@@ -133,8 +146,8 @@ fn truncated_and_mistyped_input_never_panics() {
     let samples = vec![
         state_json().to_string(),
         serde_json::to_string(&result_with(1.0, 2.0)).unwrap(),
-        r#"{"type":"judges","attempt_id":1,"play_id":2,"batch":0,"events":[[1,2,3,4,5,6,true,null],[1,2,3,4,5,6,true,7,8,9]]}"#.to_string(),
-        r#"{"type":"play_start","attempt_id":1,"play_id":1,"chart":{"sha256":"a","title":"t","key_mode":"7k"},"total_notes":1,"arrange":"","arrange_2p":"","double_option":"","seed":1,"ln_policy":"","rule_mode":"","gauge":"","end_time_us":1,"lane_count":8,"scratch_lanes":[],"layout_hash":"","notes":[[1,2,3,4,5,6,7]]}"#.to_string(),
+        r#"{"type":"attempt","attempt_id":1,"body":{"type":"judges","play_id":2,"batch":0,"events":[[1,2,3,4,5,6,true,null],[1,2,3,4,5,6,true,7,8,9]]}}"#.to_string(),
+        r#"{"type":"attempt","attempt_id":1,"body":{"type":"play_start","play_id":1,"chart":{"sha256":"a","title":"t","key_mode":"7k"},"total_notes":1,"arrange":"","arrange_2p":"","double_option":"","seed":1,"ln_policy":"","rule_mode":"","gauge":"","end_time_us":1,"lane_count":8,"scratch_lanes":[],"layout_hash":"","notes":[[1,2,3,4,5,6,7]]}}"#.to_string(),
     ];
     for text in &samples {
         for cut in 0..text.len() {
@@ -145,9 +158,11 @@ fn truncated_and_mistyped_input_never_panics() {
     }
     for bad in [
         json!({"type": "state"}),
-        json!({"type": "judges", "attempt_id": -1}),
-        json!({"type": "judges", "attempt_id": 1, "play_id": 1, "batch": 0, "events": [[1]]}),
-        json!({"type": "ready", "request_id": "x", "attempt_id": 1, "ready": true}),
+        json!({"type": "attempt", "attempt_id": -1, "body": {"type": "judges"}}),
+        json!({"type": "attempt", "attempt_id": 1,
+               "body": {"type": "judges", "play_id": 1, "batch": 0, "events": [[1]]}}),
+        json!({"type": "attempt", "attempt_id": 1,
+               "body": {"type": "ready", "request_id": "x", "ready": true}}),
         json!({"type": "hello", "protocol": 1e40, "version": "", "name": ""}),
         json!({"type": 5}),
         json!([1, 2, 3]),

@@ -113,13 +113,14 @@ struct Attempt {
 | 1 | 送り手が player で、その席の登録がまだ無い | 無視する（中止しない） |
 | 2 | `chart.sha256` が試行の譜面と同じ（`same_sha`） | `chart_mismatch` |
 | 3 | `branch_hash` が小文字16進64桁で、登録済みのほかの席と同じ（第7節） | `branch_mismatch` |
-| 4 | 実際の値（`applied_options()`）が、その席の予定値 `planned` と同じ（下記） | `options_mismatch` |
-| 5 | `RoomRules::check(applied)` に通る（下記の変更を含む） | `rules_violation` |
+| 4 | `RoomRules::check(applied)` に通る（下記の変更を含む） | `rules_violation` |
+| 5 | 実際の値（`applied_options()`）が、その席の予定値 `planned` と同じ（下記） | `options_mismatch` |
 | 6 | `require_same_layout` の部屋では、`lane_hash` があり、登録済みのほかの席と同じ | `layout_mismatch` |
 
-- 4 の比較は、前後の空白を除き ASCII 小文字にした文字列で行う。対象は `arrange`、`arrange_2p`、`double_option`、`rule_mode`、`constant`、`srandom_algorithm`。`ln_mode` は予定値が `auto` 以外のときだけ比べる（`auto` は譜面で解決されるため）。
+- 5 の比較は、前後の空白を除き ASCII 小文字にした文字列で行う。対象は `arrange`、`arrange_2p`、`double_option`、`rule_mode`、`constant`、`srandom_algorithm`。`ln_mode` は予定値が `auto` 以外のときだけ比べる（`auto` は譜面で解決されるため）。
 - `Action::Ready { ready: true }` と `Propose { ready: true }` は予定値が必須。`options` が無い準備OKは `not_allowed` で断る。
-- `RoomRules::check` の変更: S-RANDOM の方式を指定した部屋（`srandom_algorithm` に制限あり）で、`arrange` か `arrange_2p` が S-RANDOM なのに `srandom_algorithm` が `None` のときは、`RuleItem::SrandomAlgorithm` の違反にする。S-RANDOM かどうかは、`bmz-arena-proto` に置く `PlayOptions::uses_srandom()` で決める（`bmz-player` の設定の綴りと同じ値で判定する。実装時に綴りを確かめる）。準備OKのときと `PlayStart` のときの両方に効く。
+- 規則違反の検査（4）を予定値との比較（5）より先に行う。部屋の規則に反する値は、予定値と同じでも規則違反として断るため（`o2` が `rules_violation` を求める）。
+- `RoomRules::check` の変更: S-RANDOM の方式を指定した部屋（`srandom_algorithm` に制限あり）で、`arrange` か `arrange_2p` が S-RANDOM なのに `srandom_algorithm` が `None` のときは、`RuleItem::SrandomAlgorithm` の違反にする。S-RANDOM かどうかは、`bmz-arena-proto` に置く `PlayOptions::uses_srandom()` で決める（`bmz-player` の設定の綴りと同じ値で判定する。`s-random` と `s-random-ex` の両方を S-RANDOM として扱う。S-RANDOM の補正は EX にも効くため）。準備OKのときと `PlayStart` のときの両方に効く。
 
 `Result` は、次を満たすときだけ `CheckedResult` になり、事実（第4節）になる。通らない `Result` は届かなかったものとして扱う。
 
@@ -281,7 +282,7 @@ fn decide(attempt: &Attempt, facts: &Facts) -> Verdict
 - `End::Lapsed` は、`Presence::Down { since }` の席について `now >= since + play_resume` になったときに足す（ちょうど15秒は期限切れ）。`handle` は入力より先に期限を処理するので、15秒を過ぎてから届いた結果は `Lapsed` の後になる。
 - `End::Left` は中継の `Left` で足す。
 - ホスト自身の席も同じ扱いにする。ホストの `Link` が `Down` の間、ホストの `LocalPlay` の報告は `Match` に渡さず、`LocalPlay` が持ち続ける。復帰（`Welcome`）のとき、次の順に処理する。
-  1. 自分の離席時間が `play_resume` 以上なら、ホスト席に `End::Lapsed` を足す。このとき、`Welcome` の席の表でほかの player が誰も `Up` でなければ `host_alone` を立てる。
+  1. 自分の離席時間が `play_resume` 以上で、ホスト席の `end` がまだ無ければ、ホスト席に `End::Lapsed` を足す（`end` は最初の1つで固定する。結果が確定した後の離席では変えない）。このとき、`Welcome` の席の表でほかの player が誰も `Up` でなければ `host_alone` を立てる。
   2. 席の表を置き換え、`Down` の席の15秒を評価する。
   3. `LocalPlay` が持っていた報告を `Match` に渡す。
   4. `decide` を呼ぶ。
@@ -421,6 +422,8 @@ enum Admit { Room, Current, Past, Reject }
 3. その席が `Aborting.waiting` にいるか `owes` を持っていれば、その試行の `Abort`
 4. `Preparing` でその席が `prepared` に無ければ `Prepare`、`Loading` でその席が `held` に無ければ `Load`
 
+`Beat` のときも、ホストは接続中の各席へ 2、3 に加えて 4（`Prepare`・`Load`）を送り直す（実装の保険。受け取った端末は、すでに持っていれば無視する）。
+
 `Release` は送り直さない（解除時刻がずれるため。開始確認の期限で無効になる）。
 
 回復の経路はこの応答だけにする。
@@ -429,7 +432,7 @@ enum Admit { Room, Current, Past, Reject }
 | --- | --- |
 | メンバー自身の復帰（`Welcome`）、ホスト席の `Up` | メンバーが、変わっていれば `Status`、応答待ちの要求、`LocalPlay` の現在の報告（下記）、`Sync` の順に送る |
 | ホスト自身の復帰 | ホストからは送らない。メンバーの `Sync` に応える |
-| `Beat`（ホストが `heartbeat` ごとに全員へ） | ホストは `Beat` と一緒に、接続中の各席へ応答の 2 と 3 を送る。メンバーは、`host_seq` が自分より新しければ `Sync` を送り、自席の表示（`State` の `seats`）が `LocalPlay` の現在の報告や自分の `Status` と食い違っていれば、その報告を1通送り直す |
+| `Beat`（ホストが `heartbeat` ごとに全員へ） | ホストは `Beat` と一緒に、接続中の各席へ応答の 2、3、4 を送る。メンバーは、`host_seq` が自分より新しければ `Sync` を送り、自席の表示（`State` の `seats`）が `LocalPlay` の現在の報告や自分の `Status` と食い違っていれば、その報告を1通送り直す |
 
 `LocalPlay` の現在の報告: `Reserved` → `Prepared`、`Held` → `PlayStart` と `StartReady`、`Playing` → `Started`、`ended` があれば `PlayEnd` と `Result`。`Idle` で `floor` の試行の `Abort` を受けていれば `Aborted`。
 
@@ -501,7 +504,7 @@ pub struct Welcome {
     pub conn: Conn,
     pub token: String,
     pub host: Seat,
-    pub capacity: u8,
+    pub capacity: u8,             // 席番号は 1..=capacity。範囲外の席の通知（`Joined`・`Welcome.seats`）は `Session::new`・`Welcome`・`Joined` のどれでも無視する
     pub resumed: bool,
     pub seats: Vec<SeatInfo>,     // 自分以外の席
 }
@@ -721,7 +724,7 @@ pub struct ArenaSnapshot {
 | `o1_applied_options_must_match_the_planned_ones` | 両席 `arrange: "off"` で準備OK（制限のない部屋）。準備OKの応答のあと、`Load` の前に `sim(GUEST).options.arrange = "mirror"` | どの席にも `ReleaseStart` が出ない。試行は中止され、`notice` が入る | 失敗（開始する） |
 | `o2_srandom_room_refuses_a_missing_algorithm_at_ready` | `SetRules` で `srandom_algorithm: Fixed("x")`。ゲストが `arrange: "s-random"`、`srandom_algorithm: None` で準備OK | `Err(RulesViolation)` | 失敗（受理する） |
 | `o2_srandom_room_aborts_a_missing_algorithm_at_play_start` | 同じ部屋。ゲストは `Some("x")` で準備OKし、そのあと `sim(GUEST).options.srandom_algorithm = None` | どの席にも `ReleaseStart` が出ない | 失敗（開始する） |
-| `o3_ex_above_the_maximum_is_not_taken` | `total_notes` 200（満点400）。ゲストを `Play::Finish { ex: 401 }`、ホストを `Play::Finish { ex: 300 }` | `Decided { winner: GUEST, .. }` にならない。`State` と `history` のどの `SeatResult` も `ex <= max_ex` | 失敗（ゲスト勝利） |
+| `o3_ex_above_the_maximum_is_not_taken` | `total_notes` 200（満点400）。ゲストを `Play::Finish { ex: 401 }`、ホストを `Play::Finish { ex: 300 }` | 申告の401は受け取らず捨てる。ゲストの判定列がそろっているので、判定列から出した EX 400 で確定し、400対300でゲストが勝つ（`Decided { winner: GUEST, forfeits: [] }`、ゲストの `SeatResult.ex` は400）。`State` と `history` のどの `SeatResult` も `ex <= max_ex` | 失敗（ゲストが401で勝つ。勝者は同じだが EX が満点を超える） |
 | `o4_revision_moves_when_the_rounds_change` | ホストが `SetSettings { rounds: 5 }` | 両席の `revision` が増え、両席に `StateChanged` が出る。ゲストの `room.settings.rounds` が5 | 失敗 |
 | `o4_revision_moves_when_the_opponent_returns_to_select` | 1ラウンド終えて両席を RESULT にする。ゲストだけ SELECT に戻す | ホストの `revision` が増え、ホストに `StateChanged` が出る。ホストの `room` でゲストの `scene` が `Select` | 失敗 |
 | `o5_opponent_end_follows_opponent_begin_when_the_load_fails` | ゲストの `PlayStart` がホストに届いて `OpponentBegin` が出たあと、ホストの読み込みを失敗させる（`Load::Fail`）。中止が終わるまで進める | `OpponentBegin` を出した席で、`OpponentEnd` の数が `OpponentBegin` の数と同じ | 失敗（`OpponentEnd` が0） |
@@ -755,7 +758,7 @@ pub struct ArenaSnapshot {
 - `r1`: ホストの再起動は閉室になるので、手順を2つに分ける。`r1_a_release_of_an_old_connection_does_not_start_the_guest`（`Net::inject_stale` で古い `conn` の `Release` を配る）と `r1_a_release_of_a_finished_attempt_does_not_start_the_guest`（`floor` 以下の `Release`）。ホストの再起動は第11.2節の `restart.rs` で確かめる。
 - `r4`、`r5`: 落とすメッセージに `settled` を足した版も加える（`State` だけ、`Settled` だけ、両方）。
 - `o1`、`o2`: `notice.code` が `options_mismatch`、`rules_violation` であることを足す。
-- `o3`: 結果待ちの期限のあと、ゲストの判定列がそろっていれば判定列の EX で確定する（ホスト勝利）ことを足す。
+- `o3`: 満点を超える申告は捨て、結果待ちの期限のあと、判定列がそろっていれば判定列の EX で確定することを足す（400対300でゲストの勝ち）。
 - `o5`: `OpponentEnd { seat }` の席が一致することを足す。
 - 両者の中断: `outcomes.rs` に `both_quit_at_the_same_time_is_void`、`both_quit_one_after_the_other_is_void`、`a_quit_and_a_lapsed_disconnection_is_void`、`a_quit_and_a_leave_is_void` を足す。どれも `Void`、ラウンド番号と選曲者が変わらない、勝敗と引き分けが増えない、準備OKが全席解除、次の提案の `attempt_id` が新しい、を確かめる。
 - 分岐: `rules.rs` に `branch_hashes_must_match_even_when_the_layout_is_free`（片方の `branch_hash` を変える → 解除の前に中止、`branch_mismatch`）、`a_missing_branch_hash_aborts`、`matching_branch_hashes_start` を足す。proto に `tests/branch_hash.rs`（空の値、順序で値が変わること、`random` と `switches` の境界を動かすと値が変わること）。

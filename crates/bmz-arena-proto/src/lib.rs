@@ -12,14 +12,16 @@ mod chart;
 mod ids;
 mod peer;
 mod play;
+mod relay;
 mod room;
 mod rules;
 mod track;
 
-pub use chart::{ChartInfo, JudgeEvent, LayoutNote, lane_hash, layout_hash};
-pub use ids::{AttemptId, PlayId, RoomId, Seat, SessionId};
-pub use peer::PeerMessage;
+pub use chart::{ChartInfo, JudgeEvent, LayoutNote, branch_hash, lane_hash, layout_hash};
+pub use ids::{AttemptId, Conn, PlayId, RoomId, Seat, SessionId};
+pub use peer::{AttemptBody, PeerMessage};
 pub use play::{PlayEndReason, PlayResult, PlayStart, Tick};
+pub use relay::{CloseReason, FromRelay, Recipient, SeatInfo, ToRelay, Welcome};
 pub use room::*;
 pub use rules::{
     ConstantRule, PlayOptions, Restriction, RoomRules, RuleItem, RuleOptions, RuleViolation,

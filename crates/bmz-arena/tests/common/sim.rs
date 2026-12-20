@@ -29,6 +29,8 @@ pub enum Load {
 #[derive(Debug, Clone, PartialEq)]
 pub enum OnRelease {
     Start,
+    /// Answers `PlayStarted` this long after the `ReleaseStart`.
+    Delayed(Duration),
     Fail(ErrorCode),
     Silent,
 }
@@ -90,6 +92,8 @@ pub struct SimPlayer {
     pub owns_chart: bool,
     pub options: PlayOptions,
     pub lane_hash: Option<String>,
+    /// The branch hash put in `PlayStart` (default: the value of a chart without branches).
+    pub branch_hash: String,
     /// The chart hash put in `PlayStart` (a wrong one tests the mismatch).
     pub play_sha: Option<String>,
     pub on_prepare: Resp,
@@ -119,6 +123,7 @@ pub struct SimPlayer {
 
     inbox: VecDeque<ArenaEvent>,
     pending_load: Option<(Instant, AttemptId, u64)>,
+    pending_release: Option<(Instant, AttemptId, u32)>,
     active: Option<ActivePlay>,
     next_play: u64,
     attempt_start_id: Option<(AttemptId, u64)>,
@@ -134,6 +139,7 @@ impl SimPlayer {
             owns_chart: true,
             options: options(),
             lane_hash: Some("lane".into()),
+            branch_hash: bmz_arena_proto::branch_hash(&[], &[]).to_string(),
             play_sha: None,
             on_prepare: Resp::Accept,
             on_start_chart: Resp::Accept,
@@ -154,6 +160,7 @@ impl SimPlayer {
             history: Vec::new(),
             inbox: VecDeque::new(),
             pending_load: None,
+            pending_release: None,
             active: None,
             next_play: u64::from(seat) * 1000,
             attempt_start_id: None,
@@ -184,12 +191,38 @@ impl SimPlayer {
 
     pub fn next_deadline(&self) -> Option<Instant> {
         let load = self.pending_load.map(|(at, _, _)| at);
+        let release = self.pending_release.map(|(at, _, _)| at);
         let play = self
             .active
             .as_ref()
             .filter(|a| !a.done)
             .map(|a| if a.sent_first { a.end_at } else { a.first_half_at });
-        [load, play].into_iter().flatten().min()
+        [load, release, play].into_iter().flatten().min()
+    }
+
+    fn start_play(
+        &mut self,
+        attempt_id: AttemptId,
+        lead_ms: u32,
+        now: Instant,
+        commands: &mut Vec<ArenaCommand>,
+    ) {
+        let Some(play_id) = self.active.as_ref().map(|a| a.play_id) else { return };
+        self.held = false;
+        self.reserved = None;
+        self.started = true;
+        commands.push(ArenaCommand::PlayStarted { attempt_id, play_id });
+        let t0 = now + Duration::from_millis(u64::from(lead_ms));
+        if let Some(active) = self.active.as_mut() {
+            active.first_half_at = t0 + self.song / 2;
+            active.end_at = match self.play {
+                Play::Quit { notes } | Play::GaugeOut { notes, .. } => {
+                    t0 + self.song.mul_f64(f64::from(notes) / f64::from(self.total_notes.max(1)))
+                }
+                _ => t0 + self.song,
+            };
+            active.first_half_at = active.first_half_at.min(active.end_at);
+        }
     }
 
     fn release_everything(&mut self) {
@@ -197,6 +230,7 @@ impl SimPlayer {
         self.loading = false;
         self.held = false;
         self.pending_load = None;
+        self.pending_release = None;
     }
 
     /// Reacts to the events received so far and to the time.
@@ -210,6 +244,12 @@ impl SimPlayer {
         {
             self.pending_load = None;
             self.finish_loading(attempt, now, &mut commands);
+        }
+        if let Some((at, attempt, lead_ms)) = self.pending_release
+            && now >= at
+        {
+            self.pending_release = None;
+            self.start_play(attempt, lead_ms, now, &mut commands);
         }
         self.advance_play(now, &mut commands);
         commands
@@ -272,25 +312,9 @@ impl SimPlayer {
                 }
             }
             ArenaEvent::ReleaseStart { attempt_id, lead_ms, .. } => match self.on_release.clone() {
-                OnRelease::Start => {
-                    let Some(play_id) = self.active.as_ref().map(|a| a.play_id) else { return };
-                    self.held = false;
-                    self.reserved = None;
-                    self.started = true;
-                    commands.push(ArenaCommand::PlayStarted { attempt_id, play_id });
-                    let t0 = now + Duration::from_millis(u64::from(lead_ms));
-                    if let Some(active) = self.active.as_mut() {
-                        active.first_half_at = t0 + self.song / 2;
-                        active.end_at = match self.play {
-                            Play::Quit { notes } | Play::GaugeOut { notes, .. } => {
-                                t0 + self
-                                    .song
-                                    .mul_f64(f64::from(notes) / f64::from(self.total_notes.max(1)))
-                            }
-                            _ => t0 + self.song,
-                        };
-                        active.first_half_at = active.first_half_at.min(active.end_at);
-                    }
+                OnRelease::Start => self.start_play(attempt_id, lead_ms, now, commands),
+                OnRelease::Delayed(delay) => {
+                    self.pending_release = Some((now + delay, attempt_id, lead_ms));
                 }
                 OnRelease::Fail(error) => {
                     commands.push(ArenaCommand::StartFailed { attempt_id, error });
@@ -367,6 +391,7 @@ impl SimPlayer {
             scratch_lanes: vec![0],
             layout_hash: "c".repeat(64),
             lane_hash: self.lane_hash.clone(),
+            branch_hash: self.branch_hash.clone(),
             notes,
         }
     }

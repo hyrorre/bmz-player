@@ -1,23 +1,15 @@
 //! The types a caller uses to drive a [`Session`](crate::Session).
 
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ChartInfo, ErrorCode, JudgeEvent, PeerMessage, PlayEndReason, PlayId,
+    AbortReason, AttemptId, ChartInfo, ErrorCode, FromRelay, JudgeEvent, PlayEndReason, PlayId,
     PlayOptions, PlayResult, PlayStart, RoomId, RoomRules, RoomSettings, RoomState, RuleOptions,
-    Scene, Seat, Sha256Hex, Tick,
+    Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay, Welcome,
 };
+pub use bmz_arena_proto::{CloseReason, Recipient};
 use std::time::Duration;
 
-/// Source of the session id, the `epoch` of a start and random seeds. Tests pass a fixed
-/// sequence. The `epoch` mixes in `SessionConfig::generation`, so a caller that restarts an
-/// application must change the `generation` or the source (docs/arena.md).
+/// Source of the session id, attempt seeds and random numbers. Tests pass a fixed sequence.
 pub type IdSource = Box<dyn FnMut() -> u64 + Send>;
-
-/// Another seat of the room at the time of entering.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Member {
-    pub seat: Seat,
-    pub name: String,
-}
 
 /// Time limits of the state machine. They are the design's example values, not measured ones.
 /// A limit is never extended by a resend.
@@ -45,23 +37,16 @@ pub struct Timeouts {
     pub member_margin: Duration,
     /// A seat that dropped during a play can return to the same play within this time.
     pub play_resume: Duration,
-    /// The room is kept this long after the host dropped.
-    pub host_resume: Duration,
-    /// A member whose own link to the relay is down waits this long for it to come back, and
-    /// then closes with `CloseReason::OwnLinkLost`. The wait for the host does not run meanwhile.
-    pub own_link: Duration,
     /// How long after the chart's end time a result is waited for.
     pub result_grace: Duration,
-    /// Interval of the `Abort` and `Result` resends.
-    pub resend: Duration,
     /// Interval of the round-trip measurement from entering `Starting`.
     pub ping_interval: Duration,
     /// Number of pings.
     pub ping_count: u32,
     /// From the release to chart time 0.
     pub lead_ms: u32,
-    /// Interval of the host's `Beat` (the latest `host_seq`), which lets a member notice a lost
-    /// `State`.
+    /// Interval of the host's `Beat` (the latest `host_seq` and what a seat still owes or is
+    /// owed), which lets a member notice a lost `State`.
     pub heartbeat: Duration,
 }
 
@@ -85,10 +70,7 @@ impl Timeouts {
         self.abort_confirm = floor(self.abort_confirm);
         self.member_margin = floor(self.member_margin);
         self.play_resume = floor(self.play_resume);
-        self.host_resume = floor(self.host_resume);
-        self.own_link = floor(self.own_link);
         self.result_grace = floor(self.result_grace);
-        self.resend = floor(self.resend);
         self.ping_interval = floor(self.ping_interval);
         self.ping_count = self.ping_count.min(10);
         self.heartbeat = self.heartbeat.max(Self::MIN_HEARTBEAT);
@@ -108,10 +90,7 @@ impl Default for Timeouts {
             abort_confirm: Duration::from_secs(5),
             member_margin: Duration::from_secs(5),
             play_resume: Duration::from_secs(15),
-            host_resume: Duration::from_secs(30),
-            own_link: Duration::from_secs(60),
             result_grace: Duration::from_secs(15),
-            resend: Duration::from_secs(1),
             ping_interval: Duration::from_secs(1),
             ping_count: 3,
             lead_ms: 2000,
@@ -123,20 +102,15 @@ impl Default for Timeouts {
 /// What a session needs to know when it is created.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
-    /// Assigned by the caller per connection; only copied into the snapshot.
-    pub generation: u64,
     pub room_id: RoomId,
-    pub capacity: u8,
-    pub my_seat: Seat,
-    pub host_seat: Seat,
     pub my_name: String,
-    /// The other seats at the time of entering.
-    pub members: Vec<Member>,
+    pub version: String,
     /// Used by the host only; a member takes them from the host's `State`.
     pub settings: RoomSettings,
     pub rules: RoomRules,
-    pub version: String,
     pub timeouts: Timeouts,
+    /// What the relay answered when this device entered (`resumed` is false).
+    pub welcome: Welcome,
 }
 
 /// The screen and start readiness of the local player.
@@ -238,18 +212,6 @@ pub enum ArenaCommand {
     Result(PlayResult),
 }
 
-/// Why the room is closed for this device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseReason {
-    Left,
-    HostLeft,
-    HostLost,
-    /// This device's own link was down longer than `Timeouts::own_link`.
-    OwnLinkLost,
-    Kicked,
-    RelayError,
-}
-
 /// From the session to the local player application.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArenaEvent {
@@ -290,10 +252,11 @@ pub enum ArenaEvent {
         attempt_id: AttemptId,
         reason: AbortReason,
     },
-    /// Once per attempt.
+    /// Once per attempt that was released, possibly after the next selection began.
     RoundFinished {
         attempt_id: AttemptId,
         outcome: bmz_arena_proto::Outcome,
+        results: Vec<(Seat, SeatResult)>,
     },
     OpponentBegin {
         seat: Seat,
@@ -319,7 +282,10 @@ pub enum ArenaEvent {
         seat: Seat,
         clear: u8,
     },
-    OpponentEnd,
+    /// Once for every `OpponentBegin`, when the attempt is let go.
+    OpponentEnd {
+        seat: Seat,
+    },
     Closed {
         reason: CloseReason,
     },
@@ -330,43 +296,10 @@ pub enum ArenaEvent {
 pub enum Input {
     /// From the local player application.
     Command(ArenaCommand),
-    /// From another device through the relay.
-    Peer {
-        from: Seat,
-        message: PeerMessage,
-    },
-    MemberJoined {
-        seat: Seat,
-        name: String,
-    },
-    /// The seat is free: it left, or the relay gave up waiting for it.
-    MemberLeft {
-        seat: Seat,
-    },
-    /// The seat is kept but its connection dropped.
-    MemberDisconnected {
-        seat: Seat,
-    },
-    MemberResumed {
-        seat: Seat,
-    },
+    /// Whatever the relay sent, as it is.
+    Relay(FromRelay),
     /// This device's own connection to the relay dropped.
-    ConnectionLost,
-    /// The connection is back; `connected` are the other seats connected at that time.
-    ConnectionResumed {
-        connected: Vec<Seat>,
-    },
-    /// The room is closed, this device left for good, or it cannot be resumed.
-    Closed {
-        reason: CloseReason,
-    },
-}
-
-/// Who a message goes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Recipient {
-    All,
-    Seat(Seat),
+    LinkDown,
 }
 
 /// What the session asks its caller to do.
@@ -374,18 +307,11 @@ pub enum Recipient {
 pub enum Output {
     /// To the local player application, in order.
     Event(ArenaEvent),
-    Send {
-        to: Recipient,
-        message: Box<PeerMessage>,
-    },
-    /// Ask the relay to leave the room (once).
-    Leave,
-    /// Drop the connection (state cannot be resynchronised). The integration reconnects and then
-    /// passes `Input::ConnectionResumed`; the session waits for that and closes after the host
-    /// resume limit otherwise.
-    Disconnect {
-        reason: ErrorCode,
-    },
+    /// To the relay: `Send` and `Leave` only.
+    Relay(Box<ToRelay>),
+    /// Drop the connection (state cannot be resynchronised). The integration passes
+    /// `Input::LinkDown`, reconnects with `Session::resume_request` and passes the answer.
+    Disconnect { reason: ErrorCode },
 }
 
 /// For display. Whether an operation is possible is decided by [`Session::handle`](crate::Session::handle).
@@ -403,13 +329,12 @@ pub struct AllowedActions {
 /// The state to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArenaSnapshot {
-    pub generation: u64,
     pub room_id: RoomId,
     /// Per device; not sent to other devices.
     pub revision: u64,
     pub my_seat: Seat,
     pub is_host: bool,
-    /// The host's decided state; a member's last received `State`.
+    /// What the host generated from its own state; a member's last adopted `State`.
     pub room: RoomState,
     /// This seat's decision is valid: the chart and the settings are fixed.
     pub locked: bool,

@@ -4,10 +4,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use bmz_arena::{ArenaEvent, Input, Member, Session, SessionConfig, Timeouts};
+use bmz_arena::{ArenaEvent, Input, Session, Timeouts};
 use bmz_arena_proto::{
-    AttemptId, ChartInfo, ErrorCode, Outcome, PeerMessage, Phase, PlayEndReason, PlayId,
-    PlayResult, RoomId, RoomRules, RoomSettings, Tick,
+    AttemptBody, AttemptId, ChartInfo, Conn, ErrorCode, FromRelay, Outcome, PeerMessage, Phase,
+    PlayEndReason, PlayId, PlayResult, Tick,
 };
 use common::*;
 
@@ -15,7 +15,7 @@ fn guest_play_id(net: &Net) -> PlayId {
     net.sent(GUEST, "play_start")
         .into_iter()
         .find_map(|m| match m {
-            PeerMessage::PlayStart { start, .. } => Some(start.play_id),
+            PeerMessage::Attempt { body: AttemptBody::PlayStart(start), .. } => Some(start.play_id),
             _ => None,
         })
         .expect("the guest registered a play")
@@ -43,7 +43,7 @@ fn judges_batch_u32_max_does_not_panic() {
     net.inject(
         HOST,
         GUEST,
-        PeerMessage::Judges { attempt_id, play_id, batch: u32::MAX, events: vec![] },
+        att(attempt_id, AttemptBody::Judges { play_id, batch: u32::MAX, events: vec![] }),
     );
     net.advance_secs(30);
 }
@@ -100,23 +100,16 @@ fn end_time_i64_max_does_not_panic() {
 #[test]
 fn huge_timeouts_do_not_panic() {
     let now = Instant::now();
-    let timeouts = Timeouts { host_resume: Duration::MAX, ..Timeouts::default() };
-    let config = SessionConfig {
-        generation: 1,
-        room_id: RoomId("r".into()),
-        capacity: 2,
-        my_seat: 2,
-        host_seat: 1,
-        my_name: "g".into(),
-        members: vec![Member { seat: 1, name: "h".into() }],
-        settings: RoomSettings::default(),
-        rules: RoomRules::default(),
-        version: "t".into(),
-        timeouts,
+    let timeouts = Timeouts {
+        action: Duration::MAX,
+        resync: Duration::MAX,
+        play_resume: Duration::MAX,
+        heartbeat: Duration::MAX,
+        ..Timeouts::default()
     };
-    let mut session = Session::new(config, Box::new(|| 7), now);
+    let mut session = Session::new(config(2, 1, timeouts), Box::new(|| 7), now);
     session.poll(now);
-    session.handle(now, Input::ConnectionLost);
+    session.handle(now, Input::LinkDown);
 }
 
 /// A round trip measured during the load is used as is. Pongs that come back after 30 s make the
@@ -149,33 +142,26 @@ fn play_start_from_a_seat_outside_the_room_is_ignored() {
     let attempt_id = net.attempt_id().unwrap();
     let mut start = net.sim(GUEST).play_start(PlayId(77));
     start.chart = chart();
-    net.inject(GUEST, 99, PeerMessage::PlayStart { attempt_id, start });
+    net.inject_stale(GUEST, 99, Conn(99), att(attempt_id, AttemptBody::PlayStart(start)));
     let ghosts =
         net.count_events(GUEST, |e| matches!(e, ArenaEvent::OpponentBegin { seat: 99, .. }));
     assert_eq!(ghosts, 0, "an opponent from seat 99 is shown");
 }
 
-/// `SessionConfig.capacity` is not used: a third seat (or seat 0, or seat 200) joins a room of 2.
+/// A `Joined` notice beyond the capacity (seat 0, or seat 200 in a room of 2) is not taken in.
 #[test]
 fn join_beyond_capacity_is_refused() {
     let now = Instant::now();
-    let config = SessionConfig {
-        generation: 1,
-        room_id: RoomId("r".into()),
-        capacity: 2,
-        my_seat: 1,
-        host_seat: 1,
-        my_name: "h".into(),
-        members: vec![Member { seat: 2, name: "g".into() }],
-        settings: RoomSettings::default(),
-        rules: RoomRules::default(),
-        version: "t".into(),
-        timeouts: Timeouts::default(),
-    };
-    let mut host = Session::new(config, Box::new(|| 7), now);
+    let mut host = Session::new(config(1, 1, Timeouts::default()), Box::new(|| 7), now);
     host.poll(now);
-    host.handle(now, Input::MemberJoined { seat: 200, name: "x".into() });
-    host.handle(now, Input::MemberJoined { seat: 0, name: "y".into() });
+    host.handle(
+        now,
+        Input::Relay(FromRelay::Joined { seat: 200, name: "x".into(), conn: Conn(200) }),
+    );
+    host.handle(
+        now,
+        Input::Relay(FromRelay::Joined { seat: 0, name: "y".into(), conn: Conn(201) }),
+    );
     let seats: Vec<u8> = host.snapshot().room.seats.iter().map(|s| s.seat).collect();
     assert_eq!(seats, vec![1, 2]);
 }
@@ -189,14 +175,16 @@ fn bogus_attempt_ids_are_refused() {
         net.inject(
             HOST,
             GUEST,
-            PeerMessage::Ready {
-                request_id: 900 + attempt_id.0 % 7,
+            att(
                 attempt_id,
-                ready: true,
-                options: None,
-            },
+                AttemptBody::Ready {
+                    request_id: 900 + attempt_id.0 % 7,
+                    ready: true,
+                    options: None,
+                },
+            ),
         );
-        net.inject(HOST, GUEST, PeerMessage::Cancel { request_id: 990, attempt_id });
+        net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Cancel { request_id: 990 }));
     }
     assert_eq!(net.phase(), Phase::Confirm);
 }
@@ -218,8 +206,7 @@ fn nan_from_a_peer_is_clamped_on_receipt() {
         keys: u32::MAX,
         gauge_type: Some("x".repeat(10_000)),
     };
-    net.input(HOST, Input::Peer { from: GUEST, message: PeerMessage::Tick { attempt_id, tick } });
-    net.settle();
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Tick(tick)));
     let result = PlayResult {
         play_id,
         ex: u32::MAX,
@@ -230,18 +217,12 @@ fn nan_from_a_peer_is_clamped_on_receipt() {
         gauge: f32::INFINITY,
         score_rate: f32::NAN,
     };
-    net.input(
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(result)));
+    net.inject(
         HOST,
-        Input::Peer { from: GUEST, message: PeerMessage::Result { attempt_id, result } },
+        GUEST,
+        att(attempt_id, AttemptBody::PlayEnd { play_id, reason: PlayEndReason::Unknown }),
     );
-    net.input(
-        HOST,
-        Input::Peer {
-            from: GUEST,
-            message: PeerMessage::PlayEnd { attempt_id, play_id, reason: PlayEndReason::Unknown },
-        },
-    );
-    net.settle();
     let _ = (ChartInfo::default(), ErrorCode::Unknown);
 }
 
@@ -257,7 +238,7 @@ fn non_finite_values_of_the_local_player_are_cleaned_before_sending() {
     let results = net.sent(GUEST, "result");
     assert!(!results.is_empty(), "the guest sent its result");
     for message in results {
-        if let PeerMessage::Result { result, .. } = message {
+        if let PeerMessage::Attempt { body: AttemptBody::Result(result), .. } = message {
             assert!(result.gauge.is_finite() && result.score_rate.is_finite());
         }
     }

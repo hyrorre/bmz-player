@@ -41,3 +41,12 @@ pub struct AttemptId(pub u64);
 )]
 #[serde(transparent)]
 pub struct PlayId(pub u64);
+
+/// Generation of one connection of a seat to the relay, issued by the relay and increasing
+/// within a room. A message carries the generation of the connection it was sent over, so a
+/// message of an older connection of the same seat can be told apart.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Conn(pub u64);

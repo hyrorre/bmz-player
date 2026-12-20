@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bmz_arena::{ArenaCommand, ArenaEvent, Input};
 use bmz_arena_proto::{
-    AbortReason, ErrorCode, Outcome, PeerMessage, Phase, PlayEndReason, PlayId, PlayResult,
-    StartStage,
+    AbortReason, AttemptBody, AttemptId, ErrorCode, Outcome, PeerMessage, Phase, PlayEndReason,
+    PlayId, PlayResult, StartStage,
 };
 use common::*;
 
@@ -23,7 +23,9 @@ fn first_play_id(net: &Net, seat: u8) -> PlayId {
     net.log
         .iter()
         .find_map(|(from, _, m)| match m {
-            PeerMessage::PlayStart { start, .. } if *from == seat => Some(start.play_id),
+            PeerMessage::Attempt { body: AttemptBody::PlayStart(start), .. } if *from == seat => {
+                Some(start.play_id)
+            }
             _ => None,
         })
         .expect("a PlayStart")
@@ -149,23 +151,95 @@ fn quit_after_last_note_is_a_normal_result() {
     );
 }
 
+/// A void round changes nothing of the match: same round, same picker, no win or draw, no ready
+/// seat, and the next proposal has a new attempt id.
+fn assert_void_and_nothing_consumed(net: &mut Net, round: u32, picker: u8, first: AttemptId) {
+    let room = net.snapshot(HOST).room;
+    assert!(matches!(outcome(net, HOST), Some(Outcome::Void { .. })), "{:?}", outcome(net, HOST));
+    assert_eq!((room.round, room.picker), (round, picker), "round and picker are kept");
+    assert_eq!(room.scores.iter().map(|s| s.wins).sum::<u32>(), 0, "a win was counted");
+    assert_eq!(room.draws, 0, "a draw was counted");
+    assert!(room.history.is_empty(), "the round entered the history");
+    assert!(room.seats.iter().all(|s| !s.ready), "a seat is still ready");
+    assert_eq!(room.phase, Phase::Finished);
+    net.assert_quiescent_in(Phase::Finished);
+    // The next selection goes on with the same round and a new attempt id.
+    net.propose(picker, true).expect("propose again");
+    let second = net.attempt_id().expect("a new attempt");
+    assert!(second > first, "{second:?} is not newer than {first:?}");
+}
+
 #[test]
-fn both_forfeit_is_a_draw_with_forfeits() {
+fn both_quit_at_the_same_time_is_void() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 60 };
+    net.sim(GUEST).play = Play::Quit { notes: 60 };
+    let (round, picker) = {
+        let room = net.snapshot(HOST).room;
+        (room.round, room.picker)
+    };
+    net.start_round();
+    let first = net.attempt_id().expect("attempt");
+    net.advance_secs(30);
+    assert_void_and_nothing_consumed(&mut net, round, picker, first);
+}
+
+#[test]
+fn both_quit_one_after_the_other_is_void() {
     let mut net = Net::duel();
     net.sim(HOST).play = Play::Quit { notes: 100 };
-    net.sim(GUEST).play = Play::Quit { notes: 60 };
+    net.sim(GUEST).play = Play::Quit { notes: 20 };
+    let (round, picker) = {
+        let room = net.snapshot(HOST).room;
+        (room.round, room.picker)
+    };
     net.start_round();
+    let first = net.attempt_id().expect("attempt");
     net.advance_secs(30);
-    match outcome(&net, HOST) {
-        Some(Outcome::Decided { winner: None, mut forfeits }) => {
-            forfeits.sort_unstable();
-            assert_eq!(forfeits, vec![HOST, GUEST]);
-        }
-        other => panic!("expected a draw with forfeits, got {other:?}"),
-    }
+    assert_void_and_nothing_consumed(&mut net, round, picker, first);
+}
+
+/// One seat quits; the other drops for longer than 15 s (a lapsed seat counts as one that left).
+#[test]
+fn a_quit_and_a_lapsed_disconnection_is_void() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).song = Duration::from_secs(60);
+    let (round, picker) = {
+        let room = net.snapshot(HOST).room;
+        (room.round, room.picker)
+    };
+    net.start_round();
+    let first = net.attempt_id().expect("attempt");
+    net.advance_secs(1);
+    net.disconnect(GUEST);
+    net.advance_secs(16);
+    net.resume(GUEST);
+    net.advance_secs(60);
+    assert_void_and_nothing_consumed(&mut net, round, picker, first);
+}
+
+/// One seat quits; the other leaves the room.
+#[test]
+fn a_quit_and_a_leave_is_void() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).song = Duration::from_secs(60);
+    let (round, picker) = {
+        let room = net.snapshot(HOST).room;
+        (room.round, room.picker)
+    };
+    net.start_round();
+    net.advance_secs(1);
+    net.leave(GUEST);
+    net.advance_secs(30);
     let room = net.snapshot(HOST).room;
-    assert_eq!(room.draws, 1);
-    assert_eq!(room.history.len(), 1);
+    assert!(matches!(outcome(&net, HOST), Some(Outcome::Void { .. })), "{:?}", outcome(&net, HOST));
+    assert_eq!((room.round, room.picker), (round, picker));
+    assert_eq!(room.scores.iter().map(|s| s.wins).sum::<u32>(), 0);
+    assert_eq!(room.draws, 0);
+    assert!(room.history.is_empty());
+    assert_eq!(net.round_finished(HOST), 1);
 }
 
 #[test]
@@ -215,8 +289,8 @@ fn second_play_in_the_same_attempt_is_ignored() {
     let attempt_id = net.attempt_id().expect("attempt");
     let other = PlayId(999);
     let start = net.sim(GUEST).play_start(other);
-    net.inject(HOST, GUEST, PeerMessage::PlayStart { attempt_id, start });
-    net.inject(HOST, GUEST, PeerMessage::Result { attempt_id, result: result_of(other, 400) });
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::PlayStart(start)));
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(result_of(other, 400))));
     net.advance_secs(30);
     assert_eq!(
         outcome(&net, HOST),
@@ -235,9 +309,9 @@ fn unregistered_play_results_are_ignored() {
     net.inject(
         HOST,
         GUEST,
-        PeerMessage::Judges { attempt_id, play_id: ghost, batch: 0, events: Vec::new() },
+        att(attempt_id, AttemptBody::Judges { play_id: ghost, batch: 0, events: Vec::new() }),
     );
-    net.inject(HOST, GUEST, PeerMessage::Result { attempt_id, result: result_of(ghost, 400) });
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(result_of(ghost, 400))));
     assert_eq!(net.log.len(), sent, "nothing is sent");
     net.advance_secs(30);
     // The guest's real result is the one that counts: both played 300.

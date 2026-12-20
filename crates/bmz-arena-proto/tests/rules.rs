@@ -136,3 +136,62 @@ fn constant_free_room_accepts_both() {
     assert_eq!(rules.check(&options("off", "dx", "auto", None, true)), Ok(()));
     assert_eq!(rules.check(&options("off", "dx", "auto", None, false)), Ok(()));
 }
+
+/// The S-RANDOM correction also applies to S-RANDOM EX, so a room that fixes the algorithm
+/// requires an id for it too.
+#[test]
+fn s_random_ex_uses_srandom_as_well() {
+    let mut options = PlayOptions { arrange: "s-random-ex".into(), ..Default::default() };
+    assert!(options.uses_srandom());
+    options.arrange = "S-RANDOM-EX".into();
+    assert!(options.uses_srandom());
+    options.arrange = "off".into();
+    options.arrange_2p = "s-random-ex".into();
+    assert!(options.uses_srandom());
+    let rules = RoomRules {
+        options: RuleOptions {
+            srandom_algorithm: Some(Restriction::Fixed("x".into())),
+            ..RuleOptions::default()
+        },
+        ..RoomRules::default()
+    };
+    let ex = PlayOptions { arrange: "s-random-ex".into(), ..Default::default() };
+    assert!(rules.check(&ex).is_err());
+}
+
+#[test]
+fn uses_srandom_follows_the_arrangement_spelling() {
+    let mut options = PlayOptions { arrange: "s-random".into(), ..Default::default() };
+    assert!(options.uses_srandom());
+    options.arrange = " S-Random ".into();
+    assert!(options.uses_srandom());
+    options.arrange = "random".into();
+    assert!(!options.uses_srandom());
+    options.arrange_2p = "s-random".into();
+    assert!(options.uses_srandom());
+}
+
+#[test]
+fn a_room_with_an_srandom_algorithm_requires_one_when_srandom_is_used() {
+    let rules = RoomRules {
+        options: RuleOptions {
+            srandom_algorithm: Some(Restriction::Fixed("x".into())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let srandom = PlayOptions {
+        arrange: "s-random".into(),
+        rule_mode: "beatoraja".into(),
+        ln_mode: "auto".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        rules.check(&srandom).expect_err("missing algorithm").item,
+        RuleItem::SrandomAlgorithm
+    );
+    let with = PlayOptions { srandom_algorithm: Some("x".into()), ..srandom.clone() };
+    assert!(rules.check(&with).is_ok());
+    let other = PlayOptions { arrange: "random".into(), ..srandom };
+    assert!(rules.check(&other).is_ok(), "without S-RANDOM no algorithm is needed");
+}

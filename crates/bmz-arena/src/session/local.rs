@@ -1,637 +1,508 @@
-//! The start procedure of this device with its own player application: reserve, load, hold,
-//! release, start, and the abort at any point. The host and the members run the same code; the
-//! host's reports reach its own host logic through the loopback queue.
+//! `LocalPlay`: this device's start procedure and play with its own player application. The host
+//! and the members run the same code; everything it needs (the job, a deadline) lives in the
+//! stage it is in.
 
-use std::collections::VecDeque;
 use std::time::Instant;
 
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ErrorCode, PeerMessage, PlayId, PlayResult, PlayStart, Seat, SeatStart,
-    StartStage,
+    AbortReason, AttemptBody, AttemptId, ErrorCode, JudgeEvent, PlayEndReason, PlayId, PlayResult,
+    PlayStart, RoomRules, Seat, Sha256Hex, StartStage, Tick,
 };
 
-use super::{Session, plus};
-use crate::api::{ArenaEvent, Output, Recipient};
-use crate::clean::MAX_PEER_PLAY_START_BYTES;
+use super::plus;
+use crate::api::{ArenaEvent, Timeouts};
+use crate::clean::{
+    JUDGES_PER_MESSAGE, MAX_PEER_PLAY_START_BYTES, clean_play_start, clean_result, clean_tick,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step {
-    PrepareWait,
-    Prepared,
-    Loading,
-    Held,
-    Released,
-    Started,
-    /// The failure was reported; the host's abort is awaited. `reserved`: the player
-    /// application holds a reservation.
-    Failed {
-        reserved: bool,
+pub(crate) struct Job {
+    pub attempt_id: AttemptId,
+    pub sha256: Sha256Hex,
+    pub md5: Option<String>,
+    pub seed: u64,
+    pub bms_random_seed: u64,
+}
+
+pub(crate) enum LocalEnd {
+    Quit,
+    Finished { reason: PlayEndReason, result: Option<PlayResult> },
+}
+
+pub(crate) enum LocalPlay {
+    Idle,
+    /// `PrepareStart` was given to the player application.
+    Reserving {
+        job: Job,
+        deadline: Instant,
     },
-    /// The player application is asked to drop its reservation.
-    Cancelling,
+    /// `Prepared` was sent; `Load` is awaited.
+    Reserved {
+        job: Job,
+        deadline: Instant,
+    },
+    /// `StartChart` was given.
+    Loading {
+        job: Job,
+        start_id: u64,
+        play: Option<PlayId>,
+        start: Option<Box<PlayStart>>,
+        deadline: Instant,
+    },
+    /// `StartReady` was sent; `Release` is awaited.
+    Held {
+        job: Job,
+        start_id: u64,
+        play: PlayId,
+        start: Box<PlayStart>,
+        deadline: Instant,
+    },
+    /// `ReleaseStart` was given.
+    Releasing {
+        job: Job,
+        play: PlayId,
+        deadline: Instant,
+    },
+    Playing {
+        job: Job,
+        play: PlayId,
+        batch: u32,
+        ended: Option<LocalEnd>,
+    },
+    /// `AbortStart` was given.
+    Dropping {
+        attempt_id: AttemptId,
+        deadline: Instant,
+    },
 }
 
-pub(crate) struct Flow {
-    pub attempt: AttemptId,
-    pub step: Step,
+/// What a transition produced.
+pub(crate) enum LOut {
+    Event(ArenaEvent),
+    /// To the host.
+    Report(AttemptId, AttemptBody),
+    /// To every seat.
+    Broadcast(AttemptId, AttemptBody),
+    /// This device let go of the attempt: nothing of it or before it is obeyed any more.
+    Floor(AttemptId),
+}
+
+pub(crate) struct Lcx<'a> {
+    pub now: Instant,
+    pub t: &'a Timeouts,
+    pub me: Seat,
+    pub next_start_id: &'a mut u64,
+    pub rules: &'a RoomRules,
+    pub out: Vec<LOut>,
+}
+
+impl Lcx<'_> {
+    fn event(&mut self, event: ArenaEvent) {
+        self.out.push(LOut::Event(event));
+    }
+
+    fn abort_start(&mut self, attempt_id: AttemptId, reason: AbortReason) {
+        self.event(ArenaEvent::AbortStart { attempt_id, reason });
+    }
+}
+
+impl LocalPlay {
+    pub fn attempt_id(&self) -> Option<AttemptId> {
+        match self {
+            LocalPlay::Idle => None,
+            LocalPlay::Reserving { job, .. }
+            | LocalPlay::Reserved { job, .. }
+            | LocalPlay::Loading { job, .. }
+            | LocalPlay::Held { job, .. }
+            | LocalPlay::Releasing { job, .. }
+            | LocalPlay::Playing { job, .. } => Some(job.attempt_id),
+            LocalPlay::Dropping { attempt_id, .. } => Some(*attempt_id),
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        matches!(self, LocalPlay::Idle)
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        match self {
+            LocalPlay::Reserving { deadline, .. }
+            | LocalPlay::Reserved { deadline, .. }
+            | LocalPlay::Loading { deadline, .. }
+            | LocalPlay::Held { deadline, .. }
+            | LocalPlay::Releasing { deadline, .. }
+            | LocalPlay::Dropping { deadline, .. } => Some(*deadline),
+            LocalPlay::Idle | LocalPlay::Playing { .. } => None,
+        }
+    }
+
     /// The stage a failure is reported with.
-    pub stage: StartStage,
-    pub start_id: Option<u64>,
-    pub accepted: bool,
-    pub play_id: Option<PlayId>,
-    pub deadline: Option<Instant>,
-    pub sha256: String,
-    pub seed: u64,
-    pub bms_seed: u64,
-    pub end_time_us: i64,
-    pub released_at: Option<Instant>,
-}
+    fn stage(&self) -> StartStage {
+        match self {
+            LocalPlay::Reserving { .. } | LocalPlay::Reserved { .. } => StartStage::Preparing,
+            LocalPlay::Loading { .. } | LocalPlay::Held { .. } => StartStage::Loading,
+            _ => StartStage::Released,
+        }
+    }
 
-/// A result that is sent again until the host's state shows it.
-pub(crate) struct ResultResend {
-    pub attempt: AttemptId,
-    pub result: PlayResult,
-    pub next: Instant,
-    pub until: Instant,
-}
+    /// The start procedure is going on (it can be aborted).
+    fn in_procedure(&self) -> bool {
+        matches!(
+            self,
+            LocalPlay::Reserving { .. }
+                | LocalPlay::Reserved { .. }
+                | LocalPlay::Loading { .. }
+                | LocalPlay::Held { .. }
+                | LocalPlay::Releasing { .. }
+        )
+    }
 
-#[derive(Default)]
-pub(crate) struct LocalSide {
-    pub flow: Option<Flow>,
-    next_start_id: u64,
-    /// Attempts this device has dropped; late messages of them are answered, not obeyed.
-    pub finished: VecDeque<AttemptId>,
-    /// The attempt this device gave up on by itself: no proposal or acceptance until the host's
-    /// state shows that it is over.
-    pub block_until_end: Option<AttemptId>,
-    /// An abort was not confirmed by the player application in time: no proposal or acceptance
-    /// until it confirms.
-    pub late_cancel: Option<AttemptId>,
-    pub resend: Option<ResultResend>,
-    /// A failure to report to the host once the connection is back.
-    pub pending_failed: Option<(AttemptId, StartStage)>,
-    /// A `Prepare` that came before the state that shows this seat ready (two sends need not
-    /// arrive in order): it is looked at again when the next state arrives.
-    pub early_prepare: Option<EarlyPrepare>,
-    /// The last attempt this device confirmed as dropped; confirmed again after a resumption.
-    pub last_aborted: Option<AttemptId>,
-    /// A manual quit that is sent again until the state shows it.
-    pub end_resend: Option<EndResend>,
-    /// The last failure this device reported; sent again when the host's state still shows the
-    /// start going on.
-    pub last_failure: Option<(AttemptId, StartStage, ErrorCode, Instant)>,
-}
+    /// Gives the reservation up: the player application is told to drop it and answers with
+    /// `StartCancelled`.
+    fn dropping(self, cx: &mut Lcx, reason: AbortReason) -> LocalPlay {
+        let Some(attempt_id) = self.attempt_id() else { return self };
+        cx.abort_start(attempt_id, reason);
+        cx.out.push(LOut::Floor(attempt_id));
+        LocalPlay::Dropping { attempt_id, deadline: plus(cx.now, cx.t.abort_confirm) }
+    }
 
-pub(crate) struct EarlyPrepare {
-    pub attempt: AttemptId,
-    pub sha256: String,
-    pub players: Vec<Seat>,
-    pub seed: u64,
-    pub bms_seed: u64,
-}
+    /// A failure on this side: told to the host, the attempt let go.
+    fn fail(self, cx: &mut Lcx, error: ErrorCode) -> LocalPlay {
+        let (Some(attempt_id), stage) = (self.attempt_id(), self.stage()) else { return self };
+        cx.out.push(LOut::Report(attempt_id, AttemptBody::StartFailed { stage, error }));
+        let reason = AbortReason { code: error, seat: Some(cx.me), stage: Some(stage) };
+        self.dropping(cx, reason)
+    }
 
-pub(crate) struct EndResend {
-    pub attempt: AttemptId,
-    pub play_id: PlayId,
-    pub next: Instant,
-    pub until: Instant,
-}
-
-impl Session {
-    fn finished(&mut self, attempt: AttemptId) {
-        if !self.local.finished.contains(&attempt) {
-            self.local.finished.push_back(attempt);
-            while self.local.finished.len() > 16 {
-                self.local.finished.pop_front();
+    pub fn on_time(self, cx: &mut Lcx) -> LocalPlay {
+        if !self.deadline().is_some_and(|d| cx.now >= d) {
+            return self;
+        }
+        match self {
+            LocalPlay::Reserving { job, .. } => {
+                cx.out.push(LOut::Report(
+                    job.attempt_id,
+                    AttemptBody::StartFailed {
+                        stage: StartStage::Preparing,
+                        error: ErrorCode::Timeout,
+                    },
+                ));
+                cx.out.push(LOut::Floor(job.attempt_id));
+                LocalPlay::Idle
             }
+            LocalPlay::Dropping { .. } => LocalPlay::Idle,
+            other if other.in_procedure() => other.fail(cx, ErrorCode::Timeout),
+            other => other,
         }
     }
 
-    fn report_aborted(&mut self, attempt: AttemptId) {
-        self.local.last_aborted = Some(attempt);
-        self.report(PeerMessage::Aborted { attempt_id: attempt });
-    }
-
-    /// A member keeps its own limits; the host's limits already cover the host's own flow.
-    fn local_limit(&self, d: std::time::Duration) -> Option<Instant> {
-        (!self.is_host()).then(|| plus(self.now, d))
-    }
-
-    fn flow_is(&self, attempt: AttemptId, step: Step) -> bool {
-        self.local.flow.as_ref().is_some_and(|f| f.attempt == attempt && f.step == step)
-    }
-
-    fn flow_mut(&mut self) -> Option<&mut Flow> {
-        self.local.flow.as_mut()
-    }
-
-    fn failed(&mut self, attempt: AttemptId, stage: StartStage, error: ErrorCode) {
-        self.local.last_failure = Some((attempt, stage, error, self.now));
-        self.report(PeerMessage::StartFailed { attempt_id: attempt, stage, error });
-    }
-
-    fn abort_start(&mut self, attempt: AttemptId, reason: AbortReason) {
-        let confirm = self.cfg.timeouts.abort_confirm;
-        let deadline = self.local_limit(confirm).or(Some(plus(self.now, confirm)));
-        if let Some(flow) = self.flow_mut() {
-            flow.step = Step::Cancelling;
-            flow.deadline = deadline;
+    pub fn prepare(self, cx: &mut Lcx, job: Job) -> LocalPlay {
+        if !self.is_idle() {
+            return self;
         }
-        self.event(ArenaEvent::AbortStart { attempt_id: attempt, reason });
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Messages of the host
-    // ---------------------------------------------------------------------------------------
-
-    pub(crate) fn local_on_prepare(
-        &mut self,
-        attempt: AttemptId,
-        sha256: String,
-        players: &[Seat],
-        seed: u64,
-        bms_seed: u64,
-    ) {
-        let prepare = EarlyPrepare { attempt, sha256, players: players.to_vec(), seed, bms_seed };
-        self.prepare_with(prepare, false);
-    }
-
-    /// Looks again at a `Prepare` that was kept until the state caught up.
-    pub(crate) fn retry_early_prepare(&mut self) {
-        if let Some(prepare) = self.local.early_prepare.take() {
-            self.prepare_with(prepare, true);
-        }
-    }
-
-    fn prepare_with(&mut self, prepare: EarlyPrepare, retried: bool) {
-        if !retried
-            && self.local.early_prepare.as_ref().is_some_and(|p| p.attempt == prepare.attempt)
-        {
-            return;
-        }
-        let EarlyPrepare { attempt, sha256, players, seed, bms_seed } = prepare;
-        if self.local.flow.as_ref().is_some_and(|f| f.attempt == attempt) {
-            return;
-        }
-        let behind = self.current_attempt() != Some(attempt) || !self.my_ready();
-        let ok = self.current_attempt() == Some(attempt)
-            && players.contains(&self.my_seat)
-            && self.my_ready()
-            && self.local.flow.is_none()
-            && !self.reconnecting
-            && !self.mem.awaiting_sync;
-        if !ok {
-            if !retried
-                && behind
-                && !self.is_host()
-                && self.local.flow.is_none()
-                && self.local.early_prepare.is_none()
-                && players.contains(&self.my_seat)
-                && !self.reconnecting
-                && !self.mem.awaiting_sync
-            {
-                // The state that shows this seat ready is probably on its way.
-                self.local.early_prepare =
-                    Some(EarlyPrepare { attempt, sha256, players, seed, bms_seed });
-                return;
-            }
-            self.failed(attempt, StartStage::Preparing, ErrorCode::WrongAttempt);
-            return;
-        }
-        let deadline = self.local_limit(self.cfg.timeouts.prepare);
-        self.local.flow = Some(Flow {
-            attempt,
-            step: Step::PrepareWait,
-            stage: StartStage::Preparing,
-            start_id: None,
-            accepted: false,
-            play_id: None,
-            deadline,
-            sha256: sha256.clone(),
-            seed,
-            bms_seed,
-            end_time_us: 0,
-            released_at: None,
+        cx.event(ArenaEvent::PrepareStart {
+            attempt_id: job.attempt_id,
+            sha256: job.sha256.clone(),
+            rules: cx.rules.clone(),
         });
-        let rules = self.room.rules.clone();
-        self.event(ArenaEvent::PrepareStart { attempt_id: attempt, sha256, rules });
+        LocalPlay::Reserving { job, deadline: plus(cx.now, cx.t.prepare) }
     }
 
-    pub(crate) fn local_on_load(&mut self, attempt: AttemptId) {
-        if !self.flow_is(attempt, Step::Prepared) {
-            return;
-        }
-        self.local.next_start_id += 1;
-        let start_id = self.local.next_start_id;
-        let deadline = self.local_limit(self.cfg.timeouts.load + self.cfg.timeouts.member_margin);
-        let md5 =
-            self.room.attempt.as_ref().map(|a| a.chart.md5.clone()).filter(|md5| !md5.is_empty());
-        let Some(flow) = self.flow_mut() else { return };
-        flow.step = Step::Loading;
-        flow.stage = StartStage::Loading;
-        flow.start_id = Some(start_id);
-        flow.deadline = deadline;
-        let (sha256, seed, bms_random_seed) = (flow.sha256.clone(), flow.seed, flow.bms_seed);
-        self.event(ArenaEvent::StartChart {
-            attempt_id: attempt,
-            start_id,
-            sha256,
-            md5,
-            hold: true,
-            seed,
-            bms_random_seed,
-        });
-    }
-
-    pub(crate) fn local_on_release(&mut self, attempt: AttemptId, lead_ms: u32) {
-        if !self.flow_is(attempt, Step::Held) {
-            return;
-        }
-        let deadline = self.local_limit(self.cfg.timeouts.started);
-        let now = self.now;
-        let Some(flow) = self.flow_mut() else { return };
-        flow.step = Step::Released;
-        flow.stage = StartStage::Released;
-        flow.deadline = deadline;
-        flow.released_at = Some(now);
-        let Some(start_id) = flow.start_id else { return };
-        self.event(ArenaEvent::ReleaseStart { attempt_id: attempt, start_id, lead_ms });
-    }
-
-    pub(crate) fn local_on_abort(&mut self, attempt: AttemptId, reason: AbortReason) {
-        if self.local.early_prepare.as_ref().is_some_and(|p| p.attempt == attempt) {
-            self.local.early_prepare = None;
-        }
-        let step = self.local.flow.as_ref().filter(|f| f.attempt == attempt).map(|f| f.step);
-        match step {
-            Some(
-                Step::PrepareWait
-                | Step::Prepared
-                | Step::Loading
-                | Step::Held
-                | Step::Released
-                | Step::Failed { reserved: true },
-            ) => self.abort_start(attempt, reason),
-            Some(Step::Failed { reserved: false }) => {
-                self.local.flow = None;
-                self.finished(attempt);
-                self.report_aborted(attempt);
-            }
-            // Started plays are not rewound; a cancelling flow answers when the player does.
-            Some(Step::Started | Step::Cancelling) => {}
-            None => {
-                self.finished(attempt);
-                // The player has not confirmed an earlier abort of this attempt yet: the host
-                // must not hear that it did.
-                if self.local.late_cancel != Some(attempt) {
-                    self.report_aborted(attempt);
-                }
-            }
-        }
-    }
-
-    /// The host's state was adopted: a failure the host seems not to have heard is sent again.
-    pub(crate) fn local_on_state(&mut self) {
-        if let Some((attempt, stage, error, sent)) = self.local.last_failure
-            && self.current_attempt() == Some(attempt)
-            && self.room.phase == bmz_arena_proto::Phase::Starting
-            && self.now >= plus(sent, self.cfg.timeouts.resend)
-        {
-            self.local.last_failure = Some((attempt, stage, error, self.now));
-            self.report(PeerMessage::StartFailed { attempt_id: attempt, stage, error });
-        }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Commands of the player application
-    // ---------------------------------------------------------------------------------------
-
-    pub(crate) fn cmd_chart_status(
-        &mut self,
-        attempt: AttemptId,
-        available: bool,
-        reason: Option<ErrorCode>,
-    ) {
-        if self.current_attempt() == Some(attempt)
-            && self.room.phase == bmz_arena_proto::Phase::Proposed
-        {
-            self.report(PeerMessage::Have { attempt_id: attempt, available, reason });
-        }
-    }
-
-    pub(crate) fn cmd_prepare_result(
-        &mut self,
+    pub fn prepare_result(
+        self,
+        cx: &mut Lcx,
         attempt: AttemptId,
         ok: bool,
         error: Option<ErrorCode>,
-    ) {
-        if !self.flow_is(attempt, Step::PrepareWait) {
-            return;
+    ) -> LocalPlay {
+        let LocalPlay::Reserving { job, .. } = self else { return self };
+        if job.attempt_id != attempt {
+            return LocalPlay::Reserving { job, deadline: plus(cx.now, cx.t.prepare) };
         }
         if ok {
-            let deadline =
-                self.local_limit(self.cfg.timeouts.prepare + self.cfg.timeouts.member_margin);
-            if let Some(flow) = self.flow_mut() {
-                flow.step = Step::Prepared;
-                flow.deadline = deadline;
-            }
-            self.report(PeerMessage::Prepared { attempt_id: attempt });
-        } else {
-            self.set_failed(false);
-            self.failed(attempt, StartStage::Preparing, error.unwrap_or(ErrorCode::Failed));
+            cx.out.push(LOut::Report(attempt, AttemptBody::Prepared));
+            let deadline = plus(cx.now, cx.t.prepare.saturating_add(cx.t.member_margin));
+            return LocalPlay::Reserved { job, deadline };
         }
+        cx.out.push(LOut::Report(
+            attempt,
+            AttemptBody::StartFailed {
+                stage: StartStage::Preparing,
+                error: error.unwrap_or(ErrorCode::Failed),
+            },
+        ));
+        cx.out.push(LOut::Floor(attempt));
+        LocalPlay::Idle
     }
 
-    pub(crate) fn cmd_start_result(
-        &mut self,
+    pub fn load(self, cx: &mut Lcx, attempt: AttemptId) -> LocalPlay {
+        let LocalPlay::Reserved { job, deadline } = self else { return self };
+        if job.attempt_id != attempt {
+            return LocalPlay::Reserved { job, deadline };
+        }
+        *cx.next_start_id += 1;
+        let start_id = *cx.next_start_id;
+        cx.event(ArenaEvent::StartChart {
+            attempt_id: attempt,
+            start_id,
+            sha256: job.sha256.clone(),
+            md5: job.md5.clone(),
+            hold: true,
+            seed: job.seed,
+            bms_random_seed: job.bms_random_seed,
+        });
+        let deadline = plus(cx.now, cx.t.load.saturating_add(cx.t.member_margin));
+        LocalPlay::Loading { job, start_id, play: None, start: None, deadline }
+    }
+
+    pub fn start_result(
+        self,
+        cx: &mut Lcx,
         attempt: AttemptId,
         start_id: u64,
         ok: bool,
         error: Option<ErrorCode>,
-    ) {
-        let matches = self.local.flow.as_ref().is_some_and(|f| {
-            f.attempt == attempt && f.step == Step::Loading && f.start_id == Some(start_id)
-        });
-        if !matches {
-            return;
-        }
-        if ok {
-            if let Some(flow) = self.flow_mut() {
-                flow.accepted = true;
+    ) -> LocalPlay {
+        match &self {
+            LocalPlay::Loading { job, start_id: id, .. }
+                if job.attempt_id == attempt && *id == start_id && !ok =>
+            {
+                self.fail(cx, error.unwrap_or(ErrorCode::LoadFailed))
             }
-        } else {
-            self.local_fail(attempt, error.unwrap_or(ErrorCode::LoadFailed));
+            _ => self,
         }
     }
 
-    pub(crate) fn cmd_start_failed(&mut self, attempt: AttemptId, error: ErrorCode) {
-        self.local_fail(attempt, error);
-    }
-
-    /// The player application could not go on.
-    fn local_fail(&mut self, attempt: AttemptId, error: ErrorCode) {
-        let Some(flow) = self.local.flow.as_ref().filter(|f| f.attempt == attempt) else { return };
-        let stage = flow.stage;
-        match flow.step {
-            Step::PrepareWait => {
-                self.failed(attempt, stage, error);
-                self.set_failed(false);
+    /// `StartFailed` of the player application.
+    pub fn start_failed(self, cx: &mut Lcx, attempt: AttemptId, error: ErrorCode) -> LocalPlay {
+        if self.attempt_id() != Some(attempt) {
+            return self;
+        }
+        match self {
+            LocalPlay::Reserving { .. } => {
+                cx.out.push(LOut::Report(
+                    attempt,
+                    AttemptBody::StartFailed { stage: StartStage::Preparing, error },
+                ));
+                cx.out.push(LOut::Floor(attempt));
+                LocalPlay::Idle
             }
-            Step::Prepared | Step::Loading | Step::Held => {
-                self.failed(attempt, stage, error);
-                self.set_failed(true);
-            }
-            Step::Released => {
-                self.failed(attempt, stage, error);
-                let reason =
-                    AbortReason { code: error, seat: Some(self.my_seat), stage: Some(stage) };
-                self.abort_start(attempt, reason);
-            }
-            Step::Started | Step::Failed { .. } | Step::Cancelling => {}
+            other if other.in_procedure() => other.fail(cx, error),
+            other => other,
         }
     }
 
-    /// The failure is reported; a member waits only a limited time for the host's `Abort`.
-    pub(crate) fn set_failed(&mut self, reserved: bool) {
-        let deadline = self.local_limit(self.cfg.timeouts.abort_confirm);
-        if let Some(flow) = self.flow_mut() {
-            flow.step = Step::Failed { reserved };
-            flow.deadline = deadline;
+    pub fn play_start(self, cx: &mut Lcx, attempt: AttemptId, start: PlayStart) -> LocalPlay {
+        let LocalPlay::Loading { job, start_id, play: None, deadline, .. } = self else {
+            return self;
+        };
+        if job.attempt_id != attempt {
+            return LocalPlay::Loading { job, start_id, play: None, start: None, deadline };
         }
-    }
-
-    fn set_step(&mut self, step: Step) {
-        if let Some(flow) = self.flow_mut() {
-            flow.step = step;
-            flow.deadline = None;
-        }
-    }
-
-    pub(crate) fn cmd_play_start(&mut self, attempt: AttemptId, start: PlayStart) {
-        let ok = self.local.flow.as_ref().is_some_and(|f| {
-            f.attempt == attempt && f.step == Step::Loading && f.accepted && f.play_id.is_none()
-        });
-        if !ok {
-            return;
-        }
-        let mut start = crate::clean::clean_play_start(start);
-        let play_id = start.play_id;
-        if let Some(flow) = self.flow_mut() {
-            flow.play_id = Some(play_id);
-            flow.end_time_us = start.end_time_us;
-        }
-        self.plays.my_play = Some(play_id);
-        self.plays.my_batch = 0;
+        let mut start = clean_play_start(start);
+        let play = start.play_id;
         if estimated_json_bytes(&start) > MAX_PEER_PLAY_START_BYTES {
             start.notes.clear();
         }
-        self.broadcast(PeerMessage::PlayStart { attempt_id: attempt, start });
-    }
-
-    pub(crate) fn cmd_start_ready(&mut self, attempt: AttemptId, play_id: PlayId) {
-        let ok = self.local.flow.as_ref().is_some_and(|f| {
-            f.attempt == attempt && f.step == Step::Loading && f.play_id == Some(play_id)
-        });
-        if !ok {
-            return;
-        }
-        self.set_step_keep_deadline(Step::Held);
-        self.report(PeerMessage::StartReady { attempt_id: attempt, play_id });
-    }
-
-    fn set_step_keep_deadline(&mut self, step: Step) {
-        if let Some(flow) = self.flow_mut() {
-            flow.step = step;
+        cx.out.push(LOut::Broadcast(attempt, AttemptBody::PlayStart(start.clone())));
+        LocalPlay::Loading {
+            job,
+            start_id,
+            play: Some(play),
+            start: Some(Box::new(start)),
+            deadline,
         }
     }
 
-    pub(crate) fn cmd_play_started(&mut self, attempt: AttemptId, play_id: PlayId) {
-        let ok = self.local.flow.as_ref().is_some_and(|f| {
-            f.attempt == attempt && f.step == Step::Released && f.play_id == Some(play_id)
-        });
-        if !ok {
-            return;
-        }
-        self.set_step(Step::Started);
-        self.report(PeerMessage::Started { attempt_id: attempt, play_id });
-    }
-
-    pub(crate) fn cmd_start_cancelled(&mut self, attempt: AttemptId) {
-        if self.flow_is(attempt, Step::Cancelling) {
-            self.local.flow = None;
-            self.finished(attempt);
-            self.report_aborted(attempt);
-            if self.locked_attempt == Some(attempt) || self.locked_attempt.is_none() {
-                self.locked = false;
-                self.locked_attempt = None;
+    pub fn start_ready(self, cx: &mut Lcx, attempt: AttemptId, play_id: PlayId) -> LocalPlay {
+        match self {
+            LocalPlay::Loading {
+                job,
+                start_id,
+                play: Some(play),
+                start: Some(start),
+                deadline,
+            } if job.attempt_id == attempt && play == play_id => {
+                cx.out.push(LOut::Report(attempt, AttemptBody::StartReady { play_id }));
+                LocalPlay::Held { job, start_id, play, start, deadline }
             }
-        } else if self.local.late_cancel == Some(attempt) {
-            self.local.late_cancel = None;
-            self.report_aborted(attempt);
+            other => other,
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Keeping the flow in line with the room
-    // ---------------------------------------------------------------------------------------
-
-    pub(crate) fn reconcile_local(&mut self) {
-        let current = self.room.attempt.as_ref().map(|a| (a.attempt_id, a.outcome.is_some()));
-        if let Some(blocked) = self.local.block_until_end
-            && current.is_none_or(|(id, over)| id != blocked || over)
-        {
-            self.local.block_until_end = None;
-        }
-        let Some(flow) = self.local.flow.as_ref() else { return };
-        let (attempt, step, stage) = (flow.attempt, flow.step, flow.stage);
-        let over = current.is_none_or(|(id, _)| id != attempt);
-        let finished = current.is_some_and(|(id, done)| id == attempt && done);
-        match step {
-            Step::Started if over || finished => {
-                self.local.flow = None;
-                self.finished(attempt);
-            }
-            Step::Failed { reserved: false } if over => {
-                self.local.flow = None;
-                self.finished(attempt);
-            }
-            Step::PrepareWait
-            | Step::Prepared
-            | Step::Loading
-            | Step::Held
-            | Step::Released
-            | Step::Failed { reserved: true }
-                if over =>
+    pub fn release(self, cx: &mut Lcx, attempt: AttemptId, lead_ms: u32) -> LocalPlay {
+        match self {
+            LocalPlay::Held { job, start_id, play, deadline, start }
+                if job.attempt_id == attempt =>
             {
-                // The host's `Abort` did not reach this device: drop the reservation anyway.
-                let reason =
-                    AbortReason { code: ErrorCode::Cancelled, seat: None, stage: Some(stage) };
-                self.abort_start(attempt, reason);
+                let _ = (deadline, start);
+                cx.event(ArenaEvent::ReleaseStart { attempt_id: attempt, start_id, lead_ms });
+                LocalPlay::Releasing { job, play, deadline: plus(cx.now, cx.t.started) }
+            }
+            other => other,
+        }
+    }
+
+    pub fn play_started(self, cx: &mut Lcx, attempt: AttemptId, play_id: PlayId) -> LocalPlay {
+        match self {
+            LocalPlay::Releasing { job, play, .. }
+                if job.attempt_id == attempt && play == play_id =>
+            {
+                cx.out.push(LOut::Report(attempt, AttemptBody::Started { play_id }));
+                LocalPlay::Playing { job, play, batch: 0, ended: None }
+            }
+            other => other,
+        }
+    }
+
+    /// The host's `Abort` of the attempt this device is on.
+    pub fn abort(self, cx: &mut Lcx, attempt: AttemptId, reason: AbortReason) -> LocalPlay {
+        if self.attempt_id() != Some(attempt) || !self.in_procedure() {
+            return self;
+        }
+        self.dropping(cx, reason)
+    }
+
+    pub fn start_cancelled(self, cx: &mut Lcx, attempt: AttemptId) -> LocalPlay {
+        match self {
+            LocalPlay::Dropping { attempt_id, .. } if attempt_id == attempt => {
+                cx.out.push(LOut::Report(attempt, AttemptBody::Aborted));
+                LocalPlay::Idle
+            }
+            other => other,
+        }
+    }
+
+    /// The player application quit before the start was complete or during the play.
+    pub fn play_end(self, cx: &mut Lcx, play_id: PlayId, reason: PlayEndReason) -> LocalPlay {
+        match self {
+            LocalPlay::Playing { job, play, batch, ended } if play == play_id => {
+                let attempt = job.attempt_id;
+                cx.out.push(LOut::Broadcast(attempt, AttemptBody::PlayEnd { play_id, reason }));
+                let ended = match (reason, ended) {
+                    (PlayEndReason::Aborted, _) => Some(LocalEnd::Quit),
+                    (_, Some(LocalEnd::Finished { result, .. })) => {
+                        Some(LocalEnd::Finished { reason, result })
+                    }
+                    _ => Some(LocalEnd::Finished { reason, result: None }),
+                };
+                LocalPlay::Playing { job, play, batch, ended }
+            }
+            LocalPlay::Loading { play: Some(play), .. }
+            | LocalPlay::Held { play, .. }
+            | LocalPlay::Releasing { play, .. }
+                if play == play_id && reason == PlayEndReason::Aborted =>
+            {
+                let Some(attempt) = self.attempt_id() else { return self };
+                cx.out.push(LOut::Broadcast(attempt, AttemptBody::PlayEnd { play_id, reason }));
+                self.fail(cx, ErrorCode::Interrupted)
+            }
+            other => other,
+        }
+    }
+
+    pub fn result(self, cx: &mut Lcx, result: PlayResult) -> LocalPlay {
+        match self {
+            LocalPlay::Playing { job, play, batch, ended } if play == result.play_id => {
+                let result = clean_result(result);
+                cx.out.push(LOut::Broadcast(job.attempt_id, AttemptBody::Result(result.clone())));
+                let ended = match ended {
+                    Some(LocalEnd::Finished { reason, .. }) => {
+                        Some(LocalEnd::Finished { reason, result: Some(result) })
+                    }
+                    Some(LocalEnd::Quit) => Some(LocalEnd::Quit),
+                    None => Some(LocalEnd::Finished {
+                        reason: PlayEndReason::Finished,
+                        result: Some(result),
+                    }),
+                };
+                LocalPlay::Playing { job, play, batch, ended }
+            }
+            other => other,
+        }
+    }
+
+    pub fn judges(self, cx: &mut Lcx, play_id: PlayId, events: Vec<JudgeEvent>) -> LocalPlay {
+        match self {
+            LocalPlay::Playing { job, play, mut batch, ended } if play == play_id => {
+                for chunk in events.chunks(JUDGES_PER_MESSAGE) {
+                    cx.out.push(LOut::Broadcast(
+                        job.attempt_id,
+                        AttemptBody::Judges { play_id, batch, events: chunk.to_vec() },
+                    ));
+                    batch += 1;
+                }
+                LocalPlay::Playing { job, play, batch, ended }
+            }
+            other => other,
+        }
+    }
+
+    pub fn tick(self, cx: &mut Lcx, tick: Tick) -> LocalPlay {
+        if let LocalPlay::Playing { job, play, .. } = &self
+            && *play == tick.play_id
+        {
+            cx.out.push(LOut::Broadcast(job.attempt_id, AttemptBody::Tick(clean_tick(tick))));
+        }
+        self
+    }
+
+    /// The attempt (and everything before it) is over: the procedure is dropped, a play is left
+    /// to run on without being sent any more.
+    pub fn floor(self, cx: &mut Lcx, floor: AttemptId) -> LocalPlay {
+        let Some(attempt) = self.attempt_id() else { return self };
+        if attempt > floor {
+            return self;
+        }
+        match self {
+            LocalPlay::Playing { .. } => LocalPlay::Idle,
+            other if other.in_procedure() => {
+                let reason = AbortReason {
+                    code: ErrorCode::Cancelled,
+                    seat: None,
+                    stage: Some(other.stage()),
+                };
+                other.dropping(cx, reason)
+            }
+            other => other,
+        }
+    }
+
+    /// What this device has to tell the host about where it stands (after a reconnection).
+    pub fn report(&self) -> Vec<(AttemptId, AttemptBody, bool)> {
+        // `(attempt, body, to_everyone)`
+        let mut all = Vec::new();
+        match self {
+            LocalPlay::Reserved { job, .. } => {
+                all.push((job.attempt_id, AttemptBody::Prepared, false));
+            }
+            LocalPlay::Held { job, play, start, .. } => {
+                all.push((job.attempt_id, AttemptBody::PlayStart((**start).clone()), true));
+                all.push((job.attempt_id, AttemptBody::StartReady { play_id: *play }, false));
+            }
+            LocalPlay::Playing { job, play, ended, .. } => {
+                all.push((job.attempt_id, AttemptBody::Started { play_id: *play }, false));
+                match ended {
+                    Some(LocalEnd::Quit) => all.push((
+                        job.attempt_id,
+                        AttemptBody::PlayEnd { play_id: *play, reason: PlayEndReason::Aborted },
+                        true,
+                    )),
+                    Some(LocalEnd::Finished { reason, result }) => {
+                        all.push((
+                            job.attempt_id,
+                            AttemptBody::PlayEnd { play_id: *play, reason: *reason },
+                            true,
+                        ));
+                        if let Some(result) = result {
+                            all.push((job.attempt_id, AttemptBody::Result(result.clone()), true));
+                        }
+                    }
+                    None => {}
+                }
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn local_close(&mut self) {
-        let Some(flow) = self.local.flow.take() else { return };
-        if matches!(
-            flow.step,
-            Step::PrepareWait
-                | Step::Prepared
-                | Step::Loading
-                | Step::Held
-                | Step::Released
-                | Step::Failed { reserved: true }
-        ) {
-            let reason =
-                AbortReason { code: ErrorCode::Disconnected, seat: None, stage: Some(flow.stage) };
-            self.event(ArenaEvent::AbortStart { attempt_id: flow.attempt, reason });
-        }
-    }
-
-    pub(crate) fn local_connection_lost(&mut self) {
-        let Some(flow) = self.local.flow.as_ref() else { return };
-        let (attempt, step, stage) = (flow.attempt, flow.step, flow.stage);
-        if matches!(step, Step::PrepareWait | Step::Prepared | Step::Loading | Step::Held) {
-            let reason = AbortReason {
-                code: ErrorCode::Disconnected,
-                seat: Some(self.my_seat),
-                stage: Some(stage),
-            };
-            self.abort_start(attempt, reason);
-            self.local.pending_failed = Some((attempt, stage));
-        }
-    }
-
-    /// The host's state is adopted again after a resumption: report what was lost.
-    pub(crate) fn local_after_resume(&mut self) {
-        if let Some((attempt, stage)) = self.local.pending_failed.take() {
-            self.failed(attempt, stage, ErrorCode::Disconnected);
-        }
-        // A start that is not shown in the state is reported again.
-        if let Some(flow) = self.local.flow.as_ref()
-            && flow.step == Step::Started
-            && let Some(play_id) = flow.play_id
-        {
-            let attempt = flow.attempt;
-            let shown = self.seat(self.my_seat).and_then(|v| v.start) == Some(SeatStart::Started);
-            if self.current_attempt() == Some(attempt) && !shown {
-                self.report(PeerMessage::Started { attempt_id: attempt, play_id });
-            }
-        }
-        // An abort that was confirmed while the link was down may not have arrived.
-        if let Some(attempt) = self.local.last_aborted
-            && self.current_attempt() == Some(attempt)
-            && self.local.flow.is_none()
-        {
-            self.report(PeerMessage::Aborted { attempt_id: attempt });
-        }
-        self.resend_result_now();
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Deadlines
-    // ---------------------------------------------------------------------------------------
-
-    pub(crate) fn local_deadlines(&self) -> Vec<Instant> {
-        self.local.flow.as_ref().and_then(|f| f.deadline).into_iter().collect()
-    }
-
-    pub(crate) fn local_timers(&mut self) {
-        let now = self.now;
-        let Some(flow) = self.local.flow.as_ref() else { return };
-        if !flow.deadline.is_some_and(|dl| now >= dl) {
-            return;
-        }
-        let (attempt, step, stage) = (flow.attempt, flow.step, flow.stage);
-        match step {
-            Step::PrepareWait | Step::Prepared | Step::Loading | Step::Held | Step::Released => {
-                let reason = AbortReason {
-                    code: ErrorCode::Timeout,
-                    seat: Some(self.my_seat),
-                    stage: Some(stage),
-                };
-                self.abort_start(attempt, reason);
-                self.failed(attempt, stage, ErrorCode::Timeout);
-                if !self.is_host() {
-                    self.out.push(Output::Send {
-                        to: Recipient::Seat(self.host_seat),
-                        message: Box::new(PeerMessage::Sync),
-                    });
-                }
-                self.local.block_until_end = Some(attempt);
-            }
-            Step::Cancelling => {
-                // The player application did not confirm: stop waiting, answer when it does.
-                self.local.flow = None;
-                self.finished(attempt);
-                self.local.late_cancel = Some(attempt);
-            }
-            Step::Failed { reserved } => {
-                // The host's `Abort` did not come: let go of the reservation by ourselves and ask for
-                // the state (design section 9).
-                if reserved {
-                    let reason =
-                        AbortReason { code: ErrorCode::Cancelled, seat: None, stage: Some(stage) };
-                    self.abort_start(attempt, reason);
-                } else {
-                    self.local.flow = None;
-                    self.finished(attempt);
-                }
-                self.local.block_until_end = Some(attempt);
-                if !self.is_host() {
-                    self.out.push(Output::Send {
-                        to: Recipient::Seat(self.host_seat),
-                        message: Box::new(PeerMessage::Sync),
-                    });
-                }
-            }
-            Step::Started => {
-                if let Some(flow) = self.flow_mut() {
-                    flow.deadline = None;
-                }
-            }
-        }
+        all
     }
 }
 

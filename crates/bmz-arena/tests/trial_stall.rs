@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::ArenaEvent;
-use bmz_arena_proto::{AbortReason, ErrorCode, PeerMessage, Phase, StartStage};
+use bmz_arena_proto::{AbortReason, AttemptBody, ErrorCode, PeerMessage, Phase, StartStage};
 use common::*;
 
 /// The seat `busy` is in a play, the host has not been told, and its player refuses to reserve.
@@ -168,7 +168,9 @@ fn reproposal_after_abort_uses_a_new_attempt() {
         .log
         .iter()
         .find_map(|(_, _, m)| match m {
-            PeerMessage::Prepare { attempt_id, .. } => Some(*attempt_id),
+            PeerMessage::Attempt { attempt_id, body: AttemptBody::Prepare { .. } } => {
+                Some(*attempt_id)
+            }
             _ => None,
         })
         .expect("a Prepare");
@@ -193,9 +195,9 @@ fn reproposal_after_abort_uses_a_new_attempt() {
     let before = net.snapshot(HOST).room.clone();
     for from in [HOST, GUEST] {
         for message in [
-            PeerMessage::Prepared { attempt_id: old },
-            PeerMessage::Started { attempt_id: old, play_id: bmz_arena_proto::PlayId(1) },
-            PeerMessage::StartReady { attempt_id: old, play_id: bmz_arena_proto::PlayId(1) },
+            att(old, AttemptBody::Prepared),
+            att(old, AttemptBody::Started { play_id: bmz_arena_proto::PlayId(1) }),
+            att(old, AttemptBody::StartReady { play_id: bmz_arena_proto::PlayId(1) }),
         ] {
             net.inject(HOST, from, message);
         }

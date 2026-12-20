@@ -37,6 +37,9 @@ pub struct PlayStart {
     /// See [`crate::lane_hash`]. Independent of time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane_hash: Option<Sha256Hex>,
+    /// See [`crate::branch_hash`]. Empty when an old device did not send it (the host refuses it).
+    #[serde(default)]
+    pub branch_hash: Sha256Hex,
     /// Ascending by `time_us`, ties ascending by lane.
     pub notes: Vec<LayoutNote>,
 }

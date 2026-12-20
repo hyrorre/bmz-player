@@ -46,6 +46,7 @@ fn start() -> PlayStart {
         scratch_lanes: vec![0],
         layout_hash: "c".repeat(64),
         lane_hash: Some("d".repeat(64)),
+        branch_hash: branch_hash(&[], &[]),
         notes: vec![
             LayoutNote { id: 0, time_us: 1_000_000, lane: 1, kind: 0, end_time_us: 0 },
             LayoutNote { id: 1, time_us: 2_000_000, lane: 2, kind: 1, end_time_us: 2_500_000 },
@@ -68,7 +69,6 @@ fn seat_result() -> SeatResult {
 fn state() -> RoomState {
     RoomState {
         session_id: SessionId::from_u64(0xabc),
-        epoch: 7,
         host_seq: 3,
         host: 1,
         settings: RoomSettings::default(),
@@ -119,18 +119,24 @@ fn all_messages() -> Vec<PeerMessage> {
     let a = AttemptId(2);
     let p = PlayId(7);
     let reason = AbortReason { code: ErrorCode::NotInSelect, seat: Some(1), stage: None };
+    let record = RoundRecord {
+        round: 1,
+        chart: chart(),
+        outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
+        results: vec![(1, seat_result())],
+    };
+    let at = |body| PeerMessage::Attempt { attempt_id: a, body };
     vec![
         PeerMessage::Hello {
             protocol: PROTOCOL,
             version: "1.0".into(),
             name: "n".into(),
             caps: vec![cap::START_TRANSACTION.into(), cap::ROOM_OPTIONS.into()],
-            epoch: 5,
         },
         PeerMessage::Status { scene: Scene::Play, can_start: false, reason: Some(ErrorCode::Busy) },
         PeerMessage::State(state()),
         PeerMessage::Sync,
-        PeerMessage::Beat { host_seq: 9, session_id: SessionId::from_u64(5), epoch: 3 },
+        PeerMessage::Beat { host_seq: 9 },
         PeerMessage::Propose {
             request_id: 1,
             session_id: SessionId::from_u64(5),
@@ -139,42 +145,32 @@ fn all_messages() -> Vec<PeerMessage> {
             options: options(),
             ready: true,
         },
-        PeerMessage::Cancel { request_id: 2, attempt_id: a },
-        PeerMessage::Ready { request_id: 3, attempt_id: a, ready: true, options: Some(options()) },
         PeerMessage::ActionResult {
             request_id: 3,
             ok: false,
             error: Some(ErrorCode::StaleState),
             host_seq: 9,
         },
-        PeerMessage::Have {
-            attempt_id: a,
-            available: false,
-            reason: Some(ErrorCode::ChartNotFound),
-        },
-        PeerMessage::Prepare {
-            attempt_id: a,
+        at(AttemptBody::Cancel { request_id: 2 }),
+        at(AttemptBody::Ready { request_id: 3, ready: true, options: Some(options()) }),
+        at(AttemptBody::Have { available: false, reason: Some(ErrorCode::ChartNotFound) }),
+        at(AttemptBody::Prepare {
             sha256: "a".repeat(64),
             rules_revision: 3,
             players: vec![1, 2],
             seed: 99,
             bms_random_seed: 1 << 40,
-        },
-        PeerMessage::Prepared { attempt_id: a },
-        PeerMessage::StartFailed {
-            attempt_id: a,
-            stage: StartStage::Loading,
-            error: ErrorCode::LoadFailed,
-        },
-        PeerMessage::Load { attempt_id: a },
-        PeerMessage::StartReady { attempt_id: a, play_id: p },
-        PeerMessage::Release { attempt_id: a, lead_ms: 2000 },
-        PeerMessage::Started { attempt_id: a, play_id: p },
-        PeerMessage::Abort { attempt_id: a, reason },
-        PeerMessage::Aborted { attempt_id: a },
-        PeerMessage::PlayStart { attempt_id: a, start: start() },
-        PeerMessage::Judges {
-            attempt_id: a,
+        }),
+        at(AttemptBody::Prepared),
+        at(AttemptBody::StartFailed { stage: StartStage::Loading, error: ErrorCode::LoadFailed }),
+        at(AttemptBody::Load),
+        at(AttemptBody::StartReady { play_id: p }),
+        at(AttemptBody::Release { lead_ms: 2000 }),
+        at(AttemptBody::Started { play_id: p }),
+        at(AttemptBody::Abort { reason }),
+        at(AttemptBody::Aborted),
+        at(AttemptBody::PlayStart(start())),
+        at(AttemptBody::Judges {
             play_id: p,
             batch: 0,
             events: vec![JudgeEvent {
@@ -187,35 +183,31 @@ fn all_messages() -> Vec<PeerMessage> {
                 advances: true,
                 note_id: Some(0),
             }],
-        },
-        PeerMessage::Tick {
-            attempt_id: a,
-            tick: Tick {
-                play_id: p,
-                time_us: 5,
-                ex: 4,
-                combo: 2,
-                max_combo: 2,
-                past_notes: 2,
-                gauge: 55.5,
-                keys: 3,
-                gauge_type: Some("hard".into()),
-            },
-        },
-        PeerMessage::PlayEnd { attempt_id: a, play_id: p, reason: PlayEndReason::Failed },
-        PeerMessage::Result {
-            attempt_id: a,
-            result: PlayResult {
-                play_id: p,
-                ex: 4,
-                max_combo: 2,
-                bp: 0,
-                counts: [2, 0, 0, 0, 0, 0],
-                clear: 5,
-                gauge: 80.0,
-                score_rate: 100.0,
-            },
-        },
+        }),
+        at(AttemptBody::Tick(Tick {
+            play_id: p,
+            time_us: 5,
+            ex: 4,
+            combo: 2,
+            max_combo: 2,
+            past_notes: 2,
+            gauge: 55.5,
+            keys: 3,
+            gauge_type: Some("hard".into()),
+        })),
+        at(AttemptBody::PlayEnd { play_id: p, reason: PlayEndReason::Failed }),
+        at(AttemptBody::Result(PlayResult {
+            play_id: p,
+            ex: 4,
+            max_combo: 2,
+            bp: 0,
+            counts: [2, 0, 0, 0, 0, 0],
+            clear: 5,
+            gauge: 80.0,
+            score_rate: 100.0,
+        })),
+        PeerMessage::Settled { attempt_id: a, record },
+        PeerMessage::SettledAck { attempt_id: a },
         PeerMessage::Ping { id: 1 },
         PeerMessage::Pong { id: 1 },
     ]
@@ -224,29 +216,63 @@ fn all_messages() -> Vec<PeerMessage> {
 #[test]
 fn peer_messages_round_trip() {
     let all = all_messages();
-    assert_eq!(all.len(), 26, "every message type is covered once");
+    assert_eq!(all.len(), 28, "every message and body type is covered once");
     let mut types = std::collections::BTreeSet::new();
     for message in all {
         let text = serde_json::to_string(&message).expect("serialize");
         let value: Value = serde_json::from_str(&text).expect("json");
         let ty = value["type"].as_str().expect("type tag").to_string();
         assert!(ty.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "type is snake_case: {ty}");
-        types.insert(ty);
+        let key = match value.get("body") {
+            Some(body) => format!("{ty}/{}", body["type"].as_str().expect("body tag")),
+            None => ty,
+        };
+        types.insert(key);
         let back: PeerMessage = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(back, message, "{text}");
     }
-    assert_eq!(types.len(), 26);
+    assert_eq!(types.len(), 28);
 }
 
 #[test]
-fn flattened_messages_keep_one_flat_object() {
-    let value =
-        serde_json::to_value(PeerMessage::PlayStart { attempt_id: AttemptId(2), start: start() })
-            .expect("value");
-    assert_eq!(value["attempt_id"], 2);
-    assert_eq!(value["play_id"], 7);
-    assert_eq!(value["notes"][1], json!([1, 2_000_000, 2, 1, 2_500_000]));
-    assert!(value.get("session_id").is_none(), "an attempt id message carries no session id");
+fn attempt_messages_carry_their_body_in_one_envelope() {
+    let value = serde_json::to_value(PeerMessage::Attempt {
+        attempt_id: AttemptId(3),
+        body: AttemptBody::Release { lead_ms: 2000 },
+    })
+    .expect("value");
+    assert_eq!(
+        value,
+        json!({"type":"attempt","attempt_id":3,"body":{"type":"release","lead_ms":2000}})
+    );
+    let play = serde_json::to_value(PeerMessage::Attempt {
+        attempt_id: AttemptId(2),
+        body: AttemptBody::PlayStart(start()),
+    })
+    .expect("value");
+    assert_eq!(play["body"]["play_id"], 7);
+    assert_eq!(play["body"]["notes"][1], json!([1, 2_000_000, 2, 1, 2_500_000]));
+    assert!(play.get("session_id").is_none(), "an attempt message carries no session id");
+}
+
+#[test]
+fn unknown_body_is_read_as_unknown() {
+    let message: PeerMessage =
+        serde_json::from_str(r#"{"type":"attempt","attempt_id":3,"body":{"type":"future","x":1}}"#)
+            .expect("unknown body");
+    assert_eq!(
+        message,
+        PeerMessage::Attempt { attempt_id: AttemptId(3), body: AttemptBody::Unknown }
+    );
+}
+
+#[test]
+fn settled_and_beat_have_their_documented_shape() {
+    let beat = serde_json::to_value(PeerMessage::Beat { host_seq: 4 }).expect("value");
+    assert_eq!(beat, json!({"type":"beat","host_seq":4}));
+    let ack =
+        serde_json::to_value(PeerMessage::SettledAck { attempt_id: AttemptId(5) }).expect("value");
+    assert_eq!(ack, json!({"type":"settled_ack","attempt_id":5}));
 }
 
 #[test]
@@ -297,7 +323,9 @@ fn old_play_start_without_new_fields_still_reads() {
     let object = value.as_object_mut().expect("object");
     object.remove("srandom_algorithm");
     object.remove("constant");
+    object.remove("branch_hash");
     let back: PlayStart = serde_json::from_value(value).expect("read");
     assert_eq!(back.srandom_algorithm, None);
     assert!(!back.constant);
+    assert_eq!(back.branch_hash, "");
 }

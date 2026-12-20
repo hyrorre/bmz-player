@@ -1,0 +1,672 @@
+//! Unit tests of the pieces that need no network: the room state generated from a `Match`, the
+//! transitions that leave a stage with a deadline, and the one check every message goes through.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use bmz_arena_proto::{
+    AbortReason, AttemptBody, AttemptId, ChartInfo, Conn, ErrorCode, Outcome, PeerMessage, Phase,
+    PlayId, RoomRules, RoomSettings, Scene, Seat, SeatLink, SeatStart, SessionId, StartStage,
+    Welcome,
+};
+
+use super::decide::{CheckedPlay, End, Facts, SeatFacts};
+use super::match_::{Agg, Attempt, Cx, Ev, Match, Proposal, Req};
+use super::release::Pings;
+use super::seats::{Admit, Presence, SeatEntry, Seats};
+use super::{Session, view};
+use crate::api::{PlayerStatus, SessionConfig, Timeouts};
+
+const HOST: Seat = 1;
+const GUEST: Seat = 2;
+
+fn seats() -> Seats {
+    let mut seats = Seats::new();
+    for seat in [HOST, GUEST] {
+        let mut entry =
+            SeatEntry::new(&format!("p{seat}"), Presence::Up { conn: Conn(u64::from(seat)) }, true);
+        entry.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+        seats.insert(seat, entry);
+    }
+    seats
+}
+
+fn agg() -> Agg {
+    Agg {
+        session_id: SessionId::from_u64(1),
+        settings: RoomSettings::default(),
+        rules: RoomRules::default(),
+        round: 1,
+        picker: HOST,
+        scores: vec![],
+        draws: 0,
+        history: vec![],
+        notice: None,
+        next_attempt: 2,
+        pending_rules: None,
+        host: HOST,
+    }
+}
+
+fn chart() -> ChartInfo {
+    ChartInfo { sha256: "a".repeat(64), ..ChartInfo::default() }
+}
+
+fn attempt() -> Attempt {
+    Attempt {
+        id: AttemptId(1),
+        chart: chart(),
+        rules_revision: 1,
+        players: vec![HOST, GUEST],
+        planned: BTreeMap::new(),
+        seed: 1,
+        bms_random_seed: 1,
+        pings: Pings::default(),
+    }
+}
+
+fn play(seat: Seat) -> CheckedPlay {
+    CheckedPlay {
+        play_id: PlayId(u64::from(seat)),
+        total_notes: 10,
+        end_time_us: 1_000_000,
+        rule_mode: "beatoraja".into(),
+        ln_policy: "auto".into(),
+        lane_hash: None,
+        branch_hash: String::new(),
+    }
+}
+
+fn proposal() -> Proposal {
+    Proposal {
+        attempt_id: AttemptId(1),
+        chart: chart(),
+        picker: HOST,
+        rules_revision: 1,
+        invited: Default::default(),
+        ready: BTreeMap::new(),
+    }
+}
+
+fn facts(started: bool) -> Facts {
+    let mut facts = Facts::default();
+    for seat in [HOST, GUEST] {
+        let mut f = SeatFacts::new(play(seat));
+        f.started = started;
+        facts.seats.insert(seat, f);
+    }
+    facts
+}
+
+fn reason() -> AbortReason {
+    AbortReason { code: ErrorCode::Timeout, seat: None, stage: None }
+}
+
+// -------------------------------------------------------------------------------------------
+// view: the phase, the stage and the seats' marks come from the `Match` and the seat table
+// -------------------------------------------------------------------------------------------
+
+fn room(m: &Match, seats: &Seats) -> bmz_arena_proto::RoomState {
+    view::room_state(m, &agg(), seats, 7)
+}
+
+fn start_of(room: &bmz_arena_proto::RoomState, seat: Seat) -> Option<SeatStart> {
+    room.seats.iter().find(|v| v.seat == seat).and_then(|v| v.start)
+}
+
+#[test]
+fn view_phase_and_stage_follow_the_match() {
+    let now = Instant::now();
+    let s = seats();
+    let cases: Vec<(Match, Phase, Option<StartStage>)> = vec![
+        (Match::Idle, Phase::Idle, None),
+        (
+            Match::Proposed { proposal: proposal(), have: BTreeMap::new(), deadline: now },
+            Phase::Proposed,
+            None,
+        ),
+        (Match::Confirming { proposal: proposal() }, Phase::Confirm, None),
+        (
+            Match::Preparing { attempt: attempt(), prepared: Default::default(), deadline: now },
+            Phase::Starting,
+            Some(StartStage::Preparing),
+        ),
+        (
+            Match::Loading {
+                attempt: attempt(),
+                plays: BTreeMap::new(),
+                held: Default::default(),
+                deadline: now,
+            },
+            Phase::Starting,
+            Some(StartStage::Loading),
+        ),
+        (
+            Match::Released {
+                attempt: attempt(),
+                plan: BTreeMap::new(),
+                facts: facts(false),
+                at: now,
+                deadline: now,
+            },
+            Phase::Starting,
+            Some(StartStage::Released),
+        ),
+        (
+            Match::Playing { attempt: attempt(), facts: facts(true), at: now, deadline: now },
+            Phase::Playing,
+            None,
+        ),
+        (
+            Match::Aborting {
+                attempt_id: AttemptId(1),
+                chart: chart(),
+                reason: reason(),
+                waiting: Default::default(),
+                deadline: now,
+            },
+            Phase::Aborting,
+            None,
+        ),
+        (
+            Match::Finished {
+                attempt_id: AttemptId(1),
+                chart: chart(),
+                players: vec![HOST, GUEST],
+                outcome: Outcome::Void { reason: reason() },
+                results: vec![],
+                away: [HOST].into_iter().collect(),
+            },
+            Phase::Finished,
+            None,
+        ),
+    ];
+    for (m, phase, stage) in cases {
+        let room = room(&m, &s);
+        assert_eq!(room.phase, phase);
+        assert_eq!(room.attempt.as_ref().and_then(|a| a.stage), stage);
+        assert_eq!(room.host_seq, 7);
+        assert_eq!(room.attempt.is_some(), !matches!(m, Match::Idle));
+    }
+}
+
+#[test]
+fn view_seat_marks_follow_the_stage() {
+    let now = Instant::now();
+    let s = seats();
+    let m = Match::Preparing {
+        attempt: attempt(),
+        prepared: [HOST].into_iter().collect(),
+        deadline: now,
+    };
+    let r = room(&m, &s);
+    assert_eq!(start_of(&r, HOST), Some(SeatStart::Prepared));
+    assert_eq!(start_of(&r, GUEST), Some(SeatStart::PrepareWait));
+    let m = Match::Loading {
+        attempt: attempt(),
+        plays: BTreeMap::new(),
+        held: [GUEST].into_iter().collect(),
+        deadline: now,
+    };
+    let r = room(&m, &s);
+    assert_eq!(start_of(&r, HOST), Some(SeatStart::Loading));
+    assert_eq!(start_of(&r, GUEST), Some(SeatStart::Held));
+    let mut f = facts(false);
+    f.seats.get_mut(&HOST).expect("host").started = true;
+    let m = Match::Released {
+        attempt: attempt(),
+        plan: [(GUEST, now)].into_iter().collect(),
+        facts: f,
+        at: now,
+        deadline: now,
+    };
+    let r = room(&m, &s);
+    assert_eq!(start_of(&r, HOST), Some(SeatStart::Started));
+    assert_eq!(start_of(&r, GUEST), Some(SeatStart::Held));
+    let m = Match::Idle;
+    assert_eq!(start_of(&room(&m, &s), HOST), None);
+}
+
+#[test]
+fn view_link_is_derived_from_the_table() {
+    let now = Instant::now();
+    let mut s = seats();
+    let link_of =
+        |s: &Seats| room(&Match::Idle, s).seats.iter().find(|v| v.seat == GUEST).map(|v| v.link);
+    assert_eq!(link_of(&s), Some(SeatLink::Connected));
+    s.get_mut(&GUEST).expect("guest").owes = Some((AttemptId(1), reason()));
+    assert_eq!(link_of(&s), Some(SeatLink::Unconfirmed));
+    s.get_mut(&GUEST).expect("guest").presence = Presence::Down { since: now, last: Conn(2) };
+    // An unconfirmed abort is shown before the disconnection.
+    assert_eq!(link_of(&s), Some(SeatLink::Unconfirmed));
+    s.get_mut(&GUEST).expect("guest").owes = None;
+    assert_eq!(link_of(&s), Some(SeatLink::Disconnected));
+}
+
+#[test]
+fn view_ready_marks_come_from_the_proposal() {
+    let s = seats();
+    let mut p = proposal();
+    p.ready.insert(HOST, Default::default());
+    let r = room(&Match::Confirming { proposal: p }, &s);
+    let ready: Vec<(Seat, bool)> = r.seats.iter().map(|v| (v.seat, v.ready)).collect();
+    assert_eq!(ready, vec![(HOST, true), (GUEST, false)]);
+    let r = room(&Match::Idle, &s);
+    assert!(r.seats.iter().all(|v| !v.ready));
+}
+
+// -------------------------------------------------------------------------------------------
+// Transitions: what leaves a stage takes its deadline with it
+// -------------------------------------------------------------------------------------------
+
+struct Rig {
+    seats: Seats,
+    agg: Agg,
+    ids: crate::api::IdSource,
+    t: Timeouts,
+    now: Instant,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let mut n = 100u64;
+        Self {
+            seats: seats(),
+            agg: agg(),
+            ids: Box::new(move || {
+                n += 1;
+                n
+            }),
+            t: Timeouts::default(),
+            now: Instant::now(),
+        }
+    }
+
+    fn run<T>(&mut self, f: impl FnOnce(&mut Cx) -> T) -> T {
+        let mut cx = Cx {
+            now: self.now,
+            t: &self.t,
+            seats: &mut self.seats,
+            agg: &mut self.agg,
+            ids: &mut self.ids,
+            acts: Vec::new(),
+        };
+        f(&mut cx)
+    }
+
+    fn deadlines(&self, m: &Match) -> Vec<Instant> {
+        m.deadlines(&self.seats, &self.t, HOST)
+    }
+}
+
+#[test]
+fn leaving_a_stage_leaves_no_old_deadline() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let old = now + Duration::from_secs(3);
+
+    // Proposed -> Idle (the picker cancels).
+    let m = Match::Proposed { proposal: proposal(), have: BTreeMap::new(), deadline: old };
+    assert_eq!(rig.deadlines(&m), vec![old]);
+    let (m, result) = rig.run(|cx| m.request(cx, HOST, Req::Cancel { attempt_id: AttemptId(1) }));
+    assert_eq!(result, Ok(()));
+    assert!(matches!(m, Match::Idle));
+    assert!(rig.deadlines(&m).is_empty());
+
+    // Preparing -> Aborting (a start failure): only the abort wait remains.
+    let m = Match::Preparing { attempt: attempt(), prepared: Default::default(), deadline: old };
+    let m = rig.run(|cx| m.on(cx, Ev::StartFailed { from: GUEST, error: ErrorCode::Failed }));
+    assert!(matches!(m, Match::Aborting { .. }));
+    assert_eq!(rig.deadlines(&m), vec![now + rig.t.abort_confirm]);
+
+    // Aborting -> Idle when everyone answered: nothing remains.
+    let m = rig.run(|cx| m.on(cx, Ev::Aborted { from: HOST }));
+    let m = rig.run(|cx| m.on(cx, Ev::Aborted { from: GUEST }));
+    assert!(matches!(m, Match::Idle), "the abort was confirmed by everyone");
+    assert!(rig.deadlines(&m).is_empty());
+
+    // Loading -> Aborting (a player leaves).
+    let m = Match::Loading {
+        attempt: attempt(),
+        plays: BTreeMap::new(),
+        held: Default::default(),
+        deadline: old,
+    };
+    let m = rig.run(|cx| m.on(cx, Ev::Left { seat: GUEST }));
+    assert!(matches!(m, Match::Aborting { .. }));
+    assert_eq!(rig.deadlines(&m), vec![now + rig.t.abort_confirm]);
+}
+
+#[test]
+fn a_decided_attempt_is_finished_without_deadlines() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let mut f = facts(true);
+    for seat in [HOST, GUEST] {
+        f.seats.get_mut(&seat).expect("seat").end = Some(End::Quit);
+    }
+    let m = Match::Playing {
+        attempt: attempt(),
+        facts: f,
+        at: now,
+        deadline: now + Duration::from_secs(30),
+    };
+    let m = rig.run(|cx| m.on_time(cx));
+    assert!(matches!(m, Match::Finished { .. }), "settled when both ended");
+    assert!(rig.deadlines(&m).is_empty());
+    // A second time changes nothing.
+    let again = rig.run(|cx| m.on_time(cx));
+    assert!(matches!(again, Match::Finished { .. }));
+}
+
+#[test]
+fn time_without_a_due_deadline_changes_nothing() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let m = Match::Preparing {
+        attempt: attempt(),
+        prepared: Default::default(),
+        deadline: now + Duration::from_secs(5),
+    };
+    let (m, acts) = {
+        let mut cx = Cx {
+            now,
+            t: &rig.t,
+            seats: &mut rig.seats,
+            agg: &mut rig.agg,
+            ids: &mut rig.ids,
+            acts: Vec::new(),
+        };
+        let m = m.on_time(&mut cx);
+        (m, cx.acts.len())
+    };
+    assert!(matches!(m, Match::Preparing { .. }));
+    // Only the first ping goes out at the entry; the second call at the same time sends nothing.
+    let again = {
+        let mut cx = Cx {
+            now,
+            t: &rig.t,
+            seats: &mut rig.seats,
+            agg: &mut rig.agg,
+            ids: &mut rig.ids,
+            acts: Vec::new(),
+        };
+        let _ = m.on_time(&mut cx);
+        cx.acts.len()
+    };
+    assert!(acts <= 1);
+    assert_eq!(again, 0, "polling again at the same time gives nothing");
+}
+
+// -------------------------------------------------------------------------------------------
+// admit: the one check of section 5.2
+// -------------------------------------------------------------------------------------------
+
+fn session(seat: Seat) -> Session {
+    let others: Vec<bmz_arena_proto::SeatInfo> = [HOST, GUEST]
+        .into_iter()
+        .filter(|s| *s != seat)
+        .map(|s| bmz_arena_proto::SeatInfo {
+            seat: s,
+            name: format!("p{s}"),
+            conn: Conn(u64::from(s)),
+            down_ms: None,
+        })
+        .collect();
+    let config = SessionConfig {
+        room_id: bmz_arena_proto::RoomId("r".into()),
+        my_name: format!("p{seat}"),
+        version: "t".into(),
+        settings: RoomSettings::default(),
+        rules: RoomRules::default(),
+        timeouts: Timeouts::default(),
+        welcome: Welcome {
+            seat,
+            conn: Conn(u64::from(seat)),
+            token: "t".into(),
+            host: HOST,
+            capacity: 2,
+            resumed: false,
+            seats: others,
+        },
+    };
+    let now = Instant::now();
+    let mut s = Session::new(config, Box::new(|| 5), now);
+    s.poll(now);
+    s
+}
+
+fn attempt_msg(id: u64, body: AttemptBody) -> PeerMessage {
+    PeerMessage::Attempt { attempt_id: AttemptId(id), body }
+}
+
+#[test]
+fn admit_rows_1_and_2_reject_by_origin_and_kind() {
+    let host = session(HOST);
+    let guest = session(GUEST);
+    let status = PeerMessage::Status { scene: Scene::Select, can_start: true, reason: None };
+    // 1: not in the table, or another `conn`.
+    assert_eq!(host.admit(9, Conn(9), &status), Admit::Reject);
+    assert_eq!(host.admit(GUEST, Conn(77), &status), Admit::Reject);
+    assert_eq!(host.admit(GUEST, Conn(2), &status), Admit::Room);
+    // 2: kinds only the host sends, and kinds addressed to the host.
+    let beat = PeerMessage::Beat { host_seq: 1 };
+    assert_eq!(guest.admit(HOST, Conn(1), &beat), Admit::Room);
+    assert_eq!(host.admit(GUEST, Conn(2), &beat), Admit::Reject);
+    assert_eq!(guest.admit(HOST, Conn(1), &status), Admit::Reject, "a member is not addressed");
+    let prepared = attempt_msg(1, AttemptBody::Prepared);
+    assert_eq!(guest.admit(HOST, Conn(1), &prepared), Admit::Reject);
+    let load = attempt_msg(1, AttemptBody::Load);
+    assert_eq!(host.admit(GUEST, Conn(2), &load), Admit::Reject, "Load only from the host");
+    // From itself.
+    assert_eq!(host.admit(HOST, Conn(1), &status), Admit::Reject);
+}
+
+#[test]
+fn admit_row_3_messages_outside_attempts_are_room_messages() {
+    let guest = session(GUEST);
+    assert_eq!(guest.admit(HOST, Conn(1), &PeerMessage::Ping { id: 1 }), Admit::Room);
+    let settled_ack = PeerMessage::SettledAck { attempt_id: AttemptId(1) };
+    let host = session(HOST);
+    assert_eq!(host.admit(GUEST, Conn(2), &settled_ack), Admit::Room);
+}
+
+#[test]
+fn admit_rows_6_to_8_for_the_local_play() {
+    let guest = session(GUEST);
+    let prepare = |id| {
+        attempt_msg(
+            id,
+            AttemptBody::Prepare {
+                sha256: "a".repeat(64),
+                rules_revision: 1,
+                players: vec![HOST, GUEST],
+                seed: 1,
+                bms_random_seed: 1,
+            },
+        )
+    };
+    // 7: an idle local play takes a `Prepare`.
+    assert_eq!(guest.admit(HOST, Conn(1), &prepare(1)), Admit::Current);
+    // 8: an order of the middle of an attempt the device does not hold.
+    assert_eq!(guest.admit(HOST, Conn(1), &attempt_msg(1, AttemptBody::Load)), Admit::Reject);
+    assert_eq!(
+        guest.admit(HOST, Conn(1), &attempt_msg(1, AttemptBody::Release { lead_ms: 1 })),
+        Admit::Reject
+    );
+    // An `Abort` is always taken (it is answered even when nothing is held).
+    let abort = attempt_msg(1, AttemptBody::Abort { reason: reason() });
+    assert_eq!(guest.admit(HOST, Conn(1), &abort), Admit::Current);
+}
+
+#[test]
+fn admit_row_6_orders_at_or_below_the_floor_are_past() {
+    let mut guest = session(GUEST);
+    guest.raise_floor(AttemptId(3));
+    let load = |id| attempt_msg(id, AttemptBody::Load);
+    assert_eq!(guest.admit(HOST, Conn(1), &load(3)), Admit::Past);
+    assert_eq!(guest.admit(HOST, Conn(1), &load(2)), Admit::Past);
+    assert_eq!(guest.admit(HOST, Conn(1), &load(4)), Admit::Reject);
+}
+
+#[test]
+fn admit_rows_4_and_5_for_the_match() {
+    let host = session(HOST);
+    // No attempt yet: the first attempt id is 1, so an id below it is past and one that was
+    // never issued is unknown.
+    let started = |id| attempt_msg(id, AttemptBody::Started { play_id: PlayId(1) });
+    assert_eq!(host.admit(GUEST, Conn(2), &started(0)), Admit::Past);
+    assert_eq!(host.admit(GUEST, Conn(2), &started(1)), Admit::Reject);
+    assert_eq!(host.admit(GUEST, Conn(2), &started(5)), Admit::Reject);
+}
+
+// -------------------------------------------------------------------------------------------
+// The host's return: a release that fell due while it was away
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_member_release_that_fell_due_while_the_host_was_away_is_a_start_failure() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let m = Match::Released {
+        attempt: attempt(),
+        plan: [(GUEST, now - Duration::from_secs(1)), (HOST, now - Duration::from_secs(1))]
+            .into_iter()
+            .collect(),
+        facts: facts(false),
+        at: now - Duration::from_secs(3),
+        deadline: now + Duration::from_secs(10),
+    };
+    let m = rig.run(|cx| m.on(cx, Ev::HostBack { lapsed: false, alone: false }));
+    let Match::Released { plan, facts, .. } = &m else { panic!("not released") };
+    assert!(plan.is_empty(), "no late release is left: {plan:?}");
+    for seat in [HOST, GUEST] {
+        assert_eq!(facts.seats[&seat].start_failed, Some(ErrorCode::Disconnected), "seat {seat}");
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// A seat that came in while a proposal waited is not one of its players
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_seat_that_joined_during_the_confirmation_does_not_hold_the_start() {
+    let mut rig = Rig::new();
+    let mut late = SeatEntry::new("p3", Presence::Up { conn: Conn(3) }, true);
+    late.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+    rig.seats.insert(3, late);
+    let mut p = proposal();
+    p.invited = [HOST, GUEST].into_iter().collect();
+    p.ready.insert(HOST, Default::default());
+    let m = Match::Confirming { proposal: p };
+    let (m, result) = rig.run(|cx| {
+        m.request(
+            cx,
+            GUEST,
+            Req::Ready { attempt_id: AttemptId(1), ready: true, options: Some(Default::default()) },
+        )
+    });
+    assert_eq!(result, Ok(()));
+    match m {
+        Match::Preparing { attempt, .. } => assert_eq!(attempt.players, vec![HOST, GUEST]),
+        _ => panic!("the start did not begin"),
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// A status given while the link was down
+// -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_status_given_while_the_link_was_down_is_sent_when_it_is_back() {
+    use bmz_arena_proto::{FromRelay, PeerMessage, ToRelay};
+
+    use crate::api::{ArenaCommand, Input, Output};
+
+    let mut guest = session(GUEST);
+    let now = Instant::now();
+    guest.handle(now, Input::LinkDown);
+    let status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
+    guest.handle(now, Input::Command(ArenaCommand::Status(status)));
+    let welcome = Welcome {
+        seat: GUEST,
+        conn: Conn(9),
+        token: "t2".into(),
+        host: HOST,
+        capacity: 2,
+        resumed: true,
+        seats: vec![bmz_arena_proto::SeatInfo {
+            seat: HOST,
+            name: "p1".into(),
+            conn: Conn(1),
+            down_ms: None,
+        }],
+    };
+    let outs = guest.handle(now, Input::Relay(FromRelay::Welcome(welcome)));
+    let sent = outs.iter().any(|o| {
+        matches!(
+            o,
+            Output::Relay(r) if matches!(
+                &**r,
+                ToRelay::Send { body: PeerMessage::Status { .. }, .. }
+            )
+        )
+    });
+    assert!(sent, "the status was not sent after the link came back");
+}
+
+// -------------------------------------------------------------------------------------------
+// Seats beyond the room's capacity (the same check for `Joined`, `Welcome` and `Session::new`)
+// -------------------------------------------------------------------------------------------
+
+fn seats_shown(s: &Session) -> Vec<Seat> {
+    s.snapshot().room.seats.iter().map(|v| v.seat).collect()
+}
+
+fn welcome_with_stray_seats(resumed: bool) -> Welcome {
+    let info = |seat: Seat| bmz_arena_proto::SeatInfo {
+        seat,
+        name: format!("p{seat}"),
+        conn: Conn(u64::from(seat)),
+        down_ms: None,
+    };
+    Welcome {
+        seat: HOST,
+        conn: Conn(1),
+        token: "t".into(),
+        host: HOST,
+        capacity: 2,
+        resumed,
+        seats: vec![info(GUEST), info(0), info(9)],
+    }
+}
+
+#[test]
+fn seats_beyond_the_capacity_are_not_taken_at_the_start() {
+    let config = SessionConfig {
+        room_id: bmz_arena_proto::RoomId("r".into()),
+        my_name: "p1".into(),
+        version: "t".into(),
+        settings: RoomSettings::default(),
+        rules: RoomRules::default(),
+        timeouts: Timeouts::default(),
+        welcome: welcome_with_stray_seats(false),
+    };
+    let now = Instant::now();
+    let mut s = Session::new(config, Box::new(|| 5), now);
+    s.poll(now);
+    assert_eq!(seats_shown(&s), vec![HOST, GUEST]);
+}
+
+#[test]
+fn seats_beyond_the_capacity_are_not_taken_when_resuming() {
+    use bmz_arena_proto::FromRelay;
+
+    use crate::api::Input;
+
+    let mut s = session(HOST);
+    let now = Instant::now();
+    s.handle(now, Input::LinkDown);
+    s.handle(now, Input::Relay(FromRelay::Welcome(welcome_with_stray_seats(true))));
+    assert_eq!(seats_shown(&s), vec![HOST, GUEST]);
+}

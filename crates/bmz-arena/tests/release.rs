@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::{ArenaEvent, Recipient};
-use bmz_arena_proto::{AttemptId, JudgeEvent, PeerMessage, Phase, PlayId};
+use bmz_arena_proto::{AttemptBody, AttemptId, JudgeEvent, PeerMessage, Phase, PlayId};
 use common::*;
 
 fn judge(seq: u64, judge: u8) -> JudgeEvent {
@@ -35,7 +35,9 @@ fn host_release_time_is_the_next_deadline() {
     let index = net
         .log
         .iter()
-        .position(|(_, _, m)| matches!(m, PeerMessage::Release { .. }))
+        .position(|(_, _, m)| {
+            matches!(m, PeerMessage::Attempt { body: AttemptBody::Release { .. }, .. })
+        })
         .expect("Release");
     let decided = net.log_at[index];
     // The guest's one-way time is 30 ms; the host waits that long after sending the Release.
@@ -59,14 +61,16 @@ fn duplicate_release_is_not_replayed() {
         .log
         .iter()
         .find_map(|(_, to, m)| match m {
-            PeerMessage::Release { attempt_id, lead_ms } if *to == Recipient::Seat(GUEST) => {
+            PeerMessage::Attempt { attempt_id, body: AttemptBody::Release { lead_ms } }
+                if *to == Recipient::Seat(GUEST) =>
+            {
                 Some((*attempt_id, *lead_ms))
             }
             _ => None,
         })
         .expect("Release");
-    net.inject(GUEST, HOST, PeerMessage::Release { attempt_id, lead_ms });
-    net.inject(GUEST, HOST, PeerMessage::Release { attempt_id, lead_ms });
+    net.inject(GUEST, HOST, att(attempt_id, AttemptBody::Release { lead_ms }));
+    net.inject(GUEST, HOST, att(attempt_id, AttemptBody::Release { lead_ms }));
     assert_eq!(net.release_starts(GUEST), 1);
 }
 
@@ -83,7 +87,9 @@ fn judges_before_started_are_held_in_order() {
         .log
         .iter()
         .find_map(|(from, _, m)| match m {
-            PeerMessage::PlayStart { start, .. } if *from == HOST => Some(start.play_id),
+            PeerMessage::Attempt { body: AttemptBody::PlayStart(start), .. } if *from == HOST => {
+                Some(start.play_id)
+            }
             _ => None,
         })
         .expect("the host's PlayStart");
@@ -91,22 +97,22 @@ fn judges_before_started_are_held_in_order() {
     net.inject(
         GUEST,
         HOST,
-        PeerMessage::Judges {
+        att(
             attempt_id,
-            play_id,
-            batch: 0,
-            events: vec![judge(0, 0), judge(1, 1), judge(2, 0)],
-        },
+            AttemptBody::Judges {
+                play_id,
+                batch: 0,
+                events: vec![judge(0, 0), judge(1, 1), judge(2, 0)],
+            },
+        ),
     );
     net.inject(
         GUEST,
         HOST,
-        PeerMessage::Judges {
+        att(
             attempt_id,
-            play_id,
-            batch: 1,
-            events: vec![judge(3, 2), judge(4, 0)],
-        },
+            AttemptBody::Judges { play_id, batch: 1, events: vec![judge(3, 2), judge(4, 0)] },
+        ),
     );
     let shown = |net: &Net| -> Vec<(u32, Vec<u8>)> {
         net.events(GUEST)

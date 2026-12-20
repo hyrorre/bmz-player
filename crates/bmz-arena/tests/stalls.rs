@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, CloseReason, Input};
 use bmz_arena_proto::{
-    ErrorCode, Outcome, PeerMessage, Phase, PlayId, Scene, SeatLink, StartStage,
+    AttemptBody, ErrorCode, Outcome, Phase, PlayId, Scene, SeatLink, StartStage,
 };
 use common::*;
 
@@ -261,17 +261,20 @@ fn member_that_lost_its_own_link_reports_a_different_outcome() {
 // ---------------------------------------------------------------------------------------------
 
 /// `PlayStart` (to everyone) and `StartReady` (to the host) are two sends. When `StartReady`
-/// arrives first, the host aborts with `failed` (unregistered play). The code assumes FIFO per
-/// sender; the docs do not say so.
+/// arrives first it is ignored (nothing is held back, nothing is aborted). The relay keeps the
+/// order of a connection, so this is outside its guarantee: the next `Beat` shows the guest
+/// that the host still has it loading, and the guest sends its report again.
 #[test]
-fn start_ready_before_play_start_aborts_the_attempt() {
+fn start_ready_before_play_start_is_ignored_and_the_beat_repairs_it() {
     let mut net = Net::duel();
     net.delay(GUEST, HOST, "play_start", Duration::from_millis(50));
     net.start_round();
     net.advance_secs(1);
     let failed = net.aborts().into_iter().find(|(_, _, r)| r.code == ErrorCode::Failed);
     assert_eq!(failed, None, "aborted by reordering");
-    assert_eq!(net.phase(), Phase::Playing);
+    assert_eq!(net.phase(), Phase::Starting, "the early StartReady was not counted");
+    net.advance_secs(6);
+    assert_eq!(net.phase(), Phase::Playing, "the guest's report was sent again");
 }
 
 /// The `Prepare` overtakes the `State` that shows the guest ready: the guest refuses with
@@ -358,16 +361,18 @@ fn duplicated_start_messages_are_harmless() {
     net.advance_secs(1);
     let attempt_id = net.attempt_id().unwrap();
     for message in [
-        PeerMessage::Load { attempt_id },
-        PeerMessage::Release { attempt_id, lead_ms: 2000 },
-        PeerMessage::Prepare {
+        att(attempt_id, AttemptBody::Load),
+        att(attempt_id, AttemptBody::Release { lead_ms: 2000 }),
+        att(
             attempt_id,
-            sha256: chart().sha256,
-            rules_revision: 1,
-            players: vec![1, 2],
-            seed: 1,
-            bms_random_seed: 1,
-        },
+            AttemptBody::Prepare {
+                sha256: chart().sha256,
+                rules_revision: 1,
+                players: vec![1, 2],
+                seed: 1,
+                bms_random_seed: 1,
+            },
+        ),
     ] {
         net.inject(GUEST, HOST, message);
     }
@@ -387,11 +392,13 @@ fn stale_play_messages_are_ignored() {
     net.inject(
         HOST,
         GUEST,
-        PeerMessage::PlayEnd {
+        att(
             attempt_id,
-            play_id: PlayId(999_999),
-            reason: bmz_arena_proto::PlayEndReason::Aborted,
-        },
+            AttemptBody::PlayEnd {
+                play_id: PlayId(999_999),
+                reason: bmz_arena_proto::PlayEndReason::Aborted,
+            },
+        ),
     );
     net.advance_secs(30);
     assert_eq!(

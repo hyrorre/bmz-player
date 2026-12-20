@@ -214,3 +214,63 @@ fn rules_are_part_of_the_state_every_device_sees() {
     assert_eq!(guest.rules_revision, 2);
     let _ = (Duration::ZERO, PeerMessage::Sync);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Branches: #RANDOM and #SWITCH choices
+// ---------------------------------------------------------------------------------------------
+
+fn branch_room(guest_branch: Option<String>, free_layout: bool) -> Net {
+    let mut net = Net::duel();
+    if !free_layout {
+        net.act(
+            HOST,
+            Action::SetRules { rules: RuleOptions::default(), require_same_layout: true },
+        )
+        .expect("rules");
+    }
+    if let Some(hash) = guest_branch {
+        net.sim(GUEST).branch_hash = hash;
+    }
+    net.start_round();
+    net.advance_secs(34);
+    net
+}
+
+/// The branch hash is compared whether or not the room asks for the same layout.
+#[test]
+fn branch_hashes_must_match_even_when_the_layout_is_free() {
+    let other = bmz_arena_proto::branch_hash(&[2, 1], &[0]);
+    for free_layout in [true, false] {
+        let net = branch_room(Some(other.clone()), free_layout);
+        let aborts = net.aborts();
+        assert_eq!(aborts[0].2.code, ErrorCode::BranchMismatch, "free layout {free_layout}");
+        assert_eq!(aborts[0].2.stage, Some(StartStage::Loading));
+        assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0, "no release");
+        assert_eq!(net.snapshot(HOST).room.notice.map(|n| n.code), Some(ErrorCode::BranchMismatch));
+        net.assert_quiescent();
+    }
+}
+
+/// An old device that sends no branch hash is refused like one that sends another.
+#[test]
+fn a_missing_branch_hash_aborts() {
+    let net = branch_room(Some(String::new()), true);
+    let aborts = net.aborts();
+    assert_eq!(aborts[0].2.code, ErrorCode::BranchMismatch);
+    assert_eq!(aborts[0].2.seat, Some(GUEST));
+    assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0);
+    net.assert_quiescent();
+}
+
+#[test]
+fn matching_branch_hashes_start() {
+    let same = bmz_arena_proto::branch_hash(&[2, 1], &[0]);
+    let mut net = Net::duel();
+    net.sim(HOST).branch_hash = same.clone();
+    net.sim(GUEST).branch_hash = same;
+    net.start_round();
+    net.advance_secs(34);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert!(net.aborts().is_empty());
+    net.assert_quiescent_in(Phase::Finished);
+}

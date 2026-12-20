@@ -130,6 +130,8 @@ pub enum ErrorCode {
     Interrupted,
     LoadFailed,
     ChartMismatch,
+    BranchMismatch,
+    OptionsMismatch,
     LayoutMismatch,
     Timeout,
     Disconnected,
@@ -220,11 +222,6 @@ pub struct RoundRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomState {
     pub session_id: SessionId,
-    /// Identifies one start of the host's application. A restarted host counts `host_seq` from 0
-    /// again and numbers attempts from 1 again; a member that sees another `epoch` takes the state
-    /// whatever its `host_seq` is and forgets what it kept about attempts.
-    #[serde(default)]
-    pub epoch: u64,
     /// Counts the host's changes; a member adopts only a newer one.
     pub host_seq: u64,
     pub host: Seat,

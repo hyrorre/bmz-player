@@ -204,6 +204,32 @@ pub fn lane_hash(notes: &[LayoutNote]) -> Sha256Hex {
     hex_digest(hasher)
 }
 
+/// Hash of the branches a chart took (`#RANDOM` and `#SWITCH` choices): lowercase hex SHA-256.
+///
+/// The bytes fed in order: `random.len()` as little-endian u64, each `random` value as
+/// little-endian i32, `switches.len()` as little-endian u64, each `switches` value as
+/// little-endian u64. The order is the order the choices were recorded in.
+///
+/// ```
+/// use bmz_arena_proto::branch_hash;
+/// assert_eq!(
+///     branch_hash(&[], &[]),
+///     "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb"
+/// );
+/// ```
+pub fn branch_hash(random: &[i32], switches: &[u64]) -> Sha256Hex {
+    let mut hasher = Sha256::new();
+    hasher.update((random.len() as u64).to_le_bytes());
+    for value in random {
+        hasher.update(value.to_le_bytes());
+    }
+    hasher.update((switches.len() as u64).to_le_bytes());
+    for value in switches {
+        hasher.update(value.to_le_bytes());
+    }
+    hex_digest(hasher)
+}
+
 fn hex_digest(hasher: Sha256) -> Sha256Hex {
     let digest = hasher.finalize();
     let mut out = String::with_capacity(64);

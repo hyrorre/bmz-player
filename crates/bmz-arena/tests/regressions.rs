@@ -2,9 +2,10 @@
 //! comment 7888955214). These are stage 1 of docs/arena-session-rework-spec.md section 10: each
 //! test uses the current API and asserts the behaviour agreed for the rework.
 //!
-//! Every test is `#[ignore = "fixed by the session rework"]`, so the commits before the rework stay
-//! green. Run them with `cargo test -p bmz-arena --test regressions -- --ignored`. On the current
-//! implementation they are expected to fail, except the ones noted as passing in their comments.
+//! The tests failed before the rework and pass with it; each comment states the behaviour that was
+//! agreed. The ones noted as already passing then stay as regression tests. The tests of r4 and r5
+//! lose messages on purpose, which the relay's guarantee rules out: they cover the insurance paths
+//! (`Beat`, `Sync`, resent notes), not the normal path.
 //!
 //! The comment above each test names the finding it reproduces: ① to ⑥ are the numbered findings,
 //! "other N" is the Nth item of "その他", and "supplement N" is the supplement of section 10.3.
@@ -13,11 +14,9 @@ mod common;
 
 use std::time::Duration;
 
-use bmz_arena::{
-    Action, ArenaCommand, ArenaEvent, IdSource, Input, Member, Session, SessionConfig, Timeouts,
-};
+use bmz_arena::{Action, ArenaCommand, ArenaEvent, Input, Timeouts};
 use bmz_arena_proto::{
-    ErrorCode, Outcome, PeerMessage, Phase, Restriction, RoomId, RoomRules, RoomSettings,
+    AttemptBody, Conn, ErrorCode, Outcome, PeerMessage, Phase, Restriction, RoomSettings,
     RuleOptions, Scene, Seat,
 };
 use common::*;
@@ -57,11 +56,6 @@ fn guest_result_seen_by_host(net: &Net) -> bool {
     net.snapshot(HOST).room.seats.iter().any(|s| s.seat == GUEST && s.result.is_some())
 }
 
-/// The seat won by its own EX or by a forfeit of the other one.
-fn won_by(outcomes: &[Outcome], seat: Seat) -> bool {
-    outcomes.iter().any(|o| matches!(o, Outcome::Decided { winner: Some(w), .. } if *w == seat))
-}
-
 /// Runs the clock until the host's room is `Finished`, at most 200 s.
 fn run_until_finished(net: &mut Net) {
     for _ in 0..200 {
@@ -71,39 +65,6 @@ fn run_until_finished(net: &mut Net) {
         net.advance_secs(1);
     }
     panic!("the round never finished on the host");
-}
-
-fn host_config() -> SessionConfig {
-    SessionConfig {
-        generation: 2,
-        room_id: RoomId("room".into()),
-        capacity: 2,
-        my_seat: HOST,
-        host_seat: HOST,
-        my_name: "player1".into(),
-        members: vec![Member { seat: GUEST, name: "player2".into() }],
-        settings: RoomSettings::default(),
-        rules: RoomRules::default(),
-        version: "test".into(),
-        timeouts: Timeouts::default(),
-    }
-}
-
-fn fresh_ids() -> IdSource {
-    let mut n = 7_000u64;
-    Box::new(move || {
-        n += 1;
-        n.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-    })
-}
-
-/// Replaces the host's application by a new one, as `restart.rs` does. The new host counts its
-/// attempts from 1 again.
-fn replace_host(net: &mut Net) {
-    let now = net.now;
-    let node = net.node_mut(HOST);
-    node.session = Session::new(host_config(), fresh_ids(), now);
-    node.sim = SimPlayer::new(HOST);
 }
 
 /// Two seats play round 1 of a match of `rounds` rounds.
@@ -133,9 +94,11 @@ fn host_cut_after_the_guest_result(away: Duration) -> Net {
     net
 }
 
-/// A round where the guest's result is held, the host's `State` that settles it is dropped, and
-/// the host has decided. This is finding ⑤ (the round ends on the host only).
-fn lost_settling_state(rounds: u32) -> Net {
+/// A round where the guest's result is held and the host decides. Everything of the kinds in
+/// `lost` that the host sends to the guest while it decides is dropped (the host's settling
+/// `State`, its `Settled` note, or both); the drops end after that step. This is finding ⑤ (the
+/// round ends on the host only).
+fn lost_settling(rounds: u32, lost: &[&str]) -> Net {
     let mut net = duel_with_rounds(rounds);
     net.sim(HOST).play = Play::Finish { ex: 300 };
     net.sim(GUEST).play = Play::Finish { ex: 200 };
@@ -143,20 +106,26 @@ fn lost_settling_state(rounds: u32) -> Net {
     net.advance_secs(1);
     net.hold_between(GUEST, HOST, "result");
     net.advance_secs(10);
-    // Both players are on RESULT before the decision. A RESULT reported after the decision makes
-    // the guest get the outcome again (the host sends a State for the change), so it is reported
-    // first.
+    // Both players are on RESULT before the decision.
     net.set_scene(HOST, Scene::Result);
     net.set_scene(GUEST, Scene::Result);
-    // The host sends the settling State several times in one step, so one dropped message does
-    // not keep the outcome from the guest. Every State of that step is dropped here, and the
-    // drops end after it: later States (which carry no RoundFinished) reach the guest.
-    net.drop_all_between(HOST, GUEST, "state");
+    for kind in lost {
+        net.drop_all_between(HOST, GUEST, kind);
+    }
     net.release_held();
     net.clear_drops();
     assert_eq!(net.phase(), Phase::Finished, "precondition: the host decided");
-    assert_eq!(net.round_finished(GUEST), 0, "precondition: the guest did not get the outcome");
+    if lost.contains(&"settled") {
+        assert_eq!(net.round_finished(GUEST), 0, "precondition: the guest did not get the outcome");
+    } else {
+        assert_eq!(net.round_finished(GUEST), 1, "the Settled note alone gives the outcome");
+    }
     net
+}
+
+/// The settling `State` and the `Settled` note are both lost.
+fn lost_settling_state(rounds: u32) -> Net {
+    lost_settling(rounds, &["state", "settled"])
 }
 
 /// Both seats got the round's `RoundFinished` once, with the same outcome.
@@ -167,44 +136,65 @@ fn assert_round_finished_once_on_both(net: &Net) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Finding ①: a Release from before a host restart starts the guest
+// Finding ①: a Release of an old connection or a finished attempt starts the guest
 // ---------------------------------------------------------------------------------------------
 
-/// Finding ① (the `Release` has no `epoch`; a restarted host numbers attempts from 1 again).
+/// Finding ① (a `Release` of an old connection). The first attempt's `Release` is held back
+/// and the guest waits for it. A `Release` that carries a connection the host no longer has is
+/// delivered.
 ///
-/// The first attempt's `Release` is held. The host is replaced by a new application, which
-/// starts an attempt numbered 1 again, and it is still loading when the held `Release` arrives.
-///
-/// Expected: the guest does not start (no `ReleaseStart`, `started` is false). The new host stays
-/// in `Starting`. Current: the guest starts on the old `Release`.
+/// Expected: the guest does not start (no `ReleaseStart`, `started` is false).
 #[test]
-#[ignore = "fixed by the session rework"]
-fn r1_release_from_before_a_host_restart_does_not_start_the_guest() {
+fn r1_a_release_of_an_old_connection_does_not_start_the_guest() {
     let mut net = Net::duel();
     net.hold_between(HOST, GUEST, "release");
     net.start_round();
     net.advance_secs(1);
     assert!(net.node(GUEST).sim.held, "precondition: the guest waits for the held release");
-
-    net.disconnect(HOST);
-    net.advance_secs(3);
-    replace_host(&mut net);
-    net.sim(HOST).load = Load::Never;
-    net.resume(HOST);
-    net.set_scene(HOST, Scene::Select);
-    // The guest takes the new host's state first (as in restart.rs), then the new host starts.
-    net.advance_secs(20);
-    net.start_round();
-    net.advance_secs(1);
-    assert!(net.node(HOST).sim.loading, "precondition: the new host is loading");
-    assert!(net.node(GUEST).sim.held, "precondition: the guest loaded and waits for the release");
+    let (attempt_id, lead_ms) = net
+        .log
+        .iter()
+        .find_map(|(_, _, m)| match m {
+            PeerMessage::Attempt { attempt_id, body: AttemptBody::Release { lead_ms } } => {
+                Some((*attempt_id, *lead_ms))
+            }
+            _ => None,
+        })
+        .expect("the host decided the release");
 
     let before = net.release_starts(GUEST);
-    net.release_held();
+    net.inject_stale(GUEST, HOST, Conn(77), att(attempt_id, AttemptBody::Release { lead_ms }));
     net.advance_secs(3);
     assert_eq!(net.release_starts(GUEST), before, "the guest started on an old release");
     assert!(!net.node(GUEST).sim.started, "the guest's play clock runs");
-    assert_eq!(net.phase(), Phase::Starting, "the new host left Starting");
+    assert!(net.node(GUEST).sim.held, "the guest dropped its wait");
+}
+
+/// Finding ① (a `Release` of a finished attempt). Attempt 1 is finished; attempt 2 is loading on
+/// the host. Attempt 1's `Release` arrives late, on the host's current connection.
+///
+/// Expected: the guest does not start (no `ReleaseStart`, `started` is false); the host stays in
+/// `Starting`.
+#[test]
+fn r1_a_release_of_a_finished_attempt_does_not_start_the_guest() {
+    let mut net = Net::duel();
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    let first = net.attempt_id().expect("attempt 1");
+    net.next_round().expect("next round");
+    net.sim(HOST).load = Load::Never;
+    net.start_round();
+    net.advance_secs(1);
+    assert!(net.node(HOST).sim.loading, "precondition: the host is loading");
+    assert!(net.node(GUEST).sim.held, "precondition: the guest loaded and waits for the release");
+
+    let before = net.release_starts(GUEST);
+    net.inject(GUEST, HOST, att(first, AttemptBody::Release { lead_ms: 2_000 }));
+    net.advance_secs(3);
+    assert_eq!(net.release_starts(GUEST), before, "the guest started on an old release");
+    assert!(!net.node(GUEST).sim.started, "the guest's play clock runs");
+    assert_eq!(net.phase(), Phase::Starting, "the host left Starting");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -213,23 +203,50 @@ fn r1_release_from_before_a_host_restart_does_not_start_the_guest() {
 
 /// Finding ② (2 s). The host is cut for 2 s while it plays; the round is normal.
 ///
-/// Expected: both seats `Decided { winner: HOST, forfeits: [] }`. Passes on the current
-/// implementation, as section 10.1 predicts: it stays as a regression test.
+/// Expected: both seats `Decided { winner: HOST, forfeits: [] }`. It passed before the
+/// rework as well and stays as a regression test.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r2_host_down_2s_after_the_guest_result_is_a_normal_round() {
-    let net = host_cut_after_the_guest_result(Duration::from_secs(2));
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::GaugeOut { notes: 50, ex: 200 };
+    net.start_round();
+    net.advance_secs(4);
+    assert!(guest_result_seen_by_host(&net), "precondition: the host has the guest's result");
+    net.advance_ms(2_100);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the host is still playing");
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.resume(HOST);
+    // The host's play ended during the cut: the round is settled when it is back, not by the
+    // result deadline (15 s after the chart's end).
+    let back = net.now;
+    let mut settled_after = None;
+    for _ in 0..1200 {
+        net.advance_ms(100);
+        if net.phase() == Phase::Finished {
+            settled_after = Some(net.now.duration_since(back));
+            break;
+        }
+    }
+    let settled_after = settled_after.expect("the round was settled");
+    assert!(
+        settled_after < Duration::from_secs(2),
+        "settled {settled_after:?} after the host was back"
+    );
+    net.advance_secs(60);
     for seat in [HOST, GUEST] {
         assert_eq!(round_outcomes(&net, seat), vec![decided(Some(HOST), vec![])], "seat {seat}");
+        assert!(net.node(seat).sim.is_clear(), "seat {seat} still holds something");
     }
+    net.assert_quiescent_in(Phase::Finished);
 }
 
 /// Finding ② (16 s). The host is cut for 16 s: after 15 s the host forfeits.
 ///
-/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. Current: the host's seat
-/// decides a win for the host with no forfeit.
+/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. (Before the rework the
+/// host's seat decided a win for the host with no forfeit.)
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r2_host_down_16s_after_the_guest_result_forfeits_the_host() {
     let net = host_cut_after_the_guest_result(Duration::from_secs(16));
     for seat in [HOST, GUEST] {
@@ -243,10 +260,9 @@ fn r2_host_down_16s_after_the_guest_result_forfeits_the_host() {
 
 /// Finding ② (31 s). The host is cut for 31 s: the room is kept 30 s, then closed.
 ///
-/// Expected: both seats `Void`, both seats `Closed`, no wins. Current: the host's seat decides a
-/// win for the host.
+/// Expected: both seats `Void`, both seats `Closed`, no wins. (Before the rework the host's
+/// seat decided a win for the host.)
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r2_host_down_31s_after_the_guest_result_is_void_on_both() {
     let net = host_cut_after_the_guest_result(Duration::from_secs(31));
     for seat in [HOST, GUEST] {
@@ -269,10 +285,9 @@ fn r2_host_down_31s_after_the_guest_result_is_void_on_both() {
 /// within 3 s, in each of the four orders (the first cut seat, the first seat back).
 ///
 /// Expected: in every order both seats `Decided { winner: HOST, forfeits: [] }`. The four orders
-/// are all run and the failures are reported together. Current: only the order with the host cut
-/// first and the guest back first forfeits the guest; the other three orders pass.
+/// are all run and the failures are reported together. (Before the rework only the
+/// order with the host cut first and the guest back first forfeited the guest.)
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r3_both_back_within_3s_is_a_normal_round() {
     let mut failures = Vec::new();
     for (first_cut, first_back) in [(HOST, HOST), (GUEST, HOST), (HOST, GUEST), (GUEST, GUEST)] {
@@ -311,9 +326,10 @@ fn r3_both_back_within_3s_is_a_normal_round() {
 /// the guest keeps its reservation and its wait for the release.
 ///
 /// Expected: once the host is `Finished` and a heartbeat has passed, the guest holds nothing and
-/// has no deadline. Current: the guest still holds its reservation and its wait.
+/// has no deadline. The relay would not lose these
+/// messages: this covers the insurance paths.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r4_lost_release_and_abort_do_not_keep_the_guest_waiting() {
     let mut net = Net::duel();
     net.drop_all_between(HOST, GUEST, "release");
@@ -325,11 +341,31 @@ fn r4_lost_release_and_abort_do_not_keep_the_guest_waiting() {
     assert_eq!(net.node(GUEST).session.pending_deadline(), None, "a deadline is left");
 }
 
+/// Finding ④ (the `Release`, the `Abort` and the `Settled` note are lost). The next `Beat` and
+/// the `State` that shows the attempt over free the guest, and the note is sent again.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
+#[test]
+fn r4_lost_release_abort_and_settled_do_not_keep_the_guest_waiting() {
+    let mut net = Net::duel();
+    net.drop_all_between(HOST, GUEST, "release");
+    net.drop_all_between(HOST, GUEST, "abort");
+    net.drop_all_between(HOST, GUEST, "settled");
+    net.start_round();
+    run_until_finished(&mut net);
+    net.advance(Timeouts::default().heartbeat + Duration::from_secs(1));
+    assert!(net.node(GUEST).sim.is_clear(), "the guest still holds a reservation or a wait");
+    assert_eq!(net.node(GUEST).session.pending_deadline(), None, "a deadline is left");
+    net.clear_drops();
+    net.advance(Timeouts::default().heartbeat * 2);
+    assert_eq!(net.round_finished(GUEST), 1, "the note was sent again");
+    assert_eq!(round_outcomes(&net, GUEST), round_outcomes(&net, HOST));
+}
+
 /// Finding ④ (the `Abort` is lost, the `Release` arrives after the attempt was void).
 ///
-/// Expected: the guest does not start when the late `Release` arrives. Current: the guest starts.
+/// Expected: the guest does not start when the late `Release` arrives.  The relay would not lose the `Abort`: this covers the insurance paths.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r4_late_release_after_a_void_does_not_start_the_guest() {
     let mut net = Net::duel();
     net.hold_between(HOST, GUEST, "release");
@@ -350,11 +386,11 @@ fn r4_late_release_after_a_void_does_not_start_the_guest() {
 /// Finding ⑤ (automatic). The round's settling `State` is lost; both seats go back to SELECT and
 /// the next selection is automatic.
 ///
-/// Expected: each seat has one `RoundFinished` with the same outcome. Passes on the current
-/// implementation: once the guest's selection changes, the guest gets the outcome again. The
-/// manual variant below is the one that reproduces the finding.
+/// Expected: each seat has one `RoundFinished` with the same outcome. It passed before the
+/// rework as well: once the guest's selection changed, the guest got the outcome again. The
+/// manual variant below reproduced the finding.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r5_lost_final_state_still_finishes_the_round_on_the_guest_auto() {
     let mut net = lost_settling_state(1);
     net.set_scene(HOST, Scene::Select);
@@ -365,11 +401,51 @@ fn r5_lost_final_state_still_finishes_the_round_on_the_guest_auto() {
 
 /// Finding ⑤ (manual). The same as the automatic case, but the host moves on by `next_round`.
 ///
-/// Expected: each seat has one `RoundFinished` with the same outcome. Current: the guest has none.
+/// Expected: each seat has one `RoundFinished` with the same outcome.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r5_lost_final_state_still_finishes_the_round_on_the_guest_manual() {
     let mut net = lost_settling_state(1);
+    net.next_round().expect("next round");
+    net.advance_secs(30);
+    assert_round_finished_once_on_both(&net);
+}
+
+/// Finding ⑤ (only the `State` is lost): the `Settled` note gives the guest the outcome at once.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
+#[test]
+fn r5_lost_settling_state_only_still_finishes_the_round_on_the_guest_auto() {
+    let mut net = lost_settling(1, &["state"]);
+    net.set_scene(HOST, Scene::Select);
+    net.set_scene(GUEST, Scene::Select);
+    net.advance_secs(30);
+    assert_round_finished_once_on_both(&net);
+}
+
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
+#[test]
+fn r5_lost_settling_state_only_still_finishes_the_round_on_the_guest_manual() {
+    let mut net = lost_settling(1, &["state"]);
+    net.next_round().expect("next round");
+    net.advance_secs(30);
+    assert_round_finished_once_on_both(&net);
+}
+
+/// Finding ⑤ (only the `Settled` note is lost): the next `Beat` sends it again.
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
+#[test]
+fn r5_lost_settled_only_still_finishes_the_round_on_the_guest_auto() {
+    let mut net = lost_settling(1, &["settled"]);
+    net.set_scene(HOST, Scene::Select);
+    net.set_scene(GUEST, Scene::Select);
+    net.advance_secs(30);
+    assert_round_finished_once_on_both(&net);
+}
+
+/// Outside the relay's guarantee (messages are lost on purpose): the insurance paths.
+#[test]
+fn r5_lost_settled_only_still_finishes_the_round_on_the_guest_manual() {
+    let mut net = lost_settling(1, &["settled"]);
     net.next_round().expect("next round");
     net.advance_secs(30);
     assert_round_finished_once_on_both(&net);
@@ -393,10 +469,9 @@ fn quit_right_after_the_start(delay: Duration) -> Net {
 
 /// Finding ⑥ (100 ms). The `Started` arrives before the host quits.
 ///
-/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. Passes on the current
-/// implementation, as section 10.1 predicts.
+/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. It passed before the
+/// rework as well.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r6_abort_right_after_the_start_is_a_forfeit_with_started_delayed_100ms() {
     let net = quit_right_after_the_start(Duration::from_millis(100));
     for seat in [HOST, GUEST] {
@@ -410,10 +485,9 @@ fn r6_abort_right_after_the_start_is_a_forfeit_with_started_delayed_100ms() {
 
 /// Finding ⑥ (3 s). The host's `PlayEnd(Aborted)` reaches the host before the guest's `Started`.
 ///
-/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. Current: both seats get
-/// `Void` with `ResultMissing`.
+/// Expected: both seats `Decided { winner: GUEST, forfeits: [HOST] }`. (Before the rework both seats
+/// got `Void` with `ResultMissing`.)
 #[test]
-#[ignore = "fixed by the session rework"]
 fn r6_abort_right_after_the_start_is_a_forfeit_with_started_delayed_3s() {
     let delay = Duration::from_secs(3);
     let net = quit_right_after_the_start(delay);
@@ -451,10 +525,8 @@ fn r6_abort_right_after_the_start_is_a_forfeit_with_started_delayed_3s() {
 /// Other 1. Both seats planned ARRANGE OFF and accepted. The guest then plays with MIRROR: the
 /// `Load` is held until the guest has changed its option, so the change comes before the load.
 ///
-/// Expected: nobody starts (no `ReleaseStart`), and the room has a `notice`. Current: both seats
-/// start.
+/// Expected: nobody starts (no `ReleaseStart`), and the room has a `notice`.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o1_applied_options_must_match_the_planned_ones() {
     let mut net = Net::duel();
     net.hold("load");
@@ -463,7 +535,9 @@ fn o1_applied_options_must_match_the_planned_ones() {
     net.release_held();
     net.advance_secs(34);
     assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0, "a seat started");
-    assert!(net.snapshot(HOST).room.notice.is_some(), "no notice for the mismatch");
+    let notice = net.snapshot(HOST).room.notice.expect("no notice for the mismatch");
+    assert_eq!(notice.code, ErrorCode::OptionsMismatch);
+    assert_eq!(notice.seat, Some(GUEST));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -473,10 +547,8 @@ fn o1_applied_options_must_match_the_planned_ones() {
 /// Other 2 (at the ready). The room fixes the S-RANDOM algorithm; the guest plays S-RANDOM with no
 /// algorithm id and accepts.
 ///
-/// Expected: the guest's `Ready` is refused with `RulesViolation`. Current: it is accepted; the
-/// check only compares an algorithm id that is present.
+/// Expected: the guest's `Ready` is refused with `RulesViolation`.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o2_srandom_room_refuses_a_missing_algorithm_at_ready() {
     let mut net = Net::duel();
     let rules = RuleOptions {
@@ -495,9 +567,8 @@ fn o2_srandom_room_refuses_a_missing_algorithm_at_ready() {
 
 /// Other 2 (at the play start). The guest accepts with the algorithm id and then plays without it.
 ///
-/// Expected: nobody starts. Current: both seats start.
+/// Expected: nobody starts.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o2_srandom_room_aborts_a_missing_algorithm_at_play_start() {
     let mut net = Net::duel();
     let rules = RuleOptions {
@@ -514,18 +585,20 @@ fn o2_srandom_room_aborts_a_missing_algorithm_at_play_start() {
     net.release_held();
     net.advance_secs(34);
     assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0, "a seat started");
+    let notice = net.snapshot(HOST).room.notice.expect("no notice for the violation");
+    assert_eq!(notice.code, ErrorCode::RulesViolation);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Other 3: an EX above the maximum is taken
 // ---------------------------------------------------------------------------------------------
 
-/// Other 3. A 200-note chart has a maximum EX of 400. The guest reports 401.
+/// Other 3. A 200-note chart has a maximum EX of 400. The host reports 300; the guest reports
+/// 401 (above the maximum) while its judge sequence is complete and gives 400.
 ///
-/// Expected: the guest does not win, and no `SeatResult` has an EX above its maximum. Current: the
-/// guest wins with 401.
+/// Expected: the reported 401 is not taken; the EX of the judge sequence (400) is, so the guest
+/// wins 400 to 300, and no `SeatResult` has an EX above its maximum.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o3_ex_above_the_maximum_is_not_taken() {
     let mut net = Net::duel();
     net.sim(HOST).total_notes = 200;
@@ -535,10 +608,20 @@ fn o3_ex_above_the_maximum_is_not_taken() {
     net.start_round();
     net.advance_secs(60);
     for seat in [HOST, GUEST] {
-        assert!(
-            !won_by(&round_outcomes(&net, seat), GUEST),
-            "seat {seat}: the guest won with an EX above the maximum"
+        assert_eq!(
+            round_outcomes(&net, seat),
+            vec![decided(Some(GUEST), vec![])],
+            "seat {seat}: the judge sequence's EX (400) stands in for the reported 401"
         );
+        let guest_ex = net
+            .snapshot(seat)
+            .room
+            .history
+            .iter()
+            .flat_map(|r| r.results.iter())
+            .find(|(who, _)| *who == GUEST)
+            .map(|(_, r)| r.ex);
+        assert_eq!(guest_ex, Some(400), "seat {seat}");
     }
     let room_results = |seat: Seat| {
         let room = net.snapshot(seat).room;
@@ -565,9 +648,8 @@ fn o3_ex_above_the_maximum_is_not_taken() {
 /// Other 4 (the rounds change). The host changes the number of rounds while idle.
 ///
 /// Expected: both revisions move and both seats get a `StateChanged`; the guest sees the new
-/// rounds. Current: the revision does not move.
+/// rounds.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o4_revision_moves_when_the_rounds_change() {
     let mut net = Net::duel();
     let revisions = [net.snapshot(HOST).revision, net.snapshot(GUEST).revision];
@@ -585,9 +667,8 @@ fn o4_revision_moves_when_the_rounds_change() {
 /// the host stays on RESULT.
 ///
 /// Expected: the host's revision moves and the host gets a `StateChanged`; the host's room shows the
-/// guest on SELECT. Current: the host's revision does not move.
+/// guest on SELECT.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o4_revision_moves_when_the_opponent_returns_to_select() {
     let mut net = Net::duel();
     net.start_round();
@@ -616,9 +697,7 @@ fn o4_revision_moves_when_the_opponent_returns_to_select() {
 /// player would send it.
 ///
 /// Expected: for each seat, the number of `OpponentEnd` equals the number of `OpponentBegin`.
-/// Current: the host has an `OpponentBegin` and no `OpponentEnd`.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn o5_opponent_end_follows_opponent_begin_when_the_load_fails() {
     let mut net = Net::duel();
     net.sim(HOST).load = Load::Never;
@@ -635,8 +714,23 @@ fn o5_opponent_end_follows_opponent_begin_when_the_load_fails() {
     net.advance_secs(60);
     for seat in [HOST, GUEST] {
         let begin = net.count_events(seat, |e| matches!(e, ArenaEvent::OpponentBegin { .. }));
-        let end = net.count_events(seat, |e| matches!(e, ArenaEvent::OpponentEnd));
+        let end = net.count_events(seat, |e| matches!(e, ArenaEvent::OpponentEnd { .. }));
         assert_eq!(begin, end, "seat {seat}: OpponentBegin and OpponentEnd differ");
+        // The seats of the two kinds of events are the same.
+        let seats_of = |begin: bool| {
+            let mut all: Vec<Seat> = net
+                .events(seat)
+                .iter()
+                .filter_map(|e| match e {
+                    ArenaEvent::OpponentBegin { seat, .. } if begin => Some(*seat),
+                    ArenaEvent::OpponentEnd { seat } if !begin => Some(*seat),
+                    _ => None,
+                })
+                .collect();
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(seats_of(true), seats_of(false), "seat {seat}: the seats differ");
     }
 }
 
@@ -648,9 +742,8 @@ fn o5_opponent_end_follows_opponent_begin_when_the_load_fails() {
 /// guest plays; the guest is disconnected, then comes back 3 s later.
 ///
 /// Expected: both seats `Decided { winner: HOST, forfeits: [] }`, one `RoundFinished` each.
-/// Passes on the current implementation, as section 10.3 predicts.
+/// It passed before the rework as well.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn s1_a_seat_cut_after_lost_messages_resyncs_during_a_play() {
     let mut net = Net::duel();
     net.sim(HOST).play = Play::Finish { ex: 300 };
@@ -676,7 +769,6 @@ fn s1_a_seat_cut_after_lost_messages_resyncs_during_a_play() {
 ///
 /// Expected: the guest's room equals the host's room, and a round then finishes on both seats.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn s1_a_seat_cut_after_lost_messages_resyncs_before_the_start() {
     let mut net = Net::duel();
     net.propose(HOST, true).expect("propose");
@@ -707,9 +799,8 @@ fn s1_a_seat_cut_after_lost_messages_resyncs_before_the_start() {
 /// `Load` and `Release` then reach the guest late.
 ///
 /// Expected: the guest's events for attempt 1 do not change (no `PrepareStart`, `StartChart` or
-/// `ReleaseStart` for it), and attempt 2 goes on as usual. Passes on the current implementation.
+/// `ReleaseStart` for it), and attempt 2 goes on as usual. It passed before the rework as well.
 #[test]
-#[ignore = "fixed by the session rework"]
 fn s2_start_orders_of_a_finished_attempt_are_ignored() {
     let mut net = Net::duel();
     net.start_round();
@@ -729,17 +820,19 @@ fn s2_start_orders_of_a_finished_attempt_are_ignored() {
     net.inject(
         GUEST,
         HOST,
-        PeerMessage::Prepare {
-            attempt_id: first,
-            sha256,
-            rules_revision: 1,
-            players: vec![HOST, GUEST],
-            seed: 1,
-            bms_random_seed: 1,
-        },
+        att(
+            first,
+            AttemptBody::Prepare {
+                sha256,
+                rules_revision: 1,
+                players: vec![HOST, GUEST],
+                seed: 1,
+                bms_random_seed: 1,
+            },
+        ),
     );
-    net.inject(GUEST, HOST, PeerMessage::Load { attempt_id: first });
-    net.inject(GUEST, HOST, PeerMessage::Release { attempt_id: first, lead_ms: 2_000 });
+    net.inject(GUEST, HOST, att(first, AttemptBody::Load));
+    net.inject(GUEST, HOST, att(first, AttemptBody::Release { lead_ms: 2_000 }));
     assert_eq!(net.count_events(GUEST, of_first), before, "the guest acted on attempt 1");
 
     net.decide(other(picker)).expect("accept attempt 2");

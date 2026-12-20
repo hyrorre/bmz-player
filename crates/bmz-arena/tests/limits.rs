@@ -4,24 +4,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use bmz_arena::{Input, Member, Session, SessionConfig, Timeouts};
-use bmz_arena_proto::{PeerMessage, RoomId, RoomRules, RoomSettings, SessionId};
+use bmz_arena::{Input, Session, Timeouts};
+use bmz_arena_proto::{Conn, FromRelay, PeerMessage};
 use common::*;
 
 fn host_with(timeouts: Timeouts, now: Instant) -> Session {
-    let config = SessionConfig {
-        generation: 1,
-        room_id: RoomId("room".into()),
-        capacity: 2,
-        my_seat: HOST,
-        host_seat: HOST,
-        my_name: "host".into(),
-        members: vec![Member { seat: GUEST, name: "guest".into() }],
-        settings: RoomSettings::default(),
-        rules: RoomRules::default(),
-        version: "test".into(),
-        timeouts,
-    };
+    let config = config(HOST, HOST, timeouts);
     let mut n = 1u64;
     Session::new(
         config,
@@ -65,18 +53,41 @@ fn zero_heartbeat_does_not_spin() {
     assert!(polls < 10, "next_deadline() stayed at now for {polls} polls");
 }
 
-/// `resend: Duration::ZERO` during an abort: the same with the `Abort` resend.
+/// Every period is clamped to a floor, so a caller that polls at `next_deadline()` always makes
+/// progress; `heartbeat` has its own, higher floor.
 #[test]
-fn holds_zero_resend_does_not_spin() {
-    let timeouts = Timeouts { resend: Duration::ZERO, ..Timeouts::default() };
-    let mut net = Net::duel_with(NetOptions { timeouts, ..NetOptions::default() });
+fn periods_have_a_floor() {
+    let zero = Duration::ZERO;
+    let timeouts = Timeouts {
+        action: zero,
+        resync: zero,
+        have: zero,
+        prepare: zero,
+        load: zero,
+        started: zero,
+        abort_confirm: zero,
+        member_margin: zero,
+        play_resume: zero,
+        result_grace: zero,
+        ping_interval: zero,
+        heartbeat: zero,
+        ..Timeouts::default()
+    }
+    .clamped();
+    assert_eq!(timeouts.action, Timeouts::MIN_PERIOD);
+    assert_eq!(timeouts.abort_confirm, Timeouts::MIN_PERIOD);
+    assert_eq!(timeouts.heartbeat, Timeouts::MIN_HEARTBEAT);
+    let mut net = Net::duel_with(NetOptions {
+        timeouts: Timeouts { abort_confirm: zero, ..Timeouts::default() },
+        ..NetOptions::default()
+    });
     net.sim(GUEST).on_prepare = Resp::Silent;
     // `Net::settle` panics with "the network did not settle" when a session never rests.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         net.start_round();
         net.advance_secs(10);
     }));
-    assert!(result.is_ok(), "the sessions never rested with resend = 0");
+    assert!(result.is_ok(), "the sessions never rested with abort_confirm = 0");
 }
 
 /// A `Beat` with `host_seq: u64::MAX` (a buggy or hostile host message) does not panic and does
@@ -84,17 +95,8 @@ fn holds_zero_resend_does_not_spin() {
 #[test]
 fn holds_beat_with_huge_host_seq_is_harmless() {
     let mut net = Net::duel();
-    let session_id = net.snapshot(GUEST).room.session_id.clone();
-    net.inject(GUEST, HOST, PeerMessage::Beat { host_seq: u64::MAX, session_id, epoch: 0 });
-    net.inject(
-        GUEST,
-        HOST,
-        PeerMessage::Beat {
-            host_seq: u64::MAX,
-            session_id: SessionId("x".repeat(10_000)),
-            epoch: 1,
-        },
-    );
+    net.inject(GUEST, HOST, PeerMessage::Beat { host_seq: u64::MAX });
+    net.inject(GUEST, HOST, PeerMessage::Beat { host_seq: u64::MAX });
     net.advance_secs(12);
     net.set_scene(HOST, bmz_arena_proto::Scene::Other);
     net.advance_secs(1);
@@ -106,15 +108,24 @@ fn holds_beat_with_huge_host_seq_is_harmless() {
 fn holds_beats_from_the_wrong_seat_are_ignored() {
     let mut net = Net::duel();
     let room = net.snapshot(HOST).room;
-    let beat = PeerMessage::Beat {
-        host_seq: room.host_seq + 5,
-        session_id: SessionId("z".into()),
-        epoch: 0,
-    };
+    let beat = PeerMessage::Beat { host_seq: room.host_seq + 5 };
     let before = net.log.len();
-    net.input(HOST, Input::Peer { from: GUEST, message: beat.clone() });
-    net.input(GUEST, Input::Peer { from: 3, message: beat });
+    net.input(
+        HOST,
+        Input::Relay(FromRelay::Msg { from: GUEST, conn: Conn(2), body: beat.clone() }),
+    );
+    net.input(GUEST, Input::Relay(FromRelay::Msg { from: 3, conn: Conn(3), body: beat }));
     net.settle();
     let sent: Vec<String> = net.log[before..].iter().map(|(_, _, m)| kind_of(m)).collect();
     assert!(sent.is_empty(), "answered: {sent:?}");
+}
+
+/// Huge periods do not overflow when a device adds its margin to them.
+#[test]
+fn huge_periods_do_not_overflow() {
+    let timeouts = Timeouts { prepare: Duration::MAX, load: Duration::MAX, ..Timeouts::default() };
+    let mut net = Net::duel_with(NetOptions { timeouts, ..NetOptions::default() });
+    net.start_round();
+    net.advance_secs(60);
+    assert_eq!(net.phase(), bmz_arena_proto::Phase::Finished);
 }

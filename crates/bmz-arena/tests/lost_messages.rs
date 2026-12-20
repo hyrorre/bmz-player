@@ -128,10 +128,27 @@ fn lost_prepared_is_aborted_by_the_host_after_5s() {
 }
 
 #[test]
-fn lost_load_is_given_up_by_the_guest_after_10s() {
+fn lost_load_is_resent_with_the_next_beat() {
     let mut net = Net::duel();
     net.propose(HOST, true).expect("propose");
     net.drop_next(HOST, GUEST, "load");
+    net.decide(GUEST).expect("accept");
+    net.advance_secs(4);
+    assert_eq!(net.phase(), Phase::Starting);
+    assert_eq!(net.start_charts(GUEST), 0);
+    net.advance_secs(2);
+    assert_eq!(net.start_charts(GUEST), 1, "the Load came with the Beat");
+    assert!(net.sent(GUEST, "start_failed").is_empty());
+    net.advance_secs(60);
+    assert_eq!(net.phase(), Phase::Finished);
+    net.assert_quiescent_in(Phase::Finished);
+}
+
+#[test]
+fn lost_load_is_given_up_by_the_guest_after_10s() {
+    let mut net = Net::duel();
+    net.propose(HOST, true).expect("propose");
+    net.drop_all_between(HOST, GUEST, "load");
     net.decide(GUEST).expect("accept");
     net.advance_secs(9);
     assert_eq!(net.phase(), Phase::Starting);
@@ -203,7 +220,7 @@ fn lost_started_voids_the_attempt_and_the_started_seat_keeps_playing() {
 }
 
 #[test]
-fn lost_first_abort_is_resent_after_1s() {
+fn lost_first_abort_is_covered_by_the_state() {
     let mut net = Net::duel();
     {
         let sim = net.sim(HOST);
@@ -213,7 +230,31 @@ fn lost_first_abort_is_resent_after_1s() {
     net.propose(HOST, true).expect("propose");
     net.drop_next(HOST, GUEST, "abort");
     net.decide(GUEST).expect("accept");
-    net.advance_secs(4);
+    // The `State` that shows the attempt over makes the guest drop its reservation.
+    net.advance_secs(1);
+    net.assert_quiescent();
+}
+
+/// Outside the relay's guarantee: the `Abort` and the `State` are both lost for a while; the next
+/// `Beat` carries the `Abort` again.
+#[test]
+fn lost_abort_and_state_are_resent_with_the_next_beat() {
+    let mut net = Net::duel();
+    {
+        let sim = net.sim(HOST);
+        sim.report_status = false;
+        sim.on_prepare = Resp::Reject(ErrorCode::NotInSelect);
+    }
+    net.propose(HOST, true).expect("propose");
+    net.drop_all_between(HOST, GUEST, "abort");
+    net.drop_all_between(HOST, GUEST, "state");
+    let attempt_id = net.attempt_id().expect("attempt");
+    let options = net.node(GUEST).sim.options.clone();
+    net.act_nowait(GUEST, Action::Ready { attempt_id, ready: true, options: Some(options) });
+    net.advance_secs(1);
+    assert!(!net.node(GUEST).sim.is_clear(), "precondition: the guest still holds the reservation");
+    net.clear_drops();
+    net.advance_secs(6);
     net.assert_quiescent();
     assert!(net.sent(HOST, "abort").len() >= 2, "the Abort was sent again");
 }
@@ -242,7 +283,8 @@ fn lost_abort_and_state_leave_the_seat_unconfirmed_until_it_answers() {
     net.advance_secs(10);
     assert!(net.node(GUEST).sim.is_clear());
     assert_eq!(link(&net, GUEST), SeatLink::Unconfirmed);
-    // Its player answers late; delivery is back.
+    // Its player answers late and delivery is back: the next `Beat` carries the `Abort`, which
+    // the guest (it holds nothing of the attempt) answers.
     net.clear_drops();
     let attempt_id = net
         .node(GUEST)
@@ -256,6 +298,7 @@ fn lost_abort_and_state_leave_the_seat_unconfirmed_until_it_answers() {
         .expect("the guest was told to abort");
     net.input(GUEST, Input::Command(ArenaCommand::StartCancelled { attempt_id }));
     net.settle();
+    net.advance_secs(6);
     assert_eq!(link(&net, GUEST), SeatLink::Connected);
     assert_eq!(net.propose(HOST, true), Ok(()));
 }

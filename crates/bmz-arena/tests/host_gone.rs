@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::{Action, ArenaEvent};
-use bmz_arena_proto::{ErrorCode, Outcome, PeerMessage, Phase, Scene, SeatLink};
+use bmz_arena_proto::{AttemptBody, ErrorCode, Outcome, PeerMessage, Phase, Scene, SeatLink};
 use common::*;
 
 fn link(net: &Net, seat: u8) -> SeatLink {
@@ -33,15 +33,11 @@ fn round_outcomes(net: &Net, seat: u8) -> Vec<Outcome> {
 // Section 9: the member closes after 30 s without the host
 // ---------------------------------------------------------------------------------------------
 
-/// The host's link drops during a play and never comes back; the guest's own link is fine.
+/// The host's link drops during a play and does not come back within the relay's 30 s hold; the
+/// guest's own link is fine. The relay closes the room for the guest (`HostLost`); the host's
+/// application learns it when it resumes (`HostLost`, the relay no longer keeps its seat).
 ///
-/// Design section 9 (ホスト切断時): "ほかの端末はホストに代わって勝敗を確定しません。30秒以内に
-/// 進行を復元できなければ未確定の試合を無効にして閉室します。" and (中継全体の障害…) "未確定の試合は
-/// 無効". The host itself closes with `Void { disconnected }` at 30 s.
-/// Expected: the guest also ends the undecided round as void (and tells its player).
-/// Without the fix: the guest closes with the attempt left undecided and no `RoundFinished`, so the two
-/// players are told different things (host: void, guest: nothing) and the guest's player never
-/// gets the end of the round it is playing.
+/// Expected: both end the undecided round as void (and tell their players).
 #[test]
 fn guest_voids_the_undecided_round_when_the_host_is_gone() {
     let mut net = Net::duel();
@@ -53,6 +49,7 @@ fn guest_voids_the_undecided_round_when_the_host_is_gone() {
     net.disconnect(HOST);
     net.advance_secs(40);
     assert!(closed(&net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
     assert!(closed(&net, HOST), "precondition: the host closed");
     let host = round_outcomes(&net, HOST);
     let guest = round_outcomes(&net, GUEST);
@@ -126,36 +123,41 @@ fn holds_late_abort_after_giving_up_is_harmless() {
 // ---------------------------------------------------------------------------------------------
 
 /// The guest's player never confirms the abort (`start_cancelled`). The host marks seat 2
-/// `Unconfirmed` and resends the `Abort` with every `Beat`.
+/// `Unconfirmed` when its wait for the confirmation ends and resends the `Abort` with every
+/// `Beat`.
 ///
-/// Design section 9: "中止確認が届かない → 期限でその端末を未接続扱いにする。古い予約の解消を
-/// 再同期で確認するまで再参加させない".
-/// Expected: seat 2 stays unconfirmed while its player still holds the reservation.
-/// Without the fix: after the guest's own wait for `start_cancelled` ends (`late_cancel`), the resent
-/// `Abort` finds no flow and is answered with `Aborted` at once, so the host marks seat 2
-/// connected again although the player never confirmed. (The guest still refuses to decide
-/// because of `late_cancel`, so the host can propose and the guest cannot accept.)
+/// The guest's own wait for `start_cancelled` ends too, and its `LocalPlay` goes back to `Idle`
+/// without answering. The resent `Abort` then finds the guest `Idle` with the attempt below its
+/// `floor` and is answered with `Aborted` (the guest holds nothing of the attempt), which clears
+/// the host's `owes`.
 #[test]
-fn an_unconfirmed_seat_is_not_confirmed_by_the_beat_resend() {
+fn an_unconfirmed_seat_is_confirmed_by_the_beat_resend_once_the_guest_let_go() {
     let mut net = Net::duel();
     net.sim(GUEST).ack_cancel = false;
     net.sim(HOST).on_prepare = Resp::Reject(ErrorCode::NotInSelect);
+    // The answers of the guest are lost until its wait ended and the host marked it.
+    net.drop_all_between(GUEST, HOST, "aborted");
     net.start_round();
     net.advance_secs(6);
     assert_eq!(link(&net, GUEST), SeatLink::Unconfirmed, "precondition");
+    net.clear_drops();
+    let sent_before = net
+        .node(GUEST)
+        .peers_sent
+        .iter()
+        .filter(|(_, m)| matches!(m, PeerMessage::Attempt { body: AttemptBody::Aborted, .. }))
+        .count();
+    assert_eq!(sent_before, 1, "the guest answered the Abort once (lost)");
     net.advance_secs(30);
     let cancelled = net
         .node(GUEST)
         .peers_sent
         .iter()
-        .filter(|(_, m)| matches!(m, PeerMessage::Aborted { .. }))
+        .filter(|(_, m)| matches!(m, PeerMessage::Attempt { body: AttemptBody::Aborted, .. }))
         .count();
-    assert_eq!(
-        link(&net, GUEST),
-        SeatLink::Unconfirmed,
-        "seat 2 was confirmed ({cancelled} Aborted sent) although its player never sent \
-         start_cancelled"
-    );
+    assert_eq!(cancelled, 2, "the resent Abort is answered once more");
+    assert_eq!(link(&net, GUEST), SeatLink::Connected);
+    net.assert_quiescent();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -210,15 +212,7 @@ fn an_old_state_of_the_previous_match_is_not_taken_after_a_beat() {
     let new = net.snapshot(GUEST).room;
     assert_ne!(new.session_id, old.session_id, "precondition: a new match");
     net.hold_between(HOST, GUEST, "state");
-    net.inject(
-        GUEST,
-        HOST,
-        PeerMessage::Beat {
-            host_seq: new.host_seq + 1,
-            session_id: new.session_id.clone(),
-            epoch: new.epoch,
-        },
-    );
+    net.inject(GUEST, HOST, PeerMessage::Beat { host_seq: new.host_seq + 1 });
     let mut stale = old.clone();
     stale.host_seq = old.host_seq.saturating_sub(1);
     net.inject(GUEST, HOST, PeerMessage::State(stale));

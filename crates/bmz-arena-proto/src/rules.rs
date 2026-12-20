@@ -112,6 +112,17 @@ pub struct RuleViolation {
     pub actual: String,
 }
 
+impl PlayOptions {
+    /// Whether S-RANDOM or S-RANDOM EX is selected for either side (the spelling of the player's settings).
+    pub fn uses_srandom(&self) -> bool {
+        let is = |value: &str| {
+            let value = value.trim();
+            value.eq_ignore_ascii_case("s-random") || value.eq_ignore_ascii_case("s-random-ex")
+        };
+        is(&self.arrange) || is(&self.arrange_2p)
+    }
+}
+
 impl RoomRules {
     /// Checks `options` against the restrictions the host set. Items without a restriction are
     /// not compared. `arrange_2p` follows the ARRANGE restriction when it is not empty;
@@ -137,11 +148,16 @@ impl RoomRules {
         {
             return Err(violation(RuleItem::LnMode, &options.ln_mode));
         }
-        if let (Some(restriction), Some(algorithm)) =
-            (&rules.srandom_algorithm, &options.srandom_algorithm)
-            && !restriction.accepts(algorithm)
-        {
-            return Err(violation(RuleItem::SrandomAlgorithm, algorithm));
+        if let Some(restriction) = &rules.srandom_algorithm {
+            match &options.srandom_algorithm {
+                Some(algorithm) if !restriction.accepts(algorithm) => {
+                    return Err(violation(RuleItem::SrandomAlgorithm, algorithm));
+                }
+                None if options.uses_srandom() => {
+                    return Err(violation(RuleItem::SrandomAlgorithm, ""));
+                }
+                _ => {}
+            }
         }
         if rules.constant.is_some() && options.constant {
             return Err(violation(RuleItem::Constant, "on"));

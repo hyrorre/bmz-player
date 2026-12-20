@@ -1,26 +1,69 @@
-//! Test tools: two sessions wired through a controlled network with a controlled clock.
+//! Test tools: sessions wired through a model of the relay with a controlled clock.
 //!
 //! Nothing here sleeps or reads the real clock: time moves only through [`Net::advance`], and a
 //! message is delivered only when [`Net::settle`] runs. Every message goes through JSON before it
-//! is delivered.
+//! is delivered. The relay is modelled as a real one behaves: a `conn` per seat connection
+//! stamped on every `Msg`, `Down`/`Up`/`Left` notices, a 30 second hold of a dropped seat, and no
+//! loss, duplication or reordering of the messages of a connection (the fault injections below
+//! are outside that guarantee and say so).
 #![allow(dead_code)]
 
 pub mod sim;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bmz_arena::{
-    Action, ArenaCommand, ArenaEvent, ArenaSnapshot, CloseReason, Input, Member, Output, Recipient,
+    Action, ArenaCommand, ArenaEvent, ArenaSnapshot, CloseReason, Input, Output, Recipient,
     Session, SessionConfig, Timeouts,
 };
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ErrorCode, PeerMessage, Phase, RoomId, RoomRules, RoomSettings, Scene,
-    Seat,
+    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, PeerMessage, Phase, RoomId,
+    RoomRules, RoomSettings, Scene, Seat, SeatInfo, ToRelay, Welcome,
 };
 pub use sim::*;
 
+/// A message of an attempt.
+pub fn att(attempt_id: AttemptId, body: AttemptBody) -> PeerMessage {
+    PeerMessage::Attempt { attempt_id, body }
+}
+
+/// The configuration of a standalone session on `seat` of a room with the host `host` and the
+/// seats 1 and 2 (conn = seat), for tests that drive a `Session` without a `Net`.
+pub fn config(seat: Seat, host: Seat, timeouts: Timeouts) -> SessionConfig {
+    let others: Vec<SeatInfo> = [1, 2]
+        .into_iter()
+        .filter(|s| *s != seat)
+        .map(|s| SeatInfo {
+            seat: s,
+            name: format!("player{s}"),
+            conn: Conn(u64::from(s)),
+            down_ms: None,
+        })
+        .collect();
+    SessionConfig {
+        room_id: RoomId("room".into()),
+        my_name: format!("player{seat}"),
+        version: "test".into(),
+        settings: RoomSettings::default(),
+        rules: RoomRules::default(),
+        timeouts,
+        welcome: Welcome {
+            seat,
+            conn: Conn(u64::from(seat)),
+            token: "token".into(),
+            host,
+            capacity: 2,
+            resumed: false,
+            seats: others,
+        },
+    }
+}
+
 pub const HOST: Seat = 1;
 pub const GUEST: Seat = 2;
+/// How long the relay keeps a dropped seat.
+pub const HOLD: Duration = Duration::from_secs(30);
 
 pub struct Node {
     pub seat: Seat,
@@ -28,15 +71,22 @@ pub struct Node {
     pub sim: SimPlayer,
     /// The connection to the relay is up.
     pub up: bool,
+    pub conn: Conn,
+    /// The application was ended (`kill_host`) or the seat left: it takes no more part.
+    pub gone: bool,
     pub leave_requests: u32,
     pub disconnects: Vec<ErrorCode>,
     pub peers_sent: Vec<(Recipient, PeerMessage)>,
+    /// Events of the sessions this seat had before a `rejoin`.
+    pub earlier: Vec<ArenaEvent>,
     next_request: u64,
 }
 
 struct Packet {
     from: Seat,
+    from_conn: Conn,
     to: Seat,
+    to_conn: Conn,
     message: PeerMessage,
     kind: String,
     at: Instant,
@@ -61,9 +111,69 @@ impl Rule {
     }
 }
 
+struct RelaySeat {
+    name: String,
+    conn: Conn,
+    token: String,
+    down_since: Option<Instant>,
+}
+
+/// A small deterministic generator.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn step(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    pub fn chance(&mut self, p: f64) -> bool {
+        (self.step() % 1_000_000) as f64 / 1_000_000.0 < p
+    }
+
+    pub fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        if hi <= lo { lo } else { lo + self.step() % (hi - lo) }
+    }
+}
+
+/// Faults outside the relay's guarantee, applied to every message: loss, duplication and delay.
+/// With `fifo` the order of a sender-receiver pair is kept (a delay never overtakes).
+pub struct Chaos {
+    pub rng: Rng,
+    pub p_drop: f64,
+    pub p_dup: f64,
+    pub max_delay_ms: u64,
+    pub fifo: bool,
+    last_at: BTreeMap<(Seat, Seat), Instant>,
+}
+
+impl Chaos {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed),
+            p_drop: 0.0,
+            p_dup: 0.0,
+            max_delay_ms: 0,
+            fifo: true,
+            last_at: BTreeMap::new(),
+        }
+    }
+}
+
 pub struct Net {
     pub now: Instant,
+    pub chaos: Option<Chaos>,
     pub nodes: Vec<Node>,
+    seats: BTreeMap<Seat, RelaySeat>,
+    next_conn: u64,
+    host: Seat,
+    capacity: u8,
+    options: NetOptions,
+    /// The relay closed the room (the host is gone).
+    pub room_closed: bool,
     queue: Vec<Packet>,
     drops: Vec<Rule>,
     holds: Vec<Rule>,
@@ -79,13 +189,23 @@ pub struct Net {
     pub log_at: Vec<Instant>,
 }
 
+/// The kind of a message: its `type`, and for a message of an attempt the `type` of its body.
 pub fn kind_of(message: &PeerMessage) -> String {
-    serde_json::to_value(message)
-        .ok()
-        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_string))
-        .unwrap_or_default()
+    let value = serde_json::to_value(message).ok();
+    let get =
+        |v: &serde_json::Value, key: &str| v.get(key).and_then(|t| t.as_str()).map(str::to_string);
+    match value {
+        Some(v) => match v.get("body") {
+            Some(body) if get(&v, "type").as_deref() == Some("attempt") => {
+                get(body, "type").unwrap_or_default()
+            }
+            _ => get(&v, "type").unwrap_or_default(),
+        },
+        None => String::new(),
+    }
 }
 
+#[derive(Clone)]
 pub struct NetOptions {
     pub rules: RoomRules,
     pub settings: RoomSettings,
@@ -121,36 +241,16 @@ impl Net {
 
     pub fn duel_with(options: NetOptions) -> Net {
         let now = Instant::now();
-        let mut nodes = Vec::new();
-        for seat in [HOST, GUEST] {
-            let other = if seat == HOST { GUEST } else { HOST };
-            let config = SessionConfig {
-                generation: 1,
-                room_id: RoomId("room".into()),
-                capacity: options.capacity,
-                my_seat: seat,
-                host_seat: HOST,
-                my_name: format!("player{seat}"),
-                members: vec![Member { seat: other, name: format!("player{other}") }],
-                settings: options.settings,
-                rules: options.rules.clone(),
-                version: "test".into(),
-                timeouts: options.timeouts.clone(),
-            };
-            nodes.push(Node {
-                seat,
-                session: Session::new(config, ids(u64::from(seat) * 100), now),
-                sim: SimPlayer::new(seat),
-                up: true,
-                leave_requests: 0,
-                disconnects: Vec::new(),
-                peers_sent: Vec::new(),
-                next_request: 0,
-            });
-        }
         let mut net = Net {
             now,
-            nodes,
+            nodes: Vec::new(),
+            seats: BTreeMap::new(),
+            next_conn: 0,
+            host: HOST,
+            capacity: options.capacity,
+            options: options.clone(),
+            room_closed: false,
+            chaos: None,
             queue: Vec::new(),
             drops: Vec::new(),
             holds: Vec::new(),
@@ -161,6 +261,23 @@ impl Net {
             counts: [0; 7],
             log_at: Vec::new(),
         };
+        // Both are in the room before either `Welcome` is built.
+        for seat in [HOST, GUEST] {
+            net.next_conn += 1;
+            net.seats.insert(
+                seat,
+                RelaySeat {
+                    name: format!("player{seat}"),
+                    conn: Conn(net.next_conn),
+                    token: format!("token{seat}"),
+                    down_since: None,
+                },
+            );
+        }
+        for seat in [HOST, GUEST] {
+            let node = net.make_node(seat, false);
+            net.nodes.push(node);
+        }
         for index in 0..net.nodes.len() {
             let outs = net.nodes[index].session.poll(now);
             net.process(index, outs);
@@ -171,6 +288,58 @@ impl Net {
         }
         net.settle();
         net
+    }
+
+    fn make_node(&self, seat: Seat, resumed: bool) -> Node {
+        let welcome = self.welcome_for(seat, resumed);
+        let conn = welcome.conn;
+        let config = SessionConfig {
+            room_id: RoomId("room".into()),
+            my_name: format!("player{seat}"),
+            version: "test".into(),
+            settings: self.options.settings,
+            rules: self.options.rules.clone(),
+            timeouts: self.options.timeouts.clone(),
+            welcome,
+        };
+        Node {
+            seat,
+            session: Session::new(config, ids(u64::from(seat) * 100), self.now),
+            sim: SimPlayer::new(seat),
+            up: true,
+            conn,
+            gone: false,
+            leave_requests: 0,
+            disconnects: Vec::new(),
+            peers_sent: Vec::new(),
+            earlier: Vec::new(),
+            next_request: 0,
+        }
+    }
+
+    fn welcome_for(&self, seat: Seat, resumed: bool) -> Welcome {
+        let me = &self.seats[&seat];
+        Welcome {
+            seat,
+            conn: me.conn,
+            token: me.token.clone(),
+            host: self.host,
+            capacity: self.capacity,
+            resumed,
+            seats: self
+                .seats
+                .iter()
+                .filter(|(s, _)| **s != seat)
+                .map(|(s, r)| SeatInfo {
+                    seat: *s,
+                    name: r.name.clone(),
+                    conn: r.conn,
+                    down_ms: r.down_since.map(|since| {
+                        u64::try_from(self.now.duration_since(since).as_millis()).unwrap_or(0)
+                    }),
+                })
+                .collect(),
+        }
     }
 
     fn index(&self, seat: Seat) -> usize {
@@ -215,42 +384,69 @@ impl Net {
         self.process(index, outs);
     }
 
-    /// Delivers `message` to `to` right now, as if `from` had sent it.
+    /// Hands a notice of the relay to a device.
+    pub fn relay_notice(&mut self, seat: Seat, notice: FromRelay) {
+        self.input(seat, Input::Relay(notice));
+    }
+
+    /// Delivers `message` to `to` right now, as if `from` had sent it on its current connection.
     pub fn inject(&mut self, to: Seat, from: Seat, message: PeerMessage) {
-        self.input(to, Input::Peer { from, message });
+        let conn = self.node(from).conn;
+        self.inject_stale(to, from, conn, message);
+    }
+
+    /// Delivers a `Msg` of an old (or any) `conn`. Outside the relay's guarantee: it is for
+    /// checking that the receiver compares the `conn`.
+    pub fn inject_stale(&mut self, to: Seat, from: Seat, conn: Conn, message: PeerMessage) {
+        self.input(to, Input::Relay(FromRelay::Msg { from, conn, body: message }));
         self.settle();
     }
 
     fn process(&mut self, index: usize, outs: Vec<Output>) {
         let from = self.nodes[index].seat;
+        let mut leave = false;
         for out in outs {
             match out {
                 Output::Event(event) => self.nodes[index].sim.push_event(event),
-                Output::Leave => self.nodes[index].leave_requests += 1,
                 Output::Disconnect { reason } => self.nodes[index].disconnects.push(reason),
-                Output::Send { to, message } => {
-                    let message = *message;
-                    self.log.push((from, to, message.clone()));
-                    self.log_at.push(self.now);
-                    self.nodes[index].peers_sent.push((to, message.clone()));
-                    if !self.nodes[index].up {
-                        continue;
+                Output::Relay(request) => match *request {
+                    ToRelay::Leave => {
+                        self.nodes[index].leave_requests += 1;
+                        leave = true;
                     }
-                    let targets: Vec<Seat> = match to {
-                        Recipient::All => {
-                            self.nodes.iter().map(|n| n.seat).filter(|s| *s != from).collect()
+                    ToRelay::Send { to, body } => {
+                        self.log.push((from, to, body.clone()));
+                        self.log_at.push(self.now);
+                        self.nodes[index].peers_sent.push((to, body.clone()));
+                        if !self.nodes[index].up {
+                            continue;
                         }
-                        Recipient::Seat(seat) => vec![seat],
-                    };
-                    for target in targets {
-                        self.enqueue(from, target, message.clone());
+                        let targets: Vec<Seat> = match to {
+                            Recipient::All => {
+                                self.seats.keys().copied().filter(|s| *s != from).collect()
+                            }
+                            Recipient::Seat(seat) => vec![seat],
+                        };
+                        for target in targets {
+                            self.enqueue(from, target, body.clone());
+                        }
                     }
-                }
+                    _ => {}
+                },
             }
+        }
+        if leave {
+            self.relay_leave(from);
         }
     }
 
     fn enqueue(&mut self, from: Seat, to: Seat, message: PeerMessage) {
+        // The relay delivers to a seat that is connected, on the connection it has now.
+        let Some(target) = self.seats.get(&to).filter(|r| r.down_since.is_none()) else {
+            return;
+        };
+        let to_conn = target.conn;
+        let from_conn = self.nodes[self.index(from)].conn;
         let kind = kind_of(&message);
         // Through JSON, as on the wire.
         let text = serde_json::to_string(&message).expect("serialize");
@@ -268,16 +464,50 @@ impl Net {
             .iter()
             .find(|r| r.matches(from, to, &kind))
             .map_or(Duration::ZERO, |r| r.delay);
-        let packet = Packet { from, to, message, kind: kind.clone(), at: self.now + delay };
-        if self.holds.iter().any(|r| r.matches(from, to, &kind)) {
-            self.held.push(packet);
-        } else {
-            self.queue.push(packet);
+        let mut copies = vec![self.now + delay];
+        if let Some(chaos) = &mut self.chaos {
+            if chaos.rng.chance(chaos.p_drop) {
+                return;
+            }
+            let count = if chaos.rng.chance(chaos.p_dup) { 2 } else { 1 };
+            copies.clear();
+            for _ in 0..count {
+                let mut at = self.now
+                    + delay
+                    + Duration::from_millis(chaos.rng.range(0, chaos.max_delay_ms + 1));
+                if chaos.fifo {
+                    let last = chaos.last_at.entry((from, to)).or_insert(at);
+                    at = at.max(*last);
+                    *last = at;
+                }
+                copies.push(at);
+            }
+        }
+        for at in copies {
+            let packet = Packet {
+                from,
+                from_conn,
+                to,
+                to_conn,
+                message: message.clone(),
+                kind: kind.clone(),
+                at,
+            };
+            if self.holds.iter().any(|r| r.matches(from, to, &kind)) {
+                self.held.push(packet);
+            } else {
+                self.queue.push(packet);
+            }
         }
     }
 
+    /// The relay still has the seat in the room (connected or on hold).
+    pub fn relay_has(&self, seat: Seat) -> bool {
+        self.seats.contains_key(&seat)
+    }
+
     // ---------------------------------------------------------------------------------------
-    // Fault injection
+    // Fault injection (outside the relay's guarantee unless said otherwise)
     // ---------------------------------------------------------------------------------------
 
     pub fn drop_next(&mut self, from: Seat, to: Seat, kind: &str) {
@@ -379,43 +609,201 @@ impl Net {
         self.delays.clear();
     }
 
+    // ---------------------------------------------------------------------------------------
+    // The relay's events
+    // ---------------------------------------------------------------------------------------
+
+    /// The seat's connection drops: what is in flight between it and the others is lost, the
+    /// others are told `Down`, the seat itself `LinkDown`.
     pub fn disconnect(&mut self, seat: Seat) {
+        if self.seats.get(&seat).is_none_or(|r| r.down_since.is_some()) {
+            return;
+        }
+        let now = self.now;
+        if let Some(r) = self.seats.get_mut(&seat) {
+            r.down_since = Some(now);
+        }
+        self.queue.retain(|p| p.from != seat && p.to != seat);
+        self.held.retain(|p| p.from != seat && p.to != seat);
         let index = self.index(seat);
         self.nodes[index].up = false;
-        let others: Vec<Seat> = self.nodes.iter().map(|n| n.seat).filter(|s| *s != seat).collect();
-        self.input(seat, Input::ConnectionLost);
-        for other in others {
-            self.input(other, Input::MemberDisconnected { seat });
-        }
-        self.settle();
-    }
-
-    pub fn resume(&mut self, seat: Seat) {
-        let index = self.index(seat);
-        self.nodes[index].up = true;
+        self.input(seat, Input::LinkDown);
         let others: Vec<Seat> =
             self.nodes.iter().filter(|n| n.seat != seat && n.up).map(|n| n.seat).collect();
-        for other in &others {
-            self.input(*other, Input::MemberResumed { seat });
+        for other in others {
+            self.input(other, Input::Relay(FromRelay::Down { seat }));
         }
-        self.input(seat, Input::ConnectionResumed { connected: others });
         self.settle();
     }
 
-    /// The seat leaves for good.
-    pub fn leave(&mut self, seat: Seat) {
+    /// The seat's connection is back, on a new `conn`.
+    pub fn resume(&mut self, seat: Seat) {
         let index = self.index(seat);
-        self.nodes[index].up = false;
-        let others: Vec<Seat> = self.nodes.iter().map(|n| n.seat).filter(|s| *s != seat).collect();
+        if self.nodes[index].gone {
+            return;
+        }
+        let kept = self.seats.get(&seat).is_some_and(|r| r.down_since.is_some());
+        if !kept {
+            // The relay no longer keeps the seat (or the room is closed).
+            self.nodes[index].up = true;
+            let reason =
+                if seat == self.host { CloseReason::HostLost } else { CloseReason::ResumeRefused };
+            self.input(seat, Input::Relay(FromRelay::Closed { reason }));
+            self.settle();
+            return;
+        }
+        self.next_conn += 1;
+        let conn = Conn(self.next_conn);
+        if let Some(r) = self.seats.get_mut(&seat) {
+            r.conn = conn;
+        }
+        self.nodes[index].conn = conn;
+        self.nodes[index].up = true;
+        let welcome = self.welcome_for(seat, true);
+        if let Some(r) = self.seats.get_mut(&seat) {
+            r.down_since = None;
+        }
+        self.input(seat, Input::Relay(FromRelay::Welcome(welcome)));
+        let others: Vec<Seat> =
+            self.nodes.iter().filter(|n| n.seat != seat && n.up).map(|n| n.seat).collect();
         for other in others {
-            self.input(other, Input::MemberLeft { seat });
+            self.input(other, Input::Relay(FromRelay::Up { seat, conn }));
         }
         self.settle();
+    }
+
+    /// The seat leaves for good (the host: the room is closed).
+    pub fn leave(&mut self, seat: Seat) {
+        self.relay_leave(seat);
+        self.settle();
+    }
+
+    fn relay_leave(&mut self, seat: Seat) {
+        if self.seats.remove(&seat).is_none() {
+            return;
+        }
+        self.queue.retain(|p| p.from != seat && p.to != seat);
+        self.held.retain(|p| p.from != seat && p.to != seat);
+        let index = self.index(seat);
+        self.nodes[index].up = false;
+        self.nodes[index].gone = true;
+        let others: Vec<Seat> =
+            self.nodes.iter().filter(|n| n.seat != seat && n.up).map(|n| n.seat).collect();
+        if seat == self.host {
+            self.room_closed = true;
+            for other in others {
+                self.input(
+                    other,
+                    Input::Relay(FromRelay::Closed { reason: CloseReason::HostLeft }),
+                );
+            }
+        } else {
+            for other in others {
+                self.input(other, Input::Relay(FromRelay::Left { seat }));
+            }
+        }
+    }
+
+    /// The application of the seat restarts and enters the room again: the old seat is left, a
+    /// new `Session` and `SimPlayer` take the seat.
+    pub fn rejoin(&mut self, seat: Seat) {
+        assert_ne!(seat, self.host, "the host cannot rejoin a room it left");
+        let index = self.index(seat);
+        let old = self.nodes[index].sim.history.clone();
+        let mut earlier = std::mem::take(&mut self.nodes[index].earlier);
+        earlier.extend(old);
+        // A node that is down is not told anything.
+        self.relay_leave(seat);
+        self.next_conn += 1;
+        let conn = Conn(self.next_conn);
+        self.seats.insert(
+            seat,
+            RelaySeat {
+                name: format!("player{seat}"),
+                conn,
+                token: format!("token{seat}-{}", self.next_conn),
+                down_since: None,
+            },
+        );
+        let mut node = self.make_node(seat, false);
+        node.earlier = earlier;
+        self.nodes[index] = node;
+        let others: Vec<Seat> =
+            self.nodes.iter().filter(|n| n.seat != seat && n.up).map(|n| n.seat).collect();
+        for other in others {
+            self.input(
+                other,
+                Input::Relay(FromRelay::Joined { seat, name: format!("player{seat}"), conn }),
+            );
+        }
+        let now = self.now;
+        let outs = self.nodes[index].session.poll(now);
+        self.process(index, outs);
+        let command = self.nodes[index].sim.status_command();
+        self.command(index, command);
+        self.settle();
+    }
+
+    /// The host's application ends: its connection drops and does not come back; after the hold
+    /// the room closes.
+    pub fn kill_host(&mut self) {
+        let host = self.host;
+        self.disconnect(host);
+        let index = self.index(host);
+        self.nodes[index].gone = true;
+    }
+
+    /// The relay cuts the delivery to a seat (a queue that overflowed): what was on its way to the
+    /// seat is lost and the seat is told the connection dropped. Same notices as `disconnect`;
+    /// the caller resumes it.
+    pub fn overflow(&mut self, seat: Seat) {
+        self.queue.retain(|p| p.to != seat);
+        self.held.retain(|p| p.to != seat);
+        self.disconnect(seat);
     }
 
     pub fn close(&mut self, seat: Seat, reason: CloseReason) {
-        self.input(seat, Input::Closed { reason });
+        self.input(seat, Input::Relay(FromRelay::Closed { reason }));
         self.settle();
+    }
+
+    /// Ends the hold of the seats whose connection has been down for 30 seconds.
+    fn expire_holds(&mut self) {
+        let now = self.now;
+        let expired: Vec<Seat> = self
+            .seats
+            .iter()
+            .filter(|(_, r)| r.down_since.is_some_and(|since| now >= since + HOLD))
+            .map(|(s, _)| *s)
+            .collect();
+        for seat in expired {
+            if self.seats.remove(&seat).is_none() {
+                continue;
+            }
+            let others: Vec<Seat> = self
+                .nodes
+                .iter()
+                .filter(|n| n.seat != seat && n.up && !n.gone)
+                .map(|n| n.seat)
+                .collect();
+            if seat == self.host {
+                self.room_closed = true;
+                for other in others {
+                    self.input(
+                        other,
+                        Input::Relay(FromRelay::Closed { reason: CloseReason::HostLost }),
+                    );
+                }
+            } else {
+                for other in others {
+                    self.input(other, Input::Relay(FromRelay::Left { seat }));
+                }
+            }
+        }
+    }
+
+    fn next_hold_end(&self) -> Option<Instant> {
+        self.seats.values().filter_map(|r| r.down_since.map(|since| since + HOLD)).min()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -524,6 +912,9 @@ impl Net {
             let mut progress = false;
             for index in 0..self.nodes.len() {
                 let now = self.now;
+                if self.nodes[index].gone {
+                    continue;
+                }
                 let commands = self.nodes[index].sim.step(now);
                 for command in commands {
                     progress = true;
@@ -535,14 +926,24 @@ impl Net {
                 let packet = self.queue.remove(position);
                 progress = true;
                 let index = self.index(packet.to);
-                if self.nodes[index].up {
-                    let input = Input::Peer { from: packet.from, message: packet.message };
+                if self.nodes[index].up && self.nodes[index].conn == packet.to_conn {
+                    let input = Input::Relay(FromRelay::Msg {
+                        from: packet.from,
+                        conn: packet.from_conn,
+                        body: packet.message,
+                    });
                     let outs = self.nodes[index].session.handle(now, input);
                     self.process(index, outs);
                 }
             }
+            if self.next_hold_end().is_some_and(|at| at <= now) {
+                progress = true;
+                self.expire_holds();
+            }
             for index in 0..self.nodes.len() {
-                if self.nodes[index].session.next_deadline().is_some_and(|d| d <= now) {
+                if !self.nodes[index].gone
+                    && self.nodes[index].session.next_deadline().is_some_and(|d| d <= now)
+                {
                     progress = true;
                     let outs = self.nodes[index].session.poll(now);
                     self.process(index, outs);
@@ -557,7 +958,8 @@ impl Net {
 
     fn next_time(&self) -> Option<Instant> {
         let mut all: Vec<Instant> = Vec::new();
-        for node in &self.nodes {
+        all.extend(self.next_hold_end());
+        for node in self.nodes.iter().filter(|n| !n.gone) {
             all.extend(node.session.next_deadline());
             all.extend(node.sim.next_deadline());
         }
@@ -633,7 +1035,9 @@ impl Net {
         self.log
             .iter()
             .filter_map(|(from, to, m)| match m {
-                PeerMessage::Abort { reason, .. } => Some((*from, *to, *reason)),
+                PeerMessage::Attempt { body: AttemptBody::Abort { reason }, .. } => {
+                    Some((*from, *to, *reason))
+                }
                 _ => None,
             })
             .collect()

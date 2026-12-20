@@ -1,29 +1,56 @@
 //! [`Session`]: the state of one device and the entry points.
+//!
+//! The pieces: `Match` (the host's attempt, [`match_`]), `LocalPlay` (this device's start
+//! procedure and play, [`local`]), the seat table and the connection ([`seats`]), and for a
+//! member the mirror of the host's room ([`mirror`]). Everything the room shows is generated from
+//! them; nothing is kept twice.
 
 mod actions;
-mod host;
+mod decide;
 mod local;
-mod member;
-mod play;
+mod match_;
+mod mirror;
 pub(crate) mod release;
+mod seats;
+mod view;
+mod watch;
 
-use std::collections::VecDeque;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ErrorCode, Outcome, PROTOCOL, PeerMessage, Phase, RoomState, Scene,
-    Score, Seat, SeatLink, SeatResult, SeatStart, SeatView, SessionId, StartStage, cap,
+    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, Outcome, PROTOCOL,
+    PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score, Seat, SessionId,
+    ToRelay, Welcome, cap,
 };
 
 use crate::api::{
-    Action, AllowedActions, ArenaCommand, ArenaEvent, ArenaSnapshot, CloseReason, IdSource, Input,
-    Output, PlayerStatus, Recipient, SessionConfig, Timeouts,
+    Action, ArenaCommand, ArenaEvent, ArenaSnapshot, CloseReason, IdSource, Input, Output,
+    PlayerStatus, SessionConfig, Timeouts,
 };
 use crate::clean::clean_name;
+use local::{Job, LOut, Lcx, LocalPlay};
+use match_::{Act, Agg, Cx, Ev, Match, Req};
+use mirror::Mirror;
+pub use seats::Admit;
+use seats::{Link, Presence, SeatEntry, SeatSet, Seats};
+use watch::Watch;
 
-pub(crate) const REQUEST_LOG: usize = 32;
+pub(crate) const REQUEST_LOG: usize = seats::REQUEST_LOG;
+/// Attempts whose `RoundFinished` was given that are remembered one by one.
+const SETTLED_KEPT: usize = 64;
+/// `Settled` notes the host keeps for seats that have not acknowledged them.
+const UNACKED_KEPT: usize = 16;
 
 /// `at + d` that cannot panic: a limit from the caller that is too large is cut to ten years.
+/// Whether a seat number the relay reported is one of the room's seats.
+pub(crate) fn seat_fits(seat: Seat, capacity: u8) -> bool {
+    seat != 0 && seat <= capacity
+}
+
 pub(crate) fn plus(at: Instant, d: Duration) -> Instant {
     at.checked_add(d)
         .or_else(|| at.checked_add(Duration::from_secs(10 * 365 * 86_400)))
@@ -31,9 +58,8 @@ pub(crate) fn plus(at: Instant, d: Duration) -> Instant {
 }
 
 pub(crate) struct Cfg {
-    pub generation: u64,
-    pub capacity: u8,
     pub room_id: bmz_arena_proto::RoomId,
+    pub capacity: u8,
     pub my_name: String,
     pub version: String,
     pub timeouts: Timeouts,
@@ -46,141 +72,186 @@ pub(crate) struct ReqRecord {
     pub result: Option<(bool, Option<ErrorCode>)>,
 }
 
-/// What the room shows, minus what changes too often. A change bumps `revision`.
-#[derive(PartialEq)]
-struct ViewKey {
-    phase: Phase,
-    attempt: Option<(AttemptId, Option<StartStage>, Vec<Seat>, Option<Outcome>)>,
-    picker: Seat,
-    round: u32,
-    rules: bmz_arena_proto::RoomRules,
-    notice: Option<AbortReason>,
-    scores: Vec<Score>,
-    draws: u32,
-    history: usize,
-    seats: Vec<SeatKey>,
-    flags: [bool; 4],
-    allowed: AllowedActions,
+/// The attempts that were given to the local player as a finished round.
+#[derive(Default)]
+struct Settled {
+    ids: BTreeSet<AttemptId>,
+    /// Attempts up to this one count as given.
+    cutoff: AttemptId,
 }
 
-type SeatKey = (Seat, SeatLink, bool, Option<bool>, bool, Option<SeatStart>, Option<SeatResult>);
+impl Settled {
+    fn contains(&self, id: AttemptId) -> bool {
+        id <= self.cutoff || self.ids.contains(&id)
+    }
+
+    fn insert(&mut self, id: AttemptId) {
+        self.ids.insert(id);
+        while self.ids.len() > SETTLED_KEPT {
+            if let Some(first) = self.ids.pop_first() {
+                self.cutoff = self.cutoff.max(first);
+            }
+        }
+    }
+}
+
+/// The host's own state.
+pub(crate) struct Host {
+    pub m: Match,
+    pub agg: Agg,
+    pub host_seq: u64,
+    pub last_sent: Option<RoomState>,
+    /// Notes of settled attempts that seats have not acknowledged.
+    pub unacked: BTreeMap<AttemptId, (RoundRecord, SeatSet)>,
+    pub beat_at: Instant,
+}
+
+/// What passes between the host's two halves (the host's own seat is an ordinary seat).
+enum Internal {
+    /// A command of `Match` to the host's `LocalPlay`.
+    ToLocal(AttemptId, AttemptBody),
+    /// A report of the host's `LocalPlay` to `Match`.
+    ToMatch(PeerMessage),
+}
 
 /// The state of one device.
 pub struct Session {
     pub(crate) cfg: Cfg,
     pub(crate) ids: IdSource,
     pub(crate) now: Instant,
-    boot_at: Option<Instant>,
     pub(crate) my_seat: Seat,
-    /// Identifies this start of the application (sent with `Hello`; the room's `epoch` for a host).
-    pub(crate) start_epoch: u64,
     pub(crate) host_seat: Seat,
-    pub(crate) room: RoomState,
+    pub(crate) token: String,
+    pub(crate) link: Link,
+    pub(crate) seats: Seats,
+    pub(crate) closed: bool,
+    pub(crate) leaving: bool,
+    /// The largest attempt known to be over; only grows.
+    pub(crate) floor: AttemptId,
+    settled: Settled,
+    pub(crate) my_status: PlayerStatus,
+    pub(crate) status_sent: Option<PlayerStatus>,
+    /// The player application gave a status at least once (it may not have been sent yet).
+    pub(crate) status_given: bool,
+    pub(crate) local: LocalPlay,
+    pub(crate) watch: Watch,
+    watch_attempt: Option<AttemptId>,
+    /// The attempt this device last reported a start failure for, and when.
+    pub(crate) failed_at: Option<(AttemptId, Instant)>,
+    start_ids: u64,
+    pub(crate) host: Option<Host>,
+    pub(crate) mirror: Mirror,
+    pub(crate) req_log: VecDeque<ReqRecord>,
     revision: u64,
-    last_key: Option<ViewKey>,
+    last_snapshot: Option<ArenaSnapshot>,
     state_changed: bool,
     pub(crate) out: Vec<Output>,
-    /// Messages this device's own host logic receives from this device's own player.
-    pub(crate) to_host: VecDeque<PeerMessage>,
-    /// Messages this device's own player logic receives from this device's own host logic.
-    pub(crate) from_host: VecDeque<PeerMessage>,
-    pub(crate) my_status: PlayerStatus,
-    status_sent: Option<PlayerStatus>,
-    pub(crate) locked: bool,
-    pub(crate) locked_attempt: Option<AttemptId>,
-    pub(crate) cancelling: bool,
-    pub(crate) reconnecting: bool,
-    pub(crate) leaving: bool,
-    pub(crate) closed: bool,
-    pub(crate) req_log: VecDeque<ReqRecord>,
-    pub(crate) mem: member::MemberSide,
-    pub(crate) host: Option<host::HostSide>,
-    pub(crate) local: local::LocalSide,
-    pub(crate) plays: play::PlaySide,
-    pub(crate) notified: Option<AttemptId>,
+    queue: VecDeque<Internal>,
+    /// The host device's reports made while its link was down, for the `Match` when it is back.
+    pub(crate) held_reports: Vec<(AttemptId, AttemptBody)>,
+    boot_at: Option<Instant>,
 }
 
 impl Session {
     /// Creates the session. Call [`poll`](Self::poll) once right after: it sends the `Hello`
     /// (and, for the host, the first `State`).
     pub fn new(config: SessionConfig, mut ids: IdSource, now: Instant) -> Session {
-        let is_host = config.my_seat == config.host_seat;
-        let session_id = if is_host { SessionId::from_u64(ids()) } else { SessionId::default() };
-        let mut seats = vec![new_seat(config.my_seat, &config.my_name, true)];
-        for member in &config.members {
-            seats.push(new_seat(member.seat, &member.name, false));
+        let welcome = config.welcome;
+        let my_seat = welcome.seat;
+        let host_seat = welcome.host;
+        let is_host = my_seat == host_seat;
+        let mut seats = Seats::new();
+        seats.insert(
+            my_seat,
+            SeatEntry::new(&config.my_name, Presence::Up { conn: welcome.conn }, true),
+        );
+        for info in &welcome.seats {
+            if info.seat == my_seat || !seat_fits(info.seat, welcome.capacity) {
+                continue;
+            }
+            let presence = match info.down_ms {
+                None => Presence::Up { conn: info.conn },
+                Some(ms) => Presence::Down {
+                    since: now.checked_sub(Duration::from_millis(ms)).unwrap_or(now),
+                    last: info.conn,
+                },
+            };
+            seats.insert(info.seat, SeatEntry::new(&info.name, presence, false));
         }
-        seats.sort_by_key(|seat| seat.seat);
-        let scores = seats.iter().map(|seat| Score { seat: seat.seat, wins: 0 }).collect();
-        // One start of this application: the caller's `generation` is mixed in, so that a start
-        // with an id source that repeats an earlier one still gets another value.
-        let start_epoch =
-            ids().wrapping_add(config.generation.wrapping_mul(0x9E37_79B9_7F4A_7C15)).max(1);
-        let epoch = if is_host { start_epoch } else { 0 };
-        let room = RoomState {
-            session_id,
-            epoch,
-            host_seq: 0,
-            host: config.host_seat,
-            settings: config.settings,
-            rules: config.rules,
-            round: 1,
-            picker: config.host_seat,
-            phase: Phase::Idle,
-            attempt: None,
-            seats,
-            scores,
-            draws: 0,
-            history: Vec::new(),
-            notice: None,
-        };
+        let timeouts = config.timeouts.clamped();
+        let host = is_host.then(|| {
+            let session_id = SessionId::from_u64(ids());
+            let scores = seats.keys().map(|seat| Score { seat: *seat, wins: 0 }).collect();
+            Host {
+                m: Match::Idle,
+                agg: Agg {
+                    session_id,
+                    settings: config.settings,
+                    rules: config.rules,
+                    round: 1,
+                    picker: host_seat,
+                    scores,
+                    draws: 0,
+                    history: Vec::new(),
+                    notice: None,
+                    next_attempt: 1,
+                    pending_rules: None,
+                    host: host_seat,
+                },
+                host_seq: 0,
+                last_sent: None,
+                unacked: BTreeMap::new(),
+                beat_at: plus(now, timeouts.heartbeat),
+            }
+        });
+        let request_base = u64::from(my_seat) << 48;
+        let mirror = Mirror::new(request_base, &seats, host_seat);
         Session {
             cfg: Cfg {
-                generation: config.generation,
-                capacity: config.capacity,
                 room_id: config.room_id,
+                capacity: welcome.capacity,
                 my_name: config.my_name,
                 version: config.version,
-                timeouts: config.timeouts.clamped(),
+                timeouts,
             },
             ids,
             now,
-            boot_at: Some(now),
-            my_seat: config.my_seat,
-            start_epoch,
-            host_seat: config.host_seat,
-            room,
-            revision: 1,
-            last_key: None,
-            state_changed: false,
-            out: Vec::new(),
-            to_host: VecDeque::new(),
-            from_host: VecDeque::new(),
+            my_seat,
+            host_seat,
+            token: welcome.token,
+            link: Link::Up { conn: welcome.conn },
+            seats,
+            closed: false,
+            leaving: false,
+            floor: AttemptId(0),
+            settled: Settled::default(),
             my_status: PlayerStatus { scene: Scene::Other, can_start: false, reason: None },
             status_sent: None,
-            locked: false,
-            locked_attempt: None,
-            cancelling: false,
-            reconnecting: false,
-            leaving: false,
-            closed: false,
+            status_given: false,
+            local: LocalPlay::Idle,
+            watch: Watch::default(),
+            watch_attempt: None,
+            failed_at: None,
+            start_ids: 0,
+            host,
+            mirror,
             req_log: VecDeque::new(),
-            mem: if is_host {
-                member::MemberSide::default()
-            } else {
-                member::MemberSide::starting(start_epoch)
-            },
-            host: is_host.then(host::HostSide::default),
-            local: local::LocalSide::default(),
-            plays: play::PlaySide::default(),
-            notified: None,
+            revision: 1,
+            last_snapshot: None,
+            state_changed: false,
+            out: Vec::new(),
+            queue: VecDeque::new(),
+            held_reports: Vec::new(),
+            boot_at: Some(now),
         }
     }
 
-    /// Handles one input at time `now` and returns what to do.
+    /// Handles the deadlines that have passed, then one input at time `now`, and returns what to
+    /// do.
     pub fn handle(&mut self, now: Instant, input: Input) -> Vec<Output> {
         self.now = now;
         if !self.closed {
+            self.run_deadlines();
             self.dispatch(input);
         }
         self.finish()
@@ -190,7 +261,7 @@ impl Session {
     pub fn poll(&mut self, now: Instant) -> Vec<Output> {
         self.now = now;
         if !self.closed {
-            self.run_timers();
+            self.run_deadlines();
         }
         self.finish()
     }
@@ -212,28 +283,33 @@ impl Session {
         }
         let mut all: Vec<Instant> = Vec::new();
         all.extend(self.boot_at);
-        all.extend(self.host_deadlines(with_beat));
-        all.extend(self.member_deadlines());
-        all.extend(self.local_deadlines());
-        all.extend(self.play_deadlines());
+        let up = matches!(self.link, Link::Up { .. });
+        if let Some(host) = &self.host
+            && up
+        {
+            all.extend(host.m.deadlines(&self.seats, &self.cfg.timeouts, self.my_seat));
+            if with_beat && self.others_up() {
+                all.push(host.beat_at);
+            }
+        }
+        all.extend(self.local.deadline());
+        all.extend(self.watch.next_deadline());
+        if up {
+            all.extend(self.mirror_deadlines());
+        }
         all.into_iter().min()
+    }
+
+    fn others_up(&self) -> bool {
+        self.seats.iter().any(|(seat, e)| *seat != self.my_seat && e.is_up())
     }
 
     /// What to show.
     pub fn snapshot(&self) -> ArenaSnapshot {
-        ArenaSnapshot {
-            generation: self.cfg.generation,
-            room_id: self.cfg.room_id.clone(),
-            revision: self.revision,
-            my_seat: self.my_seat,
-            is_host: self.is_host(),
-            room: self.room.clone(),
-            locked: self.locked,
-            cancelling: self.cancelling,
-            reconnecting: self.reconnecting || self.mem.awaiting_sync,
-            leaving: self.leaving,
-            allowed: self.allowed(),
-        }
+        let room = self.room();
+        let mut snapshot = self.snapshot_of(room);
+        snapshot.revision = self.revision;
+        snapshot
     }
 
     /// Per-device revision of the snapshot.
@@ -245,6 +321,95 @@ impl Session {
         self.host.is_some()
     }
 
+    /// The request that resumes this seat after the connection was lost.
+    pub fn resume_request(&self) -> ToRelay {
+        ToRelay::Resume {
+            room: self.cfg.room_id.clone(),
+            seat: self.my_seat,
+            token: self.token.clone(),
+        }
+    }
+
+    /// Whether a received message is for the room, the attempt this device is on, an attempt that
+    /// is over, or not for this device at all.
+    pub fn admit(&self, from: Seat, conn: Conn, message: &PeerMessage) -> Admit {
+        let known = self
+            .seats
+            .get(&from)
+            .is_some_and(|e| matches!(e.presence, Presence::Up { conn: c } if c == conn));
+        if !known || from == self.my_seat {
+            return Admit::Reject;
+        }
+        let from_host = from == self.host_seat;
+        if seats::host_only(message) && !from_host {
+            return Admit::Reject;
+        }
+        if seats::host_bound(message) && !self.is_host() {
+            return Admit::Reject;
+        }
+        self.admit_attempt(from, message, false)
+    }
+
+    /// Rows 3 to 8 of the check. `internal`: from this device's own halves.
+    fn admit_attempt(&self, from: Seat, message: &PeerMessage, internal: bool) -> Admit {
+        let PeerMessage::Attempt { attempt_id, body } = message else {
+            return Admit::Room;
+        };
+        let _ = internal;
+        let to_match = self.is_host() && (seats::host_bound(message) || seats::is_play(body));
+        if to_match {
+            self.admit_match(from, *attempt_id, body)
+        } else {
+            self.admit_local(*attempt_id, body)
+        }
+    }
+
+    fn admit_match(&self, from: Seat, id: AttemptId, body: &AttemptBody) -> Admit {
+        let Some(host) = &self.host else { return Admit::Reject };
+        match host.m.attempt_id() {
+            Some(current) if id < current => Admit::Past,
+            Some(current) if id == current => {
+                if seats::player_only(body) && !self.match_players(host).contains(&from) {
+                    Admit::Reject
+                } else {
+                    Admit::Current
+                }
+            }
+            Some(_) => Admit::Reject,
+            None => {
+                if id.0 < host.agg.next_attempt {
+                    Admit::Past
+                } else {
+                    Admit::Reject
+                }
+            }
+        }
+    }
+
+    fn match_players(&self, host: &Host) -> Vec<Seat> {
+        match &host.m {
+            Match::Released { facts, .. } | Match::Playing { facts, .. } => {
+                facts.seats.keys().copied().collect()
+            }
+            m => m.attempt().map(|a| a.players.clone()).unwrap_or_default(),
+        }
+    }
+
+    fn admit_local(&self, id: AttemptId, body: &AttemptBody) -> Admit {
+        if id <= self.floor {
+            return Admit::Past;
+        }
+        if self.local.attempt_id() == Some(id) {
+            return Admit::Current;
+        }
+        match body {
+            AttemptBody::Prepare { .. } if self.local.is_idle() => Admit::Current,
+            // An abort of an attempt this device never held is still answered.
+            AttemptBody::Abort { .. } => Admit::Current,
+            _ => Admit::Reject,
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Entry points
     // ---------------------------------------------------------------------------------------
@@ -252,14 +417,8 @@ impl Session {
     fn dispatch(&mut self, input: Input) {
         match input {
             Input::Command(command) => self.on_command(command),
-            Input::Peer { from, message } => self.on_peer(from, message),
-            Input::MemberJoined { seat, name } => self.on_member_joined(seat, name),
-            Input::MemberLeft { seat } => self.on_member_left(seat),
-            Input::MemberDisconnected { seat } => self.on_member_disconnected(seat),
-            Input::MemberResumed { seat } => self.on_member_resumed(seat),
-            Input::ConnectionLost => self.on_connection_lost(),
-            Input::ConnectionResumed { connected } => self.on_connection_resumed(connected),
-            Input::Closed { reason } => self.close(reason),
+            Input::Relay(message) => self.on_relay(message),
+            Input::LinkDown => self.on_link_down(),
         }
     }
 
@@ -269,197 +428,603 @@ impl Session {
             ArenaCommand::Action { request_id, expected_revision, action } => {
                 self.cmd_action(request_id, expected_revision, action);
             }
-            ArenaCommand::Sync => self.cmd_sync(),
+            ArenaCommand::Sync => {
+                if !self.is_host() {
+                    self.request_sync();
+                }
+            }
             ArenaCommand::ChartStatus { attempt_id, available, reason } => {
-                self.cmd_chart_status(attempt_id, available, reason);
+                let body = AttemptBody::Have { available, reason };
+                self.report_in_room(attempt_id, body);
             }
             ArenaCommand::PrepareResult { attempt_id, ok, error } => {
-                self.cmd_prepare_result(attempt_id, ok, error);
+                self.local_step(|local, cx| local.prepare_result(cx, attempt_id, ok, error));
             }
             ArenaCommand::StartResult { attempt_id, start_id, ok, error } => {
-                self.cmd_start_result(attempt_id, start_id, ok, error);
+                self.local_step(|local, cx| {
+                    local.start_result(cx, attempt_id, start_id, ok, error)
+                });
             }
             ArenaCommand::StartFailed { attempt_id, error } => {
-                self.cmd_start_failed(attempt_id, error);
+                self.local_step(|local, cx| local.start_failed(cx, attempt_id, error));
             }
-            ArenaCommand::PlayStart { attempt_id, start } => self.cmd_play_start(attempt_id, start),
+            ArenaCommand::PlayStart { attempt_id, start } => {
+                self.local_step(|local, cx| local.play_start(cx, attempt_id, start));
+            }
             ArenaCommand::StartReady { attempt_id, play_id } => {
-                self.cmd_start_ready(attempt_id, play_id);
+                self.local_step(|local, cx| local.start_ready(cx, attempt_id, play_id));
             }
             ArenaCommand::PlayStarted { attempt_id, play_id } => {
-                self.cmd_play_started(attempt_id, play_id);
+                self.local_step(|local, cx| local.play_started(cx, attempt_id, play_id));
             }
-            ArenaCommand::StartCancelled { attempt_id } => self.cmd_start_cancelled(attempt_id),
-            ArenaCommand::Judges { play_id, events } => self.cmd_judges(play_id, events),
-            ArenaCommand::Tick(tick) => self.cmd_tick(tick),
-            ArenaCommand::PlayEnd { play_id, reason } => self.cmd_play_end(play_id, reason),
-            ArenaCommand::Result(result) => self.cmd_result(result),
-        }
-    }
-
-    fn on_peer(&mut self, from: Seat, message: PeerMessage) {
-        match message {
-            PeerMessage::State(_)
-            | PeerMessage::ActionResult { .. }
-            | PeerMessage::Prepare { .. }
-            | PeerMessage::Load { .. }
-            | PeerMessage::Release { .. }
-            | PeerMessage::Abort { .. }
-            | PeerMessage::Ping { .. }
-            | PeerMessage::Beat { .. } => {
-                if !self.is_host() && from == self.host_seat {
-                    self.member_on_host_message(message);
-                }
+            ArenaCommand::StartCancelled { attempt_id } => {
+                self.local_step(|local, cx| local.start_cancelled(cx, attempt_id));
             }
-            PeerMessage::PlayStart { .. }
-            | PeerMessage::Judges { .. }
-            | PeerMessage::Tick { .. }
-            | PeerMessage::PlayEnd { .. }
-            | PeerMessage::Result { .. } => self.on_play_message(from, message),
-            PeerMessage::Unknown => {}
-            other => {
-                if self.is_host() {
-                    self.host_on_peer(from, other);
-                }
+            ArenaCommand::Judges { play_id, events } => {
+                self.local_step(|local, cx| local.judges(cx, play_id, events));
+            }
+            ArenaCommand::Tick(tick) => self.local_step(|local, cx| local.tick(cx, tick)),
+            ArenaCommand::PlayEnd { play_id, reason } => {
+                self.local_step(|local, cx| local.play_end(cx, play_id, reason));
+            }
+            ArenaCommand::Result(result) => {
+                self.local_step(|local, cx| local.result(cx, result));
             }
         }
     }
 
-    /// Everything that has to be done after an input or a poll.
-    fn finish(&mut self) -> Vec<Output> {
-        if !self.closed {
-            for _ in 0..8 {
-                self.drain();
-                self.flush_state();
-                self.reconcile();
-                if self.to_host.is_empty() && self.from_host.is_empty() && !self.host_dirty() {
-                    break;
-                }
-            }
-        }
-        self.commit_view();
-        if self.state_changed {
-            self.state_changed = false;
-            self.out.push(Output::Event(ArenaEvent::StateChanged));
-        }
-        std::mem::take(&mut self.out)
+    /// Runs one transition of `LocalPlay` and carries out what it produced.
+    pub(crate) fn local_step(&mut self, step: impl FnOnce(LocalPlay, &mut Lcx) -> LocalPlay) {
+        let rules = self.current_rules();
+        let mut cx = Lcx {
+            now: self.now,
+            t: &self.cfg.timeouts,
+            me: self.my_seat,
+            next_start_id: &mut self.start_ids,
+            rules: &rules,
+            out: Vec::new(),
+        };
+        let local = std::mem::replace(&mut self.local, LocalPlay::Idle);
+        let local = step(local, &mut cx);
+        let out = std::mem::take(&mut cx.out);
+        self.local = local;
+        self.local_out(out);
     }
 
-    fn drain(&mut self) {
-        loop {
-            if let Some(message) = self.to_host.pop_front() {
-                let me = self.my_seat;
-                self.on_peer_as_host(me, message);
-            } else if let Some(message) = self.from_host.pop_front() {
-                self.member_on_host_message(message);
-            } else {
-                break;
+    fn local_out(&mut self, out: Vec<LOut>) {
+        for item in out {
+            match item {
+                LOut::Event(event) => self.event(event),
+                LOut::Report(id, body) => self.report(id, body),
+                LOut::Broadcast(id, body) => self.broadcast(id, body),
+                LOut::Floor(id) => self.raise_floor(id),
             }
         }
     }
 
-    /// A message from this device's own player logic to this device's own host logic.
-    fn on_peer_as_host(&mut self, from: Seat, message: PeerMessage) {
-        match message {
-            PeerMessage::PlayStart { .. }
-            | PeerMessage::Judges { .. }
-            | PeerMessage::Tick { .. }
-            | PeerMessage::PlayEnd { .. }
-            | PeerMessage::Result { .. } => self.on_play_message(from, message),
-            other => self.host_on_peer(from, other),
+    pub(crate) fn current_rules(&self) -> RoomRules {
+        match &self.host {
+            Some(host) => host.agg.rules.clone(),
+            None => self.mirror.room.rules.clone(),
         }
     }
 
-    fn run_timers(&mut self) {
-        if self.boot_at.take().is_some() {
-            self.boot();
-        }
-        for _ in 0..16 {
-            let before = self.timer_signature();
-            self.host_timers();
-            self.member_timers();
-            self.local_timers();
-            self.play_timers();
-            self.drain();
-            if self.timer_signature() == before {
-                break;
-            }
+    fn link_up(&self) -> bool {
+        matches!(self.link, Link::Up { .. })
+    }
+
+    pub(crate) fn relay(&mut self, to: Recipient, body: PeerMessage) {
+        if self.link_up() {
+            self.out.push(Output::Relay(Box::new(ToRelay::Send { to, body })));
         }
     }
 
-    /// Cheap fingerprint to notice that a timer pass did something.
-    fn timer_signature(&self) -> (usize, usize, usize) {
-        (self.out.len(), self.to_host.len(), self.from_host.len())
-    }
-
-    pub(crate) fn hello_message(&self) -> PeerMessage {
-        PeerMessage::Hello {
-            protocol: PROTOCOL,
-            version: self.cfg.version.clone(),
-            name: self.cfg.my_name.clone(),
-            caps: vec![cap::START_TRANSACTION.to_string(), cap::ROOM_OPTIONS.to_string()],
-            epoch: self.start_epoch,
+    /// A report of this device's play to the host.
+    fn report(&mut self, id: AttemptId, body: AttemptBody) {
+        if matches!(body, AttemptBody::StartFailed { .. }) {
+            self.failed_at = Some((id, self.now));
         }
-    }
-
-    fn boot(&mut self) {
-        let hello = self.hello_message();
-        self.out.push(Output::Send { to: Recipient::All, message: Box::new(hello) });
+        if !self.link_up() {
+            self.hold_report(id, body);
+            return;
+        }
+        let message = PeerMessage::Attempt { attempt_id: id, body };
         if self.is_host() {
-            self.touch();
-            self.host_boot();
+            self.queue.push_back(Internal::ToMatch(message));
+        } else {
+            self.relay(Recipient::Seat(self.host_seat), message);
+        }
+    }
+
+    /// The host's own report while its link is down: kept until it is back (design 4.1).
+    fn hold_report(&mut self, id: AttemptId, body: AttemptBody) {
+        const MAX_HELD: usize = 64;
+        if self.is_host() && self.held_reports.len() < MAX_HELD {
+            self.held_reports.push((id, body));
+        }
+    }
+
+    /// A message to the host that is not a report of the play (`Have`, requests).
+    fn report_in_room(&mut self, id: AttemptId, body: AttemptBody) {
+        self.report(id, body);
+    }
+
+    /// A message of this device's play to every seat.
+    fn broadcast(&mut self, id: AttemptId, body: AttemptBody) {
+        let judges = matches!(body, AttemptBody::Judges { .. });
+        let message = PeerMessage::Attempt { attempt_id: id, body };
+        if self.is_host() {
+            if self.link_up() || judges {
+                self.queue.push_back(Internal::ToMatch(message.clone()));
+            } else if let PeerMessage::Attempt { attempt_id, body } = &message {
+                self.hold_report(*attempt_id, body.clone());
+            }
+        }
+        self.relay(Recipient::All, message);
+    }
+
+    fn on_link_down(&mut self) {
+        if matches!(self.link, Link::Down { .. }) {
+            return;
+        }
+        self.link = Link::Down { since: self.now };
+        // A start that is not released yet cannot go on without the link: the host aborts it when
+        // a player is gone, and the state that shows it over lets go of it on the way back.
+        if let Some(id) = self.local.attempt_id()
+            && !matches!(
+                self.local,
+                LocalPlay::Releasing { .. }
+                    | LocalPlay::Playing { .. }
+                    | LocalPlay::Dropping { .. }
+            )
+        {
+            let reason = AbortReason {
+                code: ErrorCode::Disconnected,
+                seat: Some(self.my_seat),
+                stage: None,
+            };
+            self.local_step(|local, cx| local.abort(cx, id, reason));
+            self.raise_floor(id);
+        }
+        if let Some(entry) = self.seats.get_mut(&self.my_seat) {
+            entry.presence = Presence::Down {
+                since: self.now,
+                last: match entry.presence {
+                    Presence::Up { conn } => conn,
+                    Presence::Down { last, .. } => last,
+                },
+            };
+        }
+        if self.is_host() {
+            self.match_event(Ev::LinkDown);
+        } else {
+            self.mirror_link_down();
+        }
+    }
+
+    fn on_relay(&mut self, message: FromRelay) {
+        match message {
+            FromRelay::Welcome(welcome) => self.on_welcome(welcome),
+            FromRelay::Joined { seat, name, conn } => self.on_joined(seat, name, conn),
+            FromRelay::Left { seat } => self.on_left(seat),
+            FromRelay::Down { seat } => self.on_down(seat),
+            FromRelay::Up { seat, conn } => self.on_up(seat, conn),
+            FromRelay::Msg { from, conn, body } => self.on_msg(from, conn, body),
+            FromRelay::Closed { reason } => self.close(reason),
+            FromRelay::Unknown => {}
         }
     }
 
     // ---------------------------------------------------------------------------------------
-    // Seats
+    // The relay's notices about seats
     // ---------------------------------------------------------------------------------------
 
-    pub(crate) fn seat(&self, seat: Seat) -> Option<&SeatView> {
-        self.room.seats.iter().find(|view| view.seat == seat)
-    }
-
-    pub(crate) fn seat_mut(&mut self, seat: Seat) -> Option<&mut SeatView> {
-        self.room.seats.iter_mut().find(|view| view.seat == seat)
-    }
-
-    /// Whether a seat takes part in a proposal: connected and able to run the start procedure.
-    pub(crate) fn eligible(view: &SeatView) -> bool {
-        view.link == SeatLink::Connected && view.caps_ok
-    }
-
-    pub(crate) fn startable(view: &SeatView) -> bool {
-        Self::eligible(view) && view.scene == Scene::Select && view.can_start
-    }
-
-    pub(crate) fn eligible_seats(&self) -> Vec<Seat> {
-        self.room.seats.iter().filter(|v| Self::eligible(v)).map(|v| v.seat).collect()
-    }
-
-    pub(crate) fn current_attempt(&self) -> Option<AttemptId> {
-        self.room.attempt.as_ref().map(|attempt| attempt.attempt_id)
-    }
-
-    pub(crate) fn my_ready(&self) -> bool {
-        self.seat(self.my_seat).is_some_and(|view| view.ready)
-    }
-
-    /// Why a status cannot start a proposal (`None` when it can).
-    pub(crate) fn status_error(status: &PlayerStatus) -> Option<ErrorCode> {
-        if status.scene != Scene::Select {
-            Some(ErrorCode::NotInSelect)
-        } else if !status.can_start {
-            Some(status.reason.unwrap_or(ErrorCode::Busy))
-        } else {
-            None
+    fn on_joined(&mut self, seat: Seat, name: String, conn: Conn) {
+        if seat == self.my_seat || !seat_fits(seat, self.cfg.capacity) {
+            return;
+        }
+        let caps = false;
+        self.seats.insert(seat, SeatEntry::new(&clean_name(&name), Presence::Up { conn }, caps));
+        if let Some(host) = self.host.as_mut() {
+            host.unacked.values_mut().for_each(|(_, set)| {
+                set.remove(&seat);
+            });
+            host.unacked.retain(|_, (_, set)| !set.is_empty());
+            if !host.agg.scores.iter().any(|s| s.seat == seat) {
+                host.agg.scores.push(Score { seat, wins: 0 });
+                host.agg.scores.sort_by_key(|s| s.seat);
+            }
+            self.match_event(Ev::Up);
+            let hello = self.hello_message();
+            self.relay(Recipient::Seat(seat), hello);
+            self.sync_state();
+            self.send_state_to(seat);
         }
     }
 
-    pub(crate) fn seat_error(view: &SeatView) -> ErrorCode {
-        if view.scene != Scene::Select {
-            ErrorCode::NotInSelect
+    fn on_left(&mut self, seat: Seat) {
+        if seat == self.my_seat {
+            return;
+        }
+        self.seats.remove(&seat);
+        if let Some(host) = self.host.as_mut() {
+            host.agg.scores.retain(|s| s.seat != seat);
+            if host.agg.picker == seat {
+                host.agg.picker = self.host_seat;
+            }
+            host.unacked.values_mut().for_each(|(_, set)| {
+                set.remove(&seat);
+            });
+            host.unacked.retain(|_, (_, set)| !set.is_empty());
+            self.match_event(Ev::Left { seat });
+        }
+    }
+
+    fn on_down(&mut self, seat: Seat) {
+        if seat == self.my_seat {
+            return;
+        }
+        let now = self.now;
+        if let Some(entry) = self.seats.get_mut(&seat)
+            && let Presence::Up { conn } = entry.presence
+        {
+            entry.presence = Presence::Down { since: now, last: conn };
+        }
+        if self.is_host() {
+            self.match_event(Ev::Down { seat });
+        }
+    }
+
+    fn on_up(&mut self, seat: Seat, conn: Conn) {
+        if seat == self.my_seat {
+            return;
+        }
+        if let Some(entry) = self.seats.get_mut(&seat) {
+            entry.presence = Presence::Up { conn };
+        }
+        if self.is_host() {
+            self.match_event(Ev::Up);
+        } else if seat == self.host_seat {
+            self.resend_after_reconnect();
+        }
+    }
+
+    /// Our own connection is back (`resumed`): the seat table is replaced by the relay's.
+    fn on_welcome(&mut self, welcome: Welcome) {
+        if !welcome.resumed {
+            return;
+        }
+        let was_down_since = match self.link {
+            Link::Down { since } => Some(since),
+            Link::Up { .. } => None,
+        };
+        let now = self.now;
+        self.token = welcome.token.clone();
+        self.link = Link::Up { conn: welcome.conn };
+        let away = was_down_since.map(|since| now.saturating_duration_since(since));
+        // The table: names and connections come from the relay; what the host keeps about a seat
+        // that is still there stays.
+        let fits = |seat: Seat| seat_fits(seat, self.cfg.capacity);
+        let others: BTreeSet<Seat> =
+            welcome.seats.iter().map(|info| info.seat).filter(|s| fits(*s)).collect();
+        let gone: Vec<Seat> = self
+            .seats
+            .keys()
+            .copied()
+            .filter(|seat| *seat != self.my_seat && !others.contains(seat))
+            .collect();
+        let my_name = self.cfg.my_name.clone();
+        let mine = self
+            .seats
+            .entry(self.my_seat)
+            .or_insert_with(|| SeatEntry::new(&my_name, Presence::Up { conn: welcome.conn }, true));
+        mine.presence = Presence::Up { conn: welcome.conn };
+        for info in &welcome.seats {
+            if info.seat == self.my_seat || !seat_fits(info.seat, self.cfg.capacity) {
+                continue;
+            }
+            let presence = match info.down_ms {
+                None => Presence::Up { conn: info.conn },
+                Some(ms) => Presence::Down {
+                    since: now.checked_sub(Duration::from_millis(ms)).unwrap_or(now),
+                    last: info.conn,
+                },
+            };
+            match self.seats.get_mut(&info.seat) {
+                Some(entry) => {
+                    entry.presence = presence;
+                    entry.name = clean_name(&info.name);
+                }
+                None => {
+                    self.seats.insert(info.seat, SeatEntry::new(&info.name, presence, false));
+                }
+            }
+        }
+        if self.is_host() {
+            self.host_back(away, &welcome, gone);
         } else {
-            view.busy.unwrap_or(ErrorCode::Busy)
+            for seat in gone {
+                self.seats.remove(&seat);
+            }
+            self.resend_after_reconnect();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Messages
+    // ---------------------------------------------------------------------------------------
+
+    fn on_msg(&mut self, from: Seat, conn: Conn, message: PeerMessage) {
+        let admit = self.admit(from, conn, &message);
+        if admit == Admit::Reject {
+            return;
+        }
+        match message {
+            PeerMessage::Hello { protocol, name, caps, .. } => {
+                self.on_hello(from, protocol, &name, &caps);
+            }
+            PeerMessage::Status { scene, can_start, reason } => {
+                if let Some(entry) = self.seats.get_mut(&from) {
+                    entry.status = PlayerStatus { scene, can_start, reason };
+                }
+                self.match_event(Ev::Status { from });
+            }
+            PeerMessage::Sync => self.respond_sync(from),
+            PeerMessage::Propose { request_id, .. } => {
+                self.host_on_request(from, request_id, message);
+            }
+            PeerMessage::SettledAck { attempt_id } => self.on_settled_ack(from, attempt_id),
+            PeerMessage::Pong { id } => self.match_event(Ev::Pong { from, id }),
+            PeerMessage::Ping { id } => {
+                self.relay(Recipient::Seat(self.host_seat), PeerMessage::Pong { id });
+            }
+            PeerMessage::Settled { attempt_id, record } => self.on_settled(attempt_id, record),
+            PeerMessage::State(_) | PeerMessage::ActionResult { .. } | PeerMessage::Beat { .. } => {
+                self.mirror_on_message(message)
+            }
+            PeerMessage::Attempt { attempt_id, body } => {
+                self.on_attempt(from, attempt_id, body, admit);
+            }
+            PeerMessage::Unknown => {}
+        }
+    }
+
+    fn on_hello(&mut self, from: Seat, protocol: u32, name: &str, caps: &[String]) {
+        if !self.is_host() {
+            return;
+        }
+        let ok = protocol == PROTOCOL
+            && caps.iter().any(|c| c == cap::START_TRANSACTION)
+            && caps.iter().any(|c| c == cap::ROOM_OPTIONS);
+        let name = clean_name(name);
+        if let Some(entry) = self.seats.get_mut(&from) {
+            entry.caps_ok = ok;
+            if !name.is_empty() {
+                entry.name = name;
+            }
+        }
+    }
+
+    /// A message of an attempt, from a seat. `admit` is `Current` or `Past`.
+    fn on_attempt(&mut self, from: Seat, id: AttemptId, body: AttemptBody, admit: Admit) {
+        let host_side = self.is_host()
+            && (seats::host_bound(&PeerMessage::Attempt { attempt_id: id, body: body.clone() })
+                || seats::is_play(&body));
+        // The host's side of it: requests and facts.
+        if host_side {
+            match &body {
+                AttemptBody::Cancel { request_id } => {
+                    let message = PeerMessage::Attempt { attempt_id: id, body: body.clone() };
+                    self.host_on_request(from, *request_id, message);
+                    return;
+                }
+                AttemptBody::Ready { request_id, .. } => {
+                    let message = PeerMessage::Attempt { attempt_id: id, body: body.clone() };
+                    self.host_on_request(from, *request_id, message);
+                    return;
+                }
+                AttemptBody::Aborted => {
+                    if let Some(entry) = self.seats.get_mut(&from)
+                        && entry.owes.is_some_and(|(owed, _)| owed <= id)
+                    {
+                        entry.owes = None;
+                    }
+                }
+                _ => {}
+            }
+            if admit == Admit::Current {
+                self.match_attempt_event(from, body.clone());
+            }
+        }
+        // This device's own play, or the other seats' plays to show.
+        self.local_side(from, id, body);
+    }
+
+    fn match_attempt_event(&mut self, from: Seat, body: AttemptBody) {
+        let ev = match body {
+            AttemptBody::Have { available, reason } => Ev::Have { from, available, reason },
+            AttemptBody::Prepared => Ev::Prepared { from },
+            AttemptBody::StartFailed { error, .. } => Ev::StartFailed { from, error },
+            AttemptBody::StartReady { play_id } => Ev::StartReady { from, play_id },
+            AttemptBody::Started { play_id } => Ev::Started { from, play_id },
+            AttemptBody::Aborted => Ev::Aborted { from },
+            AttemptBody::PlayStart(start) => Ev::PlayStart { from, start: Box::new(start) },
+            AttemptBody::PlayEnd { play_id, reason } => Ev::PlayEnd { from, play_id, reason },
+            AttemptBody::Judges { play_id, batch, events } => {
+                Ev::Judges { from, play_id, batch, events }
+            }
+            AttemptBody::Result(result) => Ev::Result { from, result },
+            _ => return,
+        };
+        self.match_event(ev);
+    }
+
+    /// The `LocalPlay` and display halves of an attempt message.
+    fn local_side(&mut self, from: Seat, id: AttemptId, body: AttemptBody) {
+        match body {
+            AttemptBody::Prepare { sha256, players, seed, bms_random_seed, .. } => {
+                if self.admit_local(
+                    id,
+                    &AttemptBody::Prepare {
+                        sha256: String::new(),
+                        rules_revision: 0,
+                        players: Vec::new(),
+                        seed: 0,
+                        bms_random_seed: 0,
+                    },
+                ) != Admit::Current
+                    || !players.contains(&self.my_seat)
+                {
+                    return;
+                }
+                let md5 = self.chart_of(id).map(|chart| chart.md5).filter(|md5| !md5.is_empty());
+                let job = Job { attempt_id: id, sha256, md5, seed, bms_random_seed };
+                self.watch_attempt = Some(id);
+                self.local_step(|local, cx| local.prepare(cx, job));
+            }
+            AttemptBody::Load => {
+                if self.admit_local(id, &AttemptBody::Load) == Admit::Current {
+                    self.local_step(|local, cx| local.load(cx, id));
+                }
+            }
+            AttemptBody::Release { lead_ms } => {
+                if self.admit_local(id, &AttemptBody::Load) == Admit::Current {
+                    self.local_step(|local, cx| local.release(cx, id, lead_ms));
+                }
+            }
+            AttemptBody::Abort { reason } => self.on_abort(id, reason),
+            AttemptBody::PlayStart(start) => {
+                if self.watching(id) {
+                    let name = self.seats.get(&from).map(|e| e.name.clone()).unwrap_or_default();
+                    let mut events = Vec::new();
+                    self.watch.play_start(from, name, start, &mut events);
+                    events.into_iter().for_each(|e| self.event(e));
+                }
+            }
+            AttemptBody::Judges { play_id, batch, events } => {
+                if self.watching(id) {
+                    let live = self.seat_live(from);
+                    let mut out = Vec::new();
+                    self.watch.judges(from, play_id, batch, &events, live, &mut out);
+                    out.into_iter().for_each(|e| self.event(e));
+                }
+            }
+            AttemptBody::Tick(tick) => {
+                if self.watching(id) {
+                    let live = self.seat_live(from);
+                    let mut out = Vec::new();
+                    self.watch.tick(from, tick, live, self.now, &mut out);
+                    out.into_iter().for_each(|e| self.event(e));
+                }
+            }
+            AttemptBody::Result(result) if self.watching(id) => {
+                let mut out = Vec::new();
+                self.watch.result(from, result, &mut out);
+                out.into_iter().for_each(|e| self.event(e));
+            }
+            _ => {}
+        }
+    }
+
+    /// The plays of this attempt are shown to the local player.
+    fn watching(&self, id: AttemptId) -> bool {
+        id > self.floor && self.local.attempt_id() == Some(id)
+    }
+
+    /// The chart of an attempt as the room shows it.
+    fn chart_of(&self, id: AttemptId) -> Option<bmz_arena_proto::ChartInfo> {
+        match &self.host {
+            Some(host) => (host.m.attempt_id() == Some(id)).then(|| host.m.chart().cloned())?,
+            None => self
+                .mirror
+                .room
+                .attempt
+                .as_ref()
+                .filter(|a| a.attempt_id == id)
+                .map(|a| a.chart.clone()),
+        }
+    }
+
+    /// Whether the seat's play has started, as the room shows it.
+    fn seat_live(&self, seat: Seat) -> bool {
+        match &self.host {
+            Some(host) => match &host.m {
+                Match::Playing { .. } => true,
+                Match::Released { facts, .. } => facts.seats.get(&seat).is_some_and(|f| f.started),
+                _ => false,
+            },
+            None => {
+                self.mirror.room.phase == bmz_arena_proto::Phase::Playing
+                    || self.mirror.room.seats.iter().any(|v| {
+                        v.seat == seat && v.start == Some(bmz_arena_proto::SeatStart::Started)
+                    })
+            }
+        }
+    }
+
+    fn on_abort(&mut self, id: AttemptId, reason: AbortReason) {
+        let holds = self.local.attempt_id() == Some(id);
+        if holds {
+            self.local_step(|local, cx| local.abort(cx, id, reason));
+        }
+        let dropping =
+            matches!(self.local, LocalPlay::Dropping { attempt_id, .. } if attempt_id == id);
+        self.raise_floor(id);
+        // Nothing of the attempt is held (any more): the host hears that it is dropped.
+        if !holds || (!dropping && self.local.is_idle()) {
+            self.report(id, AttemptBody::Aborted);
+        }
+    }
+
+    /// Raises the floor: the attempt, and everything before it, is over.
+    pub(crate) fn raise_floor(&mut self, id: AttemptId) {
+        if id <= self.floor {
+            return;
+        }
+        self.floor = id;
+        if self.local.attempt_id().is_some_and(|a| a <= id) {
+            self.local_step(|local, cx| local.floor(cx, id));
+        }
+        if self.watch_attempt.is_some_and(|a| a <= id) {
+            self.watch_attempt = None;
+            let mut out = Vec::new();
+            self.watch.end(&mut out);
+            out.into_iter().for_each(|e| self.event(e));
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Settled notes
+    // ---------------------------------------------------------------------------------------
+
+    fn on_settled(&mut self, id: AttemptId, record: RoundRecord) {
+        self.give_round(id, record.outcome, record.results);
+        self.relay(Recipient::Seat(self.host_seat), PeerMessage::SettledAck { attempt_id: id });
+        self.raise_floor(id);
+    }
+
+    /// `RoundFinished` of an attempt, once.
+    fn give_round(
+        &mut self,
+        id: AttemptId,
+        outcome: Outcome,
+        results: Vec<(Seat, bmz_arena_proto::SeatResult)>,
+    ) {
+        if self.settled.contains(id) {
+            return;
+        }
+        self.settled.insert(id);
+        self.event(ArenaEvent::RoundFinished { attempt_id: id, outcome, results });
+    }
+
+    fn on_settled_ack(&mut self, from: Seat, id: AttemptId) {
+        if let Some(host) = self.host.as_mut()
+            && let Some((_, set)) = host.unacked.get_mut(&id)
+        {
+            set.remove(&from);
+            if set.is_empty() {
+                host.unacked.remove(&id);
+            }
         }
     }
 
@@ -471,24 +1036,13 @@ impl Session {
         self.out.push(Output::Event(event));
     }
 
-    /// A message to the host. The host's own logic gets it through the loopback queue.
-    pub(crate) fn report(&mut self, message: PeerMessage) {
-        if self.is_host() {
-            self.to_host.push_back(message);
-        } else {
-            self.out.push(Output::Send {
-                to: Recipient::Seat(self.host_seat),
-                message: Box::new(message),
-            });
+    pub(crate) fn hello_message(&self) -> PeerMessage {
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            version: self.cfg.version.clone(),
+            name: self.cfg.my_name.clone(),
+            caps: vec![cap::START_TRANSACTION.to_string(), cap::ROOM_OPTIONS.to_string()],
         }
-    }
-
-    /// A message to every other device (and to the host's own logic when this is the host).
-    pub(crate) fn broadcast(&mut self, message: PeerMessage) {
-        if self.is_host() {
-            self.to_host.push_back(message.clone());
-        }
-        self.out.push(Output::Send { to: Recipient::All, message: Box::new(message) });
     }
 
     /// Answers the local player's request.
@@ -502,153 +1056,73 @@ impl Session {
     }
 
     // ---------------------------------------------------------------------------------------
-    // View revision
+    // The room as shown
     // ---------------------------------------------------------------------------------------
 
-    fn view_key(&self) -> ViewKey {
-        ViewKey {
-            phase: self.room.phase,
-            attempt: self
-                .room
-                .attempt
-                .as_ref()
-                .map(|a| (a.attempt_id, a.stage, a.players.clone(), a.outcome.clone())),
-            picker: self.room.picker,
-            round: self.room.round,
-            rules: self.room.rules.clone(),
-            notice: self.room.notice,
-            scores: self.room.scores.clone(),
-            draws: self.room.draws,
-            history: self.room.history.len(),
-            seats: self
-                .room
-                .seats
-                .iter()
-                .map(|v| (v.seat, v.link, v.caps_ok, v.have, v.ready, v.start, v.result.clone()))
-                .collect(),
-            flags: [
-                self.locked,
-                self.cancelling,
-                self.reconnecting || self.mem.awaiting_sync,
-                self.leaving,
-            ],
-            allowed: self.allowed(),
+    /// The room: generated by the host, adopted by a member.
+    pub(crate) fn room(&self) -> RoomState {
+        match &self.host {
+            Some(host) => view::room_state(&host.m, &host.agg, &self.seats, host.host_seq),
+            None => self.mirror.room.clone(),
+        }
+    }
+
+    /// The local player's decision is in force: the chart and the settings are fixed.
+    fn locked_in(&self, room: &RoomState) -> bool {
+        let mine = room.seats.iter().find(|v| v.seat == self.my_seat);
+        if self.mirror.pending_decision() {
+            return true;
+        }
+        if !matches!(self.local, LocalPlay::Idle | LocalPlay::Dropping { .. }) {
+            return true;
+        }
+        if mine.is_some_and(|v| v.ready) {
+            return true;
+        }
+        // The picker's own proposal stays its decision even before it is ready.
+        room.picker == self.my_seat
+            && room.attempt.as_ref().is_some_and(|a| a.outcome.is_none())
+            && matches!(
+                room.phase,
+                bmz_arena_proto::Phase::Proposed
+                    | bmz_arena_proto::Phase::Confirm
+                    | bmz_arena_proto::Phase::Starting
+            )
+    }
+
+    fn cancelling_in(&self) -> bool {
+        self.mirror.pending_cancel() || matches!(self.local, LocalPlay::Dropping { .. })
+    }
+
+    fn snapshot_of(&self, room: RoomState) -> ArenaSnapshot {
+        let locked = self.locked_in(&room);
+        let cancelling = self.cancelling_in();
+        let allowed = self.allowed(&room, locked, cancelling);
+        ArenaSnapshot {
+            room_id: self.cfg.room_id.clone(),
+            revision: self.revision,
+            my_seat: self.my_seat,
+            is_host: self.is_host(),
+            room,
+            locked,
+            cancelling,
+            reconnecting: matches!(self.link, Link::Down { .. }),
+            leaving: self.leaving,
+            allowed,
         }
     }
 
     /// Bumps the revision when the shown state changed since the last call.
     pub(crate) fn commit_view(&mut self) {
-        let key = self.view_key();
-        if self.last_key.as_ref() != Some(&key) {
-            if self.last_key.is_some() {
+        let mut snapshot = self.snapshot_of(self.room());
+        snapshot.revision = 0;
+        if self.last_snapshot.as_ref() != Some(&snapshot) {
+            if self.last_snapshot.is_some() {
                 self.revision += 1;
             }
-            self.last_key = Some(key);
+            self.last_snapshot = Some(snapshot);
             self.state_changed = true;
         }
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Reconciling the local player's decision with the room
-    // ---------------------------------------------------------------------------------------
-
-    /// Brings `locked`, `cancelling`, the local start procedure and the round notification in
-    /// line with the room. Runs after every input.
-    fn reconcile(&mut self) {
-        self.reconcile_lock();
-        self.reconcile_local();
-        self.notify_outcome();
-        self.play_reconcile();
-    }
-
-    fn reconcile_lock(&mut self) {
-        if self.mem.pending.is_some() {
-            return;
-        }
-        let attempt = self.room.attempt.clone();
-        if self.locked && self.locked_attempt.is_none() {
-            // The attempt this seat decided on, when only the room knows it.
-            if let Some(a) = &attempt
-                && self.room.picker == self.my_seat
-                && a.outcome.is_none()
-                && self.room.phase != Phase::Idle
-            {
-                self.locked_attempt = Some(a.attempt_id);
-            }
-        }
-        if self.locked
-            && let Some(mine) = self.locked_attempt
-        {
-            let same = attempt.as_ref().filter(|a| a.attempt_id == mine);
-            let release = match same {
-                None => true,
-                Some(a) => {
-                    a.outcome.is_some()
-                        || (self.room.picker != self.my_seat
-                            && self.room.phase == Phase::Confirm
-                            && !self.my_ready())
-                }
-            };
-            if release {
-                self.locked = false;
-                self.locked_attempt = None;
-            }
-        }
-        if self.cancelling {
-            let mine = self.locked_attempt;
-            let gone = match (&attempt, mine) {
-                (None, _) => true,
-                (Some(a), Some(id)) => a.attempt_id != id || a.outcome.is_some(),
-                (Some(_), None) => true,
-            };
-            if gone || !self.locked {
-                self.cancelling = false;
-            }
-        }
-    }
-
-    /// Emits `RoundFinished` once per attempt.
-    fn notify_outcome(&mut self) {
-        let Some(attempt) = self.room.attempt.clone() else { return };
-        let Some(outcome) = attempt.outcome else { return };
-        if self.notified == Some(attempt.attempt_id) {
-            return;
-        }
-        self.notified = Some(attempt.attempt_id);
-        self.locked = false;
-        self.locked_attempt = None;
-        self.cancelling = false;
-        self.event(ArenaEvent::RoundFinished { attempt_id: attempt.attempt_id, outcome });
-        self.event(ArenaEvent::OpponentEnd);
-    }
-
-    /// The room is over for this device.
-    pub(crate) fn close(&mut self, reason: CloseReason) {
-        self.close_with(reason, self.is_host());
-    }
-
-    /// Closes the session. `void`: a round nobody decided is ended as void.
-    pub(crate) fn close_with(&mut self, reason: CloseReason, void: bool) {
-        if self.closed {
-            return;
-        }
-        // A member that closes by itself cannot know how the round ended: it keeps the attempt as
-        // it is and reports nothing. Only the host decides outcomes.
-        if void
-            && let Some(attempt) = self.room.attempt.as_mut()
-            && attempt.outcome.is_none()
-        {
-            let stage = attempt.stage;
-            attempt.outcome = Some(Outcome::Void {
-                reason: AbortReason { code: ErrorCode::Disconnected, seat: None, stage },
-            });
-            attempt.stage = None;
-            self.room.phase = Phase::Finished;
-        }
-        self.local_close();
-        self.notify_outcome();
-        self.event(ArenaEvent::Closed { reason });
-        self.closed = true;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -657,89 +1131,350 @@ impl Session {
 
     fn cmd_status(&mut self, status: PlayerStatus) {
         self.my_status = status;
+        self.status_given = true;
         if self.status_sent == Some(status) {
             return;
         }
-        self.status_sent = Some(status);
-        self.report(PeerMessage::Status {
-            scene: status.scene,
-            can_start: status.can_start,
-            reason: status.reason,
-        });
-    }
-
-    fn cmd_sync(&mut self) {
         if self.is_host() {
-            return;
+            self.status_sent = Some(status);
+            let me = self.my_seat;
+            if let Some(entry) = self.seats.get_mut(&me) {
+                entry.status = status;
+            }
+            self.match_event(Ev::Status { from: me });
+        } else if self.link_up() {
+            self.status_sent = Some(status);
+            self.relay(
+                Recipient::Seat(self.host_seat),
+                PeerMessage::Status {
+                    scene: status.scene,
+                    can_start: status.can_start,
+                    reason: status.reason,
+                },
+            );
         }
-        self.member_request_sync();
     }
 
     // ---------------------------------------------------------------------------------------
-    // Seat events from the relay
+    // Time
     // ---------------------------------------------------------------------------------------
 
-    fn on_member_joined(&mut self, seat: Seat, name: String) {
-        if seat == self.my_seat {
+    fn run_deadlines(&mut self) {
+        if self.boot_at.take().is_some() {
+            let hello = self.hello_message();
+            self.relay(Recipient::All, hello);
+            self.sync_state();
+        }
+        if self.is_host() && self.link_up() {
+            self.match_time();
+        }
+        if self.local.deadline().is_some_and(|d| self.now >= d) {
+            self.local_step(|local, cx| local.on_time(cx));
+        }
+        let mut events = Vec::new();
+        self.watch.on_time(self.now, &mut events);
+        events.into_iter().for_each(|e| self.event(e));
+        self.mirror_time();
+        self.beat();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Closing
+    // ---------------------------------------------------------------------------------------
+
+    /// The room is over for this device.
+    pub(crate) fn close(&mut self, reason: CloseReason) {
+        if self.closed {
             return;
         }
-        if self.is_host() {
-            self.host_on_joined(seat, clean_name(&name));
+        if matches!(reason, CloseReason::HostLeft | CloseReason::HostLost) {
+            // An attempt whose release was given and that nobody settled is void.
+            let attempt = match &self.host {
+                Some(host) => host.m.released_or_later().then(|| host.m.attempt_id()).flatten(),
+                None => match &self.local {
+                    LocalPlay::Releasing { job, .. } | LocalPlay::Playing { job, .. } => {
+                        Some(job.attempt_id)
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(id) = attempt {
+                let outcome = Outcome::Void {
+                    reason: AbortReason { code: ErrorCode::Disconnected, seat: None, stage: None },
+                };
+                self.give_round(id, outcome, Vec::new());
+            }
+        }
+        self.raise_floor(AttemptId(u64::MAX));
+        self.event(ArenaEvent::Closed { reason });
+        self.closed = true;
+        self.leaving = self.leaving || reason == CloseReason::Left;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Finishing an input
+    // ---------------------------------------------------------------------------------------
+
+    fn finish(&mut self) -> Vec<Output> {
+        if !self.closed {
+            self.drain();
+            self.sync_state();
+            if let Some(host) = self.host.as_mut() {
+                let _ = host;
+            }
+            let live = |session: &Session, seat: Seat| session.seat_live(seat);
+            let mut events = Vec::new();
+            let snapshot_live: Vec<(Seat, bool)> =
+                self.seats.keys().map(|seat| (*seat, live(self, *seat))).collect();
+            self.watch.release_live(
+                &|seat| snapshot_live.iter().any(|(s, l)| *s == seat && *l),
+                &mut events,
+            );
+            events.into_iter().for_each(|e| self.event(e));
+        }
+        self.commit_view();
+        if self.state_changed {
+            self.state_changed = false;
+            self.out.push(Output::Event(ArenaEvent::StateChanged));
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// The messages between the host's two halves, one at a time.
+    fn drain(&mut self) {
+        while let Some(item) = self.queue.pop_front() {
+            match item {
+                Internal::ToLocal(id, body) => {
+                    if self.admit_local(id, &body) != Admit::Reject {
+                        let me = self.my_seat;
+                        self.local_side(me, id, body);
+                    }
+                }
+                Internal::ToMatch(message) => self.internal_to_match(message),
+            }
         }
     }
 
-    fn on_member_left(&mut self, seat: Seat) {
-        if self.is_host() {
-            self.host_on_left(seat);
+    fn internal_to_match(&mut self, message: PeerMessage) {
+        let me = self.my_seat;
+        let admit = self.admit_attempt(me, &message, true);
+        if admit == Admit::Reject {
+            return;
         }
-    }
-
-    fn on_member_disconnected(&mut self, seat: Seat) {
-        if self.is_host() {
-            self.host_on_disconnected(seat);
-        } else if seat == self.host_seat {
-            self.member_on_connection_lost(false);
-        }
-    }
-
-    fn on_member_resumed(&mut self, seat: Seat) {
-        if self.is_host() {
-            self.host_on_resumed(seat);
-        } else if seat == self.host_seat {
-            self.member_on_connection_resumed(true);
-        }
-    }
-
-    fn on_connection_lost(&mut self) {
-        if self.is_host() {
-            self.host_on_connection_lost();
-        } else {
-            self.member_on_connection_lost(true);
-        }
-    }
-
-    fn on_connection_resumed(&mut self, connected: Vec<Seat>) {
-        if self.is_host() {
-            self.host_on_connection_resumed(connected);
-        } else {
-            let host_present = connected.contains(&self.host_seat);
-            self.member_on_connection_resumed(host_present);
+        if let PeerMessage::Attempt { attempt_id, body } = message {
+            match &body {
+                AttemptBody::Aborted => {}
+                _ if admit == Admit::Past => return,
+                _ => {}
+            }
+            if admit == Admit::Current {
+                self.match_attempt_event(me, body);
+            }
+            let _ = attempt_id;
         }
     }
 }
 
-fn new_seat(seat: Seat, name: &str, caps_ok: bool) -> SeatView {
-    SeatView {
-        seat,
-        name: clean_name(name),
-        link: SeatLink::Connected,
-        caps_ok,
-        scene: Scene::Other,
-        can_start: false,
-        busy: None,
-        have: None,
-        ready: false,
-        start: None,
-        result: None,
+impl Session {
+    // ---------------------------------------------------------------------------------------
+    // The host: carrying out transitions
+    // ---------------------------------------------------------------------------------------
+
+    /// Runs one transition of `Match` and carries out what it produced.
+    pub(crate) fn match_step<T>(
+        &mut self,
+        step: impl FnOnce(Match, &mut Cx) -> (Match, T),
+    ) -> Option<T> {
+        let host = self.host.as_mut()?;
+        let m = std::mem::replace(&mut host.m, Match::Idle);
+        let mut cx = Cx {
+            now: self.now,
+            t: &self.cfg.timeouts,
+            seats: &mut self.seats,
+            agg: &mut host.agg,
+            ids: &mut self.ids,
+            acts: Vec::new(),
+        };
+        let (m, value) = step(m, &mut cx);
+        let acts = std::mem::take(&mut cx.acts);
+        host.m = m;
+        self.run_acts(acts);
+        Some(value)
+    }
+
+    pub(crate) fn match_event(&mut self, ev: Ev) {
+        self.match_step(|m, cx| (m.on(cx, ev), ()));
+    }
+
+    fn match_time(&mut self) {
+        self.match_step(|m, cx| (m.on_time(cx), ()));
+    }
+
+    pub(crate) fn match_request(&mut self, from: Seat, req: Req) -> Result<(), ErrorCode> {
+        self.match_step(|m, cx| m.request(cx, from, req)).unwrap_or(Err(ErrorCode::NotHost))
+    }
+
+    fn run_acts(&mut self, acts: Vec<Act>) {
+        if acts.is_empty() {
+            return;
+        }
+        // The state goes out before anything that depends on it.
+        self.sync_state();
+        for act in acts {
+            match act {
+                Act::Attempt { to, id, body } => self.host_send(to, id, body),
+                Act::Ping { to, id } => self.host_message(to, PeerMessage::Ping { id }),
+                Act::Query { id, chart } => {
+                    self.event(ArenaEvent::QueryChart { attempt_id: id, chart });
+                }
+                Act::Settle { id, record } => self.settle(id, record),
+            }
+        }
+    }
+
+    fn host_message(&mut self, to: Seat, message: PeerMessage) {
+        if to == self.my_seat {
+            return;
+        }
+        self.relay(Recipient::Seat(to), message);
+    }
+
+    /// A message of the host to seats; the host's own seat is reached through the queue.
+    fn host_send(&mut self, to: Recipient, id: AttemptId, body: AttemptBody) {
+        let message = PeerMessage::Attempt { attempt_id: id, body: body.clone() };
+        match to {
+            Recipient::All => {
+                self.relay(Recipient::All, message);
+                self.queue.push_back(Internal::ToLocal(id, body));
+            }
+            Recipient::Seat(seat) if seat == self.my_seat => {
+                self.queue.push_back(Internal::ToLocal(id, body));
+            }
+            Recipient::Seat(_) => self.relay(to, message),
+        }
+    }
+
+    /// The attempt is settled: every seat is told, and the host gives its own `RoundFinished`.
+    fn settle(&mut self, id: AttemptId, record: RoundRecord) {
+        let me = self.my_seat;
+        let targets: SeatSet = self.seats.keys().copied().filter(|s| *s != me).collect();
+        if let Some(host) = self.host.as_mut() {
+            if !targets.is_empty() {
+                host.unacked.insert(id, (record.clone(), targets.clone()));
+            }
+            while host.unacked.len() > UNACKED_KEPT {
+                host.unacked.pop_first();
+            }
+        }
+        for seat in targets {
+            self.relay(
+                Recipient::Seat(seat),
+                PeerMessage::Settled { attempt_id: id, record: record.clone() },
+            );
+        }
+        self.give_round(id, record.outcome.clone(), record.results.clone());
+        self.raise_floor(id);
+    }
+
+    /// Generates the room state and sends it to everyone when it changed.
+    pub(crate) fn sync_state(&mut self) {
+        let Some(host) = self.host.as_mut() else { return };
+        let mut room = view::room_state(&host.m, &host.agg, &self.seats, host.host_seq);
+        if let Some(last) = &host.last_sent
+            && *last == room
+        {
+            return;
+        }
+        host.host_seq = host.host_seq.saturating_add(1);
+        room.host_seq = host.host_seq;
+        host.last_sent = Some(room.clone());
+        self.relay(Recipient::All, PeerMessage::State(room));
+    }
+
+    fn send_state_to(&mut self, seat: Seat) {
+        let Some(host) = self.host.as_ref() else { return };
+        let room = view::room_state(&host.m, &host.agg, &self.seats, host.host_seq);
+        self.relay(Recipient::Seat(seat), PeerMessage::State(room));
+    }
+
+    /// Everything the host still owes a seat that asked for the state.
+    fn respond_sync(&mut self, seat: Seat) {
+        self.sync_state();
+        self.send_state_to(seat);
+        self.send_owed(seat);
+    }
+
+    /// The notes and aborts a seat has not confirmed, and the start steps it is behind on.
+    fn send_owed(&mut self, seat: Seat) {
+        let Some(host) = self.host.as_ref() else { return };
+        let mut messages: Vec<PeerMessage> = Vec::new();
+        for (id, (record, set)) in &host.unacked {
+            if set.contains(&seat) {
+                messages.push(PeerMessage::Settled { attempt_id: *id, record: record.clone() });
+            }
+        }
+        let abort = match &host.m {
+            Match::Aborting { attempt_id, reason, waiting, .. } if waiting.contains(&seat) => {
+                Some((*attempt_id, *reason))
+            }
+            _ => None,
+        };
+        let abort = abort.or_else(|| self.seats.get(&seat).and_then(|e| e.owes));
+        if let Some((id, reason)) = abort {
+            messages
+                .push(PeerMessage::Attempt { attempt_id: id, body: AttemptBody::Abort { reason } });
+        }
+        match &host.m {
+            Match::Preparing { attempt, prepared, .. }
+                if attempt.players.contains(&seat) && !prepared.contains(&seat) =>
+            {
+                messages.push(PeerMessage::Attempt {
+                    attempt_id: attempt.id,
+                    body: AttemptBody::Prepare {
+                        sha256: attempt.chart.sha256.clone(),
+                        rules_revision: attempt.rules_revision,
+                        players: attempt.players.clone(),
+                        seed: attempt.seed,
+                        bms_random_seed: attempt.bms_random_seed,
+                    },
+                });
+            }
+            Match::Loading { attempt, held, .. }
+                if attempt.players.contains(&seat) && !held.contains(&seat) =>
+            {
+                messages
+                    .push(PeerMessage::Attempt { attempt_id: attempt.id, body: AttemptBody::Load });
+            }
+            _ => {}
+        }
+        for message in messages {
+            self.relay(Recipient::Seat(seat), message);
+        }
+    }
+
+    /// The host's heartbeat: the latest `host_seq`, and what seats still owe or are owed.
+    fn beat(&mut self) {
+        let now = self.now;
+        let heartbeat = self.cfg.timeouts.heartbeat;
+        let Some(host) = self.host.as_mut() else { return };
+        if now < host.beat_at {
+            return;
+        }
+        host.beat_at = plus(now, heartbeat);
+        if !self.link_up() || !self.others_up() {
+            return;
+        }
+        self.sync_state();
+        let seq = self.host.as_ref().map_or(0, |h| h.host_seq);
+        self.relay(Recipient::All, PeerMessage::Beat { host_seq: seq });
+        let up: Vec<Seat> = self
+            .seats
+            .iter()
+            .filter(|(seat, e)| **seat != self.my_seat && e.is_up())
+            .map(|(seat, _)| *seat)
+            .collect();
+        for seat in up {
+            self.send_owed(seat);
+        }
     }
 }

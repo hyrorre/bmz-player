@@ -1,0 +1,81 @@
+//! Round trips and tolerance of the messages between a device and the relay.
+
+use bmz_arena_proto::*;
+use serde_json::json;
+
+fn welcome() -> Welcome {
+    Welcome {
+        seat: 2,
+        conn: Conn(5),
+        token: "tok".into(),
+        host: 1,
+        capacity: 2,
+        resumed: true,
+        seats: vec![SeatInfo { seat: 1, name: "host".into(), conn: Conn(3), down_ms: Some(1200) }],
+    }
+}
+
+#[test]
+fn to_relay_round_trips() {
+    let all = vec![
+        ToRelay::Join {
+            room: RoomId("r".into()),
+            name: "n".into(),
+            protocol: PROTOCOL,
+            ticket: None,
+        },
+        ToRelay::Resume { room: RoomId("r".into()), seat: 2, token: "t".into() },
+        ToRelay::Send { to: Recipient::All, body: PeerMessage::Sync },
+        ToRelay::Send { to: Recipient::Seat(1), body: PeerMessage::Beat { host_seq: 2 } },
+        ToRelay::Leave,
+    ];
+    for message in all {
+        let text = serde_json::to_string(&message).expect("serialize");
+        let back: ToRelay = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back, message, "{text}");
+    }
+}
+
+#[test]
+fn from_relay_round_trips() {
+    let all = vec![
+        FromRelay::Welcome(welcome()),
+        FromRelay::Joined { seat: 2, name: "n".into(), conn: Conn(4) },
+        FromRelay::Left { seat: 2 },
+        FromRelay::Down { seat: 2 },
+        FromRelay::Up { seat: 2, conn: Conn(6) },
+        FromRelay::Msg { from: 1, conn: Conn(3), body: PeerMessage::Sync },
+        FromRelay::Closed { reason: CloseReason::HostLost },
+    ];
+    for message in all {
+        let text = serde_json::to_string(&message).expect("serialize");
+        let back: FromRelay = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back, message, "{text}");
+    }
+}
+
+#[test]
+fn shape_of_a_relayed_message() {
+    let value = serde_json::to_value(FromRelay::Msg {
+        from: 1,
+        conn: Conn(3),
+        body: PeerMessage::Beat { host_seq: 9 },
+    })
+    .expect("value");
+    assert_eq!(value, json!({"type":"msg","from":1,"conn":3,"body":{"type":"beat","host_seq":9}}));
+}
+
+#[test]
+fn unknown_types_and_reasons_are_tolerated() {
+    let to: ToRelay = serde_json::from_str(r#"{"type":"future"}"#).expect("unknown to");
+    assert_eq!(to, ToRelay::Unknown);
+    let from: FromRelay = serde_json::from_str(r#"{"type":"future","a":1}"#).expect("unknown from");
+    assert_eq!(from, FromRelay::Unknown);
+    let closed: FromRelay =
+        serde_json::from_str(r#"{"type":"closed","reason":"something_new"}"#).expect("reason");
+    assert_eq!(closed, FromRelay::Closed { reason: CloseReason::Unknown });
+    let msg: FromRelay =
+        serde_json::from_str(r#"{"type":"msg","from":1,"conn":2,"body":{"type":"zzz"}}"#)
+            .expect("unknown body");
+    assert!(matches!(msg, FromRelay::Msg { body: PeerMessage::Unknown, .. }));
+}

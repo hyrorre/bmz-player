@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::ArenaEvent;
-use bmz_arena_proto::{ErrorCode, Outcome, PeerMessage, Phase, Scene, SeatLink};
+use bmz_arena_proto::{AttemptBody, Conn, ErrorCode, Outcome, PeerMessage, Phase, Scene, SeatLink};
 use common::*;
 
 fn outcome(net: &Net, seat: u8) -> Option<Outcome> {
@@ -122,6 +122,8 @@ fn host_gone_for_30s_closes_the_room() {
     let mut net = playing();
     net.disconnect(HOST);
     net.advance_secs(31);
+    // The relay closed the room for the guest; the host learns it when it tries to resume.
+    net.resume(HOST);
     for seat in [HOST, GUEST] {
         assert!(
             net.count_events(seat, |e| matches!(e, ArenaEvent::Closed { .. })) >= 1,
@@ -195,7 +197,7 @@ fn lost_ready_is_not_restored_on_resume() {
 }
 
 #[test]
-fn old_generation_messages_are_ignored_after_abort() {
+fn messages_of_an_aborted_attempt_are_ignored() {
     let mut net = Net::duel();
     net.sim(HOST).report_status = false;
     net.sim(HOST).on_prepare = Resp::Reject(ErrorCode::NotInSelect);
@@ -206,16 +208,114 @@ fn old_generation_messages_are_ignored_after_abort() {
         .log
         .iter()
         .find_map(|(_, _, m)| match m {
-            PeerMessage::Prepare { attempt_id, .. } => Some(*attempt_id),
+            PeerMessage::Attempt { attempt_id, body: AttemptBody::Prepare { .. } } => {
+                Some(*attempt_id)
+            }
             _ => None,
         })
         .expect("a Prepare");
-    net.inject(GUEST, HOST, PeerMessage::Load { attempt_id: old });
-    net.inject(GUEST, HOST, PeerMessage::Release { attempt_id: old, lead_ms: 1000 });
-    net.inject(HOST, GUEST, PeerMessage::Prepared { attempt_id: old });
+    net.inject(GUEST, HOST, att(old, AttemptBody::Load));
+    net.inject(GUEST, HOST, att(old, AttemptBody::Release { lead_ms: 1000 }));
+    net.inject(HOST, GUEST, att(old, AttemptBody::Prepared));
     assert_eq!(net.start_charts(GUEST), 0);
     assert_eq!(net.release_starts(GUEST), 0);
     assert_eq!(net.start_charts(HOST), 0);
     net.advance_secs(30);
     net.assert_quiescent();
+}
+
+/// A `Load` that carries a `conn` the host no longer has is ignored; the same `Load` on the host's
+/// real connection is taken.
+#[test]
+fn a_load_of_an_old_connection_is_ignored() {
+    let mut net = Net::duel();
+    net.hold_between(HOST, GUEST, "load");
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Starting);
+    let attempt_id = net.attempt_id().expect("attempt");
+    net.inject_stale(GUEST, HOST, Conn(77), att(attempt_id, AttemptBody::Load));
+    assert_eq!(net.start_charts(GUEST), 0, "the guest loaded on an old connection's order");
+    net.release_held();
+    assert_eq!(net.start_charts(GUEST), 1);
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The relay cuts the delivery to a seat (a queue that overflowed)
+// ---------------------------------------------------------------------------------------------
+
+/// Supplement 1 (during a play). The relay cuts the delivery to the guest while it plays; the guest
+/// reconnects 3 s later.
+///
+/// Expected: a normal result on both seats, one `RoundFinished` each.
+fn overflow_during_a_play() {
+    let mut net = playing();
+    net.advance_secs(1);
+    net.overflow(GUEST);
+    net.advance_secs(3);
+    net.resume(GUEST);
+    net.advance_secs(60);
+    for seat in [HOST, GUEST] {
+        assert_eq!(
+            outcome(&net, seat),
+            Some(Outcome::Decided { winner: Some(HOST), forfeits: vec![] }),
+            "seat {seat}"
+        );
+        assert_eq!(net.round_finished(seat), 1, "seat {seat}");
+    }
+}
+
+/// Supplement 1 (`Loading`). The cut comes while the guest loads: everyone is aborted, and the
+/// guest can propose or accept again afterwards.
+fn overflow_while_loading() {
+    let mut net = Net::duel();
+    net.sim(GUEST).load = Load::Complete(Duration::from_secs(10));
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Starting);
+    net.overflow(GUEST);
+    net.advance_secs(3);
+    net.resume(GUEST);
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Idle, "the attempt was aborted for everyone");
+    net.assert_quiescent();
+    assert_eq!(net.snapshot(GUEST).room, net.snapshot(HOST).room);
+    net.sim(GUEST).load = Load::Complete(Duration::from_millis(100));
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(net.round_finished(HOST), 1);
+    assert_eq!(net.round_finished(GUEST), 1);
+}
+
+/// Supplement 1 (`Finished`). The cut comes right after the host decided, while the note that
+/// tells the guest how the round ended is still on its way.
+///
+/// Expected: the guest gets the `RoundFinished` once, with the host's content.
+fn overflow_when_finished() {
+    let mut net = playing();
+    for _ in 0..1000 {
+        if net.phase() == Phase::Finished {
+            break;
+        }
+        net.advance_ms(100);
+    }
+    assert_eq!(net.phase(), Phase::Finished);
+    net.overflow(GUEST);
+    net.advance_secs(3);
+    net.resume(GUEST);
+    net.advance_secs(20);
+    assert_eq!(net.round_finished(HOST), 1);
+    assert_eq!(net.round_finished(GUEST), 1);
+    assert_eq!(net.snapshot(GUEST).room, net.snapshot(HOST).room);
+}
+
+/// Supplement 1: a seat the relay cut resyncs, whatever the room was doing.
+#[test]
+fn s1_a_relay_overflow_cut_resyncs() {
+    overflow_during_a_play();
+    overflow_while_loading();
+    overflow_when_finished();
 }
