@@ -54,12 +54,7 @@ impl ChartIndex {
         let hcn_sorted = hcn.windows(2).all(|pair| {
             chart.long_notes[pair[0]].start_time <= chart.long_notes[pair[1]].start_time
         });
-        let dummy_longs = if hcn.is_empty() {
-            Vec::new()
-        } else {
-            let starts = chart.long_note_starts();
-            chart.long_notes.iter().map(|pair| starts.is_dummy(pair)).collect()
-        };
+        let dummy_longs = if hcn.is_empty() { Vec::new() } else { chart.dummy_long_flags() };
         let mut end = TimeUs(i64::MIN);
         let hcn_prefix_end = hcn
             .iter()

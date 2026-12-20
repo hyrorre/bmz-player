@@ -385,7 +385,11 @@ fn populate_visible_long_notes(
             continue;
         }
         let mode = long.mode.unwrap_or(session.chart.metadata.long_note_mode);
-        let body_state = long_body_state(session, chart_now, pair_index, long, mode);
+        let body_state = if cache.dummy_longs[pair_index] {
+            LongBodyState::Inactive
+        } else {
+            long_body_state(session, chart_now, pair_index, long, mode)
+        };
         if scroll.reflection_tick.is_some()
             && session.judge.judged_notes.contains_key(&long.start_note_id)
             && session.judge.lanes[long.lane.index()]
@@ -443,9 +447,6 @@ fn long_body_state(
     long: &bmz_chart::model::LongNotePair,
     mode: LongNoteMode,
 ) -> LongBodyState {
-    if session.chart.is_dummy_long(long) {
-        return LongBodyState::Inactive;
-    }
     let lane_index = long.lane.index();
     if mode == LongNoteMode::Hln {
         return match session.judge.hln_bodies.iter().find(|body| {
