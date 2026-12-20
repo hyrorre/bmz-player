@@ -530,7 +530,7 @@ fn ordered_lane(
     removed: &std::collections::HashSet<NoteId>,
     early_heads: &std::collections::HashSet<(Lane, TimeUs)>,
 ) -> Vec<NoteEvent> {
-    const MS: i64 = 1000;
+    const MS: i128 = 1000;
     let old_protected: Vec<&NoteEvent> = old.iter().filter(|n| protected.contains(&n.id)).collect();
     let old_ids: std::collections::HashSet<NoteId> = old_protected.iter().map(|n| n.id).collect();
     // The notes that stay, and for each protected note the replacing chart has, how many of them
@@ -548,18 +548,29 @@ fn ordered_lane(
             staying.push(note);
         }
     }
+    // The earliest time among the notes that stay from each position on: a protected note never
+    // goes before a note a millisecond or more earlier than it that is still to come. (Times can
+    // reach the end of the range, so they are compared as i128.)
+    let mut earliest = vec![i64::MAX; staying.len() + 1];
+    for (i, note) in staying.iter().enumerate().rev() {
+        earliest[i] = earliest[i + 1].min(note.time.0);
+    }
     let mut result = Vec::with_capacity(staying.len() + old_protected.len());
     let mut staying = staying.into_iter().enumerate().peekable();
     for kept in old_protected {
         while let Some((index, note)) = staying.peek() {
-            let first = if note.time.0 + MS <= kept.time.0 {
+            // Positive: the note that stays is later than the protected one.
+            let later = i128::from(note.time.0) - i128::from(kept.time.0);
+            let first = if later <= -MS {
                 true
-            } else if kept.time.0 + MS <= note.time.0 {
+            } else if later >= MS {
                 false
+            } else if i128::from(earliest[*index]) - i128::from(kept.time.0) <= -MS {
+                true
             } else {
                 match anchors.get(&kept.id) {
                     Some(&anchor) => *index < anchor,
-                    None => note.time <= kept.time,
+                    None => later <= 0,
                 }
             };
             if !first {

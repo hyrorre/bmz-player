@@ -1576,3 +1576,65 @@ fn g18_protected_notes_the_new_chart_has_and_has_not_keep_one_relative_order() {
         assert_eq!(sounds, expected_sounds, "{common}");
     }
 }
+
+/// G19: a branch whose extended BPM is 0 puts the notes behind it at the end of time; the merge of
+/// the protected notes does not overflow or reverse the order (key 1's note at 1000 ms stays
+/// before it), and a press at 1000 ms plays through the branch without a panic.
+#[test]
+fn g19_a_branch_with_bpm_zero_does_not_overflow_the_merge_of_the_lane() {
+    let body = "#BPM03 0\n#00011:0001\n#CONDITIONAL 0.75\n#WHEN SCORE>=0\n#00108:03\n#00311:01\n\
+                #DEFAULT\n#00311:01\n#ENDCONDITIONAL\n#00412:01\n";
+    let chart = lr2_chart(body);
+    let total = chart.total_notes;
+    let input = vec![press_on(Lane::Key1, InputKind::Press, 1_000_000)];
+    let updates: Vec<i64> = (0..1_800_000).step_by(1000).collect();
+    let (_, session) = frames(normal_session(chart, total, input), &updates);
+    assert_eq!(session.conditional.decisions.len(), 1);
+    let times: Vec<i64> =
+        session.chart.lane_notes[Lane::Key1.index()].iter().map(|n| n.time.0).collect();
+    assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+    assert_eq!(times.first(), Some(&1_000_000));
+}
+
+/// The chart of G20 (the protected tap at 2003.125 ms in the common part, or in DEFAULT).
+fn g20_body(common: bool) -> String {
+    let tap = "#00116:0000000000000000000000000000000000000000000000000001000000000000\n";
+    format!(
+        "#00418:01\n#00004:00\n#000SG:0001\n#00102:0.002\n#00202:0.002\n#003SG:01\n#00316:01\n{}\
+         #CONDITIONAL 0.75\n#WHEN SCORE>=0\n#00103:F0\n#00116:00000002\n\
+         #00216:00000300000000000000000000000000\n#DEFAULT\n{}#ENDCONDITIONAL\n",
+        if common { tap } else { "" },
+        if common { "" } else { tap },
+    )
+}
+
+/// G20: three taps of a started FREE ZONE within 1.625 ms of each other (2003.125 protected, then
+/// 2002.25 and 2001.5 of the branch) are stored in one order and judged alike whether the
+/// protected tap is in the common part or in DEFAULT: no pair a millisecond or more apart is
+/// reversed.
+#[test]
+fn g20_three_close_taps_are_merged_in_one_order_whatever_the_protected_one_is_written_in() {
+    let mut orders = Vec::new();
+    for common in [true, false] {
+        let chart = lr2_chart(&g20_body(common));
+        let total = chart.total_notes;
+        let input = vec![
+            scratch_edge(InputKind::Press, 1_984_000, ScratchDirection::Up),
+            scratch_edge(InputKind::Press, 1_994_000, ScratchDirection::Down),
+            scratch_edge(InputKind::Press, 2_004_000, ScratchDirection::Up),
+            scratch_edge(InputKind::Press, 2_014_000, ScratchDirection::Down),
+        ];
+        let updates: Vec<i64> = (0..4_500_000).step_by(1000).collect();
+        let (_, session) = frames(normal_session(chart, total, input), &updates);
+        let lane = scratch_lane(&session.chart);
+        for (i, a) in lane.iter().enumerate() {
+            for b in &lane[i + 1..] {
+                assert!(a.1 - b.1 < 1000, "{common}: {lane:?}");
+            }
+        }
+        assert_eq!(judge_counts(&session)[..4], [3, 0, 0, 0], "{common}: {lane:?}");
+        assert_eq!(session.score.ex_score(), 6, "{common}");
+        orders.push(lane);
+    }
+    assert_eq!(orders[0], orders[1]);
+}
