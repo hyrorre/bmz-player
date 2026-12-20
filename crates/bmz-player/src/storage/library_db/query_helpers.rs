@@ -242,81 +242,87 @@ pub(super) fn upsert_chart_file(
     .map_err(Into::into)
 }
 
-pub(super) fn insert_chart(
+pub(super) fn write_chart(
     conn: &Connection,
+    chart_id: Option<i64>,
     source: &ChartImportSource<'_>,
     chart: &PreparedChartImport,
 ) -> Result<i64> {
+    // Generate both cached statements and their positional bindings from the
+    // same fields at compile time. Only UPDATE needs the trailing chart ID.
+    macro_rules! write_fields {
+        (@placeholder $column:ident) => { ", ?" };
+        ($first:ident => $head:expr, $($column:ident => $value:expr),+ $(,)?) => {{
+            if let Some(id) = chart_id {
+                const UPDATE: &str = concat!(
+                    "UPDATE charts SET ", stringify!($first), " = ?",
+                    $(", ", stringify!($column), " = ?",)+ " WHERE id = ?",
+                );
+                conn.prepare_cached(UPDATE)?.execute(params![$head, $($value,)+ id])?;
+                Ok(id)
+            } else {
+                const INSERT: &str = concat!(
+                    "INSERT INTO charts (", stringify!($first, $($column),+), ") VALUES (?",
+                    $(write_fields!(@placeholder $column),)+ ")",
+                );
+                conn.prepare_cached(INSERT)?.execute(params![$head, $($value),+])?;
+                Ok(conn.last_insert_rowid())
+            }
+        }};
+    }
+
     let stats = &chart.stats;
-    conn.prepare_cached(
-        "INSERT INTO charts (
-            sha256, md5, title, subtitle, artist, subartist, genre,
-            difficulty_name, play_level, mode, total_notes, initial_bpm,
-            min_bpm, max_bpm, length_ms, ln_type, has_bga, has_long_notes,
-            has_mines, folder_path, stage_file, preview_file,
-            banner_file, backbmp_file, judge_rank, gauge_total, bms_total,
-            has_undefined_ln, has_defined_ln, has_defined_cn, has_defined_hcn,
-            undefined_ln_pairs, defined_ln_pairs, defined_cn_pairs, defined_hcn_pairs,
-            has_bms_random, source_url, append_url, headers_json, import_version,
-            has_defined_hln, defined_hln_pairs, kaleid_json, judge_rank_kind, lr2_rank
-        ) VALUES (
-            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-            ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27,
-            ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45
-        )",
-    )?
-    .execute(params![
-        chart.sha256.as_str(),
-        chart.md5.as_str(),
-        chart.metadata.title.as_str(),
-        chart.metadata.subtitle.as_str(),
-        chart.metadata.artist.as_str(),
-        chart.metadata.subartist.as_str(),
-        chart.metadata.genre.as_str(),
-        chart.metadata.difficulty_name.as_str(),
-        chart.metadata.play_level.as_str(),
-        chart.metadata.key_mode.as_str(),
-        chart.total_notes,
-        chart.metadata.initial_bpm,
-        stats.min_bpm,
-        stats.max_bpm,
-        chart.length_ms,
-        stats.ln_type,
-        chart.metadata.has_bga,
-        stats.has_long_notes,
-        stats.has_mines,
-        folder_path(source.file_path),
-        chart.metadata.stage_file.as_str(),
-        source.preview_file,
-        chart.metadata.banner_file.as_str(),
-        chart.metadata.backbmp_file.as_str(),
-        chart.metadata.judge_rank,
-        gauge_total_for_key_mode(
+    write_fields! {
+        sha256 => chart.sha256.as_str(),
+        md5 => chart.md5.as_str(),
+        title => chart.metadata.title.as_str(),
+        subtitle => chart.metadata.subtitle.as_str(),
+        artist => chart.metadata.artist.as_str(),
+        subartist => chart.metadata.subartist.as_str(),
+        genre => chart.metadata.genre.as_str(),
+        difficulty_name => chart.metadata.difficulty_name.as_str(),
+        play_level => chart.metadata.play_level.as_str(),
+        mode => chart.metadata.key_mode.as_str(),
+        total_notes => chart.total_notes,
+        initial_bpm => chart.metadata.initial_bpm,
+        min_bpm => stats.min_bpm,
+        max_bpm => stats.max_bpm,
+        length_ms => chart.length_ms,
+        ln_type => stats.ln_type,
+        has_bga => chart.metadata.has_bga,
+        has_long_notes => stats.has_long_notes,
+        has_mines => stats.has_mines,
+        folder_path => folder_path(source.file_path),
+        stage_file => chart.metadata.stage_file.as_str(),
+        preview_file => source.preview_file,
+        banner_file => chart.metadata.banner_file.as_str(),
+        backbmp_file => chart.metadata.backbmp_file.as_str(),
+        judge_rank => chart.metadata.judge_rank,
+        gauge_total => gauge_total_for_key_mode(
             chart.metadata.key_mode,
             chart.metadata.total,
             stats.ln_counts.canonical_total_notes(chart.total_notes),
         ),
-        chart_bms_total(chart.metadata.total),
-        stats.ln_profile.has_undefined_ln,
-        stats.ln_profile.has_defined_ln,
-        stats.ln_profile.has_defined_cn,
-        stats.ln_profile.has_defined_hcn,
-        stats.ln_counts.undefined_ln_pairs,
-        stats.ln_counts.defined_ln_pairs,
-        stats.ln_counts.defined_cn_pairs,
-        stats.ln_counts.defined_hcn_pairs,
-        chart.metadata.has_bms_random,
-        chart.metadata.source_url.as_str(),
-        chart.metadata.append_url.as_str(),
-        chart_headers_json(),
-        CHART_IMPORT_VERSION,
-        stats.ln_profile.has_defined_hln,
-        stats.ln_counts.defined_hln_pairs,
-        chart.kaleid_json.as_str(),
-        chart.metadata.judge_rank_kind.map(rank_kind_name),
-        chart.metadata.lr2_rank,
-    ])?;
-    Ok(conn.last_insert_rowid())
+        bms_total => chart_bms_total(chart.metadata.total),
+        has_undefined_ln => stats.ln_profile.has_undefined_ln,
+        has_defined_ln => stats.ln_profile.has_defined_ln,
+        has_defined_cn => stats.ln_profile.has_defined_cn,
+        has_defined_hcn => stats.ln_profile.has_defined_hcn,
+        undefined_ln_pairs => stats.ln_counts.undefined_ln_pairs,
+        defined_ln_pairs => stats.ln_counts.defined_ln_pairs,
+        defined_cn_pairs => stats.ln_counts.defined_cn_pairs,
+        defined_hcn_pairs => stats.ln_counts.defined_hcn_pairs,
+        has_bms_random => chart.metadata.has_bms_random,
+        source_url => chart.metadata.source_url.as_str(),
+        append_url => chart.metadata.append_url.as_str(),
+        headers_json => chart_headers_json(),
+        import_version => CHART_IMPORT_VERSION,
+        has_defined_hln => stats.ln_profile.has_defined_hln,
+        defined_hln_pairs => stats.ln_counts.defined_hln_pairs,
+        kaleid_json => chart.kaleid_json.as_str(),
+        judge_rank_kind => chart.metadata.judge_rank_kind.map(rank_kind_name),
+        lr2_rank => chart.metadata.lr2_rank,
+    }
 }
 
 pub(super) fn chart_headers_json() -> &'static str {
@@ -324,85 +330,6 @@ pub(super) fn chart_headers_json() -> &'static str {
     // persist the raw header map: some BMS channel identifiers use Base62 and
     // were historically mistaken for headers, retaining complete note lines.
     "{}"
-}
-
-pub(super) fn update_chart(
-    conn: &Connection,
-    chart_id: i64,
-    source: &ChartImportSource<'_>,
-    chart: &PreparedChartImport,
-) -> Result<()> {
-    let stats = &chart.stats;
-    conn.prepare_cached(
-        "UPDATE charts SET
-            sha256 = ?1, md5 = ?2, title = ?3, subtitle = ?4, artist = ?5,
-            subartist = ?6, genre = ?7, difficulty_name = ?8, play_level = ?9,
-            mode = ?10, total_notes = ?11, initial_bpm = ?12, min_bpm = ?13, max_bpm = ?14,
-            length_ms = ?15, ln_type = ?16, has_bga = ?17, has_long_notes = ?18,
-            has_mines = ?19, folder_path = ?20, stage_file = ?21, preview_file = ?22,
-            banner_file = ?23, backbmp_file = ?24, judge_rank = ?25, gauge_total = ?26,
-            bms_total = ?27, has_undefined_ln = ?28, has_defined_ln = ?29,
-            has_defined_cn = ?30, has_defined_hcn = ?31,
-            undefined_ln_pairs = ?32, defined_ln_pairs = ?33,
-            defined_cn_pairs = ?34, defined_hcn_pairs = ?35, has_bms_random = ?36,
-            source_url = ?37, append_url = ?38, headers_json = ?39,
-            import_version = ?40, has_defined_hln = ?41, defined_hln_pairs = ?42,
-            kaleid_json = ?43, judge_rank_kind = ?44, lr2_rank = ?45
-         WHERE id = ?46",
-    )?
-    .execute(params![
-        chart.sha256.as_str(),
-        chart.md5.as_str(),
-        chart.metadata.title.as_str(),
-        chart.metadata.subtitle.as_str(),
-        chart.metadata.artist.as_str(),
-        chart.metadata.subartist.as_str(),
-        chart.metadata.genre.as_str(),
-        chart.metadata.difficulty_name.as_str(),
-        chart.metadata.play_level.as_str(),
-        chart.metadata.key_mode.as_str(),
-        chart.total_notes,
-        chart.metadata.initial_bpm,
-        stats.min_bpm,
-        stats.max_bpm,
-        chart.length_ms,
-        stats.ln_type,
-        chart.metadata.has_bga,
-        stats.has_long_notes,
-        stats.has_mines,
-        folder_path(source.file_path),
-        chart.metadata.stage_file.as_str(),
-        source.preview_file,
-        chart.metadata.banner_file.as_str(),
-        chart.metadata.backbmp_file.as_str(),
-        chart.metadata.judge_rank,
-        gauge_total_for_key_mode(
-            chart.metadata.key_mode,
-            chart.metadata.total,
-            stats.ln_counts.canonical_total_notes(chart.total_notes),
-        ),
-        chart_bms_total(chart.metadata.total),
-        stats.ln_profile.has_undefined_ln,
-        stats.ln_profile.has_defined_ln,
-        stats.ln_profile.has_defined_cn,
-        stats.ln_profile.has_defined_hcn,
-        stats.ln_counts.undefined_ln_pairs,
-        stats.ln_counts.defined_ln_pairs,
-        stats.ln_counts.defined_cn_pairs,
-        stats.ln_counts.defined_hcn_pairs,
-        chart.metadata.has_bms_random,
-        chart.metadata.source_url.as_str(),
-        chart.metadata.append_url.as_str(),
-        chart_headers_json(),
-        CHART_IMPORT_VERSION,
-        stats.ln_profile.has_defined_hln,
-        stats.ln_counts.defined_hln_pairs,
-        chart.kaleid_json.as_str(),
-        chart.metadata.judge_rank_kind.map(rank_kind_name),
-        chart.metadata.lr2_rank,
-        chart_id,
-    ])?;
-    Ok(())
 }
 
 pub(in crate::storage) struct ChartImportAnalysis {
