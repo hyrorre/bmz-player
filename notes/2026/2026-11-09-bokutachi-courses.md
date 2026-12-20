@@ -51,4 +51,4 @@ HTTPスタブ・一時DBで、4モードのステージランプ、元のEX・BP
 
 本番APIへの段位・スコア投稿、実アカウントでの動作確認、実機GUI／7K・14K・9Kコースプレイ、Windows／macOSのビルドと資格情報ストアは未実施です。HTTP通信はローカルスタブだけです。GPU等を必要とする既存ignoredテスト、一部参照アセットがない場合に早期returnするテストは実機互換の検証に含めません。
 
-現在の条件と操作は[仕様書](../../docs/bokutachi.md)、追加前の検証記録は[単曲・PMS対応](2026-11-09-bokutachi-submission.md)を参照してください。
+当時の条件と操作は[仕様書](https://github.com/hyrorre/bmz-player/blob/ab651e8846fa614d36a22fb63fdc9ec8f97d167d/docs/bokutachi.md)、追加前の検証記録は[単曲・PMS対応](2026-11-09-bokutachi-submission.md)を参照してください。

@@ -117,10 +117,7 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         selected: Option<[u8; 32]>,
         selected_md5: Option<[u8; 16]>,
-        bokutachi_game: Option<crate::ir::bokutachi::Game>,
     ) {
-        let context = Self::cache_context(ir_config, context, bokutachi_game);
-        let context = context.as_ref();
         if self.context != context {
             self.context = context.to_string();
             self.clear();
@@ -130,9 +127,7 @@ impl SelectIrRanking {
         let Some(provider) = enabled_provider(ir_config) else {
             return;
         };
-        let Some(sha256) = selected.filter(|_| {
-            !crate::ir::bokutachi::is_provider(&provider.0) || bokutachi_game.is_some()
-        }) else {
+        let Some(sha256) = selected else {
             self.pending = None;
             return;
         };
@@ -154,7 +149,6 @@ impl SelectIrRanking {
                         rule_mode,
                         sha256,
                         selected_md5,
-                        bokutachi_game,
                     );
                 }
             }
@@ -180,19 +174,14 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         sha256: [u8; 32],
         md5: Option<[u8; 16]>,
-        bokutachi_game: Option<crate::ir::bokutachi::Game>,
     ) -> SelectIrResultLookup {
-        if self.context.as_str() != Self::cache_context(ir_config, context, bokutachi_game).as_ref()
-        {
+        if self.context != context {
             return SelectIrResultLookup::Unavailable;
         }
         self.drain_chart_fetches(ir_config);
         let Some(provider) = enabled_provider(ir_config) else {
             return SelectIrResultLookup::Unavailable;
         };
-        if crate::ir::bokutachi::is_provider(&provider.0) && bokutachi_game.is_none() {
-            return SelectIrResultLookup::Unavailable;
-        }
         if let Some(entry) = self.cache.get(&sha256) {
             return match &entry.global_ranking {
                 Some(global) => SelectIrResultLookup::Loaded(Box::new(SelectIrResultRankings {
@@ -218,28 +207,9 @@ impl SelectIrRanking {
                 rule_mode,
                 sha256,
                 md5,
-                bokutachi_game,
             );
         }
         SelectIrResultLookup::Loading
-    }
-
-    fn cache_context<'a>(
-        ir_config: &IrConfig,
-        context: &'a str,
-        bokutachi_game: Option<crate::ir::bokutachi::Game>,
-    ) -> std::borrow::Cow<'a, str> {
-        let provider = crate::ir::provider_key::primary_provider_config(ir_config);
-        match provider {
-            Some(provider) if crate::ir::bokutachi::is_config(provider) => format!(
-                "bokutachi:{}:{}:{}:{context}",
-                provider.base_url,
-                provider.account_id,
-                bokutachi_game.map_or("", crate::ir::bokutachi::Game::as_str)
-            )
-            .into(),
-            _ => context.into(),
-        }
     }
 
     fn start_chart_fetch(
@@ -251,7 +221,6 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         sha256: [u8; 32],
         md5: Option<[u8; 16]>,
-        bokutachi_game: Option<crate::ir::bokutachi::Game>,
     ) {
         let requested_at = Instant::now();
         self.in_flight = Some((self.context.clone(), sha256, requested_at));
@@ -265,7 +234,6 @@ impl SelectIrRanking {
                 ln_policy,
                 double_option,
                 rule_mode,
-                bokutachi_game,
             },
             self.context.clone(),
             sha256,
@@ -300,8 +268,6 @@ impl SelectIrRanking {
                 continue;
             }
             let completed_at = Instant::now();
-            let supports_battle = !crate::ir::provider_key::primary_provider_config(ir_config)
-                .is_some_and(crate::ir::bokutachi::is_config);
             let default_seed_scheme = default_seed_scheme(ir_config);
             let entry = match result {
                 Ok((global, self_and_rivals, rivals)) => {
@@ -316,11 +282,7 @@ impl SelectIrRanking {
                         self_and_rivals_ranking,
                         self_and_rivals_scroll_offset: 0,
                         rival: rivals.as_ref().and_then(top_rival_snapshot),
-                        global_battle_entries: if supports_battle {
-                            battle_entries(&global, default_seed_scheme)
-                        } else {
-                            Vec::new()
-                        },
+                        global_battle_entries: battle_entries(&global, default_seed_scheme),
                         self_and_rivals_battle_entries: self_and_rivals
                             .as_ref()
                             .map(|ranking| battle_entries(ranking, default_seed_scheme))
@@ -409,10 +371,6 @@ impl SelectIrRanking {
         let Some(provider) = enabled_provider(ir_config) else {
             return;
         };
-        if crate::ir::bokutachi::is_provider(&provider.0) {
-            self.course_pending = None;
-            return;
-        }
         let Some(target) = selected else {
             self.course_pending = None;
             return;
@@ -505,26 +463,6 @@ impl SelectIrRanking {
         );
         // プレイした譜面は既に選曲カーソルが安定しているため、通常のカーソル移動用
         // debounce を待たず、Select に戻った最初の update で再取得する。
-        self.pending = Some((sha256, Instant::now() - FETCH_DEBOUNCE));
-    }
-
-    pub(crate) fn invalidate_bokutachi_chart(
-        &mut self,
-        ir_config: &IrConfig,
-        context: &str,
-        game: crate::ir::bokutachi::Game,
-        sha256: [u8; 32],
-    ) {
-        if !crate::ir::provider_key::primary_provider_config(ir_config)
-            .is_some_and(crate::ir::bokutachi::is_config)
-            || self.context.as_str() != Self::cache_context(ir_config, context, Some(game)).as_ref()
-        {
-            return;
-        }
-        self.cache.remove(&sha256);
-        if self.in_flight.as_ref().is_some_and(|(_, chart, _)| *chart == sha256) {
-            self.in_flight = None;
-        }
         self.pending = Some((sha256, Instant::now() - FETCH_DEBOUNCE));
     }
 }

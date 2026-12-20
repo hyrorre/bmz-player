@@ -83,14 +83,13 @@ fn target_for_provider(provider: &IrProviderConfig) -> Option<IrBulkTarget> {
     }
     let is_rian = crate::ir::rian_ir::is_rian_ir_config(provider);
     let is_bms_ir = crate::ir::bms_ir::is_bms_ir_config(provider);
-    let is_bokutachi = crate::ir::bokutachi::is_config(provider);
     Some(IrBulkTarget {
         label: provider_key.clone(),
         provider_key,
         account_id,
         // ローカルスコアの一括送信はBMZ IRのみ。スコア取得はrianIRに無い。
-        can_upload: !is_rian && !is_bms_ir && !is_bokutachi,
-        can_download: !is_rian && !is_bokutachi,
+        can_upload: !is_rian && !is_bms_ir,
+        can_download: !is_rian,
     })
 }
 
@@ -365,7 +364,7 @@ fn status_filter_label(filter: IrQueueStatusFilter, text: Localizer) -> String {
         IrQueueStatusFilter::Sending => tr!(text, "ir-queue-filter-sending"),
         IrQueueStatusFilter::Unfinished => tr!(text, "ir-queue-filter-unfinished"),
         IrQueueStatusFilter::Completed => tr!(text, "ir-queue-filter-completed"),
-        IrQueueStatusFilter::Ineligible => tr!(text, "ir-bokutachi-ineligible"),
+        IrQueueStatusFilter::Ineligible => tr!(text, "ir-queue-filter-ineligible"),
     }
 }
 
@@ -383,22 +382,10 @@ fn job_status_label(status: &str, text: Localizer) -> String {
         "failed" => tr!(text, "ir-queue-filter-failed"),
         "pending" => tr!(text, "ir-queue-filter-pending"),
         "sending" => tr!(text, "ir-queue-filter-sending"),
-        "no_change" => tr!(text, "ir-bokutachi-no-change"),
         "succeeded" => tr!(text, "ir-queue-registered"),
-        "ineligible" => tr!(text, "ir-bokutachi-ineligible"),
+        "ineligible" => tr!(text, "ir-queue-filter-ineligible"),
         other => other.to_string(),
     }
-}
-
-pub(super) fn bokutachi_dan_status(status: &str, text: Localizer) -> String {
-    text.text(match status {
-        "succeeded" => "ir-bokutachi-dan-updated",
-        "not_cleared" => "ir-bokutachi-dan-not-cleared",
-        "no_change" => "ir-bokutachi-dan-unchanged",
-        "ineligible" => "ir-bokutachi-ineligible",
-        "failed" => "ir-bokutachi-dan-failed",
-        _ => "ir-bokutachi-dan-pending",
-    })
 }
 
 fn truncate_chars(value: &str, max: usize) -> String {
@@ -553,27 +540,12 @@ fn build_ir_queue(
                     ui.end_row();
                     for row in &view.rows {
                         let job = &row.job;
-                        let dan = job.kind == IrJobKind::Course
-                            && crate::ir::bokutachi::is_provider(&job.provider);
-                        ui.label(if dan {
-                            text.text("ir-bokutachi-dan")
-                        } else {
-                            job_kind_label(job.kind, text)
-                        });
+                        ui.label(job_kind_label(job.kind, text));
                         let chart = row.title.clone().unwrap_or_else(|| {
                             hash_to_hex(&job.chart_sha256).chars().take(12).collect()
                         });
                         ui.label(truncate_chars(&chart, 36)).on_hover_text(chart);
-                        ui.label(if dan {
-                            bokutachi_dan_status(&job.status, text)
-                        } else if crate::ir::bokutachi::is_provider(&job.provider)
-                            && job.status == "pending"
-                            && job.last_error.contains("accepted")
-                        {
-                            tr!(text, "ir-bokutachi-pending")
-                        } else {
-                            job_status_label(&job.status, text)
-                        });
+                        ui.label(job_status_label(&job.status, text));
                         ui.label(job.attempt_count.to_string());
                         // 恒久拒否されたjobは自動再試行しないため、再試行時刻を出さない。
                         ui.label(
@@ -661,20 +633,15 @@ mod tests {
     }
 
     #[test]
-    fn bokutachi_outbox_is_selectable_without_a_ranking_primary() {
-        let mut config = logged_in(IrProviderConfig::bokutachi(), "bokutachi");
-        config.primary_provider.clear();
-        assert!(primary_target(&config).is_none());
-        let target = queue_target(&config, "").unwrap();
-        assert_eq!(target.provider_key, "bokutachi");
-        assert!(!target.can_upload && !target.can_download);
+    fn queue_can_target_a_secondary_provider() {
+        let mut config = logged_in(IrProviderConfig::rian_ir(), "rian-ir");
         let mut bmz = IrProviderConfig::bmz_ir();
         bmz.provider_key = "bmz-official".into();
         bmz.enabled = true;
         bmz.account_id = "bmz-account".into();
         config.providers.push(bmz);
         config.primary_provider = "bmz-official".into();
-        assert_eq!(queue_target(&config, "bokutachi").unwrap().provider_key, "bokutachi");
+        assert_eq!(queue_target(&config, "rian-ir").unwrap().provider_key, "rian-ir");
         assert_eq!(primary_target(&config).unwrap().provider_key, "bmz-official");
     }
 
@@ -692,11 +659,6 @@ mod tests {
         let bms_ir = logged_in(IrProviderConfig::bms_ir(), "bms-test");
         let target = primary_target(&bms_ir).unwrap();
         assert!(!target.can_upload && target.can_download);
-
-        let bokutachi = logged_in(IrProviderConfig::bokutachi(), "bokutachi");
-        let target = primary_target(&bokutachi).unwrap();
-        assert_eq!(target.provider_key, "bokutachi");
-        assert!(!target.can_upload && !target.can_download);
 
         // 未ログイン（アカウント未確定）や無効のproviderは対象にしない。
         let mut anonymous = logged_in(IrProviderConfig::bmz_ir(), "bmz-test");

@@ -237,16 +237,8 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 7,
-        statements: &[
-            "CREATE TABLE bokutachi_imports (
-                job_id INTEGER PRIMARY KEY REFERENCES ir_score_jobs(id) ON DELETE CASCADE,
-                progress_json TEXT NOT NULL
-            );",
-            "CREATE TABLE bokutachi_rate_limits (
-                origin TEXT PRIMARY KEY,
-                next_post_at INTEGER NOT NULL
-            );",
-        ],
+        // Preserve the version number without creating obsolete import tables.
+        statements: &[],
     },
     Migration {
         version: 8,
@@ -301,6 +293,39 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
                AND json_valid(payload_json)
                AND replace(lower(trim(json_extract(payload_json, '$.play_options.source_kind'))), '-', '_')
                    IN ('beatoraja', 'lr2', 'lr2oraja', 'lr2_oraja', 'lr2oraja_dx', 'lr2_oraja_dx');",
+        ],
+    },
+    // Keep the v0.5.6 upgrade path compatible with main before retiring jobs in v14.
+    Migration {
+        version: 12,
+        statements: &[
+            "CREATE TABLE ir_deleted_local_scores (
+                local_score_id INTEGER PRIMARY KEY,
+                state TEXT NOT NULL DEFAULT 'confirmed',
+                deleted_at INTEGER NOT NULL
+            );",
+        ],
+    },
+    Migration {
+        version: 13,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS ir_folder_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                policy_key TEXT NOT NULL
+             );",
+            "CREATE TABLE IF NOT EXISTS ir_folder_held_jobs (
+                job_id INTEGER PRIMARY KEY REFERENCES ir_score_jobs(id) ON DELETE CASCADE
+             );",
+        ],
+    },
+    Migration {
+        version: 14,
+        statements: &[
+            "UPDATE ir_score_jobs
+             SET status = 'ineligible', next_attempt_at = 253402300799,
+                 last_error = 'IR provider is no longer supported'
+             WHERE lower(trim(provider)) = 'bokutachi'
+               AND status IN ('pending', 'failed', 'sending');",
         ],
     },
 ];

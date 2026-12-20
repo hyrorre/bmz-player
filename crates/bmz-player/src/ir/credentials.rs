@@ -39,12 +39,15 @@ pub fn credential_origin(base_url: &str) -> Result<String> {
 }
 
 fn builtin_origin(provider: &str) -> Result<Option<String>> {
+    anyhow::ensure!(
+        !super::provider_key::is_retired_provider(provider),
+        "IR provider key '{provider}' is no longer supported"
+    );
     let url = match provider.to_ascii_lowercase().as_str() {
         super::bmz_official::BMZ_IR_PROVIDER | "bmz-official" => {
             super::bmz_official::BMZ_IR_DEFAULT_BASE_URL
         }
         super::bms_ir::BMS_IR_PROVIDER => super::bms_ir::BMS_IR_DEFAULT_BASE_URL,
-        super::bokutachi::PROVIDER => super::bokutachi::DEFAULT_BASE_URL,
         super::rian_ir::RIAN_IR_PROVIDER | "rianir" => super::rian_ir::RIAN_IR_DEFAULT_BASE_URL,
         _ => return Ok(None),
     };
@@ -374,6 +377,7 @@ mod tests {
     fn login_rejects_reserved_keys_and_enabled_rows_at_other_origins() {
         let origin = "https://custom.example.test";
         let mut config = IrConfig::default();
+        assert!(validate_login_origin(&config, None, "bokutachi", origin).is_err());
         for key in ["bmz", "BMZ-OFFICIAL", "bms-ir", "rian-ir"] {
             assert!(validate_login_origin(&config, None, key, origin).is_err());
             assert!(

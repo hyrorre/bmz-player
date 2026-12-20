@@ -645,7 +645,7 @@ impl NetworkDatabase {
              WHERE provider = ?1
                AND account_id = ?2
                AND kind = ?3
-               AND status NOT IN ('succeeded', 'no_change', 'not_cleared', 'ineligible')",
+               AND status NOT IN ('succeeded', 'ineligible')",
             params![provider, account_id, kind.as_str()],
             |row| row.get(0),
         )?;
@@ -676,7 +676,7 @@ impl NetworkDatabase {
              WHERE provider = ?3
                AND account_id = ?4
                AND kind = ?5
-               AND status NOT IN ('succeeded', 'no_change', 'not_cleared', 'ineligible')"
+               AND status NOT IN ('succeeded', 'ineligible')"
         );
         let (claimable, leased, total): (i64, i64, i64) = self.conn.query_row(
             &sql,
@@ -788,9 +788,6 @@ impl NetworkDatabase {
         account_id: &str,
         now: i64,
     ) -> Result<u32> {
-        if crate::ir::bokutachi::is_provider(provider) {
-            return Err(crate::ir::bokutachi::unsupported());
-        }
         let submitted = {
             let mut statement = self.conn.prepare(
                 "SELECT DISTINCT local_score_id, remote_score_id
@@ -1354,7 +1351,7 @@ fn ir_score_job_filter_sql(
         values.extend(filter.kinds.iter().map(|kind| Value::Text(kind.as_str().to_string())));
     }
     if filter.statuses.is_empty() {
-        clauses.push("status NOT IN ('succeeded', 'no_change', 'not_cleared')".to_string());
+        clauses.push("status != 'succeeded'".to_string());
     } else {
         clauses.push(format!("status IN ({})", sql_placeholders(filter.statuses.len())));
         values

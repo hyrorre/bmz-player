@@ -11,6 +11,38 @@ fn open_network_db() -> NetworkDatabase {
     NetworkDatabase::from_connection(conn)
 }
 
+#[test]
+fn migration_retires_only_unfinished_jobs_for_the_removed_provider() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    // v0.5.5 used schema 11. The hotfix must also prepare the intervening main schemas.
+    let before = NETWORK_MIGRATIONS.partition_point(|migration| migration.version <= 11);
+    run_migrations(&mut conn, &NETWORK_MIGRATIONS[..before]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO ir_score_jobs (provider, kind, local_score_id, chart_sha256, ln_policy,
+            payload_json, status, created_at, updated_at, submission_key) VALUES
+        ('bokutachi', 'score', 1, '', '', '{}', 'pending', 1, 1, 'a'),
+        ('Bokutachi', 'course', 2, '', '', '{}', 'failed', 1, 1, 'b'),
+        ('bokutachi', 'course', 3, '', '', '{}', 'sending', 1, 1, 'c'),
+        ('bokutachi', 'score', 4, '', '', '{}', 'succeeded', 1, 1, 'd'),
+        ('bmz', 'score', 1, '', '', '{}', 'pending', 1, 1, 'a');",
+    )
+    .unwrap();
+
+    run_migrations(&mut conn, NETWORK_MIGRATIONS).unwrap();
+    for table in ["ir_deleted_local_scores", "ir_folder_policy", "ir_folder_held_jobs"] {
+        assert!(conn.table_exists(None, table).unwrap(), "missing {table}");
+    }
+    let statuses = conn
+        .prepare("SELECT status FROM ir_score_jobs ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(statuses, ["ineligible", "ineligible", "ineligible", "succeeded", "pending"]);
+}
+
 fn enqueue_test_job(db: &mut NetworkDatabase, local_score_id: i64, now: i64) -> i64 {
     db.enqueue_ir_score_job(&NewIrScoreJob {
         provider: "bmz-official".to_string(),
@@ -1096,7 +1128,7 @@ fn ineligible_jobs_require_a_selected_retry_and_do_not_starve_bulk_sync() {
     let mut db = open_network_db();
     let rejected = enqueue_test_job(&mut db, 1, 100);
     let pending = enqueue_test_job(&mut db, 2, 100);
-    db.reject_bokutachi_chart(rejected, 101, "chart not registered").unwrap();
+    db.mark_ir_score_job_status(rejected, IrScoreJobStatus::Ineligible, 101, "excluded").unwrap();
     assert_eq!(
         db.unfinished_ir_score_job_count_for_kind("bmz-official", "account-1", IrJobKind::Score)
             .unwrap(),

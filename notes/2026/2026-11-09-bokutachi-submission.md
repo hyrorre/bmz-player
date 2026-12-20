@@ -11,7 +11,7 @@
 
 ## 実装判断
 
-利用者向けの対応範囲と操作は[仕様書](../../docs/bokutachi.md)を参照してください。
+利用者向けの対応範囲と操作は[仕様書](https://github.com/hyrorre/bmz-player/blob/ab651e8846fa614d36a22fb63fdc9ec8f97d167d/docs/bokutachi.md)を参照してください。
 
 新しいBokutachiジョブだけにversion付きの採点contextを保存します。元キーモードをプレイ開始時から引き継ぎ、結果保存時のForceLn・機器区分・本人の採点範囲を確定します。表示用G-BATTLEは既存2P表示マスクと採点ノーツ数を照合し、本人7Kとして扱います。他IRのpayload・リプレイは変更しません。
 

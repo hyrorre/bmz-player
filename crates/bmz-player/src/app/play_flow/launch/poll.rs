@@ -481,11 +481,6 @@ impl WinitApp {
                     active.running.best_ex_score,
                     active.running.gameplay.session.chart.metadata.kaleid.clone(),
                     active.running.gameplay.session.chart.identity.file_md5,
-                    active
-                        .running
-                        .applied_arrange
-                        .source_key_mode
-                        .unwrap_or(active.running.gameplay.session.chart.metadata.key_mode),
                 )
             })
             .or_else(|| {
@@ -500,17 +495,10 @@ impl WinitApp {
                             .flatten(),
                         preloaded.preloaded.chart.metadata.kaleid.clone(),
                         preloaded.preloaded.chart.identity.file_md5,
-                        preloaded
-                            .preloaded
-                            .applied_arrange
-                            .source_key_mode
-                            .unwrap_or(preloaded.preloaded.chart.metadata.key_mode),
                     )
                 })
             });
-        let Some((score_key, target, local_best_ex_score, provenance, chart_md5, key_mode)) =
-            source
-        else {
+        let Some((score_key, target, local_best_ex_score, provenance, chart_md5)) = source else {
             return;
         };
         if !target.uses_ir_ranking() {
@@ -518,9 +506,7 @@ impl WinitApp {
         }
         if crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
             .is_some_and(|provider| {
-                !crate::ir::bokutachi::is_config(provider)
-                    && crate::ir::kaleid::select_ranking_block_reason(provider, &provenance)
-                        .is_some()
+                crate::ir::kaleid::select_ranking_block_reason(provider, &provenance).is_some()
             })
         {
             return;
@@ -531,7 +517,6 @@ impl WinitApp {
             score_key.double_option,
             score_key.rule_mode,
         );
-        let bokutachi_game = self.bokutachi_select_ranking_game(key_mode);
         self.select.select_ir.update(
             &self.boot.profile_config.ir,
             &self.boot.profile_paths.root_dir,
@@ -541,7 +526,6 @@ impl WinitApp {
             score_key.rule_mode,
             Some(score_key.chart_sha256),
             Some(chart_md5),
-            bokutachi_game,
         );
         let resolved = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,

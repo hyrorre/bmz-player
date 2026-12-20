@@ -7,7 +7,7 @@
 [Tachiの譜面型](https://github.com/zkldi/Tachi/blob/adabf2c3aa8d53cde0eeab01f33de9824274d70a/typescript/common/src/types/documents.ts#L367-L386)
 に合わせて `song.id` を文字列として扱い、旧形式の数値も読み取ります。
 BMSはSHA256、PMSは照合した曲IDを使って登録します。
-修正版での個別再送は[譜面の照合](../../docs/bokutachi.md#譜面の照合)を参照してください。
+修正版での個別再送は[譜面の照合](https://github.com/hyrorre/bmz-player/blob/ab651e8846fa614d36a22fb63fdc9ec8f97d167d/docs/bokutachi.md#譜面の照合)を参照してください。
 
 Windowsで `cargo fmt --check`、`cargo check -p bmz-player --locked`、
 `cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、
