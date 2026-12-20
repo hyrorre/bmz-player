@@ -659,6 +659,92 @@ fn lua_document_cache_invalidates_cross_package_module_changes() {
 }
 
 #[test]
+fn lua_document_cache_distinguishes_raw_options_with_the_same_op() {
+    let root = unique_test_dir("bmz-lua-raw-options");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.luaskin");
+    fs::write(root.join("parts.lua"), r#"return bmz.option.Wait or "missing""#).unwrap();
+    for expression in [
+        r#"bmz.get_option("Wait", "missing")"#,
+        r#"rawget(bmz.option, "Wait") or "missing""#,
+        r#"require("parts")"#,
+        r#"require("b" .. "mz").option.Wait or "missing""#,
+        r#"load("return b" .. "mz.option.Wait")() or "missing""#,
+    ] {
+        fs::write(
+            &path,
+            r#"
+local op = skin_config and skin_config.option.Wait or 932
+return {
+    type = 0, name = RAW_OPTION,
+    property = {{name = "Wait", def = "2", item = {
+        {name = "Other", op = 2}, {name = "2", op = 932}
+    }}},
+    source = {{id = "bg", path = op == 932 and "two.png" or "other.png"}}
+}
+"#
+            .replace("RAW_OPTION", expression),
+        )
+        .unwrap();
+        let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+        for (value, status) in [
+            (Some("2"), DocumentCacheStatus::Miss),
+            (Some("932"), DocumentCacheStatus::Miss),
+            (Some("932"), DocumentCacheStatus::Hit),
+            (None, DocumentCacheStatus::Miss),
+            (Some(""), DocumentCacheStatus::Miss),
+        ] {
+            let options = value.map(|v| ("Wait".to_owned(), v.to_owned())).into_iter().collect();
+            let loaded = load_skin_document(
+                &path,
+                SkinKind::Play,
+                &options,
+                &BTreeMap::new(),
+                &LuaLoadRuntimeState::default(),
+                Some(cache.clone()),
+            )
+            .unwrap();
+            assert_eq!(loaded.document.name, value.unwrap_or("missing"), "{expression}");
+            assert_eq!(loaded.document.source[0].path, "two.png");
+            assert_eq!(loaded.cache_status, status, "{expression} {value:?}");
+        }
+    }
+}
+
+#[test]
+fn lua_document_cache_tracks_raw_options_in_header_only_modules() {
+    let root = unique_test_dir("bmz-lua-raw-header");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.luaskin");
+    fs::write(root.join("parts.lua"), r#"return tonumber(bmz.option.ModeId)"#).unwrap();
+    fs::write(
+        &path,
+        r#"
+if not skin_config then
+    local item = {name = "On", op = require("parts")}
+    return {type = 0, property = {{name = "Mode", item = {item}}}}
+end
+return {type = 0, name = tostring(skin_config.option.Mode)}
+"#,
+    )
+    .unwrap();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    for value in ["901", "902"] {
+        let loaded = load_skin_document(
+            &path,
+            SkinKind::Play,
+            &BTreeMap::from([("ModeId".to_owned(), value.to_owned())]),
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState::default(),
+            Some(cache.clone()),
+        )
+        .unwrap();
+        assert_eq!(loaded.document.name, value);
+        assert_eq!(loaded.cache_status, DocumentCacheStatus::Miss);
+    }
+}
+
+#[test]
 fn lua_document_cache_reuses_when_unused_option_changes() {
     let root = unique_test_dir("bmz-lua-document-cache-option");
     std::fs::create_dir_all(&root).unwrap();

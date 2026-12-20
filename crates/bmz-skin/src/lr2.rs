@@ -562,6 +562,7 @@ fn load_header_with_context(
         number_values: BTreeMap::new(),
         text_values: BTreeMap::new(),
         option_values: processor.option_dependencies,
+        uses_raw_options: false,
         event_index_values: BTreeMap::new(),
         offset_values: BTreeMap::new(),
         offset_id_values: BTreeMap::new(),

@@ -372,6 +372,8 @@ pub(super) fn execute_lua_skin(
     // file_path is a regular Lua table, including pairs, next and rawget.
     // Any declared key can affect the document, even a key currently missing.
     dependencies.files = skin_files.declared;
+    dependencies.uses_raw_options = header_lua.app_data_ref::<source::RawOptionAccess>().is_some()
+        || lua.app_data_ref::<source::RawOptionAccess>().is_some();
     // A cached document cannot safely clone its sidecar VM. Keeping runtime
     // callback documents out of the document cache preserves registry/VM IDs.
     dependencies.opaque |= needs_runtime;

@@ -240,6 +240,10 @@ pub(super) fn install_sandbox(
     let probe_for_require = main_state_probe.clone();
     let dependencies_for_require = load_dependencies.clone();
     let require = lua.create_function(move |lua, module: String| {
+        // The module name can be computed without appearing in the source.
+        if matches!(module.as_str(), "bmz" | "_G" | "package") {
+            lua.set_app_data(source::RawOptionAccess);
+        }
         let globals = lua.globals();
         let package: Table = globals.get("package")?;
         let loaded: Table = package.get("loaded")?;
@@ -350,6 +354,8 @@ fn harden_standard_library(lua: &Lua, package: &Table, os: Value, io: Value) -> 
     let original_load: Function = lua.globals().get("load")?;
     let original_load = lua.create_registry_value(original_load)?;
     let text_load = lua.create_function(move |lua, mut args: Variadic<Value>| {
+        // Lua's own compiler accepts a reader as well as dynamically built text.
+        lua.set_app_data(source::RawOptionAccess);
         // Only the mode slot is overwritten. A 4th argument is forwarded only
         // when the skin passed one, because an explicit nil `env` differs from
         // an omitted one.
