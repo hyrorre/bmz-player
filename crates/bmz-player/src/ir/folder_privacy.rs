@@ -406,11 +406,6 @@ pub(crate) enum RequestPrivacy {
         library_course_id: Option<i64>,
         local_course_score_id: Option<i64>,
     },
-    Job {
-        profile_root: PathBuf,
-        score_db_path: PathBuf,
-        job: Box<crate::storage::network_db::IrScoreJobRecord>,
-    },
 }
 
 impl RequestPrivacy {
@@ -431,9 +426,6 @@ impl RequestPrivacy {
             }
             Self::Course { profile_root, library_course_id, local_course_score_id } => {
                 check_course(profile_root, *library_course_id, *local_course_score_id)
-            }
-            Self::Job { profile_root, score_db_path, job } => {
-                check_job(profile_root, score_db_path, job)
             }
         }
     }

@@ -1,7 +1,6 @@
 use super::*;
 
 pub(super) struct EnqueueIrCourseJobRequest<'a> {
-    pub(super) bokutachi_dan: &'a anyhow::Result<crate::ir::bokutachi::dan::DanPlay>,
     pub(super) course_id: i64,
     pub(super) course_score_id: i64,
     pub(super) course_result: &'a crate::screens::course_session::CourseResultSummary,
@@ -130,7 +129,6 @@ impl WinitApp {
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
-            self.bokutachi_result_ranking_game(finished),
         );
         if let Some(state) = self.result.result_ir.as_mut() {
             state.apply_local_submission_outcome(
@@ -148,7 +146,6 @@ impl WinitApp {
         request: EnqueueIrCourseJobRequest<'_>,
     ) -> Vec<crate::screens::result_ir::ResultIrIneligibleProvider> {
         let EnqueueIrCourseJobRequest {
-            bokutachi_dan,
             course_id,
             course_score_id,
             course_result,
@@ -162,46 +159,6 @@ impl WinitApp {
         if rule_mode == bmz_gameplay::rule::RuleMode::Lr2 {
             return Vec::new();
         }
-        // Independent of every single-score policy and of other providers'
-        // generic course payloads. Use the captured attempt, not a library reread.
-        for provider in
-            self.boot.profile_config.ir.providers.iter().filter(|p| {
-                p.enabled && !p.base_url.is_empty() && crate::ir::bokutachi::is_config(p)
-            })
-        {
-            let outcome = (|| -> anyhow::Result<()> {
-                let provider_key = crate::ir::provider_key::configured_provider_key(provider)
-                    .context("Bokutachi dan: missing configured provider key")?;
-                let Some(payload) = crate::ir::bokutachi::dan::DanJob::new(
-                    provider,
-                    course_score_id,
-                    bokutachi_dan,
-                )?
-                else {
-                    return Ok(());
-                };
-                self.boot.network_db.enqueue_ir_score_job(
-                    &crate::storage::network_db::NewIrScoreJob {
-                        provider: provider_key.to_string(),
-                        account_id: provider.account_id.clone(),
-                        kind: crate::storage::network_db::IrJobKind::Course,
-                        local_score_id: course_score_id,
-                        chart_sha256: course_result
-                            .entry_summaries
-                            .first()
-                            .and_then(|s| s.chart_sha256)
-                            .unwrap_or([0; 32]),
-                        ln_policy: course_result.ln_policy,
-                        payload_json: serde_json::to_string(&payload)?,
-                        now: played_at,
-                    },
-                )?;
-                Ok(())
-            })();
-            if let Err(error) = outcome {
-                tracing::warn!(%error, course_score_id, "failed to enqueue Bokutachi class update");
-            }
-        }
         let mut ineligible = Vec::new();
         let mut record_ineligible = |provider: &crate::config::profile_config::IrProviderConfig,
                                      reason: String| {
@@ -213,11 +170,14 @@ impl WinitApp {
             }
         };
         let mut enabled = Vec::new();
-        for provider in self.boot.profile_config.ir.providers.iter().filter(|provider| {
-            provider.enabled
-                && !provider.base_url.is_empty()
-                && !crate::ir::bokutachi::is_config(provider)
-        }) {
+        for provider in self
+            .boot
+            .profile_config
+            .ir
+            .providers
+            .iter()
+            .filter(|provider| provider.enabled && !provider.base_url.is_empty())
+        {
             match course_provider_block_reason(
                 provider,
                 self.boot.profile_config.play.ln_mode_policy,

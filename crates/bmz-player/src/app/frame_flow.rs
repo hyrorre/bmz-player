@@ -692,7 +692,6 @@ impl WinitApp {
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
-            self.bokutachi_result_ranking_game(finished),
         );
         if let Some(state) = self.result.result_ir.as_mut() {
             state.apply_local_submission_outcome(
@@ -720,7 +719,6 @@ impl WinitApp {
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
-            self.bokutachi_result_ranking_game(finished),
             finished.kaleid.clone(),
         );
         let Some(mut state) = state else {
@@ -748,7 +746,6 @@ impl WinitApp {
         if finished.summary.folder_ir_disabled {
             return None;
         }
-        let bokutachi_game = self.bokutachi_result_ranking_game(finished);
         let context = select_ir_cache_context(
             self.boot.profile_config.play.ln_mode_policy,
             finished.ln_policy,
@@ -771,33 +768,15 @@ impl WinitApp {
             rule_mode,
             sha256,
             md5,
-            bokutachi_game,
         ))
     }
 
     fn poll_result_ir_into_select_cache(&mut self) {
         let rankings = self.result.result_ir.as_mut().map(|state| state.poll()).unwrap_or_default();
         for ranking in rankings {
-            if let Some(game) = ranking.bokutachi_game {
-                if let Some(finished) = &self.result.finished_play {
-                    let context = select_ir_cache_context(
-                        self.boot.profile_config.play.ln_mode_policy,
-                        finished.ln_policy,
-                        finished.double_option,
-                        finished.rule_mode,
-                    );
-                    self.select.select_ir.invalidate_bokutachi_chart(
-                        &self.boot.profile_config.ir,
-                        &context,
-                        game,
-                        finished.result.chart_sha256,
-                    );
-                }
-            } else {
-                self.select
-                    .select_ir
-                    .cache_result_global_ranking(&ranking.chart_sha256_hex, &ranking.ranking);
-            }
+            self.select
+                .select_ir
+                .cache_result_global_ranking(&ranking.chart_sha256_hex, &ranking.ranking);
         }
     }
 
@@ -926,7 +905,6 @@ impl WinitApp {
             .normalize_for_key_mode(key_mode.unwrap_or_default())
             .score_bucket();
         let rule_mode = self.boot.profile_config.play.rule_mode;
-        let bokutachi_game = key_mode.and_then(|mode| self.bokutachi_select_ranking_game(mode));
         let context =
             select_ir_cache_context(configured_ln_policy, ln_policy, double_option, rule_mode);
         self.select.select_ir.update(
@@ -938,7 +916,6 @@ impl WinitApp {
             rule_mode,
             selected,
             selected_md5,
-            bokutachi_game,
         );
     }
 

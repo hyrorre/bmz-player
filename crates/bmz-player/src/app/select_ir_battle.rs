@@ -856,9 +856,6 @@ async fn download_ir_battle_target(
     replay_dir: &Path,
     entry: crate::screens::select_ir::SelectIrBattleEntry,
 ) -> Result<crate::screens::play_start::BattleTarget> {
-    if crate::ir::bokutachi::is_provider(provider) {
-        return Err(crate::ir::bokutachi::unsupported());
-    }
     let client = crate::ir::bmz_official::BmzOfficialIrClient::anonymous(base_url)?;
     let chart_hash = crate::storage::common::hash_to_hex(&chart_sha256);
     let (bytes, metadata) = client

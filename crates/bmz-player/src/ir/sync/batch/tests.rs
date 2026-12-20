@@ -931,7 +931,7 @@ async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_prov
         .unwrap();
     let course_score_id = harness.boot.score_db.conn().last_insert_rowid();
     let root = &harness.boot.profile_paths.root_dir;
-    for provider in [harness.provider_key.as_str(), "bms-ir", "rian-ir", "bokutachi"] {
+    for provider in [harness.provider_key.as_str(), "bms-ir", "rian-ir"] {
         let query = ChartRankingQuery {
             local_score_id: None,
             profile_root: root.clone(),
@@ -942,7 +942,6 @@ async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_prov
             ln_policy: LnScorePolicy::ForceLn,
             double_option: crate::select_options::DoubleOptionScoreBucket::Off,
             rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
-            bokutachi_game: None,
         };
         let error = fetch_ranking(&query, IrRankingScope::Global).await.unwrap_err();
         assert!(error.is::<crate::ir::folder_privacy::FolderIrDisabled>(), "{provider}: {error:#}");

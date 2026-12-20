@@ -25,14 +25,12 @@ static CREDENTIAL_REFRESH_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Debug, Default, Clone)]
 pub struct IrSyncReport {
-    /// Claimed jobs, including asynchronous imports still awaiting confirmation.
+    /// Claimed jobs, including jobs held by the folder privacy policy.
     pub processed: u32,
     /// Jobs moved back to the queue under the folder privacy policy.
     pub folder_held: u32,
     /// Holds identified before submission processing could make HTTP requests.
     pub(crate) folder_held_before_send: u32,
-    /// Jobs scheduled for a later attempt by the provider's submission flow.
-    pub(crate) deferred: u32,
     pub submitted: u32,
     pub failed: u32,
     pub messages: Vec<String>,
@@ -151,7 +149,7 @@ pub async fn ensure_fresh_credentials(
     let Some(credentials) = load_credentials(profile_root, provider_key, base_url)? else {
         bail!("not signed in to IR provider '{provider_key}'; run `bmz ir login` first");
     };
-    if crate::ir::bokutachi::is_provider(provider_key) || !credentials.needs_refresh(now) {
+    if !credentials.needs_refresh(now) {
         return Ok(credentials);
     }
     let client = BmzOfficialIrClient::anonymous(base_url)?;

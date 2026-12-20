@@ -2,7 +2,7 @@
 
 対象は[PR #86](https://github.com/hyrorre/bmz-player/pull/86)の
 [39879bfdへのレビュー](https://github.com/hyrorre/bmz-player/pull/86#pullrequestreview-5887192391)です。
-日時は日本時間です。[現在の仕様](../../docs/bokutachi.md)と
+日時は日本時間です。[当時の仕様](https://github.com/hyrorre/bmz-player/blob/ab651e8846fa614d36a22fb63fdc9ec8f97d167d/docs/bokutachi.md)と
 [元のコース実装記録](2026-11-09-bokutachi-courses.md)も参照してください。
 
 ## 変更

@@ -237,16 +237,8 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 7,
-        statements: &[
-            "CREATE TABLE bokutachi_imports (
-                job_id INTEGER PRIMARY KEY REFERENCES ir_score_jobs(id) ON DELETE CASCADE,
-                progress_json TEXT NOT NULL
-            );",
-            "CREATE TABLE bokutachi_rate_limits (
-                origin TEXT PRIMARY KEY,
-                next_post_at INTEGER NOT NULL
-            );",
-        ],
+        // Preserve the version number without creating obsolete import tables.
+        statements: &[],
     },
     Migration {
         version: 8,
@@ -323,6 +315,16 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
             "CREATE TABLE IF NOT EXISTS ir_folder_held_jobs (
                 job_id INTEGER PRIMARY KEY REFERENCES ir_score_jobs(id) ON DELETE CASCADE
              );",
+        ],
+    },
+    Migration {
+        version: 14,
+        statements: &[
+            "UPDATE ir_score_jobs
+             SET status = 'ineligible', next_attempt_at = 253402300799,
+                 last_error = 'IR provider is no longer supported'
+             WHERE lower(trim(provider)) = 'bokutachi'
+               AND status IN ('pending', 'failed', 'sending');",
         ],
     },
 ];

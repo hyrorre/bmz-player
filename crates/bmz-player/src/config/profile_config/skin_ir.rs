@@ -605,7 +605,7 @@ pub struct IrConfig {
     pub prefetch_rival_ranking_on_score_submit: bool,
 }
 
-pub const BUILTIN_IR_PROVIDER_COUNT: usize = 4;
+pub const BUILTIN_IR_PROVIDER_COUNT: usize = 3;
 
 pub(super) fn default_true() -> bool {
     true
@@ -620,7 +620,6 @@ impl Default for IrConfig {
                 IrProviderConfig::bmz_ir(),
                 IrProviderConfig::rian_ir(),
                 IrProviderConfig::bms_ir(),
-                IrProviderConfig::bokutachi(),
             ],
             prefetch_global_ranking_on_score_submit: true,
             prefetch_rival_ranking_on_score_submit: true,
@@ -629,10 +628,18 @@ impl Default for IrConfig {
 }
 
 impl IrConfig {
-    /// 組み込み4枠を先頭へ集め、既存のカスタムproviderを後続へ保つ。
+    /// 組み込み枠を先頭へ集め、既存のカスタムproviderを後続へ保つ。
     pub fn normalize_builtin_providers(&mut self) -> bool {
+        use crate::ir::provider_key::is_retired_provider;
+
         let previous = self.providers.clone();
         let mut remaining = std::mem::take(&mut self.providers);
+        remaining
+            .retain(|p| !is_retired_provider(&p.provider) && !is_retired_provider(&p.provider_key));
+        let retired_primary = is_retired_provider(&self.primary_provider);
+        if retired_primary {
+            self.primary_provider.clear();
+        }
 
         let mut bmz = take_matching_provider(&mut remaining, is_bmz_ir_builtin)
             .unwrap_or_else(IrProviderConfig::bmz_ir);
@@ -649,27 +656,12 @@ impl IrConfig {
         bms_ir.provider = crate::ir::bms_ir::BMS_IR_PROVIDER.to_string();
         bms_ir.base_url = crate::ir::bms_ir::BMS_IR_DEFAULT_BASE_URL.to_string();
 
-        let mut bokutachi = take_matching_provider(&mut remaining, |p| {
-            crate::ir::bokutachi::is_config(p)
-                && normalized_ir_base_url(&p.base_url)
-                    == normalized_ir_base_url(crate::ir::bokutachi::DEFAULT_BASE_URL)
-        })
-        .unwrap_or_else(IrProviderConfig::bokutachi);
-        bokutachi.provider = crate::ir::bokutachi::PROVIDER.to_string();
-        bokutachi.role = if !self.primary_provider.trim().is_empty()
-            && self.primary_provider.trim() == bokutachi.provider_key.trim()
-        {
-            IrProviderRoleConfig::Primary
-        } else {
-            IrProviderRoleConfig::SubmitOnly
-        };
         self.providers = Vec::with_capacity(remaining.len() + BUILTIN_IR_PROVIDER_COUNT);
         self.providers.push(bmz);
         self.providers.push(rian);
         self.providers.push(bms_ir);
-        self.providers.push(bokutachi);
         self.providers.extend(remaining);
-        self.providers != previous
+        retired_primary || self.providers != previous
     }
 }
 
@@ -729,10 +721,6 @@ impl IrProviderConfig {
         Self::new(crate::ir::bmz_official::BMZ_IR_PROVIDER, "")
     }
 
-    pub fn bokutachi() -> Self {
-        Self::new(crate::ir::bokutachi::PROVIDER, crate::ir::bokutachi::DEFAULT_BASE_URL)
-    }
-
     fn new(provider: &str, base_url: &str) -> Self {
         Self {
             provider: provider.to_string(),
@@ -773,8 +761,7 @@ fn provider_migration_priority(provider: &IrProviderConfig) -> (bool, bool, i64)
 }
 
 fn is_bmz_ir_builtin(provider: &IrProviderConfig) -> bool {
-    !crate::ir::bokutachi::is_config(provider)
-        && !crate::ir::rian_ir::is_rian_ir_config(provider)
+    !crate::ir::rian_ir::is_rian_ir_config(provider)
         && !crate::ir::bms_ir::is_bms_ir_config(provider)
         && normalized_ir_base_url(&provider.base_url)
             == normalized_ir_base_url(crate::ir::bmz_official::BMZ_IR_DEFAULT_BASE_URL)

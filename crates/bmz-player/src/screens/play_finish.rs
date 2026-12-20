@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use bmz_chart::model::PlayableChart;
 use bmz_core::clear::ClearType;
 use bmz_core::ids::NoteId;
@@ -49,7 +49,6 @@ pub struct FinishedPlaySession {
     pub display_index: usize,
     /// Initial DEFAULT count, for replacing this stage's course-wide estimate.
     pub conditional_reference_total: Option<u32>,
-    pub bokutachi_dan_stage: Option<crate::ir::bokutachi::dan::StageEvidence>,
     pub kaleid: bmz_chart::kaleid::KaleidProvenance,
     pub result: PlayResult,
     pub stored: StoredPlayResult,
@@ -124,7 +123,6 @@ pub trait FinishSessionSource {
         &self,
         profile: ChartLnProfile,
         arrange: &AppliedArrange,
-        settled_at: Option<TimeUs>,
     ) -> Result<FinishSessionSnapshot>;
     fn ensure_result_ready(&self, settled_at: Option<TimeUs>) -> Result<()>;
     fn result_graph(
@@ -143,9 +141,8 @@ impl FinishSessionSource for GameSession {
         &self,
         profile: ChartLnProfile,
         arrange: &AppliedArrange,
-        settled_at: Option<TimeUs>,
     ) -> Result<FinishSessionSnapshot> {
-        Ok(FinishSessionSnapshot::from_session(self, profile, arrange, settled_at))
+        Ok(FinishSessionSnapshot::from_session(self, profile, arrange))
     }
     fn ensure_result_ready(&self, settled_at: Option<TimeUs>) -> Result<()> {
         ensure_storable_session(
@@ -173,14 +170,13 @@ impl FinishSessionSource for crate::gameplay_runtime::GameplayClient {
         &self,
         profile: ChartLnProfile,
         arrange: &AppliedArrange,
-        settled_at: Option<TimeUs>,
     ) -> Result<FinishSessionSnapshot> {
         if let Some(result) = &self.result {
             return Ok(result.snapshot.clone());
         }
         self.prepared_session()
             .ok_or_else(|| anyhow::anyhow!("gameplay result is pending"))?
-            .capture_result(profile, arrange, settled_at)
+            .capture_result(profile, arrange)
     }
     fn ensure_result_ready(&self, settled_at: Option<TimeUs>) -> Result<()> {
         if self.result.is_some() {
@@ -303,7 +299,6 @@ pub struct FinishSessionResultRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct FinishSessionSnapshot {
     comparisons: Vec<ComparisonResult>,
-    completed: bool,
     chart: Arc<PlayableChart>,
     playtime_seconds: u32,
     skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -320,7 +315,6 @@ pub struct FinishSessionSnapshot {
     kaleid: bmz_chart::kaleid::KaleidPlayEvidence,
     replay_playback: bool,
     replay_lane_mask: bool,
-    bokutachi_scoring_scope: Option<crate::ir::bokutachi::ScoringScope>,
     rule_mode: bmz_gameplay::rule::RuleMode,
     judge_percent: i32,
     note_judge_window: bmz_gameplay::judge::model::JudgeWindow,
@@ -344,16 +338,14 @@ impl FinishSessionSnapshot {
         session: &GameSession,
         source_ln_profile: ChartLnProfile,
         applied_arrange: &AppliedArrange,
-        settled_at: Option<TimeUs>,
     ) -> Self {
-        Self::from_session_with_graphs(session, source_ln_profile, applied_arrange, settled_at, &[])
+        Self::from_session_with_graphs(session, source_ln_profile, applied_arrange, &[])
     }
 
     pub(crate) fn from_session_with_graphs(
         session: &GameSession,
         source_ln_profile: ChartLnProfile,
         applied_arrange: &AppliedArrange,
-        settled_at: Option<TimeUs>,
         graphs: &[ResultGraphCollector],
     ) -> Self {
         let source_key_mode = match applied_arrange.key_mode_conversion {
@@ -409,12 +401,6 @@ impl FinishSessionSnapshot {
             1_000_000 * i64::from(session.audio_clock.playback_rate_percent()) / 100;
         let playtime_seconds = playtime_end.0.max(0) / chart_us_per_second;
         Self {
-            completed: !session.manually_stopped
-                && (session.state == PlayState::Finished
-                    || (session.state == PlayState::Playing
-                        && settled_at.is_some_and(|at| {
-                            bmz_gameplay::session::result_is_settled(session, at)
-                        }))),
             comparisons: session
                 .comparisons
                 .iter()
@@ -508,29 +494,6 @@ impl FinishSessionSnapshot {
                 )),
                 has_bga: Some(session.chart.metadata.has_bga),
                 has_random_sequence: Some(session.chart.metadata.has_bms_random),
-            },
-            bokutachi_scoring_scope: {
-                use crate::ir::bokutachi::ScoringScope;
-                let mask = session.display_only_lane_mask;
-                let notes_match =
-                    bmz_gameplay::score::scored_note_count_excluding_lanes(&session.chart, &mask)
-                        == session.scored_total_notes;
-                if !notes_match {
-                    None
-                } else if mask.iter().all(|v| !v)
-                    && session.chart.metadata.key_mode == session.primary_key_mode
-                {
-                    Some(ScoringScope::Native)
-                } else if session.primary_key_mode == KeyMode::K7
-                    && applied_arrange.source_key_mode == Some(KeyMode::K7)
-                    && session.chart.metadata.key_mode == KeyMode::K14
-                    && mask == crate::screens::play_session::second_player_lane_mask(KeyMode::K14)
-                    && session.replay_lane_mask.is_none_or(|replay_mask| replay_mask == mask)
-                {
-                    Some(ScoringScope::DisplayBattle7k)
-                } else {
-                    None
-                }
             },
             result: play_result_from_session(session),
             // Battle presentation only scores the SP side of a DP-shaped chart.
@@ -655,7 +618,7 @@ fn finish_session_result_when(
         FinishSessionReadiness::SettledAt(at) => Some(at),
     };
     session.ensure_result_ready(settled_at)?;
-    let snapshot = session.capture_result(source_ln_profile, applied_arrange, settled_at)?;
+    let snapshot = session.capture_result(source_ln_profile, applied_arrange)?;
     finish_session_snapshot_result(
         score_db,
         network_db,
@@ -876,7 +839,6 @@ fn finish_session_snapshot_result(
         && !conversion_persistence_disabled
     {
         enqueue_ir_jobs(
-            score_db,
             network_db,
             ir_config,
             EnqueueIrJobsRequest {
@@ -926,35 +888,6 @@ fn finish_session_snapshot_result(
         display_index: 0,
         conditional_reference_total: snapshot.reference_total,
         kaleid: snapshot.kaleid.provenance.clone(),
-        bokutachi_dan_stage: (finish_mode == FinishResultMode::CourseStage).then(|| {
-            crate::ir::bokutachi::dan::StageEvidence {
-                chart_md5: crate::storage::common::hash_to_hex(&snapshot.chart.identity.file_md5),
-                chart_sha256: crate::storage::common::hash_to_hex(&result.chart_sha256),
-                score_history_id: stored.score_history_id,
-                played_at: stored.played_at,
-                source_key_mode: applied_arrange.source_key_mode,
-                primary_key_mode: snapshot.primary_key_mode,
-                conversion: applied_arrange.key_mode_conversion,
-                native_scoring: snapshot.bokutachi_scoring_scope
-                    == Some(crate::ir::bokutachi::ScoringScope::Native),
-                ln_policy: score_key.ln_policy,
-                rule_mode: snapshot.rule_mode,
-                gauge: result.gauge_type,
-                clear: result.clear_type,
-                gauge_value: result.gauge_value,
-                gauge_carry: snapshot.gauge_carry.iter().map(|g| (g.gauge_type, g.value)).collect(),
-                completed: snapshot.completed,
-                normal_score: score_data_changed
-                    && snapshot.assist.score_update_enabled()
-                    && stored.score_history_id > 0,
-                has_bms_random: snapshot.chart.metadata.has_bms_random,
-                kaleid: snapshot.chart.metadata.kaleid.clone(),
-                scored_notes: result.total_notes,
-                arrange: applied_arrange.arrange,
-                arrange_2p: applied_arrange.arrange_2p,
-                double_option: applied_arrange.double_option,
-            }
-        }),
         result,
         stored,
         summary,
@@ -1006,7 +939,6 @@ struct EnqueueIrJobsRequest<'a> {
 }
 
 fn enqueue_ir_jobs(
-    score_db: &ScoreDatabase,
     network_db: &mut NetworkDatabase,
     ir_config: &IrConfig,
     request: EnqueueIrJobsRequest<'_>,
@@ -1032,24 +964,14 @@ fn enqueue_ir_jobs(
         .providers
         .iter()
         .filter(|provider| {
-            let bokutachi = crate::ir::bokutachi::is_config(provider);
-            let complete_song = if bokutachi && finish_mode == FinishResultMode::CourseStage {
-                snapshot.completed
-            } else {
-                !snapshot.manually_stopped
-            };
             provider.enabled
-                && ((bokutachi
-                    && snapshot.primary_key_mode == KeyMode::K9
-                    && provider.send_policy
-                        == crate::config::profile_config::IrSendPolicyConfig::UpdateScore)
-                    || should_send_ir_score(
-                        provider.send_policy,
-                        result,
-                        summary.clear_type,
-                        complete_song,
-                        previous_best,
-                    ))
+                && should_send_ir_score(
+                    provider.send_policy,
+                    result,
+                    summary.clear_type,
+                    !snapshot.manually_stopped,
+                    previous_best,
+                )
         })
         .collect();
     if enabled.is_empty() {
@@ -1134,74 +1056,6 @@ fn enqueue_ir_jobs(
             tracing::info!(provider = %provider.provider, %error, "IR submission unavailable; local result retained");
             continue;
         }
-        let bokutachi_payload = if crate::ir::bokutachi::is_config(provider) {
-            let prepared = (|| -> anyhow::Result<String> {
-                use crate::ir::bokutachi::{CourseStageContext, Game, PlayContext};
-                let ctx = PlayContext {
-                    version: 2,
-                    origin: crate::ir::credentials::credential_origin(&provider.base_url)?,
-                    new_normal_single: finish_mode == FinishResultMode::Normal,
-                    course_stage: (finish_mode == FinishResultMode::CourseStage).then_some(
-                        CourseStageContext {
-                            source_clear: snapshot.result.clear_type,
-                            completed: snapshot.completed,
-                        },
-                    ),
-                    normal_score_and_effective_assist_passed: snapshot
-                        .assist
-                        .score_update_enabled(),
-                    source_key_mode: applied_arrange
-                        .source_key_mode
-                        .context("Bokutachi: original chart mode is unavailable")?,
-                    primary_key_mode: snapshot.primary_key_mode,
-                    conversion: applied_arrange.key_mode_conversion,
-                    scoring_scope: snapshot
-                        .bokutachi_scoring_scope
-                        .context("Bokutachi: cannot verify the player's scoring lanes")?,
-                    game: Game::for_play(
-                        snapshot.primary_key_mode,
-                        snapshot.rule_mode.as_str(),
-                        stored.device_type.as_str(),
-                    )?,
-                };
-                let mut dedicated = payload.clone();
-                dedicated.play_options.insert("bokutachi".into(), serde_json::to_value(ctx)?);
-                crate::ir::bokutachi::context(&dedicated)?;
-                serde_json::to_string(&dedicated).map_err(Into::into)
-            })();
-            match prepared {
-                Ok(json) => {
-                    if snapshot.primary_key_mode == KeyMode::K9
-                        && provider.send_policy
-                            == crate::config::profile_config::IrSendPolicyConfig::UpdateScore
-                    {
-                        match score_db.improves_device_best_with_lamp(
-                            score_key,
-                            stored.device_type,
-                            stored.score_history_id,
-                            result,
-                            summary.clear_type,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => continue,
-                            Err(error) => {
-                                summary.ir_last_error = Some(format!(
-                                    "Bokutachi: could not compare previous scores: {error}"
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    Some(json)
-                }
-                Err(error) => {
-                    record_ir_ineligible(summary, provider, error.to_string());
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
         if crate::ir::rian_ir::is_rian_ir_config(provider)
             && !crate::ir::rian_ir::score_duration_plausible(
                 &payload.result.clear,
@@ -1234,7 +1088,7 @@ fn enqueue_ir_jobs(
             local_score_id: stored.score_history_id,
             chart_sha256: result.chart_sha256,
             ln_policy: score_key.ln_policy,
-            payload_json: bokutachi_payload.unwrap_or_else(|| payload_json.clone()),
+            payload_json: payload_json.clone(),
             now: played_at,
         }) {
             Ok(_) => summary.ir_queued_jobs += 1,
@@ -1270,8 +1124,7 @@ fn record_ir_ineligible(
 ///
 /// - `Always`: 常に送る
 /// - `CompleteSong`: `complete_song` が真で、最終ゲージが 0 より大きい場合だけ送る。
-///   呼び出し側は通常、手動中断していないことを渡す。Bokutachiのコース中の単曲では、
-///   全ノーツを処理したこと (`snapshot.completed`) を渡す。
+///   呼び出し側は手動中断していないことを渡す。
 ///   ASSIST EASY / EASY / NORMAL はゲージ下限が 2% で 0 にならないため、
 ///   ゲージだけでは Esc などによる中断を区別できない
 /// - `UpdateScore`: EX / clear / max combo / BP / CB のいずれかが
@@ -1472,11 +1325,9 @@ pub fn spawn_settled_session_result(
         profile_paths: request.profile_paths.clone(),
         replay_config: request.replay_config.clone(),
         ir_config: request.ir_config.clone(),
-        snapshot: request.session.capture_result(
-            request.source_ln_profile,
-            request.applied_arrange,
-            Some(settled_at),
-        )?,
+        snapshot: request
+            .session
+            .capture_result(request.source_ln_profile, request.applied_arrange)?,
         played_at: request.played_at,
         applied_arrange: request.applied_arrange.clone(),
         source_ln_profile: request.source_ln_profile,

@@ -542,7 +542,6 @@ fn run(
                     &runtime.session,
                     config.source_ln_profile,
                     &config.applied_arrange,
-                    Some(last_time),
                     &comparison_graphs,
                 ),
                 graph: result_graph,

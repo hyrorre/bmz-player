@@ -204,7 +204,6 @@ impl Simulation {
             session,
             play.source_ln_profile,
             &play.applied_arrange,
-            session.result_settled_at(),
         );
         let mut summary = finished.summary(&Default::default(), &play.applied_arrange);
         summary.graph = Arc::new(
