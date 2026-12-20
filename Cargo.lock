@@ -614,6 +614,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmz-arena"
+version = "0.5.6"
+dependencies = [
+ "bmz-arena-proto",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "bmz-arena-proto"
+version = "0.5.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "bmz-audio"
 version = "0.5.6"
 dependencies = [

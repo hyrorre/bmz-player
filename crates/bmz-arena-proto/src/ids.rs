@@ -1,0 +1,43 @@
+//! Identifiers.
+
+use serde::{Deserialize, Serialize};
+
+/// Seat number, `1..=capacity`.
+pub type Seat = u8;
+
+/// Identifier of a room, assigned by whoever creates the room (the relay).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RoomId(pub String);
+
+/// Identifier of a match (a run of rounds). The host reissues it when a new match starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(pub String);
+
+impl SessionId {
+    /// 16 lowercase hex digits of `v`.
+    pub fn from_u64(v: u64) -> Self {
+        Self(format!("{v:016x}"))
+    }
+
+    /// Whether this is 16 lowercase hex digits.
+    pub fn is_valid(&self) -> bool {
+        self.0.len() == 16 && self.0.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
+/// One attempt to play one chart. At least 1 and increasing over the life of the room, so a
+/// message that carries it cannot be mistaken for one of another attempt or match.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AttemptId(pub u64);
+
+/// One play, numbered by the player application.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PlayId(pub u64);

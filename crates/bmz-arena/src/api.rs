@@ -1,0 +1,420 @@
+//! The types a caller uses to drive a [`Session`](crate::Session).
+
+use bmz_arena_proto::{
+    AbortReason, AttemptId, ChartInfo, ErrorCode, JudgeEvent, PeerMessage, PlayEndReason, PlayId,
+    PlayOptions, PlayResult, PlayStart, RoomId, RoomRules, RoomSettings, RoomState, RuleOptions,
+    Scene, Seat, Sha256Hex, Tick,
+};
+use std::time::Duration;
+
+/// Source of the session id, the `epoch` of a start and random seeds. Tests pass a fixed
+/// sequence. The `epoch` mixes in `SessionConfig::generation`, so a caller that restarts an
+/// application must change the `generation` or the source (docs/arena.md).
+pub type IdSource = Box<dyn FnMut() -> u64 + Send>;
+
+/// Another seat of the room at the time of entering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub seat: Seat,
+    pub name: String,
+}
+
+/// Time limits of the state machine. They are the design's example values, not measured ones.
+/// A limit is never extended by a resend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timeouts {
+    /// A member sent a request and waits for `ActionResult`.
+    pub action: Duration,
+    /// A member sent `Sync` and waits for the `State`.
+    pub resync: Duration,
+    /// The host accepted a proposal and waits for every `Have`.
+    pub have: Duration,
+    /// The host entered `Preparing` and waits for every reservation. A device also waits this
+    /// long for the player's `PrepareResult`.
+    pub prepare: Duration,
+    /// The host decided `Load` and waits for every seat to hold.
+    pub load: Duration,
+    /// The host decided the release and waits for every `Started`. A device also waits this
+    /// long for `PlayStarted` after `ReleaseStart`.
+    pub started: Duration,
+    /// The host decided to abort and waits for every `Aborted`. A device also waits this long
+    /// for `StartCancelled`.
+    pub abort_confirm: Duration,
+    /// Added to the host's limits for the limits a member keeps on its own: waiting for `Load`
+    /// is `prepare + member_margin` and waiting for `Release` is `load + member_margin`.
+    pub member_margin: Duration,
+    /// A seat that dropped during a play can return to the same play within this time.
+    pub play_resume: Duration,
+    /// The room is kept this long after the host dropped.
+    pub host_resume: Duration,
+    /// A member whose own link to the relay is down waits this long for it to come back, and
+    /// then closes with `CloseReason::OwnLinkLost`. The wait for the host does not run meanwhile.
+    pub own_link: Duration,
+    /// How long after the chart's end time a result is waited for.
+    pub result_grace: Duration,
+    /// Interval of the `Abort` and `Result` resends.
+    pub resend: Duration,
+    /// Interval of the round-trip measurement from entering `Starting`.
+    pub ping_interval: Duration,
+    /// Number of pings.
+    pub ping_count: u32,
+    /// From the release to chart time 0.
+    pub lead_ms: u32,
+    /// Interval of the host's `Beat` (the latest `host_seq`), which lets a member notice a lost
+    /// `State`.
+    pub heartbeat: Duration,
+}
+
+impl Timeouts {
+    /// The lowest value of a period: shorter ones are raised to it, so that a caller that polls at
+    /// `next_deadline()` always makes progress (`heartbeat` has its own floor).
+    pub const MIN_PERIOD: Duration = Duration::from_millis(100);
+    /// The lowest `heartbeat`.
+    pub const MIN_HEARTBEAT: Duration = Duration::from_secs(1);
+
+    /// The values a session really uses: every period at least [`Self::MIN_PERIOD`], `heartbeat`
+    /// at least [`Self::MIN_HEARTBEAT`], `ping_count` at most 10.
+    pub fn clamped(mut self) -> Self {
+        let floor = |d: Duration| d.max(Self::MIN_PERIOD);
+        self.action = floor(self.action);
+        self.resync = floor(self.resync);
+        self.have = floor(self.have);
+        self.prepare = floor(self.prepare);
+        self.load = floor(self.load);
+        self.started = floor(self.started);
+        self.abort_confirm = floor(self.abort_confirm);
+        self.member_margin = floor(self.member_margin);
+        self.play_resume = floor(self.play_resume);
+        self.host_resume = floor(self.host_resume);
+        self.own_link = floor(self.own_link);
+        self.result_grace = floor(self.result_grace);
+        self.resend = floor(self.resend);
+        self.ping_interval = floor(self.ping_interval);
+        self.ping_count = self.ping_count.min(10);
+        self.heartbeat = self.heartbeat.max(Self::MIN_HEARTBEAT);
+        self
+    }
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            action: Duration::from_secs(5),
+            resync: Duration::from_secs(5),
+            have: Duration::from_secs(10),
+            prepare: Duration::from_secs(5),
+            load: Duration::from_secs(60),
+            started: Duration::from_secs(10),
+            abort_confirm: Duration::from_secs(5),
+            member_margin: Duration::from_secs(5),
+            play_resume: Duration::from_secs(15),
+            host_resume: Duration::from_secs(30),
+            own_link: Duration::from_secs(60),
+            result_grace: Duration::from_secs(15),
+            resend: Duration::from_secs(1),
+            ping_interval: Duration::from_secs(1),
+            ping_count: 3,
+            lead_ms: 2000,
+            heartbeat: Duration::from_secs(5),
+        }
+    }
+}
+
+/// What a session needs to know when it is created.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Assigned by the caller per connection; only copied into the snapshot.
+    pub generation: u64,
+    pub room_id: RoomId,
+    pub capacity: u8,
+    pub my_seat: Seat,
+    pub host_seat: Seat,
+    pub my_name: String,
+    /// The other seats at the time of entering.
+    pub members: Vec<Member>,
+    /// Used by the host only; a member takes them from the host's `State`.
+    pub settings: RoomSettings,
+    pub rules: RoomRules,
+    pub version: String,
+    pub timeouts: Timeouts,
+}
+
+/// The screen and start readiness of the local player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerStatus {
+    pub scene: Scene,
+    pub can_start: bool,
+    pub reason: Option<ErrorCode>,
+}
+
+/// An operation of the local player on the room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Propose {
+        chart: ChartInfo,
+        options: PlayOptions,
+        ready: bool,
+    },
+    Ready {
+        attempt_id: AttemptId,
+        ready: bool,
+        options: Option<PlayOptions>,
+    },
+    /// `None` means the proposal this seat is waiting an answer for.
+    Cancel {
+        attempt_id: Option<AttemptId>,
+    },
+    /// Host only.
+    SetRules {
+        rules: RuleOptions,
+        require_same_layout: bool,
+    },
+    /// Host only.
+    SetSettings {
+        settings: RoomSettings,
+    },
+    /// Host only.
+    NextRound,
+    Leave,
+}
+
+/// From the local player application to the session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArenaCommand {
+    Status(PlayerStatus),
+    /// An action; one refused with `stale_state` is tried again after a fresh `snapshot()`.
+    Action {
+        request_id: u64,
+        expected_revision: u64,
+        action: Action,
+    },
+    /// Asks the host for its latest state. Normally not needed: the host's `Beat` makes a
+    /// member ask by itself.
+    Sync,
+    ChartStatus {
+        attempt_id: AttemptId,
+        available: bool,
+        reason: Option<ErrorCode>,
+    },
+    PrepareResult {
+        attempt_id: AttemptId,
+        ok: bool,
+        error: Option<ErrorCode>,
+    },
+    StartResult {
+        attempt_id: AttemptId,
+        start_id: u64,
+        ok: bool,
+        error: Option<ErrorCode>,
+    },
+    StartFailed {
+        attempt_id: AttemptId,
+        error: ErrorCode,
+    },
+    PlayStart {
+        attempt_id: AttemptId,
+        start: PlayStart,
+    },
+    StartReady {
+        attempt_id: AttemptId,
+        play_id: PlayId,
+    },
+    PlayStarted {
+        attempt_id: AttemptId,
+        play_id: PlayId,
+    },
+    StartCancelled {
+        attempt_id: AttemptId,
+    },
+    Judges {
+        play_id: PlayId,
+        events: Vec<JudgeEvent>,
+    },
+    Tick(Tick),
+    PlayEnd {
+        play_id: PlayId,
+        reason: PlayEndReason,
+    },
+    Result(PlayResult),
+}
+
+/// Why the room is closed for this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Left,
+    HostLeft,
+    HostLost,
+    /// This device's own link was down longer than `Timeouts::own_link`.
+    OwnLinkLost,
+    Kicked,
+    RelayError,
+}
+
+/// From the session to the local player application.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArenaEvent {
+    ActionResult {
+        request_id: u64,
+        revision: u64,
+        ok: bool,
+        error: Option<ErrorCode>,
+    },
+    /// The snapshot changed. This is the only notification that may be merged.
+    StateChanged,
+    /// A proposal arrived: check whether the chart is owned and move the cursor to it.
+    QueryChart {
+        attempt_id: AttemptId,
+        chart: ChartInfo,
+    },
+    PrepareStart {
+        attempt_id: AttemptId,
+        sha256: Sha256Hex,
+        rules: RoomRules,
+    },
+    /// `hold` is always `true`.
+    StartChart {
+        attempt_id: AttemptId,
+        start_id: u64,
+        sha256: Sha256Hex,
+        md5: Option<String>,
+        hold: bool,
+        seed: u64,
+        bms_random_seed: u64,
+    },
+    ReleaseStart {
+        attempt_id: AttemptId,
+        start_id: u64,
+        lead_ms: u32,
+    },
+    AbortStart {
+        attempt_id: AttemptId,
+        reason: AbortReason,
+    },
+    /// Once per attempt.
+    RoundFinished {
+        attempt_id: AttemptId,
+        outcome: bmz_arena_proto::Outcome,
+    },
+    OpponentBegin {
+        seat: Seat,
+        name: String,
+        total_notes: u32,
+    },
+    OpponentJudges {
+        seat: Seat,
+        start_index: u32,
+        codes: Vec<u8>,
+    },
+    OpponentEvents {
+        seat: Seat,
+        events: Vec<JudgeEvent>,
+    },
+    OpponentGauge {
+        seat: Seat,
+        time_us: i64,
+        gauge: f32,
+        gauge_type: Option<String>,
+    },
+    OpponentResult {
+        seat: Seat,
+        clear: u8,
+    },
+    OpponentEnd,
+    Closed {
+        reason: CloseReason,
+    },
+}
+
+/// Something that happened outside the session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// From the local player application.
+    Command(ArenaCommand),
+    /// From another device through the relay.
+    Peer {
+        from: Seat,
+        message: PeerMessage,
+    },
+    MemberJoined {
+        seat: Seat,
+        name: String,
+    },
+    /// The seat is free: it left, or the relay gave up waiting for it.
+    MemberLeft {
+        seat: Seat,
+    },
+    /// The seat is kept but its connection dropped.
+    MemberDisconnected {
+        seat: Seat,
+    },
+    MemberResumed {
+        seat: Seat,
+    },
+    /// This device's own connection to the relay dropped.
+    ConnectionLost,
+    /// The connection is back; `connected` are the other seats connected at that time.
+    ConnectionResumed {
+        connected: Vec<Seat>,
+    },
+    /// The room is closed, this device left for good, or it cannot be resumed.
+    Closed {
+        reason: CloseReason,
+    },
+}
+
+/// Who a message goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recipient {
+    All,
+    Seat(Seat),
+}
+
+/// What the session asks its caller to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    /// To the local player application, in order.
+    Event(ArenaEvent),
+    Send {
+        to: Recipient,
+        message: Box<PeerMessage>,
+    },
+    /// Ask the relay to leave the room (once).
+    Leave,
+    /// Drop the connection (state cannot be resynchronised). The integration reconnects and then
+    /// passes `Input::ConnectionResumed`; the session waits for that and closes after the host
+    /// resume limit otherwise.
+    Disconnect {
+        reason: ErrorCode,
+    },
+}
+
+/// For display. Whether an operation is possible is decided by [`Session::handle`](crate::Session::handle).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowedActions {
+    pub propose: Result<(), ErrorCode>,
+    pub ready: Result<(), ErrorCode>,
+    pub unready: Result<(), ErrorCode>,
+    pub cancel: Result<(), ErrorCode>,
+    pub next_round: Result<(), ErrorCode>,
+    pub set_rules: Result<(), ErrorCode>,
+    pub leave: Result<(), ErrorCode>,
+}
+
+/// The state to show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArenaSnapshot {
+    pub generation: u64,
+    pub room_id: RoomId,
+    /// Per device; not sent to other devices.
+    pub revision: u64,
+    pub my_seat: Seat,
+    pub is_host: bool,
+    /// The host's decided state; a member's last received `State`.
+    pub room: RoomState,
+    /// This seat's decision is valid: the chart and the settings are fixed.
+    pub locked: bool,
+    pub cancelling: bool,
+    pub reconnecting: bool,
+    pub leaving: bool,
+    pub allowed: AllowedActions,
+}

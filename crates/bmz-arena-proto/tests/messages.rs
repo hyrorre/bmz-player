@@ -1,0 +1,303 @@
+//! Round trips and tolerance of the peer messages.
+
+use bmz_arena_proto::*;
+use serde_json::{Value, json};
+
+fn chart() -> ChartInfo {
+    ChartInfo {
+        sha256: "a".repeat(64),
+        md5: "b".repeat(32),
+        title: "title".into(),
+        subtitle: "sub".into(),
+        artist: "artist".into(),
+        key_mode: "7k".into(),
+        level: Some(12),
+    }
+}
+
+fn options() -> PlayOptions {
+    PlayOptions {
+        arrange: "random".into(),
+        arrange_2p: String::new(),
+        double_option: "off".into(),
+        rule_mode: "beatoraja".into(),
+        ln_mode: "auto".into(),
+        srandom_algorithm: Some("normal".into()),
+        constant: false,
+    }
+}
+
+fn start() -> PlayStart {
+    PlayStart {
+        play_id: PlayId(7),
+        chart: chart(),
+        total_notes: 2,
+        arrange: "random".into(),
+        arrange_2p: String::new(),
+        double_option: "off".into(),
+        seed: 123,
+        ln_policy: "auto".into(),
+        rule_mode: "beatoraja".into(),
+        gauge: "hard".into(),
+        srandom_algorithm: Some("normal".into()),
+        constant: true,
+        end_time_us: 5_000_000,
+        lane_count: 8,
+        scratch_lanes: vec![0],
+        layout_hash: "c".repeat(64),
+        lane_hash: Some("d".repeat(64)),
+        notes: vec![
+            LayoutNote { id: 0, time_us: 1_000_000, lane: 1, kind: 0, end_time_us: 0 },
+            LayoutNote { id: 1, time_us: 2_000_000, lane: 2, kind: 1, end_time_us: 2_500_000 },
+        ],
+    }
+}
+
+fn seat_result() -> SeatResult {
+    SeatResult {
+        play_id: PlayId(7),
+        ex: 10,
+        max_ex: 20,
+        rule_mode: "beatoraja".into(),
+        ln_policy: "auto".into(),
+        clear: Some(5),
+        forfeited: false,
+    }
+}
+
+fn state() -> RoomState {
+    RoomState {
+        session_id: SessionId::from_u64(0xabc),
+        epoch: 7,
+        host_seq: 3,
+        host: 1,
+        settings: RoomSettings::default(),
+        rules: RoomRules::default(),
+        round: 1,
+        picker: 1,
+        phase: Phase::Starting,
+        attempt: Some(AttemptView {
+            attempt_id: AttemptId(2),
+            chart: chart(),
+            rules_revision: 1,
+            stage: Some(StartStage::Loading),
+            players: vec![1, 2],
+            outcome: Some(Outcome::Void {
+                reason: AbortReason {
+                    code: ErrorCode::Timeout,
+                    seat: Some(2),
+                    stage: Some(StartStage::Released),
+                },
+            }),
+        }),
+        seats: vec![SeatView {
+            seat: 1,
+            name: "host".into(),
+            link: SeatLink::Connected,
+            caps_ok: true,
+            scene: Scene::Select,
+            can_start: true,
+            busy: None,
+            have: Some(true),
+            ready: true,
+            start: Some(SeatStart::Held),
+            result: Some(seat_result()),
+        }],
+        scores: vec![Score { seat: 1, wins: 1 }],
+        draws: 0,
+        history: vec![RoundRecord {
+            round: 1,
+            chart: chart(),
+            outcome: Outcome::Decided { winner: Some(1), forfeits: vec![2] },
+            results: vec![(1, seat_result())],
+        }],
+        notice: None,
+    }
+}
+
+fn all_messages() -> Vec<PeerMessage> {
+    let a = AttemptId(2);
+    let p = PlayId(7);
+    let reason = AbortReason { code: ErrorCode::NotInSelect, seat: Some(1), stage: None };
+    vec![
+        PeerMessage::Hello {
+            protocol: PROTOCOL,
+            version: "1.0".into(),
+            name: "n".into(),
+            caps: vec![cap::START_TRANSACTION.into(), cap::ROOM_OPTIONS.into()],
+            epoch: 5,
+        },
+        PeerMessage::Status { scene: Scene::Play, can_start: false, reason: Some(ErrorCode::Busy) },
+        PeerMessage::State(state()),
+        PeerMessage::Sync,
+        PeerMessage::Beat { host_seq: 9, session_id: SessionId::from_u64(5), epoch: 3 },
+        PeerMessage::Propose {
+            request_id: 1,
+            session_id: SessionId::from_u64(5),
+            round: 1,
+            chart: chart(),
+            options: options(),
+            ready: true,
+        },
+        PeerMessage::Cancel { request_id: 2, attempt_id: a },
+        PeerMessage::Ready { request_id: 3, attempt_id: a, ready: true, options: Some(options()) },
+        PeerMessage::ActionResult {
+            request_id: 3,
+            ok: false,
+            error: Some(ErrorCode::StaleState),
+            host_seq: 9,
+        },
+        PeerMessage::Have {
+            attempt_id: a,
+            available: false,
+            reason: Some(ErrorCode::ChartNotFound),
+        },
+        PeerMessage::Prepare {
+            attempt_id: a,
+            sha256: "a".repeat(64),
+            rules_revision: 3,
+            players: vec![1, 2],
+            seed: 99,
+            bms_random_seed: 1 << 40,
+        },
+        PeerMessage::Prepared { attempt_id: a },
+        PeerMessage::StartFailed {
+            attempt_id: a,
+            stage: StartStage::Loading,
+            error: ErrorCode::LoadFailed,
+        },
+        PeerMessage::Load { attempt_id: a },
+        PeerMessage::StartReady { attempt_id: a, play_id: p },
+        PeerMessage::Release { attempt_id: a, lead_ms: 2000 },
+        PeerMessage::Started { attempt_id: a, play_id: p },
+        PeerMessage::Abort { attempt_id: a, reason },
+        PeerMessage::Aborted { attempt_id: a },
+        PeerMessage::PlayStart { attempt_id: a, start: start() },
+        PeerMessage::Judges {
+            attempt_id: a,
+            play_id: p,
+            batch: 0,
+            events: vec![JudgeEvent {
+                seq: 1,
+                time_us: 1_000_000,
+                lane: 1,
+                judge: 0,
+                side: 0,
+                delta_us: -3,
+                advances: true,
+                note_id: Some(0),
+            }],
+        },
+        PeerMessage::Tick {
+            attempt_id: a,
+            tick: Tick {
+                play_id: p,
+                time_us: 5,
+                ex: 4,
+                combo: 2,
+                max_combo: 2,
+                past_notes: 2,
+                gauge: 55.5,
+                keys: 3,
+                gauge_type: Some("hard".into()),
+            },
+        },
+        PeerMessage::PlayEnd { attempt_id: a, play_id: p, reason: PlayEndReason::Failed },
+        PeerMessage::Result {
+            attempt_id: a,
+            result: PlayResult {
+                play_id: p,
+                ex: 4,
+                max_combo: 2,
+                bp: 0,
+                counts: [2, 0, 0, 0, 0, 0],
+                clear: 5,
+                gauge: 80.0,
+                score_rate: 100.0,
+            },
+        },
+        PeerMessage::Ping { id: 1 },
+        PeerMessage::Pong { id: 1 },
+    ]
+}
+
+#[test]
+fn peer_messages_round_trip() {
+    let all = all_messages();
+    assert_eq!(all.len(), 26, "every message type is covered once");
+    let mut types = std::collections::BTreeSet::new();
+    for message in all {
+        let text = serde_json::to_string(&message).expect("serialize");
+        let value: Value = serde_json::from_str(&text).expect("json");
+        let ty = value["type"].as_str().expect("type tag").to_string();
+        assert!(ty.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "type is snake_case: {ty}");
+        types.insert(ty);
+        let back: PeerMessage = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back, message, "{text}");
+    }
+    assert_eq!(types.len(), 26);
+}
+
+#[test]
+fn flattened_messages_keep_one_flat_object() {
+    let value =
+        serde_json::to_value(PeerMessage::PlayStart { attempt_id: AttemptId(2), start: start() })
+            .expect("value");
+    assert_eq!(value["attempt_id"], 2);
+    assert_eq!(value["play_id"], 7);
+    assert_eq!(value["notes"][1], json!([1, 2_000_000, 2, 1, 2_500_000]));
+    assert!(value.get("session_id").is_none(), "an attempt id message carries no session id");
+}
+
+#[test]
+fn unknown_message_and_fields_are_tolerated() {
+    let unknown: PeerMessage =
+        serde_json::from_str(r#"{"type":"future_thing","x":1}"#).expect("unknown type");
+    assert_eq!(unknown, PeerMessage::Unknown);
+    let hello: PeerMessage = serde_json::from_str(
+        r#"{"type":"hello","protocol":1,"version":"v","name":"n","caps":[],"future":{"a":1}}"#,
+    )
+    .expect("unknown field");
+    assert!(matches!(hello, PeerMessage::Hello { protocol: 1, .. }));
+}
+
+#[test]
+fn error_code_unknown_falls_back() {
+    let message: PeerMessage = serde_json::from_str(
+        r#"{"type":"action_result","request_id":1,"ok":false,"error":"future_code","host_seq":1}"#,
+    )
+    .expect("unknown code");
+    assert!(matches!(message, PeerMessage::ActionResult { error: Some(ErrorCode::Unknown), .. }));
+    let end: PlayEndReason = serde_json::from_str(r#""something_new""#).expect("unknown reason");
+    assert_eq!(end, PlayEndReason::Unknown);
+}
+
+#[test]
+fn session_id_is_sixteen_lowercase_hex_digits() {
+    let id = SessionId::from_u64(0x1f);
+    assert_eq!(id.0, "000000000000001f");
+    assert!(id.is_valid());
+    assert!(!SessionId("ABCDEF0123456789".into()).is_valid());
+    assert!(!SessionId("123".into()).is_valid());
+    assert_eq!(serde_json::to_string(&id).expect("json"), "\"000000000000001f\"");
+    assert_eq!(serde_json::to_string(&AttemptId(4)).expect("json"), "4");
+}
+
+#[test]
+fn applied_options_come_from_the_play_start() {
+    let applied = start().applied_options();
+    assert_eq!(applied.ln_mode, "auto");
+    assert_eq!(applied.srandom_algorithm.as_deref(), Some("normal"));
+    assert!(applied.constant);
+}
+
+#[test]
+fn old_play_start_without_new_fields_still_reads() {
+    let mut value = serde_json::to_value(start()).expect("value");
+    let object = value.as_object_mut().expect("object");
+    object.remove("srandom_algorithm");
+    object.remove("constant");
+    let back: PlayStart = serde_json::from_value(value).expect("read");
+    assert_eq!(back.srandom_algorithm, None);
+    assert!(!back.constant);
+}

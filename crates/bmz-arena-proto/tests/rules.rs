@@ -1,0 +1,138 @@
+//! Room rules: the JSON form and the check of options against them.
+
+use bmz_arena_proto::*;
+use serde_json::json;
+
+fn options(arrange: &str, rule: &str, ln: &str, algo: Option<&str>, constant: bool) -> PlayOptions {
+    PlayOptions {
+        arrange: arrange.into(),
+        arrange_2p: String::new(),
+        double_option: "off".into(),
+        rule_mode: rule.into(),
+        ln_mode: ln.into(),
+        srandom_algorithm: algo.map(str::to_string),
+        constant,
+    }
+}
+
+fn with(f: impl FnOnce(&mut RuleOptions)) -> RoomRules {
+    let mut rules = RoomRules::default();
+    f(&mut rules.options);
+    rules
+}
+
+#[test]
+fn rules_json_matches_the_design_example() {
+    let text = r#"{"rules_revision":3,"options":{"constant":{"fixed":false}},"require_same_layout":false}"#;
+    let rules: RoomRules = serde_json::from_str(text).expect("design example");
+    assert_eq!(rules.rules_revision, 3);
+    assert_eq!(rules.options.constant, Some(ConstantRule { fixed: false }));
+    assert_eq!(rules.options.arrange, None);
+    let again = serde_json::to_value(&rules).expect("value");
+    assert_eq!(again, serde_json::from_str::<serde_json::Value>(text).expect("json"));
+}
+
+#[test]
+fn restrictions_use_the_documented_json() {
+    let rules = with(|o| {
+        o.arrange = Some(Restriction::Allowed(vec!["off".into(), "mirror".into()]));
+        o.rule_mode = Some(Restriction::Fixed("dx".into()));
+    });
+    let value = serde_json::to_value(&rules).expect("value");
+    assert_eq!(value["options"]["arrange"], json!({"allowed": ["off", "mirror"]}));
+    assert_eq!(value["options"]["rule_mode"], json!({"fixed": "dx"}));
+}
+
+#[test]
+fn constant_rule_rejects_fixed_true() {
+    let result = serde_json::from_str::<RuleOptions>(r#"{"constant":{"fixed":true}}"#);
+    assert!(result.is_err());
+}
+
+#[test]
+fn default_rules_accept_any_options() {
+    let rules = RoomRules::default();
+    assert_eq!(rules.rules_revision, 1);
+    assert!(!rules.require_same_layout);
+    let a = options("random", "beatoraja", "auto", Some("normal"), true);
+    let b = options("mirror", "dx", "force_cn", None, false);
+    assert_eq!(rules.check(&a), Ok(()));
+    assert_eq!(rules.check(&b), Ok(()));
+}
+
+#[test]
+fn fixed_and_allowed_are_checked_per_item() {
+    let good = options("off", "dx", "auto", Some("normal"), false);
+    let cases: [(RuleItem, RuleOptions, PlayOptions); 5] = [
+        (
+            RuleItem::Arrange,
+            RuleOptions { arrange: Some(Restriction::Fixed("off".into())), ..Default::default() },
+            PlayOptions { arrange: "random".into(), ..good.clone() },
+        ),
+        (
+            RuleItem::RuleMode,
+            RuleOptions {
+                rule_mode: Some(Restriction::Allowed(vec!["dx".into(), "beatoraja".into()])),
+                ..Default::default()
+            },
+            PlayOptions { rule_mode: "lr2".into(), ..good.clone() },
+        ),
+        (
+            RuleItem::LnMode,
+            RuleOptions { ln_mode: Some(Restriction::Fixed("auto".into())), ..Default::default() },
+            PlayOptions { ln_mode: "force_cn".into(), ..good.clone() },
+        ),
+        (
+            RuleItem::SrandomAlgorithm,
+            RuleOptions {
+                srandom_algorithm: Some(Restriction::Fixed("normal".into())),
+                ..Default::default()
+            },
+            PlayOptions { srandom_algorithm: Some("fast".into()), ..good.clone() },
+        ),
+        (
+            RuleItem::Constant,
+            RuleOptions { constant: Some(ConstantRule { fixed: false }), ..Default::default() },
+            PlayOptions { constant: true, ..good.clone() },
+        ),
+    ];
+    for (item, restriction, bad) in cases {
+        let rules = RoomRules { options: restriction, ..RoomRules::default() };
+        assert_eq!(rules.check(&good), Ok(()), "{item:?} accepts the good options");
+        let violation = rules.check(&bad).expect_err("the bad options are refused");
+        assert_eq!(violation.item, item);
+    }
+}
+
+#[test]
+fn comparison_ignores_ascii_case() {
+    let rules = with(|o| o.rule_mode = Some(Restriction::Fixed("DX".into())));
+    assert_eq!(rules.check(&options("off", "dx", "auto", None, false)), Ok(()));
+    assert_eq!(rules.check(&options("off", "Dx", "auto", None, false)), Ok(()));
+}
+
+#[test]
+fn arrange_restriction_also_covers_the_2p_side_when_present() {
+    let rules = with(|o| o.arrange = Some(Restriction::Fixed("off".into())));
+    let mut dp = options("off", "dx", "auto", None, false);
+    assert_eq!(rules.check(&dp), Ok(()));
+    dp.arrange_2p = "random".into();
+    assert_eq!(rules.check(&dp).expect_err("2p").item, RuleItem::Arrange);
+    dp.arrange_2p = "off".into();
+    dp.double_option = "flip".into();
+    assert_eq!(rules.check(&dp), Ok(()), "FLIP is not restricted");
+}
+
+#[test]
+fn srandom_algorithm_only_applies_to_srandom_users() {
+    let rules = with(|o| o.srandom_algorithm = Some(Restriction::Fixed("normal".into())));
+    assert_eq!(rules.check(&options("mirror", "dx", "auto", None, false)), Ok(()));
+    assert!(rules.check(&options("s-random", "dx", "auto", Some("fast"), false)).is_err());
+}
+
+#[test]
+fn constant_free_room_accepts_both() {
+    let rules = RoomRules::default();
+    assert_eq!(rules.check(&options("off", "dx", "auto", None, true)), Ok(()));
+    assert_eq!(rules.check(&options("off", "dx", "auto", None, false)), Ok(()));
+}
