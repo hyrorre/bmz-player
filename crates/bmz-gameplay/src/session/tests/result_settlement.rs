@@ -765,6 +765,52 @@ fn full_replay_settles_only_after_the_processed_tick_passes_the_window() {
 }
 
 #[test]
+fn replay_press_preview_matches_millisecond_playback_across_natural_settlement() {
+    use super::legacy::replay_event;
+    use crate::replay::ReplayPress;
+    use InputKind::{Press, Release};
+
+    // DX settles on the first tick past 1200ms. An imported replay can still
+    // carry a press at 1250ms during the BGM or an invisible-note tail.
+    let build = || {
+        let (mut session, _) =
+            dx_human_session(with_trailing_invisible(tap_chart(TimeUs(1_000_000))), 0);
+        session.replay_player = Some(ReplayPlayer::new(vec![
+            replay_event(Lane::Key1, Press, 1_000, None),
+            replay_event(Lane::Key1, Release, 1_010, None),
+            replay_event(Lane::Key1, Press, 1_200, None),
+            replay_event(Lane::Key2, Press, 1_201, None),
+            replay_event(Lane::Key3, Press, 1_250, None),
+        ]));
+        session
+    };
+    let mut playback = build();
+    let mut audio = TestAudio::default();
+    let mut actual = Vec::new();
+    for ms in 0..=1_300 {
+        for event in advance_at(&mut playback, &mut audio, ms * 1_000).skin_events {
+            if let SkinRuntimeEventKind::Input(input) = event.kind
+                && input.kind == Press
+            {
+                actual.push(ReplayPress {
+                    time: input.time,
+                    lane: input.lane,
+                    judgement: event.press_judgement,
+                });
+            }
+        }
+    }
+    assert_eq!(playback.scoring_closed_at, Some(TimeUs(1_201_000)));
+    assert_eq!(actual.len(), 3);
+    assert_eq!(actual[1].judgement, Some((Judge::EmptyPoor, TimingSide::Slow)));
+    let mut preview = build();
+    let presses = collect_replay_presses(&mut preview, || false).unwrap();
+    assert_eq!(&*presses, actual);
+    assert!(preview.recent_display_judgements.is_empty());
+    assert!(preview.pending_skin_events.is_empty());
+}
+
+#[test]
 fn replay_settlement_releases_only_unpaired_directions_without_changing_results() {
     use InputKind::{Press, Release};
     use ScratchDirection::{Down, Up};

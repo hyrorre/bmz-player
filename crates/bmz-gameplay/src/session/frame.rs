@@ -474,6 +474,8 @@ fn score_primary_at(
                 });
             }
         }
+        // Silent scoring never reaches the frame's display-history pruning.
+        session.recent_display_judgements.clear();
     }
     if !matches!(output, ScoringOutput::Playback(_)) {
         clear_silent_effects(session);
@@ -697,6 +699,8 @@ pub fn collect_replay_presses(
     preview: &mut GameSession,
     cancelled: impl Fn() -> bool,
 ) -> Option<Arc<[crate::replay::ReplayPress]>> {
+    use crate::replay::REPLAY_SCORING_STEP_US;
+
     let player = preview.replay_player.as_ref()?;
     // A recorded branch may hold back a press past its own timestamp. Stop
     // when the cursor has delivered it, including any LR2 repoll.
@@ -718,9 +722,15 @@ pub fn collect_replay_presses(
         if cancelled() {
             return None;
         }
-        // Bound LR2's pending input queue, and never follow a stray imported
-        // timestamp beyond the chart. A branch can replace the end time.
-        now = TimeUs(now.0.saturating_add(100_000)).min(deadline(preview));
+        // Playback drops further presses once the first scoring tick past the
+        // SLOW window settles the result. End a batch on that tick, or on the
+        // next branch evaluation if it can still replace the chart's end.
+        let through = super::conditional::next_evaluation(preview)
+            .map_or_else(|| result_scoring_deadline(preview), |at| at.0.saturating_sub(1));
+        let ticks = through.saturating_sub(now.0).max(0) / REPLAY_SCORING_STEP_US + 1;
+        // Keep LR2's pending input queue bounded even for stray imported timestamps.
+        let batch = ticks.min(100) * REPLAY_SCORING_STEP_US;
+        now = TimeUs(now.0.saturating_add(batch)).min(deadline(preview));
         advance_silent_primary(
             preview,
             now,
