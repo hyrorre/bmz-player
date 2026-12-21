@@ -94,6 +94,7 @@ pub(super) fn normal_applied_arrange(
         seven_to_nine_pattern: SevenToNinePattern::default(),
         seven_to_nine_type: SevenToNineType::default(),
         seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+        beatoraja_replay_layout: None,
         freq_semitones: 0,
         freq_audio_mode: Default::default(),
     }
@@ -159,6 +160,7 @@ pub(super) fn apply_arrange_internal(
             seven_to_nine_pattern: SevenToNinePattern::default(),
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+            beatoraja_replay_layout: None,
             freq_semitones: 0,
             freq_audio_mode: Default::default(),
         };
@@ -191,6 +193,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -218,6 +221,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -245,6 +249,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -272,6 +277,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -299,6 +305,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -336,6 +343,7 @@ pub(super) fn apply_arrange_internal(
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+                beatoraja_replay_layout: None,
                 freq_semitones: 0,
                 freq_audio_mode: Default::default(),
             }
@@ -442,6 +450,7 @@ pub fn apply_arrange_pair(
         seven_to_nine_pattern: SevenToNinePattern::default(),
         seven_to_nine_type: SevenToNineType::default(),
         seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+        beatoraja_replay_layout: None,
         freq_semitones: 0,
         freq_audio_mode: Default::default(),
     }

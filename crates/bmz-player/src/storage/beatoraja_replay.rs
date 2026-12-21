@@ -15,11 +15,12 @@ use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
 use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption};
 
-use super::replay::{RecordedGaugeAutoShift, ReplayFile};
+use super::replay::{RecordedGaugeAutoShift, RecordedSevenToNine, ReplayFile};
 
 const MAX_OUTER_JSON_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_KEY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -47,8 +48,18 @@ struct BeatorajaReplayData {
     rand: Vec<i32>,
     #[serde(default)]
     date: i64,
+    // libGDX omits the initial -1. An explicit 0 means no conversion, even
+    // when a replay still contains fields from the legacy layout.
+    #[serde(default, rename = "keyModeConvert")]
+    key_mode_convert: Option<i32>,
+    #[serde(default, rename = "doubleMirrorScratch")]
+    double_mirror_scratch: i32,
     #[serde(default, rename = "sevenToNinePattern")]
     seven_to_nine_pattern: i64,
+    #[serde(default, rename = "sevenToNineType")]
+    seven_to_nine_type: Option<i32>,
+    #[serde(default, rename = "sevenToNineHranThresholdBPM")]
+    seven_to_nine_hran_threshold_bpm: Option<i32>,
     #[serde(default)]
     randomoption: i64,
     #[serde(default)]
@@ -64,6 +75,28 @@ struct BeatorajaReplayData {
     /// Recorded since upstream 0def25a; older replays play with current settings.
     #[serde(default, rename = "scoringSettings")]
     scoring_settings: Option<BeatorajaScoringSettings>,
+    #[serde(default, rename = "chartModifiers")]
+    chart_modifiers: Option<BeatorajaChartModifiers>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct BeatorajaChartModifiers {
+    scroll_mode: i32,
+    longnote_mode: i32,
+    mine_mode: i32,
+    extranote_depth: i32,
+}
+
+impl BeatorajaChartModifiers {
+    // ChartScoringPlan.modifiers() saves a seed and rates even when no
+    // modifiers run. Only these switches change the chart before conversion.
+    fn active(&self) -> bool {
+        self.scroll_mode > 0
+            || self.longnote_mode > 0
+            || self.mine_mode > 0
+            || self.extranote_depth > 0
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -149,6 +182,8 @@ pub struct BeatorajaReplayConversion {
     pub ln_policy: LnScorePolicy,
     pub device_kind: InputDeviceKind,
     pub h_random_threshold_ms: Option<u32>,
+    /// Fallback from config_player.json for legacy 7→9 recordings.
+    pub seven_to_nine_type: SevenToNineType,
 }
 
 #[derive(Debug, Clone)]
@@ -222,10 +257,6 @@ fn decode_replay_data(data: BeatorajaReplayData) -> Result<BeatorajaReplay> {
     if data.pattern.as_ref().is_some_and(|pattern| !pattern.is_empty()) {
         bail!("legacy beatoraja PatternModifyLog replays are not supported");
     }
-    if data.seven_to_nine_pattern != 0 {
-        bail!("beatoraja 7-to-9 replay conversion is not supported");
-    }
-
     let key_inputs = match data.keyinput.as_deref() {
         Some(encoded) if !encoded.is_empty() => decode_packed_key_input(encoded)?,
         _ => decode_legacy_key_input(&data.keylog)?,
@@ -254,21 +285,99 @@ impl BeatorajaReplay {
         !self.key_inputs.is_empty()
     }
 
+    pub(super) fn has_key_mode_settings(&self) -> bool {
+        self.data.key_mode_convert == Some(0) || self.key_mode_convert() != 0
+    }
+
+    pub(super) fn uses_default_seven_to_nine_type(&self) -> bool {
+        self.key_mode_convert() == 1 && self.data.seven_to_nine_type.is_none()
+    }
+
+    // KeyModeConvert.Setting.fromReplay() and effective(): older replay data
+    // stores DOUBLE MIRROR as doubleoption 2/3, ahead of sevenToNinePattern.
+    fn key_mode_convert(&self) -> i32 {
+        match self.data.key_mode_convert {
+            Some(id) if id >= 0 => id,
+            _ if matches!(self.data.doubleoption, 2 | 3) => 2,
+            _ if self.data.seven_to_nine_pattern > 0 => 1,
+            _ => 0,
+        }
+    }
+
+    fn playback_layout(
+        &self,
+        conversion: BeatorajaReplayConversion,
+    ) -> Result<(DoubleOption, Option<RecordedSevenToNine>)> {
+        let data = &self.data;
+        let source = conversion.key_mode;
+        match self.key_mode_convert() {
+            1 if source == KeyMode::K7 => {
+                let pattern = u8::try_from(data.seven_to_nine_pattern)
+                    .ok()
+                    .and_then(|value| SevenToNinePattern::try_from(value).ok())
+                    .unwrap_or(SevenToNinePattern::Sc2Key3To9);
+                let scratch = data
+                    .seven_to_nine_type
+                    .map(seven_to_nine_type)
+                    .unwrap_or(conversion.seven_to_nine_type);
+                let threshold_ms = data
+                    .seven_to_nine_hran_threshold_bpm
+                    .map(|bpm| if bpm <= 0 { 0 } else { 15_000_u32.div_ceil(bpm as u32) })
+                    .or(conversion.h_random_threshold_ms)
+                    .unwrap_or(crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS);
+                Ok((
+                    DoubleOption::Off,
+                    Some(RecordedSevenToNine { pattern, scratch, threshold_ms }),
+                ))
+            }
+            2 if source.battle_mode().is_some() => {
+                let auto = if data.key_mode_convert == Some(2) {
+                    data.double_mirror_scratch > 0
+                } else {
+                    data.doubleoption == 3
+                };
+                Ok((DoubleOption::Battle.with_auto_scratch(auto), None))
+            }
+            3 if source.battle_mode().is_some() => {
+                // This is a two-player match, not the legacy single-player DP option.
+                bail!(
+                    "beatoraja BATTLE requires independent 1P/2P judgements and gauges; local two-player replays are not supported"
+                )
+            }
+            0..=3 => {
+                let double = match data.doubleoption {
+                    1 if source.is_double() => DoubleOption::Flip,
+                    0..=3 => DoubleOption::Off,
+                    value => bail!("unknown beatoraja double option: {value}"),
+                };
+                Ok((double, None))
+            }
+            id => bail!("unknown beatoraja keyModeConvert: {id}"),
+        }
+    }
+
     pub fn to_replay_file(&self, conversion: BeatorajaReplayConversion) -> Result<ReplayFile> {
         let chart_sha256 = self.chart_sha256()?;
-        let double_option = beatoraja_double_option(self.data.doubleoption)?
-            .normalize_for_key_mode(conversion.key_mode);
-        let event_key_mode = battle_key_mode(conversion.key_mode, double_option);
+        let (double_option, seven_to_nine) = self.playback_layout(conversion)?;
+        if (double_option.is_battle() || seven_to_nine.is_some())
+            && self.data.chart_modifiers.as_ref().is_some_and(BeatorajaChartModifiers::active)
+        {
+            bail!("beatoraja key-mode conversion with active chartModifiers is not supported");
+        }
+        // DOUBLE MIRROR duplicates before RANDOM; 7→9 moves the already
+        // arranged 7K notes, while its key log contains the nine PMS buttons.
+        let arrange_mode = battle_key_mode(conversion.key_mode, double_option);
+        let event_key_mode = if seven_to_nine.is_some() { KeyMode::K9 } else { arrange_mode };
         ensure_supported_key_mode(event_key_mode)?;
 
-        let arrange = beatoraja_arrange_option(self.data.randomoption, event_key_mode)?;
-        let arrange_2p = if event_key_mode.is_double() {
-            beatoraja_arrange_option(self.data.randomoption2, event_key_mode)?
+        let arrange = beatoraja_arrange_option(self.data.randomoption, arrange_mode)?;
+        let arrange_2p = if arrange_mode.is_double() {
+            beatoraja_arrange_option(self.data.randomoption2, arrange_mode)?
         } else {
             ArrangeOption::Normal
         };
         let arrange_seed = checked_seed(self.data.randomoptionseed, "1P")?;
-        let arrange_seed_2p = if event_key_mode.is_double() {
+        let arrange_seed_2p = if arrange_mode.is_double() {
             Some(checked_seed(self.data.randomoption2seed, "2P")?)
         } else {
             None
@@ -281,7 +390,7 @@ impl BeatorajaReplay {
             .filter_map(Result::transpose)
             .collect::<Result<Vec<_>>>()?;
         let lane_shuffle_pattern = replay_lane_shuffle_pattern(
-            event_key_mode,
+            arrange_mode,
             arrange,
             arrange_2p,
             self.data.lane_shuffle_pattern.as_deref(),
@@ -309,6 +418,9 @@ impl BeatorajaReplay {
         );
         file.judge_algorithm =
             self.data.config.as_ref().and_then(BeatorajaPlayConfig::judge_algorithm);
+        if let Some(recorded) = seven_to_nine {
+            file = file.with_seven_to_nine(recorded);
+        }
         if let Some(auto_shift) =
             self.data.scoring_settings.as_ref().and_then(BeatorajaScoringSettings::gauge_auto_shift)
         {
@@ -409,14 +521,8 @@ fn battle_key_mode(key_mode: KeyMode, double_option: DoubleOption) -> KeyMode {
     if double_option.is_battle() { DoubleOption::battle_key_mode(key_mode) } else { key_mode }
 }
 
-fn beatoraja_double_option(value: i64) -> Result<DoubleOption> {
-    match value {
-        0 => Ok(DoubleOption::Off),
-        1 => Ok(DoubleOption::Flip),
-        2 => Ok(DoubleOption::Battle),
-        3 => Ok(DoubleOption::BattleAutoScratch),
-        _ => bail!("unknown beatoraja double option: {value}"),
-    }
+pub(super) fn seven_to_nine_type(value: i32) -> SevenToNineType {
+    SevenToNineType::VALUES[value.clamp(0, 2) as usize]
 }
 
 fn beatoraja_arrange_option(value: i64, key_mode: KeyMode) -> Result<ArrangeOption> {
@@ -719,6 +825,7 @@ mod tests {
             ln_policy: LnScorePolicy::AutoCn,
             device_kind: InputDeviceKind::Controller,
             h_random_threshold_ms: Some(125),
+            seven_to_nine_type: SevenToNineType::Fixed,
         }
     }
 
@@ -904,6 +1011,203 @@ mod tests {
 
         assert_eq!(converted.double_option(), DoubleOption::Battle);
         assert_eq!(converted.events[0].lane, Lane::Key8);
+    }
+
+    #[test]
+    fn seven_to_nine_uses_7k_random_and_pms_keylog_and_survives_round_trip() {
+        use crate::storage::replay::parse_replay;
+
+        let mut value = base_json();
+        value["keyModeConvert"] = json!(1);
+        value["doubleoption"] = json!(3);
+        value["sevenToNinePattern"] = json!(6);
+        value["sevenToNineType"] = json!(1);
+        value["sevenToNineHranThresholdBPM"] = json!(180);
+        value["keyinput"] = json!(packed_keyinput(&[(8, 100), (9, 200)]));
+        value["randomoption"] = json!(8);
+        value["laneShufflePattern"] = json!([[7, 1, 2, 3, 4, 5, 6, 0]]);
+        let file = decode_json(value).to_replay_file(conversion(KeyMode::K7)).unwrap();
+        assert_eq!(file.double_option(), DoubleOption::Off);
+        assert_eq!(file.arrange_option(), ArrangeOption::RandomEx);
+        let pattern = file.lane_shuffle_pattern.as_ref().unwrap();
+        assert_eq!(pattern[Lane::Scratch.index()], Lane::Key1.index() as u8);
+        assert_eq!(file.arrange_seed_2p, None);
+        assert_eq!(file.h_random_threshold_ms, Some(125));
+        assert_eq!(
+            file.seven_to_nine,
+            Some(RecordedSevenToNine {
+                pattern: SevenToNinePattern::Sc9Key2To8,
+                scratch: SevenToNineType::NoMashing,
+                threshold_ms: 84,
+            })
+        );
+        assert_eq!(file.events[0].lane, Lane::Key8);
+        assert_eq!(file.events[1].lane, Lane::Key9);
+        assert!(file.events.iter().all(|e| e.scratch_direction.is_none()));
+        assert_eq!(file.version, 10);
+        assert!(file.supported_version());
+        let round_trip = |file: &ReplayFile| parse_replay(&toml::to_string(file).unwrap());
+        let parsed = round_trip(&file).unwrap();
+        assert_eq!(parsed.seven_to_nine, file.seven_to_nine);
+        assert_eq!(parsed.events, file.events);
+        let mut invalid = file.clone();
+        invalid.seven_to_nine = None;
+        assert!(round_trip(&invalid).is_err());
+        invalid = file.clone();
+        invalid.version = 9;
+        assert!(round_trip(&invalid).is_err());
+        invalid = file;
+        invalid.events[0].lane = Lane::Scratch;
+        assert!(round_trip(&invalid).is_err());
+    }
+
+    #[test]
+    fn seven_to_nine_normalizes_missing_and_legacy_settings() {
+        let mut defaults = conversion(KeyMode::K7);
+        defaults.seven_to_nine_type = SevenToNineType::Alternation;
+        let mut value = base_json();
+        value["sevenToNinePattern"] = json!(4);
+        let convert =
+            |value| decode_json(value).to_replay_file(defaults).unwrap().seven_to_nine.unwrap();
+        let legacy = convert(value.clone());
+        assert_eq!(legacy.pattern, SevenToNinePattern::Sc8Key1To7);
+        assert_eq!(legacy.scratch, SevenToNineType::Alternation);
+        assert_eq!(legacy.threshold_ms, 125);
+
+        value["keyModeConvert"] = json!(1);
+        value["sevenToNinePattern"] = json!(0);
+        value["sevenToNineType"] = json!(-1);
+        value["sevenToNineHranThresholdBPM"] = json!(0);
+        let recorded = convert(value.clone());
+        assert_eq!(recorded.pattern, SevenToNinePattern::Sc2Key3To9);
+        assert_eq!(recorded.scratch, SevenToNineType::Fixed);
+        assert_eq!(recorded.threshold_ms, 0);
+        value["sevenToNineType"] = json!(3);
+        value["sevenToNineHranThresholdBPM"] = json!(-1);
+        let clamped = convert(value);
+        assert_eq!(clamped.scratch, SevenToNineType::Alternation);
+        assert_eq!(clamped.threshold_ms, 0);
+    }
+
+    #[test]
+    fn double_mirror_precedes_legacy_options_and_maps_both_sides() {
+        for (mode, key, lane) in [
+            (KeyMode::K5, 8, Lane::Key8),
+            (KeyMode::K7, 10, Lane::Key8),
+            (KeyMode::K24, 27, Lane::Key25),
+        ] {
+            for (recorded, legacy, scratch, double) in [
+                (Some(2), 3, 0, DoubleOption::Battle),
+                (Some(2), 0, 1, DoubleOption::BattleAutoScratch),
+                (Some(-1), 2, 1, DoubleOption::Battle),
+                (None, 3, 0, DoubleOption::BattleAutoScratch),
+            ] {
+                let mut value = base_json();
+                if let Some(id) = recorded {
+                    value["keyModeConvert"] = json!(id);
+                }
+                value["doubleoption"] = json!(legacy);
+                value["doubleMirrorScratch"] = json!(scratch);
+                value["sevenToNinePattern"] = json!(2);
+                value["randomoption2"] = json!(2);
+                value["keyinput"] = json!(packed_keyinput(&[(key, 1_000), (-key, 2_000)]));
+                let file = decode_json(value).to_replay_file(conversion(mode)).unwrap();
+                assert_eq!(file.double_option(), double);
+                assert_eq!(file.double_option_bucket(), double.score_bucket());
+                assert_eq!(file.seven_to_nine, None);
+                assert_eq!(file.arrange_2p_option(), ArrangeOption::Random);
+                assert_eq!(file.arrange_seed_2p, Some(84));
+                assert!(file.events.iter().all(|event| event.lane == lane));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_off_and_inapplicable_conversions_keep_the_source_layout() {
+        for (mode, id, legacy, expected) in [
+            (KeyMode::K7, 0, 2, DoubleOption::Off),
+            (KeyMode::K5, 1, 3, DoubleOption::Off),
+            (KeyMode::K9, 2, 0, DoubleOption::Off),
+            (KeyMode::K10, 3, 1, DoubleOption::Flip),
+            (KeyMode::K14, 1, 1, DoubleOption::Flip),
+            (KeyMode::K48, 3, 3, DoubleOption::Off),
+        ] {
+            let mut value = base_json();
+            value["keyModeConvert"] = json!(id);
+            value["doubleoption"] = json!(legacy);
+            value["sevenToNinePattern"] = json!(6);
+            let file = decode_json(value).to_replay_file(conversion(mode)).unwrap();
+            assert_eq!(file.double_option(), expected);
+            assert_eq!(file.seven_to_nine, None);
+            assert_eq!(file.version, 9);
+        }
+    }
+
+    #[test]
+    fn active_chart_modifiers_are_rejected_only_for_converted_layouts() {
+        let mut value = base_json();
+        value["chartModifiers"] = json!({"seed": 42, "longnoteRate": 1.0, "extranoteType": 1});
+        for id in [1, 2] {
+            value["keyModeConvert"] = json!(id);
+            assert!(decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).is_ok());
+            for field in ["scrollMode", "longnoteMode", "mineMode", "extranoteDepth"] {
+                let mut modified = value.clone();
+                modified["chartModifiers"][field] = json!(1);
+                let replay = decode_json(modified);
+                let error = replay.to_replay_file(conversion(KeyMode::K7)).unwrap_err();
+                assert!(error.to_string().contains("chartModifiers"), "{field}");
+                assert!(replay.to_replay_file(conversion(KeyMode::K14)).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn battle_opponent_rejects_converted_inputs_before_filtering_but_keeps_real_dp() {
+        use crate::screens::play_start::normalize_battle_replay_for_key_mode;
+
+        for (source, doubled, second_key) in [
+            (KeyMode::K5, KeyMode::K10, 8),
+            (KeyMode::K7, KeyMode::K14, 10),
+            (KeyMode::K24, KeyMode::K48, 27),
+        ] {
+            let mut value = base_json();
+            value["keyinput"] = json!(packed_keyinput(&[(1, 1000), (second_key, 2000)]));
+            value["keyModeConvert"] = json!(2);
+            for scratch in [0, 1] {
+                value["doubleMirrorScratch"] = json!(scratch);
+                let mut converted =
+                    decode_json(value.clone()).to_replay_file(conversion(source)).unwrap();
+                let before = converted.events.clone();
+                let error =
+                    normalize_battle_replay_for_key_mode(&mut converted, source).unwrap_err();
+                assert!(error.to_string().contains("DOUBLE MIRROR"));
+                assert_eq!(converted.events, before);
+            }
+            value["doubleoption"] = json!(1);
+            for id in [0, 1, 2, 3] {
+                value["keyModeConvert"] = json!(id);
+                let mut dp =
+                    decode_json(value.clone()).to_replay_file(conversion(doubled)).unwrap();
+                assert_eq!(dp.double_option(), DoubleOption::Flip);
+                let before = dp.events.clone();
+                normalize_battle_replay_for_key_mode(&mut dp, doubled).unwrap();
+                assert_eq!(dp.events, before);
+            }
+        }
+    }
+
+    #[test]
+    fn local_two_player_battle_is_not_a_single_player_double_mirror() {
+        let mut value = base_json();
+        value["keyModeConvert"] = json!(3);
+        value["doubleoption"] = json!(2);
+        let replay = decode_json(value.clone());
+        for mode in [KeyMode::K5, KeyMode::K7, KeyMode::K24] {
+            let reason = replay.to_replay_file(conversion(mode)).unwrap_err().to_string();
+            assert!(reason.contains("independent 1P/2P"), "{reason}");
+        }
+        value["keyModeConvert"] = json!(99);
+        assert!(decode_json(value).to_replay_file(conversion(KeyMode::K7)).is_err());
     }
 
     #[test]

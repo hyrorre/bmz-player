@@ -80,6 +80,10 @@ impl WinitApp {
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
         {
+            if applied.beatoraja_replay_layout.is_some() {
+                apply_retry_arrange(&mut options, applied, ResultRetryMode::DifferentArrange);
+                return options;
+            }
             options.key_mode_conversion = applied.key_mode_conversion;
             options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
             options.seven_to_nine_type = applied.seven_to_nine_type;

@@ -380,14 +380,52 @@ BMZは`SpToDp`、`SevenToSix`、試験的な`SevenToEight`を`score_save_disable
 - `9K`: 9Kの判定窓・ゲージを使い、ランプ・回数・スコア・replay・IRをすべて
   保存しません。Light Assistのclear-only保存にはしません。
 
-replay再生時は、replayを保存しない`SpToDp`、`SevenToSix`、`SevenToEight`、9K規則の`SevenToNine`を
+BMZで保存したリプレイの再生時は、リプレイを保存しない`SpToDp`、`SevenToSix`、`SevenToEight`、9K規則の`SevenToNine`を
 無効化します。7K規則の`SevenToNine`だけは変換を維持し、通常7K形式で保存された入力を
-現在の7K→9K設定へ投影します。上流`3520a80`は記録時の7K→9Kの配置・皿の扱い・閾値を
-復元しますが、BMZは入力を7K形式で保存して投影するため、これらの設定をリプレイに記録しません。
+現在の7K→9K設定へ投影します。BMZで記録する入力は7K形式なので、変換の設定は記録しません。
 
 beatorajaの7K→9K `ModeModifier`はLight Assistであり、数値・replay・IRは更新しないが
 `LightAssistEasy`ランプとplay / clear countは更新します。BMZの`9K`規則はそれより
 厳しい完全非保存、`7K`規則は元譜面のルールとidentityを維持するBMZ独自仕様です。
+
+### beatorajaのキー数変換を記録したリプレイ
+
+beatoraja 0.9.0の単曲・コースの`.brd`は、曲ごとに`keyModeConvert`を読みます。
+`0`（変換なし）を含め、明示された変換を優先します。省略または`-1`の旧形式では、
+`doubleoption`が2 / 3ならDOUBLE MIRRORの手動 / AUTO、次に`sevenToNinePattern`が
+正なら7K→9K、それ以外は変換なしです。変換対象外の譜面では元のキー数を使います。
+DPでの`doubleoption = 1`はFLIPです。
+
+| `keyModeConvert` | 元の譜面 | 取り込みと再生 |
+|---|---|---|
+| 1 | 7K | 元の7Kに配置を適用してから9Kに変換します。記録済みの9ボタン入力を9Kで判定します。 |
+| 2 | 5K / 7K / 24K | DOUBLE MIRRORで10K / 14K / 48Kに複製し、左右の配置を個別に適用します。`doubleMirrorScratch`が1なら配置前に両側のスクラッチをBGMに移します。BMZでは手動をBATTLE、AUTOをBATTLE ASのスロットに取り込みます。 |
+| 3 | 5K / 7K / 24K | 2人の判定とゲージが独立したBATTLEです。現時点では取り込みに対応していません。理由を報告し、既存スロットを維持します。 |
+
+取り込んだ7K→9Kだけはリプレイ形式v10の`seven_to_nine`に配置、皿の扱い、閾値を記録し、
+再生・動画出力で復元します。7K→9KとDOUBLE MIRRORを取り込んだリプレイは、
+元の譜面のレーンに絞ると9ボタン入力や2P側の記録を失うため、G-BATTLEの相手には使えません。
+元からDPの譜面は両側の入力を使えます。
+BMZの通常の保存形式はv9のままです。
+
+上流ではキー数が変わると主判定ルールはbeatorajaに戻ります。キー数変換と同時に
+`chartModifiers`でスクロール、LN、地雷、追加ノーツを変更した記録は取り込めません。
+`scrollMode`、`longnoteMode`、`mineMode`、`extranoteDepth`がすべて0か省略されていれば、
+乱数シードや割合の記録があっても取り込めます。
+
+- `sevenToNinePattern`は1〜6で、範囲外なら3（SC2 / KEY3〜9）です。
+- `sevenToNineType`は0が固定、1が連打回避、2が交互です。省略時は取り込み元の
+  `config_player.json`、そこにもなければ固定です。
+- `sevenToNineHranThresholdBPM`が正なら`ceil(15000 / BPM)`ミリ秒、0以下なら0ミリ秒、
+  省略時は取り込み時のH-RANDOMの閾値です。元の7Kに掛けるH-RANDOMの閾値は変更しません。
+
+7K→9Kと配置前に皿をBGMへ移すDOUBLE MIRROR AUTOは、その配置で再挑戦する場合も
+スコア・ランプ・リプレイを保存せず、IRへ送信しません。BMZの通常のBATTLE ASは従来どおり配置後に皿を処理します。
+
+旧版で変換情報を読み落とした場合は、元の`.brd`を再インポートします。
+保存先が変わるときは、同じソースパス・同じ内容から旧版が取り込んだスロットだけを、
+新しい保存の成功後に整理します。BMZのスロットは明示的に上書きを選んだ場合に限り置き換えます。
+未対応のステージがあるコースは全体を取り込まず、以前のリプレイを残します。
 
 ### 7K→8Kの配置
 

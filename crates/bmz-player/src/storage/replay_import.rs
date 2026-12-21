@@ -9,13 +9,14 @@ use bmz_core::lane::KeyMode;
 use bmz_gameplay::rule::RuleMode;
 use serde::Serialize;
 
-use crate::config::profile_config::ReplaySlotRule;
+use crate::config::profile_config::{ReplaySlotRule, SevenToNineType};
 use crate::ln_policy::{LnPolicySetting, score_ln_policy};
 use crate::paths::ProfilePaths;
+use crate::select_options::DoubleOptionScoreBucket;
 
 use super::beatoraja_replay::{
     BeatorajaReplay, BeatorajaReplayConversion, BeatorajaReplayDocument,
-    load_beatoraja_replay_document_with_fingerprint,
+    load_beatoraja_replay_document_with_fingerprint, seven_to_nine_type,
 };
 use super::library_db::{ChartListItem, LibraryDatabase};
 use super::replay::{
@@ -32,6 +33,15 @@ const REPLAY_IMPORT_DB_BATCH_SIZE: usize = 256;
 // Include the conversion revision so reimporting the same BRD upgrades old output files.
 // v3 restores scoringSettings even when the source bytes and input options are unchanged.
 const REPLAY_IMPORT_CONVERSION: &str = "beatoraja-replay-v3";
+// Only files with key-mode metadata need a fresh conversion. Keep large
+// libraries of ordinary pre-0.9.0 replays on their original fingerprint.
+const KEY_MODE_IMPORT_CONVERSION: &str = "beatoraja-replay-v4";
+
+#[derive(Clone, Copy)]
+struct ReplayImportDefaults {
+    h_random_threshold_ms: u32,
+    seven_to_nine_type: SevenToNineType,
+}
 
 #[derive(Debug, Clone)]
 pub struct ImportBeatorajaReplaysRequest {
@@ -164,8 +174,7 @@ pub fn import_beatoraja_replays_with_progress(
 ) -> Result<ReplayImportReport> {
     let started = Instant::now();
     let (replay_paths, player_root) = discover_replay_paths(&request.source)?;
-    let (h_random_threshold_ms, threshold_warning) =
-        load_h_random_threshold_ms(player_root.as_deref());
+    let (defaults, threshold_warning) = load_import_defaults(player_root.as_deref());
     let course_targets = replay_course_targets(library_db)?;
     profile_paths.ensure_dirs()?;
 
@@ -186,7 +195,7 @@ pub fn import_beatoraja_replays_with_progress(
             profile_paths,
             request,
             &path,
-            h_random_threshold_ms,
+            defaults,
             &course_targets,
         ) {
             Ok(ImportOneOutcome::Imported { replaced, record, legacy_path }) => {
@@ -292,7 +301,55 @@ fn flush_slots(
     records: &mut Vec<ReplaySlotRecord>,
     legacy_paths: &mut Vec<String>,
 ) -> Result<()> {
-    db.upsert_replay_slots(records)?;
+    // Older importers ignored keyModeConvert and could save a DOUBLE MIRROR
+    // recording under Off, or honor a stale legacy doubleoption. Move only
+    // exact matches of that import, never a different recording or BMZ slot.
+    let mut obsolete = Vec::new();
+    for record in
+        records.iter().filter(|row| row.source_fingerprint.starts_with(KEY_MODE_IMPORT_CONVERSION))
+    {
+        for bucket in [
+            DoubleOptionScoreBucket::Off,
+            DoubleOptionScoreBucket::Battle,
+            DoubleOptionScoreBucket::BattleAutoScratch,
+        ] {
+            if bucket == record.double_option {
+                continue;
+            }
+            let key = ScoreKey::with_options(
+                record.chart_sha256,
+                record.ln_policy,
+                bucket,
+                record.rule_mode,
+            );
+            if let Some(old) = db.replay_slot(key, record.slot)?
+                && old.source_kind == ScoreSourceKind::Beatoraja
+                && old.source_path == record.source_path
+                && matches!(
+                    old.source_fingerprint.split(':').next(),
+                    Some("beatoraja-replay-v1" | "beatoraja-replay-v2" | REPLAY_IMPORT_CONVERSION)
+                )
+                && old.source_fingerprint.rsplit(':').next()
+                    == record.source_fingerprint.rsplit(':').next()
+            {
+                let file_name = replay_slot_file_name(
+                    key.chart_sha256,
+                    key.ln_policy,
+                    bucket,
+                    key.rule_mode,
+                    old.slot,
+                );
+                let current = format!("replay/{file_name}");
+                if old.replay_path == current
+                    || old.replay_path == current.replace(".bmzreplay", ".toml")
+                {
+                    obsolete.push(old);
+                }
+            }
+        }
+    }
+    db.replace_replay_slots(records, &obsolete)?;
+    legacy_paths.extend(obsolete.into_iter().map(|old| old.replay_path));
     records.clear();
     for path in legacy_paths.drain(..) {
         remove_superseded_replay(db, paths, &path);
@@ -316,14 +373,26 @@ fn import_one(
     profile_paths: &ProfilePaths,
     request: &ImportBeatorajaReplaysRequest,
     source_path: &Path,
-    h_random_threshold_ms: u32,
+    defaults: ReplayImportDefaults,
     course_targets: &[CourseReplayTarget],
 ) -> Result<ImportOneOutcome> {
     let (document, source_fingerprint) =
         load_beatoraja_replay_document_with_fingerprint(source_path)?;
+    let stages = match &document {
+        BeatorajaReplayDocument::Single(replay) => std::slice::from_ref(replay.as_ref()),
+        BeatorajaReplayDocument::Course(stages) => stages.as_slice(),
+    };
+    let revision = if stages.iter().any(BeatorajaReplay::uses_default_seven_to_nine_type) {
+        format!("{KEY_MODE_IMPORT_CONVERSION}:{}", defaults.seven_to_nine_type.value())
+    } else if stages.iter().any(BeatorajaReplay::has_key_mode_settings) {
+        KEY_MODE_IMPORT_CONVERSION.to_string()
+    } else {
+        REPLAY_IMPORT_CONVERSION.to_string()
+    };
     let source_fingerprint = format!(
-        "{REPLAY_IMPORT_CONVERSION}:{}:{h_random_threshold_ms}:{source_fingerprint}",
-        request.device_kind.as_str()
+        "{revision}:{}:{}:{source_fingerprint}",
+        request.device_kind.as_str(),
+        defaults.h_random_threshold_ms,
     );
     let replay = match document {
         BeatorajaReplayDocument::Single(replay) => *replay,
@@ -335,7 +404,7 @@ fn import_one(
                 request,
                 source_path,
                 source_fingerprint,
-                h_random_threshold_ms,
+                defaults,
                 course_targets,
                 stages,
             );
@@ -368,7 +437,8 @@ fn import_one(
         key_mode,
         ln_policy,
         device_kind: request.device_kind,
-        h_random_threshold_ms: Some(h_random_threshold_ms),
+        h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
+        seven_to_nine_type: defaults.seven_to_nine_type,
     })?;
     let slot = replay_slot_from_path(source_path)?;
     let rule_mode = RuleMode::Beatoraja;
@@ -463,7 +533,7 @@ fn import_course_replay(
     request: &ImportBeatorajaReplaysRequest,
     source_path: &Path,
     source_fingerprint: String,
-    h_random_threshold_ms: u32,
+    defaults: ReplayImportDefaults,
     course_targets: &[CourseReplayTarget],
     stages: Vec<BeatorajaReplay>,
 ) -> Result<ImportOneOutcome> {
@@ -606,12 +676,15 @@ fn import_course_replay(
     {
         let key_mode = KeyMode::from_str_opt(&chart.mode)
             .with_context(|| format!("unsupported library key mode: {}", chart.mode))?;
-        let converted = stage.to_replay_file(BeatorajaReplayConversion {
-            key_mode,
-            ln_policy,
-            device_kind: request.device_kind,
-            h_random_threshold_ms: Some(h_random_threshold_ms),
-        })?;
+        let converted = stage
+            .to_replay_file(BeatorajaReplayConversion {
+                key_mode,
+                ln_policy,
+                device_kind: request.device_kind,
+                h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
+                seven_to_nine_type: defaults.seven_to_nine_type,
+            })
+            .with_context(|| format!("cannot convert course replay stage {}", position + 1))?;
         played_at = played_at.max(converted.played_at);
         if position == 0 {
             course_arrange = converted.arrange.clone();
@@ -845,34 +918,45 @@ fn replay_slot_from_path(path: &Path) -> Result<u8> {
     Ok(slot)
 }
 
-fn load_h_random_threshold_ms(player_root: Option<&Path>) -> (u32, Option<String>) {
+fn load_import_defaults(player_root: Option<&Path>) -> (ReplayImportDefaults, Option<String>) {
     let Some(player_root) = player_root else {
         return (
-            DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS,
+            ReplayImportDefaults {
+                h_random_threshold_ms: DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS,
+                seven_to_nine_type: SevenToNineType::Fixed,
+            },
             Some(
                 "config_player.json was not located; using beatoraja's 125 ms default".to_string(),
             ),
         );
     };
     let path = player_root.join("config_player.json");
-    let threshold_bpm = fs::read(&path)
+    let config = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|value| value.get("hranThresholdBPM").and_then(serde_json::Value::as_i64));
-    match threshold_bpm {
-        Some(value) if value > 0 => {
-            let value = u32::try_from(value).unwrap_or(u32::MAX);
-            (15_000_u32.div_ceil(value), None)
-        }
-        Some(0) => (0, None),
-        _ => (
-            DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS,
-            Some(format!(
-                "{} did not provide hranThresholdBPM; using beatoraja's 125 ms default",
-                path.display()
-            )),
-        ),
-    }
+        .unwrap_or_default();
+    let seven_to_nine_type = config
+        .get("sevenToNineType")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .map(seven_to_nine_type)
+        .unwrap_or_default();
+    let (h_random_threshold_ms, warning) =
+        match config.get("hranThresholdBPM").and_then(serde_json::Value::as_i64) {
+            Some(value) if value > 0 => {
+                let value = u32::try_from(value).unwrap_or(u32::MAX);
+                (15_000_u32.div_ceil(value), None)
+            }
+            Some(0) => (0, None),
+            _ => (
+                DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS,
+                Some(format!(
+                    "{} did not provide hranThresholdBPM; using beatoraja's 125 ms default",
+                    path.display()
+                )),
+            ),
+        };
+    (ReplayImportDefaults { h_random_threshold_ms, seven_to_nine_type }, warning)
 }
 
 #[cfg(test)]
@@ -1141,6 +1225,122 @@ mod tests {
     }
 
     #[test]
+    fn legacy_seven_to_nine_uses_config_only_for_omitted_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let player = root.path().join("player");
+        let replay_dir = player.join("replay");
+        fs::create_dir_all(&replay_dir).unwrap();
+        let config = player.join("config_player.json");
+        fs::write(&config, br#"{"hranThresholdBPM":100,"sevenToNineType":1}"#).unwrap();
+        let mut value = replay_value();
+        value["sevenToNinePattern"] = json!(5);
+        let save = |slot, value: &serde_json::Value| {
+            let name = format!("{}_{slot}.brd", "02".repeat(32));
+            fs::write(replay_dir.join(name), gzip(value.to_string().as_bytes())).unwrap();
+        };
+        save(0, &value);
+        value["keyModeConvert"] = json!(1);
+        value["sevenToNineType"] = json!(0);
+        value["sevenToNineHranThresholdBPM"] = json!(180);
+        save(1, &value);
+        save(2, &replay_value());
+
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(
+                &library,
+                scores,
+                &paths,
+                &ImportBeatorajaReplaysRequest::new(&player),
+            )
+            .unwrap()
+        };
+        let read = |scores: &ScoreDatabase, slot| {
+            let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+            let record = scores.replay_slot(key, slot).unwrap().unwrap();
+            load_replay(&paths.root_dir.join(record.replay_path)).unwrap().seven_to_nine
+        };
+        assert_eq!(import(&mut scores).imported, 3);
+        let legacy = read(&scores, 0).unwrap();
+        assert_eq!((legacy.scratch, legacy.threshold_ms), (SevenToNineType::NoMashing, 150));
+        let recorded = read(&scores, 1).unwrap();
+        assert_eq!((recorded.scratch, recorded.threshold_ms), (SevenToNineType::Fixed, 84));
+        assert!(read(&scores, 2).is_none());
+        assert_eq!(import(&mut scores).unchanged, 3);
+        fs::write(&config, br#"{"hranThresholdBPM":100,"sevenToNineType":2}"#).unwrap();
+        let report = import(&mut scores);
+        assert_eq!((report.replaced, report.unchanged), (1, 2));
+        assert_eq!(read(&scores, 0).unwrap().scratch, SevenToNineType::Alternation);
+        assert_eq!(read(&scores, 1).unwrap(), recorded);
+    }
+
+    #[test]
+    fn reimport_relocates_only_an_exact_obsolete_import_after_a_successful_conversion() {
+        let root = tempfile::tempdir().unwrap();
+        let player = root.path().join("player");
+        let replay_dir = player.join("replay");
+        fs::create_dir_all(&replay_dir).unwrap();
+        let source = replay_dir.join(format!("{}.brd", "02".repeat(32)));
+        fs::write(&source, replay_bytes()).unwrap();
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let mut request = ImportBeatorajaReplaysRequest::new(&player);
+        let import = |scores: &mut ScoreDatabase, request: &ImportBeatorajaReplaysRequest| {
+            import_beatoraja_replays(&library, scores, &paths, request).unwrap()
+        };
+        assert_eq!(import(&mut scores, &request).imported, 1);
+        let off = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let double = ScoreKey { double_option: DoubleOptionScoreBucket::Battle, ..off };
+        let mut old = scores.replay_slot(off, 0).unwrap().unwrap();
+        let off_path = paths.root_dir.join(&old.replay_path);
+        let old_bytes = fs::read(&off_path).unwrap();
+        let mut value = replay_value();
+        value["keyModeConvert"] = json!(2);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let (_, hash) = load_beatoraja_replay_document_with_fingerprint(&source).unwrap();
+        old.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:keyboard:125:{hash}");
+        scores.upsert_replay_slot(&old).unwrap();
+        let local = ReplaySlotRecord {
+            double_option: double.double_option,
+            source_kind: ScoreSourceKind::Local,
+            replay_path: "replay/local.toml".to_string(),
+            ..old.clone()
+        };
+        scores.upsert_replay_slot(&local).unwrap();
+        assert_eq!(import(&mut scores, &request).protected_slot, 1);
+        assert_eq!(fs::read(&off_path).unwrap(), old_bytes);
+        assert!(scores.replay_slot(off, 0).unwrap().is_some());
+
+        request.overwrite_protected_slots = true;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert!(scores.replay_slot(off, 0).unwrap().is_none());
+        assert!(!off_path.exists());
+        let current = scores.replay_slot(double, 0).unwrap().unwrap();
+        let double_path = paths.root_dir.join(current.replay_path);
+        assert_eq!(load_replay(&double_path).unwrap().double_option_bucket(), double.double_option);
+
+        // Same source name with different contents, and BMZ's own slot, stay.
+        fs::write(&off_path, &old_bytes).unwrap();
+        old.source_fingerprint.push('0');
+        scores.upsert_replay_slot(&old).unwrap();
+        request.device_kind = InputDeviceKind::Controller;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert!(scores.replay_slot(off, 0).unwrap().is_some());
+        old.source_fingerprint.pop();
+        old.source_kind = ScoreSourceKind::Local;
+        scores.upsert_replay_slot(&old).unwrap();
+        request.device_kind = InputDeviceKind::Keyboard;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert_eq!(
+            scores.replay_slot(off, 0).unwrap().unwrap().source_kind,
+            ScoreSourceKind::Local
+        );
+        assert_eq!(fs::read(off_path).unwrap(), old_bytes);
+        assert_eq!(import(&mut scores, &request).unchanged, 1);
+    }
+
+    #[test]
     fn protects_local_slot_unless_overwrite_is_requested() {
         let root = temp_root("conflict");
         let player = root.join("player");
@@ -1397,6 +1597,9 @@ mod tests {
         let old_bytes = fs::read(&old_path).unwrap();
         let mut first = replay_value();
         first["date"] = json!(1_700_100_000);
+        first["keyModeConvert"] = json!(1);
+        first["sevenToNinePattern"] = json!(6);
+        first["sevenToNineType"] = json!(2);
         let mut second = replay_value();
         second["sha256"] = json!("03".repeat(32));
         second["randomoption"] = json!(99);
@@ -1414,6 +1617,15 @@ mod tests {
         assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
         assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
         second["randomoption"] = json!(0);
+        second["keyModeConvert"] = json!(3);
+        let refused = replace(&second);
+        assert_eq!(refused.unsupported, 1);
+        assert!(refused.issues[0].message.contains("stage 2"));
+        assert!(refused.issues[0].message.contains("independent 1P/2P"));
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+        second["keyModeConvert"] = json!(2);
+        second["doubleMirrorScratch"] = json!(1);
         assert_eq!(replace(&second).replaced, 1);
         assert!(!old_path.exists());
         assert!(!old_path.parent().unwrap().exists());
@@ -1429,10 +1641,10 @@ mod tests {
             .unwrap();
         let stages = score_db.list_course_replays(current.course_score_id).unwrap();
         assert_eq!(stages.len(), 2);
-        assert_eq!(
-            load_replay(&paths.root_dir.join(&stages[0].replay_path)).unwrap().played_at,
-            1_700_100_000
-        );
+        let stage = |i: usize| load_replay(&paths.root_dir.join(&stages[i].replay_path)).unwrap();
+        assert_eq!(stage(0).played_at, 1_700_100_000);
+        assert_eq!(stage(0).seven_to_nine.unwrap().scratch, SevenToNineType::Alternation);
+        assert_eq!(stage(1).double_option_bucket(), DoubleOptionScoreBucket::BattleAutoScratch);
 
         let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);

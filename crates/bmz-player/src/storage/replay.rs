@@ -13,11 +13,15 @@ use bmz_gameplay::replay::ReplayPlayer;
 use bmz_gameplay::rule::RuleMode;
 use serde::{Deserialize, Serialize};
 
+use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
 use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 pub const REPLAY_FILE_VERSION: u32 = 9;
+/// Only imported 7→9 recordings use PMS input lanes on a 7K source chart.
+/// Native recordings stay at v9 so they can still be opened by older clients.
+const SEVEN_TO_NINE_REPLAY_VERSION: u32 = 10;
 /// Revision 1 updated DX POP windows. Revision 2 updates scoring and passage judgement.
 /// Revision 3 applies the HCN EmptyPoor policy in the shared judge before recording history.
 /// Revision 4 applies HCN and HLN gauge changes in chart order at chart and input
@@ -79,6 +83,10 @@ pub struct ReplayFile {
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
     pub h_random_threshold_ms: Option<u32>,
+    /// beatoraja recorded inputs *after* the 7K chart was converted to PMS.
+    /// Native BMZ replays instead project their original 7K inputs at playback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_to_nine: Option<RecordedSevenToNine>,
     /// LR2 FREQ semitones the play ran at. Omitted for FREQ 0, so replays
     /// from before FREQ and FREQ 0 plays share one layout and play at 100%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,6 +125,21 @@ pub struct ReplayFile {
     pub events: Vec<ReplayEvent>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedSevenToNine {
+    pub pattern: SevenToNinePattern,
+    pub scratch: SevenToNineType,
+    /// The conversion's own threshold, independent of H-RANDOM on the source.
+    pub threshold_ms: u32,
+}
+
+/// Additional placement rules needed to play or retry an imported layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeatorajaReplayLayout {
+    SevenToNine { threshold_ms: u32 },
+    DoubleMirror,
+}
+
 fn default_arrange() -> String {
     "Normal".to_string()
 }
@@ -138,6 +161,29 @@ impl From<Vec<ReplayEvent>> for ReplayInputs {
 }
 
 impl ReplayFile {
+    pub(crate) fn beatoraja_replay_layout(&self) -> Option<BeatorajaReplayLayout> {
+        if let Some(recorded) = self.seven_to_nine {
+            Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: recorded.threshold_ms })
+        } else if self.input_excludes_start_margin && self.double_option().is_battle() {
+            // Older imports also used this flag to distinguish beatoraja's
+            // unshifted key log from BMZ recordings (see player()).
+            Some(BeatorajaReplayLayout::DoubleMirror)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn with_seven_to_nine(mut self, conversion: RecordedSevenToNine) -> Self {
+        self.version = SEVEN_TO_NINE_REPLAY_VERSION;
+        self.seven_to_nine = Some(conversion);
+        self
+    }
+
+    pub(crate) fn supported_version(&self) -> bool {
+        self.version <= REPLAY_FILE_VERSION
+            || (self.version == SEVEN_TO_NINE_REPLAY_VERSION && self.seven_to_nine.is_some())
+    }
+
     /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
     pub fn conditional_keeps_bmz_clock(&self) -> bool {
         self.judge_revision < CONDITIONAL_OPENLR2_CLOCK_REVISION
@@ -235,6 +281,7 @@ impl ReplayFile {
             gauge_auto_shift: None,
             bottom_shiftable_gauge: None,
             h_random_threshold_ms: None,
+            seven_to_nine: None,
             freq_semitones: None,
             freq_audio_mode: Default::default(),
             judge_algorithm: None,
@@ -612,6 +659,25 @@ pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<Re
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     let replay: ReplayFile = toml::from_str(text)?;
+    if replay.version == SEVEN_TO_NINE_REPLAY_VERSION || replay.seven_to_nine.is_some() {
+        let lanes = bmz_core::lane::KeyMode::K9.active_lanes();
+        if replay.version != SEVEN_TO_NINE_REPLAY_VERSION
+            || replay.seven_to_nine.is_none()
+            || replay.double_option() != DoubleOption::Off
+            || replay.double_option_bucket() != DoubleOptionScoreBucket::Off
+            || replay.arrange_2p_option() != ArrangeOption::Normal
+            || replay
+                .events
+                .iter()
+                .any(|event| !lanes.contains(&event.lane) || event.scratch_direction.is_some())
+            || replay
+                .ready_holds
+                .iter()
+                .any(|hold| !lanes.contains(&hold.lane) || hold.alternate_scratch)
+        {
+            bail!("invalid 7-to-9 replay layout");
+        }
+    }
     if let Some(decisions) = &replay.branch_decisions {
         if replay.version < 8 {
             bail!("conditional replay requires format version 8 or later");

@@ -1320,6 +1320,33 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     )
     .unwrap();
     assert_eq!(report.imported, 1, "{report:?}");
+    // Pattern 6 shifts keys 1/7 to PMS 2/8. The input log already contains
+    // those PMS buttons and must not be projected a second time.
+    let pms_source = fixture.root.join(format!("{sha}_1.brd"));
+    let mut brd = GzEncoder::new(fs::File::create(&pms_source).unwrap(), Compression::fast());
+    write!(
+        brd,
+        "{}",
+        json!({
+            "sha256": sha,
+            "keyModeConvert": 1,
+            "sevenToNinePattern": 6,
+            "keylog": [
+                { "presstime": 250_000, "keycode": 1, "pressed": true },
+                { "presstime": 1_000_000, "keycode": 7, "pressed": true }
+            ]
+        })
+    )
+    .unwrap();
+    brd.finish().unwrap();
+    let report = import_beatoraja_replays(
+        &library,
+        &mut scores,
+        &profile_paths,
+        &ImportBeatorajaReplaysRequest::new(&pms_source),
+    )
+    .unwrap();
+    assert_eq!(report.imported, 1, "{report:?}");
     drop(scores);
 
     fixture.options.replay_slot = Some(0);
@@ -1332,6 +1359,14 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     let session = &simulation.prepared.play.session;
     assert_eq!(session.score.ex_score(), 4);
     assert_eq!(session.score.bp(), 0);
+
+    fixture.options.replay_slot = Some(1);
+    let mut simulation = fixture.simulation();
+    simulation.advance_to(5 * 48_000, |_| Ok(())).unwrap();
+    let session = &simulation.prepared.play.session;
+    assert_eq!(session.primary_key_mode, bmz_core::lane::KeyMode::K9);
+    assert!(session.replay_lane_projection.is_none());
+    assert_eq!((session.score.ex_score(), session.score.bp()), (4, 0));
 }
 
 #[cfg(windows)]

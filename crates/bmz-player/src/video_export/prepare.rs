@@ -361,6 +361,20 @@ fn play_options(
         play_options.s_random_scheme = file.effective_s_random_scheme()?;
         play_options.s_random_scheme_2p = Some(file.effective_s_random_scheme_2p()?);
         play_options.h_random_threshold_ms = file.h_random_threshold_ms;
+        play_options.beatoraja_replay_layout = file.beatoraja_replay_layout();
+        if play_options.beatoraja_replay_layout
+            == Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror)
+        {
+            play_options.key_mode_conversion =
+                crate::config::profile_config::KeyModeConversionConfig::Off;
+        }
+        if let Some(recorded) = file.seven_to_nine {
+            use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+            play_options.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+            play_options.seven_to_nine_pattern = recorded.pattern;
+            play_options.seven_to_nine_type = recorded.scratch;
+            play_options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+        }
         play_options.bms_random_seed = None;
         play_options.bms_random_choices = file.bms_random_choices.clone();
         play_options.lr2_seed = file.lr2_seed;

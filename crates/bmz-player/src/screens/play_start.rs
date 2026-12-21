@@ -35,7 +35,7 @@ use crate::select_options::{
     ArrangeOption, DoubleOption, HsFixOption, ResolvedTarget, SessionMode, TargetOption,
 };
 use crate::storage::library_db::LibraryDatabase;
-use crate::storage::replay::{RecordedGaugeAutoShift, ReplayFile};
+use crate::storage::replay::{BeatorajaReplayLayout, RecordedGaugeAutoShift, ReplayFile};
 use crate::storage::score_db::ScoreDatabase;
 
 #[derive(Debug, Clone)]
@@ -209,6 +209,19 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     replay: &mut ReplayFile,
     key_mode: KeyMode,
 ) -> Result<()> {
+    // Filtering a converted key log to the original chart would silently
+    // change PMS inputs or discard the entire second side of DOUBLE MIRROR.
+    match replay.beatoraja_replay_layout() {
+        Some(BeatorajaReplayLayout::SevenToNine { .. }) => {
+            anyhow::bail!("7-to-9 replay inputs cannot be used as a 7K G-BATTLE opponent");
+        }
+        Some(BeatorajaReplayLayout::DoubleMirror) => {
+            anyhow::bail!(
+                "DOUBLE MIRROR needs both sides and cannot be used as an SP G-BATTLE opponent"
+            );
+        }
+        None => {}
+    }
     if replay.events.is_empty() && replay.ready_holds.is_empty() {
         anyhow::bail!("battle score has no full input replay");
     }
@@ -261,6 +274,7 @@ pub struct PlayStartOptions {
     pub seven_to_nine_pattern: SevenToNinePattern,
     pub seven_to_nine_type: SevenToNineType,
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
+    pub beatoraja_replay_layout: Option<BeatorajaReplayLayout>,
     pub score_save_disabled: bool,
     pub playback_rate_percent: u16,
     /// LR2 FREQ semitones that produced `playback_rate_percent`. Set both
@@ -457,6 +471,7 @@ pub fn play_session_options_from_start(
         seven_to_nine_pattern: start_options.seven_to_nine_pattern,
         seven_to_nine_type: start_options.seven_to_nine_type,
         seven_to_nine_rule_mode: start_options.seven_to_nine_rule_mode,
+        beatoraja_replay_layout: start_options.beatoraja_replay_layout,
         score_save_disabled: start_options.score_save_disabled,
         playback_rate_percent: start_options.base_playback_rate_percent(),
         freq_semitones: start_options.freq_semitones,
@@ -839,6 +854,7 @@ pub fn apply_arrange_override(
     options.seven_to_nine_pattern = arrange.seven_to_nine_pattern;
     options.seven_to_nine_type = arrange.seven_to_nine_type;
     options.seven_to_nine_rule_mode = arrange.seven_to_nine_rule_mode;
+    options.beatoraja_replay_layout = arrange.beatoraja_replay_layout;
     options.score_save_disabled |= arrange.score_persistence_disabled();
 }
 
@@ -872,6 +888,17 @@ pub(crate) fn apply_replay(options: &mut PlayStartOptions, replay: &ReplayFile) 
     options.s_random_scheme = s_random_scheme;
     options.s_random_scheme_2p = Some(s_random_scheme_2p);
     options.h_random_threshold_ms = replay.h_random_threshold_ms;
+    options.beatoraja_replay_layout = replay.beatoraja_replay_layout();
+    if options.beatoraja_replay_layout == Some(BeatorajaReplayLayout::DoubleMirror) {
+        options.key_mode_conversion = KeyModeConversionConfig::Off;
+    }
+    if let Some(recorded) = replay.seven_to_nine {
+        options.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+        options.seven_to_nine_pattern = recorded.pattern;
+        options.seven_to_nine_type = recorded.scratch;
+        options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+        options.score_save_disabled = true;
+    }
     options.replay_gauge_override = replay.recorded_gauge_type();
     options.replay_gauge_auto_shift = replay.recorded_gauge_auto_shift();
     options.bms_random_choices = replay.bms_random_choices.clone();
@@ -924,6 +951,7 @@ mod tests {
             seven_to_nine_pattern: SevenToNinePattern::default(),
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+            beatoraja_replay_layout: None,
             freq_semitones: 0,
             freq_audio_mode: Default::default(),
         };
