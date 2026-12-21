@@ -30,7 +30,8 @@ const DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS: u32 =
     crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS;
 const REPLAY_IMPORT_DB_BATCH_SIZE: usize = 256;
 // Include the conversion revision so reimporting the same BRD upgrades old output files.
-const REPLAY_IMPORT_CONVERSION: &str = "beatoraja-replay-v2";
+// v3 restores scoringSettings even when the source bytes and input options are unchanged.
+const REPLAY_IMPORT_CONVERSION: &str = "beatoraja-replay-v3";
 
 #[derive(Debug, Clone)]
 pub struct ImportBeatorajaReplaysRequest {
@@ -1092,6 +1093,51 @@ mod tests {
         assert_eq!(reimport().unchanged, 1);
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reimport_refreshes_pre_v9_gauge_settings_once_for_the_same_brd() {
+        use crate::storage::replay::RecordedGaugeAutoShift;
+        use bmz_core::clear::GaugeType;
+        use bmz_gameplay::gauge::GaugeAutoShiftMode;
+
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(format!("{}.brd", "02".repeat(32)));
+        let mut data = replay_value();
+        data["scoringSettings"] = json!({"gaugeAutoShift": 3, "bottomShiftableGauge": 1});
+        fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
+        let (library_db, mut scores) = databases();
+        let paths = profile_paths(temp.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library_db, scores, &paths, &request).unwrap()
+        };
+        assert_eq!(import(&mut scores).imported, 1);
+
+        // Reproduce the v2 import of exactly these bytes with the same device and threshold.
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let mut old = load_replay(&path).unwrap();
+        old.version = 8;
+        old.gauge_auto_shift = None;
+        old.bottom_shiftable_gauge = None;
+        save_replay_for_import(&path, &old).unwrap();
+        slot.source_fingerprint =
+            slot.source_fingerprint.replacen(REPLAY_IMPORT_CONVERSION, "beatoraja-replay-v2", 1);
+        scores.upsert_replay_slot(&slot).unwrap();
+
+        assert_eq!(import(&mut scores).replaced, 1);
+        let refreshed = load_replay(&path).unwrap();
+        assert_eq!(refreshed.recorded_gauge_type(), Some(GaugeType::Hard));
+        assert_eq!(
+            refreshed.recorded_gauge_auto_shift(),
+            Some(RecordedGaugeAutoShift {
+                mode: GaugeAutoShiftMode::BestClear,
+                bottom_shiftable_gauge: GaugeType::Easy,
+            })
+        );
+        assert_eq!(import(&mut scores).unchanged, 1);
     }
 
     #[test]

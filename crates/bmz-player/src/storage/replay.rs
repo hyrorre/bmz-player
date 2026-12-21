@@ -383,6 +383,9 @@ impl ReplayFile {
     /// Auto-shift policy to play back with. `None` before Replay v9, whose
     /// playback keeps the current setting.
     pub fn recorded_gauge_auto_shift(&self) -> Option<RecordedGaugeAutoShift> {
+        if self.version < 9 {
+            return None;
+        }
         let mode = gauge_auto_shift_from_str(self.gauge_auto_shift.as_deref()?)?;
         let bottom_shiftable_gauge = match self.bottom_shiftable_gauge.as_deref()? {
             "AssistEasy" => GaugeType::AssistEasy,
@@ -1148,6 +1151,10 @@ events = []
         };
 
         assert_eq!(replay("").recorded_gauge_auto_shift(), None);
+        let mut legacy = replay("gauge_auto_shift = \"Off\"\nbottom_shiftable_gauge = \"Easy\"");
+        legacy.version = 8;
+        assert_eq!(legacy.recorded_gauge_auto_shift(), None);
+        assert_eq!(legacy.recorded_gauge_type(), Some(GaugeType::Hard));
         assert_eq!(
             replay("gauge_auto_shift = \"Sometimes\"\nbottom_shiftable_gauge = \"Easy\"")
                 .recorded_gauge_auto_shift(),

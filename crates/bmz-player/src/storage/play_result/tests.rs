@@ -402,7 +402,20 @@ fn check_deferred_manual_save(config: ReplayConfig) {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut db) = manual_replay_fixture(temp.path());
     let result = play_result(false);
-    let request = manual_replay_request(1_700_000_071);
+    let mut request = manual_replay_request(1_700_000_071);
+    let held = bmz_core::replay::ReplayReadyHold {
+        lane: Lane::Key2,
+        alternate_scratch: false,
+        started_at: TimeUs(-10_000),
+        scratch_direction: None,
+    };
+    let shift = RecordedGaugeAutoShift {
+        mode: GaugeAutoShiftMode::HardToGroove,
+        bottom_shiftable_gauge: GaugeType::Easy,
+    };
+    request.ready_holds.push(held);
+    request.start_gauge = GaugeType::Hard;
+    request.gauge_auto_shift = shift;
     let mut stored = store_play_result(&mut db, &paths, &config, &result, request).unwrap();
     let key = super::super::score_db::ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn);
     assert!(!stored.replay_save_failed);
@@ -430,6 +443,11 @@ fn check_deferred_manual_save(config: ReplayConfig) {
     )
     .unwrap();
     assert_eq!(replay.played_at, 1_700_000_071);
+    assert_eq!(replay.version, 9);
+    assert_eq!(replay.judge_revision, crate::storage::replay::REPLAY_JUDGE_REVISION);
+    assert_eq!(replay.player().ready_holds, [held]);
+    assert_eq!(replay.recorded_gauge_type(), Some(GaugeType::Hard));
+    assert_eq!(replay.recorded_gauge_auto_shift(), Some(shift));
     assert_eq!(replay.random_seed, Some(7));
     assert_eq!(replay.events.len(), 1);
     assert_eq!(replay.events[0].time, TimeUs(10));
