@@ -6,7 +6,9 @@ use bmz_audio::loader::{
     LoadedSampleReport, ParallelSampleDecode, SampleLoader, load_chart_samples,
     load_chart_samples_parallel_with_progress,
 };
-use bmz_audio::loudness::{LoudnessAnalysis, PlayNormalization, analyze_chart_loudness};
+use bmz_audio::loudness::{
+    LoudnessAnalysis, analyze_chart_loudness, play_normalization_gain_for_analysis,
+};
 #[cfg(test)]
 use bmz_chart::import::import_bms_chart;
 use bmz_chart::import::{BmsRandomSource, ImportResult};
@@ -43,9 +45,9 @@ use bmz_gameplay::session::{
 use std::sync::Arc;
 
 use crate::config::play::{
-    audio_mix_from_profile, bottom_shiftable_gauge_from_config, chart_normalization_output_gain,
-    gauge_auto_shift_from_config, gauge_type_from_config, input_bounce_config_from_profile,
-    lane_binding_for_chart_with_slots, lane_unit_to_f32, play_offsets_from_profile_for_mode,
+    audio_mix_from_profile, bottom_shiftable_gauge_from_config, gauge_auto_shift_from_config,
+    gauge_type_from_config, input_bounce_config_from_profile, lane_binding_for_chart_with_slots,
+    lane_unit_to_f32, play_offsets_from_profile_for_mode,
 };
 #[cfg(test)]
 use crate::config::profile_config::LaneEffectConfig;
@@ -411,7 +413,7 @@ pub struct PreloadedPlaySession {
     pub chart_length_ms: u64,
     pub audio: AudioEngine,
     pub sample_report: Vec<LoadedSampleReport>,
-    pub chart_normalization: PlayNormalization,
+    pub chart_normalization_gain: f32,
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
@@ -452,7 +454,7 @@ impl PreloadedPlaySession {
             chart_length_ms: self.chart_length_ms,
             audio: self.audio.clone_loaded_samples(),
             sample_report: self.sample_report.clone(),
-            chart_normalization: self.chart_normalization,
+            chart_normalization_gain: self.chart_normalization_gain,
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,

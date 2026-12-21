@@ -20,12 +20,11 @@ pub(super) enum PlayPreloadSource {
         library_db_path: PathBuf,
         // Keep the temporary database openable until cancelled workers release it.
         viewer_library: Option<Arc<bootstrap::ViewerLibraryCleanup>>,
-        normalization_output_gain: f32,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     },
     Cached {
         chart: Box<PreparedPlayChart>,
-        normalization: bmz_audio::loudness::PlayNormalization,
+        normalization_gain: f32,
     },
 }
 
@@ -136,7 +135,6 @@ impl PlayPreloadSource {
             Self::Import {
                 library_db_path,
                 viewer_library: _viewer_library,
-                normalization_output_gain,
                 verified_chart_bytes,
             } => {
                 let library = LibraryDatabase::open(&library_db_path)?;
@@ -144,7 +142,6 @@ impl PlayPreloadSource {
                     &library,
                     chart_id,
                     options,
-                    normalization_output_gain,
                     verified_chart_bytes.as_deref().map(Vec::as_slice),
                     |chart| {
                         let _ = prepared.set(chart.clone());
@@ -155,11 +152,11 @@ impl PlayPreloadSource {
                     cancelled,
                 )
             }
-            Self::Cached { chart, normalization } => {
+            Self::Cached { chart, normalization_gain } => {
                 crate::screens::play_session::load_play_session_reloading_audio_with_progress(
                     *chart,
                     options,
-                    normalization,
+                    normalization_gain,
                     report_progress,
                 )
             }

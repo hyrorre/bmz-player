@@ -18,7 +18,6 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),
@@ -39,10 +38,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         42,
         chart_id,
         options,
-        PlayPreloadSource::Cached {
-            chart: Box::new(prepared.clone()),
-            normalization: bmz_audio::loudness::PlayNormalization::fixed(0.75),
-        },
+        PlayPreloadSource::Cached { chart: Box::new(prepared.clone()), normalization_gain: 0.75 },
         Arc::default(),
         None,
     );
@@ -53,7 +49,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
     assert!(Arc::ptr_eq(&cached.preloaded.chart, &imported.preloaded.chart));
     assert_eq!(cached.preloaded.score_key, imported.preloaded.score_key);
     assert_eq!(cached.preloaded.audio.output_sample_rate(), 44_100);
-    assert_eq!(cached.preloaded.chart_normalization.gain(), 0.75);
+    assert_eq!(cached.preloaded.chart_normalization_gain, 0.75);
 }
 
 #[test]
@@ -70,7 +66,6 @@ fn superseded_speed_preload_waits_for_the_previous_worker_to_release_pcm() {
     let source = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         viewer_library: None,
-        normalization_output_gain: 1.0,
         verified_chart_bytes: None,
     };
     // Model a worker still unwinding after its generation was cancelled.
@@ -123,7 +118,6 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
     let import = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         viewer_library: None,
-        normalization_output_gain: 1.0,
         verified_chart_bytes: None,
     };
     let worker = Arc::new(std::sync::Mutex::new(()));
@@ -133,7 +127,7 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
     assert_eq!(loaded.audio.samples.region_count(), 1);
     let cached = PlayPreloadSource::Cached {
         chart: Box::new(loaded.prepared_chart()),
-        normalization: loaded.chart_normalization,
+        normalization_gain: loaded.chart_normalization_gain,
     };
     let previous = loaded.audio.samples.stretch_pcm_release().unwrap();
     let output = AudioEngineHandle::new(loaded.audio);
@@ -302,7 +296,6 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     let import = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         viewer_library: None,
-        normalization_output_gain: 1.0,
         verified_chart_bytes: None,
     };
     let load = |generation, source| {
@@ -316,7 +309,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     assert_eq!(initial.preloaded.skin_attempt.source_key_mode, Some(KeyMode::K7));
     let cached = PlayPreloadSource::Cached {
         chart: Box::new(initial.preloaded.prepared_chart()),
-        normalization: initial.preloaded.chart_normalization,
+        normalization_gain: initial.preloaded.chart_normalization_gain,
     };
 
     // Same arrangement reloads the cached chart's audio. Different arrangement reimports it.
@@ -352,7 +345,6 @@ fn failed_preload_keeps_the_request_generation_and_chart_identity() {
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),

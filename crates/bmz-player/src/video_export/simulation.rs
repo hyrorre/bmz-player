@@ -428,7 +428,7 @@ impl Simulation {
     pub(super) fn sync_audio_mix(&mut self) {
         let session = &mut self.prepared.play.session;
         session.audio_mix = crate::config::play::audio_mix_from_profile(&self.prepared.profile)
-            .with_chart_normalization(session.audio_mix.chart_normalization);
+            .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
         self.prepared
             .play
             .audio

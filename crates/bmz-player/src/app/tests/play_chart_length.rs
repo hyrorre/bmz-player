@@ -260,7 +260,6 @@ fn transformed_length_reaches_lua_before_audio_completion() {
                 &db,
                 id,
                 Default::default(),
-                1.0,
                 |chart| state.finish(Ok(Arc::clone(&chart.render_snapshot_cache.skin_chart))),
                 |_, _| {
                     if !held.replace(true) {
@@ -359,7 +358,6 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),
@@ -388,10 +386,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         42,
         first,
         options.clone(),
-        PlayPreloadSource::Cached {
-            chart: Box::new(cached),
-            normalization: bmz_audio::loudness::PlayNormalization::fixed(1.0),
-        },
+        PlayPreloadSource::Cached { chart: Box::new(cached), normalization_gain: 1.0 },
         Arc::default(),
         None,
     );
@@ -418,7 +413,6 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),
@@ -442,7 +436,6 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),
@@ -479,7 +472,6 @@ fn offline_and_practice_preserve_full_length_and_range_end_independently() {
         &boot.library_db,
         id,
         options.clone(),
-        1.0,
         |_| {},
         |_, _| {},
     )
@@ -522,7 +514,6 @@ fn skin_length_includes_last_background_placement_without_changing_play_end() {
         &boot.library_db,
         id,
         Default::default(),
-        1.0,
         |_| {},
         |_, _| {},
     )
@@ -595,7 +586,6 @@ fn cancelled_and_failed_chart_preloads_release_skin_decode() {
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
-            normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
         Arc::default(),
@@ -705,7 +695,6 @@ fn play_preload_reuse_checks_the_audio_mode_and_prepared_rate() {
             &boot.library_db,
             chart_id,
             session_options.clone(),
-            1.0,
         )
         .unwrap(),
         input: SharedInputBackend::default(),

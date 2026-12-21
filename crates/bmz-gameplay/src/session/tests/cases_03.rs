@@ -54,7 +54,7 @@ fn advance_session_frame_schedules_bgm_with_mix_volume() {
     let mut session = session_with_autoplay(chart_with_bgm());
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.bgm_volume = 0.75;
-    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
+    session.audio_mix.chart_normalization_gain = 0.5;
     session.audio_mix.normalize_chart_volume = true;
     let mut audio = TestAudio::default();
 
@@ -68,11 +68,11 @@ fn advance_session_frame_schedules_bgm_with_mix_volume() {
 
 #[test]
 fn chart_boost_preserves_key_and_bgm_balance_across_input_modes_and_seek() {
-    use bmz_audio::loudness::{LoudnessAnalysis, PlayNormalization};
+    use bmz_audio::loudness::{LoudnessAnalysis, play_normalization_gain_for_analysis};
 
     let analysis = LoudnessAnalysis { loudness_lufs: -18.0, short_term_lufs: -16.0, peak_abs: 0.6 };
-    let normalization = PlayNormalization::new(analysis, 1.0);
-    assert!(normalization.gain() * 0.75 > 1.0);
+    let normalization = play_normalization_gain_for_analysis(analysis);
+    assert!(normalization * 0.75 > 1.0);
     for automatic in [false, true] {
         for enabled in [false, true] {
             let mut chart = chart_with_keysound();
@@ -84,7 +84,7 @@ fn chart_boost_preserves_key_and_bgm_balance_across_input_modes_and_seek() {
             session.audio_mix.bgm_volume = 1.0;
             session.audio_mix.auto_keysound = automatic;
             session.audio_mix.normalize_chart_volume = enabled;
-            session.audio_mix = session.audio_mix.with_chart_normalization(normalization);
+            session.audio_mix = session.audio_mix.with_chart_normalization_gain(normalization);
             let mut audio = TestAudio::default();
             advance_session_frame(&mut session, &mut audio);
             if !automatic {
@@ -95,7 +95,7 @@ fn chart_boost_preserves_key_and_bgm_balance_across_input_modes_and_seek() {
                 });
                 schedule_keysounds(&mut session, &mut audio);
             }
-            let gain = if enabled { normalization.gain() } else { 1.0 };
+            let gain = if enabled { normalization } else { 1.0 };
             assert_eq!(audio.scheduled.len(), 2);
             let volume =
                 |id| audio.scheduled.iter().find(|s| s.sound_id == SoundId(id)).unwrap().volume;
@@ -404,7 +404,7 @@ fn auto_keysound_plays_note_sounds_without_input() {
     session.autoplay = None;
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.key_volume = 0.25;
-    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
+    session.audio_mix.chart_normalization_gain = 0.5;
     session.audio_mix.normalize_chart_volume = true;
     session.audio_mix.auto_keysound = true;
     let mut audio = TestAudio::default();

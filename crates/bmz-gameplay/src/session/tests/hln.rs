@@ -20,7 +20,7 @@ fn early_hln_changes_body_timer_and_sound_before_the_gauge_starts() {
     chart.lane_notes[lane][0].time = chart.long_notes[0].start_time;
     chart.lane_notes[lane][1].time = chart.long_notes[0].end_time;
     let mut session = session_with_autoplay(chart);
-    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(1.5);
+    session.audio_mix.chart_normalization_gain = 1.5;
     session.autoplay = None;
     session.state = PlayState::Playing;
     session.gauge.set_initial_value(50.0);

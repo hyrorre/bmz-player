@@ -324,7 +324,7 @@ fn hcn_gauge_recovers_when_pressed_after_missed_start() {
 #[test]
 fn hcn_keysound_mutes_on_release_after_early_end_judge() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
-    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(1.5);
+    session.audio_mix.chart_normalization_gain = 1.5;
     session.judge.core.judged_notes.insert(NoteId(1), Judge::PGreat);
     // 早離しで終端が BAD 判定済み、キーは離している。
     session.judge.core.judged_notes.insert(NoteId(2), Judge::Bad);

@@ -4,7 +4,7 @@ use super::*;
 fn audio_mix_toggle_preserves_chart_normalization_gain() {
     let mut mix = PlayAudioMix {
         master_volume: 1.0,
-        chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(0.25),
+        chart_normalization_gain: 0.25,
         normalize_chart_volume: true,
         key_volume: 1.0,
         bgm_volume: 1.0,
@@ -16,9 +16,38 @@ fn audio_mix_toggle_preserves_chart_normalization_gain() {
     assert_eq!(mix.effective_normalization_gain(), 0.25);
     mix.normalize_chart_volume = false;
     assert_eq!(mix.effective_normalization_gain(), 1.0);
-    assert_eq!(mix.chart_normalization.gain(), 0.25);
+    assert_eq!(mix.chart_normalization_gain, 0.25);
     mix.normalize_chart_volume = true;
     assert_eq!(mix.effective_normalization_gain(), 0.25);
+}
+
+#[test]
+fn chart_volume_sliders_scale_independently_for_attenuation_and_boost() {
+    use bmz_audio::loudness::{LoudnessAnalysis, play_normalization_gain_for_analysis};
+
+    let base = session_with_autoplay(chart_with_keysound()).audio_mix;
+    for analysis in [
+        LoudnessAnalysis { loudness_lufs: -2.0, short_term_lufs: -1.0, peak_abs: 2.0 },
+        LoudnessAnalysis { loudness_lufs: -7.0, short_term_lufs: -1.0, peak_abs: 3.0 },
+        LoudnessAnalysis { loudness_lufs: -18.0, short_term_lufs: -15.0, peak_abs: 6.0 },
+        LoudnessAnalysis { loudness_lufs: -21.0, short_term_lufs: -16.0, peak_abs: 0.9 },
+    ] {
+        let gain = play_normalization_gain_for_analysis(analysis);
+        for level in 0..=100 {
+            let volume = level as f32 / 100.0;
+            let mix =
+                PlayAudioMix { master_volume: 1.0, key_volume: volume, bgm_volume: 0.5, ..base }
+                    .with_chart_normalization_gain(gain);
+            assert_eq!(mix.key_gain(), gain * volume);
+            assert_eq!(mix.bgm_gain(), gain * 0.5);
+            let mix = PlayAudioMix { key_volume: 0.5, bgm_volume: volume, ..mix };
+            assert_eq!(mix.key_gain(), gain * 0.5);
+            assert_eq!(mix.bgm_gain(), gain * volume);
+            let mix = PlayAudioMix { master_volume: volume, bgm_volume: 1.0, ..mix };
+            assert_eq!(mix.key_gain(), gain * 0.5 * volume);
+            assert_eq!(mix.bgm_gain(), gain * volume);
+        }
+    }
 }
 
 #[test]
@@ -386,7 +415,7 @@ fn advance_session_frame_schedules_autoplay_keysounds() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.key_volume = 0.25;
-    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
+    session.audio_mix.chart_normalization_gain = 0.5;
     session.audio_mix.normalize_chart_volume = true;
     // auto_keysound 設定OFFでもフルオートは schedule-ahead 経路を使う。
     assert!(!session.audio_mix.auto_keysound);

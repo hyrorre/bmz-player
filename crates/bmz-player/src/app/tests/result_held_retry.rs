@@ -816,7 +816,7 @@ fn result_rule_settings_keep_same_song_retry_media() {
         app.play.play_media_cache = Some(PlayMediaCache {
             chart_id,
             prepared_chart: None,
-            chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(0.75),
+            chart_normalization_gain: 0.75,
             bga_frames: Default::default(),
             bga_animations: Default::default(),
             bga_assets: Vec::new(),
@@ -832,10 +832,7 @@ fn result_rule_settings_keep_same_song_retry_media() {
             }
             app.apply_profile_settings_changes(&before, None);
             assert_ne!(app.play.play_preload_generation, generation);
-            assert_eq!(
-                app.play.play_media_cache.as_ref().unwrap().chart_normalization.gain(),
-                0.75
-            );
+            assert_eq!(app.play.play_media_cache.as_ref().unwrap().chart_normalization_gain, 0.75);
         }
     });
 }

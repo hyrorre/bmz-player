@@ -178,16 +178,13 @@ impl WinitApp {
         let source = match prepared {
             Some(chart) => PlayPreloadSource::Cached {
                 chart: Box::new(chart.clone()),
-                normalization: cache.chart_normalization,
+                normalization_gain: cache.chart_normalization_gain,
             },
             None => {
                 cache.prepared_chart = None;
                 PlayPreloadSource::Import {
                     library_db_path: self.boot.app_paths.library_db.clone(),
                     viewer_library: None,
-                    normalization_output_gain: crate::config::play::chart_normalization_output_gain(
-                        &self.boot.profile_config,
-                    ),
                     verified_chart_bytes: None,
                 }
             }

@@ -555,9 +555,8 @@ impl WinitApp {
             running.seek_chart_index.as_ref(),
         );
         session.audio_clock.set_playback_rate_percent(running.playback_rate_percent);
-        session.audio_mix = session
-            .audio_mix
-            .with_chart_normalization(running.session.audio_mix.chart_normalization);
+        session.audio_mix.chart_normalization_gain =
+            running.session.audio_mix.chart_normalization_gain;
         session.missed_note_fall = self.play_skin_has_missed_note_target();
 
         let effects = self.gameplay_sound_output();
@@ -1238,7 +1237,7 @@ mod tests {
                 chart_length_ms: 1_000,
                 audio,
                 sample_report: Vec::new(),
-                chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(1.0),
+                chart_normalization_gain: 1.0,
                 render_snapshot_cache:
                     crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&chart),
                 applied_arrange: Default::default(),

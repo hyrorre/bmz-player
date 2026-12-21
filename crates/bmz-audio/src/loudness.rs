@@ -11,22 +11,20 @@ use crate::sample::{DecodedSample, SampleBank};
 mod k_weighting;
 use k_weighting::KWeighting;
 
-/// 低い出力設定での譜面音量の上限。システムBGMと従来の単一指標APIの目標も兼ねる。
-pub const PLAY_TARGET_LUFS: f32 = -6.0;
-/// At full volume, leave room for musical peaks without keeping the limiter engaged.
-const PLAY_FULL_VOLUME_LUFS: f32 = -13.5;
+/// プロファイル音量を適用する前の譜面全体の目標（K特性適用後）。
+pub const PLAY_TARGET_LUFS: f32 = -13.5;
 const PLAY_SHORT_TERM_HEADROOM_LU: f32 = 4.0;
-/// Maximum chart boost (+9 dB). This is also the upper bound for each
-/// scheduled chart voice, including voices restored after a hold or seek.
-pub const MAX_PLAY_GAIN: f32 = 2.818_383;
+/// 譜面の最大増幅量（+7 dB）。長押しやシークで復帰する音にも同じ上限を使う。
+pub const MAX_PLAY_GAIN: f32 = 2.238_721_1;
 /// Maximum *planned* reduction left to the live limiter. Larger outliers still
 /// lower the static gain. Real key presses can exceed the simulated peak.
 const PLAY_LIMITER_HEADROOM_DB: f32 = 6.0;
 /// 選曲プレビューに適用する正規化の目標 loudness。
-pub const PREVIEW_TARGET_LUFS: f32 = PLAY_TARGET_LUFS;
+pub const PREVIEW_TARGET_LUFS: f32 = -6.0;
 /// 選曲プレビューの sample peak 上限。true peak ではなく decode 済み PCM の最大値で判定する。
 pub const PREVIEW_PEAK_CEILING_DBFS: f32 = -1.0;
-/// システムBGMの短時間の余裕。低い出力設定のプレイにも同じ上限を使う。
+const SYSTEM_BGM_TARGET_LUFS: f32 = -6.0;
+/// システムBGMの短時間の余裕。
 pub const LONG_FORM_SHORT_TERM_HEADROOM_LU: f32 = 3.0;
 /// システムBGMの sample peak 上限。
 pub const LONG_FORM_PEAK_CEILING_DBFS: f32 = -1.0;
@@ -43,35 +41,6 @@ pub struct LoudnessAnalysis {
     pub loudness_lufs: f32,
     pub short_term_lufs: f32,
     pub peak_abs: f32,
-}
-
-/// Cache the gain for the hot scheduling path, but keep the measurement so a
-/// profile change or a retry can retarget it without decoding the song again.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlayNormalization {
-    analysis: Option<LoudnessAnalysis>,
-    gain: f32,
-}
-
-impl PlayNormalization {
-    pub fn fixed(gain: f32) -> Self {
-        Self { analysis: None, gain }
-    }
-
-    pub fn new(analysis: LoudnessAnalysis, output_gain: f32) -> Self {
-        Self {
-            analysis: Some(analysis),
-            gain: play_normalization_gain_for_analysis_with_output_gain(analysis, output_gain),
-        }
-    }
-
-    pub fn for_output_gain(self, output_gain: f32) -> Self {
-        self.analysis.map_or(self, |analysis| Self::new(analysis, output_gain))
-    }
-
-    pub fn gain(self) -> f32 {
-        self.gain
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -345,7 +314,6 @@ pub fn analyze_preview_loudness(sample: &DecodedSample) -> Option<PreviewLoudnes
         PREVIEW_TARGET_LUFS,
         PREVIEW_PEAK_CEILING_DBFS,
         1.0,
-        1.0,
     );
 
     Some(PreviewLoudnessAnalysis {
@@ -356,57 +324,33 @@ pub fn analyze_preview_loudness(sample: &DecodedSample) -> Option<PreviewLoudnes
     })
 }
 
-/// 全体 loudness だけがある場合の互換用: `PLAY_TARGET_LUFS` (-6) 基準の下げのみゲイン。
-/// 譜面再生では短時間 loudness、sample peak、出力設定も使う [`PlayNormalization`] を使用する。
+/// 全体 loudness しかない場合の互換用。従来の −6 基準で音量を下げる場合だけ補正する。
+/// 譜面再生では短時間 loudness と sample peak も使う [`play_normalization_gain_for_analysis`] を使用する。
 pub fn play_normalization_gain_for_loudness(loudness_lufs: f32) -> f32 {
     if !loudness_lufs.is_finite() {
         return 1.0;
     }
-    10.0f32.powf((PLAY_TARGET_LUFS - loudness_lufs) / 20.0).min(1.0)
+    10.0f32.powf((-6.0 - loudness_lufs) / 20.0).min(1.0)
 }
 
-/// Full-volume chart gain. Requires the chart peak limiter on the output.
+/// 譜面の等倍ミックスから求める固定ゲイン。各音量は発音時に別途適用し、
+/// ミックス後のピークは再生側のリミッターで抑える。
 pub fn play_normalization_gain_for_analysis(analysis: LoudnessAnalysis) -> f32 {
-    play_normalization_gain_for_analysis_with_output_gain(analysis, 1.0)
-}
-
-/// Static gain for a chart played with the stereo peak limiter enabled.
-/// Split the output attenuation in dB equally between changing the audible level
-/// and relaxing normalization. A fixed output target would cancel volume edits.
-/// Quiet material can be boosted within both loudness and peak limits.
-///
-/// `output_gain` は正規化ゲイン以外の実効出力倍率。プレイ側では
-/// `master_volume * max(key_volume, bgm_volume)` を渡す。
-pub fn play_normalization_gain_for_analysis_with_output_gain(
-    analysis: LoudnessAnalysis,
-    output_gain: f32,
-) -> f32 {
-    let (output_gain, max_gain) = if output_gain.is_finite() && (0.0..=1.0).contains(&output_gain) {
-        (output_gain, MAX_PLAY_GAIN)
-    } else {
-        // If the output level is unknown, retain full-scale attenuation only.
-        (1.0, 1.0)
-    };
-    let target = (PLAY_FULL_VOLUME_LUFS - 10.0 * output_gain.log10()).min(PLAY_TARGET_LUFS);
-    let short_term = (target + PLAY_SHORT_TERM_HEADROOM_LU)
-        .min(PLAY_TARGET_LUFS + LONG_FORM_SHORT_TERM_HEADROOM_LU);
     normalization_gain_for_analysis(
         analysis,
-        target,
-        short_term,
+        PLAY_TARGET_LUFS,
+        PLAY_TARGET_LUFS + PLAY_SHORT_TERM_HEADROOM_LU,
         ChartPeakLimiter::CEILING_DBFS + PLAY_LIMITER_HEADROOM_DB,
-        output_gain,
-        max_gain,
+        MAX_PLAY_GAIN,
     )
 }
 
 pub fn system_bgm_normalization_gain_for_analysis(analysis: LoudnessAnalysis) -> f32 {
     normalization_gain_for_analysis(
         analysis,
-        PLAY_TARGET_LUFS,
-        PLAY_TARGET_LUFS + LONG_FORM_SHORT_TERM_HEADROOM_LU,
+        SYSTEM_BGM_TARGET_LUFS,
+        SYSTEM_BGM_TARGET_LUFS + LONG_FORM_SHORT_TERM_HEADROOM_LU,
         LONG_FORM_PEAK_CEILING_DBFS,
-        1.0,
         1.0,
     )
 }
@@ -416,11 +360,9 @@ fn normalization_gain_for_analysis(
     integrated_target_lufs: f32,
     short_term_target_lufs: f32,
     peak_ceiling_dbfs: f32,
-    output_gain: f32,
     max_gain: f32,
 ) -> f32 {
-    if output_gain <= f32::MIN_POSITIVE
-        || !analysis.loudness_lufs.is_finite()
+    if !analysis.loudness_lufs.is_finite()
         || !analysis.short_term_lufs.is_finite()
         || !analysis.peak_abs.is_finite()
         || analysis.peak_abs <= 0.0
@@ -430,7 +372,7 @@ fn normalization_gain_for_analysis(
     let change_db = (integrated_target_lufs - analysis.loudness_lufs)
         .min(short_term_target_lufs - analysis.short_term_lufs);
     let peak_ceiling = 10.0f32.powf(peak_ceiling_dbfs / 20.0);
-    let peak_gain = peak_ceiling / (analysis.peak_abs * output_gain);
+    let peak_gain = peak_ceiling / analysis.peak_abs;
     10.0f32.powf(change_db / 20.0).min(peak_gain).min(max_gain)
 }
 
@@ -524,7 +466,7 @@ mod tests {
 
     #[test]
     fn integrated_only_compatibility_gain_uses_minus_six_target() {
-        let at_target = play_normalization_gain_for_loudness(PLAY_TARGET_LUFS);
+        let at_target = play_normalization_gain_for_loudness(-6.0);
         assert!((at_target - 1.0).abs() < 0.001);
 
         let quieter = play_normalization_gain_for_loudness(-12.0);
@@ -533,28 +475,16 @@ mod tests {
         let louder = play_normalization_gain_for_loudness(0.0);
         assert!((louder - 10.0f32.powf(-6.0 / 20.0)).abs() < 0.001);
         assert!(louder < 1.0);
-
-        let play_gain = play_normalization_gain_for_loudness(-6.0);
-        assert!((play_gain - 1.0).abs() < 0.001);
     }
 
     #[test]
-    fn play_peak_guard_accounts_for_downstream_output_gain_and_limiter_budget() {
+    fn play_peak_guard_reserves_only_the_limiter_budget_at_unity() {
         let analysis =
             LoudnessAnalysis { loudness_lufs: -20.0, short_term_lufs: -20.0, peak_abs: 8.0 };
         let peak_ceiling = 10.0f32.powf(4.0 / 20.0);
 
-        let full_scale = play_normalization_gain_for_analysis(analysis);
-        let quarter_scale = play_normalization_gain_for_analysis_with_output_gain(analysis, 0.25);
-
-        assert!((analysis.peak_abs * full_scale - peak_ceiling).abs() < 0.001);
-        assert!((analysis.peak_abs * quarter_scale * 0.25 - peak_ceiling).abs() < 0.001);
-        assert!(quarter_scale > full_scale);
-        assert_eq!(play_normalization_gain_for_analysis_with_output_gain(analysis, 0.0), 1.0);
-        assert_eq!(
-            play_normalization_gain_for_analysis_with_output_gain(analysis, f32::NAN),
-            full_scale
-        );
+        let gain = play_normalization_gain_for_analysis(analysis);
+        assert!((analysis.peak_abs * gain - peak_ceiling).abs() < 0.001);
         let system = system_bgm_normalization_gain_for_analysis(analysis);
         assert!((analysis.peak_abs * system - 10.0f32.powf(-1.0 / 20.0)).abs() < 1e-6);
     }
@@ -562,35 +492,16 @@ mod tests {
     #[test]
     fn play_targets_loudness_even_when_a_brief_peak_exceeds_the_output_ceiling() {
         let analysis =
-            LoudnessAnalysis { loudness_lufs: -10.4, short_term_lufs: -7.4, peak_abs: 2.55 };
-        let gain = play_normalization_gain_for_analysis_with_output_gain(analysis, 0.64);
-        assert!(analysis.peak_abs * gain * 0.64 > 1.0);
-        let level = analysis.loudness_lufs + 20.0 * (gain * 0.64).log10();
-        assert!((level + 15.4382).abs() < 0.001);
+            LoudnessAnalysis { loudness_lufs: -10.4, short_term_lufs: -7.4, peak_abs: 2.0 };
+        let gain = play_normalization_gain_for_analysis(analysis);
+        assert!(analysis.peak_abs * gain > 1.0);
+        let level = analysis.loudness_lufs + 20.0 * gain.log10();
+        assert!((level + 13.5).abs() < 0.001);
         let sustained = LoudnessAnalysis { short_term_lufs: -2.0, ..analysis };
-        let sustained_gain = play_normalization_gain_for_analysis_with_output_gain(sustained, 0.64);
-        let short = sustained.short_term_lufs + 20.0 * (sustained_gain * 0.64).log10();
-        assert!((short + 11.4382).abs() < 0.001);
+        let sustained_gain = play_normalization_gain_for_analysis(sustained);
+        let short = sustained.short_term_lufs + 20.0 * sustained_gain.log10();
+        assert!((short + 9.5).abs() < 0.001);
         assert!(sustained_gain < gain);
-    }
-
-    #[test]
-    fn play_volume_stays_monotone_across_attenuation_and_boost() {
-        for analysis in [
-            LoudnessAnalysis { loudness_lufs: -2.0, short_term_lufs: -1.0, peak_abs: 2.0 },
-            LoudnessAnalysis { loudness_lufs: -7.0, short_term_lufs: -1.0, peak_abs: 3.0 },
-            LoudnessAnalysis { loudness_lufs: -18.0, short_term_lufs: -15.0, peak_abs: 6.0 },
-            LoudnessAnalysis { loudness_lufs: -21.0, short_term_lufs: -16.0, peak_abs: 0.9 },
-        ] {
-            let mut previous = 0.0;
-            for level in 0..=100 {
-                let output = level as f32 / 100.0;
-                let gain = play_normalization_gain_for_analysis_with_output_gain(analysis, output);
-                assert!((0.0..=MAX_PLAY_GAIN).contains(&gain));
-                assert!(output * gain + 1.0e-6 >= previous);
-                previous = output * gain;
-            }
-        }
     }
 
     #[test]
@@ -598,11 +509,8 @@ mod tests {
         let quiet =
             LoudnessAnalysis { loudness_lufs: -31.0, short_term_lufs: -28.0, peak_abs: 0.2 };
         let gain_db = |a| 20.0 * play_normalization_gain_for_analysis(a).log10();
-        assert!((gain_db(quiet) - 9.0).abs() < 1e-5);
+        assert!((gain_db(quiet) - 7.0).abs() < 1e-5);
         assert_eq!(system_bgm_normalization_gain_for_analysis(quiet), 1.0);
-        for output in [0.0, -1.0, 1.1, f32::NAN] {
-            assert_eq!(play_normalization_gain_for_analysis_with_output_gain(quiet, output), 1.0);
-        }
         let integrated = LoudnessAnalysis { loudness_lufs: -17.5, short_term_lufs: -15.0, ..quiet };
         assert!((gain_db(integrated) - 4.0).abs() < 1e-5);
         let sustained = LoudnessAnalysis { short_term_lufs: -11.5, ..integrated };
@@ -652,7 +560,7 @@ mod tests {
 
     #[test]
     fn preview_normalization_keeps_minus_six_target() {
-        assert_eq!(PREVIEW_TARGET_LUFS, PLAY_TARGET_LUFS);
+        assert_eq!(PREVIEW_TARGET_LUFS, -6.0);
 
         let sample = DecodedSample { channels: 2, sample_rate: 48_000, frames: vec![0.5; 200] };
         let analysis = analyze_preview_loudness(&sample).unwrap();
@@ -748,12 +656,6 @@ mod tests {
                     .abs()
                         < 0.005
                 );
-                assert!(
-                    (play_normalization_gain_for_analysis_with_output_gain(analysis, 0.64)
-                        - play_normalization_gain_for_analysis_with_output_gain(clean, 0.64))
-                    .abs()
-                        < 0.005
-                );
                 let mut engine = crate::engine::AudioEngine::new(1_000);
                 engine.samples = bank;
                 engine.schedule_all([crate::queue::ScheduledSound::one_shot(
@@ -827,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_short_term_guard_is_stricter_than_long_form_audio() {
+    fn preview_short_term_guard_is_stricter_than_system_bgm() {
         let sample_rate = 1_000;
         let mut frames = stereo_frames(0.5, 3 * sample_rate as usize);
         frames.extend(stereo_frames(0.2, 30 * sample_rate as usize));
@@ -835,12 +737,10 @@ mod tests {
 
         let preview = analyze_preview_loudness(&sample).unwrap();
         let long_form = analyze_decoded_loudness(&sample).unwrap();
-        let play_gain = play_normalization_gain_for_analysis_with_output_gain(long_form, 0.1);
 
         assert!(preview.loudness_lufs < PREVIEW_TARGET_LUFS);
         assert!(preview.short_term_lufs > PREVIEW_TARGET_LUFS);
         assert!(preview.normalization_gain < 1.0);
-        assert!((long_form.short_term_lufs + 20.0 * play_gain.log10() + 3.0).abs() < 0.001);
         assert_eq!(system_bgm_normalization_gain_for_analysis(long_form), 1.0);
     }
 

@@ -529,7 +529,7 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
         let accepted = gameplay.edit(move |session| {
             let key_mode = session.play_config_key_mode;
             session.audio_mix = crate::config::play::audio_mix_from_profile(&profile)
-                .with_chart_normalization(session.audio_mix.chart_normalization);
+                .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
             let offsets =
                 crate::config::play::play_offsets_from_profile_for_mode(&profile, key_mode);
             let offsets_changed = offsets.input_offset_us != session.offsets.input_offset_us

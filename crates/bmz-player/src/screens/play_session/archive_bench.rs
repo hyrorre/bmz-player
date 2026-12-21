@@ -77,7 +77,7 @@ fn archive_bench() {
             let options =
                 PlaySessionOptions { read_archive_assets: true, ..PlaySessionOptions::default() };
             let started = Instant::now();
-            let preloaded = preload_play_session_for_chart(&db, chart_id, options, 1.0).unwrap();
+            let preloaded = preload_play_session_for_chart(&db, chart_id, options).unwrap();
             let preload_ms = started.elapsed().as_millis();
             let failed_sounds = preloaded
                 .sample_report
@@ -149,7 +149,6 @@ fn native_load_latency_bench() {
                     read_archive_assets: true,
                     ..Default::default()
                 },
-                1.0,
             )
             .unwrap();
             println!(
