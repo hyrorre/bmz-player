@@ -85,3 +85,46 @@
 - beatoraja の `.brd` からは `scoringSettings` の `gaugeAutoShift` と `bottomShiftableGauge` を取り込む。同じ `scoringSettings` にある判定窓倍率と LN 猶予の取り込みは今回の対象外。
 - 7→9 の設定（`3520a80`）は記録しない。BMZ の 7K 規則は入力を 7K 形式で保存し、再生時の設定へ投影する。IR 対戦の相手のゲージは変更していない。
 - 検証は Windows で `cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked --no-fail-fast` を実行し、3,730 件成功、失敗 0 件、128 件 ignore だった。単曲・コース・動画出力の再生と `.brd` の取り込みの新しいテスト 4 件は、再生側の変更前に失敗することを確認した。保存側は、開始ゲージと結果ゲージが異なるプレイの保存テストを追加・更新した。workspace 全体のテスト、実際のプレイで記録したリプレイの再生確認は未実施。
+
+## 2026-12-22 追記　0.9.0 公開後の見直しと main 追従
+
+[PR #202](https://github.com/hyrorre/bmz-player/pull/202) の `1e77508a0` に main の `846633112` をマージした。
+12月5日の比較範囲はそのまま残し、今回の変更点は beatoraja の [`16d41cb6`](https://github.com/exch-bms2/beatoraja/commit/16d41cb6dd9df1c7d09f38d1858b17184e5115d2) と照合した。
+
+- **Lua 入力**　12月6日に保留したキーコードを 0.9.0 の libGDX 1.14.2 に合わせた。
+  131 は新表では F1、旧表では Escape なので、両方を同時に有効にすると別の操作が発火する。
+  プロフィールごとに `skin.legacy_lua_keycodes` を選べるようにし、未設定時は新表を使う。
+  [上流のキー名解決](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/skin/lua/MainStatePropertyLuaApiExporter.java#L557-L593) に従い、押下中と押下開始に同じ表を適用する。
+  フォルダー移動や F1 でゲーム側の押下集合から外れたキーも、物理的に離すまで追跡する。
+  `input_pressed` は 24K / 48K のホイールにも対応した。
+  また、入力 API と Result 用 Lua API が同じ内部番号を使っていたため、呼び出し先を分けた。
+  [新旧の対応表](../../docs/skin.md#lua-のキーボード入力)
+- **CONSTANT**　[上流の LN 描画](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/play/LaneRenderer.java#L862-L890) に合わせ、
+  境界で切った位置には終端画像を置かず、その分まで胴体を描く。実際の終端が範囲に入れば通常の表示条件に戻る。
+  標準描画とスキン描画で LN / CN / HCN / HLN、保持中、STOP、`offsetcenter` の組み合わせを確認した。
+  [表示境界の仕様](../../docs/hs.md#計算式)
+- **リプレイ**　形式 v9 に main の判定仕様 revision 8 と READY 中の保持入力を反映した。
+  v8 以前の自動移行は再生時の設定を使う。既存の単曲・コースに同じ `.brd` を再指定した場合、
+  新しい変換処理で一度だけ読み直す。BMZ で保存したスロットの保護を維持する。
+  [記録内容と旧形式の扱い](../../docs/score-persistence.md#ゲージと自動移行)
+- **単曲リザルト**　[イベント 345](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/skin/property/EventFactory.java#L1048-L1052) と
+  [送り方向](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/result/MusicResult.java#L170-L176) を確認した。
+  `scoring_rule` を F7 / KEY4 と同じ表示切替に接続した。2P 配置を表す数値 ref 345、主ルールの保存と IR 送信は維持した。
+  [指定方法と受付条件](../../docs/skin.md#result-の採点ルール切替)
+- **G-BATTLE**　鍵盤・スクラッチ別 ref がゴーストの時差を 0 ms としていたため、ゴーストのレーンでは時差を欠損にした。
+  実打鍵の 0 ms、閾値で隠した PGREAT の実測値、判定タイマーは維持した。
+  [判定値の仕様](../../docs/skin.md#beatoraja-の鍵盤スクラッチ別判定)
+
+### Windows での検証
+
+- `61f6dec55` までの変更で `cargo fmt --check`、`cargo check --workspace --locked`、
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo build -p bmz-player --locked` が成功した。
+- 固定された3つのスキンを初期化し、`BMZ_REQUIRE_MZ_SELECT=1` で `cargo test --workspace --locked --no-fail-fast` を実行した。
+  初回のテストで判明したゴーストの時差の扱いを修正後、7,759件成功、失敗0件、通常実行では231件を除外した。
+  Windows の一時ディレクトリは worktree 内の短いパスを使った。
+- 除外対象のうち12件を別途実行した。Winit のテスト8件で入力、クリック、比較表示、単曲・コースの手動保存、
+  リトライ、外部リプレイの読み込みを確認した。オフスクリーン GPU で不可視ノーツの枠1件と clip 2件が成功した。
+  clip の実行環境は RTX 5090 / DX12。
+- 残り1件は [動画出力の比較](../../crates/bmz-player/src/video_export/tests.rs)。
+  FFmpeg でスロットとリザルトから各237フレームを出力し、復号後の映像・音声のハッシュ、EX スコアと判定内訳が一致した。
+- 実機の手動プレイとコントローラー入力、実際の ISO 配列、beatoraja との同一条件の画面比較、macOS / Linux のローカル実行は未確認。
