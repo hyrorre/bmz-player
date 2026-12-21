@@ -1796,3 +1796,109 @@ fn g22_a_sweep_keeps_the_time_order_and_the_order_of_each_kind_of_note() {
     }
     assert!(tried > 100 && checked > 100, "{tried} {checked}");
 }
+
+/// The inputs AUTO makes over the whole chart of `text` read for LR2 with `#RANDOM` of `seed`.
+fn auto_inputs_of(text: &str, seed: u32) -> usize {
+    let path = std::path::Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(seed);
+    let mut chart = bmz_chart::import::import_chart_bytes_with_assets(
+        path,
+        text.as_bytes(),
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    bmz_chart::import::openlr2::apply_from_bytes(&mut chart, path, text.as_bytes(), &source, None)
+        .unwrap();
+    crate::autoplay::AutoplayController::default()
+        .poll_edges_until(&chart, TimeUs(i64::MAX / 2))
+        .len()
+}
+
+/// H1: a dropped `#CONDITIONAL` block that spans `#IF` branches (review of #335): in the key mode
+/// scan `#IF` and `#ENDIF` keep their pairing, so the lanes of the four notes stay enabled and AUTO
+/// makes the inputs of the static chart for both choices of `#RANDOM`.
+#[test]
+fn h1_auto_on_a_dropped_block_spanning_if_branches_matches_the_static_chart() {
+    let text = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+        #WHEN SCORE>=0\n#00111:01\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00112:01\n\
+        #ENDIF\n#ENDRANDOM\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#00318:01\n#00421:01\n";
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n#00421:01\n";
+    for variant in [text.to_string(), text.replace('\n', "\r\n"), format!("\u{feff}{text}")] {
+        for seed in [0, 1] {
+            assert_eq!(auto_inputs_of(fixed, seed), 4);
+            assert_eq!(auto_inputs_of(&variant, seed), 4, "seed {seed} {variant:?}");
+        }
+    }
+}
+
+/// The chart of `bytes` read for LR2 with `#RANDOM` of `seed`, as the play loader reads it.
+fn lr2_reread_of(bytes: &[u8], seed: u32) -> PlayableChart {
+    let path = std::path::Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(seed);
+    let mut chart = bmz_chart::import::import_chart_bytes_with_assets(
+        path,
+        bytes,
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    bmz_chart::import::openlr2::apply_from_bytes(&mut chart, path, bytes, &source, None).unwrap();
+    chart
+}
+
+/// H2: a dropped `#CONDITIONAL` on the first line of a chart with a UTF-8 BOM and a CP932
+/// full-width indent (review of #335): the branch stays out of the re-read, so AUTO plays the two
+/// notes of the import (and the static chart) with no POOR and no BP, and the rank and total of the
+/// branch do not leak into the judge.
+#[test]
+fn h2_auto_on_a_bom_hidden_dropped_program_with_a_full_width_indent_matches_the_static_chart() {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF, 0x81, 0x40];
+    bytes.extend_from_slice(
+        b"#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00121:01\n#RANK 0\n#TOTAL 999\n#DEFAULT\n\
+          #00212:01\n#ENDCONDITIONAL\n#BPM 120\n#WAV01 a.wav\n#00318:01\n",
+    );
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00212:01\n#00318:01\n";
+    for seed in [0, 1] {
+        let fixed_chart = lr2_reread_of(fixed.as_bytes(), seed);
+        let chart = lr2_reread_of(&bytes, seed);
+        assert_eq!(chart.total_notes, 2, "seed {seed}");
+        assert_eq!(chart.metadata.lr2_rank, fixed_chart.metadata.lr2_rank, "seed {seed}");
+        assert_eq!(chart.metadata.total, fixed_chart.metadata.total, "seed {seed}");
+        let inputs = |chart: &PlayableChart| {
+            crate::autoplay::AutoplayController::default()
+                .poll_edges_until(chart, TimeUs(i64::MAX / 2))
+                .len()
+        };
+        assert_eq!(inputs(&chart), inputs(&fixed_chart), "seed {seed}");
+        let total = chart.total_notes;
+        let updates: Vec<i64> = (0..6_000_000).step_by(16_667).chain([6_000_000]).collect();
+        let (_, session) = frames(auto_session(chart, total), &updates);
+        assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "seed {seed}");
+        assert_eq!(session.score.bp(), 0, "seed {seed}");
+    }
+}
+
+/// H3: the owner's chart of the second review of #335: `#SWITCH` / `#CASE` / `#ENDSW` around the 2P
+/// note of the dropped `#WHEN` of the `#IF 1` block. The resolver skips those lines without moving
+/// its `#IF` state, so the note stays out of the re-read: AUTO makes the three inputs of the static
+/// chart for both choices of `#RANDOM`, and the key mode is 7K.
+#[test]
+fn h3_auto_on_a_dropped_branch_wrapped_in_a_switch_matches_the_static_chart() {
+    let text = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+        #WHEN SCORE>=0\n#SWITCH 1\n#CASE 1\n#00121:01\n#ENDSW\n#DEFAULT\n#00212:01\n\
+        #ENDCONDITIONAL\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n\
+        #00212:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM\n#00318:01\n";
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n";
+    for variant in [text.to_string(), text.replace('\n', "\r\n"), format!("\u{feff}{text}")] {
+        for seed in [0, 1] {
+            assert_eq!(auto_inputs_of(fixed, seed), 3);
+            assert_eq!(auto_inputs_of(&variant, seed), 3, "seed {seed} {variant:?}");
+            let chart = lr2_reread_of(variant.as_bytes(), seed);
+            assert_eq!(chart.metadata.key_mode, KeyMode::K7, "seed {seed} {variant:?}");
+            assert_eq!(chart.total_notes, 3, "seed {seed} {variant:?}");
+        }
+    }
+}

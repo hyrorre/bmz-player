@@ -8,6 +8,8 @@ use crate::import::{
 };
 use crate::model::PlayableChart;
 
+mod dropped;
+
 fn read_as(text: &str, name: &str) -> PlayableChart {
     let path = Path::new(name);
     let source = BmsRandomSource::Lr2Seed(1);

@@ -92,7 +92,7 @@ use timing::*;
 pub(crate) const MAX_SUPPORTED_MEASURE: u32 = 100_000;
 
 /// The text OpenLR2 reads: the BMS source with the encoding and `#RANDOM` resolved, as the file
-/// stands for LR2. The BMZ extension note lines are still in it (see [`openlr2_resolved_text`]).
+/// stands for LR2. The BMZ extension note lines are still in it (see `blank_extension_lines`).
 pub(crate) fn openlr2_resolved_source(
     path: &Path,
     bytes: &[u8],
@@ -116,6 +116,7 @@ pub(crate) fn openlr2_resolved_source(
     .0)
 }
 
+#[cfg(test)]
 pub(crate) fn openlr2_resolved_text(
     path: &Path,
     bytes: &[u8],
@@ -229,13 +230,29 @@ pub(super) fn import_bms_bytes_to_intermediate(
     {
         // The first line was visible to BMZ but not to OpenLR2. It may even
         // select a different branch. Resolve the same bytes as the play loader.
-        chart.metadata.lr2_rank =
-            openlr2_resolved_text(source_path, source.0, source.1, random_source)?
-                .lines()
-                .filter_map(super::openlr2::rank_header)
-                .next_back();
+        let mut resolved = openlr2_resolved_source(source_path, source.0, source.1, random_source)?;
+        if chart.metadata.conditional.is_none()
+            && let Some(narrowed) =
+                super::openlr2::dropped_conditional_text(source.0, &text, &resolved)
+        {
+            // A dropped #CONDITIONAL program is read as its common part and DEFAULT branches.
+            resolved = narrowed;
+        }
+        chart.metadata.lr2_rank = blank_extension_lines(&resolved)
+            .lines()
+            .filter_map(super::openlr2::rank_header)
+            .next_back();
     }
     Ok(chart)
+}
+
+/// Whether the LR2 `#RANDOM` resolver moves its `#IF` state at `line`, so the lines after it can
+/// belong to another branch than the lines before it. The LR2 resolver drops every control line
+/// (as an empty line), but only `#RANDOM`, `#IF` and `#ENDIF` move the state; `#SWITCH` and the
+/// rest, `#SETRANDOM`, `#ELSE` / `#ELSEIF`, `#ENDRANDOM`, the `#END IF` typos and `#ELSEWHEN` and
+/// the other `#CONDITIONAL` directives leave it as it is.
+pub(super) fn lr2_resolver_moves_branch_state(line: &str) -> bool {
+    lr2_resolver::moves_branch_state(line)
 }
 
 pub fn import_pms_to_intermediate(

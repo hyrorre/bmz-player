@@ -1,7 +1,7 @@
 //! OpenLR2's BMS clock, long notes and note count, selected only by LR2.
 //! The object pipeline itself is in `openlr2_objects`; this module applies its
 //! times to the BMZ chart and reads the LR2 header values.
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use bmz_core::{
     lane::KeyMode,
@@ -16,7 +16,7 @@ use super::{
     intermediate::IntermediateChart,
     openlr2_objects::{self, Loaded, NoteIds, SequentialIds, SourcePos},
 };
-use crate::conditional::{BgmKey, LineOwner, OpenLr2Source};
+use crate::conditional::{BgmKey, DroppedProgramLines, LineOwner, OpenLr2Source};
 use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 
 /// Re-evaluate the same source branches, without changing the import identity,
@@ -25,7 +25,8 @@ use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 /// A dynamic `#CONDITIONAL` is read by the same steps: the program gets what it needs to read the
 /// text of the branches it chooses (see [`apply_conditional`]), and the chart it holds is the
 /// DEFAULT branch read that way. A program whose structure the text does not show (a UTF-8 BOM
-/// that hides a directive line) keeps BMZ's clock.
+/// that hides a directive line) keeps BMZ's clock. A program the import dropped as invalid is read
+/// as the import reads it: only the common part and the DEFAULT branches.
 pub fn apply_from_bytes(
     chart: &mut PlayableChart,
     path: &Path,
@@ -56,11 +57,25 @@ pub fn apply_from_bytes(
     }
     // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
     // with a NUL or BOM byte instead of '#', so nothing is loaded.
-    let resolved = if wide_text_bom(bytes) {
+    let mut resolved = if wide_text_bom(bytes) {
         String::new()
     } else {
         bms_rs_adapter::openlr2_resolved_source(path, bytes, encoding, random_source)?
     };
+    // A chart with a directive line anywhere in the file (not only in the selected branches) gets
+    // its key mode scan narrowed like the text; the scan reads the unselected `#IF 1` branches too.
+    // The file is decoded once, as the import decodes it, for the hidden first line and the scan.
+    let decoded = (chart.metadata.conditional.is_none() && !wide_text_bom(bytes))
+        .then(|| decoded_source(path, bytes, encoding));
+    let scan_source = decoded
+        .as_deref()
+        .filter(|text| text.split('\n').any(DroppedProgramLines::is_directive))
+        .map(|_| resolved.clone());
+    if let Some(decoded) = &decoded
+        && let Some(flags) = dropped_conditional_lines(bytes, decoded, &resolved)
+    {
+        resolved = kept_text(&resolved, &flags);
+    }
     // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
     // channel layout is rebuilt with LR2's lane construction.
     let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
@@ -74,9 +89,156 @@ pub fn apply_from_bytes(
     let text = bms_rs_adapter::blank_extension_lines(&resolved);
     apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
     if rebuild_lanes {
-        chart.metadata.key_mode = lr2_scan_key_mode(bytes);
+        chart.metadata.key_mode = match (&scan_source, &decoded) {
+            (Some(source), Some(text)) => {
+                lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text))
+            }
+            _ => lr2_scan_key_mode(bytes),
+        };
     }
     Ok(())
+}
+
+/// The text of a chart whose `#CONDITIONAL` program the import dropped: the lines the import keeps
+/// (the common part and the outermost DEFAULT branches), joined by `\n`. `None` when the text has
+/// no directive line, so a static chart is read byte for byte. `decoded` is the text of the file as
+/// the import decodes it.
+pub(super) fn dropped_conditional_text(
+    bytes: &[u8],
+    decoded: &str,
+    resolved: &str,
+) -> Option<String> {
+    dropped_conditional_lines(bytes, decoded, resolved).map(|kept| kept_text(resolved, &kept))
+}
+
+/// Whether each line of `resolved` stays in the text of a chart whose program the import dropped.
+/// `None` when the text has no directive line, so a static chart is read byte for byte.
+fn dropped_conditional_lines(bytes: &[u8], decoded: &str, resolved: &str) -> Option<Vec<bool>> {
+    // A UTF-8 BOM hides the first line of `resolved`; its directive still moves the state. The line
+    // is read in the text `decoded` as the import reads it, so a directive indented by a CP932
+    // full-width space is recognised.
+    let hidden =
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]).then(|| decoded.split('\n').next().unwrap_or(""));
+    let directive = |line: &str| DroppedProgramLines::is_directive(line);
+    if !hidden.is_some_and(directive) && !resolved.lines().any(directive) {
+        return None;
+    }
+    let mut lines = DroppedProgramLines::default();
+    if let Some(hidden) = hidden {
+        lines.keeps(hidden);
+    }
+    Some(resolved.lines().map(|line| lines.keeps(line)).collect())
+}
+
+/// The lines of `resolved` flagged in `kept`, each ended by `\n`.
+fn kept_text(resolved: &str, kept: &[bool]) -> String {
+    let mut out = String::new();
+    for (line, _) in resolved.lines().zip(kept).filter(|(_, keep)| **keep) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The file as text, decoded as the import decodes the chart (the UTF-8 BOM is not part of the
+/// text), so a directive line indented by a full-width space (CP932 `0x81 0x40`) is the line the
+/// import reads, not `\u{fffd}@#WHEN`. The multi-byte encodings the import detects keep `\n` bytes
+/// out of their characters, so the `\n`-separated lines pair up with those of `bytes`; if they ever
+/// do not, the text is read as lossy UTF-8.
+fn decoded_source<'a>(
+    path: &Path,
+    bytes: &'a [u8],
+    encoding: Option<BmsTextEncoding>,
+) -> Cow<'a, str> {
+    let count = bytes.split(|&b| b == b'\n').count();
+    if let Ok(text) = super::decode::decode_bms_source(path, (bytes, encoding), &mut Vec::new())
+        && text.split('\n').count() == count
+    {
+        return text;
+    }
+    String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
+}
+
+/// The bytes the key mode scan reads when the file has `#CONDITIONAL` directives and the import
+/// dropped the program. `resolved` is the `#RANDOM`-resolved text, which has one line for each
+/// line of `bytes`, empty where the resolver dropped it.
+///
+/// The original lines are walked with the scan's own rules (only `#IF 1` branches are read, and
+/// the scan's pieces of `LR2_FGETS_LIMIT` bytes), and the `#IF` / `#ENDIF` lines the scan acts on
+/// stay as they are, so their pairing is the file's. Of the other lines:
+/// - a line `#RANDOM` selected stays or goes as it does in the text the import and the notes use
+///   (the state moves on every selected line, also on those the scan skips), so the common lines
+///   always agree with the notes;
+/// - a line the scan reads but `#RANDOM` did not select (an unselected `#IF 1*` branch, the part
+///   after an `#ELSE`, a lower case or indented `#if`) is judged by a copy of the state taken
+///   where the run of such lines begins, so these lines never move the state of the selected
+///   ones. The copy is dropped at every boundary of the run, so two runs never share it whatever
+///   lies between them: at a selected line, at a line where the resolver moves its `#IF` state
+///   (`#RANDOM`, `#IF n`, `#ENDIF`; it emits them as empty lines, so the text cannot say them from
+///   blank ones) and where the scan's own `#IF` / `#ENDIF` starts or ends its region. The control
+///   lines the resolver skips without moving that state (`#SWITCH`, `#CASE`, `#SKIP`, `#DEF`,
+///   `#ENDSW`, `#SETRANDOM`, `#ELSE`, `#ENDRANDOM`, ...) are not boundaries.
+///
+/// `decoded` is the text of `bytes` (see [`decoded_source`]), one `\n`-separated line for each line
+/// of `bytes`; the state is fed with its lines, the scan's `#IF` / `#ENDIF` handling stays on the
+/// bytes. A UTF-8 BOM hides the first piece
+/// of the first line from the scan, but a directive on it still moves the state.
+fn dropped_scan_bytes(bytes: &[u8], resolved: &str, decoded: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut real = DroppedProgramLines::default();
+    let mut unselected: Option<DroppedProgramLines> = None;
+    let mut skip = false;
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let mut resolved_lines = resolved.lines();
+    let mut texts = decoded.split('\n');
+    for (index, line) in bytes.split(|&b| b == b'\n').enumerate() {
+        let selected = resolved_lines.next().filter(|l| !l.trim().is_empty());
+        let text = texts.next().unwrap_or("");
+        if index == 0 && bom {
+            real.keeps(text);
+        }
+        // The resolver empties its control lines, so the text cannot tell them from blank lines:
+        // a line that moves its `#IF` state ends the run of unselected lines. The lines it skips
+        // without moving the state (`#SWITCH`, `#CASE`, `#SKIP`, `#DEF`, `#ENDSW`, `#ELSE`, ...)
+        // do not, so a `#WHEN` branch wrapped in them keeps its state.
+        if bms_rs_adapter::lr2_resolver_moves_branch_state(text) {
+            unselected = None;
+        }
+        let selected_keep = selected.map(|text| {
+            unselected = None;
+            real.keeps(text)
+        });
+        let mut unselected_keep = None;
+        for (piece_index, piece) in line.chunks(LR2_FGETS_LIMIT).enumerate() {
+            if index == 0 && bom && piece_index == 0 {
+                // The BOM hides this piece from the scan.
+                continue;
+            }
+            let keep = if piece.starts_with(b"#IF") && !piece.starts_with(b"#IF 1") {
+                skip = true;
+                unselected = None;
+                true
+            } else if piece.starts_with(b"#ENDIF") {
+                skip = false;
+                unselected = None;
+                true
+            } else if skip {
+                // Not read by the scan.
+                false
+            } else if let Some(keep) = selected_keep {
+                keep
+            } else {
+                *unselected_keep.get_or_insert_with(|| {
+                    unselected.get_or_insert_with(|| real.clone()).keeps(text)
+                })
+            };
+            if keep {
+                out.extend_from_slice(piece);
+                out.push(b'\n');
+            }
+        }
+    }
+    out
 }
 
 /// The first read of a dynamic `#CONDITIONAL` chart: gives its program the lines of the text and

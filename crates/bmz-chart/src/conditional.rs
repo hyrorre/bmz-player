@@ -194,6 +194,29 @@ mod tests {
     }
 
     #[test]
+    fn dropped_program_lines_keep_common_and_outer_default() {
+        let kept = |text: &str| {
+            let mut lines = DroppedProgramLines::default();
+            text.lines().filter(|l| lines.keeps(l)).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(
+            kept("#A\n#CONDITIONAL 1\n#WHEN X\n#B\n#DEFAULT\n#C\n#ENDCONDITIONAL\n#D"),
+            "#A|#C|#D"
+        );
+        // A nested block drops its lines and the rest of the outer DEFAULT after it.
+        assert_eq!(
+            kept(
+                "#CONDITIONAL 1\n#DEFAULT\n#A\n#CONDITIONAL 1\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C\n#ENDCONDITIONAL\n#D"
+            ),
+            "#A|#D"
+        );
+        // Outside a block, #DEFAULT / #WHEN only drop themselves; a stray #ENDCONDITIONAL is ignored.
+        assert_eq!(kept("#WHEN X\n#A\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C"), "#A|#B|#C");
+        assert!(DroppedProgramLines::is_directive(" #when x"));
+        assert!(!DroppedProgramLines::is_directive("#DEF 1"));
+    }
+
+    #[test]
     fn malformed_branches_fall_back_with_partial_provenance() {
         for body in [
             "#CONDITIONAL 1\n#WHEN AUTO==1\n#00011:01\n#DEFAULT\n#ENDCONDITIONAL",
@@ -301,6 +324,46 @@ fn directive(line: &str) -> (&str, &str) {
     command.split_once(char::is_whitespace).unwrap_or((command, ""))
 }
 
+/// Which lines an invalid program keeps: the lines outside every block and the lines of the
+/// DEFAULT branch of each outermost block. Directive lines never stay.
+#[derive(Default, Clone)]
+pub(crate) struct DroppedProgramLines {
+    depth: usize,
+    keep_default: bool,
+}
+
+impl DroppedProgramLines {
+    /// Whether `line` is a directive line. Does not change the state.
+    pub(crate) fn is_directive(line: &str) -> bool {
+        let name = directive(line).0;
+        ["CONDITIONAL", "WHEN", "ELSEWHEN", "DEFAULT", "ENDCONDITIONAL"]
+            .iter()
+            .any(|d| name.eq_ignore_ascii_case(d))
+    }
+
+    /// Whether `line` stays. Feed every line in order.
+    pub(crate) fn keeps(&mut self, line: &str) -> bool {
+        let name = directive(line).0;
+        if name.eq_ignore_ascii_case("CONDITIONAL") {
+            self.depth += 1;
+            self.keep_default = false;
+            false
+        } else if name.eq_ignore_ascii_case("WHEN") || name.eq_ignore_ascii_case("ELSEWHEN") {
+            self.keep_default = false;
+            false
+        } else if name.eq_ignore_ascii_case("DEFAULT") {
+            self.keep_default = self.depth == 1;
+            false
+        } else if name.eq_ignore_ascii_case("ENDCONDITIONAL") {
+            self.depth = self.depth.saturating_sub(1);
+            self.keep_default = false;
+            false
+        } else {
+            self.depth == 0 || self.keep_default
+        }
+    }
+}
+
 /// Invalid programs retain common and DEFAULT content, with explicit provenance.
 pub(crate) fn compile(
     text: &str,
@@ -311,29 +374,11 @@ pub(crate) fn compile(
         Ok(chart) => Ok(chart),
         Err(error) => {
             let mut fallback = String::new();
-            let mut depth = 0usize;
-            let mut keep_default = false;
+            let mut lines = DroppedProgramLines::default();
             for line in text.lines() {
-                match directive(line).0.to_ascii_uppercase().as_str() {
-                    "CONDITIONAL" => {
-                        depth += 1;
-                        keep_default = false;
-                    }
-                    "WHEN" | "ELSEWHEN" => {
-                        keep_default = false;
-                    }
-                    "DEFAULT" => {
-                        keep_default = depth == 1;
-                    }
-                    "ENDCONDITIONAL" => {
-                        depth = depth.saturating_sub(1);
-                        keep_default = false;
-                    }
-                    _ if depth == 0 || keep_default => {
-                        fallback.push_str(line);
-                        fallback.push('\n');
-                    }
-                    _ => {}
+                if lines.keeps(line) {
+                    fallback.push_str(line);
+                    fallback.push('\n');
                 }
             }
             let mut chart = parse(&fallback)?;
