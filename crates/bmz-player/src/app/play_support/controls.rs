@@ -157,9 +157,9 @@ pub(in crate::app) fn select_hold_control_released(
     hold_control.is_some_and(|source| !input.source_held(source.device, &source.control))
 }
 
-pub(in crate::app) fn skin_logical_input_snapshot_from_resolved<'a>(
+pub(in crate::app) fn skin_logical_input_snapshot_from_resolved(
     pressed: impl IntoIterator<Item = (ResolvedControl, ResolvedControl)>,
-    keyboard_keys: impl IntoIterator<Item = &'a str>,
+    keyboard: bmz_skin::LuaKeyboardState,
 ) -> SkinLogicalInputSnapshot {
     let mut held = [false; bmz_render::skin::SKIN_BMZ_INPUT_COUNT];
     let mut lua_input = bmz_skin::SkinLuaInput::default();
@@ -176,8 +176,6 @@ pub(in crate::app) fn skin_logical_input_snapshot_from_resolved<'a>(
             _ => {}
         }
     }
-    // スキンの libGDX キー状態はキーボードだけを対象にする。
-    let keyboard = bmz_skin::lua_keyboard_state(keyboard_keys);
     SkinLogicalInputSnapshot { held, keyboard, lua_input, ..Default::default() }
 }
 

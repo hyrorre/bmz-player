@@ -862,6 +862,7 @@ skin-refresh-list = 重新整理面板清單
 skin-load-error = 無法讀取所選面板，因此仍顯示先前的面板。所選面板與選項已儲存。
 skin-load-error-options = 如果是面板選項造成的，在下方變更後會重新讀取。
 skin-retry = 重試載入
+skin-legacy-lua-keycodes = Lua 面板使用 beatoraja 0.8.9 的按鍵代碼
 skin-loaded-options-description = 已載入面板宣告的可設定項目：
 skin-no-settings = 此面板沒有設定項目。
 skin-options = 選項

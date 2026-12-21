@@ -211,7 +211,7 @@ fn lua_assigned_input_indices_follow_the_active_layout_and_scratch_direction() {
                 pipe.play.as_ref().unwrap().resolve_control(device, control),
             )
         }),
-        std::iter::empty(),
+        pipe.runtime.skin_keyboard(),
     );
     assert_eq!(snapshot.lua_input.assigned_inputs, 1 << 10);
     pipe.runtime.suppress_select_navigation_holds();

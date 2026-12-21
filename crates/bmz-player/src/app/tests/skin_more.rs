@@ -1217,7 +1217,7 @@ fn skin_snapshot(pressed: &HashSet<String>, keys: &SceneInputResolver) -> SkinLo
             let resolved = keys.resolve_control(device, control, Default::default());
             (resolved, resolved)
         }),
-        keyboard.iter().map(String::as_str),
+        bmz_skin::lua_keyboard_state(keyboard.iter().map(String::as_str)),
     )
 }
 
@@ -1245,7 +1245,7 @@ fn skin_input_exposes_held_keyboard_keys_for_lua_key_pressed() {
     let keys = default_select_keys();
     let pressed = HashSet::from(["Q".to_string(), "Escape".to_string(), "Button3".to_string()]);
     let keyboard = skin_snapshot(&pressed, &keys).keyboard;
-    for (code, held) in [(45, true), (131, true), (29, false)] {
+    for (code, held) in [(45, true), (111, true), (131, false), (29, false)] {
         assert_eq!(bmz_skin::lua_keyboard_pressed(&keyboard, code), held, "{code}");
     }
     // Controller buttons are not keyboard keys.

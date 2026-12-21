@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::Stroke;
 use bmz_core::input::InputKind;
@@ -7,7 +7,8 @@ use bmz_gameplay::input::backend::{
 };
 use bmz_gameplay::input::bounce::{InputBounceConfig, InputBounceFilter};
 use winit::event::ElementState;
-use winit::keyboard::PhysicalKey;
+use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey};
+use winit::window::Window;
 
 use crate::config::profile_config::InputActionConfig;
 use crate::input::gamepad::GamepadPressedButton;
@@ -89,7 +90,10 @@ impl ControlInputEvent {
 /// app全体で共有する押下集合とkeyboard bounce状態。
 #[derive(Default)]
 pub(super) struct AppInputRuntime {
-    pub(super) skin_keyboard_presses: [u64; 4],
+    // Global shortcuts and keys held through folder navigation can leave the
+    // gameplay input set. Track physical releases independently for Lua.
+    skin_keyboard_holds: HashMap<PhysicalKey, u8>,
+    pub(super) skin_keyboard_presses: bmz_skin::LuaKeyboardState,
     pub(super) skin_mouse_buttons: u8,
     pub(super) skin_mouse_presses: u8,
     /// Last reported position also remains available outside hit-testable skin content.
@@ -110,16 +114,48 @@ pub(super) struct AppInputRuntime {
     discard_gamepad_output_until_resynced: bool,
 }
 
+fn skin_keycode(key: PhysicalKey, window: Option<&Window>) -> Option<u8> {
+    match key {
+        // GLFW maps the extra ISO key to WORLD_2 on Win32 and Wayland,
+        // WORLD_1 on X11 and Cocoa. winit 0.30 leaves Cocoa 0x0a unidentified.
+        PhysicalKey::Code(KeyCode::IntlBackslash) => {
+            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            let world_2 = cfg!(windows)
+                || window.is_some_and(|window| {
+                    window
+                        .display_handle()
+                        .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
+                });
+            Some(if world_2 { 241 } else { 240 })
+        }
+        PhysicalKey::Unidentified(NativeKeyCode::MacOS(0x0a)) => Some(240),
+        _ => {
+            let PhysicalControl::KeyboardKey(name) = physical_key_to_control(key)? else {
+                return None;
+            };
+            bmz_skin::gdx_keycode_for_bmz_key(&name)?.try_into().ok()
+        }
+    }
+}
+
 impl AppInputRuntime {
     /// libGDX marks a key just pressed only on the OS press, never on its auto-repeat.
-    /// The OS flag is used because keys held across Select navigation leave the press set.
-    pub(super) fn record_skin_key_press(&mut self, key: PhysicalKey, repeat: bool) {
+    pub(super) fn record_skin_key_press(
+        &mut self,
+        key: PhysicalKey,
+        repeat: bool,
+        window: Option<&Window>,
+    ) {
         if !repeat
-            && let Some(PhysicalControl::KeyboardKey(name)) = physical_key_to_control(key)
-            && let Some(code) = bmz_skin::gdx_keycode_for_bmz_key(&name)
+            && let Some(code) = skin_keycode(key, window)
+            && self.skin_keyboard_holds.insert(key, code).is_none()
         {
             self.skin_keyboard_presses[code as usize / 64] |= 1 << (code % 64);
         }
+    }
+
+    pub(super) fn release_skin_key(&mut self, key: PhysicalKey) {
+        self.skin_keyboard_holds.remove(&key);
     }
 
     pub(super) fn record_skin_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
@@ -161,12 +197,13 @@ impl AppInputRuntime {
             .any(|(_, control)| matches!(control, PhysicalControl::KeyboardKey(key) if key == name))
     }
 
-    /// 押下中のキーボードのキー名。スキンの libGDX キー状態に使う。
-    pub(super) fn pressed_keyboard_keys(&self) -> impl Iterator<Item = &str> {
-        self.pressed_play_inputs.iter().filter_map(|(_, control)| match control {
-            PhysicalControl::KeyboardKey(key) => Some(key.as_str()),
-            _ => None,
-        })
+    /// Left and right Super share a code. Releasing either must preserve the other.
+    pub(super) fn skin_keyboard(&self) -> bmz_skin::LuaKeyboardState {
+        let mut held = bmz_skin::LuaKeyboardState::default();
+        for &code in self.skin_keyboard_holds.values() {
+            held[code as usize / 64] |= 1 << (code % 64);
+        }
+        held
     }
 
     /// この入力元が押下中か。
@@ -189,6 +226,7 @@ impl AppInputRuntime {
     ) -> Vec<DeviceInputEvent> {
         let mut releases = Vec::new();
         for &key in released_keys {
+            self.release_skin_key(key);
             self.track_control(&ControlInputEvent::keyboard_parts(
                 key,
                 ElementState::Released,
@@ -309,6 +347,7 @@ impl AppInputRuntime {
     #[cfg(windows)]
     pub(super) fn reset_keyboard_holds(&mut self) {
         self.keyboard = Default::default();
+        self.skin_keyboard_holds.clear();
         self.skin_keyboard_presses = [0; 4];
         self.pressed_play_inputs.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
         self.select_navigation_holds.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
@@ -317,6 +356,7 @@ impl AppInputRuntime {
 
     pub(super) fn handle_focus_lost(&mut self) -> Vec<DeviceInputEvent> {
         self.keyboard = Default::default();
+        self.skin_keyboard_holds.clear();
         self.clear_skin_press_edges();
         self.skin_mouse_buttons = 0;
         self.discard_gamepad_output_until_resynced = true;
@@ -354,17 +394,18 @@ fn release_events(pressed_keys: &mut HashSet<PhysicalKey>) -> Vec<DeviceInputEve
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use bmz_core::input::InputKind;
     use bmz_gameplay::input::backend::DeviceTimestamp;
-    use winit::keyboard::KeyCode;
-
-    use super::*;
 
     #[test]
     fn skin_edges_survive_release_until_frame_end_and_clear_on_focus_loss() {
         use winit::event::MouseButton;
         let mut input = AppInputRuntime::default();
-        input.record_skin_key_press(PhysicalKey::Code(KeyCode::ArrowLeft), false);
+        let left = PhysicalKey::Code(KeyCode::ArrowLeft);
+        input.record_skin_key_press(left, false, None);
+        input.release_skin_key(left);
+        assert_eq!(input.skin_keyboard(), [0; 4]);
         for button in
             [MouseButton::Left, MouseButton::Middle, MouseButton::Back, MouseButton::Forward]
         {
@@ -381,8 +422,35 @@ mod tests {
         assert_eq!(input.skin_mouse_buttons, 2);
         assert_eq!(input.skin_keyboard_presses, [0; 4]);
         input.record_skin_mouse(MouseButton::Left, true);
+        input.record_skin_key_press(left, false, None);
         input.handle_focus_lost();
+        assert_eq!(input.skin_keyboard(), [0; 4]);
+        assert_eq!(input.skin_keyboard_presses, [0; 4]);
         assert_eq!((input.skin_mouse_buttons, input.skin_mouse_presses), (0, 0));
+    }
+
+    #[test]
+    fn skin_keys_preserve_the_iso_key_and_shared_super_code() {
+        let mut input = AppInputRuntime::default();
+        let iso = PhysicalKey::Code(KeyCode::IntlBackslash);
+        let expected = if cfg!(windows) { 241 } else { 240 };
+        input.record_skin_key_press(iso, false, None);
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard(), expected));
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, expected));
+        input.release_skin_key(iso);
+        assert_eq!(
+            skin_keycode(PhysicalKey::Unidentified(NativeKeyCode::MacOS(10)), None),
+            Some(240)
+        );
+
+        let left = PhysicalKey::Code(KeyCode::SuperLeft);
+        let right = PhysicalKey::Code(KeyCode::SuperRight);
+        input.record_skin_key_press(left, false, None);
+        input.record_skin_key_press(right, false, None);
+        input.release_skin_key(left);
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard(), 63));
+        input.release_skin_key(right);
+        assert_eq!(input.skin_keyboard(), [0; 4]);
     }
 
     #[test]
@@ -391,18 +459,20 @@ mod tests {
         let enter = bmz_skin::gdx_keycode_for_bmz_key("Enter").unwrap();
         let mut input = AppInputRuntime::default();
         input.track_control(&ControlInputEvent::keyboard_parts(key, ElementState::Pressed, false));
-        input.record_skin_key_press(key, false);
+        input.record_skin_key_press(key, false, None);
         assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, enter));
         input.clear_skin_press_edges();
         // Opening a folder moves the held key out of the play press set.
         input.suppress_select_navigation_holds();
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard(), enter));
         for _ in 0..3 {
-            input.record_skin_key_press(key, true);
+            input.record_skin_key_press(key, true, None);
             assert_eq!(input.skin_keyboard_presses, [0; 4]);
             input.clear_skin_press_edges();
         }
         input.track_control(&ControlInputEvent::keyboard_parts(key, ElementState::Released, false));
-        input.record_skin_key_press(key, false);
+        input.release_skin_key(key);
+        input.record_skin_key_press(key, false, None);
         assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, enter));
     }
 
@@ -540,7 +610,7 @@ mod tests {
         assert_eq!(track(&mut runtime, &down, true), Some(true));
         assert_eq!(track(&mut runtime, &down_repeat, false), Some(false));
         assert_eq!(track(&mut runtime, &escape, false), Some(false));
-        assert_eq!(runtime.pressed_keyboard_keys().count(), 0);
+        assert_eq!(runtime.pressed_sources().count(), 0);
         let down_up = keyboard(KeyCode::ArrowDown, ElementState::Released, false);
         assert_eq!(track(&mut runtime, &down_up, false), Some(false));
         assert_eq!(track(&mut runtime, &down, false), None);

@@ -2249,11 +2249,6 @@ LuaJ（Lua 5.2系）との差:
 - 数値callbackが`nil`を返すと、BMZは値を未取得として描画しません。beatoraja / EDは
   `toint()` / `tofloat()`で0として扱います。timer callbackの`nil`はBMZも開始時刻0です。
 
-`key_pressed`のキーコードはbeatoraja同梱のlibGDX（`lib/gdx.jar`）の`Input.Keys`です（`Escape`は131、
-`F1`〜`F12`は244〜255）。BMZはキーボードの物理キーを同じ番号へ対応付けます。テンキーの演算子とEnterは
-LWJGL版と同じく`Plus` / `-` / `*` / `/` / `.` / `Enter`の番号になります。コントローラーのボタンは対象外です。
-キー割り当てとは無関係に、ウィンドウがフォーカスを持つ間のキーボード入力だけを反映します。
-
 BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、`main_state.e1_pressed()`〜`e4_pressed()`、runtime VMだけの`main_state.float`
 （`float_number`の別名）、`total_play_counts_in_session` / `total_play_notes_in_session` /
 `score_date_sec_time`、名前付きプロパティです。
@@ -2271,6 +2266,35 @@ Javaのオブジェクトを作りません。例外は`java.io.File`で、メ�
 パスは親子を結合したUTF-8表現で4 KiBまでです。`listFiles`の子を含む`File`がRust側に保持する
 パスと管理領域には、Lua VMごとに合計32 MiBの予算があります。上限を超える生成はLuaエラーを返し、
 テーブルとそのメソッドが回収されると予算が戻ります。
+
+#### Lua のキーボード入力
+
+`key_pressed` と `key_just_pressed` は beatoraja 0.9.0 と同じ
+[libGDX 1.14.2 の Input.Keys](https://github.com/libgdx/libgdx/blob/1.14.2/gdx/src/com/badlogic/gdx/Input.java) と
+[LWJGL3 のキー割り当て](https://github.com/libgdx/libgdx/blob/1.14.2/backends/gdx-backend-lwjgl3/src/com/badlogic/gdx/backends/lwjgl3/DefaultLwjgl3Input.java) を使います。
+旧スキンは[スキン設定](settings.md#スキン)で `skin.legacy_lua_keycodes` をオンにしてください。
+
+| 物理キー | 0.9.0（既定） | 0.8.9 互換 |
+| --- | --- | --- |
+| Escape | 111 | 131 |
+| End / Insert | 123 / 124 | 132 / 133 |
+| F1〜F12 | 131〜142 | 244〜255 |
+| F13〜F24 | 183〜194 | 対象外 |
+| Caps Lock / Scroll Lock / Print Screen / Pause / Num Lock | 115 / 116 / 120 / 121 / 143 | 対象外 |
+| テンキーの ÷ / × / − / ＋ / 小数点 | 154〜158 | 76 / 17 / 69 / 81 / 56 |
+| テンキーの Enter / ＝ | 160 / 161 | 66 / 対象外 |
+| 左右の Super | 63 | 対象外 |
+| ISO 配列の追加キー（`IntlBackslash`） | 240 / 241 | 対象外 |
+
+`"Escape"` や `"F1"` など共通のキー名はどちらの設定でも同じ物理キーを指します。
+0.9.0 では `"NUMPAD_ENTER"` または `"Num Enter"` でテンキーだけを参照できます。
+旧設定では通常の `"Enter"` がテンキーも含みます。キーボード入力はウィンドウにフォーカスがある間に限ります。
+選曲のフォルダー移動や F1 によるメニュー操作は物理キーの押下を解除しません。設定画面で消費した押下は除きます。
+ISO 配列の追加キーは GLFW と同じく [Windows](https://github.com/glfw/glfw/blob/3.4/src/win32_init.c#L233) と
+[Wayland](https://github.com/glfw/glfw/blob/3.4/src/wl_init.c#L369) では `WORLD_2`（241）、
+[macOS](https://github.com/glfw/glfw/blob/3.4/src/cocoa_init.m) と
+[X11](https://github.com/glfw/glfw/blob/3.4/src/x11_init.c#L273) では `WORLD_1`（240）です。
+コントローラー等の割り当ては `input_pressed` を使います。
 
 ### メモリ上のスキンファイル
 

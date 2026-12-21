@@ -441,6 +441,7 @@ impl WinitApp {
 
     pub(super) fn prepare_keyboard(&mut self, event: &Stroke, synthetic: bool) -> bool {
         if event.state == ElementState::Released {
+            self.input.release_skin_key(event.physical_key);
             if self.input.keyboard.captured.remove(&event.physical_key) {
                 return true;
             }
@@ -559,6 +560,7 @@ impl WinitApp {
             self.input.record_skin_key_press(
                 event.physical_key,
                 event.repeat && !is_window_shift_repeat(event),
+                self.window.as_deref(),
             );
         }
         if event.physical_key == PhysicalKey::Code(KeyCode::F1)

@@ -394,7 +394,7 @@ impl WinitApp {
             (scene, assigned)
         });
         let mut skin_input =
-            skin_logical_input_snapshot_from_resolved(controls, self.input.pressed_keyboard_keys());
+            skin_logical_input_snapshot_from_resolved(controls, self.input.skin_keyboard());
         let practice_overlay =
             self.play.practice_session.as_ref().is_some_and(|p| p.phase == PracticePhase::Config);
         if self.ui.focused
@@ -408,10 +408,13 @@ impl WinitApp {
                 );
                 assigned.add_held_lua_input(&mut skin_input.lua_input);
             }
+            skin_input.lua_input.legacy_keycodes =
+                self.boot.profile_config.skin.legacy_lua_keycodes;
             skin_input.lua_input.keyboard_presses = self.input.skin_keyboard_presses;
             skin_input.lua_input.mouse_buttons = self.input.skin_mouse_buttons;
             skin_input.lua_input.mouse_presses = self.input.skin_mouse_presses;
         } else {
+            skin_input.keyboard = Default::default();
             skin_input.lua_input = Default::default();
         }
         if let (Some(position), Some(window)) =

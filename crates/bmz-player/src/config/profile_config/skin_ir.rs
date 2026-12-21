@@ -8,6 +8,9 @@ use crate::paths::AppPaths;
 /// スキン設定。スキンはプロファイルごとに切り替えられる。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SkinConfig {
+    /// Read Lua key codes using beatoraja 0.8.9 instead of 0.9.0.
+    #[serde(default)]
+    pub legacy_lua_keycodes: bool,
     /// Explicit per-entry grants. Legacy path strings alone grant no access.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub external_access: BTreeMap<String, SkinAccessGrant>,
@@ -411,6 +414,7 @@ impl SkinConfig {
 
     pub(super) fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            legacy_lua_keycodes,
             external_access,
             select,
             decide,
@@ -483,7 +487,8 @@ impl SkinConfig {
             course_result_files,
             history,
         } = self;
-        *external_access == other.external_access
+        *legacy_lua_keycodes == other.legacy_lua_keycodes
+            && *external_access == other.external_access
             && *select == other.select
             && *decide == other.decide
             && *play5 == other.play5
