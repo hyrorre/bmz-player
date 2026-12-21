@@ -352,9 +352,13 @@ impl DetailOptionDef {
         text: &Localizer,
     ) -> DetailOptionRow {
         let DetailContext { mode, gas, practice, course } = context;
-        let editable = !self.mode_scoped || mode.is_some();
-        let reason_key = if !editable {
+        let mode_resolved = !self.mode_scoped || mode.is_some();
+        let availability = self.setting.availability(p);
+        let editable = mode_resolved && availability.is_available();
+        let reason_key = if !mode_resolved {
             Some("detail-options-no-mode")
+        } else if let Some(key) = availability.reason_key() {
+            Some(key)
         } else if self.setting == SettingsEntryId::BottomShiftableGauge && course {
             Some("detail-options-gas-course")
         } else if self.setting == SettingsEntryId::BottomShiftableGauge
@@ -372,7 +376,7 @@ impl DetailOptionDef {
         } else {
             None
         };
-        let value = if !editable {
+        let value = if !mode_resolved {
             -1
         } else if self.setting == SettingsEntryId::GaugeAutoShift {
             match gas {
@@ -385,7 +389,7 @@ impl DetailOptionDef {
         } else {
             self.value(p)
         };
-        let value_label = if !editable {
+        let value_label = if !mode_resolved {
             text.text("detail-options-unavailable")
         } else if (0..self.choices).contains(&value) {
             self.choice_label(value as usize, text)
@@ -396,7 +400,7 @@ impl DetailOptionDef {
             format_settings_value(p, self.setting)
         };
         let auxiliary = match self.setting {
-            _ if self.id == LANE_COVER_ID && editable => format!(
+            _ if self.id == LANE_COVER_ID && mode_resolved => format!(
                 "{}: SUDDEN+ {} / HIDDEN+ {} / LIFT {} (/ 1000)",
                 text.text("detail-options-saved-amount"),
                 p.lane.sudden,
@@ -406,7 +410,7 @@ impl DetailOptionDef {
             SettingsEntryId::SuddenEnabled
             | SettingsEntryId::HiddenEnabled
             | SettingsEntryId::LiftEnabled
-                if editable =>
+                if mode_resolved =>
             {
                 let amount = match self.setting {
                     SettingsEntryId::SuddenEnabled => p.lane.sudden,
@@ -427,7 +431,8 @@ impl DetailOptionDef {
             ),
             _ => String::new(),
         };
-        let reason = if editable && self.kind == DetailValueKind::Enum && value >= self.choices {
+        let reason = if mode_resolved && self.kind == DetailValueKind::Enum && value >= self.choices
+        {
             text.text("detail-options-external-value")
         } else {
             reason_key.map(|key| text.text(key)).unwrap_or_default()
@@ -479,6 +484,7 @@ impl DetailOptionDef {
 mod tests {
     use super::*;
     use crate::i18n::AppLocale;
+    use bmz_gameplay::rule::RuleMode;
 
     fn def(id: i64) -> DetailOptionDef {
         DetailOptionDef::by_id(id).unwrap()
@@ -512,6 +518,37 @@ mod tests {
             }
             assert_eq!(item.value(&p), before);
         }
+    }
+
+    #[test]
+    fn lr2_locks_judge_algorithm_row_but_shows_stored_value() {
+        let text = Localizer::new(AppLocale::En);
+        let context = DetailContext {
+            mode: Some(KeyMode::K7),
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        let mut p = profile();
+        p.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+        p.play.rule_mode = RuleMode::Lr2;
+        let item = def(703);
+        let row = item.row(&p, context, &text);
+        assert!(!row.editable);
+        assert!(!row.effective);
+        assert_eq!(row.value, 1);
+        assert_eq!(row.value_index, 1);
+        assert_eq!(row.value_label, "DURATION");
+        assert!(!row.reason.is_empty());
+        assert!(!item.adjust(&mut p, Some(KeyMode::K7), 1));
+        assert!(!item.select_choice(&mut p, Some(KeyMode::K7), 2));
+        assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+
+        p.play.rule_mode = RuleMode::Lr2Oraja;
+        let row = item.row(&p, context, &text);
+        assert!(row.editable && row.effective);
+        assert!(item.select_choice(&mut p, Some(KeyMode::K7), 2));
+        assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
     }
 
     #[test]

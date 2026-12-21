@@ -24,6 +24,26 @@ use crate::i18n::AppLocale;
 use crate::ln_policy::LnPolicySetting;
 use crate::select_options::SessionMode;
 
+/// 現在のprofileでその設定が使われるか。使われない間は値を保持したまま変更を受け付けない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsAvailability {
+    Available,
+    Unavailable { reason_key: &'static str },
+}
+
+impl SettingsAvailability {
+    pub const fn is_available(self) -> bool {
+        matches!(self, Self::Available)
+    }
+
+    pub const fn reason_key(self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::Unavailable { reason_key } => Some(reason_key),
+        }
+    }
+}
+
 impl SettingsEntryId {
     pub const VOLUME_ENTRIES: &'static [Self] = &[
         Self::NormalizeChartVolume,
@@ -147,6 +167,18 @@ impl SettingsEntryId {
             | Self::NoteDisplayDurationMs
             | Self::HispeedAutoAdjust => preset.supports_floating(),
             _ => true,
+        }
+    }
+
+    /// 現在のprofileでその設定が使われるか。
+    pub fn availability(self, profile: &ProfileConfig) -> SettingsAvailability {
+        match self {
+            Self::JudgeAlgorithm if profile.play.rule_mode == RuleMode::Lr2 => {
+                SettingsAvailability::Unavailable {
+                    reason_key: "settings-entry-unavailable-judge-algorithm-lr2",
+                }
+            }
+            _ => SettingsAvailability::Available,
         }
     }
 
@@ -583,6 +615,105 @@ mod tests {
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::JudgeAlgorithm, 1));
         assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Combo);
         assert_eq!(format_settings_value(&profile, SettingsEntryId::JudgeAlgorithm), "COMBO");
+    }
+
+    #[test]
+    fn judge_algorithm_is_unavailable_only_for_lr2_primary_rule() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+            profile.play.rule_mode = rule;
+            assert_eq!(
+                SettingsEntryId::JudgeAlgorithm.availability(&profile),
+                SettingsAvailability::Available,
+                "{rule:?}"
+            );
+        }
+        profile.play.rule_mode = RuleMode::Lr2;
+        assert_eq!(
+            SettingsEntryId::JudgeAlgorithm.availability(&profile),
+            SettingsAvailability::Unavailable {
+                reason_key: "settings-entry-unavailable-judge-algorithm-lr2"
+            }
+        );
+        for id in SettingsEntryId::ALL.iter().copied() {
+            if id != SettingsEntryId::JudgeAlgorithm {
+                assert_eq!(id.availability(&profile), SettingsAvailability::Available, "{id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lr2_blocks_judge_algorithm_adjust_and_keeps_stored_value() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+        profile.play.rule_mode = RuleMode::Lr2;
+        for delta in [1, -1] {
+            assert!(!adjust_settings_value(&mut profile, SettingsEntryId::JudgeAlgorithm, delta));
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+        }
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::JudgeAlgorithm), "DURATION");
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::JudgeAlgorithm, 1));
+        assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+    }
+
+    #[test]
+    fn lr2_blocks_judge_algorithm_adjust_in_both_directions_for_every_value() {
+        for value in JudgeAlgorithmConfig::ORDER.iter().copied() {
+            let mut profile = ProfileConfig::new_default("default", "Default", 0);
+            profile.judge.judge_algorithm = value;
+            profile.play.rule_mode = RuleMode::Lr2;
+            for delta in [1, -1] {
+                assert!(
+                    !adjust_settings_value(&mut profile, SettingsEntryId::JudgeAlgorithm, delta),
+                    "{value:?} {delta}"
+                );
+                assert_eq!(profile.judge.judge_algorithm, value, "{value:?} {delta}");
+            }
+        }
+    }
+
+    #[test]
+    fn judge_algorithm_adjusts_for_every_non_lr2_rule() {
+        for rule in RuleMode::ALL {
+            let mut profile = ProfileConfig::new_default("default", "Default", 0);
+            profile.play.rule_mode = rule;
+            profile.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;
+            assert!(
+                SettingsEntryId::JudgeAlgorithm.availability(&profile).is_available(),
+                "{rule:?}"
+            );
+            assert!(
+                adjust_settings_value(&mut profile, SettingsEntryId::JudgeAlgorithm, 1),
+                "{rule:?}"
+            );
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn judge_algorithm_round_trip_through_lr2_restores_stored_value() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+        profile.play.rule_mode = RuleMode::Lr2;
+        assert!(!SettingsEntryId::JudgeAlgorithm.availability(&profile).is_available());
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        assert!(SettingsEntryId::JudgeAlgorithm.availability(&profile).is_available());
+        assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::JudgeAlgorithm), "LOWEST");
+    }
+
+    #[test]
+    fn cycling_rule_mode_through_lr2_keeps_judge_algorithm() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+        let mut seen_lr2 = false;
+        for _ in 0..4 {
+            assert!(adjust_settings_value(&mut profile, SettingsEntryId::RuleMode, 1));
+            seen_lr2 |= profile.play.rule_mode == RuleMode::Lr2;
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+        }
+        assert!(seen_lr2);
     }
 
     #[test]

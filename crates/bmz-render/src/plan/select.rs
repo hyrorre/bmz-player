@@ -92,7 +92,7 @@ pub(super) fn plan_select(
         let selected = snapshot_row
             .map_or(row == 0, |_| row as i32 + whole_scroll == center_row_position as i32);
         let is_folder = snapshot_row.map(|r| r.is_folder).unwrap_or(false);
-        let in_library = snapshot_row.map(|r| r.in_library).unwrap_or(true);
+        let dimmed = snapshot_row.map(SelectRowSnapshot::dimmed).unwrap_or(false);
         let row_y = 0.2 + (row as f32 + whole_scroll as f32 + direction as f32 * fraction) * 0.09;
         let (left_bg, right_bg) = if is_folder {
             if selected {
@@ -100,7 +100,7 @@ pub(super) fn plan_select(
             } else {
                 (Color::rgb(0.09, 0.075, 0.03), Color::rgb(0.07, 0.058, 0.023))
             }
-        } else if !in_library {
+        } else if dimmed {
             if selected {
                 (Color::rgb(0.14, 0.14, 0.14), Color::rgb(0.10, 0.10, 0.10))
             } else {
@@ -234,11 +234,11 @@ pub(super) fn push_select_title_text(
     selected: bool,
 ) {
     let is_folder = row.map(|r| r.is_folder).unwrap_or(false);
-    let in_library = row.map(|r| r.in_library).unwrap_or(true);
+    let dimmed = row.map(SelectRowSnapshot::dimmed).unwrap_or(false);
     let title = display_title(row.map(SelectRowSnapshot::display_bar_text).unwrap_or_default());
     let color = if is_folder {
         if selected { Color::rgb(0.98, 0.88, 0.55) } else { Color::rgb(0.62, 0.54, 0.26) }
-    } else if !in_library {
+    } else if dimmed {
         if selected { Color::rgb(0.55, 0.55, 0.55) } else { Color::rgb(0.38, 0.38, 0.40) }
     } else if selected {
         Color::rgb(0.9, 0.96, 0.98)

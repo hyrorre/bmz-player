@@ -114,6 +114,7 @@ pub(super) fn select_row_bar_image_index(row: &SelectRowSnapshot) -> usize {
         SelectRowKind::Song if !row.in_library => 4,
         SelectRowKind::Course | SelectRowKind::RandomCourse if !row.in_library => 4,
         SelectRowKind::NoSong => 4,
+        SelectRowKind::Config if row.setting_inactive => 4,
         SelectRowKind::Song => 0,
         SelectRowKind::Folder => 1,
         SelectRowKind::TableFolder
@@ -147,6 +148,7 @@ pub(super) fn select_row_bar_text_index(row: &SelectRowSnapshot) -> usize {
         SelectRowKind::Song if !row.in_library => 8,
         SelectRowKind::Course | SelectRowKind::RandomCourse if !row.in_library => 8,
         SelectRowKind::NoSong => 8,
+        SelectRowKind::Config if row.setting_inactive => 8,
         SelectRowKind::Song => 2,
         SelectRowKind::Folder => 4,
         SelectRowKind::TableFolder

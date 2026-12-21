@@ -97,7 +97,7 @@ GAS下限はOFFでも編集できます。runtimeの`BestClear` / `SelectToUnder
 コースのCLASS系ゲージは通常ゲージより上のrankだけで推移するため、GAS下限は
 非適用と表示します。Practiceでは開始前のGAS方式を基準に表示します。後続のPractice設定で
 ゲージを変更する場合（旧AutoShiftからのBEST CLEAR移行を含む）は、そのruntime設定が優先します。
-HS AUTO ADJUSTと緑数字はFLOATING対応HS CONFIGで有効です。非適用でも次回用に編集・保持できます。CONSTANTはPracticeでは非適用です。
+HS AUTO ADJUSTと緑数字はFLOATING対応HS CONFIGで有効です。非適用でも次回用に編集・保持できます。ただしJUDGE ALGO（703）は、主ルールがLR2の間は編集不可・非適用で、保存値を表示します。CONSTANTはPracticeでは非適用です。
 その他のeffectiveはプロファイル側の設定を利用する条件を表し、譜面上の対象ノーツの存在や
 変換結果による最終Assist判定を推測しません。boolがOFFでもeditable/effectiveは独立します。
 CONSTANTは表示時間による制御で、SCROLL REMOVEとは別です。

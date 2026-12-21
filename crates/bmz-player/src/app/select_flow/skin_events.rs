@@ -454,6 +454,9 @@ impl WinitApp {
     }
 
     pub(super) fn cycle_select_judge_algorithm(&mut self, arg: i32) {
+        if !settings_entry_editable(&self.boot.profile_config, SettingsEntryId::JudgeAlgorithm) {
+            return;
+        }
         self.boot.profile_config.judge.judge_algorithm = cycle_judge_algorithm_with_direction(
             self.boot.profile_config.judge.judge_algorithm,
             arg,

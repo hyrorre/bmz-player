@@ -114,6 +114,27 @@ fn select_row_bar_slots_follow_beatoraja_bar_types() {
 }
 
 #[test]
+fn inactive_config_row_uses_missing_song_bar_slots() {
+    let row = |kind, setting_inactive| SelectRowSnapshot {
+        kind,
+        setting_inactive,
+        ..SelectRowSnapshot::default()
+    };
+    let inactive = row(SelectRowKind::Config, true);
+    assert_eq!(select_row_bar_image_index(&inactive), 4);
+    assert_eq!(select_row_bar_text_index(&inactive), 8);
+    assert_eq!(crate::skin::lr2_scene::bar_index(&inactive), 5);
+
+    let active = row(SelectRowKind::Config, false);
+    assert_eq!(select_row_bar_image_index(&active), 0);
+    assert_eq!(select_row_bar_text_index(&active), 2);
+
+    let song = row(SelectRowKind::Song, true);
+    assert_eq!(select_row_bar_image_index(&song), 0);
+    assert_eq!(select_row_bar_text_index(&song), 2);
+}
+
+#[test]
 fn virtual_query_folders_expose_their_aggregated_song_count() {
     for kind in [SelectRowKind::Command, SelectRowKind::NewSongFolder] {
         let row = SelectRowSnapshot {
