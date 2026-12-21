@@ -580,6 +580,7 @@ fn finish_session_result_returns_summary() {
         seven_to_nine_pattern: Default::default(),
         seven_to_nine_type: Default::default(),
         seven_to_nine_rule_mode: Default::default(),
+        beatoraja_replay_layout: None,
         freq_semitones: 3,
         freq_audio_mode: bmz_core::freq::FreqAudioMode::Speed,
     };

@@ -583,6 +583,25 @@ fn course_metadata_metrics_use_stored_ln_counts_and_double_multiplier() {
     .unwrap();
     assert!(!score_enabled_snapshot.has_score_disabling_key_mode_conversion);
 
+    let mut retry = options.clone();
+    retry[1].double_option = DoubleOption::BattleAutoScratch;
+    let disabled = |entries: &[PlayStartOptions]| {
+        course_play_metrics_from_chart_metadata(
+            &definition,
+            crate::ln_policy::LnPolicySetting::ForceCn,
+            entries,
+            vec![first.clone(), second.clone()],
+        )
+        .unwrap()
+        .has_score_disabling_key_mode_conversion
+    };
+    assert!(!disabled(&retry), "native BATTLE AS keeps its own score bucket");
+    retry[1].beatoraja_replay_layout =
+        Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror);
+    assert!(disabled(&retry), "the second stage alone must block a course score");
+    retry[1].double_option = DoubleOption::Battle;
+    assert!(!disabled(&retry), "manual scratch uses the ordinary arrangement order");
+
     let mut options = options;
     options[0].seven_to_nine_rule_mode = crate::config::profile_config::SevenToNineRuleMode::Keys9;
 

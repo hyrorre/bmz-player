@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
-use crate::config::profile_config::SevenToNineRuleMode;
+use crate::storage::replay::BeatorajaReplayLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum ChartPlaySourcePolicy {
@@ -354,6 +354,7 @@ impl WinitApp {
                 self.boot.profile_config.play.ln_mode_policy,
                 self.boot.profile_config.play.rule_mode,
             ));
+        let rule_mode = options.playback_rule(rule_mode);
         snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(rule_mode);
         snapshot.ln_score_policy_index = chart_metadata.as_ref().map(|chart| {
             crate::skin_extension::ln_score_policy_index(crate::ln_policy::course_score_ln_policy(
@@ -429,7 +430,7 @@ impl WinitApp {
             play_skin_key_mode,
             &mut play_skin_runtime_state,
         );
-        self.apply_play_chart_lua_load_state(chart_id, &mut play_skin_runtime_state);
+        self.apply_play_chart_lua_load_state(chart_id, &options, &mut play_skin_runtime_state);
         self.spawn_play_skin_decode_for(
             play_skin_key_mode,
             options.session_mode,
@@ -739,6 +740,7 @@ impl WinitApp {
     pub(super) fn apply_play_chart_lua_load_state(
         &self,
         chart_id: i64,
+        options: &PlayStartOptions,
         state: &mut bmz_skin::LuaLoadRuntimeState,
     ) {
         let chart = self.play_skin_chart(chart_id);
@@ -750,7 +752,7 @@ impl WinitApp {
             .active_course
             .as_ref()
             .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
-        apply_scoring_rule_lua_load_state(state, rule, None, None);
+        apply_scoring_rule_lua_load_state(state, options.playback_rule(rule), None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
         state.text_values.extend([(1001, primary), (1002, secondary), (1003, fallback)]);
@@ -801,7 +803,7 @@ impl WinitApp {
             source_key_mode,
             options,
             ln_policy_setting,
-            rule_mode,
+            options.playback_rule(rule_mode),
         )
     }
 
@@ -857,11 +859,7 @@ impl WinitApp {
         options: &mut PlayStartOptions,
     ) {
         let source_key_mode = self.key_mode_for_chart(chart_id);
-        options.key_mode_conversion = key_mode_conversion_for_replay_playback(
-            options.key_mode_conversion,
-            options.seven_to_nine_rule_mode,
-            options.replay_player.is_some(),
-        );
+        options.key_mode_conversion = key_mode_conversion_for_replay_playback(options);
         options.key_mode_conversion = key_mode_conversion_for_session(
             options.key_mode_conversion,
             options.session_mode,
@@ -1276,21 +1274,24 @@ pub(in crate::app) fn double_option_from_rian(value: &str) -> DoubleOption {
     }
 }
 
-fn key_mode_conversion_for_replay_playback(
-    conversion: KeyModeConversionConfig,
-    seven_to_nine_rule_mode: SevenToNineRuleMode,
-    replay_playback: bool,
-) -> KeyModeConversionConfig {
-    if replay_playback && conversion.score_persistence_disabled(seven_to_nine_rule_mode) {
+fn key_mode_conversion_for_replay_playback(options: &PlayStartOptions) -> KeyModeConversionConfig {
+    // Unlike native 7K recordings, beatoraja 7→9 key logs are already in
+    // PMS lanes. Their recorded conversion is required for playback.
+    if matches!(options.beatoraja_replay_layout, Some(BeatorajaReplayLayout::SevenToNine { .. })) {
+        KeyModeConversionConfig::SevenToNine
+    } else if options.replay_player.is_some()
+        && options.key_mode_conversion.score_persistence_disabled(options.seven_to_nine_rule_mode)
+    {
         KeyModeConversionConfig::Off
     } else {
-        conversion
+        options.key_mode_conversion
     }
 }
 
 #[cfg(test)]
 mod replay_key_mode_conversion_tests {
     use super::*;
+    use crate::config::profile_config::SevenToNineRuleMode;
 
     #[test]
     fn replay_disables_conversions_that_cannot_persist_replays() {
@@ -1302,7 +1303,12 @@ mod replay_key_mode_conversion_tests {
         ] {
             assert!(conversion.score_persistence_disabled(rule_mode));
             assert_eq!(
-                key_mode_conversion_for_replay_playback(conversion, rule_mode, true),
+                key_mode_conversion_for_replay_playback(&PlayStartOptions {
+                    key_mode_conversion: conversion,
+                    seven_to_nine_rule_mode: rule_mode,
+                    replay_player: Some(Default::default()),
+                    ..Default::default()
+                }),
                 KeyModeConversionConfig::Off
             );
         }
@@ -1315,7 +1321,27 @@ mod replay_key_mode_conversion_tests {
 
         assert!(!conversion.score_persistence_disabled(rule_mode));
         assert_eq!(
-            key_mode_conversion_for_replay_playback(conversion, rule_mode, true),
+            key_mode_conversion_for_replay_playback(&PlayStartOptions {
+                key_mode_conversion: conversion,
+                seven_to_nine_rule_mode: rule_mode,
+                replay_player: Some(Default::default()),
+                ..Default::default()
+            }),
+            KeyModeConversionConfig::SevenToNine
+        );
+    }
+
+    #[test]
+    fn replay_keeps_recorded_beatoraja_pms_layout_despite_no_save_rule() {
+        let options = PlayStartOptions {
+            key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+            seven_to_nine_rule_mode: SevenToNineRuleMode::Keys9,
+            beatoraja_replay_layout: Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 125 }),
+            replay_player: Some(Default::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            key_mode_conversion_for_replay_playback(&options),
             KeyModeConversionConfig::SevenToNine
         );
     }
@@ -1323,11 +1349,11 @@ mod replay_key_mode_conversion_tests {
     #[test]
     fn normal_play_keeps_score_disabling_conversion() {
         assert_eq!(
-            key_mode_conversion_for_replay_playback(
-                KeyModeConversionConfig::SevenToSix,
-                SevenToNineRuleMode::Keys7,
-                false,
-            ),
+            key_mode_conversion_for_replay_playback(&PlayStartOptions {
+                key_mode_conversion: KeyModeConversionConfig::SevenToSix,
+                seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
+                ..Default::default()
+            }),
             KeyModeConversionConfig::SevenToSix
         );
     }

@@ -3,6 +3,9 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 #[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
 mod conditional_tests {
     use super::*;
 
@@ -494,7 +497,7 @@ pub(super) fn bms_random_source_for_chart(options: &PlaySessionOptions) -> BmsRa
             random: options.bms_random_choices.clone().unwrap_or_default(),
             switches: options.bms_switch_choices.clone().unwrap_or_default(),
         }
-    } else if options.rule_mode == RuleMode::Lr2 && !options.legacy_arrange_seed {
+    } else if options.chart_rule() == RuleMode::Lr2 && !options.legacy_arrange_seed {
         BmsRandomSource::Lr2Seed(
             (options.bms_random_seed.unwrap_or(0)
                 % (u64::from(bmz_chart::lr2_random::LR2_SEED_MAX) + 1)) as u32,
@@ -814,7 +817,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
             &chart,
             options.replay_player.as_ref(),
             effective_primary_key_mode(chart.metadata.key_mode, options),
-            options.rule_mode,
+            options.chart_rule(),
         ),
         chart,
         skin_attempt,
@@ -1100,7 +1103,7 @@ fn apply_legacy_source_timing(
     import: &mut ImportResult,
     options: &PlaySessionOptions,
 ) -> Result<LegacySource> {
-    if options.rule_mode == RuleMode::Lr2 {
+    if options.chart_rule() == RuleMode::Lr2 {
         let keys = LegacySourceKeys {
             key_mode: import.chart.metadata.key_mode,
             ln_profile: ChartLnProfile::from_chart(&import.chart),
@@ -1208,6 +1211,30 @@ fn transform_chart_import_with_source(
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
     let mut import = import;
+    if options.replay_player.is_some()
+        && let Some(layout) = options.beatoraja_replay_layout
+    {
+        let source = import.chart.metadata.key_mode;
+        if options.session_mode.is_battle() || options.battle_opponent.is_some() {
+            bail!("converted beatoraja replay cannot be used for a battle session");
+        }
+        match layout {
+            BeatorajaReplayLayout::SevenToNine { .. }
+                if source != KeyMode::K7
+                    || options.key_mode_conversion != KeyModeConversionConfig::SevenToNine
+                    || options.seven_to_nine_rule_mode != SevenToNineRuleMode::Keys9
+                    || options.double_option != DoubleOption::Off =>
+            {
+                bail!("beatoraja 7-to-9 replay requires a 7K source chart and PMS input layout");
+            }
+            BeatorajaReplayLayout::DoubleMirror
+                if source.battle_mode().is_none() || !options.double_option.is_battle() =>
+            {
+                bail!("beatoraja DOUBLE MIRROR replay requires a 5K, 7K or 24K source chart");
+            }
+            _ => {}
+        }
+    }
     let lr2_seed = match bms_random_source_for_chart(options) {
         BmsRandomSource::Lr2Seed(seed) if import.lr2_random_state.is_some() => Some(seed),
         _ => None,
@@ -1503,7 +1530,7 @@ fn transform_chart_for_play(
         chart.identity.file_sha256,
         ln_policy,
         key_double_option.score_bucket(),
-        options.rule_mode,
+        options.chart_rule(),
     );
     apply_score_ln_policy_to_chart(ln_policy, &mut chart);
     if applied_double_option == DoubleOption::BattleAutoScratch {
@@ -1561,7 +1588,7 @@ fn transform_chart_for_play(
     // it is written on, where it sets the lane's last keysound.
     // D-BATTLE and BATTLE AS copy the first side to the second with the ordinary copy, invisible
     // notes included, so the copy comes before the invisible notes are taken off.
-    let lr2 = options.rule_mode == RuleMode::Lr2;
+    let lr2 = options.chart_rule() == RuleMode::Lr2;
     let copy_before_take = lr2 && applied_double_option.is_battle();
     if copy_before_take {
         apply_double_option(&mut chart, applied_double_option);
@@ -1569,6 +1596,19 @@ fn transform_chart_for_play(
     let kept_invisible = lr2.then(|| take_invisible_notes(&mut chart));
     if !copy_before_take {
         apply_double_option(&mut chart, applied_double_option);
+    }
+    if BeatorajaReplayLayout::auto_scratch_before_random(
+        options.beatoraja_replay_layout,
+        applied_double_option,
+    ) {
+        // beatoraja ModeModifier runs AutoplayModifier before side RANDOM.
+        // Remove the display dummies too, so per-note shuffles see free lanes.
+        let lanes = chart.metadata.key_mode.auto_scratch_lanes(false);
+        crate::assist::move_auto_scratch_notes_to_background(&mut chart, lanes);
+        for lane in lanes {
+            chart.lane_notes[lane.index()].retain(|note| note.kind == NoteKind::Invisible);
+        }
+        chart.long_notes.retain(|pair| !lanes.contains(&pair.lane));
     }
     let duplicate_primary_for_battle = key_mode_conversion == KeyModeConversionConfig::Off
         && battle_presentation
@@ -1622,11 +1662,19 @@ fn transform_chart_for_play(
         applied_arrange.arrange_2p,
     );
     if seven_to_nine {
-        apply_seven_to_nine(
+        let timing = match options.beatoraja_replay_layout {
+            Some(BeatorajaReplayLayout::SevenToNine { threshold_ms }) => {
+                seven_to_nine::ScratchTiming::Beatoraja(threshold_ms)
+            }
+            _ => seven_to_nine::ScratchTiming::Native(
+                options.h_random_threshold_ms.unwrap_or(DEFAULT_H_RANDOM_THRESHOLD_MS),
+            ),
+        };
+        seven_to_nine::convert(
             &mut chart,
             options.seven_to_nine_pattern,
             options.seven_to_nine_type,
-            options.h_random_threshold_ms.unwrap_or(DEFAULT_H_RANDOM_THRESHOLD_MS),
+            timing,
         );
     }
     if !extra_before_battle {
@@ -1659,6 +1707,9 @@ fn transform_chart_for_play(
     applied_arrange.seven_to_nine_pattern = options.seven_to_nine_pattern;
     applied_arrange.seven_to_nine_type = options.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = options.seven_to_nine_rule_mode;
+    if seven_to_nine || applied_double_option.is_battle() {
+        applied_arrange.beatoraja_replay_layout = options.beatoraja_replay_layout;
+    }
     applied_arrange.freq_semitones = options.freq_semitones;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     let conversion_persistence_disabled = applied_arrange.score_persistence_disabled();
@@ -1699,7 +1750,8 @@ fn transform_chart_for_play(
 
 /// 譜面上で自動演奏にするスクラッチレーン。
 ///
-/// BATTLE ASはリプレイ再生でも両側を自動演奏する。単体のAUTO SCRATCHは、リプレイの
+/// BATTLE ASはリプレイ再生でも両側を自動演奏する。beatorajaのDOUBLE MIRROR AUTOは
+/// 配置前に処理済みなので再度掛けない。単体のAUTO SCRATCHは、リプレイの
 /// キーログと食い違うため再生では掛けない。G-BATTLEの2P側は相手の表示用なので含めない。
 pub(super) fn auto_scratch_chart_lanes(
     options: &PlaySessionOptions,
@@ -1707,7 +1759,9 @@ pub(super) fn auto_scratch_chart_lanes(
     battle_presentation: bool,
     mode: KeyMode,
 ) -> &'static [Lane] {
-    if applied_double_option == DoubleOption::BattleAutoScratch {
+    if options.beatoraja_replay_layout == Some(BeatorajaReplayLayout::DoubleMirror) {
+        &[]
+    } else if applied_double_option == DoubleOption::BattleAutoScratch {
         mode.auto_scratch_lanes(false)
     } else if options.assist.auto_scratch && options.replay_player.is_none() {
         mode.auto_scratch_lanes(battle_presentation)
@@ -1810,6 +1864,7 @@ pub fn build_practice_prepared_from_preloaded(
     applied_arrange.seven_to_nine_pattern = preloaded.applied_arrange.seven_to_nine_pattern;
     applied_arrange.seven_to_nine_type = preloaded.applied_arrange.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = preloaded.applied_arrange.seven_to_nine_rule_mode;
+    applied_arrange.beatoraja_replay_layout = preloaded.applied_arrange.beatoraja_replay_layout;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.session_mode = SessionMode::Practice;
     let mut assist_runtime = preloaded.assist_runtime;

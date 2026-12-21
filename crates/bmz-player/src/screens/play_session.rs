@@ -71,6 +71,7 @@ use crate::select_options::{
 use crate::skin_loader::play_skin_selection_for_session;
 use crate::storage::library_db::ChartNormalizationAnalysis;
 use crate::storage::library_db::LibraryDatabase;
+use crate::storage::replay::BeatorajaReplayLayout;
 use crate::storage::score_db::ScoreKey;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -148,6 +149,8 @@ pub struct PlaySessionOptions {
     pub seven_to_nine_pattern: SevenToNinePattern,
     pub seven_to_nine_type: SevenToNineType,
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
+    /// Imported placements differ from native BMZ scratch handling.
+    pub beatoraja_replay_layout: Option<BeatorajaReplayLayout>,
     /// Explicitly disables score/lamp/replay/IR persistence without presenting
     /// the session as practice or autoplay.
     pub score_save_disabled: bool,
@@ -307,6 +310,7 @@ pub struct AppliedArrange {
     pub seven_to_nine_pattern: SevenToNinePattern,
     pub seven_to_nine_type: SevenToNineType,
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
+    pub beatoraja_replay_layout: Option<BeatorajaReplayLayout>,
     /// LR2 FREQ the session actually played at. Recorded into replays.
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
@@ -318,7 +322,12 @@ impl AppliedArrange {
     }
 
     pub const fn score_persistence_disabled(&self) -> bool {
-        self.key_mode_conversion.score_persistence_disabled(self.seven_to_nine_rule_mode)
+        // Same-layout retries must not publish a pre-RANDOM auto scratch
+        // layout as a native BMZ BATTLE AS score or replay.
+        BeatorajaReplayLayout::auto_scratch_before_random(
+            self.beatoraja_replay_layout,
+            self.double_option,
+        ) || self.key_mode_conversion.score_persistence_disabled(self.seven_to_nine_rule_mode)
     }
 
     pub const fn seven_to_six(&self) -> bool {
@@ -467,6 +476,20 @@ impl PreloadedPlaySession {
     }
 }
 
+impl PlaySessionOptions {
+    fn playback_rule(&self, selected: RuleMode) -> RuleMode {
+        BeatorajaReplayLayout::playback_rule(
+            self.beatoraja_replay_layout,
+            self.replay_player.as_ref(),
+            selected,
+        )
+    }
+
+    fn chart_rule(&self) -> RuleMode {
+        self.playback_rule(self.rule_mode)
+    }
+}
+
 impl Default for PlaySessionOptions {
     fn default() -> Self {
         Self {
@@ -479,6 +502,7 @@ impl Default for PlaySessionOptions {
             seven_to_nine_pattern: SevenToNinePattern::default(),
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
+            beatoraja_replay_layout: None,
             score_save_disabled: false,
             playback_rate_percent: 100,
             freq_semitones: 0,

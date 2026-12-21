@@ -1,0 +1,184 @@
+use super::*;
+use crate::config::app_config::AppConfig;
+use crate::screens::play_start::{
+    PlayStartOptions, apply_arrange_override, apply_queued_replay,
+    normalize_battle_replay_for_key_mode, play_session_options_from_start,
+};
+use crate::storage::beatoraja_replay::{BeatorajaReplayConversion, decode_beatoraja_replay};
+use crate::storage::replay::{QueuedCourseReplay, ReplayFile};
+use bmz_core::input::InputDeviceKind;
+use flate2::write::GzEncoder;
+use serde_json::json;
+use std::io::Write;
+
+fn chart() -> ImportResult {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.bms");
+    std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00119:01\n#00216:01\n").unwrap();
+    bmz_chart::import::import_chart(&path, None, false).unwrap()
+}
+
+fn imported(mut value: serde_json::Value) -> ReplayFile {
+    let chart = chart().chart;
+    value["sha256"] = json!(crate::storage::common::hash_to_hex(&chart.identity.file_sha256));
+    let mut encoded = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoded.write_all(value.to_string().as_bytes()).unwrap();
+    decode_beatoraja_replay(encoded.finish().unwrap().as_slice())
+        .unwrap()
+        .to_replay_file(BeatorajaReplayConversion {
+            key_mode: chart.metadata.key_mode,
+            ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
+            device_kind: InputDeviceKind::Keyboard,
+            h_random_threshold_ms: Some(125),
+            seven_to_nine_type: SevenToNineType::Fixed,
+        })
+        .unwrap()
+}
+
+fn options_for(replay: ReplayFile) -> PlaySessionOptions {
+    let mut options = PlayStartOptions {
+        key_mode_conversion: KeyModeConversionConfig::SevenToSix,
+        seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
+        ..Default::default()
+    };
+    apply_queued_replay(
+        &mut options,
+        &QueuedCourseReplay {
+            position: 0,
+            chart_id: 1,
+            chart_sha256: replay.chart_sha256_bytes().unwrap(),
+            replay,
+        },
+    )
+    .unwrap();
+    play_session_options_from_start(&AppConfig::default(), options)
+}
+
+fn play(options: PlaySessionOptions) -> GameSession {
+    let transformed =
+        transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &options).unwrap();
+    assert!(transformed.score_save_disabled);
+    let mut retry = PlayStartOptions::default();
+    apply_arrange_override(&mut retry, &transformed.applied_arrange);
+    assert_eq!(retry.beatoraja_replay_layout, options.beatoraja_replay_layout);
+    assert!(retry.score_save_disabled);
+    let retry = play_session_options_from_start(&AppConfig::default(), retry);
+    let retried =
+        transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &retry).unwrap();
+    let layout = |chart: &PlayableChart| {
+        chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|note| (note.lane, note.time, note.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layout(&retried.chart), layout(&transformed.chart));
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(transformed.chart), &profile, options);
+    session.audio_clock.running = true;
+    session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+    bmz_gameplay::session::advance_session_frame(
+        &mut session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    session
+}
+
+#[test]
+fn imported_layout_uses_its_original_rule_only_while_playing_the_recording() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    for conversion in [1, 2] {
+        let file = imported(json!({
+            "keyModeConvert": conversion,
+            "keylog": [{"keycode": 1, "time": 2000, "pressed": true}]
+        }));
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+        assert_eq!(start.playback_rule(RuleMode::Lr2), RuleMode::Beatoraja);
+        let mut options = play_session_options_from_start(&AppConfig::default(), start);
+        options.rule_mode = profile.play.rule_mode;
+        assert_eq!(options.chart_rule(), RuleMode::Beatoraja);
+        let transformed =
+            transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &options).unwrap();
+        assert_eq!(transformed.score_key.rule_mode, RuleMode::Beatoraja);
+        let session = build_game_session(Arc::new(transformed.chart), &profile, options.clone());
+        assert_eq!(session.rule_mode, RuleMode::Beatoraja);
+        options.replay_player = None;
+        assert_eq!(options.chart_rule(), RuleMode::Lr2);
+        assert_eq!(profile.play.rule_mode, RuleMode::Lr2);
+    }
+    let mut ordinary = options_for(imported(json!({
+        "keyModeConvert": 0,
+        "keylog": [{"keycode": 1, "time": 2000, "pressed": true}]
+    })));
+    ordinary.rule_mode = RuleMode::Lr2;
+    assert_eq!(ordinary.chart_rule(), RuleMode::Lr2);
+}
+
+#[test]
+fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
+    let mut replay = imported(json!({
+        "keyModeConvert": 1,
+        "sevenToNinePattern": 6,
+        "sevenToNineType": 1,
+        "sevenToNineHranThresholdBPM": 180,
+        "randomoption": 1,
+        "keylog": [
+            {"keycode": 1, "time": 2000, "pressed": true},
+            {"keycode": 8, "time": 4000, "pressed": true}
+        ]
+    }));
+    let before = replay.events.clone();
+    assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+    assert_eq!(replay.events, before);
+    let options = options_for(replay);
+    assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);
+    assert_eq!(options.seven_to_nine_rule_mode, SevenToNineRuleMode::Keys9);
+    assert_eq!(options.h_random_threshold_ms, Some(125));
+    assert_eq!(
+        options.beatoraja_replay_layout,
+        Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 84 })
+    );
+    let mut wrong_chart = chart();
+    wrong_chart.chart.metadata.key_mode = KeyMode::K9;
+    assert!(
+        transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
+    );
+    let session = play(options);
+    assert_eq!(session.primary_key_mode, KeyMode::K9);
+    assert!(session.replay_lane_projection.is_none());
+    assert_eq!(session.chart.lane_notes[Lane::Key2.index()].len(), 1);
+    assert_eq!(session.chart.lane_notes[Lane::Key9.index()].len(), 1);
+    assert_eq!((session.scored_total_notes, session.score.ex_score()), (2, 4));
+}
+
+#[test]
+fn double_mirror_auto_moves_original_scratches_before_random_ex() {
+    // 1P RANDOM EX swaps key 7 with the empty scratch. 2P keeps key 14.
+    let replay = imported(json!({
+        "keyModeConvert": 2,
+        "doubleMirrorScratch": 1,
+        "randomoption": 8,
+        "laneShufflePattern": [[0, 1, 2, 3, 4, 5, 7, 6], null],
+        "keylog": [
+            {"keycode": 7, "time": 2000, "pressed": true},
+            {"keycode": 15, "time": 2000, "pressed": true}
+        ]
+    }));
+    let options = options_for(replay);
+    assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
+    let mut wrong_chart = chart();
+    wrong_chart.chart.metadata.key_mode = KeyMode::K14;
+    assert!(
+        transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
+    );
+    let session = play(options);
+    assert_eq!(session.primary_key_mode, KeyMode::K14);
+    assert_eq!(session.chart.bgm_events.len(), 2);
+    assert!(!session.auto_scratch_lanes[Lane::Scratch.index()]);
+    assert_eq!(session.chart.lane_notes[Lane::Scratch.index()].len(), 1);
+    assert_eq!(session.chart.lane_notes[Lane::Key14.index()].len(), 1);
+    assert_eq!((session.scored_total_notes, session.score.ex_score()), (2, 4));
+}

@@ -106,6 +106,7 @@ pub(in crate::app) fn preloaded_matches_start(
         && preloaded.session_options.seven_to_nine_pattern == options.seven_to_nine_pattern
         && preloaded.session_options.seven_to_nine_type == options.seven_to_nine_type
         && preloaded.session_options.seven_to_nine_rule_mode == options.seven_to_nine_rule_mode
+        && preloaded.session_options.beatoraja_replay_layout == options.beatoraja_replay_layout
         && preloaded.session_options.score_save_disabled == options.score_save_disabled
         && preloaded.session_options.freq_semitones == options.freq_semitones
         && preloaded.session_options.freq_audio_mode == options.freq_audio_mode

@@ -15,6 +15,23 @@ pub fn apply_seven_to_nine(
     conversion_type: SevenToNineType,
     no_mashing_threshold_ms: u32,
 ) -> bool {
+    convert(chart, pattern, conversion_type, ScratchTiming::Native(no_mashing_threshold_ms))
+}
+
+/// A .brd can put the same scratch on a different key at a sub-ms or LN
+/// boundary. Do not change the projection of existing BMZ recordings.
+#[derive(Clone, Copy)]
+pub(super) enum ScratchTiming {
+    Native(u32),
+    Beatoraja(u32),
+}
+
+pub(super) fn convert(
+    chart: &mut PlayableChart,
+    pattern: SevenToNinePattern,
+    conversion_type: SevenToNineType,
+    timing: ScratchTiming,
+) -> bool {
     if chart.metadata.key_mode != KeyMode::K7 {
         return false;
     }
@@ -34,11 +51,22 @@ pub fn apply_seven_to_nine(
 
     let mut destination_notes: [Vec<NoteEvent>; LANE_COUNT] = std::array::from_fn(|_| Vec::new());
     let mut destination_by_note_id = HashMap::new();
-    let mut last_note_time = [i64::MIN / 4; 9];
+    let (initial_time, threshold, beatoraja) = match timing {
+        ScratchTiming::Native(ms) => (i64::MIN / 4, i64::from(ms) * 1_000, false),
+        ScratchTiming::Beatoraja(ms) => (-100, i64::from(ms), true),
+    };
+    let mut last_note_time = [initial_time; 9];
     let mut active_scratch_long_note = None;
-    let threshold_us = i64::from(no_mashing_threshold_ms).saturating_mul(1_000);
+    let mut last_scratch_placement = None;
 
     for mut note in source_notes {
+        // beatoraja adds its start margin in whole milliseconds. Subtract
+        // BMZ's potentially fractional margin before rounding each timestamp.
+        let time = if beatoraja {
+            note.time.0.saturating_sub(chart.metadata.start_note_margin.0) / 1_000
+        } else {
+            note.time.0
+        };
         let destination = match note.lane {
             Lane::Key1 => key_destinations[0],
             Lane::Key2 => key_destinations[1],
@@ -48,37 +76,39 @@ pub fn apply_seven_to_nine(
             Lane::Key6 => key_destinations[5],
             Lane::Key7 => key_destinations[6],
             Lane::Scratch => {
-                if note.kind == NoteKind::LongEnd {
-                    active_scratch_long_note.unwrap_or_else(|| {
-                        choose_scratch_destination(
-                            scratch_lane,
-                            rest_lane,
-                            conversion_type,
-                            note.time.0,
-                            threshold_us,
-                            &last_note_time,
-                        )
+                // ModeModifier assigns one mapping per timeline for visible
+                // and hidden notes, and keeps it while an LN is active.
+                let timeline = (note.tick, note.sub_tick, note.time);
+                let fixed = if beatoraja {
+                    active_scratch_long_note.or_else(|| {
+                        last_scratch_placement
+                            .filter(|&(previous, _)| previous == timeline)
+                            .map(|(_, lane)| lane)
                     })
                 } else {
-                    let selected = choose_scratch_destination(
+                    active_scratch_long_note.filter(|_| note.kind == NoteKind::LongEnd)
+                };
+                let selected = fixed.unwrap_or_else(|| {
+                    choose_scratch_destination(
                         scratch_lane,
                         rest_lane,
                         conversion_type,
-                        note.time.0,
-                        threshold_us,
+                        time,
+                        threshold,
                         &last_note_time,
-                    );
-                    if note.kind == NoteKind::LongStart {
-                        active_scratch_long_note = Some(selected);
-                    }
-                    selected
+                    )
+                });
+                last_scratch_placement = Some((timeline, selected));
+                if note.kind == NoteKind::LongStart {
+                    active_scratch_long_note = Some(selected);
                 }
+                selected
             }
             _ => continue,
         };
 
-        if note.kind != NoteKind::Invisible {
-            last_note_time[pms_index(destination)] = note.time.0;
+        if note.kind != NoteKind::Invisible && !(beatoraja && note.kind == NoteKind::LongEnd) {
+            last_note_time[pms_index(destination)] = time;
         }
         if note.lane == Lane::Scratch && note.kind == NoteKind::LongEnd {
             active_scratch_long_note = None;
@@ -165,16 +195,16 @@ fn choose_scratch_destination(
     scratch_lane: Lane,
     rest_lane: Lane,
     conversion_type: SevenToNineType,
-    now_us: i64,
-    threshold_us: i64,
+    now: i64,
+    threshold: i64,
     last_note_time: &[i64; 9],
 ) -> Lane {
-    let scratch_elapsed = now_us.saturating_sub(last_note_time[pms_index(scratch_lane)]);
-    let rest_elapsed = now_us.saturating_sub(last_note_time[pms_index(rest_lane)]);
+    let scratch_elapsed = now.saturating_sub(last_note_time[pms_index(scratch_lane)]);
+    let rest_elapsed = now.saturating_sub(last_note_time[pms_index(rest_lane)]);
     match conversion_type {
         SevenToNineType::Fixed => scratch_lane,
         SevenToNineType::NoMashing => {
-            if scratch_elapsed > threshold_us || scratch_elapsed >= rest_elapsed {
+            if scratch_elapsed > threshold || scratch_elapsed >= rest_elapsed {
                 scratch_lane
             } else {
                 rest_lane
@@ -242,6 +272,46 @@ mod tests {
             layered_sounds: Vec::new(),
             damage: None,
         }
+    }
+
+    #[test]
+    fn beatoraja_scratch_threshold_uses_whole_milliseconds_and_one_choice_per_timeline() {
+        let mut imported = chart();
+        imported.lane_notes[Lane::Scratch.index()] = vec![
+            note(1, Lane::Scratch, NoteKind::Tap, 1_000_100),
+            note(2, Lane::Scratch, NoteKind::Tap, 1_125_900),
+            note(3, Lane::Scratch, NoteKind::Invisible, 1_125_900),
+        ];
+        let mut native = imported.clone();
+        // A fractional start margin must not split the 125 ms boundary.
+        bmz_chart::start_margin::apply_fixed_start_margin(&mut imported, TimeUs(200));
+        let convert_with = |chart: &mut PlayableChart, timing| {
+            convert(chart, SevenToNinePattern::Sc9Key1To7, SevenToNineType::NoMashing, timing);
+        };
+        convert_with(&mut imported, ScratchTiming::Beatoraja(125));
+        convert_with(&mut native, ScratchTiming::Native(125));
+        assert_eq!(imported.lane_notes[Lane::Key9.index()].len(), 1);
+        assert_eq!(imported.lane_notes[Lane::Key8.index()].len(), 2);
+        assert_eq!(native.lane_notes[Lane::Key9.index()].len(), 2);
+    }
+
+    #[test]
+    fn beatoraja_scratch_long_end_reuses_the_head_lane_without_restarting_the_threshold() {
+        let mut imported = chart();
+        imported.lane_notes[Lane::Scratch.index()] = vec![
+            note(1, Lane::Scratch, NoteKind::LongStart, 1_000_000),
+            note(2, Lane::Scratch, NoteKind::Invisible, 1_050_000),
+            note(3, Lane::Scratch, NoteKind::LongEnd, 1_500_000),
+            note(4, Lane::Scratch, NoteKind::Tap, 1_550_000),
+        ];
+        convert(
+            &mut imported,
+            SevenToNinePattern::Sc9Key1To7,
+            SevenToNineType::NoMashing,
+            ScratchTiming::Beatoraja(125),
+        );
+        assert_eq!(imported.lane_notes[Lane::Key9.index()].len(), 4);
+        assert!(imported.lane_notes[Lane::Key8.index()].is_empty());
     }
 
     #[test]

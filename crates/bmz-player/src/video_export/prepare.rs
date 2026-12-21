@@ -256,6 +256,11 @@ pub(super) fn load_inputs_with_profile(
     } else {
         None
     };
+    // The export profile is a private copy. Keep chart loading, judgement
+    // and skin queries on the same rule even for an externally opened replay.
+    if replay.as_ref().and_then(ReplayFile::beatoraja_replay_layout).is_some() {
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+    }
     let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
     let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
     #[cfg(windows)]
@@ -361,6 +366,20 @@ fn play_options(
         play_options.s_random_scheme = file.effective_s_random_scheme()?;
         play_options.s_random_scheme_2p = Some(file.effective_s_random_scheme_2p()?);
         play_options.h_random_threshold_ms = file.h_random_threshold_ms;
+        play_options.beatoraja_replay_layout = file.beatoraja_replay_layout();
+        if play_options.beatoraja_replay_layout
+            == Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror)
+        {
+            play_options.key_mode_conversion =
+                crate::config::profile_config::KeyModeConversionConfig::Off;
+        }
+        if let Some(recorded) = file.seven_to_nine {
+            use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+            play_options.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+            play_options.seven_to_nine_pattern = recorded.pattern;
+            play_options.seven_to_nine_type = recorded.scratch;
+            play_options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+        }
         play_options.bms_random_seed = None;
         play_options.bms_random_choices = file.bms_random_choices.clone();
         play_options.lr2_seed = file.lr2_seed;

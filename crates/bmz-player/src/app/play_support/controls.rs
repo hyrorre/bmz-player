@@ -510,6 +510,7 @@ pub(in crate::app) fn apply_retry_arrange(
     options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
     options.seven_to_nine_type = applied.seven_to_nine_type;
     options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    options.beatoraja_replay_layout = applied.beatoraja_replay_layout;
     options.score_save_disabled |= applied.score_persistence_disabled();
     options.arrange = applied.arrange;
     options.arrange_2p = applied.arrange_2p;

@@ -186,7 +186,7 @@ impl WinitApp {
                 return;
             }
         };
-        if replay_file.version > crate::storage::replay::REPLAY_FILE_VERSION {
+        if !replay_file.supported_version() {
             self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
             return;
         }

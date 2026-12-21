@@ -175,7 +175,34 @@ impl ScoreDatabase {
     }
 
     pub fn upsert_replay_slots(&mut self, records: &[ReplaySlotRecord]) -> Result<()> {
+        self.replace_replay_slots(records, &[])
+    }
+
+    pub(in crate::storage) fn replace_replay_slots(
+        &mut self,
+        records: &[ReplaySlotRecord],
+        obsolete_imports: &[ReplaySlotRecord],
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        for old in obsolete_imports {
+            tx.execute(
+                "DELETE FROM replay_slots
+                 WHERE chart_sha256=?1 AND ln_policy=?2 AND double_option=?3 AND rule_mode=?4
+                   AND slot=?5 AND replay_path=?6 AND source_kind=?7 AND source_path=?8
+                   AND source_fingerprint=?9",
+                params![
+                    hash_to_hex(&old.chart_sha256),
+                    old.ln_policy.as_str(),
+                    old.double_option.as_str(),
+                    old.rule_mode.as_str(),
+                    old.slot,
+                    old.replay_path,
+                    ScoreSourceKind::Beatoraja.as_str(),
+                    old.source_path,
+                    old.source_fingerprint,
+                ],
+            )?;
+        }
         for record in records {
             upsert_replay_slot_on(&tx, record)?;
         }
