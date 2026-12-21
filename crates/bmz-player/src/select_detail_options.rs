@@ -480,6 +480,11 @@ impl DetailOptionDef {
     }
 }
 
+/// 各行の適用可否。行キャッシュのキーに含め、主ルール変更などで行を作り直す。
+pub fn availability_signature(p: &ProfileConfig) -> [bool; CATALOG.len()] {
+    std::array::from_fn(|index| CATALOG[index].setting.availability(p).is_available())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +554,40 @@ mod tests {
         assert!(row.editable && row.effective);
         assert!(item.select_choice(&mut p, Some(KeyMode::K7), 2));
         assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+    }
+
+    #[test]
+    fn availability_signature_tracks_primary_rule_for_row_cache() {
+        let text = Localizer::new(AppLocale::En);
+        let context = DetailContext {
+            mode: Some(KeyMode::K7),
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        let index = CATALOG.iter().position(|item| item.id == 703).unwrap();
+        let item = def(703);
+        let mut p = profile();
+        p.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+
+        p.play.rule_mode = RuleMode::Lr2Oraja;
+        let open = availability_signature(&p);
+        let open_row = item.row(&p, context, &text);
+        assert!(open[index]);
+        assert!(open_row.editable && open_row.reason.is_empty());
+
+        p.play.rule_mode = RuleMode::Lr2;
+        let locked = availability_signature(&p);
+        let locked_row = item.row(&p, context, &text);
+        // 値・カーソル・ロケールが同じでも、キーが変わって行が再構築される。
+        assert_ne!(open, locked);
+        assert!(!locked[index]);
+        assert!(!locked_row.editable);
+        assert!(!locked_row.reason.is_empty());
+        assert_eq!(open_row.value, locked_row.value);
+
+        p.play.rule_mode = RuleMode::Lr2Oraja;
+        assert_eq!(availability_signature(&p), open);
     }
 
     #[test]

@@ -16,6 +16,7 @@
 - DETAIL OPTIONS 703 は、LR2の間は editable=false / effective=false で、値は保存値を表示する。
 - スキンイベント 340 はLR2の間 no-op。ref 340 は保存値を返す（3状態の画像indexに「無効」がないため）。
 - BMZ メニューの判定アルゴリズムは、LR2の間は操作不可にして理由を表示する。
+- DETAIL OPTIONS の行キャッシュのキーに各行の適用可否（`availability_signature`）を含めた。主ルールだけ変えて再び開いても、703 の editable と理由が古いまま残らない。
 
 ## 判断
 

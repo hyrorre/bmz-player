@@ -33,6 +33,8 @@ struct DetailOptionsCacheKey {
     active_mode: KeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
+    /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
+    availability: [bool; CATALOG.len()],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,6 +589,7 @@ impl WinitApp {
             amounts: [p.lane.sudden, p.lane.hidden, p.lane.lift],
             active_mode: p.active_play_mode,
             nine_key: self.detail_options_nine_key(),
+            availability: crate::select_detail_options::availability_signature(p),
             geometry: self
                 .renderer
                 .select_skin_document()
@@ -1321,6 +1324,55 @@ mod tests {
         let cursor = app.select.detail_options.cursor;
         app.route_mouse_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
         assert_eq!(app.select.detail_options.cursor, cursor, "the exiting panel stays inert");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn judge_algorithm_row_follows_primary_rule_changes_after_reopen() {
+        use bmz_gameplay::rule::RuleMode;
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        let index = CATALOG.iter().position(|item| item.id == 703).unwrap();
+        let algo = |app: &WinitApp| app.boot.profile_config.judge.judge_algorithm;
+        // Panel snapshot (cached) and the choice-click event id for row 703.
+        let frame = |app: &WinitApp| app.detail_options_frame_at(Instant::now()).0.unwrap();
+        let click = |app: &mut WinitApp, choice: i32| {
+            let panel = frame(app);
+            let slot = (0..bmz_render::scene::detail_options::DETAIL_OPTION_ROWS + 2)
+                .find(|&slot| panel.row_index(slot) == Some(index))
+                .unwrap();
+            app.execute_detail_options_panel_event(
+                19500 + slot as i32 * 64 + choice * 4,
+                1,
+                &panel,
+            );
+        };
+        // Choice 1 is DURATION, choice 0 is COMBO.
+        app.select.detail_options.cursor = index;
+        app.boot.profile_config.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;
+
+        // beatoraja -> LR2 with the panel closed and reopened at the same cursor.
+        app.boot.profile_config.play.rule_mode = RuleMode::Beatoraja;
+        let row = frame(&app).items[index].clone();
+        assert!(row.editable && row.reason.is_empty());
+        app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        let row = frame(&app).items[index].clone();
+        assert!(!row.editable);
+        assert!(!row.reason.is_empty());
+        click(&mut app, 1);
+        assert_eq!(algo(&app), JudgeAlgorithmConfig::Combo);
+
+        // LR2 -> beatoraja: the same click now takes effect.
+        app.boot.profile_config.play.rule_mode = RuleMode::Beatoraja;
+        let row = frame(&app).items[index].clone();
+        assert!(row.editable && row.reason.is_empty());
+        click(&mut app, 1);
+        assert_eq!(algo(&app), JudgeAlgorithmConfig::Duration);
     }
 
     #[test]
