@@ -893,6 +893,7 @@ impl LuaRuntimeStateScope {
         let _panel = self.result_panel_bindings.bind(&self.lua, state.result_panel());
         let _density = key_density::bind(&self.lua, state);
         let _key_log = key_log::bind(&self.lua, state.key_log());
+        let _key_press_totals = key_log::bind(&self.lua, state.key_press_totals());
         let neutral_input = Default::default();
         let input = state.skin_input().unwrap_or(&neutral_input);
         self.lua.scope(|scope| {

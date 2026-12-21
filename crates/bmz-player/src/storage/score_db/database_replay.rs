@@ -57,7 +57,9 @@ impl ScoreDatabase {
         record: &CourseReplaySlotRecord,
         stages: &[CourseStageReplay],
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        // With every stage already saved, the first SQL is the completeness
+        // check. Reserve the writer before reading, just as for score history.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for stage in stages {
             link_history_replay(
                 &tx,

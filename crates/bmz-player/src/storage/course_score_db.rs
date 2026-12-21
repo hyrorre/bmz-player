@@ -361,7 +361,8 @@ pub(super) fn insert_imported_course_replay(
     if slot > 3 {
         anyhow::bail!("course replay slot must be in 0..=3 (got {slot})");
     }
-    let tx = conn.transaction()?;
+    // The import worker can check this slot while gameplay saves its key counts.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let previous = tx
         .query_row(
             "SELECT slots.course_score_id, scores.replay_only

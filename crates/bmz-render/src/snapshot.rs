@@ -16,8 +16,8 @@ pub const LR2_RULE_MODE_INDEX: usize = 3;
 pub const DEFAULT_PLAY_FADEOUT_DURATION_MS: i32 = 500;
 
 pub use bmz_skin_document::{
-    ResultEarlyLateGraphBucket, ResultGaugeGraphPoint, ResultJudgeGraphBucket,
-    ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
+    KeyPressCounts, KeyPressTotals, ResultEarlyLateGraphBucket, ResultGaugeGraphPoint,
+    ResultJudgeGraphBucket, ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -641,6 +641,8 @@ pub struct RenderSnapshot {
     pub fast_slow_threshold_enabled: bool,
     /// このフレームで発生した key logger 等の skin runtime 向けイベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
+    /// Profile-wide totals including manual presses from this play.
+    pub key_press_totals: Option<Arc<KeyPressTotals>>,
     /// HitErrorVisualizer 用の直近判定タイミング (ms)。
     pub hit_error_ring: HitErrorRingSnapshot,
     /// Full combo timer elapsed ms (skin timer 48/49). None while inactive.

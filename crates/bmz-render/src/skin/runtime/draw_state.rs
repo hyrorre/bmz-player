@@ -408,6 +408,7 @@ pub struct SkinDrawState {
     /// 表示列ごとの判定数、直近16押下とチャタリングのタイマー。
     pub keylogger: KeyLoggerFrame,
     pub key_log: Option<bmz_skin_document::SkinKeyLogFrame>,
+    pub key_press_totals: Option<Arc<crate::snapshot::KeyPressTotals>>,
     pub keylogger_exclude_cool: bool,
     /// 過去ベスト max combo (ref 172)。
     pub best_max_combo: Option<u32>,
@@ -794,6 +795,7 @@ impl Default for SkinDrawState {
             keylogger_nps: 0,
             keylogger: KeyLoggerFrame::default(),
             key_log: None,
+            key_press_totals: None,
             keylogger_exclude_cool: false,
             best_max_combo: None,
             target_max_combo: None,

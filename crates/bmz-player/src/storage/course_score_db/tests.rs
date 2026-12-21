@@ -440,6 +440,26 @@ fn assist_course_record_updates_clear_without_overwriting_numeric_best() {
 }
 
 #[test]
+fn course_replay_changes_wait_for_the_key_press_writer_before_reading_slots() {
+    use crate::storage::score_db::ScoreDatabase;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = ScoreDatabase::open(&dir.path().join("score.db")).unwrap();
+    run_score_migrations(db.conn_mut()).unwrap();
+    let score = sample_score("course-a", 500, "Normal", 10);
+    let id = db.insert_course_score(&score).unwrap();
+    db.hold_key_press_writer_until_next_write();
+    db.save_manual_course_replay_slot(&sample_slot("course-a", 0, id, 500), &[]).unwrap();
+    db.hold_key_press_writer_until_next_write();
+    let imported = db.insert_imported_course_replay(&score, 1, "source", "hash", None).unwrap();
+    for (slot, expected) in [(0, id), (1, imported)] {
+        let saved = db.course_replay_slot("course-a", LN_POLICY, RuleMode::Beatoraja, slot);
+        assert_eq!(saved.unwrap().unwrap().course_score_id, expected);
+    }
+    assert_eq!(db.key_press_totals(20261221).unwrap().today[0][1], 2);
+}
+
+#[test]
 fn replay_slots_are_keyed_by_course_hash() {
     let mut conn = open_conn();
     let score_id =

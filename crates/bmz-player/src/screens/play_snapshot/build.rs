@@ -535,6 +535,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         },
         fast_slow_threshold_enabled: false,
         skin_events: Vec::new(),
+        key_press_totals: None,
         hit_error_ring: bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,
             times_ms: session.hit_error_ring.times_ms,

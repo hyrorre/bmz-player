@@ -454,6 +454,10 @@ fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
     let data = ProfileTestDir::new();
     let mut boot = data.boot();
     boot.app_config.input.gamepad_enabled = false;
+    let mut previous = bmz_render::snapshot::KeyPressCounts::default();
+    previous[0][0] = 8;
+    previous[1][1] = 37;
+    boot.score_db.add_key_presses(20240101, &previous).unwrap();
     let path = data.paths.data_dir.join("dp-options.bms");
     std::fs::write(&path, "#TITLE DP Options\n#BPM 120\n#WAV01 key.wav\n#00111:01\n#00121:01\n")
         .unwrap();
@@ -535,6 +539,7 @@ fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
     );
     assert!(installed.ln_score_policy_index.is_some());
     assert!(!installed.score_save_enabled);
+    assert_eq!(installed.key_press_totals.as_ref().unwrap().total, previous);
 
     // 3) READY 開始〜直後の consume_active_play (初回フレーム) でも NORMAL/OFF へ戻らないこと。
     app.consume_active_play();
@@ -553,8 +558,8 @@ fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
     );
     assert!(ready.ln_score_policy_index.is_some());
     assert!(!ready.score_save_enabled);
+    assert_eq!(ready.key_press_totals.as_ref().unwrap().total, previous);
 
-    if let Some(active) = &mut app.play.active_play {
-        active.running.gameplay.shutdown();
-    }
+    app.prepare_for_process_exit(false, "play entry test");
+    assert_eq!(app.boot.score_db.key_press_totals(0).unwrap().total, previous);
 }

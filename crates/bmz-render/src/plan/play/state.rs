@@ -133,6 +133,7 @@ pub(in crate::plan) fn build_play_skin_state(
         logical_input_held: snapshot.skin_input.held,
         keyboard_held: snapshot.skin_input.keyboard,
         lua_input: snapshot.skin_input.lua_input,
+        key_press_totals: snapshot.key_press_totals.clone(),
         select_master_volume: snapshot.skin_input.audio_volumes[0],
         select_key_volume: snapshot.skin_input.audio_volumes[1],
         select_bgm_volume: snapshot.skin_input.audio_volumes[2],

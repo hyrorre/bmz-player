@@ -11,6 +11,17 @@ use bmz_core::lane::KeyMode;
 pub const KEY_LOG_SLOTS: usize = 16;
 const HISTORY: usize = 4096;
 
+/// KEYON side and offset, including the scratch (0) and keyboard wheels (25, 26).
+/// These positions are shared by all key modes, independent of skin column order.
+pub type KeyPressCounts = [[u64; 27]; 2];
+
+/// Profile totals are available at READY, before the play timer and live log start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyPressTotals {
+    pub total: KeyPressCounts,
+    pub today: KeyPressCounts,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinKeyLogFrame {
     pub log: Arc<SkinKeyLog>,

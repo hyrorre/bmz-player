@@ -27,6 +27,9 @@ use bmz_gameplay::session::{
 };
 use bmz_render::snapshot::RenderSnapshot;
 
+mod key_presses;
+pub(crate) use key_presses::KeyPressProfile;
+use key_presses::PlayKeyPressCounter;
 mod observation;
 pub use observation::PlaySessionObservation;
 
@@ -87,6 +90,8 @@ struct Worker {
 /// endpoint plus immutable observations, with no access to the live GameSession.
 pub struct GameplayClient {
     pub session: PlaySessionObservation,
+    /// Prepared here so READY can display the saved values, then moved to the worker.
+    key_presses: Option<PlayKeyPressCounter>,
     final_notes_processed: Arc<AtomicBool>,
     local: Option<Box<GameplayRuntime>>,
     worker: Option<Worker>,
@@ -106,6 +111,7 @@ impl GameplayClient {
         ));
         Self {
             session: PlaySessionObservation::from_session(&session),
+            key_presses: None,
             final_notes_processed,
             local: Some(Box::new(GameplayRuntime::new(session))),
             worker: None,
@@ -120,6 +126,16 @@ impl GameplayClient {
 
     pub fn prepared_session(&self) -> Option<&GameSession> {
         self.local.as_ref().map(|runtime| &runtime.session)
+    }
+
+    pub(crate) fn track_key_presses(&mut self, profile: &KeyPressProfile) {
+        self.key_presses = Some(profile.begin());
+    }
+
+    pub(crate) fn apply_prepared_key_press_totals(&self, snapshot: &mut RenderSnapshot) {
+        if let Some(presses) = &self.key_presses {
+            snapshot.key_press_totals = Some(presses.snapshot.clone());
+        }
     }
 
     pub fn configure_prepared<R>(&mut self, edit: impl FnOnce(&mut GameSession) -> R) -> R {
@@ -225,6 +241,8 @@ impl GameplayClient {
             &runtime.session,
             &config,
         );
+        self.apply_prepared_key_press_totals(&mut initial_frame.render_snapshot);
+        let key_presses = self.key_presses.take();
         self.latest_frame = Some(Arc::new(initial_frame));
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
@@ -250,6 +268,7 @@ impl GameplayClient {
                     worker_latest,
                     generation,
                     WorkerSignals {
+                        key_presses,
                         stop: worker_stop,
                         snapshot_requested: request,
                         event_ack: worker_ack,
@@ -349,6 +368,7 @@ impl GameplayClient {
     }
 
     pub fn shutdown(&mut self) {
+        self.key_presses = None;
         if let Some(worker) = self.worker.take() {
             worker.stop.store(true, Ordering::Release);
             worker.thread.thread().unpark();
@@ -412,6 +432,7 @@ impl Drop for GameplayClient {
 }
 
 struct WorkerSignals {
+    key_presses: Option<PlayKeyPressCounter>,
     stop: Arc<AtomicBool>,
     snapshot_requested: Arc<AtomicBool>,
     event_ack: Arc<AtomicU64>,
@@ -430,6 +451,7 @@ fn run(
     mut projection_pool: [Arc<PlayfieldProjection>; 3],
 ) {
     let WorkerSignals {
+        mut key_presses,
         stop,
         snapshot_requested,
         event_ack,
@@ -477,6 +499,11 @@ fn run(
         }
         let previous_chart = runtime.session.chart.clone();
         let mut frame = runtime.advance(&audio);
+        // Consume the fresh events once, before the bounded presentation
+        // history can discard or redeliver them to a stalled renderer.
+        if let Some(presses) = &mut key_presses {
+            presses.advance(&runtime.session, &frame, iteration_started);
+        }
         final_notes_processed.store(
             runtime.session.judge.is_exhausted(&runtime.session.chart)
                 && bmz_gameplay::session::conditional::next_evaluation(&runtime.session).is_none(),
@@ -620,6 +647,7 @@ fn run(
         judge_graph.publish(judge_graph_started.elapsed(), &mut note_graphs);
         snapshot.play_note_graphs.clone_from(&note_graphs);
         apply_runtime_render_config_to_snapshot(snapshot, &runtime.session, &config);
+        snapshot.key_press_totals = key_presses.as_ref().map(|presses| presses.snapshot.clone());
         frame.render_snapshot.skin_events = history.iter().cloned().collect();
         let publication = Publication {
             generation,

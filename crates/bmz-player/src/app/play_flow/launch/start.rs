@@ -519,6 +519,12 @@ impl WinitApp {
         if let Some(course) = &mut self.play.active_course {
             course.folder_ir_disabled |= privacy.disabled;
         }
+        if !self.viewer_mode {
+            let profile = self.play.key_press_profile.get_or_insert_with(|| {
+                crate::gameplay_runtime::KeyPressProfile::load(&self.boot.score_db)
+            });
+            active_play.running.gameplay.track_key_presses(profile);
+        }
         if let Some(pcm) = active_play.running.stretch_pcm_release() {
             self.play.previous_play_pcm = Some(pcm);
         }

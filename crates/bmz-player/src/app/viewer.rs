@@ -570,6 +570,12 @@ impl WinitApp {
                 &mut active.running.gameplay,
                 crate::gameplay_runtime::GameplayClient::new(session),
             );
+            if !self.viewer_mode
+                && let Some(profile) = &self.play.key_press_profile
+            {
+                // Autoplay/replay seeks replace the worker but keep the same profile.
+                active.running.gameplay.track_key_presses(profile);
+            }
             // The ending still needs its result if the replacement cannot start.
             let ending = if matches!(
                 previous.session.state,
