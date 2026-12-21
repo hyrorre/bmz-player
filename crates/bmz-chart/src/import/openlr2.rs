@@ -173,9 +173,11 @@ fn decoded_source<'a>(
 ///   after an `#ELSE`, a lower case or indented `#if`) is judged by a copy of the state taken
 ///   where the run of such lines begins, so these lines never move the state of the selected
 ///   ones. The copy is dropped at every boundary of the run, so two runs never share it whatever
-///   lies between them: at a selected line, at a `#RANDOM` control line (`#RANDOM`, `#IF`,
-///   `#ELSE`, `#ENDIF`, ...; the resolver emits them as empty lines, so the text cannot say them
-///   from blank ones) and where the scan's own `#ENDIF` ends its region.
+///   lies between them: at a selected line, at a line where the resolver moves its `#IF` state
+///   (`#RANDOM`, `#IF n`, `#ENDIF`; it emits them as empty lines, so the text cannot say them from
+///   blank ones) and where the scan's own `#IF` / `#ENDIF` starts or ends its region. The control
+///   lines the resolver skips without moving that state (`#SWITCH`, `#CASE`, `#SKIP`, `#DEF`,
+///   `#ENDSW`, `#SETRANDOM`, `#ELSE`, `#ENDRANDOM`, ...) are not boundaries.
 ///
 /// `decoded` is the text of `bytes` (see [`decoded_source`]), one `\n`-separated line for each line
 /// of `bytes`; the state is fed with its lines, the scan's `#IF` / `#ENDIF` handling stays on the
@@ -195,7 +197,11 @@ fn dropped_scan_bytes(bytes: &[u8], resolved: &str, decoded: &str) -> Vec<u8> {
         if index == 0 && bom {
             real.keeps(text);
         }
-        if bms_rs_adapter::is_random_control_line(text) {
+        // The resolver empties its control lines, so the text cannot tell them from blank lines:
+        // a line that moves its `#IF` state ends the run of unselected lines. The lines it skips
+        // without moving the state (`#SWITCH`, `#CASE`, `#SKIP`, `#DEF`, `#ENDSW`, `#ELSE`, ...)
+        // do not, so a `#WHEN` branch wrapped in them keeps its state.
+        if bms_rs_adapter::lr2_resolver_moves_branch_state(text) {
             unselected = None;
         }
         let selected_keep = selected.map(|text| {
@@ -210,6 +216,7 @@ fn dropped_scan_bytes(bytes: &[u8], resolved: &str, decoded: &str) -> Vec<u8> {
             }
             let keep = if piece.starts_with(b"#IF") && !piece.starts_with(b"#IF 1") {
                 skip = true;
+                unselected = None;
                 true
             } else if piece.starts_with(b"#ENDIF") {
                 skip = false;

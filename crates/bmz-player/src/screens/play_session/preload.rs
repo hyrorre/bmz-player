@@ -2270,6 +2270,65 @@ mod legacy_reread_tests {
         }
     }
 
+    /// The owner's chart of the second review of #335: a dropped `#CONDITIONAL` whose `#WHEN`
+    /// branch (a 2P note) is wrapped in `#SWITCH` / `#CASE` / `#ENDSW` in the `#IF 1` block.
+    const SWITCH_WRAPPED: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n\
+        #CONDITIONAL 1.9\n#WHEN SCORE>=0\n#SWITCH 1\n#CASE 1\n#00121:01\n#ENDSW\n#DEFAULT\n\
+        #00212:01\n#ENDCONDITIONAL\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n\
+        #00111:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM\n#00318:01\n";
+    const SWITCH_WRAPPED_STATIC: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n";
+
+    /// P1: through the library DB and the play loader, the owner's chart is the 7K chart of three
+    /// notes (the static chart's) for both choices of `#RANDOM`, each line ending and BOM, under
+    /// LR2: BATTLE doubles it to 14K with six notes and the score can be saved, and 7K to 9K gives
+    /// 9K.
+    #[test]
+    fn p1_a_switch_wrapped_dropped_branch_plays_as_the_static_7k_chart() {
+        let plain = |text: &str, seed| {
+            let options = PlaySessionOptions {
+                bms_random_seed: Some(seed),
+                ..legacy(LnPolicySetting::AutoLn, DoubleOption::Off)
+            };
+            (options.clone(), read(text, &options))
+        };
+        for (what, text) in [
+            ("lf", SWITCH_WRAPPED.to_string()),
+            ("crlf", SWITCH_WRAPPED.replace('\n', "\r\n")),
+            ("bom", format!("\u{feff}{SWITCH_WRAPPED}")),
+        ] {
+            for seed in [0u64, 1] {
+                let what = format!("{what} seed {seed}");
+                let (options, normal) = plain(&text, seed);
+                let (_, fixed) = plain(SWITCH_WRAPPED_STATIC, seed);
+                assert_eq!(normal.chart.metadata.key_mode, KeyMode::K7, "{what}");
+                assert_eq!(normal.source_key_mode, KeyMode::K7, "{what}");
+                assert_eq!(normal.chart.total_notes, 3, "{what}");
+                assert_eq!(normal.chart.total_notes, fixed.chart.total_notes, "{what}");
+                assert!(!normal.score_save_disabled, "{what}");
+                assert_eq!(normal.score_key, select_key(&text, &options), "{what}");
+
+                let battle = PlaySessionOptions {
+                    bms_random_seed: Some(seed),
+                    ..legacy(LnPolicySetting::AutoLn, DoubleOption::Battle)
+                };
+                let doubled = read(&text, &battle);
+                assert_eq!(doubled.chart.metadata.key_mode, KeyMode::K14, "{what}");
+                assert_eq!(doubled.chart.total_notes, 6, "{what}");
+                assert!(!doubled.score_save_disabled, "{what}");
+                assert_eq!(doubled.score_key, select_key(&text, &battle), "{what}");
+
+                let nine = PlaySessionOptions {
+                    bms_random_seed: Some(seed),
+                    key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                    ..legacy(LnPolicySetting::AutoLn, DoubleOption::Off)
+                };
+                let nine_read = read(&text, &nine);
+                assert_eq!(nine_read.chart.metadata.key_mode, KeyMode::K9, "{what}");
+                assert_eq!(nine_read.source_key_mode, KeyMode::K7, "{what}");
+            }
+        }
+    }
+
     /// L16: a dynamic `#CONDITIONAL` chart whose first note is at 0.5 s (measure 0, 2 s at 120 BPM). Beatoraja
     /// adds the 500 ms start margin; LR2 reads the chart with OpenLR2's clock, so there is no
     /// margin and the notes are the ones of the static chart of the DEFAULT branch.

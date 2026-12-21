@@ -732,3 +732,60 @@ fn d31_a_bom_hidden_first_line_with_a_full_width_indent_is_read_as_the_import_re
         assert_eq!(key(&reread, 1), 0, "seed {seed}");
     }
 }
+
+/// The `#WHEN` branch of the `#IF 1` block with its 2P note `#00121:01` between `before` and
+/// `after` (lines the resolver skips without changing the `#IF` state).
+fn wrapped_when_block(before: &str, after: &str) -> String {
+    per_branch_with(&format!(
+        "#CONDITIONAL 1.9\n#WHEN SCORE>=0\n{before}#00121:01\n{after}#DEFAULT\n#00212:01\n\
+         #ENDCONDITIONAL\n"
+    ))
+}
+
+/// D32 (review of #335, P2): the owner's chart. `#SWITCH` / `#CASE` / `#ENDSW` around the 2P note
+/// in the dropped `#WHEN` are lines the resolver skips without moving its `#IF` state, so the note
+/// stays out of the key mode scan: 7K for both seeds, three notes, as the normal import reads it,
+/// for each line ending and BOM.
+#[test]
+fn d32_a_switch_around_a_dropped_branch_note_keeps_the_state_of_the_key_mode_scan() {
+    let text = wrapped_when_block("#SWITCH 1\n#CASE 1\n", "#ENDSW\n");
+    for seed in [0, 1] {
+        let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
+        assert!(imported.metadata.conditional.is_none(), "seed {seed}");
+        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.total_notes, 3, "seed {seed}");
+        assert_eq!(imported.total_notes, 3, "seed {seed}");
+    }
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes, [bmz_core::lane::KeyMode::K7; 2]);
+    assert_reread_matches_static(&text, PER_BRANCH_STATIC, bmz_core::lane::KeyMode::K7);
+}
+
+/// D33: every other line the resolver skips (or ignores) without moving its `#IF` state, in any
+/// case and indented, leaves the state of the scan alone too: 7K and the notes of the import.
+#[test]
+fn d33_lines_the_resolver_skips_do_not_reset_the_state_of_the_key_mode_scan() {
+    let wraps = [
+        ("#SETSWITCH 1\n", ""),
+        ("#SKIP\n", ""),
+        ("#DEF\n", ""),
+        ("#SETRANDOM 1\n", ""),
+        ("#ENDRANDOM\n", ""),
+        ("#ELSE\n", ""),
+        ("#ELSEIF 1\n", ""),
+        ("#END IF\n", ""),
+        ("#END RANDOM\n", ""),
+        ("#SWITCH 1\n#CASE 1\n#SKIP\n#CASE 2\n#DEF\n", "#ENDSWITCH\n"),
+        ("#switch 1\n#case 1\n", "#endsw\n"),
+        ("  #Switch 1\n  #Case 1\n", "  #EndSw\n"),
+        ("#IF x\n", ""),
+        ("  #if abc\n", ""),
+    ];
+    for (before, after) in wraps {
+        let text = wrapped_when_block(before, after);
+        let modes = assert_key_mode_like_import(&text);
+        assert_eq!(modes, [bmz_core::lane::KeyMode::K7; 2], "{before:?}");
+        assert_reread_matches_static(&text, PER_BRANCH_STATIC, bmz_core::lane::KeyMode::K7);
+    }
+}

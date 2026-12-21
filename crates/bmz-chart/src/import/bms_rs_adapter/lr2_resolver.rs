@@ -87,6 +87,17 @@ impl Lr2RandomResolver {
     }
 }
 
+/// Whether [`Lr2RandomResolver::keep_line`] changes its `#IF` state (`if_on`, the selected value)
+/// at `line`: `#RANDOM` (always), `#IF` with an integer argument, and `#ENDIF`. Every other line,
+/// control or not, leaves it as it is. Keep in step with `keep_line`.
+pub(super) fn moves_branch_state(line: &str) -> bool {
+    match beatoraja_random_control_line(line) {
+        Some(BeatorajaRandomControl::Random(_) | BeatorajaRandomControl::EndIf) => true,
+        Some(BeatorajaRandomControl::If(args)) => args.parse::<i32>().is_ok(),
+        _ => false,
+    }
+}
+
 fn parse_lr2_control_int(
     args: &str,
     line_number: usize,
@@ -176,6 +187,69 @@ mod tests {
         assert_eq!(warnings, ["Lr2RandomIgnoredControl"; 5]);
         // Nothing was drawn.
         assert_eq!(rest.shuffle_key_table(7), [0, 1, 5, 2, 6, 3, 7, 4]);
+    }
+
+    /// The state `keep_line` leaves after `line`, from a fresh resolver and from one after
+    /// `#RANDOM 2` (inside a false `#IF`).
+    fn states_after(line: &str) -> [(bool, i32); 2] {
+        [false, true].map(|random| {
+            let mut resolver = Lr2RandomResolver::new(2179);
+            let (mut choices, mut warnings) = (Vec::new(), Vec::new());
+            if random {
+                resolver.keep_line("#RANDOM 2", 1, &mut choices, &mut warnings);
+            }
+            resolver.keep_line(line, 2, &mut choices, &mut warnings);
+            (resolver.if_on, resolver.random_value)
+        })
+    }
+
+    #[test]
+    fn moves_branch_state_is_where_keep_line_moves_its_state() {
+        let moving = ["#RANDOM 2", "#random 3", "#IF 1", "  #if 2", "#ENDIF", "#endif"];
+        for line in moving {
+            assert!(moves_branch_state(line), "{line}");
+        }
+        let still = [
+            "#SWITCH 1",
+            "#CASE 1",
+            "#SKIP",
+            "#DEF",
+            "#ENDSW",
+            "#ENDSWITCH",
+            "#SETSWITCH 1",
+            "#SETRANDOM 1",
+            "#ELSE",
+            "#ELSEIF 1",
+            "#ENDRANDOM",
+            "#END IF",
+            "#END RANDOM",
+            "#IF x",
+            "#ELSEWHEN SCORE>=0",
+            "#WHEN SCORE>=0",
+            "#DEFAULT",
+            "#00111:01",
+            "",
+        ];
+        for line in still {
+            assert!(!moves_branch_state(line), "{line}");
+            let mut resolver = Lr2RandomResolver::new(2179);
+            let (mut choices, mut warnings) = (Vec::new(), Vec::new());
+            for prep in ["#RANDOM 2", "#IF 1", "#ENDIF", "#RANDOM 3", "#IF 2"] {
+                resolver.keep_line(prep, 1, &mut choices, &mut warnings);
+                let before = (resolver.if_on, resolver.random_value);
+                resolver.keep_line(line, 2, &mut choices, &mut warnings);
+                assert_eq!(before, (resolver.if_on, resolver.random_value), "{line} after {prep}");
+            }
+        }
+        for line in moving {
+            let [fresh, drawn] = states_after(line);
+            let (a, mut b) = (Lr2RandomResolver::new(2179), Lr2RandomResolver::new(2179));
+            let (mut choices, mut warnings) = (Vec::new(), Vec::new());
+            let fresh_before = (a.if_on, a.random_value);
+            b.keep_line("#RANDOM 2", 1, &mut choices, &mut warnings);
+            let drawn_before = (b.if_on, b.random_value);
+            assert!(fresh != fresh_before || drawn != drawn_before, "{line}");
+        }
     }
 
     #[test]

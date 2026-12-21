@@ -1880,3 +1880,25 @@ fn h2_auto_on_a_bom_hidden_dropped_program_with_a_full_width_indent_matches_the_
         assert_eq!(session.score.bp(), 0, "seed {seed}");
     }
 }
+
+/// H3: the owner's chart of the second review of #335: `#SWITCH` / `#CASE` / `#ENDSW` around the 2P
+/// note of the dropped `#WHEN` of the `#IF 1` block. The resolver skips those lines without moving
+/// its `#IF` state, so the note stays out of the re-read: AUTO makes the three inputs of the static
+/// chart for both choices of `#RANDOM`, and the key mode is 7K.
+#[test]
+fn h3_auto_on_a_dropped_branch_wrapped_in_a_switch_matches_the_static_chart() {
+    let text = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+        #WHEN SCORE>=0\n#SWITCH 1\n#CASE 1\n#00121:01\n#ENDSW\n#DEFAULT\n#00212:01\n\
+        #ENDCONDITIONAL\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n\
+        #00212:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM\n#00318:01\n";
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n";
+    for variant in [text.to_string(), text.replace('\n', "\r\n"), format!("\u{feff}{text}")] {
+        for seed in [0, 1] {
+            assert_eq!(auto_inputs_of(fixed, seed), 3);
+            assert_eq!(auto_inputs_of(&variant, seed), 3, "seed {seed} {variant:?}");
+            let chart = lr2_reread_of(variant.as_bytes(), seed);
+            assert_eq!(chart.metadata.key_mode, KeyMode::K7, "seed {seed} {variant:?}");
+            assert_eq!(chart.total_notes, 3, "seed {seed} {variant:?}");
+        }
+    }
+}

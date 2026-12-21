@@ -246,11 +246,13 @@ pub(super) fn import_bms_bytes_to_intermediate(
     Ok(chart)
 }
 
-/// Whether the `#RANDOM` resolvers take `line` as a control line they consume (`#RANDOM`, `#IF`,
-/// `#ELSE`, `#ENDIF`, `#SWITCH`, ..., and the `#END IF` typos). The match is on the whole command
-/// word, so `#ELSEWHEN` and the other `#CONDITIONAL` directives are not control lines.
-pub(super) fn is_random_control_line(line: &str) -> bool {
-    beatoraja_random_control_line(line).is_some() || bms_rs_random_typo_control_line(line).is_some()
+/// Whether the LR2 `#RANDOM` resolver moves its `#IF` state at `line`, so the lines after it can
+/// belong to another branch than the lines before it. The LR2 resolver drops every control line
+/// (as an empty line), but only `#RANDOM`, `#IF` and `#ENDIF` move the state; `#SWITCH` and the
+/// rest, `#SETRANDOM`, `#ELSE` / `#ELSEIF`, `#ENDRANDOM`, the `#END IF` typos and `#ELSEWHEN` and
+/// the other `#CONDITIONAL` directives leave it as it is.
+pub(super) fn lr2_resolver_moves_branch_state(line: &str) -> bool {
+    lr2_resolver::moves_branch_state(line)
 }
 
 pub fn import_pms_to_intermediate(
