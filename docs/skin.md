@@ -1474,6 +1474,73 @@ key-on timer（`100`〜`117`）から求め、`keyloggerLane`（列と`keyonTime
 7 to 9版では、レーン割り当ての設定に応じて皿と鍵盤の列が変わります。
 対応が無いスキンでは、キーモードのレーン順（7KEYSは皿が先頭）で列を数えます。
 
+## 打鍵密度と連打分布
+
+beatoraja 0.9.0のスキンでは、[打鍵履歴](#luaの打鍵履歴)から密度や連打の分布を取得できます。
+密度・グラフ・分布はスキン読込時に作成し、表示に使う関数を保持します。
+同じ指定の集計は同じLua VM内で共有します。リトライやシークで履歴が変わると集計も初期化します。
+
+```lua
+local s = require("main_state")
+local density = s.key_log_density{side=0, kind="instant", tau_ms=1000}
+local trend = s.key_log_trend{density=density, samples=120, interval_ms=16.666}
+local current = s.key_log_float(density)
+local latest = s.key_log_float(s.key_log_trend_sample(trend, 120))
+local record = s.key_log_trend_max_updated(trend)
+local renda = s.key_log_renda{side=0, offset=1, min=1, max=10, fineness=5}
+local fastest = s.key_log_float(s.key_log_renda_rate(renda, s.key_log_renda_size(renda)))
+```
+
+### 密度と時系列
+
+`key_log_density{...}` の対象は既定で1P（`side=0`）の全レーン（`offset=-1`）です。
+特定のレーンに限定するときはKEYONと同じ番号を指定します。減衰の時定数 `tau_ms` は既定で1,000msです。
+
+| `kind` | 計算方法 |
+|---|---|
+| `instant`（既定） | 押下ごとに1を加え、時刻の経過に応じて指数関数的に減衰させます。 |
+| `smooth` | レーン単位で2段階に平滑化します。押下時は第2段の値を第1段以上に引き上げ、全対象レーンを合算します。 |
+| `corrected` | 同じレーンの連続する2打の間に1打分を均等に割り当て、遅らせて反映します。`delay_ms`（既定2,000ms）を超える間隔はこの長さに収めます。 |
+
+`key_log_density_peak(d)` は密度の最大値を表します。`key_log_density_after_press(d, back, fallback)` は
+`back=0` で直近の押下直後、それ以外では1つ前の押下直後の値を表します。履歴が足りない場合は
+`fallback`（既定0）を使います。
+
+`key_log_trend{density=d, samples=580, interval_ms=16.666}` は指定間隔で密度を記録します。
+押下と記録が同じ時刻なら押下前の値を記録します。描画が止まった区間も押下時刻順に処理します。
+
+| 関数 | 内容 |
+|---|---|
+| `key_log_trend_size(t)` | グラフの点数を整数で返します。 |
+| `key_log_trend_sample(t, i)` | 最古の点が1、最新の点が点数と同じ番号です。範囲外や未記録の点は0です。 |
+| `key_log_trend_avg(t)` | 未記録の0を含むグラフ全体の平均値です。 |
+| `key_log_trend_max(t)` | プレイ中にグラフへ記録した最大値です。古い点が消えても保持します。 |
+| `key_log_trend_max_updated(t)` | 直近の記録で最大値を更新したかを返す関数です。 |
+
+### 連打の分布と表示
+
+`key_log_renda{side=0, offset=-1, min=1, max=10, fineness=5}` は同じレーンの連続する押下の
+間隔を毎秒の打鍵数に換算し、速さ別に回数を集計します。異なるレーンの押下間隔は含めません。
+1打/秒の幅を `fineness` 個に分割し、範囲外の速さは両端にまとめます。
+
+- `key_log_renda_size(r)` は区分の数を整数で返します。既定は46です。
+- `key_log_renda_bin(r, i)` は区分ごとの回数、`key_log_renda_peak(r)` は最多の区分の回数（最小1）です。
+- `key_log_renda_rate(r, i)` は最多の区分に対する比率です。区分番号は1から始まります。
+
+密度や各集計値を次の関数に渡すと、描画時に値を読む関数が返ります。
+
+| 関数 | 表示する値 |
+|---|---|
+| `key_log_float(value, scale, bias, floor)` | `(値 + bias) × scale` で変換し、下限を `floor` にします。既定は等倍、加算なしです。 |
+| `key_log_int(value, part, digits)` | `part="int"`（既定）で切り下げた整数、`"frac"` で小数部を指定桁数（既定2）までの整数にします。 |
+| `key_log_value_timer(value, ms, bias)` | 経過時間が `(値 + bias) × ms` になるように、開始時刻をマイクロ秒で返します。既定の `bias` は0です。 |
+
+BMZではLua VMごとに密度・グラフ・分布を合計256個、グラフの点と分布の区分を
+1つにつき8,192個、合計65,536個まで登録できます。超えた場合は関数作成時にエラーになります。
+遅延補正は1系列につき未処理の時刻を8,192個まで保持し、上限に達すると新しい区間の追加を見送ります。
+1回の更新で極端に多くの記録が必要なときは、各グラフで `max(256, 点数 + 1)` 回を超えた後に
+最新のグラフに残らない途中の記録を省きます。その区間に限り、最大値を取りこぼすことがあります。
+
 ## LR2のDXAアセット
 
 旧DXArchiveのファイル形式バージョン1〜4を直接読み込みます。KCOOL 1.72の

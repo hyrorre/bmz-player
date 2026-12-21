@@ -109,6 +109,7 @@ pub(super) fn create_main_state_stub(
     }
     table.set("timer_off_value", i32::MIN)?;
     key_log::install(lua, &table, &probe)?;
+    key_density::install(lua, &table, &probe)?;
     table.set(
         "set_timer",
         lua.create_function(|_, _: (i32, i64)| {
