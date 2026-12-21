@@ -16,7 +16,7 @@ use super::{
     intermediate::IntermediateChart,
     openlr2_objects::{self, Loaded, NoteIds, SequentialIds, SourcePos},
 };
-use crate::conditional::{BgmKey, LineOwner, OpenLr2Source};
+use crate::conditional::{BgmKey, DroppedProgramLines, LineOwner, OpenLr2Source};
 use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 
 /// Re-evaluate the same source branches, without changing the import identity,
@@ -25,7 +25,8 @@ use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 /// A dynamic `#CONDITIONAL` is read by the same steps: the program gets what it needs to read the
 /// text of the branches it chooses (see [`apply_conditional`]), and the chart it holds is the
 /// DEFAULT branch read that way. A program whose structure the text does not show (a UTF-8 BOM
-/// that hides a directive line) keeps BMZ's clock.
+/// that hides a directive line) keeps BMZ's clock. A program the import dropped as invalid is read
+/// as the import reads it: only the common part and the DEFAULT branches.
 pub fn apply_from_bytes(
     chart: &mut PlayableChart,
     path: &Path,
@@ -56,11 +57,18 @@ pub fn apply_from_bytes(
     }
     // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
     // with a NUL or BOM byte instead of '#', so nothing is loaded.
-    let resolved = if wide_text_bom(bytes) {
+    let mut resolved = if wide_text_bom(bytes) {
         String::new()
     } else {
         bms_rs_adapter::openlr2_resolved_source(path, bytes, encoding, random_source)?
     };
+    let mut kept = None;
+    if chart.metadata.conditional.is_none()
+        && let Some(flags) = dropped_conditional_lines(bytes, &resolved)
+    {
+        resolved = kept_text(&resolved, &flags);
+        kept = Some(flags);
+    }
     // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
     // channel layout is rebuilt with LR2's lane construction.
     let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
@@ -74,9 +82,60 @@ pub fn apply_from_bytes(
     let text = bms_rs_adapter::blank_extension_lines(&resolved);
     apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
     if rebuild_lanes {
-        chart.metadata.key_mode = lr2_scan_key_mode(bytes);
+        chart.metadata.key_mode = match &kept {
+            // The import dropped the program: the key mode comes from the lines OpenLR2 reads.
+            Some(kept) => lr2_scan_key_mode(&kept_bytes(bytes, kept)),
+            None => lr2_scan_key_mode(bytes),
+        };
     }
     Ok(())
+}
+
+/// The text of a chart whose `#CONDITIONAL` program the import dropped: the lines the import keeps
+/// (the common part and the outermost DEFAULT branches), joined by `\n`. `None` when the text has
+/// no directive line, so a static chart is read byte for byte.
+pub(super) fn dropped_conditional_text(bytes: &[u8], resolved: &str) -> Option<String> {
+    dropped_conditional_lines(bytes, resolved).map(|kept| kept_text(resolved, &kept))
+}
+
+/// Whether each line of `resolved` stays in the text of a chart whose program the import dropped.
+/// `None` when the text has no directive line, so a static chart is read byte for byte.
+fn dropped_conditional_lines(bytes: &[u8], resolved: &str) -> Option<Vec<bool>> {
+    // A UTF-8 BOM hides the first line of `resolved`; its directive still moves the state.
+    let hidden = bytes
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .map(|rest| String::from_utf8_lossy(rest.split(|&b| b == b'\n').next().unwrap_or(&[])));
+    let directive = |line: &str| DroppedProgramLines::is_directive(line);
+    if !hidden.as_deref().is_some_and(directive) && !resolved.lines().any(directive) {
+        return None;
+    }
+    let mut lines = DroppedProgramLines::default();
+    if let Some(hidden) = &hidden {
+        lines.keeps(hidden);
+    }
+    Some(resolved.lines().map(|line| lines.keeps(line)).collect())
+}
+
+/// The lines of `resolved` flagged in `kept`, each ended by `\n`.
+fn kept_text(resolved: &str, kept: &[bool]) -> String {
+    let mut out = String::new();
+    for (line, _) in resolved.lines().zip(kept).filter(|(_, keep)| **keep) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The original lines at the positions `kept` flags (`resolved` has one line for each original
+/// line), for the key mode scan. The hidden first line of a UTF-8 BOM file is blank in `resolved`,
+/// so it may stay; the scan ignores it as it ignores any line that does not start with `#`.
+fn kept_bytes(bytes: &[u8], kept: &[bool]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (line, _) in bytes.split(|&b| b == b'\n').zip(kept).filter(|(_, keep)| **keep) {
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    }
+    out
 }
 
 /// The first read of a dynamic `#CONDITIONAL` chart: gives its program the lines of the text and
