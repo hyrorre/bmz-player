@@ -232,7 +232,8 @@ pub(super) fn import_bms_bytes_to_intermediate(
         // select a different branch. Resolve the same bytes as the play loader.
         let mut resolved = openlr2_resolved_source(source_path, source.0, source.1, random_source)?;
         if chart.metadata.conditional.is_none()
-            && let Some(narrowed) = super::openlr2::dropped_conditional_text(source.0, &resolved)
+            && let Some(narrowed) =
+                super::openlr2::dropped_conditional_text(source.0, &text, &resolved)
         {
             // A dropped #CONDITIONAL program is read as its common part and DEFAULT branches.
             resolved = narrowed;
@@ -243,6 +244,13 @@ pub(super) fn import_bms_bytes_to_intermediate(
             .next_back();
     }
     Ok(chart)
+}
+
+/// Whether the `#RANDOM` resolvers take `line` as a control line they consume (`#RANDOM`, `#IF`,
+/// `#ELSE`, `#ENDIF`, `#SWITCH`, ..., and the `#END IF` typos). The match is on the whole command
+/// word, so `#ELSEWHEN` and the other `#CONDITIONAL` directives are not control lines.
+pub(super) fn is_random_control_line(line: &str) -> bool {
+    beatoraja_random_control_line(line).is_some() || bms_rs_random_typo_control_line(line).is_some()
 }
 
 pub fn import_pms_to_intermediate(

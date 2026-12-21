@@ -1832,3 +1832,51 @@ fn h1_auto_on_a_dropped_block_spanning_if_branches_matches_the_static_chart() {
         }
     }
 }
+
+/// The chart of `bytes` read for LR2 with `#RANDOM` of `seed`, as the play loader reads it.
+fn lr2_reread_of(bytes: &[u8], seed: u32) -> PlayableChart {
+    let path = std::path::Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(seed);
+    let mut chart = bmz_chart::import::import_chart_bytes_with_assets(
+        path,
+        bytes,
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    bmz_chart::import::openlr2::apply_from_bytes(&mut chart, path, bytes, &source, None).unwrap();
+    chart
+}
+
+/// H2: a dropped `#CONDITIONAL` on the first line of a chart with a UTF-8 BOM and a CP932
+/// full-width indent (review of #335): the branch stays out of the re-read, so AUTO plays the two
+/// notes of the import (and the static chart) with no POOR and no BP, and the rank and total of the
+/// branch do not leak into the judge.
+#[test]
+fn h2_auto_on_a_bom_hidden_dropped_program_with_a_full_width_indent_matches_the_static_chart() {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF, 0x81, 0x40];
+    bytes.extend_from_slice(
+        b"#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00121:01\n#RANK 0\n#TOTAL 999\n#DEFAULT\n\
+          #00212:01\n#ENDCONDITIONAL\n#BPM 120\n#WAV01 a.wav\n#00318:01\n",
+    );
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00212:01\n#00318:01\n";
+    for seed in [0, 1] {
+        let fixed_chart = lr2_reread_of(fixed.as_bytes(), seed);
+        let chart = lr2_reread_of(&bytes, seed);
+        assert_eq!(chart.total_notes, 2, "seed {seed}");
+        assert_eq!(chart.metadata.lr2_rank, fixed_chart.metadata.lr2_rank, "seed {seed}");
+        assert_eq!(chart.metadata.total, fixed_chart.metadata.total, "seed {seed}");
+        let inputs = |chart: &PlayableChart| {
+            crate::autoplay::AutoplayController::default()
+                .poll_edges_until(chart, TimeUs(i64::MAX / 2))
+                .len()
+        };
+        assert_eq!(inputs(&chart), inputs(&fixed_chart), "seed {seed}");
+        let total = chart.total_notes;
+        let updates: Vec<i64> = (0..6_000_000).step_by(16_667).chain([6_000_000]).collect();
+        let (_, session) = frames(auto_session(chart, total), &updates);
+        assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "seed {seed}");
+        assert_eq!(session.score.bp(), 0, "seed {seed}");
+    }
+}

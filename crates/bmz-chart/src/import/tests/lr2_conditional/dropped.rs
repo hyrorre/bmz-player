@@ -656,3 +656,79 @@ fn d28_a_bom_hides_only_the_first_piece_of_a_long_first_line() {
         }
     }
 }
+
+/// The chart of the owner's second repro (`PER_BRANCH`) with the `#IF 1` block as `block`.
+fn per_branch_with(block: &str) -> String {
+    format!(
+        "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n{block}#ENDIF\n#IF 2\n\
+         #CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n\
+         #ENDIF\n#ENDRANDOM\n#00318:01\n"
+    )
+}
+
+/// D29 (review of #335, 1): `#ELSEWHEN` is a `#CONDITIONAL` directive, not the `#ELSE` of `#RANDOM`.
+/// It does not end the run of unselected lines, so the 2P channel in its branch (read by the scan
+/// from the unselected `#IF 1`, but not a line of the DEFAULT) stays out of the key mode: 7K for
+/// both seeds, the notes of the import, for each line ending and BOM.
+#[test]
+fn d29_an_elsewhen_does_not_reset_the_state_of_the_key_mode_scan() {
+    let text = per_branch_with(
+        "#CONDITIONAL 1.9\n#WHEN SCORE>=100\n#00111:01\n#ELSEWHEN SCORE>=0\n#00121:01\n\
+         #DEFAULT\n#00212:01\n#ENDCONDITIONAL\n",
+    );
+    for seed in [0, 1] {
+        let (imported, _) = import_and_reread_seed(text.as_bytes(), seed);
+        assert!(imported.metadata.conditional.is_none(), "seed {seed}");
+        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+    }
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes, [bmz_core::lane::KeyMode::K7; 2]);
+    assert_reread_matches_static(&text, PER_BRANCH_STATIC, bmz_core::lane::KeyMode::K7);
+}
+
+/// D30: `#ELSEWHEN` in lower case, mixed case and indented is no control line of `#RANDOM` either.
+#[test]
+fn d30_conditional_directives_that_start_like_random_controls_are_not_controls() {
+    for elsewhen in ["#ELSEWHEN SCORE>=0", "#elsewhen SCORE>=0", "  #ElseWhen SCORE>=0"] {
+        let text = per_branch_with(&format!(
+            "#CONDITIONAL 1.9\n#WHEN SCORE>=100\n#00111:01\n{elsewhen}\n#00121:01\n\
+             #DEFAULT\n#00212:01\n#ENDCONDITIONAL\n"
+        ));
+        let modes = assert_key_mode_like_import(&text);
+        assert_eq!(modes, [bmz_core::lane::KeyMode::K7; 2], "{elsewhen}");
+    }
+}
+
+/// The bytes of the owner's BOM + CP932 repro: a UTF-8 BOM, a full-width space (`0x81 0x40`) and
+/// `#CONDITIONAL` on the first line.
+fn bom_full_width_chart() -> Vec<u8> {
+    let mut bytes = vec![0xEF, 0xBB, 0xBF, 0x81, 0x40];
+    bytes.extend_from_slice(
+        b"#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00121:01\n#RANK 0\n#TOTAL 999\n#DEFAULT\n\
+          #00212:01\n#ENDCONDITIONAL\n#BPM 120\n#WAV01 a.wav\n#00318:01\n",
+    );
+    bytes
+}
+
+/// D31 (review of #335, 2): a UTF-8 BOM hides the first line from LR2, and when that line is
+/// indented by a CP932 full-width space its directive is the one the import reads: the `#WHEN`
+/// branch (`#00121:01`, `#RANK 0`, `#TOTAL 999`) stays out of the re-read as of the import: 7K, two
+/// notes, the rank and the total of the import (the DEFAULT / the file's, not the branch's).
+#[test]
+fn d31_a_bom_hidden_first_line_with_a_full_width_indent_is_read_as_the_import_reads_it() {
+    let bytes = bom_full_width_chart();
+    for seed in [0, 1] {
+        let (imported, reread) = import_and_reread_seed(&bytes, seed);
+        assert!(imported.metadata.conditional.is_none(), "seed {seed}");
+        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(imported.total_notes, 2, "seed {seed}");
+        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.total_notes, 2, "seed {seed}");
+        assert_eq!(shape(&reread), shape(&imported), "seed {seed}");
+        assert_eq!(reread.metadata.lr2_rank, imported.metadata.lr2_rank, "seed {seed}");
+        assert_eq!(reread.metadata.total, imported.metadata.total, "seed {seed}");
+        assert_eq!(reread.metadata.lr2_rank, None, "seed {seed}");
+        assert_eq!(reread.metadata.total, None, "seed {seed}");
+        assert_eq!(key(&reread, 1), 0, "seed {seed}");
+    }
+}

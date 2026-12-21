@@ -1,7 +1,7 @@
 //! OpenLR2's BMS clock, long notes and note count, selected only by LR2.
 //! The object pipeline itself is in `openlr2_objects`; this module applies its
 //! times to the BMZ chart and reads the LR2 header values.
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use bmz_core::{
     lane::KeyMode,
@@ -64,12 +64,15 @@ pub fn apply_from_bytes(
     };
     // A chart with a directive line anywhere in the file (not only in the selected branches) gets
     // its key mode scan narrowed like the text; the scan reads the unselected `#IF 1` branches too.
-    let scan_source = (chart.metadata.conditional.is_none() && !wide_text_bom(bytes))
-        .then(|| decoded_raw_lines(path, bytes, encoding))
-        .filter(|lines| lines.iter().any(|line| DroppedProgramLines::is_directive(line)))
-        .map(|lines| (resolved.clone(), lines));
-    if chart.metadata.conditional.is_none()
-        && let Some(flags) = dropped_conditional_lines(bytes, &resolved)
+    // The file is decoded once, as the import decodes it, for the hidden first line and the scan.
+    let decoded = (chart.metadata.conditional.is_none() && !wide_text_bom(bytes))
+        .then(|| decoded_source(path, bytes, encoding));
+    let scan_source = decoded
+        .as_deref()
+        .filter(|text| text.split('\n').any(DroppedProgramLines::is_directive))
+        .map(|_| resolved.clone());
+    if let Some(decoded) = &decoded
+        && let Some(flags) = dropped_conditional_lines(bytes, decoded, &resolved)
     {
         resolved = kept_text(&resolved, &flags);
     }
@@ -86,9 +89,11 @@ pub fn apply_from_bytes(
     let text = bms_rs_adapter::blank_extension_lines(&resolved);
     apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
     if rebuild_lanes {
-        chart.metadata.key_mode = match &scan_source {
-            Some((source, lines)) => lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, lines)),
-            None => lr2_scan_key_mode(bytes),
+        chart.metadata.key_mode = match (&scan_source, &decoded) {
+            (Some(source), Some(text)) => {
+                lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text))
+            }
+            _ => lr2_scan_key_mode(bytes),
         };
     }
     Ok(())
@@ -96,24 +101,30 @@ pub fn apply_from_bytes(
 
 /// The text of a chart whose `#CONDITIONAL` program the import dropped: the lines the import keeps
 /// (the common part and the outermost DEFAULT branches), joined by `\n`. `None` when the text has
-/// no directive line, so a static chart is read byte for byte.
-pub(super) fn dropped_conditional_text(bytes: &[u8], resolved: &str) -> Option<String> {
-    dropped_conditional_lines(bytes, resolved).map(|kept| kept_text(resolved, &kept))
+/// no directive line, so a static chart is read byte for byte. `decoded` is the text of the file as
+/// the import decodes it.
+pub(super) fn dropped_conditional_text(
+    bytes: &[u8],
+    decoded: &str,
+    resolved: &str,
+) -> Option<String> {
+    dropped_conditional_lines(bytes, decoded, resolved).map(|kept| kept_text(resolved, &kept))
 }
 
 /// Whether each line of `resolved` stays in the text of a chart whose program the import dropped.
 /// `None` when the text has no directive line, so a static chart is read byte for byte.
-fn dropped_conditional_lines(bytes: &[u8], resolved: &str) -> Option<Vec<bool>> {
-    // A UTF-8 BOM hides the first line of `resolved`; its directive still moves the state.
-    let hidden = bytes
-        .strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .map(|rest| String::from_utf8_lossy(rest.split(|&b| b == b'\n').next().unwrap_or(&[])));
+fn dropped_conditional_lines(bytes: &[u8], decoded: &str, resolved: &str) -> Option<Vec<bool>> {
+    // A UTF-8 BOM hides the first line of `resolved`; its directive still moves the state. The line
+    // is read in the text `decoded` as the import reads it, so a directive indented by a CP932
+    // full-width space is recognised.
+    let hidden =
+        bytes.starts_with(&[0xEF, 0xBB, 0xBF]).then(|| decoded.split('\n').next().unwrap_or(""));
     let directive = |line: &str| DroppedProgramLines::is_directive(line);
-    if !hidden.as_deref().is_some_and(directive) && !resolved.lines().any(directive) {
+    if !hidden.is_some_and(directive) && !resolved.lines().any(directive) {
         return None;
     }
     let mut lines = DroppedProgramLines::default();
-    if let Some(hidden) = &hidden {
+    if let Some(hidden) = hidden {
         lines.keeps(hidden);
     }
     Some(resolved.lines().map(|line| lines.keeps(line)).collect())
@@ -129,30 +140,23 @@ fn kept_text(resolved: &str, kept: &[bool]) -> String {
     out
 }
 
-/// The lines of the file as text, one for each `\n`-separated line of `bytes` (the UTF-8 BOM of
-/// the first line is not part of its text), decoded as the import decodes the chart. So a directive
-/// line indented by a full-width space (CP932 `0x81 0x40`) is the line the import reads, not
-/// `\u{fffd}@#WHEN`. The multi-byte encodings the import detects keep `\n` bytes out of their
-/// characters, so the lines pair up; if they ever do not, the lines are read as lossy UTF-8.
-fn decoded_raw_lines(path: &Path, bytes: &[u8], encoding: Option<BmsTextEncoding>) -> Vec<String> {
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+/// The file as text, decoded as the import decodes the chart (the UTF-8 BOM is not part of the
+/// text), so a directive line indented by a full-width space (CP932 `0x81 0x40`) is the line the
+/// import reads, not `\u{fffd}@#WHEN`. The multi-byte encodings the import detects keep `\n` bytes
+/// out of their characters, so the `\n`-separated lines pair up with those of `bytes`; if they ever
+/// do not, the text is read as lossy UTF-8.
+fn decoded_source<'a>(
+    path: &Path,
+    bytes: &'a [u8],
+    encoding: Option<BmsTextEncoding>,
+) -> Cow<'a, str> {
     let count = bytes.split(|&b| b == b'\n').count();
-    if let Ok(text) = super::decode::decode_bms_source(path, (bytes, encoding), &mut Vec::new()) {
-        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-        if lines.len() == count {
-            return lines;
-        }
+    if let Ok(text) = super::decode::decode_bms_source(path, (bytes, encoding), &mut Vec::new())
+        && text.split('\n').count() == count
+    {
+        return text;
     }
-    body.split(|&b| b == b'\n').map(|line| String::from_utf8_lossy(line).into_owned()).collect()
-}
-
-/// Whether a line is one the `#RANDOM` resolver consumes as control (it never selects it), so a
-/// run of lines the scan reads without the resolver ends there.
-fn is_random_control(line: &str) -> bool {
-    let line = line.trim_start();
-    ["#IF", "#ELSEIF", "#ELSE", "#ENDIF", "#RANDOM", "#SETRANDOM", "#ENDRANDOM"]
-        .iter()
-        .any(|name| line.get(..name.len()).is_some_and(|head| head.eq_ignore_ascii_case(name)))
+    String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes))
 }
 
 /// The bytes the key mode scan reads when the file has `#CONDITIONAL` directives and the import
@@ -173,23 +177,25 @@ fn is_random_control(line: &str) -> bool {
 ///   `#ELSE`, `#ENDIF`, ...; the resolver emits them as empty lines, so the text cannot say them
 ///   from blank ones) and where the scan's own `#ENDIF` ends its region.
 ///
-/// `lines` is the text of each line of `bytes` (see [`decoded_raw_lines`]); the state is fed with
-/// it, the scan's `#IF` / `#ENDIF` handling stays on the bytes. A UTF-8 BOM hides the first piece
+/// `decoded` is the text of `bytes` (see [`decoded_source`]), one `\n`-separated line for each line
+/// of `bytes`; the state is fed with its lines, the scan's `#IF` / `#ENDIF` handling stays on the
+/// bytes. A UTF-8 BOM hides the first piece
 /// of the first line from the scan, but a directive on it still moves the state.
-fn dropped_scan_bytes(bytes: &[u8], resolved: &str, lines: &[String]) -> Vec<u8> {
+fn dropped_scan_bytes(bytes: &[u8], resolved: &str, decoded: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut real = DroppedProgramLines::default();
     let mut unselected: Option<DroppedProgramLines> = None;
     let mut skip = false;
     let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
     let mut resolved_lines = resolved.lines();
+    let mut texts = decoded.split('\n');
     for (index, line) in bytes.split(|&b| b == b'\n').enumerate() {
         let selected = resolved_lines.next().filter(|l| !l.trim().is_empty());
-        let text = lines.get(index).map_or("", String::as_str);
+        let text = texts.next().unwrap_or("");
         if index == 0 && bom {
             real.keeps(text);
         }
-        if is_random_control(text) {
+        if bms_rs_adapter::is_random_control_line(text) {
             unselected = None;
         }
         let selected_keep = selected.map(|text| {
