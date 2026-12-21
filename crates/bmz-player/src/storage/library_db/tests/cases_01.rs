@@ -704,7 +704,7 @@ fn chart_normalization_analysis_roundtrips_and_rescan_clears_it() {
     assert_eq!(stored.sample_peak, 0.75);
 
     db.conn().execute(
-        "UPDATE chart_analysis SET loudness_analysis_version = 4, sample_peak = 8.893693 WHERE chart_id = ?1",
+        "UPDATE chart_analysis SET loudness_analysis_version = 6, sample_peak = 8.893693 WHERE chart_id = ?1",
         params![chart_id],
     ).unwrap();
     assert!(db.chart_normalization_analysis_by_chart_id(chart_id).unwrap().is_none());

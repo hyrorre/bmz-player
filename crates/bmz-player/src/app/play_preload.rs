@@ -20,7 +20,6 @@ pub(super) enum PlayPreloadSource {
         library_db_path: PathBuf,
         // Keep the temporary database openable until cancelled workers release it.
         viewer_library: Option<Arc<bootstrap::ViewerLibraryCleanup>>,
-        normalization_output_gain: f32,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     },
     Cached {
@@ -136,7 +135,6 @@ impl PlayPreloadSource {
             Self::Import {
                 library_db_path,
                 viewer_library: _viewer_library,
-                normalization_output_gain,
                 verified_chart_bytes,
             } => {
                 let library = LibraryDatabase::open(&library_db_path)?;
@@ -144,7 +142,6 @@ impl PlayPreloadSource {
                     &library,
                     chart_id,
                     options,
-                    normalization_output_gain,
                     verified_chart_bytes.as_deref().map(Vec::as_slice),
                     |chart| {
                         let _ = prepared.set(chart.clone());

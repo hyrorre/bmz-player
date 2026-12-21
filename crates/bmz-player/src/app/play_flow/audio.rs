@@ -251,26 +251,38 @@ impl WinitApp {
         runtime: &AudioRuntime,
         system_engine: Option<bmz_audio::command::AudioEngineHandle>,
     ) {
+        // A failed reopen can leave the preview and skins holding the only
+        // references to the old engine. Keep using their command queue.
+        let preview_engine = self.select.select_assets.preview_engine();
+        let install_preview = preview_engine.is_none();
+        let system_engine = system_engine.or(preview_engine);
+        let rate_changed = system_engine
+            .as_ref()
+            .is_some_and(|engine| engine.output_sample_rate() != runtime.sample_rate());
         let system_audio = match system_engine {
             Some(engine) => crate::audio::SystemAudio::reattach(runtime, engine),
             None => crate::audio::SystemAudio::open(runtime),
         };
-
-        if !self.select.select_assets.has_preview() {
+        if install_preview {
             self.select
                 .select_assets
                 .install_preview(SelectChartPreview::new(system_audio.engine()));
         }
         self.audio.system_audio = Some(system_audio);
-        if !self.viewer_mode
-            && self.audio.system_sound.is_none()
-            && self.audio.pending_system_sound.is_none()
-        {
-            self.start_system_sound_load();
+        // An installed bank keeps playing in source frames until the normal
+        // next set change. Only restart an unfinished load at the new rate.
+        let needs_load = if self.audio.pending_system_sound.is_some() {
+            rate_changed
+        } else {
+            self.audio.system_sound.is_none()
+        };
+        if !self.viewer_mode && needs_load {
+            self.start_system_sound_load_with_mode(false);
         }
     }
 
     pub(super) fn start_system_sound_load(&mut self) {
+        self.audio.system_sound_selection = None;
         self.start_system_sound_load_with_mode(false);
     }
 
@@ -283,10 +295,18 @@ impl WinitApp {
             return;
         };
         let output_sample_rate = system_audio.engine().output_sample_rate();
-        let selection = (!normalization_only)
-            .then(|| system_sound_selection_from_catalog(&self.audio.system_sound_catalog));
-        let normalization_paths = normalization_only
-            .then(|| self.audio.system_sound.as_ref().map(|manager| manager.normalization_paths()))
+        let selection = (!normalization_only).then(|| {
+            self.audio
+                .system_sound_selection
+                .get_or_insert_with(|| {
+                    system_sound_selection_from_catalog(&self.audio.system_sound_catalog)
+                })
+                .clone()
+        });
+        let normalization_sources = normalization_only
+            .then(|| {
+                self.audio.system_sound.as_ref().map(|manager| manager.normalization_sources())
+            })
             .flatten()
             .unwrap_or_default();
         let previous_source_fingerprint = (!normalization_only)
@@ -311,8 +331,9 @@ impl WinitApp {
         let event_proxy = self.event_proxy.clone();
         let spawn = thread::Builder::new().name("system-sound-load".to_string()).spawn(move || {
             let prepared = if normalization_only {
-                crate::system_sound_manager::SystemSoundManager::prepare_normalization_for_paths(
-                    &normalization_paths,
+                crate::system_sound_manager::SystemSoundManager::prepare_normalization_for_sources(
+                    normalization_sources,
+                    output_sample_rate,
                     Some(&cache_dir),
                 )
             } else {
@@ -363,7 +384,7 @@ impl WinitApp {
         let Some(pending) = pending_slot.take() else {
             return;
         };
-        // セット選択結果はSelectでのみ差し替える。解析更新は再生中もゲインだけ適用する。
+        // セット選択結果はSelectでのみ差し替える。解析更新は再生中も同じ位置から適用する。
         if !should_apply_system_sound_result(
             self.current_scene_kind(),
             self.audio.system_sound.is_some(),
@@ -435,7 +456,7 @@ impl WinitApp {
                 generation = result.generation,
                 analysis_count = stats.analysis_count,
                 cache_hit_count = stats.cache_hit_count,
-                "updated system sound normalization gains"
+                "updated system sound normalization"
             );
             return;
         }

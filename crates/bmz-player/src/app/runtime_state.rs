@@ -415,6 +415,8 @@ pub(super) struct AppAudioRuntimeState {
     /// 起動時にスキャンしたシステム BGM / SE セット候補。
     /// 選曲画面へ戻る際の再抽選では再スキャンせず、この一覧を使う。
     pub(super) system_sound_catalog: crate::system_sound::SoundSetCatalog,
+    /// The requested set, including one still loading. Reopening at a new rate must not reroll it.
+    pub(super) system_sound_selection: Option<crate::system_sound::SoundSetSelection>,
     /// `system_audio` 上にデコード済みサンプルを乗せて再生・停止する facade。
     /// `system_audio` が `None` の場合や、サウンドセット未指定の場合も `Some` で
     /// 構築されるが id_map が空なので各 play/stop は no-op になる。

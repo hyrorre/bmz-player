@@ -1,3 +1,4 @@
+use crate::peak_limiter::StereoPeakLimiter;
 use crate::queue::{RestartPolicy, ScheduledSound};
 use crate::sample::SampleBank;
 
@@ -131,6 +132,16 @@ impl MixerState {
         output_start_frame: u64,
         output: &mut [f32],
     ) {
+        self.mix_stereo_with_limiter(sample_bank, output_start_frame, output, None);
+    }
+
+    pub(crate) fn mix_stereo_with_limiter(
+        &mut self,
+        sample_bank: &SampleBank,
+        output_start_frame: u64,
+        output: &mut [f32],
+        limiter: Option<&mut StereoPeakLimiter>,
+    ) {
         debug_assert_eq!(output.len() % 2, 0);
 
         let frame_count = output.len() / 2;
@@ -213,7 +224,10 @@ impl MixerState {
                 let (mut left, mut right) = if native_rate {
                     sample.sample_stereo(voice.sample_position as usize)
                 } else {
-                    sample.sample_stereo_linear(voice.sample_position)
+                    sample.sample_stereo_linear_with_loop(
+                        voice.sample_position,
+                        voice.sound.loop_playback.then_some(sample_frames),
+                    )
                 };
                 let fade_gain =
                     fade_in_gain(voice.sound.fade_in_frames, voice.played_output_frames);
@@ -234,6 +248,10 @@ impl MixerState {
             alive && still_playing
         });
 
+        // Result 等のフェード量がリミッターの動作で変わらないよう、先にピークを抑える。
+        if let Some(limiter) = limiter {
+            limiter.process(output, output_sample_rate);
+        }
         // マスターゲインは全 voice 合成後に一括適用する。素通し時は走査を省く。
         if self.master_gain != 1.0 {
             for sample in output.iter_mut() {

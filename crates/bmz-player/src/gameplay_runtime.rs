@@ -198,6 +198,7 @@ impl GameplayClient {
             return Ok(());
         }
         let runtime = self.local.take().ok_or_else(|| anyhow!("gameplay is not prepared"))?;
+        audio.set_chart_limiter_enabled(runtime.session.audio_mix.normalize_chart_volume);
         let play_end = runtime.session.play_end.clone();
         let times = bmz_gameplay::session::compute_frame_times(&runtime.session);
         let projection_pool = PlayfieldProjection::pool(&runtime.session, &config.cache);

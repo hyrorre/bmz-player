@@ -176,16 +176,9 @@ pub fn input_bounce_config_from_profile(input: &ProfileInputConfig) -> InputBoun
 }
 
 pub fn audio_mix_from_profile(profile: &ProfileConfig) -> PlayAudioMix {
-    audio_mix_from_profile_with_chart_gain(profile, 1.0)
-}
-
-pub fn audio_mix_from_profile_with_chart_gain(
-    profile: &ProfileConfig,
-    chart_normalization_gain: f32,
-) -> PlayAudioMix {
     PlayAudioMix {
         master_volume: volume_unit_to_f32(profile.audio_mix.master_volume),
-        chart_normalization_gain,
+        chart_normalization_gain: 1.0,
         normalize_chart_volume: profile.audio_mix.normalize_chart_volume,
         key_volume: volume_unit_to_f32(profile.audio_mix.key_volume),
         bgm_volume: volume_unit_to_f32(profile.audio_mix.bgm_volume),
@@ -193,17 +186,6 @@ pub fn audio_mix_from_profile_with_chart_gain(
         auto_keysound_fallback: profile.audio_mix.auto_keysound_fallback,
         auto_keysound_mine: profile.audio_mix.auto_keysound_mine,
     }
-}
-
-/// 譜面正規化の sample peak 判定より後段で掛かる最大出力倍率。
-///
-/// 解析キャッシュは BGM とキー音を unity で合成した指標を保持するため、プレイ時は
-/// 大きい方のカテゴリ音量を代表値として使い、master volume と合わせて補正する。
-pub fn chart_normalization_output_gain(profile: &ProfileConfig) -> f32 {
-    let master = volume_unit_to_f32(profile.audio_mix.master_volume);
-    let category =
-        volume_unit_to_f32(profile.audio_mix.key_volume.max(profile.audio_mix.bgm_volume));
-    master * category
 }
 
 /// profile.toml の 0..=100 整数ボリュームを 0.0..=1.0 の f32 に変換する。
@@ -396,20 +378,53 @@ mod tests {
         assert!(mix.normalize_chart_volume);
         assert!((mix.key_volume - 0.7).abs() < 1e-6);
         assert!((mix.bgm_volume - 0.6).abs() < 1e-6);
-        assert!((chart_normalization_output_gain(&profile) - 0.56).abs() < 1e-6);
     }
 
     #[test]
     fn profile_audio_mix_toggle_preserves_chart_gain() {
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
-        let enabled = audio_mix_from_profile_with_chart_gain(&profile, 0.25);
+        let enabled = audio_mix_from_profile(&profile).with_chart_normalization_gain(0.25);
         assert_eq!(enabled.chart_normalization_gain, 0.25);
         assert_eq!(enabled.effective_normalization_gain(), 0.25);
 
         profile.audio_mix.normalize_chart_volume = false;
-        let disabled = audio_mix_from_profile_with_chart_gain(&profile, 0.25);
+        let disabled = audio_mix_from_profile(&profile)
+            .with_chart_normalization_gain(enabled.chart_normalization_gain);
         assert_eq!(disabled.chart_normalization_gain, 0.25);
         assert_eq!(disabled.effective_normalization_gain(), 1.0);
+    }
+
+    #[test]
+    fn profile_edits_preserve_chart_gain_through_mute_and_normalization_toggle() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        let gain = bmz_audio::loudness::play_normalization_gain_for_analysis(
+            bmz_audio::loudness::LoudnessAnalysis {
+                loudness_lufs: -5.0,
+                short_term_lufs: -3.0,
+                peak_abs: 2.0,
+            },
+        );
+        assert!(gain < 1.0);
+        profile.audio_mix.master_volume = 80;
+        profile.audio_mix.key_volume = 60;
+        profile.audio_mix.bgm_volume = 80;
+        let original = audio_mix_from_profile(&profile).with_chart_normalization_gain(gain);
+        profile.audio_mix.key_volume = 100;
+        let updated = audio_mix_from_profile(&profile)
+            .with_chart_normalization_gain(original.chart_normalization_gain);
+        assert_eq!(updated.bgm_gain(), original.bgm_gain());
+        profile.audio_mix.normalize_chart_volume = false;
+        profile.audio_mix.master_volume = 0;
+        let muted = audio_mix_from_profile(&profile)
+            .with_chart_normalization_gain(updated.chart_normalization_gain);
+        assert_eq!(muted.effective_normalization_gain(), 1.0);
+        assert_eq!(muted.bgm_gain(), 0.0);
+        profile.audio_mix.normalize_chart_volume = true;
+        profile.audio_mix.master_volume = 40;
+        let restored = audio_mix_from_profile(&profile)
+            .with_chart_normalization_gain(muted.chart_normalization_gain);
+        assert_eq!(restored.effective_normalization_gain(), gain);
+        assert_eq!(restored.bgm_gain(), original.bgm_gain() * 0.5);
     }
 
     #[test]

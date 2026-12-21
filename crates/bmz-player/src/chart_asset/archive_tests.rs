@@ -307,7 +307,6 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
         &db,
         a.chart_id,
         options.clone(),
-        1.0,
         |prepared| {
             for relative in [
                 &prepared.chart.metadata.stage_file,
@@ -324,7 +323,7 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
     )
     .unwrap();
     assert!(published.get());
-    let b_play = preload_play_session_for_chart(&db, b.chart_id, options.clone(), 1.0).unwrap();
+    let b_play = preload_play_session_for_chart(&db, b.chart_id, options.clone()).unwrap();
     assert!(a_play.audio.samples.source_count() > 0);
     assert!(
         a_play.chart_normalization_gain > 0.01,
@@ -360,7 +359,7 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
     let mut replay_options = options.clone();
     replay_options.bms_random_choices = Some(a_play.applied_arrange.bms_random_choices.clone());
     replay_options.bms_switch_choices = Some(a_play.applied_arrange.bms_switch_choices.clone());
-    let replay = preload_play_session_for_chart(&db, a.chart_id, replay_options, 1.0).unwrap();
+    let replay = preload_play_session_for_chart(&db, a.chart_id, replay_options).unwrap();
     assert_eq!(replay.chart.identity, a.chart.identity);
     let practice = build_practice_prepared_from_preloaded(
         a_play,
@@ -373,12 +372,12 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
     assert!(practice.archive_resources.is_some());
     // An evicted set is read again on the next load.
     bmz_song_resource::clear();
-    let reloaded = preload_play_session_for_chart(&db, a.chart_id, options.clone(), 1.0).unwrap();
+    let reloaded = preload_play_session_for_chart(&db, a.chart_id, options.clone()).unwrap();
     assert!(reloaded.audio.samples.source_count() > 0);
     assert!(bmz_song_resource::is_file(&reloaded.chart.sounds[0].path));
     assert!(!cache.exists());
     std::fs::remove_file(&first.archive).unwrap();
-    let error = preload_play_session_for_chart(&db, a.chart_id, options, 1.0).err().unwrap();
+    let error = preload_play_session_for_chart(&db, a.chart_id, options).err().unwrap();
     assert!(error.to_string().contains("chart source changed"));
 }
 

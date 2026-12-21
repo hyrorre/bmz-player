@@ -516,22 +516,20 @@ pub(in crate::app) fn update_pre_ready_play_snapshot_options_for_session(
 ///
 /// READY前はgameplay workerがsnapshotを作らないため、判定タイミング表示も
 /// ここで更新する。LOAD中 (session install前) はprofileの値を表示する。
+/// 稼働中または準備済みのsessionが変更を受け付けたときだけtrueを返す。
 pub(in crate::app) fn sync_play_realtime_profile_settings(
     active_play: Option<(&mut crate::gameplay_runtime::GameplayClient, &AppliedArrange)>,
     pending_play_config_key_mode: Option<KeyMode>,
     last_play_snapshot: &mut Option<RenderSnapshot>,
     profile: &ProfileConfig,
-) {
+) -> bool {
     if let Some((gameplay, applied_arrange)) = active_play {
         gameplay.set_hispeed_transition_ms(profile.lane.hispeed_transition_ms);
         let profile = profile.clone();
-        gameplay.edit(move |session| {
+        let accepted = gameplay.edit(move |session| {
             let key_mode = session.play_config_key_mode;
-            let chart_normalization_gain = session.audio_mix.chart_normalization_gain;
-            session.audio_mix = crate::config::play::audio_mix_from_profile_with_chart_gain(
-                &profile,
-                chart_normalization_gain,
-            );
+            session.audio_mix = crate::config::play::audio_mix_from_profile(&profile)
+                .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
             let offsets =
                 crate::config::play::play_offsets_from_profile_for_mode(&profile, key_mode);
             let offsets_changed = offsets.input_offset_us != session.offsets.input_offset_us
@@ -556,11 +554,13 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
             gameplay,
             applied_arrange,
         );
+        return accepted;
     } else if let Some(key_mode) = pending_play_config_key_mode
         && let Some(snapshot) = last_play_snapshot
     {
         apply_profile_judge_timing_to_snapshot(snapshot, profile, key_mode);
     }
+    false
 }
 
 /// LOAD中はsessionがまだ無いため、install時に使われるprofileの値を表示する。

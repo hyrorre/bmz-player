@@ -166,10 +166,6 @@ pub(super) fn late_schedule_from_interval(interval_max_late_frames: u64, sample_
     interval_max_late_frames >= threshold
 }
 
-pub(super) fn select_preview_normalization_gain(enabled: bool, analyzed_gain: f32) -> f32 {
-    if enabled && analyzed_gain.is_finite() { analyzed_gain.clamp(0.0, 1.0) } else { 1.0 }
-}
-
 pub(super) fn result_exit_audio_gain(elapsed: Duration, fadeout: Duration) -> f32 {
     let audio_fade = result_exit_audio_fade_duration(fadeout);
     if audio_fade.is_zero() {

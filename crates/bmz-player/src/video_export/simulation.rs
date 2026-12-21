@@ -426,10 +426,12 @@ impl Simulation {
     }
     pub(super) fn sync_audio_mix(&mut self) {
         let session = &mut self.prepared.play.session;
-        session.audio_mix = crate::config::play::audio_mix_from_profile_with_chart_gain(
-            &self.prepared.profile,
-            session.audio_mix.chart_normalization_gain,
-        );
+        session.audio_mix = crate::config::play::audio_mix_from_profile(&self.prepared.profile)
+            .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
+        self.prepared
+            .play
+            .audio
+            .set_chart_limiter_enabled(session.audio_mix.normalize_chart_volume);
     }
 
     /// Applies what the Play skin's Lua `customEvents` requested while the frame

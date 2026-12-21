@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::SampleLoader;
-use bmz_audio::loudness::analyze_preview_loudness;
+#[cfg(test)]
 use bmz_audio::sample::DecodedSample;
 use bmz_render::assets::{AnimatedImage, RgbaImageAsset, load_chart_image};
 use bmz_render::skin::SkinImageSize;
 
-use crate::chart_preview::SelectChartPreview;
+use crate::chart_preview::{PreparedSelectPreview, SelectChartPreview};
 use crate::generated_preview::lower_current_thread_priority;
 use crate::generated_preview::{
     parse_generated_preview_cache_key, render_generated_preview_for_chart,
@@ -22,6 +22,7 @@ mod stamp;
 
 pub(super) const SELECT_PREVIEW_FADE_DURATION: Duration = Duration::from_millis(150);
 const SELECT_PREVIEW_CACHE_LIMIT: usize = 8;
+const SELECT_PREVIEW_CACHE_LIMIT_BYTES: usize = 512 * 1024 * 1024;
 const FOLDER_PREVIEW_PREFIX: &str = "folder-preview|";
 
 fn folder_preview_request(key: &str) -> Option<(u64, &str)> {
@@ -92,10 +93,13 @@ enum SelectPreviewCacheEntry {
     Missing,
 }
 
-#[derive(Clone)]
-pub(super) struct PreparedSelectPreview {
-    pub(super) sample: DecodedSample,
-    pub(super) normalization_gain: f32,
+impl SelectPreviewCacheEntry {
+    fn pcm_bytes(&self) -> usize {
+        match self {
+            Self::Ready(prepared) => prepared.pcm_bytes(),
+            Self::Loading | Self::Missing => 0,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,7 @@ pub(super) enum SelectPreviewFade {
 
 struct SelectPreviewResult {
     key: String,
+    sample_rate: u32,
     path: Option<PathBuf>,
     result: std::result::Result<PreparedSelectPreview, String>,
 }
@@ -174,7 +179,6 @@ pub(super) struct SelectAssetRuntime {
     folder_preview_selection: u64,
     preview_played_once: bool,
     preview_fade: SelectPreviewFade,
-    preview_normalization_gain: f32,
     preview: Option<SelectChartPreview>,
     library_db_path: PathBuf,
     cache_dir: PathBuf,
@@ -187,6 +191,9 @@ pub(super) struct SelectAssetRuntime {
     meta_image_tx: mpsc::Sender<SelectMetaImageResult>,
     meta_image_rx: Receiver<SelectMetaImageResult>,
     preview_cache: HashMap<String, SelectPreviewCacheEntry>,
+    preview_cache_rate: u32,
+    preview_cache_limit_bytes: usize,
+    keep_generated_preview: bool,
     preview_tx: mpsc::Sender<SelectPreviewResult>,
     preview_rx: Receiver<SelectPreviewResult>,
     preview_load_queue: SelectPreviewLoadQueue,
@@ -220,15 +227,17 @@ impl SelectAssetRuntime {
         } else {
             crate::chart_asset::asset_cache_key_with_stamp(folder, file, stamp)
         };
-        if !matches!(self.preview_cache.get(&key), Some(SelectPreviewCacheEntry::Missing)) {
+        let missing =
+            matches!(self.preview_cache.get(&key), Some(SelectPreviewCacheEntry::Missing));
+        if !missing && !self.keep_generated_preview {
             return Some(key);
         }
-        Some(crate::generated_preview::generated_preview_cache_key_with_stamp(
-            chart_id,
-            fallback_start_ms()?,
-            folder,
-            stamp,
-        ))
+        let generated = fallback_start_ms().map(|start| {
+            crate::generated_preview::generated_preview_cache_key_with_stamp(
+                chart_id, start, folder, stamp,
+            )
+        });
+        if missing || generated == self.preview_source { generated } else { Some(key) }
     }
 
     pub(super) fn invalidate_library(&mut self) {
@@ -261,7 +270,11 @@ impl SelectAssetRuntime {
             folder_preview_selection: 0,
             preview_played_once: false,
             preview_fade: SelectPreviewFade::Silent,
-            preview_normalization_gain: 1.0,
+            preview_cache_rate: preview
+                .as_ref()
+                .map_or(48_000, SelectChartPreview::output_sample_rate),
+            preview_cache_limit_bytes: SELECT_PREVIEW_CACHE_LIMIT_BYTES,
+            keep_generated_preview: false,
             preview,
             library_db_path,
             cache_dir,
@@ -297,6 +310,7 @@ impl SelectAssetRuntime {
             return false;
         }
         self.preview_selection = selection;
+        self.keep_generated_preview = false;
         self.folder_preview_selection = self.folder_preview_selection.wrapping_add(1);
         self.preview_cache.retain(|key, _| !key.starts_with(FOLDER_PREVIEW_PREFIX));
         self.preview_played_once = false;
@@ -307,10 +321,6 @@ impl SelectAssetRuntime {
         self.preview_fade
     }
 
-    pub(super) fn preview_normalization_gain(&self) -> f32 {
-        self.preview_normalization_gain
-    }
-
     pub(super) fn generated_preview_loading(&self) -> bool {
         self.generated_preview_loading
     }
@@ -319,12 +329,34 @@ impl SelectAssetRuntime {
         self.preview.as_ref().map(SelectChartPreview::output_sample_rate)
     }
 
-    pub(super) fn has_preview(&self) -> bool {
-        self.preview.is_some()
+    pub(super) fn preview_engine(&self) -> Option<bmz_audio::command::AudioEngineHandle> {
+        self.preview.as_ref().map(SelectChartPreview::engine)
     }
 
     pub(super) fn install_preview(&mut self, preview: SelectChartPreview) {
         self.preview = Some(preview);
+        self.sync_preview_rate();
+    }
+
+    fn sync_preview_rate(&mut self) {
+        let Some(rate) = self.output_sample_rate() else { return };
+        if self.preview_cache_rate != rate {
+            self.preview_cache_rate = rate;
+            self.discard_pending_preview_load();
+            // The shared engine is still playing the current voice at its
+            // source rate. Preserve its fade, one-shot watch and loop position.
+            self.keep_generated_preview = matches!(
+                self.preview_fade,
+                SelectPreviewFade::FadingIn { .. } | SelectPreviewFade::Playing
+            ) && self
+                .preview_source
+                .as_deref()
+                .and_then(parse_generated_preview_cache_key)
+                .is_some();
+            // Keep the one running worker serialized. Its old result (including a
+            // rate-specific decode failure) must not repopulate the new cache.
+            self.preview_cache.retain(|_, entry| matches!(entry, SelectPreviewCacheEntry::Loading));
+        }
     }
 
     pub(super) fn poll_loads(&mut self) -> Vec<SelectMetaImageUpload> {
@@ -363,11 +395,15 @@ impl SelectAssetRuntime {
             }
         }
 
+        self.sync_preview_rate();
         while let Ok(result) = self.preview_rx.try_recv() {
             if parse_generated_preview_cache_key(&result.key).is_some() {
                 self.generated_preview_loading = false;
             }
             match result.result {
+                _ if result.sample_rate != self.preview_cache_rate => {
+                    self.preview_cache.remove(&result.key);
+                }
                 Ok(prepared) => {
                     self.insert_preview_cache(result.key, SelectPreviewCacheEntry::Ready(prepared));
                 }
@@ -517,20 +553,29 @@ impl SelectAssetRuntime {
         restart: bool,
         now: Instant,
     ) -> Option<PreparedSelectPreview> {
+        self.sync_preview_rate();
         if self.preview.is_none() || self.preview_played_once {
             return None;
         }
         if restart || cache_key != self.preview_source {
+            self.keep_generated_preview = false;
             if cache_key != self.preview_load_queue.pending {
                 self.discard_pending_preview_load();
             }
             self.preview_source.clone_from(&cache_key);
+            self.trim_preview_cache();
             if matches!(
                 self.preview_fade,
                 SelectPreviewFade::FadingIn { .. } | SelectPreviewFade::Playing
             ) {
                 self.preview_fade = SelectPreviewFade::FadingOut { started_at: now };
             }
+        } else if matches!(
+            self.preview_fade,
+            SelectPreviewFade::FadingIn { .. } | SelectPreviewFade::Playing
+        ) {
+            // A cache invalidation does not require reloading the playing loop.
+            return None;
         }
         let key = cache_key?;
         match self.preview_cache.get(&key) {
@@ -550,16 +595,14 @@ impl SelectAssetRuntime {
         prepared: PreparedSelectPreview,
         volume: f32,
         loop_playback: bool,
+        normalize: bool,
         now: Instant,
     ) -> bool {
-        let normalization_gain = prepared.normalization_gain;
-        let loaded = self
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.play_sample(prepared.sample, volume, loop_playback));
+        let loaded = self.preview.as_ref().is_some_and(|preview| {
+            preview.play_prepared(prepared, volume, loop_playback, normalize)
+        });
         if loaded {
             self.preview_played_once = !loop_playback;
-            self.preview_normalization_gain = normalization_gain;
             self.preview_fade = SelectPreviewFade::FadingIn { started_at: now };
         }
         loaded
@@ -590,9 +633,9 @@ impl SelectAssetRuntime {
         select_preview_fade_factor(self.preview_fade, now)
     }
 
-    pub(super) fn set_preview_volume(&self, volume: f32) {
+    pub(super) fn set_preview_mix(&self, volume: f32, normalize: bool) {
         if let Some(preview) = &self.preview {
-            preview.set_volume(volume);
+            preview.set_mix(volume, normalize);
         }
     }
 
@@ -600,6 +643,8 @@ impl SelectAssetRuntime {
         self.stop_preview_voice();
         self.discard_pending_preview_load();
         self.preview_source = None;
+        self.keep_generated_preview = false;
+        self.trim_preview_cache();
         self.preview_selection = None;
         self.preview_played_once = false;
         self.preview_fade = SelectPreviewFade::Silent;
@@ -624,22 +669,36 @@ impl SelectAssetRuntime {
             return;
         }
         self.preview_cache.insert(key, entry);
-        while self.preview_cache.len() > SELECT_PREVIEW_CACHE_LIMIT {
+        self.trim_preview_cache();
+    }
+
+    fn trim_preview_cache(&mut self) {
+        // A single selected preview can exceed the budget with both waveforms.
+        // Keep it playable until selection changes, then release it immediately.
+        let mut bytes: usize =
+            self.preview_cache.values().map(SelectPreviewCacheEntry::pcm_bytes).sum();
+        while self.preview_cache.len() > SELECT_PREVIEW_CACHE_LIMIT
+            || bytes > self.preview_cache_limit_bytes
+        {
             let current = self.preview_source.as_deref();
             let removable_key = self
                 .preview_cache
                 .iter()
-                .find(|(candidate, entry)| {
+                .filter(|(candidate, entry)| {
                     Some(candidate.as_str()) != current
                         && !matches!(entry, SelectPreviewCacheEntry::Loading)
                         // Keep the folder miss while its generated preview is selected.
-                        && !candidate.starts_with(FOLDER_PREVIEW_PREFIX)
+                        && !(matches!(entry, SelectPreviewCacheEntry::Missing) && candidate.starts_with(FOLDER_PREVIEW_PREFIX))
+                        && (bytes <= self.preview_cache_limit_bytes || entry.pcm_bytes() > 0)
                 })
+                .max_by_key(|(_, entry)| entry.pcm_bytes())
                 .map(|(candidate, _)| candidate.clone());
             let Some(removable_key) = removable_key else {
                 break;
             };
-            self.preview_cache.remove(&removable_key);
+            if let Some(entry) = self.preview_cache.remove(&removable_key) {
+                bytes -= entry.pcm_bytes();
+            }
         }
     }
 
@@ -654,10 +713,10 @@ impl SelectAssetRuntime {
     fn start_preview_load(&mut self, key: String) {
         self.generated_preview_loading = false;
         let tx = self.preview_tx.clone();
+        let sample_rate = self.preview_cache_rate;
         if let Some(generated) = parse_generated_preview_cache_key(&key) {
             self.generated_preview_loading = true;
             let library_db_path = self.library_db_path.clone();
-            let sample_rate = self.output_sample_rate().unwrap_or(48_000);
             let result_key = key.clone();
             if let Err(error) = thread::Builder::new()
                 .name(format!("select-preview-{}", generated.chart_id))
@@ -670,9 +729,14 @@ impl SelectAssetRuntime {
                         sample_rate,
                         Some(&result_key),
                     )
-                    .map(prepare_select_preview)
+                    .map(PreparedSelectPreview::from_output_sample)
                     .map_err(|error| format!("{error:#}"));
-                    let _ = tx.send(SelectPreviewResult { key: result_key, path: None, result });
+                    let _ = tx.send(SelectPreviewResult {
+                        key: result_key,
+                        sample_rate,
+                        path: None,
+                        result,
+                    });
                 })
             {
                 tracing::warn!(%error, "failed to spawn generated chart preview loader");
@@ -698,14 +762,17 @@ impl SelectAssetRuntime {
             let result = match path.as_ref() {
                 Some(path) => {
                     let mut loader = FfmpegSampleLoader::default();
-                    loader.load(path).map(prepare_select_preview).map_err(|error| error.to_string())
+                    loader
+                        .load_for_engine(path, 1.0, sample_rate)
+                        .map(PreparedSelectPreview::from_output_sample)
+                        .map_err(|error| error.to_string())
                 }
                 None => Err(resolved.err().map_or_else(
                     || "chart preview audio file not found".to_string(),
                     |e| format!("{e:#}"),
                 )),
             };
-            let _ = tx.send(SelectPreviewResult { key, path, result });
+            let _ = tx.send(SelectPreviewResult { key, sample_rate, path, result });
         });
     }
 
@@ -787,22 +854,6 @@ impl SelectAssetRuntime {
     ) {
         self.meta_image_mut(slot).size = size;
     }
-}
-
-pub(super) fn prepare_select_preview(sample: DecodedSample) -> PreparedSelectPreview {
-    let normalization_gain = analyze_preview_loudness(&sample)
-        .map(|analysis| {
-            tracing::debug!(
-                loudness_lufs = analysis.loudness_lufs,
-                short_term_lufs = analysis.short_term_lufs,
-                sample_peak = analysis.peak_abs,
-                normalization_gain = analysis.normalization_gain,
-                "analyzed select preview loudness"
-            );
-            analysis.normalization_gain
-        })
-        .unwrap_or(1.0);
-    PreparedSelectPreview { sample, normalization_gain }
 }
 
 fn fade_progress(started_at: Instant, now: Instant, duration: Duration) -> f32 {
@@ -1097,7 +1148,6 @@ mod tests {
         assert_eq!(runtime.preview_source, None);
         assert!(!runtime.preview_playing());
         assert_eq!(runtime.preview_fade, SelectPreviewFade::Silent);
-        assert_eq!(runtime.preview_normalization_gain, 1.0);
         assert!(runtime.meta_image_cache.is_empty());
         assert!(runtime.preview_cache.is_empty());
         assert!(!runtime.generated_preview_loading);
@@ -1168,6 +1218,146 @@ mod tests {
     }
 
     #[test]
+    fn preview_rate_change_reloads_the_source_and_discards_old_worker_results() {
+        use bmz_audio::{command::AudioEngineHandle, engine::AudioEngine};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let path = dir.path().join("named.wav");
+        std::fs::write(&path, include_bytes!("../../../../data/songs/sample-playable/key.wav"))
+            .unwrap();
+        let raw = FfmpegSampleLoader::default().load(&path).unwrap();
+        assert_eq!(raw.sample_rate, 48_000);
+        let handle = AudioEngineHandle::new(AudioEngine::new(44_100));
+        let mut runtime = SelectAssetRuntime::new(
+            Some(SelectChartPreview::new(handle.clone())),
+            PathBuf::new(),
+            dir.path().into(),
+        );
+        let key = runtime.preview_cache_key(10, folder, "named.wav", || None).unwrap();
+        let sync = |runtime: &mut SelectAssetRuntime| {
+            runtime.sync_preview(Some(key.clone()), false, Instant::now())
+        };
+        assert!(sync(&mut runtime).is_none());
+        poll_until(&mut runtime, |runtime, _| !runtime.preview_load_queue.active);
+        let first = sync(&mut runtime).unwrap();
+        assert_eq!(first.sample.frames, raw.resampled_to(44_100).frames);
+
+        handle.set_output_sample_rate(48_000);
+        assert!(sync(&mut runtime).is_none());
+        poll_until(&mut runtime, |runtime, _| !runtime.preview_load_queue.active);
+        assert_eq!(sync(&mut runtime).unwrap().sample.frames, raw.frames);
+
+        // The original worker finishes after a second rate change. A late miss
+        // must not force a generated preview, either.
+        for result in [Ok(first), Err("old rate exceeded the decode limit".to_owned())] {
+            runtime.install_preview(SelectChartPreview::new(AudioEngineHandle::new(
+                AudioEngine::new(44_100),
+            )));
+            assert!(runtime.preview_load_queue.request(key.clone()).is_some());
+            runtime.insert_preview_cache(key.clone(), SelectPreviewCacheEntry::Loading);
+            runtime.install_preview(SelectChartPreview::new(handle.clone()));
+            assert!(sync(&mut runtime).is_none());
+            runtime
+                .preview_tx
+                .send(SelectPreviewResult {
+                    key: key.clone(),
+                    sample_rate: 44_100,
+                    path: Some(path.clone()),
+                    result,
+                })
+                .unwrap();
+            runtime.poll_loads();
+            assert!(!runtime.preview_cache.contains_key(&key));
+            assert!(sync(&mut runtime).is_none());
+            poll_until(&mut runtime, |runtime, _| !runtime.preview_load_queue.active);
+            assert_eq!(sync(&mut runtime).unwrap().sample.frames, raw.frames);
+        }
+
+        let ready = sync(&mut runtime).unwrap();
+        let now = Instant::now();
+        assert!(runtime.play_preview(ready, 1.0, false, false, now));
+        let mut processor = handle.processor();
+        assert!(processor.render_stereo(0, &mut [0.0; 256]));
+        let submitted = handle.diagnostics().submitted;
+        handle.set_output_sample_rate(44_100);
+        runtime.poll_loads();
+        assert!(runtime.preview_playing());
+        assert!(sync(&mut runtime).is_none());
+        assert_eq!(handle.diagnostics().submitted, submitted);
+        assert!(processor.render_stereo(128, &mut vec![0.0; raw.frame_count() * 2]));
+        runtime.advance_preview_fade(now + SELECT_PREVIEW_FADE_DURATION);
+        assert!(!runtime.preview_playing());
+        assert!(sync(&mut runtime).is_none());
+        assert!(!runtime.preview_load_queue.active);
+    }
+
+    #[test]
+    fn generated_preview_loop_survives_rate_change_until_reselection() {
+        use bmz_audio::{command::AudioEngineHandle, engine::AudioEngine};
+
+        let handle = AudioEngineHandle::new(AudioEngine::new(44_100));
+        let mut runtime = SelectAssetRuntime::new(
+            Some(SelectChartPreview::new(handle.clone())),
+            PathBuf::new(),
+            PathBuf::new(),
+        );
+        let key = |runtime: &SelectAssetRuntime| {
+            runtime.preview_cache_key(10, "folder", "", || Some(500)).unwrap()
+        };
+        let now = Instant::now();
+        runtime.update_preview_selection(1, Some(10));
+        runtime.insert_preview_cache(key(&runtime), SelectPreviewCacheEntry::Missing);
+        let generated = key(&runtime);
+        assert_eq!(generated, crate::generated_preview::generated_preview_cache_key(10, 500));
+        let prepared = PreparedSelectPreview::from_output_sample(DecodedSample {
+            channels: 1,
+            sample_rate: 44_100,
+            frames: vec![0.25; 1024],
+        });
+        runtime.insert_preview_cache(generated.clone(), SelectPreviewCacheEntry::Ready(prepared));
+        let prepared = runtime.sync_preview(Some(generated.clone()), false, now).unwrap();
+        assert!(runtime.play_preview(prepared, 1.0, true, false, now));
+        runtime.advance_preview_fade(now + SELECT_PREVIEW_FADE_DURATION);
+        handle.set_output_sample_rate(48_000);
+        runtime.poll_loads();
+        assert_eq!(key(&runtime), generated);
+        assert!(runtime.sync_preview(Some(key(&runtime)), false, now).is_none());
+        assert_eq!(runtime.preview_fade(), SelectPreviewFade::Playing);
+        assert!(!runtime.preview_load_queue.active);
+        assert_ne!(runtime.preview_cache_key(10, "folder", "", || Some(700)).unwrap(), generated);
+        runtime.update_preview_selection(2, Some(10));
+        assert_ne!(key(&runtime), generated, "retry the dedicated file at the new rate");
+    }
+
+    #[test]
+    fn preview_cache_counts_both_waveforms_and_releases_oversized_selections() {
+        let mut runtime = SelectAssetRuntime::new(None, PathBuf::new(), PathBuf::new());
+        let entry = |value| {
+            SelectPreviewCacheEntry::Ready(PreparedSelectPreview::from_output_sample(
+                DecodedSample { channels: 1, sample_rate: 1_000, frames: vec![value; 64] },
+            ))
+        };
+        let bytes = 64 * size_of::<f32>();
+        assert_eq!(entry(0.5).pcm_bytes(), bytes);
+        assert_eq!(entry(0.01).pcm_bytes(), 2 * bytes);
+        runtime.preview_cache_limit_bytes = 2 * bytes;
+        runtime.insert_preview_cache("old".into(), entry(0.5));
+        runtime.insert_preview_cache("pending".into(), SelectPreviewCacheEntry::Loading);
+        runtime.preview_source = Some("current".into());
+        runtime.insert_preview_cache("current".into(), entry(0.01));
+        assert!(!runtime.preview_cache.contains_key("old"));
+        assert!(runtime.preview_cache.contains_key("pending"));
+        assert!(runtime.preview_cache.contains_key("current"));
+        runtime.preview_cache_limit_bytes = bytes;
+        runtime.insert_preview_cache("late".into(), entry(0.5));
+        assert!(!runtime.preview_cache.contains_key("late"));
+        assert!(runtime.preview_cache.contains_key("current"));
+        runtime.stop_preview();
+        assert!(!runtime.preview_cache.contains_key("current"));
+    }
+
+    #[test]
     fn once_preview_restores_bgm_at_end_and_rearms_on_selection_change() {
         use bmz_audio::command::AudioEngineHandle;
         use bmz_audio::engine::AudioEngine;
@@ -1188,15 +1378,12 @@ mod tests {
         let key = Some("shared-preview".to_owned());
         runtime.insert_preview_cache(
             key.clone().unwrap(),
-            SelectPreviewCacheEntry::Ready(PreparedSelectPreview {
-                sample,
-                normalization_gain: 1.0,
-            }),
+            SelectPreviewCacheEntry::Ready(PreparedSelectPreview::from_output_sample(sample)),
         );
         let now = Instant::now();
         assert!(runtime.update_preview_selection(1, Some(20)));
         let prepared = runtime.sync_preview(key.clone(), true, now).expect("first preview");
-        assert!(runtime.play_preview(prepared, 1.0, false, now));
+        assert!(runtime.play_preview(prepared, 1.0, false, false, now));
         let faded_in_at = now + SELECT_PREVIEW_FADE_DURATION;
         runtime.advance_preview_fade(faded_in_at);
         assert_eq!(runtime.preview_fade_factor(faded_in_at), 1.0);
@@ -1247,15 +1434,13 @@ mod tests {
             .preview_tx
             .send(SelectPreviewResult {
                 key: active_key.clone(),
+                sample_rate: 1_000,
                 path: None,
-                result: Ok(PreparedSelectPreview {
-                    sample: DecodedSample {
-                        channels: 1,
-                        sample_rate: 1_000,
-                        frames: vec![0.25; 256],
-                    },
-                    normalization_gain: 1.0,
-                }),
+                result: Ok(PreparedSelectPreview::from_output_sample(DecodedSample {
+                    channels: 1,
+                    sample_rate: 1_000,
+                    frames: vec![0.25; 256],
+                })),
             })
             .unwrap();
         let submitted = handle.diagnostics().submitted;

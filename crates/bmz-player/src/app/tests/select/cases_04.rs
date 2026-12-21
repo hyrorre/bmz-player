@@ -50,7 +50,7 @@ fn song_preview_settings_take_effect_during_select() {
     use bmz_core::ids::SoundId;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
-    use crate::app::select_assets::PreparedSelectPreview;
+    use crate::chart_preview::PreparedSelectPreview;
     use crate::config::profile_config::SongPreviewMode;
     use crate::system_sound::SoundType;
 
@@ -60,6 +60,9 @@ fn song_preview_settings_take_effect_during_select() {
     let mut boot = data.boot();
     boot.app_config.input.gamepad_enabled = false;
     boot.profile_config.audio_mix.normalize_system_bgm_volume = false;
+    boot.profile_config.audio_mix.master_volume = 100;
+    boot.profile_config.audio_mix.preview_volume = 100;
+    boot.profile_config.audio_mix.normalize_chart_volume = false;
     let (maintenance_tx, _) = tokio::sync::watch::channel(false);
     let mut app = WinitApp::new(
         boot,
@@ -89,12 +92,19 @@ fn song_preview_settings_take_effect_during_select() {
         HashMap::from([(SoundType::Select, bgm_id)]),
     ));
     app.select.select_assets.install_preview(SelectChartPreview::new(handle));
-    let preview_sample = PreparedSelectPreview {
-        sample: DecodedSample { channels: 2, sample_rate: 1_000, frames: [0.0, 0.25].repeat(32) },
-        normalization_gain: 1.0,
-    };
+    let preview_sample = PreparedSelectPreview::from_output_sample(DecodedSample {
+        channels: 2,
+        sample_rate: 1_000,
+        frames: [0.0, 0.025].repeat(32),
+    });
     let start = Instant::now() - SELECT_PREVIEW_FADE_DURATION;
-    assert!(app.select.select_assets.play_preview(preview_sample.clone(), 1.0, false, start));
+    assert!(app.select.select_assets.play_preview(
+        preview_sample.clone(),
+        1.0,
+        false,
+        false,
+        start
+    ));
     app.audio.select_bgm_pending = true;
     app.play_pending_select_bgm();
     assert!(app.audio.select_bgm_pending);
@@ -110,13 +120,22 @@ fn song_preview_settings_take_effect_during_select() {
     let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
     app.boot.profile_config.audio_mix.song_preview_mode = SongPreviewMode::Loop;
     app.apply_profile_settings_changes(&before, None);
-    assert!(app.select.select_assets.play_preview(preview_sample, 1.0, true, start));
+    assert!(app.select.select_assets.play_preview(preview_sample, 1.0, true, false, start));
     assert!(callback.render_stereo(33, &mut [0.0; 64]));
+    for (frame, enabled, expected) in
+        [(65, true, 0.025 * bmz_audio::loudness::MAX_PLAY_GAIN), (66, false, 0.025)]
+    {
+        let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+        app.boot.profile_config.audio_mix.normalize_chart_volume = enabled;
+        app.apply_profile_settings_changes(&before, None);
+        assert!(callback.render_stereo(frame, &mut pcm));
+        assert!((pcm[1] - expected).abs() < 1e-6);
+    }
     app.begin_settings_edit(SettingsEntryId::SongPreviewMode);
     app.adjust_settings_edit(-1);
     assert_eq!(app.boot.profile_config.audio_mix.song_preview_mode, SongPreviewMode::Off);
     assert!(!app.select.select_assets.preview_playing());
-    assert!(callback.render_stereo(65, &mut pcm));
+    assert!(callback.render_stereo(67, &mut pcm));
     assert_eq!(pcm[1], 0.0);
     app.cancel_settings_edit();
     assert_eq!(app.boot.profile_config.audio_mix.song_preview_mode, SongPreviewMode::Loop);
@@ -142,25 +161,6 @@ fn select_preview_fade_factor_ramps_in_and_out() {
             < 0.001
     );
     assert_eq!(select_preview_fade_factor(SelectPreviewFade::FadingOut { started_at }, done), 0.0);
-}
-
-#[test]
-fn select_preview_normalization_gain_follows_chart_normalization_setting() {
-    assert_eq!(select_preview_normalization_gain(true, 0.25), 0.25);
-    assert_eq!(select_preview_normalization_gain(false, 0.25), 1.0);
-    assert_eq!(select_preview_normalization_gain(true, f32::NAN), 1.0);
-    assert_eq!(select_preview_normalization_gain(true, 1.5), 1.0);
-}
-
-#[test]
-fn prepare_select_preview_keeps_sample_with_analyzed_gain() {
-    let sample = DecodedSample { channels: 2, sample_rate: 48_000, frames: vec![1.0; 480] };
-
-    let prepared = prepare_select_preview(sample.clone());
-
-    assert_eq!(prepared.sample.frames, sample.frames);
-    assert!(prepared.normalization_gain > 0.0);
-    assert!(prepared.normalization_gain < 1.0);
 }
 
 #[test]

@@ -22,6 +22,35 @@ fn audio_mix_toggle_preserves_chart_normalization_gain() {
 }
 
 #[test]
+fn chart_volume_sliders_scale_independently_for_attenuation_and_boost() {
+    use bmz_audio::loudness::{LoudnessAnalysis, play_normalization_gain_for_analysis};
+
+    let base = session_with_autoplay(chart_with_keysound()).audio_mix;
+    for analysis in [
+        LoudnessAnalysis { loudness_lufs: -2.0, short_term_lufs: -1.0, peak_abs: 2.0 },
+        LoudnessAnalysis { loudness_lufs: -7.0, short_term_lufs: -1.0, peak_abs: 3.0 },
+        LoudnessAnalysis { loudness_lufs: -18.0, short_term_lufs: -15.0, peak_abs: 6.0 },
+        LoudnessAnalysis { loudness_lufs: -21.0, short_term_lufs: -16.0, peak_abs: 0.9 },
+    ] {
+        let gain = play_normalization_gain_for_analysis(analysis);
+        for level in 0..=100 {
+            let volume = level as f32 / 100.0;
+            let mix =
+                PlayAudioMix { master_volume: 1.0, key_volume: volume, bgm_volume: 0.5, ..base }
+                    .with_chart_normalization_gain(gain);
+            assert_eq!(mix.key_gain(), gain * volume);
+            assert_eq!(mix.bgm_gain(), gain * 0.5);
+            let mix = PlayAudioMix { key_volume: 0.5, bgm_volume: volume, ..mix };
+            assert_eq!(mix.key_gain(), gain * 0.5);
+            assert_eq!(mix.bgm_gain(), gain * volume);
+            let mix = PlayAudioMix { master_volume: volume, bgm_volume: 1.0, ..mix };
+            assert_eq!(mix.key_gain(), gain * 0.5 * volume);
+            assert_eq!(mix.bgm_gain(), gain * volume);
+        }
+    }
+}
+
+#[test]
 fn display_only_opponent_judgement_does_not_change_primary_score_or_gauge() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.autoplay = None;

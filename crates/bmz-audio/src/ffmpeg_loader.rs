@@ -7,7 +7,7 @@ use crate::decode_limits::{
     AudioDecodeLimits, DecodeReservation, MAX_AUDIO_CHANNELS, MAX_AUDIO_SAMPLE_RATE,
 };
 use crate::loader::{
-    ChartDecodeBudget, SampleLoadError, SampleLoader, WavSampleLoader, prepare_sample,
+    ChartDecodeBudget, SampleLoadError, SampleLoader, WavSampleLoader, prepare_sanitized_sample,
 };
 use crate::sample::DecodedSample;
 use std::sync::Arc;
@@ -61,6 +61,22 @@ impl SampleLoader for FfmpegSampleLoader {
         self.load_with_limits(path, AudioDecodeLimits::default(), &mut DecodeReservation::new(None))
     }
 
+    fn load_for_engine(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+    ) -> Result<Arc<DecodedSample>, SampleLoadError> {
+        let sample = self.load(path)?;
+        prepare_sanitized_sample(
+            sample,
+            path,
+            volwav,
+            output_rate,
+            &mut DecodeReservation::new(None),
+        )
+    }
+
     fn load_for_engine_with_budget(
         &mut self,
         path: &Path,
@@ -70,7 +86,7 @@ impl SampleLoader for FfmpegSampleLoader {
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
         let mut reservation = DecodeReservation::new(Some(budget));
         let sample = self.load_with_limits(path, AudioDecodeLimits::default(), &mut reservation)?;
-        let sample = prepare_sample(sample, path, volwav, output_rate, &mut reservation)?;
+        let sample = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
         reservation.commit();
         Ok(sample)
     }

@@ -76,6 +76,7 @@ impl WinitApp {
                 prepared,
                 0.0,
                 mode == SongPreviewMode::Loop,
+                self.boot.profile_config.audio_mix.normalize_chart_volume,
                 now,
             )
         {
@@ -151,18 +152,6 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn select_preview_volume(&self) -> f32 {
-        self.select_preview_volume_for_gain(self.select.select_assets.preview_normalization_gain())
-    }
-
-    pub(super) fn select_preview_volume_for_gain(&self, analyzed_gain: f32) -> f32 {
-        let mix = &self.boot.profile_config.audio_mix;
-        let volume = crate::config::play::volume_unit_to_f32(mix.master_volume)
-            * crate::config::play::volume_unit_to_f32(mix.preview_volume)
-            * select_preview_normalization_gain(mix.normalize_chart_volume, analyzed_gain);
-        volume.clamp(0.0, 1.0)
-    }
-
     pub(super) fn update_select_preview_fade(&mut self) {
         let now = Instant::now();
         self.select.select_assets.advance_preview_fade(now);
@@ -172,7 +161,12 @@ impl WinitApp {
 
     pub(super) fn apply_select_preview_audio_mix(&self) {
         let preview_factor = self.select.select_assets.preview_fade_factor(Instant::now());
-        self.select.select_assets.set_preview_volume(self.select_preview_volume() * preview_factor);
+        let mix = &self.boot.profile_config.audio_mix;
+        let volume = crate::config::play::volume_unit_to_f32(mix.master_volume)
+            * crate::config::play::volume_unit_to_f32(mix.preview_volume);
+        self.select
+            .select_assets
+            .set_preview_mix(volume * preview_factor, mix.normalize_chart_volume);
         self.set_select_bgm_volume_factor(1.0 - preview_factor);
     }
 

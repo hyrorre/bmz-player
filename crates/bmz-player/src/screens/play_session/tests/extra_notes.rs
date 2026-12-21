@@ -132,7 +132,7 @@ fn extra_notes_g_battle_keeps_opponent_display_and_judgement_unmodified() {
         }),
         ..Default::default()
     };
-    let preloaded = preload_play_session_for_chart(&library, id, options, 1.0).unwrap();
+    let preloaded = preload_play_session_for_chart(&library, id, options).unwrap();
     let primary = preloaded.chart.lane_notes[..8].iter().map(Vec::len).sum::<usize>();
     let display = preloaded.chart.lane_notes[8..].iter().map(Vec::len).sum::<usize>();
     assert!(primary > base.chart.total_notes as usize);

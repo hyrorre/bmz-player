@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     config::{
         load::{load_app_config, load_profile_config},
-        play::chart_normalization_output_gain,
         profile_config::ProfileConfig,
     },
     paths::ProfilePaths,
@@ -91,7 +90,6 @@ impl ExportInputs {
             self.chart_id,
             self.prepared_chart,
             &self.play_options,
-            chart_normalization_output_gain(&self.profile),
             started_at,
             |_, _| {},
         )?;

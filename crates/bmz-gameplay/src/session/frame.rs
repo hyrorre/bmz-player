@@ -1715,9 +1715,7 @@ fn schedule_chart_audio(session: &mut GameSession, until: TimeUs, audio: &mut dy
         &session.chart,
         &session.audio_clock,
         until,
-        session.audio_mix.master_volume
-            * session.audio_mix.effective_normalization_gain()
-            * session.audio_mix.bgm_volume,
+        session.audio_mix.bgm_gain(),
         audio,
     );
 
@@ -1732,9 +1730,7 @@ fn schedule_chart_audio(session: &mut GameSession, until: TimeUs, audio: &mut dy
             &skipped,
             &session.audio_clock,
             until,
-            session.audio_mix.master_volume
-                * session.audio_mix.effective_normalization_gain()
-                * session.audio_mix.key_volume,
+            session.audio_mix.key_gain(),
             audio,
             &session.play_end,
         );

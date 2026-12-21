@@ -377,9 +377,7 @@ impl RunningPlaySession {
             self.audio.source.pause_at(chart_zero_time);
             self.sync_gameplay_clock();
         }
-        let bgm_volume = self.session.audio_mix.master_volume
-            * self.session.audio_mix.effective_normalization_gain()
-            * self.session.audio_mix.bgm_volume;
+        let bgm_volume = self.session.audio_mix.bgm_gain();
         let samples = &self.seek_samples;
         let (mode, base) = self.chart_audio;
         let carryover = self.gameplay.configure_prepared(|session| {
