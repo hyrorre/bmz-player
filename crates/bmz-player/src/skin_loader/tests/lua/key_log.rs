@@ -34,7 +34,7 @@ fn play(
     now: i64,
     events: &[SkinRuntimeEvent],
 ) -> Vec<String> {
-    let scene = AppSceneSnapshot::Play(bmz_render::snapshot::RenderSnapshot {
+    let snapshot = bmz_render::snapshot::RenderSnapshot {
         key_mode: KeyMode::K14,
         time: TimeUs(now),
         // An older chart snapshot at the next redraw must not move past timers.
@@ -43,7 +43,16 @@ fn play(
         resources_loaded: true,
         duration: TimeUs(20_000_000),
         ..Default::default()
-    });
+    };
+    draw_play(context, timers, snapshot)
+}
+
+fn draw_play(
+    context: &SkinContext,
+    timers: &mut DynamicTimerRuntime,
+    snapshot: bmz_render::snapshot::RenderSnapshot,
+) -> Vec<String> {
+    let scene = AppSceneSnapshot::Play(snapshot);
     context.begin_frame();
     DrawPlan::from_scene_with_skin(&scene, context, timers)
         .commands
@@ -53,6 +62,86 @@ fn play(
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn key_log_total_reads_the_current_profile_at_ready_and_during_play() {
+    let root = unique_test_dir("lua-key-log-total");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.luaskin");
+    fs::write(
+        &path,
+        r#"
+        local s = require('main_state')
+        local all = s.key_log_total(0, 1)
+        local today = s.key_log_total(0, 1, 'today')
+        local wheel = s.key_log_total('1', '26', 'total')
+        local scratch = s.key_log_total(1, 0, nil)
+        assert(type(all) == 'function' and all() == 0 and today() == 0)
+        assert(not pcall(s.key_log_total, 0, 1, 'Today'))
+        assert(not pcall(s.key_log_total, 0, 1, false))
+        assert(not pcall(s.key_log_total, 0))
+        return {type=0, w=1280, h=720,
+            text={
+                {id='keys',size=20,value=function()
+                    assert(s.key_log_total(2, 1)() == 0 and s.key_log_total(-1, 1)() == 0)
+                    assert(s.key_log_total(0, -1)() == 0 and s.key_log_total(1, 27)() == 0)
+                    return string.format('keys:%d:%d:%d:%d', all(), today(), wheel(), scratch())
+                end},
+                {id='visible',size=20,constantText='saved'}
+            },
+            destination={
+                {id='keys',dst={{x=0,y=0,w=1200,h=20}}},
+                {id='visible',draw=function() return all() > 0 end,
+                    dst={{x=0,y=60,w=300,h=20}}}
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
+        let loaded = bmz_skin::load_lua_skin_with_runtime_state(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+        )
+        .unwrap();
+        let mut context = SkinContext::from_manifest_and_document(
+            bmz_render::skin::default_skin_manifest(),
+            loaded.document,
+            [],
+        );
+        let adapter = Arc::new(LuaSkinDrawRuntimeAdapter::new(loaded.lua_runtime.unwrap()));
+        context.set_lua_draw_runtime(Some(adapter.clone()));
+        let mut timers = DynamicTimerRuntime::default();
+        for (now, added) in [(-1_000_000, 0), (1_000_000, 2)] {
+            let mut counts = bmz_render::snapshot::KeyPressTotals::default();
+            counts.total[0][1] = 10 + added;
+            counts.today[0][1] = 3 + added;
+            counts.total[1][26] = u64::MAX;
+            counts.total[1][0] = 11;
+            let snapshot = bmz_render::snapshot::RenderSnapshot {
+                key_mode: KeyMode::K7,
+                time: TimeUs(now),
+                play_elapsed_time: TimeUs(5_000_000 + now),
+                resources_loaded: true,
+                duration: TimeUs(20_000_000),
+                key_press_totals: Some(Arc::new(counts)),
+                ..Default::default()
+            };
+            let text = draw_play(&context, &mut timers, snapshot);
+            let expected = format!("keys:{}:{}:2147483647:11", 10 + added, 3 + added);
+            assert!(text.contains(&expected), "{mode:?}: {text:?}");
+            assert!(text.iter().any(|s| s == "saved"));
+        }
+        // Reusing this VM without a provider must not leak another profile's data.
+        timers.reset();
+        let text = play(&context, &mut timers, 200_000, &[]);
+        assert!(text.iter().any(|s| s == "keys:0:0:0:0"), "{mode:?}: {text:?}");
+        assert!(!text.iter().any(|s| s == "saved"));
+        assert_eq!(adapter.runtime.lock().unwrap().as_ref().unwrap().failure_log_count(), 0);
+    }
 }
 
 #[test]

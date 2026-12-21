@@ -2,14 +2,21 @@
 //! snapshot, even when the skin constructed it during loading or before retry.
 
 use super::*;
-use bmz_skin_document::{KEY_LOG_SLOTS, KeyLogSlot, SkinKeyLogFrame, SkinKeyLogLane};
+use bmz_skin_document::{
+    KEY_LOG_SLOTS, KeyLogSlot, KeyPressTotals, SkinKeyLogFrame, SkinKeyLogLane,
+};
 
-pub(super) struct Binding<'a> {
+pub(super) struct Binding<'a, S: Send + 'static> {
     lua: &'a Lua,
-    previous: Option<SkinKeyLogFrame>,
+    previous: Option<S>,
 }
 
-pub(super) fn bind<'a>(lua: &'a Lua, frame: Option<&SkinKeyLogFrame>) -> Binding<'a> {
+// Live history and profile totals have separate lifetimes (notably in READY).
+// mlua keys app data by type, so nested callback scopes restore each independently.
+pub(super) fn bind<'a, S: Send + Clone + 'static>(
+    lua: &'a Lua,
+    frame: Option<&S>,
+) -> Binding<'a, S> {
     let previous = match frame {
         Some(frame) => lua.set_app_data(frame.clone()),
         None => lua.remove_app_data(),
@@ -17,12 +24,12 @@ pub(super) fn bind<'a>(lua: &'a Lua, frame: Option<&SkinKeyLogFrame>) -> Binding
     Binding { lua, previous }
 }
 
-impl Drop for Binding<'_> {
+impl<S: Send + 'static> Drop for Binding<'_, S> {
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
             self.lua.set_app_data(previous);
         } else {
-            self.lua.remove_app_data::<SkinKeyLogFrame>();
+            self.lua.remove_app_data::<S>();
         }
     }
 }
@@ -110,6 +117,25 @@ pub(super) fn install(
     probe: &Arc<Mutex<MainStateProbe>>,
 ) -> mlua::Result<()> {
     table.set("key_log_slots", KEY_LOG_SLOTS)?;
+    let p = probe.clone();
+    table.set(
+        "key_log_total",
+        lua.create_function(move |lua, (side, offset, scope): (i32, i32, Option<String>)| {
+            let today = match scope.as_deref() {
+                None | Some("total") => false,
+                Some("today") => true,
+                _ => return Err(mlua::Error::runtime("key_log_total: expected total or today")),
+            };
+            snapshot_getter(lua, &p, move |_, totals: Option<&Arc<KeyPressTotals>>| {
+                let Some(totals) = totals else { return 0 };
+                let counts = if today { &totals.today } else { &totals.total };
+                counts
+                    .get(side as usize)
+                    .and_then(|lanes| lanes.get(offset as usize))
+                    .map_or(0, |&n| n.min(i32::MAX as u64) as i32)
+            })
+        })?,
+    )?;
     for (field, release) in [("key_log_timer", false), ("key_log_release_timer", true)] {
         let probe = probe.clone();
         table.set(
@@ -253,4 +279,39 @@ pub(super) fn install(
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_log_total_defers_inference_and_restores_nested_profile_bindings() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let table = lua.create_table()?;
+        let probe = Arc::new(Mutex::new(MainStateProbe::default()));
+        install(&lua, &table, &probe)?;
+        let factory: Function = table.get("key_log_total")?;
+        let total: Function = factory.call((0, 1))?;
+        let today: Function = factory.call((0, 1, "today"))?;
+        probe.lock().unwrap().inferring = true;
+        assert!(total.call::<i32>(()).is_err());
+        probe.lock().unwrap().inferring = false;
+        let read = || -> mlua::Result<(i32, i32)> { Ok((total.call(())?, today.call(())?)) };
+        assert_eq!(read()?, (0, 0));
+        let mut saved = KeyPressTotals::default();
+        saved.total[0][1] = 14;
+        saved.today[0][1] = 3;
+        {
+            let _profile = bind(&lua, Some(&Arc::new(saved)));
+            assert_eq!(read()?, (14, 3));
+            {
+                let _other = bind(&lua, None::<&Arc<KeyPressTotals>>);
+                assert_eq!(read()?, (0, 0));
+            }
+            assert_eq!(read()?, (14, 3));
+        }
+        assert_eq!(read()?, (0, 0));
+        Ok(())
+    }
 }

@@ -1429,13 +1429,14 @@ Playの`judgegraph`は、beatorajaの`SkinNoteDistributionGraph`と同じく1秒
 
 Playで `require("main_state")` の `key_log_*` を使うと、入力ごとの判定や押した時刻を取得できます。
 `key_log_slots` は定数の16です。下表の関数は引数なしで呼べる関数を返すので、ロード時に作り、
-描画時に値を読めます。リトライや巻き戻しで古いプレイの記録は消えます。
+描画時に値を読めます。リトライや巻き戻しで前のプレイの履歴は消えますが、`key_log_total` の集計は残ります。
 
 ```lua
 local s = require("main_state")
 local start = s.key_log_timer(0, 1, 1)
 local grade = s.key_log_judge(0, 1, 1)
 local accurate = s.key_log_rate { offset = 1, kinds = {"pg", "gr"} }
+local today = s.key_log_total(0, 1, "today")
 -- destination の timer に start、draw に次の関数を指定する
 local function is_perfect() return grade() == 1 end
 ```
@@ -1451,6 +1452,7 @@ local function is_perfect() return grade() == 1 end
 | `key_log_timer(side, offset, slot)` / `key_log_release_timer(side, offset, slot)` | 押下／解放時刻。スキンのシーン開始からのµsで、一度記録した時刻は変わりません。未発火時は `timer_off_value` です。 |
 | `key_log_judge(side, offset, slot)` | 判定なしは0、PGREATは1。GREAT、GOOD、BAD、POOR、空POORは順にFASTが2、4、6、8、10、SLOWが3、5、7、9、11です。 |
 | `key_log_count(side, offset, kinds)` | そのプレイの指定した種類の合計。16枠より前の打鍵も数えます。 |
+| `key_log_total(side, offset, scope)` | プロファイルの打鍵数。`scope` を省略するか `nil` または `"total"` を指定すると通算、`"today"` で端末の当日分を返します。ほかの値では関数の作成時にエラーになります。 |
 | `key_log_rate{side=0, offset=1, kinds="pg", of="press", scale="lane"}` | `kinds` を `of` で割った0〜1の比率。`scale="max_lane"` は同じ側で最も多いレーンの `of` を分母にします。分母が0なら0です。`offset` と `kinds` は必須です。 |
 | `key_log_hits(window_ms, update_ms)` | 全レーンの直近4,096打鍵のうち、指定した時間幅の始点より後の件数。`update_ms` 省略時は毎回数えます。 |
 | `key_log_interval(side, offset)` | 直近2回の押下間隔をmsで返します。2回未満では `-2147483648` です。 |
@@ -1459,8 +1461,13 @@ local function is_perfect() return grade() == 1 end
 `kinds` と `of` には `press`（全押下）、`empty`（判定なし）、`pg`、`gr`、`gd`、`bd`、`pr`、
 `ms`（空POOR）、`fast`、`slow` の単一名か1〜64要素の配列を指定します。PGREATはFAST/SLOWに含めません。
 押下で採点しない通常LNの始点は `empty` です。見逃しや離したときの判定は押下に加算しません。
-プレイ前やレーン範囲外のときは各タイマーと間隔は未発火時の値、件数・比率・判定は0を返します。
+プレイごとの履歴は、開始前やレーン範囲外では各タイマーと間隔に未発火時の値、件数・比率・判定に0を返します。
 描画が長く止まったときは[描画用履歴の上限](gameplay-runtime.md)が適用されます。
+
+`key_log_total` はREADYから、現在の譜面で使っていないレーンも含めて保存分を返します。
+手動のPlayとPracticeでは描画用履歴の上限にかかわらず、プレイ中の未保存分も加算します。
+Autoplayとリプレイ再生では加算しません。上限は `2147483647`、範囲外の側・番号や値を取得できない場面では0です。
+保存の条件は[日別・通算打鍵数](score-persistence.md#日別通算打鍵数)を参照してください。
 
 ## PeacefulPlay互換のキーロガー
 

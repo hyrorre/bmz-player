@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use bmz_skin_document::SkinDocument;
-pub use bmz_skin_document::{SkinKeyLogFrame, SkinLuaInput};
+pub use bmz_skin_document::{KeyPressTotals, SkinKeyLogFrame, SkinLuaInput};
 use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 
@@ -344,6 +344,11 @@ pub trait LuaMainState {
     }
 
     fn key_log(&self) -> Option<&SkinKeyLogFrame> {
+        None
+    }
+
+    /// Saved plus pending manual presses, already available before the play timer starts.
+    fn key_press_totals(&self) -> Option<&std::sync::Arc<KeyPressTotals>> {
         None
     }
 }

@@ -217,6 +217,10 @@ impl LuaMainState for RenderLuaMainState<'_> {
         self.state.key_log.as_ref()
     }
 
+    fn key_press_totals(&self) -> Option<&Arc<bmz_skin::KeyPressTotals>> {
+        self.state.key_press_totals.as_ref()
+    }
+
     fn time_us(&self) -> i32 {
         self.state.elapsed_ms.saturating_mul(1_000)
     }

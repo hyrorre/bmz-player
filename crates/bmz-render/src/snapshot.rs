@@ -16,8 +16,8 @@ pub const LR2_RULE_MODE_INDEX: usize = 3;
 pub const DEFAULT_PLAY_FADEOUT_DURATION_MS: i32 = 500;
 
 pub use bmz_skin_document::{
-    ResultEarlyLateGraphBucket, ResultGaugeGraphPoint, ResultJudgeGraphBucket,
-    ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
+    KeyPressCounts, KeyPressTotals, ResultEarlyLateGraphBucket, ResultGaugeGraphPoint,
+    ResultJudgeGraphBucket, ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -422,16 +422,6 @@ impl<T> std::ops::DerefMut for LaneArray<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
-}
-
-/// KEYON side and offset, including the scratch (0) and keyboard wheels (25, 26).
-/// These positions are shared by all key modes, independent of skin column order.
-pub type KeyPressCounts = [[u64; 27]; 2];
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KeyPressTotals {
-    pub total: KeyPressCounts,
-    pub today: KeyPressCounts,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
