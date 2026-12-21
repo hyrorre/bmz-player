@@ -555,7 +555,7 @@ mod tests {
 
         let loaded = parse_profile_config(&text).unwrap();
 
-        assert_eq!(loaded.ir.providers.len(), 4);
+        assert_eq!(loaded.ir.providers.len(), 3);
         assert_eq!(
             loaded.ir.providers[0],
             crate::config::profile_config::IrProviderConfig::bmz_ir()
@@ -568,6 +568,30 @@ mod tests {
             loaded.ir.providers[2],
             crate::config::profile_config::IrProviderConfig::bms_ir()
         );
+    }
+
+    #[test]
+    fn loading_a_profile_removes_retired_ir_entries_and_preserves_custom_servers() {
+        use crate::config::profile_config::IrProviderConfig;
+
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        let mut custom = IrProviderConfig::custom();
+        custom.provider_key = "custom".into();
+        custom.base_url = "https://custom.example/".into();
+        custom.enabled = true;
+        profile.ir.providers.extend([
+            IrProviderConfig { provider: "bokutachi".into(), ..IrProviderConfig::custom() },
+            IrProviderConfig { provider_key: "Bokutachi".into(), ..custom.clone() },
+            custom.clone(),
+        ]);
+        profile.ir.primary_provider = "bokutachi".into();
+
+        let mut loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
+        assert!(loaded.ir.primary_provider.is_empty());
+        assert_eq!(loaded.ir.providers.len(), 4);
+        assert_eq!(loaded.ir.providers[3], custom);
+        assert!(!loaded.ir.normalize_builtin_providers());
+        assert!(!toml::to_string(&loaded).unwrap().to_ascii_lowercase().contains("bokutachi"));
     }
 
     #[test]

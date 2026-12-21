@@ -270,12 +270,11 @@ pub(in crate::ui) fn ir_primary_provider_label(
     provider: &IrProviderConfig,
     provider_key: &str,
 ) -> String {
-    let label = if crate::ir::bokutachi::is_config(provider) { "Bokutachi" } else { provider_key };
     let account = provider.account_display_name.trim();
     if account.is_empty() {
-        format!("{label} ({})", provider.base_url)
+        format!("{provider_key} ({})", provider.base_url)
     } else {
-        format!("{label} - {account} ({})", provider.base_url)
+        format!("{provider_key} - {account} ({})", provider.base_url)
     }
 }
 

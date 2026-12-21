@@ -1,5 +1,10 @@
 use crate::config::profile_config::{IrConfig, IrProviderConfig};
 
+/// Retired keys must not fall back to the generic BMZ protocol.
+pub(crate) fn is_retired_provider(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case("bokutachi")
+}
+
 pub fn configured_provider_key(entry: &IrProviderConfig) -> Option<&str> {
     let key = entry.provider_key.trim();
     if key.is_empty() { None } else { Some(key) }
@@ -7,9 +12,7 @@ pub fn configured_provider_key(entry: &IrProviderConfig) -> Option<&str> {
 
 pub fn configured_provider_display_name(entry: &IrProviderConfig) -> Option<&str> {
     let provider_key = configured_provider_key(entry)?;
-    if crate::ir::bokutachi::is_config(entry) {
-        Some("Bokutachi")
-    } else if crate::ir::bms_ir::is_bms_ir_config(entry) {
+    if crate::ir::bms_ir::is_bms_ir_config(entry) {
         Some("BMS-IR")
     } else if crate::ir::rian_ir::is_rian_ir_config(entry) {
         Some("rianIR")
@@ -39,10 +42,7 @@ pub fn primary_provider_config(ir_config: &IrConfig) -> Option<&IrProviderConfig
     };
     let primary_provider = ir_config.primary_provider.trim();
     if primary_provider.is_empty() {
-        return ir_config
-            .providers
-            .iter()
-            .find(|entry| usable(entry) && !crate::ir::bokutachi::is_config(entry));
+        return ir_config.providers.iter().find(|entry| usable(entry));
     }
     ir_config
         .providers

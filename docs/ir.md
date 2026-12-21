@@ -2,7 +2,6 @@
 
 BMZ公式IRのAPIと、BMZ Player側のIRクライアントの現在の仕様をまとめた文書です。
 rianIRとの互換は[rianIR互換プロバイダー](rian-ir.md)、アシスト・特殊モードを含むスコアの保存・送信条件は[スコア保存・アシスト・IR送信条件](score-persistence.md)を参照してください。
-Bokutachiへの新規7K／14K／9K単曲・コース各曲の送信、譜面別ランキング、BMS 7K／14Kの段位更新は[Bokutachi](bokutachi.md)を参照してください。
 設計時の案・未決事項・実装タスクの経緯は[BMZ IRの設計記録](../notes/2026/2026-06-04-bmz-ir-design.md)にあります。
 KaleidBeat拡張を含むスコアの扱いは[KaleidBeat拡張のスコア](#kaleidbeat拡張のスコア)にまとめています。
 
@@ -196,10 +195,17 @@ send_policy = "always"
 role = "submit_only"
 ```
 
-- 先頭の4枠は、BMZ IR / rianIR / BMS-IR / Bokutachiの固定枠です。無効にしてもプロファイルに残し、BMZ メニューでは削除・種別の変更ができません。
-- 5枠目以降は、BMZ / rianIR互換のプロトコルを選ぶカスタムURL用です。プロトコルと`base_url`はログイン前に設定します。
+- 先頭の3枠は、BMZ IR / rianIR / BMS-IRの固定枠です。無効にしてもプロファイルに残し、BMZ メニューでは削除・種別の変更ができません。
+- 4枠目以降は、BMZ / rianIR互換のプロトコルを選ぶカスタムURL用です。プロトコルと`base_url`はログイン前に設定します。
 - 保存するのは、`provider`、`provider_key`、`base_url`、`enabled`、`account_display_name`、`account_id`、`send_policy`、`role`、`last_login_at`、`last_success_at`です。token・client secret・署名用の秘密鍵は保存しません。
 - `IrProviderConfig.provider`は表示名・実装の種別として残し、識別には`provider_key`を使います。
+
+### 旧設定の移行
+
+旧版のBokutachi設定は、プロファイルの読み込み時に除外し、次の保存時に設定ファイルから消えます。
+Primaryに指定していた場合は指定を解除し、先頭の有効なログイン済みプロバイダーを使います。
+`network.db`の移行（v14）で、旧送信先の送信待ち・失敗・送信中のジョブを再送対象外にします。
+ローカルのスコア、送信履歴、保存済みの認証情報は削除しません。
 
 ### 送信ポリシー
 
@@ -374,7 +380,7 @@ Cloudflare WorkerではNitroが本文をbuffer化する前に、Nodeの開発用
 ### KaleidBeat拡張のスコア
 
 KaleidBeat拡張を使った譜面と、拡張に部分対応した結果も、原本の譜面単位のランキングへ集約します。
-機能ごとの解釈とBMS-IR・rianIR・Bokutachiでの条件は[KaleidBeat拡張](kaleid.md#機能別ir条件)を参照してください。
+機能ごとの解釈とBMS-IR・rianIRでの条件は[KaleidBeat拡張](kaleid.md#機能別ir条件)を参照してください。
 
 - HLNの構成、解釈情報、動的分岐の採択経路を保存します。
 - ノーツ数が異なる分岐ごとに、独立したベストを許容します。
@@ -948,7 +954,7 @@ BMZ メニューの「ライブラリ → 曲フォルダ」で「IR通信を無
 - リザルト画面ですぐに送信し、残りはアプリに常駐するworkerが30秒間隔で処理します。
 - リザルト画面は、今回のプレイのスコアを単曲のAPIで送り、ランキングを表示します。この送信はバッチにしません。
 - リザルト画面の残りの枠（1回20件から今回分を引いた件数、`IR_SYNC_BATCH_LIMIT`）と常駐worker（1回に最大20手）は、BMZ IRのscore jobを[バッチ送信](#バッチ送信)で最大50件ずつ送ります。送ったスコア1件あたり240ms（`IR_BACKGROUND_BATCH_SCORE_SPACING_MS`、1分あたり最大250件）を空けます。作成から120秒以内のjob（`IR_BATCH_FRESH_JOB_SECONDS`）はまとめて送らず、リザルト画面のランキング付きの送信に任せます。
-- バッチの対象にならないjob（コース・リプレイ・attestation、BMS-IR・rianIR・Bokutachi、バッチAPIのないサーバー）は、これまでどおり1件ずつ、job間を3.1秒空けて送ります（`IR_SYNC_JOB_SPACING_MS`）。
+- バッチの対象にならないjob（コース・リプレイ・attestation、BMS-IR・rianIR、バッチAPIのないサーバー）は、これまでどおり1件ずつ、job間を3.1秒空けて送ります（`IR_SYNC_JOB_SPACING_MS`）。
 - CLIの`ir sync`、local backfill、BMZ メニューの一括操作は、1回の実行で最大100件を送ります（`IR_CLI_SYNC_BATCH_LIMIT`）。BMZ IRのscore jobはバッチで最大50件ずつ送り、送ったスコア1件あたり160ms（`IR_BATCH_SCORE_SPACING_MS`、1分あたり最大375件）を空けます。それ以外のjobは1件ずつ200ms間隔です（`IR_CLI_SYNC_JOB_SPACING_MS`）。どちらもサーバーの送信の制限（15分6000件・バッチは1分1000件）を下回ります。
 - 対象のjobは取得するときに`sending`としてclaimするため、リザルトの送信と常駐workerが並行しても、同じjobを二重に送りません。
 - CLIの`ir sync`と`ir upload-local --sync`は、単曲の送信では1件ずつclaimし、`[N/100]`の進捗を表示します。バッチ送信ではclaimした範囲を`[N-M/100]`で表示します。Ctrl+Cで残る`sending`は処理中の要求の分（バッチでは最大50件）で、5分後に再び取得します。
@@ -987,9 +993,9 @@ jobの状態は`pending` / `sending` / `succeeded` / `failed`です。
 
 ### primary providerとランキングの取得
 
-- `primary_provider`を明示している場合、ランキングの取得・表示はそのproviderだけを使います。空の旧設定では、Bokutachiを除く先頭の有効なproviderを使います。
+- `primary_provider`を明示している場合、ランキングの取得・表示はそのproviderだけを使います。空の場合は、先頭の有効なproviderを使います。
 - submit-onlyのproviderにはスコアを送りますが、送信の応答へランキングを含めるよう要求しません。
-- リザルト画面でのランキングAPIの取得は、通常はprimaryの今回分の送信が終わってから始めます。secondary providerやbacklogの送信は待ちません。Bokutachiでは先に全体ランキングを取得し、リザルト中に今回分の登録結果を確認します。登録成功後の更新に失敗した場合は表示済みの順位を維持して再試行します。
+- リザルト画面でのランキングAPIの取得は、primaryの今回分の送信が終わってから始めます。secondary providerやbacklogの送信は待ちません。
 - リザルト画面のオーバーレイには、送信対象なし・送信対象外・成功・失敗をproviderごとに表示します。
   - 送信対象なしは、送信ポリシーで送らなかったproviderです。
   - 送信対象外は、providerの受入条件で送らなかったproviderです。譜面の拡張解釈・オプション・ルール・コースのIR公開設定などの理由を併記します。単曲は`kind=score`、コースは`kind=course`のjobを作るときの判定です。
@@ -1089,7 +1095,6 @@ payloadと署名は次のとおりです。
 - 実行中はプロファイルの切り替えを始められません（UIも無効にします）。アプリの終了時は中断を要求し、処理中の要求（バッチでは最大50件）を最大3秒待ちます。待ち切れなかったjobは`sending`のまま残り、5分のleaseの後に再び取得します。
 - 送信キューの画面は、`list_ir_score_jobs` / `ir_score_job_status_counts`で読み、状態ごとの件数、状態のフィルター（既定は失敗）、1ページ50件のページングを持ちます。並びは`failed` → `sending` → `pending` → `succeeded`、次に更新日時の新しい順です。DBの読み込みは別のスレッドで行い、UIスレッドでは開きません。一覧は操作の完了後に自動で読み込み直します。
 - 再送（個別・失敗分の一括）は状態を直接書き換えず、通常の送信と同じclaimを経由し、再試行の待ち時刻（backoff）を無視して送ります。`Immediate`トランザクションの中で`sending`へ更新するため、常駐workerや他のプロセスが送信中のjobは二重に送らず、「送信中のため送らなかった」件数として数えます。失敗分の一括の再送は、開始時点の`failed`の一覧を対象に固定します。そのうちBMZ IRのscore jobは、一覧の中から最大50件ずつバッチで送ります。
-- Bokutachiの対象外ジョブは個別再送だけで再照会します。一括処理の未完了件数にも含めません。Tachiで失敗が確定したインポートの登録やり直しも個別再送に限ります。通常の通信失敗では受付IDを保持して確認を再開します。詳細は[Bokutachiの受付と登録完了](bokutachi.md#受付と登録完了)を参照してください。
 - 決定画面・プレイ画面の表示中は、IR設定と同様に操作できません。
 
 ### 重複したスコアの整理

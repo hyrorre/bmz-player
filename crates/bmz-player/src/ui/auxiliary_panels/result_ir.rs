@@ -11,13 +11,8 @@ pub(super) fn build_result_ir_content(
         ui.separator();
     }
     for submission in &state.provider_submissions {
-        let bokutachi = crate::ir::bokutachi::is_provider(&submission.provider_key);
-        let dan = state.is_course() && bokutachi;
         ui.horizontal(|ui| {
             ui.strong(&submission.display_name);
-            if dan {
-                ui.small(text.text("ir-bokutachi-dan"));
-            }
             if submission.primary {
                 ui.small(tr!(text, "result-ir-primary"));
             }
@@ -29,47 +24,14 @@ pub(super) fn build_result_ir_content(
             ui.add_space(4.0);
             continue;
         }
-        if dan {
-            match &submission.state {
-                IrSubmitState::Sending | IrSubmitState::BokutachiAccepted => {
-                    ui.spinner();
-                    ui.label(text.text("ir-bokutachi-dan-pending"));
-                }
-                IrSubmitState::Done { failed, message, status, .. } => {
-                    if status.is_some() || message.is_some() {
-                        ui.label(crate::ui::ir_manual_ui::bokutachi_dan_status(
-                            status.map(|s| s.as_str()).unwrap_or(if *failed > 0 {
-                                "failed"
-                            } else {
-                                "pending"
-                            }),
-                            text,
-                        ));
-                        if let Some(message) = message {
-                            ui.small(message);
-                        }
-                    } else {
-                        ui.label(text.text("result-ir-nothing-to-submit"));
-                    }
-                }
-            }
-            ui.add_space(4.0);
-            continue;
-        }
         match &submission.state {
-            IrSubmitState::BokutachiAccepted => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(tr!(text, "ir-bokutachi-accepted"));
-                });
-            }
             IrSubmitState::Sending => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(tr!(text, "result-ir-submitting"));
                 });
             }
-            IrSubmitState::Done { submitted, failed, message, status } => {
+            IrSubmitState::Done { submitted, failed, message } => {
                 if *failed > 0 {
                     ui.colored_label(
                         egui::Color32::LIGHT_RED,
@@ -84,28 +46,11 @@ pub(super) fn build_result_ir_content(
                         ui.small(message.clone());
                     }
                 } else if *submitted > 0 {
-                    let label = if bokutachi {
-                        tr!(text, "ir-queue-registered")
-                    } else {
-                        tr!(text, "result-ir-submitted", "submitted" => *submitted)
-                    };
-                    ui.colored_label(egui::Color32::LIGHT_GREEN, label);
+                    ui.colored_label(
+                        egui::Color32::LIGHT_GREEN,
+                        tr!(text, "result-ir-submitted", "submitted" => *submitted),
+                    );
                 } else if let Some(message) = message {
-                    if bokutachi {
-                        ui.label(
-                            if *status
-                                == Some(crate::storage::network_db::IrScoreJobStatus::NoChange)
-                            {
-                                tr!(text, "ir-bokutachi-no-change")
-                            } else if *status
-                                == Some(crate::storage::network_db::IrScoreJobStatus::Ineligible)
-                            {
-                                tr!(text, "ir-bokutachi-ineligible")
-                            } else {
-                                tr!(text, "ir-bokutachi-pending")
-                            },
-                        );
-                    }
                     ui.small(message);
                 } else {
                     ui.label(tr!(text, "result-ir-nothing-to-submit"));
@@ -122,12 +67,8 @@ pub(super) fn build_result_ir_content(
     }
 
     ui.separator();
-    if !state.supports_tab(ResultRankingTab::Global) {
-        if state.is_lr2_local_only() {
-            ui.label(tr!(text, "ir-lr2-local-only"));
-        } else {
-            ui.label(tr!(text, "ir-bokutachi-no-ranking"));
-        }
+    if state.is_lr2_local_only() {
+        ui.label(tr!(text, "ir-lr2-local-only"));
         return;
     }
     let mut selected_tab = None;
@@ -224,7 +165,6 @@ mod tests {
             LnScorePolicy::AutoLn,
             DoubleOptionScoreBucket::Off,
             bmz_gameplay::rule::RuleMode::Beatoraja,
-            None,
             bmz_chart::kaleid::KaleidProvenance::imported(),
         )
         .unwrap();

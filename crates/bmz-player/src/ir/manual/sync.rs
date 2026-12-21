@@ -352,11 +352,6 @@ pub async fn sync_jobs_with(
             submitted: report.submitted,
             failed: report.failed,
         });
-        if report.deferred > 0 {
-            // IgnoreBackoff would otherwise reclaim the deferred job in this run.
-            merge_sync_report(&mut outcome.report, report);
-            break;
-        }
         processed = processed.saturating_add(counted);
         outcome.next_send_at = Some(Instant::now() + spacing);
         let stop = breaker.as_deref_mut().and_then(|breaker| breaker.record(&report));

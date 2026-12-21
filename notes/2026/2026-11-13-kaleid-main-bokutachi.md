@@ -10,7 +10,7 @@
   元HLNを残してプレイする場合・FORCE CN/HCN・他のゲームプレイ拡張・部分対応・証拠不足は保留する。
   ローカル／BMZ IRの原本集約、rianIRのED＋サーバー条件、BMS-IRの既存保留条件は変えない。
 
-現行の契約は[拡張仕様](../../docs/kaleid.md)、[Bokutachi](../../docs/bokutachi.md)を参照。
+当時の契約は[拡張仕様](../../docs/kaleid.md)、[Bokutachi](https://github.com/hyrorre/bmz-player/blob/ab651e8846fa614d36a22fb63fdc9ec8f97d167d/docs/bokutachi.md)を参照。
 
 ## 上流の読み取り調査
 

@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-audio"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-chart",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-chart"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "bms-rs",
  "bmz-core",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-core"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "libc",
  "serde",
@@ -653,14 +653,14 @@ dependencies = [
 
 [[package]]
 name = "bmz-ffmpeg"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "ffmpeg-next",
 ]
 
 [[package]]
 name = "bmz-font"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "ab_glyph",
  "font-kit",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-gameplay"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-audio",
@@ -688,7 +688,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-player"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "arboard",
@@ -727,7 +727,6 @@ dependencies = [
  "rayon",
  "reqwest",
  "rfd",
- "rpassword",
  "rusqlite",
  "ryu",
  "semver",
@@ -762,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-render"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
@@ -800,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-skin"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-skin-assets",
@@ -820,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-skin-assets"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -830,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-skin-convert"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-skin",
@@ -839,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-skin-document"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-core",
@@ -852,11 +851,11 @@ dependencies = [
 
 [[package]]
 name = "bmz-song-resource"
-version = "0.5.5"
+version = "0.5.6"
 
 [[package]]
 name = "bmz-updater"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "base64",
@@ -876,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "bmz-video"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-ffmpeg",
@@ -4897,33 +4896,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpassword"
-version = "7.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2da316a15f47e3d053de9cb2c439650bd8fa4aaeb9365f2e5f27f492ff73c196"
-dependencies = [
- "libc",
- "rtoolbox",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "rsqlite-vfs"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "rtoolbox"
-version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
-dependencies = [
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

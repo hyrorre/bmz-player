@@ -117,11 +117,10 @@ pub struct IrBatchScope<'a> {
     pub job_ids: Option<&'a [i64]>,
 }
 
-/// BMZ IR の provider か。BMS-IR・rianIR・Bokutachi にはバッチ送信を使わない。
+/// BMZ IR の provider か。BMS-IR・rianIR にはバッチ送信を使わない。
 /// バッチ API の無いサーバーと分かった origin は、しばらく対象から外す。
 pub fn supports_batch_submission(provider: &IrProviderConfig) -> bool {
-    !crate::ir::bokutachi::is_config(provider)
-        && !crate::ir::bms_ir::is_bms_ir_config(provider)
+    !crate::ir::bms_ir::is_bms_ir_config(provider)
         && !crate::ir::rian_ir::is_rian_ir_config(provider)
         && credential_origin(&provider.base_url)
             .is_ok_and(|origin| !origin_marked_unsupported(&origin))
@@ -1068,7 +1067,6 @@ pub(crate) fn merge_sync_report(total: &mut IrSyncReport, report: IrSyncReport) 
     total.folder_held = total.folder_held.saturating_add(report.folder_held);
     total.folder_held_before_send =
         total.folder_held_before_send.saturating_add(report.folder_held_before_send);
-    total.deferred = total.deferred.saturating_add(report.deferred);
     total.submitted = total.submitted.saturating_add(report.submitted);
     total.failed = total.failed.saturating_add(report.failed);
     total.messages.extend(report.messages);

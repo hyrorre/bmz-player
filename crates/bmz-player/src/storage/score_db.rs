@@ -35,7 +35,6 @@ pub(crate) use database_query::BestBattleGhost;
 mod database_replay;
 pub(super) use database_replay::CourseStageReplay;
 mod database_stats;
-mod device_best;
 mod reconcile;
 pub(crate) use reconcile::migrate_battle_as_bests;
 mod rows;

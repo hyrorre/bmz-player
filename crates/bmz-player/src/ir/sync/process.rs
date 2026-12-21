@@ -236,20 +236,6 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         }
         // Keep the checked token for this job: loading it again during submission
         // could pick up a different account after a concurrent login.
-        if crate::ir::bokutachi::is_config(provider) {
-            crate::ir::bokutachi::sync::process(
-                network_db,
-                profile_root,
-                provider,
-                &job,
-                job_now,
-                now,
-                explicit_single_resend,
-                &mut report,
-            )
-            .await?;
-            continue;
-        }
         let credentials =
             match credentials_for_account(profile_root, provider, &job.account_id, job_now).await {
                 Ok(credentials) => credentials,
@@ -435,7 +421,7 @@ pub(super) fn mark_legacy_battle_as_ineligible(
             )
         });
     if legacy {
-        // Excluded on purpose, like an ineligible Bokutachi chart: not a send failure.
+        // Excluded by the submission policy, so this is not a send failure.
         let message = crate::ir::payload::LEGACY_BATTLE_AS_MESSAGE;
         network_db.mark_ir_score_job_status(job.id, IrScoreJobStatus::Ineligible, now, message)?;
         report.messages.push(format!("job {}: {message}", job.id));

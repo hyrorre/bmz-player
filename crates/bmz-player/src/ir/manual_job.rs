@@ -69,7 +69,7 @@ pub enum IrQueueStatusFilter {
     Failed,
     Pending,
     Sending,
-    /// 成功・新規追加なしを除く未完了ジョブ。
+    /// 成功を除く未完了ジョブ。
     Unfinished,
 }
 
@@ -79,11 +79,7 @@ impl IrQueueStatusFilter {
             Self::Failed => &[IrScoreJobStatus::Failed],
             Self::Pending => &[IrScoreJobStatus::Pending],
             Self::Sending => &[IrScoreJobStatus::Sending],
-            Self::Completed => &[
-                IrScoreJobStatus::Succeeded,
-                IrScoreJobStatus::NoChange,
-                IrScoreJobStatus::NotCleared,
-            ],
+            Self::Completed => &[IrScoreJobStatus::Succeeded],
             Self::Ineligible => &[IrScoreJobStatus::Ineligible],
             Self::Unfinished => &[],
         }

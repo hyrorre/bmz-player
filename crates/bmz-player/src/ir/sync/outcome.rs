@@ -107,9 +107,6 @@ pub(super) async fn submit_ir_job(
     include_ranking: bool,
     mut pre_send_check: PreSendDeleteCheck<'_>,
 ) -> Result<SubmittedIrJob> {
-    if crate::ir::bokutachi::is_config(provider) {
-        bail!("Bokutachi jobs require the durable import worker");
-    }
     match job.kind {
         IrJobKind::Replay => match submit_replay_job(
             profile_root,

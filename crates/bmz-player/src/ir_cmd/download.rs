@@ -80,13 +80,7 @@ fn ensure_download_report_success(report: &IrScoreDownloadReport) -> Result<()> 
 }
 
 pub(super) fn primary_provider(profile: &ProfileConfig) -> Result<&IrProviderConfig> {
-    let provider = selected_provider(profile, None)?;
-    anyhow::ensure!(
-        !crate::ir::bokutachi::is_config(provider),
-        "{}",
-        crate::ir::bokutachi::unsupported()
-    );
-    Ok(provider)
+    selected_provider(profile, None)
 }
 
 pub(super) fn selected_provider<'a>(
