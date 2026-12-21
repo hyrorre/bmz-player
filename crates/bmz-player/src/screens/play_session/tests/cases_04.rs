@@ -2379,9 +2379,10 @@ fn cached_chart_normalization_uses_profile_output_gain() {
         false,
     )
     .unwrap();
-    // At most 6 dB of the measured peak may be left to the -1 dBFS limiter.
-    assert!((4.0 * full_scale.gain() - 10.0f32.powf(5.0 / 20.0)).abs() < 0.001);
-    assert_eq!(profile_scale.gain(), 1.0);
+    // At most 6 dB of the measured peak may be left to the -2 dBFS limiter.
+    assert!((4.0 * full_scale.gain() - 10.0f32.powf(4.0 / 20.0)).abs() < 0.001);
+    assert!((4.0 * profile_scale.gain() * 0.25 - 10.0f32.powf(4.0 / 20.0)).abs() < 0.001);
+    assert!(profile_scale.gain() > 1.0);
     assert_eq!(profile_scale.for_output_gain(1.0), full_scale);
     assert_eq!(full_scale.for_output_gain(0.25), profile_scale);
 }
@@ -2408,7 +2409,7 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
     let mut db = LibraryDatabase::from_connection(conn);
     let mut baseline = None;
     for mode in [SessionMode::AutoplayBattle, SessionMode::GBattle, SessionMode::Autoplay] {
-        // Each mode should replace the previous overlap-based cache on load.
+        // Each mode should replace the previous unweighted cache on load.
         let id = db
             .upsert_chart_import(&ChartImportRecord {
                 root_id: None,
@@ -2421,7 +2422,7 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
             .unwrap();
         db.conn()
             .execute(
-                "UPDATE chart_analysis SET loudness_analysis_version = 5, loudness_lufs = -3,
+                "UPDATE chart_analysis SET loudness_analysis_version = 6, loudness_lufs = -3,
              short_term_lufs = -1, sample_peak = 1.46 WHERE chart_id = ?1",
                 [id],
             )

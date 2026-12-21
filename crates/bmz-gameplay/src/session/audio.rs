@@ -58,11 +58,7 @@ pub fn schedule_keysounds(session: &mut GameSession, audio: &mut dyn AudioSchedu
         let chart_volume = bmz_chart::volume::chart_channel_volume_factor(
             bmz_chart::volume::chart_volume_at_time(&session.chart.key_volume_events, event.time),
         );
-        let volume = (session.audio_mix.master_volume
-            * session.audio_mix.effective_normalization_gain()
-            * session.audio_mix.key_volume
-            * chart_volume)
-            .clamp(0.0, 1.0);
+        let volume = session.audio_mix.key_gain() * chart_volume;
         // Judgement / press keysounds must start from the sample head. Using
         // catch_up:true seeks into the WAV when the command reaches the audio
         // callback a few ms late, which guts short kick/bass attacks and

@@ -273,7 +273,7 @@ impl AudioEngine {
 
     /// Change all layers of the selected note without affecting other uses of the same PCM.
     pub fn set_note_volume(&mut self, id: bmz_core::ids::NoteId, volume: f32) {
-        let volume = volume.clamp(0.0, 1.0);
+        let volume = volume.clamp(0.0, crate::loudness::MAX_PLAY_GAIN);
         let matches = |sound: &ScheduledSound| sound.note_id == Some(id);
         self.queue.set_volume_where(matches, volume);
         self.mixer.set_volume_where(matches, volume);
@@ -525,7 +525,7 @@ mod tests {
         engine.set_chart_limiter_enabled(true);
         engine.set_master_gain(0.5);
         engine.render_stereo(1, &mut output);
-        assert!((output[0] - 0.5 * 10.0f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        assert!((output[0] - 0.5 * 10.0f32.powf(-2.0 / 20.0)).abs() < 1e-6);
         let mut retry = engine.clone_loaded_samples();
         engine.clear_playback();
         for fresh in [&mut engine, &mut retry] {

@@ -1,3 +1,5 @@
+use bmz_audio::loudness::MAX_PLAY_GAIN;
+
 use super::*;
 
 /// Input phase for skins with independent idle and scratch speeds. Keep
@@ -148,7 +150,24 @@ impl PlayAudioMix {
 
     pub fn effective_normalization_gain(self) -> f32 {
         let gain = self.chart_normalization.gain();
-        if self.normalize_chart_volume && gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 }
+        if self.normalize_chart_volume && gain.is_finite() {
+            gain.clamp(0.0, MAX_PLAY_GAIN)
+        } else {
+            1.0
+        }
+    }
+
+    pub(super) fn key_gain(self) -> f32 {
+        self.channel_gain(self.key_volume)
+    }
+
+    pub fn bgm_gain(self) -> f32 {
+        self.channel_gain(self.bgm_volume)
+    }
+
+    fn channel_gain(self, volume: f32) -> f32 {
+        (self.master_volume * self.effective_normalization_gain() * volume)
+            .clamp(0.0, MAX_PLAY_GAIN)
     }
 }
 
@@ -685,7 +704,7 @@ impl BgmScheduler {
                 let mut sound = event.sound;
                 sound.start_time = clock.time_to_instant(start_time);
                 sound.start_frame = clock.start_output_frame;
-                sound.volume = (volume * sound.volume).clamp(0.0, 1.0);
+                sound.volume = (volume * sound.volume).clamp(0.0, MAX_PLAY_GAIN);
                 if let Some(offset) = seek_offset(sound, start_time.0.saturating_sub(event.time.0))
                 {
                     sound.sample_offset_frames = offset;
@@ -744,7 +763,7 @@ impl BgmScheduler {
                     source_slice: None,
                     note_id: None,
                     sound_id: event.sound,
-                    volume: (volume * chart_volume).clamp(0.0, 1.0),
+                    volume: (volume * chart_volume).clamp(0.0, MAX_PLAY_GAIN),
                     pan: 0.0,
                     loop_playback: false,
                     fade_in_frames: 0,
@@ -931,7 +950,7 @@ impl AutoKeysoundScheduler {
                             source_slice: None,
                             note_id: Some(note.id),
                             sound_id,
-                            volume: (volume * chart_volume).clamp(0.0, 1.0),
+                            volume: (volume * chart_volume).clamp(0.0, MAX_PLAY_GAIN),
                             pan: 0.0,
                             loop_playback: false,
                             fade_in_frames: 0,

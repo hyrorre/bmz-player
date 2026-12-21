@@ -114,11 +114,7 @@ fn update_hcn_lane_timers_in(
                             pair.start_time,
                         ),
                     );
-                    (session.audio_mix.master_volume
-                        * session.audio_mix.effective_normalization_gain()
-                        * session.audio_mix.key_volume
-                        * chart_volume)
-                        .clamp(0.0, 1.0)
+                    session.audio_mix.key_gain() * chart_volume
                 };
                 session.pending_keysound_volumes.push((pair.start_note_id, volume));
             }

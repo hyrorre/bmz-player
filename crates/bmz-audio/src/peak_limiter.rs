@@ -6,8 +6,10 @@ pub(crate) struct ChartPeakLimiter {
 }
 
 impl ChartPeakLimiter {
-    // -1 dBFS sample peak. Do not evaluate powf on the audio callback.
-    const CEILING: f32 = 0.891_250_9;
+    // Leave room for inter-sample peaks without oversampling or adding latency.
+    // Reconstructed peaks can still exceed the sample ceiling.
+    pub(crate) const CEILING_DBFS: f32 = -2.0;
+    const CEILING: f32 = 0.794_328_2;
     const RELEASE_SECONDS: f32 = 0.025;
 
     pub(crate) fn process(&mut self, output: &mut [f32], rate: u32) {
@@ -35,11 +37,10 @@ impl ChartPeakLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loudness::LONG_FORM_PEAK_CEILING_DBFS;
 
     #[test]
     fn immediate_linked_reduction_recovers_by_elapsed_time_across_buffers() {
-        let ceiling = 10.0f32.powf(LONG_FORM_PEAK_CEILING_DBFS / 20.0);
+        let ceiling = 10.0f32.powf(ChartPeakLimiter::CEILING_DBFS / 20.0);
         for rate in [44_100, 48_000, 96_000] {
             let release_frames = rate as usize / 40;
             let mut pcm = vec![0.25; 2 * (release_frames * 16 + 2)];

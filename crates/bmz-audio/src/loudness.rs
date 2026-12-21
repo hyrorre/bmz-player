@@ -5,13 +5,20 @@ use bmz_chart::volume::{chart_channel_volume_factor, chart_volume_at_time};
 use bmz_core::ids::SoundId;
 use bmz_core::time::TimeUs;
 
+use crate::peak_limiter::ChartPeakLimiter;
 use crate::sample::{DecodedSample, SampleBank};
+
+mod k_weighting;
+use k_weighting::KWeighting;
 
 /// 低い出力設定での譜面音量の上限。システムBGMと従来の単一指標APIの目標も兼ねる。
 pub const PLAY_TARGET_LUFS: f32 = -6.0;
 /// At full volume, leave room for musical peaks without keeping the limiter engaged.
 const PLAY_FULL_VOLUME_LUFS: f32 = -13.5;
 const PLAY_SHORT_TERM_HEADROOM_LU: f32 = 4.0;
+/// Maximum chart boost (+9 dB). This is also the upper bound for each
+/// scheduled chart voice, including voices restored after a hold or seek.
+pub const MAX_PLAY_GAIN: f32 = 2.818_383;
 /// Maximum *planned* reduction left to the live limiter. Larger outliers still
 /// lower the static gain. Real key presses can exceed the simulated peak.
 const PLAY_LIMITER_HEADROOM_DB: f32 = 6.0;
@@ -21,7 +28,7 @@ pub const PREVIEW_TARGET_LUFS: f32 = PLAY_TARGET_LUFS;
 pub const PREVIEW_PEAK_CEILING_DBFS: f32 = -1.0;
 /// システムBGMの短時間の余裕。低い出力設定のプレイにも同じ上限を使う。
 pub const LONG_FORM_SHORT_TERM_HEADROOM_LU: f32 = 3.0;
-/// プレイ / システム BGM の sample peak 上限。
+/// システムBGMの sample peak 上限。
 pub const LONG_FORM_PEAK_CEILING_DBFS: f32 = -1.0;
 const MAX_ANALYSIS_DURATION_US: i64 = 10 * 60 * 1_000_000;
 const ANALYSIS_CHUNK_FRAMES: usize = 2048;
@@ -123,10 +130,17 @@ impl LoudnessAccumulator {
         }
     }
 
-    fn push_interleaved_stereo(&mut self, frames: &[f32]) {
-        debug_assert_eq!(frames.len() % 2, 0);
-        for frame in frames.as_chunks::<2>().0 {
-            self.push_stereo(frame[0], frame[1]);
+    fn push_chart_mix(&mut self, mut frames: &[[f32; 2]], weighting: &mut KWeighting) {
+        while !frames.is_empty() {
+            let count = frames.len().min((self.frames_per_block - self.current_frames) as usize);
+            let (part, remaining) = frames.split_at(count);
+            self.current_sum_square += weighting.energy(part, &mut self.peak_abs);
+            self.valid &= self.current_sum_square.is_finite();
+            self.current_frames += count as u64;
+            if self.current_frames == self.frames_per_block {
+                self.finish_block();
+            }
+            frames = remaining;
         }
     }
 
@@ -252,6 +266,7 @@ pub fn analyze_chart_loudness(
     }
 
     let mut active = Vec::<ActiveLoudnessVoice>::new();
+    let mut weighting = KWeighting::new(sample_rate);
     let mut mixed_chunk = vec![0.0f32; ANALYSIS_CHUNK_FRAMES * 2];
     let mut next_event = 0usize;
     let mut output_frame = 0u64;
@@ -301,7 +316,7 @@ pub fn analyze_chart_loudness(
             voice.sample_frame < end
         });
 
-        loudness.push_interleaved_stereo(&mixed_chunk[..chunk_frames * 2]);
+        loudness.push_chart_mix(mixed_chunk[..chunk_frames * 2].as_chunks::<2>().0, &mut weighting);
         output_frame = chunk_end_frame;
     }
     loudness.finish()
@@ -330,6 +345,7 @@ pub fn analyze_preview_loudness(sample: &DecodedSample) -> Option<PreviewLoudnes
         PREVIEW_TARGET_LUFS,
         PREVIEW_PEAK_CEILING_DBFS,
         1.0,
+        1.0,
     );
 
     Some(PreviewLoudnessAnalysis {
@@ -343,7 +359,10 @@ pub fn analyze_preview_loudness(sample: &DecodedSample) -> Option<PreviewLoudnes
 /// 全体 loudness だけがある場合の互換用: `PLAY_TARGET_LUFS` (-6) 基準の下げのみゲイン。
 /// 譜面再生では短時間 loudness、sample peak、出力設定も使う [`PlayNormalization`] を使用する。
 pub fn play_normalization_gain_for_loudness(loudness_lufs: f32) -> f32 {
-    normalization_gain_for_target(loudness_lufs, PLAY_TARGET_LUFS)
+    if !loudness_lufs.is_finite() {
+        return 1.0;
+    }
+    10.0f32.powf((PLAY_TARGET_LUFS - loudness_lufs) / 20.0).min(1.0)
 }
 
 /// Full-volume chart gain. Requires the chart peak limiter on the output.
@@ -351,10 +370,10 @@ pub fn play_normalization_gain_for_analysis(analysis: LoudnessAnalysis) -> f32 {
     play_normalization_gain_for_analysis_with_output_gain(analysis, 1.0)
 }
 
-/// Static attenuation for a chart played with the stereo peak limiter enabled.
+/// Static gain for a chart played with the stereo peak limiter enabled.
 /// Split the output attenuation in dB equally between changing the audible level
 /// and relaxing normalization. A fixed output target would cancel volume edits.
-/// Quiet material is never boosted, and low settings keep the original -6 LUFS cap.
+/// Quiet material can be boosted within both loudness and peak limits.
 ///
 /// `output_gain` は正規化ゲイン以外の実効出力倍率。プレイ側では
 /// `master_volume * max(key_volume, bgm_volume)` を渡す。
@@ -362,10 +381,11 @@ pub fn play_normalization_gain_for_analysis_with_output_gain(
     analysis: LoudnessAnalysis,
     output_gain: f32,
 ) -> f32 {
-    let output_gain = if output_gain.is_finite() && (0.0..=1.0).contains(&output_gain) {
-        output_gain
+    let (output_gain, max_gain) = if output_gain.is_finite() && (0.0..=1.0).contains(&output_gain) {
+        (output_gain, MAX_PLAY_GAIN)
     } else {
-        1.0
+        // If the output level is unknown, retain full-scale attenuation only.
+        (1.0, 1.0)
     };
     let target = (PLAY_FULL_VOLUME_LUFS - 10.0 * output_gain.log10()).min(PLAY_TARGET_LUFS);
     let short_term = (target + PLAY_SHORT_TERM_HEADROOM_LU)
@@ -374,8 +394,9 @@ pub fn play_normalization_gain_for_analysis_with_output_gain(
         analysis,
         target,
         short_term,
-        LONG_FORM_PEAK_CEILING_DBFS + PLAY_LIMITER_HEADROOM_DB,
+        ChartPeakLimiter::CEILING_DBFS + PLAY_LIMITER_HEADROOM_DB,
         output_gain,
+        max_gain,
     )
 }
 
@@ -386,6 +407,7 @@ pub fn system_bgm_normalization_gain_for_analysis(analysis: LoudnessAnalysis) ->
         PLAY_TARGET_LUFS + LONG_FORM_SHORT_TERM_HEADROOM_LU,
         LONG_FORM_PEAK_CEILING_DBFS,
         1.0,
+        1.0,
     )
 }
 
@@ -395,25 +417,21 @@ fn normalization_gain_for_analysis(
     short_term_target_lufs: f32,
     peak_ceiling_dbfs: f32,
     output_gain: f32,
+    max_gain: f32,
 ) -> f32 {
-    let integrated_gain =
-        normalization_gain_for_target(analysis.loudness_lufs, integrated_target_lufs);
-    let short_term_gain =
-        normalization_gain_for_target(analysis.short_term_lufs, short_term_target_lufs);
-    let peak_ceiling = 10.0f32.powf(peak_ceiling_dbfs / 20.0);
-    let peak_gain = if output_gain <= f32::MIN_POSITIVE {
-        1.0
-    } else {
-        (peak_ceiling / (analysis.peak_abs * output_gain)).clamp(0.0, 1.0)
-    };
-    integrated_gain.min(short_term_gain).min(peak_gain).clamp(0.0, 1.0)
-}
-
-fn normalization_gain_for_target(loudness_lufs: f32, target_lufs: f32) -> f32 {
-    if !loudness_lufs.is_finite() {
+    if output_gain <= f32::MIN_POSITIVE
+        || !analysis.loudness_lufs.is_finite()
+        || !analysis.short_term_lufs.is_finite()
+        || !analysis.peak_abs.is_finite()
+        || analysis.peak_abs <= 0.0
+    {
         return 1.0;
     }
-    10.0f32.powf((target_lufs - loudness_lufs) / 20.0).clamp(0.0, 1.0)
+    let change_db = (integrated_target_lufs - analysis.loudness_lufs)
+        .min(short_term_target_lufs - analysis.short_term_lufs);
+    let peak_ceiling = 10.0f32.powf(peak_ceiling_dbfs / 20.0);
+    let peak_gain = peak_ceiling / (analysis.peak_abs * output_gain);
+    10.0f32.powf(change_db / 20.0).min(peak_gain).min(max_gain)
 }
 
 fn collect_loudness_events(chart: &PlayableChart, sample_rate: u32) -> Vec<LoudnessEvent> {
@@ -524,7 +542,7 @@ mod tests {
     fn play_peak_guard_accounts_for_downstream_output_gain_and_limiter_budget() {
         let analysis =
             LoudnessAnalysis { loudness_lufs: -20.0, short_term_lufs: -20.0, peak_abs: 8.0 };
-        let peak_ceiling = 10.0f32.powf(5.0 / 20.0);
+        let peak_ceiling = 10.0f32.powf(4.0 / 20.0);
 
         let full_scale = play_normalization_gain_for_analysis(analysis);
         let quarter_scale = play_normalization_gain_for_analysis_with_output_gain(analysis, 0.25);
@@ -557,24 +575,79 @@ mod tests {
     }
 
     #[test]
-    fn play_volume_stays_monotone_and_never_boosts_quiet_material() {
+    fn play_volume_stays_monotone_across_attenuation_and_boost() {
         for analysis in [
             LoudnessAnalysis { loudness_lufs: -2.0, short_term_lufs: -1.0, peak_abs: 2.0 },
             LoudnessAnalysis { loudness_lufs: -7.0, short_term_lufs: -1.0, peak_abs: 3.0 },
             LoudnessAnalysis { loudness_lufs: -18.0, short_term_lufs: -15.0, peak_abs: 6.0 },
+            LoudnessAnalysis { loudness_lufs: -21.0, short_term_lufs: -16.0, peak_abs: 0.9 },
         ] {
             let mut previous = 0.0;
             for level in 0..=100 {
                 let output = level as f32 / 100.0;
                 let gain = play_normalization_gain_for_analysis_with_output_gain(analysis, output);
-                assert!((0.0..=1.0).contains(&gain));
+                assert!((0.0..=MAX_PLAY_GAIN).contains(&gain));
                 assert!(output * gain + 1.0e-6 >= previous);
                 previous = output * gain;
             }
         }
+    }
+
+    #[test]
+    fn chart_boost_respects_the_cap_both_loudness_targets_and_raw_peak() {
         let quiet =
-            LoudnessAnalysis { loudness_lufs: -21.0, short_term_lufs: -16.0, peak_abs: 0.9 };
-        assert_eq!(play_normalization_gain_for_analysis(quiet), 1.0);
+            LoudnessAnalysis { loudness_lufs: -31.0, short_term_lufs: -28.0, peak_abs: 0.2 };
+        let gain_db = |a| 20.0 * play_normalization_gain_for_analysis(a).log10();
+        assert!((gain_db(quiet) - 9.0).abs() < 1e-5);
+        assert_eq!(system_bgm_normalization_gain_for_analysis(quiet), 1.0);
+        for output in [0.0, -1.0, 1.1, f32::NAN] {
+            assert_eq!(play_normalization_gain_for_analysis_with_output_gain(quiet, output), 1.0);
+        }
+        let integrated = LoudnessAnalysis { loudness_lufs: -17.5, short_term_lufs: -15.0, ..quiet };
+        assert!((gain_db(integrated) - 4.0).abs() < 1e-5);
+        let sustained = LoudnessAnalysis { short_term_lufs: -11.5, ..integrated };
+        assert!((gain_db(sustained) - 2.0).abs() < 1e-5);
+        let transient = LoudnessAnalysis { peak_abs: 1.0, ..quiet };
+        assert!((gain_db(transient) - 4.0).abs() < 1e-5);
+        for invalid in [
+            LoudnessAnalysis { loudness_lufs: f32::NAN, ..quiet },
+            LoudnessAnalysis { short_term_lufs: f32::NEG_INFINITY, ..quiet },
+            LoudnessAnalysis { peak_abs: 0.0, ..quiet },
+        ] {
+            assert_eq!(play_normalization_gain_for_analysis(invalid), 1.0);
+        }
+    }
+
+    #[test]
+    fn chart_k_weighting_tracks_reference_tones_without_weighting_the_peak() {
+        // FFmpeg ebur128, 4 s stereo sine, amplitude 0.1. Opposite phase
+        // catches inadvertent mono summing or shared channel filter state.
+        let mut chart = chart();
+        chart.bgm_events.push(SoundEvent {
+            tick: ChartTick(0),
+            sub_tick: 0,
+            time: TimeUs(0),
+            sound: SoundId(1),
+        });
+        for (rate, hz, integrated, short) in [
+            (44_100, 50.0, -24.632, -24.621),
+            (48_000, 1_000.0, -20.000, -19.993),
+            (96_000, 5_000.0, -16.710, -16.702),
+        ] {
+            let frames = (0..4 * rate)
+                .flat_map(|i| {
+                    let angle = std::f64::consts::TAU * hz * f64::from(i) / f64::from(rate);
+                    let value = (0.1 * angle.sin()) as f32;
+                    [value, -value]
+                })
+                .collect();
+            let mut samples = SampleBank::default();
+            samples.insert(SoundId(1), DecodedSample { channels: 2, sample_rate: rate, frames });
+            let result = analyze_chart_loudness(&chart, &samples, rate).unwrap();
+            assert!((result.loudness_lufs - integrated).abs() < 0.02, "{result:?}");
+            assert!((result.short_term_lufs - short).abs() < 0.005, "{result:?}");
+            assert!((result.peak_abs - 0.1).abs() < 1e-5, "{result:?}");
+        }
     }
 
     #[test]
@@ -675,9 +748,11 @@ mod tests {
                     .abs()
                         < 0.005
                 );
-                assert_eq!(
-                    play_normalization_gain_for_analysis_with_output_gain(analysis, 0.64),
-                    1.0
+                assert!(
+                    (play_normalization_gain_for_analysis_with_output_gain(analysis, 0.64)
+                        - play_normalization_gain_for_analysis_with_output_gain(clean, 0.64))
+                    .abs()
+                        < 0.005
                 );
                 let mut engine = crate::engine::AudioEngine::new(1_000);
                 engine.samples = bank;
@@ -702,7 +777,8 @@ mod tests {
         let analysis = analyze_decoded_loudness(&sample).unwrap();
         assert_eq!(analysis.peak_abs, 1.36);
         let ceiling = 10.0f32.powf(-1.0 / 20.0);
-        assert_eq!(play_normalization_gain_for_analysis(analysis), 1.0);
+        let play_peak = play_normalization_gain_for_analysis(analysis) * analysis.peak_abs;
+        assert!((play_peak - 10.0f32.powf(4.0 / 20.0)).abs() < 1e-5);
         assert!(
             (system_bgm_normalization_gain_for_analysis(analysis) - ceiling / 1.36).abs() < 1e-6
         );
@@ -723,7 +799,7 @@ mod tests {
         assert!((analysis.peak_abs - 13.6).abs() < 1e-5);
         assert!(
             (play_normalization_gain_for_analysis(analysis) * analysis.peak_abs
-                - 10.0f32.powf(5.0 / 20.0))
+                - 10.0f32.powf(4.0 / 20.0))
             .abs()
                 < 1e-5
         );
@@ -764,8 +840,8 @@ mod tests {
         assert!(preview.loudness_lufs < PREVIEW_TARGET_LUFS);
         assert!(preview.short_term_lufs > PREVIEW_TARGET_LUFS);
         assert!(preview.normalization_gain < 1.0);
-        assert!((play_gain - 1.0).abs() < 0.001);
-        assert_eq!(system_bgm_normalization_gain_for_analysis(long_form), play_gain);
+        assert!((long_form.short_term_lufs + 20.0 * play_gain.log10() + 3.0).abs() < 0.001);
+        assert_eq!(system_bgm_normalization_gain_for_analysis(long_form), 1.0);
     }
 
     #[test]
@@ -1005,6 +1081,7 @@ mod tests {
         }
 
         let mut loudness = LoudnessAccumulator::new(sample_rate)?;
+        let mut weighting = KWeighting::new(sample_rate);
         let mut events = collect_loudness_events(chart, sample_rate);
         if events.is_empty() {
             return None;
@@ -1043,7 +1120,7 @@ mod tests {
                 voice.sample_frame += 1;
                 voice.sample_frame < sample.frame_count()
             });
-            loudness.push_stereo(left, right);
+            loudness.push_chart_mix(&[[left, right]], &mut weighting);
         }
         loudness.finish()
     }

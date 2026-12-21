@@ -189,11 +189,7 @@ fn apply_untimed_judge_outcome(
                         gate.time,
                     ),
                 );
-                (session.audio_mix.master_volume
-                    * session.audio_mix.effective_normalization_gain()
-                    * session.audio_mix.key_volume
-                    * chart_volume)
-                    .clamp(0.0, 1.0)
+                session.audio_mix.key_gain() * chart_volume
             } else {
                 0.0
             };

@@ -1213,7 +1213,7 @@ mod tests {
         old.set_chart_limiter_enabled(false);
         let mut output = [0.0; 2];
         assert!(processor.render_stereo(0, &mut output));
-        assert!((output[0] - 10.0f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        assert!((output[0] - 10.0f32.powf(-2.0 / 20.0)).abs() < 1e-6);
         handle.set_chart_limiter_enabled(false);
         assert!(processor.render_stereo(1, &mut output));
         assert_eq!(output, [1.0; 2]);
@@ -1384,6 +1384,9 @@ mod tests {
         assert!(handle.set_note_volume(NoteId(1), 0.0));
         processor.render_stereo(2, &mut output);
         assert_eq!(output, [0.25; 2]); // BGM alone
+        assert!(handle.set_note_volume(NoteId(1), 1.5));
+        processor.render_stereo(3, &mut output);
+        assert_eq!(output, [0.8125; 2]); // both boosted layers, unchanged BGM
     }
 
     #[test]
