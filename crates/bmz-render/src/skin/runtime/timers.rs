@@ -1,4 +1,5 @@
 use super::*;
+use bmz_skin_document::{SkinKeyLog, SkinKeyLogFrame};
 
 /// 発火時刻のラッチや `dynamicTimer` observe 条件のエッジ検出を行う skin timer
 /// ランタイム。scene ごとに Renderer が保持する。
@@ -30,6 +31,7 @@ pub struct DynamicTimerRuntime {
 #[derive(Debug, Clone)]
 pub(in crate::skin) struct KeyLoggerRuntime {
     last_sequence: Option<u64>,
+    lua_log: Option<SkinKeyLogFrame>,
     frame: KeyLoggerFrame,
     press_history_us: VecDeque<i64>,
     cached_nps: u32,
@@ -94,6 +96,7 @@ impl Default for KeyLoggerRuntime {
     fn default() -> Self {
         Self {
             last_sequence: None,
+            lua_log: None,
             frame: KeyLoggerFrame::default(),
             press_history_us: VecDeque::new(),
             cached_nps: 0,
@@ -102,16 +105,6 @@ impl Default for KeyLoggerRuntime {
             next_event_slot: [0; LANE_COUNT],
         }
     }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct PendingKeyLoggerPress {
-    /// キーロガーの列 (0 始まり)。
-    lane: usize,
-    input_lane: Lane,
-    time_us: i64,
-    slot: usize,
-    classification: Option<KeyLoggerClassification>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +341,14 @@ impl DynamicTimerRuntime {
         self.runtime_flags_initialized = true;
     }
 
+    pub(crate) fn enable_lua_key_log(&mut self, mode: KeyMode, now_us: i64) {
+        let frame = self.key_logger.lua_log.get_or_insert_with(|| SkinKeyLogFrame {
+            log: Arc::new(SkinKeyLog::new(mode)),
+            now_us,
+        });
+        frame.now_us = now_us;
+    }
+
     pub fn ingest_skin_events(
         &mut self,
         document: Option<&SkinDocument>,
@@ -513,70 +514,62 @@ impl KeyLoggerRuntime {
         now_us: i64,
         chattering_threshold_us: i64,
     ) {
-        if self.frame.now_us.is_some_and(|last| now_us < last) {
-            *self = Self::default();
+        if self.frame.now_us.is_some_and(|last| now_us < last)
+            || self.lua_log.as_ref().is_some_and(|frame| frame.log.mode() != key_mode)
+        {
+            let lua_log = self.lua_log.as_ref().map(|frame| SkinKeyLogFrame {
+                log: Arc::new(SkinKeyLog::new(key_mode)),
+                now_us: frame.now_us,
+            });
+            *self = Self { lua_log, ..Self::default() };
         }
         self.frame.now_us = Some(now_us);
-        // GameSession は各 Input の直後へ、その入力で生じた Judgement を順序付きで
-        // 格納する。この境界ごとに確定して event_index 相当を1回だけ集計する。
-        let mut pending_press = None;
         for event in events {
             if self.last_sequence.is_some_and(|last| event.sequence <= last) {
                 continue;
             }
             self.last_sequence = Some(event.sequence);
-            match &event.kind {
-                SkinRuntimeEventKind::Input(input) if input.kind == InputKind::Press => {
-                    self.commit_pending_press(pending_press.take());
-                    let Some(lane) = keylogger_column(input.lane, key_mode, skin_lanes) else {
-                        continue;
-                    };
-                    let history = Arc::make_mut(&mut self.frame.events);
-                    if self.last_press_us[lane].is_some_and(|last| {
-                        let interval = input.time.0.saturating_sub(last);
-                        interval >= 0 && interval < chattering_threshold_us
-                    }) {
-                        history.chattering_started_us[lane] = Some(input.time.0);
-                    }
-                    self.last_press_us[lane] = Some(input.time.0);
-                    self.press_history_us.push_back(input.time.0);
-                    let slot = self.next_event_slot[lane];
-                    history.event_started_us[lane][slot] = Some(input.time.0);
-                    history.event_judge[lane][slot] = 0;
-                    history.event_fast_slow[lane][slot] = 0;
-                    self.next_event_slot[lane] = (slot + 1) % 16;
-                    pending_press = Some(PendingKeyLoggerPress {
-                        lane,
-                        input_lane: input.lane,
-                        time_us: input.time.0,
-                        slot,
-                        classification: None,
-                    });
-                }
-                SkinRuntimeEventKind::Judgement(judgement) => {
-                    let Some(pending) = pending_press.as_mut() else {
-                        continue;
-                    };
-                    if pending.input_lane != judgement.lane || pending.time_us != judgement.time.0 {
-                        continue;
-                    }
-                    if !judgement.affects_score {
-                        // Traditional LN の押下開始は beatoraja の event_index=8 に相当し、
-                        // キーロガーの判定数には含めない。
-                        pending.classification = None;
-                    } else if judgement.judge != Judge::Poor {
-                        // 同一押下で複数判定が発生した場合は、Gameplay が最後に出す
-                        // 主判定で上書きし、1押下を1回だけ集計する。
-                        pending.classification =
-                            Some(keylogger_classification(judgement.judge, judgement.side));
-                    }
-                }
-                SkinRuntimeEventKind::Input(_) => {
-                    self.commit_pending_press(pending_press.take());
+            let SkinRuntimeEventKind::Input(input) = event.kind else { continue };
+            // A skin can move or hide columns. Lua uses the original KEYON layout.
+            if let Some(frame) = &mut self.lua_log {
+                // Like KeyPressLog.drain, translate once. Recomputing this at read
+                // time would re-fire past timers as the snapshot age changes.
+                let mut timed = input;
+                timed.time.0 = frame.now_us.saturating_sub(now_us).saturating_add(input.time.0);
+                Arc::make_mut(&mut frame.log).record(timed, event.press_judgement);
+            }
+            if input.kind != InputKind::Press {
+                continue;
+            }
+            let Some(lane) = keylogger_column(input.lane, key_mode, skin_lanes) else {
+                continue;
+            };
+            let history = Arc::make_mut(&mut self.frame.events);
+            if self.last_press_us[lane].is_some_and(|last| {
+                let interval = input.time.0.saturating_sub(last);
+                interval >= 0 && interval < chattering_threshold_us
+            }) {
+                history.chattering_started_us[lane] = Some(input.time.0);
+            }
+            self.last_press_us[lane] = Some(input.time.0);
+            self.press_history_us.push_back(input.time.0);
+            let slot = self.next_event_slot[lane];
+            history.event_started_us[lane][slot] = Some(input.time.0);
+            history.event_judge[lane][slot] = 0;
+            history.event_fast_slow[lane][slot] = 0;
+            self.next_event_slot[lane] = (slot + 1) % 16;
+            if let Some((judge, side)) = event.press_judgement {
+                let class = keylogger_classification(judge, side);
+                let count = &mut history.judge_counts[lane][class.judge];
+                *count = count.saturating_add(1);
+                history.event_judge[lane][slot] = (class.judge + 1) as u8;
+                if let Some(side) = class.side {
+                    let count = &mut history.fast_slow_counts[lane][side];
+                    *count = count.saturating_add(1);
+                    history.event_fast_slow[lane][slot] = (side + 1) as u8;
                 }
             }
         }
-        self.commit_pending_press(pending_press);
 
         let keep_from = now_us.saturating_sub(KEYLOGGER_NPS_UPDATE_INTERVAL_US);
         while self.press_history_us.front().is_some_and(|time| *time < keep_from) {
@@ -595,25 +588,7 @@ impl KeyLoggerRuntime {
     pub(in crate::skin) fn write_state(&self, state: &mut SkinDrawState) {
         state.keylogger_nps = self.cached_nps;
         state.keylogger = self.frame.clone();
-    }
-
-    fn commit_pending_press(&mut self, pending: Option<PendingKeyLoggerPress>) {
-        let Some(pending) = pending else {
-            return;
-        };
-        let Some(classification) = pending.classification else {
-            return;
-        };
-        let history = Arc::make_mut(&mut self.frame.events);
-        history.judge_counts[pending.lane][classification.judge] =
-            history.judge_counts[pending.lane][classification.judge].saturating_add(1);
-        if let Some(side) = classification.side {
-            history.fast_slow_counts[pending.lane][side] =
-                history.fast_slow_counts[pending.lane][side].saturating_add(1);
-        }
-        history.event_judge[pending.lane][pending.slot] = (classification.judge + 1) as u8;
-        history.event_fast_slow[pending.lane][pending.slot] =
-            classification.side.map_or(0, |side| (side + 1) as u8);
+        state.key_log = state.play_timer_ms.and(self.lua_log.clone());
     }
 }
 

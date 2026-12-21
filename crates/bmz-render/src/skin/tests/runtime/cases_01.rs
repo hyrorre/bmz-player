@@ -15,6 +15,19 @@ fn keylogger_input(sequence: u64, lane: Lane, kind: InputKind, time_us: i64) -> 
     }
 }
 
+fn scored_press(
+    sequence: u64,
+    lane: Lane,
+    time_us: i64,
+    judge: Judge,
+    side: TimingSide,
+) -> SkinRuntimeEvent {
+    SkinRuntimeEvent {
+        press_judgement: Some((judge, side)),
+        ..keylogger_input(sequence, lane, InputKind::Press, time_us)
+    }
+}
+
 fn keylogger_judgement(
     sequence: u64,
     lane: Lane,
@@ -41,7 +54,7 @@ fn keylogger_judgement(
 
 #[test]
 fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
-    let input = keylogger_input(10, Lane::Key1, InputKind::Press, 500_000);
+    let input = scored_press(10, Lane::Key1, 500_000, Judge::Great, TimingSide::Fast);
     let judgement =
         keylogger_judgement(11, Lane::Key1, Judge::Great, TimingSide::Fast, 500_000, true);
     let mut runtime = KeyLoggerRuntime::default();
@@ -159,7 +172,7 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
     let mut runtime = KeyLoggerRuntime::default();
     runtime.ingest(
         &[
-            keylogger_input(1, Lane::Key1, InputKind::Press, 1_000),
+            scored_press(1, Lane::Key1, 1_000, Judge::Great, TimingSide::Fast),
             keylogger_judgement(2, Lane::Key1, Judge::Great, TimingSide::Fast, 1_000, true),
             keylogger_input(3, Lane::Scratch, InputKind::Press, 2_000),
             keylogger_input(4, Lane::Key7, InputKind::Press, 3_000),
@@ -195,7 +208,7 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
 #[test]
 fn keylogger_count_graph_counts_once_per_press_and_ignores_non_press_judgements() {
     let events = vec![
-        keylogger_input(1, Lane::Key1, InputKind::Press, 1_000),
+        scored_press(1, Lane::Key1, 1_000, Judge::Great, TimingSide::Fast),
         keylogger_judgement(2, Lane::Key1, Judge::Bad, TimingSide::Fast, 1_000, true),
         keylogger_judgement(3, Lane::Key1, Judge::Bad, TimingSide::Slow, 1_000, true),
         keylogger_judgement(4, Lane::Key1, Judge::Great, TimingSide::Fast, 1_000, true),
@@ -208,7 +221,7 @@ fn keylogger_count_graph_counts_once_per_press_and_ignores_non_press_judgements(
         keylogger_judgement(9, Lane::Key1, Judge::Bad, TimingSide::Fast, 4_000, true),
         // Traditional LN 開始判定は event_index=8 相当で、直前の候補も無効化する。
         keylogger_judgement(10, Lane::Key1, Judge::Great, TimingSide::Fast, 4_000, false),
-        keylogger_input(11, Lane::Key2, InputKind::Press, 5_000),
+        scored_press(11, Lane::Key2, 5_000, Judge::EmptyPoor, TimingSide::Slow),
         keylogger_judgement(12, Lane::Key2, Judge::EmptyPoor, TimingSide::Slow, 5_000, true),
     ];
     let mut runtime = KeyLoggerRuntime::default();

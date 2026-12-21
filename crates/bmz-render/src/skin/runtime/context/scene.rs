@@ -79,6 +79,10 @@ impl SkinContext {
         self.lua_draw_runtime = runtime;
     }
 
+    pub(crate) fn has_lua_draw_runtime(&self) -> bool {
+        self.lua_draw_runtime.is_some()
+    }
+
     pub fn begin_frame(&self) {
         if let Some(runtime) = &self.lua_draw_runtime {
             runtime.begin_frame();

@@ -92,6 +92,9 @@ pub(super) fn plan_play(
     } else {
         dynamic_timers.start_input_elapsed_ms(play_elapsed_ms, skin_input_ms)
     };
+    if skin.has_lua_draw_runtime() {
+        dynamic_timers.enable_lua_key_log(key_mode, snapshot.play_elapsed_time.0);
+    }
     dynamic_timers.ingest_skin_events(
         skin.document(),
         &snapshot.skin_events,

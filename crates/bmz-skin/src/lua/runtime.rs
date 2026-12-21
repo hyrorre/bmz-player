@@ -889,6 +889,7 @@ impl LuaRuntimeStateScope {
         // Covers both individual callbacks and the renderer's shared scope.
         // Restore on nesting/unwind without resetting any other closure state.
         let _panel = self.result_panel_bindings.bind(&self.lua, state.result_panel());
+        let _key_log = key_log::bind(&self.lua, state.key_log());
         let neutral_input = Default::default();
         let input = state.skin_input().unwrap_or(&neutral_input);
         self.lua.scope(|scope| {

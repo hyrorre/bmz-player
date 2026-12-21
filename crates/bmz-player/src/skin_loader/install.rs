@@ -213,6 +213,10 @@ impl LuaMainState for RenderLuaMainState<'_> {
         Some(&self.state.lua_input)
     }
 
+    fn key_log(&self) -> Option<&bmz_skin::SkinKeyLogFrame> {
+        self.state.key_log.as_ref()
+    }
+
     fn time_us(&self) -> i32 {
         self.state.elapsed_ms.saturating_mul(1_000)
     }
