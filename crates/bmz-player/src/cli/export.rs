@@ -123,6 +123,7 @@ pub struct VideoExportOptions {
     pub width: u32,
     pub height: u32,
     pub fps: FrameRate,
+    /// One-based slot number shared by the UI, CLI and .export.json.
     pub replay_slot: Option<u8>,
     pub overwrite: bool,
     pub metadata: bool,
@@ -425,6 +426,7 @@ mod tests {
             "video c.bms -o a.mp4 --fps 0",
             "video c.bms -o a.mp4 --fps 60/0",
             "video c.bms -o a.mp4 --resolution 1919x1080",
+            "video c.bms -o a.mp4 --replay-slot 0",
             "video c.bms -o a.mp4 --replay-slot 5",
             "video c.bms --battle --replay-slot 1",
             "video c.bms --codec vp9",

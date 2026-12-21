@@ -99,7 +99,7 @@ bmz-player export video "chart.bms" -o "out.mp4" --codec h265 --encoder auto --b
 | `--codec h264\|h265\|av1` | 映像コーデックです。既定は `h264`。`hevc` は `h265` と同義 |
 | `--encoder MODE` | 既定は `auto`。`software`、`nvenc`、`qsv`、`amf`、`videotoolbox`、`vaapi` を選択可能 |
 | `--bitrate KBPS` | 映像の目標ビットレートを1〜1,000,000 kbpsで指定します。省略時は選択エンコーダーの既定の画質またはビットレート設定 |
-| `--replay-slot 1..4` | 未指定ならオートプレイです。現在のScoreKeyの保存スロットを使用 |
+| `--replay-slot 1..4` | 現在のScoreKeyで、動画出力メニューの「リプレイ1」〜「リプレイ4」と同じ番号の記録を使います。未指定ならオートプレイです。 |
 | `--skip-decide` | 決定画面を省略します |
 | `--skip-result` | リザルト画面を省略します |
 | `-B` / `--battle` | 5K・7K・24K譜面をBATTLEスキンでオートプレイ出力します。リプレイスロットとの併用は不可 |

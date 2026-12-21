@@ -26,6 +26,40 @@ fn scratchangle_export_counts_each_audio_sample_once_during_ready() {
 }
 
 #[test]
+fn export_replay_slots_load_the_selected_saved_play() {
+    use crate::storage::{replay, score_db::ScoreDatabase};
+
+    let mut fixture = Fixture::new();
+    let key =
+        prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap().play.score_key;
+    fixture.save_replay();
+    let profile = crate::paths::resolve_profile_paths(&fixture.paths, "default").unwrap();
+    let mut db = ScoreDatabase::open(&profile.score_db).unwrap();
+    let mut record = db.replay_slot(key, 0).unwrap().unwrap();
+    let mut file = replay::load_replay(&profile.root_dir.join(&record.replay_path)).unwrap();
+    for slot in 0..4 {
+        record.slot = slot;
+        record.played_at = i64::from(slot) + 100;
+        record.replay_path = format!("replay/{slot}.bmzreplay");
+        file.played_at = record.played_at;
+        replay::save_replay(&profile.root_dir.join(&record.replay_path), &file).unwrap();
+        db.upsert_replay_slot(&record).unwrap();
+    }
+    for (number, played_at) in [(1, 100), (2, 101), (3, 102), (4, 103)] {
+        let args = format!("export video chart.bms -o out.mp4 --replay-slot={number}");
+        let crate::cli::Command::Export(mut options) =
+            crate::cli::parse_command(args.split_whitespace()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(options.replay_slot, Some(number));
+        options.chart.clone_from(&fixture.options.chart);
+        let prepared = prepare::prepare(&options, &fixture.paths, Some("default")).unwrap();
+        assert_eq!(prepared.replay.unwrap().played_at, played_at, "slot {number}");
+    }
+}
+
+#[test]
 fn invisible_note_override_reaches_autoplay_and_replay_export_sessions() {
     let mut fixture = Fixture::new();
     fixture.save_replay();
@@ -534,7 +568,7 @@ impl Fixture {
             ln_policy: key.ln_policy,
             double_option: key.double_option,
             rule_mode: key.rule_mode,
-            slot: 1,
+            slot: 0,
             rule: crate::config::profile_config::ReplaySlotRule::Always,
             replay_path: "replay/fixture.json".into(),
             played_at: 0,
@@ -1281,7 +1315,7 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     assert_eq!(report.imported, 1, "{report:?}");
     drop(scores);
 
-    fixture.options.replay_slot = Some(0);
+    fixture.options.replay_slot = Some(1);
     let mut simulation = fixture.simulation();
     let session = &simulation.prepared.play.session;
     assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Duration);

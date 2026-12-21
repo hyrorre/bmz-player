@@ -231,6 +231,7 @@ pub(super) fn load_inputs_with_profile(
         );
         Some(*file)
     } else if let Some(slot) = options.replay_slot {
+        let slot_index = slot.checked_sub(1).context("replay slots start at 1")?;
         let key = crate::storage::score_db::ScoreKey::with_options(
             imported.chart.identity.file_sha256,
             crate::ln_policy::score_ln_policy_for_chart(
@@ -246,7 +247,7 @@ pub(super) fn load_inputs_with_profile(
         let record = scores
             .as_ref()
             .context("profile has no score database")?
-            .replay_slot(key, slot)?
+            .replay_slot(key, slot_index)?
             .context("replay slot is empty")?;
         let replay_path = profile_paths.root_dir.join(&record.replay_path);
         Some(crate::storage::replay::load_replay_for_chart_policy_and_double_option(
