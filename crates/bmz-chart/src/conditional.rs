@@ -264,6 +264,9 @@ pub struct ConditionalProgram {
     pub transform: Option<Arc<ChartTransform>>,
     /// Set when the branches take OpenLR2's clock (an LR2 re-read of a BMS chart).
     openlr2: Option<Arc<OpenLr2Source>>,
+    /// Set at import when the text OpenLR2 reads does not show the program's blocks and branches
+    /// (a UTF-8 BOM that hides a directive line): the LR2 re-read keeps BMZ's clock and headers.
+    openlr2_unreadable: bool,
 }
 
 impl std::fmt::Debug for ConditionalProgram {
@@ -490,6 +493,7 @@ fn compile_checked(
         margin: TimeUs(0),
         transform: None,
         openlr2: None,
+        openlr2_unreadable: false,
     };
     finish_program(program, true)
 }
@@ -726,6 +730,16 @@ impl ConditionalProgram {
     /// Whether the branches take OpenLR2's clock instead of BMZ's.
     pub fn uses_openlr2_clock(&self) -> bool {
         self.openlr2.is_some()
+    }
+
+    /// Whether the text OpenLR2 reads shows this program's blocks and branches, so the LR2 re-read
+    /// takes OpenLR2's clock and headers. Known at import, before the re-read.
+    pub fn openlr2_readable(&self) -> bool {
+        !self.openlr2_unreadable
+    }
+
+    pub(crate) fn set_openlr2_unreadable(&mut self) {
+        self.openlr2_unreadable = true;
     }
 
     pub(crate) fn openlr2(&self) -> Option<&OpenLr2Source> {

@@ -618,6 +618,87 @@ mod tests {
     }
 
     #[test]
+    fn conditional_lr2_rank_migration_reimports_only_dynamic_conditional_charts() {
+        use crate::config::app_config::{PathEntry, ScanConfig};
+        use crate::storage::library_db::{CHART_IMPORT_VERSION, LibraryDatabase};
+        use bmz_gameplay::rule::RuleMode;
+
+        let folder = tempfile::tempdir().unwrap();
+        let songs = folder.path().join("songs");
+        std::fs::create_dir(&songs).unwrap();
+        let head = "#BPM 120\n#WAV01 a.wav\n#RANK 1\n#DEFEXRANK 150\n#00111:01\n";
+        let branches =
+            "#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n";
+        for (title, body) in [
+            ("dynamic", format!("{head}{branches}")),
+            ("static", format!("{head}#00411:01\n")),
+            ("plain", "#BPM 120\n#WAV01 a.wav\n#00111:01\n".to_string()),
+        ] {
+            std::fs::write(songs.join(format!("{title}.bms")), format!("#TITLE {title}\n{body}"))
+                .unwrap();
+        }
+        let path = folder.path().join("library.db");
+        migrate_library_db(&path).unwrap();
+        let roots = [PathEntry {
+            path: songs.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+            disable_ir: false,
+        }];
+        let config = ScanConfig {
+            follow_symlinks: false,
+            use_everything: false,
+            auto_rescan_on_startup: false,
+            rescan_missing_files: true,
+        };
+        let scan = |db: &mut LibraryDatabase| {
+            crate::storage::scan::scan_song_roots(db, &roots, &config, 1_700_000_051, false)
+                .unwrap()
+                .summary
+        };
+        let row = |db: &LibraryDatabase, title: &str| -> (i64, i64, Option<i64>) {
+            db.conn()
+                .query_row(
+                    "SELECT id, import_version, lr2_rank FROM charts WHERE title = ?1",
+                    [title],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        };
+
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(scan(&mut db).imported, 3);
+        // The current importer stores the rank of a dynamic chart too.
+        assert_eq!(row(&db, "dynamic").2, Some(1));
+        assert_eq!(row(&db, "static").2, Some(1));
+        assert_eq!(row(&db, "plain").2, Some(2));
+        // Reproduce what the earlier importer saved, and its schema version.
+        db.conn().execute("UPDATE charts SET lr2_rank = NULL WHERE title = 'dynamic'", []).unwrap();
+        db.conn()
+            .pragma_update(None, "user_version", library::CONDITIONAL_LR2_RANK_REIMPORT_VERSION - 1)
+            .unwrap();
+        // An unchanged file keeps what it has on an ordinary rescan.
+        assert_eq!(scan(&mut db).skipped, 3);
+        assert_eq!(row(&db, "dynamic").2, None);
+        drop(db);
+
+        migrate_library_db(&path).unwrap();
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(row(&db, "dynamic").1, -1);
+        assert_eq!(row(&db, "static").1, CHART_IMPORT_VERSION);
+        assert_eq!(row(&db, "plain").1, CHART_IMPORT_VERSION);
+        let summary = scan(&mut db);
+        assert_eq!((summary.imported, summary.skipped), (1, 2));
+        let (id, version, lr2_rank) = row(&db, "dynamic");
+        assert_eq!(version, CHART_IMPORT_VERSION);
+        assert_eq!(lr2_rank, Some(1));
+        let item = db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+        assert_eq!(item.judge_percent(RuleMode::Lr2), 50);
+        assert_eq!(item.judge_percent(RuleMode::Beatoraja), 112);
+        assert_eq!(scan(&mut db).skipped, 3);
+    }
+
+    #[test]
     fn keyboard_migration_only_retries_failed_bmson_files_including_archives() {
         let mut conn = Connection::open_in_memory().unwrap();
         let before = LIBRARY_MIGRATIONS

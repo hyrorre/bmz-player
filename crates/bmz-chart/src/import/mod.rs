@@ -180,6 +180,15 @@ pub fn import_chart_bytes_with_encoding(
         std::sync::Arc::make_mut(&mut program).set_bga_assets(&chart.bga_assets);
         program.stabilize_default(&mut chart)?;
         chart.sounds = program.all_sounds()?;
+        // A UTF-8 BOM hides the first line from OpenLR2. When that line is a directive, the LR2
+        // re-read cannot find the branches and keeps BMZ's clock and headers; know it now.
+        if file_format == ChartFileFormat::Bms && bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            let resolved =
+                bms_rs_adapter::openlr2_resolved_source(path, bytes, encoding, &random_source)?;
+            if program.classify_lines(&resolved).is_none() {
+                std::sync::Arc::make_mut(&mut program).set_openlr2_unreadable();
+            }
+        }
         chart.metadata.conditional = Some(program);
     }
     for message in &chart.metadata.kaleid.diagnostics {
