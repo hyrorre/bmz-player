@@ -12,14 +12,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use bmz_audio::command::{AudioEngineCommand, AudioEngineHandle};
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::SampleLoader;
 use bmz_audio::loudness::{
-    LoudnessAnalysis, analyze_decoded_loudness, system_bgm_normalization_gain_for_analysis,
+    LoudnessAnalysis, MusicNormalization, analyze_decoded_loudness,
+    play_normalization_gain_for_analysis,
 };
 use bmz_audio::sample::DecodedSample;
 use bmz_core::ids::SoundId;
@@ -35,7 +36,7 @@ const SYSTEM_SOUND_BASE: u32 = 100_000;
 const VOLUME_EPSILON: f32 = 0.000_1;
 const SYSTEM_BGM_LOUDNESS_CACHE_FILE: &str = "system-bgm-loudness-v1.json";
 const SYSTEM_BGM_LOUDNESS_CACHE_FORMAT_VERSION: u32 = 1;
-const SYSTEM_BGM_LOUDNESS_ANALYSIS_VERSION: u32 = 2;
+const SYSTEM_BGM_LOUDNESS_ANALYSIS_VERSION: u32 = 3;
 const MAX_SYSTEM_BGM_LOUDNESS_CACHE_ENTRIES: usize = 256;
 static SYSTEM_BGM_LOUDNESS_CACHE_IO: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -54,12 +55,12 @@ pub struct PreparedSystemSoundSet {
     pub(crate) normalization_paths: HashMap<SoundType, PathBuf>,
     normalization_keys: HashMap<SoundType, LoudnessCacheKey>,
     source_fingerprint: Option<SystemSoundSourceFingerprint>,
-    samples: Vec<(SoundType, SoundId, DecodedSample)>,
+    samples: Vec<(SoundType, SoundId, Arc<DecodedSample>)>,
     /// 同じ単発SE音源を共有する音種。デコード・登録を1回に抑え、IDだけを割り当てる。
     shared_sample_ids: Vec<(SoundType, SoundId)>,
     looping_sounds: HashSet<SoundType>,
     bgm_sounds: HashSet<SoundType>,
-    bgm_normalization_gains: HashMap<SoundType, f32>,
+    bgm_normalization: HashMap<SoundType, MusicNormalization>,
     pub normalization_analysis_enabled: bool,
     pub(crate) reused_existing_sound_set: bool,
     pub stats: SystemSoundPrepareStats,
@@ -91,6 +92,9 @@ struct LoudnessCacheKey {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LoudnessCacheEntry {
     key: LoudnessCacheKey,
+    // A device change invalidates the measurement, not the identity of the loaded file.
+    #[serde(default)]
+    sample_rate: u32,
     loudness_lufs: f32,
     short_term_lufs: f32,
     peak_abs: f32,
@@ -105,8 +109,9 @@ impl LoudnessCacheEntry {
         };
         (analysis.loudness_lufs.is_finite()
             && analysis.short_term_lufs.is_finite()
-            && analysis.peak_abs.is_finite())
-        .then_some(analysis)
+            && analysis.peak_abs.is_finite()
+            && analysis.peak_abs > 0.0)
+            .then_some(analysis)
     }
 }
 
@@ -126,7 +131,7 @@ pub struct SystemSoundManager {
     bgm_sounds: HashSet<SoundType>,
     last_volumes: RefCell<HashMap<SoundType, f32>>,
     master_gain: Cell<f32>,
-    bgm_normalization_gains: HashMap<SoundType, f32>,
+    bgm_normalization: HashMap<SoundType, MusicNormalization>,
     normalize_bgm_volume: Cell<bool>,
     normalization_analysis_enabled: bool,
     gameplay_se_volume: std::sync::Arc<std::sync::atomic::AtomicU32>,
@@ -217,7 +222,7 @@ impl SystemSoundManager {
                 shared_sample_ids: Vec::new(),
                 looping_sounds: HashSet::new(),
                 bgm_sounds: HashSet::new(),
-                bgm_normalization_gains: HashMap::new(),
+                bgm_normalization: HashMap::new(),
                 normalization_analysis_enabled: normalize_bgm_volume,
                 reused_existing_sound_set: true,
                 stats: SystemSoundPrepareStats {
@@ -226,7 +231,7 @@ impl SystemSoundManager {
                 },
             };
         }
-        let mut bgm_normalization_gains = HashMap::new();
+        let mut bgm_normalization = HashMap::new();
         let mut normalization_paths = HashMap::new();
         let mut normalization_keys = HashMap::new();
         let mut loader = FfmpegSampleLoader::default();
@@ -270,6 +275,7 @@ impl SystemSoundManager {
                         let decode_ms = elapsed_ms_u64(decode_started_at);
                         stats.decode_ms = stats.decode_ms.saturating_add(decode_ms);
                         stats.decoded_count = stats.decoded_count.saturating_add(1);
+                        let sample = Arc::new(sample).at_sample_rate(output_sample_rate);
                         if candidate.loop_playback || *sound_type == SoundType::Decide {
                             bgm_sounds.insert(*sound_type);
                             let key = loudness_cache_key(&path);
@@ -286,27 +292,23 @@ impl SystemSoundManager {
                                     &mut stats,
                                 );
                                 if let Some(analysis) = analysis {
-                                    let gain = system_bgm_normalization_gain_for_analysis(analysis);
+                                    let normalization =
+                                        MusicNormalization::prepare(&sample, analysis);
                                     tracing::debug!(
                                         sound_type = ?sound_type,
                                         path = %path.display(),
                                         loudness_lufs = analysis.loudness_lufs,
                                         short_term_lufs = analysis.short_term_lufs,
                                         sample_peak = analysis.peak_abs,
-                                        normalization_gain = gain,
+                                        normalization_gain = play_normalization_gain_for_analysis(analysis),
                                         cache_hit,
                                         decode_ms,
                                         "prepared system BGM loudness"
                                     );
-                                    bgm_normalization_gains.insert(*sound_type, gain);
+                                    bgm_normalization.insert(*sound_type, normalization);
                                 }
                             }
                         }
-                        let sample = if sample.sample_rate == output_sample_rate {
-                            sample
-                        } else {
-                            sample.resampled_to(output_sample_rate)
-                        };
                         samples.push((*sound_type, id, sample));
                         if is_se(candidate) {
                             se_ids_by_path.insert(path, id);
@@ -345,7 +347,7 @@ impl SystemSoundManager {
             shared_sample_ids,
             looping_sounds,
             bgm_sounds,
-            bgm_normalization_gains,
+            bgm_normalization,
             normalization_analysis_enabled: normalize_bgm_volume,
             reused_existing_sound_set: false,
             stats,
@@ -363,7 +365,13 @@ impl SystemSoundManager {
             .into_iter()
             .map(|(sound_type, id, sample)| {
                 id_map.insert(sound_type, id);
-                AudioEngineCommand::InsertPreparedSample { id, sample }
+                let sample = prepared
+                    .bgm_normalization
+                    .get(&sound_type)
+                    .and_then(|music| music.replacement(normalize_bgm_volume))
+                    .cloned()
+                    .unwrap_or(sample);
+                engine.prepared_sample_command(id, sample)
             })
             .collect::<Vec<_>>();
         id_map.extend(prepared.shared_sample_ids);
@@ -371,10 +379,10 @@ impl SystemSoundManager {
             tracing::warn!("failed to enqueue decoded system sounds");
         }
 
-        let mut manager = Self::with_id_map_and_normalization_gains(
+        let mut manager = Self::with_id_map_and_normalization(
             engine,
             id_map,
-            prepared.bgm_normalization_gains,
+            prepared.bgm_normalization,
             normalize_bgm_volume,
             prepared.normalization_analysis_enabled,
         );
@@ -391,13 +399,13 @@ impl SystemSoundManager {
         engine: AudioEngineHandle,
         id_map: HashMap<SoundType, SoundId>,
     ) -> Self {
-        Self::with_id_map_and_normalization_gains(engine, id_map, HashMap::new(), false, false)
+        Self::with_id_map_and_normalization(engine, id_map, HashMap::new(), false, false)
     }
 
-    fn with_id_map_and_normalization_gains(
+    fn with_id_map_and_normalization(
         engine: AudioEngineHandle,
         id_map: HashMap<SoundType, SoundId>,
-        bgm_normalization_gains: HashMap<SoundType, f32>,
+        bgm_normalization: HashMap<SoundType, MusicNormalization>,
         normalize_bgm_volume: bool,
         normalization_analysis_enabled: bool,
     ) -> Self {
@@ -415,7 +423,7 @@ impl SystemSoundManager {
             id_map,
             last_volumes: RefCell::new(HashMap::new()),
             master_gain: Cell::new(1.0),
-            bgm_normalization_gains,
+            bgm_normalization,
             normalize_bgm_volume: Cell::new(normalize_bgm_volume),
             normalization_analysis_enabled,
             gameplay_se_volume: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
@@ -425,7 +433,25 @@ impl SystemSoundManager {
     }
 
     pub fn set_bgm_normalization_enabled(&self, enabled: bool) {
-        self.normalize_bgm_volume.set(enabled);
+        if self.normalize_bgm_volume.get() == enabled {
+            return;
+        }
+        // Swap only the prepared PCM. Existing voices keep their cursor, fades and loop flag.
+        let commands = self
+            .bgm_normalization
+            .iter()
+            .filter_map(|(&kind, normalization)| {
+                if !self.is_bgm(kind) {
+                    return None;
+                }
+                let sample = normalization.replacement(enabled)?;
+                let id = *self.id_map.get(&kind)?;
+                Some(self.engine.prepared_sample_command(id, Arc::clone(sample)))
+            })
+            .collect();
+        if self.engine.push_commands(commands) {
+            self.normalize_bgm_volume.set(enabled);
+        }
     }
 
     pub fn normalization_analysis_enabled(&self) -> bool {
@@ -451,13 +477,14 @@ impl SystemSoundManager {
     /// 音種名から再分類せず、デコード時に確定した解析対象を維持する。
     pub fn prepare_normalization_for_paths(
         paths: &HashMap<SoundType, PathBuf>,
+        output_sample_rate: u32,
         cache_dir: Option<&Path>,
     ) -> PreparedSystemSoundSet {
         let started_at = Instant::now();
         let cache_path = cache_dir.map(|dir| dir.join(SYSTEM_BGM_LOUDNESS_CACHE_FILE));
         let mut cache = cache_path.as_deref().map(load_loudness_cache).unwrap_or_default();
         let mut cache_updates = Vec::new();
-        let mut gains = HashMap::new();
+        let mut bgm_normalization = HashMap::new();
         let mut normalization_keys = HashMap::new();
         let mut stats = SystemSoundPrepareStats::default();
         let mut loader = FfmpegSampleLoader::default();
@@ -472,6 +499,7 @@ impl SystemSoundManager {
             };
             stats.decode_ms = stats.decode_ms.saturating_add(elapsed_ms_u64(decode_started_at));
             stats.decoded_count += 1;
+            let sample = Arc::new(sample).at_sample_rate(output_sample_rate);
             let key = loudness_cache_key(path);
             if let Some(key) = key.as_ref() {
                 normalization_keys.insert(*sound_type, key.clone());
@@ -479,7 +507,8 @@ impl SystemSoundManager {
             let (analysis, _) =
                 bgm_loudness_with_cache(&sample, key, &mut cache, &mut cache_updates, &mut stats);
             if let Some(analysis) = analysis {
-                gains.insert(*sound_type, system_bgm_normalization_gain_for_analysis(analysis));
+                bgm_normalization
+                    .insert(*sound_type, MusicNormalization::prepare(&sample, analysis));
             }
         }
         if !cache_updates.is_empty()
@@ -496,17 +525,19 @@ impl SystemSoundManager {
             shared_sample_ids: Vec::new(),
             looping_sounds: HashSet::new(),
             bgm_sounds: paths.keys().copied().collect(),
-            bgm_normalization_gains: gains,
+            bgm_normalization,
             normalization_analysis_enabled: true,
             reused_existing_sound_set: false,
             stats,
         }
     }
 
-    /// 現在の登録サンプルと再生状態を維持し、選択済みセットの解析ゲインだけを反映する。
+    /// 正規化OFFで読み込んだセットに、後から届いた補正を再生位置を維持して適用する。
     pub fn apply_normalization_analysis(&mut self, prepared: PreparedSystemSoundSet) {
-        self.bgm_normalization_gains = prepared.bgm_normalization_gains;
+        let enabled = self.normalize_bgm_volume.replace(false);
+        self.bgm_normalization = prepared.bgm_normalization;
         self.normalization_analysis_enabled = prepared.normalization_analysis_enabled;
+        self.set_bgm_normalization_enabled(enabled);
     }
 
     /// 指定音種を、準備時に解決したループ設定で再生する。SEは単発。
@@ -667,7 +698,7 @@ impl SystemSoundManager {
 
     fn effective_volume(&self, sound_type: SoundType, volume: f32) -> f32 {
         let normalization_gain = if self.normalize_bgm_volume.get() && self.is_bgm(sound_type) {
-            self.bgm_normalization_gains.get(&sound_type).copied().unwrap_or(1.0)
+            self.bgm_normalization.get(&sound_type).map_or(1.0, MusicNormalization::volume_gain)
         } else {
             1.0
         };
@@ -709,7 +740,11 @@ fn bgm_loudness_with_cache(
     stats: &mut SystemSoundPrepareStats,
 ) -> (Option<LoudnessAnalysis>, bool) {
     let cached = key.as_ref().and_then(|key| {
-        cache.entries.iter().find(|entry| entry.key == *key).and_then(LoudnessCacheEntry::analysis)
+        cache
+            .entries
+            .iter()
+            .find(|entry| entry.key == *key && entry.sample_rate == sample.sample_rate)
+            .and_then(LoudnessCacheEntry::analysis)
     });
     if let Some(analysis) = cached {
         stats.cache_hit_count = stats.cache_hit_count.saturating_add(1);
@@ -723,6 +758,7 @@ fn bgm_loudness_with_cache(
         cache.entries.retain(|entry| entry.key.path != key.path);
         let entry = LoudnessCacheEntry {
             key,
+            sample_rate: sample.sample_rate,
             loudness_lufs: analysis.loudness_lufs,
             short_term_lufs: analysis.short_term_lufs,
             peak_abs: analysis.peak_abs,
@@ -952,11 +988,12 @@ mod tests {
         let mut manager = SystemSoundManager::from_prepared(engine.clone(), looped, false);
         let analysis = SystemSoundManager::prepare_normalization_for_paths(
             &manager.normalization_paths(),
+            48_000,
             None,
         );
         assert!(manager.normalization_source_matches(&analysis));
         assert!(!plain_manager.normalization_source_matches(&analysis));
-        assert!(!analysis.bgm_normalization_gains.contains_key(&SoundType::ResultClear));
+        assert!(!analysis.bgm_normalization.contains_key(&SoundType::ResultClear));
         manager.apply_normalization_analysis(analysis);
         manager.play(SoundType::ResultEnterClear, 0.25);
         manager.play(SoundType::ResultBgmClear, 0.5);
@@ -1092,13 +1129,13 @@ mod tests {
                 DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; frames] },
             );
         }
-        let manager = SystemSoundManager::with_id_map_and_normalization_gains(
+        let manager = SystemSoundManager::with_id_map_and_normalization(
             engine,
             HashMap::from([
                 (SoundType::ResultEnterClear, se_id),
                 (SoundType::CourseBgmClear, bgm_id),
             ]),
-            HashMap::from([(SoundType::CourseBgmClear, 0.5)]),
+            HashMap::from([(SoundType::CourseBgmClear, MusicNormalization::Gain(0.5))]),
             true,
             true,
         );
@@ -1131,6 +1168,70 @@ mod tests {
     }
 
     #[test]
+    fn prepared_and_late_normalization_switch_in_place_without_limiting_the_enter_se() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clear.loop.wav");
+        write_test_wav(&path, 48_000);
+        let mut wav = std::fs::read(&path).unwrap();
+        for (i, frame) in wav[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let value: i16 = match i {
+                2 => i16::MAX,
+                3 => -1_024,
+                _ if i.is_multiple_of(2) => 512,
+                _ => -512,
+            };
+            frame.copy_from_slice(&value.to_le_bytes());
+        }
+        std::fs::write(&path, &wav).unwrap();
+        std::fs::write(root.path().join("decide.wav"), &wav).unwrap();
+        write_test_wav(&root.path().join("clear.enter.wav"), 4);
+        let selection =
+            SoundSetSelection { bgm_dir: Some(root.path().into()), ..Default::default() };
+
+        for late in [false, true] {
+            let (engine, mut processor) = test_engine();
+            let mut manager = SystemSoundManager::new(engine, &selection, !late, Some(root.path()));
+            let bgm = SoundType::ResultBgmClear;
+            let se = SoundType::ResultEnterClear;
+            assert!(manager.is_bgm(bgm) && manager.is_bgm(SoundType::Decide));
+            assert!(!manager.is_bgm(se));
+            manager.play(bgm, 0.5);
+            manager.play(se, 1.0);
+            let enter = 10_000.0 / 32_768.0;
+            let original = 512.0 / 32_768.0;
+            let raw = render(&mut processor, 0, 1)[0] - enter;
+            if late {
+                assert_eq!(raw, original * 0.5);
+                manager.set_bgm_normalization_enabled(true);
+                let analysis = SystemSoundManager::prepare_normalization_for_paths(
+                    &manager.normalization_paths(),
+                    48_000,
+                    Some(root.path()),
+                );
+                assert_eq!(analysis.stats.cache_hit_count, 2);
+                assert!(manager.normalization_source_matches(&analysis));
+                manager.apply_normalization_analysis(analysis);
+            } else {
+                assert!(raw > original * 0.5);
+            }
+            let limited = render(&mut processor, 1, 2);
+            assert!(limited[0] < -enter - original * 0.5);
+            // The source is limited before its volume and before adding the independent SE.
+            let ceiling = 10.0_f32.powf(-2.0 / 20.0);
+            assert!((limited[2] - (enter + 0.5 * ceiling)).abs() < 1e-6);
+            manager.set_bgm_normalization_enabled(false);
+            assert_eq!(render(&mut processor, 3, 1)[0], -enter - original);
+            manager.set_bgm_normalization_enabled(true);
+            manager.set_volume(bgm, 0.25);
+            let restored = render(&mut processor, 4, 1)[0];
+            assert!(restored > 0.0 && restored < original * 0.25);
+            manager.stop(bgm);
+            manager.play(SoundType::Decide, 1.0);
+            assert!((render(&mut processor, 5, 3)[4] - ceiling).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn prepare_skips_disabled_analysis_and_reuses_valid_cache() {
         let root = test_temp_dir("loudness-cache");
         std::fs::create_dir_all(&root).unwrap();
@@ -1159,8 +1260,21 @@ mod tests {
         assert_eq!(cached.stats.analysis_count, 0);
         assert_eq!(cached.stats.cache_hit_count, 1);
 
+        let path = root.join(SYSTEM_BGM_LOUDNESS_CACHE_FILE);
+        let mut legacy = load_loudness_cache(&path);
+        legacy.entries[0].key.analysis_version = 2;
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let upgraded = SystemSoundManager::prepare(&selection, true, 48_000, Some(&root));
+        assert_eq!(upgraded.stats.analysis_count, 1);
+        assert_eq!(upgraded.stats.cache_hit_count, 0);
+        let other_rate = SystemSoundManager::prepare(&selection, true, 44_100, Some(&root));
+        assert_eq!(other_rate.stats.analysis_count, 1);
+        assert_eq!(other_rate.stats.cache_hit_count, 0);
+        let cached = SystemSoundManager::prepare(&selection, true, 44_100, Some(&root));
+        assert_eq!(cached.stats.cache_hit_count, 1);
+
         write_test_wav(&select, 48_001);
-        let changed = SystemSoundManager::prepare(&selection, true, 48_000, Some(&root));
+        let changed = SystemSoundManager::prepare(&selection, true, 44_100, Some(&root));
         assert_eq!(changed.stats.analysis_count, 1);
         assert_eq!(changed.stats.cache_hit_count, 0);
 
@@ -1190,6 +1304,7 @@ mod tests {
                         modified_ns: 256,
                         analysis_version: SYSTEM_BGM_LOUDNESS_ANALYSIS_VERSION,
                     },
+                    sample_rate: 48_000,
                     loudness_lufs: -12.0,
                     short_term_lufs: -11.0,
                     peak_abs: 0.5,
@@ -1326,26 +1441,30 @@ mod tests {
         );
         assert!(!disabled.normalization_paths.contains_key(&SoundType::ResultClear));
 
-        let (engine, _processor) = test_engine();
-        let mut manager = SystemSoundManager::from_prepared(engine, disabled, false);
+        let (engine, mut processor) = test_engine();
+        let mut manager = SystemSoundManager::from_prepared(engine.clone(), disabled, false);
+        processor.apply_pending_commands_for_tests();
+        engine.set_output_sample_rate(44_100);
         let normalization = SystemSoundManager::prepare_normalization_for_paths(
             &manager.normalization_paths(),
+            engine.output_sample_rate(),
             Some(&root),
         );
         assert_eq!(normalization.stats.decoded_count, 2);
         assert_eq!(normalization.stats.analysis_count, 2);
-        assert!(!normalization.bgm_normalization_gains.contains_key(&SoundType::ResultClear));
+        assert!(!normalization.bgm_normalization.contains_key(&SoundType::ResultClear));
         assert!(manager.normalization_source_matches(&normalization));
 
         manager.apply_normalization_analysis(normalization);
         assert!(manager.normalization_analysis_enabled());
-        assert!(manager.bgm_normalization_gains.contains_key(&SoundType::Select));
-        assert!(manager.bgm_normalization_gains.contains_key(&SoundType::ResultBgmClear));
-        assert!(!manager.bgm_normalization_gains.contains_key(&SoundType::ResultClear));
+        assert!(manager.bgm_normalization.contains_key(&SoundType::Select));
+        assert!(manager.bgm_normalization.contains_key(&SoundType::ResultBgmClear));
+        assert!(!manager.bgm_normalization.contains_key(&SoundType::ResultClear));
 
         write_test_wav(&select_path, 48_001);
         let replaced = SystemSoundManager::prepare_normalization_for_paths(
             &manager.normalization_paths(),
+            engine.output_sample_rate(),
             Some(&root),
         );
         assert!(!manager.normalization_source_matches(&replaced));
@@ -1527,10 +1646,10 @@ mod tests {
             id,
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 4] },
         );
-        let mut manager = SystemSoundManager::with_id_map_and_normalization_gains(
+        let mut manager = SystemSoundManager::with_id_map_and_normalization(
             engine,
             HashMap::from([(SoundType::ResultBgmClear, id)]),
-            HashMap::from([(SoundType::ResultBgmClear, 0.5)]),
+            HashMap::from([(SoundType::ResultBgmClear, MusicNormalization::Gain(0.5))]),
             true,
             true,
         );
@@ -1686,10 +1805,10 @@ mod tests {
             select_id,
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 3] },
         );
-        let manager = SystemSoundManager::with_id_map_and_normalization_gains(
+        let manager = SystemSoundManager::with_id_map_and_normalization(
             engine,
             id_map,
-            HashMap::from([(SoundType::Select, 0.5)]),
+            HashMap::from([(SoundType::Select, MusicNormalization::Gain(0.5))]),
             false,
             true,
         );
@@ -1728,7 +1847,7 @@ mod tests {
             shared_sample_ids: Vec::new(),
             looping_sounds: HashSet::new(),
             bgm_sounds: HashSet::from([SoundType::Select]),
-            bgm_normalization_gains: HashMap::from([(SoundType::Select, 0.25)]),
+            bgm_normalization: HashMap::from([(SoundType::Select, MusicNormalization::Gain(0.25))]),
             normalization_analysis_enabled: true,
             reused_existing_sound_set: false,
             stats: SystemSoundPrepareStats::default(),
@@ -1752,10 +1871,10 @@ mod tests {
             clear_id,
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0] },
         );
-        let manager = SystemSoundManager::with_id_map_and_normalization_gains(
+        let manager = SystemSoundManager::with_id_map_and_normalization(
             engine,
             id_map,
-            HashMap::from([(SoundType::ResultClear, 0.25)]),
+            HashMap::from([(SoundType::ResultClear, MusicNormalization::Gain(0.25))]),
             false,
             true,
         );

@@ -4,7 +4,7 @@ use bmz_core::freq::FreqAudioMode;
 use bmz_core::ids::SoundId;
 
 use crate::mixer::MixerState;
-use crate::peak_limiter::ChartPeakLimiter;
+use crate::peak_limiter::StereoPeakLimiter;
 use crate::queue::{AudioScheduler, ScheduledSound, ScheduledSoundQueue};
 use crate::sample::{DecodedSample, SampleBank};
 
@@ -18,7 +18,7 @@ pub struct AudioEngine {
     paused_at_time: Option<std::time::Instant>,
     watched_sound: Option<(SoundId, Arc<()>)>,
     chart_audio: Option<(FreqAudioMode, u16)>,
-    chart_limiter: Option<ChartPeakLimiter>,
+    chart_limiter: Option<StereoPeakLimiter>,
 }
 
 impl AudioEngine {
@@ -99,7 +99,7 @@ impl AudioEngine {
 
     pub fn set_chart_limiter_enabled(&mut self, enabled: bool) {
         if enabled != self.chart_limiter_enabled() {
-            self.chart_limiter = enabled.then(ChartPeakLimiter::default);
+            self.chart_limiter = enabled.then(StereoPeakLimiter::default);
         }
     }
 
@@ -132,13 +132,10 @@ impl AudioEngine {
         self.samples.reserve_slot(id);
     }
 
-    pub fn insert_prepared_sample(&mut self, id: bmz_core::ids::SoundId, sample: DecodedSample) {
-        let sample = if sample.sample_rate == self.mixer.output_sample_rate {
-            sample
-        } else {
-            sample.resampled_to(self.mixer.output_sample_rate)
-        };
-        self.samples.insert(id, sample);
+    pub fn insert_prepared_sample(&mut self, id: SoundId, sample: impl Into<Arc<DecodedSample>>) {
+        let sample = sample.into().at_sample_rate(self.output_sample_rate());
+        let frames = sample.frame_count();
+        self.samples.insert_shared_region(id, sample, 0, frames);
     }
 
     /// 読込・VOLWAV適用・出力レート化済みの共有PCMの一部を登録する。
@@ -196,7 +193,7 @@ impl AudioEngine {
         self.watched_sound = None;
         self.mixer.master_gain = 1.0;
         if let Some(limiter) = &mut self.chart_limiter {
-            *limiter = ChartPeakLimiter::default();
+            *limiter = StereoPeakLimiter::default();
         }
     }
 

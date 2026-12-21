@@ -1,4 +1,4 @@
-//! BS.1770 K-weighting for the offline stereo chart mix. The filter state
+//! BS.1770 K-weighting for offline stereo analysis. The filter state
 //! follows the mix across voices, mix chunks and 100 ms energy blocks.
 
 use std::f64::consts::PI;
@@ -67,10 +67,10 @@ impl KWeighting {
         Self { shelf, high_pass }
     }
 
-    pub(super) fn energy(&mut self, frames: &[[f32; 2]], peak: &mut f32) -> f64 {
+    pub(super) fn energy(&mut self, frames: impl Iterator<Item = [f32; 2]>, peak: &mut f32) -> f64 {
         let mut sum = 0.0;
         let mut raw_peak = *peak;
-        for &[left, right] in frames {
+        for [left, right] in frames {
             raw_peak = raw_peak.max(left.abs()).max(right.abs());
             let l = self.high_pass.filter(self.shelf.filter(f64::from(left), 0), 0);
             let r = self.high_pass.filter(self.shelf.filter(f64::from(right), 1), 1);

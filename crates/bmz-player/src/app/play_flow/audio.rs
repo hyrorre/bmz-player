@@ -313,6 +313,7 @@ impl WinitApp {
             let prepared = if normalization_only {
                 crate::system_sound_manager::SystemSoundManager::prepare_normalization_for_paths(
                     &normalization_paths,
+                    output_sample_rate,
                     Some(&cache_dir),
                 )
             } else {
@@ -363,7 +364,7 @@ impl WinitApp {
         let Some(pending) = pending_slot.take() else {
             return;
         };
-        // セット選択結果はSelectでのみ差し替える。解析更新は再生中もゲインだけ適用する。
+        // セット選択結果はSelectでのみ差し替える。解析更新は再生中も同じ位置から適用する。
         if !should_apply_system_sound_result(
             self.current_scene_kind(),
             self.audio.system_sound.is_some(),
@@ -435,7 +436,7 @@ impl WinitApp {
                 generation = result.generation,
                 analysis_count = stats.analysis_count,
                 cache_hit_count = stats.cache_hit_count,
-                "updated system sound normalization gains"
+                "updated system sound normalization"
             );
             return;
         }

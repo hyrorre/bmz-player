@@ -442,7 +442,7 @@ pub(crate) fn video_export_test_play() -> FinishedPlaySession {
     debug_boot_finished_play_session()
 }
 #[cfg(test)]
-use select_assets::{SELECT_PREVIEW_FADE_DURATION, SelectPreviewLoadQueue, prepare_select_preview};
+use select_assets::{SELECT_PREVIEW_FADE_DURATION, SelectPreviewLoadQueue};
 #[cfg(test)]
 use skin_pipeline::MAX_PENDING_SKIN_UPLOADS;
 

@@ -1,4 +1,4 @@
-use crate::peak_limiter::ChartPeakLimiter;
+use crate::peak_limiter::StereoPeakLimiter;
 use crate::queue::{RestartPolicy, ScheduledSound};
 use crate::sample::SampleBank;
 
@@ -140,7 +140,7 @@ impl MixerState {
         sample_bank: &SampleBank,
         output_start_frame: u64,
         output: &mut [f32],
-        limiter: Option<&mut ChartPeakLimiter>,
+        limiter: Option<&mut StereoPeakLimiter>,
     ) {
         debug_assert_eq!(output.len() % 2, 0);
 

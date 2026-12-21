@@ -24,9 +24,11 @@ pub enum AudioEngineCommand {
     ReserveSampleSlot {
         id: SoundId,
     },
+    /// Sharing the PCM lets a playing voice switch between equal-length sources
+    /// without copying audio, restarting, or changing its fade and playback watch.
     InsertPreparedSample {
         id: SoundId,
-        sample: DecodedSample,
+        sample: Arc<DecodedSample>,
     },
     Schedule(ScheduledSound),
     ScheduleAll(Vec<ScheduledSound>),
@@ -509,7 +511,20 @@ impl AudioEngineHandle {
     }
 
     pub fn insert_prepared_sample(&self, id: SoundId, sample: DecodedSample) -> bool {
-        self.push_command(AudioEngineCommand::InsertPreparedSample { id, sample })
+        self.push_command(self.prepared_sample_command(id, Arc::new(sample)))
+    }
+
+    /// A cached sample can predate a device change. Resolve that rate mismatch
+    /// before queueing the swap so the audio callback only exchanges references.
+    pub fn prepared_sample_command(
+        &self,
+        id: SoundId,
+        sample: Arc<DecodedSample>,
+    ) -> AudioEngineCommand {
+        AudioEngineCommand::InsertPreparedSample {
+            id,
+            sample: sample.at_sample_rate(self.output_sample_rate()),
+        }
     }
 
     pub fn schedule_sound(&self, sound: ScheduledSound) -> bool {

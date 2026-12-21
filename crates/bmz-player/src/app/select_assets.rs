@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::SampleLoader;
-use bmz_audio::loudness::analyze_preview_loudness;
+#[cfg(test)]
 use bmz_audio::sample::DecodedSample;
 use bmz_render::assets::{AnimatedImage, RgbaImageAsset, load_chart_image};
 use bmz_render::skin::SkinImageSize;
 
-use crate::chart_preview::SelectChartPreview;
+use crate::chart_preview::{PreparedSelectPreview, SelectChartPreview};
 use crate::generated_preview::lower_current_thread_priority;
 use crate::generated_preview::{
     parse_generated_preview_cache_key, render_generated_preview_for_chart,
@@ -92,12 +92,6 @@ enum SelectPreviewCacheEntry {
     Missing,
 }
 
-#[derive(Clone)]
-pub(super) struct PreparedSelectPreview {
-    pub(super) sample: DecodedSample,
-    pub(super) normalization_gain: f32,
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SelectPreviewFade {
     #[default]
@@ -174,7 +168,6 @@ pub(super) struct SelectAssetRuntime {
     folder_preview_selection: u64,
     preview_played_once: bool,
     preview_fade: SelectPreviewFade,
-    preview_normalization_gain: f32,
     preview: Option<SelectChartPreview>,
     library_db_path: PathBuf,
     cache_dir: PathBuf,
@@ -261,7 +254,6 @@ impl SelectAssetRuntime {
             folder_preview_selection: 0,
             preview_played_once: false,
             preview_fade: SelectPreviewFade::Silent,
-            preview_normalization_gain: 1.0,
             preview,
             library_db_path,
             cache_dir,
@@ -305,10 +297,6 @@ impl SelectAssetRuntime {
 
     pub(super) fn preview_fade(&self) -> SelectPreviewFade {
         self.preview_fade
-    }
-
-    pub(super) fn preview_normalization_gain(&self) -> f32 {
-        self.preview_normalization_gain
     }
 
     pub(super) fn generated_preview_loading(&self) -> bool {
@@ -550,16 +538,14 @@ impl SelectAssetRuntime {
         prepared: PreparedSelectPreview,
         volume: f32,
         loop_playback: bool,
+        normalize: bool,
         now: Instant,
     ) -> bool {
-        let normalization_gain = prepared.normalization_gain;
-        let loaded = self
-            .preview
-            .as_ref()
-            .is_some_and(|preview| preview.play_sample(prepared.sample, volume, loop_playback));
+        let loaded = self.preview.as_ref().is_some_and(|preview| {
+            preview.play_prepared(prepared, volume, loop_playback, normalize)
+        });
         if loaded {
             self.preview_played_once = !loop_playback;
-            self.preview_normalization_gain = normalization_gain;
             self.preview_fade = SelectPreviewFade::FadingIn { started_at: now };
         }
         loaded
@@ -590,9 +576,9 @@ impl SelectAssetRuntime {
         select_preview_fade_factor(self.preview_fade, now)
     }
 
-    pub(super) fn set_preview_volume(&self, volume: f32) {
+    pub(super) fn set_preview_mix(&self, volume: f32, normalize: bool) {
         if let Some(preview) = &self.preview {
-            preview.set_volume(volume);
+            preview.set_mix(volume, normalize);
         }
     }
 
@@ -654,10 +640,10 @@ impl SelectAssetRuntime {
     fn start_preview_load(&mut self, key: String) {
         self.generated_preview_loading = false;
         let tx = self.preview_tx.clone();
+        let sample_rate = self.output_sample_rate().unwrap_or(48_000);
         if let Some(generated) = parse_generated_preview_cache_key(&key) {
             self.generated_preview_loading = true;
             let library_db_path = self.library_db_path.clone();
-            let sample_rate = self.output_sample_rate().unwrap_or(48_000);
             let result_key = key.clone();
             if let Err(error) = thread::Builder::new()
                 .name(format!("select-preview-{}", generated.chart_id))
@@ -670,7 +656,7 @@ impl SelectAssetRuntime {
                         sample_rate,
                         Some(&result_key),
                     )
-                    .map(prepare_select_preview)
+                    .map(|sample| PreparedSelectPreview::new(sample, sample_rate))
                     .map_err(|error| format!("{error:#}"));
                     let _ = tx.send(SelectPreviewResult { key: result_key, path: None, result });
                 })
@@ -698,7 +684,10 @@ impl SelectAssetRuntime {
             let result = match path.as_ref() {
                 Some(path) => {
                     let mut loader = FfmpegSampleLoader::default();
-                    loader.load(path).map(prepare_select_preview).map_err(|error| error.to_string())
+                    loader
+                        .load(path)
+                        .map(|sample| PreparedSelectPreview::new(sample, sample_rate))
+                        .map_err(|error| error.to_string())
                 }
                 None => Err(resolved.err().map_or_else(
                     || "chart preview audio file not found".to_string(),
@@ -787,22 +776,6 @@ impl SelectAssetRuntime {
     ) {
         self.meta_image_mut(slot).size = size;
     }
-}
-
-pub(super) fn prepare_select_preview(sample: DecodedSample) -> PreparedSelectPreview {
-    let normalization_gain = analyze_preview_loudness(&sample)
-        .map(|analysis| {
-            tracing::debug!(
-                loudness_lufs = analysis.loudness_lufs,
-                short_term_lufs = analysis.short_term_lufs,
-                sample_peak = analysis.peak_abs,
-                normalization_gain = analysis.normalization_gain,
-                "analyzed select preview loudness"
-            );
-            analysis.normalization_gain
-        })
-        .unwrap_or(1.0);
-    PreparedSelectPreview { sample, normalization_gain }
 }
 
 fn fade_progress(started_at: Instant, now: Instant, duration: Duration) -> f32 {
@@ -1097,7 +1070,6 @@ mod tests {
         assert_eq!(runtime.preview_source, None);
         assert!(!runtime.preview_playing());
         assert_eq!(runtime.preview_fade, SelectPreviewFade::Silent);
-        assert_eq!(runtime.preview_normalization_gain, 1.0);
         assert!(runtime.meta_image_cache.is_empty());
         assert!(runtime.preview_cache.is_empty());
         assert!(!runtime.generated_preview_loading);
@@ -1188,15 +1160,12 @@ mod tests {
         let key = Some("shared-preview".to_owned());
         runtime.insert_preview_cache(
             key.clone().unwrap(),
-            SelectPreviewCacheEntry::Ready(PreparedSelectPreview {
-                sample,
-                normalization_gain: 1.0,
-            }),
+            SelectPreviewCacheEntry::Ready(PreparedSelectPreview::new(sample, 1_000)),
         );
         let now = Instant::now();
         assert!(runtime.update_preview_selection(1, Some(20)));
         let prepared = runtime.sync_preview(key.clone(), true, now).expect("first preview");
-        assert!(runtime.play_preview(prepared, 1.0, false, now));
+        assert!(runtime.play_preview(prepared, 1.0, false, false, now));
         let faded_in_at = now + SELECT_PREVIEW_FADE_DURATION;
         runtime.advance_preview_fade(faded_in_at);
         assert_eq!(runtime.preview_fade_factor(faded_in_at), 1.0);
@@ -1248,14 +1217,10 @@ mod tests {
             .send(SelectPreviewResult {
                 key: active_key.clone(),
                 path: None,
-                result: Ok(PreparedSelectPreview {
-                    sample: DecodedSample {
-                        channels: 1,
-                        sample_rate: 1_000,
-                        frames: vec![0.25; 256],
-                    },
-                    normalization_gain: 1.0,
-                }),
+                result: Ok(PreparedSelectPreview::new(
+                    DecodedSample { channels: 1, sample_rate: 1_000, frames: vec![0.25; 256] },
+                    1_000,
+                )),
             })
             .unwrap();
         let submitted = handle.diagnostics().submitted;

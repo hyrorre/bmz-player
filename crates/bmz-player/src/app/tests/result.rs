@@ -312,6 +312,7 @@ fn system_sound_normalization_poll_preserves_set_load_and_rejects_stale_results(
     let normalization_result = || {
         crate::system_sound_manager::SystemSoundManager::prepare_normalization_for_paths(
             &Default::default(),
+            48_000,
             None,
         )
     };

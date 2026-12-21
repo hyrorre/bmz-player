@@ -420,6 +420,15 @@ impl DecodedSample {
         }
     }
 
+    /// 出力レートが一致する場合は、キャッシュや再生中の音源と同じPCMを共有する。
+    pub fn at_sample_rate(self: Arc<Self>, target_rate: u32) -> Arc<Self> {
+        if self.sample_rate == target_rate {
+            self
+        } else {
+            Arc::new(self.resampled_to(target_rate))
+        }
+    }
+
     /// `target_rate` へ線形補間でリサンプルした新しいサンプルを返す。
     /// 既に同レート、または無効なサンプルはそのまま複製する。
     /// beatoraja 同様、再生時ではなく読込時に出力レートへ揃えることで、
