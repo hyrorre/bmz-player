@@ -1,9 +1,9 @@
 //! The types a caller uses to drive a [`Session`](crate::Session).
 
 use bmz_arena_proto::{
-    AbortReason, AttemptId, ChartInfo, ErrorCode, FromRelay, JudgeEvent, PlayEndReason, PlayId,
-    PlayOptions, PlayResult, PlayStart, RoomId, RoomRules, RoomSettings, RoomState, RuleOptions,
-    Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay, Welcome,
+    AbortReason, AttemptId, ChartInfo, ErrorCode, FromRelay, JudgeEvent, MembershipId, Participant,
+    PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, RoomId, RoomRules, RoomSettings,
+    RoomState, RuleOptions, Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay, Welcome,
 };
 pub use bmz_arena_proto::{CloseReason, Recipient};
 use std::time::Duration;
@@ -131,12 +131,15 @@ pub enum Action {
         options: PlayOptions,
         ready: bool,
     },
+    /// `ready: false` takes back the acceptance of the attempt it names, and only of that one:
+    /// naming another attempt than the one this seat accepted (or still waits an answer for)
+    /// is refused as `WrongAttempt`.
     Ready {
         attempt_id: AttemptId,
         ready: bool,
         options: Option<PlayOptions>,
     },
-    /// `None` means the proposal this seat is waiting an answer for.
+    /// `None` means the proposal this seat is waiting an answer for (it has no number yet).
     Cancel {
         attempt_id: Option<AttemptId>,
     },
@@ -257,11 +260,17 @@ pub enum ArenaEvent {
         attempt_id: AttemptId,
         reason: AbortReason,
     },
-    /// Once per attempt that was released, possibly after the next selection began.
+    /// Once per attempt that was released, possibly after the next selection began. The whole
+    /// room is told (a device that took a seat over gets it too), so `winner` is a seat number:
+    /// use `participants` to tell whose round it was. This device took part in it when
+    /// `participants` holds `(my_seat, my_membership_id)`.
     RoundFinished {
         attempt_id: AttemptId,
         outcome: bmz_arena_proto::Outcome,
         results: Vec<(Seat, SeatResult)>,
+        /// The seats and entries of the players when the attempt's start procedure began. Empty
+        /// when the host did not give them (an older host) or the attempt was never given them.
+        participants: Vec<Participant>,
     },
     OpponentBegin {
         seat: Seat,
@@ -288,6 +297,13 @@ pub enum ArenaEvent {
     /// `OpponentEnd`, whichever of the plays ends last and whatever cut came between: a display
     /// that was not given the result gets the room's lamp just before its end. None for a seat
     /// that forfeited.
+    ///
+    /// The guarantee is for a device that started its own play (answered with `PlayStarted`).
+    /// A device that could not start (it was cut before `ReleaseStart`, it did not answer
+    /// `PlayStarted` before the start deadline, or the start failed) lets the attempt go at that
+    /// point and its display of the opponent ends there: when the room has no result by then,
+    /// there is no `OpponentResult`. The lamp is in `RoundFinished.results[].clear` that comes
+    /// later.
     OpponentResult {
         seat: Seat,
         clear: u8,
@@ -343,6 +359,11 @@ pub struct ArenaSnapshot {
     /// Per device; not sent to other devices.
     pub revision: u64,
     pub my_seat: Seat,
+    /// This device's entry, as the relay told it in `Welcome.membership_id`. 0 when the relay did
+    /// not send it (unknown): then only seat numbers can be compared. A `Resume` does not change
+    /// it, except that a 0 from the first `Welcome` is filled in once by a later `Welcome` that
+    /// carries the value.
+    pub my_membership_id: MembershipId,
     pub is_host: bool,
     /// What the host generated from its own state; a member's last adopted `State`.
     pub room: RoomState,

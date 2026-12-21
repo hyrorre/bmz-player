@@ -79,6 +79,12 @@ pub enum FromRelay {
 pub struct Welcome {
     pub seat: Seat,
     pub conn: Conn,
+    /// The entry of this device itself (what `Joined.membership_id` is for the other seats). A
+    /// `Resume` answers with the same value as the `Join` did. 0 means the relay did not send
+    /// one (it is read as 0 when the field is missing), and the device cannot tell which entry
+    /// it is.
+    #[serde(default)]
+    pub membership_id: MembershipId,
     pub token: String,
     pub host: Seat,
     pub capacity: u8,

@@ -32,7 +32,9 @@ pub use track::PlayTrack;
 /// 2 since `SyncDone` and `ActionResult.attempt_id`: a host that does not send them cannot be
 /// answered by this version's `Sync`, so a different number is refused at `Hello`.
 /// It stays 2 although `RoundRecord.attempt_id` and `RoomState.last_settled` were added later
-/// (Review 4): 2 has not been released, and an older reader skips the fields it does not know.
+/// (Review 4), and `Participant`, the `participants` of `AttemptView`, `RoundRecord` and
+/// `SettledRecord`, and `Welcome.membership_id` after that (Review 5): 2 has not been released,
+/// the fields are all read with a default, and an older reader skips the fields it does not know.
 pub const PROTOCOL: u32 = 2;
 /// How long a seat that dropped during a play may take to come back, in milliseconds. A drop of
 /// this length or more is a forfeit. The relay and the devices use this one value: the relay

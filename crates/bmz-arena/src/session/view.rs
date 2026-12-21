@@ -2,7 +2,7 @@
 //! round state every time. Nothing here is stored.
 
 use bmz_arena_proto::{
-    AttemptView, Phase, RoomState, Seat, SeatResult, SeatStart, SeatView, StartStage,
+    AttemptView, Participant, Phase, RoomState, Seat, SeatResult, SeatStart, SeatView, StartStage,
 };
 
 use super::decide::{End, SeatFacts};
@@ -39,6 +39,19 @@ fn players_of(m: &Match) -> Vec<Seat> {
         | Match::Playing { attempt, .. } => attempt.players.clone(),
         Match::Aborting { waiting, .. } => waiting.iter().copied().collect(),
         Match::Finished { players, .. } => players.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// The players of the attempt with their entries as they were when its start procedure began.
+/// Empty while it is only proposed or confirmed, and while it is aborting.
+fn participants_of(m: &Match) -> Vec<Participant> {
+    match m {
+        Match::Preparing { attempt, .. }
+        | Match::Loading { attempt, .. }
+        | Match::Released { attempt, .. }
+        | Match::Playing { attempt, .. } => attempt.participants.clone(),
+        Match::Finished { participants, .. } => participants.clone(),
         _ => Vec::new(),
     }
 }
@@ -132,6 +145,7 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
             Match::Finished { outcome, .. } => Some(outcome.clone()),
             _ => None,
         },
+        participants: participants_of(m),
     });
     // The device in a seat that was taken over has no part in the attempt.
     let views = seats

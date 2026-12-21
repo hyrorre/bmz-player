@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, Outcome, PickMode,
-    PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient, RoomRules, RoomSettings,
-    RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult, SessionId, SettledRecord,
-    StartStage,
+    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, Outcome, Participant,
+    PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient, RoomRules,
+    RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult, SessionId,
+    SettledRecord, StartStage,
 };
 
 use super::decide::{
@@ -44,6 +44,9 @@ pub(crate) struct Attempt {
     pub chart: ChartInfo,
     pub rules_revision: u32,
     pub players: Vec<Seat>,
+    /// The entries of the players when the start procedure began (`Preparing` was decided).
+    /// Fixed for the attempt, whoever takes a seat later.
+    pub participants: Vec<Participant>,
     pub planned: SeatMap<PlayOptions>,
     pub seed: u64,
     pub bms_random_seed: u64,
@@ -99,7 +102,10 @@ pub(crate) enum Match {
     Finished {
         attempt_id: AttemptId,
         chart: ChartInfo,
+        /// The players still in the room (a seat that left or was taken over is removed).
         players: Vec<Seat>,
+        /// The players of the attempt as they were at its start; never reduced.
+        participants: Vec<Participant>,
         outcome: Outcome,
         results: Vec<(Seat, SeatResult)>,
         /// Connected players that left the select screen during the round and have not come back.
@@ -383,6 +389,7 @@ impl Cx<'_> {
             attempt_id: attempt.id,
             outcome: outcome.clone(),
             results: results.clone(),
+            participants: attempt.participants.clone(),
         });
         let record = RoundRecord {
             attempt_id: attempt.id,
@@ -390,6 +397,7 @@ impl Cx<'_> {
             chart: attempt.chart.clone(),
             outcome: outcome.clone(),
             results: results.clone(),
+            participants: attempt.participants.clone(),
         };
         if let Outcome::Decided { winner, .. } = &outcome {
             self.agg.history.push(record.clone());
@@ -425,6 +433,7 @@ impl Cx<'_> {
             attempt_id: attempt.id,
             chart: attempt.chart.clone(),
             players,
+            participants: attempt.participants.clone(),
             outcome,
             results,
             away,
@@ -897,11 +906,19 @@ impl Match {
         }
         let seed = (cx.ids)() & ((1u64 << 48) - 1);
         let bms_random_seed = (cx.ids)();
+        let participants = eligible
+            .iter()
+            .map(|seat| Participant {
+                seat: *seat,
+                membership_id: cx.seats.get(seat).map(|e| e.membership).unwrap_or_default(),
+            })
+            .collect();
         let mut attempt = Attempt {
             id: proposal.attempt_id,
             chart: proposal.chart,
             rules_revision: proposal.rules_revision,
             players: eligible,
+            participants,
             planned: proposal.ready,
             seed,
             bms_random_seed,
@@ -973,9 +990,19 @@ impl Match {
 
     fn refresh_away(self, cx: &mut Cx) -> Match {
         match self {
-            Match::Finished { attempt_id, chart, players, outcome, results, .. } => {
+            Match::Finished {
+                attempt_id, chart, players, participants, outcome, results, ..
+            } => {
                 let away = cx.away_of(&players);
-                let m = Match::Finished { attempt_id, chart, players, outcome, results, away };
+                let m = Match::Finished {
+                    attempt_id,
+                    chart,
+                    players,
+                    participants,
+                    outcome,
+                    results,
+                    away,
+                };
                 cx.maybe_auto_next(m)
             }
             other => other,
@@ -1267,11 +1294,19 @@ impl Match {
                     Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
                 }
             }
-            Match::Finished { attempt_id, chart, mut players, outcome, results, away } => {
+            Match::Finished {
+                attempt_id,
+                chart,
+                mut players,
+                participants,
+                outcome,
+                results,
+                away,
+            } => {
                 if left {
                     players.retain(|p| *p != seat);
                 }
-                Match::Finished { attempt_id, chart, players, outcome, results, away }
+                Match::Finished { attempt_id, chart, players, participants, outcome, results, away }
                     .refresh_away(cx)
             }
             other => other,

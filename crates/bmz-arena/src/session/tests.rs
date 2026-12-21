@@ -64,6 +64,7 @@ fn attempt() -> Attempt {
         chart: chart(),
         rules_revision: 1,
         players: vec![HOST, GUEST],
+        participants: Vec::new(),
         planned: BTreeMap::new(),
         seed: 1,
         bms_random_seed: 1,
@@ -179,6 +180,7 @@ fn view_phase_and_stage_follow_the_match() {
                 attempt_id: AttemptId(1),
                 chart: chart(),
                 players: vec![HOST, GUEST],
+                participants: Vec::new(),
                 outcome: Outcome::Void { reason: reason() },
                 results: vec![],
                 away: [HOST].into_iter().collect(),
@@ -409,6 +411,10 @@ fn time_without_a_due_deadline_changes_nothing() {
 // -------------------------------------------------------------------------------------------
 
 fn session(seat: Seat) -> Session {
+    session_with_membership(seat, Default::default())
+}
+
+fn session_with_membership(seat: Seat, membership_id: bmz_arena_proto::MembershipId) -> Session {
     let others: Vec<bmz_arena_proto::SeatInfo> = [HOST, GUEST]
         .into_iter()
         .filter(|s| *s != seat)
@@ -435,6 +441,7 @@ fn session(seat: Seat) -> Session {
             host: HOST,
             capacity: 2,
             resumed: false,
+            membership_id,
             seats: others,
         },
     };
@@ -669,6 +676,7 @@ fn a_status_given_while_the_link_was_down_is_sent_when_it_is_back() {
         host: HOST,
         capacity: 2,
         resumed: true,
+        membership_id: Default::default(),
         seats: vec![bmz_arena_proto::SeatInfo {
             seat: HOST,
             name: "p1".into(),
@@ -715,6 +723,7 @@ fn welcome_with_stray_seats(resumed: bool) -> Welcome {
         host: HOST,
         capacity: 2,
         resumed,
+        membership_id: Default::default(),
         seats: vec![info(GUEST), info(0), info(9)],
     }
 }
@@ -747,6 +756,107 @@ fn seats_beyond_the_capacity_are_not_taken_when_resuming() {
     s.handle(now, Input::LinkDown);
     s.handle(now, Input::Relay(FromRelay::Welcome(welcome_with_stray_seats(true))));
     assert_eq!(seats_shown(&s), vec![HOST, GUEST]);
+}
+
+/// A guest that knows its own entry (6) is shown, by a `State` of the host, an attempt in the
+/// stage `Released` with `participants` as given, and then the host is lost. Returns how many
+/// `RoundFinished` it was given.
+fn rounds_given_after_the_host_is_lost(participants: Vec<bmz_arena_proto::Participant>) -> usize {
+    use bmz_arena_proto::{AttemptView, FromRelay, MembershipId};
+
+    use crate::api::{ArenaEvent, Input, Output};
+
+    let mut guest = session_with_membership(GUEST, MembershipId(6));
+    let now = Instant::now();
+    let mut room = session(HOST).snapshot().room;
+    room.host_seq = 50;
+    room.phase = Phase::Starting;
+    room.attempt = Some(AttemptView {
+        attempt_id: AttemptId(1),
+        chart: chart(),
+        rules_revision: 1,
+        stage: Some(StartStage::Released),
+        players: vec![HOST, GUEST],
+        outcome: None,
+        participants,
+    });
+    let state = PeerMessage::State(room);
+    let mut out = guest.handle(
+        now,
+        Input::Relay(FromRelay::Msg { from: HOST, conn: Conn(u64::from(HOST)), body: state }),
+    );
+    assert!(guest.snapshot().room.attempt.is_some(), "precondition: the State was adopted");
+    out.extend(guest.handle(
+        now,
+        Input::Relay(FromRelay::Closed { reason: bmz_arena_proto::CloseReason::HostLost }),
+    ));
+    out.iter().filter(|o| matches!(o, Output::Event(ArenaEvent::RoundFinished { .. }))).count()
+}
+
+/// Review 5 (follow-up): the host recorded 0 as this device's entry (the relay had not told it),
+/// so the exact match cannot say; the seat number does, and the attempt is kept and given when
+/// the room closes. An entry that is known and another one is not this device.
+#[test]
+fn a_participant_entry_of_0_for_my_seat_falls_back_to_the_seat_number() {
+    use bmz_arena_proto::{MembershipId, Participant};
+    let who = |seat, m| Participant { seat, membership_id: MembershipId(m) };
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 0), who(GUEST, 0)]), 1);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 6)]), 1);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 9)]), 0);
+}
+
+/// Review 5 (follow-up): the picker whose acceptance waits for the host's answer cannot queue a
+/// `Ready(false)` (it is `NotAllowed`, as without a waiting request); another seat still can.
+#[test]
+fn a_picker_cannot_queue_an_unready_behind_its_waiting_ready() {
+    use super::mirror::{PKind, Pending};
+    use crate::api::Action;
+
+    let ready_false = Action::Ready { attempt_id: AttemptId(1), ready: false, options: None };
+    for (picker, expected) in [(GUEST, Err(ErrorCode::NotAllowed)), (HOST, Ok(()))] {
+        let mut guest = session(GUEST);
+        guest.mirror.room.picker = picker;
+        let now = Instant::now();
+        guest.mirror.pending = Some(Pending {
+            bmz_req: 1,
+            req: 1,
+            kind: PKind::Ready { attempt: AttemptId(1) },
+            message: PeerMessage::Beat { host_seq: 0 },
+            deadline: Some(now),
+            then: None,
+        });
+        let room = guest.mirror.room.clone();
+        let got = guest.precheck(&room, true, false, &ready_false).map(|_| ());
+        assert_eq!(got, expected, "picker {picker}");
+    }
+}
+
+/// Review 5, point M: a relay that sends no `Welcome.membership_id` leaves it 0 (unknown), and
+/// the session works as before. A `Resume` that brings one fills in the missing value once, and
+/// does not change it afterwards.
+#[test]
+fn the_own_membership_of_a_relay_that_sends_none_is_zero() {
+    use bmz_arena_proto::{FromRelay, MembershipId};
+
+    use crate::api::Input;
+
+    let mut s = session(HOST);
+    assert_eq!(s.snapshot().my_membership_id, MembershipId(0));
+    assert_eq!(s.membership_id(), MembershipId(0));
+    let now = Instant::now();
+    s.handle(now, Input::LinkDown);
+    s.handle(now, Input::Relay(FromRelay::Welcome(welcome_with_stray_seats(true))));
+    assert_eq!(s.snapshot().my_membership_id, MembershipId(0), "a resume without one");
+    let mut known = welcome_with_stray_seats(true);
+    known.membership_id = MembershipId(6);
+    s.handle(now, Input::LinkDown);
+    s.handle(now, Input::Relay(FromRelay::Welcome(known)));
+    assert_eq!(s.snapshot().my_membership_id, MembershipId(6), "taken once when it was unknown");
+    let mut other = welcome_with_stray_seats(true);
+    other.membership_id = MembershipId(8);
+    s.handle(now, Input::LinkDown);
+    s.handle(now, Input::Relay(FromRelay::Welcome(other)));
+    assert_eq!(s.snapshot().my_membership_id, MembershipId(6), "a resume does not change it");
 }
 
 // -------------------------------------------------------------------------------------------
@@ -915,6 +1025,7 @@ fn ticks_while_the_host_is_cut_are_not_kept() {
         host: HOST,
         capacity: 2,
         resumed: true,
+        membership_id: Default::default(),
         seats: vec![bmz_arena_proto::SeatInfo {
             seat: GUEST,
             name: "p2".into(),

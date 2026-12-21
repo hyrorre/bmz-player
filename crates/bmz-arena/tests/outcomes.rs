@@ -751,3 +751,201 @@ fn f5_no_lamp_for_a_host_whose_play_lapsed_during_its_cut() {
     assert!(host_result.forfeited && host_result.clear.is_none(), "{host_result:?}");
     assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 5, point 4: a host that forfeited does not show a lamp after a second cut
+// ---------------------------------------------------------------------------------------------
+
+/// Both seats play a 60 s chart of 200 notes; the host's gauge runs out at note 20 (6 s, clear 5)
+/// and the guest plays to the end. The host's link drops at 2 s, so note 20 comes during the cut.
+fn lapsing_host() -> Net {
+    let mut net = Net::duel();
+    for seat in [HOST, GUEST] {
+        net.sim(seat).song = Duration::from_secs(60);
+        net.sim(seat).total_notes = 200;
+    }
+    net.sim(HOST).play = Play::GaugeOut { notes: 20, ex: 120 };
+    net.sim(HOST).clear = 5;
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.start_round();
+    net.advance_secs(2);
+    net.disconnect(HOST);
+    net
+}
+
+/// The host is back after `away` and is cut again 30 ms later, before the `State` it sent
+/// reached the guest (held in flight for 100 ms, which the cut discards); it comes back 1 s
+/// later and the round is played out.
+fn back_and_cut_again(net: &mut Net, away: Duration) {
+    net.advance(away);
+    net.delay(HOST, GUEST, "state", Duration::from_millis(100));
+    net.resume(HOST);
+    net.advance_ms(30);
+    net.disconnect(HOST);
+    net.clear_delays();
+    net.advance_secs(1);
+    net.resume(HOST);
+}
+
+fn host_forfeited_once(net: &Net) {
+    let forfeit = Outcome::Decided { winner: Some(GUEST), forfeits: vec![HOST] };
+    assert_eq!(net.round_outcomes(HOST), vec![forfeit.clone()]);
+    assert_eq!(net.round_outcomes(GUEST), vec![forfeit]);
+    let results = net.snapshot(HOST).room.last_settled.expect("settled").results;
+    let host = &results.iter().find(|(s, _)| *s == HOST).expect("host result").1;
+    assert!(host.forfeited && host.clear.is_none(), "{host:?}");
+}
+
+/// Review 5, point 4 (the review's conditions): the host is away 16 s (a forfeit), is back and is
+/// cut again 30 ms later before its `State` reached the guest, and is back 1 s after that. The
+/// second return sent its result again, which the guest showed as a lamp (clear 5). The room has
+/// the host as forfeited: no lamp.
+#[test]
+fn g4_no_lamp_for_a_host_that_forfeited_in_an_earlier_cut() {
+    let mut net = lapsing_host();
+    back_and_cut_again(&mut net, Duration::from_secs(16));
+    net.advance_secs(120);
+    assert_eq!(net.phase(), Phase::Finished);
+    host_forfeited_once(&net);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
+}
+
+/// Review 5, point 4: the same at exactly `play_resume` (15 000 ms), which is a forfeit.
+#[test]
+fn g4_the_same_at_exactly_15000_ms() {
+    let mut net = lapsing_host();
+    back_and_cut_again(&mut net, Duration::from_millis(15_000));
+    net.advance_secs(120);
+    assert_eq!(net.phase(), Phase::Finished);
+    host_forfeited_once(&net);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
+}
+
+/// Review 5, point 4 (comparison): at 14 999 ms the host did not forfeit: its result stands, and
+/// the guest is shown its lamp (clear 5) once.
+#[test]
+fn g4_at_14999_ms_the_valid_lamp_is_shown_once() {
+    let mut net = lapsing_host();
+    back_and_cut_again(&mut net, Duration::from_millis(14_999));
+    net.advance_secs(120);
+    assert_eq!(net.phase(), Phase::Finished);
+    let results = net.snapshot(HOST).room.last_settled.expect("settled");
+    assert!(matches!(&results.outcome, Outcome::Decided { forfeits, .. } if forfeits.is_empty()));
+    let host = &results.results.iter().find(|(s, _)| *s == HOST).expect("host result").1;
+    assert_eq!(host.clear, Some(5));
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:5", "end"]);
+}
+
+/// Review 5, point 4 (comparison): the `State` of the first return reached the guest before the
+/// second cut (the guest already shows the host as forfeited): no lamp, also before the change.
+#[test]
+fn g4_no_lamp_when_the_state_arrived_before_the_second_cut() {
+    let mut net = lapsing_host();
+    net.advance_secs(16);
+    net.resume(HOST);
+    net.advance_ms(300);
+    let host = net.snapshot(GUEST).room.seats.into_iter().find(|s| s.seat == HOST).expect("seat");
+    assert!(host.result.is_some_and(|r| r.forfeited), "precondition: the guest knows");
+    net.disconnect(HOST);
+    net.advance_secs(1);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_eq!(net.phase(), Phase::Finished);
+    host_forfeited_once(&net);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
+}
+
+/// Review 5, point 4: a third return does not send the result either, and the host never sent
+/// it at all.
+#[test]
+fn g4_a_third_return_does_not_send_it_either() {
+    let mut net = lapsing_host();
+    back_and_cut_again(&mut net, Duration::from_secs(16));
+    for _ in 0..2 {
+        net.delay(HOST, GUEST, "state", Duration::from_millis(100));
+        net.advance_ms(30);
+        net.disconnect(HOST);
+        net.clear_delays();
+        net.advance_secs(1);
+        net.resume(HOST);
+    }
+    net.advance_secs(120);
+    assert_eq!(net.phase(), Phase::Finished);
+    host_forfeited_once(&net);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
+    assert_eq!(net.sent(HOST, "result").len(), 0, "the host never sent its result");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 5, point 5: a device that could not start its own play ends its display without a lamp
+// ---------------------------------------------------------------------------------------------
+
+/// The host plays 5 s (clear 5), so its result is in before the start deadline (10 s). The guest
+/// is released but never answers `PlayStarted`, so the attempt becomes void.
+fn guest_that_never_starts() -> Net {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).clear = 5;
+    net.sim(HOST).song = Duration::from_secs(5);
+    net.sim(GUEST).on_release = OnRelease::Silent;
+    net.start_round();
+    for _ in 0..600 {
+        if net.release_starts(GUEST) > 0 {
+            break;
+        }
+        net.advance_ms(50);
+    }
+    assert!(net.release_starts(GUEST) > 0, "precondition: the guest was released");
+    net
+}
+
+/// Review 5, point 5 (the review's conditions; this documents the exception to the guarantee of
+/// `OpponentResult`): the guest is cut 1 s after its release and back 11 s later, its own start
+/// deadline having passed in between. Its display of the host ends there (`begin`, `end`) with
+/// no lamp, since it let the attempt go before the room had a result. The lamp is in the
+/// `RoundFinished` it is given.
+#[test]
+fn g5_a_device_that_could_not_start_ends_the_display_without_the_lamp() {
+    let mut net = guest_that_never_starts();
+    net.advance_secs(1);
+    net.disconnect(GUEST);
+    net.advance_secs(11);
+    net.resume(GUEST);
+    net.advance_secs(30);
+    for seat in [HOST, GUEST] {
+        let rounds: Vec<_> = net
+            .events(seat)
+            .iter()
+            .filter_map(|e| match e {
+                ArenaEvent::RoundFinished { outcome, results, .. } => {
+                    Some((outcome.clone(), results.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rounds.len(), 1, "seat {seat}: {rounds:?}");
+        assert!(
+            matches!(&rounds[0].0, Outcome::Void { reason }
+                if reason.seat == Some(GUEST) && reason.stage == Some(StartStage::Released)),
+            "seat {seat}: {:?}",
+            rounds[0].0
+        );
+    }
+    let guest = net.events(GUEST).iter().find_map(|e| match e {
+        ArenaEvent::RoundFinished { results, .. } => Some(results.clone()),
+        _ => None,
+    });
+    let host = guest.expect("round").into_iter().find(|(s, _)| *s == HOST).expect("host").1;
+    assert_eq!(host.clear, Some(5), "the lamp is in the results");
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
+}
+
+/// Review 5, point 5 (comparison): the same guest that stays connected is shown the lamp, before
+/// the end.
+#[test]
+fn g5_the_lamp_is_shown_when_the_device_stays_connected() {
+    let mut net = guest_that_never_starts();
+    net.advance_secs(40);
+    assert_eq!(net.round_outcomes(GUEST).len(), 1);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:5", "end"]);
+}

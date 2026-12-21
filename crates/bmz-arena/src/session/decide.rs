@@ -284,6 +284,7 @@ mod tests {
             chart: ChartInfo::default(),
             rules_revision: 1,
             players: vec![1, 2],
+            participants: Vec::new(),
             planned: BTreeMap::new(),
             seed: 1,
             bms_random_seed: 1,

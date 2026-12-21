@@ -57,6 +57,7 @@ pub fn config(seat: Seat, host: Seat, timeouts: Timeouts) -> SessionConfig {
             host,
             capacity: 2,
             resumed: false,
+            membership_id: MembershipId(u64::from(seat)),
             seats: others,
         },
     }
@@ -338,6 +339,7 @@ impl Net {
             host: self.host,
             capacity: self.capacity,
             resumed,
+            membership_id: me.membership,
             seats: self
                 .seats
                 .iter()
@@ -358,6 +360,11 @@ impl Net {
 
     fn index(&self, seat: Seat) -> usize {
         self.nodes.iter().position(|n| n.seat == seat).expect("seat")
+    }
+
+    /// The entry the relay model issued to the device now in `seat`.
+    pub fn membership(&self, seat: Seat) -> MembershipId {
+        self.seats[&seat].membership
     }
 
     pub fn node(&self, seat: Seat) -> &Node {
@@ -1090,6 +1097,17 @@ impl Net {
         self.propose(picker, true).expect("propose again");
         let second = self.attempt_id().expect("a new attempt");
         assert!(second > first, "{second:?} is not newer than {first:?}");
+    }
+
+    /// The `participants` of every `RoundFinished` the seat was given, in order.
+    pub fn round_participants(&self, seat: Seat) -> Vec<Vec<bmz_arena_proto::Participant>> {
+        self.events(seat)
+            .iter()
+            .filter_map(|e| match e {
+                ArenaEvent::RoundFinished { participants, .. } => Some(participants.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The `RoundFinished` outcomes the seat was given, in order.

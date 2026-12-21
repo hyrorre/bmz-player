@@ -1,7 +1,8 @@
 //! Room rules: what the host restricts, and the check of a player's options against it.
 
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeStruct as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A restriction of one option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,24 +26,54 @@ impl Restriction {
     }
 }
 
-/// The CONSTANT rule. A room can only leave it free or fix it to OFF, so `fixed` is always
-/// `false`; `{"fixed": true}` does not deserialize.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
-pub struct ConstantRule {
-    pub fixed: bool,
+/// The CONSTANT rule. A room can only leave it free (`None`) or fix it to OFF
+/// (`Some(ConstantRule::Off)`): ON cannot be fixed, and no value of this type means ON.
+///
+/// On the wire it is `{"fixed": false}`; `{"fixed": true}` and the array form `[false]` do not
+/// deserialize.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConstantRule {
+    #[default]
+    Off,
+}
+
+impl Serialize for ConstantRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut state = serializer.serialize_struct("ConstantRule", 1)?;
+        state.serialize_field("fixed", &false)?;
+        state.end()
+    }
 }
 
 impl<'de> Deserialize<'de> for ConstantRule {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Raw {
-            fixed: bool,
+        struct RawVisitor;
+        impl<'de> serde::de::Visitor<'de> for RawVisitor {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map {\"fixed\": false}")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                let mut fixed = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "fixed" {
+                        if fixed.is_some() {
+                            return Err(A::Error::duplicate_field("fixed"));
+                        }
+                        fixed = Some(map.next_value::<bool>()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                fixed.ok_or_else(|| A::Error::missing_field("fixed"))
+            }
         }
-        let raw = Raw::deserialize(deserializer)?;
-        if raw.fixed {
+        // Only the map form: a sequence such as `[false]` is refused.
+        let fixed = deserializer.deserialize_map(RawVisitor)?;
+        if fixed {
             return Err(D::Error::custom("constant cannot be fixed to ON"));
         }
-        Ok(Self { fixed: false })
+        Ok(Self::Off)
     }
 }
 

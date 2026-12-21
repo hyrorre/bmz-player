@@ -1,7 +1,7 @@
 //! The room state the host decides and distributes.
 
 use crate::chart::ChartInfo;
-use crate::ids::{AttemptId, PlayId, Seat, SessionId};
+use crate::ids::{AttemptId, MembershipId, PlayId, Seat, SessionId};
 use crate::rules::RoomRules;
 use serde::{Deserialize, Serialize};
 
@@ -191,6 +191,16 @@ pub struct SeatView {
     pub result: Option<SeatResult>,
 }
 
+/// The entry that held a seat when an attempt began: who a seat number meant for that attempt.
+/// Another device that takes the seat later has another `membership_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Participant {
+    pub seat: Seat,
+    /// 0 means the relay did not issue one (unknown).
+    #[serde(default)]
+    pub membership_id: MembershipId,
+}
+
 /// The current attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptView {
@@ -198,8 +208,15 @@ pub struct AttemptView {
     pub chart: ChartInfo,
     pub rules_revision: u32,
     pub stage: Option<StartStage>,
+    /// The seats that play now. After the attempt finished this is the player still in the room:
+    /// a seat that left or was taken over is no longer in it (see `participants`).
     pub players: Vec<Seat>,
     pub outcome: Option<Outcome>,
+    /// The players of the attempt and their entries, as they were when the start procedure
+    /// began. Empty while the attempt is proposed or confirmed. It does not change during the
+    /// attempt, whatever happens to the seats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<Participant>,
 }
 
 /// Rounds won by a seat.
@@ -219,6 +236,9 @@ pub struct RoundRecord {
     pub chart: ChartInfo,
     pub outcome: Outcome,
     pub results: Vec<(Seat, SeatResult)>,
+    /// Who played the round: the seats and entries when its start procedure began.
+    #[serde(default)]
+    pub participants: Vec<Participant>,
 }
 
 /// How the latest attempt that settled ended, decided or void. A void attempt is not in the
@@ -229,6 +249,9 @@ pub struct SettledRecord {
     pub attempt_id: AttemptId,
     pub outcome: Outcome,
     pub results: Vec<(Seat, SeatResult)>,
+    /// Who played the attempt: the seats and entries when its start procedure began.
+    #[serde(default)]
+    pub participants: Vec<Participant>,
 }
 
 /// The state of the room, decided by the host and sent to everyone.

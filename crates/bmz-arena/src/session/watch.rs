@@ -191,6 +191,11 @@ impl Watch {
     /// seat's lamp (the result was lost to the link, or to this device's own cut) gets the one the
     /// room has for that play first, so each `OpponentBegin` with a valid lamp has exactly one
     /// `OpponentResult` before its `OpponentEnd`. A seat that forfeited has no lamp.
+    ///
+    /// The exception is a device that could not start its own play: it lets the attempt go at
+    /// that point (it was cut before `ReleaseStart`, or did not answer `PlayStarted` in time),
+    /// and when the room had no lamp by then its display ends without one. The lamp is in the
+    /// `RoundFinished.results[].clear` that comes later (Review 5, point 5).
     pub fn end(&mut self, lamps: &[(Seat, SeatResult)], out: &mut Vec<ArenaEvent>) {
         for (seat, shown) in std::mem::take(&mut self.seats) {
             if !shown.result_shown

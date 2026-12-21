@@ -11,6 +11,7 @@ fn welcome() -> Welcome {
         host: 1,
         capacity: 2,
         resumed: true,
+        membership_id: MembershipId(4),
         seats: vec![SeatInfo {
             seat: 1,
             name: "host".into(),
@@ -161,4 +162,30 @@ fn an_outages_field_of_an_older_relay_is_ignored() {
     .expect("welcome");
     let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
     assert_eq!(welcome.seats[0].lapsed_conn, None);
+}
+
+/// Review 5, point M: the `Welcome` carries the device's own entry, and it is written.
+#[test]
+fn a_welcome_carries_the_devices_own_membership() {
+    let welcome: FromRelay = serde_json::from_str(
+        r#"{"type":"welcome","seat":2,"conn":9,"membership_id":7,"token":"t","host":1,
+            "capacity":2,"resumed":false,"seats":[]}"#,
+    )
+    .expect("welcome");
+    let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
+    assert_eq!(welcome.membership_id, MembershipId(7));
+    let value = serde_json::to_value(FromRelay::Welcome(welcome)).expect("value");
+    assert_eq!(value["membership_id"], json!(7));
+}
+
+/// Review 5, point M: a relay that does not send the device's own entry is read as 0.
+#[test]
+fn a_welcome_without_the_own_membership_reads_as_zero() {
+    let welcome: FromRelay = serde_json::from_str(
+        r#"{"type":"welcome","seat":2,"conn":9,"token":"t","host":1,"capacity":2,
+            "resumed":false,"seats":[]}"#,
+    )
+    .expect("welcome");
+    let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
+    assert_eq!(welcome.membership_id, MembershipId(0));
 }

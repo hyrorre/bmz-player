@@ -3,7 +3,7 @@
 mod common;
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, Input};
-use bmz_arena_proto::{ErrorCode, PeerMessage, Phase, RoomSettings, RuleOptions};
+use bmz_arena_proto::{AttemptId, ErrorCode, PeerMessage, Phase, RoomSettings, RuleOptions};
 use common::*;
 
 fn guest_picks(net: &mut Net) {
@@ -561,4 +561,226 @@ fn a_lost_answer_is_given_again_with_the_sync() {
     net.advance_secs(6);
     assert_eq!(net.result(GUEST, ready), Some(Ok(())));
     assert_eq!(net.sent(GUEST, "ready").len(), 1, "the request itself was not sent again");
+}
+
+/// Sends `action` under a fixed `request_id` with the room's current revision.
+fn act_as(net: &mut Net, seat: u8, request_id: u64, action: Action) {
+    let expected_revision = net.node(seat).session.revision();
+    net.input(seat, Input::Command(ArenaCommand::Action { request_id, expected_revision, action }));
+    net.settle();
+}
+
+/// Every answer `seat` was given to `request_id`, in order.
+fn answers_of(net: &Net, seat: u8, request_id: u64) -> Vec<Result<(), ErrorCode>> {
+    net.node(seat)
+        .sim
+        .history
+        .iter()
+        .filter_map(|e| match e {
+            ArenaEvent::ActionResult { request_id: id, ok, error, .. } if *id == request_id => {
+                Some(if *ok { Ok(()) } else { Err(error.unwrap_or(ErrorCode::Failed)) })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review 5, point 7: the host sends request 4 (rounds 4), 7 (rounds 7) and 4 (rounds 4) again
+/// under the same `request_id`. The refused duplicate does not replace the first answer: the
+/// answers are success, `DuplicateRequest`, success, and the rounds stay 4.
+#[test]
+fn g7_a_refused_duplicate_does_not_replace_the_first_answer() {
+    let mut net = Net::duel();
+    act_as(&mut net, HOST, 77, settings(4));
+    act_as(&mut net, HOST, 77, settings(7));
+    act_as(&mut net, HOST, 77, settings(4));
+    assert_eq!(answers_of(&net, HOST, 77), vec![Ok(()), Err(ErrorCode::DuplicateRequest), Ok(())]);
+    assert_eq!(net.snapshot(HOST).room.settings.rounds, 4);
+}
+
+/// Review 5, point 7 (comparison): the same request twice is answered twice the same.
+#[test]
+fn g7_the_same_request_twice_is_answered_twice_the_same() {
+    let mut net = Net::duel();
+    act_as(&mut net, HOST, 78, settings(4));
+    act_as(&mut net, HOST, 78, settings(4));
+    assert_eq!(answers_of(&net, HOST, 78), vec![Ok(()), Ok(())]);
+    assert_eq!(net.snapshot(HOST).room.settings.rounds, 4);
+}
+
+/// Review 5, point 7: a duplicate of a request that is still waiting for the host's answer is
+/// refused at once without answering the waiting request, and the proposal is not cancelled.
+#[test]
+fn g7_a_duplicate_of_a_waiting_request_does_not_answer_it() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    let propose = Action::Propose { chart: chart(), options, ready: true };
+    act_as(&mut net, GUEST, 9, propose.clone());
+    assert!(answers_of(&net, GUEST, 9).is_empty(), "waiting for the host");
+    act_as(&mut net, GUEST, 9, Action::Cancel { attempt_id: None });
+    assert_eq!(answers_of(&net, GUEST, 9), vec![Err(ErrorCode::DuplicateRequest)]);
+    net.release_held();
+    net.advance_secs(1);
+    assert!(net.sent(GUEST, "cancel").is_empty(), "the proposal is not cancelled");
+    assert_eq!(net.result(GUEST, 9), Some(Ok(())));
+    let before = answers_of(&net, GUEST, 9).len();
+    act_as(&mut net, GUEST, 9, propose);
+    assert_eq!(net.result(GUEST, 9), Some(Ok(())));
+    assert_eq!(answers_of(&net, GUEST, 9).len(), before + 1);
+}
+
+/// The host proposes attempt 1 and cancels it, then proposes attempt 2 (ready): the room waits
+/// in `Confirm` for the guest. Returns (attempt 1, attempt 2).
+fn two_attempts(net: &mut Net) -> (AttemptId, AttemptId) {
+    net.propose(HOST, false).expect("propose attempt 1");
+    let first = net.attempt_id().expect("attempt 1");
+    net.back(HOST).expect("cancel attempt 1");
+    net.propose(HOST, true).expect("propose attempt 2");
+    let second = net.attempt_id().expect("attempt 2");
+    assert_ne!(first, second);
+    assert_eq!(net.phase(), Phase::Confirm);
+    (first, second)
+}
+
+fn aborted_starts(net: &Net, seat: u8) -> usize {
+    net.count_events(seat, |e| matches!(e, ArenaEvent::AbortStart { .. }))
+}
+
+/// Review 5, point 2: the guest accepts attempt 2 and, while the answer is on its way, presses
+/// "back" naming attempt 1. The older attempt is refused as `WrongAttempt` at once, the
+/// acceptance of attempt 2 stays, and no `Ready(false)` is sent for attempt 2.
+#[test]
+fn g2_an_unready_of_an_older_attempt_does_not_cancel_the_pending_ready() {
+    let mut net = Net::duel();
+    let (first, second) = two_attempts(&mut net);
+    // The guest's report of the load is slow: the start stays in `Preparing` for a while.
+    net.delay(GUEST, HOST, "prepared", std::time::Duration::from_secs(5));
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    let accept = net.act_nowait(
+        GUEST,
+        Action::Ready { attempt_id: second, ready: true, options: Some(options) },
+    );
+    let back =
+        net.act_nowait(GUEST, Action::Ready { attempt_id: first, ready: false, options: None });
+    net.settle();
+    assert_eq!(net.result(GUEST, back), Some(Err(ErrorCode::WrongAttempt)));
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, accept), Some(Ok(())));
+    assert_eq!(net.sent(GUEST, "ready").len(), 1);
+    assert_eq!(aborted_starts(&net, HOST), 0);
+    assert_eq!(aborted_starts(&net, GUEST), 0);
+    assert_eq!(net.phase(), Phase::Starting);
+    assert_eq!(net.attempt_id(), Some(second));
+}
+
+/// Review 5, point 2 (comparison): the same, but naming the attempt that is pending. The
+/// "back" waits for the answer and is sent once, to attempt 2; it does cancel it.
+#[test]
+fn g2_an_unready_of_the_pending_attempt_is_queued_and_sent_once() {
+    let mut net = Net::duel();
+    let (_, second) = two_attempts(&mut net);
+    // The guest's report of the load is slow: the start stays in `Preparing` for a while.
+    net.delay(GUEST, HOST, "prepared", std::time::Duration::from_secs(5));
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    let accept = net.act_nowait(
+        GUEST,
+        Action::Ready { attempt_id: second, ready: true, options: Some(options) },
+    );
+    let back =
+        net.act_nowait(GUEST, Action::Ready { attempt_id: second, ready: false, options: None });
+    net.settle();
+    assert!(net.result(GUEST, back).is_none(), "kept back until the answer");
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, accept), Some(Ok(())));
+    assert_eq!(net.result(GUEST, back), Some(Ok(())));
+    let readies = net.sent(GUEST, "ready");
+    assert_eq!(readies.len(), 2);
+    assert!(matches!(
+        readies[1],
+        PeerMessage::Attempt { attempt_id, .. } if *attempt_id == second
+    ));
+    assert!(aborted_starts(&net, HOST) >= 1);
+    assert_eq!(net.phase(), Phase::Idle);
+}
+
+/// Review 5, point 2: a stale revision is refused as `StaleState` before anything else, and
+/// attempt 2 goes on.
+#[test]
+fn g2_a_stale_revision_is_refused_as_stale_state_first() {
+    let mut net = Net::duel();
+    let (first, second) = two_attempts(&mut net);
+    // The guest's report of the load is slow: the start stays in `Preparing` for a while.
+    net.delay(GUEST, HOST, "prepared", std::time::Duration::from_secs(5));
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    net.act_nowait(
+        GUEST,
+        Action::Ready { attempt_id: second, ready: true, options: Some(options) },
+    );
+    let stale = net.node(GUEST).session.revision().wrapping_sub(1);
+    let back = act_at(
+        &mut net,
+        GUEST,
+        stale,
+        Action::Ready { attempt_id: first, ready: false, options: None },
+    );
+    assert_eq!(net.result(GUEST, back), Some(Err(ErrorCode::StaleState)));
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(aborted_starts(&net, HOST), 0);
+    assert_eq!(net.phase(), Phase::Starting);
+    assert_eq!(net.attempt_id(), Some(second));
+}
+
+/// Review 5, point 2: once the answer arrived, naming attempt 1 is `WrongAttempt` (as before).
+#[test]
+fn g2_an_unready_of_an_older_attempt_after_the_answer_is_wrong_attempt() {
+    let mut net = Net::duel();
+    let (first, second) = two_attempts(&mut net);
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    let accept = net.act_nowait(
+        GUEST,
+        Action::Ready { attempt_id: second, ready: true, options: Some(options) },
+    );
+    net.settle();
+    net.release_held();
+    assert_eq!(net.result(GUEST, accept), Some(Ok(())));
+    let back = net.act(GUEST, Action::Ready { attempt_id: first, ready: false, options: None });
+    assert_eq!(back, Err(ErrorCode::WrongAttempt));
+    assert_eq!(net.attempt_id(), Some(second));
+    assert_eq!(aborted_starts(&net, HOST), 0);
+}
+
+/// Review 5, point 2: the guest is the picker and its proposal waits for an answer. A
+/// `Ready(false)` has no attempt to name yet and is refused as `WrongAttempt`; the `Cancel`
+/// of the proposal is queued and sent once after the acceptance.
+#[test]
+fn g2_an_unready_behind_a_pending_proposal_is_refused() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    let readies_before = net.sent(GUEST, "ready").len();
+    net.hold_between(HOST, GUEST, "action_result");
+    let options = net.sim(GUEST).options.clone();
+    net.act_nowait(GUEST, Action::Propose { chart: chart(), options, ready: false });
+    let back = net
+        .act_nowait(GUEST, Action::Ready { attempt_id: AttemptId(1), ready: false, options: None });
+    net.settle();
+    assert_eq!(net.result(GUEST, back), Some(Err(ErrorCode::WrongAttempt)));
+    assert_eq!(net.snapshot(GUEST).allowed.unready, Err(ErrorCode::WrongAttempt));
+    let cancel = net.act_nowait(GUEST, Action::Cancel { attempt_id: None });
+    net.settle();
+    assert!(net.result(GUEST, cancel).is_none(), "queued behind the proposal");
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, cancel), Some(Ok(())));
+    assert_eq!(net.sent(GUEST, "ready").len(), readies_before, "no ready was sent");
+    assert_eq!(net.sent(GUEST, "cancel").len(), 1);
+    assert_eq!(net.phase(), Phase::Idle);
 }

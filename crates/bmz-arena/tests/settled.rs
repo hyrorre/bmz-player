@@ -7,17 +7,19 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::{ArenaEvent, Recipient, Timeouts};
-use bmz_arena_proto::{AttemptId, Conn, Outcome, PeerMessage, Phase, Scene, Seat, SeatResult};
+use bmz_arena_proto::{
+    AttemptId, Conn, Outcome, Participant, PeerMessage, Phase, Scene, Seat, SeatResult,
+};
 use common::*;
 
-type Finished = (AttemptId, Outcome, Vec<(Seat, SeatResult)>);
+type Finished = (AttemptId, Outcome, Vec<(Seat, SeatResult)>, Vec<Participant>);
 
 fn finished(net: &Net, seat: Seat) -> Vec<Finished> {
     net.events(seat)
         .iter()
         .filter_map(|e| match e {
-            ArenaEvent::RoundFinished { attempt_id, outcome, results } => {
-                Some((*attempt_id, outcome.clone(), results.clone()))
+            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
+                Some((*attempt_id, outcome.clone(), results.clone(), participants.clone()))
             }
             _ => None,
         })

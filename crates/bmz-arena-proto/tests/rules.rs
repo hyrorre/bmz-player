@@ -26,7 +26,7 @@ fn rules_json_matches_the_design_example() {
     let text = r#"{"rules_revision":3,"options":{"constant":{"fixed":false}},"require_same_layout":false}"#;
     let rules: RoomRules = serde_json::from_str(text).expect("design example");
     assert_eq!(rules.rules_revision, 3);
-    assert_eq!(rules.options.constant, Some(ConstantRule { fixed: false }));
+    assert_eq!(rules.options.constant, Some(ConstantRule::Off));
     assert_eq!(rules.options.arrange, None);
     let again = serde_json::to_value(&rules).expect("value");
     assert_eq!(again, serde_json::from_str::<serde_json::Value>(text).expect("json"));
@@ -92,7 +92,7 @@ fn fixed_and_allowed_are_checked_per_item() {
         ),
         (
             RuleItem::Constant,
-            RuleOptions { constant: Some(ConstantRule { fixed: false }), ..Default::default() },
+            RuleOptions { constant: Some(ConstantRule::Off), ..Default::default() },
             PlayOptions { constant: true, ..good.clone() },
         ),
     ];
@@ -194,4 +194,34 @@ fn a_room_with_an_srandom_algorithm_requires_one_when_srandom_is_used() {
     assert!(rules.check(&with).is_ok());
     let other = PlayOptions { arrange: "random".into(), ..srandom };
     assert!(rules.check(&other).is_ok(), "without S-RANDOM no algorithm is needed");
+}
+
+/// Review 5, point 6: the CONSTANT rule writes the JSON it has always written.
+#[test]
+fn g6_the_constant_rule_writes_the_same_json_as_before() {
+    let options = RuleOptions { constant: Some(ConstantRule::Off), ..Default::default() };
+    assert_eq!(
+        serde_json::to_value(&options).expect("value"),
+        json!({"constant": {"fixed": false}})
+    );
+}
+
+/// Review 5, point 6: what is written is read back as the same value, and ON is still refused.
+#[test]
+fn g6_a_constant_rule_round_trips() {
+    let options = RuleOptions { constant: Some(ConstantRule::Off), ..Default::default() };
+    let text = serde_json::to_string(&options).expect("text");
+    assert_eq!(serde_json::from_str::<RuleOptions>(&text).expect("read back"), options);
+    assert!(serde_json::from_str::<RuleOptions>(r#"{"constant":{"fixed":true}}"#).is_err());
+}
+
+/// Review 5 (follow-up): only the map form is read; the array `[false]` is refused.
+#[test]
+fn g6_the_array_form_of_the_constant_rule_is_refused() {
+    assert!(serde_json::from_str::<ConstantRule>("[false]").is_err());
+    assert!(serde_json::from_str::<ConstantRule>("false").is_err());
+    assert_eq!(
+        serde_json::from_str::<ConstantRule>(r#"{"fixed":false}"#).unwrap(),
+        ConstantRule::Off
+    );
 }

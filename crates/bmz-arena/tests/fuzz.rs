@@ -39,7 +39,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, CloseReason, Input};
-use bmz_arena_proto::{AttemptId, ErrorCode, Outcome, Phase, Scene, Seat, SeatLink, SeatResult};
+use bmz_arena_proto::{
+    AttemptId, ErrorCode, Outcome, Participant, Phase, Scene, Seat, SeatLink, SeatResult,
+};
 use common::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +89,7 @@ enum Act {
     KillHost,
 }
 
-type Fin = (AttemptId, Outcome, Vec<(Seat, SeatResult)>);
+type Fin = (AttemptId, Outcome, Vec<(Seat, SeatResult)>, Vec<Participant>);
 
 struct Run {
     cond: Cond,
@@ -112,8 +114,8 @@ fn fins(events: &[ArenaEvent]) -> Vec<Fin> {
     events
         .iter()
         .filter_map(|e| match e {
-            ArenaEvent::RoundFinished { attempt_id, outcome, results } => {
-                Some((*attempt_id, outcome.clone(), results.clone()))
+            ArenaEvent::RoundFinished { attempt_id, outcome, results, participants } => {
+                Some((*attempt_id, outcome.clone(), results.clone(), participants.clone()))
             }
             _ => None,
         })
@@ -367,14 +369,14 @@ impl Run {
     fn newest_attempt(&self) -> u64 {
         let mut newest = 0;
         for seat in [HOST, GUEST] {
-            for (attempt_id, _, _) in fins(self.net.events(seat)) {
+            for (attempt_id, _, _, _) in fins(self.net.events(seat)) {
                 newest = newest.max(attempt_id.0);
             }
             if let Some(a) = self.net.snapshot(seat).room.attempt {
                 newest = newest.max(a.attempt_id.0);
             }
         }
-        for (_, _, (attempt_id, _, _)) in &self.archived {
+        for (_, _, (attempt_id, _, _, _)) in &self.archived {
             newest = newest.max(attempt_id.0);
         }
         newest
@@ -586,7 +588,7 @@ impl Run {
         let all = self.announcements();
         // 4. No device announces the same attempt twice (per session).
         let mut seen: BTreeSet<(Seat, usize, u64)> = BTreeSet::new();
-        for (seat, session, (attempt_id, _, _)) in &all {
+        for (seat, session, (attempt_id, _, _, _)) in &all {
             if !seen.insert((*seat, *session, attempt_id.0)) {
                 out.push(format!("seat{seat} announced attempt {} twice", attempt_id.0));
             }
@@ -614,11 +616,11 @@ impl Run {
             }
             if let Some((first_seat, first)) = contents.first() {
                 for (seat, fin) in &contents[1..] {
-                    if fin.1 != first.1 || fin.2 != first.2 {
+                    if fin.1 != first.1 || fin.2 != first.2 || fin.3 != first.3 {
                         out.push(format!(
                             "attempt {attempt}: seat{first_seat} {:?} / seat{seat} {:?}",
-                            (&first.1, &first.2),
-                            (&fin.1, &fin.2)
+                            (&first.1, &first.2, &first.3),
+                            (&fin.1, &fin.2, &fin.3)
                         ));
                     }
                 }
@@ -649,7 +651,7 @@ impl Run {
         for seat in self.present() {
             let latest = fins(self.net.events(seat)).into_iter().rfind(|f| f.0.0 > before);
             match latest {
-                Some((_, Outcome::Decided { .. }, _)) => {}
+                Some((_, Outcome::Decided { .. }, _, _)) => {}
                 other => out.push(format!(
                     "seat{seat}: the next round did not finish ({other:?}, phase {:?})",
                     self.net.snapshot(seat).room.phase
@@ -837,7 +839,7 @@ fn summary() {
                 closes += closed_reasons(run.net.events(seat)).len();
             }
             let mut seen = BTreeSet::new();
-            for (_, _, (id, outcome, _)) in run.announcements() {
+            for (_, _, (id, outcome, _, _)) in run.announcements() {
                 if seen.insert(id.0) {
                     attempts += 1;
                     match outcome {

@@ -83,7 +83,7 @@ fn fixed_rule_refuses_ready_with_the_item() {
 #[test]
 fn constant_off_room_refuses_constant_on() {
     let mut net = Net::duel();
-    net.act(HOST, rules(|o| o.constant = Some(ConstantRule { fixed: false }))).expect("rules");
+    net.act(HOST, rules(|o| o.constant = Some(ConstantRule::Off))).expect("rules");
     let mut on = net.sim(HOST).options.clone();
     on.constant = true;
     set_options(&mut net, HOST, on.clone());
@@ -343,4 +343,21 @@ fn the_same_when_the_room_goes_on_by_itself() {
     assert_b_alone(&net, revision);
     net.advance_secs(5);
     assert_b_alone(&net, revision);
+}
+
+/// Review 5, point 6: a room fixed to CONSTANT off sends a `State` every device reads back, and
+/// every device shows the same rule.
+#[test]
+fn g6_the_state_of_a_constant_off_room_is_read_back_by_every_device() {
+    let mut net = Net::duel();
+    net.act(HOST, rules(|o| o.constant = Some(ConstantRule::Off))).expect("rules");
+    let states = net.sent(HOST, "state");
+    assert!(!states.is_empty());
+    for state in states {
+        let text = serde_json::to_string(state).expect("text");
+        let back: PeerMessage = serde_json::from_str(&text).expect("read back");
+        assert_eq!(&back, state);
+    }
+    assert_eq!(net.snapshot(GUEST).room.rules.options.constant, Some(ConstantRule::Off));
+    assert_eq!(net.snapshot(HOST).room.rules.options.constant, Some(ConstantRule::Off));
 }

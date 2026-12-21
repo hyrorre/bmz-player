@@ -9,7 +9,7 @@ use bmz_arena_proto::{
 };
 
 use super::match_::{Ev, HostReturn, Req};
-use super::mirror::{PKind, Pending, Then};
+use super::mirror::{PKind, Pending, Then, ThenKind};
 use super::seats::{SeatEntry, SeatReq, SeatSet};
 use super::{REQUEST_LOG, ReqRecord, Session, plus};
 use crate::api::{Action, AllowedActions, PlayerStatus};
@@ -130,7 +130,22 @@ impl Session {
                         Err(ErrorCode::NotPicker)
                     }
                 }
-                Action::Ready { ready: false, .. } if queueable => Ok(Disposition::Queue),
+                // A `Ready(false)` names the attempt it takes back. What waits for an answer
+                // decides which attempt that can be: a proposal has no number yet, so no number
+                // matches; an acceptance only matches the attempt it accepted. An older attempt
+                // must not take back the acceptance of a newer one.
+                Action::Ready { attempt_id, ready: false, .. } => match pending.kind {
+                    PKind::Propose => Err(ErrorCode::WrongAttempt),
+                    PKind::Ready { attempt } if attempt != *attempt_id => {
+                        Err(ErrorCode::WrongAttempt)
+                    }
+                    // The picker cannot take its acceptance back (as without a waiting request).
+                    PKind::Ready { .. } if queueable && room.picker == self.my_seat => {
+                        Err(ErrorCode::NotAllowed)
+                    }
+                    PKind::Ready { .. } if queueable => Ok(Disposition::Queue),
+                    _ => Err(ErrorCode::Busy),
+                },
                 _ => Err(ErrorCode::Busy),
             };
         }
@@ -230,7 +245,8 @@ impl Session {
                     self.emit_result(request_id, ok, error);
                 }
             } else {
-                self.emit_result(request_id, false, Some(ErrorCode::DuplicateRequest));
+                // The original request keeps its own answer: this one is only refused.
+                self.answer_event(request_id, false, Some(ErrorCode::DuplicateRequest));
             }
             return;
         }
@@ -250,10 +266,13 @@ impl Session {
             Err(error) => self.emit_result(request_id, false, Some(error)),
             Ok(Disposition::Queue) => {
                 if let Some(pending) = self.mirror.pending.as_mut() {
-                    pending.then = Some(Then {
-                        bmz_req: request_id,
-                        unready: matches!(action, Action::Ready { .. }),
-                    });
+                    let kind = match &action {
+                        Action::Ready { attempt_id, .. } => {
+                            ThenKind::Unready { attempt: *attempt_id }
+                        }
+                        _ => ThenKind::Cancel,
+                    };
+                    pending.then = Some(Then { bmz_req: request_id, kind });
                 }
             }
             Ok(Disposition::Direct) => {
@@ -521,20 +540,28 @@ impl Session {
         // What every seat has to see of the host's own play is sent again, before the `Match`
         // steps: the step may settle the attempt (the host's play ended during the cut), and
         // the guest is told the end and the lamp before the round (Review 4, point 5).
-        // A play that lapsed during the cut (the host was away `play_resume` or longer, and no
-        // result of it was taken yet) is a forfeit the `Match` decides in the step below, which
-        // discards its result: the lamp is not forwarded, or a member would show one the room
-        // does not have.
-        let host_lapsed = lapsed
-            && self
-                .host
-                .as_ref()
-                .and_then(|h| h.m.facts())
-                .and_then(|facts| facts.seats.get(&self.my_seat))
-                .is_some_and(|f| f.end.is_none());
+        // The result is not sent again when the room does not take it: the host's play is a
+        // forfeit, and a member would show a lamp the room does not have. That is decided by what
+        // the room holds of the host's own play, not by the length of this cut alone:
+        // - the host's `end` is already a forfeit (it quit, left, or lapsed in an earlier cut):
+        //   never, however often the host is back (Review 5, point 4);
+        // - the play has no `end` yet and this cut lapsed (`play_resume` or longer): the `Match`
+        //   decides the forfeit in the step below, which discards the result;
+        // - the room took a result (`End::Result`): it may be sent again.
+        let withhold_result = self
+            .host
+            .as_ref()
+            .and_then(|h| h.m.facts())
+            .and_then(|facts| facts.seats.get(&self.my_seat))
+            .is_some_and(|f| match &f.end {
+                Some(end) => end.is_forfeit(),
+                None => lapsed,
+            });
         for (id, body, to_all) in reports {
             if to_all
-                && !(host_lapsed && Some(id) == current && matches!(body, AttemptBody::Result(_)))
+                && !(withhold_result
+                    && Some(id) == current
+                    && matches!(body, AttemptBody::Result(_)))
             {
                 self.relay(Recipient::All, PeerMessage::Attempt { attempt_id: id, body });
             }

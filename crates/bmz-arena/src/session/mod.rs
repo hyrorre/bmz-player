@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outcome,
-    PROTOCOL, PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score, Seat,
-    SessionId, StartStage, ToRelay, Welcome, cap,
+    PROTOCOL, Participant, PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score,
+    Seat, SessionId, StartStage, ToRelay, Welcome, cap,
 };
 
 use crate::api::{
@@ -159,9 +159,10 @@ pub struct Session {
     queue: VecDeque<Internal>,
     /// The host device's reports made while its link was down, for the `Match` when it is back.
     pub(crate) own_held: OwnHeld,
-    /// Attempts this device gave a `ReleaseStart` for that were not given as a finished round
-    /// yet. A room that closes ends them as void.
-    released: BTreeSet<AttemptId>,
+    /// Attempts this device took part in and knows to be released, that were not given as a
+    /// finished round yet, with the entries of their players when known (a `ReleaseStart` was
+    /// given for them, or a `State` showed them released). A room that closes ends them as void.
+    released: BTreeMap<AttemptId, Vec<Participant>>,
     boot_at: Option<Instant>,
 }
 
@@ -180,7 +181,7 @@ impl Session {
                 &config.my_name,
                 Presence::Up { conn: welcome.conn },
                 true,
-                MembershipId::default(),
+                welcome.membership_id,
             ),
         );
         for info in &welcome.seats {
@@ -263,7 +264,7 @@ impl Session {
             out: Vec::new(),
             queue: VecDeque::new(),
             own_held: OwnHeld::default(),
-            released: BTreeSet::new(),
+            released: BTreeMap::new(),
             boot_at: Some(now),
         }
     }
@@ -337,6 +338,11 @@ impl Session {
     /// Per-device revision of the snapshot.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// This device's entry (0 when the relay did not send it).
+    pub fn membership_id(&self) -> MembershipId {
+        self.seats.get(&self.my_seat).map(|e| e.membership).unwrap_or_default()
     }
 
     pub fn is_host(&self) -> bool {
@@ -518,7 +524,8 @@ impl Session {
             match item {
                 LOut::Event(event) => {
                     if let ArenaEvent::ReleaseStart { attempt_id, .. } = &event {
-                        self.note_released(*attempt_id);
+                        let participants = self.participants_known(*attempt_id);
+                        self.note_released(*attempt_id, participants);
                     }
                     self.event(event);
                 }
@@ -529,10 +536,57 @@ impl Session {
         }
     }
 
-    fn note_released(&mut self, id: AttemptId) {
-        self.released.insert(id);
+    /// Keeps `id` until its round is given. `participants` are what is known of the attempt's
+    /// players now; an attempt noted without them gets them when they become known.
+    pub(crate) fn note_released(&mut self, id: AttemptId, participants: Vec<Participant>) {
+        let known = self.released.entry(id).or_default();
+        if known.is_empty() {
+            *known = participants;
+        }
         while self.released.len() > SETTLED_KEPT {
             self.released.pop_first();
+        }
+    }
+
+    /// Whether this device is one of the players of `attempt`: its seat and entry are among the
+    /// `participants`. When either is unknown (0 for this device, 0 recorded for its seat, or the
+    /// host gave no participants) only the seat number can tell.
+    pub(crate) fn took_part(&self, attempt: &bmz_arena_proto::AttemptView) -> bool {
+        let mine = self.membership_id();
+        if !attempt.participants.is_empty() && mine != MembershipId::default() {
+            // An entry of 0 for this seat is the host not knowing it (the relay had not told
+            // it): the seat number then tells, as when this device's own entry is unknown.
+            attempt.participants.iter().any(|p| {
+                p.seat == self.my_seat
+                    && (p.membership_id == mine || p.membership_id == MembershipId::default())
+            })
+        } else {
+            attempt.players.contains(&self.my_seat)
+        }
+    }
+
+    /// The players and entries of attempt `id` as the room shows them now (empty when the room
+    /// shows another attempt or none, or the attempt has not begun its start procedure).
+    pub(crate) fn participants_known(&self, id: AttemptId) -> Vec<Participant> {
+        match &self.host {
+            Some(host) => match &host.m {
+                Match::Finished { attempt_id, participants, .. } if *attempt_id == id => {
+                    participants.clone()
+                }
+                m => m
+                    .attempt()
+                    .filter(|attempt| attempt.id == id)
+                    .map(|attempt| attempt.participants.clone())
+                    .unwrap_or_default(),
+            },
+            None => self
+                .mirror
+                .room
+                .attempt
+                .as_ref()
+                .filter(|attempt| attempt.attempt_id == id)
+                .map(|attempt| attempt.participants.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -797,10 +851,15 @@ impl Session {
                 &my_name,
                 Presence::Up { conn: welcome.conn },
                 true,
-                MembershipId::default(),
+                welcome.membership_id,
             )
         });
         mine.presence = Presence::Up { conn: welcome.conn };
+        // A `Resume` does not change the entry: the value is only taken when it was not known
+        // (the relay did not send it with the first `Welcome`).
+        if mine.membership == MembershipId::default() {
+            mine.membership = welcome.membership_id;
+        }
         for info in infos {
             let presence = match info.down_ms {
                 None => Presence::Up { conn: info.conn },
@@ -1162,7 +1221,7 @@ impl Session {
 
     fn on_settled(&mut self, id: AttemptId, record: RoundRecord) {
         let results = record.results.clone();
-        self.give_round(id, record.outcome, record.results);
+        self.give_round(id, record.outcome, record.results, record.participants);
         self.relay(Recipient::Seat(self.host_seat), PeerMessage::SettledAck { attempt_id: id });
         self.raise_floor_with(id, Some(&results));
     }
@@ -1173,13 +1232,14 @@ impl Session {
         id: AttemptId,
         outcome: Outcome,
         results: Vec<(Seat, bmz_arena_proto::SeatResult)>,
+        participants: Vec<Participant>,
     ) {
         if self.settled.contains(id) {
             return;
         }
         self.settled.insert(id);
         self.released.remove(&id);
-        self.event(ArenaEvent::RoundFinished { attempt_id: id, outcome, results });
+        self.event(ArenaEvent::RoundFinished { attempt_id: id, outcome, results, participants });
     }
 
     fn on_settled_ack(&mut self, from: Seat, id: AttemptId) {
@@ -1213,10 +1273,26 @@ impl Session {
     /// Answers the local player's request. The `revision` is a placeholder here: `finish`
     /// rewrites it to the revision of the room as the input leaves, so that it can be used as the
     /// `expected_revision` of the next action.
+    ///
+    /// The answer to one request is the first one: it is recorded once (`record_result`), and a
+    /// later answer to the same `request_id` (a refused duplicate) is only emitted
+    /// (`answer_event`), never recorded.
     pub(crate) fn emit_result(&mut self, request_id: u64, ok: bool, error: Option<ErrorCode>) {
-        if let Some(record) = self.req_log.iter_mut().find(|r| r.id == request_id) {
+        self.record_result(request_id, ok, error);
+        self.answer_event(request_id, ok, error);
+    }
+
+    /// Writes the answer into the request log. Does nothing when the request already has one.
+    fn record_result(&mut self, request_id: u64, ok: bool, error: Option<ErrorCode>) {
+        if let Some(record) = self.req_log.iter_mut().find(|r| r.id == request_id)
+            && record.result.is_none()
+        {
             record.result = Some((ok, error));
         }
+    }
+
+    /// Emits the answer without touching the request log.
+    pub(crate) fn answer_event(&mut self, request_id: u64, ok: bool, error: Option<ErrorCode>) {
         let revision = self.revision;
         self.event(ArenaEvent::ActionResult { request_id, revision, ok, error });
     }
@@ -1268,6 +1344,7 @@ impl Session {
             room_id: self.cfg.room_id.clone(),
             revision: self.revision,
             my_seat: self.my_seat,
+            my_membership_id: self.membership_id(),
             is_host: self.is_host(),
             room,
             locked,
@@ -1369,7 +1446,9 @@ impl Session {
             }
             for id in ids {
                 match self.shown_settlement(id) {
-                    Some((outcome, results)) => self.give_round(id, outcome, results),
+                    Some((outcome, results, participants)) => {
+                        self.give_round(id, outcome, results, participants);
+                    }
                     None => {
                         let outcome = Outcome::Void {
                             reason: AbortReason {
@@ -1378,7 +1457,11 @@ impl Session {
                                 stage: None,
                             },
                         };
-                        self.give_round(id, outcome, Vec::new());
+                        let mut participants = self.released.get(&id).cloned().unwrap_or_default();
+                        if participants.is_empty() {
+                            participants = self.participants_known(id);
+                        }
+                        self.give_round(id, outcome, Vec::new(), participants);
                     }
                 }
             }
@@ -1409,16 +1492,20 @@ impl Session {
     fn shown_settlement(
         &self,
         id: AttemptId,
-    ) -> Option<(Outcome, Vec<(Seat, bmz_arena_proto::SeatResult)>)> {
+    ) -> Option<(Outcome, Vec<(Seat, bmz_arena_proto::SeatResult)>, Vec<Participant>)> {
         if self.host.is_some() {
             return None;
         }
         let room = &self.mirror.room;
         if let Some(last) = room.last_settled.as_ref().filter(|last| last.attempt_id == id) {
-            return Some((last.outcome.clone(), last.results.clone()));
+            return Some((last.outcome.clone(), last.results.clone(), last.participants.clone()));
         }
         if let Some(record) = room.history.iter().find(|record| record.attempt_id == id) {
-            return Some((record.outcome.clone(), record.results.clone()));
+            return Some((
+                record.outcome.clone(),
+                record.results.clone(),
+                record.participants.clone(),
+            ));
         }
         let attempt = room.attempt.as_ref().filter(|attempt| attempt.attempt_id == id)?;
         let outcome = attempt.outcome.clone()?;
@@ -1428,34 +1515,23 @@ impl Session {
             .into_iter()
             .filter_map(|seat| seat.result.clone().map(|result| (seat.seat, result)))
             .collect();
-        Some((outcome, results))
+        Some((outcome, results, attempt.participants.clone()))
     }
 
     /// The attempts whose release was given and that were not given as a finished round, in
-    /// order: those this device released (`released`, whatever became of its `LocalPlay`), the
-    /// host's own `Match`, and for a member the attempt its last `State` shows as released, which
-    /// the host may have decided before this device's own `Release` came. `close` gives these as
+    /// order: those this device took part in and knows to be released (`released`: it gave a
+    /// `ReleaseStart`, or a `State` it adopted showed the release, whatever became of its
+    /// `LocalPlay` and of the room since) and the host's own `Match`. `close` gives these as
     /// void rounds, except those `shown_settlement` knows to be settled (a member's last `State`
     /// carries them): those are given with that outcome.
     fn unsettled_released(&self) -> Vec<AttemptId> {
-        let mut ids: BTreeSet<AttemptId> = self.released.clone();
-        match &self.host {
-            Some(host) => {
-                if host.m.released_or_later() {
-                    ids.extend(host.m.attempt_id());
-                }
-            }
-            None => {
-                let room = &self.mirror.room;
-                if let Some(attempt) = &room.attempt
-                    && attempt.outcome.is_none()
-                    && attempt.players.contains(&self.my_seat)
-                    && (attempt.stage == Some(StartStage::Released)
-                        || room.phase == bmz_arena_proto::Phase::Playing)
-                {
-                    ids.insert(attempt.attempt_id);
-                }
-            }
+        let mut ids: BTreeSet<AttemptId> = self.released.keys().copied().collect();
+        // A member has nothing more to add: the last `State` it adopted went through
+        // `adopt_state`, which keeps an attempt it shows as released in `released`.
+        if let Some(host) = &self.host
+            && host.m.released_or_later()
+        {
+            ids.extend(host.m.attempt_id());
         }
         ids.into_iter().filter(|id| !self.settled.contains(*id)).collect()
     }
@@ -1627,7 +1703,12 @@ impl Session {
                 PeerMessage::Settled { attempt_id: id, record: record.clone() },
             );
         }
-        self.give_round(id, record.outcome.clone(), record.results.clone());
+        self.give_round(
+            id,
+            record.outcome.clone(),
+            record.results.clone(),
+            record.participants.clone(),
+        );
         self.raise_floor_with(id, Some(&record.results));
     }
 

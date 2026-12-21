@@ -66,6 +66,14 @@ fn seat_result() -> SeatResult {
     }
 }
 
+/// The two seats of a duel with the entries the relay gave them.
+fn participants() -> Vec<Participant> {
+    vec![
+        Participant { seat: 1, membership_id: MembershipId(3) },
+        Participant { seat: 2, membership_id: MembershipId(4) },
+    ]
+}
+
 fn state() -> RoomState {
     RoomState {
         session_id: SessionId::from_u64(0xabc),
@@ -89,6 +97,7 @@ fn state() -> RoomState {
                     stage: Some(StartStage::Released),
                 },
             }),
+            participants: participants(),
         }),
         seats: vec![SeatView {
             seat: 1,
@@ -111,6 +120,7 @@ fn state() -> RoomState {
             chart: chart(),
             outcome: Outcome::Decided { winner: Some(1), forfeits: vec![2] },
             results: vec![(1, seat_result())],
+            participants: participants(),
         }],
         last_settled: Some(SettledRecord {
             attempt_id: AttemptId(3),
@@ -118,6 +128,7 @@ fn state() -> RoomState {
                 reason: AbortReason { code: ErrorCode::Interrupted, seat: None, stage: None },
             },
             results: vec![(1, seat_result())],
+            participants: participants(),
         }),
         notice: None,
     }
@@ -133,6 +144,7 @@ fn all_messages() -> Vec<PeerMessage> {
         chart: chart(),
         outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
         results: vec![(1, seat_result())],
+        participants: participants(),
     };
     let at = |body| PeerMessage::Attempt { attempt_id: a, body };
     vec![
@@ -412,4 +424,41 @@ fn last_settled_has_its_documented_shape_and_is_not_written_when_empty() {
     let mut empty = state();
     empty.last_settled = None;
     assert!(serde_json::to_value(empty).unwrap().get("last_settled").is_none());
+}
+
+/// Review 5, point M: the attempt, the record of a round and `last_settled` all carry
+/// `participants`, as `{"seat":1,"membership_id":3}` entries, and read back the same.
+#[test]
+fn participants_round_trip_in_the_attempt_the_record_and_last_settled() {
+    let shown = state();
+    let json = serde_json::to_value(&shown).unwrap();
+    let expected = json!([{"seat":1,"membership_id":3},{"seat":2,"membership_id":4}]);
+    assert_eq!(json["attempt"]["participants"], expected);
+    assert_eq!(json["history"][0]["participants"], expected);
+    assert_eq!(json["last_settled"]["participants"], expected);
+    let back: RoomState = serde_json::from_value(json).unwrap();
+    assert_eq!(back, shown);
+    assert_eq!(back.attempt.unwrap().participants, participants());
+}
+
+/// Review 5, point M: a state of a host that does not know `participants` still reads (empty),
+/// and an empty `AttemptView.participants` is not written.
+#[test]
+fn records_without_participants_read_as_empty() {
+    let mut json = serde_json::to_value(state()).unwrap();
+    json["attempt"].as_object_mut().unwrap().remove("participants").expect("written");
+    json["history"][0].as_object_mut().unwrap().remove("participants").expect("written");
+    json["last_settled"].as_object_mut().unwrap().remove("participants").expect("written");
+    let read: RoomState = serde_json::from_value(json).unwrap();
+    assert!(read.attempt.as_ref().unwrap().participants.is_empty());
+    assert!(read.history[0].participants.is_empty());
+    assert!(read.last_settled.as_ref().unwrap().participants.is_empty());
+
+    let mut shown = state();
+    shown.attempt.as_mut().unwrap().participants.clear();
+    let json = serde_json::to_value(&shown).unwrap();
+    assert!(json["attempt"].get("participants").is_none(), "an empty list is not written");
+    // The same for an entry that has no `membership_id`: it is read as 0.
+    let entry: Participant = serde_json::from_str(r#"{"seat":2}"#).unwrap();
+    assert_eq!(entry, Participant { seat: 2, membership_id: MembershipId(0) });
 }

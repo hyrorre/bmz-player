@@ -8,7 +8,9 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::{Action, ArenaEvent};
-use bmz_arena_proto::{AttemptBody, ErrorCode, Outcome, PeerMessage, Phase, Scene, SeatLink};
+use bmz_arena_proto::{
+    AttemptBody, ErrorCode, Outcome, Participant, PeerMessage, Phase, Scene, SeatLink,
+};
 use common::*;
 
 fn link(net: &Net, seat: u8) -> SeatLink {
@@ -731,4 +733,199 @@ fn f1_a_new_member_is_not_given_a_round_it_did_not_see_when_the_host_leaves() {
     net.advance_secs(1);
     assert!(closed(&net, GUEST), "precondition: the guest closed");
     assert_eq!(rounds(&net, GUEST), vec![], "a round it never played");
+}
+
+/// Review 5, point M: the same case as above (the guest saw the host's win in the `State` only,
+/// the host is lost): the round the guest is given when the room closes names the same
+/// participants as the host's own.
+#[test]
+fn gm_a_round_given_at_closing_names_the_same_participants() {
+    let mut net = host_wins_net();
+    let played: Vec<Participant> = [HOST, GUEST]
+        .into_iter()
+        .map(|seat| Participant { seat, membership_id: net.membership(seat) })
+        .collect();
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
+    assert!(closed(&net, HOST), "precondition: the host closed");
+    assert_eq!(net.round_participants(HOST), vec![played.clone()]);
+    assert_eq!(net.round_participants(GUEST), vec![played]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 5, point 3: a round the guest learned was released from the `State` is kept
+// ---------------------------------------------------------------------------------------------
+
+fn guest_stage(net: &Net) -> Option<bmz_arena_proto::StartStage> {
+    net.snapshot(GUEST).room.attempt.and_then(|a| a.stage)
+}
+
+/// The guest has seen the release in a `State` (and is cut right then, so the `Release` of the
+/// host, which `hold_release` keeps back, is lost with the link); the host plays 5 s and settles
+/// the attempt at its start deadline (10 s), as void when the guest never started, and goes to
+/// `host_scene` after the play. The host's `Settled` to the guest is held back when `hold_settled`
+/// is on. The guest is back 12 s after the release, and the host is lost 12 s later.
+fn guest_cut_after_the_release_state(
+    hold_release: bool,
+    hold_settled: bool,
+    host_scene: Scene,
+) -> Net {
+    let mut net = Net::duel();
+    net.sim(HOST).song = Duration::from_secs(5);
+    net.sim(GUEST).song = Duration::from_secs(5);
+    if hold_release {
+        net.hold_between(HOST, GUEST, "release");
+    }
+    net.start_round();
+    for _ in 0..600 {
+        let seen = if hold_release {
+            guest_stage(&net) == Some(bmz_arena_proto::StartStage::Released)
+        } else {
+            net.release_starts(GUEST) > 0
+        };
+        if seen {
+            break;
+        }
+        net.advance_ms(50);
+    }
+    if hold_release {
+        assert_eq!(guest_stage(&net), Some(bmz_arena_proto::StartStage::Released), "precondition");
+    } else {
+        assert!(net.release_starts(GUEST) > 0, "precondition: the guest was released");
+    }
+    net.disconnect(GUEST);
+    if hold_settled {
+        net.hold_between(HOST, GUEST, "settled");
+    }
+    // The host's player leaves the select screen for its play and is in `host_scene` when it is
+    // over (6 s later).
+    net.set_scene(HOST, Scene::Play);
+    net.advance_secs(6);
+    net.set_scene(HOST, host_scene);
+    net.advance_secs(6);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net
+}
+
+/// Both seats were given the round once, before `Closed`, with the same content.
+fn assert_the_same_round_given_once(net: &Net) {
+    for seat in [HOST, GUEST] {
+        assert_eq!(net.round_finished(seat), 1, "seat {seat}");
+        assert!(round_before_closed(net, seat), "seat {seat}: before `Closed`");
+        assert_eq!(
+            net.count_events(seat, |e| matches!(e, ArenaEvent::Closed { .. })),
+            1,
+            "seat {seat}"
+        );
+    }
+    assert_eq!(rounds(net, GUEST), rounds(net, HOST), "outcome and results");
+    let participants = net.round_participants(HOST);
+    assert_eq!(participants.len(), 1);
+    assert_eq!(participants[0].len(), 2, "both players are named");
+    assert_eq!(net.round_participants(GUEST), participants, "the participants");
+}
+
+fn lose_the_host(net: &mut Net) {
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
+    assert!(closed(net, HOST), "precondition: the host closed");
+}
+
+/// Review 5, point 3 (the review's conditions): the guest saw the release in a `State` and was
+/// cut before the `Release`; the host's start deadline (10 s) made the attempt void and the
+/// room is back in select (`Idle`, `attempt: None`, `last_settled` set). The guest is back at 12
+/// s and gets that `State` but not the `Settled`. When the host is lost afterwards both seats are
+/// given the round once, with the same content. Before the change the guest was given none.
+#[test]
+fn g3_a_round_learned_released_from_the_state_is_given_when_the_room_closes() {
+    let mut net = guest_cut_after_the_release_state(true, true, Scene::Select);
+    assert_eq!(net.phase(), Phase::Idle, "precondition: the host went back to select");
+    let host = net.snapshot(HOST).room;
+    let guest = net.snapshot(GUEST).room;
+    assert!(guest.attempt.is_none(), "precondition: the guest's room has moved on");
+    assert!(host.last_settled.is_some());
+    assert_eq!(guest.last_settled, host.last_settled, "precondition: the guest has the record");
+    assert_eq!(net.round_finished(GUEST), 0, "precondition: no round was given yet");
+    assert_eq!(net.release_starts(GUEST), 0, "precondition: the guest was never released");
+    lose_the_host(&mut net);
+    assert_the_same_round_given_once(&net);
+    let outcome = net.round_outcomes(GUEST).remove(0);
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Void {
+                reason: bmz_arena_proto::AbortReason {
+                    seat: Some(GUEST),
+                    stage: Some(bmz_arena_proto::StartStage::Released),
+                    ..
+                }
+            }
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// Review 5, point 3 (comparison): the host stays on its result screen (`Finished`), so the
+/// guest's `State` still shows the attempt: the same, also before the change.
+#[test]
+fn g3_the_same_when_the_room_stays_finished() {
+    let mut net = guest_cut_after_the_release_state(true, true, Scene::Result);
+    assert_eq!(net.phase(), Phase::Finished, "precondition");
+    assert_eq!(net.round_finished(GUEST), 0, "precondition");
+    lose_the_host(&mut net);
+    assert_the_same_round_given_once(&net);
+}
+
+/// Review 5, point 3 (comparison): the `Release` arrived (the guest gave its own `ReleaseStart`)
+/// and the guest is cut right after: the same.
+#[test]
+fn g3_the_same_when_the_release_arrived() {
+    let mut net = guest_cut_after_the_release_state(false, true, Scene::Select);
+    assert!(net.release_starts(GUEST) > 0, "precondition");
+    assert_eq!(net.round_finished(GUEST), 0, "precondition");
+    lose_the_host(&mut net);
+    assert_the_same_round_given_once(&net);
+}
+
+/// Review 5, point 3 (comparison): the `Settled` arrived: the guest gave the round then, and the
+/// close adds no second one.
+#[test]
+fn g3_the_same_when_the_settled_arrived() {
+    let mut net = guest_cut_after_the_release_state(true, false, Scene::Select);
+    net.advance_secs(2);
+    assert_eq!(net.round_finished(GUEST), 1, "precondition: the guest was given the round");
+    lose_the_host(&mut net);
+    assert_the_same_round_given_once(&net);
+}
+
+/// Review 5, point 3: a device that took the seat over while both played (it sees `Playing` with
+/// its seat among the players, but the entry that began the attempt was another) is not given
+/// the round when the host is lost. It is only told the room is closed.
+#[test]
+fn g3_a_device_that_took_the_seat_over_is_not_given_the_round() {
+    let mut net = Net::duel();
+    net.sim(HOST).song = Duration::from_secs(60);
+    net.sim(GUEST).song = Duration::from_secs(60);
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net.rejoin(GUEST);
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the attempt is not settled");
+    let shown = net.snapshot(GUEST).room.attempt.expect("the new device sees the attempt");
+    assert!(shown.players.contains(&GUEST), "precondition: its seat is among the players");
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    assert_eq!(net.round_finished(GUEST), 0, "it did not play the round");
+    assert_eq!(
+        net.count_events(GUEST, |e| matches!(e, ArenaEvent::Closed { .. })),
+        1,
+        "it is told the room closed"
+    );
 }

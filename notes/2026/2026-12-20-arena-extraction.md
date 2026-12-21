@@ -248,3 +248,25 @@
   - `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`: 警告なし。
   - `cargo test -p bmz-arena -p bmz-arena-proto --locked`: `bmz-arena` は単体を含め計314件成功（長時間版の8件は除く）、`bmz-arena-proto` は63件とドキュメントテスト3件が成功。失敗0件。
   - `cargo test -p bmz-arena --locked --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。160秒。
+
+### 2026-12-22 第5回レビューの修正（PR #329）
+
+オーナーの第5回レビュー（必須1件、P1が2件、P2が2件、P3が3件）に対応した。仕様は `D:\BMS\bmz-v054-arrange\.local\spec-329-r5.md`、文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4d節ほか）に反映した。実装の順は ①、⑦、⑥、②、M、③、④、⑤、文書。判断はすべて仕様書の推奨（第12節）に従った。
+
+- ①（`Cargo.lock`）: main（0.5.6）を `git merge --no-ff` で取り込み、`cargo update --workspace --offline` で `bmz-arena` と `bmz-arena-proto` の2か所だけを 0.5.6 にして、同じマージコミットに入れた。`origin/main` との lock の差分は、この2つの `[[package]]` の追加だけ。
+- ⑦（要求番号の衝突）: `emit_result` が、内容の違う同じ `request_id` への `DuplicateRequest` で元の記録を書き換えていた。`record_result`（最初の答えだけを書く）と `answer_event`（イベントだけ出す）に分け、内容違いの応答は `answer_event` だけにした。
+- ⑥（CONSTANT）: `ConstantRule { fixed: bool }` を `enum ConstantRule { Off }` にした。`Serialize` を手で書き、JSON は `{"fixed": false}` のまま。`{"fixed": true}` は今までどおり読めない。ON 固定を値として作れない。
+- ②（古い試行の準備取消）: 応答待ちの間の `Ready(false)` が、番号を見ずに予約され、応答のあと応答待ちの試行宛てに送られて、新しい試行を中止していた。`precheck` で、提案の応答待ちの間と、応答待ちの `Ready(true)` と別の番号は `WrongAttempt`、同じ番号だけ予約にした。`Then` は宛先（`ThenKind::Unready { attempt }`）を持つ。
+- M（入室者の識別）: 席番号だけでは、席を引き継いだ端末と去った席の勝ちを区別できなかった。`Participant { seat, membership_id }` を足し、ホストは `Prepare` を決める時点で `Attempt.participants` を記録して、`AttemptView`、`RoundRecord`、`SettledRecord`、`ArenaEvent::RoundFinished` に載せる。自分の入室は `Welcome.membership_id`（新しいフィールド。`Join` と `Resume` の両方）から取り、`snapshot().my_membership_id` で見せる。`SeatView` には載せない。
+  - 中継の更新が要る: 中継は `Welcome` に本人の `membership_id` を載せること（`lapsed_conn` と同じ更新で）。載せない中継では本人の値が 0（不明）になり、`participants` の判定は席番号だけになる。読み取りは失敗しない。
+  - `PROTOCOL` は 2 のまま進めない: 足したフィールドはすべて `#[serde(default)]` で読み、未知のフィールドは読み捨てる。2はまだ配布していない。
+- ③（解除を知った試行の保持）: ゲストが `State` で解除を知ったあと `Release` の前に切れ、部屋が次へ進むと、閉室で `RoundFinished` が出なかった。`adopt_state` が、自分が参加した試行（`participants` に自席と入室がある。不明なら `players`）で、解除を示す `State` を採用したときに `released` へ記録し、`give_round` まで保持する。`released` は `BTreeMap<AttemptId, Vec<Participant>>`。メンバーが閉室のときに最後の `State` の `attempt` を見る枝は削った。席を引き継いだ端末は対象にならない（今までは無効の `RoundFinished` を受け取っていた。仕様書の判断8）。
+  - 制限: `last_settled` は最新の1件だけなので、`Settled` を受け取れないまま次の試行まで確定して閉室した `Void` は無効（`Disconnected`）になる。
+- ④（棄権したホストのランプ）: ホストの復帰で `Result` を送り直す条件が、今回の不在の長さだけだった。`Match` が持つ自席の `end` で決める（`Quit`・`Left`・`Lapsed` は何度復帰しても送らない。`end` が無ければ今回の不在。`Result` なら送る）。
+- ⑤（開始できなかった端末のランプ）: 動作は変えず、`OpponentResult` の保証の例外として文書と doc コメントに書いた。ランプは `RoundFinished.results[].clear` にある。現在の動作を `g5_` 2件で固定した。
+- 回帰テスト: `gm_`、`g2_`〜`g7_`（一覧は設計書の第10.4d節）。修正前のコードで次のテストが失敗することを確かめた: `g2_an_unready_of_an_older_attempt_does_not_cancel_the_pending_ready`、`g2_an_unready_behind_a_pending_proposal_is_refused`、`g3_a_round_learned_released_from_the_state_is_given_when_the_room_closes`、`g3_a_device_that_took_the_seat_over_is_not_given_the_round`（M の後、③の前）、`g4_no_lamp_for_a_host_that_forfeited_in_an_earlier_cut`、`g4_the_same_at_exactly_15000_ms`、`g4_a_third_return_does_not_send_it_either`、`g7_a_refused_duplicate_does_not_replace_the_first_answer`（`record_result` を書き換える形に戻して）。`g5_` と比較条件のテスト（`g2_` の2件、`g3_` の3件、`g4_` の2件）は修正前も通る。
+- 実行結果（2026-12-22、Windows、debug）:
+  - `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`: 警告なし。`cargo tree -p bmz-arena --locked --offline` は成功。
+  - `cargo test -p bmz-arena -p bmz-arena-proto --locked`: `bmz-arena` は単体を含め計350件、`bmz-arena-proto` は53件が成功。失敗0件。
+  - `cargo test -p bmz-arena --locked --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。154秒。「全席で内容が一致」の比較に `participants` を入れた。
+- 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継（`Welcome.membership_id` を載せる更新を含む）。

@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use bmz_arena::{ArenaEvent, CloseReason};
-use bmz_arena_proto::{Outcome, Phase};
+use bmz_arena_proto::{MembershipId, Outcome, Participant, Phase};
 use common::*;
 
 fn closed_with(net: &Net, seat: u8) -> Vec<CloseReason> {
@@ -379,4 +379,119 @@ fn f2_the_same_when_the_seat_was_taken_over_while_the_host_was_cut() {
     net.advance_secs(80);
     assert_guest_win_not_counted(&net);
     assert_eq!(guest_wins(&net), Some(0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 5, point M: a round names the entries that played it
+// ---------------------------------------------------------------------------------------------
+
+fn who(seat: u8, membership_id: MembershipId) -> Participant {
+    Participant { seat, membership_id }
+}
+
+/// Review 5, point M (the review's conditions): 100 s, 200 notes; the guest's gauge runs out at
+/// note 40 (EX 75), the host quits at note 150. The guest is cut for 31 s and a new device takes
+/// its seat before the round is settled. The host's win of the old guest is a win of seat 2; the
+/// `participants` say whose: the old entry. The new device is in seat 2 too, with another entry.
+#[test]
+fn gm_a_round_names_who_played_it_by_membership() {
+    let mut net = guest_out_and_host_quits();
+    let (m_host, m_old) = (net.membership(HOST), net.membership(GUEST));
+    net.disconnect(GUEST);
+    net.advance_secs(31);
+    net.rejoin(GUEST);
+    let m_new = net.membership(GUEST);
+    assert_ne!(m_new, m_old, "precondition: another device");
+    net.advance_secs(80);
+    let played = vec![who(HOST, m_host), who(GUEST, m_old)];
+    for seat in [HOST, GUEST] {
+        assert_eq!(net.round_outcomes(seat), vec![decided(Some(GUEST), vec![HOST])], "seat {seat}");
+        assert_eq!(net.round_participants(seat), vec![played.clone()], "seat {seat}");
+        let room = net.snapshot(seat).room;
+        assert_eq!(room.history[0].participants, played, "seat {seat}: the history");
+        assert_eq!(
+            room.last_settled.map(|last| last.participants),
+            Some(played.clone()),
+            "seat {seat}: last_settled"
+        );
+    }
+    let guest = net.snapshot(GUEST);
+    assert_eq!(guest.my_seat, GUEST);
+    assert_eq!(guest.my_membership_id, m_new);
+    assert_ne!(guest.my_membership_id, m_old, "the new device did not play the round");
+    assert!(
+        !net.round_participants(GUEST)[0].contains(&who(guest.my_seat, guest.my_membership_id)),
+        "so it is not a participant of it"
+    );
+    assert_eq!(guest_wins(&net), Some(0), "as in Review 4: no win is counted for it");
+}
+
+/// Review 5, point M: a plain round, 340 against 280. Both seats are given the same two
+/// participants, and each device's own entry is the one listed for its seat.
+#[test]
+fn gm_every_seat_is_given_the_same_participants() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 340 };
+    net.sim(GUEST).play = Play::Finish { ex: 280 };
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    let host = net.round_participants(HOST);
+    let guest = net.round_participants(GUEST);
+    assert_eq!(host.len(), 1);
+    assert_eq!(host, guest);
+    assert_eq!(host[0].len(), 2);
+    for seat in [HOST, GUEST] {
+        let mine = net.snapshot(seat).my_membership_id;
+        assert_ne!(mine, MembershipId(0));
+        assert!(host[0].contains(&who(seat, mine)), "seat {seat}: {:?}", host[0]);
+        assert_eq!(mine, net.membership(seat));
+    }
+}
+
+/// Review 5, point M: the participants are empty while the attempt is only proposed or
+/// confirmed, are set when the start begins, and stay when a seat is taken over afterwards
+/// (`players` shrinks, `participants` does not).
+#[test]
+fn gm_the_participants_are_fixed_when_the_start_begins() {
+    let mut net = Net::duel();
+    net.propose(HOST, true).expect("propose");
+    assert_eq!(net.phase(), Phase::Confirm);
+    for seat in [HOST, GUEST] {
+        let attempt = net.snapshot(seat).room.attempt.expect("attempt");
+        assert!(attempt.participants.is_empty(), "seat {seat}: confirming");
+    }
+    let (m_host, m_guest) = (net.membership(HOST), net.membership(GUEST));
+    net.delay(GUEST, HOST, "prepared", Duration::from_secs(1));
+    net.decide(GUEST).expect("accept");
+    assert_eq!(net.phase(), Phase::Starting);
+    let played = vec![who(HOST, m_host), who(GUEST, m_guest)];
+    for seat in [HOST, GUEST] {
+        let attempt = net.snapshot(seat).room.attempt.expect("attempt");
+        assert_eq!(attempt.participants, played, "seat {seat}: starting");
+    }
+    net.advance_secs(40);
+    net.clear_delays();
+    assert_eq!(net.phase(), Phase::Finished);
+    net.rejoin(GUEST);
+    net.advance_secs(1);
+    for seat in [HOST, GUEST] {
+        let attempt = net.snapshot(seat).room.attempt.expect("attempt");
+        assert_eq!(attempt.players, vec![HOST], "seat {seat}: only the host is still in");
+        assert_eq!(attempt.participants, played, "seat {seat}: the same two");
+    }
+}
+
+/// Review 5, point M: a `Resume` does not change the device's own entry.
+#[test]
+fn gm_a_resume_keeps_the_own_membership() {
+    let mut net = Net::duel();
+    let before = net.snapshot(GUEST).my_membership_id;
+    assert_ne!(before, MembershipId(0));
+    net.disconnect(GUEST);
+    net.advance_secs(3);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    assert_eq!(net.snapshot(GUEST).my_membership_id, before);
+    assert_eq!(net.membership(GUEST), before);
 }

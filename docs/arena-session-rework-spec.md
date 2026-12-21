@@ -67,7 +67,7 @@ enum Match {
     Released   { attempt: Attempt, plan: ReleasePlan, facts: Facts, deadline: Instant },
     Playing    { attempt: Attempt, facts: Facts, deadline: Instant },
     Aborting   { attempt_id: AttemptId, reason: AbortReason, waiting: SeatSet, deadline: Instant },
-    Finished   { attempt_id: AttemptId, outcome: Outcome, away: SeatSet },
+    Finished   { attempt_id: AttemptId, participants: Vec<Participant>, outcome: Outcome, away: SeatSet },  // 実際は `players`（いまの player）と `chart`、`results` も持つ。`participants` は開始時のまま減らない
 }
 
 struct Proposal {
@@ -83,6 +83,7 @@ struct Attempt {
     chart: ChartInfo,
     rules_revision: u32,
     players: Vec<Seat>,
+    participants: Vec<Participant>, // 開始手順に入った時点の player と、その席の入室（`membership_id`）。`Confirming` → `Preparing` のときに作り、以後は変えない
     planned: SeatMap<PlayOptions>,  // Proposal.ready から引き継ぐ
     seed: u64,
     bms_random_seed: u64,
@@ -268,6 +269,8 @@ struct SeatEntry {
 | `Playing` | `floor` がこの試行まで上がった | `Idle` | 演奏は止めない |
 | `Dropping` | `StartCancelled`、期限 | `Idle` | `Aborted` を送る（期限のときは送らない。あとの `Abort` に `Idle` として `Aborted` を返す） |
 
+- 表示の例外（第5回レビューの対応）: 自分の演奏を開始できなかった端末（`Releasing` の前に切断した、`Releasing` で開始の期限までに `PlayStarted` を返さなかった、開始に失敗した）は、`Dropping` へ進み `floor` を上げた時点で試行を手放し、相手の表示（`watch.rs`）もそこで終わる。そのとき部屋が結果を持っていなければ `OpponentResult` は出ない。ランプはあとで届く `RoundFinished.results[].clear` にある。`Playing` の端末の `floor` は `State`・`Settled`・`Abort` でしか上がらず、どれも部屋の結果を伴うので、`OpponentResult` の保証は変わらない。
+
 - `Link::Down` の間は送らない。復帰のとき、第5.3節の「現在の報告」を送る。
 - 相手の表示（`OpponentBegin` など）は `LocalPlay` と別に `watch.rs` が持ち、照合を通った `PlayStart`・`Judges`・`Tick`・`PlayEnd`・`Result` から作る。判定列の保留とゲージの間引きは現行の `play.rs` から移す。`watch.rs` は `PlayStart` の `total_notes`（`clean_play_start` のあとの値）を持ち、`Result` を第3.2節と同じ検査（`result_fits`）に通す。通ったものだけを表示し、そのときに `result_shown` を立てる（無効な結果は立てない）。ホストでは、最後の `Result` が勝敗を決めて表示を終わらせる前に表示するため、表示を `Match` より先に処理する（`on_attempt`）。
 
@@ -286,6 +289,7 @@ fn decide(attempt: &Attempt, facts: &Facts) -> Verdict
 - `End::Lapsed` は、`Presence::Down { since }` の席について `now >= since + play_resume` になったときに足す（ちょうど15秒は期限切れ）。`handle` は入力より先に期限を処理するので、15秒を過ぎてから届いた結果は `Lapsed` の後になる。
 - `End::Left` は中継の `Left` で足す。
 - ホスト自身の席も同じ扱いにする。ホストの `Link` が `Down` の間、ホストの `LocalPlay` の報告は `Match` に渡さない。`LocalPlay` が現在の状態から作り直せるもの（`Started`、`PlayEnd`、`Result`）は `LocalPlay` が持ち続け、作り直せない `StartFailed` と `Aborted` だけを、種類ごとに1枠（`OwnHeld`）で持つ（後の値が前の値を置き換える）。`Tick` は保存せず `Match` にも渡さない（`Judges` は渡す）。
+- ホストの復帰で全席へ送り直す自分の `Result` は、今回の不在の長さではなく、`Match` が持つ自席の `end` で決める（第5回レビューの対応）。`end` が `Quit`・`Left`・`Lapsed`（`End::is_forfeit()`）なら、何度復帰しても送らない。`end` が無いときは今回の不在が `play_resume` 以上かどうか（以上なら、このあとの `Match` の手順が `Lapsed` にして結果を捨てるので送らない）。`end` が `Result` なら送り直す。自席が player でない、`facts` が無いときは送る。止めるのは現在の試行の `Result` だけで、`Started` と `PlayEnd` は送る。
 - ホストの復帰（`Welcome`）は、事実を次の順 0〜4 で足し、`decide`（`settle`）は**最後に1回だけ**呼ぶ。事実を足す関数は `decide` を呼ばない（途中の判定で、あとから足す事実を取りこぼさないため）。
 
   | 順 | 内容 |
@@ -337,7 +341,7 @@ fn decide(attempt: &Attempt, facts: &Facts) -> Verdict
 | 次の提案の `attempt_id` | 新しく発行 | 新しく発行 |
 | `notice` | 変えない | 理由を入れる |
 
-どちらの場合も、`Match::Finished` へ進み、結果確定通知を出す（第5.4節）。`Released` からの `Void` では、開始していない席へ `Abort` を送る（確認の追跡はしない。その席の `LocalPlay` は自分の期限と結果確定通知でも止まる）。開始済みの席の演奏は止めない。
+どちらの場合も、`Match::Finished` へ進み、結果確定通知を出す（第5.4節）。`RoundRecord`（履歴と `Settled`）と `SettledRecord`（`last_settled`）に、`Attempt.participants` を `participants` として入れる。勝ち数の条件（`taken_over`）は変えない。`history` に残る「去った席の勝ち」は、`participants` で誰の勝ちか分かる。`Released` からの `Void` では、開始していない席へ `Abort` を送る（確認の追跡はしない。その席の `LocalPlay` は自分の期限と結果確定通知でも止まる）。開始済みの席の演奏は止めない。
 
 ## 5. メッセージ
 
@@ -393,7 +397,9 @@ pub enum AttemptBody {
 - `Settled` と `SettledAck` は `Attempt` の外に置く（第5.4節）。
 - `PlayStart` に `branch_hash` を足す（第7節）。`ErrorCode` に `branch_mismatch` と `options_mismatch` を足す。
 - **中継の更新**: 第4回レビューで `Welcome` の `SeatInfo.outages` を `lapsed_conn` に置き換えた。中継はこの変更と同時に更新する。`outages` しか送らない古い中継では `lapsed_conn` が `None` になり、ホストの不在中に15秒以上切れた席は棄権に数えられない（読み取りは失敗しない）。
-- `PROTOCOL` は 2 に上げる（第4回レビューで `RoundRecord.attempt_id` と `RoomState.last_settled` を足したが、2は未配布なので進めない）。`SyncDone` を送らない古いホストでは、新しいメンバーの `Sync` が必ず `timeout` と切断で終わるため、`Hello` の不一致で断る（互換は持たない。`ActionResult.attempt_id` が無い場合の補完もしない）。
+- 第5回レビューの対応で、`Participant { seat, membership_id }`（`#[serde(default)]` で `membership_id` は無ければ 0）と、3か所の `participants`（`AttemptView`＝提案・確認の間は空で書き出さない、`RoundRecord`、`SettledRecord`。どれも `#[serde(default)]`）を足す。`Settled` は `record.participants` で運ぶ。`players` は「いまの player」、`participants` は「開始時」。
+- 規則の型: `RuleOptions.constant` は `Option<ConstantRule>`、`enum ConstantRule { Off }`（第5回レビューの対応）。JSON は `{"fixed": false}` のまま、`{"fixed": true}` は読めない。ON 固定は値として作れない。
+- `PROTOCOL` は 2 に上げる（第4回レビューで `RoundRecord.attempt_id` と `RoomState.last_settled` を、第5回レビューで `participants` と `Welcome.membership_id` を足したが、2は未配布なので進めない）。`SyncDone` を送らない古いホストでは、新しいメンバーの `Sync` が必ず `timeout` と切断で終わるため、`Hello` の不一致で断る（互換は持たない。`ActionResult.attempt_id` が無い場合の補完もしない）。
 
 ### 5.2 照合は1か所
 
@@ -469,8 +475,8 @@ enum Admit { Room, Current, Past, Reject }
 - ホスト自身の `RoundFinished` は、確定した時点で1回出す（同じ `settled` に記録する）。
 - `RoundFinished` はこの通知からだけ出す。`State` の `outcome` からは出さない。例外は閉室のとき（`HostLeft`、`HostLost`）だけで、下の手順で `State` の `outcome` から出す。
 - 制限: `State` も `Settled` も届かないまま閉室したときは、メンバーはホストの確定を知らないので、`Void { Disconnected }` になる（ホストだけが確定した内容を出す。通信では解けない）。解除の後の `State` と `Release` の両方が、ホストの回線の断とともに失われたまま閉室したときも、メンバーは出さない（メンバーはその試行が解除されたことを知らない）。
-- 閉室の理由が `HostLeft`・`HostLost` のとき、`Released` 以降で `settled` に無い試行（ホストは `Match` の `Released`・`Playing`、`LocalPlay` が手放した解除済みの試行も含む。メンバーは、解除を `State` でしか知らない試行も含む）を持つ端末は、試行ごとに（番号の昇順で）`RoundFinished`（`Void { code: disconnected, seat: None }`）を出してから `Closed` を出す。それ以外の理由（自分の退室、`Kicked`、`ResumeRefused`、`RelayError`）では `RoundFinished` を出さない（ホストが別の結果を確定している可能性があるため）。
-- **閉室時の確定（メンバー）**: ホストは `State` を `Settled` より先に送るので、その間にホストが切れると、メンバーは確定を `State` でしか知らない。全員が選曲画面に戻っているときは、ホストが確定と同じ手順で `Idle` に進むため、最初の `State` に `attempt` が無い。そのため確定は `last_settled` と `history` の `attempt_id` でも持つ（`RoomState` の項）。メンバーの `close(HostLeft | HostLost)` は、試行の集合を `unsettled_released()` ＋ 最後に採用した `State` の `attempt` が `outcome` を示す試行（`settled` に無く、かつこの端末がその試行を進行中の `State`〔`outcome` が無い〕で見たもの。`Mirror.seen_live` に新しい16件を持つ。席を引き継いだ端末や、確定の後に入った端末は演奏していないので出さない。昇順）にして、各試行を次で `give_round` する。`shown_settlement(id)` は `last_settled`（`attempt_id` が一致）、`history`（`attempt_id` が一致）、`attempt`（`outcome` が `Some`）の順に探し、見つかった試行はその `outcome` と結果で、見つからない試行は `Void { Disconnected, seat: None, stage: None }` と空の結果で出す。`Match::Finished` は解除の後の `settle` からしか作られないので、`State` が `outcome` を示す試行は必ず `Settled` の対象で、`released` に無い試行（`Release` を受け取っていない席、自分が player でない席）も含める。結果は、`last_settled` か `history` の記録の `results`（ホストの `RoundFinished` と一致する。`Void` も同じ）。`attempt` の `outcome` からしか分からないとき（古い形の `State`）だけ、席の表の `result` を席番号の順に並べたもの（`State` に載らない席の分は欠ける）。1試行1回は `give_round` の `settled` で保つ。送信の順（`State` → `Settled`）は変えない。ホスト側は変えない。
+- 閉室の理由が `HostLeft`・`HostLost` のとき、`Released` 以降で `settled` に無い試行（ホストは `Match` の `Released`・`Playing`、`LocalPlay` が手放した解除済みの試行も含む。メンバーは、自分が参加し、解除を `State` でしか知らない試行も含む）を持つ端末は、試行ごとに（番号の昇順で）`RoundFinished`（`Void { code: disconnected, seat: None }`）を出してから `Closed` を出す。それ以外の理由（自分の退室、`Kicked`、`ResumeRefused`、`RelayError`）では `RoundFinished` を出さない（ホストが別の結果を確定している可能性があるため）。
+- **閉室時の確定（メンバー）**: ホストは `State` を `Settled` より先に送るので、その間にホストが切れると、メンバーは確定を `State` でしか知らない。全員が選曲画面に戻っているときは、ホストが確定と同じ手順で `Idle` に進むため、最初の `State` に `attempt` が無い。そのため確定は `last_settled` と `history` の `attempt_id` でも持つ（`RoomState` の項）。メンバーの `close(HostLeft | HostLost)` は、試行の集合を `unsettled_released()`（`released`: `ReleaseStart` を出した試行と、`adopt_state` が `State` で解除を知った——`stage` が `Released` または `phase` が `Playing`、`outcome` が無い——自分が参加した試行。参加は `participants` に `(自席, 自分の入室)` があること、どちらかが不明なら `players` に自席があること。`took_part`）＋ 最後に採用した `State` の `attempt` が `outcome` を示す試行（`settled` に無く、かつこの端末がその試行を進行中の `State`〔`outcome` が無い〕で見たもの。`Mirror.seen_live` に新しい16件を持つ。席を引き継いだ端末や、確定の後に入った端末は演奏していないので出さない。昇順）にして、各試行を次で `give_round` する。`shown_settlement(id)` は `last_settled`（`attempt_id` が一致）、`history`（`attempt_id` が一致）、`attempt`（`outcome` が `Some`）の順に探し、見つかった試行はその `outcome` と結果で、見つからない試行は `Void { Disconnected, seat: None, stage: None }` と空の結果で出す。`Match::Finished` は解除の後の `settle` からしか作られないので、`State` が `outcome` を示す試行は必ず `Settled` の対象で、`released` に無い試行（`Release` を受け取っていない席、自分が player でない席）も含める。結果は、`last_settled` か `history` の記録の `results`（ホストの `RoundFinished` と一致する。`Void` も同じ）。`attempt` の `outcome` からしか分からないとき（古い形の `State`）だけ、席の表の `result` を席番号の順に並べたもの（`State` に載らない席の分は欠ける）。1試行1回は `give_round` の `settled` で保つ。送信の順（`State` → `Settled`）は変えない。ホスト側は変えない。第5回レビューの対応で、メンバーが最後の `State` の `attempt` を閉室のときに見る記述（旧 `unsettled_released` のメンバーの枝）は削り、`State` を採用するとき（`adopt_state`）に `released` へ記録する。`released` は `BTreeMap<AttemptId, Vec<Participant>>` で、閉室の無効の `RoundFinished.participants` に使う（上限は `SETTLED_KEPT`）。外すのは `give_round` だけなので、部屋が次へ進んで `attempt` が消えても残る。演奏中に席を引き継いだ端末は、`participants` の入室が違うので対象に入らない。制限: `last_settled` は最新の1件だけなので、`State` で解除を知った試行の `Settled` を受け取れないまま次の試行まで確定して閉室すると、`Decided` は `history` から引けるが `Void` は無効（`Disconnected`）になる。`ReleaseStart` を出した試行も同じ。ホストは `Settled` を `Beat` ごとに送り直すので、接続が続く限り起きない。
 
 ## 6. 中継
 
@@ -483,7 +489,7 @@ enum Admit { Room, Current, Past, Reject }
 | 接続中は、送り手ごとの順序を保ち、欠落させない | 取消・中止の確認、結果確定通知の保持 |
 | **送信キューの上限超過などで配送を保証できなくなったら、黙って捨てずに、その席の接続を切る**（ほかの席へ `Down`）。席は保持し、その端末は `Resume` で戻れる | 切断・復帰の通知と `Sync` の応答で再同期する。15秒の判定はふつうの切断と同じ |
 | 入室・退室・切断・復帰を全員へ通知する。復帰した端末には、各席の `conn` と切断からの経過時間（`down_ms`）を渡す | 席の表を通知だけで更新する |
-| 席ごとに `membership_id` を発行する（入室のたびに新しい値、`Resume` では不変）。`Joined` と `Welcome` の各席に載せる | `Welcome` で値が替わっていた席は `Left` → `Joined` と同じに扱う（第3.5節） |
+| 席ごとに `membership_id` を発行する（入室のたびに新しい値、`Resume` では不変）。`Joined` と `Welcome` の各席に載せる。**`Welcome` には、その端末自身の `membership_id` も載せる（`Join` と `Resume` の両方。`Resume` では同じ値）** | `Welcome` で値が替わっていた席は `Left` → `Joined` と同じに扱う（第3.5節）。試行の開始時の席と入室の対応を記録し、履歴・`last_settled`・`RoundFinished` に載せる |
 | 入室ごとに、15秒（`PLAY_RESUME_MS`）以上の切断をした最後の接続世代 `lapsed_conn` を持ち、`Welcome` の各席に載せる。`Resume` の成功時に（15秒以上のとき）切れていた `conn` で更新し、入室のたびに空に戻す。復帰した本人の分は載せない。まだ終わっていない切断は `down_ms` | ホストは、`lapsed_conn` が知っていた世代以降の席を棄権に数える（第4.1節の 2c）。過去の切断の件数に左右されない |
 | 配送の打ち切りは、ソケットを閉じるだけでよい（Close Code は任意）。`Resume` の応答は `Welcome { resumed: true }` | `Input::LinkDown` で受け、`Resume` する |
 | 切断した席を30秒保持する。ホストが30秒戻らない、またはホストが退室したら、閉室して全員へ通知する | 閉室の通知で、未確定の試行を無効にして終える |
@@ -530,6 +536,8 @@ pub struct Welcome {
     pub host: Seat,
     pub capacity: u8,             // 席番号は 1..=capacity。範囲外の席の通知（`Joined`・`Welcome.seats`）は `Session::new`・`Welcome`・`Joined` のどれでも無視する
     pub resumed: bool,
+    #[serde(default)]
+    pub membership_id: MembershipId,   // この端末自身の入室。`Resume` では変わらない。無ければ 0（中継が送らない）
     pub seats: Vec<SeatInfo>,     // 自分以外の席
 }
 
@@ -563,6 +571,7 @@ pub enum CloseReason {
 }
 ```
 
+- 中継の更新（第5回レビュー）: 中継は `Welcome` に本人の `membership_id` を載せる（`lapsed_conn` と同じ更新で）。中継はこのリポジトリの外にある。載せない中継では `snapshot().my_membership_id` が 0 になり、参加者の判定は席番号だけになる。
 - `ticket` は第12節の2では `None`、第12節の3で入室券を入れる。
 - `CloseReason` は `bmz-arena` の `api.rs` から proto へ移す。`OwnLinkLost` は削る。
 - `Msg.body` が読めない JSON のときは、その `Msg` だけを捨てる。
@@ -643,6 +652,16 @@ pub enum Output {
 }
 ```
 
+- 応答待ちの間の予約（第5回レビューの対応）。メンバーに応答待ちの要求があるとき、予約できる操作は表のとおり。`Ready(false)` は試行を名指しする操作、`Cancel(None)` は「応答待ちの提案」を指す操作で、前者の番号の照合は予約の可否より先に行う（`StaleState` はその前）。
+  | 応答待ち | 操作 | 結果 |
+  | --- | --- | --- |
+  | `Propose` | `Cancel { attempt_id: None }` | 予約 |
+  | `Propose` | `Ready { ready: false, .. }` | `WrongAttempt`（試行の番号がまだ無い） |
+  | `Ready { attempt }` | `Ready { ready: false, attempt_id }` で `attempt_id == attempt` | 予約。応答の後に、その試行宛てに `Ready(false)` を送る（`Then` は宛先を持つ） |
+  | `Ready { attempt }` | 同じで `attempt_id != attempt` | `WrongAttempt` |
+  | `Ready { attempt }` | `Cancel { attempt_id: None }` | 選曲者なら予約、違えば `NotPicker` |
+  | すでに予約がある、`Cancel`・`Unready` の応答待ち、上以外 | | `Busy` |
+  `AllowedActions.unready` は、提案の応答待ちの間 `Err(WrongAttempt)` になる。同じ `request_id` で内容が違う操作は `DuplicateRequest` で応答するだけで、元の要求の記録（`req_log`）の答えは書き換えない（記録するのは最初の答えだけ。`record_result` と `answer_event` に分けた）。
 - 入室（`Join`）は組み込み側が行い、`Welcome` を受けてから `Session` を作る。入室を断られたとき（`Closed`）は `Session` を作らない。
 - 再接続は、組み込み側がソケットをつなぎ直し、`resume_request()` を送り、中継の応答（`Welcome` か `Closed`）を `Input::Relay` で渡す。
 - `Output::Disconnect` を受けた組み込み側は、接続を切り、`Input::LinkDown` を渡し、上の再接続を行う。
@@ -670,6 +689,7 @@ pub struct ArenaSnapshot {
     pub room_id: RoomId,
     pub revision: u64,
     pub my_seat: Seat,
+    pub my_membership_id: MembershipId,   // この端末の入室（`Welcome.membership_id`）。0 は不明。`Resume` では変わらない（最初の `Welcome` が 0 だったときだけ、あとの `Welcome` の値で1度埋める）
     pub is_host: bool,
     pub room: RoomState,
     pub locked: bool,
@@ -694,8 +714,8 @@ pub struct ArenaSnapshot {
 
 | イベント | 変更 |
 | --- | --- |
-| `RoundFinished` | `results: Vec<(Seat, SeatResult)>` を足す。試行ごとに1回。次の選曲に進んだ後に出ることがある（第5.4節） |
-| `OpponentResult` | 部屋が有効な結果を持つ演奏について、終了の順、切断、ホストの断に関係なく、`OpponentEnd` の前に1回（`OpponentBegin` ごと）。直接届いた `Result` は、部屋が受け取る間（その席の `PlayEnd { aborted }`、退室、15秒切断の前）だけ表示する。表示が受け取れないまま `Watch::end` になるときは、その直前に部屋の結果（`SeatResult.clear`）から出す。棄権して結果の無い席には出さない。ホストは復帰時に、自分の `PlayEnd`・`Result` の再送を `Match` の復帰処理より先に行う。ただし不在が `play_resume` 以上で部屋がまだ結果を取っていないときは、`Result` を送らない（`Match` が `Lapsed` にして捨てるため）。表示側の棄権の判定は `play_id` も照合する |
+| `RoundFinished` | `results: Vec<(Seat, SeatResult)>` を足す。試行ごとに1回。次の選曲に進んだ後に出ることがある（第5.4節）。`participants: Vec<Participant>`（試行の開始時の席と入室の対応）を足す。部屋全体に出すので、自分が参加したかは `participants` に `(my_seat, my_membership_id)` があるかで判定する |
+| `OpponentResult` | 部屋が有効な結果を持つ演奏について、終了の順、切断、ホストの断に関係なく、`OpponentEnd` の前に1回（`OpponentBegin` ごと）。直接届いた `Result` は、部屋が受け取る間（その席の `PlayEnd { aborted }`、退室、15秒切断の前）だけ表示する。表示が受け取れないまま `Watch::end` になるときは、その直前に部屋の結果（`SeatResult.clear`）から出す。棄権して結果の無い席には出さない。ホストは復帰時に、自分の `PlayEnd`・`Result` の再送を `Match` の復帰処理より先に行う。ただし部屋が自席を棄権として持つとき（`end` が `Quit`・`Left`・`Lapsed`、または `end` が無く今回の不在が `play_resume` 以上で `Match` が `Lapsed` にして捨てるとき）は、何度復帰しても `Result` を送らない（第4.1節）。表示側の棄権の判定は `play_id` も照合する。**例外**: 自分の演奏を開始できなかった端末（`PlayStarted` を返さなかった）は、試行を手放した時点で表示が終わり、部屋が結果を持っていなければ `OpponentResult` は出ない（第3.7節。ランプは `RoundFinished.results[].clear`） |
 | `ActionResult` | `revision` は、その入力の処理が終わった時点の値（直後の `snapshot().revision`、`Session::revision()` と同じ）。拒否、同じ `request_id` の再送への応答、メンバーがホストの応答を受けて出す応答も同じ。`emit_result` は仮の値を入れ、`finish` が最後の `commit_view` のあとで書き換える。そのまま次の操作の `expected_revision` に使える |
 | `OpponentEnd` | `OpponentEnd { seat: Seat }` にする。`OpponentBegin` を出した席ごとに、その試行を手放すとき（`floor` が上がるとき、閉室）に必ず1回出す。相手の表示は試行に紐づく値として `watch.rs` が持つ |
 | `Closed` | `reason` は proto の `CloseReason` |
@@ -823,6 +843,22 @@ pub struct ArenaSnapshot {
 
 `Net::process` が全端末の `ActionResult.revision` を `Session::revision()` と照合するので、`f7_` 以外の全テストと fuzz でも常に確かめられる。
 
+### 10.4d 第5回レビューの回帰テスト
+
+レビューの条件（曲の長さ、ノーツ数、秒数、EX）は各テストの doc コメントに書く。①（`Cargo.lock`）はテストなし（`--locked` の CI で確かめる）。
+
+| 番号 | ファイル | テスト名 |
+| --- | --- | --- |
+| M | `tests/restart.rs` | `gm_a_round_names_who_played_it_by_membership`、`gm_every_seat_is_given_the_same_participants`、`gm_the_participants_are_fixed_when_the_start_begins`、`gm_a_resume_keeps_the_own_membership` |
+| M | `tests/host_gone.rs` | `gm_a_round_given_at_closing_names_the_same_participants` |
+| M | `bmz-arena-proto/tests/relay.rs`、`messages.rs`、`src/session/tests.rs` | `a_welcome_carries_the_devices_own_membership`、`a_welcome_without_the_own_membership_reads_as_zero`、`participants_round_trip_in_the_attempt_the_record_and_last_settled`、`records_without_participants_read_as_empty`、`the_own_membership_of_a_relay_that_sends_none_is_zero` |
+| 2 | `tests/cancel_races.rs` | `g2_an_unready_of_an_older_attempt_does_not_cancel_the_pending_ready`、`g2_an_unready_of_the_pending_attempt_is_queued_and_sent_once`、`g2_a_stale_revision_is_refused_as_stale_state_first`、`g2_an_unready_of_an_older_attempt_after_the_answer_is_wrong_attempt`、`g2_an_unready_behind_a_pending_proposal_is_refused` |
+| 3 | `tests/host_gone.rs` | `g3_a_round_learned_released_from_the_state_is_given_when_the_room_closes`、`g3_the_same_when_the_room_stays_finished`、`g3_the_same_when_the_release_arrived`、`g3_the_same_when_the_settled_arrived`、`g3_a_device_that_took_the_seat_over_is_not_given_the_round` |
+| 4 | `tests/outcomes.rs` | `g4_no_lamp_for_a_host_that_forfeited_in_an_earlier_cut`、`g4_the_same_at_exactly_15000_ms`、`g4_at_14999_ms_the_valid_lamp_is_shown_once`、`g4_no_lamp_when_the_state_arrived_before_the_second_cut`、`g4_a_third_return_does_not_send_it_either` |
+| 5 | `tests/outcomes.rs` | `g5_a_device_that_could_not_start_ends_the_display_without_the_lamp`、`g5_the_lamp_is_shown_when_the_device_stays_connected`（現在の動作を固定する） |
+| 6 | `bmz-arena-proto/tests/rules.rs`、`tests/rules.rs` | `g6_the_constant_rule_writes_the_same_json_as_before`、`g6_a_constant_rule_round_trips`、`g6_the_state_of_a_constant_off_room_is_read_back_by_every_device` |
+| 7 | `tests/cancel_races.rs` | `g7_a_refused_duplicate_does_not_replace_the_first_answer`、`g7_the_same_request_twice_is_answered_twice_the_same`、`g7_a_duplicate_of_a_waiting_request_does_not_answer_it` |
+
 ### 10.5 第2段階での扱い
 
 `regressions.rs` は残し、新しい API に合わせて直す。
@@ -847,6 +883,7 @@ pub struct ArenaSnapshot {
 - 30秒の保持: `advance` の中で、切断から30秒たった席を `Left` にする。ホストなら全員へ `Closed { HostLost }`。保持を過ぎた `resume` は `Closed { ResumeRefused }`（ホストは `HostLost`）を返す。
 - `leave(seat)`: ほかの席へ `Left`。ホストなら全員へ `Closed { HostLeft }`。
 - `rejoin(seat)`: アプリの再起動。古い席を `Left` にし、新しい `membership_id` を発行して、新しい `Session` と `SimPlayer` を作って `Joined`（`membership_id` つき）を配る。ホストが切断中のときはホストへ配らない（`Welcome` の `membership_id` で伝わる）。
+- `Welcome.membership_id`: `Net` は `Join`・`rejoin` で発行した入室を、本人の `Welcome`（`welcome_for`）に載せる。`Net::membership(seat)` で中継の模型が持つ値を読める。`fuzz.rs` の「全席で内容が一致」の比較に `participants` を入れた。
 - `membership_id` と `lapsed_conn`: `resume` は、切断が `PLAY_RESUME_MS` 以上なら切れていた `conn` を `lapsed_conn` に入れ（新しい `conn` を発行する前に。`Join`・`rejoin` で空に戻す）、`Welcome` の各席に載せる。`process` は、全端末の `ActionResult.revision` が処理後の `Session::revision()` と等しいことを `assert_eq!` で確かめる。`SimPlayer` は `tick_interval`（`Some(d)` なら演奏中 `d` ごとに `Tick`）と `clear`（結果のクリアランプ。既定5）を持つ。
 - `kill_host()`: ホストのアプリの終了。`Down` を配り、30秒で閉室。
 - `overflow(seat)`: 配送を保証できなくなった席。その席宛ての配送中のメッセージを捨ててから `disconnect(seat)` と同じ通知をする。

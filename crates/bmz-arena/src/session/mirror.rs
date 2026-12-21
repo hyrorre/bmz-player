@@ -20,11 +20,19 @@ pub(crate) enum PKind {
     Unready,
 }
 
+/// What a queued operation sends once the request it takes back was accepted.
+pub(crate) enum ThenKind {
+    /// Cancels the attempt that the waiting proposal (or the picker's `Ready(true)`) made.
+    Cancel,
+    /// Takes back the acceptance of the named attempt: the one the waiting `Ready(true)` is
+    /// about. The attempt is the one the player named, not one worked out from what waits.
+    Unready { attempt: AttemptId },
+}
+
 /// A cancel pressed while the request it takes back still waits for its answer.
 pub(crate) struct Then {
     pub bmz_req: u64,
-    /// `Ready(false)` rather than `Cancel`.
-    pub unready: bool,
+    pub kind: ThenKind,
 }
 
 /// The one request sent to the host that has no answer yet.
@@ -415,6 +423,19 @@ impl Session {
                 self.mirror.seen_live.remove(0);
             }
         }
+        // An attempt this device took part in and that the host shows as released is kept until
+        // its round is given, also when this device is cut before the `Release` and the room
+        // moves on before the `Settled` comes: a room that closes then gives it (Review 5,
+        // point 3).
+        if let Some(a) = state.attempt.as_ref()
+            && a.outcome.is_none()
+            && (a.stage == Some(bmz_arena_proto::StartStage::Released)
+                || state.phase == Phase::Playing)
+            && !self.settled.contains(a.attempt_id)
+            && self.took_part(a)
+        {
+            self.note_released(a.attempt_id, a.participants.clone());
+        }
         self.mirror.room = state;
         if let Some((attempt_id, chart)) = query {
             self.mirror.queried = Some(attempt_id);
@@ -469,16 +490,20 @@ impl Session {
         match fate {
             Fate::Unknown(code) => self.emit_result(then.bmz_req, false, Some(code)),
             Fate::Answered { ok: true, .. } if decision => match accepted_attempt {
-                Some(attempt) => {
+                Some(accepted) => {
                     let req = self.mirror.take_request_id();
-                    let body = if then.unready {
-                        AttemptBody::Ready { request_id: req, ready: false, options: None }
-                    } else {
-                        AttemptBody::Cancel { request_id: req }
+                    let (attempt, body, kind) = match then.kind {
+                        ThenKind::Unready { attempt } => (
+                            attempt,
+                            AttemptBody::Ready { request_id: req, ready: false, options: None },
+                            PKind::Unready,
+                        ),
+                        ThenKind::Cancel => {
+                            (accepted, AttemptBody::Cancel { request_id: req }, PKind::Cancel)
+                        }
                     };
                     let message = PeerMessage::Attempt { attempt_id: attempt, body };
                     self.relay(Recipient::Seat(self.host_seat), message.clone());
-                    let kind = if then.unready { PKind::Unready } else { PKind::Cancel };
                     self.mirror.pending = Some(Pending {
                         bmz_req: then.bmz_req,
                         req,
