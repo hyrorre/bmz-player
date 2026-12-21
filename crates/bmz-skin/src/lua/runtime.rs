@@ -575,6 +575,8 @@ impl LuaSkinRuntime {
         state: &dyn LuaMainState,
         inputs: &[LuaRuntimeInput],
     ) -> BTreeMap<i32, Option<i64>> {
+        // Sampling continues when no custom event or graph is visible.
+        key_density::update(&self.lua, state);
         let update_timers =
             self.pending_timer_frame_start && !self.custom_timer_callbacks.is_empty();
         let update_events = self.pending_event_frame_start && self.has_custom_events();
@@ -889,6 +891,7 @@ impl LuaRuntimeStateScope {
         // Covers both individual callbacks and the renderer's shared scope.
         // Restore on nesting/unwind without resetting any other closure state.
         let _panel = self.result_panel_bindings.bind(&self.lua, state.result_panel());
+        let _density = key_density::bind(&self.lua, state);
         let _key_log = key_log::bind(&self.lua, state.key_log());
         let neutral_input = Default::default();
         let input = state.skin_input().unwrap_or(&neutral_input);

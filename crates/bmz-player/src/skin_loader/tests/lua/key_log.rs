@@ -28,6 +28,9 @@ fn edge(
     }
 }
 
+#[path = "key_log/analytics.rs"]
+mod analytics;
+
 fn play(
     context: &SkinContext,
     timers: &mut DynamicTimerRuntime,
