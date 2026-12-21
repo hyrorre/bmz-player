@@ -163,6 +163,9 @@ pub struct Session {
     /// finished round yet, with the entries of their players when known (a `ReleaseStart` was
     /// given for them, or a `State` showed them released). A room that closes ends them as void.
     released: BTreeMap<AttemptId, Vec<Participant>>,
+    /// Attempts this `Session` was given the start procedure of (its player application got the
+    /// `Prepare`). Kept over a resume, empty in a new `Session` (a device that took the seat over).
+    played: BTreeSet<AttemptId>,
     boot_at: Option<Instant>,
 }
 
@@ -219,6 +222,7 @@ impl Session {
                     pending_rules: None,
                     host: host_seat,
                     taken_over: SeatSet::new(),
+                    retry_picker: None,
                 },
                 host_seq: 0,
                 last_sent: None,
@@ -265,6 +269,7 @@ impl Session {
             queue: VecDeque::new(),
             own_held: OwnHeld::default(),
             released: BTreeMap::new(),
+            played: BTreeSet::new(),
             boot_at: Some(now),
         }
     }
@@ -515,6 +520,12 @@ impl Session {
         let local = std::mem::replace(&mut self.local, LocalPlay::Idle);
         let local = step(local, &mut cx);
         let out = std::mem::take(&mut cx.out);
+        if let Some(id) = local.attempt_id() {
+            self.played.insert(id);
+            while self.played.len() > SETTLED_KEPT {
+                self.played.pop_first();
+            }
+        }
         self.local = local;
         self.local_out(out);
     }
@@ -550,18 +561,28 @@ impl Session {
 
     /// Whether this device is one of the players of `attempt`: its seat and entry are among the
     /// `participants`. When either is unknown (0 for this device, 0 recorded for its seat, or the
-    /// host gave no participants) only the seat number can tell.
+    /// host gave no participants) the seat number cannot tell who sat in it, so what this
+    /// `Session` itself did decides: it took part when it was given the attempt's `Prepare`
+    /// (`played`). A takeover starts a new `Session`, a resume keeps it (Review 6, B1 and B2).
     pub(crate) fn took_part(&self, attempt: &bmz_arena_proto::AttemptView) -> bool {
+        self.in_participants(&attempt.participants, attempt.attempt_id)
+    }
+
+    /// Whether this device played attempt `id`, whose players the room recorded as `participants`.
+    fn in_participants(&self, participants: &[Participant], id: AttemptId) -> bool {
         let mine = self.membership_id();
-        if !attempt.participants.is_empty() && mine != MembershipId::default() {
-            // An entry of 0 for this seat is the host not knowing it (the relay had not told
-            // it): the seat number then tells, as when this device's own entry is unknown.
-            attempt.participants.iter().any(|p| {
-                p.seat == self.my_seat
-                    && (p.membership_id == mine || p.membership_id == MembershipId::default())
-            })
+        if !participants.is_empty() && mine != MembershipId::default() {
+            let mut unknown = false;
+            for p in participants.iter().filter(|p| p.seat == self.my_seat) {
+                if p.membership_id == mine {
+                    return true;
+                }
+                unknown |= p.membership_id == MembershipId::default();
+            }
+            // An entry of 0 for this seat is the host not knowing it.
+            unknown && self.played.contains(&id)
         } else {
-            attempt.players.contains(&self.my_seat)
+            self.played.contains(&id)
         }
     }
 
@@ -1087,7 +1108,8 @@ impl Session {
                 }
             }
             AttemptBody::Result(result)
-                if self.watching(id) && self.room_takes_result(from, result.play_id) =>
+                if self.watching(id)
+                    && self.room_takes_result(from, result.play_id, Some(result.clear)) =>
             {
                 let mut out = Vec::new();
                 self.watch.result(from, result, &mut out);
@@ -1101,17 +1123,42 @@ impl Session {
     /// as a forfeit (quit, left, dropped for `play_resume`) or with a result already (the display
     /// then gets that lamp from the room when it ends). The display goes by the same rule, so it
     /// never shows a lamp the room discards (Review 4, point 6).
-    fn room_takes_result(&self, seat: Seat, play_id: bmz_arena_proto::PlayId) -> bool {
+    ///
+    /// A member also refuses a result that differs from the one the room already adopted for the
+    /// play, as its last `State` shows it (a seat's result or the settled record): the room keeps
+    /// the first valid one, so a second, different one entered by the player does not put another
+    /// lamp on the display (Review 6, point 4). A result the room did not adopt (out of range) is
+    /// no such result, so a correct one that follows is still shown.
+    fn room_takes_result(
+        &self,
+        seat: Seat,
+        play_id: bmz_arena_proto::PlayId,
+        clear: Option<u8>,
+    ) -> bool {
         match &self.host {
             Some(host) => host
                 .m
                 .facts()
                 .and_then(|facts| facts.seats.get(&seat))
                 .is_none_or(|facts| facts.end.is_none()),
-            None => !self.mirror.room.seats.iter().any(|v| {
-                v.seat == seat
-                    && v.result.as_ref().is_some_and(|r| r.forfeited && r.play_id == play_id)
-            }),
+            None => {
+                let room = &self.mirror.room;
+                let adopted = room
+                    .seats
+                    .iter()
+                    .filter(|v| v.seat == seat)
+                    .filter_map(|v| v.result.as_ref())
+                    .chain(
+                        room.last_settled
+                            .iter()
+                            .flat_map(|last| &last.results)
+                            .filter(|(s, _)| *s == seat)
+                            .map(|(_, r)| r),
+                    )
+                    .filter(|r| r.play_id == play_id);
+                let mut adopted = adopted.peekable();
+                adopted.peek().is_none() || adopted.all(|r| !r.forfeited && r.clear == clear)
+            }
         }
     }
 
@@ -1444,6 +1491,16 @@ impl Session {
                 ids.push(id);
                 ids.sort();
             }
+            // An attempt this device saw in progress, whose `last_settled` or history record in
+            // the last adopted `State` has this device among its players and that was not given
+            // (it was cut before it learned of the release and the room moved on, Review 6,
+            // point 1).
+            for id in self.seen_settled() {
+                if !self.settled.contains(id) && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids.sort();
             for id in ids {
                 match self.shown_settlement(id) {
                     Some((outcome, results, participants)) => {
@@ -1472,6 +1529,25 @@ impl Session {
         self.leaving = self.leaving || reason == CloseReason::Left;
     }
 
+    /// For a member: the attempts the last adopted `State` shows as settled (`last_settled`, the
+    /// history) that this device saw in progress and played in: its seat and entry are among the
+    /// recorded participants; when the entries cannot tell, this `Session` must have been given
+    /// the attempt (`played`), as in `took_part`.
+    fn seen_settled(&self) -> Vec<AttemptId> {
+        if self.host.is_some() {
+            return Vec::new();
+        }
+        let room = &self.mirror.room;
+        let last = room.last_settled.iter().map(|r| (r.attempt_id, &r.participants));
+        let history = room.history.iter().map(|r| (r.attempt_id, &r.participants));
+        last.chain(history)
+            .filter(|(id, participants)| {
+                self.saw_live(*id) && self.in_participants(participants, *id)
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// For a member: the attempt the last adopted `State` shows as decided in its `attempt`
     /// (the room has not moved on yet).
     fn shown_attempt(&self) -> Option<AttemptId> {
@@ -1480,8 +1556,10 @@ impl Session {
         }
         let attempt = self.mirror.room.attempt.as_ref()?;
         attempt.outcome.as_ref()?;
-        // A device that took a seat over (or joined) once the round was decided never played it.
-        self.saw_live(attempt.attempt_id).then_some(attempt.attempt_id)
+        // A device that took a seat over (or joined) once the round was decided never played it,
+        // and one that watched a round another device played on its seat did not either (Review
+        // 6, point 3): it must have seen the round live and be one of its players.
+        (self.saw_live(attempt.attempt_id) && self.took_part(attempt)).then_some(attempt.attempt_id)
     }
 
     /// For a member: how the host settled attempt `id`, as the last adopted `State` shows it,

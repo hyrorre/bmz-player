@@ -66,7 +66,7 @@ enum Match {
     Loading    { attempt: Attempt, plays: SeatMap<CheckedPlay>, held: SeatSet, deadline: Instant },
     Released   { attempt: Attempt, plan: ReleasePlan, facts: Facts, deadline: Instant },
     Playing    { attempt: Attempt, facts: Facts, deadline: Instant },
-    Aborting   { attempt_id: AttemptId, reason: AbortReason, waiting: SeatSet, deadline: Instant },
+    Aborting   { attempt_id: AttemptId, reason: AbortReason, waiting: SeatSet, deadline: Instant, participants: Vec<Participant> },
     Finished   { attempt_id: AttemptId, participants: Vec<Participant>, outcome: Outcome, away: SeatSet },  // 実際は `players`（いまの player）と `chart`、`results` も持つ。`participants` は開始時のまま減らない
 }
 
@@ -103,7 +103,7 @@ struct Attempt {
 `Match` が `next_deadline()` に出す時刻は、上の `deadline`、`Released` の未送信の解除時刻（`plan`）、`Preparing`・`Loading` の計測（`pings`）、`Released`・`Playing` で終了していない player の `Presence::Down { since } + play_resume` だけ。
 
 - `Finished.away` は、接続中で、そのラウンド中に SELECT を離れ、まだ SELECT に戻っていない席。意味は現行の `left_select` と同じで、空になったら `Idle` へ進む。
-- `Aborting` は `Attempt` を持たない。読み込み期限や解除計画は `Loading`・`Released` の値と一緒に消える。
+- `Aborting` は `Attempt` を持たない。読み込み期限や解除計画は `Loading`・`Released` の値と一緒に消える。ただし `participants` は持つ（`AttemptView.participants` が試行の間は変わらないという約束を `Aborting` でも守る。第6回レビュー）。
 
 ### 3.2 `CheckedPlay` と `CheckedResult`
 
@@ -239,7 +239,8 @@ struct SeatEntry {
 | `Aborting` | `Aborted` | `waiting` が空なら `Idle`、まだなら `Aborting` | |
 | `Aborting` | `waiting` の席の `Left` | 同上 | |
 | `Aborting` | 期限 | `Idle` | 残った席の `owes` に試行と理由を入れる |
-| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドと選曲者を進める（現行の `next_round_plan`） |
+| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドと選曲者を進める（現行の `next_round_plan`）。`Void` は保つ |
+| `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は同じ `State` の `picker` を読むので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、次の提案・確定の前に `Host` 以外へ戻したら返す）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る`Idle` での変更は従来どおり（`Host` ならホストにする）（第6回レビュー）|
 | どれでも | `owes` を持つ席の `Aborted`（同じ試行） | 変わらない | `owes` を消す |
 
 - `Aborting` に入るとき、`waiting` は全 player（ホスト席を含む）。`notice` に理由を入れる。`Aborting` を抜けるまで次の提案は受けない。`owes` を持つ席がいる間の提案は `peer_unconfirmed` で断る（現行どおり）。
@@ -476,7 +477,7 @@ enum Admit { Room, Current, Past, Reject }
 - `RoundFinished` はこの通知からだけ出す。`State` の `outcome` からは出さない。例外は閉室のとき（`HostLeft`、`HostLost`）だけで、下の手順で `State` の `outcome` から出す。
 - 制限: `State` も `Settled` も届かないまま閉室したときは、メンバーはホストの確定を知らないので、`Void { Disconnected }` になる（ホストだけが確定した内容を出す。通信では解けない）。解除の後の `State` と `Release` の両方が、ホストの回線の断とともに失われたまま閉室したときも、メンバーは出さない（メンバーはその試行が解除されたことを知らない）。
 - 閉室の理由が `HostLeft`・`HostLost` のとき、`Released` 以降で `settled` に無い試行（ホストは `Match` の `Released`・`Playing`、`LocalPlay` が手放した解除済みの試行も含む。メンバーは、自分が参加し、解除を `State` でしか知らない試行も含む）を持つ端末は、試行ごとに（番号の昇順で）`RoundFinished`（`Void { code: disconnected, seat: None }`）を出してから `Closed` を出す。それ以外の理由（自分の退室、`Kicked`、`ResumeRefused`、`RelayError`）では `RoundFinished` を出さない（ホストが別の結果を確定している可能性があるため）。
-- **閉室時の確定（メンバー）**: ホストは `State` を `Settled` より先に送るので、その間にホストが切れると、メンバーは確定を `State` でしか知らない。全員が選曲画面に戻っているときは、ホストが確定と同じ手順で `Idle` に進むため、最初の `State` に `attempt` が無い。そのため確定は `last_settled` と `history` の `attempt_id` でも持つ（`RoomState` の項）。メンバーの `close(HostLeft | HostLost)` は、試行の集合を `unsettled_released()`（`released`: `ReleaseStart` を出した試行と、`adopt_state` が `State` で解除を知った——`stage` が `Released` または `phase` が `Playing`、`outcome` が無い——自分が参加した試行。参加は `participants` に `(自席, 自分の入室)` があること、どちらかが不明なら `players` に自席があること。`took_part`）＋ 最後に採用した `State` の `attempt` が `outcome` を示す試行（`settled` に無く、かつこの端末がその試行を進行中の `State`〔`outcome` が無い〕で見たもの。`Mirror.seen_live` に新しい16件を持つ。席を引き継いだ端末や、確定の後に入った端末は演奏していないので出さない。昇順）にして、各試行を次で `give_round` する。`shown_settlement(id)` は `last_settled`（`attempt_id` が一致）、`history`（`attempt_id` が一致）、`attempt`（`outcome` が `Some`）の順に探し、見つかった試行はその `outcome` と結果で、見つからない試行は `Void { Disconnected, seat: None, stage: None }` と空の結果で出す。`Match::Finished` は解除の後の `settle` からしか作られないので、`State` が `outcome` を示す試行は必ず `Settled` の対象で、`released` に無い試行（`Release` を受け取っていない席、自分が player でない席）も含める。結果は、`last_settled` か `history` の記録の `results`（ホストの `RoundFinished` と一致する。`Void` も同じ）。`attempt` の `outcome` からしか分からないとき（古い形の `State`）だけ、席の表の `result` を席番号の順に並べたもの（`State` に載らない席の分は欠ける）。1試行1回は `give_round` の `settled` で保つ。送信の順（`State` → `Settled`）は変えない。ホスト側は変えない。第5回レビューの対応で、メンバーが最後の `State` の `attempt` を閉室のときに見る記述（旧 `unsettled_released` のメンバーの枝）は削り、`State` を採用するとき（`adopt_state`）に `released` へ記録する。`released` は `BTreeMap<AttemptId, Vec<Participant>>` で、閉室の無効の `RoundFinished.participants` に使う（上限は `SETTLED_KEPT`）。外すのは `give_round` だけなので、部屋が次へ進んで `attempt` が消えても残る。演奏中に席を引き継いだ端末は、`participants` の入室が違うので対象に入らない。制限: `last_settled` は最新の1件だけなので、`State` で解除を知った試行の `Settled` を受け取れないまま次の試行まで確定して閉室すると、`Decided` は `history` から引けるが `Void` は無効（`Disconnected`）になる。`ReleaseStart` を出した試行も同じ。ホストは `Settled` を `Beat` ごとに送り直すので、接続が続く限り起きない。
+- **閉室時の確定（メンバー）**: ホストは `State` を `Settled` より先に送るので、その間にホストが切れると、メンバーは確定を `State` でしか知らない。全員が選曲画面に戻っているときは、ホストが確定と同じ手順で `Idle` に進むため、最初の `State` に `attempt` が無い。そのため確定は `last_settled` と `history` の `attempt_id` でも持つ（`RoomState` の項）。メンバーの `close(HostLeft | HostLost)` は、試行の集合を `unsettled_released()`（`released`: `ReleaseStart` を出した試行と、`adopt_state` が `State` で解除を知った——`stage` が `Released` または `phase` が `Playing`、`outcome` が無い——自分が参加した試行。参加は `participants` に `(自席, 自分の入室)` があること、どちらかが不明なら `players` に自席があること。`took_part`）＋ 最後に採用した `State` の `attempt` が `outcome` を示す試行（`settled` に無く、かつこの端末がその試行を進行中の `State`〔`outcome` が無い〕で見たもの。`Mirror.seen_live` に新しい16件を持つ。席を引き継いだ端末や、確定の後に入った端末は演奏していないので出さない。昇順）にして、各試行を次で `give_round` する。`shown_settlement(id)` は `last_settled`（`attempt_id` が一致）、`history`（`attempt_id` が一致）、`attempt`（`outcome` が `Some`）の順に探し、見つかった試行はその `outcome` と結果で、見つからない試行は `Void { Disconnected, seat: None, stage: None }` と空の結果で出す。`Match::Finished` は解除の後の `settle` からしか作られないので、`State` が `outcome` を示す試行は必ず `Settled` の対象で、`released` に無い試行（`Release` を受け取っていない席、自分が player でない席）も含める。結果は、`last_settled` か `history` の記録の `results`（ホストの `RoundFinished` と一致する。`Void` も同じ）。`attempt` の `outcome` からしか分からないとき（古い形の `State`）だけ、席の表の `result` を席番号の順に並べたもの（`State` に載らない席の分は欠ける）。1試行1回は `give_round` の `settled` で保つ。送信の順（`State` → `Settled`）は変えない。ホスト側は変えない。第6回レビューの対応で、閉室の試行の集合に3つ目を足した: `seen_settled()`（`seen_live` にある試行で、最後の `State` の `last_settled`・`history` の `participants` に自分の席と入室があり、`settled` に無いもの）。入室が不明なとき（自分の入室が 0、`participants` が空、記録した自席の入室が 0）は、席番号や `results` では席を引き継いだ端末と区別できないので、`Session.played`（`local_step` が `LocalPlay` の試行番号を入れる。`Prepare` を受けた試行。復帰では保たれ、引き継いだ端末の新しい `Session` では空）で判定する。`took_part` も同じ。解除を知る前に切れ、復帰したときには `attempt` が無く `released` にも無い試行を拾う。`shown_attempt` も、`saw_live` に加えて `took_part`（`participants` に自分がいること）を求める（席を引き継いだ端末に旧端末のラウンドを出さない）。第5回レビューの対応で、メンバーが最後の `State` の `attempt` を閉室のときに見る記述（旧 `unsettled_released` のメンバーの枝）は削り、`State` を採用するとき（`adopt_state`）に `released` へ記録する。`released` は `BTreeMap<AttemptId, Vec<Participant>>` で、閉室の無効の `RoundFinished.participants` に使う（上限は `SETTLED_KEPT`）。外すのは `give_round` だけなので、部屋が次へ進んで `attempt` が消えても残る。演奏中に席を引き継いだ端末は、`participants` の入室が違うので対象に入らない。制限: `last_settled` は最新の1件だけなので、`State` で解除を知った試行の `Settled` を受け取れないまま次の試行まで確定して閉室すると、`Decided` は `history` から引けるが `Void` は無効（`Disconnected`）になる。`ReleaseStart` を出した試行も同じ。ホストは `Settled` を `Beat` ごとに送り直すので、接続が続く限り起きない。
 
 ## 6. 中継
 
@@ -858,6 +859,20 @@ pub struct ArenaSnapshot {
 | 5 | `tests/outcomes.rs` | `g5_a_device_that_could_not_start_ends_the_display_without_the_lamp`、`g5_the_lamp_is_shown_when_the_device_stays_connected`（現在の動作を固定する） |
 | 6 | `bmz-arena-proto/tests/rules.rs`、`tests/rules.rs` | `g6_the_constant_rule_writes_the_same_json_as_before`、`g6_a_constant_rule_round_trips`、`g6_the_state_of_a_constant_off_room_is_read_back_by_every_device` |
 | 7 | `tests/cancel_races.rs` | `g7_a_refused_duplicate_does_not_replace_the_first_answer`、`g7_the_same_request_twice_is_answered_twice_the_same`、`g7_a_duplicate_of_a_waiting_request_does_not_answer_it` |
+
+### 10.4e 第6回レビューの回帰テスト
+
+すべて `tests/review6.rs`。レビューの条件は各テストと補助関数の doc コメントに書く。
+
+| 番号 | テスト名 |
+| --- | --- |
+| 1 | `h1_a_round_the_guest_was_cut_before_the_released_state_is_given_when_the_host_is_lost`、`h1_the_same_when_the_host_leaves`、`h1_the_state_with_the_release_arrived_is_given_once_on_both`、`h1_a_room_that_stays_finished_is_given_once_on_both`、`h1_a_settled_that_arrived_is_not_given_twice`、`h1_an_attempt_aborted_before_the_release_is_given_to_neither` |
+| 2 | `h2_a_void_round_then_host_fixed_next_round_gives_the_host_the_pick`、`h2_a_void_round_then_host_fixed_auto_advance_gives_the_host_the_pick`、`h2_a_void_round_then_host_fixed_direct_proposal_gives_the_host_the_pick`、`h2_a_void_round_then_host_fixed_after_reaching_idle`、`h2_a_decided_round_then_host_fixed_gives_the_host_the_pick_by_every_path`、`h2_a_void_round_without_a_change_keeps_the_round_and_the_picker`、`h2_a_void_round_with_the_rounds_changed_keeps_the_picker`、`h2_a_void_round_then_another_pick_mode_keeps_the_round_and_the_picker`、`h2_host_fixed_and_back_to_alternate_keeps_the_host_as_picker`、`h2_a_void_round_of_the_host_under_host_fixed_stays_the_hosts` |
+| 3 | `h3_a_device_that_took_the_seat_over_is_not_given_the_old_devices_round`、`h3_a_close_during_playing_gives_the_new_device_nothing`、`h3_a_device_that_joined_after_the_decision_is_given_nothing`、`h3_the_device_that_played_is_still_given_its_round` |
+| 4 | `h4_a_second_different_result_is_not_shown_to_the_guest`、`h4_a_second_result_entered_during_a_host_cut_and_resent_is_not_shown`、`h4_the_same_result_twice_shows_one_lamp`、`h4_a_first_out_of_range_result_is_still_followed_by_the_correct_one` |
+| 5 | `h5_the_participants_stay_during_aborting` |
+| B1・B2（入室不明の中継） | `h1_without_entries_the_round_is_given_when_the_host_is_lost_or_leaves`、`h1_without_entries_a_settled_that_arrived_is_not_given_twice`、`h1_without_entries_an_attempt_aborted_before_the_release_is_given_to_neither`、`h3_without_entries_a_device_that_took_the_seat_over_is_given_nothing`、`h3_without_entries_the_device_that_played_is_still_given_its_round`（`NetOptions.unknown_membership`）。`src/session/tests.rs` の `a_participant_entry_of_0_for_my_seat_falls_back_to_the_seat_number` は `played` で判定する形に変えた |
+| R1・N2 | `h2_host_fixed_and_back_gives_the_pick_back_to_the_retry`、`h2_host_fixed_twice_and_back_still_restores_the_first_picker`、`h2_a_decided_round_host_fixed_and_back_is_not_affected`、`h2_the_retry_picker_is_forgotten_after_the_next_proposal`、`h2_a_void_round_with_the_round_limit_reached_begins_a_new_match`、`h2_the_round_limit_lowered_in_idle_begins_a_new_match` |
 
 ### 10.5 第2段階での扱い
 

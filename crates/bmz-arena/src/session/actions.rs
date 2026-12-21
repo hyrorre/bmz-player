@@ -28,12 +28,17 @@ pub(crate) fn proposal_plan(room: &RoomState) -> (Seat, u32) {
             .attempt
             .as_ref()
             .is_some_and(|a| matches!(a.outcome, Some(Outcome::Decided { .. })));
-    if !decided {
+    let void = room.phase == Phase::Finished
+        && room.attempt.as_ref().is_some_and(|a| matches!(a.outcome, Some(Outcome::Void { .. })));
+    if !decided && !void {
         return (room.picker, room.round);
     }
     let rounds = room.settings.rounds;
     if rounds > 0 && u32::try_from(room.history.len()).unwrap_or(u32::MAX) >= rounds {
         return (room.host, 1);
+    }
+    if void {
+        return (room.picker, room.round);
     }
     let picker = match room.settings.pick {
         PickMode::Host => room.host,

@@ -51,6 +51,7 @@ fn agg() -> Agg {
         pending_rules: None,
         host: HOST,
         taken_over: Default::default(),
+        retry_picker: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn view_phase_and_stage_follow_the_match() {
                 reason: reason(),
                 waiting: Default::default(),
                 deadline: now,
+                participants: Vec::new(),
             },
             Phase::Aborting,
             None,
@@ -761,12 +763,18 @@ fn seats_beyond_the_capacity_are_not_taken_when_resuming() {
 /// A guest that knows its own entry (6) is shown, by a `State` of the host, an attempt in the
 /// stage `Released` with `participants` as given, and then the host is lost. Returns how many
 /// `RoundFinished` it was given.
-fn rounds_given_after_the_host_is_lost(participants: Vec<bmz_arena_proto::Participant>) -> usize {
+fn rounds_given_after_the_host_is_lost(
+    participants: Vec<bmz_arena_proto::Participant>,
+    played: bool,
+) -> usize {
     use bmz_arena_proto::{AttemptView, FromRelay, MembershipId};
 
     use crate::api::{ArenaEvent, Input, Output};
 
     let mut guest = session_with_membership(GUEST, MembershipId(6));
+    if played {
+        guest.played.insert(AttemptId(1));
+    }
     let now = Instant::now();
     let mut room = session(HOST).snapshot().room;
     room.host_seq = 50;
@@ -793,16 +801,18 @@ fn rounds_given_after_the_host_is_lost(participants: Vec<bmz_arena_proto::Partic
     out.iter().filter(|o| matches!(o, Output::Event(ArenaEvent::RoundFinished { .. }))).count()
 }
 
-/// Review 5 (follow-up): the host recorded 0 as this device's entry (the relay had not told it),
-/// so the exact match cannot say; the seat number does, and the attempt is kept and given when
-/// the room closes. An entry that is known and another one is not this device.
+/// Review 5 (follow-up, changed by Review 6): the host recorded 0 as this device's entry (the
+/// relay had not told it), so the exact match cannot say; whether this `Session` was given the
+/// attempt (`played`) does, and the attempt is kept and given when the room closes. A session that
+/// never played it is not given it, and an entry that is known and another one is not this device.
 #[test]
 fn a_participant_entry_of_0_for_my_seat_falls_back_to_the_seat_number() {
     use bmz_arena_proto::{MembershipId, Participant};
     let who = |seat, m| Participant { seat, membership_id: MembershipId(m) };
-    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 0), who(GUEST, 0)]), 1);
-    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 6)]), 1);
-    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 9)]), 0);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 0), who(GUEST, 0)], true), 1);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 0), who(GUEST, 0)], false), 0);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 6)], false), 1);
+    assert_eq!(rounds_given_after_the_host_is_lost(vec![who(HOST, 3), who(GUEST, 9)], true), 0);
 }
 
 /// Review 5 (follow-up): the picker whose acceptance waits for the host's answer cannot queue a

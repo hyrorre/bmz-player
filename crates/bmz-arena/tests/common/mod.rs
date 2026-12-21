@@ -220,6 +220,9 @@ pub struct NetOptions {
     pub settings: RoomSettings,
     pub timeouts: Timeouts,
     pub capacity: u8,
+    /// The relay does not send entries: `Welcome.membership_id`, `SeatInfo.membership_id` and
+    /// `Joined.membership_id` are 0 (an older relay).
+    pub unknown_membership: bool,
 }
 
 impl Default for NetOptions {
@@ -229,6 +232,7 @@ impl Default for NetOptions {
             settings: RoomSettings::default(),
             timeouts: Timeouts::default(),
             capacity: 2,
+            unknown_membership: false,
         }
     }
 }
@@ -330,6 +334,11 @@ impl Net {
         }
     }
 
+    /// The entry the relay tells devices (0 when it tells none).
+    fn entry(&self, membership: MembershipId) -> MembershipId {
+        if self.options.unknown_membership { MembershipId::default() } else { membership }
+    }
+
     fn welcome_for(&self, seat: Seat, resumed: bool) -> Welcome {
         let me = &self.seats[&seat];
         Welcome {
@@ -339,7 +348,7 @@ impl Net {
             host: self.host,
             capacity: self.capacity,
             resumed,
-            membership_id: me.membership,
+            membership_id: self.entry(me.membership),
             seats: self
                 .seats
                 .iter()
@@ -348,7 +357,7 @@ impl Net {
                     seat: *s,
                     name: r.name.clone(),
                     conn: r.conn,
-                    membership_id: r.membership,
+                    membership_id: self.entry(r.membership),
                     down_ms: r.down_since.map(|since| {
                         u64::try_from(self.now.duration_since(since).as_millis()).unwrap_or(0)
                     }),
@@ -785,7 +794,7 @@ impl Net {
                     seat,
                     name: format!("player{seat}"),
                     conn,
-                    membership_id: membership,
+                    membership_id: self.entry(membership),
                 }),
             );
         }

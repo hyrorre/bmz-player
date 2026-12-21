@@ -44,14 +44,16 @@ fn players_of(m: &Match) -> Vec<Seat> {
 }
 
 /// The players of the attempt with their entries as they were when its start procedure began.
-/// Empty while it is only proposed or confirmed, and while it is aborting.
+/// Empty while it is only proposed or confirmed.
 fn participants_of(m: &Match) -> Vec<Participant> {
     match m {
         Match::Preparing { attempt, .. }
         | Match::Loading { attempt, .. }
         | Match::Released { attempt, .. }
         | Match::Playing { attempt, .. } => attempt.participants.clone(),
-        Match::Finished { participants, .. } => participants.clone(),
+        Match::Aborting { participants, .. } | Match::Finished { participants, .. } => {
+            participants.clone()
+        }
         _ => Vec::new(),
     }
 }

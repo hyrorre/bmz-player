@@ -270,3 +270,21 @@
   - `cargo test -p bmz-arena -p bmz-arena-proto --locked`: `bmz-arena` は単体を含め計350件、`bmz-arena-proto` は53件が成功。失敗0件。
   - `cargo test -p bmz-arena --locked --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。154秒。「全席で内容が一致」の比較に `participants` を入れた。
 - 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継（`Welcome.membership_id` を載せる更新を含む）。
+
+### 2026-12-22 第6回レビューの修正（PR #329）
+
+オーナーの第6回レビュー（P2が2件、P3が3件。`D:\BMS\bmz-v054-arrange\.local\pr329-review6.md`）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4e節ほか）に反映した。
+
+- ①（解除の `State` の直前に切れた端末の閉室）: 切れた時点では解除を知らず、復帰したときには `attempt` が無いので、閉室の列挙（`unsettled_released`、`shown_attempt`）に入らなかった。`close` に、進行中に見ていた試行（`seen_live`）で `last_settled`・`history` の `participants` に自分の席と入室がある試行を足した（`seen_settled`。入室の 0 は `took_part` と同じ扱い。`participants` が空なら記録の `results` の席）。内容は記録のものでホストと一致し、1試行1回は `settled` で保つ。
+- ②（無効試合のあとのホスト固定）: `Void` は選曲者とラウンドを保つ作りで、`SetSettings` が選曲者を更新するのは `Idle` のときだけだった。判断: `Finished(Void)` で `pick` を `Host` に変えたとき、選曲者をホストにする（ラウンドは消費しない）。それ以外（変更なし、`Alternate`・`Rotate` への変更）は動かさない。`Decided` の次の選曲者は従来どおり変更後の `pick` で決まる。部屋側（`next_round_plan`）と端末側（`proposal_plan`）はどちらも `State.picker` を読むので、更新を1か所（`SetSettings`）に置けば `allowed.propose` と `Propose` が一致する。`Rotate` へ変えた場合の `Void` 後の選曲者は元のまま。
+- ③（席を引き継いだ端末への閉室時の通知）: `shown_attempt` が `saw_live` だけを見ていたので、旧端末の試行を見ていた新端末に旧端末のラウンドが出た。`took_part` を加えた。
+- ④（同じ演奏への2件目の結果）: メンバーの表示が、部屋がすでに採用した結果（`State` の席の結果、`last_settled`）と値の違う結果を受け取っていた。`room_takes_result` が `clear` も受け取り、採用済みの結果と違うものは受け取らない（同じ値、採用済みの結果が無い、範囲外で採用されなかった場合は従来どおり）。
+- ⑤（`Aborting` の `participants`）: `Match::Aborting` に `participants` を持たせ、`AttemptView.participants` を `Aborting` でも開始時のまま返す。doc コメントの約束（試行の間は不変）に合わせ、例外を作らなかった。
+- 回帰テスト `h1_`〜`h5_`（`tests/review6.rs`）。修正前のコード（8842e534 の `src/`）で失敗することを確かめた: `h1_a_round_the_guest_was_cut_before_the_released_state_is_given_when_the_host_is_lost`、`h1_the_same_when_the_host_leaves`、`h2_a_void_round_then_host_fixed_next_round_gives_the_host_the_pick`、`h2_a_void_round_then_host_fixed_auto_advance_gives_the_host_the_pick`、`h2_a_void_round_then_host_fixed_direct_proposal_gives_the_host_the_pick`、`h2_host_fixed_and_back_to_alternate_keeps_the_host_as_picker`、`h3_a_device_that_took_the_seat_over_is_not_given_the_old_devices_round`、`h4_a_second_different_result_is_not_shown_to_the_guest`、`h4_a_second_result_entered_during_a_host_cut_and_resent_is_not_shown`、`h5_the_participants_stay_during_aborting`。残りの比較条件のテストは修正前も通る。
+- 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継。
+- 第6回レビューの修正への敵対的レビュー（B1、B2、R1、N1、N2）への対応:
+  - B1・B2: 入室が不明な中継（0）では、`seen_settled` の「記録の `results` に自席がある」判定が、`Void` の結果に載らない席を取りこぼし（①の再現でゲスト0回）、席を引き継いだ端末には旧端末の結果を出していた。`Session.played`（`Prepare` を受けた試行。復帰では保たれ、新しい `Session` では空）で判定する形に変え、`took_part` も同じにした。入室が分かるときの判定は変えない。テストは `NetOptions.unknown_membership`（`Welcome`・`SeatInfo`・`Joined` の入室を0にする）で行う。
+  - R1: `Host` へ変えたときの元の選曲者を `Agg.retry_picker` に覚え、次の提案・確定の前に `Host` 以外へ戻したら返す。
+  - N1: コメントを条件に合わせて整理（`set_picker_for` の doc に移した）。
+  - N2: `next_round_plan`・`proposal_plan` が `Void` にも `rounds` の上限を適用し、済んだラウンド数以下に下げたときは新しいマッチにする。`Idle` では設定の変更で新しいマッチに入る。
+  - 修正前の（第6回レビュー対応のままの）コードで失敗することを確かめた: `h1_without_entries_the_round_is_given_when_the_host_is_lost_or_leaves`、`h3_without_entries_a_device_that_took_the_seat_over_is_given_nothing`、`h2_host_fixed_and_back_gives_the_pick_back_to_the_retry`、`h2_host_fixed_twice_and_back_still_restores_the_first_picker`、`h2_a_void_round_with_the_round_limit_reached_begins_a_new_match`、`h2_the_round_limit_lowered_in_idle_begins_a_new_match`。

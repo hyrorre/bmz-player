@@ -98,6 +98,9 @@ pub(crate) enum Match {
         reason: AbortReason,
         waiting: SeatSet,
         deadline: Instant,
+        /// The players of the attempt and their entries as they were when its start procedure
+        /// began (fixed during the attempt, also while it aborts).
+        participants: Vec<Participant>,
     },
     Finished {
         attempt_id: AttemptId,
@@ -133,6 +136,10 @@ pub(crate) struct Agg {
     /// device that sits there now has no part in the attempt: the room shows no mark or result of
     /// it for the seat. Cleared when the attempt is over and the selection begins again.
     pub taken_over: SeatSet,
+    /// The picker a void round kept for its retry, while the host fixes the pick to itself
+    /// (`SetSettings` with `Host` during `Finished(Void)`): switching away from `Host` before the
+    /// next proposal gives the pick back to it. Cleared when an attempt settles or is proposed.
+    pub retry_picker: Option<Seat>,
 }
 
 pub(crate) struct RoundPlan {
@@ -269,7 +276,13 @@ impl Cx<'_> {
 
     /// Everyone is told to drop the attempt.
     fn abort(&mut self, attempt: &Attempt, why: AbortReason) -> Match {
-        self.abort_of(attempt.id, attempt.chart.clone(), &attempt.players, why)
+        self.abort_of(
+            attempt.id,
+            attempt.chart.clone(),
+            &attempt.players,
+            &attempt.participants,
+            why,
+        )
     }
 
     fn abort_of(
@@ -277,6 +290,7 @@ impl Cx<'_> {
         attempt_id: AttemptId,
         chart: ChartInfo,
         players: &[Seat],
+        participants: &[Participant],
         why: AbortReason,
     ) -> Match {
         self.agg.notice = Some(why);
@@ -287,6 +301,7 @@ impl Cx<'_> {
             reason: why,
             waiting: players.iter().copied().collect(),
             deadline: plus(self.now, self.t.abort_confirm),
+            participants: participants.to_vec(),
         }
     }
 
@@ -304,12 +319,18 @@ impl Cx<'_> {
 
     pub fn next_round_plan(&self, m: &Match) -> RoundPlan {
         let decided = matches!(m, Match::Finished { outcome: Outcome::Decided { .. }, .. });
-        if !decided {
+        let void = matches!(m, Match::Finished { outcome: Outcome::Void { .. }, .. });
+        if !decided && !void {
             return RoundPlan { round: self.agg.round, picker: self.agg.picker, new_match: false };
         }
+        // The round limit applies to a void round too: `rounds` can be lowered while it is shown
+        // (Review 6, N2). Without a change it is never reached by a void round.
         let rounds = self.agg.settings.rounds;
         if rounds > 0 && u32::try_from(self.agg.history.len()).unwrap_or(u32::MAX) >= rounds {
             return RoundPlan { round: 1, picker: self.agg.host, new_match: true };
+        }
+        if void {
+            return RoundPlan { round: self.agg.round, picker: self.agg.picker, new_match: false };
         }
         let picker = match self.agg.settings.pick {
             PickMode::Host => self.agg.host,
@@ -333,16 +354,56 @@ impl Cx<'_> {
         rules
     }
 
+    /// The picker after the host set the pick mode while the room is `Idle` or `Finished` (Review 6,
+    /// points 2, R1 and N2).
+    ///
+    /// A void round keeps its number and its picker (the same player picks again). When the host
+    /// fixes the pick to itself (`Host`) the host picks from the next proposal on, without a round
+    /// being consumed; the picker the retry had is kept, and given back when the host switches to
+    /// another mode before the next proposal. Other modes do not move the picker. After a decided
+    /// round the mode alone decides who picks next. A change of `rounds` that the match has
+    /// already reached ends it: in `Idle` a new match begins, after a void round the plan of the
+    /// next proposal does (`next_round_plan`).
+    fn set_picker_for(&mut self, m: &Match, pick: PickMode) {
+        let idle = matches!(m, Match::Idle);
+        let void_round = matches!(m, Match::Finished { outcome: Outcome::Void { .. }, .. });
+        if idle || void_round {
+            if pick == PickMode::Host {
+                if void_round && self.agg.picker != self.agg.host && self.agg.retry_picker.is_none()
+                {
+                    self.agg.retry_picker = Some(self.agg.picker);
+                }
+                self.agg.picker = self.agg.host;
+            } else if let Some(picker) = self.agg.retry_picker.take() {
+                self.agg.picker =
+                    if self.seats.contains_key(&picker) { picker } else { self.agg.host };
+            }
+        }
+        let rounds = self.agg.settings.rounds;
+        let reached = u32::try_from(self.agg.history.len()).unwrap_or(u32::MAX) >= rounds;
+        if idle && rounds > 0 && reached {
+            self.restart_match();
+            self.agg.round = 1;
+            self.agg.picker = self.agg.host;
+            self.agg.retry_picker = None;
+        }
+    }
+
+    /// A new match: new `session_id`, no wins, draws or history.
+    fn restart_match(&mut self) {
+        self.agg.session_id = SessionId::from_u64((self.ids)());
+        for score in &mut self.agg.scores {
+            score.wins = 0;
+        }
+        self.agg.draws = 0;
+        self.agg.history.clear();
+    }
+
     /// Goes on to the next selection.
     fn advance(&mut self, m: &Match) -> Match {
         let plan = self.next_round_plan(m);
         if plan.new_match {
-            self.agg.session_id = SessionId::from_u64((self.ids)());
-            for score in &mut self.agg.scores {
-                score.wins = 0;
-            }
-            self.agg.draws = 0;
-            self.agg.history.clear();
+            self.restart_match();
         }
         self.agg.round = plan.round;
         self.agg.picker = plan.picker;
@@ -375,6 +436,7 @@ impl Cx<'_> {
         results: Vec<(Seat, SeatResult)>,
         void_abort_to: Vec<Seat>,
     ) -> Match {
+        self.agg.retry_picker = None;
         if let Outcome::Void { reason } = &outcome {
             self.agg.notice = Some(*reason);
             for seat in void_abort_to {
@@ -688,9 +750,7 @@ impl Match {
             Req::SetSettings { settings } => match self {
                 Match::Idle | Match::Finished { .. } => {
                     cx.agg.settings = settings;
-                    if settings.pick == PickMode::Host && matches!(self, Match::Idle) {
-                        cx.agg.picker = cx.agg.host;
-                    }
+                    cx.set_picker_for(&self, settings.pick);
                     (self, Ok(()))
                 }
                 other => (other, Err(ErrorCode::WrongPhase)),
@@ -769,6 +829,7 @@ impl Match {
             // `Proposed` replaces at once.
             let _ = cx.advance(&m);
         }
+        cx.agg.retry_picker = None;
         cx.agg.next_attempt = cx.agg.next_attempt.max(1);
         let id = AttemptId(cx.agg.next_attempt);
         cx.agg.next_attempt += 1;
@@ -953,12 +1014,26 @@ impl Match {
             Ev::StartReady { from, play_id } => self.on_start_ready(cx, from, play_id),
             Ev::PlayStart { from, start } => self.on_play_start(cx, from, *start),
             Ev::Aborted { from } => match self {
-                Match::Aborting { attempt_id, chart, reason: r, mut waiting, deadline } => {
+                Match::Aborting {
+                    attempt_id,
+                    chart,
+                    reason: r,
+                    mut waiting,
+                    deadline,
+                    participants,
+                } => {
                     waiting.remove(&from);
                     if waiting.is_empty() {
                         cx.go_idle(Some(r))
                     } else {
-                        Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
+                        Match::Aborting {
+                            attempt_id,
+                            chart,
+                            reason: r,
+                            waiting,
+                            deadline,
+                            participants,
+                        }
                     }
                 }
                 other => other,
@@ -1284,14 +1359,28 @@ impl Match {
                 }
                 Match::Playing { attempt, facts, at, deadline }.settle(cx)
             }
-            Match::Aborting { attempt_id, chart, reason: r, mut waiting, deadline } => {
+            Match::Aborting {
+                attempt_id,
+                chart,
+                reason: r,
+                mut waiting,
+                deadline,
+                participants,
+            } => {
                 if left {
                     waiting.remove(&seat);
                 }
                 if waiting.is_empty() {
                     cx.go_idle(Some(r))
                 } else {
-                    Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
+                    Match::Aborting {
+                        attempt_id,
+                        chart,
+                        reason: r,
+                        waiting,
+                        deadline,
+                        participants,
+                    }
                 }
             }
             Match::Finished {
@@ -1362,7 +1451,14 @@ impl Match {
                 host_back_facts(cx, &mut facts, lapsed, alone, &left, &outage_lapsed, own, false);
                 Match::Playing { attempt, facts, at, deadline }.settle(cx)
             }
-            Match::Aborting { attempt_id, chart, reason: r, mut waiting, deadline } => {
+            Match::Aborting {
+                attempt_id,
+                chart,
+                reason: r,
+                mut waiting,
+                deadline,
+                participants,
+            } => {
                 for seat in &left {
                     waiting.remove(seat);
                 }
@@ -1372,7 +1468,14 @@ impl Match {
                 if waiting.is_empty() {
                     cx.go_idle(Some(r))
                 } else {
-                    Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
+                    Match::Aborting {
+                        attempt_id,
+                        chart,
+                        reason: r,
+                        waiting,
+                        deadline,
+                        participants,
+                    }
                 }
             }
             m @ Match::Finished { .. } => {
