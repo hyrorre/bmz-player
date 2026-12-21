@@ -151,6 +151,7 @@ pub(crate) fn compile_bmson(
             margin: TimeUs(0),
             transform: None,
             openlr2: None,
+            openlr2_unreadable: false,
         },
         false,
     )

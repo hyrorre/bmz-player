@@ -490,6 +490,80 @@ fn judge_rank_source_survives_insert_and_update() {
 }
 
 #[test]
+fn lr2_rank_of_a_dynamic_conditional_chart_matches_play_through_the_library() {
+    use bmz_chart::import::{
+        AssetLookup, BmsRandomSource, import_chart_bytes_with_encoding, openlr2::apply_from_bytes,
+    };
+    use bmz_chart::model::JudgeRankKind;
+    use bmz_gameplay::rule::RuleMode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+    let mut db = LibraryDatabase { conn };
+    let head = "#BPM 120\n#WAV01 a.wav\n";
+    let branches = "#00111:01\n#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n";
+    let static_body = "#00111:01\n#00411:01\n";
+    let bom_hidden = "#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n#BPM 120\n#WAV01 a.wav\n#DEFEXRANK 150\n#00111:01\n";
+    // (name, bytes, lr2_rank, LR2 percent)
+    let mut cases: Vec<(&str, Vec<u8>, Option<i32>, i32)> = Vec::new();
+    for (ranks, rank, lr2) in [("#RANK 1\n#DEFEXRANK 150\n", 1, 50), ("#DEFEXRANK 150\n", 2, 75)] {
+        let tag = if rank == 1 { "a" } else { "b" };
+        cases.push((
+            if rank == 1 { "a-dynamic.bms" } else { "b-dynamic.bms" },
+            format!("#TITLE {tag}-dynamic\n{head}{ranks}{branches}").into_bytes(),
+            Some(rank),
+            lr2,
+        ));
+        cases.push((
+            if rank == 1 { "a-static.bms" } else { "b-static.bms" },
+            format!("#TITLE {tag}-static\n{head}{ranks}{static_body}").into_bytes(),
+            Some(rank),
+            lr2,
+        ));
+    }
+    let mut hidden = vec![0xEF, 0xBB, 0xBF];
+    hidden.extend_from_slice(bom_hidden.as_bytes());
+    cases.push(("hidden.bms", hidden, None, 112));
+
+    for (name, bytes, lr2_rank, lr2_percent) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let id = crate::storage::import::import_chart_file(&mut db, &path, None, None, 1)
+            .unwrap()
+            .chart_id;
+        let row = db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+        assert_eq!(row.lr2_rank, lr2_rank, "{name}");
+        assert_eq!(row.judge_percent(RuleMode::Lr2), lr2_percent, "{name}");
+        assert_eq!(row.judge_percent(RuleMode::Beatoraja), 112, "{name}");
+        assert_eq!(row.judge_percent(RuleMode::Lr2Oraja), 112, "{name}");
+        assert_eq!(row.judge_rank, Some(150), "{name}");
+        assert_eq!(row.judge_rank_kind, Some(JudgeRankKind::DefExRank), "{name}");
+
+        // The play reads the same bytes again and shows the same value.
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut chart = import_chart_bytes_with_encoding(
+            &path,
+            &bytes,
+            source.clone(),
+            AssetLookup::Declared,
+            None,
+        )
+        .unwrap()
+        .chart;
+        apply_from_bytes(&mut chart, &path, &bytes, &source, None).unwrap();
+        let played = bmz_gameplay::session::skin_judge_percent(
+            &chart,
+            None,
+            chart.metadata.key_mode,
+            RuleMode::Lr2,
+        );
+        assert_eq!(played, row.judge_percent(RuleMode::Lr2), "{name}");
+    }
+}
+
+#[test]
 fn upsert_chart_import_persists_source_url_without_raw_headers() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();

@@ -7,6 +7,7 @@ pub(super) const LNMODE_REIMPORT_VERSION: i32 = 45;
 pub(super) const BASE62_REIMPORT_VERSION: i32 = 46;
 pub(super) const BMSON_SOUND_REIMPORT_VERSION: i32 = 47;
 pub(super) const KEYBOARD_BMSON_REIMPORT_VERSION: i32 = 48;
+pub(super) const CONDITIONAL_LR2_RANK_REIMPORT_VERSION: i32 = 51;
 
 // Only charts that exhausted the two-digit BMS WAV ID space lost BMSON sounds.
 const RETRY_BMSON_SOUND_IMPORT: &str = "UPDATE charts SET import_version = -1
@@ -1085,5 +1086,13 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
             "ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;",
             "ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
         ],
+    },
+    Migration {
+        version: CONDITIONAL_LR2_RANK_REIMPORT_VERSION,
+        // Earlier importers stored no LR2 rank for a dynamic #CONDITIONAL chart, so the song
+        // list showed the DEFEXRANK value under LR2 while play used #RANK. Re-import only
+        // those charts on the next scan, even when their files are unchanged.
+        statements: &["UPDATE charts SET import_version = -1
+             WHERE lr2_rank IS NULL AND kaleid_json LIKE '%\"conditional\":true%';"],
     },
 ];

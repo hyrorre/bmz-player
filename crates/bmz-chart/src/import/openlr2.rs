@@ -193,9 +193,20 @@ pub(super) fn wide_text_bom(bytes: &[u8]) -> bool {
 
 /// Whether the LR2 header values (`#RANK` and the like) of a chart are read the OpenLR2 way: a BMS
 /// chart that does not keep BMZ's clock. A dynamic `#CONDITIONAL` chart is one only after the
-/// re-read of [`apply_from_bytes`].
+/// re-read of [`apply_from_bytes`]; the library uses [`reads_lr2_headers_in_play`] instead.
 pub fn uses_lr2_headers(chart: &PlayableChart) -> bool {
     chart.metadata.source_format == crate::model::ChartSourceFormat::Bms && !keeps_bmz_clock(chart)
+}
+
+/// Whether a play under LR2 reads the header values (`#RANK` and the like) the OpenLR2 way: true
+/// before the re-read too. The song list stores the LR2 rank by this.
+pub fn reads_lr2_headers_in_play(chart: &PlayableChart) -> bool {
+    chart.metadata.source_format == crate::model::ChartSourceFormat::Bms
+        && chart
+            .metadata
+            .conditional
+            .as_ref()
+            .is_none_or(|program| program.uses_openlr2_clock() || program.openlr2_readable())
 }
 
 /// Whether the chart keeps BMZ's clock instead of OpenLR2's after the LR2 re-read. A dynamic

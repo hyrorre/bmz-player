@@ -206,6 +206,9 @@ migration 36の`song_archive_fingerprints`は書庫全体のhashをファイル�
 migration 37は`chart_files.failed_import_version`列（既定値0）を追加し、parseに失敗した
 `CHART_IMPORT_VERSION`を記録します。既存の失敗行は0のため、移行後の最初のスキャンで1回だけ再解析します。
 既存charts・chart_filesのpathやscoreデータに破壊的変更はありません。
+migration 51は、`#CONDITIONAL`を宣言し`lr2_rank`が空の譜面だけを、次回のスキャンで再取り込みします
+（LR2ルールの選曲画面の判定ランクを、プレイと同じ値にするため）。ファイルが変わっていなくても対象で、`#CONDITIONAL`を持つPMS・BMSONの譜面とBOMで分岐が読めないBMSも1回だけ再取り込みされます。
+書庫内の対象は、その書庫を1回だけ再解析します。再取り込みの間、その譜面のスコア取り込みは再スキャンを求めます。
 
 ### シンボリックリンク
 

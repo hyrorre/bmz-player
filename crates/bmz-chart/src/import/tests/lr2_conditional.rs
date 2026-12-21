@@ -564,8 +564,8 @@ fn u6_evaluation_cost_on_a_dense_chart() {
 /// A18: a branch holds only channel rows, so the `#RANK` of a dynamic chart is the one of its common
 /// part: the chart of each choice has the rank (and the LR2 rank, and the rank the replays of
 /// revision 7 and older use) of the chart written statically with it, and a DEFEXRANK of the file
-/// does not count. Before the re-read the chart of the song list has no LR2 rank
-/// (`uses_lr2_headers` is false); after it, it has.
+/// does not count. Before the re-read `uses_lr2_headers` is false, but the song list stores the
+/// LR2 rank by `reads_lr2_headers_in_play`, which is already true (see A19).
 #[test]
 fn a18_the_rank_of_a_dynamic_chart_is_the_rank_of_the_static_chart() {
     use crate::import::openlr2::uses_lr2_headers;
@@ -596,4 +596,102 @@ fn a18_the_rank_of_a_dynamic_chart_is_the_rank_of_the_static_chart() {
         assert_eq!(branch.metadata.lr2_rank, Some(1), "choices {choices:?}");
     }
     assert_eq!(ranks(&dynamic), ranks(&read(&static_text(&text, &[None]))));
+}
+
+const RANK_BODY: &str =
+    "#00111:01\n#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n";
+
+fn import_only(text: &str) -> PlayableChart {
+    import_chart_bytes_with_assets(
+        Path::new("legacy.bms"),
+        text.as_bytes(),
+        BmsRandomSource::Lr2Seed(1),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart
+}
+
+/// A19: the song list knows the LR2 rank of a dynamic chart before the re-read, and it is the one
+/// of the re-read chart and of the chart written statically.
+#[test]
+fn a19_the_song_list_knows_the_lr2_rank_of_a_dynamic_chart_before_the_reread() {
+    use crate::import::openlr2::{reads_lr2_headers_in_play, uses_lr2_headers};
+
+    for (ranks, expected) in [("#RANK 1\n#DEFEXRANK 150\n", Some(1)), ("#DEFEXRANK 150\n", None)] {
+        let text = format!("{HEAD}{ranks}{RANK_BODY}");
+        let imported = import_only(&text);
+        assert!(imported.metadata.conditional.is_some());
+        assert!(!uses_lr2_headers(&imported));
+        assert!(reads_lr2_headers_in_play(&imported));
+        assert_eq!(imported.metadata.lr2_rank, expected, "{ranks:?}");
+
+        let reread = read(&text);
+        assert!(reads_lr2_headers_in_play(&reread));
+        assert_eq!(reread.metadata.lr2_rank, expected);
+        let program = reread.metadata.conditional.clone().unwrap();
+        for choices in [vec![Some(0)], vec![None]] {
+            assert_eq!(program.materialize(&choices).unwrap().metadata.lr2_rank, expected);
+        }
+
+        let static_chart = static_text(&text, &[None]);
+        let before = import_only(&static_chart);
+        assert!(before.metadata.conditional.is_none());
+        assert!(reads_lr2_headers_in_play(&before));
+        assert_eq!(before.metadata.lr2_rank, expected);
+        let after = read(&static_chart);
+        assert!(reads_lr2_headers_in_play(&after));
+        assert_eq!(after.metadata.lr2_rank, expected);
+    }
+}
+
+/// A20: what the importer predicts before the re-read is what the re-read does.
+#[test]
+fn a20_the_prediction_matches_the_reread() {
+    use crate::import::openlr2::{reads_lr2_headers_in_play, uses_lr2_headers};
+
+    let source = BmsRandomSource::Lr2Seed(1);
+    let check = |name: &str, bytes: &[u8], expected: bool| {
+        let path = Path::new(name);
+        let mut chart =
+            import_chart_bytes_with_assets(path, bytes, source.clone(), AssetLookup::Declared)
+                .unwrap()
+                .chart;
+        let predicted = reads_lr2_headers_in_play(&chart);
+        let before = chart.metadata.lr2_rank;
+        apply_from_bytes(&mut chart, path, bytes, &source, None).unwrap();
+        assert_eq!(predicted, uses_lr2_headers(&chart), "{name}");
+        assert_eq!(predicted, expected, "{name}");
+        (before, chart)
+    };
+    let dynamic = format!("{HEAD}#RANK 1\n{RANK_BODY}");
+    check("legacy.bms", dynamic.as_bytes(), true);
+    check("legacy.bms", static_text(&dynamic, &[None]).as_bytes(), true);
+
+    let bom = |text: &str| {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    };
+    let branches =
+        "#CONDITIONAL 1\n#WHEN RATE>=40\n#00211:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n";
+    // The first line is #BPM: the directives are intact.
+    check("legacy.bms", &bom(&format!("#BPM 120\n#WAV01 a.wav\n#00111:01\n{branches}")), true);
+    // The first line is the directive: OpenLR2 cannot find the branches.
+    check("legacy.bms", &bom(&format!("{branches}#BPM 120\n#WAV01 a.wav\n#00111:01\n")), false);
+    // The first line is #RANK: OpenLR2 does not read it, before or after the re-read.
+    let hidden_rank = check(
+        "legacy.bms",
+        &bom(&format!("#RANK 1\n#BPM 120\n#WAV01 a.wav\n#00111:01\n{branches}")),
+        true,
+    );
+    assert_eq!(hidden_rank.0, None);
+    assert_eq!(hidden_rank.1.metadata.lr2_rank, None);
+
+    let pms = format!("{HEAD}{RANK_BODY}");
+    check("legacy.pms", pms.as_bytes(), false);
+
+    let bmson = r#"{"version":"1.0.0","info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,"resolution":240,"mode_hint":"beat-7k"},"sound_channels":[],"conditional_blocks":[{"y":960,"branches":[{"when":"SCORE>=1"},{"default":true}]}]}"#;
+    let (_, chart) = check("legacy.bmson", bmson.as_bytes(), false);
+    assert!(chart.metadata.conditional.is_some());
 }

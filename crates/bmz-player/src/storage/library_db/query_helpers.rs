@@ -375,8 +375,10 @@ impl ChartImportAnalysis {
                 judge_rank: source.judge_rank,
                 judge_rank_kind: source.judge_rank_spec.map(|spec| spec.kind),
                 // Only ordinary BMS files are re-read by OpenLR2. A missing
-                // #RANK there defaults to NORMAL even when DEFEXRANK is set.
-                lr2_rank: bmz_chart::import::openlr2::uses_lr2_headers(chart)
+                // #RANK there defaults to NORMAL even when DEFEXRANK is set. A dynamic
+                // #CONDITIONAL BMS uses the #RANK of its common part as play does after the
+                // re-read; one whose text OpenLR2 cannot read keeps BMZ's headers (NULL).
+                lr2_rank: bmz_chart::import::openlr2::reads_lr2_headers_in_play(chart)
                     .then_some(source.lr2_rank.unwrap_or(2)),
                 has_bga: source.has_bga,
                 has_bms_random: source.has_bms_random,
