@@ -308,3 +308,185 @@ fn leave_is_refused_while_decided() {
     assert_eq!(net.act(GUEST, Action::Leave), Ok(()));
     assert_eq!(net.node(GUEST).leave_requests, 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 3: the success of a request is only what the host answered
+// ---------------------------------------------------------------------------------------------
+
+fn propose_action(net: &Net, ready: bool) -> Action {
+    Action::Propose { chart: chart(), options: net.node(GUEST).sim.options.clone(), ready }
+}
+
+/// The guest picks, proposes and presses cancel while the answer is awaited; then the host's link
+/// drops and the `Propose` is lost with it. Returns the request ids of the proposal and the cancel.
+fn proposal_and_cancel_lost_with_the_hosts_link(net: &mut Net) -> (u64, u64) {
+    net.hold_between(GUEST, HOST, "propose");
+    let action = propose_action(net, false);
+    let propose = net.act_nowait(GUEST, action);
+    let cancel = net.act_nowait(GUEST, Action::Cancel { attempt_id: None });
+    net.settle();
+    assert!(net.result(GUEST, propose).is_none(), "precondition: no answer yet");
+    net.disconnect(HOST);
+    net.release_held();
+    (propose, cancel)
+}
+
+fn count_of(net: &Net, seat: u8, pred: fn(&ArenaEvent) -> bool) -> usize {
+    net.count_events(seat, pred)
+}
+
+fn is_prepare(e: &ArenaEvent) -> bool {
+    matches!(e, ArenaEvent::PrepareStart { .. })
+}
+
+fn is_query(e: &ArenaEvent) -> bool {
+    matches!(e, ArenaEvent::QueryChart { .. })
+}
+
+fn index_of_result(net: &Net, seat: u8, request_id: u64) -> usize {
+    net.events(seat)
+        .iter()
+        .position(
+            |e| matches!(e, ArenaEvent::ActionResult { request_id: id, .. } if *id == request_id),
+        )
+        .expect("an answer")
+}
+
+/// The host's first message when it is back is a `State` of an idle room, before anything of the
+/// guest's resent proposal. The state must not answer the cancel: the proposal is still to be
+/// decided, and the cancel goes after it.
+#[test]
+fn a_cancel_behind_a_proposal_lost_with_the_hosts_link_is_answered_by_the_host() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    let prepared = [count_of(&net, HOST, is_prepare), count_of(&net, GUEST, is_prepare)];
+    let (propose, cancel) = proposal_and_cancel_lost_with_the_hosts_link(&mut net);
+    net.advance_secs(2);
+    net.resume(HOST);
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, propose), Some(Ok(())));
+    assert_eq!(net.result(GUEST, cancel), Some(Ok(())));
+    assert!(
+        index_of_result(&net, GUEST, cancel) > index_of_result(&net, GUEST, propose),
+        "the cancel is answered after the proposal"
+    );
+    assert_eq!(net.sent(GUEST, "cancel").len(), 1, "the cancel went to the accepted attempt");
+    for (seat, before) in [(HOST, prepared[0]), (GUEST, prepared[1])] {
+        assert_eq!(net.snapshot(seat).room.phase, Phase::Idle);
+        assert_eq!(count_of(&net, seat, is_prepare), before, "no start was made");
+    }
+    let notice = net.snapshot(HOST).room.notice.expect("a notice");
+    assert_eq!(notice.code, ErrorCode::Cancelled);
+    net.advance_secs(30);
+    net.assert_quiescent();
+}
+
+/// The same while the guest's resent `Propose` and `Sync` have not arrived yet: nothing is
+/// answered by the state alone.
+#[test]
+fn no_cancel_answer_before_the_host_processed_the_proposal() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    let prepared = [count_of(&net, HOST, is_prepare), count_of(&net, GUEST, is_prepare)];
+    let (propose, cancel) = proposal_and_cancel_lost_with_the_hosts_link(&mut net);
+    net.advance_secs(2);
+    net.hold_between(GUEST, HOST, "propose");
+    net.hold_between(GUEST, HOST, "sync");
+    net.resume(HOST);
+    net.advance_secs(1);
+    assert!(net.result(GUEST, cancel).is_none(), "the cancel is not answered by a state");
+    assert!(net.result(GUEST, propose).is_none());
+    assert!(net.snapshot(GUEST).cancelling);
+    assert_eq!(net.snapshot(GUEST).room.phase, Phase::Idle, "the state is taken");
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, propose), Some(Ok(())));
+    assert_eq!(net.result(GUEST, cancel), Some(Ok(())));
+    assert_eq!(net.sent(GUEST, "cancel").len(), 1);
+    for (seat, before) in [(HOST, prepared[0]), (GUEST, prepared[1])] {
+        assert_eq!(net.snapshot(seat).room.phase, Phase::Idle);
+        assert_eq!(count_of(&net, seat, is_prepare), before, "no start was made");
+    }
+    net.advance_secs(30);
+    net.assert_quiescent();
+}
+
+/// The proposal the host refuses after it is back is not made, so there is nothing to cancel.
+#[test]
+fn a_proposal_refused_after_the_hosts_return_drops_the_queued_cancel() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    let (propose, cancel) = proposal_and_cancel_lost_with_the_hosts_link(&mut net);
+    net.set_scene(HOST, bmz_arena_proto::Scene::Play);
+    net.advance_secs(2);
+    net.resume(HOST);
+    net.advance_secs(1);
+    assert_eq!(net.result(GUEST, propose), Some(Err(ErrorCode::PeerBusy)));
+    assert_eq!(net.result(GUEST, cancel), Some(Ok(())));
+    assert_eq!(net.sent(GUEST, "cancel").len(), 0);
+    assert_eq!(net.snapshot(GUEST).room.phase, Phase::Idle);
+}
+
+/// When the guest's own link drops, nothing is known of the request: it fails, and so does the
+/// cancel queued behind it (the proposal may be in force at the host).
+#[test]
+fn a_queued_cancel_fails_when_the_guests_own_link_drops() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    net.hold_between(HOST, GUEST, "action_result");
+    let action = propose_action(&net, false);
+    let propose = net.act_nowait(GUEST, action);
+    let cancel = net.act_nowait(GUEST, Action::Cancel { attempt_id: None });
+    net.settle();
+    net.disconnect(GUEST);
+    net.release_held();
+    assert_eq!(net.result(GUEST, propose), Some(Err(ErrorCode::Disconnected)));
+    assert_eq!(net.result(GUEST, cancel), Some(Err(ErrorCode::Disconnected)));
+    net.advance_secs(3);
+    net.resume(GUEST);
+    net.advance_secs(5);
+    for seat in [HOST, GUEST] {
+        assert_eq!(net.snapshot(seat).room.phase, Phase::Idle, "the host withdrew the proposal");
+    }
+    net.advance_secs(30);
+    net.assert_quiescent();
+}
+
+/// Outside the relay's guarantee (a `Sync` that overtakes the request it names): the answer the
+/// host gave through the `Sync` is the one that holds, and the request is not carried out when it
+/// arrives afterwards.
+#[test]
+fn a_request_named_in_a_sync_is_never_processed_later() {
+    let mut net = Net::duel();
+    guest_picks(&mut net);
+    let queried = count_of(&net, HOST, is_query);
+    net.hold_between(GUEST, HOST, "propose");
+    let action = propose_action(&net, false);
+    let propose = net.act_nowait(GUEST, action);
+    net.settle();
+    net.advance_secs(6);
+    assert_eq!(net.result(GUEST, propose), Some(Err(ErrorCode::Timeout)));
+    net.release_held();
+    net.advance_secs(1);
+    assert_eq!(net.snapshot(HOST).room.phase, Phase::Idle, "the proposal was not carried out");
+    assert_eq!(count_of(&net, HOST, is_query), queried, "no chart was asked for");
+    assert_eq!(net.result(GUEST, propose), Some(Err(ErrorCode::Timeout)));
+}
+
+/// Outside the relay's guarantee (a lost `ActionResult`): the `Sync` brings the answer again from
+/// the host's record, and the request is not sent again.
+#[test]
+fn a_lost_answer_is_given_again_with_the_sync() {
+    let mut net = Net::duel();
+    net.propose(HOST, false).expect("propose");
+    let attempt_id = net.attempt_id().expect("attempt");
+    net.drop_next(HOST, GUEST, "action_result");
+    let options = net.node(GUEST).sim.options.clone();
+    let ready =
+        net.act_nowait(GUEST, Action::Ready { attempt_id, ready: true, options: Some(options) });
+    net.settle();
+    assert!(net.result(GUEST, ready).is_none(), "precondition: the answer was lost");
+    net.advance_secs(6);
+    assert_eq!(net.result(GUEST, ready), Some(Ok(())));
+    assert_eq!(net.sent(GUEST, "ready").len(), 1, "the request itself was not sent again");
+}

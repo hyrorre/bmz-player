@@ -124,6 +124,10 @@ impl Watch {
     }
 
     pub fn result(&mut self, seat: Seat, result: PlayResult, out: &mut Vec<ArenaEvent>) {
+        // A value out of range is a result that did not arrive.
+        if result.clear > 10 {
+            return;
+        }
         let result = clean_result(result);
         let Some(shown) = self.seats.get_mut(&seat).filter(|s| s.play_id == result.play_id) else {
             return;

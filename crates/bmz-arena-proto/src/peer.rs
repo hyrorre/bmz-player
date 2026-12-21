@@ -36,7 +36,18 @@ pub enum PeerMessage {
     /// The room state the host generated (host -> everyone or one seat).
     State(RoomState),
     /// Asks for the latest `State` and what the host still owes this seat (member -> host).
-    Sync,
+    /// `id` counts the member's `Sync`s; `request_id` names the request that waits for an answer.
+    Sync {
+        #[serde(default)]
+        id: u64,
+        #[serde(default)]
+        request_id: Option<u64>,
+    },
+    /// The last message of the answer to a `Sync` (host -> that seat).
+    SyncDone {
+        id: u64,
+        host_seq: u64,
+    },
     /// Sent every few seconds: the host's latest `host_seq`. A member that is behind asks for a
     /// `State` with `Sync` (host -> members).
     Beat {
@@ -58,6 +69,9 @@ pub enum PeerMessage {
         #[serde(default)]
         error: Option<ErrorCode>,
         host_seq: u64,
+        /// The attempt an accepted `Propose` made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt_id: Option<AttemptId>,
     },
     /// A message of one attempt.
     Attempt {

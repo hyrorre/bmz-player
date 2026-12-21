@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 use bmz_arena_proto::{
-    AttemptBody, AttemptId, Conn, ErrorCode, PeerMessage, Scene, Seat, SeatLink,
+    AttemptBody, AttemptId, Conn, ErrorCode, MembershipId, PeerMessage, Scene, Seat, SeatLink,
 };
 
 use crate::api::PlayerStatus;
@@ -34,8 +34,12 @@ pub(crate) enum Presence {
 /// A request of a seat and how it was answered.
 pub(crate) struct SeatReq {
     pub id: u64,
-    pub message: PeerMessage,
+    /// `None`: the request was answered as failed by a `Sync` before it arrived (or without it
+    /// ever arriving). A request of this id that comes later is not carried out.
+    pub message: Option<PeerMessage>,
     pub result: (bool, Option<ErrorCode>),
+    /// The attempt an accepted `Propose` made.
+    pub attempt: Option<AttemptId>,
 }
 
 pub(crate) type RequestLog = VecDeque<SeatReq>;
@@ -43,6 +47,8 @@ pub(crate) type RequestLog = VecDeque<SeatReq>;
 pub(crate) struct SeatEntry {
     pub name: String,
     pub presence: Presence,
+    /// The entry of the device that holds the seat (another value is another device).
+    pub membership: MembershipId,
     // The rest is used by the host only.
     pub caps_ok: bool,
     pub status: PlayerStatus,
@@ -56,10 +62,11 @@ pub(crate) struct SeatEntry {
 pub(crate) type Seats = BTreeMap<Seat, SeatEntry>;
 
 impl SeatEntry {
-    pub fn new(name: &str, presence: Presence, caps_ok: bool) -> Self {
+    pub fn new(name: &str, presence: Presence, caps_ok: bool, membership: MembershipId) -> Self {
         Self {
             name: clean_name(name),
             presence,
+            membership,
             caps_ok,
             status: PlayerStatus { scene: Scene::Other, can_start: false, reason: None },
             owes: None,
@@ -122,6 +129,7 @@ pub(crate) fn host_only(message: &PeerMessage) -> bool {
         PeerMessage::State(_)
         | PeerMessage::Beat { .. }
         | PeerMessage::ActionResult { .. }
+        | PeerMessage::SyncDone { .. }
         | PeerMessage::Settled { .. }
         | PeerMessage::Ping { .. } => true,
         PeerMessage::Attempt { body, .. } => {
@@ -141,7 +149,7 @@ pub(crate) fn host_only(message: &PeerMessage) -> bool {
 pub(crate) fn host_bound(message: &PeerMessage) -> bool {
     match message {
         PeerMessage::Status { .. }
-        | PeerMessage::Sync
+        | PeerMessage::Sync { .. }
         | PeerMessage::Propose { .. }
         | PeerMessage::SettledAck { .. }
         | PeerMessage::Pong { .. } => true,

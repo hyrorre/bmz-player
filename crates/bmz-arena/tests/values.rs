@@ -156,11 +156,21 @@ fn join_beyond_capacity_is_refused() {
     host.poll(now);
     host.handle(
         now,
-        Input::Relay(FromRelay::Joined { seat: 200, name: "x".into(), conn: Conn(200) }),
+        Input::Relay(FromRelay::Joined {
+            seat: 200,
+            name: "x".into(),
+            conn: Conn(200),
+            membership_id: Default::default(),
+        }),
     );
     host.handle(
         now,
-        Input::Relay(FromRelay::Joined { seat: 0, name: "y".into(), conn: Conn(201) }),
+        Input::Relay(FromRelay::Joined {
+            seat: 0,
+            name: "y".into(),
+            conn: Conn(201),
+            membership_id: Default::default(),
+        }),
     );
     let seats: Vec<u8> = host.snapshot().room.seats.iter().map(|s| s.seat).collect();
     assert_eq!(seats, vec![1, 2]);
@@ -260,4 +270,150 @@ fn unknown_phase_and_link_values_from_a_newer_host_are_harmless() {
     assert_eq!(guest.room.phase, Phase::Unknown);
     assert!(guest.allowed.propose.is_err());
     assert_eq!(guest.allowed.leave, Ok(()));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 6: a result is checked as it arrived, before any correction
+// ---------------------------------------------------------------------------------------------
+
+/// A play whose guest shows no result of its own (its judge track is complete, EX 400) and a host
+/// that finishes with EX 300, 200 notes each.
+fn guest_without_result() -> Net {
+    let mut net = Net::duel();
+    net.sim(GUEST).play = Play::NoResult { ex: 400 };
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net
+}
+
+fn guest_result(clear: u8, play_id: PlayId) -> PlayResult {
+    PlayResult {
+        play_id,
+        ex: 400,
+        max_combo: 200,
+        bp: 0,
+        counts: [200, 0, 0, 0, 0, 0],
+        clear,
+        gauge: 80.0,
+        score_rate: 100.0,
+    }
+}
+
+fn guest_clear_at_host(net: &Net) -> Option<Option<u8>> {
+    net.snapshot(HOST)
+        .room
+        .seats
+        .iter()
+        .find(|s| s.seat == GUEST)
+        .and_then(|s| s.result.as_ref().map(|r| r.clear))
+}
+
+fn opponent_results(net: &Net, seat: u8) -> Vec<u8> {
+    net.events(seat)
+        .iter()
+        .filter_map(|e| match e {
+            ArenaEvent::OpponentResult { clear, .. } => Some(*clear),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A clear lamp of 255 is out of range. It used to be cut to 10 before the check, which then
+/// passed it (and the guest's `Some(10)` was shown); now it is a result that did not arrive: the
+/// round is decided by the judge track after the result deadline.
+#[test]
+fn a_result_with_clear_255_is_taken_as_not_arrived() {
+    let mut net = guest_without_result();
+    let attempt_id = net.attempt_id().expect("attempt");
+    let play_id = guest_play_id(&net);
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(guest_result(255, play_id))));
+    assert_eq!(guest_clear_at_host(&net), None, "no result is shown for the guest");
+    assert_eq!(net.phase(), Phase::Playing);
+    net.advance_secs(60);
+    assert_eq!(
+        net.snapshot(HOST).room.attempt.and_then(|a| a.outcome),
+        Some(Outcome::Decided { winner: Some(GUEST), forfeits: vec![] })
+    );
+    let shown = net.snapshot(HOST).room.history[0]
+        .results
+        .iter()
+        .find(|(seat, _)| *seat == GUEST)
+        .map(|(_, r)| (r.clear, r.ex))
+        .expect("the guest's result");
+    assert_eq!(shown, (None, 400), "no clear lamp of 10 was made up");
+    assert!(opponent_results(&net, HOST).is_empty(), "the host's player saw no clear of 10");
+}
+
+/// An invalid result does not fix the seat's end: a valid one that follows is taken.
+#[test]
+fn a_valid_result_after_an_invalid_one_is_taken() {
+    let mut net = guest_without_result();
+    let attempt_id = net.attempt_id().expect("attempt");
+    let play_id = guest_play_id(&net);
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(guest_result(255, play_id))));
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(guest_result(5, play_id))));
+    assert_eq!(guest_clear_at_host(&net), Some(Some(5)));
+    assert_eq!(opponent_results(&net, HOST), vec![5]);
+}
+
+/// The local player's `clear` goes out as it is: the receivers check it. The sender does not hide
+/// a broken value by cutting it to a valid one.
+#[test]
+fn the_local_players_clear_is_sent_as_it_is() {
+    let mut net = Net::duel();
+    net.sim(GUEST).play = Play::Finish { ex: 400 };
+    net.sim(GUEST).clear = 255;
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.start_round();
+    net.advance_secs(60);
+    let sent: Vec<u8> = net
+        .sent(GUEST, "result")
+        .into_iter()
+        .filter_map(|m| match m {
+            PeerMessage::Attempt { body: AttemptBody::Result(r), .. } => Some(r.clear),
+            _ => None,
+        })
+        .collect();
+    assert!(!sent.is_empty() && sent.iter().all(|c| *c == 255), "{sent:?}");
+    // The host does not take it; the round is decided by the judge track.
+    assert_eq!(
+        net.round_outcomes(HOST),
+        vec![Outcome::Decided { winner: Some(GUEST), forfeits: vec![] }]
+    );
+    assert!(opponent_results(&net, HOST).is_empty());
+    // The guest's own `RoundFinished` is the host's.
+    assert_eq!(net.round_outcomes(GUEST), net.round_outcomes(HOST));
+    let results = |seat| match net.events(seat).iter().find_map(|e| match e {
+        ArenaEvent::RoundFinished { results, .. } => Some(results.clone()),
+        _ => None,
+    }) {
+        Some(results) => results,
+        None => panic!("seat {seat} was given no round"),
+    };
+    assert_eq!(results(GUEST), results(HOST));
+}
+
+/// A result the host can never take (its `clear` is out of range) is sent once. The `Beat`
+/// does not ask for it again until the result deadline, nor does it resend the start and the end
+/// that went with it.
+#[test]
+fn a_result_the_host_cannot_take_is_not_resent_by_the_beat() {
+    let mut net = Net::duel();
+    net.sim(GUEST).play = Play::Finish { ex: 400 };
+    net.sim(GUEST).clear = 255;
+    net.sim(GUEST).song = Duration::from_secs(40);
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).song = Duration::from_secs(40);
+    net.start_round();
+    net.advance_secs(45);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the result deadline is not here yet");
+    let sent =
+        |net: &Net| ["started", "play_end", "result"].map(|kind| net.sent(GUEST, kind).len());
+    let after_result = sent(&net);
+    assert_eq!(after_result[2], 1, "the result was sent once");
+    net.advance_secs(10);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the result deadline is not here yet");
+    assert_eq!(sent(&net), after_result, "the beats sent nothing of the play again");
 }

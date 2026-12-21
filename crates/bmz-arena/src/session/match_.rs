@@ -18,7 +18,7 @@ use super::plus;
 use super::release::{Pings, next_after, release_plan};
 use super::seats::{Presence, SeatMap, SeatSet, Seats, eligible_seats};
 use crate::api::{IdSource, Timeouts};
-use crate::clean::{JUDGES_PER_MESSAGE, clean_chart, clean_play_start, clean_result, same_sha};
+use crate::clean::{JUDGES_PER_MESSAGE, clean_chart, clean_play_start, same_sha};
 
 /// Rounds kept in the history of a room without a round limit.
 const MAX_HISTORY: usize = 100;
@@ -120,6 +120,10 @@ pub(crate) struct Agg {
     pub next_attempt: u64,
     pub pending_rules: Option<(RuleOptions, bool)>,
     pub host: Seat,
+    /// Seats whose device left (or was replaced by another one) since the attempt began. The
+    /// device that sits there now has no part in the attempt: the room shows no mark or result of
+    /// it for the seat. Cleared when the attempt is over and the selection begins again.
+    pub taken_over: SeatSet,
 }
 
 pub(crate) struct RoundPlan {
@@ -173,69 +177,40 @@ pub(crate) enum Req {
 }
 
 pub(crate) enum Ev {
-    Have {
-        from: Seat,
-        available: bool,
-        reason: Option<ErrorCode>,
-    },
-    Prepared {
-        from: Seat,
-    },
-    StartFailed {
-        from: Seat,
-        error: ErrorCode,
-    },
-    StartReady {
-        from: Seat,
-        play_id: PlayId,
-    },
-    Started {
-        from: Seat,
-        play_id: PlayId,
-    },
-    PlayStart {
-        from: Seat,
-        start: Box<PlayStart>,
-    },
-    PlayEnd {
-        from: Seat,
-        play_id: PlayId,
-        reason: PlayEndReason,
-    },
-    Judges {
-        from: Seat,
-        play_id: PlayId,
-        batch: u32,
-        events: Vec<JudgeEvent>,
-    },
-    Result {
-        from: Seat,
-        result: PlayResult,
-    },
-    Aborted {
-        from: Seat,
-    },
-    Pong {
-        from: Seat,
-        id: u32,
-    },
-    Status {
-        from: Seat,
-    },
-    Down {
-        seat: Seat,
-    },
+    Have { from: Seat, available: bool, reason: Option<ErrorCode> },
+    Prepared { from: Seat },
+    StartFailed { from: Seat, error: ErrorCode },
+    StartReady { from: Seat, play_id: PlayId },
+    Started { from: Seat, play_id: PlayId },
+    PlayStart { from: Seat, start: Box<PlayStart> },
+    PlayEnd { from: Seat, play_id: PlayId, reason: PlayEndReason },
+    Judges { from: Seat, play_id: PlayId, batch: u32, events: Vec<JudgeEvent> },
+    Result { from: Seat, result: PlayResult },
+    Aborted { from: Seat },
+    Pong { from: Seat, id: u32 },
+    Status { from: Seat },
+    Down { seat: Seat },
     Up,
-    Left {
-        seat: Seat,
-    },
+    Left { seat: Seat },
     LinkDown,
-    /// The host's own link is back. `lapsed`: it was away for `play_resume` or longer; `alone`:
-    /// no other player was connected when it came back.
-    HostBack {
-        lapsed: bool,
-        alone: bool,
-    },
+}
+
+/// What the host's `Match` is told when its own link is back. All of it is added as facts first
+/// and the decision is made once, after the last of them (design 4.1).
+pub(crate) struct HostReturn {
+    /// The host's own absence was `play_resume` or longer.
+    pub lapsed: bool,
+    /// No other player was connected when the host came back.
+    pub alone: bool,
+    /// Seats that left while the host was away, and seats whose device was replaced (the old
+    /// seat). Ascending.
+    pub left: Vec<Seat>,
+    /// Seats that were away for `play_resume` or longer and were back before the host (known from
+    /// the relay's record of finished outages).
+    pub outage_lapsed: SeatSet,
+    /// The reports of the host's own `LocalPlay` for the current attempt, in the order
+    /// `start_failed`, `LocalPlay::report()`, `aborted`.
+    pub own: Vec<AttemptBody>,
 }
 
 fn reason(code: ErrorCode, seat: Option<Seat>, stage: Option<StartStage>) -> AbortReason {
@@ -263,6 +238,7 @@ impl Cx<'_> {
         if let Some(notice) = notice {
             self.agg.notice = Some(notice);
         }
+        self.agg.taken_over.clear();
         if let Some((options, same)) = self.agg.pending_rules.take() {
             self.apply_rules(options, same);
         }
@@ -273,7 +249,10 @@ impl Cx<'_> {
         self.go_idle(Some(reason(code, seat, None)))
     }
 
+    /// Puts rules in force now. A reservation made earlier is dropped: the rules given last are
+    /// the ones that stay.
     fn apply_rules(&mut self, options: RuleOptions, same: bool) {
+        self.agg.pending_rules = None;
         self.agg.rules.options = options;
         self.agg.rules.require_same_layout = same;
         self.agg.rules.rules_revision = self.agg.rules.rules_revision.saturating_add(1);
@@ -409,11 +388,19 @@ impl Cx<'_> {
             }
         }
         self.acts.push(Act::Settle { id: attempt.id, record });
-        let away = self.away_of(&attempt.players);
+        // A seat another device took over is no longer a player of the round (its forfeit is in
+        // the record).
+        let players: Vec<Seat> = attempt
+            .players
+            .iter()
+            .copied()
+            .filter(|seat| !self.agg.taken_over.contains(seat))
+            .collect();
+        let away = self.away_of(&players);
         let m = Match::Finished {
             attempt_id: attempt.id,
             chart: attempt.chart.clone(),
-            players: attempt.players.clone(),
+            players,
             outcome,
             results,
             away,
@@ -755,6 +742,7 @@ impl Match {
             proposal.ready.insert(from, options);
         }
         cx.agg.notice = None;
+        cx.agg.taken_over.clear();
         cx.acts.push(Act::Query { id, chart });
         let have = eligible.into_iter().map(|s| (s, None)).collect();
         let deadline = plus(cx.now, cx.t.have);
@@ -940,7 +928,6 @@ impl Match {
             Ev::Left { seat } => self.on_gone(cx, seat, true),
             Ev::Up => self.refresh_away(cx),
             Ev::LinkDown => self.on_link_down(cx),
-            Ev::HostBack { lapsed, alone } => self.on_host_back(cx, lapsed, alone),
             Ev::PlayEnd { .. } | Ev::Judges { .. } | Ev::Result { .. } | Ev::Started { .. } => {
                 self.on_fact(cx, ev)
             }
@@ -1243,7 +1230,13 @@ impl Match {
                     Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
                 }
             }
-            m @ Match::Finished { .. } => m.refresh_away(cx),
+            Match::Finished { attempt_id, chart, mut players, outcome, results, away } => {
+                if left {
+                    players.retain(|p| *p != seat);
+                }
+                Match::Finished { attempt_id, chart, players, outcome, results, away }
+                    .refresh_away(cx)
+            }
             other => other,
         }
     }
@@ -1266,23 +1259,14 @@ impl Match {
         }
     }
 
-    fn on_host_back(self, cx: &mut Cx, lapsed: bool, alone: bool) -> Match {
+    /// The host's own link is back. The facts are added in the order of design 4.1 and `settle`
+    /// (the one place that decides) runs once, after the last of them.
+    pub fn on_host_back(self, cx: &mut Cx, back: HostReturn) -> Match {
         let me = cx.agg.host;
         let floor = plus(cx.now, cx.t.resync);
-        let lapse = |facts: &mut Facts| {
-            if lapsed
-                && let Some(f) = facts.seats.get_mut(&me)
-                && f.end.is_none()
-            {
-                f.end = Some(End::Lapsed);
-                if alone {
-                    facts.host_alone = Some(me);
-                }
-            }
-        };
+        let HostReturn { lapsed, alone, left, outage_lapsed, own } = back;
         let mut m = match self {
             Match::Released { attempt, mut plan, mut facts, at, deadline } => {
-                lapse(&mut facts);
                 // A release that fell due while the host was away cannot start on time: the seat
                 // it was for (the host's own included) did not start.
                 let due: Vec<Seat> =
@@ -1296,32 +1280,102 @@ impl Match {
                         f.start_failed = Some(ErrorCode::Disconnected);
                     }
                 }
-                Match::Released { attempt, plan, facts, at, deadline }
+                for seat in &left {
+                    plan.remove(seat);
+                }
+                host_back_facts(cx, &mut facts, lapsed, alone, &left, &outage_lapsed, own, true);
+                Match::Released { attempt, plan, facts, at, deadline }.settle(cx)
             }
             Match::Playing { attempt, mut facts, at, deadline } => {
-                lapse(&mut facts);
-                Match::Playing { attempt, facts, at, deadline }
+                host_back_facts(cx, &mut facts, lapsed, alone, &left, &outage_lapsed, own, false);
+                Match::Playing { attempt, facts, at, deadline }.settle(cx)
             }
-            other => other,
+            Match::Aborting { attempt_id, chart, reason: r, mut waiting, deadline } => {
+                for seat in &left {
+                    waiting.remove(seat);
+                }
+                if own.iter().any(|body| matches!(body, AttemptBody::Aborted)) {
+                    waiting.remove(&me);
+                }
+                if waiting.is_empty() {
+                    cx.go_idle(Some(r))
+                } else {
+                    Match::Aborting { attempt_id, chart, reason: r, waiting, deadline }
+                }
+            }
+            m @ Match::Finished { .. } => {
+                left.iter().fold(m, |m, seat| m.on_gone(cx, *seat, true)).refresh_away(cx)
+            }
+            Match::Idle => Match::Idle,
+            // `LinkDown` took these stages out, so they do not come here; if one does, the seats
+            // that left are handled as usual.
+            other => left.iter().fold(other, |m, seat| m.on_gone(cx, *seat, true)),
         };
         m.defer(floor);
         m
     }
+}
 
-    /// Adds the 15 second lapses and runs the decision (after the seat table was replaced).
-    pub fn after_table(self, cx: &mut Cx) -> Match {
-        match self {
-            Match::Released { attempt, plan, mut facts, at, deadline } => {
-                add_lapses(cx, &mut facts);
-                Match::Released { attempt, plan, facts, at, deadline }.settle(cx)
-            }
-            Match::Playing { attempt, mut facts, at, deadline } => {
-                add_lapses(cx, &mut facts);
-                Match::Playing { attempt, facts, at, deadline }.settle(cx)
-            }
-            m @ Match::Finished { .. } => m.refresh_away(cx),
-            other => other,
+/// The facts of a host's return, in the order of design 4.1 (steps 1 to 3).
+#[allow(clippy::too_many_arguments)]
+fn host_back_facts(
+    cx: &Cx,
+    facts: &mut Facts,
+    lapsed: bool,
+    alone: bool,
+    left: &[Seat],
+    outage_lapsed: &SeatSet,
+    own: Vec<AttemptBody>,
+    releasing: bool,
+) {
+    let me = cx.agg.host;
+    // 1. The host's own absence.
+    if lapsed
+        && let Some(f) = facts.seats.get_mut(&me)
+        && f.end.is_none()
+    {
+        f.end = Some(End::Lapsed);
+        if alone {
+            facts.host_alone = Some(me);
         }
+    }
+    // 2a. Seats that left.
+    for seat in left {
+        if let Some(f) = facts.seats.get_mut(seat)
+            && f.end.is_none()
+        {
+            f.end = Some(End::Left);
+        }
+    }
+    // 2b. Seats that are still away for `play_resume` or longer.
+    add_lapses(cx, facts);
+    // 2c. Seats that were away for that long and are back.
+    for seat in outage_lapsed {
+        if *seat != me
+            && let Some(f) = facts.seats.get_mut(seat)
+            && f.end.is_none()
+        {
+            f.end = Some(End::Lapsed);
+        }
+    }
+    // 3. What the host's own player reported.
+    for body in own {
+        let ev = match body {
+            AttemptBody::Started { play_id } => Ev::Started { from: me, play_id },
+            AttemptBody::PlayEnd { play_id, reason } => Ev::PlayEnd { from: me, play_id, reason },
+            AttemptBody::Result(result) => Ev::Result { from: me, result },
+            AttemptBody::StartFailed { error, .. } => {
+                if let Some(f) = facts.seats.get_mut(&me)
+                    && !f.started
+                    && f.start_failed.is_none()
+                {
+                    f.start_failed = Some(error);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        add_fact(facts, ev, releasing);
     }
 }
 
@@ -1347,7 +1401,7 @@ fn add_fact(facts: &mut Facts, ev: Ev, releasing: bool) {
         Ev::Result { from, result } => {
             if let Some(f) = facts.seats.get_mut(&from)
                 && f.end.is_none()
-                && let Some(checked) = CheckedResult::check(clean_result(result), &f.play)
+                && let Some(checked) = CheckedResult::check(result, &f.play)
             {
                 f.end = Some(End::Result(checked));
             }

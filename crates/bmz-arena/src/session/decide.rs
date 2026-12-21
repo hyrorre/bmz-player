@@ -7,6 +7,7 @@ use bmz_arena_proto::{
 
 use super::match_::Attempt;
 use super::seats::{SeatMap, SeatSet};
+use crate::clean::clean_result;
 
 /// A `PlayStart` that passed the checks of the loading stage.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,13 +26,14 @@ pub(crate) struct CheckedPlay {
 pub(crate) struct CheckedResult(pub PlayResult);
 
 impl CheckedResult {
-    /// `None` for a result that cannot belong to the play (it is taken as not arrived).
+    /// `None` for a result that cannot belong to the play (it is taken as not arrived). The check
+    /// is made on the values as they arrived; only then are `gauge` and `score_rate` corrected.
     pub fn check(result: PlayResult, play: &CheckedPlay) -> Option<Self> {
         let ok = result.play_id == play.play_id
             && u64::from(result.ex) <= u64::from(play.total_notes) * 2
             && result.max_combo <= play.total_notes
             && result.clear <= 10;
-        ok.then_some(Self(result))
+        ok.then(|| Self(clean_result(result)))
     }
 }
 

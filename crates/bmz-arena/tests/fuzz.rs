@@ -93,6 +93,8 @@ struct Run {
     cond: Cond,
     net: Net,
     rng: Rng,
+    /// The seed plays with a steady stream of ticks.
+    seed_ticks: bool,
     t0: Instant,
     resume_at: BTreeMap<Seat, Instant>,
     /// The announcements of the sessions a seat had before it restarted: (seat, session, fin).
@@ -173,6 +175,13 @@ impl Run {
         for seat in [HOST, GUEST] {
             behave(net.sim(seat), &mut rng);
         }
+        // One seed in four plays with a steady stream of ticks (every 100 ms), the load a real
+        // player makes. It takes nothing from the random stream, so the other seeds keep their runs.
+        if seed.is_multiple_of(4) {
+            for seat in [HOST, GUEST] {
+                net.sim(seat).tick_interval = Some(Duration::from_millis(100));
+            }
+        }
         if matches!(cond, Cond::Loss | Cond::Reorder) {
             let mut chaos = Chaos::new(seed);
             chaos.p_drop = [0.0, 0.05, 0.15, 0.3][rng.range(0, 4) as usize];
@@ -183,6 +192,7 @@ impl Run {
         }
         let t0 = net.now;
         Run {
+            seed_ticks: seed.is_multiple_of(4),
             cond,
             net,
             rng,
@@ -347,6 +357,9 @@ impl Run {
         self.birth.insert(GUEST, newest);
         self.seen_disconnects.insert(GUEST, 0);
         behave(self.net.sim(GUEST), &mut self.rng);
+        if self.seed_ticks {
+            self.net.sim(GUEST).tick_interval = Some(Duration::from_millis(100));
+        }
         self.log("GUEST RESTART".into());
     }
 

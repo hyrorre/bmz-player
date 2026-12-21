@@ -81,6 +81,8 @@ struct ActivePlay {
     end_at: Instant,
     sent_first: bool,
     done: bool,
+    /// When the next periodic `Tick` is due (only with `tick_interval`).
+    next_tick_at: Option<Instant>,
 }
 
 pub struct SimPlayer {
@@ -109,6 +111,13 @@ pub struct SimPlayer {
     pub ln_policy: String,
     /// The values of a tick and of the result are NaN or infinite (a broken player).
     pub non_finite: bool,
+    /// `None`: one `Tick` in the middle of the play. `Some(d)`: a `Tick` every `d` from the start
+    /// of the play to its end, in place of that one.
+    pub tick_interval: Option<Duration>,
+    /// The `Tick` commands made so far (they do not show in `Net.log` while the link is down).
+    pub ticks_made: u32,
+    /// The clear lamp of the result.
+    pub clear: u8,
 
     /// The player application holds a reservation of the chart.
     pub reserved: Option<AttemptId>,
@@ -152,6 +161,9 @@ impl SimPlayer {
             rule_mode: "beatoraja".into(),
             ln_policy: "auto".into(),
             non_finite: false,
+            tick_interval: None,
+            ticks_made: 0,
+            clear: 5,
             reserved: None,
             loading: false,
             held: false,
@@ -197,7 +209,8 @@ impl SimPlayer {
             .as_ref()
             .filter(|a| !a.done)
             .map(|a| if a.sent_first { a.end_at } else { a.first_half_at });
-        [load, release, play].into_iter().flatten().min()
+        let tick = self.active.as_ref().filter(|a| !a.done).and_then(|a| a.next_tick_at);
+        [load, release, play, tick].into_iter().flatten().min()
     }
 
     fn start_play(
@@ -222,6 +235,7 @@ impl SimPlayer {
                 _ => t0 + self.song,
             };
             active.first_half_at = active.first_half_at.min(active.end_at);
+            active.next_tick_at = self.tick_interval.map(|d| t0 + d);
         }
     }
 
@@ -355,6 +369,7 @@ impl SimPlayer {
             end_at: far,
             sent_first: false,
             done: false,
+            next_tick_at: None,
         });
     }
 
@@ -421,6 +436,20 @@ impl SimPlayer {
             .collect()
     }
 
+    fn make_tick(play_id: PlayId, half: u32, ex: u32, non_finite: bool) -> Tick {
+        Tick {
+            play_id,
+            time_us: 2_500_000,
+            ex: ex.min(half * 2),
+            combo: half,
+            max_combo: half,
+            past_notes: half,
+            gauge: if non_finite { f32::INFINITY } else { 80.0 },
+            keys: 0,
+            gauge_type: Some("normal".into()),
+        }
+    }
+
     fn advance_play(&mut self, now: Instant, commands: &mut Vec<ArenaCommand>) {
         let Some(active) = self.active.as_mut() else { return };
         if !self.started || active.done {
@@ -439,17 +468,31 @@ impl SimPlayer {
             let events = Self::judge_events(0, half, ex);
             self.processed_notes = half;
             commands.push(ArenaCommand::Judges { play_id, events });
-            commands.push(ArenaCommand::Tick(Tick {
-                play_id,
-                time_us: 2_500_000,
-                ex: ex.min(half * 2),
-                combo: half,
-                max_combo: half,
-                past_notes: half,
-                gauge: if self.non_finite { f32::INFINITY } else { 80.0 },
-                keys: 0,
-                gauge_type: Some("normal".into()),
-            }));
+            if self.tick_interval.is_none() {
+                commands.push(ArenaCommand::Tick(Self::make_tick(
+                    play_id,
+                    half,
+                    ex,
+                    self.non_finite,
+                )));
+                self.ticks_made += 1;
+            }
+        }
+        if let Some(interval) = self.tick_interval {
+            let (end_at, half) = (active.end_at, self.processed_notes);
+            while let Some(at) = active.next_tick_at
+                && now >= at
+                && at <= end_at
+            {
+                commands.push(ArenaCommand::Tick(Self::make_tick(
+                    play_id,
+                    half,
+                    ex,
+                    self.non_finite,
+                )));
+                self.ticks_made += 1;
+                active.next_tick_at = Some(at + interval);
+            }
         }
         if now >= active.end_at {
             active.done = true;
@@ -463,7 +506,7 @@ impl SimPlayer {
                 max_combo: processed_target,
                 bp: 0,
                 counts: [ex / 2, ex % 2, 0, 0, 0, 0],
-                clear: 5,
+                clear: self.clear,
                 gauge: if self.non_finite { f32::NEG_INFINITY } else { 80.0 },
                 score_rate: if self.non_finite { f32::NAN } else { 50.0 },
             };

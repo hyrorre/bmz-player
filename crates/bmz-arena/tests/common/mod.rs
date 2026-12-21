@@ -18,8 +18,8 @@ use bmz_arena::{
     Session, SessionConfig, Timeouts,
 };
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, PeerMessage, Phase, RoomId,
-    RoomRules, RoomSettings, Scene, Seat, SeatInfo, ToRelay, Welcome,
+    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outage,
+    PeerMessage, Phase, RoomId, RoomRules, RoomSettings, Scene, Seat, SeatInfo, ToRelay, Welcome,
 };
 pub use sim::*;
 
@@ -38,7 +38,9 @@ pub fn config(seat: Seat, host: Seat, timeouts: Timeouts) -> SessionConfig {
             seat: s,
             name: format!("player{s}"),
             conn: Conn(u64::from(s)),
+            membership_id: MembershipId(u64::from(s)),
             down_ms: None,
+            outages: Vec::new(),
         })
         .collect();
     SessionConfig {
@@ -116,7 +118,14 @@ struct RelaySeat {
     conn: Conn,
     token: String,
     down_since: Option<Instant>,
+    /// The entry of the device in the seat: new at each `Join`, kept over a `Resume`.
+    membership: MembershipId,
+    /// The outages of this entry that are over (at most 8; the longest are kept).
+    outages: Vec<Outage>,
 }
+
+/// Most outages the relay keeps per entry.
+const OUTAGES_KEPT: usize = 8;
 
 /// A small deterministic generator.
 pub struct Rng(pub u64);
@@ -169,6 +178,7 @@ pub struct Net {
     pub nodes: Vec<Node>,
     seats: BTreeMap<Seat, RelaySeat>,
     next_conn: u64,
+    next_membership: u64,
     host: Seat,
     capacity: u8,
     options: NetOptions,
@@ -246,6 +256,7 @@ impl Net {
             nodes: Vec::new(),
             seats: BTreeMap::new(),
             next_conn: 0,
+            next_membership: 0,
             host: HOST,
             capacity: options.capacity,
             options: options.clone(),
@@ -264,6 +275,7 @@ impl Net {
         // Both are in the room before either `Welcome` is built.
         for seat in [HOST, GUEST] {
             net.next_conn += 1;
+            net.next_membership += 1;
             net.seats.insert(
                 seat,
                 RelaySeat {
@@ -271,6 +283,8 @@ impl Net {
                     conn: Conn(net.next_conn),
                     token: format!("token{seat}"),
                     down_since: None,
+                    membership: MembershipId(net.next_membership),
+                    outages: Vec::new(),
                 },
             );
         }
@@ -334,9 +348,11 @@ impl Net {
                     seat: *s,
                     name: r.name.clone(),
                     conn: r.conn,
+                    membership_id: r.membership,
                     down_ms: r.down_since.map(|since| {
                         u64::try_from(self.now.duration_since(since).as_millis()).unwrap_or(0)
                     }),
+                    outages: r.outages.clone(),
                 })
                 .collect(),
         }
@@ -652,6 +668,22 @@ impl Net {
             self.settle();
             return;
         }
+        // The outage is over: the relay records the connection that was lost and how long it was
+        // gone (the longest are kept).
+        let now = self.now;
+        if let Some(r) = self.seats.get_mut(&seat)
+            && let Some(since) = r.down_since
+        {
+            let ms = u64::try_from(now.duration_since(since).as_millis()).unwrap_or(0);
+            r.outages.push(Outage { conn: r.conn, ms });
+            while r.outages.len() > OUTAGES_KEPT {
+                if let Some(shortest) =
+                    r.outages.iter().enumerate().min_by_key(|(_, o)| o.ms).map(|(i, _)| i)
+                {
+                    r.outages.remove(shortest);
+                }
+            }
+        }
         self.next_conn += 1;
         let conn = Conn(self.next_conn);
         if let Some(r) = self.seats.get_mut(&seat) {
@@ -715,7 +747,9 @@ impl Net {
         // A node that is down is not told anything.
         self.relay_leave(seat);
         self.next_conn += 1;
+        self.next_membership += 1;
         let conn = Conn(self.next_conn);
+        let membership = MembershipId(self.next_membership);
         self.seats.insert(
             seat,
             RelaySeat {
@@ -723,6 +757,8 @@ impl Net {
                 conn,
                 token: format!("token{seat}-{}", self.next_conn),
                 down_since: None,
+                membership,
+                outages: Vec::new(),
             },
         );
         let mut node = self.make_node(seat, false);
@@ -733,7 +769,12 @@ impl Net {
         for other in others {
             self.input(
                 other,
-                Input::Relay(FromRelay::Joined { seat, name: format!("player{seat}"), conn }),
+                Input::Relay(FromRelay::Joined {
+                    seat,
+                    name: format!("player{seat}"),
+                    conn,
+                    membership_id: membership,
+                }),
             );
         }
         let now = self.now;
@@ -1015,6 +1056,36 @@ impl Net {
             assert!(node.sim.is_clear(), "{who}: the player still holds a reservation or a wait");
             assert_eq!(node.session.pending_deadline(), None, "{who}: a deadline is left");
         }
+    }
+
+    /// The attempt of the room is void and nothing of the match was consumed: same round and
+    /// picker, no win or draw, nothing in the history, no seat still ready, nothing running, and
+    /// the next proposal gets a new attempt id (newer than `first`).
+    pub fn assert_void_and_nothing_consumed(&mut self, round: u32, picker: Seat, first: AttemptId) {
+        let room = self.snapshot(HOST).room;
+        let outcome = room.attempt.as_ref().and_then(|a| a.outcome.clone());
+        assert!(matches!(outcome, Some(bmz_arena_proto::Outcome::Void { .. })), "{outcome:?}");
+        assert_eq!((room.round, room.picker), (round, picker), "round and picker are kept");
+        assert_eq!(room.scores.iter().map(|s| s.wins).sum::<u32>(), 0, "a win was counted");
+        assert_eq!(room.draws, 0, "a draw was counted");
+        assert!(room.history.is_empty(), "the round entered the history");
+        assert!(room.seats.iter().all(|s| !s.ready), "a seat is still ready");
+        assert_eq!(room.phase, Phase::Finished);
+        self.assert_quiescent_in(Phase::Finished);
+        self.propose(picker, true).expect("propose again");
+        let second = self.attempt_id().expect("a new attempt");
+        assert!(second > first, "{second:?} is not newer than {first:?}");
+    }
+
+    /// The `RoundFinished` outcomes the seat was given, in order.
+    pub fn round_outcomes(&self, seat: Seat) -> Vec<bmz_arena_proto::Outcome> {
+        self.events(seat)
+            .iter()
+            .filter_map(|e| match e {
+                ArenaEvent::RoundFinished { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The messages of `kind` sent by `from`.

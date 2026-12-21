@@ -63,8 +63,10 @@ pub fn clean_tick(mut tick: Tick) -> Tick {
     tick
 }
 
+/// Makes the display values of a result safe to carry in JSON. The values a check uses (`play_id`,
+/// `ex`, `max_combo`, `clear`) are left alone: the check runs on what arrived, before any such
+/// correction, so a value out of range is not turned into one that passes.
 pub fn clean_result(mut result: PlayResult) -> PlayResult {
-    result.clear = result.clear.min(10);
     result.gauge = clean_f32(result.gauge, 0.0, 100.0);
     result.score_rate = clean_f32(result.score_rate, 0.0, 100.0);
     result
@@ -72,4 +74,32 @@ pub fn clean_result(mut result: PlayResult) -> PlayResult {
 
 pub fn same_sha(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use bmz_arena_proto::PlayId;
+
+    use super::*;
+
+    #[test]
+    fn clean_result_keeps_the_checked_values() {
+        let result = PlayResult {
+            play_id: PlayId(3),
+            ex: u32::MAX,
+            max_combo: 999,
+            bp: 0,
+            counts: [0; 6],
+            clear: 255,
+            gauge: f32::NAN,
+            score_rate: 500.0,
+        };
+        let cleaned = clean_result(result);
+        assert_eq!(cleaned.clear, 255);
+        assert_eq!(cleaned.ex, u32::MAX);
+        assert_eq!(cleaned.max_combo, 999);
+        assert_eq!(cleaned.play_id, PlayId(3));
+        assert_eq!(cleaned.gauge, 0.0);
+        assert_eq!(cleaned.score_rate, 100.0);
+    }
 }

@@ -136,3 +136,24 @@ fn a_status_of_an_old_connection_changes_nothing() {
     assert_eq!(seat.scene, Scene::Select);
     assert!(seat.can_start);
 }
+
+/// A device of the earlier protocol (1) is refused at `Hello`: it cannot answer a `Sync` with
+/// `SyncDone`.
+#[test]
+fn a_hello_of_protocol_1_is_refused() {
+    let mut net = Net::duel();
+    net.inject(
+        HOST,
+        GUEST,
+        bmz_arena_proto::PeerMessage::Hello {
+            protocol: 1,
+            version: "old".into(),
+            name: "old".into(),
+            caps: Vec::new(),
+        },
+    );
+    net.advance_secs(1);
+    let guest =
+        net.snapshot(HOST).room.seats.iter().find(|s| s.seat == GUEST).cloned().expect("guest");
+    assert!(!guest.caps_ok, "the seat is not accepted");
+}

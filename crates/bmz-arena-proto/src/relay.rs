@@ -1,6 +1,6 @@
 //! Messages between a device and the relay. The relay does not read `body`.
 
-use crate::ids::{Conn, RoomId, Seat};
+use crate::ids::{Conn, MembershipId, RoomId, Seat};
 use crate::peer::PeerMessage;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,8 @@ pub enum FromRelay {
         seat: Seat,
         name: String,
         conn: Conn,
+        #[serde(default)]
+        membership_id: MembershipId,
     },
     Left {
         seat: Seat,
@@ -92,9 +94,24 @@ pub struct SeatInfo {
     pub name: String,
     /// The latest generation of the seat's connection.
     pub conn: Conn,
+    /// The entry the seat is held by. Another value than before is another device.
+    #[serde(default)]
+    pub membership_id: MembershipId,
     /// Milliseconds since the seat's connection dropped, when it is down.
     #[serde(default)]
     pub down_ms: Option<u64>,
+    /// The outages of this entry that are over: the longest ones, at most 8, in any order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outages: Vec<Outage>,
+}
+
+/// One outage that is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outage {
+    /// The generation of the connection that was lost.
+    pub conn: Conn,
+    /// Milliseconds from the loss to the resumption.
+    pub ms: u64,
 }
 
 /// Why the room is closed for a device.

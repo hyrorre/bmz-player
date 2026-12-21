@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, Outcome, PROTOCOL,
-    PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score, Seat, SessionId,
-    ToRelay, Welcome, cap,
+    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outcome,
+    PROTOCOL, PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score, Seat,
+    SessionId, StartStage, ToRelay, Welcome, cap,
 };
 
 use crate::api::{
@@ -32,6 +32,7 @@ use crate::api::{
     PlayerStatus, SessionConfig, Timeouts,
 };
 use crate::clean::clean_name;
+use actions::TableChange;
 use local::{Job, LOut, Lcx, LocalPlay};
 use match_::{Act, Agg, Cx, Ev, Match, Req};
 use mirror::Mirror;
@@ -106,6 +107,15 @@ pub(crate) struct Host {
     pub beat_at: Instant,
 }
 
+/// The reports of the host's own `LocalPlay` made while its link was down that `LocalPlay` does
+/// not show again. One slot per kind: a later value replaces an earlier one. Everything else the
+/// device reported is derived from `LocalPlay` when the link is back (design 4.1).
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnHeld {
+    pub start_failed: Option<(AttemptId, StartStage, ErrorCode)>,
+    pub aborted: Option<AttemptId>,
+}
+
 /// What passes between the host's two halves (the host's own seat is an ordinary seat).
 enum Internal {
     /// A command of `Match` to the host's `LocalPlay`.
@@ -148,7 +158,10 @@ pub struct Session {
     pub(crate) out: Vec<Output>,
     queue: VecDeque<Internal>,
     /// The host device's reports made while its link was down, for the `Match` when it is back.
-    pub(crate) held_reports: Vec<(AttemptId, AttemptBody)>,
+    pub(crate) own_held: OwnHeld,
+    /// Attempts this device gave a `ReleaseStart` for that were not given as a finished round
+    /// yet. A room that closes ends them as void.
+    released: BTreeSet<AttemptId>,
     boot_at: Option<Instant>,
 }
 
@@ -163,7 +176,12 @@ impl Session {
         let mut seats = Seats::new();
         seats.insert(
             my_seat,
-            SeatEntry::new(&config.my_name, Presence::Up { conn: welcome.conn }, true),
+            SeatEntry::new(
+                &config.my_name,
+                Presence::Up { conn: welcome.conn },
+                true,
+                MembershipId::default(),
+            ),
         );
         for info in &welcome.seats {
             if info.seat == my_seat || !seat_fits(info.seat, welcome.capacity) {
@@ -176,7 +194,8 @@ impl Session {
                     last: info.conn,
                 },
             };
-            seats.insert(info.seat, SeatEntry::new(&info.name, presence, false));
+            seats
+                .insert(info.seat, SeatEntry::new(&info.name, presence, false, info.membership_id));
         }
         let timeouts = config.timeouts.clamped();
         let host = is_host.then(|| {
@@ -197,6 +216,7 @@ impl Session {
                     next_attempt: 1,
                     pending_rules: None,
                     host: host_seat,
+                    taken_over: SeatSet::new(),
                 },
                 host_seq: 0,
                 last_sent: None,
@@ -241,7 +261,8 @@ impl Session {
             state_changed: false,
             out: Vec::new(),
             queue: VecDeque::new(),
-            held_reports: Vec::new(),
+            own_held: OwnHeld::default(),
+            released: BTreeSet::new(),
             boot_at: Some(now),
         }
     }
@@ -494,11 +515,23 @@ impl Session {
     fn local_out(&mut self, out: Vec<LOut>) {
         for item in out {
             match item {
-                LOut::Event(event) => self.event(event),
+                LOut::Event(event) => {
+                    if let ArenaEvent::ReleaseStart { attempt_id, .. } = &event {
+                        self.note_released(*attempt_id);
+                    }
+                    self.event(event);
+                }
                 LOut::Report(id, body) => self.report(id, body),
                 LOut::Broadcast(id, body) => self.broadcast(id, body),
                 LOut::Floor(id) => self.raise_floor(id),
             }
+        }
+    }
+
+    fn note_released(&mut self, id: AttemptId) {
+        self.released.insert(id);
+        while self.released.len() > SETTLED_KEPT {
+            self.released.pop_first();
         }
     }
 
@@ -536,11 +569,23 @@ impl Session {
         }
     }
 
-    /// The host's own report while its link is down: kept until it is back (design 4.1).
+    /// The host's own report while its link is down. Only what `LocalPlay` does not show again
+    /// is kept (a start failure and a drop), one of each kind: `Prepared`, `StartReady` and `Have`
+    /// are void once the link is down (the `Match` withdraws the proposal or aborts the attempt),
+    /// and `Started`, `PlayEnd` and `Result` are in `LocalPlay::Playing`. `LocalPlay` cannot leave
+    /// `Playing` by itself while the link is down: the floor is only raised by an `Abort`, a
+    /// `Settled` or a `State`, none of which is received then, and by the `Match`'s own decision,
+    /// which is not made then.
     fn hold_report(&mut self, id: AttemptId, body: AttemptBody) {
-        const MAX_HELD: usize = 64;
-        if self.is_host() && self.held_reports.len() < MAX_HELD {
-            self.held_reports.push((id, body));
+        if !self.is_host() {
+            return;
+        }
+        match body {
+            AttemptBody::StartFailed { stage, error } => {
+                self.own_held.start_failed = Some((id, stage, error));
+            }
+            AttemptBody::Aborted => self.own_held.aborted = Some(id),
+            _ => {}
         }
     }
 
@@ -551,14 +596,17 @@ impl Session {
 
     /// A message of this device's play to every seat.
     fn broadcast(&mut self, id: AttemptId, body: AttemptBody) {
-        let judges = matches!(body, AttemptBody::Judges { .. });
+        // `Match` does not use `Tick`. A `Judges` is given to it even when the link is down (it
+        // never decides alone and is not kept); the rest only while the link is up, since
+        // `LocalPlay` keeps them for the return.
+        let to_match = match &body {
+            AttemptBody::Tick(_) => false,
+            AttemptBody::Judges { .. } => true,
+            _ => self.link_up(),
+        };
         let message = PeerMessage::Attempt { attempt_id: id, body };
-        if self.is_host() {
-            if self.link_up() || judges {
-                self.queue.push_back(Internal::ToMatch(message.clone()));
-            } else if let PeerMessage::Attempt { attempt_id, body } = &message {
-                self.hold_report(*attempt_id, body.clone());
-            }
+        if self.is_host() && to_match {
+            self.queue.push_back(Internal::ToMatch(message.clone()));
         }
         self.relay(Recipient::All, message);
     }
@@ -605,7 +653,9 @@ impl Session {
     fn on_relay(&mut self, message: FromRelay) {
         match message {
             FromRelay::Welcome(welcome) => self.on_welcome(welcome),
-            FromRelay::Joined { seat, name, conn } => self.on_joined(seat, name, conn),
+            FromRelay::Joined { seat, name, conn, membership_id } => {
+                self.on_joined(seat, name, conn, membership_id);
+            }
             FromRelay::Left { seat } => self.on_left(seat),
             FromRelay::Down { seat } => self.on_down(seat),
             FromRelay::Up { seat, conn } => self.on_up(seat, conn),
@@ -619,12 +669,20 @@ impl Session {
     // The relay's notices about seats
     // ---------------------------------------------------------------------------------------
 
-    fn on_joined(&mut self, seat: Seat, name: String, conn: Conn) {
+    fn on_joined(&mut self, seat: Seat, name: String, conn: Conn, membership: MembershipId) {
         if seat == self.my_seat || !seat_fits(seat, self.cfg.capacity) {
             return;
         }
+        // Another device in a seat that was not told to have left: the relay sends `Left` first,
+        // so this is a safeguard.
+        if self.seats.get(&seat).is_some_and(|e| e.membership != membership) {
+            self.on_left(seat);
+        }
         let caps = false;
-        self.seats.insert(seat, SeatEntry::new(&clean_name(&name), Presence::Up { conn }, caps));
+        self.seats.insert(
+            seat,
+            SeatEntry::new(&clean_name(&name), Presence::Up { conn }, caps, membership),
+        );
         if let Some(host) = self.host.as_mut() {
             host.unacked.values_mut().for_each(|(_, set)| {
                 set.remove(&seat);
@@ -649,6 +707,7 @@ impl Session {
         self.seats.remove(&seat);
         if let Some(host) = self.host.as_mut() {
             host.agg.scores.retain(|s| s.seat != seat);
+            host.agg.taken_over.insert(seat);
             if host.agg.picker == seat {
                 host.agg.picker = self.host_seat;
             }
@@ -689,7 +748,10 @@ impl Session {
         }
     }
 
-    /// Our own connection is back (`resumed`): the seat table is replaced by the relay's.
+    /// Our own connection is back (`resumed`): the seat table is replaced by the relay's. A seat
+    /// that is no longer there left, and a seat whose `membership_id` changed is another device:
+    /// both are a `Left` (and the second a `Joined` after it). What the host keeps about a seat
+    /// that is still the same device stays.
     fn on_welcome(&mut self, welcome: Welcome) {
         if !welcome.resumed {
             return;
@@ -702,27 +764,44 @@ impl Session {
         self.token = welcome.token.clone();
         self.link = Link::Up { conn: welcome.conn };
         let away = was_down_since.map(|since| now.saturating_duration_since(since));
-        // The table: names and connections come from the relay; what the host keeps about a seat
-        // that is still there stays.
-        let fits = |seat: Seat| seat_fits(seat, self.cfg.capacity);
-        let others: BTreeSet<Seat> =
-            welcome.seats.iter().map(|info| info.seat).filter(|s| fits(*s)).collect();
-        let gone: Vec<Seat> = self
+        // What this device knew of each seat before the table is replaced.
+        let known: BTreeMap<Seat, (MembershipId, Conn)> = self
             .seats
-            .keys()
-            .copied()
-            .filter(|seat| *seat != self.my_seat && !others.contains(seat))
+            .iter()
+            .filter(|(seat, _)| **seat != self.my_seat)
+            .map(|(seat, e)| {
+                let conn = match e.presence {
+                    Presence::Up { conn } => conn,
+                    Presence::Down { last, .. } => last,
+                };
+                (*seat, (e.membership, conn))
+            })
             .collect();
-        let my_name = self.cfg.my_name.clone();
-        let mine = self
+        let infos: Vec<&bmz_arena_proto::SeatInfo> = welcome
             .seats
-            .entry(self.my_seat)
-            .or_insert_with(|| SeatEntry::new(&my_name, Presence::Up { conn: welcome.conn }, true));
-        mine.presence = Presence::Up { conn: welcome.conn };
-        for info in &welcome.seats {
-            if info.seat == self.my_seat || !seat_fits(info.seat, self.cfg.capacity) {
-                continue;
+            .iter()
+            .filter(|info| info.seat != self.my_seat && seat_fits(info.seat, self.cfg.capacity))
+            .collect();
+        let play_resume_ms = u64::try_from(self.cfg.timeouts.play_resume.as_millis()).unwrap_or(0);
+        let mut left: Vec<Seat> = Vec::new();
+        let mut fresh: Vec<(Seat, SeatEntry)> = Vec::new();
+        let mut outage_lapsed = SeatSet::new();
+        for seat in known.keys() {
+            if !infos.iter().any(|info| info.seat == *seat) {
+                left.push(*seat);
             }
+        }
+        let my_name = self.cfg.my_name.clone();
+        let mine = self.seats.entry(self.my_seat).or_insert_with(|| {
+            SeatEntry::new(
+                &my_name,
+                Presence::Up { conn: welcome.conn },
+                true,
+                MembershipId::default(),
+            )
+        });
+        mine.presence = Presence::Up { conn: welcome.conn };
+        for info in infos {
             let presence = match info.down_ms {
                 None => Presence::Up { conn: info.conn },
                 Some(ms) => Presence::Down {
@@ -730,20 +809,41 @@ impl Session {
                     last: info.conn,
                 },
             };
-            match self.seats.get_mut(&info.seat) {
-                Some(entry) => {
-                    entry.presence = presence;
-                    entry.name = clean_name(&info.name);
+            let entry = || SeatEntry::new(&info.name, presence, false, info.membership_id);
+            match known.get(&info.seat) {
+                Some((membership, _)) if *membership != info.membership_id => {
+                    // Another device: the old seat is gone and a new one is there.
+                    if self.is_host() {
+                        left.push(info.seat);
+                        fresh.push((info.seat, entry()));
+                    } else {
+                        self.seats.insert(info.seat, entry());
+                    }
+                }
+                Some((_, last)) => {
+                    if let Some(e) = self.seats.get_mut(&info.seat) {
+                        e.presence = presence;
+                        e.name = clean_name(&info.name);
+                    }
+                    // Outages the host did not see the end of: from the connection it knew on.
+                    if info.outages.iter().any(|o| o.conn >= *last && o.ms >= play_resume_ms) {
+                        outage_lapsed.insert(info.seat);
+                    }
                 }
                 None => {
-                    self.seats.insert(info.seat, SeatEntry::new(&info.name, presence, false));
+                    if self.is_host() {
+                        fresh.push((info.seat, entry()));
+                    } else {
+                        self.seats.insert(info.seat, entry());
+                    }
                 }
             }
         }
+        left.sort_unstable();
         if self.is_host() {
-            self.host_back(away, &welcome, gone);
+            self.host_back(away, TableChange { left, fresh, outage_lapsed });
         } else {
-            for seat in gone {
+            for seat in left {
                 self.seats.remove(&seat);
             }
             self.resend_after_reconnect();
@@ -769,7 +869,7 @@ impl Session {
                 }
                 self.match_event(Ev::Status { from });
             }
-            PeerMessage::Sync => self.respond_sync(from),
+            PeerMessage::Sync { id, request_id } => self.respond_sync(from, id, request_id),
             PeerMessage::Propose { request_id, .. } => {
                 self.host_on_request(from, request_id, message);
             }
@@ -779,9 +879,10 @@ impl Session {
                 self.relay(Recipient::Seat(self.host_seat), PeerMessage::Pong { id });
             }
             PeerMessage::Settled { attempt_id, record } => self.on_settled(attempt_id, record),
-            PeerMessage::State(_) | PeerMessage::ActionResult { .. } | PeerMessage::Beat { .. } => {
-                self.mirror_on_message(message)
-            }
+            PeerMessage::State(_)
+            | PeerMessage::ActionResult { .. }
+            | PeerMessage::SyncDone { .. }
+            | PeerMessage::Beat { .. } => self.mirror_on_message(message),
             PeerMessage::Attempt { attempt_id, body } => {
                 self.on_attempt(from, attempt_id, body, admit);
             }
@@ -1014,6 +1115,7 @@ impl Session {
             return;
         }
         self.settled.insert(id);
+        self.released.remove(&id);
         self.event(ArenaEvent::RoundFinished { attempt_id: id, outcome, results });
     }
 
@@ -1189,16 +1291,7 @@ impl Session {
         }
         if matches!(reason, CloseReason::HostLeft | CloseReason::HostLost) {
             // An attempt whose release was given and that nobody settled is void.
-            let attempt = match &self.host {
-                Some(host) => host.m.released_or_later().then(|| host.m.attempt_id()).flatten(),
-                None => match &self.local {
-                    LocalPlay::Releasing { job, .. } | LocalPlay::Playing { job, .. } => {
-                        Some(job.attempt_id)
-                    }
-                    _ => None,
-                },
-            };
-            if let Some(id) = attempt {
+            for id in self.unsettled_released() {
                 let outcome = Outcome::Void {
                     reason: AbortReason { code: ErrorCode::Disconnected, seat: None, stage: None },
                 };
@@ -1209,6 +1302,33 @@ impl Session {
         self.event(ArenaEvent::Closed { reason });
         self.closed = true;
         self.leaving = self.leaving || reason == CloseReason::Left;
+    }
+
+    /// The attempts whose release was given and that were not given as a finished round, in
+    /// order: those this device released (`released`, whatever became of its `LocalPlay`), the
+    /// host's own `Match`, and for a member the attempt its last `State` shows as released, which
+    /// the host may have decided before this device's own `Release` came.
+    fn unsettled_released(&self) -> Vec<AttemptId> {
+        let mut ids: BTreeSet<AttemptId> = self.released.clone();
+        match &self.host {
+            Some(host) => {
+                if host.m.released_or_later() {
+                    ids.extend(host.m.attempt_id());
+                }
+            }
+            None => {
+                let room = &self.mirror.room;
+                if let Some(attempt) = &room.attempt
+                    && attempt.outcome.is_none()
+                    && attempt.players.contains(&self.my_seat)
+                    && (attempt.stage == Some(StartStage::Released)
+                        || room.phase == bmz_arena_proto::Phase::Playing)
+                {
+                    ids.insert(attempt.attempt_id);
+                }
+            }
+        }
+        ids.into_iter().filter(|id| !self.settled.contains(*id)).collect()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1397,11 +1517,36 @@ impl Session {
         self.relay(Recipient::Seat(seat), PeerMessage::State(room));
     }
 
-    /// Everything the host still owes a seat that asked for the state.
-    fn respond_sync(&mut self, seat: Seat) {
+    /// Everything the host still owes a seat that asked for the state, in this order: the state,
+    /// the notes and aborts owed, the answer of the request the `Sync` names, and `SyncDone`.
+    ///
+    /// A request that was never received is answered as failed and recorded as such, so a copy of
+    /// it that arrives later (a relay that reorders) is not carried out: the answer given is the
+    /// one that holds.
+    fn respond_sync(&mut self, seat: Seat, id: u64, request_id: Option<u64>) {
         self.sync_state();
         self.send_state_to(seat);
         self.send_owed(seat);
+        if let Some(request_id) = request_id {
+            let known = self
+                .seats
+                .get(&seat)
+                .and_then(|e| e.requests.iter().find(|r| r.id == request_id))
+                .map(|r| (r.result, r.attempt));
+            match known {
+                Some(((ok, error), attempt)) => self.answer(seat, request_id, ok, error, attempt),
+                None => {
+                    let result = (false, Some(ErrorCode::Timeout));
+                    self.record_request(
+                        seat,
+                        seats::SeatReq { id: request_id, message: None, result, attempt: None },
+                    );
+                    self.answer(seat, request_id, false, Some(ErrorCode::Timeout), None);
+                }
+            }
+        }
+        let host_seq = self.host.as_ref().map_or(0, |h| h.host_seq);
+        self.relay(Recipient::Seat(seat), PeerMessage::SyncDone { id, host_seq });
     }
 
     /// The notes and aborts a seat has not confirmed, and the start steps it is behind on.

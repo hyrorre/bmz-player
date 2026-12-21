@@ -18,10 +18,10 @@ mod rules;
 mod track;
 
 pub use chart::{ChartInfo, JudgeEvent, LayoutNote, branch_hash, lane_hash, layout_hash};
-pub use ids::{AttemptId, Conn, PlayId, RoomId, Seat, SessionId};
+pub use ids::{AttemptId, Conn, MembershipId, PlayId, RoomId, Seat, SessionId};
 pub use peer::{AttemptBody, PeerMessage};
 pub use play::{PlayEndReason, PlayResult, PlayStart, Tick};
-pub use relay::{CloseReason, FromRelay, Recipient, SeatInfo, ToRelay, Welcome};
+pub use relay::{CloseReason, FromRelay, Outage, Recipient, SeatInfo, ToRelay, Welcome};
 pub use room::*;
 pub use rules::{
     ConstantRule, PlayOptions, Restriction, RoomRules, RuleItem, RuleOptions, RuleViolation,
@@ -29,8 +29,9 @@ pub use rules::{
 pub use track::PlayTrack;
 
 /// Protocol number of the peer-to-peer messages (`Hello.protocol`).
-/// It is a separate line from the trial version's protocol 1 and does not interoperate with it.
-pub const PROTOCOL: u32 = 1;
+/// 2 since `SyncDone` and `ActionResult.attempt_id`: a host that does not send them cannot be
+/// answered by this version's `Sync`, so a different number is refused at `Hello`.
+pub const PROTOCOL: u32 = 2;
 /// Fewest seats of a room.
 pub const MIN_CAPACITY: u8 = 2;
 /// Most seats of a room.

@@ -352,3 +352,95 @@ fn round_finished_event_is_emitted_once() {
     assert_eq!(net.round_finished(HOST), 1);
     assert_eq!(net.round_finished(GUEST), 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, section 7: what the design already decided, fixed by tests
+// ---------------------------------------------------------------------------------------------
+
+/// The seat that quits loses to the one that is left even when the left one's result (and its
+/// judge track: outside the relay's guarantee) never comes: after both starts were confirmed the
+/// room waits for the result deadline, then the remaining seat wins, with the EX of its judge
+/// track (here nothing).
+#[test]
+fn the_remaining_player_wins_at_the_result_deadline_without_a_result() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).play = Play::NoResult { ex: 200 };
+    net.drop_all_between(GUEST, HOST, "judges");
+    net.start_round();
+    let released_at = loop {
+        net.advance_ms(50);
+        let found = net
+            .log
+            .iter()
+            .zip(&net.log_at)
+            .find(|((from, _, m), _)| *from == HOST && kind_of(m) == "release")
+            .map(|(_, at)| *at);
+        if let Some(at) = found {
+            break at;
+        }
+        assert!(net.now < net.log_at.first().copied().unwrap_or(net.now) + Duration::from_secs(60));
+    };
+    // The deadline: the release, the lead (2 s), the song (5 s) and the grace (15 s).
+    let before = released_at + Duration::from_secs(21);
+    net.advance(before - net.now);
+    assert_eq!(net.phase(), Phase::Playing, "the room still waits for the result");
+    net.advance_secs(2);
+    for seat in [HOST, GUEST] {
+        assert_eq!(
+            net.round_outcomes(seat),
+            vec![Outcome::Decided { winner: Some(GUEST), forfeits: vec![HOST] }],
+            "seat {seat}"
+        );
+        assert_eq!(net.round_finished(seat), 1);
+    }
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.scores.iter().find(|s| s.seat == GUEST).map(|s| s.wins), Some(1));
+}
+
+/// Everyone who is left is a forfeit by the result deadline: void, nothing consumed.
+#[test]
+fn both_forfeit_by_the_result_deadline_is_void() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).play = Play::NoResult { ex: 200 };
+    net.sim(HOST).song = Duration::from_secs(40);
+    net.sim(GUEST).song = Duration::from_secs(40);
+    let (round, picker) = {
+        let room = net.snapshot(HOST).room;
+        (room.round, room.picker)
+    };
+    net.start_round();
+    let first = net.attempt_id().expect("attempt");
+    net.advance_secs(12);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the host quit, the guest plays on");
+    net.disconnect(GUEST);
+    net.advance_secs(16);
+    net.resume(GUEST);
+    net.advance_secs(60);
+    for seat in [HOST, GUEST] {
+        let outcomes = net.round_outcomes(seat);
+        assert_eq!(outcomes.len(), 1, "seat {seat}: {outcomes:?}");
+        let Outcome::Void { reason } = &outcomes[0] else { panic!("seat {seat}: {outcomes:?}") };
+        assert_eq!((reason.code, reason.seat), (ErrorCode::Interrupted, None), "seat {seat}");
+    }
+    net.assert_void_and_nothing_consumed(round, picker, first);
+}
+
+/// A quit before both starts are confirmed is not a forfeit: the other has not started, so the
+/// attempt is void and nobody wins.
+#[test]
+fn a_forfeit_before_both_starts_are_confirmed_is_void() {
+    let mut net = Net::duel();
+    net.sim(GUEST).on_release = OnRelease::Silent;
+    net.sim(HOST).play = Play::Quit { notes: 1 };
+    net.start_round();
+    net.advance_secs(40);
+    for seat in [HOST, GUEST] {
+        let outcomes = net.round_outcomes(seat);
+        assert_eq!(outcomes.len(), 1, "seat {seat}: {outcomes:?}");
+        let Outcome::Void { reason } = &outcomes[0] else { panic!("seat {seat}: {outcomes:?}") };
+        assert_eq!(reason.stage, Some(StartStage::Released), "seat {seat}");
+    }
+    assert_eq!(wins(&net), 0);
+}

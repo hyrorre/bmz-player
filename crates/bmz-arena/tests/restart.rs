@@ -147,3 +147,158 @@ fn a_quiet_room_only_beats() {
     assert!(!kinds.is_empty(), "the host beats");
     assert!(kinds.iter().all(|k| k == "beat"), "{kinds:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 1 (answer 1): a seat taken over by another device while the host was cut
+// ---------------------------------------------------------------------------------------------
+
+fn decided(winner: Option<u8>, forfeits: Vec<u8>) -> Outcome {
+    Outcome::Decided { winner, forfeits }
+}
+
+/// Round 1 is won by the guest, whose acknowledgement of the `Settled` never reaches the host
+/// (the host keeps the note as owed). Round 2 is picked by the guest and is on: the host plays
+/// for 20 s, the guest for 5 s.
+fn second_round_under_way() -> Net {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 200 };
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.drop_all_between(GUEST, HOST, "settled_ack");
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.round_outcomes(HOST), vec![decided(Some(GUEST), vec![])]);
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).song = Duration::from_secs(20);
+    net.sim(GUEST).play = Play::Finish { ex: 200 };
+    net.next_round().expect("next round");
+    assert_eq!(net.snapshot(HOST).room.picker, GUEST);
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net
+}
+
+fn settled_of(
+    net: &Net,
+    from: u8,
+    to: u8,
+    attempt: u64,
+    after: Option<std::time::Instant>,
+) -> usize {
+    net.log
+        .iter()
+        .zip(&net.log_at)
+        .filter(|((f, recipient, m), at)| {
+            *f == from
+                && matches!(recipient, bmz_arena::Recipient::Seat(s) if *s == to)
+                && matches!(m, bmz_arena_proto::PeerMessage::Settled { attempt_id, .. }
+                    if attempt_id.0 == attempt)
+                && after.is_none_or(|t| **at >= t)
+        })
+        .count()
+}
+
+/// The guest's application restarted while the host was cut: the host is told neither `Left` nor
+/// `Joined`. The relay's `Welcome` shows another `membership_id` in the seat: the old seat left
+/// (it forfeits) and a new one joined (it carries nothing of the old one).
+#[test]
+fn q1_a_seat_taken_over_while_the_host_was_cut_is_a_leave_and_a_join() {
+    let mut net = second_round_under_way();
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.rejoin(GUEST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    let resumed_at = net.now;
+    net.advance_secs(120);
+    assert_eq!(net.round_outcomes(HOST).len(), 2);
+    assert_eq!(net.round_outcomes(HOST)[1], decided(Some(HOST), vec![GUEST]));
+    assert_eq!(net.round_finished(HOST), 2);
+    let room = net.snapshot(HOST).room;
+    let wins = room.scores.iter().find(|s| s.seat == GUEST).map(|s| s.wins);
+    assert_eq!(wins, Some(0), "the win of the old guest is not the new one's");
+    assert_eq!(room.picker, HOST, "the pick right of the old guest went to the host");
+    // The old guest's owed note is not sent to the new one.
+    assert_eq!(settled_of(&net, HOST, GUEST, 1, Some(resumed_at)), 0);
+    // The new guest shows no result of the round it did not play.
+    let shown = net.snapshot(GUEST).room;
+    assert!(shown.seats.iter().find(|s| s.seat == GUEST).is_some_and(|s| s.result.is_none()));
+    assert!(
+        net.snapshot(HOST)
+            .room
+            .seats
+            .iter()
+            .find(|s| s.seat == GUEST)
+            .is_some_and(|s| s.result.is_none()),
+        "nor on the host"
+    );
+    // Its first request is not taken for a repeat of the old guest's request of the same number,
+    // once its `Hello` came with a `Beat`.
+    net.advance_secs(6);
+    net.next_round().expect("next round");
+    assert_eq!(net.snapshot(HOST).room.picker, GUEST);
+    net.propose(GUEST, true).expect("the new guest's request is its own");
+}
+
+#[test]
+fn q1_a_take_over_with_the_host_away_16s_is_void() {
+    let mut net = second_round_under_way();
+    let first = net.attempt_id().expect("attempt");
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.rejoin(GUEST);
+    net.advance_secs(14);
+    net.resume(HOST);
+    net.advance_secs(120);
+    let outcomes = net.round_outcomes(HOST);
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    let Outcome::Void { reason } = &outcomes[1] else { panic!("{outcomes:?}") };
+    assert_eq!(
+        (reason.code, reason.seat),
+        (bmz_arena_proto::ErrorCode::Disconnected, Some(HOST)),
+        "the host came back alone"
+    );
+    assert_eq!(net.round_finished(HOST), 2);
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.round, 2, "the round is kept");
+    assert_eq!(room.picker, HOST, "and the pick right, moved to the host with the old seat");
+    assert_eq!(room.history.len(), 1);
+    let _ = first;
+}
+
+/// A seat that resumed (the same `membership_id`) is not a new device.
+#[test]
+fn q1_a_resumed_seat_keeps_its_membership() {
+    let mut net = second_round_under_way();
+    net.disconnect(HOST);
+    net.advance_secs(1);
+    net.disconnect(GUEST);
+    net.advance_secs(1);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_eq!(net.round_outcomes(HOST)[1], decided(Some(HOST), vec![]));
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.scores.iter().find(|s| s.seat == GUEST).map(|s| s.wins), Some(1));
+    assert_eq!(room.picker, GUEST, "the pick right stays");
+}
+
+/// The round the host settles when it is back is told to the device that took the seat over too:
+/// the new seat is in the table before the `Match` decides.
+#[test]
+fn q1_the_new_member_is_told_the_round_the_host_settled_on_its_return() {
+    let mut net = second_round_under_way();
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.rejoin(GUEST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    net.advance_secs(30);
+    assert_eq!(net.round_outcomes(HOST)[1], decided(Some(HOST), vec![GUEST]));
+    assert!(
+        net.round_outcomes(GUEST).contains(&decided(Some(HOST), vec![GUEST])),
+        "the new member was told: {:?}",
+        net.round_outcomes(GUEST)
+    );
+}

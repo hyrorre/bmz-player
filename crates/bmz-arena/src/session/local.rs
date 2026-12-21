@@ -60,6 +60,8 @@ pub(crate) enum LocalPlay {
     Releasing {
         job: Job,
         play: PlayId,
+        /// The notes of the play (the bound a `Result` is checked against).
+        total_notes: u32,
         deadline: Instant,
     },
     Playing {
@@ -67,6 +69,7 @@ pub(crate) enum LocalPlay {
         play: PlayId,
         batch: u32,
         ended: Option<LocalEnd>,
+        total_notes: u32,
     },
     /// `AbortStart` was given.
     Dropping {
@@ -334,9 +337,14 @@ impl LocalPlay {
             LocalPlay::Held { job, start_id, play, deadline, start }
                 if job.attempt_id == attempt =>
             {
-                let _ = (deadline, start);
+                let _ = deadline;
                 cx.event(ArenaEvent::ReleaseStart { attempt_id: attempt, start_id, lead_ms });
-                LocalPlay::Releasing { job, play, deadline: plus(cx.now, cx.t.started) }
+                LocalPlay::Releasing {
+                    job,
+                    play,
+                    total_notes: start.total_notes,
+                    deadline: plus(cx.now, cx.t.started),
+                }
             }
             other => other,
         }
@@ -344,11 +352,11 @@ impl LocalPlay {
 
     pub fn play_started(self, cx: &mut Lcx, attempt: AttemptId, play_id: PlayId) -> LocalPlay {
         match self {
-            LocalPlay::Releasing { job, play, .. }
+            LocalPlay::Releasing { job, play, total_notes, .. }
                 if job.attempt_id == attempt && play == play_id =>
             {
                 cx.out.push(LOut::Report(attempt, AttemptBody::Started { play_id }));
-                LocalPlay::Playing { job, play, batch: 0, ended: None }
+                LocalPlay::Playing { job, play, batch: 0, ended: None, total_notes }
             }
             other => other,
         }
@@ -375,7 +383,7 @@ impl LocalPlay {
     /// The player application quit before the start was complete or during the play.
     pub fn play_end(self, cx: &mut Lcx, play_id: PlayId, reason: PlayEndReason) -> LocalPlay {
         match self {
-            LocalPlay::Playing { job, play, batch, ended } if play == play_id => {
+            LocalPlay::Playing { job, play, batch, ended, total_notes } if play == play_id => {
                 let attempt = job.attempt_id;
                 cx.out.push(LOut::Broadcast(attempt, AttemptBody::PlayEnd { play_id, reason }));
                 let ended = match (reason, ended) {
@@ -385,7 +393,7 @@ impl LocalPlay {
                     }
                     _ => Some(LocalEnd::Finished { reason, result: None }),
                 };
-                LocalPlay::Playing { job, play, batch, ended }
+                LocalPlay::Playing { job, play, batch, ended, total_notes }
             }
             LocalPlay::Loading { play: Some(play), .. }
             | LocalPlay::Held { play, .. }
@@ -402,7 +410,9 @@ impl LocalPlay {
 
     pub fn result(self, cx: &mut Lcx, result: PlayResult) -> LocalPlay {
         match self {
-            LocalPlay::Playing { job, play, batch, ended } if play == result.play_id => {
+            LocalPlay::Playing { job, play, batch, ended, total_notes }
+                if play == result.play_id =>
+            {
                 let result = clean_result(result);
                 cx.out.push(LOut::Broadcast(job.attempt_id, AttemptBody::Result(result.clone())));
                 let ended = match ended {
@@ -415,7 +425,7 @@ impl LocalPlay {
                         result: Some(result),
                     }),
                 };
-                LocalPlay::Playing { job, play, batch, ended }
+                LocalPlay::Playing { job, play, batch, ended, total_notes }
             }
             other => other,
         }
@@ -423,7 +433,7 @@ impl LocalPlay {
 
     pub fn judges(self, cx: &mut Lcx, play_id: PlayId, events: Vec<JudgeEvent>) -> LocalPlay {
         match self {
-            LocalPlay::Playing { job, play, mut batch, ended } if play == play_id => {
+            LocalPlay::Playing { job, play, mut batch, ended, total_notes } if play == play_id => {
                 for chunk in events.chunks(JUDGES_PER_MESSAGE) {
                     cx.out.push(LOut::Broadcast(
                         job.attempt_id,
@@ -431,7 +441,7 @@ impl LocalPlay {
                     ));
                     batch += 1;
                 }
-                LocalPlay::Playing { job, play, batch, ended }
+                LocalPlay::Playing { job, play, batch, ended, total_notes }
             }
             other => other,
         }
@@ -468,6 +478,25 @@ impl LocalPlay {
     }
 
     /// What this device has to tell the host about where it stands (after a reconnection).
+    /// The result this device made, and whether the host can take it (the values are within what
+    /// the play allows). One the host can never take is sent once and not resent.
+    pub fn result_is_takeable(&self) -> bool {
+        match self {
+            LocalPlay::Playing {
+                play,
+                total_notes,
+                ended: Some(LocalEnd::Finished { result: Some(result), .. }),
+                ..
+            } => {
+                result.play_id == *play
+                    && u64::from(result.ex) <= u64::from(*total_notes) * 2
+                    && result.max_combo <= *total_notes
+                    && result.clear <= 10
+            }
+            _ => true,
+        }
+    }
+
     pub fn report(&self) -> Vec<(AttemptId, AttemptBody, bool)> {
         // `(attempt, body, to_everyone)`
         let mut all = Vec::new();

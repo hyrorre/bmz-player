@@ -14,10 +14,10 @@ use crate::api::{ArenaEvent, Output};
 
 /// What a waiting request asked for.
 pub(crate) enum PKind {
-    Propose { sha: String },
+    Propose,
     Ready { attempt: AttemptId },
-    Cancel { attempt: AttemptId },
-    Unready { attempt: AttemptId },
+    Cancel,
+    Unready,
 }
 
 /// A cancel pressed while the request it takes back still waits for its answer.
@@ -37,18 +37,41 @@ pub(crate) struct Pending {
     pub message: PeerMessage,
     /// When to ask for the state; none once asked.
     pub deadline: Option<Instant>,
-    /// A `Sync` was sent: the next `State` settles the request.
-    pub synced: bool,
     pub then: Option<Then>,
 }
+
+/// How a waiting request ended.
+pub(crate) enum Fate {
+    /// The host's `ActionResult`.
+    Answered { ok: bool, error: Option<ErrorCode>, attempt_id: Option<AttemptId> },
+    /// The host gave no answer (this device's link dropped, or the `Sync` ran out).
+    Unknown(ErrorCode),
+}
+
+/// A `Sync` that waits for its `SyncDone`.
+#[derive(Clone, Copy)]
+pub(crate) struct SyncWait {
+    pub id: u64,
+    /// The request the `Sync` names.
+    pub named: Option<u64>,
+    pub deadline: Instant,
+    /// How many times the `Sync` was sent again because its `State` did not come.
+    pub retries: u8,
+}
+
+/// Most times a `Sync` is sent again because the `State` of its answer is missing. After that the
+/// wait runs to its deadline, which ends in a reconnection (a relay that loses a `State` after
+/// the `Sync` before it answers on the same connection is outside what it promises).
+const SYNC_RETRIES: u8 = 2;
 
 pub(crate) struct Mirror {
     /// The last `State` taken.
     pub room: RoomState,
     next_req: u64,
     pub pending: Option<Pending>,
-    /// A `Sync` was sent and the state is awaited until this time.
-    pub sync: Option<Instant>,
+    /// The latest `Sync` sent, until its `SyncDone` comes.
+    pub sync: Option<SyncWait>,
+    next_sync: u64,
     queried: Option<AttemptId>,
 }
 
@@ -71,7 +94,14 @@ impl Mirror {
             notice: None,
         };
         let _ = seats;
-        Self { room, next_req: request_base, pending: None, sync: None, queried: None }
+        Self {
+            room,
+            next_req: request_base,
+            pending: None,
+            sync: None,
+            next_sync: 0,
+            queried: None,
+        }
     }
 
     pub fn take_request_id(&mut self) -> u64 {
@@ -87,9 +117,9 @@ impl Mirror {
 
     /// A cancel (or an acceptance taken back) is on its way or queued.
     pub fn pending_cancel(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| {
-            matches!(p.kind, PKind::Cancel { .. } | PKind::Unready { .. }) || p.then.is_some()
-        })
+        self.pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.kind, PKind::Cancel | PKind::Unready) || p.then.is_some())
     }
 }
 
@@ -112,7 +142,7 @@ impl Session {
             return all;
         }
         all.extend(self.mirror.pending.as_ref().and_then(|p| p.deadline));
-        all.extend(self.mirror.sync);
+        all.extend(self.mirror.sync.map(|wait| wait.deadline));
         all
     }
 
@@ -124,24 +154,32 @@ impl Session {
         if self.mirror.pending.as_ref().is_some_and(|p| p.deadline.is_some_and(|d| now >= d)) {
             self.request_sync();
         }
-        if self.mirror.sync.is_some_and(|d| now >= d) {
+        if self.mirror.sync.is_some_and(|wait| now >= wait.deadline) {
             self.mirror.sync = None;
             if let Some(pending) = self.mirror.pending.take() {
-                self.resolve_pending(pending, false, Some(ErrorCode::Timeout));
+                self.resolve_pending(pending, Fate::Unknown(ErrorCode::Timeout));
             }
             self.out.push(Output::Disconnect { reason: ErrorCode::Timeout });
         }
     }
 
-    /// Asks the host for its state and what it still owes this seat.
+    /// Asks the host for its state, what it still owes this seat and the outcome of the request
+    /// that waits for an answer.
     pub(crate) fn request_sync(&mut self) {
+        let deadline = plus(self.now, self.cfg.timeouts.resync);
+        self.send_sync(deadline, 0);
+    }
+
+    fn send_sync(&mut self, deadline: Instant, retries: u8) {
         if self.is_host() || !self.link_is_up() {
             return;
         }
-        self.relay(Recipient::Seat(self.host_seat), PeerMessage::Sync);
-        self.mirror.sync = Some(plus(self.now, self.cfg.timeouts.resync));
+        self.mirror.next_sync += 1;
+        let id = self.mirror.next_sync;
+        let named = self.mirror.pending.as_ref().map(|p| p.req);
+        self.relay(Recipient::Seat(self.host_seat), PeerMessage::Sync { id, request_id: named });
+        self.mirror.sync = Some(SyncWait { id, named, deadline, retries });
         if let Some(pending) = self.mirror.pending.as_mut() {
-            pending.synced = true;
             pending.deadline = None;
         }
     }
@@ -149,7 +187,7 @@ impl Session {
     pub(crate) fn mirror_link_down(&mut self) {
         self.mirror.sync = None;
         if let Some(pending) = self.mirror.pending.take() {
-            self.resolve_pending(pending, false, Some(ErrorCode::Disconnected));
+            self.resolve_pending(pending, Fate::Unknown(ErrorCode::Disconnected));
         }
     }
 
@@ -161,7 +199,9 @@ impl Session {
         }
         let host = Recipient::Seat(self.host_seat);
         let status = self.my_status;
-        if self.status_sent != Some(status) && self.status_given {
+        // The status is always sent again: what was sent while the host's link was cut (or
+        // while this one was) did not arrive, whatever `status_sent` says.
+        if self.status_given {
             self.status_sent = Some(status);
             self.relay(
                 host,
@@ -176,7 +216,6 @@ impl Session {
         let action = self.cfg.timeouts.action;
         if let Some(pending) = self.mirror.pending.as_mut() {
             let message = pending.message.clone();
-            pending.synced = false;
             pending.deadline = Some(plus(now, action));
             self.relay(host, message);
         }
@@ -194,9 +233,10 @@ impl Session {
         }
         match message {
             PeerMessage::State(state) => self.mirror_on_state(state),
-            PeerMessage::ActionResult { request_id, ok, error, host_seq } => {
-                self.mirror_on_action_result(request_id, ok, error, host_seq);
+            PeerMessage::ActionResult { request_id, ok, error, host_seq, attempt_id } => {
+                self.mirror_on_action_result(request_id, ok, error, host_seq, attempt_id);
             }
+            PeerMessage::SyncDone { id, host_seq } => self.mirror_on_sync_done(id, host_seq),
             PeerMessage::Beat { host_seq } => {
                 if host_seq > self.mirror.room.host_seq {
                     if self.mirror.sync.is_none() {
@@ -267,7 +307,9 @@ impl Session {
             super::local::LocalPlay::Reserved { .. } => view.start == Some(SeatStart::PrepareWait),
             super::local::LocalPlay::Held { .. } => view.start == Some(SeatStart::Loading),
             super::local::LocalPlay::Playing { .. } => {
-                view.start != Some(SeatStart::Started) || view.result.is_none()
+                // A result the host can never take is not asked for again (it was sent once).
+                view.start != Some(SeatStart::Started)
+                    || (view.result.is_none() && self.local.result_is_takeable())
             }
             _ => false,
         };
@@ -279,21 +321,36 @@ impl Session {
         }
     }
 
+    /// A `State` is taken when it is newer. It never answers a waiting request: only the host's
+    /// `ActionResult` does.
     fn mirror_on_state(&mut self, state: RoomState) {
-        let asked = self.mirror.sync.is_some();
         let first = self.mirror.room.host_seq == 0 && state.host_seq > 0;
-        let newer = first || state.host_seq > self.mirror.room.host_seq;
-        let same = state.host_seq == self.mirror.room.host_seq;
-        if !newer && !(asked && same) {
-            return;
-        }
-        if newer {
+        if first || state.host_seq > self.mirror.room.host_seq {
             self.adopt_state(state);
             self.recheck_status();
         }
+    }
+
+    /// The last message of the answer to a `Sync`.
+    fn mirror_on_sync_done(&mut self, id: u64, host_seq: u64) {
+        let Some(wait) = self.mirror.sync else { return };
+        if wait.id != id {
+            // The answer to an earlier `Sync`.
+            return;
+        }
+        if host_seq > self.mirror.room.host_seq {
+            // The `State` of the answer did not arrive: ask again, within the first deadline.
+            if wait.retries < SYNC_RETRIES {
+                self.send_sync(wait.deadline, wait.retries + 1);
+            }
+            return;
+        }
         self.mirror.sync = None;
-        if self.mirror.pending.as_ref().is_some_and(|p| p.synced) {
-            self.settle_synced();
+        // The host answers the request a `Sync` names; an unanswered one is a broken promise.
+        if self.mirror.pending.as_ref().is_some_and(|p| Some(p.req) == wait.named)
+            && let Some(pending) = self.mirror.pending.take()
+        {
+            self.resolve_pending(pending, Fate::Unknown(ErrorCode::Timeout));
         }
     }
 
@@ -356,13 +413,14 @@ impl Session {
         ok: bool,
         error: Option<ErrorCode>,
         host_seq: u64,
+        attempt_id: Option<AttemptId>,
     ) {
         if self.mirror.pending.as_ref().is_none_or(|p| p.req != request_id) {
             return;
         }
         let ahead = host_seq > self.mirror.room.host_seq;
         if let Some(pending) = self.mirror.pending.take() {
-            self.resolve_pending(pending, ok, error);
+            self.resolve_pending(pending, Fate::Answered { ok, error, attempt_id });
         }
         if ahead {
             // The answer is about a state this device has not seen: ask for it.
@@ -370,92 +428,52 @@ impl Session {
         }
     }
 
-    /// Gives the player application the answer of a waiting request and sends the queued cancel
-    /// when the request it takes back was accepted.
-    pub(crate) fn resolve_pending(
-        &mut self,
-        mut pending: Pending,
-        ok: bool,
-        error: Option<ErrorCode>,
-    ) {
-        let decision = matches!(pending.kind, PKind::Propose { .. } | PKind::Ready { .. });
+    /// Gives the player application the answer of a waiting request and, when the request it
+    /// takes back was accepted, sends the queued cancel.
+    ///
+    /// The success of a request is only what the host answered. When no answer is known the
+    /// request fails, and so does a cancel queued behind it: the decision it would take back may
+    /// still be taken.
+    pub(crate) fn resolve_pending(&mut self, mut pending: Pending, fate: Fate) {
+        let (ok, error, answered) = match &fate {
+            Fate::Answered { ok, error, attempt_id } => (*ok, *error, *attempt_id),
+            Fate::Unknown(code) => (false, Some(*code), None),
+        };
+        let decision = matches!(pending.kind, PKind::Propose | PKind::Ready { .. });
         let accepted_attempt = match &pending.kind {
-            PKind::Propose { sha } => self
-                .mirror
-                .room
-                .attempt
-                .as_ref()
-                .filter(|a| {
-                    a.chart.sha256 == *sha
-                        && self.mirror.room.picker == self.my_seat
-                        && a.outcome.is_none()
-                })
-                .map(|a| a.attempt_id),
+            PKind::Propose => answered,
             PKind::Ready { attempt } => Some(*attempt),
             _ => None,
         };
         let then = pending.then.take();
         self.emit_result(pending.bmz_req, ok, error);
         let Some(then) = then else { return };
-        match accepted_attempt {
-            Some(attempt) if decision && ok => {
-                let req = self.mirror.take_request_id();
-                let body = if then.unready {
-                    AttemptBody::Ready { request_id: req, ready: false, options: None }
-                } else {
-                    AttemptBody::Cancel { request_id: req }
-                };
-                let message = PeerMessage::Attempt { attempt_id: attempt, body };
-                self.relay(Recipient::Seat(self.host_seat), message.clone());
-                let kind = if then.unready {
-                    PKind::Unready { attempt }
-                } else {
-                    PKind::Cancel { attempt }
-                };
-                self.mirror.pending = Some(Pending {
-                    bmz_req: then.bmz_req,
-                    req,
-                    kind,
-                    message,
-                    deadline: Some(plus(self.now, self.cfg.timeouts.action)),
-                    synced: false,
-                    then: None,
-                });
-            }
-            _ => {
-                // The decision it would take back was never made: nothing to cancel.
-                self.emit_result(then.bmz_req, true, None);
-            }
-        }
-    }
-
-    /// A `State` came after a `Sync`: settles the waiting request by what the state shows.
-    fn settle_synced(&mut self) {
-        let Some(pending) = self.mirror.pending.take() else { return };
-        let room = &self.mirror.room;
-        let attempt = room.attempt.as_ref();
-        let my_ready = room.seats.iter().any(|v| v.seat == self.my_seat && v.ready);
-        let visible = match &pending.kind {
-            PKind::Propose { sha } => attempt.is_some_and(|a| {
-                a.chart.sha256 == *sha && room.picker == self.my_seat && a.outcome.is_none()
-            }),
-            PKind::Ready { attempt: id } => attempt.is_some_and(|a| {
-                a.attempt_id == *id
-                    && (my_ready
-                        || matches!(
-                            room.phase,
-                            Phase::Starting | Phase::Aborting | Phase::Playing | Phase::Finished
-                        ))
-            }),
-            PKind::Cancel { attempt: id } => attempt.is_none_or(|a| a.attempt_id != *id),
-            PKind::Unready { attempt: id } => {
-                attempt.is_none_or(|a| a.attempt_id != *id) || !my_ready
-            }
-        };
-        if visible {
-            self.resolve_pending(pending, true, None);
-        } else {
-            self.resolve_pending(pending, false, Some(ErrorCode::Timeout));
+        match fate {
+            Fate::Unknown(code) => self.emit_result(then.bmz_req, false, Some(code)),
+            Fate::Answered { ok: true, .. } if decision => match accepted_attempt {
+                Some(attempt) => {
+                    let req = self.mirror.take_request_id();
+                    let body = if then.unready {
+                        AttemptBody::Ready { request_id: req, ready: false, options: None }
+                    } else {
+                        AttemptBody::Cancel { request_id: req }
+                    };
+                    let message = PeerMessage::Attempt { attempt_id: attempt, body };
+                    self.relay(Recipient::Seat(self.host_seat), message.clone());
+                    let kind = if then.unready { PKind::Unready } else { PKind::Cancel };
+                    self.mirror.pending = Some(Pending {
+                        bmz_req: then.bmz_req,
+                        req,
+                        kind,
+                        message,
+                        deadline: Some(plus(self.now, self.cfg.timeouts.action)),
+                        then: None,
+                    });
+                }
+                None => self.emit_result(then.bmz_req, true, None),
+            },
+            // The host refused: the decision it would take back was never made.
+            _ => self.emit_result(then.bmz_req, true, None),
         }
     }
 }

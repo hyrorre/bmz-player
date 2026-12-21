@@ -11,7 +11,14 @@ fn welcome() -> Welcome {
         host: 1,
         capacity: 2,
         resumed: true,
-        seats: vec![SeatInfo { seat: 1, name: "host".into(), conn: Conn(3), down_ms: Some(1200) }],
+        seats: vec![SeatInfo {
+            seat: 1,
+            name: "host".into(),
+            conn: Conn(3),
+            membership_id: MembershipId(7),
+            down_ms: Some(1200),
+            outages: vec![Outage { conn: Conn(2), ms: 16_000 }, Outage { conn: Conn(1), ms: 300 }],
+        }],
     }
 }
 
@@ -25,7 +32,7 @@ fn to_relay_round_trips() {
             ticket: None,
         },
         ToRelay::Resume { room: RoomId("r".into()), seat: 2, token: "t".into() },
-        ToRelay::Send { to: Recipient::All, body: PeerMessage::Sync },
+        ToRelay::Send { to: Recipient::All, body: PeerMessage::Sync { id: 0, request_id: None } },
         ToRelay::Send { to: Recipient::Seat(1), body: PeerMessage::Beat { host_seq: 2 } },
         ToRelay::Leave,
     ];
@@ -40,11 +47,20 @@ fn to_relay_round_trips() {
 fn from_relay_round_trips() {
     let all = vec![
         FromRelay::Welcome(welcome()),
-        FromRelay::Joined { seat: 2, name: "n".into(), conn: Conn(4) },
+        FromRelay::Joined {
+            seat: 2,
+            name: "n".into(),
+            conn: Conn(4),
+            membership_id: MembershipId(7),
+        },
         FromRelay::Left { seat: 2 },
         FromRelay::Down { seat: 2 },
         FromRelay::Up { seat: 2, conn: Conn(6) },
-        FromRelay::Msg { from: 1, conn: Conn(3), body: PeerMessage::Sync },
+        FromRelay::Msg {
+            from: 1,
+            conn: Conn(3),
+            body: PeerMessage::Sync { id: 0, request_id: None },
+        },
         FromRelay::Closed { reason: CloseReason::HostLost },
     ];
     for message in all {
@@ -78,4 +94,59 @@ fn unknown_types_and_reasons_are_tolerated() {
         serde_json::from_str(r#"{"type":"msg","from":1,"conn":2,"body":{"type":"zzz"}}"#)
             .expect("unknown body");
     assert!(matches!(msg, FromRelay::Msg { body: PeerMessage::Unknown, .. }));
+}
+
+#[test]
+fn joined_has_its_documented_shape() {
+    let value = serde_json::to_value(FromRelay::Joined {
+        seat: 2,
+        name: "n".into(),
+        conn: Conn(4),
+        membership_id: MembershipId(7),
+    })
+    .expect("value");
+    assert_eq!(value, json!({"type":"joined","seat":2,"name":"n","conn":4,"membership_id":7}));
+}
+
+#[test]
+fn a_relay_that_sends_no_membership_or_outages_is_read_as_zero_and_empty() {
+    let joined: FromRelay =
+        serde_json::from_str(r#"{"type":"joined","seat":2,"name":"n","conn":4}"#).expect("joined");
+    assert_eq!(
+        joined,
+        FromRelay::Joined {
+            seat: 2,
+            name: "n".into(),
+            conn: Conn(4),
+            membership_id: MembershipId(0)
+        }
+    );
+    let welcome: FromRelay = serde_json::from_str(
+        r#"{"type":"welcome","seat":2,"conn":5,"token":"t","host":1,"capacity":2,"resumed":true,
+            "seats":[{"seat":1,"name":"h","conn":3}]}"#,
+    )
+    .expect("welcome");
+    let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
+    assert_eq!(welcome.seats[0].membership_id, MembershipId(0));
+    assert!(welcome.seats[0].outages.is_empty());
+    assert_eq!(welcome.seats[0].down_ms, None);
+}
+
+#[test]
+fn empty_outages_are_not_written_and_filled_ones_round_trip() {
+    let mut info = SeatInfo {
+        seat: 1,
+        name: "h".into(),
+        conn: Conn(3),
+        membership_id: MembershipId(2),
+        down_ms: None,
+        outages: Vec::new(),
+    };
+    let value = serde_json::to_value(&info).expect("value");
+    assert!(value.get("outages").is_none());
+    info.outages.push(Outage { conn: Conn(2), ms: 15_000 });
+    let value = serde_json::to_value(&info).expect("value");
+    assert_eq!(value["outages"], json!([{"conn":2,"ms":15000}]));
+    let back: SeatInfo = serde_json::from_value(value).expect("read");
+    assert_eq!(back, info);
 }

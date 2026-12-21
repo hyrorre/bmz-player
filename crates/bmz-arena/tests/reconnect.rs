@@ -319,3 +319,320 @@ fn s1_a_relay_overflow_cut_resyncs() {
     overflow_while_loading();
     overflow_when_finished();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 4: an outage the host did not see the end of
+// ---------------------------------------------------------------------------------------------
+
+fn decided(winner: Option<u8>, forfeits: Vec<u8>) -> Outcome {
+    Outcome::Decided { winner, forfeits }
+}
+
+/// A 60 second play, host 300 and guest 200. Returns when both play (time 0 is a little ahead).
+fn long_play() -> Net {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Finish { ex: 200 };
+    for seat in [HOST, GUEST] {
+        net.sim(seat).song = Duration::from_secs(60);
+    }
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net
+}
+
+fn assert_outcome_on_both(net: &Net, expected: &Outcome) {
+    for seat in [HOST, GUEST] {
+        assert_eq!(net.round_outcomes(seat), vec![expected.clone()], "seat {seat}");
+    }
+}
+
+/// The guest was away for 16 s and was back while the host was cut: the host cannot have seen the
+/// 15 s pass, the relay's record says it did. The guest forfeits.
+#[test]
+fn q4_a_16s_outage_that_ended_while_the_host_was_cut_forfeits_the_guest() {
+    let mut net = long_play();
+    net.disconnect(GUEST);
+    net.advance_secs(12);
+    net.disconnect(HOST);
+    net.advance_secs(4);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_outcome_on_both(&net, &decided(Some(HOST), vec![GUEST]));
+}
+
+/// Both away for 16 s, the guest back first: no one is left to play, so the attempt is void.
+#[test]
+fn q4_both_away_for_16s_is_void_when_the_guest_is_back_first() {
+    let mut net = long_play();
+    let room = net.snapshot(HOST).room;
+    let (round, picker) = (room.round, room.picker);
+    let first = net.attempt_id().expect("attempt");
+    net.disconnect(GUEST);
+    net.advance_secs(1);
+    net.disconnect(HOST);
+    net.advance_secs(15);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net.resume(HOST);
+    net.advance_secs(120);
+    for seat in [HOST, GUEST] {
+        let outcomes = net.round_outcomes(seat);
+        assert_eq!(outcomes.len(), 1, "seat {seat}: {outcomes:?}");
+        let Outcome::Void { reason } = &outcomes[0] else { panic!("seat {seat}: {outcomes:?}") };
+        assert_eq!((reason.code, reason.seat), (ErrorCode::Disconnected, None), "seat {seat}");
+    }
+    net.assert_void_and_nothing_consumed(round, picker, first);
+}
+
+/// A short outage after the long one does not hide it: each ended outage is its own entry.
+#[test]
+fn q4_a_long_outage_is_not_hidden_by_a_short_one_after_it() {
+    let mut net = long_play();
+    net.disconnect(GUEST);
+    net.advance_secs(10);
+    net.disconnect(HOST);
+    net.advance_secs(6);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net.disconnect(GUEST);
+    net.advance_secs(1);
+    net.resume(GUEST);
+    net.advance_secs(1);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_outcome_on_both(&net, &decided(Some(HOST), vec![GUEST]));
+}
+
+/// An outage of an attempt before this one is not counted again when the host is cut later: the
+/// host saw it end, and it is judged by what it saw.
+#[test]
+fn q4_an_outage_of_an_earlier_attempt_is_not_counted() {
+    let mut net = long_play();
+    net.disconnect(GUEST);
+    net.advance_secs(16);
+    net.resume(GUEST);
+    net.advance_secs(80);
+    assert_eq!(net.round_outcomes(HOST), vec![decided(Some(HOST), vec![GUEST])]);
+    net.next_round().expect("next round");
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net.disconnect(HOST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    net.advance_secs(120);
+    for seat in [HOST, GUEST] {
+        assert_eq!(
+            net.round_outcomes(seat),
+            vec![decided(Some(HOST), vec![GUEST]), decided(Some(HOST), vec![])],
+            "seat {seat}"
+        );
+        assert_eq!(net.round_finished(seat), 2);
+    }
+}
+
+/// An outage the host saw end itself is not counted again after a later cut.
+#[test]
+fn q4_an_outage_the_host_saw_end_is_not_counted_again() {
+    let mut net = long_play();
+    net.disconnect(GUEST);
+    net.advance_secs(5);
+    net.resume(GUEST);
+    net.advance_secs(2);
+    net.disconnect(HOST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_outcome_on_both(&net, &decided(Some(HOST), vec![]));
+}
+
+/// The outage is still running when the host is back: it counts from its start (the relay's
+/// `down_ms`), so the guest lapses at once.
+#[test]
+fn q4_an_outage_still_running_when_the_host_is_back_counts_from_its_start() {
+    let mut net = long_play();
+    net.disconnect(GUEST);
+    net.advance_secs(12);
+    net.disconnect(HOST);
+    net.advance_secs(5);
+    net.resume(HOST);
+    net.advance_ms(100);
+    let guest = net.snapshot(HOST).room.seats.iter().find(|s| s.seat == GUEST).cloned();
+    assert!(
+        guest.is_some_and(|s| s.result.is_some_and(|r| r.forfeited)),
+        "the guest lapsed as soon as the host was back"
+    );
+    net.advance_secs(120);
+    assert_eq!(net.round_outcomes(HOST), vec![decided(Some(HOST), vec![GUEST])]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, section 7: the deadlines wait while the host is cut
+// ---------------------------------------------------------------------------------------------
+
+/// The start confirmation (10 s) does not run while the host is cut: a guest whose start comes
+/// late (8 s after its release) still counts when the host is back 12 s later, and its `Started`
+/// is sent again with the reconnection.
+#[test]
+fn deadlines_wait_while_the_host_is_cut() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Finish { ex: 200 };
+    net.sim(GUEST).on_release = OnRelease::Delayed(Duration::from_secs(8));
+    net.start_round();
+    for _ in 0..600 {
+        if net.release_starts(HOST) > 0 && net.release_starts(GUEST) > 0 {
+            break;
+        }
+        net.advance_ms(50);
+    }
+    assert!(
+        net.release_starts(HOST) > 0 && net.release_starts(GUEST) > 0,
+        "precondition: both got their release"
+    );
+    net.disconnect(HOST);
+    net.advance_secs(12);
+    net.resume(HOST);
+    net.advance_secs(90);
+    assert_outcome_on_both(&net, &decided(Some(HOST), vec![]));
+}
+
+/// A cut of the host before the release aborts everyone, in the reservation and in the loading.
+#[test]
+fn a_cut_before_the_release_aborts_everyone() {
+    for loading in [false, true] {
+        let mut net = Net::duel();
+        if loading {
+            net.sim(GUEST).load = Load::Complete(Duration::from_secs(20));
+        } else {
+            net.sim(GUEST).on_prepare = Resp::Silent;
+        }
+        net.start_round();
+        net.advance_secs(1);
+        assert_eq!(net.phase(), Phase::Starting, "loading: {loading}");
+        net.disconnect(HOST);
+        net.advance_secs(2);
+        net.resume(HOST);
+        net.advance_secs(30);
+        let who = format!("loading: {loading}");
+        assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0, "{who}");
+        assert_eq!(net.round_finished(HOST) + net.round_finished(GUEST), 0, "{who}");
+        net.assert_quiescent();
+        let notice = net.snapshot(HOST).room.notice.expect("a notice");
+        assert_eq!(notice.code, ErrorCode::Disconnected, "{who}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The 15 s boundary, in each of the three ways the host learns of an absence
+// ---------------------------------------------------------------------------------------------
+
+/// How long a seat was away, and how the host learns of it.
+#[derive(Clone, Copy)]
+enum Learns {
+    /// The host's own absence (its link was cut).
+    OwnAbsence,
+    /// The guest is still down when the host is back (`down_ms` in the `Welcome`).
+    DownMs,
+    /// The guest was away and back while the host was cut (`outages` in the `Welcome`).
+    Outage,
+}
+
+fn away_for(how: Learns, ms: u64) -> Net {
+    let mut net = long_play();
+    match how {
+        Learns::OwnAbsence => {
+            net.disconnect(HOST);
+            net.advance_ms(ms);
+            net.resume(HOST);
+        }
+        Learns::DownMs => {
+            net.disconnect(GUEST);
+            net.advance_ms(500);
+            net.disconnect(HOST);
+            net.advance_ms(ms - 500);
+            net.resume(HOST);
+            net.resume(GUEST);
+        }
+        Learns::Outage => {
+            net.disconnect(GUEST);
+            net.advance_ms(ms - 500);
+            net.disconnect(HOST);
+            net.advance_ms(500);
+            net.resume(GUEST);
+            net.advance_ms(100);
+            net.resume(HOST);
+        }
+    }
+    net.advance_secs(120);
+    net
+}
+
+#[test]
+fn exactly_15000_ms_away_is_a_forfeit_however_the_host_learns_of_it() {
+    for (how, forfeit, winner) in [
+        (Learns::OwnAbsence, HOST, GUEST),
+        (Learns::DownMs, GUEST, HOST),
+        (Learns::Outage, GUEST, HOST),
+    ] {
+        let net = away_for(how, 15_000);
+        assert_outcome_on_both(&net, &decided(Some(winner), vec![forfeit]));
+    }
+}
+
+#[test]
+fn ms_14999_away_is_not_a_forfeit_however_the_host_learns_of_it() {
+    for how in [Learns::OwnAbsence, Learns::DownMs, Learns::Outage] {
+        let net = away_for(how, 14_999);
+        assert_outcome_on_both(&net, &decided(Some(HOST), vec![]));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 3 (adversarial pass): the host's return while the round is over
+// ---------------------------------------------------------------------------------------------
+
+/// The room is `Finished` and waits for the guest, who is on its result screen. The guest drops
+/// while the host is cut, so the host's table (replaced when it is back) shows the guest down:
+/// the seat is no longer one the room waits for, and the room goes on by itself.
+#[test]
+fn a_finished_room_goes_on_when_the_guest_dropped_during_the_hosts_cut() {
+    let mut net = Net::duel();
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    for seat in [HOST, GUEST] {
+        net.set_scene(seat, Scene::Result);
+    }
+    net.disconnect(HOST);
+    net.advance_secs(1);
+    net.disconnect(GUEST);
+    net.advance_secs(1);
+    net.set_scene(HOST, Scene::Select);
+    assert_eq!(net.phase(), Phase::Finished, "the host's table still shows the guest up");
+    net.resume(HOST);
+    assert_eq!(net.phase(), Phase::Idle, "the room went on as soon as the host was back");
+    assert_eq!(net.snapshot(HOST).room.round, 2);
+}
+
+/// A status the guest gave while the host was cut did not arrive; it is sent again when the host
+/// is back, whatever the guest marked as sent.
+#[test]
+fn a_status_given_while_the_host_was_cut_reaches_it_when_it_is_back() {
+    let mut net = Net::duel();
+    net.start_round();
+    net.advance_secs(30);
+    for seat in [HOST, GUEST] {
+        net.set_scene(seat, Scene::Result);
+    }
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.set_scene(GUEST, Scene::Select);
+    net.resume(HOST);
+    let seen = net.snapshot(HOST).room.seats.iter().find(|s| s.seat == GUEST).map(|s| s.scene);
+    assert_eq!(seen, Some(Scene::Select), "the host knows the guest's screen right away");
+}

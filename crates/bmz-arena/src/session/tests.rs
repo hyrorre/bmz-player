@@ -11,7 +11,7 @@ use bmz_arena_proto::{
 };
 
 use super::decide::{CheckedPlay, End, Facts, SeatFacts};
-use super::match_::{Agg, Attempt, Cx, Ev, Match, Proposal, Req};
+use super::match_::{Agg, Attempt, Cx, Ev, HostReturn, Match, Proposal, Req};
 use super::release::Pings;
 use super::seats::{Admit, Presence, SeatEntry, Seats};
 use super::{Session, view};
@@ -23,8 +23,12 @@ const GUEST: Seat = 2;
 fn seats() -> Seats {
     let mut seats = Seats::new();
     for seat in [HOST, GUEST] {
-        let mut entry =
-            SeatEntry::new(&format!("p{seat}"), Presence::Up { conn: Conn(u64::from(seat)) }, true);
+        let mut entry = SeatEntry::new(
+            &format!("p{seat}"),
+            Presence::Up { conn: Conn(u64::from(seat)) },
+            true,
+            Default::default(),
+        );
         entry.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
         seats.insert(seat, entry);
     }
@@ -45,6 +49,7 @@ fn agg() -> Agg {
         next_attempt: 2,
         pending_rules: None,
         host: HOST,
+        taken_over: Default::default(),
     }
 }
 
@@ -410,7 +415,9 @@ fn session(seat: Seat) -> Session {
             seat: s,
             name: format!("p{s}"),
             conn: Conn(u64::from(s)),
+            membership_id: Default::default(),
             down_ms: None,
+            outages: Vec::new(),
         })
         .collect();
     let config = SessionConfig {
@@ -537,12 +544,78 @@ fn a_member_release_that_fell_due_while_the_host_was_away_is_a_start_failure() {
         at: now - Duration::from_secs(3),
         deadline: now + Duration::from_secs(10),
     };
-    let m = rig.run(|cx| m.on(cx, Ev::HostBack { lapsed: false, alone: false }));
-    let Match::Released { plan, facts, .. } = &m else { panic!("not released") };
-    assert!(plan.is_empty(), "no late release is left: {plan:?}");
-    for seat in [HOST, GUEST] {
-        assert_eq!(facts.seats[&seat].start_failed, Some(ErrorCode::Disconnected), "seat {seat}");
-    }
+    let back = HostReturn {
+        lapsed: false,
+        alone: false,
+        left: Vec::new(),
+        outage_lapsed: Default::default(),
+        own: Vec::new(),
+    };
+    let m = rig.run(|cx| m.on_host_back(cx, back));
+    // The release that fell due cannot start on time: the decision is made on the way back, once,
+    // and it is void (the seat that came first is named).
+    let Match::Finished { outcome: Outcome::Void { reason }, .. } = &m else {
+        panic!("not settled as void");
+    };
+    assert_eq!(reason.code, ErrorCode::Disconnected);
+    assert_eq!(reason.stage, Some(StartStage::Released));
+}
+
+#[test]
+fn an_unstarted_host_whose_release_fell_due_while_it_was_away_is_void() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let mut one = facts(false);
+    one.seats.get_mut(&GUEST).expect("guest").started = true;
+    let m = Match::Released {
+        attempt: attempt(),
+        plan: [(HOST, now - Duration::from_secs(1))].into_iter().collect(),
+        facts: one,
+        at: now - Duration::from_secs(3),
+        deadline: now + Duration::from_secs(10),
+    };
+    let back = HostReturn {
+        lapsed: false,
+        alone: false,
+        left: Vec::new(),
+        outage_lapsed: Default::default(),
+        own: Vec::new(),
+    };
+    let m = rig.run(|cx| m.on_host_back(cx, back));
+    // The host did not start: void at once, and the late release is not sent.
+    assert!(matches!(m, Match::Finished { outcome: Outcome::Void { .. }, .. }));
+}
+
+/// Design 4.1: every fact of the return is added before the one decision. The host's own start
+/// (reported by its player while the link was down) is in before its lapse is judged.
+#[test]
+fn host_back_decides_once_after_every_fact() {
+    let mut rig = Rig::new();
+    let now = rig.now;
+    let mut f = facts(false);
+    f.seats.get_mut(&GUEST).expect("guest").started = true;
+    let m = Match::Released {
+        attempt: attempt(),
+        plan: BTreeMap::new(),
+        facts: f,
+        at: now - Duration::from_secs(3),
+        deadline: now + Duration::from_secs(10),
+    };
+    let back = HostReturn {
+        lapsed: true,
+        alone: false,
+        left: Vec::new(),
+        outage_lapsed: Default::default(),
+        own: vec![AttemptBody::Started { play_id: PlayId(u64::from(HOST)) }],
+    };
+    let (m, acts) = rig.run(|cx| {
+        let m = m.on_host_back(cx, back);
+        (m, std::mem::take(&mut cx.acts))
+    });
+    let Match::Playing { facts, .. } = &m else { panic!("not playing") };
+    assert!(facts.seats[&HOST].started, "the start of the host is in");
+    assert_eq!(facts.seats[&HOST].end, Some(End::Lapsed));
+    assert!(!acts.iter().any(|a| matches!(a, super::match_::Act::Settle { .. })));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -552,7 +625,7 @@ fn a_member_release_that_fell_due_while_the_host_was_away_is_a_start_failure() {
 #[test]
 fn a_seat_that_joined_during_the_confirmation_does_not_hold_the_start() {
     let mut rig = Rig::new();
-    let mut late = SeatEntry::new("p3", Presence::Up { conn: Conn(3) }, true);
+    let mut late = SeatEntry::new("p3", Presence::Up { conn: Conn(3) }, true, Default::default());
     late.status = PlayerStatus { scene: Scene::Select, can_start: true, reason: None };
     rig.seats.insert(3, late);
     let mut p = proposal();
@@ -599,7 +672,9 @@ fn a_status_given_while_the_link_was_down_is_sent_when_it_is_back() {
             seat: HOST,
             name: "p1".into(),
             conn: Conn(1),
+            membership_id: Default::default(),
             down_ms: None,
+            outages: Vec::new(),
         }],
     };
     let outs = guest.handle(now, Input::Relay(FromRelay::Welcome(welcome)));
@@ -628,7 +703,9 @@ fn welcome_with_stray_seats(resumed: bool) -> Welcome {
         seat,
         name: format!("p{seat}"),
         conn: Conn(u64::from(seat)),
+        membership_id: Default::default(),
         down_ms: None,
+        outages: Vec::new(),
     };
     Welcome {
         seat: HOST,
@@ -669,4 +746,187 @@ fn seats_beyond_the_capacity_are_not_taken_when_resuming() {
     s.handle(now, Input::LinkDown);
     s.handle(now, Input::Relay(FromRelay::Welcome(welcome_with_stray_seats(true))));
     assert_eq!(seats_shown(&s), vec![HOST, GUEST]);
+}
+
+// -------------------------------------------------------------------------------------------
+// The member's request: only the host's answer settles it
+// -------------------------------------------------------------------------------------------
+
+mod answers {
+    use bmz_arena_proto::{FromRelay, PeerMessage, PlayOptions, ToRelay};
+
+    use super::*;
+    use crate::api::{Action, ArenaCommand, ArenaEvent, Input, Output};
+
+    fn host_says(s: &mut Session, now: Instant, body: PeerMessage) -> Vec<Output> {
+        s.handle(
+            now,
+            Input::Relay(FromRelay::Msg { from: HOST, conn: Conn(u64::from(HOST)), body }),
+        )
+    }
+
+    /// A guest that is the picker and has proposed (request 1 is the first it made).
+    fn proposing() -> (Session, Instant, u64) {
+        let mut s = session(GUEST);
+        let now = Instant::now();
+        s.mirror.room.picker = GUEST;
+        s.mirror.room.host_seq = 1;
+        s.handle(
+            now,
+            Input::Command(ArenaCommand::Status(PlayerStatus {
+                scene: Scene::Select,
+                can_start: true,
+                reason: None,
+            })),
+        );
+        s.commit_view();
+        let request_id = 77;
+        let outs = s.handle(
+            now,
+            Input::Command(ArenaCommand::Action {
+                request_id,
+                expected_revision: s.revision(),
+                action: Action::Propose {
+                    chart: chart(),
+                    options: PlayOptions::default(),
+                    ready: false,
+                },
+            }),
+        );
+        assert!(
+            !outs.iter().any(|o| matches!(o, Output::Event(ArenaEvent::ActionResult { .. }))),
+            "precondition: the request waits: {outs:?}"
+        );
+        assert!(s.mirror.pending.is_some());
+        (s, now, request_id)
+    }
+
+    fn answered(outs: &[Output]) -> usize {
+        outs.iter().filter(|o| matches!(o, Output::Event(ArenaEvent::ActionResult { .. }))).count()
+    }
+
+    fn newer_state(s: &Session) -> PeerMessage {
+        let mut room = s.mirror.room.clone();
+        room.host_seq += 1;
+        PeerMessage::State(room)
+    }
+
+    #[test]
+    fn a_state_never_answers_a_pending_request() {
+        let (mut s, now, _) = proposing();
+        let state = newer_state(&s);
+        let outs = host_says(&mut s, now, state);
+        assert_eq!(answered(&outs), 0);
+        assert!(s.mirror.pending.is_some(), "the request still waits for the host's answer");
+    }
+
+    #[test]
+    fn a_sync_done_of_an_older_sync_is_ignored() {
+        let (mut s, now, _) = proposing();
+        s.handle(now, Input::Command(ArenaCommand::Sync));
+        let wait = s.mirror.sync.expect("a sync is out");
+        let outs = host_says(&mut s, now, PeerMessage::SyncDone { id: wait.id + 5, host_seq: 1 });
+        assert_eq!(answered(&outs), 0);
+        assert!(s.mirror.pending.is_some());
+        assert_eq!(s.mirror.sync.map(|w| w.id), Some(wait.id), "the wait goes on");
+    }
+
+    #[test]
+    fn a_sync_done_ahead_of_its_state_asks_again() {
+        let (mut s, now, _) = proposing();
+        s.handle(now, Input::Command(ArenaCommand::Sync));
+        let wait = s.mirror.sync.expect("a sync is out");
+        let outs = host_says(&mut s, now, PeerMessage::SyncDone { id: wait.id, host_seq: 9 });
+        let asked = outs
+            .iter()
+            .filter(|o| {
+                matches!(o, Output::Relay(r) if matches!(
+                    &**r,
+                    ToRelay::Send { body: PeerMessage::Sync { .. }, .. }
+                ))
+            })
+            .count();
+        assert_eq!(asked, 1, "the state of the answer is missing: ask again");
+        assert_eq!(answered(&outs), 0);
+        assert!(s.mirror.pending.is_some());
+    }
+}
+
+// -------------------------------------------------------------------------------------------
+// Ticks are not kept for the host's return
+// -------------------------------------------------------------------------------------------
+
+/// The host's player quits while the link is cut, after a thousand ticks. The quit is not pushed
+/// out by the ticks: when the link is back the host seat has quit in the `Match`.
+#[test]
+fn ticks_while_the_host_is_cut_are_not_kept() {
+    use bmz_arena_proto::{FromRelay, PlayEndReason, Tick};
+
+    use crate::api::{ArenaCommand, Input};
+    use crate::session::local::{Job, LocalPlay};
+
+    let mut s = session(HOST);
+    let now = Instant::now();
+    let play_id = play(HOST).play_id;
+    s.local = LocalPlay::Playing {
+        job: Job {
+            attempt_id: AttemptId(1),
+            sha256: chart().sha256.clone(),
+            md5: None,
+            seed: 1,
+            bms_random_seed: 1,
+        },
+        play: play_id,
+        batch: 0,
+        ended: None,
+        total_notes: 10,
+    };
+    s.host.as_mut().expect("host").m = Match::Playing {
+        attempt: attempt(),
+        facts: facts(true),
+        at: now,
+        deadline: now + Duration::from_secs(60),
+    };
+    s.handle(now, Input::LinkDown);
+    for i in 0..1000 {
+        let tick = Tick {
+            play_id,
+            time_us: i64::from(i) * 1000,
+            ex: 0,
+            combo: 0,
+            max_combo: 0,
+            past_notes: 0,
+            gauge: 0.0,
+            keys: 0,
+            gauge_type: None,
+        };
+        s.handle(now, Input::Command(ArenaCommand::Tick(tick)));
+    }
+    s.handle(
+        now,
+        Input::Command(ArenaCommand::PlayEnd { play_id, reason: PlayEndReason::Aborted }),
+    );
+    let later = now + Duration::from_secs(2);
+    let welcome = Welcome {
+        seat: HOST,
+        conn: Conn(9),
+        token: "t2".into(),
+        host: HOST,
+        capacity: 2,
+        resumed: true,
+        seats: vec![bmz_arena_proto::SeatInfo {
+            seat: GUEST,
+            name: "p2".into(),
+            conn: Conn(u64::from(GUEST)),
+            membership_id: Default::default(),
+            down_ms: None,
+            outages: Vec::new(),
+        }],
+    };
+    s.handle(later, Input::Relay(FromRelay::Welcome(welcome)));
+    let Match::Playing { facts, .. } = &s.host.as_ref().expect("host").m else {
+        panic!("the match is not playing")
+    };
+    assert_eq!(facts.seats[&HOST].end, Some(End::Quit), "the host's quit is in the facts");
+    assert!(facts.seats[&GUEST].end.is_none(), "the guest still plays");
 }

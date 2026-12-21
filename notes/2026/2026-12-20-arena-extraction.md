@@ -186,3 +186,29 @@
 - 席番号の検査（`1..=capacity`）は、`Session::new`、`Welcome`、`Joined` でそろえた。
 
 未解決: ホストの切断中にメンバーのアプリが再起動したとき、古い席の記録を引き継ぐ件。中継が再起動を見分けられるかをオーナーに尋ねる予定で、今回は手を付けていない。
+
+### 2026-12-21 第3回レビューの修正（PR #329）
+
+オーナーの第3回レビューの指摘6件と、質問への回答①〜④に対応した。文書は `docs/arena-session-rework-spec.md` と `docs/arena.md` に反映済み。オーナーの回答ではなく、こちらで決めた点は各項目に「決定」と書いた。
+
+- 指摘1・2（ホストの復帰）: 復帰の事実の足し方を順 0〜4 に固定し、`decide`（`settle`）を最後の1回だけにした。ホスト自身の報告は、`Tick` を保存せず `Match` にも渡さず、作り直せない `StartFailed` と `Aborted` だけ種類ごとに1枠（`OwnHeld`）で持つ。
+  - `held_reports`（64件の列）をやめた理由: 切断中に出る `Tick`（レビューでは最大毎秒30回、fuzz では100ミリ秒ごとに出す）で枠が埋まり、先に起きた `PlayEnd` や `Result` が押し出されて、ホストの棄権や結果が落ちていた。作り直せる報告は `LocalPlay` が持っているので、列で持つ必要が無かった。
+- 指摘3（取消の成否）: 要求の成否は、ホストの `ActionResult` だけで決める。`State` からは決めない。`Sync` は `{ id, request_id }`、応答の最後に `SyncDone` を置き、`id` で対応付けた。
+  - `Sync` を id で対応付けた理由: 古い `Sync` の `SyncDone` で新しい `Sync` の待ちを解いてしまうのを防ぐため。`SyncDone` の `host_seq` が `State` より先のときは、同じ期限のうちに最大2回まで送り直す（ゼロ遅延の模型で無限に再送するのを避ける上限。仕様に無い追加）。
+  - 決定: 要求の結果が分からないとき（自分の回線の断、`Sync` の `timeout`）は、キューの取消も同じ理由で失敗にする（成功と答えると、有効なままの提案を取り消せたように見えるため）。決定: `ActionResult.attempt_id`、`Sync` で失敗と答えた要求を後から処理しないこと、`State` だけで解除を知った端末の閉室時の無効も入れた。決定: `PROTOCOL` を2に上げ、`SyncDone` を送らない古いホストとの互換は持たない（古いホストでは、新しいメンバーの `Sync` が必ず `timeout` と切断で終わるため）。
+- 指摘4（規則の予約）: `apply_rules` の先頭で `pending_rules` を捨てる。
+- 指摘5（閉室時の `RoundFinished`）: 解除済みで未確定の試行を `released` で持ち、閉室時に試行ごとに無効を1回出す。
+- 指摘6（結果の検査順）: 検査してから正規化する。`clean_result` は `clear` を切り詰めない。
+- 「未解決」としていた、ホストの切断中のメンバーの再起動は、中継の `membership_id`（回答③）で解決した。旧席は `Left`、新しい席は何も引き継がない。ホストが知っていた世代以降の `outages` で、ホストの不在中に終わった15秒以上の切断も棄権に数える（回答④）。
+- 中継の模型（`Net`）に `membership_id`、`Welcome { resumed: true }`、`outages` を足した。`SimPlayer` に `tick_interval` と `clear` を足した。
+- 変えた既存テスト: 単体テスト `a_member_release_that_fell_due_while_the_host_was_away_is_a_start_failure` は、復帰の中で `decide` が走るので、期待値を `Finished`（無効、`Released`、`Disconnected`）に変えた。
+- 敵対的レビューでの追加修正:
+  - `Finished` でホストが戻ったとき、`refresh_away` を呼ぶ（呼ばないと、切断した席を待ち続けて自動で次へ進まない）。切断中に出した `Status` は、復帰のたびに現在の値を送り直す。
+  - 復帰で決まる `Settled` が、入れ替わった席の新しいメンバーにも届くよう、新しい席を表に入れてから `Match` に判定させる。
+  - 受け取られない結果（範囲外の `clear` など）は、`Beat` で送り直さない（1回だけ送る）。
+  - 制限: 解除の後の `State` と `Release` の両方が、ホストの回線の断とともに失われたまま閉室したときは、ホストだけが無効の `RoundFinished` を1回出し、メンバーは出さない。
+  - `outages` は「長いものを最大8件、順不同」にそろえた（`bmz-arena-proto` の説明、設計書、`Net`）。
+- 実行結果（2026-12-21、Windows、debug）:
+  - `cargo fmt --all`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`: 警告なし。
+  - `cargo test -p bmz-arena -p bmz-arena-proto`: `bmz-arena` は単体を含め計287件成功、`bmz-arena-proto` は62件とドキュメントテスト3件が成功。失敗0件。
+  - `cargo test -p bmz-arena --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。162秒。`seed` が4の倍数のときは両席が100ミリ秒ごとに `Tick` を送る。

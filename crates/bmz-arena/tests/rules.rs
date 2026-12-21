@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use bmz_arena::Action;
 use bmz_arena_proto::{
-    ConstantRule, ErrorCode, PeerMessage, Phase, PlayOptions, Restriction, RuleOptions, StartStage,
+    ConstantRule, ErrorCode, PeerMessage, Phase, PlayOptions, Restriction, RuleOptions, Scene,
+    StartStage,
 };
 use common::*;
 
@@ -212,7 +213,7 @@ fn rules_are_part_of_the_state_every_device_sees() {
     let guest = net.snapshot(GUEST).room.rules;
     assert_eq!(guest, net.snapshot(HOST).room.rules);
     assert_eq!(guest.rules_revision, 2);
-    let _ = (Duration::ZERO, PeerMessage::Sync);
+    let _ = (Duration::ZERO, PeerMessage::Sync { id: 0, request_id: None });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -273,4 +274,73 @@ fn matching_branch_hashes_start() {
     assert_eq!(net.phase(), Phase::Finished);
     assert!(net.aborts().is_empty());
     net.assert_quiescent_in(Phase::Finished);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 2: a rule set when the round is over replaces the one reserved during the play
+// ---------------------------------------------------------------------------------------------
+
+/// A is reserved during the start, the round ends, B is set in `Finished`.
+fn reserved_a_then_set_b_when_finished() -> (Net, u32) {
+    let mut net = Net::duel();
+    net.propose(HOST, true).expect("propose");
+    net.hold_between(GUEST, HOST, "start_ready");
+    net.decide(GUEST).expect("accept");
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Starting);
+    let revision = net.snapshot(HOST).room.rules.rules_revision;
+    net.act(HOST, rules(|o| o.rule_mode = Some(Restriction::Fixed("beatoraja".into()))))
+        .expect("reserve A");
+    net.release_held();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    net.act(HOST, rules(|o| o.rule_mode = Some(Restriction::Fixed("lr2".into())))).expect("set B");
+    (net, revision)
+}
+
+fn assert_b_alone(net: &Net, revision: u32) {
+    for seat in [HOST, GUEST] {
+        let rules = net.snapshot(seat).room.rules;
+        assert_eq!(rules.rules_revision, revision + 1, "seat {seat}: one revision, not two");
+        assert_eq!(
+            rules.options.rule_mode,
+            Some(Restriction::Fixed("lr2".into())),
+            "seat {seat}: B, not A"
+        );
+    }
+}
+
+#[test]
+fn a_rule_set_when_finished_replaces_the_one_reserved_during_the_play() {
+    let (mut net, revision) = reserved_a_then_set_b_when_finished();
+    net.next_round().expect("next round");
+    assert_b_alone(&net, revision);
+    net.advance_secs(5);
+    assert_b_alone(&net, revision);
+}
+
+#[test]
+fn the_same_when_the_next_selection_begins_with_a_proposal() {
+    let (mut net, revision) = reserved_a_then_set_b_when_finished();
+    // The proposal of the next round starts the selection.
+    let mut options = net.node(GUEST).sim.options.clone();
+    options.rule_mode = "lr2".into();
+    set_options(&mut net, GUEST, options);
+    net.propose(GUEST, false).expect("propose");
+    assert_b_alone(&net, revision);
+    net.advance_secs(5);
+    assert_b_alone(&net, revision);
+}
+
+#[test]
+fn the_same_when_the_room_goes_on_by_itself() {
+    let (mut net, revision) = reserved_a_then_set_b_when_finished();
+    for seat in [HOST, GUEST] {
+        net.set_scene(seat, Scene::Result);
+        net.set_scene(seat, Scene::Select);
+    }
+    assert_eq!(net.phase(), Phase::Idle);
+    assert_b_alone(&net, revision);
+    net.advance_secs(5);
+    assert_b_alone(&net, revision);
 }

@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use bmz_arena_proto::{
     AttemptBody, AttemptId, ChartInfo, ErrorCode, Outcome, PeerMessage, Phase, PickMode,
-    PlayOptions, Recipient, RoomState, Seat, SeatLink, Welcome,
+    PlayOptions, Recipient, RoomState, Score, Seat, SeatLink,
 };
 
-use super::match_::{Ev, Req};
+use super::match_::{Ev, HostReturn, Req};
 use super::mirror::{PKind, Pending, Then};
-use super::seats::SeatReq;
+use super::seats::{SeatEntry, SeatReq, SeatSet};
 use super::{REQUEST_LOG, ReqRecord, Session, plus};
 use crate::api::{Action, AllowedActions, PlayerStatus};
 
@@ -120,12 +120,11 @@ impl Session {
         if !self.is_host()
             && let Some(pending) = &self.mirror.pending
         {
-            let queueable = matches!(pending.kind, PKind::Propose { .. } | PKind::Ready { .. })
+            let queueable = matches!(pending.kind, PKind::Propose | PKind::Ready { .. })
                 && pending.then.is_none();
             return match action {
                 Action::Cancel { attempt_id: None } if queueable => {
-                    if room.picker == self.my_seat || matches!(pending.kind, PKind::Propose { .. })
-                    {
+                    if room.picker == self.my_seat || matches!(pending.kind, PKind::Propose) {
                         Ok(Disposition::Queue)
                     } else {
                         Err(ErrorCode::NotPicker)
@@ -317,9 +316,8 @@ impl Session {
         let (kind, message) = match action {
             Action::Propose { chart, options, ready } => {
                 let req = self.mirror.take_request_id();
-                let sha = chart.sha256.clone();
                 (
-                    (req, PKind::Propose { sha }),
+                    (req, PKind::Propose),
                     PeerMessage::Propose {
                         request_id: req,
                         session_id,
@@ -332,11 +330,8 @@ impl Session {
             }
             Action::Ready { attempt_id, ready, options } => {
                 let req = self.mirror.take_request_id();
-                let kind = if ready {
-                    PKind::Ready { attempt: attempt_id }
-                } else {
-                    PKind::Unready { attempt: attempt_id }
-                };
+                let kind =
+                    if ready { PKind::Ready { attempt: attempt_id } } else { PKind::Unready };
                 (
                     (req, kind),
                     PeerMessage::Attempt {
@@ -349,7 +344,7 @@ impl Session {
                 let id = attempt_id.or(current).unwrap_or(AttemptId(0));
                 let req = self.mirror.take_request_id();
                 (
-                    (req, PKind::Cancel { attempt: id }),
+                    (req, PKind::Cancel),
                     PeerMessage::Attempt {
                         attempt_id: id,
                         body: AttemptBody::Cancel { request_id: req },
@@ -368,15 +363,8 @@ impl Session {
         };
         let (req, kind) = kind;
         self.relay(host, message.clone());
-        self.mirror.pending = Some(Pending {
-            bmz_req: request_id,
-            req,
-            kind,
-            message,
-            deadline,
-            synced: false,
-            then: None,
-        });
+        self.mirror.pending =
+            Some(Pending { bmz_req: request_id, req, kind, message, deadline, then: None });
     }
 
     fn start_leaving(&mut self) {
@@ -393,27 +381,29 @@ impl Session {
 
     /// A request of another seat (or a resend of one).
     pub(crate) fn host_on_request(&mut self, from: Seat, request_id: u64, message: PeerMessage) {
-        let Some(host) = self.host.as_ref() else { return };
-        let _ = host;
-        let same = |a: &PeerMessage, b: &PeerMessage| a == b;
+        if self.host.is_none() {
+            return;
+        }
         // The log of the seat: a resend is answered with the result it got.
         let known = self
             .seats
             .get(&from)
             .and_then(|e| e.requests.iter().find(|r| r.id == request_id))
-            .map(|r| (same(&r.message, &message), r.result));
+            .map(|r| (r.message.as_ref().map(|m| *m == message), r.result, r.attempt));
         match known {
-            Some((true, (ok, error))) => {
-                self.answer(from, request_id, ok, error);
+            // Answered as failed by a `Sync` that came first: never carried out.
+            Some((None, (ok, error), attempt)) | Some((Some(true), (ok, error), attempt)) => {
+                self.answer(from, request_id, ok, error, attempt);
                 return;
             }
-            Some((false, _)) => {
-                self.answer(from, request_id, false, Some(ErrorCode::DuplicateRequest));
+            Some((Some(false), _, _)) => {
+                self.answer(from, request_id, false, Some(ErrorCode::DuplicateRequest), None);
                 return;
             }
             None => {}
         }
         let caps_ok = self.seats.get(&from).is_some_and(|e| e.caps_ok);
+        let proposing = matches!(message, PeerMessage::Propose { .. });
         let result = if !caps_ok {
             Err(ErrorCode::Unsupported)
         } else {
@@ -444,22 +434,39 @@ impl Session {
             }
         };
         let (ok, error) = (result.is_ok(), result.err());
-        if let Some(entry) = self.seats.get_mut(&from) {
-            entry.requests.push_back(SeatReq { id: request_id, message, result: (ok, error) });
+        // The attempt a proposal made is told to the proposer with the answer.
+        let attempt =
+            (proposing && ok).then(|| self.host.as_ref().and_then(|h| h.m.attempt_id())).flatten();
+        self.record_request(
+            from,
+            SeatReq { id: request_id, message: Some(message), result: (ok, error), attempt },
+        );
+        self.answer(from, request_id, ok, error, attempt);
+    }
+
+    pub(crate) fn record_request(&mut self, seat: Seat, req: SeatReq) {
+        if let Some(entry) = self.seats.get_mut(&seat) {
+            entry.requests.push_back(req);
             while entry.requests.len() > REQUEST_LOG {
                 entry.requests.pop_front();
             }
         }
-        self.answer(from, request_id, ok, error);
     }
 
     /// The answer carries the `host_seq` that includes the request's effect.
-    fn answer(&mut self, to: Seat, request_id: u64, ok: bool, error: Option<ErrorCode>) {
+    pub(crate) fn answer(
+        &mut self,
+        to: Seat,
+        request_id: u64,
+        ok: bool,
+        error: Option<ErrorCode>,
+        attempt_id: Option<AttemptId>,
+    ) {
         self.sync_state();
         let host_seq = self.host.as_ref().map_or(0, |h| h.host_seq);
         self.relay(
             Recipient::Seat(to),
-            PeerMessage::ActionResult { request_id, ok, error, host_seq },
+            PeerMessage::ActionResult { request_id, ok, error, host_seq, attempt_id },
         );
     }
 
@@ -467,27 +474,58 @@ impl Session {
     // The host's own connection came back
     // ---------------------------------------------------------------------------------------
 
-    pub(crate) fn host_back(
-        &mut self,
-        away: Option<Duration>,
-        _welcome: &Welcome,
-        gone: Vec<Seat>,
-    ) {
+    /// The host's link is back. The seat table was replaced by the relay's; `change` says what
+    /// it differs by. The `Match` is told everything at once (see [`HostReturn`]) and decides
+    /// once, so a start that was made while the link was down is not judged before it is known.
+    pub(crate) fn host_back(&mut self, away: Option<Duration>, change: TableChange) {
+        let TableChange { left, fresh, outage_lapsed } = change;
         let lapsed = away.is_some_and(|a| a >= self.cfg.timeouts.play_resume);
-        for seat in gone {
-            self.host_forget(seat);
+        // Seats that went: out of the table and the totals, before the `Match` hears of them.
+        for seat in &left {
+            self.forget_seat(*seat);
         }
         let alone = !self.seats.iter().any(|(seat, e)| *seat != self.my_seat && e.is_up());
-        self.match_event(Ev::HostBack { lapsed, alone });
-        self.match_step(|m, cx| (m.after_table(cx), ()));
-        // What this device held back while the link was down goes to the `Match` first.
-        for (id, body) in std::mem::take(&mut self.held_reports) {
-            let message = PeerMessage::Attempt { attempt_id: id, body };
-            self.queue.push_back(super::Internal::ToMatch(message));
+        // What the host's own `LocalPlay` reported while the link was down, for the current attempt.
+        let current = self.host.as_ref().and_then(|h| h.m.attempt_id());
+        let held = std::mem::take(&mut self.own_held);
+        let mut own: Vec<AttemptBody> = Vec::new();
+        if let Some((id, stage, error)) = held.start_failed
+            && Some(id) == current
+        {
+            own.push(AttemptBody::StartFailed { stage, error });
         }
-        for (id, body, to_all) in self.local.report() {
+        let reports = self.local.report();
+        for (id, body, _) in &reports {
+            if Some(*id) == current {
+                own.push(body.clone());
+            }
+        }
+        if let Some(id) = held.aborted
+            && Some(id) == current
+        {
+            own.push(AttemptBody::Aborted);
+        }
+        let back = HostReturn { lapsed, alone, left, outage_lapsed, own };
+        // Devices that took a seat over while the host was away are new seats. They are in the
+        // table before the `Match` decides, so a round it settles is told to them too.
+        let taken: Vec<Seat> = fresh.iter().map(|(seat, _)| *seat).collect();
+        for (seat, entry) in fresh {
+            self.seats.insert(seat, entry);
+            if let Some(host) = self.host.as_mut()
+                && !host.agg.scores.iter().any(|s| s.seat == seat)
+            {
+                host.agg.scores.push(Score { seat, wins: 0 });
+                host.agg.scores.sort_by_key(|s| s.seat);
+            }
+        }
+        self.match_step(|m, cx| (m.on_host_back(cx, back), ()));
+        for _ in &taken {
+            self.match_event(Ev::Up);
+        }
+        // What every seat has to see of the host's own play is sent again.
+        for (id, body, to_all) in reports {
             if to_all {
-                self.broadcast_again(id, body);
+                self.relay(Recipient::All, PeerMessage::Attempt { attempt_id: id, body });
             }
         }
         let hello = self.hello_message();
@@ -507,15 +545,13 @@ impl Session {
         }
     }
 
-    fn broadcast_again(&mut self, id: AttemptId, body: AttemptBody) {
-        self.relay(Recipient::All, PeerMessage::Attempt { attempt_id: id, body });
-    }
-
-    /// A seat that left while the host was away.
-    fn host_forget(&mut self, seat: Seat) {
+    /// A seat that is gone (left, or taken over by another device): out of the table and of the
+    /// host's totals. The `Match` is told separately.
+    pub(crate) fn forget_seat(&mut self, seat: Seat) {
         self.seats.remove(&seat);
         if let Some(host) = self.host.as_mut() {
             host.agg.scores.retain(|s| s.seat != seat);
+            host.agg.taken_over.insert(seat);
             if host.agg.picker == seat {
                 host.agg.picker = self.host_seat;
             }
@@ -524,6 +560,15 @@ impl Session {
             });
             host.unacked.retain(|_, (_, set)| !set.is_empty());
         }
-        self.match_event(Ev::Left { seat });
     }
+}
+
+/// What a `Welcome` changed in the host's seat table.
+pub(crate) struct TableChange {
+    /// Seats that left, and seats whose device was replaced (the old seat). Ascending.
+    pub left: Vec<Seat>,
+    /// The seats of devices that came while the host was away.
+    pub fresh: Vec<(Seat, SeatEntry)>,
+    /// Seats that were away for `play_resume` or longer and are back.
+    pub outage_lapsed: SeatSet,
 }

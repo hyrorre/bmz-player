@@ -303,3 +303,160 @@ fn own_reconnection_does_not_shorten_the_hosts_30_s() {
     assert!(!closed(&net, GUEST), "the guest closed while the host was within its 30 s");
     assert_eq!(net.snapshot(GUEST).room, net.snapshot(HOST).room);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 3, point 5: a room that closes ends every released, unsettled attempt as void, once
+// ---------------------------------------------------------------------------------------------
+
+/// `(attempt id, outcome)` of every `RoundFinished` of the seat, in order, and where in the
+/// history it is, with where `Closed` is.
+fn finished_before_closed(net: &Net, seat: u8) -> Vec<(bmz_arena_proto::AttemptId, Outcome)> {
+    let events = net.events(seat);
+    let closed_at = events
+        .iter()
+        .position(|e| matches!(e, ArenaEvent::Closed { .. }))
+        .expect("the room was closed");
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, e)| match e {
+            ArenaEvent::RoundFinished { attempt_id, outcome, .. } => {
+                assert!(at < closed_at, "seat {seat}: the round is given before `Closed`");
+                Some((*attempt_id, outcome.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn void_disconnected() -> Outcome {
+    Outcome::Void {
+        reason: bmz_arena_proto::AbortReason {
+            code: ErrorCode::Disconnected,
+            seat: None,
+            stage: None,
+        },
+    }
+}
+
+fn wait_until_released(net: &mut Net, seats: &[u8]) {
+    for _ in 0..600 {
+        if seats.iter().all(|seat| net.release_starts(*seat) > 0) {
+            return;
+        }
+        net.advance_ms(50);
+    }
+    panic!("the seats {seats:?} were not released");
+}
+
+fn assert_one_void_round_on_both(net: &Net) {
+    let host = finished_before_closed(net, HOST);
+    let guest = finished_before_closed(net, GUEST);
+    assert_eq!(host.len(), 1, "host: {host:?}");
+    assert_eq!(guest.len(), 1, "guest: {guest:?}");
+    assert_eq!(host[0].1, void_disconnected());
+    assert_eq!(guest[0].1, void_disconnected());
+    assert_eq!(host[0].0, guest[0].0, "the same attempt");
+    let closed = |seat| {
+        net.events(seat)
+            .iter()
+            .filter(|e| {
+                matches!(e, ArenaEvent::Closed { reason: bmz_arena::CloseReason::HostLost })
+            })
+            .count()
+    };
+    assert_eq!((closed(HOST), closed(GUEST)), (1, 1));
+}
+
+/// The guest's start fails after the host was cut (the guest's `StartFailed` cannot be sent), so
+/// its `LocalPlay` lets go of the attempt before the room closes. The attempt was released and
+/// nobody settled it: it is void on both seats.
+#[test]
+fn a_guest_whose_start_failed_after_the_host_was_cut_still_gets_the_void_round() {
+    let mut net = Net::duel();
+    net.sim(GUEST).on_release = OnRelease::Silent;
+    net.sim(HOST).on_release = OnRelease::Delayed(Duration::from_secs(1));
+    net.start_round();
+    wait_until_released(&mut net, &[HOST, GUEST]);
+    net.disconnect(HOST);
+    net.advance_secs(40);
+    assert!(closed(&net, GUEST), "precondition: the guest's room closed");
+    net.resume(HOST);
+    assert!(closed(&net, HOST), "precondition: the host's room closed");
+    assert_one_void_round_on_both(&net);
+}
+
+/// The guest's failure was reported but went down with the host's link.
+#[test]
+fn the_same_when_the_guests_failure_is_reported_but_lost_with_the_hosts_link() {
+    let mut net = Net::duel();
+    net.sim(GUEST).on_release = OnRelease::Fail(ErrorCode::LoadFailed);
+    net.hold_between(GUEST, HOST, "start_failed");
+    net.start_round();
+    wait_until_released(&mut net, &[GUEST]);
+    net.disconnect(HOST);
+    net.advance_secs(40);
+    net.resume(HOST);
+    assert_one_void_round_on_both(&net);
+}
+
+/// The guest only knows from the state that the host released: the host's `Release` never came.
+#[test]
+fn a_guest_that_knows_the_release_only_from_the_state_gets_the_void_round() {
+    let mut net = Net::duel();
+    net.hold_between(HOST, GUEST, "release");
+    net.start_round();
+    for _ in 0..600 {
+        let released = net
+            .snapshot(GUEST)
+            .room
+            .attempt
+            .is_some_and(|a| a.stage == Some(bmz_arena_proto::StartStage::Released));
+        if released {
+            break;
+        }
+        net.advance_ms(50);
+    }
+    let shown = net.snapshot(GUEST).room.attempt.and_then(|a| a.stage);
+    assert_eq!(shown, Some(bmz_arena_proto::StartStage::Released), "precondition");
+    net.disconnect(HOST);
+    net.advance_secs(40);
+    net.resume(HOST);
+    assert_one_void_round_on_both(&net);
+    assert_eq!(net.release_starts(GUEST), 0, "the guest was never released itself");
+}
+
+/// An attempt that was not released is not a round: nothing is given.
+#[test]
+fn no_void_round_for_an_attempt_that_was_not_released() {
+    let mut net = Net::duel();
+    net.sim(HOST).load = Load::Complete(Duration::from_secs(10));
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Starting);
+    net.disconnect(HOST);
+    net.advance_secs(40);
+    net.resume(HOST);
+    for seat in [HOST, GUEST] {
+        assert_eq!(net.round_finished(seat), 0, "seat {seat}");
+        assert_eq!(
+            net.count_events(seat, |e| matches!(e, ArenaEvent::Closed { .. })),
+            1,
+            "seat {seat}"
+        );
+    }
+}
+
+/// A round settled before the room closed is not given a second time.
+#[test]
+fn no_second_round_finished_when_the_round_was_settled_before_the_room_closed() {
+    let mut net = Net::duel();
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!((net.round_finished(HOST), net.round_finished(GUEST)), (1, 1));
+    net.leave(HOST);
+    net.advance_secs(1);
+    assert!(closed(&net, GUEST));
+    assert_eq!((net.round_finished(HOST), net.round_finished(GUEST)), (1, 1));
+}

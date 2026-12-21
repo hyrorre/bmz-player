@@ -74,9 +74,12 @@ fn seat_start(m: &Match, seat: Seat) -> Option<SeatStart> {
 
 fn seat_result(m: &Match, live: &[(Seat, SeatResult)], seat: Seat) -> Option<SeatResult> {
     match m {
-        Match::Finished { results, .. } => {
-            results.iter().find(|(s, _)| *s == seat).map(|(_, r)| r.clone())
-        }
+        // A seat that is not one of the round's players (another device took the seat over
+        // after the round) has no result of it.
+        Match::Finished { results, players, .. } => players
+            .contains(&seat)
+            .then(|| results.iter().find(|(s, _)| *s == seat).map(|(_, r)| r.clone()))
+            .flatten(),
         _ => live.iter().find(|(s, _)| *s == seat).map(|(_, r)| r.clone()),
     }
 }
@@ -130,20 +133,24 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
             _ => None,
         },
     });
+    // The device in a seat that was taken over has no part in the attempt.
     let views = seats
         .iter()
-        .map(|(seat, entry)| SeatView {
-            seat: *seat,
-            name: entry.name.clone(),
-            link: entry.link(),
-            caps_ok: entry.caps_ok,
-            scene: entry.status.scene,
-            can_start: entry.status.can_start,
-            busy: entry.status.reason,
-            have: seat_have(m, *seat),
-            ready: seat_ready(m, *seat),
-            start: seat_start(m, *seat),
-            result: seat_result(m, &live, *seat),
+        .map(|(seat, entry)| {
+            let theirs = !agg.taken_over.contains(seat);
+            SeatView {
+                seat: *seat,
+                name: entry.name.clone(),
+                link: entry.link(),
+                caps_ok: entry.caps_ok,
+                scene: entry.status.scene,
+                can_start: entry.status.can_start,
+                busy: entry.status.reason,
+                have: seat_have(m, *seat).filter(|_| theirs),
+                ready: theirs && seat_ready(m, *seat),
+                start: seat_start(m, *seat).filter(|_| theirs),
+                result: seat_result(m, &live, *seat).filter(|_| theirs),
+            }
         })
         .collect();
     RoomState {

@@ -135,7 +135,8 @@ fn all_messages() -> Vec<PeerMessage> {
         },
         PeerMessage::Status { scene: Scene::Play, can_start: false, reason: Some(ErrorCode::Busy) },
         PeerMessage::State(state()),
-        PeerMessage::Sync,
+        PeerMessage::Sync { id: 3, request_id: Some(11) },
+        PeerMessage::SyncDone { id: 3, host_seq: 9 },
         PeerMessage::Beat { host_seq: 9 },
         PeerMessage::Propose {
             request_id: 1,
@@ -150,6 +151,7 @@ fn all_messages() -> Vec<PeerMessage> {
             ok: false,
             error: Some(ErrorCode::StaleState),
             host_seq: 9,
+            attempt_id: None,
         },
         at(AttemptBody::Cancel { request_id: 2 }),
         at(AttemptBody::Ready { request_id: 3, ready: true, options: Some(options()) }),
@@ -216,7 +218,7 @@ fn all_messages() -> Vec<PeerMessage> {
 #[test]
 fn peer_messages_round_trip() {
     let all = all_messages();
-    assert_eq!(all.len(), 28, "every message and body type is covered once");
+    assert_eq!(all.len(), 29, "every message and body type is covered once");
     let mut types = std::collections::BTreeSet::new();
     for message in all {
         let text = serde_json::to_string(&message).expect("serialize");
@@ -231,7 +233,7 @@ fn peer_messages_round_trip() {
         let back: PeerMessage = serde_json::from_str(&text).expect("deserialize");
         assert_eq!(back, message, "{text}");
     }
-    assert_eq!(types.len(), 28);
+    assert_eq!(types.len(), 29);
 }
 
 #[test]
@@ -328,4 +330,49 @@ fn old_play_start_without_new_fields_still_reads() {
     assert_eq!(back.srandom_algorithm, None);
     assert!(!back.constant);
     assert_eq!(back.branch_hash, "");
+}
+
+#[test]
+fn sync_carries_its_id_and_the_request_it_names() {
+    let value =
+        serde_json::to_value(PeerMessage::Sync { id: 2, request_id: Some(7) }).expect("value");
+    assert_eq!(value, json!({"type":"sync","id":2,"request_id":7}));
+    let done = serde_json::to_value(PeerMessage::SyncDone { id: 2, host_seq: 5 }).expect("value");
+    assert_eq!(done, json!({"type":"sync_done","id":2,"host_seq":5}));
+    let back: PeerMessage = serde_json::from_value(value).expect("read");
+    assert_eq!(back, PeerMessage::Sync { id: 2, request_id: Some(7) });
+}
+
+#[test]
+fn a_bare_sync_still_reads() {
+    let message: PeerMessage = serde_json::from_str(r#"{"type":"sync"}"#).expect("bare sync");
+    assert_eq!(message, PeerMessage::Sync { id: 0, request_id: None });
+}
+
+#[test]
+fn an_action_result_carries_the_attempt_it_made() {
+    let made = PeerMessage::ActionResult {
+        request_id: 4,
+        ok: true,
+        error: None,
+        host_seq: 8,
+        attempt_id: Some(AttemptId(6)),
+    };
+    let value = serde_json::to_value(&made).expect("value");
+    assert_eq!(value["attempt_id"], 6);
+    let back: PeerMessage = serde_json::from_value(value).expect("read");
+    assert_eq!(back, made);
+    let none = serde_json::to_value(PeerMessage::ActionResult {
+        request_id: 4,
+        ok: true,
+        error: None,
+        host_seq: 8,
+        attempt_id: None,
+    })
+    .expect("value");
+    assert!(none.get("attempt_id").is_none(), "an absent attempt id is not written");
+    let old: PeerMessage =
+        serde_json::from_str(r#"{"type":"action_result","request_id":1,"ok":true,"host_seq":1}"#)
+            .expect("old form");
+    assert!(matches!(old, PeerMessage::ActionResult { attempt_id: None, .. }));
 }

@@ -50,3 +50,12 @@ pub struct PlayId(pub u64);
 )]
 #[serde(transparent)]
 pub struct Conn(pub u64);
+
+/// One entry of a device into a seat, issued by the relay at each `Join` and increasing within a
+/// room. A `Resume` does not change it, so a different value at the same seat is a different
+/// device. 0 means the relay did not send one.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct MembershipId(pub u64);
