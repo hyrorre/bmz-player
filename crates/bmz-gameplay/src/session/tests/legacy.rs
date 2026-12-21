@@ -301,7 +301,7 @@ fn legacy_hazard_keeps_the_same_press_bad_chain_in_live_play_and_replay() {
     let mut audio = TestAudio::default();
     advance_at(&mut human, &mut audio, 1_000_000);
     keys.press();
-    advance_at(&mut human, &mut audio, 1_150_000);
+    let human_frame = advance_at(&mut human, &mut audio, 1_150_000);
     assert_eq!(judge_counts(&human), [1, 0, 0, 1, 0, 0]);
     assert_eq!(human.score.ex_score(), 2);
     assert_eq!(human.state, PlayState::Failed);
@@ -320,10 +320,15 @@ fn legacy_hazard_keeps_the_same_press_bad_chain_in_live_play_and_replay() {
         ..Default::default()
     });
     replay.replay_judge_rate_percent = 100;
-    advance_at(&mut replay, &mut audio, 1_200_000);
+    let replay_frame = advance_at(&mut replay, &mut audio, 1_200_000);
     assert_eq!(judge_counts(&replay), judge_counts(&human));
     assert_eq!(replay.score.ex_score(), human.score.ex_score());
     assert_eq!(replay.state, human.state);
+    for frame in [human_frame, replay_frame] {
+        let presses =
+            frame.skin_events.iter().filter_map(|event| event.press_judgement).collect::<Vec<_>>();
+        assert_eq!(presses, [(Judge::Bad, bmz_core::judge::TimingSide::Slow)]);
+    }
 }
 
 fn legacy_hln_chart() -> PlayableChart {
@@ -414,6 +419,49 @@ pub(super) fn legacy_ln_chart(lane: Lane) -> PlayableChart {
     chart.total_notes = 1;
     chart.end_time = TimeUs(2_000_000);
     chart
+}
+
+#[test]
+fn skin_press_judgements_exclude_an_expired_poor_consuming_the_lr2_poll() {
+    let mut session = legacy_session(taps_chart(&[(Lane::Key1, 0)]));
+    let events = process_session_input(&mut session, human_press(TimeUs(800_000)));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].judge, Judge::Poor);
+    assert!(session.pending_skin_events[0].press_judgement.is_none());
+}
+
+#[test]
+fn skin_press_judgements_preserve_scratch_edge_order_across_an_lr2_poll() {
+    use InputKind::{Press, Release};
+    use ScratchDirection::{Down, Up};
+    let lane = Lane::Scratch;
+    let edges = [(Press, Up), (Press, Down), (Release, Up)];
+    let replay: Vec<_> = edges
+        .into_iter()
+        .map(|(kind, direction)| replay_event(lane, kind, 1_000, Some(direction)))
+        .collect();
+    let chart = taps_chart(&[(lane, 1_000_000)]);
+    let mut session = legacy_replay_session(chart.clone(), replay.clone());
+    let frame = advance_at(&mut session, &mut TestAudio::default(), 1_001_000);
+    let inputs: Vec<_> = frame
+        .skin_events
+        .iter()
+        .filter_map(|event| {
+            let SkinRuntimeEventKind::Input(input) = event.kind else { return None };
+            Some((
+                (input.kind, input.scratch_direction.unwrap()),
+                event.press_judgement.map(|j| j.0),
+            ))
+        })
+        .collect();
+    assert_eq!(session.score.ex_score(), 2);
+    assert_eq!(inputs, [(edges[0], None), (edges[1], Some(Judge::PGreat)), (edges[2], None)]);
+
+    let mut comparison = legacy_replay_session(chart, replay);
+    comparison.comparison_only = true;
+    let frame = advance_at(&mut comparison, &mut TestAudio::default(), 1_001_000);
+    assert_eq!(comparison.score.ex_score(), session.score.ex_score());
+    assert!(frame.skin_events.is_empty());
 }
 
 /// OpenLR2 merges both scratch directions into one key: releasing the first

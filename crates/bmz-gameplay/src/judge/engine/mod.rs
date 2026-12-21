@@ -211,10 +211,11 @@ impl JudgeEngine {
         judge_time: TimeUs,
         play_miss_keysound: bool,
     ) -> JudgeOutcome {
-        self.process_input_with_auto_note(chart, input, judge_time, None, play_miss_keysound)
+        self.process_input_with_auto_note(chart, input, judge_time, None, play_miss_keysound).0
     }
 
-    /// `process_input_at`; an LR2 AUTO edge names the note it plays.
+    /// `process_input_at`; an LR2 AUTO edge names the note it plays. Keep the press's own
+    /// judgement separate from automatic hold endings and zone settlements at the same time.
     pub(crate) fn process_input_with_auto_note(
         &mut self,
         chart: &PlayableChart,
@@ -222,7 +223,7 @@ impl JudgeEngine {
         judge_time: TimeUs,
         auto_note: Option<NoteId>,
         play_miss_keysound: bool,
-    ) -> JudgeOutcome {
+    ) -> (JudgeOutcome, Option<JudgementEvent>) {
         self.core.mark_free_zone_input(chart, input);
         let mut outcome = self.advance_before_hold_edge(chart, input);
         let timed_input = InputEvent { time: judge_time, ..input };
@@ -240,6 +241,12 @@ impl JudgeEngine {
                 input.time,
             )
         };
+        // A BSS reversal can earn POOR. Only the held charge end is eligible, never an
+        // expired note or empty LR2 slot consumed by this poll.
+        let bss_end = self.core.lanes[input.lane.index()]
+            .active_long
+            .as_ref()
+            .and_then(|active| active.reverse_press_end(input));
         let mut input_outcome = if let Some(empty_slot) = empty_slot {
             empty_slot
         } else if auto {
@@ -284,10 +291,25 @@ impl JudgeEngine {
         if judge_time != input.time {
             input_outcome.stamp_judgement_time(input.time);
         }
+        // KeyPressLog latches the first judgement. In LR2 a BAD may
+        // chain into a second hit without a second key press.
+        let press = input_outcome
+            .events
+            .iter()
+            .find(|event| {
+                event.lane == input.lane
+                    && event.time == input.time
+                    && (event.judge != Judge::Poor
+                        || bss_end.is_some_and(|id| event.note_id == Some(id)))
+            })
+            .filter(|event| input.kind == InputKind::Press && event.affects_score)
+            .cloned();
         self.core.update_hln_input(chart, input, &mut input_outcome, self.rule.is_legacy(), false);
         outcome.press_judgement_note = input_outcome.press_judgement_note;
         append_outcome(&mut outcome, input_outcome);
-        self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time))
+        let outcome =
+            self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time));
+        (outcome, press)
     }
 
     // Integrate with the old key state even when the merged scratch edge is not scored.

@@ -1425,11 +1425,49 @@ Playの`judgegraph`は、beatorajaの`SkinNoteDistributionGraph`と同じく1秒
 - `delay`の既定値はbeatorajaと同じ500 msで、この時間をかけて左から表示します。
   bucketがない文書は従来どおり密度の単色グラフで描きます。
 
+## Luaの打鍵履歴
+
+Playで `require("main_state")` の `key_log_*` を使うと、入力ごとの判定や押した時刻を取得できます。
+`key_log_slots` は定数の16です。下表の関数は引数なしで呼べる関数を返すので、ロード時に作り、
+描画時に値を読めます。リトライや巻き戻しで古いプレイの記録は消えます。
+
+```lua
+local s = require("main_state")
+local start = s.key_log_timer(0, 1, 1)
+local grade = s.key_log_judge(0, 1, 1)
+local accurate = s.key_log_rate { offset = 1, kinds = {"pg", "gr"} }
+-- destination の timer に start、draw に次の関数を指定する
+local function is_perfect() return grade() == 1 end
+```
+
+`side` は1Pが0、2Pが1です。`offset` は各側の皿が0、鍵盤が1から始まるKEYONの番号です。
+9KEYSでは1〜9、24KEYSと48KEYSでは各側の鍵盤が1〜24、ホイールが25と26です。
+スキン側で列を並べ替えても番号は変わりません。オートプレイ中は押下を記録し、
+ビーム表示用の自動解放では解放タイマーを発火させません。`slot` はレーンごとに1〜16の順で書き込み、
+17回目は1を上書きします。
+
+| 呼び出し | 返された関数から取得できる値 |
+|---|---|
+| `key_log_timer(side, offset, slot)` / `key_log_release_timer(side, offset, slot)` | 押下／解放時刻。スキンのシーン開始からのµsで、一度記録した時刻は変わりません。未発火時は `timer_off_value` です。 |
+| `key_log_judge(side, offset, slot)` | 判定なしは0、PGREATは1。GREAT、GOOD、BAD、POOR、空POORは順にFASTが2、4、6、8、10、SLOWが3、5、7、9、11です。 |
+| `key_log_count(side, offset, kinds)` | そのプレイの指定した種類の合計。16枠より前の打鍵も数えます。 |
+| `key_log_rate{side=0, offset=1, kinds="pg", of="press", scale="lane"}` | `kinds` を `of` で割った0〜1の比率。`scale="max_lane"` は同じ側で最も多いレーンの `of` を分母にします。分母が0なら0です。`offset` と `kinds` は必須です。 |
+| `key_log_hits(window_ms, update_ms)` | 全レーンの直近4,096打鍵のうち、指定した時間幅の始点より後の件数。`update_ms` 省略時は毎回数えます。 |
+| `key_log_interval(side, offset)` | 直近2回の押下間隔をmsで返します。2回未満では `-2147483648` です。 |
+| `key_log_chatter_timer(side, offset, threshold_ms)` | 直近16枠から、直前の押下との間隔がしきい値未満の最後の押下時刻を返します。該当なしは `timer_off_value` です。 |
+
+`kinds` と `of` には `press`（全押下）、`empty`（判定なし）、`pg`、`gr`、`gd`、`bd`、`pr`、
+`ms`（空POOR）、`fast`、`slow` の単一名か1〜64要素の配列を指定します。PGREATはFAST/SLOWに含めません。
+押下で採点しない通常LNの始点は `empty` です。見逃しや離したときの判定は押下に加算しません。
+プレイ前やレーン範囲外のときは各タイマーと間隔は未発火時の値、件数・比率・判定は0を返します。
+描画が長く止まったときは[描画用履歴の上限](gameplay-runtime.md)が適用されます。
+
 ## PeacefulPlay互換のキーロガー
 
-PeacefulPlayのKEY LOGGERは、Luaの関数timerとtrackerで押下を表示列ごとに記録します。
-BMZはこの関数を毎フレーム呼ばず、`keylogger-*`のIDから同じ表示をBMZの入力履歴で描きます。
-押下からの経過時間は、判定と同じ譜面の時刻で数えます。
+PeacefulPlayのKEY LOGGERは、表示列ごとに打鍵を表示します。beatoraja 0.9.0同梱版では、
+押下とチャタリングのtimer、判定の比率などを[Luaの打鍵履歴](#luaの打鍵履歴)から読みます。
+従来版のLua trackerには、`keylogger-*`のIDから同じ表示を描く互換処理を使います。
+どちらも入力イベントの連番を使い、同じ入力の重複集計を防ぎます。
 
 表示列と入力レーンの対応は、ロード時に`keylogger-button-on-<列>`のdraw callbackが読む
 key-on timer（`100`〜`117`）から求め、`keyloggerLane`（列と`keyonTimer`の組）として保持します。

@@ -71,6 +71,67 @@ fn scratch_hold(lane: Lane, mode: LongNoteMode) -> PlayableChart {
 }
 
 #[test]
+fn skin_press_judgements_include_a_bss_reverse_even_outside_the_bad_window() {
+    for lane in [Lane::Scratch, Lane::Scratch2] {
+        for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+            for (time, expected) in [(100_000, Judge::Poor), (1_000_000, Judge::PGreat)] {
+                let mut session = session_with_autoplay(scratch_hold(lane, mode));
+                session.autoplay = None;
+                let head = InputEvent {
+                    lane,
+                    scratch_direction: Some(ScratchDirection::Up),
+                    ..human_press(TimeUs(0))
+                };
+                process_session_input(&mut session, head);
+                let reverse = InputEvent {
+                    time: TimeUs(time),
+                    scratch_direction: Some(ScratchDirection::Down),
+                    ..head
+                };
+                let index = session.pending_skin_events.len();
+                let events = process_session_input(&mut session, reverse);
+                let tail = events.iter().find(|event| event.note_id == Some(NoteId(2))).unwrap();
+                assert_eq!(tail.judge, expected);
+                assert_eq!(session.score.ex_score(), if expected == Judge::Poor { 2 } else { 4 });
+                let event = &session.pending_skin_events[index];
+                assert_eq!(event.kind, SkinRuntimeEventKind::Input(reverse));
+                assert_eq!(event.press_judgement, Some((expected, tail.side)), "{lane:?} {mode:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn skin_press_judgements_exclude_display_only_bss_grades() {
+    let lane = Lane::Scratch2;
+    let mut session = session_with_autoplay(scratch_hold(lane, LongNoteMode::Cn));
+    session.autoplay = None;
+    session.display_only_lane_mask[lane.index()] = true;
+    for (time, direction) in [(0, ScratchDirection::Up), (100_000, ScratchDirection::Down)] {
+        let input =
+            InputEvent { lane, scratch_direction: Some(direction), ..human_press(TimeUs(time)) };
+        let events = process_session_input(&mut session, input);
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].affects_score);
+    }
+    assert_eq!(session.score.ex_score(), 0);
+    assert!(session.pending_skin_events.iter().all(|event| event.press_judgement.is_none()));
+}
+
+#[test]
+fn skin_press_judgements_exclude_an_automatic_hln_end_at_the_same_time() {
+    let mut session = session_with_autoplay(chart(LongNoteMode::Hln));
+    session.autoplay = None;
+    process_session_input(&mut session, human_press(TimeUs(0)));
+    let index = session.pending_skin_events.len();
+    let events = process_session_input(&mut session, human_press(TimeUs(1_000_000)));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].judge, Judge::PGreat);
+    assert_eq!(session.score.ex_score(), 2);
+    assert_eq!(session.pending_skin_events[index].press_judgement, None);
+}
+
+#[test]
 fn charge_end_judgements_do_not_feed_visual_offset_auto_adjust() {
     let press = human_press(TimeUs(2_000));
     let release = human_release(TimeUs(1_008_000));

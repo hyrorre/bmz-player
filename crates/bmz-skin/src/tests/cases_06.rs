@@ -412,10 +412,15 @@ fn peaceful_play_integral_property_ops_are_selectable_when_available() {
         .filter(|graph| graph.id.starts_with("keylogger-graph-"))
         .collect::<Vec<_>>();
     assert!(!keylogger_graphs.is_empty());
+    // The 0.9.0 release hands key_log_rate and slot timers to the engine
+    // directly. Older versions use the inferred tracker expressions.
+    let native = std::fs::read_to_string(skin_path.with_file_name("play9main.lua"))
+        .is_ok_and(|source| source.contains("main_state.key_log_rate"));
+    let graph_prefix = if native { "bmz:lua_value_callback:" } else { "bmz:keylogger_graph:" };
     assert!(
-        keylogger_graphs
-            .iter()
-            .all(|graph| { graph.value_expr.starts_with("bmz:keylogger_graph:") })
+        keylogger_graphs.iter().all(|graph| graph.value_expr.starts_with(graph_prefix)),
+        "expected {graph_prefix}, got {:?}",
+        keylogger_graphs.iter().take(3).map(|g| &g.value_expr).collect::<Vec<_>>()
     );
     let judge_color = load_lua_skin(
         &skin_path,
@@ -438,10 +443,16 @@ fn peaceful_play_integral_property_ops_are_selectable_when_available() {
         })
         .collect::<Vec<_>>();
     assert!(!keylogger_notes.is_empty());
-    assert!(keylogger_notes.iter().all(|destination| {
-        destination.timer_expr.starts_with("bmz:keylogger_event:")
-            && destination.draw.starts_with("keylogger_judge(")
-    }));
+    let timer_prefix = if native { "bmz:lua_timer_callback:" } else { "bmz:keylogger_event:" };
+    assert!(
+        keylogger_notes.iter().all(|destination| {
+            destination.timer_expr.starts_with(timer_prefix)
+                && destination.draw.starts_with("keylogger_judge(")
+        }),
+        "native={native}, timer={}, draw={}",
+        keylogger_notes[0].timer_expr,
+        keylogger_notes[0].draw
+    );
     let chattering = load_lua_skin(
         &skin_path,
         SkinKind::Play,
@@ -464,7 +475,11 @@ fn peaceful_play_integral_property_ops_are_selectable_when_available() {
         .collect::<Vec<_>>();
     assert_eq!(chattering_destinations.len(), 9);
     for (lane, destination) in chattering_destinations.iter().enumerate() {
-        assert_eq!(destination.timer_expr, format!("bmz:keylogger_chattering:{}", lane + 1));
+        if native {
+            assert!(destination.timer_expr.starts_with("bmz:lua_timer_callback:"));
+        } else {
+            assert_eq!(destination.timer_expr, format!("bmz:keylogger_chattering:{}", lane + 1));
+        }
         assert!(destination.timer.is_none());
     }
     assert!(
@@ -497,7 +512,8 @@ fn peaceful_play_integral_property_ops_are_selectable_when_available() {
     }
     assert!(loaded.warnings.is_empty(), "warnings: {:?}", loaded.warnings);
     assert!(loaded.lua_runtime.is_some());
-    // DST_NOTE2 は各レーンの下端 (判定ライン) にあり、見逃しノーツは落下を始めた時点で消える。
+    // 旧版は判定ラインで消す。0.9.0 同梱版の標準レイアウトでは、下部パネル上端
+    // (120) からノーツ半分 (22) だけ上まで落とす。押下タイマーとの混同を防ぐ。
     let note = loaded.document.note.as_ref().expect("PeacefulPlay should define notes");
     let lane_bottoms = note
         .dst
@@ -508,11 +524,16 @@ fn peaceful_play_integral_property_ops_are_selectable_when_available() {
         })
         .collect::<Vec<_>>();
     assert_eq!(lane_bottoms.len(), 9);
-    assert!(
-        lane_bottoms.iter().all(|y| *y == note.dst2),
-        "dst2 {} lane bottoms {lane_bottoms:?}",
-        note.dst2
-    );
+    if native {
+        assert_eq!(lane_bottoms, [198; 9]);
+        assert_eq!(note.dst2, 142);
+    } else {
+        assert!(
+            lane_bottoms.iter().all(|y| *y == note.dst2),
+            "dst2 {} lane bottoms {lane_bottoms:?}",
+            note.dst2
+        );
+    }
     assert_eq!(
         loaded.document.fixed_delay_timers,
         vec![bmz_skin_document::SkinFixedDelayTimerDef {

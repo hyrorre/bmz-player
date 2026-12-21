@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use bmz_skin_document::SkinDocument;
-pub use bmz_skin_document::SkinLuaInput;
+pub use bmz_skin_document::{SkinKeyLogFrame, SkinLuaInput};
 use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 
@@ -340,6 +340,10 @@ pub trait LuaMainState {
     }
 
     fn skin_input(&self) -> Option<&bmz_skin_document::SkinLuaInput> {
+        None
+    }
+
+    fn key_log(&self) -> Option<&SkinKeyLogFrame> {
         None
     }
 }

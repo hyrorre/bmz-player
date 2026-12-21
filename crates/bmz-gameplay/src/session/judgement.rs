@@ -373,7 +373,7 @@ pub(super) fn push_skin_runtime_event(session: &mut GameSession, kind: SkinRunti
         .next_skin_event_sequence
         .checked_add(1)
         .expect("skin runtime event sequence exhausted");
-    session.pending_skin_events.push(SkinRuntimeEvent { sequence, kind });
+    session.pending_skin_events.push(SkinRuntimeEvent { sequence, kind, press_judgement: None });
 }
 
 impl GameSession {

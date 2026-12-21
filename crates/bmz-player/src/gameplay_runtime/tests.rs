@@ -291,6 +291,65 @@ fn run_with_render_stall(stall_ms: u64) -> (String, u64) {
     run_mode_with_render_stall(stall_ms, 0)
 }
 
+fn client_with_pending_presses(count: usize) -> GameplayClient {
+    let mut session = prepared(SharedInputBackend::default());
+    session.pending_skin_events = (0..count as u64)
+        .map(|sequence| SkinRuntimeEvent {
+            sequence,
+            kind: bmz_gameplay::session::SkinRuntimeEventKind::Input(InputEvent {
+                lane: Lane::Key1,
+                kind: InputKind::Press,
+                time: TimeUs(0),
+                source: bmz_core::input::InputSource::Replay,
+                device_kind: Default::default(),
+                scratch_direction: None,
+            }),
+            press_judgement: None,
+        })
+        .collect();
+    session.next_skin_event_sequence = count as u64;
+    let render_config = config(&session, Arc::new(RuntimeProbe::default()));
+    let mut client = GameplayClient::new(session);
+    client.start(AudioEngineHandle::new(AudioEngine::new(1_000_000)), render_config).unwrap();
+    client
+}
+
+#[test]
+fn projected_skin_events_survive_a_second_poll_before_drawing() {
+    // The first poll can be a Viewer seek refresh. The ending may also poll
+    // again after the worker publishes a terminal frame, before any draw.
+    for count in [PRESENTATION_HISTORY_CAPACITY + 1, 1] {
+        let mut client = client_with_pending_presses(count);
+        wait_until(|| {
+            let frame = client.poll_with_play_elapsed(TimeUs(1000)).unwrap();
+            !frame.render_snapshot.skin_events.is_empty()
+        });
+        let first = client.latest_frame.clone().unwrap();
+        let pending = &first.render_snapshot.skin_events;
+        assert_eq!(pending.len(), count.min(PRESENTATION_HISTORY_CAPACITY));
+        assert_eq!(pending[0].sequence as usize, count - pending.len());
+        assert!(client.request_play_end(PlayEndRequest::ManualStop));
+        wait_until(|| {
+            client.poll_with_play_elapsed(TimeUs(2000)).unwrap().state == PlayState::Failed
+        });
+        let ending = &client.latest_frame.as_ref().unwrap().render_snapshot.skin_events;
+        assert_eq!(ending.len(), pending.len());
+        assert_eq!(ending, pending);
+        client.acknowledge_skin_events();
+        wait_until(|| {
+            let frame = client.poll_with_play_elapsed(TimeUs(3000)).unwrap();
+            frame.render_snapshot.skin_events.is_empty()
+        });
+    }
+}
+
+#[test]
+fn direct_skin_event_poll_consumes_without_a_render_loop() {
+    let mut client = client_with_pending_presses(1);
+    wait_until(|| !client.poll().unwrap().render_snapshot.skin_events.is_empty());
+    wait_until(|| client.poll().unwrap().render_snapshot.skin_events.is_empty());
+}
+
 #[test]
 fn hispeed_animation_duration_changes_reach_the_running_worker_without_restart() {
     let mut session = prepared(SharedInputBackend::default());

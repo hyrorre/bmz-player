@@ -642,6 +642,12 @@ impl WinitApp {
         self.play.play_ending = None;
         self.result.finished_play = None;
         self.viewer_waiting = false;
+        // The replacement session numbers events from zero even on a
+        // forward seek. Never feed the old pending snapshot into this stream.
+        self.renderer.reset_play_key_log();
+        if let Some(snapshot) = &mut self.play.last_play_snapshot {
+            snapshot.skin_events.clear();
+        }
         if !self.refresh_viewer_play_snapshot() {
             self.viewer_seeks.latency = None;
         }

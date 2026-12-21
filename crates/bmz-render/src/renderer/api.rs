@@ -582,6 +582,12 @@ impl Renderer {
         self.deferred.forget_sequences();
     }
 
+    /// A successful in-scene seek replaces the gameplay input stream. Keep
+    /// STARTINPUT, custom timers and skin flags running across the seek.
+    pub fn reset_play_key_log(&mut self) {
+        self.play_dynamic_timer_runtime.reset_key_log();
+    }
+
     pub fn set_select_skin_context(&mut self, skin_context: SkinContext) {
         self.select_dynamic_timer_runtime.reset();
         self.select_skin_context = skin_context;

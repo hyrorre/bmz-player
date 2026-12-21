@@ -24,6 +24,8 @@ mod events;
 mod hit_error;
 #[path = "lua/ir_missing_scores.rs"]
 mod ir_missing_scores;
+#[path = "lua/key_log.rs"]
+mod key_log;
 #[path = "lua/result_grade.rs"]
 mod result_grade;
 #[path = "lua/result_panels.rs"]
