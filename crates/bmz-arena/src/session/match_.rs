@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, Outcome, PickMode,
     PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient, RoomRules, RoomSettings,
-    RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult, SessionId, StartStage,
+    RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult, SessionId, SettledRecord,
+    StartStage,
 };
 
 use super::decide::{
@@ -116,6 +117,8 @@ pub(crate) struct Agg {
     pub scores: Vec<Score>,
     pub draws: u32,
     pub history: Vec<RoundRecord>,
+    /// The latest attempt that settled, decided or void (`RoomState.last_settled`).
+    pub last_settled: Option<SettledRecord>,
     pub notice: Option<AbortReason>,
     pub next_attempt: u64,
     pub pending_rules: Option<(RuleOptions, bool)>,
@@ -205,8 +208,8 @@ pub(crate) struct HostReturn {
     /// Seats that left while the host was away, and seats whose device was replaced (the old
     /// seat). Ascending.
     pub left: Vec<Seat>,
-    /// Seats that were away for `play_resume` or longer and were back before the host (known from
-    /// the relay's record of finished outages).
+    /// Seats that were away for `PLAY_RESUME_MS` or longer and were back before the host (known
+    /// from the relay's `lapsed_conn`).
     pub outage_lapsed: SeatSet,
     /// The reports of the host's own `LocalPlay` for the current attempt, in the order
     /// `start_failed`, `LocalPlay::report()`, `aborted`.
@@ -313,6 +316,17 @@ impl Cx<'_> {
         RoundPlan { round: self.agg.round.saturating_add(1), picker, new_match: false }
     }
 
+    /// The rules as they are once the room is idle again: a reservation made while the round was
+    /// played or shown is in force by then.
+    fn rules_when_idle(&self) -> RoomRules {
+        let mut rules = self.agg.rules.clone();
+        if let Some((options, same)) = &self.agg.pending_rules {
+            rules.options = options.clone();
+            rules.require_same_layout = *same;
+        }
+        rules
+    }
+
     /// Goes on to the next selection.
     fn advance(&mut self, m: &Match) -> Match {
         let plan = self.next_round_plan(m);
@@ -365,7 +379,13 @@ impl Cx<'_> {
                 );
             }
         }
+        self.agg.last_settled = Some(SettledRecord {
+            attempt_id: attempt.id,
+            outcome: outcome.clone(),
+            results: results.clone(),
+        });
         let record = RoundRecord {
+            attempt_id: attempt.id,
             round: self.agg.round,
             chart: attempt.chart.clone(),
             outcome: outcome.clone(),
@@ -374,11 +394,15 @@ impl Cx<'_> {
         if let Outcome::Decided { winner, .. } = &outcome {
             self.agg.history.push(record.clone());
             match winner {
+                // The win is the record's (the history keeps it), but the tally belongs to whoever
+                // sits there: a seat that was left or taken over since the proposal is not
+                // credited, whoever sits there now did not play the round (Review 4, point 2).
                 Some(seat) => {
-                    if let Some(score) = self.agg.scores.iter_mut().find(|s| s.seat == *seat) {
+                    if !self.agg.taken_over.contains(seat)
+                        && self.seats.contains_key(seat)
+                        && let Some(score) = self.agg.scores.iter_mut().find(|s| s.seat == *seat)
+                    {
                         score.wins = score.wins.saturating_add(1);
-                    } else {
-                        self.agg.scores.push(Score { seat: *seat, wins: 1 });
                     }
                 }
                 None => self.agg.draws = self.agg.draws.saturating_add(1),
@@ -682,8 +706,12 @@ impl Match {
         if session_id != cx.agg.session_id {
             return (self, Err(ErrorCode::WrongSession));
         }
-        let mut m = self;
-        if matches!(m, Match::Finished { .. }) {
+        // Everything is checked against the room as it will be after the move to the next
+        // selection, and nothing is changed until the proposal is accepted: a refusal leaves the
+        // finished round's tally as it was (Review 4, point 3).
+        let m = self;
+        let finished = matches!(m, Match::Finished { .. });
+        let (picker, round_no) = if finished {
             let plan = cx.next_round_plan(&m);
             if from != plan.picker {
                 return (m, Err(ErrorCode::NotPicker));
@@ -691,15 +719,18 @@ impl Match {
             if round != plan.round {
                 return (m, Err(ErrorCode::StaleState));
             }
-            m = cx.advance(&m);
-        }
-        if !matches!(m, Match::Idle) {
+            let picker =
+                if cx.seats.contains_key(&plan.picker) { plan.picker } else { cx.agg.host };
+            (picker, plan.round)
+        } else if matches!(m, Match::Idle) {
+            (cx.agg.picker, cx.agg.round)
+        } else {
             return (m, Err(ErrorCode::WrongPhase));
-        }
-        if from != cx.agg.picker {
+        };
+        if from != picker {
             return (m, Err(ErrorCode::NotPicker));
         }
-        if round != cx.agg.round {
+        if round != round_no {
             return (m, Err(ErrorCode::StaleState));
         }
         let Some(entry) = cx.seats.get(&from) else {
@@ -720,8 +751,14 @@ impl Match {
                 return (m, Err(ErrorCode::PeerBusy));
             }
         }
-        if cx.agg.rules.check(&options).is_err() {
+        let rules = if finished { cx.rules_when_idle() } else { cx.agg.rules.clone() };
+        if rules.check(&options).is_err() {
             return (m, Err(ErrorCode::RulesViolation));
+        }
+        if finished {
+            // The proposal is accepted: the room goes on to the next selection, which the new
+            // `Proposed` replaces at once.
+            let _ = cx.advance(&m);
         }
         cx.agg.next_attempt = cx.agg.next_attempt.max(1);
         let id = AttemptId(cx.agg.next_attempt);

@@ -167,6 +167,7 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
         scores: agg.scores.clone(),
         draws: agg.draws,
         history: agg.history.clone(),
+        last_settled: agg.last_settled.clone(),
         notice: agg.notice,
     }
 }

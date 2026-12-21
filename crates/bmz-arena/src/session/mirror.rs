@@ -73,6 +73,9 @@ pub(crate) struct Mirror {
     pub sync: Option<SyncWait>,
     next_sync: u64,
     queried: Option<AttemptId>,
+    /// Attempts this device saw in progress (a `State` with the attempt and no outcome yet), the
+    /// latest few. A device that only sees an attempt already decided did not take part in it.
+    seen_live: Vec<AttemptId>,
 }
 
 impl Mirror {
@@ -91,6 +94,7 @@ impl Mirror {
             scores: Vec::new(),
             draws: 0,
             history: Vec::new(),
+            last_settled: None,
             notice: None,
         };
         let _ = seats;
@@ -101,6 +105,7 @@ impl Mirror {
             sync: None,
             next_sync: 0,
             queried: None,
+            seen_live: Vec::new(),
         }
     }
 
@@ -373,6 +378,11 @@ impl Session {
         }
     }
 
+    /// Whether this device saw the attempt in progress (see `seen_live`).
+    pub(crate) fn saw_live(&self, id: AttemptId) -> bool {
+        self.mirror.seen_live.contains(&id)
+    }
+
     fn adopt_state(&mut self, state: RoomState) {
         // What the state says about attempts that are over.
         let local = self.local.attempt_id();
@@ -397,6 +407,14 @@ impl Session {
             .filter(|a| state.phase == Phase::Proposed && self.mirror.queried != Some(a.attempt_id))
             .filter(|_| eligible)
             .map(|a| (a.attempt_id, a.chart.clone()));
+        if let Some(a) = state.attempt.as_ref().filter(|a| a.outcome.is_none())
+            && !self.mirror.seen_live.contains(&a.attempt_id)
+        {
+            self.mirror.seen_live.push(a.attempt_id);
+            if self.mirror.seen_live.len() > 16 {
+                self.mirror.seen_live.remove(0);
+            }
+        }
         self.mirror.room = state;
         if let Some((attempt_id, chart)) = query {
             self.mirror.queried = Some(attempt_id);

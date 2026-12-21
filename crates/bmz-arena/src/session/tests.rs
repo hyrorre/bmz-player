@@ -45,6 +45,7 @@ fn agg() -> Agg {
         scores: vec![],
         draws: 0,
         history: vec![],
+        last_settled: None,
         notice: None,
         next_attempt: 2,
         pending_rules: None,
@@ -417,7 +418,7 @@ fn session(seat: Seat) -> Session {
             conn: Conn(u64::from(s)),
             membership_id: Default::default(),
             down_ms: None,
-            outages: Vec::new(),
+            lapsed_conn: None,
         })
         .collect();
     let config = SessionConfig {
@@ -674,7 +675,7 @@ fn a_status_given_while_the_link_was_down_is_sent_when_it_is_back() {
             conn: Conn(1),
             membership_id: Default::default(),
             down_ms: None,
-            outages: Vec::new(),
+            lapsed_conn: None,
         }],
     };
     let outs = guest.handle(now, Input::Relay(FromRelay::Welcome(welcome)));
@@ -705,7 +706,7 @@ fn welcome_with_stray_seats(resumed: bool) -> Welcome {
         conn: Conn(u64::from(seat)),
         membership_id: Default::default(),
         down_ms: None,
-        outages: Vec::new(),
+        lapsed_conn: None,
     };
     Welcome {
         seat: HOST,
@@ -920,7 +921,7 @@ fn ticks_while_the_host_is_cut_are_not_kept() {
             conn: Conn(u64::from(GUEST)),
             membership_id: Default::default(),
             down_ms: None,
-            outages: Vec::new(),
+            lapsed_conn: None,
         }],
     };
     s.handle(later, Input::Relay(FromRelay::Welcome(welcome)));

@@ -3,7 +3,7 @@
 mod common;
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, Input};
-use bmz_arena_proto::{ErrorCode, PeerMessage, Phase};
+use bmz_arena_proto::{ErrorCode, PeerMessage, Phase, RoomSettings, RuleOptions};
 use common::*;
 
 fn guest_picks(net: &mut Net) {
@@ -280,6 +280,78 @@ fn stale_revision_is_refused() {
     assert_eq!(net.result(HOST, 1), Some(Err(ErrorCode::StaleState)));
     assert_eq!(net.log.len(), sent);
     assert_eq!(net.phase(), Phase::Idle);
+}
+
+/// Sends `action` with `expected_revision` as given and returns (request id, answer).
+fn act_at(net: &mut Net, seat: u8, expected_revision: u64, action: Action) -> u64 {
+    let request_id = 1000 + net.log.len() as u64;
+    net.input(seat, Input::Command(ArenaCommand::Action { request_id, expected_revision, action }));
+    net.settle();
+    request_id
+}
+
+fn settings(rounds: u32) -> Action {
+    Action::SetSettings { settings: RoomSettings { rounds, ..RoomSettings::default() } }
+}
+
+/// Review 4, point 7: the host changes the rounds to 5 with the revision it has; the revision of
+/// the answer is the one `snapshot()` gives right after.
+#[test]
+fn f7_the_revision_of_an_answer_is_the_one_of_the_snapshot_after_it() {
+    let mut net = Net::duel();
+    let at = net.node(HOST).session.revision();
+    let id = act_at(&mut net, HOST, at, settings(5));
+    assert_eq!(net.result(HOST, id), Some(Ok(())));
+    assert_eq!(net.snapshot(HOST).room.settings.rounds, 5);
+    assert_eq!(net.result_revision(HOST, id), Some(net.snapshot(HOST).revision));
+}
+
+/// Review 4, point 7: the revision of the answer is used for the next action as it is.
+#[test]
+fn f7_the_revision_of_an_answer_can_be_used_for_the_next_action() {
+    let mut net = Net::duel();
+    let at = net.node(HOST).session.revision();
+    let first = act_at(&mut net, HOST, at, settings(5));
+    let revision = net.result_revision(HOST, first).expect("an answer");
+    let second = act_at(&mut net, HOST, revision, settings(6));
+    assert_eq!(net.result(HOST, second), Some(Ok(())));
+    assert_eq!(net.snapshot(HOST).room.settings.rounds, 6);
+}
+
+/// Review 4, point 7: the same for a rule change in `Idle` and for `NextRound` in `Finished`,
+/// which also make no `Act`.
+#[test]
+fn f7_the_same_for_set_rules_and_next_round() {
+    let mut net = Net::duel();
+    let at = net.node(HOST).session.revision();
+    let rules = Action::SetRules { rules: RuleOptions::default(), require_same_layout: true };
+    let first = act_at(&mut net, HOST, at, rules);
+    assert_eq!(net.result(HOST, first), Some(Ok(())));
+    assert_eq!(net.result_revision(HOST, first), Some(net.snapshot(HOST).revision));
+    let revision = net.result_revision(HOST, first).expect("an answer");
+    let next = act_at(&mut net, HOST, revision, settings(7));
+    assert_eq!(net.result(HOST, next), Some(Ok(())));
+
+    let mut net = Net::duel();
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    let at = net.node(HOST).session.revision();
+    let next = act_at(&mut net, HOST, at, Action::NextRound);
+    assert_eq!(net.result(HOST, next), Some(Ok(())));
+    assert_eq!(net.result_revision(HOST, next), Some(net.snapshot(HOST).revision));
+    let revision = net.result_revision(HOST, next).expect("an answer");
+    let after = act_at(&mut net, HOST, revision, settings(9));
+    assert_eq!(net.result(HOST, after), Some(Ok(())));
+}
+
+/// Review 4, point 7: a refusal also reports the revision of the room it was refused in.
+#[test]
+fn f7_a_refused_action_reports_the_current_revision() {
+    let mut net = Net::duel();
+    let id = act_at(&mut net, HOST, 0, settings(5));
+    assert_eq!(net.result(HOST, id), Some(Err(ErrorCode::StaleState)));
+    assert_eq!(net.result_revision(HOST, id), Some(net.snapshot(HOST).revision));
 }
 
 #[test]

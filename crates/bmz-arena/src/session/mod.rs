@@ -212,6 +212,7 @@ impl Session {
                     scores,
                     draws: 0,
                     history: Vec::new(),
+                    last_settled: None,
                     notice: None,
                     next_attempt: 1,
                     pending_rules: None,
@@ -782,7 +783,6 @@ impl Session {
             .iter()
             .filter(|info| info.seat != self.my_seat && seat_fits(info.seat, self.cfg.capacity))
             .collect();
-        let play_resume_ms = u64::try_from(self.cfg.timeouts.play_resume.as_millis()).unwrap_or(0);
         let mut left: Vec<Seat> = Vec::new();
         let mut fresh: Vec<(Seat, SeatEntry)> = Vec::new();
         let mut outage_lapsed = SeatSet::new();
@@ -825,8 +825,9 @@ impl Session {
                         e.presence = presence;
                         e.name = clean_name(&info.name);
                     }
-                    // Outages the host did not see the end of: from the connection it knew on.
-                    if info.outages.iter().any(|o| o.conn >= *last && o.ms >= play_resume_ms) {
+                    // An outage of `PLAY_RESUME_MS` or longer that the host did not see the end of:
+                    // the relay's last one is from the connection the host knew on or later.
+                    if info.lapsed_conn.is_some_and(|lapsed| lapsed >= *last) {
                         outage_lapsed.insert(info.seat);
                     }
                 }
@@ -933,12 +934,15 @@ impl Session {
                 }
                 _ => {}
             }
-            if admit == Admit::Current {
-                self.match_attempt_event(from, body.clone());
-            }
         }
-        // This device's own play, or the other seats' plays to show.
-        self.local_side(from, id, body);
+        // This device's own play, or the other seats' plays to show. The display goes before the
+        // room: the last `Result` can decide the round, and the display ends with it, so it has
+        // to have been shown first (Review 4, point 5).
+        let to_room = host_side && admit == Admit::Current;
+        self.local_side(from, id, body.clone());
+        if to_room {
+            self.match_attempt_event(from, body);
+        }
     }
 
     fn match_attempt_event(&mut self, from: Seat, body: AttemptBody) {
@@ -1018,13 +1022,56 @@ impl Session {
                     out.into_iter().for_each(|e| self.event(e));
                 }
             }
-            AttemptBody::Result(result) if self.watching(id) => {
+            AttemptBody::PlayEnd { play_id, reason } => {
+                if self.watching(id) {
+                    self.watch.play_end(from, play_id, reason);
+                }
+            }
+            AttemptBody::Result(result)
+                if self.watching(id) && self.room_takes_result(from, result.play_id) =>
+            {
                 let mut out = Vec::new();
                 self.watch.result(from, result, &mut out);
                 out.into_iter().for_each(|e| self.event(e));
             }
             _ => {}
         }
+    }
+
+    /// Whether the room would still take a result of the seat's play: not after the play ended
+    /// as a forfeit (quit, left, dropped for `play_resume`) or with a result already (the display
+    /// then gets that lamp from the room when it ends). The display goes by the same rule, so it
+    /// never shows a lamp the room discards (Review 4, point 6).
+    fn room_takes_result(&self, seat: Seat, play_id: bmz_arena_proto::PlayId) -> bool {
+        match &self.host {
+            Some(host) => host
+                .m
+                .facts()
+                .and_then(|facts| facts.seats.get(&seat))
+                .is_none_or(|facts| facts.end.is_none()),
+            None => !self.mirror.room.seats.iter().any(|v| {
+                v.seat == seat
+                    && v.result.as_ref().is_some_and(|r| r.forfeited && r.play_id == play_id)
+            }),
+        }
+    }
+
+    /// The results the room has for the plays of attempt `id`, for the lamps of the displays that
+    /// end with it: its record when it settled (a device that kept up has it in `last_settled`),
+    /// else what the seats show now.
+    fn room_lamps(&self, id: AttemptId) -> Vec<(Seat, bmz_arena_proto::SeatResult)> {
+        let settled = match &self.host {
+            Some(host) => host.agg.last_settled.as_ref(),
+            None => self.mirror.room.last_settled.as_ref(),
+        };
+        if let Some(last) = settled.filter(|last| last.attempt_id == id) {
+            return last.results.clone();
+        }
+        let room = self.room();
+        if room.attempt.as_ref().is_some_and(|a| a.attempt_id == id) {
+            return room.seats.into_iter().filter_map(|v| v.result.map(|r| (v.seat, r))).collect();
+        }
+        Vec::new()
     }
 
     /// The plays of this attempt are shown to the local player.
@@ -1079,6 +1126,16 @@ impl Session {
 
     /// Raises the floor: the attempt, and everything before it, is over.
     pub(crate) fn raise_floor(&mut self, id: AttemptId) {
+        self.raise_floor_with(id, None);
+    }
+
+    /// `raise_floor`, with the results the room settled the attempt with when they are at hand
+    /// (the lamps a display was not given are taken from them).
+    fn raise_floor_with(
+        &mut self,
+        id: AttemptId,
+        settled: Option<&[(Seat, bmz_arena_proto::SeatResult)]>,
+    ) {
         if id <= self.floor {
             return;
         }
@@ -1087,9 +1144,14 @@ impl Session {
             self.local_step(|local, cx| local.floor(cx, id));
         }
         if self.watch_attempt.is_some_and(|a| a <= id) {
-            self.watch_attempt = None;
+            let watched = self.watch_attempt.take();
+            let lamps = match (settled, watched) {
+                (Some(results), _) => results.to_vec(),
+                (None, Some(attempt)) => self.room_lamps(attempt),
+                (None, None) => Vec::new(),
+            };
             let mut out = Vec::new();
-            self.watch.end(&mut out);
+            self.watch.end(&lamps, &mut out);
             out.into_iter().for_each(|e| self.event(e));
         }
     }
@@ -1099,9 +1161,10 @@ impl Session {
     // ---------------------------------------------------------------------------------------
 
     fn on_settled(&mut self, id: AttemptId, record: RoundRecord) {
+        let results = record.results.clone();
         self.give_round(id, record.outcome, record.results);
         self.relay(Recipient::Seat(self.host_seat), PeerMessage::SettledAck { attempt_id: id });
-        self.raise_floor(id);
+        self.raise_floor_with(id, Some(&results));
     }
 
     /// `RoundFinished` of an attempt, once.
@@ -1147,9 +1210,10 @@ impl Session {
         }
     }
 
-    /// Answers the local player's request.
+    /// Answers the local player's request. The `revision` is a placeholder here: `finish`
+    /// rewrites it to the revision of the room as the input leaves, so that it can be used as the
+    /// `expected_revision` of the next action.
     pub(crate) fn emit_result(&mut self, request_id: u64, ok: bool, error: Option<ErrorCode>) {
-        self.commit_view();
         if let Some(record) = self.req_log.iter_mut().find(|r| r.id == request_id) {
             record.result = Some((ok, error));
         }
@@ -1290,12 +1354,33 @@ impl Session {
             return;
         }
         if matches!(reason, CloseReason::HostLeft | CloseReason::HostLost) {
-            // An attempt whose release was given and that nobody settled is void.
-            for id in self.unsettled_released() {
-                let outcome = Outcome::Void {
-                    reason: AbortReason { code: ErrorCode::Disconnected, seat: None, stage: None },
-                };
-                self.give_round(id, outcome, Vec::new());
+            // An attempt whose release was given and that nobody settled is void, unless a
+            // `State` this device adopted shows how the host settled it: the host gave that
+            // round (its `State` goes before its `Settled`, and its `last_settled` and history
+            // stay in every later `State`, also after the room moved on to the next round), and
+            // a device that was cut before the `Settled` gives the same one (Review 4, point 1).
+            let mut ids = self.unsettled_released();
+            if let Some(id) = self.shown_attempt()
+                && !self.settled.contains(id)
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+                ids.sort();
+            }
+            for id in ids {
+                match self.shown_settlement(id) {
+                    Some((outcome, results)) => self.give_round(id, outcome, results),
+                    None => {
+                        let outcome = Outcome::Void {
+                            reason: AbortReason {
+                                code: ErrorCode::Disconnected,
+                                seat: None,
+                                stage: None,
+                            },
+                        };
+                        self.give_round(id, outcome, Vec::new());
+                    }
+                }
             }
         }
         self.raise_floor(AttemptId(u64::MAX));
@@ -1304,10 +1389,54 @@ impl Session {
         self.leaving = self.leaving || reason == CloseReason::Left;
     }
 
+    /// For a member: the attempt the last adopted `State` shows as decided in its `attempt`
+    /// (the room has not moved on yet).
+    fn shown_attempt(&self) -> Option<AttemptId> {
+        if self.host.is_some() {
+            return None;
+        }
+        let attempt = self.mirror.room.attempt.as_ref()?;
+        attempt.outcome.as_ref()?;
+        // A device that took a seat over (or joined) once the round was decided never played it.
+        self.saw_live(attempt.attempt_id).then_some(attempt.attempt_id)
+    }
+
+    /// For a member: how the host settled attempt `id`, as the last adopted `State` shows it,
+    /// with the outcome and the results the host's `RoundFinished` has. Looked up in
+    /// `last_settled` (decided or void, until the next attempt settles), in the history (decided
+    /// rounds) and in the shown attempt, so the room moving on to the next round does not hide
+    /// it. A shown void attempt has only the results the seats show.
+    fn shown_settlement(
+        &self,
+        id: AttemptId,
+    ) -> Option<(Outcome, Vec<(Seat, bmz_arena_proto::SeatResult)>)> {
+        if self.host.is_some() {
+            return None;
+        }
+        let room = &self.mirror.room;
+        if let Some(last) = room.last_settled.as_ref().filter(|last| last.attempt_id == id) {
+            return Some((last.outcome.clone(), last.results.clone()));
+        }
+        if let Some(record) = room.history.iter().find(|record| record.attempt_id == id) {
+            return Some((record.outcome.clone(), record.results.clone()));
+        }
+        let attempt = room.attempt.as_ref().filter(|attempt| attempt.attempt_id == id)?;
+        let outcome = attempt.outcome.clone()?;
+        let mut seats: Vec<_> = room.seats.iter().collect();
+        seats.sort_by_key(|seat| seat.seat);
+        let results = seats
+            .into_iter()
+            .filter_map(|seat| seat.result.clone().map(|result| (seat.seat, result)))
+            .collect();
+        Some((outcome, results))
+    }
+
     /// The attempts whose release was given and that were not given as a finished round, in
     /// order: those this device released (`released`, whatever became of its `LocalPlay`), the
     /// host's own `Match`, and for a member the attempt its last `State` shows as released, which
-    /// the host may have decided before this device's own `Release` came.
+    /// the host may have decided before this device's own `Release` came. `close` gives these as
+    /// void rounds, except those `shown_settlement` knows to be settled (a member's last `State`
+    /// carries them): those are given with that outcome.
     fn unsettled_released(&self) -> Vec<AttemptId> {
         let mut ids: BTreeSet<AttemptId> = self.released.clone();
         match &self.host {
@@ -1353,6 +1482,12 @@ impl Session {
             events.into_iter().for_each(|e| self.event(e));
         }
         self.commit_view();
+        let revision_now = self.revision;
+        for out in &mut self.out {
+            if let Output::Event(ArenaEvent::ActionResult { revision, .. }) = out {
+                *revision = revision_now;
+            }
+        }
         if self.state_changed {
             self.state_changed = false;
             self.out.push(Output::Event(ArenaEvent::StateChanged));
@@ -1493,7 +1628,7 @@ impl Session {
             );
         }
         self.give_round(id, record.outcome.clone(), record.results.clone());
-        self.raise_floor(id);
+        self.raise_floor_with(id, Some(&record.results));
     }
 
     /// Generates the room state and sends it to everyone when it changed.

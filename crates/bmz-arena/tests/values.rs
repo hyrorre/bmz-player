@@ -417,3 +417,89 @@ fn a_result_the_host_cannot_take_is_not_resent_by_the_beat() {
     assert_eq!(net.phase(), Phase::Playing, "precondition: the result deadline is not here yet");
     assert_eq!(sent(&net), after_result, "the beats sent nothing of the play again");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 6: the room and the display take the same results
+// ---------------------------------------------------------------------------------------------
+
+/// A guest of 200 notes whose result is held back; the result is then injected to the host.
+fn guest_of_200_notes() -> (Net, AttemptId, PlayId) {
+    let net = guest_without_result();
+    assert_eq!(net.snapshot(HOST).room.seats.len(), 2);
+    let attempt_id = net.attempt_id().expect("attempt");
+    let play_id = guest_play_id(&net);
+    (net, attempt_id, play_id)
+}
+
+fn send_result(net: &mut Net, attempt_id: AttemptId, result: PlayResult) {
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(result)));
+}
+
+/// Review 4, point 6: 200 notes, EX 401 (the most is 400) with clear 10, then the same play's
+/// right result (EX 400, clear 5). The first is neither in the room nor shown; the second is both.
+#[test]
+fn f6_a_result_with_ex_over_the_maximum_is_not_shown() {
+    let (mut net, attempt_id, play_id) = guest_of_200_notes();
+    let wrong = PlayResult { ex: 401, max_combo: 200, ..guest_result(10, play_id) };
+    send_result(&mut net, attempt_id, wrong);
+    assert_eq!(guest_clear_at_host(&net), None);
+    assert!(opponent_results(&net, HOST).is_empty(), "nothing is shown");
+    let right = PlayResult { ex: 400, max_combo: 200, ..guest_result(5, play_id) };
+    send_result(&mut net, attempt_id, right);
+    assert_eq!(opponent_results(&net, HOST), vec![5]);
+    assert_eq!(guest_clear_at_host(&net), Some(Some(5)));
+}
+
+/// The same with a combo of 201 over 200 notes.
+#[test]
+fn f6_a_result_with_a_combo_over_the_notes_is_not_shown() {
+    let (mut net, attempt_id, play_id) = guest_of_200_notes();
+    let wrong = PlayResult { ex: 400, max_combo: 201, ..guest_result(10, play_id) };
+    send_result(&mut net, attempt_id, wrong);
+    assert_eq!(guest_clear_at_host(&net), None);
+    assert!(opponent_results(&net, HOST).is_empty(), "nothing is shown");
+    let right = PlayResult { ex: 400, max_combo: 200, ..guest_result(5, play_id) };
+    send_result(&mut net, attempt_id, right);
+    assert_eq!(opponent_results(&net, HOST), vec![5]);
+    assert_eq!(guest_clear_at_host(&net), Some(Some(5)));
+}
+
+/// The first right result is the one shown, once: the room fixes the seat's end the same way.
+#[test]
+fn f6_a_second_valid_result_is_not_shown_again() {
+    let (mut net, attempt_id, play_id) = guest_of_200_notes();
+    send_result(&mut net, attempt_id, guest_result(5, play_id));
+    send_result(&mut net, attempt_id, guest_result(7, play_id));
+    assert_eq!(opponent_results(&net, HOST), vec![5]);
+    assert_eq!(guest_clear_at_host(&net), Some(Some(5)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 6 (follow-up): the display takes a result only while the room would
+// ---------------------------------------------------------------------------------------------
+
+/// The guest quits its play (a forfeit, no lamp) while the host is still playing; a valid result
+/// of the guest's play (clear 9) is then injected to the host. The room has it as discarded
+/// (forfeited, no lamp), so the host is not shown it either.
+#[test]
+fn f6_a_result_after_the_play_was_quit_is_not_shown() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).song = Duration::from_secs(60);
+    net.sim(GUEST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).song = Duration::from_secs(60);
+    net.start_round();
+    net.advance_secs(10);
+    assert_eq!(net.phase(), Phase::Playing, "precondition: the host is still playing");
+    let attempt_id = net.attempt_id().expect("attempt");
+    let play_id = guest_play_id(&net);
+    let seat = |net: &Net| {
+        net.snapshot(HOST).room.seats.into_iter().find(|s| s.seat == GUEST).expect("seat")
+    };
+    let before = seat(&net).result.expect("a forfeit is shown");
+    assert!(before.forfeited && before.clear.is_none(), "precondition: {before:?}");
+    net.inject(HOST, GUEST, att(attempt_id, AttemptBody::Result(guest_result(9, play_id))));
+    let after = seat(&net).result.expect("the forfeit stays");
+    assert!(after.forfeited && after.clear.is_none(), "the room discards it: {after:?}");
+    assert!(opponent_results(&net, HOST).is_empty(), "nor is it shown");
+}

@@ -212,8 +212,21 @@ pub struct Score {
 /// A finished round of the match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoundRecord {
+    /// The attempt this round was.
+    #[serde(default)]
+    pub attempt_id: AttemptId,
     pub round: u32,
     pub chart: ChartInfo,
+    pub outcome: Outcome,
+    pub results: Vec<(Seat, SeatResult)>,
+}
+
+/// How the latest attempt that settled ended, decided or void. A void attempt is not in the
+/// history, so this is how a device that missed the `Settled` of an attempt (it was cut, or the
+/// host went away) learns the outcome from a `State` even after the room moved on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledRecord {
+    pub attempt_id: AttemptId,
     pub outcome: Outcome,
     pub results: Vec<(Seat, SeatResult)>,
 }
@@ -235,6 +248,9 @@ pub struct RoomState {
     pub scores: Vec<Score>,
     pub draws: u32,
     pub history: Vec<RoundRecord>,
+    /// The latest attempt that settled (decided or void), kept until the next one settles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_settled: Option<SettledRecord>,
     /// Why the previous attempt was withdrawn, aborted or void; cleared when the next proposal is
     /// accepted.
     pub notice: Option<AbortReason>,

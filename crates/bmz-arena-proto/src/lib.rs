@@ -21,7 +21,7 @@ pub use chart::{ChartInfo, JudgeEvent, LayoutNote, branch_hash, lane_hash, layou
 pub use ids::{AttemptId, Conn, MembershipId, PlayId, RoomId, Seat, SessionId};
 pub use peer::{AttemptBody, PeerMessage};
 pub use play::{PlayEndReason, PlayResult, PlayStart, Tick};
-pub use relay::{CloseReason, FromRelay, Outage, Recipient, SeatInfo, ToRelay, Welcome};
+pub use relay::{CloseReason, FromRelay, Recipient, SeatInfo, ToRelay, Welcome};
 pub use room::*;
 pub use rules::{
     ConstantRule, PlayOptions, Restriction, RoomRules, RuleItem, RuleOptions, RuleViolation,
@@ -31,7 +31,13 @@ pub use track::PlayTrack;
 /// Protocol number of the peer-to-peer messages (`Hello.protocol`).
 /// 2 since `SyncDone` and `ActionResult.attempt_id`: a host that does not send them cannot be
 /// answered by this version's `Sync`, so a different number is refused at `Hello`.
+/// It stays 2 although `RoundRecord.attempt_id` and `RoomState.last_settled` were added later
+/// (Review 4): 2 has not been released, and an older reader skips the fields it does not know.
 pub const PROTOCOL: u32 = 2;
+/// How long a seat that dropped during a play may take to come back, in milliseconds. A drop of
+/// this length or more is a forfeit. The relay and the devices use this one value: the relay
+/// records such a drop in `SeatInfo::lapsed_conn`, and a host that was away learns of it there.
+pub const PLAY_RESUME_MS: u64 = 15_000;
 /// Fewest seats of a room.
 pub const MIN_CAPACITY: u8 = 2;
 /// Most seats of a room.

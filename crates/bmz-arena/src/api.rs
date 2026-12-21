@@ -35,7 +35,9 @@ pub struct Timeouts {
     /// Added to the host's limits for the limits a member keeps on its own: waiting for `Load`
     /// is `prepare + member_margin` and waiting for `Release` is `load + member_margin`.
     pub member_margin: Duration,
-    /// A seat that dropped during a play can return to the same play within this time.
+    /// A seat that dropped during a play can return to the same play within this time. Where the
+    /// host judges a drop it did not see the end of (it was away itself), the relay's
+    /// `PLAY_RESUME_MS` is the limit, whatever this is set to.
     pub play_resume: Duration,
     /// How long after the chart's end time a result is waited for.
     pub result_grace: Duration,
@@ -89,7 +91,7 @@ impl Default for Timeouts {
             started: Duration::from_secs(10),
             abort_confirm: Duration::from_secs(5),
             member_margin: Duration::from_secs(5),
-            play_resume: Duration::from_secs(15),
+            play_resume: Duration::from_millis(bmz_arena_proto::PLAY_RESUME_MS),
             result_grace: Duration::from_secs(15),
             ping_interval: Duration::from_secs(1),
             ping_count: 3,
@@ -217,6 +219,9 @@ pub enum ArenaCommand {
 pub enum ArenaEvent {
     ActionResult {
         request_id: u64,
+        /// The revision of the room when the input that carried this answer was done, equal to
+        /// the `snapshot().revision` taken right after it. It can be used as the next
+        /// `expected_revision` as it is.
         revision: u64,
         ok: bool,
         error: Option<ErrorCode>,
@@ -278,6 +283,11 @@ pub enum ArenaEvent {
         gauge: f32,
         gauge_type: Option<String>,
     },
+    /// The clear lamp of an opponent's result that is possible for its play (the room takes the
+    /// same ones). Once per `OpponentBegin` for which the room has a valid lamp, before its
+    /// `OpponentEnd`, whichever of the plays ends last and whatever cut came between: a display
+    /// that was not given the result gets the room's lamp just before its end. None for a seat
+    /// that forfeited.
     OpponentResult {
         seat: Seat,
         clear: u8,
@@ -342,4 +352,19 @@ pub struct ArenaSnapshot {
     pub reconnecting: bool,
     pub leaving: bool,
     pub allowed: AllowedActions,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The devices and the relay share one 15 s: the default of `play_resume` is that value.
+    #[test]
+    fn the_shared_play_resume_is_15_seconds() {
+        assert_eq!(bmz_arena_proto::PLAY_RESUME_MS, 15_000);
+        assert_eq!(
+            Timeouts::default().play_resume,
+            Duration::from_millis(bmz_arena_proto::PLAY_RESUME_MS)
+        );
+    }
 }

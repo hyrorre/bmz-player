@@ -518,15 +518,30 @@ impl Session {
                 host.agg.scores.sort_by_key(|s| s.seat);
             }
         }
+        // What every seat has to see of the host's own play is sent again, before the `Match`
+        // steps: the step may settle the attempt (the host's play ended during the cut), and
+        // the guest is told the end and the lamp before the round (Review 4, point 5).
+        // A play that lapsed during the cut (the host was away `play_resume` or longer, and no
+        // result of it was taken yet) is a forfeit the `Match` decides in the step below, which
+        // discards its result: the lamp is not forwarded, or a member would show one the room
+        // does not have.
+        let host_lapsed = lapsed
+            && self
+                .host
+                .as_ref()
+                .and_then(|h| h.m.facts())
+                .and_then(|facts| facts.seats.get(&self.my_seat))
+                .is_some_and(|f| f.end.is_none());
+        for (id, body, to_all) in reports {
+            if to_all
+                && !(host_lapsed && Some(id) == current && matches!(body, AttemptBody::Result(_)))
+            {
+                self.relay(Recipient::All, PeerMessage::Attempt { attempt_id: id, body });
+            }
+        }
         self.match_step(|m, cx| (m.on_host_back(cx, back), ()));
         for _ in &taken {
             self.match_event(Ev::Up);
-        }
-        // What every seat has to see of the host's own play is sent again.
-        for (id, body, to_all) in reports {
-            if to_all {
-                self.relay(Recipient::All, PeerMessage::Attempt { attempt_id: id, body });
-            }
         }
         let hello = self.hello_message();
         self.relay(Recipient::All, hello);
@@ -569,6 +584,7 @@ pub(crate) struct TableChange {
     pub left: Vec<Seat>,
     /// The seats of devices that came while the host was away.
     pub fresh: Vec<(Seat, SeatEntry)>,
-    /// Seats that were away for `play_resume` or longer and are back.
+    /// Seats that were away for `PLAY_RESUME_MS` or longer and are back (the relay's
+    /// `lapsed_conn`).
     pub outage_lapsed: SeatSet,
 }

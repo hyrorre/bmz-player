@@ -212,3 +212,39 @@
   - `cargo fmt --all`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -- -D warnings`: 警告なし。
   - `cargo test -p bmz-arena -p bmz-arena-proto`: `bmz-arena` は単体を含め計287件成功、`bmz-arena-proto` は62件とドキュメントテスト3件が成功。失敗0件。
   - `cargo test -p bmz-arena --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。162秒。`seed` が4の倍数のときは両席が100ミリ秒ごとに `Tick` を送る。
+
+### 2026-12-21 第4回レビューの修正（PR #329）
+
+オーナーの第4回レビューの7件（P1が3件、P2が4件）に対応した。仕様は `D:\BMS\bmz-v054-arrange\.local\spec-329-r4.md` で、文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4c節ほか）に反映した。実装の順は 7、3、2、6、5、1、4。
+
+- 指摘7（`ActionResult.revision`）: `emit_result` が `commit_view` を呼んで応答の版を決めたあと、`finish` の `sync_state` で `host_seq` が進んで版がもう1つ進み、応答の版が次の操作に使えなかった。`emit_result` は `commit_view` を呼ばず、`finish` が最後の `commit_view` のあとで、出力の中の `ActionResult` の `revision` を書き換える。`Net::process` が全端末の応答の版を `Session::revision()` と照合する。
+- 指摘3（拒否された提案）: `Match::propose` は検査の前に `advance` を呼んでいたので、`PeerBusy` などで断っても勝ち数、履歴、`session_id` が戻らなかった。次の選曲者、ラウンド、予約中の規則を仮に計算して検査をすべて済ませ、受理が決まってから `advance` する（`Cx::rules_when_idle` を追加）。`NextRound` と自動進行は変えない。
+- 指摘2（去った席の勝ち）: `Cx::finish` は `taken_over` を見る前に席番号で勝ち数を足していた。勝者の席が `taken_over` にあるか席の表に無いときは足さず、行も作らない（`history` には残す）。`scores` の合計と `draws` の和が `history` より少なくなることがある。
+- 指摘6（結果の検査）: 部屋は EX とコンボを検査するが、表示（`Watch::result`）は `clear` と `play_id` だけを見ていた。検査を `decide::result_fits` にまとめ、`Shown` に `total_notes` を持たせて表示も同じ検査を通す。無効な結果は `result_shown` を立てない。
+- 指摘5（`OpponentResult`）: ホストは `Match` に先に渡していたので、最後の `Result` で勝敗が決まると表示が終わってから `local_side` に届き、`OpponentResult` が出なかった。`on_attempt` で表示を先に処理する。
+- 指摘1（確定後のホストの断）: ホストは `State` を `Settled` より先に送る。その間に切れたゲストは、`State` で確定を知っていても `released` に試行が残り、閉室で `Void { Disconnected }` になった。メンバーの `close(HostLeft | HostLost)` は、最後の `State` が `outcome` を示す試行（`settled` に無いもの）を、その `outcome` と結果で `RoundFinished` にする。`Decided` の結果は `history` の末尾、`Void` は席の表の `result` から作る。それ以外の試行は今までどおり `Void { Disconnected }`。
+  - 決定: 対象は `HostLeft`・`HostLost` だけ。送信の順は変えない。
+  - 制限: `State` も `Settled` も届かないまま閉室したときは、メンバーは確定を知らず無効になる。`Void` の `results` は、`State` に載っている席の分だけ。
+- 指摘4（過去の切断の件数）: 中継が長い順に8件を残す方式では、ホストが見逃した切断が1件だけでも、過去の件数で落ちて勝者が変わった。`SeatInfo.outages` と `Outage` を削り、`lapsed_conn: Option<Conn>`（入室ごとに、15秒以上の切断をした最後の接続世代）に置き換えた。15秒は `bmz-arena-proto` の `PLAY_RESUME_MS` を中継と端末で共有する。`Timeouts::default().play_resume` もここから取る。ホストは `lapsed_conn >= 知っていた conn` の席を棄権にする。
+  - `PROTOCOL` は2のまま進めない: 変わるのは中継との `Welcome` の形だけで、2はまだ配布していない。未知のフィールドは読み捨てるので、`outages` を送る古い中継とも読み取りは失敗しない（`lapsed_conn` は `None`）。
+  - このブランチに中継の実装は無い。通信型、`Net`、文書の「中継との保証」を直した。実物の中継は後続の PR で、この約束に合わせて作る。
+- 追補（敵対的レビュー後、同日）:
+  - 指摘1の穴（B1）: `shown_settlement` は最後の `State` に `attempt.outcome` が残っているときしか効かなかった。全員が選曲画面に戻っていると、`Cx::finish` から `maybe_auto_next` が同じ手順で `Idle` に進むので、最初の `State` に `attempt` が無く、ゲストが無効（`Disconnected`）になった（`Void` も `history` に入らず同じ）。通信の形を変えた: `RoundRecord.attempt_id` と `RoomState.last_settled`（`attempt_id`、`outcome`、`results`。`Decided`・`Void` の両方で、確定のたびにホストが更新）を足した。`PROTOCOL` は2のまま（未配布。どちらも `serde(default)` で読む）。メンバーの閉室は、`last_settled`、`history`、`attempt` の順に `attempt_id` で探す。
+  - R1: ホストの復帰処理は `match_step(on_host_back)` を先に回していたので、自分の演奏が切断中に終わると、ゲストは `Result` より先に `Settled` を受けた。`to_all` の再送を `match_step` の前に移した。
+  - R2、N1: 表示が受け取れないまま `Watch::end` になる（切断中に相手の演奏が終わり、中継が `Result` を捨てた）と、`OpponentBegin`・`OpponentEnd` だけになった。`Watch::end` は、`result_shown` が立っていなければ、部屋の結果（`last_settled`、Settled の記録、席の表）から `OpponentResult` を出す。棄権して結果の無い席には出さない。表示側の `Result` は、部屋が受け取る間だけ採る（`Watch` が `PlayEnd { aborted }` を覚える。ホストは `facts` の `end` が `Some` の席の分を採らない。メンバーは席の表が棄権のときは採らない）。
+  - R3（制限）: ホストが切れている間にゲストの `Result` が失われ、そのゲストが15秒以上切断すると、完走していても棄権になる（既存の設計）。`docs/arena.md` の「そのほか」に書いた。
+  - 回帰テスト: `host_gone.rs` の `f1_` 3件（2 の `Decided`、期限での確定、`Void` の自動進行）、`outcomes.rs` の `f5_` 3件、`values.rs` の `f6_a_result_after_the_play_was_quit_is_not_shown`。通信の形を変える前の動作（`last_settled`・`history` を引かない）に戻すと `f1_` の3件が失敗する。R2 と N1 は、該当の修正だけを外すとそれぞれ失敗する。R1 は、`Result` が `Settled` より先に出ることを確かめる検査で、再送の順だけを戻すと失敗する（R2 の補完と重なるので、`OpponentResult` の並びだけでは見えない）。
+  - 追補後の実行結果（2026-12-21）: `fmt --check`、`check --workspace --locked`、`clippy --workspace --all-targets --locked -- -D warnings` は警告なし。`cargo test -p bmz-arena -p bmz-arena-proto --locked` は389件成功、失敗0件。`--test fuzz -- --ignored` は8件成功、149秒。
+- 追補2（2回目の敵対的レビュー後、同日）:
+  - B-A（R1 の退行）: ホストの不在が15秒以上で、その演奏の結果を部屋がまだ取っていないとき、復帰処理は `Match` の手順1で演奏を `Lapsed` にして `Result` を捨てるのに、先に送り直した `Result` をゲストの表示が採って、棄権のホストのランプを出した。このときだけ `Result` を送り直さない（`PlayEnd` は送る）。`match_step` を先に回す案は、R1（15秒未満）の順序を壊すので採らなかった。
+  - R-B: 席を引き継いだ端末や確定後に入った端末が、`Finished` の部屋でホストの退室を受けると、演奏していない試行の `RoundFinished` を出した。`Mirror.seen_live`（進行中の `State` で見た試行、新しい16件）に入っている試行だけを、`State` の確定から出す。
+  - N-1: メンバー側の棄権の判定に `play_id` の照合を足した（`result_fits` が先に別の演奏の結果を落とすので、挙動は変わらない）。
+  - R-C（文書）: `outages` を `lapsed_conn` に置き換えたので、中継を同時に更新すること、古い中継では席が棄権に数えられないことを書いた。
+  - 回帰テスト: `f5_no_lamp_for_a_host_whose_play_lapsed_during_its_cut`、`f1_a_new_member_is_not_given_a_round_it_did_not_see_when_the_host_leaves`。修正前のコードで両方が失敗することを確かめた（前者は `["begin","result:6","end"]`、後者は `Decided { winner: None }` の `RoundFinished` が1件）。
+  - 追補2の実行結果: `fmt --check`、`check --workspace --locked`、`clippy -D warnings` は警告なし。`test -p bmz-arena -p bmz-arena-proto --locked` は391件成功、失敗0件。`--test fuzz -- --ignored` は8件成功、148秒。
+- 決定（指摘2の周辺）: 席を引き継いだ新しい入室者が受け取る `RoundFinished` の `winner` が、旧ゲストの席番号になる件は、今回は変えない（第3回の `q1_the_new_member_is_told_the_round_the_host_settled_on_its_return` を保つため）。
+- 回帰テスト: `f1_`〜`f7_`（一覧は設計書の第10.4c節）。修正前のコードで各節の最初のテストが失敗することを、その節の修正だけを外して確かめた。指摘4は、HEAD の作業ツリーの写しで確かめた（過去の切断が8件のとき、ゲストの棄権が数えられず勝者が逆になる。7件では通る）。
+- 実行結果（2026-12-21、Windows、debug）:
+  - `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`: 警告なし。
+  - `cargo test -p bmz-arena -p bmz-arena-proto --locked`: `bmz-arena` は単体を含め計314件成功（長時間版の8件は除く）、`bmz-arena-proto` は63件とドキュメントテスト3件が成功。失敗0件。
+  - `cargo test -p bmz-arena --locked --test fuzz -- --ignored`: 7条件（既定の各1万通り）と summary の8件が成功。160秒。

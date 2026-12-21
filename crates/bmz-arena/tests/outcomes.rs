@@ -4,10 +4,10 @@ mod common;
 
 use std::time::Duration;
 
-use bmz_arena::{ArenaCommand, ArenaEvent, Input};
+use bmz_arena::{Action, ArenaCommand, ArenaEvent, Input};
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, ErrorCode, Outcome, PeerMessage, Phase, PlayEndReason,
-    PlayId, PlayResult, StartStage,
+    PlayId, PlayResult, Restriction, RoomSettings, RuleOptions, Scene, StartStage,
 };
 use common::*;
 
@@ -443,4 +443,311 @@ fn a_forfeit_before_both_starts_are_confirmed_is_void() {
         assert_eq!(reason.stage, Some(StartStage::Released), "seat {seat}");
     }
     assert_eq!(wins(&net), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 3: a refused proposal does not spend the tally of the finished match
+// ---------------------------------------------------------------------------------------------
+
+/// One round to the match, the host wins 340 to 280, both on RESULT, then only the host back on
+/// SELECT: the guest is busy.
+fn finished_one_round_match(rounds: u32, pick: bmz_arena_proto::PickMode) -> Net {
+    let mut net = Net::duel_with(NetOptions {
+        settings: RoomSettings { pick, rounds },
+        ..NetOptions::default()
+    });
+    net.sim(HOST).play = Play::Finish { ex: 340 };
+    net.sim(GUEST).play = Play::Finish { ex: 280 };
+    net.start_round();
+    net.advance_secs(40);
+    assert_eq!(net.phase(), Phase::Finished);
+    net
+}
+
+fn tally(net: &Net, seat: u8) -> (Phase, u32, usize, bmz_arena_proto::SessionId, u32, u8, u64) {
+    let room = net.snapshot(seat).room;
+    let host_wins = room.scores.iter().find(|s| s.seat == HOST).map_or(0, |s| s.wins);
+    (
+        room.phase,
+        host_wins,
+        room.history.len(),
+        room.session_id,
+        room.round,
+        room.picker,
+        room.host_seq,
+    )
+}
+
+/// Review 4, point 3: rounds = 1, host 340 vs guest 280; both on RESULT, only the host back on
+/// SELECT proposes. `PeerBusy` is the answer and the host keeps its win, the history, the
+/// session and the revision.
+#[test]
+fn f3_a_proposal_refused_as_peer_busy_keeps_the_finished_match() {
+    let mut net = finished_one_round_match(1, bmz_arena_proto::PickMode::Alternate);
+    net.set_scene(HOST, Scene::Result);
+    net.set_scene(GUEST, Scene::Result);
+    net.set_scene(HOST, Scene::Select);
+    assert_eq!(net.phase(), Phase::Finished);
+    let before = tally(&net, HOST);
+    let guest_before = tally(&net, GUEST);
+    assert_eq!((before.0, before.1, before.2), (Phase::Finished, 1, 1));
+    let revision = net.snapshot(HOST).revision;
+
+    let options = net.node(HOST).sim.options.clone();
+    let id = net.act_nowait(HOST, Action::Propose { chart: chart(), options, ready: true });
+    net.settle();
+    assert_eq!(net.result(HOST, id), Some(Err(ErrorCode::PeerBusy)));
+    assert_eq!(tally(&net, HOST), before);
+    assert_eq!(tally(&net, GUEST), guest_before);
+    assert_eq!(net.snapshot(HOST).revision, revision);
+    assert_eq!(net.result_revision(HOST, id), Some(net.snapshot(HOST).revision));
+}
+
+/// The room still goes on by itself once everyone is back on SELECT.
+#[test]
+fn f3_the_room_still_goes_on_by_itself_after_the_refusal() {
+    let mut net = finished_one_round_match(1, bmz_arena_proto::PickMode::Alternate);
+    net.set_scene(HOST, Scene::Result);
+    net.set_scene(GUEST, Scene::Result);
+    net.set_scene(HOST, Scene::Select);
+    let session = net.snapshot(HOST).room.session_id;
+    net.propose(HOST, true).expect_err("busy");
+    net.set_scene(GUEST, Scene::Select);
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.phase, Phase::Idle);
+    assert_ne!(room.session_id, session);
+    assert_eq!(room.scores.iter().map(|s| s.wins).sum::<u32>(), 0);
+    assert!(room.history.is_empty());
+}
+
+/// An explicit `NextRound` still goes on after the refusal.
+#[test]
+fn f3_next_round_still_goes_on_after_the_refusal() {
+    let mut net = finished_one_round_match(1, bmz_arena_proto::PickMode::Alternate);
+    net.set_scene(HOST, Scene::Result);
+    net.set_scene(GUEST, Scene::Result);
+    net.set_scene(HOST, Scene::Select);
+    let session = net.snapshot(HOST).room.session_id;
+    net.propose(HOST, true).expect_err("busy");
+    net.next_round().expect("next round");
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.phase, Phase::Idle);
+    assert_ne!(room.session_id, session);
+}
+
+fn reserved_rules_when_finished() -> (Net, u32) {
+    let mut net = Net::duel();
+    net.propose(HOST, true).expect("propose");
+    net.hold_between(GUEST, HOST, "start_ready");
+    net.decide(GUEST).expect("accept");
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Starting);
+    let revision = net.snapshot(HOST).room.rules.rules_revision;
+    let options =
+        RuleOptions { rule_mode: Some(Restriction::Fixed("lr2".into())), ..RuleOptions::default() };
+    net.act(HOST, Action::SetRules { rules: options, require_same_layout: false })
+        .expect("reserve lr2");
+    net.release_held();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    (net, revision)
+}
+
+/// The rules reserved while the round was played (lr2) are judged against the proposal of the
+/// next selection; a proposal that breaks them is refused and the finished round stays.
+#[test]
+fn f3_a_proposal_refused_for_the_rules_keeps_the_finished_match() {
+    let (mut net, _) = reserved_rules_when_finished();
+    let before = tally(&net, HOST);
+    let revision = net.snapshot(HOST).revision;
+    assert_eq!(before.5, HOST);
+    // The next picker (the guest) proposes with beatoraja rules.
+    assert_eq!(net.node(GUEST).sim.options.rule_mode, "beatoraja");
+    assert_eq!(net.propose(GUEST, true), Err(ErrorCode::RulesViolation));
+    assert_eq!(tally(&net, HOST), before);
+    assert_eq!(net.snapshot(HOST).revision, revision);
+}
+
+/// A member that proposes is refused too, and the host's room stays as it was.
+#[test]
+fn f3_the_same_for_a_member_that_proposes() {
+    let mut net = finished_one_round_match(3, bmz_arena_proto::PickMode::Alternate);
+    net.set_scene(HOST, Scene::Result);
+    net.set_scene(GUEST, Scene::Result);
+    net.set_scene(GUEST, Scene::Select);
+    let before = tally(&net, HOST);
+    assert_eq!((before.0, before.4, before.5), (Phase::Finished, 1, HOST));
+    assert_eq!(net.propose(GUEST, true), Err(ErrorCode::PeerBusy));
+    assert_eq!(tally(&net, HOST), before);
+    assert!(net.snapshot(HOST).room.attempt.and_then(|a| a.outcome).is_some());
+}
+
+/// A proposal that is accepted in `Finished` advances once and puts the reserved rules in force.
+#[test]
+fn f3_an_accepted_proposal_in_finished_advances_once() {
+    let (mut net, revision) = reserved_rules_when_finished();
+    let round = net.snapshot(HOST).room.round;
+    let mut options = net.node(GUEST).sim.options.clone();
+    options.rule_mode = "lr2".into();
+    net.sim(GUEST).rule_mode = "lr2".into();
+    net.sim(GUEST).options = options;
+    net.propose(GUEST, true).expect("propose");
+    let room = net.snapshot(HOST).room;
+    assert!(matches!(room.phase, Phase::Proposed | Phase::Confirm), "{:?}", room.phase);
+    assert_eq!((room.round, room.picker), (round + 1, GUEST));
+    assert_eq!(room.rules.rules_revision, revision + 1);
+    assert_eq!(room.rules.options.rule_mode, Some(Restriction::Fixed("lr2".into())));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 5: the lamp of the opponent is shown whoever ends last
+// ---------------------------------------------------------------------------------------------
+
+/// What `seat` was shown about the play of `of`: "begin", "result:<clear>", "end", in order.
+fn shown_of(net: &Net, seat: u8, of: u8) -> Vec<String> {
+    net.events(seat)
+        .iter()
+        .filter_map(|e| match e {
+            ArenaEvent::OpponentBegin { seat, .. } if *seat == of => Some("begin".to_string()),
+            ArenaEvent::OpponentResult { seat, clear } if *seat == of => {
+                Some(format!("result:{clear}"))
+            }
+            ArenaEvent::OpponentEnd { seat } if *seat == of => Some("end".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Review 4, point 5: the host's gauge runs out first, the guest plays to the end (clear 7) and
+/// decides the round with its result: the host is shown that lamp once, before the end.
+#[test]
+fn f5_the_host_is_shown_the_lamp_of_a_guest_that_ends_last() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::GaugeOut { notes: 50, ex: 100 };
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).clear = 7;
+    net.start_round();
+    net.advance_secs(60);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(shown_of(&net, HOST, GUEST), ["begin", "result:7", "end"]);
+}
+
+/// The other order: the guest's gauge runs out first and the host ends last. The host is shown
+/// the guest's lamp as before, and the guest is shown the host's.
+#[test]
+fn f5_the_same_when_the_guest_ends_first() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).clear = 6;
+    net.sim(GUEST).play = Play::GaugeOut { notes: 50, ex: 100 };
+    net.sim(GUEST).clear = 7;
+    net.start_round();
+    net.advance_secs(60);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(shown_of(&net, HOST, GUEST), ["begin", "result:7", "end"]);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:6", "end"]);
+}
+
+/// A guest that quits last has no result: nothing is shown of a lamp.
+#[test]
+fn f5_no_lamp_for_a_guest_that_quits_last() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Quit { notes: 150 };
+    net.start_round();
+    net.advance_secs(60);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(shown_of(&net, HOST, GUEST), ["begin", "end"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 5 (follow-up): the lamp is shown across the host's own cut and a member's cut
+// ---------------------------------------------------------------------------------------------
+
+/// The host's play ends while its own link is down (cut at 5 s, back at 9 s); the guest, whose
+/// gauge runs out later, was not given the host's `PlayEnd` and `Result` until the host came back.
+/// The host's resend reaches the guest before the `Match` settles on its return, so the guest
+/// is shown the host's lamp (6) once, before the end.
+#[test]
+fn f5_the_guest_is_shown_the_lamp_of_a_host_whose_play_ended_during_its_cut() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).clear = 6;
+    net.sim(GUEST).play = Play::GaugeOut { notes: 50, ex: 100 };
+    net.sim(GUEST).clear = 7;
+    net.start_round();
+    net.advance_secs(5);
+    net.disconnect(HOST);
+    net.advance_secs(4);
+    net.resume(HOST);
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:6", "end"]);
+    assert_eq!(shown_of(&net, HOST, GUEST), ["begin", "result:7", "end"]);
+    // The host's resend of its end and result goes out before the `Settled` of the round.
+    let position =
+        |kind: &str| net.log.iter().position(|(from, _, m)| *from == HOST && kind_of(m) == kind);
+    assert!(position("result") < position("settled"), "the result came after the `Settled`");
+}
+
+/// A guest that is down (3 s to 8 s) when the host's gauge runs out never receives the host's
+/// result (the relay drops it). The guest is shown the host's lamp (7) from the room's result,
+/// once, before the end.
+#[test]
+fn f5_a_member_that_was_down_when_the_host_ended_is_shown_its_lamp() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::GaugeOut { notes: 50, ex: 100 };
+    net.sim(HOST).clear = 7;
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).clear = 6;
+    net.start_round();
+    net.advance_secs(3);
+    net.disconnect(GUEST);
+    net.advance_secs(5);
+    net.resume(GUEST);
+    net.advance_secs(60);
+    assert_eq!(net.phase(), Phase::Finished);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:7", "end"]);
+    assert_eq!(shown_of(&net, HOST, GUEST), ["begin", "result:6", "end"]);
+}
+
+/// The same lamp comes once, not twice, when the guest did get the host's result.
+#[test]
+fn f5_one_lamp_per_begin_when_nothing_was_lost() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::GaugeOut { notes: 50, ex: 100 };
+    net.sim(HOST).clear = 7;
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).clear = 6;
+    net.start_round();
+    net.advance_secs(60);
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "result:7", "end"]);
+}
+
+/// Review 4 (follow-up): the host finishes at 8 s (clear 6) while its own link is down from 2 s
+/// to 17 s, which is `play_resume` or longer. The room takes the host's play as lapsed and
+/// discards its result (the host forfeits, the guest of a 60 s chart wins), so the host's
+/// resend of that result must not show the guest a lamp the room does not have.
+#[test]
+fn f5_no_lamp_for_a_host_whose_play_lapsed_during_its_cut() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(HOST).clear = 6;
+    net.sim(HOST).song = Duration::from_secs(8);
+    net.sim(GUEST).play = Play::Finish { ex: 100 };
+    net.sim(GUEST).song = Duration::from_secs(60);
+    net.start_round();
+    net.advance_secs(2);
+    net.disconnect(HOST);
+    net.advance_secs(15);
+    net.resume(HOST);
+    net.advance_secs(80);
+    assert_eq!(net.phase(), Phase::Finished);
+    let forfeit = Outcome::Decided { winner: Some(GUEST), forfeits: vec![HOST] };
+    assert_eq!(net.round_outcomes(HOST), vec![forfeit.clone()]);
+    assert_eq!(net.round_outcomes(GUEST), vec![forfeit]);
+    let host_seat = net.snapshot(HOST).room.last_settled.expect("settled").results;
+    let host_result = &host_seat.iter().find(|(s, _)| *s == HOST).expect("host result").1;
+    assert!(host_result.forfeited && host_result.clear.is_none(), "{host_result:?}");
+    assert_eq!(shown_of(&net, GUEST, HOST), ["begin", "end"]);
 }

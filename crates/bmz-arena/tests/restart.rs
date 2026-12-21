@@ -302,3 +302,81 @@ fn q1_the_new_member_is_told_the_round_the_host_settled_on_its_return() {
         net.round_outcomes(GUEST)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 2: the win of a guest that left is not given to whoever sits in the seat now
+// ---------------------------------------------------------------------------------------------
+
+/// 100 s, 200 notes. The guest's gauge runs out at note 40 (EX 75), the host quits at note 150.
+fn guest_out_and_host_quits() -> Net {
+    let mut net = Net::duel();
+    for seat in [HOST, GUEST] {
+        net.sim(seat).song = Duration::from_secs(100);
+        net.sim(seat).total_notes = 200;
+    }
+    net.sim(GUEST).play = Play::GaugeOut { notes: 40, ex: 75 };
+    net.sim(HOST).play = Play::Quit { notes: 150 };
+    net.start_round();
+    net.advance_secs(30);
+    assert_eq!(net.phase(), Phase::Playing);
+    let guest = net.snapshot(HOST).room.seats.into_iter().find(|s| s.seat == GUEST).expect("seat");
+    assert_eq!(guest.result.map(|r| r.ex), Some(75), "the host holds the guest's result");
+    net
+}
+
+fn guest_wins(net: &Net) -> Option<u32> {
+    net.snapshot(HOST).room.scores.iter().find(|s| s.seat == GUEST).map(|s| s.wins)
+}
+
+fn assert_guest_win_not_counted(net: &Net) {
+    let outcome = decided(Some(GUEST), vec![HOST]);
+    assert_eq!(net.round_outcomes(HOST), vec![outcome.clone()]);
+    let room = net.snapshot(HOST).room;
+    assert_eq!(room.history.len(), 1);
+    assert_eq!(room.history[0].outcome, outcome, "the history keeps the win of the old guest");
+    assert_eq!(room.scores.iter().find(|s| s.seat == HOST).map(|s| s.wins), Some(0));
+    assert_eq!(room.draws, 0);
+}
+
+/// Review 4, point 2: the guest's result (EX 75) is in, the guest is cut and its seat is lost
+/// after 31 s, a new device takes the seat (0 wins), then the host quits at note 150: the
+/// round's win is in the history, not in the new device's tally.
+#[test]
+fn f2_a_win_of_the_guest_that_left_is_not_given_to_the_new_member() {
+    let mut net = guest_out_and_host_quits();
+    net.disconnect(GUEST);
+    net.advance_secs(31);
+    net.rejoin(GUEST);
+    assert_eq!(guest_wins(&net), Some(0));
+    net.advance_secs(80);
+    assert_guest_win_not_counted(&net);
+    assert_eq!(guest_wins(&net), Some(0), "the new member did not play the round");
+}
+
+/// The seat stays empty: no row is made for it, and whoever comes later starts from 0.
+#[test]
+fn f2_a_win_of_a_seat_that_stays_empty_makes_no_score() {
+    let mut net = guest_out_and_host_quits();
+    net.disconnect(GUEST);
+    net.advance_secs(31);
+    net.advance_secs(80);
+    assert_eq!(net.round_outcomes(HOST), vec![decided(Some(GUEST), vec![HOST])]);
+    assert_eq!(guest_wins(&net), None, "no row for an empty seat");
+    net.rejoin(GUEST);
+    assert_eq!(guest_wins(&net), Some(0));
+}
+
+/// The host was cut when the seat was taken over: it is told neither `Left` nor `Joined`, and the
+/// win of the old guest is not the new one's either.
+#[test]
+fn f2_the_same_when_the_seat_was_taken_over_while_the_host_was_cut() {
+    let mut net = guest_out_and_host_quits();
+    net.disconnect(HOST);
+    net.advance_secs(1);
+    net.rejoin(GUEST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    net.advance_secs(80);
+    assert_guest_win_not_counted(&net);
+    assert_eq!(guest_wins(&net), Some(0));
+}

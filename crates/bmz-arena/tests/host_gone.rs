@@ -460,3 +460,275 @@ fn no_second_round_finished_when_the_round_was_settled_before_the_room_closed() 
     assert!(closed(&net, GUEST));
     assert_eq!((net.round_finished(HOST), net.round_finished(GUEST)), (1, 1));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 1: a round the host settled is kept when the host is gone before the `Settled`
+// ---------------------------------------------------------------------------------------------
+
+fn host_wins() -> Outcome {
+    Outcome::Decided { winner: Some(HOST), forfeits: vec![] }
+}
+
+/// The round is over at both, the host's `Settled` to the guest is held back: the guest knows the
+/// outcome only from the `State` (Finished, host wins).
+fn settled_held_back(host_play: Play, guest_play: Play) -> Net {
+    let mut net = Net::duel();
+    net.sim(HOST).play = host_play;
+    net.sim(GUEST).play = guest_play;
+    net.hold_between(HOST, GUEST, "settled");
+    net.start_round();
+    net.advance_secs(40);
+    assert_eq!(net.snapshot(GUEST).room.phase, Phase::Finished, "precondition: the guest knows");
+    assert_eq!(round_outcomes(&net, GUEST), vec![], "precondition: no `Settled` reached it");
+    assert!(net.held_count() >= 1, "precondition: the `Settled` is held back");
+    net
+}
+
+fn host_wins_net() -> Net {
+    let net = settled_held_back(Play::Finish { ex: 340 }, Play::Finish { ex: 280 });
+    let shown = net.snapshot(GUEST).room.attempt.and_then(|a| a.outcome);
+    assert_eq!(shown, Some(host_wins()), "precondition: the guest's `State` shows the outcome");
+    net
+}
+
+fn rounds(net: &Net, seat: u8) -> Vec<(Outcome, Vec<(u8, bmz_arena_proto::SeatResult)>)> {
+    net.events(seat)
+        .iter()
+        .filter_map(|e| match e {
+            ArenaEvent::RoundFinished { outcome, results, .. } => {
+                Some((outcome.clone(), results.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `RoundFinished` comes before `Closed` for the seat.
+fn round_before_closed(net: &Net, seat: u8) -> bool {
+    let events = net.events(seat);
+    let round = events.iter().position(|e| matches!(e, ArenaEvent::RoundFinished { .. }));
+    let closed = events.iter().position(|e| matches!(e, ArenaEvent::Closed { .. }));
+    matches!((round, closed), (Some(r), Some(c)) if r < c)
+}
+
+/// Review 4, point 1: host 340 vs guest 280; the guest has the `State` (Finished, host wins) and
+/// the host's link drops before the `Settled`. After 31 s the guest closes (`HostLost`), the host
+/// closes when it is back: both give the host's win, once, before `Closed`, with equal results.
+#[test]
+fn f1_a_round_the_guest_saw_settled_is_kept_when_the_host_is_lost() {
+    let mut net = host_wins_net();
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
+    assert!(closed(&net, HOST), "precondition: the host closed");
+    let host = rounds(&net, HOST);
+    let guest = rounds(&net, GUEST);
+    assert_eq!(host.len(), 1, "{host:?}");
+    assert_eq!(guest.len(), 1, "{guest:?}");
+    assert_eq!(host[0].0, host_wins());
+    assert_eq!(guest[0].0, host_wins());
+    assert_eq!(guest[0].1, host[0].1, "the results are the same");
+    assert!(round_before_closed(&net, HOST) && round_before_closed(&net, GUEST));
+    assert!(round_outcomes(&net, GUEST).iter().all(|o| !matches!(o, Outcome::Void { .. })));
+}
+
+/// The host is back after 2 s: the round is given once at both, and the later close adds none.
+#[test]
+fn f1_the_same_round_is_given_once_when_the_host_is_back_after_2s() {
+    let mut net = host_wins_net();
+    net.disconnect(HOST);
+    net.advance_secs(2);
+    net.resume(HOST);
+    // The host's resend of the `Settled` is let through this time.
+    net.advance_secs(10);
+    net.release_held();
+    net.advance_secs(10);
+    assert_eq!(round_outcomes(&net, HOST), vec![host_wins()]);
+    assert_eq!(round_outcomes(&net, GUEST), vec![host_wins()]);
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    assert_eq!(round_outcomes(&net, GUEST), vec![host_wins()]);
+    assert_eq!(round_outcomes(&net, HOST), vec![host_wins()]);
+}
+
+/// A round that was void and that the guest's `State` shows so is kept as that void round, not
+/// as a disconnection.
+#[test]
+fn f1_a_void_round_the_guest_saw_in_the_state_is_kept_too() {
+    let mut net = settled_held_back(Play::Quit { notes: 20 }, Play::Quit { notes: 20 });
+    let shown = net.snapshot(GUEST).room.attempt.and_then(|a| a.outcome);
+    assert!(matches!(shown, Some(Outcome::Void { .. })), "precondition: {shown:?}");
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
+    let host = round_outcomes(&net, HOST);
+    let guest = round_outcomes(&net, GUEST);
+    assert_eq!(guest.len(), 1, "{guest:?}");
+    let Outcome::Void { reason } = &guest[0] else { panic!("{guest:?}") };
+    assert_eq!((reason.code, reason.seat), (ErrorCode::Interrupted, None));
+    assert_eq!(host.last(), guest.last(), "the same void round as the host's");
+}
+
+/// The host leaves (`HostLeft`) instead of dropping: the same.
+#[test]
+fn f1_the_same_when_the_host_leaves() {
+    let mut net = host_wins_net();
+    net.leave(HOST);
+    net.advance_secs(1);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    assert_eq!(round_outcomes(&net, GUEST), vec![host_wins()]);
+    assert!(round_before_closed(&net, GUEST));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 1 (fourth review, follow-up): the room moves on in the same step it decides
+// ---------------------------------------------------------------------------------------------
+
+/// Both are back on the select screen when the round is decided, so the host advances to the next
+/// round in the same step: the first `State` that carries the outcome already shows `Idle`.
+fn back_on_select(net: &mut Net, seat: u8) {
+    net.set_scene(seat, Scene::Result);
+    net.set_scene(seat, Scene::Select);
+}
+
+/// Both players are on the play screen.
+fn on_play(net: &mut Net) {
+    net.set_scene(HOST, Scene::Play);
+    net.set_scene(GUEST, Scene::Play);
+}
+
+/// Review 4, point 1 (follow-up A): host `GaugeOut{20 notes, EX 30}`, guest `Finish{EX 300}`; the
+/// host's `Settled` to the guest is held and the guest's `Result` to the host is late by 4 s.
+/// Host back on select at +2 s, guest at +6.5 s, the late result decides the round at +11.5 s
+/// and the host goes on to `Idle` (round 2) in that step. The host's link drops and stays down
+/// 31 s: the guest closes (`HostLost`) with the host's win, not a void.
+#[test]
+fn f1_a_round_decided_while_both_are_back_on_select_is_kept_when_the_host_is_lost() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::GaugeOut { notes: 20, ex: 30 };
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.hold_between(HOST, GUEST, "settled");
+    net.delay(GUEST, HOST, "result", Duration::from_secs(4));
+    net.start_round();
+    on_play(&mut net);
+    net.advance_ms(2_000);
+    back_on_select(&mut net, HOST);
+    net.advance_ms(4_500);
+    back_on_select(&mut net, GUEST);
+    net.advance_ms(5_000);
+    net.advance_secs(1);
+    let host_room = net.snapshot(HOST).room;
+    assert_eq!(
+        host_room.phase,
+        Phase::Idle,
+        "precondition: the host went on: {:?}",
+        host_room.phase
+    );
+    assert_eq!(host_room.history.len(), 1, "precondition: the round was decided");
+    assert!(net.held_count() >= 1, "precondition: the `Settled` is held back");
+    assert_eq!(round_outcomes(&net, GUEST), vec![], "precondition: the guest was not told");
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    net.resume(HOST);
+    let host = rounds(&net, HOST);
+    let guest = rounds(&net, GUEST);
+    assert_eq!(host.len(), 1, "{host:?}");
+    assert_eq!(guest, host, "the guest gives the host's round, once");
+    assert!(matches!(host[0].0, Outcome::Decided { winner: Some(w), .. } if w == GUEST));
+    assert!(round_before_closed(&net, GUEST));
+}
+
+/// Review 4, point 1 (follow-up B): the guest's play ends without a result (`NoResult`); both
+/// are back on the select screen within the 15 s result grace and the deadline decides the round;
+/// the host then leaves (`HostLeft`) before the guest got the `Settled`.
+#[test]
+fn f1_a_round_decided_by_the_deadline_while_both_are_back_is_kept_when_the_host_leaves() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::NoResult { ex: 280 };
+    net.hold_between(HOST, GUEST, "settled");
+    net.start_round();
+    on_play(&mut net);
+    net.advance_ms(2_000);
+    back_on_select(&mut net, HOST);
+    net.advance_ms(1_000);
+    back_on_select(&mut net, GUEST);
+    net.advance_secs(20);
+    let host_room = net.snapshot(HOST).room;
+    assert_eq!(
+        host_room.phase,
+        Phase::Idle,
+        "precondition: the host went on: {:?}",
+        host_room.phase
+    );
+    assert_eq!(rounds(&net, HOST).len(), 1, "precondition: the host gave the round");
+    assert_eq!(round_outcomes(&net, GUEST), vec![], "precondition: the guest was not told");
+    net.leave(HOST);
+    net.advance_secs(1);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    let host = rounds(&net, HOST);
+    let guest = rounds(&net, GUEST);
+    assert_eq!(guest, host, "the guest gives the host's round, once");
+    assert!(round_before_closed(&net, GUEST));
+}
+
+/// A void round the host moved on from (it is not in the history) is kept as that void round by a
+/// guest that missed the `Settled`: both quit, are back on select, and the host goes on at once.
+#[test]
+fn f1_a_void_round_the_room_moved_on_from_is_kept_when_the_host_is_lost() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Quit { notes: 20 };
+    net.sim(GUEST).play = Play::Quit { notes: 20 };
+    net.hold_between(HOST, GUEST, "settled");
+    net.start_round();
+    on_play(&mut net);
+    net.advance_ms(1_500);
+    back_on_select(&mut net, HOST);
+    back_on_select(&mut net, GUEST);
+    net.advance_secs(20);
+    let host_room = net.snapshot(HOST).room;
+    assert_eq!(
+        host_room.phase,
+        Phase::Idle,
+        "precondition: the host went on: {:?}",
+        host_room.phase
+    );
+    assert!(host_room.history.is_empty(), "precondition: a void round is not in the history");
+    let host = rounds(&net, HOST);
+    assert_eq!(host.len(), 1, "precondition: the host gave the void round: {host:?}");
+    assert!(
+        matches!(&host[0].0, Outcome::Void { reason } if reason.code == ErrorCode::Interrupted)
+    );
+    assert_eq!(round_outcomes(&net, GUEST), vec![], "precondition: the guest was not told");
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    let guest = rounds(&net, GUEST);
+    assert_eq!(guest, host, "the same void round, not a disconnection");
+}
+
+/// A device that took a seat over while the room is `Finished` never played the finished round:
+/// when the host leaves it is not given a `RoundFinished` for that attempt (it gets none while the
+/// host stays either).
+#[test]
+fn f1_a_new_member_is_not_given_a_round_it_did_not_see_when_the_host_leaves() {
+    let mut net = Net::duel();
+    net.sim(HOST).play = Play::Finish { ex: 300 };
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    net.start_round();
+    net.advance_secs(40);
+    assert_eq!(net.phase(), Phase::Finished, "precondition: a drawn round is settled");
+    net.set_scene(HOST, Scene::Result);
+    net.rejoin(GUEST);
+    net.advance_secs(1);
+    assert_eq!(net.snapshot(GUEST).room.phase, Phase::Finished, "precondition: it sees Finished");
+    assert_eq!(rounds(&net, GUEST), vec![], "precondition: none while the host stays");
+    net.leave(HOST);
+    net.advance_secs(1);
+    assert!(closed(&net, GUEST), "precondition: the guest closed");
+    assert_eq!(rounds(&net, GUEST), vec![], "a round it never played");
+}

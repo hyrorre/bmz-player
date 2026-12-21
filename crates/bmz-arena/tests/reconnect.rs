@@ -538,8 +538,8 @@ enum Learns {
     OwnAbsence,
     /// The guest is still down when the host is back (`down_ms` in the `Welcome`).
     DownMs,
-    /// The guest was away and back while the host was cut (`outages` in the `Welcome`).
-    Outage,
+    /// The guest was away and back while the host was cut (`lapsed_conn` in the `Welcome`).
+    Lapsed,
 }
 
 fn away_for(how: Learns, ms: u64) -> Net {
@@ -558,7 +558,7 @@ fn away_for(how: Learns, ms: u64) -> Net {
             net.resume(HOST);
             net.resume(GUEST);
         }
-        Learns::Outage => {
+        Learns::Lapsed => {
             net.disconnect(GUEST);
             net.advance_ms(ms - 500);
             net.disconnect(HOST);
@@ -577,7 +577,7 @@ fn exactly_15000_ms_away_is_a_forfeit_however_the_host_learns_of_it() {
     for (how, forfeit, winner) in [
         (Learns::OwnAbsence, HOST, GUEST),
         (Learns::DownMs, GUEST, HOST),
-        (Learns::Outage, GUEST, HOST),
+        (Learns::Lapsed, GUEST, HOST),
     ] {
         let net = away_for(how, 15_000);
         assert_outcome_on_both(&net, &decided(Some(winner), vec![forfeit]));
@@ -586,7 +586,7 @@ fn exactly_15000_ms_away_is_a_forfeit_however_the_host_learns_of_it() {
 
 #[test]
 fn ms_14999_away_is_not_a_forfeit_however_the_host_learns_of_it() {
-    for how in [Learns::OwnAbsence, Learns::DownMs, Learns::Outage] {
+    for how in [Learns::OwnAbsence, Learns::DownMs, Learns::Lapsed] {
         let net = away_for(how, 14_999);
         assert_outcome_on_both(&net, &decided(Some(HOST), vec![]));
     }
@@ -635,4 +635,65 @@ fn a_status_given_while_the_host_was_cut_reaches_it_when_it_is_back() {
     net.resume(HOST);
     let seen = net.snapshot(HOST).room.seats.iter().find(|s| s.seat == GUEST).map(|s| s.scene);
     assert_eq!(seen, Some(Scene::Select), "the host knows the guest's screen right away");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review 4, point 4: how many drops there were before does not change who forfeits
+// ---------------------------------------------------------------------------------------------
+
+/// The guest drops and comes back `n` times while the room is idle, 18 s each; then a 60 s play
+/// with host EX 200 and guest EX 300 is started.
+fn after_old_drops(n: usize) -> Net {
+    let mut net = Net::duel();
+    for _ in 0..n {
+        net.disconnect(GUEST);
+        net.advance_secs(18);
+        net.resume(GUEST);
+        net.advance_secs(1);
+    }
+    net.sim(HOST).play = Play::Finish { ex: 200 };
+    net.sim(GUEST).play = Play::Finish { ex: 300 };
+    for seat in [HOST, GUEST] {
+        net.sim(seat).song = Duration::from_secs(60);
+    }
+    net.start_round();
+    net.advance_secs(1);
+    assert_eq!(net.phase(), Phase::Playing);
+    net
+}
+
+/// Review 4, point 4: the guest drops at 0 s of the play, the host at 12 s, the guest is back at
+/// 16 s and the host at 17 s: the host did not see the guest's 16 s outage end, the relay says
+/// it was over 15 s. The guest forfeits whether 0, 7, 8 or 20 drops came before.
+#[test]
+fn f4_old_outages_do_not_change_who_forfeits() {
+    for n in [0, 7, 8, 20] {
+        let mut net = after_old_drops(n);
+        net.disconnect(GUEST);
+        net.advance_secs(12);
+        net.disconnect(HOST);
+        net.advance_secs(4);
+        net.resume(GUEST);
+        net.advance_secs(1);
+        net.resume(HOST);
+        net.advance_secs(120);
+        for seat in [HOST, GUEST] {
+            assert_eq!(
+                net.round_outcomes(seat),
+                vec![decided(Some(HOST), vec![GUEST])],
+                "{n} old drops, seat {seat}"
+            );
+        }
+    }
+}
+
+/// Old long drops alone are not counted again: the host's own 3 s drop forfeits nobody.
+#[test]
+fn f4_old_long_outages_alone_do_not_forfeit() {
+    let mut net = after_old_drops(8);
+    net.disconnect(HOST);
+    net.advance_secs(3);
+    net.resume(HOST);
+    net.advance_secs(120);
+    assert_outcome_on_both(&net, &decided(Some(GUEST), vec![]));
 }

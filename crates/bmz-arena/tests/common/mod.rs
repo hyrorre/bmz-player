@@ -18,8 +18,8 @@ use bmz_arena::{
     Session, SessionConfig, Timeouts,
 };
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outage,
-    PeerMessage, Phase, RoomId, RoomRules, RoomSettings, Scene, Seat, SeatInfo, ToRelay, Welcome,
+    AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, PeerMessage,
+    Phase, RoomId, RoomRules, RoomSettings, Scene, Seat, SeatInfo, ToRelay, Welcome,
 };
 pub use sim::*;
 
@@ -40,7 +40,7 @@ pub fn config(seat: Seat, host: Seat, timeouts: Timeouts) -> SessionConfig {
             conn: Conn(u64::from(s)),
             membership_id: MembershipId(u64::from(s)),
             down_ms: None,
-            outages: Vec::new(),
+            lapsed_conn: None,
         })
         .collect();
     SessionConfig {
@@ -120,12 +120,10 @@ struct RelaySeat {
     down_since: Option<Instant>,
     /// The entry of the device in the seat: new at each `Join`, kept over a `Resume`.
     membership: MembershipId,
-    /// The outages of this entry that are over (at most 8; the longest are kept).
-    outages: Vec<Outage>,
+    /// The connection that was lost last in an outage of `PLAY_RESUME_MS` or longer, since this
+    /// entry joined (one value, whatever the number of drops).
+    lapsed_conn: Option<Conn>,
 }
-
-/// Most outages the relay keeps per entry.
-const OUTAGES_KEPT: usize = 8;
 
 /// A small deterministic generator.
 pub struct Rng(pub u64);
@@ -284,7 +282,7 @@ impl Net {
                     token: format!("token{seat}"),
                     down_since: None,
                     membership: MembershipId(net.next_membership),
-                    outages: Vec::new(),
+                    lapsed_conn: None,
                 },
             );
         }
@@ -352,7 +350,7 @@ impl Net {
                     down_ms: r.down_since.map(|since| {
                         u64::try_from(self.now.duration_since(since).as_millis()).unwrap_or(0)
                     }),
-                    outages: r.outages.clone(),
+                    lapsed_conn: r.lapsed_conn,
                 })
                 .collect(),
         }
@@ -423,7 +421,19 @@ impl Net {
         let mut leave = false;
         for out in outs {
             match out {
-                Output::Event(event) => self.nodes[index].sim.push_event(event),
+                Output::Event(event) => {
+                    // The revision of an answer is the one of the room as the input leaves, so
+                    // that the next action can use it (Review 4, point 7).
+                    if let ArenaEvent::ActionResult { revision, request_id, .. } = &event {
+                        assert_eq!(
+                            *revision,
+                            self.nodes[index].session.revision(),
+                            "the answer to request {request_id} of seat {from} carries a revision \
+                             other than the one of the session after the input",
+                        );
+                    }
+                    self.nodes[index].sim.push_event(event)
+                }
                 Output::Disconnect { reason } => self.nodes[index].disconnects.push(reason),
                 Output::Relay(request) => match *request {
                     ToRelay::Leave => {
@@ -668,20 +678,15 @@ impl Net {
             self.settle();
             return;
         }
-        // The outage is over: the relay records the connection that was lost and how long it was
-        // gone (the longest are kept).
+        // The outage is over: if it was `PLAY_RESUME_MS` or longer, the relay records the
+        // connection that was lost (before a new one is made).
         let now = self.now;
         if let Some(r) = self.seats.get_mut(&seat)
             && let Some(since) = r.down_since
         {
             let ms = u64::try_from(now.duration_since(since).as_millis()).unwrap_or(0);
-            r.outages.push(Outage { conn: r.conn, ms });
-            while r.outages.len() > OUTAGES_KEPT {
-                if let Some(shortest) =
-                    r.outages.iter().enumerate().min_by_key(|(_, o)| o.ms).map(|(i, _)| i)
-                {
-                    r.outages.remove(shortest);
-                }
+            if ms >= bmz_arena_proto::PLAY_RESUME_MS {
+                r.lapsed_conn = Some(r.conn);
             }
         }
         self.next_conn += 1;
@@ -758,7 +763,7 @@ impl Net {
                 token: format!("token{seat}-{}", self.next_conn),
                 down_since: None,
                 membership,
-                outages: Vec::new(),
+                lapsed_conn: None,
             },
         );
         let mut node = self.make_node(seat, false);
@@ -883,6 +888,16 @@ impl Net {
         self.node(seat).sim.history.iter().rev().find_map(|e| match e {
             ArenaEvent::ActionResult { request_id: id, ok, error, .. } if *id == request_id => {
                 Some(if *ok { Ok(()) } else { Err(error.unwrap_or(ErrorCode::Failed)) })
+            }
+            _ => None,
+        })
+    }
+
+    /// The revision the answer to `request_id` carried.
+    pub fn result_revision(&self, seat: Seat, request_id: u64) -> Option<u64> {
+        self.node(seat).sim.history.iter().rev().find_map(|e| match e {
+            ArenaEvent::ActionResult { request_id: id, revision, .. } if *id == request_id => {
+                Some(*revision)
             }
             _ => None,
         })

@@ -100,18 +100,13 @@ pub struct SeatInfo {
     /// Milliseconds since the seat's connection dropped, when it is down.
     #[serde(default)]
     pub down_ms: Option<u64>,
-    /// The outages of this entry that are over: the longest ones, at most 8, in any order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub outages: Vec<Outage>,
-}
-
-/// One outage that is over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Outage {
-    /// The generation of the connection that was lost.
-    pub conn: Conn,
-    /// Milliseconds from the loss to the resumption.
-    pub ms: u64,
+    /// Of the drops of this entry (since it joined) that are over, the ones of `PLAY_RESUME_MS`
+    /// or longer: the generation of the connection that was lost last. `None` when there is
+    /// none. The relay keeps this one value per entry (set when a `Resume` succeeds after such a
+    /// drop, cleared when the seat is joined by a new device), so it does not depend on how many
+    /// shorter or older drops there were. A drop that is not over is `down_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lapsed_conn: Option<Conn>,
 }
 
 /// Why the room is closed for a device.

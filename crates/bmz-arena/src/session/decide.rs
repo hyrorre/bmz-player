@@ -29,12 +29,18 @@ impl CheckedResult {
     /// `None` for a result that cannot belong to the play (it is taken as not arrived). The check
     /// is made on the values as they arrived; only then are `gauge` and `score_rate` corrected.
     pub fn check(result: PlayResult, play: &CheckedPlay) -> Option<Self> {
-        let ok = result.play_id == play.play_id
-            && u64::from(result.ex) <= u64::from(play.total_notes) * 2
-            && result.max_combo <= play.total_notes
-            && result.clear <= 10;
-        ok.then(|| Self(clean_result(result)))
+        result_fits(&result, play.play_id, play.total_notes).then(|| Self(clean_result(result)))
     }
+}
+
+/// Whether the values can be those of a result of the play `play_id` of `total_notes` notes.
+/// They are checked as they arrived (before any correction). The room and the opponent's display
+/// both go by this, so that what one takes the other takes.
+pub(crate) fn result_fits(result: &PlayResult, play_id: PlayId, total_notes: u32) -> bool {
+    result.play_id == play_id
+        && u64::from(result.ex) <= u64::from(total_notes) * 2
+        && result.max_combo <= total_notes
+        && result.clear <= 10
 }
 
 /// How a seat's play ended. The first one that holds is kept.
@@ -314,6 +320,31 @@ mod tests {
             Verdict::Done { outcome, .. } => Some(outcome),
             Verdict::Wait => None,
         }
+    }
+
+    fn fit(ex: u32, max_combo: u32, clear: u8, play_id: u64) -> bool {
+        let result = PlayResult {
+            play_id: PlayId(play_id),
+            ex,
+            max_combo,
+            bp: 0,
+            counts: [0; 6],
+            clear,
+            gauge: 80.0,
+            score_rate: 50.0,
+        };
+        result_fits(&result, PlayId(7), 200)
+    }
+
+    /// The edges of what a result of a play of 200 notes may hold (Review 4, point 6).
+    #[test]
+    fn result_fits_at_the_edges() {
+        assert!(fit(400, 200, 10, 7));
+        assert!(!fit(401, 200, 10, 7), "EX over twice the notes");
+        assert!(!fit(400, 201, 10, 7), "a combo over the notes");
+        assert!(!fit(400, 200, 11, 7), "a lamp over 10");
+        assert!(!fit(400, 200, 10, 8), "another play");
+        assert!(fit(0, 0, 0, 7));
     }
 
     fn void_reason(outcome: Option<Outcome>) -> AbortReason {

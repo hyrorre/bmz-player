@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use bmz_arena_proto::{JudgeEvent, PlayId, PlayResult, PlayStart, Seat, Tick};
+use bmz_arena_proto::{
+    JudgeEvent, PlayEndReason, PlayId, PlayResult, PlayStart, Seat, SeatResult, Tick,
+};
 
+use super::decide::result_fits;
 use super::plus;
 use crate::api::ArenaEvent;
-use crate::clean::{
-    JUDGES_PER_MESSAGE, MAX_HELD_JUDGES, clean_play_start, clean_result, clean_tick,
-};
+use crate::clean::{JUDGES_PER_MESSAGE, MAX_HELD_JUDGES, clean_play_start, clean_tick};
 
 /// Most batches that may be missing between two received `Judges`.
 const MAX_BATCH_JUMP: u32 = 1024;
@@ -20,12 +21,16 @@ const GAUGE_INTERVAL: Duration = Duration::from_millis(100);
 
 struct Shown {
     play_id: PlayId,
+    /// The notes of the play (as cleaned), against which a result is checked.
+    total_notes: u32,
     next_batch: u32,
     held: Vec<JudgeEvent>,
     emitted_codes: u32,
     last_gauge: Option<Instant>,
     pending_gauge: Option<(i64, f32, Option<String>)>,
     result_shown: bool,
+    /// The seat quit this play: the room takes no result of it, so neither does the display.
+    quit: bool,
 }
 
 #[derive(Default)]
@@ -61,12 +66,14 @@ impl Watch {
             seat,
             Shown {
                 play_id: start.play_id,
+                total_notes: start.total_notes,
                 next_batch: 0,
                 held: Vec::new(),
                 emitted_codes: 0,
                 last_gauge: None,
                 pending_gauge: None,
                 result_shown: false,
+                quit: false,
             },
         );
         out.push(ArenaEvent::OpponentBegin { seat, name, total_notes: start.total_notes });
@@ -124,19 +131,30 @@ impl Watch {
     }
 
     pub fn result(&mut self, seat: Seat, result: PlayResult, out: &mut Vec<ArenaEvent>) {
-        // A value out of range is a result that did not arrive.
-        if result.clear > 10 {
-            return;
-        }
-        let result = clean_result(result);
-        let Some(shown) = self.seats.get_mut(&seat).filter(|s| s.play_id == result.play_id) else {
+        let Some(shown) = self.seats.get_mut(&seat) else {
             return;
         };
-        if shown.result_shown {
+        // A value out of range is a result that did not arrive: it neither shows nor uses up the
+        // one showing (Review 4, point 6).
+        if !result_fits(&result, shown.play_id, shown.total_notes) {
+            return;
+        }
+        if shown.result_shown || shown.quit {
             return;
         }
         shown.result_shown = true;
         out.push(ArenaEvent::OpponentResult { seat, clear: result.clear });
+    }
+
+    /// A seat ended its play. Quitting by hand is a forfeit: the room takes no result after it,
+    /// so the display takes none either (Review 4, point 6).
+    pub fn play_end(&mut self, seat: Seat, play_id: PlayId, reason: PlayEndReason) {
+        if reason == PlayEndReason::Aborted
+            && let Some(shown) = self.seats.get_mut(&seat).filter(|s| s.play_id == play_id)
+            && !shown.result_shown
+        {
+            shown.quit = true;
+        }
     }
 
     /// Shows the judges held for the seats that have started.
@@ -169,9 +187,20 @@ impl Watch {
         }
     }
 
-    /// The attempt is let go: every display that began ends.
-    pub fn end(&mut self, out: &mut Vec<ArenaEvent>) {
-        for (seat, _) in std::mem::take(&mut self.seats) {
+    /// The attempt is let go: every display that began ends. A display that was never given its
+    /// seat's lamp (the result was lost to the link, or to this device's own cut) gets the one the
+    /// room has for that play first, so each `OpponentBegin` with a valid lamp has exactly one
+    /// `OpponentResult` before its `OpponentEnd`. A seat that forfeited has no lamp.
+    pub fn end(&mut self, lamps: &[(Seat, SeatResult)], out: &mut Vec<ArenaEvent>) {
+        for (seat, shown) in std::mem::take(&mut self.seats) {
+            if !shown.result_shown
+                && let Some(clear) = lamps
+                    .iter()
+                    .find(|(s, r)| *s == seat && r.play_id == shown.play_id && !r.forfeited)
+                    .and_then(|(_, r)| r.clear)
+            {
+                out.push(ArenaEvent::OpponentResult { seat, clear });
+            }
             out.push(ArenaEvent::OpponentEnd { seat });
         }
     }

@@ -106,11 +106,19 @@ fn state() -> RoomState {
         scores: vec![Score { seat: 1, wins: 1 }],
         draws: 0,
         history: vec![RoundRecord {
+            attempt_id: AttemptId(2),
             round: 1,
             chart: chart(),
             outcome: Outcome::Decided { winner: Some(1), forfeits: vec![2] },
             results: vec![(1, seat_result())],
         }],
+        last_settled: Some(SettledRecord {
+            attempt_id: AttemptId(3),
+            outcome: Outcome::Void {
+                reason: AbortReason { code: ErrorCode::Interrupted, seat: None, stage: None },
+            },
+            results: vec![(1, seat_result())],
+        }),
         notice: None,
     }
 }
@@ -120,6 +128,7 @@ fn all_messages() -> Vec<PeerMessage> {
     let p = PlayId(7);
     let reason = AbortReason { code: ErrorCode::NotInSelect, seat: Some(1), stage: None };
     let record = RoundRecord {
+        attempt_id: a,
         round: 1,
         chart: chart(),
         outcome: Outcome::Decided { winner: Some(1), forfeits: vec![] },
@@ -375,4 +384,32 @@ fn an_action_result_carries_the_attempt_it_made() {
         serde_json::from_str(r#"{"type":"action_result","request_id":1,"ok":true,"host_seq":1}"#)
             .expect("old form");
     assert!(matches!(old, PeerMessage::ActionResult { attempt_id: None, .. }));
+}
+
+/// Review 4: `RoundRecord.attempt_id` and `RoomState.last_settled` were added without a new
+/// `PROTOCOL` (2 is unreleased). A state without them still reads (0 and `None`), and a filled
+/// one carries `last_settled` as documented and round-trips.
+#[test]
+fn a_state_without_the_settlement_fields_still_reads() {
+    let mut value = serde_json::to_value(state()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    assert!(object.remove("last_settled").is_some(), "the filled state writes it");
+    for record in object.get_mut("history").unwrap().as_array_mut().unwrap() {
+        assert!(record.as_object_mut().unwrap().remove("attempt_id").is_some());
+    }
+    let read: RoomState = serde_json::from_value(value).unwrap();
+    assert_eq!(read.last_settled, None);
+    assert_eq!(read.history[0].attempt_id, AttemptId(0));
+}
+
+#[test]
+fn last_settled_has_its_documented_shape_and_is_not_written_when_empty() {
+    let json = serde_json::to_value(state()).unwrap();
+    let last = &json["last_settled"];
+    assert_eq!(last["attempt_id"], 3);
+    assert_eq!(last["outcome"]["type"], "void");
+    assert_eq!(json["history"][0]["attempt_id"], 2);
+    let mut empty = state();
+    empty.last_settled = None;
+    assert!(serde_json::to_value(empty).unwrap().get("last_settled").is_none());
 }

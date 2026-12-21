@@ -17,7 +17,7 @@ fn welcome() -> Welcome {
             conn: Conn(3),
             membership_id: MembershipId(7),
             down_ms: Some(1200),
-            outages: vec![Outage { conn: Conn(2), ms: 16_000 }, Outage { conn: Conn(1), ms: 300 }],
+            lapsed_conn: Some(Conn(2)),
         }],
     }
 }
@@ -109,7 +109,7 @@ fn joined_has_its_documented_shape() {
 }
 
 #[test]
-fn a_relay_that_sends_no_membership_or_outages_is_read_as_zero_and_empty() {
+fn a_relay_that_sends_no_membership_or_lapsed_conn_is_read_as_zero_and_none() {
     let joined: FromRelay =
         serde_json::from_str(r#"{"type":"joined","seat":2,"name":"n","conn":4}"#).expect("joined");
     assert_eq!(
@@ -128,25 +128,37 @@ fn a_relay_that_sends_no_membership_or_outages_is_read_as_zero_and_empty() {
     .expect("welcome");
     let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
     assert_eq!(welcome.seats[0].membership_id, MembershipId(0));
-    assert!(welcome.seats[0].outages.is_empty());
+    assert_eq!(welcome.seats[0].lapsed_conn, None);
     assert_eq!(welcome.seats[0].down_ms, None);
 }
 
 #[test]
-fn empty_outages_are_not_written_and_filled_ones_round_trip() {
+fn a_missing_lapsed_conn_is_not_written_and_a_filled_one_round_trips() {
     let mut info = SeatInfo {
         seat: 1,
         name: "h".into(),
         conn: Conn(3),
         membership_id: MembershipId(2),
         down_ms: None,
-        outages: Vec::new(),
+        lapsed_conn: None,
     };
     let value = serde_json::to_value(&info).expect("value");
-    assert!(value.get("outages").is_none());
-    info.outages.push(Outage { conn: Conn(2), ms: 15_000 });
+    assert!(value.get("lapsed_conn").is_none());
+    info.lapsed_conn = Some(Conn(2));
     let value = serde_json::to_value(&info).expect("value");
-    assert_eq!(value["outages"], json!([{"conn":2,"ms":15000}]));
+    assert_eq!(value["lapsed_conn"], json!(2));
     let back: SeatInfo = serde_json::from_value(value).expect("read");
     assert_eq!(back, info);
+}
+
+/// The `outages` of an older relay are not read: the seat has no `lapsed_conn`.
+#[test]
+fn an_outages_field_of_an_older_relay_is_ignored() {
+    let welcome: FromRelay = serde_json::from_str(
+        r#"{"type":"welcome","seat":2,"conn":5,"token":"t","host":1,"capacity":2,"resumed":true,
+            "seats":[{"seat":1,"name":"h","conn":3,"outages":[{"conn":2,"ms":16000}]}]}"#,
+    )
+    .expect("welcome");
+    let FromRelay::Welcome(welcome) = welcome else { panic!("welcome") };
+    assert_eq!(welcome.seats[0].lapsed_conn, None);
 }
