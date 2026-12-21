@@ -112,6 +112,7 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
     let replay_path = dir.path().join("conditional.bmzreplay");
     crate::storage::replay::save_replay(&replay_path, &file).unwrap();
     let mut loaded = crate::storage::replay::load_replay(&replay_path).unwrap();
+    profile.play.show_replay_inputs = true;
     for updates in [&[0, 4_000_000][..], &[0, 3_000_500, 3_000_800, 3_001_000, 4_000_000]] {
         let mut replay = load_game_session_for_chart(
             &library_db,
@@ -120,6 +121,13 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
             PlaySessionOptions { replay_player: Some(loaded.player()), ..options.clone() },
         )
         .unwrap();
+        assert!(replay.conditional.decisions.is_empty());
+        let presses = replay.replay_player.as_ref().unwrap().display_presses.as_deref().unwrap();
+        assert_eq!(presses.len(), 2);
+        assert_eq!((presses[0].lane, presses[0].time), (Lane::Key1, TimeUs(3_000_100)));
+        assert!(matches!(presses[0].judgement, Some((Judge::PGreat, _))));
+        assert_eq!((presses[1].lane, presses[1].time), (Lane::Key2, TimeUs(3_000_400)));
+        assert_eq!(presses[1].judgement, None);
         let replay_judges: Vec<_> = updates.iter().flat_map(|&t| advance(&mut replay, t)).collect();
         assert_eq!(replay.conditional.decisions, live.conditional.decisions);
         assert_eq!(replay.score.ex_score(), live.score.ex_score());

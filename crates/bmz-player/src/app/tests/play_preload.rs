@@ -15,6 +15,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         41,
         chart_id,
         options.clone(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
@@ -38,6 +39,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         42,
         chart_id,
         options,
+        &boot.profile_config,
         PlayPreloadSource::Cached { chart: Box::new(prepared.clone()), normalization_gain: 0.75 },
         Arc::default(),
         None,
@@ -50,6 +52,57 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
     assert_eq!(cached.preloaded.score_key, imported.preloaded.score_key);
     assert_eq!(cached.preloaded.audio.output_sample_rate(), 44_100);
     assert_eq!(cached.preloaded.chart_normalization_gain, 0.75);
+}
+
+#[test]
+fn replay_preload_only_prepares_enabled_player_presses_and_preserves_the_cursor() {
+    use bmz_core::{input::InputKind, lane::Lane, replay::ReplayEvent, time::TimeUs};
+    use bmz_gameplay::replay::ReplayPlayer;
+
+    let data = ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    for (enabled, replay) in [(false, true), (true, false), (true, true)] {
+        boot.profile_config.play.show_replay_inputs = enabled;
+        let options = PlaySessionOptions {
+            replay_player: replay.then(|| {
+                ReplayPlayer::new(vec![ReplayEvent {
+                    lane: Lane::Key1,
+                    time: TimeUs(1_000_000),
+                    kind: InputKind::Press,
+                    applied_after: None,
+                    device_kind: Default::default(),
+                    scratch_direction: None,
+                }])
+            }),
+            ..Default::default()
+        };
+        let pending = PendingPlayPreload::spawn(
+            1,
+            chart_id,
+            options,
+            &boot.profile_config,
+            PlayPreloadSource::Import {
+                library_db_path: boot.app_paths.library_db.clone(),
+                viewer_library: None,
+                verified_chart_bytes: None,
+            },
+            Arc::default(),
+            None,
+        );
+        let result = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap();
+        let player = result.session_options.replay_player.as_ref();
+        assert_eq!(player.is_some(), replay);
+        let marks = player.and_then(|p| p.display_presses.clone());
+        assert_eq!(marks.is_some(), replay && enabled);
+        if let Some(marks) = marks {
+            assert_eq!(marks.len(), 1);
+            let prepared = prepare_winit_play_session_from_preloaded(&boot.profile_config, result);
+            let player = prepared.prepared.session.replay_player.unwrap();
+            assert_eq!(player.next_index, 0);
+            assert!(Arc::ptr_eq(&marks, &player.display_presses.unwrap()));
+        }
+    }
 }
 
 #[test]
@@ -71,13 +124,28 @@ fn superseded_speed_preload_waits_for_the_previous_worker_to_release_pcm() {
     // Model a worker still unwinding after its generation was cancelled.
     let worker = Arc::new(std::sync::Mutex::new(()));
     let previous = worker.lock().unwrap();
-    let old =
-        PendingPlayPreload::spawn(1, old_chart, options.clone(), source(), worker.clone(), None);
+    let old = PendingPlayPreload::spawn(
+        1,
+        old_chart,
+        options.clone(),
+        &boot.profile_config,
+        source(),
+        worker.clone(),
+        None,
+    );
     let cancelled = old.cancelled.clone();
     old.skin_chart_state.wait().unwrap();
     drop(old);
     assert!(cancelled.load(Ordering::Relaxed));
-    let next = PendingPlayPreload::spawn(2, next_chart, options, source(), worker.clone(), None);
+    let next = PendingPlayPreload::spawn(
+        2,
+        next_chart,
+        options,
+        &boot.profile_config,
+        source(),
+        worker.clone(),
+        None,
+    );
     next.skin_chart_state.wait().unwrap();
     assert!(matches!(
         next.rx.recv_timeout(Duration::from_millis(100)),
@@ -121,8 +189,15 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
         verified_chart_bytes: None,
     };
     let worker = Arc::new(std::sync::Mutex::new(()));
-    let first =
-        PendingPlayPreload::spawn(1, chart_id, options.clone(), import(), worker.clone(), None);
+    let first = PendingPlayPreload::spawn(
+        1,
+        chart_id,
+        options.clone(),
+        &boot.profile_config,
+        import(),
+        worker.clone(),
+        None,
+    );
     let loaded = first.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap().preloaded;
     assert_eq!(loaded.audio.samples.region_count(), 1);
     let cached = PlayPreloadSource::Cached {
@@ -142,6 +217,7 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
                 index as u64 + 2,
                 chart_id,
                 options.clone(),
+                &boot.profile_config,
                 source,
                 worker.clone(),
                 Some(previous.clone()),
@@ -301,8 +377,15 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     let load = |generation, source| {
         let options =
             play_preload_session_options(&boot.app_config, profile, KeyMode::K7, start.clone());
-        let pending =
-            PendingPlayPreload::spawn(generation, chart_id, options, source, Arc::default(), None);
+        let pending = PendingPlayPreload::spawn(
+            generation,
+            chart_id,
+            options,
+            profile,
+            source,
+            Arc::default(),
+            None,
+        );
         pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap()
     };
     let initial = load(1, import());
@@ -342,6 +425,7 @@ fn failed_preload_keeps_the_request_generation_and_chart_identity() {
         7,
         -1,
         PlaySessionOptions::default(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,

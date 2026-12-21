@@ -311,6 +311,10 @@ JSON / Lua のオレンジ枠は通常はレーン本来の位置・幅とノー
 どちらも LIFT とスキン全体の移動・拡縮（All offset）に追従します。
 処理済みノーツの代替表示に使うシアン枠は、通常ノーツと同じ位置・サイズ調整を受けた後、All offset に追従します。
 
+[リプレイの入力表示](settings.md#プレイ)の枠は押下時刻の位置に重ねます。
+通常ノーツと同じ幅・高さ、ノーツの destination の調整、LIFT と All offset を適用します。
+同じレーン上のノーツや地雷と重なっても絵柄が見えるように、枠の内側は塗りません。
+
 ## Destinationのクリッピング
 
 JSON / Luaのdestinationの各`dst`に`clip_x` / `clip_y` / `clip_w` / `clip_h`を指定すると、

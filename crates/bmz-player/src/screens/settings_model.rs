@@ -1008,6 +1008,7 @@ mod tests {
             SettingsEntryId::HispeedTransitionMs,
             SettingsEntryId::InvertE2KeyGreenNumber,
             SettingsEntryId::ShowHiddenNotes,
+            SettingsEntryId::ShowReplayInputs,
         ];
         let cases = [
             (

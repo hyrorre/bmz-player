@@ -1,5 +1,6 @@
 use super::*;
 use crate::snapshot::{VisibleMine, VisibleNote};
+use bmz_core::judge::{Judge, TimingSide};
 
 mod default;
 mod document;
@@ -31,10 +32,12 @@ fn lane_objects(snapshot: &RenderSnapshot, lane: Lane) -> impl Iterator<Item = L
     let mut potions = snapshot.visible_potions[index].iter().peekable();
     std::iter::from_fn(move || {
         let through = match notes.peek() {
-            Some(note) if note.kind != NoteVisualKind::Invisible => {
-                return notes.next().map(LaneObject::Note);
-            }
-            Some(hidden) => hidden.time,
+            Some(note) => match note.kind {
+                NoteVisualKind::Invisible => note.time,
+                // Press markers come after all chart objects, including coincident mines.
+                NoteVisualKind::ReplayInput(_) => TimeUs(i64::MAX),
+                _ => return notes.next().map(LaneObject::Note),
+            },
             None => TimeUs(i64::MAX),
         };
         if let Some(note) = mines.next_if(|mine| mine.time <= through) {
@@ -45,6 +48,15 @@ fn lane_objects(snapshot: &RenderSnapshot, lane: Lane) -> impl Iterator<Item = L
         }
         notes.next().map(LaneObject::Note)
     })
+}
+
+fn replay_input_outline(judgement: Option<(Judge, TimingSide)>) -> Color {
+    match judgement {
+        Some((Judge::PGreat, _)) => Color::rgb(0.0, 1.0, 0.0),
+        Some((_, TimingSide::Fast)) => Color::rgb(0.0, 0.35, 1.0),
+        Some((_, TimingSide::Slow)) => Color::rgb(1.0, 0.0, 0.0),
+        None => Color::rgb(1.0, 1.0, 1.0),
+    }
 }
 
 fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usize {

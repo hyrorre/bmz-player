@@ -688,6 +688,14 @@ define_settings! {
         },
         format: |profile| format_bool_on_off(profile.play.show_hidden_notes),
     }
+    ShowReplayInputs(bool) {
+        value: [field play.show_replay_inputs],
+        adjust: |profile, _delta| {
+            profile.play.show_replay_inputs = !profile.play.show_replay_inputs;
+            true
+        },
+        format: |profile| format_bool_on_off(profile.play.show_replay_inputs),
+    }
     GuideSe(bool) {
         value: [field play.guide_se],
         adjust: |profile, _delta| {

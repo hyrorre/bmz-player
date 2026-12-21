@@ -4,6 +4,7 @@ use super::*;
 use bmz_core::ids::NoteId;
 use bmz_gameplay::judge::model::HlnBodyVisualState;
 use bmz_gameplay::judge::model::{JudgeWindows, LaneJudgeState};
+use bmz_gameplay::replay::ReplayPress;
 use bmz_gameplay::session::HcnLaneTimer;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -32,6 +33,7 @@ pub(super) struct PlayfieldView<'a> {
     pub target_green_number: u32,
     /// Practice の区間切り出し前から不可視だったノーツ。`None` ならすべてを表示対象にする。
     pub practice_source_hidden_notes: Option<&'a HashSet<NoteId>>,
+    pub replay_presses: &'a [ReplayPress],
 }
 
 impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
@@ -56,6 +58,11 @@ impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
             constant_fade_ms: session.constant_fade_ms,
             target_green_number: session.target_green_number,
             practice_source_hidden_notes: session.practice_source_hidden_notes.as_deref(),
+            replay_presses: session
+                .replay_player
+                .as_ref()
+                .and_then(|player| player.display_presses.as_deref())
+                .unwrap_or_default(),
         }
     }
 }
@@ -82,6 +89,7 @@ pub(crate) struct PlayfieldProjection {
     constant_fade_ms: i32,
     target_green_number: u32,
     practice_source_hidden_notes: Option<Arc<HashSet<NoteId>>>,
+    replay_presses: Option<Arc<[ReplayPress]>>,
     visual_offset_us: i64,
     published_time: TimeUs,
     duration_lane_cover: f32,
@@ -119,6 +127,7 @@ impl PlayfieldProjection {
                 constant_fade_ms: session.constant_fade_ms,
                 target_green_number: session.target_green_number,
                 practice_source_hidden_notes: session.practice_source_hidden_notes.clone(),
+                replay_presses: None,
                 visual_offset_us: session.offsets.visual_offset_us,
                 published_time: session.audio_clock.now(),
                 duration_lane_cover: 0.0,
@@ -172,6 +181,8 @@ impl PlayfieldProjection {
         self.constant_fade_ms = session.constant_fade_ms;
         self.target_green_number = session.target_green_number;
         self.practice_source_hidden_notes.clone_from(&session.practice_source_hidden_notes);
+        self.replay_presses =
+            session.replay_player.as_ref().and_then(|player| player.display_presses.clone());
         self.visual_offset_us = session.offsets.visual_offset_us;
         self.published_time = time;
         self.duration_lane_cover = if session.lane_cover_visible {
@@ -257,6 +268,7 @@ impl PlayfieldProjection {
             constant_fade_ms: self.constant_fade_ms,
             target_green_number: self.target_green_number,
             practice_source_hidden_notes: self.practice_source_hidden_notes.as_deref(),
+            replay_presses: self.replay_presses.as_deref().unwrap_or_default(),
         };
         for notes in snapshot.visible_notes.iter_mut() {
             notes.clear();
@@ -337,6 +349,7 @@ impl PlayfieldProjection {
                 hide_auto_scratch_notes: false,
                 // Practice は対戦相手を持たない。相手の譜面は自分の ID 集合と対応しない。
                 practice_source_hidden_notes: None,
+                replay_presses: &[],
                 chart: &opponent.chart,
                 timing_map: &opponent.timing_map,
                 judge: PlayfieldJudgeView {

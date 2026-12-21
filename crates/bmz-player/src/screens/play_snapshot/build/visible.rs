@@ -1,5 +1,6 @@
 use super::super::projection::PlayfieldView;
 use super::*;
+use bmz_gameplay::replay::ReplayPress;
 
 pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     snapshot: &mut RenderSnapshot,
@@ -45,6 +46,9 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         cache,
     );
     if !session.player_two {
+        if !session.replay_presses.is_empty() {
+            populate_replay_presses(snapshot, session, &scroll, cursor_tick, tick_upper_bound);
+        }
         populate_visible_guide_lines(
             snapshot,
             session,
@@ -226,6 +230,87 @@ fn populate_visible_notes(
                     }
                 }
             }
+        }
+    }
+}
+
+fn populate_replay_presses(
+    snapshot: &mut RenderSnapshot,
+    session: &PlayfieldView<'_>,
+    scroll: &ScrollContext<'_>,
+    cursor_tick: f64,
+    tick_upper_bound: Option<f64>,
+) {
+    // The trace is sorted by press time, independent of the replay delivery
+    // order. Append it after the notes so even an exact hit has a visible rim.
+    visit_replay_presses(
+        session.replay_presses,
+        scroll,
+        cursor_tick,
+        tick_upper_bound,
+        |press, tick| {
+            if !scratch_notes_hidden(snapshot, session, press.lane)
+                && let Some(y) = scroll.visible_y_at_tick(tick, press.time, cursor_tick)
+                && let Some(alpha) = constant_object_alpha(session, scroll.render_time, press.time)
+            {
+                snapshot.visible_notes[press.lane.index()].push(VisibleNote {
+                    lane: press.lane,
+                    time: press.time,
+                    y,
+                    alpha,
+                    kind: NoteVisualKind::ReplayInput(press.judgement),
+                    processed_judge: None,
+                    pms_miss_fall: None,
+                });
+            }
+        },
+    );
+}
+
+fn visit_replay_presses(
+    presses: &[ReplayPress],
+    scroll: &ScrollContext<'_>,
+    cursor_tick: f64,
+    upper: Option<f64>,
+    mut visit: impl FnMut(&ReplayPress, f64),
+) {
+    // Expire by real time. Each negative BPM starts a new run of decreasing
+    // judgement times; a later run can be visible even when the first isn't.
+    let reflections = scroll.timing_map.bpm_reflections();
+    let mut rest = &presses[presses.partition_point(|p| p.time < scroll.render_time)..];
+    while let Some(first) = rest.first() {
+        let next = reflections.partition_point(|point| point.time <= first.time);
+        let end = reflections
+            .get(next)
+            .map_or(rest.len(), |point| rest.partition_point(|p| p.time < point.time));
+        let (mut run, after) = rest.split_at(end);
+        rest = after;
+        let anchor = reflections[..next].last();
+        let tick_at = |press: &ReplayPress| {
+            let time = anchor.map_or(press.time, |point| {
+                bmz_chart::timing::reflect_time(press.time, point.time)
+            });
+            scroll.timing_map.time_to_tick_f64(time)
+        };
+        // Only a strictly forward scroll integral yields an upper bound. With
+        // reverse SCROLL or SPEED retain the exact visibility test for every press.
+        if let Some(upper) = upper
+            && anchor.is_some()
+        {
+            run = &run[run.partition_point(|p| tick_at(p) > upper)..];
+        }
+        for press in run {
+            let tick = tick_at(press);
+            if upper.is_some_and(|upper| {
+                if anchor.is_some() {
+                    scroll.scroll_delta(cursor_tick, tick) < 0.0
+                } else {
+                    tick > upper
+                }
+            }) {
+                break;
+            }
+            visit(press, tick);
         }
     }
 }
@@ -529,6 +614,71 @@ fn long_body_state(
         if timer.inclease { LongBodyState::HcnActive } else { LongBodyState::HcnDamage }
     } else {
         LongBodyState::Inactive
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn replay_press_candidates_match_a_full_scan_before_and_after_bpm_reflections() {
+    use bmz_chart::model::TimingEvent;
+
+    // Twenty minutes at 100 presses/s. After a reflection even an input at the
+    // very end can share a visible position with one near the beginning.
+    let presses: Vec<_> = (0..=120_000)
+        .map(|i| ReplayPress { lane: Lane::Key1, time: TimeUs(i * 10_000), judgement: None })
+        .collect();
+    let reflections = [600, 900].map(|second| TimingEvent {
+        tick: ChartTick(second * 1_920),
+        sub_tick: 0,
+        time: TimeUs(second as i64 * 1_000_000),
+        kind: TimingEventKind::BpmReflection,
+    });
+    let forward = ScrollIntegralCache::from_segments([]);
+    let reverse = ScrollIntegralCache::from_segments([(1_152_000.0, -1.0)]);
+    for (count, render_time, integral) in [
+        (0, 0, &forward),
+        (1, 0, &forward),
+        (2, 450_000_000, &forward),
+        (2, 599_990_000, &forward),
+        (2, 600_000_000, &forward),
+        (2, 700_000_000, &forward),
+        (2, 900_000_000, &forward),
+        (2, 910_000_000, &reverse),
+    ] {
+        let map = TimingMap::from_chart_timing_events(120.0, &reflections[..count]);
+        let render_time = TimeUs(render_time);
+        let scroll = ScrollContext {
+            timing_map: &map,
+            render_time,
+            hispeed: 4.0,
+            visible_lane_fraction: 1.0,
+            lookahead_ticks: f64::from(TICKS_PER_MEASURE),
+            scroll_integral: integral,
+            reflection_tick: map.bpm_reflection_at(render_time).map(|point| point.tick.0 as f64),
+            speed: 1.0,
+        };
+        let cursor = scroll.cursor_tick(render_time);
+        let expected: Vec<_> = presses
+            .iter()
+            .filter(|p| p.time >= render_time)
+            .filter_map(|p| {
+                let tick = map.time_to_tick_f64(map.reflected_judge_time(p.time));
+                Some((p.time, scroll.visible_y_at_tick(tick, p.time, cursor)?))
+            })
+            .collect();
+        let mut actual = Vec::new();
+        let mut candidates = 0;
+        let upper = scroll.simple_tick_upper_bound(cursor);
+        visit_replay_presses(&presses, &scroll, cursor, upper, |p, tick| {
+            candidates += 1;
+            if let Some(y) = scroll.visible_y_at_tick(tick, p.time, cursor) {
+                actual.push((p.time, y));
+            }
+        });
+        assert_eq!(actual, expected, "{count} reflections, {render_time:?}");
+        if render_time == TimeUs(0) {
+            assert_eq!(candidates, if count == 0 { 51 } else { 102 });
+        }
     }
 }
 

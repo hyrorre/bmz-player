@@ -300,6 +300,8 @@ pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub show_hidden_notes: bool,
     #[serde(default)]
+    pub show_replay_inputs: bool,
+    #[serde(default)]
     pub hide_auto_scratch_notes: bool,
     #[serde(default)]
     pub playback_seek_controls: bool,
@@ -1549,6 +1551,7 @@ impl PlayDefaultsConfig {
             play_exit_hold_ms,
             show_ln_tail_cap,
             show_hidden_notes,
+            show_replay_inputs,
             hide_auto_scratch_notes,
             playback_seek_controls,
             pre_start_e3_quick_retry,
@@ -1588,6 +1591,7 @@ impl PlayDefaultsConfig {
             && *play_exit_hold_ms == other.play_exit_hold_ms
             && *show_ln_tail_cap == other.show_ln_tail_cap
             && *show_hidden_notes == other.show_hidden_notes
+            && *show_replay_inputs == other.show_replay_inputs
             && *hide_auto_scratch_notes == other.hide_auto_scratch_notes
             && *playback_seek_controls == other.playback_seek_controls
             && *pre_start_e3_quick_retry == other.pre_start_e3_quick_retry

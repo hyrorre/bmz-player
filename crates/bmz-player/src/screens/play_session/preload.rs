@@ -1991,15 +1991,41 @@ fn install_chart_normalization(session: &mut GameSession, audio: &mut AudioEngin
     audio.set_chart_limiter_enabled(session.audio_mix.normalize_chart_volume);
 }
 
+impl PreloadedPlaySession {
+    fn apply_loaded_chart(&self, options: &mut PlaySessionOptions) {
+        options.score_save_disabled |= self.score_save_disabled;
+        options.double_option = self.applied_arrange.double_option;
+        options.assist_runtime = self.assist_runtime;
+        options.opponent_chart.clone_from(&self.opponent_chart);
+    }
+
+    pub(crate) fn prepare_replay_presses(
+        &self,
+        profile: &ProfileConfig,
+        options: &mut PlaySessionOptions,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
+        let mut preview = options.clone();
+        self.apply_loaded_chart(&mut preview);
+        let presses = super::build::replay_press_preview(
+            Arc::clone(&self.chart),
+            profile,
+            preview,
+            cancelled,
+        )
+        .ok_or_else(|| anyhow::anyhow!("replay input preview cancelled"))?;
+        options.replay_player.as_mut().unwrap().display_presses = Some(presses);
+        Ok(())
+    }
+}
+
 pub fn build_prepared_play_session_from_preloaded(
     mut preloaded: PreloadedPlaySession,
     profile: &ProfileConfig,
     mut options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
 ) -> PreparedPlaySession {
-    options.score_save_disabled |= preloaded.score_save_disabled;
-    options.double_option = preloaded.applied_arrange.double_option;
-    options.assist_runtime = preloaded.assist_runtime;
+    preloaded.apply_loaded_chart(&mut options);
     let target_option = options.target;
     let resolved_target = options.resolved_target.clone();
     let practice_mode = options.session_mode.is_practice();
@@ -2009,9 +2035,8 @@ pub fn build_prepared_play_session_from_preloaded(
     let mut applied_arrange = preloaded.applied_arrange;
     applied_arrange.freq_semitones = options.freq_semitones;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
-    options.opponent_chart = preloaded.opponent_chart;
     let replay = options.replay_player.is_some();
-    let seek_options = (!options.session_mode.is_practice()
+    let mut seek_options = (!options.session_mode.is_practice()
         && ((options.viewer_replay_seek && replay)
             || (profile.play.playback_seek_controls
                 && (replay
@@ -2021,6 +2046,11 @@ pub fn build_prepared_play_session_from_preloaded(
     .then(|| Box::new(options.clone()));
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);
+    if let Some(replay) = seek_options.as_mut().and_then(|options| options.replay_player.as_mut())
+        && let Some(player) = &session.replay_player
+    {
+        replay.display_presses.clone_from(&player.display_presses);
+    }
     let mut session = session;
     install_chart_normalization(
         &mut session,

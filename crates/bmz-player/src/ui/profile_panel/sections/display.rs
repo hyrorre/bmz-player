@@ -191,5 +191,13 @@ pub(in crate::ui::profile_panel) fn build_profile_display_section(
                 ui.checkbox(&mut profile.play.show_hidden_notes, &label);
                 setting_help(ui, text, &label, "settings-entry-description-show-hidden-notes");
             });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-display-show-replay-inputs");
+                ui.add_enabled(
+                    section.unrestricted,
+                    egui::Checkbox::new(&mut profile.play.show_replay_inputs, &label),
+                );
+                setting_help(ui, text, &label, "settings-entry-description-show-replay-inputs");
+            });
         });
 }

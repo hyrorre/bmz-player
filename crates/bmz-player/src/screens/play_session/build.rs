@@ -278,14 +278,48 @@ pub fn build_game_session_with_input_backend(
     build_game_session_reusing_chart_index(chart, profile, options, input_backend, None)
 }
 
-pub(crate) fn build_game_session_reusing_chart_index(
+impl PlaySessionOptions {
+    pub(crate) fn needs_replay_presses(&self, profile: &ProfileConfig) -> bool {
+        profile.play.show_replay_inputs
+            && self
+                .replay_player
+                .as_ref()
+                .is_some_and(|player| !player.events.is_empty() && player.display_presses.is_none())
+    }
+}
+
+/// Score the same arranged chart without sharing the input backend, audio
+/// clock, replay cursor or pending effects with playback.
+pub(crate) fn replay_press_preview(
     chart: Arc<PlayableChart>,
     profile: &ProfileConfig,
     options: PlaySessionOptions,
+    cancelled: impl Fn() -> bool,
+) -> Option<Arc<[bmz_gameplay::replay::ReplayPress]>> {
+    let mut preview = build_rule_session(
+        chart,
+        profile,
+        options,
+        Box::new(NullInputBackend),
+        None,
+        profile.play.rule_mode,
+    );
+    bmz_gameplay::session::collect_replay_presses(&mut preview, cancelled)
+}
+
+pub(crate) fn build_game_session_reusing_chart_index(
+    chart: Arc<PlayableChart>,
+    profile: &ProfileConfig,
+    mut options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
     let primary = profile.play.rule_mode;
+    if options.needs_replay_presses(profile) {
+        // Offline export and direct starts do not go through the preload worker.
+        let presses = replay_press_preview(Arc::clone(&chart), profile, options.clone(), || false);
+        options.replay_player.as_mut().unwrap().display_presses = presses;
+    }
     // LR2 plays the chart rebuilt by OpenLR2's loader on its own polling
     // clock; the other rules would judge that chart, not the one they load.
     let compare = primary != RuleMode::Lr2
@@ -376,6 +410,9 @@ fn build_rule_session(
     let mut replay_player = options.replay_player;
     if let Some(player) = &mut replay_player {
         player.apply_chart_start_margin(chart.metadata.start_note_margin);
+        if !profile.play.show_replay_inputs {
+            player.display_presses = None;
+        }
     }
     let profile_judge_algorithm = judge_algorithm_from_config(profile.judge.judge_algorithm);
     let judge_algorithm = replay_player

@@ -32,12 +32,15 @@ impl PendingPlayPreload {
     pub(super) fn spawn(
         generation: u64,
         chart_id: i64,
-        session_options: PlaySessionOptions,
+        mut session_options: PlaySessionOptions,
+        profile: &ProfileConfig,
         source: PlayPreloadSource,
         audio_preparation: Arc<std::sync::Mutex<()>>,
         previous_pcm: Option<StretchPcmRelease>,
     ) -> Self {
         let input = SharedInputBackend::default();
+        let replay_profile =
+            session_options.needs_replay_presses(profile).then(|| Box::new(profile.clone()));
         let gamepad_slots = session_options.gamepad_slots;
         let audio_progress = Arc::new(AtomicU32::new(0));
         let prepared_chart = Arc::new(OnceLock::new());
@@ -69,6 +72,15 @@ impl PendingPlayPreload {
                         &worker_progress,
                         cancelled,
                     )?;
+                    // Do not block the window thread or hold the audio preparation
+                    // lock during replay scoring. Cancellation discards the whole trace.
+                    if let Some(profile) = replay_profile {
+                        preloaded.prepare_replay_presses(
+                            &profile,
+                            &mut session_options,
+                            cancelled,
+                        )?;
+                    }
                     if !session_options.session_mode.is_practice()
                         && session_options.freq_audio_mode == bmz_core::freq::FreqAudioMode::Speed
                         && session_options.playback_rate_percent != 100
@@ -219,6 +231,7 @@ impl WinitApp {
             generation,
             chart_id,
             options,
+            profile,
             source,
             self.play.play_audio_preparation.clone(),
             previous_pcm,

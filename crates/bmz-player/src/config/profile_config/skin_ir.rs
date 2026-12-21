@@ -863,6 +863,7 @@ impl ProfileConfig {
                 playback_seek_controls: false,
                 pre_start_e3_quick_retry: false,
                 show_hidden_notes: false,
+                show_replay_inputs: false,
                 hide_auto_scratch_notes: false,
             },
             judge: JudgeConfig {
