@@ -151,6 +151,56 @@ fn hidden_note_draws_over_coincident_mine_in_both_playfields() {
 }
 
 #[test]
+fn replay_input_outlines_match_note_geometry_and_keep_their_judgement_colors() {
+    let cases = [
+        (Some((Judge::PGreat, TimingSide::Fast)), Color::rgba(0.0, 1.0, 0.0, 0.5)),
+        (Some((Judge::PGreat, TimingSide::Slow)), Color::rgba(0.0, 1.0, 0.0, 0.5)),
+        (Some((Judge::Great, TimingSide::Fast)), Color::rgba(0.0, 0.35, 1.0, 0.5)),
+        (Some((Judge::Bad, TimingSide::Slow)), Color::rgba(1.0, 0.0, 0.0, 0.5)),
+        (None, Color::rgba(1.0, 1.0, 1.0, 0.5)),
+    ];
+    for (judgement, expected_color) in cases {
+        let mut snapshot = coincident_hidden_note_and_mine();
+        let notes = &mut snapshot.visible_notes[Lane::Key1.index()];
+        notes
+            .push(VisibleNote { kind: NoteVisualKind::ReplayInput(judgement), ..notes[0].clone() });
+        snapshot.mark_processed_note = true;
+        snapshot.skin_offsets.set(10, SkinOffsetValue { x: 5, y: 8, ..Default::default() });
+        snapshot.skin_offsets.set(30, SkinOffsetValue { x: 6, w: 4, ..Default::default() });
+        let scene = AppSceneSnapshot::Play(snapshot);
+        for plan in [
+            DrawPlan::from_scene(&scene),
+            DrawPlan::from_scene_with_skin(
+                &scene,
+                &document_skin(),
+                &mut crate::skin::DynamicTimerRuntime::default(),
+            ),
+        ] {
+            let (mine, rect) = mines(&plan).next().unwrap();
+            let edges = plan
+                .commands
+                .iter()
+                .enumerate()
+                .filter_map(|(index, command)| match command {
+                    DrawCommand::Rect { color, rect } if *color == expected_color => {
+                        assert!(index > mine);
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 4, "{judgement:?}");
+            for (edge, expected) in edges.into_iter().zip(note_outline_borders(rect)) {
+                assert!(approx_eq(edge.x, expected.x) && approx_eq(edge.y, expected.y));
+                assert!(approx_eq(edge.width, expected.width));
+                assert!(approx_eq(edge.height, expected.height));
+            }
+            assert_eq!(borders(&plan).len(), 4);
+        }
+    }
+}
+
+#[test]
 fn hidden_note_fade_covers_each_border_pixel_once() {
     let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(coincident_hidden_note_and_mine()));
     let (_, rect) = mines(&plan).next().unwrap();
@@ -199,6 +249,22 @@ fn note_outlines_gpu_follow_global_offset_and_blend_once() {
         },
     );
     snapshot.skin_offsets.set(10, SkinOffsetValue { x: 10, ..Default::default() });
+    for (y, judgement) in [
+        (0.1, Some((Judge::PGreat, TimingSide::Fast))),
+        (0.4, Some((Judge::Great, TimingSide::Fast))),
+        (0.6, Some((Judge::Good, TimingSide::Slow))),
+        (0.9, None),
+    ] {
+        snapshot.visible_notes[Lane::Key1.index()].push(VisibleNote {
+            lane: Lane::Key1,
+            time: TimeUs(2_000_000),
+            y,
+            alpha: 1.0,
+            kind: NoteVisualKind::ReplayInput(judgement),
+            processed_judge: None,
+            pms_miss_fall: None,
+        });
+    }
     renderer.render_scene(AppSceneSnapshot::Play(snapshot)).unwrap();
     let pixels = renderer.read_offscreen_rgba().unwrap();
     let pixel = |x: usize, y: usize| &pixels[(1000 * y + x) * 4..(1000 * y + x + 1) * 4];
@@ -214,4 +280,13 @@ fn note_outlines_gpu_follow_global_offset_and_blend_once() {
     assert_eq!(pixel(225, 490), &[0, 0, 255, 255], "mine inside outline");
     assert_eq!(pixel(201, 640), &[0, 255, 255, 255], "translated processed note");
     assert_eq!(pixel(101, 640), &[0, 0, 0, 255], "former position");
+    for (y, color) in [
+        (730, [0, 255, 0, 255]),
+        (550, [0, 89, 255, 255]),
+        (430, [255, 0, 0, 255]),
+        (250, [255, 255, 255, 255]),
+    ] {
+        assert_eq!(pixel(201, y), &color, "replay border at {y}");
+        assert_eq!(pixel(225, y), &[0, 0, 0, 255], "hollow interior at {y}");
+    }
 }

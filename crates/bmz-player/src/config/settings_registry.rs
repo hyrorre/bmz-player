@@ -153,6 +153,7 @@ impl SettingsEntryId {
         Self::HispeedTransitionMs,
         Self::InvertE2KeyGreenNumber,
         Self::ShowHiddenNotes,
+        Self::ShowReplayInputs,
     ];
 
     pub const fn visible_for_hispeed_config(self, preset: HispeedConfigPreset) -> bool {
@@ -318,6 +319,7 @@ impl SettingsEntryId {
             Self::NoteRetention => "NOTE RETENTION",
             Self::ShowLnTailCap => "LN TAIL CAP",
             Self::ShowHiddenNotes => "SHOW HIDDEN NOTES",
+            Self::ShowReplayInputs => "SHOW REPLAY INPUTS",
             Self::GuideSe => "GUIDE SE",
             Self::ChartReplicationMode => "CHART REPLICATION",
             Self::Hispeed => "CLASSIC HS",
@@ -464,6 +466,7 @@ impl SettingsEntryId {
             Self::NoteRetention => "settings-entry-description-note-retention",
             Self::ShowLnTailCap => "settings-entry-description-show-ln-tail-cap",
             Self::ShowHiddenNotes => "settings-entry-description-show-hidden-notes",
+            Self::ShowReplayInputs => "settings-entry-description-show-replay-inputs",
             Self::GuideSe => "settings-entry-description-guide-se",
             Self::ChartReplicationMode => "settings-entry-description-chart-replication-mode",
             Self::Hispeed => "settings-entry-description-hispeed",
@@ -882,19 +885,28 @@ mod tests {
     }
 
     #[test]
-    fn display_entries_end_with_hs_animation_e2_key_green_inversion_and_hidden_notes() {
+    fn display_entries_finish_with_scroll_controls_and_note_overlays() {
         let display = SettingsEntryId::DISPLAY_ENTRIES;
         assert_eq!(
-            &display[display.len() - 4..],
+            &display[display.len() - 5..],
             &[
                 SettingsEntryId::ConstantFadeMs,
                 SettingsEntryId::HispeedTransitionMs,
                 SettingsEntryId::InvertE2KeyGreenNumber,
                 SettingsEntryId::ShowHiddenNotes,
+                SettingsEntryId::ShowReplayInputs,
             ]
         );
 
         let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::ShowReplayInputs), "OFF");
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ShowReplayInputs, 1));
+        assert!(profile.play.show_replay_inputs);
+        assert!(!profile.play.show_hidden_notes);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::ShowReplayInputs), "ON");
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ShowReplayInputs, -1));
+        assert!(!profile.play.show_replay_inputs);
+
         let step = settings_adjust_step(SettingsEntryId::HispeedTransitionMs);
         assert_eq!(step, 10);
         assert_eq!(format_settings_value(&profile, SettingsEntryId::HispeedTransitionMs), "150 ms");

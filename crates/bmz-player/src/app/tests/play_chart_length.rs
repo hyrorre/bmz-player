@@ -355,6 +355,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         41,
         first,
         options.clone(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
@@ -386,6 +387,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         42,
         first,
         options.clone(),
+        &boot.profile_config,
         PlayPreloadSource::Cached { chart: Box::new(cached), normalization_gain: 1.0 },
         Arc::default(),
         None,
@@ -410,6 +412,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         43,
         first,
         replay_options.clone(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
@@ -433,6 +436,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         44,
         next,
         Default::default(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,
@@ -583,6 +587,7 @@ fn cancelled_and_failed_chart_preloads_release_skin_decode() {
         2,
         -1,
         Default::default(),
+        &boot.profile_config,
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             viewer_library: None,

@@ -78,6 +78,105 @@ fn hidden_notes_follow_the_projection_clock() {
 }
 
 #[test]
+fn replay_presses_use_chart_time_and_follow_stop_offset_fade_and_the_projection_clock() {
+    use bmz_core::input::InputKind;
+    use bmz_core::replay::ReplayEvent;
+    use bmz_gameplay::replay::ReplayPlayer;
+
+    let mut chart = chart();
+    chart.timing_events.push(TimingEvent {
+        tick: ChartTick(960),
+        sub_tick: 0,
+        time: TimeUs(500_000),
+        kind: TimingEventKind::Stop { duration_us: 200_000 },
+    });
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_200_000);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.show_replay_inputs = true;
+    let hit = ReplayEvent {
+        time: TimeUs(1_200_000),
+        lane: Lane::Key1,
+        kind: InputKind::Press,
+        device_kind: Default::default(),
+        applied_after: None,
+        scratch_direction: None,
+    };
+    let options = PlaySessionOptions {
+        replay_player: Some(ReplayPlayer::new(vec![hit, ReplayEvent { lane: Lane::Key3, ..hit }])),
+        ..Default::default()
+    };
+    let mut session = build_game_session(Arc::new(chart), &profile, options);
+    session.hispeed = 1.0;
+    session.lift = 0.0;
+    session.offsets.visual_offset_us = 20_000;
+    session.constant_enabled = true;
+    session.constant_fade_ms = 500;
+    session.target_green_number = 300;
+    let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+    let [projection, ..] = PlayfieldProjection::pool(&session, &cache);
+    let mut snapshot = base(&session, TimeUs(0), &cache);
+    let mut clock = ProjectionClock::default();
+    let mut stopped_y = None;
+    for time in [0, 520_000, 620_000, 900_000, 1_180_000, 1_180_001] {
+        projection.project(&mut snapshot, TimeUs(time), &mut clock);
+        let expected = build_render_snapshot(&session, TimeUs(time), &[], None);
+        assert_eq!(snapshot.visible_notes, expected.visible_notes);
+        let notes = &snapshot.visible_notes[Lane::Key1.index()];
+        let empty = &snapshot.visible_notes[Lane::Key3.index()];
+        if time == 0 || time > 1_180_000 {
+            assert!(notes.is_empty() && empty.is_empty());
+            continue;
+        }
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].kind, NoteVisualKind::Tap);
+        assert!(matches!(notes[1].kind, NoteVisualKind::ReplayInput(Some((Judge::PGreat, _)))));
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].kind, NoteVisualKind::ReplayInput(None));
+        for marker in [&notes[1], &empty[0]] {
+            assert_eq!(marker.time, hit.time);
+            assert_eq!((marker.y, marker.alpha), (notes[0].y, notes[0].alpha));
+        }
+        if time < 700_000 {
+            assert!(notes[1].alpha > 0.0 && notes[1].alpha < 1.0);
+            assert_eq!(*stopped_y.get_or_insert(notes[1].y), notes[1].y);
+        }
+        if time == 1_180_000 {
+            assert_eq!(notes[1].y, 0.0);
+        }
+    }
+}
+
+#[test]
+fn replay_presses_follow_reflected_judgement_positions_but_expire_by_input_time() {
+    let mut chart = chart();
+    chart.lane_notes[Lane::Key1.index()][0].tick = ChartTick(1728);
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(900_000);
+    chart.timing_events.push(TimingEvent {
+        tick: ChartTick(1920),
+        sub_tick: 0,
+        time: TimeUs(1_000_000),
+        kind: TimingEventKind::BpmReflection,
+    });
+    let mut session = session(chart);
+    session.replay_player = Some(bmz_gameplay::replay::ReplayPlayer {
+        display_presses: Some(Arc::from([ReplayPress {
+            lane: Lane::Key1,
+            time: TimeUs(1_100_000),
+            judgement: Some((Judge::PGreat, TimingSide::Slow)),
+        }])),
+        ..Default::default()
+    });
+    let before = build_render_snapshot(&session, TimeUs(800_000), &[], None);
+    let notes = &before.visible_notes[Lane::Key1.index()];
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1].y, notes[0].y);
+    let at = build_render_snapshot(&session, TimeUs(1_100_000), &[], None);
+    assert_eq!(at.visible_notes[Lane::Key1.index()][1].y, 0.0);
+    let after = build_render_snapshot(&session, TimeUs(1_101_000), &[], None);
+    assert_eq!(after.visible_notes[Lane::Key1.index()].len(), 1);
+}
+
+#[test]
 fn cached_projection_recomputes_all_skin_timers_across_ready_beats_and_event_boundaries() {
     let mut session = session(mixed_chart());
     session.audio_clock.pause_at(TimeUs(-1_000_000));

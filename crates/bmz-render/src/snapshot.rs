@@ -784,6 +784,8 @@ pub enum NoteVisualKind {
     LnStart,
     LnEnd,
     Invisible,
+    /// The recorded press is independent of the chart note under its outline.
+    ReplayInput(Option<(Judge, TimingSide)>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,4 +1,6 @@
 use bmz_core::input::InputEvent;
+use bmz_core::judge::{Judge, TimingSide};
+use bmz_core::lane::Lane;
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 
@@ -91,6 +93,14 @@ impl TimedInput {
 /// Full replay scores on a fixed 1ms chart-time cadence.
 pub const REPLAY_SCORING_STEP_US: i64 = 1_000;
 
+/// A press processed by the replay judge, in chart time and on its projected lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayPress {
+    pub lane: Lane,
+    pub time: TimeUs,
+    pub judgement: Option<(Judge, TimingSide)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ReplayPlayer {
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
@@ -110,6 +120,8 @@ pub struct ReplayPlayer {
     /// Runtime-only chart-time cursor of the next tick to process; never
     /// serialized into the replay file.
     pub next_scoring_time: Option<TimeUs>,
+    /// Optional display data for this playback, shared across viewer seeks.
+    pub display_presses: Option<std::sync::Arc<[ReplayPress]>>,
 }
 
 impl ReplayPlayer {

@@ -45,6 +45,9 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         cache,
     );
     if !session.player_two {
+        if !session.replay_presses.is_empty() {
+            populate_replay_presses(snapshot, session, &scroll, cursor_tick, tick_upper_bound);
+        }
         populate_visible_guide_lines(
             snapshot,
             session,
@@ -226,6 +229,42 @@ fn populate_visible_notes(
                     }
                 }
             }
+        }
+    }
+}
+
+fn populate_replay_presses(
+    snapshot: &mut RenderSnapshot,
+    session: &PlayfieldView<'_>,
+    scroll: &ScrollContext<'_>,
+    cursor_tick: f64,
+    tick_upper_bound: Option<f64>,
+) {
+    // The trace is sorted by press time, independent of the replay delivery
+    // order. Append it after the notes so even an exact hit has a visible rim.
+    let start = session.replay_presses.partition_point(|p| p.time < scroll.render_time);
+    // After a negative BPM the judge reads earlier chart positions. The trace
+    // still expires by real press time, but its target ticks can run backwards.
+    let upper = tick_upper_bound.filter(|_| scroll.timing_map.bpm_reflections().is_empty());
+    for press in &session.replay_presses[start..] {
+        let judge_time = scroll.timing_map.reflected_judge_time(press.time);
+        let tick = scroll.timing_map.time_to_tick_f64(judge_time);
+        if upper.is_some_and(|upper| tick > upper) {
+            break;
+        }
+        if !scratch_notes_hidden(snapshot, session, press.lane)
+            && let Some(y) = scroll.visible_y_at_tick(tick, press.time, cursor_tick)
+            && let Some(alpha) = constant_object_alpha(session, scroll.render_time, press.time)
+        {
+            snapshot.visible_notes[press.lane.index()].push(VisibleNote {
+                lane: press.lane,
+                time: press.time,
+                y,
+                alpha,
+                kind: NoteVisualKind::ReplayInput(press.judgement),
+                processed_judge: None,
+                pms_miss_fall: None,
+            });
         }
     }
 }

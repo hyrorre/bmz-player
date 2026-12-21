@@ -330,7 +330,8 @@ fn assert_battle_target_session_mode(mode: SessionMode, index: u8) {
 
 #[test]
 fn seven_to_nine_7k_rule_uses_7k_judgement_and_projects_7k_replay() {
-    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.show_replay_inputs = true;
     let mut converted = chart();
     converted.metadata.key_mode = KeyMode::K9;
     converted.lane_notes[Lane::Key9.index()].push(note(1, Lane::Key9, 1_000_000));
@@ -359,6 +360,10 @@ fn seven_to_nine_7k_rule_uses_7k_judgement_and_projects_7k_replay() {
     assert_eq!(session.play_config_key_mode, KeyMode::K9);
     assert_eq!(session.primary_key_mode, KeyMode::K7);
     assert!(session.replay_lane_projection.is_some());
+    let presses = session.replay_player.as_ref().unwrap().display_presses.as_deref().unwrap();
+    assert_eq!(presses.len(), 1);
+    assert_eq!(presses[0].lane, Lane::Key9);
+    assert!(matches!(presses[0].judgement, Some((bmz_core::judge::Judge::PGreat, _))));
     let judgements = bmz_gameplay::session::process_replay_inputs(&mut session, TimeUs(1_022_000));
     assert_eq!(judgements.len(), 1);
     assert_eq!(judgements[0].lane, Lane::Key9);

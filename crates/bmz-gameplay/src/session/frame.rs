@@ -173,7 +173,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
                 cutoff,
                 ScoringTarget::Primary {
                     audio: Some(audio),
-                    judgements: Some(&mut judgements),
+                    output: ScoringOutput::Playback(&mut judgements),
                     idle: None,
                 },
             );
@@ -284,11 +284,17 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     }
 }
 
+enum ScoringOutput<'a> {
+    Playback(&'a mut Vec<JudgementEvent>),
+    ReplayPresses(&'a mut Vec<crate::replay::ReplayPress>),
+    Silent,
+}
+
 enum ScoringTarget<'a> {
     Primary {
         audio: Option<&'a mut dyn AudioScheduler>,
-        judgements: Option<&'a mut Vec<JudgementEvent>>,
-        /// Seek only: skips replay ticks on which scoring cannot change anything.
+        output: ScoringOutput<'a>,
+        /// Skip replay ticks on which silent scoring cannot change anything.
         idle: Option<&'a super::idle_ticks::IdleTicks>,
     },
     Opponent,
@@ -333,7 +339,7 @@ fn advance_scoring(
             matches!(target, ScoringTarget::Opponent),
         );
         match &mut target {
-            ScoringTarget::Primary { audio, judgements, idle } => {
+            ScoringTarget::Primary { audio, output, idle } => {
                 let full_replay = player.is_some();
                 // LR2 polls its milliseconds inside one scoring call.
                 let legacy = super::input::uses_legacy_poll(session);
@@ -349,13 +355,7 @@ fn advance_scoring(
                         if session.play_end_reached() || session.apply_play_end_request(false) {
                             return;
                         }
-                        score_primary_at(
-                            session,
-                            time,
-                            true,
-                            step.input_limit,
-                            judgements.as_deref_mut(),
-                        );
+                        score_primary_at(session, time, true, step.input_limit, output);
                         session
                             .replay_player
                             .as_mut()
@@ -387,13 +387,7 @@ fn advance_scoring(
                     session.conditional.legacy_poll_through = legacy && step.branch.is_some();
                     session.conditional.legacy_poll_branch = step.branch.filter(|_| legacy);
                     session.conditional.legacy_end_held = legacy && step.end_held;
-                    score_primary_at(
-                        session,
-                        step.until,
-                        full_replay,
-                        step.input_limit,
-                        judgements.as_deref_mut(),
-                    );
+                    score_primary_at(session, step.until, full_replay, step.input_limit, output);
                     session.conditional.legacy_poll_through = false;
                     session.conditional.legacy_poll_branch = None;
                     session.conditional.legacy_end_held = false;
@@ -411,7 +405,7 @@ fn advance_scoring(
                 super::conditional::evaluate(session, at);
                 // An empty suffix can complete a combo without another judgement.
                 // Don't replay old effects when restoring a viewer seek prefix.
-                if judgements.is_some() {
+                if matches!(output, ScoringOutput::Playback(_)) {
                     update_full_combo_timer_at(session, &[], at);
                 }
             }
@@ -448,10 +442,10 @@ fn score_primary_at(
     now: TimeUs,
     full_replay: bool,
     input_limit: usize,
-    mut judgements: Option<&mut Vec<JudgementEvent>>,
+    output: &mut ScoringOutput<'_>,
 ) {
     let mut collect = |events| {
-        if let Some(judgements) = &mut judgements {
+        if let ScoringOutput::Playback(judgements) = output {
             judgements.extend(events);
         }
     };
@@ -465,7 +459,23 @@ fn score_primary_at(
     for comparison in &mut session.comparisons {
         score_comparison_at(comparison, cutoff);
     }
-    if judgements.is_none() {
+    if let ScoringOutput::ReplayPresses(presses) = output {
+        for event in &session.pending_skin_events {
+            if let SkinRuntimeEventKind::Input(input) = &event.kind
+                && input.source == InputSource::Replay
+                && input.kind == InputKind::Press
+                && !session.display_only_lane_mask[input.lane.index()]
+                && session.chart.metadata.key_mode.active_lanes().contains(&input.lane)
+            {
+                presses.push(crate::replay::ReplayPress {
+                    lane: input.lane,
+                    time: input.time,
+                    judgement: event.press_judgement,
+                });
+            }
+        }
+    }
+    if !matches!(output, ScoringOutput::Playback(_)) {
         clear_silent_effects(session);
     }
 }
@@ -677,6 +687,66 @@ pub(super) fn advance_viewer_seek_prefix(
     idle: Option<&super::idle_ticks::IdleTicks>,
 ) {
     let before = TimeUs(start_time.0.saturating_sub(1));
+    let (audio_now, cutoff) = advance_silent_primary(session, before, idle, ScoringOutput::Silent);
+    advance_battle_opponent(session, audio_now, cutoff);
+}
+
+/// Run only on a fresh, disposable session. Use the same silent scoring as seek so
+/// an upcoming press can be drawn before its judgement, including across branches.
+pub fn collect_replay_presses(
+    preview: &mut GameSession,
+    cancelled: impl Fn() -> bool,
+) -> Option<Arc<[crate::replay::ReplayPress]>> {
+    let player = preview.replay_player.as_ref()?;
+    // A recorded branch may hold back a press past its own timestamp. Stop
+    // when the cursor has delivered it, including any LR2 repoll.
+    let Some(last_press) = player.events.iter().rposition(|e| e.kind == InputKind::Press) else {
+        return Some(Arc::default());
+    };
+    let until = preview.recorded_replay_end().map_or(TimeUs(i64::MAX), |end| end.ended_at);
+    restore_ready_holds(preview);
+    preview.state = PlayState::Playing;
+    let idle = super::idle_ticks::IdleTicks::new(preview, true);
+    let mut presses = Vec::new();
+    let mut now = TimeUs(0);
+    let deadline = |preview: &GameSession| {
+        let end = super::conditional::next_evaluation(preview)
+            .map_or(preview.chart.end_time, |at| preview.chart.end_time.max(at));
+        TimeUs(end.0.saturating_add(SESSION_END_MARGIN_US)).min(until)
+    };
+    loop {
+        if cancelled() {
+            return None;
+        }
+        // Bound LR2's pending input queue, and never follow a stray imported
+        // timestamp beyond the chart. A branch can replace the end time.
+        now = TimeUs(now.0.saturating_add(100_000)).min(deadline(preview));
+        advance_silent_primary(
+            preview,
+            now,
+            idle.as_ref(),
+            ScoringOutput::ReplayPresses(&mut presses),
+        );
+        if preview.replay_player.as_ref().unwrap().next_index > last_press
+            || now >= deadline(preview)
+            || preview.state != PlayState::Playing
+            || result_is_settled(preview, now)
+        {
+            break;
+        }
+    }
+    // Late deliveries can have earlier chart timestamps. Keep simultaneous
+    // presses in the order in which they were processed.
+    presses.sort_by_key(|press| press.time);
+    Some(presses.into())
+}
+
+fn advance_silent_primary(
+    session: &mut GameSession,
+    before: TimeUs,
+    idle: Option<&super::idle_ticks::IdleTicks>,
+    output: ScoringOutput<'_>,
+) -> (TimeUs, Option<TimeUs>) {
     let cutoff =
         session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
     let audio_now = session.recorded_replay_end().map_or(before, |end| before.min(end.ended_at));
@@ -685,9 +755,9 @@ pub(super) fn advance_viewer_seek_prefix(
         audio_now,
         cutoff.map_or(before, |end| before.min(end)),
         cutoff,
-        ScoringTarget::Primary { audio: None, judgements: None, idle },
+        ScoringTarget::Primary { audio: None, output, idle },
     );
-    advance_battle_opponent(session, audio_now, cutoff);
+    (audio_now, cutoff)
 }
 
 fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {

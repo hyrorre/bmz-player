@@ -89,6 +89,22 @@ fn system_sound_roots_default_when_keys_are_missing_and_keep_explicit_empty() {
 }
 
 #[test]
+fn show_replay_inputs_defaults_off_and_roundtrips() {
+    let mut profile = ProfileConfig::new_default("default", "Player", 0);
+    assert!(!profile.play.show_replay_inputs);
+    let mut legacy = toml::Value::try_from(&profile).unwrap();
+    legacy.get_mut("play").unwrap().as_table_mut().unwrap().remove("show_replay_inputs");
+    let decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert!(!decoded.play.show_replay_inputs);
+
+    profile.play.show_replay_inputs = true;
+    assert!(!profile.persisted_eq(&decoded));
+    let decoded: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+    assert!(decoded.play.show_replay_inputs);
+    assert!(!decoded.play.show_hidden_notes);
+}
+
+#[test]
 fn show_hidden_notes_defaults_off_and_roundtrips() {
     let mut profile = ProfileConfig::new_default("default", "Player", 0);
     assert!(!profile.play.show_hidden_notes);

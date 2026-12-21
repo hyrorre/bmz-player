@@ -133,6 +133,9 @@ fn push_lane(
                     NoteVisualKind::Invisible => {
                         push_note_outline(commands, rect, HIDDEN_NOTE_OUTLINE)
                     }
+                    NoteVisualKind::ReplayInput(judgement) => {
+                        push_note_outline(commands, rect, replay_input_outline(judgement))
+                    }
                     NoteVisualKind::Tap => {
                         if snapshot.mark_processed_note
                             && note.processed_judge.is_some()

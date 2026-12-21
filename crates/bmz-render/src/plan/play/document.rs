@@ -1,7 +1,6 @@
 use super::*;
 use crate::skin::{PreparedNoteLayout, SkinImageScale, TextureRegion};
 use crate::snapshot::VisibleNote;
-use bmz_core::judge::Judge;
 
 pub(super) fn push_document_playfield(
     commands: &mut Vec<DrawCommand>,
@@ -182,13 +181,14 @@ fn push_document_lane(
                     NoteVisualKind::LnStart => notes.cap_item(lane, rect, LongNoteMode::Ln, false),
                     NoteVisualKind::LnEnd => notes.cap_item(lane, rect, LongNoteMode::Ln, true),
                     NoteVisualKind::Tap => notes.tap_item(lane, rect, processed),
-                    NoteVisualKind::Invisible => None,
+                    NoteVisualKind::Invisible | NoteVisualKind::ReplayInput(_) => None,
                 };
                 if let Some(item) = item {
                     append_document_item(commands, skin, skin_state, item);
                 } else {
                     let color = match note.kind {
                         NoteVisualKind::Invisible => HIDDEN_NOTE_OUTLINE,
+                        NoteVisualKind::ReplayInput(judgement) => replay_input_outline(judgement),
                         _ if processed => PROCESSED_NOTE_OUTLINE,
                         _ => continue,
                     };

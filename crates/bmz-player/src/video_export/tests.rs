@@ -1232,13 +1232,21 @@ fn video_export_scene_matrix_keeps_play_length_and_sample_clock() {
 
 #[test]
 fn saved_replay_reproduces_judgements_without_modifying_score_database() {
-    let simulate = |fps: u64| {
+    let simulate = |fps: u64, show_inputs: bool| {
         let mut fixture = Fixture::new();
         fixture.save_replay();
+        if show_inputs {
+            let path = fixture.root.join("profiles/default/profile.toml");
+            let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+            profile.play.show_replay_inputs = true;
+            crate::config::save::save_profile_config(&path, &profile).unwrap();
+        }
         let score_path = fixture.root.join("profiles/default/score.db");
         let before = fs::read(&score_path).unwrap();
         let mut simulation = fixture.simulation();
         assert!(simulation.prepared.play.session.replay_player.is_some());
+        let replay = simulation.prepared.play.session.replay_player.as_ref().unwrap();
+        assert_eq!(replay.display_presses.is_some(), show_inputs);
         let mut pcm = Vec::new();
         for frame in 0..=fps * 12 {
             simulation
@@ -1258,9 +1266,12 @@ fn saved_replay_reproduces_judgements_without_modifying_score_database() {
         (pcm, score)
     };
     let [at_30, at_120] = std::thread::scope(|scope| {
-        [30, 120].map(|fps| scope.spawn(move || simulate(fps))).map(|worker| worker.join().unwrap())
+        [30, 120]
+            .map(|fps| scope.spawn(move || simulate(fps, false)))
+            .map(|worker| worker.join().unwrap())
     });
     assert_eq!(at_30, at_120);
+    assert_eq!(at_30, simulate(30, true));
 }
 
 #[test]

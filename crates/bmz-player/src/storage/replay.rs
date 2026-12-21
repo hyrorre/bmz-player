@@ -161,6 +161,7 @@ impl ReplayFile {
             branch_decisions: self.branch_decisions.clone(),
             next_index: 0,
             next_scoring_time: None,
+            display_presses: None,
             judge_window_rates: self.judge_window_rates,
         }
     }
