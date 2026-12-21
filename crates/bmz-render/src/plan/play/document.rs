@@ -125,7 +125,7 @@ fn push_document_long_notes(
             continue;
         }
         let start = commands.len();
-        if let Some(rect) = notes.body_rect(body.lane, body.head_y, body.tail_y)
+        if let Some(rect) = notes.long_body_rect(body)
             && let Some(item) = notes.body_item(body.lane, rect, body.mode, body.body_state)
         {
             append_document_item(commands, skin, skin_state, item);
@@ -139,10 +139,8 @@ fn push_document_long_notes(
         {
             append_document_item(commands, skin, skin_state, item);
         }
-        if (!matches!(body.mode, LongNoteMode::Ln | LongNoteMode::Hln)
-            || snapshot.show_ln_tail_cap
-            || notes.has_independent_tail_cap(body.lane))
-            && body.tail_y < 1.0
+        if body
+            .show_tail_cap(snapshot.show_ln_tail_cap || notes.has_independent_tail_cap(body.lane))
             && let Some(rect) = notes.note_rect(body.lane, body.tail_y, note_height)
             && let Some(item) =
                 notes.cap_item_for_state(body.lane, rect, body.mode, true, body.body_state)

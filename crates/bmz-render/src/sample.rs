@@ -199,6 +199,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
         mode: LongNoteMode::Ln,
         head_y: 0.0,
         tail_y: 0.45,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Processing,
     });
@@ -207,6 +208,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
         mode: LongNoteMode::Hcn,
         head_y: 0.3,
         tail_y: 0.82,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Inactive,
     });

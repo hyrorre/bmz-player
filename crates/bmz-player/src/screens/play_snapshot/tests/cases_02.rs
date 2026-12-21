@@ -22,6 +22,7 @@ fn constant_long_note_boundary_follows_bpm_and_freezes_during_a_stop() {
         session.target_green_number = green;
         let frame = build_render_snapshot(&session, TimeUs(750_000), &[], None);
         let [long] = frame.visible_long_notes.as_slice() else { panic!("expected one LN") };
+        assert!(long.tail_clipped);
         assert!((long.tail_y - tail).abs() < 1e-5, "green={green}, tail={}", long.tail_y);
     }
 }

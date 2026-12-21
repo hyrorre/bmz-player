@@ -366,6 +366,7 @@ fn destination_clip_wraps_the_whole_playfield_and_preserves_line_child_bypass() 
         mode: LongNoteMode::Ln,
         head_y: 0.2,
         tail_y: 0.7,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Inactive,
     });

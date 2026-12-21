@@ -538,12 +538,16 @@ fn constant_long_note_body_grows_from_the_boundary_to_the_real_tail() {
     session.target_green_number = 240; // 400 ms; the LN spans 500..1500 ms.
     session.constant_fade_ms = 200;
     assert!(build_render_snapshot(&session, TimeUs(0), &[], None).visible_long_notes.is_empty());
-    for (now, head, tail, alpha) in
-        [(300_000, 0.1, 0.2, 1.0), (800_000, 0.0, 0.2, 1.0), (1_250_000, 0.0, 0.125, 1.0)]
-    {
+    for (now, head, tail, clipped) in [
+        (300_000, 0.1, 0.2, true),
+        (800_000, 0.0, 0.2, true),
+        (1_100_000, 0.0, 0.2, false), // The limit now coincides with the real end.
+        (1_250_000, 0.0, 0.125, false),
+    ] {
         let frame = build_render_snapshot(&session, TimeUs(now), &[], None);
         let [long] = frame.visible_long_notes.as_slice() else { panic!("expected one LN") };
-        assert_eq!((long.head_y, long.tail_y, long.alpha), (head, tail, alpha));
+        assert_eq!((long.head_y, long.tail_y, long.alpha), (head, tail, 1.0));
+        assert_eq!(long.tail_clipped, clipped, "now={now}");
     }
 }
 
@@ -600,6 +604,7 @@ fn build_render_snapshot_clamps_held_long_note_head_to_judge_line() {
     assert_eq!(held.visible_long_notes.len(), 1);
     assert_eq!(held.visible_long_notes[0].head_y, 0.0);
     assert_eq!(held.visible_long_notes[0].tail_y, 0.25);
+    assert!(!held.visible_long_notes[0].tail_clipped);
 
     // 終端も通過したら非表示
     let passed = build_render_snapshot(&session, TimeUs(2_000_000), &[], None);

@@ -361,6 +361,23 @@ impl PreparedNoteLayout<'_> {
         }
     }
 
+    pub(crate) fn long_body_rect(&self, body: &crate::snapshot::VisibleLongNote) -> Option<Rect> {
+        let lane = body.lane;
+        let mut rect = self.body_rect(lane, body.head_y, body.tail_y)?;
+        // LaneRenderer fills the missing cap with body, including the resized
+        // note height. Qwilight already defines its own body extensions.
+        if body.tail_clipped && body.tail_y < 1.0 && self.qwilight_geometry(lane).is_none() {
+            if self.horizontal {
+                rect.width += self.areas[lane.index()]?.width + self.offset.w;
+            } else {
+                let cap_height = self.heights[lane.index()]? + self.offset.h;
+                rect.y -= cap_height;
+                rect.height += cap_height;
+            }
+        }
+        Some(rect)
+    }
+
     pub(crate) fn body_rect(&self, lane: Lane, head: f32, tail: f32) -> Option<Rect> {
         let area = self.areas[lane.index()]?;
         let height = self.heights[lane.index()]?;

@@ -348,7 +348,7 @@ fn populate_visible_long_notes(
             cursor_tick,
         );
         let end = (zone.end_tick, zone.end_sub_tick, zone.end_time);
-        let Some(tail) = body_tail(limit.as_mut(), scroll, cursor_tick, zone.start_time, end)
+        let Some((tail, _)) = body_tail(limit.as_mut(), scroll, cursor_tick, zone.start_time, end)
         else {
             continue;
         };
@@ -384,7 +384,8 @@ fn populate_visible_long_notes(
             cursor_tick,
         );
         let end = (long.end_tick, long.end_sub_tick, long.end_time);
-        let Some(tail) = body_tail(limit.as_mut(), scroll, cursor_tick, long.start_time, end)
+        let Some((tail, tail_clipped)) =
+            body_tail(limit.as_mut(), scroll, cursor_tick, long.start_time, end)
         else {
             continue;
         };
@@ -411,6 +412,7 @@ fn populate_visible_long_notes(
             mode,
             head_y: head.clamp(0.0, 1.0),
             tail_y: tail.clamp(0.0, 1.0),
+            tail_clipped,
             alpha,
             body_state,
         });
@@ -432,7 +434,8 @@ impl ConstantBodyLimit {
     }
 }
 
-/// The tail progress of a body, or `None` while CONSTANT still hides its head.
+/// Tail progress and whether CONSTANT cut the body before its actual end.
+/// The position alone cannot distinguish a clipped end during a STOP or slow scroll.
 /// Even during a positive fade the body has no drawable length yet.
 fn body_tail(
     limit: Option<&mut ConstantBodyLimit>,
@@ -440,8 +443,8 @@ fn body_tail(
     cursor_tick: f64,
     start: TimeUs,
     (end_tick, end_sub_tick, end): (ChartTick, u32, TimeUs),
-) -> Option<f32> {
-    let endpoint = || scroll.endpoint_progress(end_tick, end_sub_tick, end, cursor_tick);
+) -> Option<(f32, bool)> {
+    let endpoint = || (scroll.endpoint_progress(end_tick, end_sub_tick, end, cursor_tick), false);
     let Some(limit) = limit else {
         return Some(endpoint());
     };
@@ -452,10 +455,11 @@ fn body_tail(
         return Some(endpoint());
     }
     let time = limit.time;
-    Some(*limit.y.get_or_insert_with(|| {
+    let y = *limit.y.get_or_insert_with(|| {
         let tick = scroll.timing_map.time_to_tick_f64(time);
         scroll.progress_from_delta(scroll.scroll_delta(cursor_tick, tick))
-    }))
+    });
+    Some((y, true))
 }
 
 fn constant_boundary(session: &PlayfieldView<'_>, render_now: TimeUs) -> TimeUs {

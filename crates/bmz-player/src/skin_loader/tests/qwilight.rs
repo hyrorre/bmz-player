@@ -657,6 +657,7 @@ fn prepare_installed_qwilight(
             mode: bmz_chart::model::LongNoteMode::Ln,
             head_y: 0.2,
             tail_y: 0.75,
+            tail_clipped: false,
             alpha: 1.0,
             body_state: LongBodyState::Inactive,
         }],

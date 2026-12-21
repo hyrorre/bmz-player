@@ -849,9 +849,19 @@ pub struct VisibleLongNote {
     pub mode: LongNoteMode,
     pub head_y: f32,
     pub tail_y: f32,
+    /// CONSTANT の表示境界で胴体を打ち切り、実際の終端がまだ見えていない。
+    pub tail_clipped: bool,
     pub alpha: f32,
     /// 胴体の表示状態。胴体画像の切り替えに使う。
     pub body_state: LongBodyState,
+}
+
+impl VisibleLongNote {
+    pub(crate) fn show_tail_cap(&self, show_ln_tail: bool) -> bool {
+        !self.tail_clipped
+            && self.tail_y < 1.0
+            && (show_ln_tail || !matches!(self.mode, LongNoteMode::Ln | LongNoteMode::Hln))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

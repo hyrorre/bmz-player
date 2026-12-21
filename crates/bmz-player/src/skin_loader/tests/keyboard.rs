@@ -350,6 +350,7 @@ fn keyboard_render_default_and_reference_skins() {
                 mode: LongNoteMode::Hcn,
                 head_y: 0.24,
                 tail_y: 0.74,
+                tail_clipped: false,
                 alpha: 1.,
                 body_state: LongBodyState::HcnActive,
             });
