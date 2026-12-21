@@ -1796,3 +1796,39 @@ fn g22_a_sweep_keeps_the_time_order_and_the_order_of_each_kind_of_note() {
     }
     assert!(tried > 100 && checked > 100, "{tried} {checked}");
 }
+
+/// The inputs AUTO makes over the whole chart of `text` read for LR2 with `#RANDOM` of `seed`.
+fn auto_inputs_of(text: &str, seed: u32) -> usize {
+    let path = std::path::Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(seed);
+    let mut chart = bmz_chart::import::import_chart_bytes_with_assets(
+        path,
+        text.as_bytes(),
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    bmz_chart::import::openlr2::apply_from_bytes(&mut chart, path, text.as_bytes(), &source, None)
+        .unwrap();
+    crate::autoplay::AutoplayController::default()
+        .poll_edges_until(&chart, TimeUs(i64::MAX / 2))
+        .len()
+}
+
+/// H1: a dropped `#CONDITIONAL` block that spans `#IF` branches (review of #335): in the key mode
+/// scan `#IF` and `#ENDIF` keep their pairing, so the lanes of the four notes stay enabled and AUTO
+/// makes the inputs of the static chart for both choices of `#RANDOM`.
+#[test]
+fn h1_auto_on_a_dropped_block_spanning_if_branches_matches_the_static_chart() {
+    let text = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+        #WHEN SCORE>=0\n#00111:01\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00112:01\n\
+        #ENDIF\n#ENDRANDOM\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#00318:01\n#00421:01\n";
+    let fixed = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n#00421:01\n";
+    for variant in [text.to_string(), text.replace('\n', "\r\n"), format!("\u{feff}{text}")] {
+        for seed in [0, 1] {
+            assert_eq!(auto_inputs_of(fixed, seed), 4);
+            assert_eq!(auto_inputs_of(&variant, seed), 4, "seed {seed} {variant:?}");
+        }
+    }
+}

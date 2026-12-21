@@ -322,3 +322,337 @@ fn d14_the_key_mode_of_a_dropped_program_is_the_key_mode_of_the_import() {
     let (imported, reread) = import_and_reread(default_2p.as_bytes());
     assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode);
 }
+
+/// Repro 1 of the review of #335: one block spans `#IF` branches. `#IF 1` is the branch the key
+/// mode scan reads, and `#RANDOM` picks `#IF 2` for `Lr2Seed(1)`. A key mode of 14K for both seeds.
+const SPANNING: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+    #WHEN SCORE>=0\n#00111:01\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00112:01\n\
+    #ENDIF\n#ENDRANDOM\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#00318:01\n#00421:01\n";
+const SPANNING_STATIC: &str =
+    "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n#00421:01\n";
+
+/// Repro 2: a block in each `#IF` branch. The unselected `#IF 1` branch has a 2P channel the scan
+/// does not read as a line of the DEFAULT, so 7K.
+const PER_BRANCH: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+    #WHEN SCORE>=0\n#00121:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#ENDIF\n#IF 2\n\
+    #CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#ENDIF\n\
+    #ENDRANDOM\n#00318:01\n";
+const PER_BRANCH_STATIC: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00318:01\n";
+
+/// `text` with CRLF line ends and / or a UTF-8 BOM.
+fn variants(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (crlf, bom) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut text = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+        if bom {
+            text.insert(0, '\u{feff}');
+        }
+        out.push((format!("crlf={crlf} bom={bom}"), text));
+    }
+    out
+}
+
+/// The import and the re-read of `bytes` with `#RANDOM` of `Lr2Seed(seed)`.
+fn import_and_reread_seed(bytes: &[u8], seed: u32) -> (PlayableChart, PlayableChart) {
+    let path = Path::new("legacy.bms");
+    let source = BmsRandomSource::Lr2Seed(seed);
+    let imported =
+        import_chart_bytes_with_assets(path, bytes, source.clone(), AssetLookup::Declared).unwrap();
+    let mut reread = imported.chart.clone();
+    apply_from_bytes(&mut reread, path, bytes, &source, None).unwrap();
+    (imported.chart, reread)
+}
+
+/// The re-read is the static chart in key mode, lanes and notes, and the notes of the import, for
+/// each seed and each line ending / BOM.
+fn assert_reread_matches_static(dropped: &str, fixed: &str, mode: bmz_core::lane::KeyMode) {
+    for seed in [0, 1] {
+        for ((label, text), (_, fixed_text)) in variants(dropped).into_iter().zip(variants(fixed)) {
+            let what = format!("seed {seed} {label}");
+            let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
+            let (_, fixed) = import_and_reread_seed(fixed_text.as_bytes(), seed);
+            assert!(imported.metadata.conditional.is_none(), "{what}");
+            assert_eq!(reread.metadata.key_mode, mode, "{what}");
+            assert_eq!(imported.metadata.key_mode, mode, "{what}");
+            assert_eq!(fixed.metadata.key_mode, mode, "{what}");
+            assert_eq!(
+                reread.metadata.key_mode.active_lanes(),
+                fixed.metadata.key_mode.active_lanes(),
+                "{what}"
+            );
+            assert_eq!(shape(&reread), shape(&fixed), "{what}");
+            assert_eq!(shape(&reread), shape(&imported), "{what}");
+            assert_eq!(describe(&reread), describe(&fixed), "{what}");
+        }
+    }
+}
+
+/// D15: a block that spans `#IF` branches keeps the pairing of `#IF` and `#ENDIF` in the key mode
+/// scan, whichever branch `#RANDOM` picks (14K, all four notes).
+#[test]
+fn d15_a_block_spanning_if_branches_has_the_static_key_mode_for_each_seed() {
+    assert_reread_matches_static(SPANNING, SPANNING_STATIC, bmz_core::lane::KeyMode::K14);
+    let (_, reread) = import_and_reread_seed(SPANNING.as_bytes(), 1);
+    assert_eq!(reread.total_notes, 4);
+    assert_eq!(key(&reread, 2), 1);
+}
+
+/// D16: the scan reads the `#IF 1` branches, and of them only the common part and the `#DEFAULT`:
+/// the `#WHEN` line of the unselected `#IF 1` branch (a 2P channel) does not make 14K.
+#[test]
+fn d16_the_scan_reads_only_the_common_part_and_default_of_the_if_1_branches() {
+    assert_reread_matches_static(PER_BRANCH, PER_BRANCH_STATIC, bmz_core::lane::KeyMode::K7);
+}
+
+/// D17: a 2P channel in the `#DEFAULT` of an `#IF 1` branch still makes the double mode, and one
+/// in the `#DEFAULT` of an `#IF 2` branch does not (the scan skips that branch).
+#[test]
+fn d17_a_2p_channel_in_the_default_of_the_if_1_branch_is_read() {
+    let text = PER_BRANCH.replacen(
+        "#00212:01\n#ENDCONDITIONAL\n#ENDIF\n#IF 2",
+        "#00222:01\n#ENDCONDITIONAL\n#ENDIF\n#IF 2",
+        1,
+    );
+    for seed in [0, 1] {
+        let (_, reread) = import_and_reread_seed(text.as_bytes(), seed);
+        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K14, "seed {seed}");
+    }
+    let text = PER_BRANCH.replacen(
+        "#00212:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM",
+        "#00222:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM",
+        1,
+    );
+    for seed in [0, 1] {
+        let (_, reread) = import_and_reread_seed(text.as_bytes(), seed);
+        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+    }
+}
+
+/// The key mode and lanes of the re-read are those of the normal import, for each seed, line ending
+/// and BOM, and no note lies outside the enabled lanes. Returns the key mode of each seed.
+fn assert_key_mode_like_import(text: &str) -> Vec<bmz_core::lane::KeyMode> {
+    let mut modes = Vec::new();
+    for seed in [0, 1] {
+        for (label, text) in variants(text) {
+            let what = format!("seed {seed} {label}");
+            let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
+            assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode, "{what}");
+            assert_eq!(
+                reread.metadata.key_mode.active_lanes(),
+                imported.metadata.key_mode.active_lanes(),
+                "{what}"
+            );
+            for chart in [&imported, &reread] {
+                for (index, notes) in chart.lane_notes.iter().enumerate() {
+                    let lane = bmz_core::lane::Lane::ALL.get(index).copied();
+                    let enabled = lane
+                        .is_some_and(|lane| chart.metadata.key_mode.active_lanes().contains(&lane));
+                    assert!(notes.is_empty() || enabled, "{what}: lane {index} has notes");
+                }
+            }
+            assert_eq!(shape(&reread), shape(&imported), "{what}");
+            if label == "crlf=false bom=false" {
+                modes.push(reread.metadata.key_mode);
+            }
+        }
+    }
+    modes
+}
+
+const PREFIX: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n";
+
+/// D18 (B1): `#ELSE` is ignored by the resolver but read by the scan: the blocks of both `#IF`
+/// branches stay open for the scan under seed 1, and the notes after them stay in the lanes.
+#[test]
+fn d18_an_else_the_resolver_ignores_does_not_open_blocks_for_the_scan() {
+    let text = format!(
+        "{PREFIX}#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#ELSE\n\
+         #CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00112:01\n#ENDIF\n#ENDRANDOM\n#DEFAULT\n#00212:01\n\
+         #ENDCONDITIONAL\n#00318:01\n#00421:01\n"
+    );
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K14);
+}
+
+/// D19 (B2, B2'): lower case and indented `#RANDOM` / `#IF` / `#ENDIF` lines.
+#[test]
+fn d19_lower_case_and_indented_random_lines() {
+    let lower = SPANNING
+        .replace("#RANDOM", "#random")
+        .replace("#ENDRANDOM", "#endrandom")
+        .replace("#IF", "#if")
+        .replace("#ENDIF", "#endif");
+    let modes = assert_key_mode_like_import(&lower);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K14);
+    let indented = SPANNING.replace("#IF", " #IF").replace("#ENDIF", " #ENDIF");
+    let modes = assert_key_mode_like_import(&indented);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K14);
+}
+
+/// D20 (B3): `#IF 10` is read by the scan (a prefix of `#IF 1`) and chosen by no seed.
+#[test]
+fn d20_an_if_the_scan_reads_by_prefix_and_no_seed_selects() {
+    let text = SPANNING.replace("#IF 2", "#IF 10");
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes, vec![bmz_core::lane::KeyMode::K14; 2]);
+}
+
+/// D21 (B4): a block opened in `#IF 1` and closed inside `#IF 2`.
+#[test]
+fn d21_a_block_closed_in_another_if_branch() {
+    let text = format!(
+        "{PREFIX}#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#ENDIF\n#IF 2\n\
+         #00112:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM\n#00221:01\n"
+    );
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K10);
+}
+
+/// D22 (R1): the program sits in the unselected `#IF 1` branch, so the resolved text has none.
+#[test]
+fn d22_a_program_only_in_the_unselected_if_1_branch() {
+    let text = format!(
+        "{PREFIX}#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00121:01\n#DEFAULT\n\
+         #00212:01\n#ENDCONDITIONAL\n#ENDIF\n#IF 2\n#00212:01\n#ENDIF\n#ENDRANDOM\n#00318:01\n"
+    );
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K7);
+}
+
+/// D23 (R2): a block opened inside `#IF 2` and closed outside the `#RANDOM`.
+#[test]
+fn d23_a_block_opened_in_an_if_branch_and_closed_outside() {
+    let text = format!(
+        "{PREFIX}#RANDOM 2\n#IF 1\n#00112:01\n#ENDIF\n#IF 2\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n\
+         #ENDIF\n#ENDRANDOM\n#00121:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#00318:01\n"
+    );
+    let modes = assert_key_mode_like_import(&text);
+    assert_eq!(modes[1], bmz_core::lane::KeyMode::K7);
+}
+
+/// D24 (N1): the scan cuts a line every 102,399 bytes; a piece that starts with `#` and digits is a
+/// data line of its own, and its fate is the fate of its line: a 2P piece of a long line in a `#WHEN`
+/// branch stays out of the key mode, one in the `#DEFAULT` branch counts.
+#[test]
+fn d24_the_pieces_of_a_long_line_are_scanned_like_lines() {
+    let long = format!("#00111{}#00121:01\n", " ".repeat(102_399 - 6));
+    let when = format!(
+        "{PREFIX}#CONDITIONAL 1.9\n#WHEN SCORE>=0\n{long}#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n"
+    );
+    let default = format!(
+        "{PREFIX}#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n{long}#ENDCONDITIONAL\n"
+    );
+    for (text, mode) in
+        [(when, bmz_core::lane::KeyMode::K5), (default, bmz_core::lane::KeyMode::K10)]
+    {
+        let (_, reread) = import_and_reread_seed(text.as_bytes(), 1);
+        assert_eq!(reread.metadata.key_mode, mode);
+    }
+}
+
+/// D25 (N1): a piece of a long line that starts with `#IF 2` makes the scan skip what follows, as
+/// the pieces of the line do for the scan of a chart without directives.
+#[test]
+fn d25_a_piece_that_starts_an_if_skips_the_following_lines() {
+    let long = format!("#00111{}#IF 2\n", " ".repeat(102_399 - 6));
+    let text = format!(
+        "{PREFIX}#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#DEFAULT\n#ENDCONDITIONAL\n{long}#00121:01\n"
+    );
+    let (_, reread) = import_and_reread_seed(text.as_bytes(), 1);
+    assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K5);
+}
+
+/// D26 (B-a): a CP932 chart whose directive lines are indented by a full-width space (`0x81 0x40`).
+/// The directive is the one the import reads, so the `#WHEN` branch (2P lane 1) stays out of the key
+/// mode of the re-read, for each seed. An ASCII-space indent reads the same.
+#[test]
+fn d26_a_full_width_indent_before_a_directive_is_read_as_the_import_reads_it() {
+    for indent in ["\u{3000}", " "] {
+        let text = format!(
+            "#TITLE \u{65e5}\u{672c}\u{8a9e}\n#BPM 120\n#WAV01 a.wav\n#00111:01\n\
+             {indent}#CONDITIONAL 1.9\n{indent}#WHEN SCORE>=0\n#00121:01\n{indent}#DEFAULT\n\
+             #00212:01\n{indent}#ENDCONDITIONAL\n"
+        );
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode(&text);
+        for seed in 0..4 {
+            let what = format!("indent {indent:?} seed {seed}");
+            let (imported, reread) = import_and_reread_seed(&bytes, seed);
+            assert!(imported.metadata.conditional.is_none(), "{what}");
+            assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K5, "{what}");
+            assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode, "{what}");
+            assert_eq!(
+                reread.metadata.key_mode.active_lanes(),
+                imported.metadata.key_mode.active_lanes(),
+                "{what}"
+            );
+            assert_eq!(shape(&reread), shape(&imported), "{what}");
+        }
+    }
+}
+
+/// D27 (R-a): two runs of lines the scan reads and `#RANDOM` does not select (the unselected `#IF 1`
+/// branches of two `#RANDOM`s) share no state, whatever lies between them: the key mode of the
+/// re-read is the same for an empty line, a comment, a header or a whole program between them.
+/// Seed 1 selects the `#IF 2` branches, so the second run (`#00121:01`, a 2P channel the scan reads
+/// like a static chart's) starts from the state of the selected lines (outside every block).
+#[test]
+fn d27_two_unselected_runs_do_not_share_a_state_whatever_lies_between_them() {
+    let real_program = "#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00212:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+    let chart = |mid: &str| {
+        format!(
+            "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n\
+             #WHEN SCORE>=0\n#00112:01\n#ENDIF\n#ENDRANDOM\n{mid}#RANDOM 2\n#IF 1\n\
+             #00121:01\n#ENDIF\n#ENDRANDOM\n#00211:01\n"
+        )
+    };
+    for seed in [0, 1] {
+        let mut modes = Vec::new();
+        for mid in ["", "*comment\n", "#TITLE x\n", "\n"] {
+            let text = chart(mid);
+            let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
+            for chart in [&imported, &reread] {
+                for (index, notes) in chart.lane_notes.iter().enumerate() {
+                    let lane = bmz_core::lane::Lane::ALL.get(index).copied();
+                    let enabled = lane
+                        .is_some_and(|lane| chart.metadata.key_mode.active_lanes().contains(&lane));
+                    assert!(notes.is_empty() || enabled, "seed {seed} {mid:?}: lane {index}");
+                }
+            }
+            assert_eq!(shape(&reread), shape(&imported), "seed {seed} {mid:?}");
+            modes.push(reread.metadata.key_mode);
+        }
+        assert!(modes.windows(2).all(|pair| pair[0] == pair[1]), "seed {seed}: {modes:?}");
+        // Seed 0 selects the `#IF 1` branch with the block, which the import drops with it.
+        let expected =
+            if seed == 0 { bmz_core::lane::KeyMode::K5 } else { bmz_core::lane::KeyMode::K10 };
+        assert_eq!(modes[0], expected, "seed {seed}");
+        // A real dropped program between the runs: still the same as the import in lanes and notes.
+        let (imported, reread) = import_and_reread_seed(chart(real_program).as_bytes(), seed);
+        assert_eq!(shape(&reread), shape(&imported), "seed {seed} program");
+        let lanes = reread.metadata.key_mode.active_lanes();
+        for (index, notes) in reread.lane_notes.iter().enumerate() {
+            let lane = bmz_core::lane::Lane::ALL.get(index).copied();
+            assert!(notes.is_empty() || lane.is_some_and(|lane| lanes.contains(&lane)));
+        }
+    }
+}
+
+/// D28 (R-b): a UTF-8 BOM and a first line longer than the scan's piece: only the first piece is
+/// hidden by the BOM, the data line that starts the second piece counts (7 keys), with a directive
+/// elsewhere in the file as without.
+#[test]
+fn d28_a_bom_hides_only_the_first_piece_of_a_long_first_line() {
+    let first = format!("*x{}#00118:01\n", "x".repeat(102_399 - 4 - 1));
+    let plain = format!("\u{feff}{first}#BPM 120\n#WAV01 a.wav\n#00111:01\n");
+    let with_directive = format!(
+        "{plain}#00411:01\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n"
+    );
+    for text in [&plain, &with_directive] {
+        for seed in [0, 1] {
+            // The scan reads the second piece; the import (which is not the scan) does not.
+            let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
+            assert!(text == &plain || imported.metadata.conditional.is_none(), "seed {seed}");
+            assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        }
+    }
+}

@@ -323,7 +323,7 @@ fn directive(line: &str) -> (&str, &str) {
 
 /// Which lines an invalid program keeps: the lines outside every block and the lines of the
 /// DEFAULT branch of each outermost block. Directive lines never stay.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct DroppedProgramLines {
     depth: usize,
     keep_default: bool,

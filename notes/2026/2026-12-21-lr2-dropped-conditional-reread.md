@@ -17,7 +17,7 @@ LR2ルールのプレイは、読み込みの後に `apply_from_bytes` で譜面
 ## 修正
 
 - `conditional.rs`: 退避処理の状態機械を `DroppedProgramLines`（`keeps` / `is_directive`）に切り出し、`compile` と共有した。`compile` の出力は変えていない。
-- `import/openlr2.rs`: `apply_from_bytes` が、`conditional == None` で指示行のある譜面だけ、OpenLR2用のテキストを `DroppedProgramLines` で絞る。指示行のない譜面のテキストは1バイトも変えない。UTF-8のBOMで消える1行目が指示行なら、その行で状態だけ進める。絞る関数（`dropped_conditional_text`）は `bms_rs_adapter.rs` のBOM時の `lr2_rank` の作り直しも共有する。キーモードも、プログラムを無効にした譜面では、残した行に対応する元のバイト列の行だけから `lr2_scan_key_mode` で決める（`#IF 1`以外の`#IF`を数えない規則はそのまま）。何も絞らない譜面は元のバイト列の全行のまま。
+- `import/openlr2.rs`: `apply_from_bytes` が、`conditional == None` で指示行のある譜面だけ、OpenLR2用のテキストを `DroppedProgramLines` で絞る。指示行のない譜面のテキストは1バイトも変えない。UTF-8のBOMで消える1行目が指示行なら、その行で状態だけ進める。絞る関数（`dropped_conditional_text`）は `bms_rs_adapter.rs` のBOM時の `lr2_rank` の作り直しも共有する。キーモードは、`conditional == None` でファイルのどこかに指示行がある（`#RANDOM` が選ばなかった枝も含む。指示行かどうかは、読み込みと同じ復号器で行ごとにテキストにして判定する。`decoded_raw_lines`。CP932の全角空白の字下げ `0x81 0x40` を `from_utf8_lossy` では読み違えた）譜面で、`dropped_scan_bytes(bytes, resolved, lines)` が作ったバイト列から `lr2_scan_key_mode` で決める。元のバイト列を走査と同じ規則（`#IF 1`以外の`#IF`の中は読まない。長い行は走査と同じ102,399バイトごとの断片）で歩き、走査が反応する `#IF` / `#ENDIF` の行はそのまま残して対応を保つ。他の行は、`#RANDOM` 解決後のテキストの同じ行番号と突き合わせる。選ばれた行（解決後が空でない行）は、ノーツと同じ状態（`DroppedProgramLines`）で残すか決める。この状態は走査が読み飛ばす行でも進める。走査は読むが選ばれなかった行（選ばれなかった `#IF 1*` の枝、解決器が無視する `#ELSE` 以降、小文字や字下げの `#if` など）は、その並びの先頭で取った状態の写しで判定し、選ばれた行・`#RANDOM` の制御行（`#RANDOM` / `#IF` / `#ELSE` / `#ENDIF` など）・走査の `#ENDIF` で写しを捨てる（間に空行やコメントがあるかで2つの並びが合流するかが変わらないように）。BOMで隠れるのは1行目の最初の断片だけ。写しは本物の状態を動かさない。指示行がないファイルは元のバイト列のまま。キーモードは抽選結果に依存しうる。
 
 ## 採らなかった案
 
@@ -35,8 +35,16 @@ LR2ルールのプレイは、読み込みの後に `apply_from_bytes` で譜面
 
 ## テスト
 
-`crates/bmz-chart/src/import/tests/lr2_conditional/dropped.rs` の D1〜D14 と、`conditional::tests::dropped_program_lines_keep_common_and_outer_default`。`openlr2.rs` の絞り込みだけを無効にした状態で、D1〜D7が失敗し、D8と単体テストは通ることを確認した。D12〜D14（BOMつきの `lr2_rank` の選曲画面とプレイの一致、キーモードの一致）は、それぞれの修正だけを無効にして失敗することを確認した。D3 は、ランダムな行の探索で見つけた、再読み込みのノート数が静的な譜面より少ない譜面（共通部分にタップ、`#WHEN`の枝にLNの始点、`#DEFAULT`の枝に別のLN行）を使う。LNが枝をまたいで組になり、共通部分のタップを巻き込んでいた。このLN行の扱いは読み込みとOpenLR2で元から違う（読み込みは単独のLN行をタップごと捨てる）ため、D3だけは読み込みの譜面と比べず、静的な譜面と比べる。`bmz-chart` のテストは 358 件通過、`bmz-player` は 4261 件通過・28 件失敗（すべてサブモジュールを初期化していない環境の `skin_loader::tests`）。実機のLR2との比較はしていない。
+`crates/bmz-chart/src/import/tests/lr2_conditional/dropped.rs` の D1〜D25 と、`conditional::tests::dropped_program_lines_keep_common_and_outer_default`。`openlr2.rs` の絞り込みだけを無効にした状態で、D1〜D7が失敗し、D8と単体テストは通ることを確認した。D12〜D14（BOMつきの `lr2_rank` の選曲画面とプレイの一致、キーモードの一致）は、それぞれの修正だけを無効にして失敗することを確認した。D3 は、ランダムな行の探索で見つけた、再読み込みのノート数が静的な譜面より少ない譜面（共通部分にタップ、`#WHEN`の枝にLNの始点、`#DEFAULT`の枝に別のLN行）を使う。LNが枝をまたいで組になり、共通部分のタップを巻き込んでいた。このLN行の扱いは読み込みとOpenLR2で元から違う（読み込みは単独のLN行をタップごと捨てる）ため、D3だけは読み込みの譜面と比べず、静的な譜面と比べる。`bmz-chart` のテストは 358 件通過、`bmz-player` は 4261 件通過・28 件失敗（すべてサブモジュールを初期化していない環境の `skin_loader::tests`）。実機のLR2との比較はしていない。
 
 ## 参照
 
 - [読み込み](../../docs/legacy-judge.md#読み込み)、[KaleidBeat拡張](../../docs/kaleid.md)
+
+#335 のレビュー対応の検証: D15（`#IF` の枝をまたぐブロック、14K）、D16（枝ごとのブロック、7K）、D17（`#IF 1` の `#DEFAULT` の2Pは14K、`#IF 2` の側は7K）は、`Lr2Seed(0)` / `Lr2Seed(1)`、LF / CRLF、BOMの有無で、キーモード・有効レーン・ノート・読み込み結果を静的な譜面と比べる。レビュー前の実装では、`Lr2Seed(1)` でD15〜D17が失敗する（`Lr2Seed(0)` は通る）ことを確認した。AUTOの入力数は `bmz-gameplay` の `h1_auto_on_a_dropped_block_spanning_if_branches_matches_the_static_chart`（レビュー前は4件中2件）。
+
+#335 の2回目のレビュー対応: D18（`#ELSE`）、D19（小文字・字下げ）、D20（`#IF 10`）、D21（別の `#IF` で閉じるブロック）、D22（選ばれなかった `#IF 1` だけにあるプログラム）、D23（`#IF 2` で開いて外で閉じるブロック）は、通常の読み込みとキーモード・有効レーンが一致し、有効レーン外にノーツがないことを、2つのシード × LF / CRLF × BOM で確認する。1回目の実装では D18〜D23 が失敗する。D24・D25（長い行の断片）は、走査自身が断片に分けるため1回目の実装でも通る回帰テスト。
+
+選曲画面のキーモードは通常の読み込み（`query_helpers.rs:368`）から来る。そのため、`#CONDITIONAL` がなく `#IF 2` に2P側の行があるだけの譜面で、選曲画面とプレイ中のキーモードが食い違う既存の差は残る。この修正の対象外。
+
+#335 の3回目のレビュー対応: D26（CP932の全角空白字下げ。字下げをASCII空白にした場合も）、D27（2つの選ばれなかった並びの間が空・コメント・ヘッダ・プログラムでもキーモードが同じ）、D28（BOMと長い先頭行）。復号と写しの破棄を戻すとD26・D27が、BOMの断片の扱いを戻すとD28が失敗する。D27は、シード1で選ばれなかった `#IF 1` の `#00121:01` を走査が読む（静的な譜面と同じ10キー）ため、読み込みの5キーとは一致しない。この差は元からあり、ノーツは有効レーンの外に出ない。
