@@ -297,3 +297,32 @@ fn play_in_progress_resolves_input_with_the_play_start_slots() {
     assert_eq!(input.scene().slot, Some(input_resolve::PlayerSide::P1));
     assert_eq!(app.play_session_gamepad_slots(), None);
 }
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn lr2_ignores_judge_algorithm_skin_event_and_settings_confirm() {
+    use crate::config::profile_config::JudgeAlgorithmConfig;
+    use bmz_gameplay::rule::RuleMode;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut app, _, _) = two_controller_app(&event_loop, &data);
+    app.boot.profile_config.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+    app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
+    app.boot.profile_config.updated_at = 1;
+
+    app.cycle_select_judge_algorithm(1);
+    assert_eq!(app.boot.profile_config.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+    assert_eq!(app.boot.profile_config.updated_at, 1);
+    app.begin_settings_edit(SettingsEntryId::JudgeAlgorithm);
+    assert!(app.select.settings_edit.is_none());
+
+    app.boot.profile_config.play.rule_mode = RuleMode::Beatoraja;
+    app.cycle_select_judge_algorithm(1);
+    assert_eq!(app.boot.profile_config.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+    app.begin_settings_edit(SettingsEntryId::JudgeAlgorithm);
+    assert!(app.select.settings_edit.is_some());
+}

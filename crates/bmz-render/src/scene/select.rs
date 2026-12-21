@@ -510,6 +510,8 @@ pub struct SelectRowSnapshot {
     pub kind: SelectRowKind,
     /// library.db に登録済みかどうか。未登録の難易度表エントリは false。
     pub in_library: bool,
+    /// Config行のみ。現在の設定では使われない項目。未所持譜面と同じ灰色のバーで描く。
+    pub setting_inactive: bool,
     /// コース行の場合のみ、これまでに達成したトロフィー名のリスト
     /// （`course_trophy_achievements` の DISTINCT、アルファ順）。
     /// それ以外の行 (Song / Folder / TableFolder) では常に空。
@@ -547,6 +549,11 @@ pub struct SelectSameFolderDifficulty {
 }
 
 impl SelectRowSnapshot {
+    /// 未所持譜面または非適用の設定行。灰色で描く。
+    pub fn dimmed(&self) -> bool {
+        !self.in_library || self.setting_inactive
+    }
+
     pub fn display_bar_text(&self) -> &str {
         if self.bar_text.is_empty() { &self.title } else { &self.bar_text }
     }
@@ -619,6 +626,7 @@ impl Default for SelectRowSnapshot {
             is_folder: false,
             kind: SelectRowKind::default(),
             in_library: true,
+            setting_inactive: false,
             achieved_trophy_names: Vec::new(),
             course_trophy_names: Vec::new(),
             course_titles: Default::default(),

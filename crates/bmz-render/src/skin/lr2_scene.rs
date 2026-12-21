@@ -9,6 +9,8 @@ pub(super) fn bar_index(row: &SelectRowSnapshot) -> usize {
             5
         }
         SelectRowKind::NoSong => 5,
+        // 非適用の設定行も未所持譜面と同じ本体。LR2 body 4 はライバルフォルダ。
+        SelectRowKind::Config if row.setting_inactive => 5,
         SelectRowKind::Course => 8,
         SelectRowKind::CourseFolder => 6,
         SelectRowKind::NewCourse => 7,

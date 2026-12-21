@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::config::profile_config::{SelectInputModeConfig, SongPreviewMode};
+use crate::config::settings_registry::SettingsEntryId;
 
 pub(in crate::ui::profile_panel) fn build_profile_basic_section(
     ui: &mut egui::Ui,
@@ -124,25 +125,7 @@ pub(in crate::ui::profile_panel) fn build_profile_judge_section(
                 &mut profile.judge.visual_offset_auto_adjust,
                 tr!(text, "profile-judge-auto-adjust"),
             );
-            egui::ComboBox::new("profile_judge_algorithm", tr!(text, "profile-judge-algorithm"))
-                .selected_text(judge_algorithm_label(profile.judge.judge_algorithm))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut profile.judge.judge_algorithm,
-                        JudgeAlgorithmConfig::Combo,
-                        judge_algorithm_label(JudgeAlgorithmConfig::Combo),
-                    );
-                    ui.selectable_value(
-                        &mut profile.judge.judge_algorithm,
-                        JudgeAlgorithmConfig::Duration,
-                        judge_algorithm_label(JudgeAlgorithmConfig::Duration),
-                    );
-                    ui.selectable_value(
-                        &mut profile.judge.judge_algorithm,
-                        JudgeAlgorithmConfig::Lowest,
-                        judge_algorithm_label(JudgeAlgorithmConfig::Lowest),
-                    );
-                });
+            judge_algorithm_row(ui, profile, text);
             ui.horizontal_wrapped(|ui| {
                 let label = tr!(text, "profile-fast-slow-mode");
                 egui::ComboBox::new("profile_fast_slow_scope", &label)
@@ -319,4 +302,111 @@ pub(in crate::ui::profile_panel) fn build_profile_system_sound_section(
             }
             ui.label(tr!(text, "profile-system-sound-rescan-help"));
         });
+}
+
+/// 主ルールがLR2のときは使われない設定なので、値を保持したまま操作だけを止める。
+fn judge_algorithm_row(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+    let availability = SettingsEntryId::JudgeAlgorithm.availability(profile);
+    ui.add_enabled_ui(availability.is_available(), |ui| {
+        egui::ComboBox::new("profile_judge_algorithm", tr!(text, "profile-judge-algorithm"))
+            .selected_text(judge_algorithm_label(profile.judge.judge_algorithm))
+            .show_ui(ui, |ui| {
+                for value in [
+                    JudgeAlgorithmConfig::Combo,
+                    JudgeAlgorithmConfig::Duration,
+                    JudgeAlgorithmConfig::Lowest,
+                ] {
+                    ui.selectable_value(
+                        &mut profile.judge.judge_algorithm,
+                        value,
+                        judge_algorithm_label(value),
+                    );
+                }
+            });
+    });
+    if let Some(reason_key) = availability.reason_key() {
+        ui.label(egui::RichText::new(text.text(reason_key)).weak());
+    }
+}
+
+#[test]
+fn judge_algorithm_row_shows_lr2_reason_only_for_lr2() {
+    let ctx = egui::Context::default();
+    let text = Localizer::new(AppLocale::En);
+    let reason = text.text("settings-entry-unavailable-judge-algorithm-lr2");
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2, RuleMode::Dx, RuleMode::Lr2Oraja] {
+        profile.play.rule_mode = rule;
+        let output =
+            ctx.run_ui(Default::default(), |ui| judge_algorithm_row(ui, &mut profile, text));
+        let shown = output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == reason),
+        );
+        assert_eq!(shown, rule == RuleMode::Lr2, "{rule:?}");
+        assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+    }
+}
+
+#[test]
+fn judge_algorithm_combo_ignores_clicks_only_under_lr2() {
+    let text = Localizer::new(AppLocale::En);
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2] {
+        let ctx = egui::Context::default();
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+        profile.play.rule_mode = rule;
+        let mut frame = |profile: &mut ProfileConfig, events| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                judge_algorithm_row(ui, profile, text);
+            })
+        };
+        let find = |output: &egui::FullOutput, label: &str| {
+            output.shapes.iter().rev().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+        };
+        let click =
+            |profile: &mut ProfileConfig,
+             frame: &mut dyn FnMut(&mut ProfileConfig, Vec<egui::Event>) -> egui::FullOutput,
+             pos: egui::Pos2| {
+                for pressed in [true, false] {
+                    frame(
+                        profile,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+            };
+        frame(&mut profile, vec![]);
+        let output = frame(&mut profile, vec![]);
+        let combo = find(&output, "DURATION").expect("selected judge algorithm text");
+        click(&mut profile, &mut frame, combo);
+        let mut output = frame(&mut profile, vec![]);
+        for _ in 0..2 {
+            output = frame(&mut profile, vec![]);
+        }
+        let option = find(&output, "LOWEST");
+        if rule == RuleMode::Lr2 {
+            assert!(option.is_none(), "popup must not open under LR2");
+        } else {
+            click(&mut profile, &mut frame, option.expect("popup lists LOWEST"));
+        }
+        let expected = if rule == RuleMode::Lr2 {
+            JudgeAlgorithmConfig::Duration
+        } else {
+            JudgeAlgorithmConfig::Lowest
+        };
+        assert_eq!(profile.judge.judge_algorithm, expected, "{rule:?}");
+    }
 }

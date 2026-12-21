@@ -203,6 +203,10 @@ impl WinitApp {
     }
 
     pub(super) fn begin_settings_edit(&mut self, entry_id: SettingsEntryId) {
+        if !settings_entry_editable(&self.boot.profile_config, entry_id) {
+            tracing::debug!(?entry_id, "settings edit ignored: setting is not applied");
+            return;
+        }
         self.select.settings_edit = Some(SelectSettingsEditSession::Profile(
             SettingsEditSession::capture(&self.boot.profile_config, entry_id),
         ));

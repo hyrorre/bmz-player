@@ -61,7 +61,7 @@ macro_rules! define_settings {
         }
 
         pub fn adjust_settings_value(profile: &mut ProfileConfig, id: SettingsEntryId, delta: i32) -> bool {
-            if delta == 0 { return false; }
+            if delta == 0 || !id.availability(profile).is_available() { return false; }
             match id {
                 $(SettingsEntryId::$name => {
                     let $p = profile;

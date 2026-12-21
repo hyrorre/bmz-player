@@ -226,7 +226,14 @@ fn select_snapshot_row(
         SelectItem::Config(row) => {
             let value = row.value_text(context.profile);
             let description = row.description_text(context.profile);
-            select_config_snapshot(index, row.label().to_string(), value, description)
+            let mut snapshot =
+                select_config_snapshot(index, row.label().to_string(), value, description);
+            if !row.availability(context.profile).is_available() {
+                snapshot.setting_inactive = true;
+                snapshot.genre = Localizer::new(context.profile.ui.locale())
+                    .text("settings-entry-status-unavailable");
+            }
+            snapshot
         }
         SelectItem::AppConfig(row) => {
             let value = row.value_text(context.app_config, context.profile.ui.locale());
@@ -623,5 +630,37 @@ mod lr2_bar_tests {
             row.kind == bmz_render::scene::SelectRowKind::NewCourse && !row.is_folder
         }));
         assert!(rows.iter().any(|row| row.kind == bmz_render::scene::SelectRowKind::RandomCourse));
+    }
+
+    #[test]
+    fn inactive_config_row_snapshot_is_dimmed_with_reason() {
+        use crate::config::settings_registry::SettingsEntryId;
+        use crate::screens::settings_model::ConfigSelectRow;
+        let items = [
+            SelectItem::Config(ConfigSelectRow { entry_id: SettingsEntryId::JudgeAlgorithm }),
+            SelectItem::Config(ConfigSelectRow { entry_id: SettingsEntryId::InputOffsetMs }),
+        ];
+        let mut profile = ProfileConfig::new_default("test", "Test", 0);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let rows = select_snapshot_rows(&items, 0, 2, &profile, None, &HashMap::new());
+        let judge = rows.iter().find(|row| row.title == "JUDGE ALGO").expect("judge row");
+        assert!(judge.setting_inactive);
+        assert!(judge.dimmed());
+        assert_eq!(judge.bar_text, "JUDGE ALGO [COMBO]");
+        assert_eq!(judge.artist, "COMBO");
+        let text = Localizer::new(profile.ui.locale());
+        assert_eq!(judge.subtitle, text.text("settings-entry-unavailable-judge-algorithm-lr2"));
+        assert_eq!(judge.genre, "[非適用]");
+        assert!(judge.in_library);
+        let offset = rows.iter().find(|row| row.title != "JUDGE ALGO").expect("offset row");
+        assert!(!offset.setting_inactive);
+        assert!(offset.genre.is_empty());
+
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        let rows = select_snapshot_rows(&items, 0, 2, &profile, None, &HashMap::new());
+        let judge = rows.iter().find(|row| row.title == "JUDGE ALGO").expect("judge row");
+        assert!(!judge.setting_inactive);
+        assert!(!judge.dimmed());
+        assert!(judge.genre.is_empty());
     }
 }

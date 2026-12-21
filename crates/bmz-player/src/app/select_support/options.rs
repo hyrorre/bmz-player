@@ -96,6 +96,15 @@ pub(in crate::app) fn cycle_bottom_shiftable_gauge_with_direction(
     cycle_enum(VALUES, current, direction)
 }
 
+/// 設定項目の編集・スキンイベントによる変更を受け付けるか。
+/// 現在のprofileで使われない設定は、値を保持したまま変更しない。
+pub(in crate::app) fn settings_entry_editable(
+    profile: &ProfileConfig,
+    entry_id: SettingsEntryId,
+) -> bool {
+    entry_id.availability(profile).is_available()
+}
+
 pub(in crate::app) fn cycle_judge_algorithm_with_direction(
     current: JudgeAlgorithmConfig,
     direction: i32,
@@ -193,3 +202,22 @@ pub(in crate::app) fn toggled_select_hidden(current: LaneEffectConfig) -> LaneEf
     }
 }
 use super::*;
+
+#[cfg(test)]
+mod settings_entry_editable_tests {
+    use super::*;
+    use bmz_gameplay::rule::RuleMode;
+
+    #[test]
+    fn judge_algorithm_is_not_editable_only_under_lr2() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 0);
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+            profile.play.rule_mode = rule;
+            assert!(settings_entry_editable(&profile, SettingsEntryId::JudgeAlgorithm), "{rule:?}");
+        }
+        profile.play.rule_mode = RuleMode::Lr2;
+        assert!(!settings_entry_editable(&profile, SettingsEntryId::JudgeAlgorithm));
+        assert!(settings_entry_editable(&profile, SettingsEntryId::InputOffsetMs));
+        assert!(settings_entry_editable(&profile, SettingsEntryId::RuleMode));
+    }
+}

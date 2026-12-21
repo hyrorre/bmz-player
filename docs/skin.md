@@ -3565,6 +3565,7 @@ textは空文字、正のoptionはfalseです。数値が0の設定と未取得�
 | 19303 / 19304 / 19305 | 値型bool / enum / number |
 
 editableは変更可能、effectiveは現在のモード・方式で利用する設定かを表します。
+主ルールがLR2の間、703（JUDGE ALGO）はeditable=false / effective=falseで、値は保存値のままです。
 OFF値、非適用、編集不可は独立します。effectiveは譜面に変換対象ノーツがあることや
 最終Assist判定、スコア送信資格を保証しません。負のoptionは通常の否定規則に従います。
 
@@ -3674,6 +3675,11 @@ beatoraja互換の選曲イベント`13` (`KEY CONFIG`)は、現在の選曲フ�
 設定項目名、現在値、設定操作の案内を含めません。編集中表示`[編集中]`はジャンル
 (`ref=13`)に渡し、サブアーティスト (`ref=15`)は空にします。カテゴリ、`戻る`、`閉じる`
 には設定値や説明文を付加しません。
+
+現在の設定では使われない行（主ルールがLR2のときの`JUDGE ALGO`）は、JSON/Luaでは未所持譜面と同じ
+image index 4 / text index 8、LR2スキンでは`SRC_BAR_BODY` 5を使います。サブタイトル (`ref=11`)に
+理由文、ジャンル (`ref=13`)に表示言語の「非適用」ラベル（ja: `[非適用]`、en: `[INACTIVE]`）を渡します。バーテキストとアーティスト (`ref=14`)は保存値のままです。
+この行は決定しても編集を始めません。
 
 BMZ対応select skinは`songlist`の配列末尾へ次の専用slotを追加できます。
 indexは0始まりです。`image`はsonglist用imagesetの`images`、
@@ -3922,7 +3928,7 @@ NumberProperty側の意味を優先します（例: Selectの`number(78)`はclea
 | 55 | HSFIX (`0=OFF`, `1=START`, `2=MAX`, `3=MAIN`, `4=MIN`) |
 | 78 | gauge auto shift (`0=OFF`, `1=CONTINUE`, `2=HARD TO GROOVE`, `3=BEST CLEAR`, `4=SELECT TO UNDER`) |
 | 308 | 実効LN種別 (`0=LN`, `1=CN`, `2=HCN`) |
-| 340 | judge algorithm (`0=COMBO`, `1=DURATION`, `2=LOWEST`) |
+| 340 | judge algorithm (`0=COMBO`, `1=DURATION`, `2=LOWEST`)。主ルールがLR2の間、イベント340はno-opで、refは保存値を返す |
 | 341 | bottom shiftable gauge (`0=OFF`, `1=EASY`, `2=NORMAL`) |
 
 譜面プロパティoptionもSelect / Decide / Play / Resultで同じ実効譜面を参照します。

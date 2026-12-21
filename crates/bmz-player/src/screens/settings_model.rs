@@ -10,7 +10,9 @@ use crate::config::key_config::{
     key_mode_settings_path,
 };
 use crate::config::profile_config::ProfileConfig;
-use crate::config::settings_registry::{SettingsEntryId, format_settings_value};
+use crate::config::settings_registry::{
+    SettingsAvailability, SettingsEntryId, format_settings_value,
+};
 use crate::i18n::{AppLocale, Localizer};
 use crate::screens::select_model::SelectItem;
 
@@ -229,8 +231,17 @@ impl ConfigSelectRow {
         format_settings_value(profile, self.entry_id)
     }
 
+    pub fn availability(self, profile: &ProfileConfig) -> SettingsAvailability {
+        self.entry_id.availability(profile)
+    }
+
     pub fn description_text(self, profile: &ProfileConfig) -> String {
-        Localizer::new(profile.ui.locale()).text(self.entry_id.description_key())
+        let text = Localizer::new(profile.ui.locale());
+        match self.availability(profile) {
+            // 説明欄は1行で幅も限られるため、非適用の理由だけを返す。
+            SettingsAvailability::Unavailable { reason_key } => text.text(reason_key),
+            SettingsAvailability::Available => text.text(self.entry_id.description_key()),
+        }
     }
 }
 
@@ -545,6 +556,41 @@ mod tests {
     use super::*;
     use crate::config::key_config::{KeyBindingSlot, ScratchDirection};
     use crate::config::profile_config::{InputActionConfig, LaneConfig};
+
+    #[test]
+    fn judge_algorithm_row_explains_lr2_and_stays_listed() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let items = load_settings_items_for_config(
+            CONFIG_JUDGE_PATH,
+            AppLocale::DEFAULT,
+            &AppConfig::default(),
+            &profile,
+        );
+        assert!(items.iter().any(|item| matches!(
+            item,
+            SelectItem::Config(row) if row.entry_id == SettingsEntryId::JudgeAlgorithm
+        )));
+        let row = ConfigSelectRow { entry_id: SettingsEntryId::JudgeAlgorithm };
+        let reason_key = "settings-entry-unavailable-judge-algorithm-lr2";
+        for locale in AppLocale::SUPPORTED {
+            profile.ui.language = locale.code().to_string();
+            profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+            let normal = row.description_text(&profile);
+            profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+            let description = row.description_text(&profile);
+            assert_ne!(description, reason_key, "{}", locale.code());
+            assert!(!description.is_empty(), "{}", locale.code());
+            assert_ne!(description, normal, "{}", locale.code());
+        }
+        profile.ui.language = AppLocale::Ja.code().to_string();
+        assert!(row.description_text(&profile).contains("主ルールがLR2のときは適用されません"));
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+        assert_eq!(
+            row.description_text(&profile),
+            Localizer::new(AppLocale::Ja).text(SettingsEntryId::JudgeAlgorithm.description_key())
+        );
+    }
 
     #[test]
     fn parse_settings_paths() {
