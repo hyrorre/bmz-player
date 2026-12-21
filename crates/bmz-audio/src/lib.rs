@@ -7,6 +7,7 @@ pub mod ffmpeg_loader;
 pub mod loader;
 pub mod loudness;
 pub mod mixer;
+mod peak_limiter;
 pub mod queue;
 pub mod sample;
 pub mod sample_cache;

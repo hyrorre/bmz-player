@@ -505,7 +505,7 @@ fn landmine_se_should_play_respects_auto_keysound_mine_flag() {
     fn audio_mix(auto_keysound: bool, auto_keysound_mine: bool) -> PlayAudioMix {
         PlayAudioMix {
             master_volume: 1.0,
-            chart_normalization_gain: 1.0,
+            chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(1.0),
             normalize_chart_volume: true,
             key_volume: 1.0,
             bgm_volume: 1.0,

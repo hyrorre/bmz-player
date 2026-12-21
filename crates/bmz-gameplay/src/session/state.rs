@@ -114,10 +114,10 @@ pub struct InputOffsetAutoAdjustState {
 #[derive(Debug, Clone, Copy)]
 pub struct PlayAudioMix {
     pub master_volume: f32,
-    /// 譜面の loudness 解析から導出した正規化ゲイン。
+    /// 譜面の解析値と現在の出力設定から導出した正規化ゲイン。
     ///
     /// 正規化のON/OFFでは上書きせず、`effective_normalization_gain`で適用値を決める。
-    pub chart_normalization_gain: f32,
+    pub chart_normalization: bmz_audio::loudness::PlayNormalization,
     pub normalize_chart_volume: bool,
     pub key_volume: f32,
     pub bgm_volume: f32,
@@ -133,12 +133,22 @@ pub struct PlayAudioMix {
 }
 
 impl PlayAudioMix {
+    /// Use the louder channel as the reference for the cached unity mix.
+    pub fn normalization_output_gain(self) -> f32 {
+        self.master_volume * self.key_volume.max(self.bgm_volume)
+    }
+
+    pub fn with_chart_normalization(
+        mut self,
+        normalization: bmz_audio::loudness::PlayNormalization,
+    ) -> Self {
+        self.chart_normalization = normalization.for_output_gain(self.normalization_output_gain());
+        self
+    }
+
     pub fn effective_normalization_gain(self) -> f32 {
-        if self.normalize_chart_volume && self.chart_normalization_gain.is_finite() {
-            self.chart_normalization_gain.clamp(0.0, 1.0)
-        } else {
-            1.0
-        }
+        let gain = self.chart_normalization.gain();
+        if self.normalize_chart_volume && gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 }
     }
 }
 

@@ -52,7 +52,7 @@ pub(super) struct PlayMediaCache {
     pub(super) chart_id: i64,
     /// All same-arrangement metadata is present together or absent together.
     pub(super) prepared_chart: Option<PreparedPlayChart>,
-    pub(super) chart_normalization_gain: f32,
+    pub(super) chart_normalization: bmz_audio::loudness::PlayNormalization,
     pub(super) bga_frames: BgaFrameCatalog,
     pub(super) bga_animations: crate::animated_bga::BgaAnimationCatalog,
     pub(super) bga_assets: Vec<BgaAssetRef>,
@@ -88,7 +88,7 @@ impl PlayMediaCache {
         Self {
             chart_id,
             prepared_chart,
-            chart_normalization_gain: running.session.audio_mix.chart_normalization_gain,
+            chart_normalization: running.session.audio_mix.chart_normalization,
             bga_frames: reusable_bga_frames(&running.bga_frames),
             bga_animations: running.animated_bga.catalog.clone(),
             bga_assets: running.session.chart.bga_assets.clone(),

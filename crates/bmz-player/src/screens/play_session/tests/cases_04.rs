@@ -2288,6 +2288,49 @@ fn preload_reports_prepared_chart_before_audio_progress() {
 }
 
 #[test]
+fn play_and_practice_apply_the_current_volume_and_limiter_after_preload() {
+    let analysis = LoudnessAnalysis { loudness_lufs: -5.0, short_term_lufs: -3.0, peak_abs: 2.0 };
+    let loaded = PlayNormalization::new(analysis, 1.0);
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.audio_mix.master_volume = 80;
+    profile.audio_mix.key_volume = 80;
+    profile.audio_mix.bgm_volume = 60;
+    let expected = PlayNormalization::new(analysis, 0.8 * 0.8);
+    assert_ne!(loaded, expected);
+    for enabled in [true, false] {
+        profile.audio_mix.normalize_chart_volume = enabled;
+        for mode in [SessionMode::Normal, SessionMode::Practice] {
+            let mut preloaded = preloaded_play_session(chart());
+            preloaded.chart_normalization = loaded;
+            preloaded.audio.set_chart_limiter_enabled(!enabled);
+            let options = PlaySessionOptions { session_mode: mode, ..Default::default() };
+            let prepared = if mode.is_practice() {
+                build_practice_prepared_from_preloaded(
+                    preloaded,
+                    &profile,
+                    &PracticeProperty::default(),
+                    options,
+                    Box::new(NullInputBackend),
+                )
+            } else {
+                build_prepared_play_session_from_preloaded(
+                    preloaded,
+                    &profile,
+                    options,
+                    Box::new(NullInputBackend),
+                )
+            };
+            assert_eq!(prepared.audio.chart_limiter_enabled(), enabled);
+            assert_eq!(prepared.session.audio_mix.chart_normalization, expected);
+            assert_eq!(
+                prepared.session.audio_mix.effective_normalization_gain(),
+                if enabled { expected.gain() } else { 1.0 },
+            );
+        }
+    }
+}
+
+#[test]
 fn cached_chart_normalization_uses_profile_output_gain() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
@@ -2316,7 +2359,7 @@ fn cached_chart_normalization_uses_profile_output_gain() {
         .unwrap();
     let audio = AudioEngine::new(48_000);
 
-    let full_scale = load_or_compute_chart_normalization_gain(
+    let full_scale = load_or_compute_chart_normalization(
         &library_db,
         chart_id,
         &chart,
@@ -2326,7 +2369,7 @@ fn cached_chart_normalization_uses_profile_output_gain() {
         false,
     )
     .unwrap();
-    let profile_scale = load_or_compute_chart_normalization_gain(
+    let profile_scale = load_or_compute_chart_normalization(
         &library_db,
         chart_id,
         &chart,
@@ -2336,17 +2379,17 @@ fn cached_chart_normalization_uses_profile_output_gain() {
         false,
     )
     .unwrap();
-    let peak_ceiling = 10.0f32.powf(-1.0 / 20.0);
-
-    assert!((4.0 * full_scale - peak_ceiling).abs() < 0.001);
-    assert!((4.0 * profile_scale * 0.25 - peak_ceiling).abs() < 0.001);
-    assert!(profile_scale > full_scale);
+    // At most 6 dB of the measured peak may be left to the -1 dBFS limiter.
+    assert!((4.0 * full_scale.gain() - 10.0f32.powf(5.0 / 20.0)).abs() < 0.001);
+    assert_eq!(profile_scale.gain(), 1.0);
+    assert_eq!(profile_scale.for_output_gain(1.0), full_scale);
+    assert_eq!(full_scale.for_output_gain(0.25), profile_scale);
 }
 
 #[test]
 fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
     let (path, wav_path) = write_temp_bms_with_wav(
-        "#TITLE Battle normalization\n#BPM 120\n#PLAYER 1\n#WAV01 test.wav\n#00001:01\n#00011:01\n#00151:0101\n",
+        "#TITLE Battle normalization\n#BPM 120\n#PLAYER 1\n#WAV01 test.wav\n#WAV02 test.wav\n#00001:01\n#00011:01\n#00151:0101\n",
     );
     let pcm = (0..48_000)
         .flat_map(|i| {
@@ -2365,7 +2408,7 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
     let mut db = LibraryDatabase::from_connection(conn);
     let mut baseline = None;
     for mode in [SessionMode::AutoplayBattle, SessionMode::GBattle, SessionMode::Autoplay] {
-        // Reimport clears the cache so each mode exercises fresh analysis.
+        // Each mode should replace the previous overlap-based cache on load.
         let id = db
             .upsert_chart_import(&ChartImportRecord {
                 root_id: None,
@@ -2375,6 +2418,13 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
                 scanned_at: 1,
                 chart: &imported.chart,
             })
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE chart_analysis SET loudness_analysis_version = 5, loudness_lufs = -3,
+             short_term_lufs = -1, sample_peak = 1.46 WHERE chart_id = ?1",
+                [id],
+            )
             .unwrap();
         let loaded = preload_play_session_for_chart_with_callbacks(
             &db,
@@ -2386,21 +2436,46 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
         )
         .unwrap();
         let analysis = db.chart_normalization_analysis_by_chart_id(id).unwrap().unwrap();
+        assert!((analysis.sample_peak - 24_000.0 / 32_768.0).abs() < 0.001);
         let values = [
             analysis.loudness_lufs,
             analysis.short_term_lufs,
             analysis.sample_peak,
-            loaded.chart_normalization_gain,
+            loaded.chart_normalization.gain(),
         ];
-        assert!(loaded.chart_normalization_gain < 1.0);
+        assert!(loaded.chart_normalization.gain() < 1.0);
         if let Some(expected) = baseline {
             assert_eq!(values, expected);
         } else {
             baseline = Some(values);
         }
         if mode.is_battle() {
-            let raw = analyze_chart_loudness(&loaded.chart, &loaded.audio.samples, 48_000).unwrap();
+            // Mirrored lanes use the same IDs and would now retrigger. Give the
+            // display-only opponent its own layer to make exclusion observable.
+            let mut layered = (*loaded.chart).clone();
+            let opponent = layered
+                .lane_notes
+                .iter_mut()
+                .flatten()
+                .find(|note| {
+                    layered.metadata.key_mode.is_second_player(note.lane)
+                        && note.kind == NoteKind::Tap
+                })
+                .unwrap();
+            opponent.layered_sounds.push(SoundId(1));
+            let raw = analyze_chart_loudness(&layered, &loaded.audio.samples, 48_000).unwrap();
             assert!(raw.peak_abs > analysis.sample_peak);
+            let audible = load_or_compute_chart_normalization(
+                &db,
+                id,
+                &layered,
+                &loaded.audio,
+                1.0,
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(audible, loaded.chart_normalization);
         }
         let cached = preload_play_session_for_chart_with_callbacks(
             &db,
@@ -2411,7 +2486,7 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
             |_, _| {},
         )
         .unwrap();
-        assert_eq!(cached.chart_normalization_gain, loaded.chart_normalization_gain);
+        assert_eq!(cached.chart_normalization, loaded.chart_normalization);
     }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_file(wav_path).unwrap();

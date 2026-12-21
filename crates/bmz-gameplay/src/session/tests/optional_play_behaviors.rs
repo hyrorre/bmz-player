@@ -13,7 +13,8 @@ fn miss_keysound_setting_preserves_score_and_uses_key_mix_without_auto_duplicate
             session.audio_mix.auto_keysound = auto;
             session.audio_mix.master_volume = 0.8;
             session.audio_mix.key_volume = 0.5;
-            session.audio_mix.chart_normalization_gain = 0.5;
+            session.audio_mix.chart_normalization =
+                bmz_audio::loudness::PlayNormalization::fixed(0.5);
             let events = process_misses(&mut session, TimeUs(130_000));
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].judge, Judge::Poor);

@@ -25,7 +25,7 @@ pub(super) enum PlayPreloadSource {
     },
     Cached {
         chart: Box<PreparedPlayChart>,
-        normalization_gain: f32,
+        normalization: bmz_audio::loudness::PlayNormalization,
     },
 }
 
@@ -155,11 +155,11 @@ impl PlayPreloadSource {
                     cancelled,
                 )
             }
-            Self::Cached { chart, normalization_gain } => {
+            Self::Cached { chart, normalization } => {
                 crate::screens::play_session::load_play_session_reloading_audio_with_progress(
                     *chart,
                     options,
-                    normalization_gain,
+                    normalization,
                     report_progress,
                 )
             }

@@ -72,7 +72,7 @@ impl WinitApp {
     pub(super) fn sync_active_play_realtime_profile_settings(&mut self) {
         let pending_key_mode =
             self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode);
-        sync_play_realtime_profile_settings(
+        let accepted = sync_play_realtime_profile_settings(
             self.play
                 .active_play
                 .as_mut()
@@ -81,6 +81,11 @@ impl WinitApp {
             &mut self.play.last_play_snapshot,
             &self.boot.profile_config,
         );
+        if accepted && let Some(active) = &self.play.active_play {
+            active.running.audio.engine.set_chart_limiter_enabled(
+                self.boot.profile_config.audio_mix.normalize_chart_volume,
+            );
+        }
     }
 
     pub(super) fn sync_profile_visual_offset_from_active_play(&mut self) {

@@ -54,7 +54,7 @@ fn advance_session_frame_schedules_bgm_with_mix_volume() {
     let mut session = session_with_autoplay(chart_with_bgm());
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.bgm_volume = 0.75;
-    session.audio_mix.chart_normalization_gain = 0.5;
+    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
     session.audio_mix.normalize_chart_volume = true;
     let mut audio = TestAudio::default();
 
@@ -360,7 +360,7 @@ fn auto_keysound_plays_note_sounds_without_input() {
     session.autoplay = None;
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.key_volume = 0.25;
-    session.audio_mix.chart_normalization_gain = 0.5;
+    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
     session.audio_mix.normalize_chart_volume = true;
     session.audio_mix.auto_keysound = true;
     let mut audio = TestAudio::default();

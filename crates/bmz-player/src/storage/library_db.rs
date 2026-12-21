@@ -59,8 +59,8 @@ pub(super) const NANOSECOND_IMPORT_VERSION: i64 = 14;
 pub(super) fn metadata_version(version: i64) -> i64 {
     if version == NANOSECOND_IMPORT_VERSION { 13 } else { version }
 }
-// v5 analyzes scheduled keysounds and counts each LN start once.
-pub const CHART_LOUDNESS_ANALYSIS_VERSION: i64 = 5;
+// v6 cuts off each voice at the next trigger of the same SoundId.
+pub const CHART_LOUDNESS_ANALYSIS_VERSION: i64 = 6;
 const MAX_ANALYSIS_DISTRIBUTION_SECONDS: usize = 10 * 60;
 
 pub struct LibraryDatabase {

@@ -388,7 +388,10 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         42,
         first,
         options.clone(),
-        PlayPreloadSource::Cached { chart: Box::new(cached), normalization_gain: 1.0 },
+        PlayPreloadSource::Cached {
+            chart: Box::new(cached),
+            normalization: bmz_audio::loudness::PlayNormalization::fixed(1.0),
+        },
         Arc::default(),
         None,
     );

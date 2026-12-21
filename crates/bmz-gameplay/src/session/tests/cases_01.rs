@@ -4,7 +4,7 @@ use super::*;
 fn audio_mix_toggle_preserves_chart_normalization_gain() {
     let mut mix = PlayAudioMix {
         master_volume: 1.0,
-        chart_normalization_gain: 0.25,
+        chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(0.25),
         normalize_chart_volume: true,
         key_volume: 1.0,
         bgm_volume: 1.0,
@@ -16,7 +16,7 @@ fn audio_mix_toggle_preserves_chart_normalization_gain() {
     assert_eq!(mix.effective_normalization_gain(), 0.25);
     mix.normalize_chart_volume = false;
     assert_eq!(mix.effective_normalization_gain(), 1.0);
-    assert_eq!(mix.chart_normalization_gain, 0.25);
+    assert_eq!(mix.chart_normalization.gain(), 0.25);
     mix.normalize_chart_volume = true;
     assert_eq!(mix.effective_normalization_gain(), 0.25);
 }
@@ -386,7 +386,7 @@ fn advance_session_frame_schedules_autoplay_keysounds() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.audio_mix.master_volume = 0.5;
     session.audio_mix.key_volume = 0.25;
-    session.audio_mix.chart_normalization_gain = 0.5;
+    session.audio_mix.chart_normalization = bmz_audio::loudness::PlayNormalization::fixed(0.5);
     session.audio_mix.normalize_chart_volume = true;
     // auto_keysound 設定OFFでもフルオートは schedule-ahead 経路を使う。
     assert!(!session.audio_mix.auto_keysound);

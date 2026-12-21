@@ -258,6 +258,7 @@ struct AudioCommandQueueInner {
     capacity: usize,
     counters: AudioCommandQueueCounters,
     output_sample_rate: AtomicU32,
+    chart_limiter_enabled: AtomicBool,
     idle: AtomicBool,
     playback_stopped: AtomicBool,
     last_drop_warn_ms: AtomicU64,
@@ -320,6 +321,7 @@ impl AudioEngineHandle {
         engine.queue.reserve(capacity.max(1));
         engine.mixer.voices.reserve(capacity.max(1));
         let output_sample_rate = engine.output_sample_rate();
+        let chart_limiter_enabled = engine.chart_limiter_enabled();
         let idle = engine.is_idle();
         Self {
             spectrum: engine.spectrum().clone(),
@@ -329,6 +331,7 @@ impl AudioEngineHandle {
                 capacity: capacity.max(1),
                 counters: AudioCommandQueueCounters::default(),
                 output_sample_rate: AtomicU32::new(output_sample_rate),
+                chart_limiter_enabled: AtomicBool::new(chart_limiter_enabled),
                 idle: AtomicBool::new(idle),
                 playback_stopped: AtomicBool::new(false),
                 last_drop_warn_ms: AtomicU64::new(0),
@@ -351,6 +354,14 @@ impl AudioEngineHandle {
 
     pub fn output_sample_rate(&self) -> u32 {
         self.inner.output_sample_rate.load(Ordering::Relaxed)
+    }
+
+    /// The source owner controls the limiter even when the sound queue is full.
+    /// A worker from a previous play must never overwrite a later setting.
+    pub fn set_chart_limiter_enabled(&self, enabled: bool) {
+        if self.cancelled.is_none() && !self.commands_cancelled() {
+            self.inner.chart_limiter_enabled.store(enabled, Ordering::Relaxed);
+        }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -660,6 +671,7 @@ impl CommandedAudioEngine {
         };
         self.apply_pending_commands(&mut engine, output_start_frame, output.len() as u64 / 2);
         self.apply_playback_stop(&mut engine);
+        engine.set_chart_limiter_enabled(self.inner.chart_limiter_enabled.load(Ordering::Relaxed));
         engine.render_stereo_at(output_start_frame, output, buffer_time);
         self.inner.output_sample_rate.store(engine.output_sample_rate(), Ordering::Relaxed);
         self.inner.idle.store(engine.is_idle(), Ordering::Relaxed);
@@ -1181,6 +1193,30 @@ mod tests {
         assert_eq!(diagnostics.scheduled_sound_count, 3);
         assert_eq!(diagnostics.scheduling_late_frames, 500);
         assert_eq!(diagnostics.scheduling_max_late_frames, 480);
+    }
+
+    #[test]
+    fn chart_limiter_switch_survives_full_queue_and_is_owned_by_the_source() {
+        let mut engine = AudioEngine::new(48_000);
+        engine.insert_sample(
+            SoundId(1),
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 3] },
+        );
+        let handle = AudioEngineHandle::with_capacity(engine, 1);
+        let mut processor = handle.processor();
+        assert!(handle.schedule_sound(ScheduledSound::one_shot(0, SoundId(1), 1.0, 0.0)));
+        handle.set_chart_limiter_enabled(true);
+        let retired = Arc::new(AtomicBool::new(false));
+        let old = handle.for_play(retired.clone());
+        old.set_chart_limiter_enabled(false);
+        retired.store(true, Ordering::Release);
+        old.set_chart_limiter_enabled(false);
+        let mut output = [0.0; 2];
+        assert!(processor.render_stereo(0, &mut output));
+        assert!((output[0] - 10.0f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        handle.set_chart_limiter_enabled(false);
+        assert!(processor.render_stereo(1, &mut output));
+        assert_eq!(output, [1.0; 2]);
     }
 
     #[test]

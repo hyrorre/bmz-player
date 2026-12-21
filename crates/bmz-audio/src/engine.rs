@@ -4,6 +4,7 @@ use bmz_core::freq::FreqAudioMode;
 use bmz_core::ids::SoundId;
 
 use crate::mixer::MixerState;
+use crate::peak_limiter::ChartPeakLimiter;
 use crate::queue::{AudioScheduler, ScheduledSound, ScheduledSoundQueue};
 use crate::sample::{DecodedSample, SampleBank};
 
@@ -17,6 +18,7 @@ pub struct AudioEngine {
     paused_at_time: Option<std::time::Instant>,
     watched_sound: Option<(SoundId, Arc<()>)>,
     chart_audio: Option<(FreqAudioMode, u16)>,
+    chart_limiter: Option<ChartPeakLimiter>,
 }
 
 impl AudioEngine {
@@ -30,6 +32,7 @@ impl AudioEngine {
             paused_at_time: None,
             watched_sound: None,
             chart_audio: None,
+            chart_limiter: None,
         }
     }
 
@@ -47,6 +50,7 @@ impl AudioEngine {
             paused_at_time: None,
             watched_sound: None,
             chart_audio: None,
+            chart_limiter: None,
         }
     }
 
@@ -55,6 +59,7 @@ impl AudioEngine {
         let mut engine = Self::new(self.output_sample_rate());
         engine.samples = self.samples.clone();
         engine.chart_audio = self.chart_audio;
+        engine.set_chart_limiter_enabled(self.chart_limiter_enabled());
         engine.set_playback_rate_percent(self.chart_audio_settings().1);
         engine
     }
@@ -86,6 +91,16 @@ impl AudioEngine {
 
     pub fn chart_audio_settings(&self) -> (FreqAudioMode, u16) {
         self.chart_audio.unwrap_or((FreqAudioMode::Frequency, 100))
+    }
+
+    pub fn chart_limiter_enabled(&self) -> bool {
+        self.chart_limiter.is_some()
+    }
+
+    pub fn set_chart_limiter_enabled(&mut self, enabled: bool) {
+        if enabled != self.chart_limiter_enabled() {
+            self.chart_limiter = enabled.then(ChartPeakLimiter::default);
+        }
     }
 
     pub fn validate_output_sample_rate(rate: u32) -> anyhow::Result<()> {
@@ -180,6 +195,9 @@ impl AudioEngine {
         self.mixer.voices.clear();
         self.watched_sound = None;
         self.mixer.master_gain = 1.0;
+        if let Some(limiter) = &mut self.chart_limiter {
+            *limiter = ChartPeakLimiter::default();
+        }
     }
 
     /// callbackの出力frameを基準に、予約音と再生中voiceを同じ位置で凍結する。
@@ -328,7 +346,12 @@ impl AudioEngine {
         let output_end_frame = output_start_frame + frame_count.saturating_sub(1) as u64;
         // 中間 Vec を確保せず、期日到来分を直接 mixer へ流し込む(RT 安全)。
         self.mixer.push_scheduled(self.queue.drain_due(output_end_frame));
-        self.mixer.mix_stereo(&self.samples, output_start_frame, output);
+        self.mixer.mix_stereo_with_limiter(
+            &self.samples,
+            output_start_frame,
+            output,
+            self.chart_limiter.as_mut(),
+        );
         if let Some((id, _)) = &self.watched_sound
             && !self.mixer.voices.iter().any(|voice| voice.sound.sound_id == *id)
             && !self.queue.contains_sound(*id)
@@ -486,6 +509,31 @@ mod tests {
         engine.render_stereo(0, &mut output);
 
         assert_eq!(output, vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn chart_limiter_precedes_fade_and_does_not_carry_over_to_seek_or_retry() {
+        let mut engine = AudioEngine::new(48_000);
+        engine.insert_sample(
+            SoundId(1),
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 8] },
+        );
+        let mut output = [0.0; 2];
+        engine.play_now(SoundId(1), 1.0, false);
+        engine.render_stereo(0, &mut output);
+        assert_eq!(output, [1.0; 2]);
+        engine.set_chart_limiter_enabled(true);
+        engine.set_master_gain(0.5);
+        engine.render_stereo(1, &mut output);
+        assert!((output[0] - 0.5 * 10.0f32.powf(-1.0 / 20.0)).abs() < 1e-6);
+        let mut retry = engine.clone_loaded_samples();
+        engine.clear_playback();
+        for fresh in [&mut engine, &mut retry] {
+            assert!(fresh.chart_limiter_enabled());
+            fresh.play_now(SoundId(1), 0.25, false);
+            fresh.render_stereo(0, &mut output);
+            assert_eq!(output, [0.25; 2]);
+        }
     }
 
     #[test]

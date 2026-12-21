@@ -925,7 +925,7 @@ fn load_prepared_play_chart(
         "play preload loaded audio"
     );
     let normalization_started_at = Instant::now();
-    let chart_normalization_gain = load_or_compute_chart_normalization_gain(
+    let chart_normalization = load_or_compute_chart_normalization(
         library_db,
         chart_id,
         &prepared_chart.chart,
@@ -950,7 +950,7 @@ fn load_prepared_play_chart(
         raw_preload_elapsed_ms = preload_started_at.elapsed().as_millis(),
         sound_sources = sound_counts.source_count,
         sound_regions = sound_counts.region_count,
-        chart_normalization_gain,
+        chart_normalization_gain = chart_normalization.gain(),
         "play preload normalized audio"
     );
 
@@ -961,7 +961,7 @@ fn load_prepared_play_chart(
         chart_length_ms: prepared_chart.chart_length_ms,
         audio,
         sample_report,
-        chart_normalization_gain,
+        chart_normalization,
         render_snapshot_cache: prepared_chart.render_snapshot_cache,
         applied_arrange: prepared_chart.applied_arrange,
         score_key: prepared_chart.score_key,
@@ -988,7 +988,7 @@ pub fn preload_play_session_reloading_audio_with_progress(
     let mut preloaded = load_play_session_reloading_audio_with_progress(
         prepared_chart,
         options,
-        chart_normalization_gain,
+        PlayNormalization::fixed(chart_normalization_gain),
         on_progress,
     )?;
     prepare_preloaded_play_audio(&mut preloaded, options, || false)?;
@@ -998,7 +998,7 @@ pub fn preload_play_session_reloading_audio_with_progress(
 pub(crate) fn load_play_session_reloading_audio_with_progress(
     prepared_chart: PreparedPlayChart,
     options: &PlaySessionOptions,
-    chart_normalization_gain: f32,
+    chart_normalization: PlayNormalization,
     on_progress: impl FnMut(usize, usize),
 ) -> Result<PreloadedPlaySession> {
     let PreparedPlayChart {
@@ -1034,7 +1034,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         chart_length_ms,
         audio,
         sample_report,
-        chart_normalization_gain,
+        chart_normalization,
         render_snapshot_cache,
         applied_arrange,
         score_key,
@@ -1817,7 +1817,7 @@ pub fn scored_chart_metrics_for_chart(
 }
 
 pub fn build_practice_prepared_from_preloaded(
-    preloaded: PreloadedPlaySession,
+    mut preloaded: PreloadedPlaySession,
     profile: &ProfileConfig,
     property: &PracticeProperty,
     mut options: PlaySessionOptions,
@@ -1876,7 +1876,7 @@ pub fn build_practice_prepared_from_preloaded(
     let playback_rate_percent = options.playback_rate_percent;
     let mut session =
         build_game_session_with_input_backend(Arc::new(chart), profile, options, input_backend);
-    session.audio_mix.chart_normalization_gain = preloaded.chart_normalization_gain;
+    install_chart_normalization(&mut session, &mut preloaded.audio, preloaded.chart_normalization);
     // A start value shared with another rule is above some maximums here. Each gauge,
     // including the other GAS members, limits it to its own maximum.
     apply_practice_start_gauge(&mut session.gauge, property.start_gauge);
@@ -1966,8 +1966,18 @@ pub(super) fn practice_gauge_runtime_options(
     (selected, auto_shift, bottom_shiftable_gauge)
 }
 
+fn install_chart_normalization(
+    session: &mut GameSession,
+    audio: &mut AudioEngine,
+    normalization: PlayNormalization,
+) {
+    // The profile may have changed since preload (also on Practice and quick retry).
+    session.audio_mix = session.audio_mix.with_chart_normalization(normalization);
+    audio.set_chart_limiter_enabled(session.audio_mix.normalize_chart_volume);
+}
+
 pub fn build_prepared_play_session_from_preloaded(
-    preloaded: PreloadedPlaySession,
+    mut preloaded: PreloadedPlaySession,
     profile: &ProfileConfig,
     mut options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
@@ -1997,7 +2007,7 @@ pub fn build_prepared_play_session_from_preloaded(
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);
     let mut session = session;
-    session.audio_mix.chart_normalization_gain = preloaded.chart_normalization_gain;
+    install_chart_normalization(&mut session, &mut preloaded.audio, preloaded.chart_normalization);
     let mut skin_attempt = preloaded.skin_attempt;
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.effective_key_mode = Some(session.primary_key_mode);
@@ -2032,7 +2042,7 @@ pub fn build_prepared_play_session_from_preloaded(
     }
 }
 
-pub(super) fn load_or_compute_chart_normalization_gain(
+pub(super) fn load_or_compute_chart_normalization(
     library_db: &LibraryDatabase,
     chart_id: i64,
     chart: &PlayableChart,
@@ -2040,13 +2050,13 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     normalization_output_gain: f32,
     battle_presentation: bool,
     archive_source: bool,
-) -> Result<f32> {
+) -> Result<PlayNormalization> {
     // Archive media can change without changing the chart hash. The legacy DB
     // analysis has no resource generation, so only reuse it for native charts.
     if !archive_source
         && let Some(analysis) = library_db.chart_normalization_analysis_by_chart_id(chart_id)?
     {
-        return Ok(play_normalization_gain_for_analysis_with_output_gain(
+        return Ok(PlayNormalization::new(
             LoudnessAnalysis {
                 loudness_lufs: analysis.loudness_lufs,
                 short_term_lufs: analysis.short_term_lufs,
@@ -2074,7 +2084,7 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     let Some(analysis) = analyze_chart_loudness(chart, &audio.samples, audio.output_sample_rate())
     else {
         tracing::warn!(chart_id, "failed to analyze chart loudness; using unity gain");
-        return Ok(1.0);
+        return Ok(PlayNormalization::fixed(1.0));
     };
     let stored = ChartNormalizationAnalysis {
         loudness_lufs: analysis.loudness_lufs,
@@ -2084,18 +2094,17 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     if !archive_source {
         library_db.write_chart_normalization_analysis(chart_id, stored)?;
     }
-    let play_gain =
-        play_normalization_gain_for_analysis_with_output_gain(analysis, normalization_output_gain);
+    let normalization = PlayNormalization::new(analysis, normalization_output_gain);
     tracing::info!(
         chart_id,
         loudness_lufs = stored.loudness_lufs,
         short_term_lufs = stored.short_term_lufs,
         sample_peak = stored.sample_peak,
-        chart_normalization_gain = play_gain,
+        chart_normalization_gain = normalization.gain(),
         persisted = !archive_source,
         "computed chart volume normalization analysis"
     );
-    Ok(play_gain)
+    Ok(normalization)
 }
 
 #[cfg(test)]

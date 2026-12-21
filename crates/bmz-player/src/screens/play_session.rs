@@ -6,9 +6,7 @@ use bmz_audio::loader::{
     LoadedSampleReport, ParallelSampleDecode, SampleLoader, load_chart_samples,
     load_chart_samples_parallel_with_progress,
 };
-use bmz_audio::loudness::{
-    LoudnessAnalysis, analyze_chart_loudness, play_normalization_gain_for_analysis_with_output_gain,
-};
+use bmz_audio::loudness::{LoudnessAnalysis, PlayNormalization, analyze_chart_loudness};
 #[cfg(test)]
 use bmz_chart::import::import_bms_chart;
 use bmz_chart::import::{BmsRandomSource, ImportResult};
@@ -413,7 +411,7 @@ pub struct PreloadedPlaySession {
     pub chart_length_ms: u64,
     pub audio: AudioEngine,
     pub sample_report: Vec<LoadedSampleReport>,
-    pub chart_normalization_gain: f32,
+    pub chart_normalization: PlayNormalization,
     pub render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache,
     pub applied_arrange: AppliedArrange,
     pub score_key: ScoreKey,
@@ -454,7 +452,7 @@ impl PreloadedPlaySession {
             chart_length_ms: self.chart_length_ms,
             audio: self.audio.clone_loaded_samples(),
             sample_report: self.sample_report.clone(),
-            chart_normalization_gain: self.chart_normalization_gain,
+            chart_normalization: self.chart_normalization,
             render_snapshot_cache: self.render_snapshot_cache.clone(),
             applied_arrange: self.applied_arrange.clone(),
             score_key: self.score_key,

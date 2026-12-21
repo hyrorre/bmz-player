@@ -1,3 +1,4 @@
+use bmz_audio::loudness::PlayNormalization;
 use bmz_core::clear::GaugeType;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_gameplay::gauge::GaugeAutoShiftMode;
@@ -176,16 +177,9 @@ pub fn input_bounce_config_from_profile(input: &ProfileInputConfig) -> InputBoun
 }
 
 pub fn audio_mix_from_profile(profile: &ProfileConfig) -> PlayAudioMix {
-    audio_mix_from_profile_with_chart_gain(profile, 1.0)
-}
-
-pub fn audio_mix_from_profile_with_chart_gain(
-    profile: &ProfileConfig,
-    chart_normalization_gain: f32,
-) -> PlayAudioMix {
     PlayAudioMix {
         master_volume: volume_unit_to_f32(profile.audio_mix.master_volume),
-        chart_normalization_gain,
+        chart_normalization: PlayNormalization::fixed(1.0),
         normalize_chart_volume: profile.audio_mix.normalize_chart_volume,
         key_volume: volume_unit_to_f32(profile.audio_mix.key_volume),
         bgm_volume: volume_unit_to_f32(profile.audio_mix.bgm_volume),
@@ -195,15 +189,12 @@ pub fn audio_mix_from_profile_with_chart_gain(
     }
 }
 
-/// 譜面正規化の sample peak 判定より後段で掛かる最大出力倍率。
+/// 譜面正規化より後段で掛かる最大出力倍率。
 ///
 /// 解析キャッシュは BGM とキー音を unity で合成した指標を保持するため、プレイ時は
 /// 大きい方のカテゴリ音量を代表値として使い、master volume と合わせて補正する。
 pub fn chart_normalization_output_gain(profile: &ProfileConfig) -> f32 {
-    let master = volume_unit_to_f32(profile.audio_mix.master_volume);
-    let category =
-        volume_unit_to_f32(profile.audio_mix.key_volume.max(profile.audio_mix.bgm_volume));
-    master * category
+    audio_mix_from_profile(profile).normalization_output_gain()
 }
 
 /// profile.toml の 0..=100 整数ボリュームを 0.0..=1.0 の f32 に変換する。
@@ -392,7 +383,7 @@ mod tests {
         let mix = audio_mix_from_profile(&profile);
 
         assert!((mix.master_volume - 0.8).abs() < 1e-6);
-        assert!((mix.chart_normalization_gain - 1.0).abs() < 1e-6);
+        assert!((mix.chart_normalization.gain() - 1.0).abs() < 1e-6);
         assert!(mix.normalize_chart_volume);
         assert!((mix.key_volume - 0.7).abs() < 1e-6);
         assert!((mix.bgm_volume - 0.6).abs() < 1e-6);
@@ -402,14 +393,44 @@ mod tests {
     #[test]
     fn profile_audio_mix_toggle_preserves_chart_gain() {
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
-        let enabled = audio_mix_from_profile_with_chart_gain(&profile, 0.25);
-        assert_eq!(enabled.chart_normalization_gain, 0.25);
+        let enabled = audio_mix_from_profile(&profile)
+            .with_chart_normalization(PlayNormalization::fixed(0.25));
+        assert_eq!(enabled.chart_normalization.gain(), 0.25);
         assert_eq!(enabled.effective_normalization_gain(), 0.25);
 
         profile.audio_mix.normalize_chart_volume = false;
-        let disabled = audio_mix_from_profile_with_chart_gain(&profile, 0.25);
-        assert_eq!(disabled.chart_normalization_gain, 0.25);
+        let disabled =
+            audio_mix_from_profile(&profile).with_chart_normalization(enabled.chart_normalization);
+        assert_eq!(disabled.chart_normalization.gain(), 0.25);
         assert_eq!(disabled.effective_normalization_gain(), 1.0);
+    }
+
+    #[test]
+    fn volume_edits_retarget_measured_charts_even_when_temporarily_disabled() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        let analysis = bmz_audio::loudness::LoudnessAnalysis {
+            loudness_lufs: -5.0,
+            short_term_lufs: -3.0,
+            peak_abs: 2.0,
+        };
+        let initial = PlayNormalization::new(analysis, 1.0);
+        profile.audio_mix.master_volume = 80;
+        profile.audio_mix.key_volume = 60;
+        profile.audio_mix.bgm_volume = 80;
+        profile.audio_mix.normalize_chart_volume = false;
+        let disabled = audio_mix_from_profile(&profile).with_chart_normalization(initial);
+        assert_eq!(disabled.effective_normalization_gain(), 1.0);
+        assert_eq!(disabled.chart_normalization, PlayNormalization::new(analysis, 0.8 * 0.8));
+        profile.audio_mix.normalize_chart_volume = true;
+        profile.audio_mix.bgm_volume = 40;
+        let updated =
+            audio_mix_from_profile(&profile).with_chart_normalization(disabled.chart_normalization);
+        assert_eq!(updated.chart_normalization, PlayNormalization::new(analysis, 0.8 * 0.6));
+        assert!(updated.effective_normalization_gain() > disabled.chart_normalization.gain());
+        assert!(
+            updated.normalization_output_gain() * updated.effective_normalization_gain()
+                < disabled.normalization_output_gain() * disabled.chart_normalization.gain()
+        );
     }
 
     #[test]

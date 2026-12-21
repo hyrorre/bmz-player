@@ -178,7 +178,7 @@ impl WinitApp {
         let source = match prepared {
             Some(chart) => PlayPreloadSource::Cached {
                 chart: Box::new(chart.clone()),
-                normalization_gain: cache.chart_normalization_gain,
+                normalization: cache.chart_normalization,
             },
             None => {
                 cache.prepared_chart = None;

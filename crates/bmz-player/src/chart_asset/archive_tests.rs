@@ -327,7 +327,7 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
     let b_play = preload_play_session_for_chart(&db, b.chart_id, options.clone(), 1.0).unwrap();
     assert!(a_play.audio.samples.source_count() > 0);
     assert!(
-        a_play.chart_normalization_gain > 0.01,
+        a_play.chart_normalization.gain() > 0.01,
         "archive must ignore analysis without a resource generation"
     );
     assert!(b_play.audio.samples.source_count() > 0);

@@ -39,7 +39,10 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         42,
         chart_id,
         options,
-        PlayPreloadSource::Cached { chart: Box::new(prepared.clone()), normalization_gain: 0.75 },
+        PlayPreloadSource::Cached {
+            chart: Box::new(prepared.clone()),
+            normalization: bmz_audio::loudness::PlayNormalization::fixed(0.75),
+        },
         Arc::default(),
         None,
     );
@@ -50,7 +53,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
     assert!(Arc::ptr_eq(&cached.preloaded.chart, &imported.preloaded.chart));
     assert_eq!(cached.preloaded.score_key, imported.preloaded.score_key);
     assert_eq!(cached.preloaded.audio.output_sample_rate(), 44_100);
-    assert_eq!(cached.preloaded.chart_normalization_gain, 0.75);
+    assert_eq!(cached.preloaded.chart_normalization.gain(), 0.75);
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
     assert_eq!(loaded.audio.samples.region_count(), 1);
     let cached = PlayPreloadSource::Cached {
         chart: Box::new(loaded.prepared_chart()),
-        normalization_gain: loaded.chart_normalization_gain,
+        normalization: loaded.chart_normalization,
     };
     let previous = loaded.audio.samples.stretch_pcm_release().unwrap();
     let output = AudioEngineHandle::new(loaded.audio);
@@ -313,7 +316,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     assert_eq!(initial.preloaded.skin_attempt.source_key_mode, Some(KeyMode::K7));
     let cached = PlayPreloadSource::Cached {
         chart: Box::new(initial.preloaded.prepared_chart()),
-        normalization_gain: initial.preloaded.chart_normalization_gain,
+        normalization: initial.preloaded.chart_normalization,
     };
 
     // Same arrangement reloads the cached chart's audio. Different arrangement reimports it.

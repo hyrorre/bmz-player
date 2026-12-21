@@ -1,3 +1,4 @@
+use crate::peak_limiter::ChartPeakLimiter;
 use crate::queue::{RestartPolicy, ScheduledSound};
 use crate::sample::SampleBank;
 
@@ -131,6 +132,16 @@ impl MixerState {
         output_start_frame: u64,
         output: &mut [f32],
     ) {
+        self.mix_stereo_with_limiter(sample_bank, output_start_frame, output, None);
+    }
+
+    pub(crate) fn mix_stereo_with_limiter(
+        &mut self,
+        sample_bank: &SampleBank,
+        output_start_frame: u64,
+        output: &mut [f32],
+        limiter: Option<&mut ChartPeakLimiter>,
+    ) {
         debug_assert_eq!(output.len() % 2, 0);
 
         let frame_count = output.len() / 2;
@@ -234,6 +245,10 @@ impl MixerState {
             alive && still_playing
         });
 
+        // Result 等のフェード量がリミッターの動作で変わらないよう、先にピークを抑える。
+        if let Some(limiter) = limiter {
+            limiter.process(output, output_sample_rate);
+        }
         // マスターゲインは全 voice 合成後に一括適用する。素通し時は走査を省く。
         if self.master_gain != 1.0 {
             for sample in output.iter_mut() {

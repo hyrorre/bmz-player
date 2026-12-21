@@ -83,7 +83,7 @@ fn preloaded_play_session(chart: PlayableChart) -> PreloadedPlaySession {
         chart_length_ms: 0,
         audio: AudioEngine::new(48_000),
         sample_report: Vec::new(),
-        chart_normalization_gain: 1.0,
+        chart_normalization: bmz_audio::loudness::PlayNormalization::fixed(1.0),
         applied_arrange: AppliedArrange::default(),
         score_key,
         assist_runtime: AssistRuntime::default(),
