@@ -344,7 +344,9 @@ BPMごとの累積落下量（STOP中は一定）と各ノーツのSTOP終了時
 cacheは不変で、時刻の巻き戻しにも対応し、フレームごとの履歴追加や再積分は行いません。
 
 入力・判定のpresentation eventは既存sequenceとgame timeを保持します。
-consumerが受領したsequenceまでをacknowledgementで破棄します。
+通常の `poll` は受領時に、描画用の `poll_with_play_elapsed` はPlayの `prepare_scene` 後に、
+受け取った最後のsequenceまでを既読にします。終了処理やシーク直後に描画前の受け取りが
+複数回あっても、まだ表示していない入力は次のsnapshotに残ります。
 skin runtimeは既読sequenceを再処理せず、timerはイベントの元時刻から評価します。
 これにより、古いbomb / keybeamを復帰時点から新しく再生しません。
 累積状態を使うobserverには、受領まで保持した全イベントを渡します。
@@ -352,7 +354,8 @@ skin runtimeは既読sequenceを再処理せず、timerはイベントの元時�
 判定、replay、結果、発音にはこの破棄を適用しません。
 
 同時入力は、全レーンの入力から判定をまとめて確定することがあります。
-スキン用の押下イベントには、その入力で出た主判定とFAST/SLOWを `press_judgement` として記録します。
+スキン用の押下イベントには、その入力で最初に出た採点対象の判定とFAST/SLOWを
+`press_judgement` として記録します。LR2で1回の押下からBADと次の判定が連続した場合はBADです。
 判定イベントとの並び順に依存せず、同じ時刻の同じレーンでも押し直しを区別します。
 見逃しや解放による判定は含めません。[Luaの打鍵履歴](skin.md#luaの打鍵履歴)とPeacefulPlayの表示に使います。
 

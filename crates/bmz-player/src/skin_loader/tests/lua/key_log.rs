@@ -4,6 +4,9 @@ use bmz_core::judge::{Judge, TimingSide};
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_gameplay::session::{SkinRuntimeEvent, SkinRuntimeEventKind};
 
+#[path = "key_log/peaceful_play.rs"]
+mod peaceful_play;
+
 fn edge(
     sequence: u64,
     lane: Lane,
@@ -68,7 +71,8 @@ fn key_log_getters_follow_press_release_timers_and_rendered_frames() {
         local good = s.key_log_count(0, 1, {'pg', 'gr', 'gd'})
         local judge = s.key_log_judge(0, 1, 2)
         local scratch = s.key_log_judge(1, 0, 1)
-        local rate = s.key_log_rate{offset=2, kinds='press', scale='max_lane'}
+        local defaults = {kinds='press', scale='max_lane'}
+        local rate = s.key_log_rate(setmetatable({offset=2}, {__index=defaults}))
         local ratio = s.key_log_rate{side=0, offset=1, kinds='gr', of={'pg','gr'}}
         local hits, cached = s.key_log_hits(19), s.key_log_hits(19, 100)
         local interval = s.key_log_interval(0, 1)

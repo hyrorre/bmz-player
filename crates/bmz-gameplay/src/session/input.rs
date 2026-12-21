@@ -1145,7 +1145,7 @@ pub(super) fn process_session_input(
 /// by lane and time is ambiguous when a replay has several edges at one time.
 pub(super) struct EvaluatedInput {
     pub(super) outcome: JudgeOutcome,
-    pub(super) skin_press: Option<usize>,
+    pub(super) skin_press: Option<(usize, JudgementEvent)>,
 }
 
 pub(super) fn evaluate_session_input(
@@ -1163,7 +1163,7 @@ pub(super) fn evaluate_session_input(
     } else {
         session.timing_map.reflected_judge_time(input.time)
     };
-    let mut outcome = session.judge.process_input_with_auto_note(
+    let (mut outcome, press) = session.judge.process_input_with_auto_note(
         &session.chart,
         input,
         judge_time,
@@ -1187,7 +1187,7 @@ pub(super) fn evaluate_session_input(
             trigger: KeySoundTrigger::Fallback,
         });
     }
-    EvaluatedInput { outcome, skin_press }
+    EvaluatedInput { outcome, skin_press: skin_press.zip(press) }
 }
 
 pub(super) fn apply_input_outcome(
@@ -1204,17 +1204,11 @@ pub(super) fn apply_input_outcome(
     });
     let press_judgement_note = outcome.press_judgement_note;
     let events = apply_judge_outcome_with_display_time(session, outcome, display_time);
-    if let Some(index) = skin_press {
-        // Miss processing may precede the actual hit. A traditional LN head
-        // produces an unscored event and must not inherit an earlier judgement.
-        session.pending_skin_events[index].press_judgement = events
-            .iter()
-            .rev()
-            .find(|event| {
-                event.lane == input.lane && event.time == input.time && event.judge != Judge::Poor
-            })
-            .filter(|event| event.affects_score)
-            .map(|event| (event.judge, event.side));
+    // Zone filtering, display-only lanes and gauge death may remove or unscore the event.
+    if let Some((index, press)) = skin_press
+        && events.contains(&press)
+    {
+        session.pending_skin_events[index].press_judgement = Some((press.judge, press.side));
     }
     if input.source == InputSource::Human
         && input.kind == InputKind::Press

@@ -341,6 +341,10 @@ impl DynamicTimerRuntime {
         self.runtime_flags_initialized = true;
     }
 
+    pub(crate) fn reset_key_log(&mut self) {
+        self.key_logger = KeyLoggerRuntime::default();
+    }
+
     pub(crate) fn enable_lua_key_log(&mut self, mode: KeyMode, now_us: i64) {
         let frame = self.key_logger.lua_log.get_or_insert_with(|| SkinKeyLogFrame {
             log: Arc::new(SkinKeyLog::new(mode)),

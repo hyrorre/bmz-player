@@ -27,20 +27,30 @@ impl Drop for Binding<'_> {
     }
 }
 
-pub(super) fn getter<T: mlua::IntoLua>(
+fn getter<T: mlua::IntoLua>(
     lua: &Lua,
     probe: &Arc<Mutex<MainStateProbe>>,
     mut read: impl FnMut(Option<&SkinKeyLogFrame>) -> T + Send + 'static,
 ) -> mlua::Result<Function> {
+    snapshot_getter(lua, probe, move |_, frame| read(frame))
+}
+
+// A getter may read additional VM-local state. Never let the inference
+// VM fold a missing snapshot into a constant when the skin is loaded.
+pub(super) fn snapshot_getter<S: Send + 'static, T: mlua::IntoLua>(
+    lua: &Lua,
+    probe: &Arc<Mutex<MainStateProbe>>,
+    mut read: impl FnMut(&Lua, Option<&S>) -> T + Send + 'static,
+) -> mlua::Result<Function> {
     let probe = probe.clone();
     lua.create_function_mut(move |lua, ()| {
-        let frame = lua.app_data_ref::<SkinKeyLogFrame>();
+        let frame = lua.app_data_ref::<S>();
         if frame.is_none()
             && probe.lock().map_err(|_| mlua::Error::runtime("probe lock poisoned"))?.inferring
         {
             return Err(mlua::Error::runtime("key log requires runtime evaluation"));
         }
-        Ok(read(frame.as_deref()))
+        Ok(read(lua, frame.as_deref()))
     })
 }
 
@@ -139,16 +149,14 @@ pub(super) fn install(
     table.set(
         "key_log_rate",
         lua.create_function(move |lua, opts: Table| {
-            let reference = LaneRef(
-                opts.raw_get::<Option<i32>>("side")?.unwrap_or_default(),
-                opts.raw_get("offset")?,
-            );
-            let kinds = Kinds::parse(opts.raw_get("kinds")?)?;
-            let of = match opts.raw_get("of")? {
+            let reference =
+                LaneRef(opts.get::<Option<i32>>("side")?.unwrap_or_default(), opts.get("offset")?);
+            let kinds = Kinds::parse(opts.get("kinds")?)?;
+            let of = match opts.get("of")? {
                 Value::Nil => Kinds([1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
                 other => Kinds::parse(other)?,
             };
-            let max_lane = match opts.raw_get::<Option<String>>("scale")?.as_deref() {
+            let max_lane = match opts.get::<Option<String>>("scale")?.as_deref() {
                 None | Some("lane") => false,
                 Some("max_lane") => true,
                 _ => return Err(mlua::Error::runtime("key_log_rate: invalid scale")),

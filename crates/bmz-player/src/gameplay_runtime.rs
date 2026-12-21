@@ -282,18 +282,37 @@ impl GameplayClient {
     }
 
     /// Project visual motion at the consumer's Play scene time, independent of chart time.
+    /// A seek or ending can replace this frame before drawing. Call
+    /// [`Self::acknowledge_skin_events`] after the renderer consumes the latest frame.
     pub fn poll_with_play_elapsed(
         &mut self,
         play_elapsed_time: TimeUs,
     ) -> Option<FrameOutput<RenderSnapshot>> {
-        let mut frame = self.poll()?;
+        let mut frame = self.poll_frame()?;
         self.projection
             .as_ref()?
             .apply_play_elapsed_time(&mut frame.render_snapshot, play_elapsed_time);
         Some(frame)
     }
 
+    /// A direct consumer takes ownership of the events along with the frame.
     pub fn poll(&mut self) -> Option<FrameOutput<RenderSnapshot>> {
+        let frame = self.poll_frame()?;
+        self.acknowledge_skin_events();
+        Some(frame)
+    }
+
+    /// Only this client's own latest publication can advance its acknowledgement.
+    pub fn acknowledge_skin_events(&self) {
+        if let Some(worker) = &self.worker
+            && let Some(frame) = &self.latest_frame
+            && let Some(event) = frame.render_snapshot.skin_events.last()
+        {
+            worker.event_ack.store(event.sequence.saturating_add(1), Ordering::Release);
+        }
+    }
+
+    fn poll_frame(&mut self) -> Option<FrameOutput<RenderSnapshot>> {
         let worker = self.worker.as_ref()?;
         worker.snapshot_requested.store(true, Ordering::Release);
         // Rendering requests a publication at the next independent gameplay
@@ -302,9 +321,6 @@ impl GameplayClient {
         if let Some(publication) = publication {
             if publication.generation != self.generation {
                 return None;
-            }
-            if let Some(event) = publication.frame.render_snapshot.skin_events.last() {
-                worker.event_ack.store(event.sequence.saturating_add(1), Ordering::Release);
             }
             self.session = publication.session;
             self.result = publication.result;

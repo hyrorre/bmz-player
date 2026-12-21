@@ -1442,7 +1442,8 @@ local function is_perfect() return grade() == 1 end
 
 `side` は1Pが0、2Pが1です。`offset` は各側の皿が0、鍵盤が1から始まるKEYONの番号です。
 9KEYSでは1〜9、24KEYSと48KEYSでは各側の鍵盤が1〜24、ホイールが25と26です。
-スキン側で列を並べ替えても番号は変わりません。`slot` はレーンごとに1〜16の順で書き込み、
+スキン側で列を並べ替えても番号は変わりません。オートプレイ中は押下を記録し、
+ビーム表示用の自動解放では解放タイマーを発火させません。`slot` はレーンごとに1〜16の順で書き込み、
 17回目は1を上書きします。
 
 | 呼び出し | 返された関数から取得できる値 |
@@ -1463,9 +1464,10 @@ local function is_perfect() return grade() == 1 end
 
 ## PeacefulPlay互換のキーロガー
 
-PeacefulPlayのKEY LOGGERは、Luaの関数timerとtrackerで押下を表示列ごとに記録します。
-BMZはこの関数を毎フレーム呼ばず、`keylogger-*`のIDから同じ表示をBMZの入力履歴で描きます。
-押下からの経過時間は、判定と同じ譜面の時刻で数えます。
+PeacefulPlayのKEY LOGGERは、表示列ごとに打鍵を表示します。beatoraja 0.9.0同梱版では、
+押下とチャタリングのtimer、判定の比率などを[Luaの打鍵履歴](#luaの打鍵履歴)から読みます。
+従来版のLua trackerには、`keylogger-*`のIDから同じ表示を描く互換処理を使います。
+どちらも入力イベントの連番を使い、同じ入力の重複集計を防ぎます。
 
 表示列と入力レーンの対応は、ロード時に`keylogger-button-on-<列>`のdraw callbackが読む
 key-on timer（`100`〜`117`）から求め、`keyloggerLane`（列と`keyonTimer`の組）として保持します。

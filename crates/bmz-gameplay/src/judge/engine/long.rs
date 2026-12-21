@@ -4,6 +4,18 @@ use super::*;
 
 const BSS_REVERSE_PRESS_SUPPRESSION_US: i64 = 30_000;
 
+impl ActiveLongNote {
+    pub(super) fn reverse_press_end(&self, input: InputEvent) -> Option<NoteId> {
+        (input.kind == InputKind::Press
+            && matches!(input.lane, Lane::Scratch | Lane::Scratch2)
+            && matches!(self.mode, LongNoteMode::Cn | LongNoteMode::Hcn)
+            && input.scratch_direction.is_some()
+            && self.scratch_direction.is_some()
+            && input.scratch_direction != self.scratch_direction)
+            .then_some(self.end.end_note_id)
+    }
+}
+
 impl PendingLongRelease {
     pub(super) fn deadline(self, margin_us: i64) -> Option<TimeUs> {
         self.released_at.0.checked_add(margin_us).map(TimeUs)
@@ -135,20 +147,13 @@ impl JudgeCore {
         active: ActiveLongNote,
         legacy_ms: bool,
     ) -> Option<JudgeOutcome> {
-        if !(matches!(input.lane, Lane::Scratch | Lane::Scratch2)
-            && matches!(active.mode, LongNoteMode::Cn | LongNoteMode::Hcn)
-            && input.scratch_direction.is_some()
-            && active.scratch_direction.is_some()
-            && input.scratch_direction != active.scratch_direction)
-        {
-            return None;
-        }
+        let end_id = active.reverse_press_end(input)?;
         let delta = end_offset(input.time, active.end.end_time, legacy_ms);
         let windows =
             long_end_window(self.window_set, self.scratch_lane_mask[input.lane.index()], delta);
         let judge = classify_normal_delta(delta, windows).unwrap_or(Judge::Poor);
         self.lanes[input.lane.index()].active_long = None;
-        self.judged_notes.insert(active.end.end_note_id, judge);
+        self.judged_notes.insert(end_id, judge);
         let mut outcome = finalize_long_release(
             chart,
             input.lane,

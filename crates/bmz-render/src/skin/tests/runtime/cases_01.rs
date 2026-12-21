@@ -53,6 +53,40 @@ fn keylogger_judgement(
 }
 
 #[test]
+fn key_log_forward_seek_restarts_sequences_but_keeps_scene_timers() {
+    let mut runtime = DynamicTimerRuntime::default();
+    assert_eq!(runtime.start_input_elapsed_ms(1000, 100), Some(0));
+    let document: SkinDocument = serde_json::from_str("{}").unwrap();
+    let ingest = |runtime: &mut DynamicTimerRuntime, sequence, lane, now| {
+        let mut state =
+            SkinDrawState { play_timer_ms: Some((now / 1000) as i32), ..Default::default() };
+        runtime.enable_lua_key_log(KeyMode::K7, now + 1_000_000);
+        runtime.ingest_skin_events(
+            None,
+            &[scored_press(sequence, lane, now, Judge::Great, TimingSide::Fast)],
+            KeyMode::K7,
+            now,
+        );
+        runtime.advance(&document, &mut state, 1000 + (now / 1000) as i32);
+        state
+    };
+    let before = ingest(&mut runtime, 150, Lane::Key1, 500_000);
+    runtime.reset_key_log();
+    let after = ingest(&mut runtime, 0, Lane::Key2, 3_000_000);
+    assert_eq!(runtime.start_input_elapsed_ms(1050, 100), Some(50));
+    let old = before.key_log.unwrap().log;
+    let new = after.key_log.unwrap().log;
+    assert!(!Arc::ptr_eq(old.session(), new.session()));
+    assert_eq!(old.lane(0, 1).unwrap().counts[0], 1);
+    assert_eq!(new.lane(0, 1).unwrap().counts[0], 0);
+    assert_eq!(new.lane(0, 2).unwrap().counts[0], 1);
+    let column = |lane| KeyMode::K7.active_lanes().iter().position(|&l| l == lane).unwrap();
+    assert_eq!(before.keylogger.event_ms(column(Lane::Key1), 0), Some(0));
+    assert_eq!(after.keylogger.event_ms(column(Lane::Key1), 0), None);
+    assert_eq!(after.keylogger.event_ms(column(Lane::Key2), 0), Some(0));
+}
+
+#[test]
 fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
     let input = scored_press(10, Lane::Key1, 500_000, Judge::Great, TimingSide::Fast);
     let judgement =

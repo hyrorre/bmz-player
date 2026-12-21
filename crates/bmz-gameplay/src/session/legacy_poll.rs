@@ -379,11 +379,6 @@ fn legacy_poll<P: LegacyPolling>(
         } else {
             (0..edges.len()).collect()
         };
-        for (index, input) in edges.iter().enumerate() {
-            if !judged.contains(&index) {
-                player.present_legacy_edge(*input);
-            }
-        }
         // The edges that are not judged still change the key's hold. The poll applies them in
         // order with the judged ones.
         // (An AUTO edge of the lane keeps its place before the turntable's.)
@@ -398,6 +393,9 @@ fn legacy_poll<P: LegacyPolling>(
         // polled; the order matters at the gauge limits.
         for &index in &order {
             if !judged.contains(&index) {
+                // Keep merged scratch edges in sequence with the judged press. A later release
+                // must not close the previous direction's key log entry before that press.
+                player.present_legacy_edge(edges[index]);
                 events.extend(player.integrate_legacy_edge(edges[index]));
                 events.extend(player.hold_legacy_edge(edges[index]));
                 continue;
@@ -503,7 +501,9 @@ impl LegacyPolling for GameSession {
         input
     }
     fn present_legacy_edge(&mut self, input: InputEvent) {
-        push_skin_runtime_event(self, SkinRuntimeEventKind::Input(input));
+        if !self.comparison_only {
+            push_skin_runtime_event(self, SkinRuntimeEventKind::Input(input));
+        }
     }
     fn hold_legacy_edge(&mut self, input: InputEvent) -> Vec<JudgementEvent> {
         let outcome = self.judge.process_unjudged_hold_edge(&self.chart, input);
@@ -690,7 +690,7 @@ impl LegacyPolling for LegacyOpponent<'_> {
         } else {
             opponent_reflected_time(opponent, input.time).unwrap_or(input.time)
         };
-        let outcome = opponent.judge.process_input_with_auto_note(
+        let (outcome, _) = opponent.judge.process_input_with_auto_note(
             &opponent.chart,
             input,
             judge_time,

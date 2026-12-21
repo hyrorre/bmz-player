@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use bmz_core::input::{InputEvent, InputKind, ScratchDirection};
+use bmz_core::input::{InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::judge::{Judge, TimingSide};
 use bmz_core::lane::KeyMode;
 
@@ -158,6 +158,9 @@ impl SkinKeyLog {
                 });
                 self.total += 1;
             }
+            // Autoplay's synthetic key-off ends the beam, but is not a
+            // physical release in beatoraja's KeyPressLog.
+            InputKind::Release if input.source == InputSource::Auto => {}
             InputKind::Release => lane.release(input),
         }
     }
@@ -166,7 +169,7 @@ impl SkinKeyLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bmz_core::input::{InputDeviceKind, InputSource};
+    use bmz_core::input::InputDeviceKind;
     use bmz_core::lane::Lane;
     use bmz_core::time::TimeUs;
 
@@ -234,6 +237,16 @@ mod tests {
         assert_eq!(log.total(), HISTORY as u64 + 1);
         assert_eq!(log.history().len(), HISTORY);
         assert_eq!(log.history().front().unwrap().time_us, 7_001);
+    }
+
+    #[test]
+    fn key_log_auto_press_has_no_synthetic_release_timer() {
+        let mut log = SkinKeyLog::new(KeyMode::K7);
+        let input = InputEvent { source: InputSource::Auto, ..press(Lane::Key1, 10) };
+        log.record(input, Some((Judge::PGreat, TimingSide::Fast)));
+        log.record(InputEvent { kind: InputKind::Release, time: TimeUs(40), ..input }, None);
+        let slot = log.lane(0, 1).unwrap().latest().unwrap();
+        assert_eq!((slot.time_us, slot.judge, slot.release_us), (10, 1, None));
     }
 
     #[test]

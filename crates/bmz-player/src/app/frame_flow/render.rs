@@ -95,6 +95,8 @@ impl WinitApp {
         self.renderer.prepare_scene(scene);
         self.collect_select_row_banner_textures();
         if play_view && let Some(play) = &mut self.play.active_play {
+            // The skin has now consumed the frame, even if presentation must retry.
+            play.running.gameplay.acknowledge_skin_events();
             crate::video_bga::update_video_bga_sample_sizes(
                 &self.renderer,
                 &mut play.running.video_bga_decoders,
