@@ -497,7 +497,7 @@ pub(super) fn bms_random_source_for_chart(options: &PlaySessionOptions) -> BmsRa
             random: options.bms_random_choices.clone().unwrap_or_default(),
             switches: options.bms_switch_choices.clone().unwrap_or_default(),
         }
-    } else if options.rule_mode == RuleMode::Lr2 && !options.legacy_arrange_seed {
+    } else if options.chart_rule() == RuleMode::Lr2 && !options.legacy_arrange_seed {
         BmsRandomSource::Lr2Seed(
             (options.bms_random_seed.unwrap_or(0)
                 % (u64::from(bmz_chart::lr2_random::LR2_SEED_MAX) + 1)) as u32,
@@ -817,7 +817,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
             &chart,
             options.replay_player.as_ref(),
             effective_primary_key_mode(chart.metadata.key_mode, options),
-            options.rule_mode,
+            options.chart_rule(),
         ),
         chart,
         skin_attempt,
@@ -1103,7 +1103,7 @@ fn apply_legacy_source_timing(
     import: &mut ImportResult,
     options: &PlaySessionOptions,
 ) -> Result<LegacySource> {
-    if options.rule_mode == RuleMode::Lr2 {
+    if options.chart_rule() == RuleMode::Lr2 {
         let keys = LegacySourceKeys {
             key_mode: import.chart.metadata.key_mode,
             ln_profile: ChartLnProfile::from_chart(&import.chart),
@@ -1530,7 +1530,7 @@ fn transform_chart_for_play(
         chart.identity.file_sha256,
         ln_policy,
         key_double_option.score_bucket(),
-        options.rule_mode,
+        options.chart_rule(),
     );
     apply_score_ln_policy_to_chart(ln_policy, &mut chart);
     if applied_double_option == DoubleOption::BattleAutoScratch {
@@ -1588,7 +1588,7 @@ fn transform_chart_for_play(
     // it is written on, where it sets the lane's last keysound.
     // D-BATTLE and BATTLE AS copy the first side to the second with the ordinary copy, invisible
     // notes included, so the copy comes before the invisible notes are taken off.
-    let lr2 = options.rule_mode == RuleMode::Lr2;
+    let lr2 = options.chart_rule() == RuleMode::Lr2;
     let copy_before_take = lr2 && applied_double_option.is_battle();
     if copy_before_take {
         apply_double_option(&mut chart, applied_double_option);
@@ -1597,9 +1597,10 @@ fn transform_chart_for_play(
     if !copy_before_take {
         apply_double_option(&mut chart, applied_double_option);
     }
-    if applied_double_option == DoubleOption::BattleAutoScratch
-        && options.beatoraja_replay_layout == Some(BeatorajaReplayLayout::DoubleMirror)
-    {
+    if BeatorajaReplayLayout::auto_scratch_before_random(
+        options.beatoraja_replay_layout,
+        applied_double_option,
+    ) {
         // beatoraja ModeModifier runs AutoplayModifier before side RANDOM.
         // Remove the display dummies too, so per-note shuffles see free lanes.
         let lanes = chart.metadata.key_mode.auto_scratch_lanes(false);

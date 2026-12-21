@@ -390,6 +390,12 @@ beatorajaの7K→9K `ModeModifier`はLight Assistであり、数値・replay・I
 
 ### beatorajaのキー数変換を記録したリプレイ
 
+変換済みの7K→9KとDOUBLE MIRRORは、リプレイ再生中に限りbeatorajaの判定ルールを使います。
+ほかのルールでファイルを直接開いても、譜面の読み込み、スキンへ渡すルールと判定を揃えます。
+プロファイルの設定は維持し、手動の再挑戦では選択中のルールを使います。
+コースの同一配置リトライで1曲でも配置前に皿を自動化したDOUBLE MIRROR AUTOがあれば、
+通常のBATTLE ASとは配置条件が異なるため、コース全体が保存対象外になります。
+
 beatoraja 0.9.0の単曲・コースの`.brd`は、曲ごとに`keyModeConvert`を読みます。
 `0`（変換なし）を含め、明示された変換を優先します。省略または`-1`の旧形式では、
 `doubleoption`が2 / 3ならDOUBLE MIRRORの手動 / AUTO、次に`sevenToNinePattern`が

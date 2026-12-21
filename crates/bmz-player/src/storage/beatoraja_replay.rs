@@ -681,11 +681,21 @@ fn replay_lane_shuffle_pattern(
             if row.len() != side_lanes {
                 bail!("beatoraja laneShufflePattern has an invalid side length");
             }
+            // beatoraja 0.9.0 LaneShuffleModifier.getRandomPattern copies 25 lanes,
+            // then writes scratchKey[player]. Keyboard RANDOM/ROTATE actually leave
+            // both wheels fixed. Repair only those exact tails before validation.
+            let restore_last_wheel = key_mode.is_keyboard()
+                && matches!(side_arrange, ArrangeOption::Random | ArrangeOption::RRandom)
+                && row.ends_with(if side == 0 { &[24, 24] } else { &[50, 25] });
             let mut seen = vec![false; side_lanes];
             for (local_destination, &source_raw) in row.iter().enumerate() {
                 let destination_raw = side * side_lanes + local_destination;
-                let source_raw = usize::try_from(source_raw)
-                    .context("negative beatoraja laneShufflePattern entry")?;
+                let source_raw = if restore_last_wheel && local_destination + 1 == side_lanes {
+                    destination_raw
+                } else {
+                    usize::try_from(source_raw)
+                        .context("negative beatoraja laneShufflePattern entry")?
+                };
                 if source_raw / side_lanes != side {
                     bail!("beatoraja laneShufflePattern crosses player sides");
                 }
@@ -982,6 +992,64 @@ mod tests {
                 assert!(pair.iter().all(|e| e.lane == lane && e.scratch_direction.is_none()));
             }
             assert!(beatoraja_key_lane(mode, mode.lane_count()).is_err());
+        }
+    }
+
+    #[test]
+    fn keyboard_random_restores_both_fixed_wheels_from_beatoraja_090_rows() {
+        let left: Vec<_> = (1..24).chain([0, 24, 24]).collect();
+        let right: Vec<_> = (27..50).chain([26, 50, 25]).collect();
+        for (source, convert, layout) in [
+            (KeyMode::K24, 0, KeyMode::K24),
+            (KeyMode::K48, 0, KeyMode::K48),
+            (KeyMode::K24, 2, KeyMode::K48),
+        ] {
+            for (one, two) in [(2, 3), (3, 2)] {
+                let mut value = base_json();
+                value["keyModeConvert"] = json!(convert);
+                value["randomoption"] = json!(one);
+                value["randomoption2"] = json!(two);
+                value["laneShufflePattern"] =
+                    if layout.is_double() { json!([left, right]) } else { json!([left]) };
+                let file = decode_json(value).to_replay_file(conversion(source)).unwrap();
+                let pattern = file.lane_shuffle_pattern.unwrap();
+                assert_eq!(pattern.len(), layout.pattern_len());
+                let (sides, leftover) = layout.active_lanes().as_chunks::<26>();
+                assert!(leftover.is_empty());
+                assert_eq!(sides.len(), if layout.is_double() { 2 } else { 1 });
+                for side in sides {
+                    for (index, &lane) in side.iter().enumerate() {
+                        let expected = if index < 24 { (index + 1) % 24 } else { index };
+                        assert_eq!(pattern[lane.index()], side[expected] as u8);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keyboard_wheel_repair_rejects_unrelated_invalid_rows() {
+        for side in 0..2 {
+            let base = side as i64 * 26;
+            let mut row: Vec<_> = (base..base + 26).collect();
+            row[25] = 24 + side as i64;
+            let import = |row, option| {
+                let mut rows = [None, None];
+                rows[side] = Some(row);
+                let mut options = [ArrangeOption::Normal; 2];
+                options[side] = option;
+                replay_lane_shuffle_pattern(KeyMode::K48, options[0], options[1], Some(&rows))
+            };
+            for option in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::RandomEx] {
+                assert!(import(row.clone(), option).is_err());
+            }
+            for (index, wrong) in [(0, base + 1), (1, -1), (2, 26 - base), (24, base), (25, base)] {
+                let mut invalid = row.clone();
+                invalid[index] = wrong;
+                assert!(import(invalid, ArrangeOption::Random).is_err());
+            }
+            row[25] = base + 25;
+            assert!(import(row, ArrangeOption::Random).unwrap().is_some());
         }
     }
 

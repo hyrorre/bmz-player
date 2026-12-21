@@ -354,6 +354,7 @@ impl WinitApp {
                 self.boot.profile_config.play.ln_mode_policy,
                 self.boot.profile_config.play.rule_mode,
             ));
+        let rule_mode = options.playback_rule(rule_mode);
         snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(rule_mode);
         snapshot.ln_score_policy_index = chart_metadata.as_ref().map(|chart| {
             crate::skin_extension::ln_score_policy_index(crate::ln_policy::course_score_ln_policy(
@@ -429,7 +430,7 @@ impl WinitApp {
             play_skin_key_mode,
             &mut play_skin_runtime_state,
         );
-        self.apply_play_chart_lua_load_state(chart_id, &mut play_skin_runtime_state);
+        self.apply_play_chart_lua_load_state(chart_id, &options, &mut play_skin_runtime_state);
         self.spawn_play_skin_decode_for(
             play_skin_key_mode,
             options.session_mode,
@@ -739,6 +740,7 @@ impl WinitApp {
     pub(super) fn apply_play_chart_lua_load_state(
         &self,
         chart_id: i64,
+        options: &PlayStartOptions,
         state: &mut bmz_skin::LuaLoadRuntimeState,
     ) {
         let chart = self.play_skin_chart(chart_id);
@@ -750,7 +752,7 @@ impl WinitApp {
             .active_course
             .as_ref()
             .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
-        apply_scoring_rule_lua_load_state(state, rule, None, None);
+        apply_scoring_rule_lua_load_state(state, options.playback_rule(rule), None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
         state.text_values.extend([(1001, primary), (1002, secondary), (1003, fallback)]);
@@ -801,7 +803,7 @@ impl WinitApp {
             source_key_mode,
             options,
             ln_policy_setting,
-            rule_mode,
+            options.playback_rule(rule_mode),
         )
     }
 

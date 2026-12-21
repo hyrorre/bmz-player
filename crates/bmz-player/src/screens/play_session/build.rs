@@ -62,11 +62,11 @@ pub fn apply_placeholder_session_visuals(
     } else {
         bottom_shiftable_gauge_from_config(profile.play.bottom_shiftable_gauge)
     };
+    let rule_mode = options.playback_rule(profile.play.rule_mode);
     let gauge_property =
-        GaugeProperty::for_rule_mode(rule_key_mode, profile.play.rule_mode, options.gauge_property);
+        GaugeProperty::for_rule_mode(rule_key_mode, rule_mode, options.gauge_property);
     // TOTAL は譜面パース前で不明だが、init/max/border は TOTAL 非依存なので
     // ノーツ数由来のデフォルト TOTAL で代用して問題ない。
-    let rule_mode = profile.play.rule_mode;
     let gauge_total = gauge_total_for_chart_and_rule_mode(None, snapshot.total_notes, rule_mode);
     let mut gauge = if gauge_auto_shift != GaugeAutoShiftMode::Off {
         GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
@@ -325,6 +325,7 @@ fn build_rule_session(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
     rule_mode: RuleMode,
 ) -> GameSession {
+    let rule_mode = options.playback_rule(rule_mode);
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();

@@ -140,6 +140,26 @@ pub enum BeatorajaReplayLayout {
     DoubleMirror,
 }
 
+impl BeatorajaReplayLayout {
+    /// PrimaryScoringSelection uses beatoraja for a converted chart. External
+    /// files can be opened under any profile rule. A manual retry inherits
+    /// only placement, without the original replay player.
+    pub(crate) fn playback_rule(
+        layout: Option<Self>,
+        replay: Option<&ReplayPlayer>,
+        selected: RuleMode,
+    ) -> RuleMode {
+        if layout.is_some() && replay.is_some() { RuleMode::Beatoraja } else { selected }
+    }
+
+    pub(crate) const fn auto_scratch_before_random(
+        layout: Option<Self>,
+        double: DoubleOption,
+    ) -> bool {
+        matches!((layout, double), (Some(Self::DoubleMirror), DoubleOption::BattleAutoScratch))
+    }
+}
+
 fn default_arrange() -> String {
     "Normal".to_string()
 }

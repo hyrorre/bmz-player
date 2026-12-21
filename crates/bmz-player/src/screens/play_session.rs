@@ -324,9 +324,9 @@ impl AppliedArrange {
     pub const fn score_persistence_disabled(&self) -> bool {
         // Same-layout retries must not publish a pre-RANDOM auto scratch
         // layout as a native BMZ BATTLE AS score or replay.
-        matches!(
-            (self.beatoraja_replay_layout, self.double_option),
-            (Some(BeatorajaReplayLayout::DoubleMirror), DoubleOption::BattleAutoScratch)
+        BeatorajaReplayLayout::auto_scratch_before_random(
+            self.beatoraja_replay_layout,
+            self.double_option,
         ) || self.key_mode_conversion.score_persistence_disabled(self.seven_to_nine_rule_mode)
     }
 
@@ -473,6 +473,20 @@ impl PreloadedPlaySession {
             archive_resources: self.archive_resources.clone(),
             ir_source: self.ir_source.clone(),
         }
+    }
+}
+
+impl PlaySessionOptions {
+    fn playback_rule(&self, selected: RuleMode) -> RuleMode {
+        BeatorajaReplayLayout::playback_rule(
+            self.beatoraja_replay_layout,
+            self.replay_player.as_ref(),
+            selected,
+        )
+    }
+
+    fn chart_rule(&self) -> RuleMode {
+        self.playback_rule(self.rule_mode)
     }
 }
 

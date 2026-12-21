@@ -86,6 +86,38 @@ fn play(options: PlaySessionOptions) -> GameSession {
 }
 
 #[test]
+fn imported_layout_uses_its_original_rule_only_while_playing_the_recording() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    for conversion in [1, 2] {
+        let file = imported(json!({
+            "keyModeConvert": conversion,
+            "keylog": [{"keycode": 1, "time": 2000, "pressed": true}]
+        }));
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+        assert_eq!(start.playback_rule(RuleMode::Lr2), RuleMode::Beatoraja);
+        let mut options = play_session_options_from_start(&AppConfig::default(), start);
+        options.rule_mode = profile.play.rule_mode;
+        assert_eq!(options.chart_rule(), RuleMode::Beatoraja);
+        let transformed =
+            transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &options).unwrap();
+        assert_eq!(transformed.score_key.rule_mode, RuleMode::Beatoraja);
+        let session = build_game_session(Arc::new(transformed.chart), &profile, options.clone());
+        assert_eq!(session.rule_mode, RuleMode::Beatoraja);
+        options.replay_player = None;
+        assert_eq!(options.chart_rule(), RuleMode::Lr2);
+        assert_eq!(profile.play.rule_mode, RuleMode::Lr2);
+    }
+    let mut ordinary = options_for(imported(json!({
+        "keyModeConvert": 0,
+        "keylog": [{"keycode": 1, "time": 2000, "pressed": true}]
+    })));
+    ordinary.rule_mode = RuleMode::Lr2;
+    assert_eq!(ordinary.chart_rule(), RuleMode::Lr2);
+}
+
+#[test]
 fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
     let mut replay = imported(json!({
         "keyModeConvert": 1,

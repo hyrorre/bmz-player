@@ -10,6 +10,7 @@ use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty};
 use bmz_gameplay::input::backend::{InputBackend, NullInputBackend};
 use bmz_gameplay::replay::ReplayPlayer;
+use bmz_gameplay::rule::RuleMode;
 
 use crate::audio::{AudioRuntime, RunningPlaySession, open_prepared_play_audio};
 use crate::config::app_config::AppConfig;
@@ -352,6 +353,14 @@ pub struct PlayStartOptions {
 }
 
 impl PlayStartOptions {
+    pub(crate) fn playback_rule(&self, selected: RuleMode) -> RuleMode {
+        BeatorajaReplayLayout::playback_rule(
+            self.beatoraja_replay_layout,
+            self.replay_player.as_ref(),
+            selected,
+        )
+    }
+
     pub fn base_playback_rate_percent(&self) -> u16 {
         let rate = if self.playback_rate_percent == 0 { 100 } else { self.playback_rate_percent };
         bmz_audio::clock::clamp_playback_rate_percent(rate)
