@@ -36,6 +36,47 @@ fn frame(runtime: &mut LuaSkinRuntime, state: &TestLuaMainState) {
 }
 
 #[test]
+fn scoring_rule_acts_and_custom_events_preserve_click_direction() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local s = require('main_state')
+            return {type=7,
+                customEvents={{id=1000,action=345},{id=1001,action="scoring_rule"}},
+                image={{id='rule',act="scoring_rule"},{id='custom',act=function(a,b)
+                    s.event_exec(1000,a,b)
+                    s.event_exec(1001,-a,b)
+                    s.event_exec(345,a,b) -- direct builtin calls are not custom events
+                end}},
+                imageset={{id='cycle',act="scoring_rule",ref=345,images={'rule'}}},
+                destination={{id='rule',act="scoring_rule",dst={{x=0,y=0,w=10,h=10}}}}}
+            "#,
+            mode,
+        );
+        assert_eq!(loaded.document.image[0].act, Some(345));
+        assert_eq!(loaded.document.imageset[0].act, Some(345));
+        assert_eq!(loaded.document.imageset[0].ref_id, 345);
+        let bmz_skin_document::DestinationListEntry::Single(destination) =
+            &loaded.document.destination[0]
+        else {
+            panic!("expected one scoring rule button");
+        };
+        assert_eq!(destination.act, Some(345));
+        let act = image_act(&loaded.document, "custom");
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        runtime.begin_frame();
+        assert!(runtime.execute_act(act, -1, 0, &TestLuaMainState::default()));
+        assert_eq!(
+            runtime.take_effects(),
+            [
+                SkinLuaEffect::Event { id: 345, arg1: -1, arg2: 0 },
+                SkinLuaEffect::Event { id: 345, arg1: 1, arg2: 0 },
+            ]
+        );
+    }
+}
+
+#[test]
 fn native_result_panel_keeps_stateful_and_parameterized_integer_actions() {
     for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
         let (_root, mut loaded) = load(

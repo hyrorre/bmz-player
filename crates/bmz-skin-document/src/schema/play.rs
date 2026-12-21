@@ -14,6 +14,7 @@ pub fn result_destination_id(field: &str, name: &str) -> Option<i32> {
         ("timer", "result_panel_ranking_on") => Some(SKIN_TIMER_RESULT_PANEL_RANKING_ON),
         ("timer", "result_panel_ranking_off") => Some(SKIN_TIMER_RESULT_PANEL_RANKING_OFF),
         ("timer", "result_panel_change") => Some(SKIN_TIMER_RESULT_PANEL_CHANGE),
+        ("act", "scoring_rule") => Some(SKIN_EVENT_SCORING_RULE),
         ("act", "result_panel_graph") => Some(SKIN_EVENT_RESULT_PANEL_GRAPH),
         ("act", "result_panel_ranking") => Some(SKIN_EVENT_RESULT_PANEL_IR),
         ("act", "result_panel_toggle") => Some(SKIN_EVENT_RESULT_PANEL_TOGGLE),
@@ -44,7 +45,7 @@ fn deserialize_result_timer<'de, D: serde::Deserializer<'de>>(
     deserialize_destination_id("timer", deserializer)
 }
 
-fn deserialize_result_act<'de, D: serde::Deserializer<'de>>(
+pub(super) fn deserialize_result_act<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i32>, D::Error> {
     deserialize_destination_id("act", deserializer)

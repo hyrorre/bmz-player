@@ -442,6 +442,8 @@ pub fn is_detail_options_event(id: i32) -> bool {
         || detail_options_choice_slot(id)
             .is_some_and(|(_, choice, field)| choice < SKIN_DETAIL_OPTIONS_CHOICES && field == 0)
 }
+/// beatoraja EventFactory.scoring_rule. The numeric property 345 is a separate namespace.
+pub const SKIN_EVENT_SCORING_RULE: i32 = 345;
 /// Lua result skin の定数 `Expand_op` 代入を宣言的クリックイベントへ変換する ID。
 /// beatoraja の正数イベント ID と衝突しない BMZ 内部予約値を使う。
 pub const SKIN_EVENT_RESULT_PANEL_IR: i32 = -10_001;

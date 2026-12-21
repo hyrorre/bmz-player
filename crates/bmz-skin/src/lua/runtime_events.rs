@@ -312,6 +312,10 @@ pub(super) fn lua_custom_events_from_root(
             value @ (Value::Integer(_) | Value::Number(_)) => {
                 Some(LuaCustomEventAction::Builtin(lua_to_int(&value)))
             }
+            Value::String(name) => {
+                bmz_skin_document::result_destination_id("act", &name.to_string_lossy())
+                    .map(LuaCustomEventAction::Builtin)
+            }
             _ => None,
         };
         let condition = match definition.get::<Value>("condition")? {

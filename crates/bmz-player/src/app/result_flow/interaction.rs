@@ -50,6 +50,22 @@ impl WinitApp {
         self.handle_result_control_for(ResultControlKind::Course, input)
     }
 
+    pub(super) fn change_result_rule(&mut self, direction: i32) {
+        if !self.result_input_ready()
+            || self.result.result_exit.is_some()
+            || self.result.finished_course.is_some()
+            || self.ui.egui.as_ref().is_some_and(|ui| ui.editing_text())
+        {
+            return;
+        }
+        let Some(play) = self.result.finished_play.as_mut() else { return };
+        if play.cycle_displayed_rule(direction) {
+            self.result.result_gauge_graph_type = play.displayed_summary().gauge_type as i32;
+            self.result.result_rule_switched_at = Some(Instant::now());
+            self.refresh_result_skin_load_numbers();
+        }
+    }
+
     fn handle_result_control_for(
         &mut self,
         kind: ResultControlKind,
@@ -70,12 +86,8 @@ impl WinitApp {
             if digit_to_replay_slot(&control).is_some() {
                 return false;
             }
-            if pressed && !repeat && self.result_input_ready() {
-                let play = self.result.finished_play.as_mut().unwrap();
-                play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
-                self.result.result_gauge_graph_type = play.displayed_summary().gauge_type as i32;
-                self.result.result_rule_switched_at = Some(Instant::now());
-                self.refresh_result_skin_load_numbers();
+            if pressed && !repeat {
+                self.change_result_rule(1);
             }
             return true;
         }

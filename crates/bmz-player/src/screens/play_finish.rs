@@ -88,6 +88,17 @@ impl FinishedPlaySession {
         }
     }
 
+    /// Index zero is the saved primary attempt. A skin argument selects direction only.
+    pub(crate) fn cycle_displayed_rule(&mut self, direction: i32) -> bool {
+        if self.comparisons.is_empty() {
+            return false;
+        }
+        let count = self.comparisons.len() + 1;
+        let step = if direction < 0 { count - 1 } else { 1 };
+        self.display_index = (self.display_index + step) % count;
+        true
+    }
+
     pub fn comparison(&self) -> Option<&ComparisonResult> {
         self.display_index.checked_sub(1).and_then(|i| self.comparisons.get(i))
     }

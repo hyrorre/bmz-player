@@ -356,7 +356,9 @@ pub(super) fn lua_table_to_json(
             || (key == "event" && path.starts_with("$.slider[")))
             && matches!(value, Value::String(_))
         {
-            if path.starts_with("$.destination[")
+            if (path.starts_with("$.destination[")
+                || (key == "act"
+                    && (path.starts_with("$.image[") || path.starts_with("$.imageset["))))
                 && let Some(id) = value.as_string().and_then(|s| {
                     bmz_skin_document::result_destination_id(&key, &s.to_string_lossy())
                 })

@@ -2894,7 +2894,8 @@ fn compared_rules_only_store_and_submit_the_primary_attempt() {
     let mut finished =
         finish_with_all_providers(&mut score, &mut network, &paths, &primary, 1_700_000_200);
     assert_eq!(finished.comparisons.len(), 1);
-    finished.display_index = 1;
+    assert!(finished.cycle_displayed_rule(0));
+    assert_eq!(finished.display_index, 1);
     assert_eq!(finished.comparison().unwrap().rule, RuleMode::Beatoraja);
     assert_eq!(finished.displayed_summary().score_history_id, 0);
     assert!(finished.displayed_summary().previous_best_ex_score.is_none());

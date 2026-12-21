@@ -2901,6 +2901,17 @@ beatoraja 開発版の次の text ref は、ID と名前の両方で参照でき
 BMZ のルール名は `beatoraja`、`LR2oraja`、`DX`、`LR2` です。コースではコース開始時の主ルール名を使います。
 BMZ では設定したルールをそのまま適用し、1014 にルール固有の別スコアは追記しません。
 
+### Result の採点ルール切替
+
+複数ルールで採点した単曲リザルトでは、JSON / Lua の `image`、`imageset`、`destination` に
+`act=345` または `act="scoring_rule"` を指定すると F7 / KEY4 と同じ表示を切り替えられます。
+beatoraja 0.9.0 の [scoring_rule](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/skin/property/EventFactory.java#L1048) に対応します。
+
+- `click=0` は左で次、右で前です。`click=1` は逆方向、`2` は左右、`3` は上下で方向を選びます。
+- Lua の `customEvents` では `action=345` または `action="scoring_rule"` を使います。第1引数が負なら前、0以上なら次です。`main_state.event_exec` にはカスタムイベントの ID を渡します。
+- 入力受付前、退出中、コース総合、比較対象がない場合は切り替わりません。切替後は表示中の判定、ゲージとルール名を更新し、保存と IR 送信は主ルールを使います。
+- 同じ番号の数値 ref 345 は 2P の配置を示します。文字列 `scoring_rule` は text 1014 です。
+
 ### BMZ Rule Mode / LN Policy Refs
 
 単曲リザルトの ref 1987 と option 1988〜1991 は、判定内訳やグラフと同じく表示中の採点ルールに従います。比較表示中に主ルール名を表示するには text 1011 を使います。
