@@ -1,6 +1,7 @@
 //! Profile totals are independent of score eligibility and renderer cadence.
 //! Gameplay counts its own new input edges; SQLite receives only finished deltas.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,16 +27,51 @@ struct DailyDelta {
     presses: KeyPressCounts,
 }
 
+// A short-lived lock may outlast SQLite's busy timeout. Keep one unsaved
+// delta per local date until the next submission, then try once more on exit.
+fn save_deltas(
+    rx: mpsc::Receiver<Box<DailyDelta>>,
+    mut save: impl FnMut(i64, &KeyPressCounts) -> anyhow::Result<()>,
+) {
+    let mut pending = BTreeMap::<i64, KeyPressCounts>::new();
+    while let Ok(first) = rx.recv() {
+        for delta in std::iter::once(first).chain(rx.try_iter()) {
+            let counts = pending.entry(delta.date).or_default();
+            for (saved, new) in counts.iter_mut().flatten().zip(delta.presses.into_iter().flatten())
+            {
+                *saved += new;
+            }
+        }
+        pending.retain(|&date, counts| {
+            if let Err(error) = save(date, counts) {
+                tracing::warn!(%error, date, "deferring key press save");
+                return true;
+            }
+            false
+        });
+    }
+    for (date, counts) in pending {
+        if let Err(error) = save(date, &counts) {
+            tracing::error!(%error, date, "failed to save key press totals on shutdown");
+        }
+    }
+}
+
 struct ProfileTotals {
     date: i64,
     counts: Arc<KeyPressTotals>,
+    // A retiring worker can deliver yesterday's last input after the
+    // next attempt has already started on the new day.
+    other_days: BTreeMap<i64, KeyPressCounts>,
 }
 
 impl ProfileTotals {
     fn at(&mut self, date: i64) -> &mut Arc<KeyPressTotals> {
         if self.date != date {
+            let today = &mut Arc::make_mut(&mut self.counts).today;
+            let next = self.other_days.remove(&date).unwrap_or_default();
+            self.other_days.insert(self.date, std::mem::replace(today, next));
             self.date = date;
-            Arc::make_mut(&mut self.counts).today = KeyPressCounts::default();
         }
         &mut self.counts
     }
@@ -59,13 +95,9 @@ impl KeyPressProfile {
         let writer = db.file_path().and_then(|path| {
             let (tx, rx) = mpsc::channel::<Box<DailyDelta>>();
             let worker = thread::Builder::new().name("key-press-save".into()).spawn(move || {
-                for delta in rx {
-                    if let Err(error) = ScoreDatabase::open(&path)
-                        .and_then(|mut db| db.add_key_presses(delta.date, &delta.presses))
-                    {
-                        tracing::warn!(%error, date = delta.date, "failed to save key press totals");
-                    }
-                }
+                save_deltas(rx, |date, counts| {
+                    ScoreDatabase::open(&path)?.add_key_presses(date, counts)
+                });
             });
             match worker {
                 Ok(worker) => Some((tx, worker)),
@@ -77,7 +109,11 @@ impl KeyPressProfile {
         });
         let (tx, writer) = writer.unzip();
         Self {
-            totals: Arc::new(Mutex::new(ProfileTotals { date, counts: Arc::new(counts) })),
+            totals: Arc::new(Mutex::new(ProfileTotals {
+                date,
+                counts: Arc::new(counts),
+                other_days: BTreeMap::new(),
+            })),
             tx,
             writer,
         }
@@ -208,6 +244,59 @@ impl Drop for PlayKeyPressCounter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_press_writer_keeps_only_failed_deltas_and_drains_on_shutdown() {
+        let (tx, rx) = mpsc::channel();
+        let delta = |day, count| {
+            let mut presses = KeyPressCounts::default();
+            presses[1][26] = count;
+            Box::new(DailyDelta { date: day, presses })
+        };
+        tx.send(delta(1, 1)).unwrap();
+        tx.send(delta(1, 2)).unwrap();
+        tx.send(delta(2, 7)).unwrap();
+        let mut calls = Vec::new();
+        // Move the sender into the test writer so the second batch cannot be
+        // coalesced with the first one until after the simulated lock.
+        let mut channel = Some(tx);
+        save_deltas(rx, |day, counts| {
+            calls.push((day, counts[1][26]));
+            if day == 1 {
+                if let Some(tx) = channel.take() {
+                    tx.send(delta(1, 5)).unwrap();
+                }
+                if calls.len() < 4 {
+                    anyhow::bail!("database busy");
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(calls, [(1, 3), (2, 7), (1, 8), (1, 8)]);
+    }
+
+    #[test]
+    fn key_press_retiring_worker_preserves_the_next_attempt_across_midnight() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        crate::storage::migration::migrate_score_db(&path).unwrap();
+        let db = ScoreDatabase::open(&path).unwrap();
+        let profile = KeyPressProfile::load(&db);
+        let mut retiring = profile.begin();
+        let mut current = profile.begin();
+        retiring.record(20261231, [(0, 1)].into_iter());
+        current.record(20270101, [(0, 1), (0, 2)].into_iter());
+        retiring.record(20261231, [(0, 1)].into_iter());
+        assert_eq!(retiring.snapshot.today[0][1], 2);
+        current.record(20270101, [(0, 2)].into_iter());
+        assert_eq!(&current.snapshot.today[0][1..=2], &[1, 2]);
+        assert_eq!(&current.snapshot.total[0][1..=2], &[3, 2]);
+        let expected = current.snapshot.clone();
+        drop((retiring, current));
+        profile.finish();
+        assert_eq!(db.key_press_totals(20270101).unwrap(), *expected);
+        assert_eq!(db.key_press_totals(20261231).unwrap().today[0][1], 2);
+    }
 
     #[test]
     fn midnight_rotates_a_live_attempt_without_recounting_the_previous_day() {

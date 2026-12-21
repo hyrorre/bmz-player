@@ -104,7 +104,9 @@ impl ScoreDatabase {
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
         privacy: Option<&crate::ir::folder_privacy::PlayIrPrivacy>,
     ) -> Result<i64> {
-        let tx = self.conn.transaction()?;
+        // Another connection can commit this play's key counts while we read
+        // the previous best. A deferred WAL snapshot then cannot be upgraded.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = Self::insert_score_rows(&tx, record, mode, aggregate, evidence)?;
         if let Some(privacy) = privacy.filter(|privacy| {
             privacy.disabled || privacy.source.is_some() || !privacy.course.is_empty()
@@ -526,7 +528,8 @@ impl ScoreDatabase {
             return Ok(ScoreSourceInsertOutcome::Duplicate { history_id });
         }
 
-        let tx = self.conn.transaction()?;
+        // IR downloads can overlap the same per-profile key count writer.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let previous_best = previous_best_snapshot(
             &tx,
             ScoreKey::with_options(

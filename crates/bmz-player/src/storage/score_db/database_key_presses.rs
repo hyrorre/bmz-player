@@ -58,6 +58,27 @@ mod tests {
     use crate::storage::migration::{SCORE_MIGRATIONS, run_migrations, run_score_migrations};
     use rusqlite::Connection;
 
+    impl ScoreDatabase {
+        // Finish the competing transaction exactly when the caller asks for
+        // the writer lock. A deferred read-to-write upgrade in WAL mode fails
+        // without waiting, even with a busy timeout.
+        pub(in crate::storage) fn hold_key_press_writer_until_next_write(&mut self) {
+            let writer = ScoreDatabase::open(&self.file_path().unwrap()).unwrap();
+            writer
+                .conn()
+                .execute_batch(
+                    "BEGIN IMMEDIATE;
+                     INSERT INTO key_press_counts (local_date, side, skin_offset, presses)
+                     VALUES (20261221, 0, 1, 1)
+                     ON CONFLICT DO UPDATE SET presses = presses + 1;",
+                )
+                .unwrap();
+            self.conn_mut()
+                .busy_handler(Some(move |_| writer.conn().execute_batch("COMMIT").is_ok()))
+                .unwrap();
+        }
+    }
+
     #[test]
     fn upgrade_keeps_scores_and_sums_each_side_and_local_day() {
         let mut conn = Connection::open_in_memory().unwrap();

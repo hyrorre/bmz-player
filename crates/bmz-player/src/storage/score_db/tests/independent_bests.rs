@@ -230,6 +230,25 @@ fn first_numeric_play_after_clear_only_initializes_even_zero_ex() {
 }
 
 #[test]
+fn score_saves_wait_for_the_key_press_writer_before_reading_previous_best() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = ScoreDatabase::open(&dir.path().join("score.db")).unwrap();
+    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    db.hold_key_press_writer_until_next_write();
+    db.insert_play_score(&play(2000, 5, 3, 900), ScoreInsertMode::Full, None, &Default::default())
+        .unwrap();
+    assert_eq!(db.player_stats().unwrap().play_count, 1);
+    assert_eq!(db.key_press_totals(20261221).unwrap().today[0][1], 1);
+
+    db.hold_key_press_writer_until_next_write();
+    let mut imported = play(2100, 20, 12, 800);
+    imported.source_kind = ScoreSourceKind::Beatoraja;
+    db.insert_score_with_source(&imported, &ir_source()).unwrap();
+    assert_eq!(numeric_best(&db), (2100, 5, 3, 900));
+    assert_eq!(db.key_press_totals(20261221).unwrap().today[0][1], 2);
+}
+
+#[test]
 fn source_download_and_reimport_keep_independent_bests_and_representative() {
     let mut db = database();
     db.insert_score(&play(2000, 5, 3, 900)).unwrap();
