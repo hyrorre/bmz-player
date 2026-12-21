@@ -653,6 +653,7 @@ fn qwilight_cr_minimal_information_gpu() {
     snapshot.skin_events = (0..9)
         .map(|i| SkinRuntimeEvent {
             sequence: i + 1,
+            press_judgement: None,
             kind: SkinRuntimeEventKind::Input(InputEvent {
                 lane: Lane::Key1,
                 kind: InputKind::Press,

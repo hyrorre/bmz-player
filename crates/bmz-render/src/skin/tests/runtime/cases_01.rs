@@ -3,6 +3,7 @@ use super::*;
 fn keylogger_input(sequence: u64, lane: Lane, kind: InputKind, time_us: i64) -> SkinRuntimeEvent {
     SkinRuntimeEvent {
         sequence,
+        press_judgement: None,
         kind: SkinRuntimeEventKind::Input(InputEvent {
             lane,
             kind,
@@ -24,6 +25,7 @@ fn keylogger_judgement(
 ) -> SkinRuntimeEvent {
     SkinRuntimeEvent {
         sequence,
+        press_judgement: None,
         kind: SkinRuntimeEventKind::Judgement(bmz_gameplay::judge::model::JudgementEvent {
             note_id: Some(NoteId(sequence as u32)),
             lane,

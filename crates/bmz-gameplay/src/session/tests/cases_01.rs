@@ -494,6 +494,68 @@ fn session_frame_drains_ordered_skin_input_and_judgement_events() {
 }
 
 #[test]
+fn skin_press_judgements_follow_their_own_outcomes_in_a_simultaneous_group() {
+    use crate::replay::TimedInput;
+
+    let mut chart = chart_with_keysound();
+    let mut second = chart.lane_notes[Lane::Key1.index()][0].clone();
+    second.id = NoteId(2);
+    second.lane = Lane::Key2;
+    second.time = TimeUs(50_000);
+    chart.lane_notes[Lane::Key2.index()].push(second);
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(50_000);
+    let mut session = session_with_autoplay(chart);
+    session.autoplay = None;
+    session.state = PlayState::Playing;
+    let press = InputEvent { source: InputSource::Replay, ..human_press(TimeUs(0)) };
+    let inputs = [
+        press,
+        InputEvent { lane: Lane::Key2, ..press },
+        InputEvent { kind: InputKind::Release, ..press },
+        press,
+        InputEvent { lane: Lane::Key3, ..press },
+    ];
+    let judged = super::super::input::apply_timed_inputs(
+        &mut session,
+        inputs.into_iter().map(|input| TimedInput::new(input, None)).collect(),
+        TimeUs(0),
+    );
+    assert_eq!(judged.len(), 3, "{judged:?}");
+    assert_eq!(judged[0].judge, Judge::PGreat);
+    assert_eq!(judged[1].side, TimingSide::Fast);
+    assert_ne!(judged[1].judge, Judge::PGreat);
+    assert_eq!(judged[2].judge, Judge::EmptyPoor, "{judged:?}");
+    let events = &session.pending_skin_events;
+    assert_eq!(events.len(), 8);
+    for (event, input) in events.iter().zip(inputs) {
+        assert_eq!(event.kind, SkinRuntimeEventKind::Input(input));
+    }
+    assert_eq!(events[0].press_judgement, Some((judged[0].judge, judged[0].side)));
+    assert_eq!(events[1].press_judgement, Some((judged[1].judge, judged[1].side)));
+    assert_eq!(events[2].press_judgement, None);
+    assert_eq!(events[3].press_judgement, Some((judged[2].judge, judged[2].side)));
+    assert!(events[4..].iter().all(|event| event.press_judgement.is_none()));
+}
+
+#[test]
+fn skin_press_judgements_distinguish_empty_poor_from_a_deferred_ln() {
+    let mut session = session_with_autoplay(chart_with_keysound());
+    session.autoplay = None;
+    process_session_input(&mut session, human_press(TimeUs(150_000)));
+    assert_eq!(
+        session.pending_skin_events[0].press_judgement,
+        Some((Judge::EmptyPoor, TimingSide::Slow))
+    );
+
+    let mut session = session_with_autoplay(ln_chart_with_start_sound_and_end_sound(None));
+    session.autoplay = None;
+    process_session_input(&mut session, human_press(TimeUs(0)));
+    process_session_input(&mut session, human_release(TimeUs(1_000_000)));
+    assert!(session.pending_skin_events.iter().all(|event| event.press_judgement.is_none()));
+}
+
+#[test]
 fn auto_key_release_emits_skin_release_event() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(0));
@@ -505,6 +567,7 @@ fn auto_key_release_emits_skin_release_event() {
         session.pending_skin_events.as_slice(),
         [SkinRuntimeEvent {
             sequence: 0,
+            press_judgement: None,
             kind: SkinRuntimeEventKind::Input(InputEvent {
                 lane: Lane::Key1,
                 kind: InputKind::Release,

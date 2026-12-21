@@ -1243,6 +1243,7 @@ pub(super) fn sync_opponent_judge_windows(
 }
 impl super::input::InputScoring for BattleOpponentSession {
     type Event = DisplayJudgementEvent;
+    type Outcome = JudgeOutcome;
     fn stopped(&self) -> bool {
         opponent_hold_failed(self)
     }

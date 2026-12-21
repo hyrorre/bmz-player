@@ -995,6 +995,7 @@ pub(super) fn record_human_edge(session: &mut GameSession, timed: TimedInput) {
 /// mines, judgements and hold timers see it is shared by live play and both replays.
 pub(super) trait InputScoring {
     type Event;
+    type Outcome;
     fn stopped(&self) -> bool;
     fn has_mines(&self) -> bool;
     fn advance_to_input(
@@ -1003,9 +1004,9 @@ pub(super) trait InputScoring {
         has_mines: bool,
         events: &mut Vec<Self::Event>,
     ) -> TimeUs;
-    fn judge_edge(&mut self, edge: TimedInput, now: TimeUs) -> (InputEvent, JudgeOutcome);
+    fn judge_edge(&mut self, edge: TimedInput, now: TimeUs) -> (InputEvent, Self::Outcome);
     fn pass_mines(&mut self, time: TimeUs) -> Vec<Self::Event>;
-    fn apply_judgement(&mut self, input: InputEvent, outcome: JudgeOutcome) -> Vec<Self::Event>;
+    fn apply_judgement(&mut self, input: InputEvent, outcome: Self::Outcome) -> Vec<Self::Event>;
     fn update_hold(&mut self, time: TimeUs);
 }
 
@@ -1052,6 +1053,7 @@ pub(super) fn apply_timed_inputs<S: InputScoring>(
 
 impl InputScoring for GameSession {
     type Event = JudgementEvent;
+    type Outcome = EvaluatedInput;
     fn stopped(&self) -> bool {
         self.state == PlayState::Failed || self.play_end_reached()
     }
@@ -1087,7 +1089,7 @@ impl InputScoring for GameSession {
         hold
     }
 
-    fn judge_edge(&mut self, timed: TimedInput, now: TimeUs) -> (InputEvent, JudgeOutcome) {
+    fn judge_edge(&mut self, timed: TimedInput, now: TimeUs) -> (InputEvent, EvaluatedInput) {
         queue_comparison_input(self, timed);
         record_human_edge(self, timed);
         let mut input = timed.input;
@@ -1106,7 +1108,11 @@ impl InputScoring for GameSession {
         process_mine_passes(self, time)
     }
 
-    fn apply_judgement(&mut self, input: InputEvent, outcome: JudgeOutcome) -> Vec<JudgementEvent> {
+    fn apply_judgement(
+        &mut self,
+        input: InputEvent,
+        outcome: EvaluatedInput,
+    ) -> Vec<JudgementEvent> {
         apply_input_outcome(self, input, outcome)
     }
 
@@ -1135,11 +1141,20 @@ pub(super) fn process_session_input(
     apply_input_outcome(session, input, outcome)
 }
 
+/// Keep the exact press alongside its pending judgement. Looking up an input
+/// by lane and time is ambiguous when a replay has several edges at one time.
+pub(super) struct EvaluatedInput {
+    pub(super) outcome: JudgeOutcome,
+    pub(super) skin_press: Option<usize>,
+}
+
 pub(super) fn evaluate_session_input(
     session: &mut GameSession,
     input: InputEvent,
     auto_note: Option<NoteId>,
-) -> JudgeOutcome {
+) -> EvaluatedInput {
+    let skin_press = (!session.comparison_only && input.kind == InputKind::Press)
+        .then_some(session.pending_skin_events.len());
     if !session.comparison_only {
         push_skin_runtime_event(session, SkinRuntimeEventKind::Input(input));
     }
@@ -1172,13 +1187,13 @@ pub(super) fn evaluate_session_input(
             trigger: KeySoundTrigger::Fallback,
         });
     }
-    outcome
+    EvaluatedInput { outcome, skin_press }
 }
 
 pub(super) fn apply_input_outcome(
     session: &mut GameSession,
     input: InputEvent,
-    outcome: JudgeOutcome,
+    EvaluatedInput { outcome, skin_press }: EvaluatedInput,
 ) -> Vec<JudgementEvent> {
     // 判定・記録・発音には補正済み input.time を維持し、表示は打鍵時刻と判定時刻の遅い方から
     // 始める。正のオフセットで判定時刻まで保留した入力も、アニメーションを途中から始めない。
@@ -1189,6 +1204,18 @@ pub(super) fn apply_input_outcome(
     });
     let press_judgement_note = outcome.press_judgement_note;
     let events = apply_judge_outcome_with_display_time(session, outcome, display_time);
+    if let Some(index) = skin_press {
+        // Miss processing may precede the actual hit. A traditional LN head
+        // produces an unscored event and must not inherit an earlier judgement.
+        session.pending_skin_events[index].press_judgement = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.lane == input.lane && event.time == input.time && event.judge != Judge::Poor
+            })
+            .filter(|event| event.affects_score)
+            .map(|event| (event.judge, event.side));
+    }
     if input.source == InputSource::Human
         && input.kind == InputKind::Press
         && !session.display_only_lane_mask[input.lane.index()]

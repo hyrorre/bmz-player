@@ -507,7 +507,7 @@ impl LegacyPolling for GameSession {
     }
     fn hold_legacy_edge(&mut self, input: InputEvent) -> Vec<JudgementEvent> {
         let outcome = self.judge.process_unjudged_hold_edge(&self.chart, input);
-        apply_input_outcome(self, input, outcome)
+        apply_input_outcome(self, input, EvaluatedInput { outcome, skin_press: None })
     }
     fn judge_legacy_edge(
         &mut self,

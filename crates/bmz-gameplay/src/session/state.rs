@@ -615,6 +615,10 @@ pub struct SessionFrame {
 pub struct SkinRuntimeEvent {
     pub sequence: u64,
     pub kind: SkinRuntimeEventKind,
+    /// The result of this press, after applying the outcome. Simultaneous
+    /// inputs can all precede their judgement events in the presentation queue.
+    /// Releases, unscored presses (including LN heads) and non-input events have none.
+    pub press_judgement: Option<(Judge, TimingSide)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
