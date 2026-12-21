@@ -275,6 +275,16 @@ impl WinitApp {
 
     pub(super) fn poll_profile_change(&mut self) {
         let Some(mut pending) = self.jobs.profile_change.take() else { return };
+        // Keep the retiring writer reachable from exit preparation even when
+        // the app closes during profile switching. Never wait in this callback.
+        if let Some(mut profile) = self.play.key_press_profile.take() {
+            if !profile.poll_finish() {
+                self.play.key_press_profile = Some(profile);
+                self.jobs.profile_change = Some(pending);
+                return;
+            }
+            profile.finish();
+        }
         if pending.cancelled {
             self.poll_cancelled_profile_change(pending);
             return;

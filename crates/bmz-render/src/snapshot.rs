@@ -424,6 +424,16 @@ impl<T> std::ops::DerefMut for LaneArray<T> {
     }
 }
 
+/// KEYON side and offset, including the scratch (0) and keyboard wheels (25, 26).
+/// These positions are shared by all key modes, independent of skin column order.
+pub type KeyPressCounts = [[u64; 27]; 2];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyPressTotals {
+    pub total: KeyPressCounts,
+    pub today: KeyPressCounts,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderSnapshot {
     /// Actual output PCM, 32 logarithmic frequency bands normalized to 0..1.
@@ -641,6 +651,8 @@ pub struct RenderSnapshot {
     pub fast_slow_threshold_enabled: bool,
     /// このフレームで発生した key logger 等の skin runtime 向けイベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
+    /// Profile-wide totals including manual presses from this play.
+    pub key_press_totals: Option<Arc<KeyPressTotals>>,
     /// HitErrorVisualizer 用の直近判定タイミング (ms)。
     pub hit_error_ring: HitErrorRingSnapshot,
     /// Full combo timer elapsed ms (skin timer 48/49). None while inactive.

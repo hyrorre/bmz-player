@@ -13,6 +13,7 @@ use bmz_gameplay::input::{backend::*, binding::*, translator::*};
 use std::sync::atomic::AtomicI64;
 
 mod failure_audio;
+mod key_presses;
 mod result_settlement;
 mod rule_comparisons;
 

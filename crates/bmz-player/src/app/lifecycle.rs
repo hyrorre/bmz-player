@@ -844,6 +844,14 @@ impl WinitApp {
         self.save_configs_for_exit(self.active_hispeed(), "game exit");
         self.jobs.config_saver.shutdown();
         self.wait_for_pending_play_result_on_exit();
+        // The PulseAudio workaround below may intentionally retain active_play.
+        // Retire the producer explicitly before draining its statistics writer.
+        if let Some(profile) = self.play.key_press_profile.take() {
+            if let Some(active) = &mut self.play.active_play {
+                active.running.gameplay.shutdown();
+            }
+            profile.finish();
+        }
         // Queue screenshot/replay retention decisions before closing the OBS worker.
         if let Some(obs) = &self.integrations.obs_controller {
             obs.request_shutdown();

@@ -404,6 +404,7 @@ impl WinitApp {
             },
             play: Box::new(PlayRuntimeState {
                 active_play: None,
+                key_press_profile: None,
                 active_course: None,
                 last_play_snapshot: None,
                 pending_decide: None,

@@ -3,6 +3,13 @@ use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
 
+// v51 only adds manual key press totals. Keep read-only v50 rivals usable,
+// but require the latest schema again for any subsequent, unreviewed migration.
+const REQUIRED_RIVAL_DB_VERSION: i32 = match SCORE_DB_VERSION {
+    51 => 50,
+    latest => latest,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LocalRivalTarget {
     path: std::path::PathBuf,
@@ -45,7 +52,7 @@ fn load_local_rival_scores(path: &Path) -> Result<Vec<BestScoreSummary>, LocalRi
         .conn()
         .pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))
         .map_err(LocalRivalLoadError::load_failed)?;
-    let required = SCORE_DB_VERSION;
+    let required = REQUIRED_RIVAL_DB_VERSION;
     if found < required {
         return Err(LocalRivalLoadError::OutdatedSchema { found, required });
     }
@@ -365,8 +372,30 @@ mod tests {
     }
 
     #[test]
+    fn v50_rivals_remain_readable_without_the_key_press_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        let mut db = ScoreDatabase::open(&path).unwrap();
+        let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 51);
+        run_migrations(db.conn_mut(), &SCORE_MIGRATIONS[..before]).unwrap();
+        db.insert_score(&record(
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+            10,
+        ))
+        .unwrap();
+        drop(db);
+        let before = std::fs::read(&path).unwrap();
+        let scores = load_local_rival_scores(&path).unwrap();
+        assert_eq!(scores.len(), 1);
+        assert_eq!(scores[0].ex_score, 20);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
     fn outdated_schemas_request_an_update_without_modifying_the_source() {
-        for version in [1, 36, 39, 40] {
+        for version in [1, 36, 39, 40, 49] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("score.db");
             let mut db = ScoreDatabase::open(&path).unwrap();
@@ -388,7 +417,7 @@ mod tests {
             wait_until(&mut state, &target, |state| state.error.is_some());
             let error = state.error.take().unwrap();
             assert!(matches!(error, LocalRivalLoadError::OutdatedSchema { found, required }
-                    if found == version && required == SCORE_DB_VERSION));
+                    if found == version && required == REQUIRED_RIVAL_DB_VERSION));
             assert_eq!(error.message_key(), "local-rival-schema-outdated");
             assert!(state.scores.is_empty());
             assert_eq!(std::fs::read(&path).unwrap(), before);

@@ -141,6 +141,7 @@ pub(super) struct SelectCourseBuilderState {
 
 pub(super) struct PlayRuntimeState {
     pub(super) active_play: Option<StartedInputPlaySession>,
+    pub(super) key_press_profile: Option<crate::gameplay_runtime::KeyPressProfile>,
     /// コースプレイ中のセッション。単曲プレイ時は None。
     pub(super) active_course: Option<ActiveCourseSession>,
     pub(super) last_play_snapshot: Option<RenderSnapshot>,

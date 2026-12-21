@@ -437,6 +437,7 @@ pub(crate) fn apply_running_play_metadata_to_snapshot(
     snapshot: &mut RenderSnapshot,
     running: &RunningPlaySession,
 ) {
+    running.gameplay.apply_prepared_key_press_totals(snapshot);
     apply_play_arrange_to_snapshot(snapshot, &running.applied_arrange);
     apply_running_play_target_to_snapshot(snapshot, running);
     apply_running_play_mode_to_snapshot(snapshot, running);
