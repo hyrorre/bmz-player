@@ -108,6 +108,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
                 false,
             ),
         ],
+        &Default::default(),
         KeyMode::K14,
         2,
         700_000,
@@ -130,7 +131,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
 
     // 標準の800msリストが空になっても、標準・拡張の両チャンネルを
     // renderer runtime に残し、各 destination の終端で表示を止める。
-    runtime.ingest_judge_lane_state(&[], KeyMode::K14, 2, 1_800_000);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K14, 2, 1_800_000);
     runtime.advance(&document, &mut state, 1_800);
     assert_eq!(skin_timer_elapsed_ms(Some(19_010), &state), Some(1_700));
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), Some(1_400));
@@ -149,6 +150,7 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
 
     runtime.ingest_judge_lane_state(
         &[split_judgement(Lane::Key1, Judge::PGreat, None, -3_000, 1_000_000, true)],
+        &Default::default(),
         KeyMode::K7,
         1,
         1_000_000,
@@ -161,13 +163,31 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
     assert_eq!(skin_state_number(528, &state), Some(3));
     assert!(!test_skin_op(1244, &[], &state));
 
-    runtime.ingest_judge_lane_state(&[], KeyMode::K7, 1, 0);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K7, 1, 0);
     runtime.advance(&document, &mut state, 0);
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), None);
     assert_eq!(skin_timer_elapsed_ms(Some(240), &state), None);
     assert_eq!(lua_main_state_number(528, &state), i64::from(i32::MIN));
     assert!(!test_skin_op(19_021, &[], &state));
     assert_eq!(skin_state_number(19_051, &state), None);
+}
+
+#[test]
+fn ghost_scratch_replaces_the_previous_timing_without_losing_the_judgement() {
+    let document: SkinDocument = serde_json::from_str("{}").unwrap();
+    let mut runtime = DynamicTimerRuntime::default();
+    let mut state = SkinDrawState::default();
+    let mut ghost_lanes = crate::snapshot::LaneArray::default();
+    for (time, ghost) in [(1_000, false), (2_000, true)] {
+        ghost_lanes[Lane::Scratch2.index()] = ghost;
+        let hit = split_judgement(Lane::Scratch2, Judge::PGreat, None, -3_000, time, true);
+        runtime.ingest_judge_lane_state(&[hit], &ghost_lanes, KeyMode::K14, 2, time);
+        runtime.advance(&document, &mut state, (time / 1_000) as i32);
+        assert_eq!(skin_timer_elapsed_ms(Some(244), &state), Some(0));
+        assert!(test_skin_op(19_022, &[], &state));
+        assert_eq!(skin_state_number(532, &state), (!ghost).then_some(3));
+        assert_eq!(skin_state_number(19_052, &state), None);
+    }
 }
 
 #[test]
@@ -180,13 +200,14 @@ fn split_judge_threshold_zero_clears_exact_pgreat_direction() {
     {
         let hits = [Lane::Scratch, Lane::Key1]
             .map(|lane| split_judgement(lane, Judge::PGreat, Some(side), delta, time, false));
-        runtime.ingest_judge_lane_state(&hits, KeyMode::K7, 1, time);
+        runtime.ingest_judge_lane_state(&hits, &Default::default(), KeyMode::K7, 1, time);
         runtime.advance(&document, &mut state, 0);
         for slot in 0..2 {
             assert!(test_skin_op(19_020 + slot, &[], &state));
             assert_eq!(test_skin_op(19_030 + slot, &[], &state), delta < 0);
             assert_eq!(test_skin_op(19_040 + slot, &[], &state), delta > 0);
             assert_eq!(skin_state_number(19_050 + slot, &state), Some(0));
+            assert_eq!(skin_state_number([531, 528][slot as usize], &state), Some(0));
         }
     }
 }
@@ -286,6 +307,7 @@ fn bmz_split_judge_runtime_maps_third_region_scratch_and_keys() {
                 false,
             ),
         ],
+        &Default::default(),
         KeyMode::K14,
         3,
         200_000,

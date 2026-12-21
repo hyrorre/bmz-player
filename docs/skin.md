@@ -4087,6 +4087,9 @@ Play で同じ判定領域の鍵盤とスクラッチを独立に表示できま
 条件名は `judge_k1_early`、`judge_s2_late` 等です。
 上流と同じく PGREAT または整数 ms が 0 のときは両条件が false になります。
 PGREAT の数値も取得できます。BMZ の表示閾値に連動させる場合は次節の ref を使います。
+[G-BATTLE のゴースト](controls.md#g-battle) は打鍵時刻を記録していません。
+判定タイマーは開始しますが、鍵盤・スクラッチともに時差の数値は未判定と同じになり、EARLY / LATE はどちらも false です。
+実際の打鍵で時差が 0 ms の場合は数値 0 を返します。
 
 ### BMZ Scratch / Keys Judge Refs
 

@@ -367,11 +367,12 @@ impl DynamicTimerRuntime {
     pub(crate) fn ingest_judge_lane_state(
         &mut self,
         judgements: &[crate::snapshot::DisplayJudgement],
+        ghost_lanes: &crate::snapshot::LaneArray<bool>,
         key_mode: KeyMode,
         region_count: usize,
         now_us: i64,
     ) {
-        self.judge_lane.ingest(judgements, key_mode, region_count, now_us);
+        self.judge_lane.ingest(judgements, ghost_lanes, key_mode, region_count, now_us);
         self.qwilight.ingest(judgements, now_us);
     }
 
@@ -432,6 +433,7 @@ impl JudgeLaneRuntime {
     fn ingest(
         &mut self,
         judgements: &[crate::snapshot::DisplayJudgement],
+        ghost_lanes: &crate::snapshot::LaneArray<bool>,
         key_mode: KeyMode,
         region_count: usize,
         now_us: i64,
@@ -448,15 +450,19 @@ impl JudgeLaneRuntime {
         // recent_judgements は発生順なので、同時刻の同一チャンネルは後の判定を採用する。
         for judgement in judgements {
             let region = lane_judge_region(judgement.lane, key_mode, region_count);
+            // A ghost stores only the judgement bucket. A real PGREAT hidden by
+            // the display threshold still has a measured delta for refs 528..533.
+            let timing_ms = (!ghost_lanes[judgement.lane.index()]).then_some(
+                (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            );
             if self.region_started_us[region].is_none_or(|last| judgement.time.0 >= last) {
                 self.region_started_us[region] = Some(judgement.time.0);
                 self.region_judge_index[region] =
                     Some(judge_image_index_for_judge(judgement.judge));
                 self.region_combo[region] = judgement.combo;
                 self.region_timing_sign[region] = judgement.display_timing_sign();
-                self.region_timing_ms[region] = (!judgement.timing_ms_suppressed).then_some(
-                    (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-                );
+                self.region_timing_ms[region] =
+                    timing_ms.filter(|_| !judgement.timing_ms_suppressed);
             }
             let lane_kind = usize::from(!matches!(judgement.lane, Lane::Scratch | Lane::Scratch2));
             let slot = region * 2 + lane_kind;
@@ -466,8 +472,7 @@ impl JudgeLaneRuntime {
             self.started_us[slot] = Some(judgement.time.0);
             self.judge_index[slot] = Some(judge_image_index_for_judge(judgement.judge));
             self.timing_sign[slot] = judgement.display_timing_sign();
-            self.timing_ms[slot] =
-                Some((judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+            self.timing_ms[slot] = timing_ms;
             self.timing_ms_suppressed[slot] = judgement.timing_ms_suppressed;
         }
     }
