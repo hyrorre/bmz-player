@@ -169,7 +169,11 @@ fn push_long_notes(
 ) {
     for body in snapshot.visible_long_notes.iter().filter(|body| body.lane == lane) {
         let start = commands.len();
-        let top = play_object_y(layout.board, snapshot.lift, body.tail_y);
+        let top = if body.tail_clipped && body.tail_y < 1.0 {
+            note_rect_y(layout.board, snapshot.lift, body.tail_y)
+        } else {
+            play_object_y(layout.board, snapshot.lift, body.tail_y)
+        };
         let bottom = play_object_y(layout.board, snapshot.lift, body.head_y);
         commands.push(DrawCommand::Rect {
             rect: Rect {
@@ -188,9 +192,7 @@ fn push_long_notes(
             lane,
             note_rect(layout, snapshot.lift, x, body.head_y),
         );
-        if (!matches!(body.mode, LongNoteMode::Ln | LongNoteMode::Hln) || snapshot.show_ln_tail_cap)
-            && body.tail_y < 1.0
-        {
+        if body.show_tail_cap(snapshot.show_ln_tail_cap) {
             push_ln_end_skin(
                 manifest,
                 commands,

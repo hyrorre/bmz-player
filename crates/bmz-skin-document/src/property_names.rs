@@ -35,9 +35,15 @@ pub fn resolve_property_name(family: PropertyFamily, name: &str) -> Option<i32> 
 fn resolve_beatoraja_property_name(family: PropertyFamily, name: &str) -> Option<i32> {
     use generated::*;
     match family {
-        PropertyFamily::Integer => {
-            lookup(INTEGER_PATTERN_NAMES, name).or_else(|| lookup(INTEGER_NAMES, name))
-        }
+        PropertyFamily::Integer => match name {
+            "judge_duration_k1" => Some(528),
+            "judge_duration_k2" => Some(529),
+            "judge_duration_k3" => Some(530),
+            "judge_duration_s1" => Some(531),
+            "judge_duration_s2" => Some(532),
+            "judge_duration_s3" => Some(533),
+            _ => lookup(INTEGER_PATTERN_NAMES, name).or_else(|| lookup(INTEGER_NAMES, name)),
+        },
         PropertyFamily::Index => {
             lookup(INDEX_PATTERN_NAMES, name).or_else(|| lookup(INDEX_NAMES, name))
         }
@@ -58,9 +64,21 @@ fn resolve_beatoraja_property_name(family: PropertyFamily, name: &str) -> Option
                 _ => lookup_numbered(STRING_PATTERNS, name).or_else(|| lookup(STRING_NAMES, name)),
             }
         }
-        PropertyFamily::Boolean => {
-            lookup_numbered(BOOLEAN_PATTERNS, name).or_else(|| lookup(BOOLEAN_NAMES, name))
-        }
+        PropertyFamily::Boolean => match name {
+            "judge_k1_early" => Some(1244),
+            "judge_k1_late" => Some(1245),
+            "judge_s1_early" => Some(1246),
+            "judge_s1_late" => Some(1247),
+            "judge_k2_early" => Some(1264),
+            "judge_k2_late" => Some(1265),
+            "judge_s2_early" => Some(1266),
+            "judge_s2_late" => Some(1267),
+            "judge_k3_early" => Some(1364),
+            "judge_k3_late" => Some(1365),
+            "judge_s3_early" => Some(1366),
+            "judge_s3_late" => Some(1367),
+            _ => lookup_numbered(BOOLEAN_PATTERNS, name).or_else(|| lookup(BOOLEAN_NAMES, name)),
+        },
     }
 }
 

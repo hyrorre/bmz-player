@@ -108,6 +108,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
                 false,
             ),
         ],
+        &Default::default(),
         KeyMode::K14,
         2,
         700_000,
@@ -130,7 +131,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
 
     // 標準の800msリストが空になっても、標準・拡張の両チャンネルを
     // renderer runtime に残し、各 destination の終端で表示を止める。
-    runtime.ingest_judge_lane_state(&[], KeyMode::K14, 2, 1_800_000);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K14, 2, 1_800_000);
     runtime.advance(&document, &mut state, 1_800);
     assert_eq!(skin_timer_elapsed_ms(Some(19_010), &state), Some(1_700));
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), Some(1_400));
@@ -149,6 +150,7 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
 
     runtime.ingest_judge_lane_state(
         &[split_judgement(Lane::Key1, Judge::PGreat, None, -3_000, 1_000_000, true)],
+        &Default::default(),
         KeyMode::K7,
         1,
         1_000_000,
@@ -158,12 +160,34 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
     assert!(!test_skin_op(19_031, &[], &state));
     assert!(!test_skin_op(19_041, &[], &state));
     assert_eq!(skin_state_number(19_051, &state), None);
+    assert_eq!(skin_state_number(528, &state), Some(3));
+    assert!(!test_skin_op(1244, &[], &state));
 
-    runtime.ingest_judge_lane_state(&[], KeyMode::K7, 1, 0);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K7, 1, 0);
     runtime.advance(&document, &mut state, 0);
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), None);
+    assert_eq!(skin_timer_elapsed_ms(Some(240), &state), None);
+    assert_eq!(lua_main_state_number(528, &state), i64::from(i32::MIN));
     assert!(!test_skin_op(19_021, &[], &state));
     assert_eq!(skin_state_number(19_051, &state), None);
+}
+
+#[test]
+fn ghost_scratch_replaces_the_previous_timing_without_losing_the_judgement() {
+    let document: SkinDocument = serde_json::from_str("{}").unwrap();
+    let mut runtime = DynamicTimerRuntime::default();
+    let mut state = SkinDrawState::default();
+    let mut ghost_lanes = crate::snapshot::LaneArray::default();
+    for (time, ghost) in [(1_000, false), (2_000, true)] {
+        ghost_lanes[Lane::Scratch2.index()] = ghost;
+        let hit = split_judgement(Lane::Scratch2, Judge::PGreat, None, -3_000, time, true);
+        runtime.ingest_judge_lane_state(&[hit], &ghost_lanes, KeyMode::K14, 2, time);
+        runtime.advance(&document, &mut state, (time / 1_000) as i32);
+        assert_eq!(skin_timer_elapsed_ms(Some(244), &state), Some(0));
+        assert!(test_skin_op(19_022, &[], &state));
+        assert_eq!(skin_state_number(532, &state), (!ghost).then_some(3));
+        assert_eq!(skin_state_number(19_052, &state), None);
+    }
 }
 
 #[test]
@@ -176,14 +200,52 @@ fn split_judge_threshold_zero_clears_exact_pgreat_direction() {
     {
         let hits = [Lane::Scratch, Lane::Key1]
             .map(|lane| split_judgement(lane, Judge::PGreat, Some(side), delta, time, false));
-        runtime.ingest_judge_lane_state(&hits, KeyMode::K7, 1, time);
+        runtime.ingest_judge_lane_state(&hits, &Default::default(), KeyMode::K7, 1, time);
         runtime.advance(&document, &mut state, 0);
         for slot in 0..2 {
             assert!(test_skin_op(19_020 + slot, &[], &state));
             assert_eq!(test_skin_op(19_030 + slot, &[], &state), delta < 0);
             assert_eq!(test_skin_op(19_040 + slot, &[], &state), delta > 0);
             assert_eq!(skin_state_number(19_050 + slot, &state), Some(0));
+            assert_eq!(skin_state_number([531, 528][slot as usize], &state), Some(0));
         }
+    }
+}
+
+#[test]
+fn beatoraja_split_judge_properties_address_all_six_channels() {
+    let mut state = SkinDrawState {
+        judge_lane_ms: [Some(10), Some(11), Some(12), Some(13), Some(14), Some(15)],
+        judge_lane_index: [Some(1); 6],
+        ..Default::default()
+    };
+    for (timer, number, early, late, slot, kind, region) in [
+        (240, 528, 1244, 1245, 1, "k", 1),
+        (241, 529, 1264, 1265, 3, "k", 2),
+        (242, 530, 1364, 1365, 5, "k", 3),
+        (243, 531, 1246, 1247, 0, "s", 1),
+        (244, 532, 1266, 1267, 2, "s", 2),
+        (245, 533, 1366, 1367, 4, "s", 3),
+    ] {
+        assert_eq!(
+            resolve_property_name(
+                PropertyFamily::Integer,
+                &format!("judge_duration_{kind}{region}")
+            ),
+            Some(number)
+        );
+        for (direction, id) in [("early", early), ("late", late)] {
+            let name = format!("judge_{kind}{region}_{direction}");
+            assert_eq!(resolve_property_name(PropertyFamily::Boolean, &name), Some(id));
+        }
+        assert_eq!(skin_timer_elapsed_ms(Some(timer), &state), Some(10 + slot as i32));
+        for ms in [-7, 0, 6] {
+            state.judge_lane_timing_ms[slot] = Some(ms);
+            assert_eq!(lua_main_state_number(number, &state), -i64::from(ms));
+            assert_eq!(test_skin_op(early, &[], &state), ms < 0);
+            assert_eq!(test_skin_op(late, &[], &state), ms > 0);
+        }
+        state.judge_lane_timing_ms[slot] = None;
     }
 }
 
@@ -245,6 +307,7 @@ fn bmz_split_judge_runtime_maps_third_region_scratch_and_keys() {
                 false,
             ),
         ],
+        &Default::default(),
         KeyMode::K14,
         3,
         200_000,
@@ -889,10 +952,12 @@ fn notes_offset_resizes_note_from_beatoraja_bottom_anchor() {
     let area = document.note_lane_area(Lane::Key1, KeyMode::K7, &[]).unwrap();
     let center_y = area.y + area.height * 0.5;
     let original = Rect { x: area.x, y: center_y - 0.05, width: area.width, height: 0.1 };
-    let rect = document.apply_notes_offset_to_rect(
-        original,
-        &SkinDrawState { skin_offsets: offsets, ..SkinDrawState::default() },
-    );
+    let rect = document
+        .notes_destination_offset(&SkinDrawState {
+            skin_offsets: offsets,
+            ..SkinDrawState::default()
+        })
+        .cap(original);
 
     assert!(approx_eq(rect.x, original.x + 0.1));
     assert!(approx_eq(rect.y, original.y - 0.4));
@@ -933,11 +998,11 @@ fn notes_offset_uses_only_marker_ids_and_deduplicates_them() {
 
     assert_eq!(
         document.notes_destination_offset(&state),
-        crate::skin_offset::SkinOffsetValue { x: 7, y: 24, w: 12, h: 4, ..Default::default() }
+        NoteOffset { x: 0.07, y: 0.24, w: 0.12, h: 0.04, ..Default::default() }
     );
 
     let document_without_marker: SkinDocument =
         serde_json::from_str(r#"{ "w": 100, "h": 100 }"#).unwrap();
     let rect = Rect { x: 0.1, y: 0.2, width: 0.3, height: 0.4 };
-    assert_eq!(document_without_marker.apply_notes_offset_to_rect(rect, &state), rect);
+    assert_eq!(document_without_marker.notes_destination_offset(&state).cap(rect), rect);
 }

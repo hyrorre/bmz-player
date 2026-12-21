@@ -74,6 +74,46 @@ fn destination_clip_offsets_keep_fractional_centers_and_relative_position() {
 }
 
 #[test]
+fn offsetcenter_resizes_ordinary_and_relative_destinations_about_the_named_point() {
+    for (center, dx, dy) in [
+        (1, 0, 0),
+        (2, 4, 0),
+        (3, 8, 0),
+        (4, 0, 3),
+        (5, 4, 3),
+        (6, 8, 3),
+        (7, 0, 6),
+        (8, 4, 6),
+        (9, 8, 6),
+        (10, 4, 3),
+    ] {
+        let destination = destination(
+            serde_json::json!({"offset":42,"center":1,"offsetcenter":center,
+                "dst":[{"x":10,"y":20,"w":30,"h":40,"clip_x":10,"clip_y":20,"clip_w":30,"clip_h":40}]
+            }),
+        );
+        let mut state = SkinDrawState::default();
+        state
+            .skin_offsets
+            .set(42, SkinOffsetValue { x: 2, y: 3, w: 8, h: 6, ..Default::default() });
+        for relative in [false, true] {
+            let mut frame = resolve_destination_frame(&destination, 0, &[], &state).unwrap();
+            apply_skin_offset_to_frame_inner(&destination, &mut frame, &state, false, relative);
+            let (x, y) = match (relative, center) {
+                (true, 10) => (10, 20),
+                (true, _) => (10 - dx, 20 - dy),
+                (false, _) => (12 - dx, 23 - dy),
+            };
+            assert_eq!((frame.x, frame.y, frame.w, frame.h), (x, y, 38, 46));
+            assert_rect(
+                frame.take_clip(100, 100).unwrap(),
+                [x as f32 / 100.0, (54 - y) as f32 / 100.0, 0.38, 0.46],
+            );
+        }
+    }
+}
+
+#[test]
 fn destination_clip_condition_frames_and_disabled_extents_follow_current_state() {
     let destination = destination(serde_json::json!({"id":"image","dst":[
         {"clip_x":10,"clip_y":20,"clip_w":-1,"clip_h":40},

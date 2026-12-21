@@ -294,15 +294,21 @@ LR2の`SRC`はLR2の仕様どおり、はみ出した分を元画像の内側に
 
 ## 判定線とノーツの描画順
 
-JSON / Luaの判定線画像は、`destination`内で`notes`より前ならノーツの背後、後なら手前へ描きます。
+JSON / Lua の `destination.offsetcenter` は、offset の w/h を変えたときに固定する点です。
+テンキーと同じ順序で 1 は左下、5 は中央、9 は右上です。回転中心の `center` とは個別に指定できます。
+省略・範囲外の場合、通常オブジェクトは中央、相対配置の子とノーツは左下を基準にします。
+相対配置の子は平行移動を親から継承します。ノーツの destination に基準点を指定すると不可視ノーツにも同じ調整がかかります。
+
+JSON / Luaの判定線画像は、`destination`内でノーツのID（通常は`notes`）より前ならノーツの背後、後なら手前へ描きます。
 LIFT（offset 3）は位置の調整であり、描画順を変更しません。
 ECFNの`id=15`も定義どおりノーツの背後に置き、`src=0`の明示的な切り出し画像を保持します。
 旧実装の、ノーツ直前の細長い画像を手前へ移す補正は廃止しました。
 検証範囲は[作業記録](../notes/2026/2026-11-13-play-judge-line-order.md)を参照してください。
 
 「不可視ノーツ表示」がONのとき、同じレーン・同じ時刻の地雷には不可視ノーツのオレンジ枠を重ねます。
-JSON / Luaの枠はレーン本来の位置・幅とノーツの基準高を使い、LIFTとスキン全体の移動・拡縮（All offset）に追従します。
-`notes` destination の位置・サイズ調整は通常ノーツなどの画像に適用し、枠はレーンに合わせます。
+JSON / Lua のオレンジ枠は通常はレーン本来の位置・幅とノーツの基準高を使います。
+ノーツの destination に `offsetcenter`（1〜9）があるときは、枠にも同じ位置・サイズ調整を適用します。
+どちらも LIFT とスキン全体の移動・拡縮（All offset）に追従します。
 処理済みノーツの代替表示に使うシアン枠は、通常ノーツと同じ位置・サイズ調整を受けた後、All offset に追従します。
 
 ## Destinationのクリッピング
@@ -2162,7 +2168,16 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 | `event_exec(id, arg1, arg2)` | custom event `1000..1999`を実行してtrueを返します。ロード時は実行しません。[Lua actとcustomEventsの実行](#lua-actとcustomeventsの実行)を参照します |
 | `audio_preload` / `audio_dispose` | trueを返します。音声は宣言から読み込むため処理はありません |
 | `numbers` / `timer_is_on` / `timer_is_off` / `timer_elapsed*` / `screen_width` / `screen_height` | beatoraja最新版のAPIです |
-| `key_pressed(key)` | キーボードのキーを押しているかです。`key`はlibGDXのキーコード（数値・数値の文字列）か`Input.Keys`の名前（`"A"`、`"Space"`、`"L-Shift"`、`"Escape"`等。大文字小文字を区別）です。未知の名前・負の値はfalseです。ロード時はfalseで、推論せずruntime callbackで評価します |
+| `key_pressed(key)` / `key_just_pressed(key)` | キーボードの押下中 / 押したフレームを返します。libGDX キーコード（0〜255）、数値文字列、表示名・定数名（`"Left"`、`"DPAD_LEFT"`、`"SHIFT_LEFT"` 等）を使えます。名前は大文字小文字を区別しません。キーリピートは押したフレームに数えません |
+| `input_pressed(index)` | 割り当て済みレーン入力の押下状態です。0 始まりで、7K は鍵盤が 0〜6、皿上・下が 7・8、14K の 2P は 9〜17 です。5K は鍵盤 0〜4、皿 5・6、10K の 2P は 7〜13 です。方向指定も推定もできない皿は最初の皿番号で読めます。9K は 0〜8、BMZ の 4K / 8K は鍵盤順、6K は 7K の中央を空けて 0〜2・4〜6 です。24K は鍵盤 0〜23、ホイールの上・下が 24・25、48K の 2P は鍵盤 26〜49、ホイールの上・下が 50・51 です |
+| `start_pressed()` / `select_pressed()` | 割り当て済み START（E1）/ SELECT（E2）を押している間は true です |
+| `e1_pressed()`〜`e4_pressed()` | BMZ 拡張です。E1 と E2 はそれぞれ `start_pressed` と `select_pressed` の別名です。E3 と E4 は各割り当てを独立に読みます。Play で E4 が E1 と同じ操作になる場面でも、E4 だけを押せば E4 だけが true です |
+| `mouse_pressed(button)` / `mouse_just_pressed(button)` | マウスボタンの押下中 / 押したフレームを返します。0=左、1=右、2=中央、3=戻る、4=進むです |
+| `mouse_x()` / `mouse_y()` | 最後に受け取ったポインター位置を、左下原点のスキン定義座標で返します。レターボックスでは範囲外の値を返します。スキン定義がない場合はウィンドウの物理ピクセル、位置が未取得の場合は両方 0 です |
+
+ロード時や入力のないオフライン描画では押下は false、座標は 0 です。
+`just_pressed` は同じ描画フレームで何度読んでも同じで、描画前に押して離してもそのフレームだけ true です。
+キーコード、レーン番号、ボタン番号には整数か整数を表す数値文字列を指定します。範囲外・小数・無効な番号は false です。
 
 整数のプロパティ（`number`、`judge`、`exscore*`）はinteger、小数のプロパティ
 （`float_number`、`rate*`、`gauge`）はfloatで返します。`number` / `option` / `text` /
@@ -2234,12 +2249,7 @@ LuaJ（Lua 5.2系）との差:
 - 数値callbackが`nil`を返すと、BMZは値を未取得として描画しません。beatoraja / EDは
   `toint()` / `tofloat()`で0として扱います。timer callbackの`nil`はBMZも開始時刻0です。
 
-`key_pressed`のキーコードはbeatoraja同梱のlibGDX（`lib/gdx.jar`）の`Input.Keys`です（`Escape`は131、
-`F1`〜`F12`は244〜255）。BMZはキーボードの物理キーを同じ番号へ対応付けます。テンキーの演算子とEnterは
-LWJGL版と同じく`Plus` / `-` / `*` / `/` / `.` / `Enter`の番号になります。コントローラーのボタンは対象外です。
-キー割り当てとは無関係に、ウィンドウがフォーカスを持つ間のキーボード入力だけを反映します。
-
-BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、runtime VMだけの`main_state.float`
+BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、`main_state.e1_pressed()`〜`e4_pressed()`、runtime VMだけの`main_state.float`
 （`float_number`の別名）、`total_play_counts_in_session` / `total_play_notes_in_session` /
 `score_date_sec_time`、名前付きプロパティです。
 
@@ -2256,6 +2266,35 @@ Javaのオブジェクトを作りません。例外は`java.io.File`で、メ�
 パスは親子を結合したUTF-8表現で4 KiBまでです。`listFiles`の子を含む`File`がRust側に保持する
 パスと管理領域には、Lua VMごとに合計32 MiBの予算があります。上限を超える生成はLuaエラーを返し、
 テーブルとそのメソッドが回収されると予算が戻ります。
+
+#### Lua のキーボード入力
+
+`key_pressed` と `key_just_pressed` は beatoraja 0.9.0 と同じ
+[libGDX 1.14.2 の Input.Keys](https://github.com/libgdx/libgdx/blob/1.14.2/gdx/src/com/badlogic/gdx/Input.java) と
+[LWJGL3 のキー割り当て](https://github.com/libgdx/libgdx/blob/1.14.2/backends/gdx-backend-lwjgl3/src/com/badlogic/gdx/backends/lwjgl3/DefaultLwjgl3Input.java) を使います。
+旧スキンは[スキン設定](settings.md#スキン)で `skin.legacy_lua_keycodes` をオンにしてください。
+
+| 物理キー | 0.9.0（既定） | 0.8.9 互換 |
+| --- | --- | --- |
+| Escape | 111 | 131 |
+| End / Insert | 123 / 124 | 132 / 133 |
+| F1〜F12 | 131〜142 | 244〜255 |
+| F13〜F24 | 183〜194 | 対象外 |
+| Caps Lock / Scroll Lock / Print Screen / Pause / Num Lock | 115 / 116 / 120 / 121 / 143 | 対象外 |
+| テンキーの ÷ / × / − / ＋ / 小数点 | 154〜158 | 76 / 17 / 69 / 81 / 56 |
+| テンキーの Enter / ＝ | 160 / 161 | 66 / 対象外 |
+| 左右の Super | 63 | 対象外 |
+| ISO 配列の追加キー（`IntlBackslash`） | 240 / 241 | 対象外 |
+
+`"Escape"` や `"F1"` など共通のキー名はどちらの設定でも同じ物理キーを指します。
+0.9.0 では `"NUMPAD_ENTER"` または `"Num Enter"` でテンキーだけを参照できます。
+旧設定では通常の `"Enter"` がテンキーも含みます。キーボード入力はウィンドウにフォーカスがある間に限ります。
+選曲のフォルダー移動や F1 によるメニュー操作は物理キーの押下を解除しません。設定画面で消費した押下は除きます。
+ISO 配列の追加キーは GLFW と同じく [Windows](https://github.com/glfw/glfw/blob/3.4/src/win32_init.c#L233) と
+[Wayland](https://github.com/glfw/glfw/blob/3.4/src/wl_init.c#L369) では `WORLD_2`（241）、
+[macOS](https://github.com/glfw/glfw/blob/3.4/src/cocoa_init.m) と
+[X11](https://github.com/glfw/glfw/blob/3.4/src/x11_init.c#L273) では `WORLD_1`（240）です。
+コントローラー等の割り当ては `input_pressed` を使います。
 
 ### メモリ上のスキンファイル
 
@@ -2885,6 +2924,17 @@ beatoraja 開発版の次の text ref は、ID と名前の両方で参照でき
 1011〜1013 は選曲・プレイ・リザルトで有効です。1014・1015 はコース総合など単曲リザルト以外では空文字列です。
 BMZ のルール名は `beatoraja`、`LR2oraja`、`DX`、`LR2` です。コースではコース開始時の主ルール名を使います。
 BMZ では設定したルールをそのまま適用し、1014 にルール固有の別スコアは追記しません。
+
+### Result の採点ルール切替
+
+複数ルールで採点した単曲リザルトでは、JSON / Lua の `image`、`imageset`、`destination` に
+`act=345` または `act="scoring_rule"` を指定すると F7 / KEY4 と同じ表示を切り替えられます。
+beatoraja 0.9.0 の [scoring_rule](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/skin/property/EventFactory.java#L1048) に対応します。
+
+- `click=0` は左で次、右で前です。`click=1` は逆方向、`2` は左右、`3` は上下で方向を選びます。
+- Lua の `customEvents` では `action=345` または `action="scoring_rule"` を使います。第1引数が負なら前、0以上なら次です。`main_state.event_exec` にはカスタムイベントの ID を渡します。
+- 入力受付前、退出中、コース総合、比較対象がない場合は切り替わりません。切替後は表示中の判定、ゲージとルール名を更新し、保存と IR 送信は主ルールを使います。
+- 同じ番号の数値 ref 345 は 2P の配置を示します。文字列 `scoring_rule` は text 1014 です。
 
 ### BMZ Rule Mode / LN Policy Refs
 
@@ -3944,6 +3994,9 @@ Selectで譜面行が選ばれていない場合は、これらの正負option�
 
 ### BMZ Logical Input Refs
 
+Lua では `main_state.e1_pressed()`〜`e4_pressed()` で割り当て済みの各ボタンを直接読めます。
+Play の E4 を E1 扱いにする操作の表示には、従来どおり option 1920 を使用できます。
+
 | option | timer | logical input |
 | ---: | ---: | --- |
 | 1920 | 19000 | E1 |
@@ -4015,6 +4068,28 @@ false-to-true edgeで0msから始まり、どちらかを押している間だ�
   }]
 }
 ```
+
+### beatoraja の鍵盤・スクラッチ別判定
+
+Play で同じ判定領域の鍵盤とスクラッチを独立に表示できます。次の timer は各チャンネルの最新判定で開始します。
+タイミング差は整数 ms で FAST が正、SLOW が負です。未判定の数値は描画されず、Lua では `-2147483648` を返します。
+
+| 判定領域 | 種別 | timer | タイミング差 ref | EARLY / LATE option |
+| --- | --- | ---: | ---: | --- |
+| 1P | 鍵盤 | 240 | 528 | 1244 / 1245 |
+| 2P | 鍵盤 | 241 | 529 | 1264 / 1265 |
+| 3P | 鍵盤 | 242 | 530 | 1364 / 1365 |
+| 1P | スクラッチ | 243 | 531 | 1246 / 1247 |
+| 2P | スクラッチ | 244 | 532 | 1266 / 1267 |
+| 3P | スクラッチ | 245 | 533 | 1366 / 1367 |
+
+数値名は `judge_duration_k1`〜`k3`、`judge_duration_s1`〜`s3`、
+条件名は `judge_k1_early`、`judge_s2_late` 等です。
+上流と同じく PGREAT または整数 ms が 0 のときは両条件が false になります。
+PGREAT の数値も取得できます。BMZ の表示閾値に連動させる場合は次節の ref を使います。
+[G-BATTLE のゴースト](controls.md#g-battle) は打鍵時刻を記録していません。
+判定タイマーは開始しますが、鍵盤・スクラッチともに時差の数値は未判定と同じになり、EARLY / LATE はどちらも false です。
+実際の打鍵で時差が 0 ms の場合は数値 0 を返します。
 
 ### BMZ Scratch / Keys Judge Refs
 

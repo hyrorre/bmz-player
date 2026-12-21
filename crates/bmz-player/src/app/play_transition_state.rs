@@ -47,6 +47,7 @@ pub(super) fn play_ready_skin_elapsed_time(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResultSkinClickAction {
+    ChangeScoringRule,
     SetPanel(i32),
     TogglePanel,
     SelectIrScope(crate::screens::result_ir::ResultRankingTab),

@@ -205,8 +205,8 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         panic!("result snapshot");
     };
     assert!(snapshot.favorite_song && snapshot.favorite_chart);
-    app.execute_result_skin_event(89);
-    app.execute_result_skin_event(90);
+    app.execute_result_skin_event(89, 0);
+    app.execute_result_skin_event(90, 0);
     assert!(!app.result.result_favorite_song && !app.result.result_favorite_chart);
     assert!({
         let input = app.test_input(&song, true, false);
@@ -225,7 +225,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         let input = app.test_input(&song, true, false);
         app.handle_result_control(&input)
     };
-    app.execute_result_skin_event(90);
+    app.execute_result_skin_event(90, 0);
     assert!(app.result.result_favorite_song && app.result.result_favorite_chart);
     app.result.result_scene_started_at = Instant::now() - Duration::from_secs(60);
     app.result.result_exit = Some(ResultExit {
@@ -238,7 +238,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         let input = app.test_input(&song, true, false);
         app.handle_result_control(&input)
     };
-    app.execute_result_skin_event(90);
+    app.execute_result_skin_event(90, 0);
     assert!(app.result.result_favorite_song && app.result.result_favorite_chart);
     app.result.result_exit = None;
 
@@ -287,8 +287,8 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         let input = app.test_input(&chart, true, false);
         app.handle_course_result_control(&input)
     };
-    app.execute_result_skin_event(89);
-    app.execute_result_skin_event(90);
+    app.execute_result_skin_event(89, 0);
+    app.execute_result_skin_event(90, 0);
     assert!(app.boot.collection_db.is_favorite_chart(sha).unwrap());
     assert!(app.boot.collection_db.is_favorite_song_representative(sha).unwrap());
     app.leave_result();

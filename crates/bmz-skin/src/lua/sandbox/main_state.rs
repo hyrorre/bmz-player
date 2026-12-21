@@ -31,27 +31,37 @@ pub(super) fn lua_boolean_property(
     }
 }
 
-/// beatoraja `key_pressed`: numbers (and numeric strings) are libGDX keycodes,
-/// other values go through `Input.Keys.valueOf`, which yields -1 when unknown.
-pub(super) fn lua_key_code(value: &Value) -> i32 {
-    fn truncate(value: f64) -> i32 {
-        if value.is_finite() {
-            value.trunc().clamp(i32::MIN as f64, i32::MAX as f64) as i32
-        } else {
-            -1
-        }
-    }
-    match value {
-        Value::Integer(value) => i32::try_from(*value).unwrap_or(-1),
-        Value::Number(value) => truncate(*value),
-        Value::String(text) => {
-            let text = text.to_string_lossy();
-            match text.trim().parse::<f64>() {
-                Ok(number) => truncate(number),
-                Err(_) => crate::gdx_keycode_from_name(&text).unwrap_or(-1),
+/// The input methods accept only whole, in-range indices (including numeric strings).
+pub(super) fn lua_input_index(value: &Value, max: u8) -> Option<u8> {
+    let number = match value {
+        Value::Integer(value) => *value as f64,
+        Value::Number(value) => *value,
+        Value::String(text) => text.to_str().ok()?.trim().parse().ok()?,
+        _ => return None,
+    };
+    (number >= 0.0 && number <= f64::from(max) && number.fract() == 0.0).then_some(number as u8)
+}
+
+/// beatoraja `key_pressed` / `key_just_pressed`: whole numbers 0..=255, including numeric
+/// strings, are libGDX keycodes. Other strings are key names.
+pub(super) fn lua_key_pressed(value: &Value, legacy: bool, pressed: impl Fn(i32) -> bool) -> bool {
+    let numeric = lua_input_index(value, 255);
+    let code = numeric.map(i32::from).or_else(|| match value {
+        Value::String(name) => {
+            let name = name.to_string_lossy();
+            // MAX_KEYCODE was added after the old table, where 255 meant F12.
+            if legacy && name.eq_ignore_ascii_case("MAX_KEYCODE") {
+                return None;
             }
+            crate::lua_keys::lua_input_keycode(&name)
         }
-        _ => -1,
+        _ => None,
+    });
+    let Some(code) = code else { return false };
+    if legacy {
+        crate::lua_keys::legacy_key_pressed(code, numeric.is_some(), pressed)
+    } else {
+        pressed(code)
     }
 }
 
@@ -193,20 +203,39 @@ pub(super) fn create_main_state_stub(
     // No custom event exists while the skin loads, so beatoraja runs nothing.
     // The runtime VM replaces this with the event dispatcher.
     table.set("event_exec", lua.create_function(|_, _: Variadic<Value>| Ok(true))?)?;
-    let probe_for_key_pressed = probe.clone();
-    table.set(
+    for field in [
         "key_pressed",
-        lua.create_function(move |_, _key: Value| {
-            let probe = probe_for_key_pressed
-                .lock()
-                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
-            // Keyboard state changes every frame; never fold the load value.
-            if probe.inferring {
-                return Err(mlua::Error::runtime("key_pressed requires runtime evaluation"));
-            }
-            Ok(false)
-        })?,
-    )?;
+        "key_just_pressed",
+        "input_pressed",
+        "start_pressed",
+        "select_pressed",
+        "e3_pressed",
+        "e4_pressed",
+        "mouse_pressed",
+        "mouse_just_pressed",
+        "mouse_x",
+        "mouse_y",
+    ] {
+        let probe = probe.clone();
+        table.set(
+            field,
+            lua.create_function(move |_, _: Value| {
+                let probe = probe
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+                if probe.inferring {
+                    return Err(mlua::Error::runtime("input requires runtime evaluation"));
+                }
+                Ok(if matches!(field, "mouse_x" | "mouse_y") {
+                    Value::Integer(0)
+                } else {
+                    Value::Boolean(false)
+                })
+            })?,
+        )?;
+    }
+    table.set("e1_pressed", table.get::<Function>("start_pressed")?)?;
+    table.set("e2_pressed", table.get::<Function>("select_pressed")?)?;
     let probe_for_judge = probe.clone();
     table.set(
         "judge",

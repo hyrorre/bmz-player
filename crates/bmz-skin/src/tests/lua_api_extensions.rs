@@ -182,6 +182,7 @@ fn kaleid_virtual_select_adds_arrows_only_in_result() {
 }
 
 /// beatoraja `key_pressed`: libGDX keycodes or `Input.Keys` names, false at load.
+/// Like upstream after `d3cfb9a`, a fractional code is invalid instead of truncated.
 #[test]
 fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     let mut loaded = load(
@@ -192,6 +193,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
             return table.concat({
                 tostring(s.key_pressed(29)), tostring(s.key_pressed('A')),
                 tostring(s.key_pressed('29')), tostring(s.key_pressed(29.9)),
+                tostring(s.key_pressed(29.0)), tostring(s.key_pressed('29.5')),
                 tostring(s.key_pressed('L-Shift')), tostring(s.key_pressed('Escape')),
                 tostring(s.key_pressed('LShift')), tostring(s.key_pressed(-1)),
                 tostring(s.key_pressed(nil)), tostring(s.key_pressed(4096))}, ':')
@@ -207,7 +209,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     let released = TestLuaMainState::default();
     assert_eq!(
         runtime.evaluate_text(text, &released).as_deref(),
-        Some("false:false:false:false:false:false:false:false:false:false")
+        Some("false:false:false:false:false:false:false:false:false:false:false:false")
     );
     assert!(!runtime.evaluate_draw(draw, &released));
     let held = TestLuaMainState {
@@ -216,10 +218,118 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     };
     assert_eq!(
         runtime.evaluate_text(text, &held).as_deref(),
-        Some("true:true:true:true:true:false:false:false:false:false")
+        Some("true:true:true:false:true:false:true:false:false:false:false:false")
     );
     assert!(runtime.evaluate_draw(draw, &held));
     assert_eq!(runtime.failure_log_count(), 0);
+}
+
+#[test]
+fn lua_keycodes_follow_profile_changes_for_held_keys_and_press_edges() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let mut loaded = load(
+            r#"
+            local s = require('main_state')
+            local function keys(read)
+                local out = {}
+                for _, k in ipairs({111, '131', 244, 'Escape', 'f1', 66, 160,
+                                    'NUMPAD_ENTER', 'Num Enter', 'F13', 'NUM_LOCK',
+                                    'F12', 142, 255, 'MAX_KEYCODE', 'WORLD_1', 'WORLD_2'}) do
+                    if read(k) then table.insert(out, tostring(k)) end
+                end
+                return table.concat(out, ',')
+            end
+            return {type=5, text={{id='keys', value=function()
+                return keys(s.key_pressed)..'/'..keys(s.key_just_pressed)
+            end}}}
+            "#,
+            &LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+        );
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let text = callback(runtime, "$.text[1].value");
+        let mut state = TestLuaMainState {
+            keys: crate::lua_keyboard_state(["Escape", "Enter", "NumpadEnter", "NumLock"]),
+            input: crate::SkinLuaInput {
+                keyboard_presses: crate::lua_keyboard_state(["F1", "F13", "NumpadEnter"]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let modern = "111,Escape,66,160,NUMPAD_ENTER,Num Enter,NUM_LOCK/131,f1,160,NUMPAD_ENTER,Num Enter,F13";
+        for (legacy, expected) in
+            [(false, modern), (true, "131,Escape,66/244,f1,66"), (false, modern)]
+        {
+            state.input.legacy_keycodes = legacy;
+            runtime.begin_frame();
+            assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some(expected));
+        }
+        state.keys = crate::lua_keyboard_state(["NumpadEnter"]);
+        state.input.keyboard_presses = [0; 4];
+        state.input.legacy_keycodes = true;
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("66/"));
+        state.keys = crate::lua_keyboard_state(["F12"]);
+        state.input.keyboard_presses[3] = (1 << (240 % 64)) | (1 << (241 % 64));
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("F12,255/"));
+        state.input.legacy_keycodes = false;
+        runtime.begin_frame();
+        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("F12,142/WORLD_1,WORLD_2"));
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
+}
+
+#[test]
+fn input_accessors_are_live_non_consuming_and_keep_e_buttons_independent() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let mut loaded = load(
+            r#"
+            local s = require('main_state')
+            local e1, e2 = s.e1_pressed, s.e2_pressed
+            assert(e1 == s.start_pressed and e2 == s.select_pressed)
+            assert(not e1() and not e2() and not s.mouse_pressed(0) and s.mouse_y() == 0)
+            return {type=0, text={{id='input', value=function()
+                local function bit(b) return b and '1' or '0' end
+                return table.concat({bit(e1()),bit(e2()),bit(s.e3_pressed()),bit(s.e4_pressed()),
+                    bit(s.input_pressed('17')),bit(s.input_pressed(256)),bit(s.input_pressed(17.5)),
+                    bit(s.input_pressed(51)),bit(s.input_pressed(64)),
+                    bit(s.key_just_pressed('DPAD_LEFT')),bit(s.key_just_pressed('left')),
+                    bit(s.key_just_pressed(21)),bit(s.key_just_pressed(21.9)),bit(s.key_just_pressed(0/0)),
+                    bit(s.mouse_pressed(1)),bit(s.mouse_just_pressed('0')),bit(s.mouse_just_pressed(0)),
+                    bit(s.mouse_just_pressed(-1)),bit(s.mouse_pressed(1.5)),
+                    string.format('/%g,%g',s.mouse_x(),s.mouse_y())})
+            end}},destination={{id='edge',draw=function() return s.mouse_just_pressed(0) end,
+                dst={{x=0,y=0,w=1,h=1}}}}}
+            "#,
+            &LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+        );
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let text = callback(runtime, "$.text[1].value");
+        let draw = callback(runtime, "$.destination[1].draw");
+        let mut state = TestLuaMainState {
+            input: crate::SkinLuaInput {
+                legacy_keycodes: false,
+                e_buttons: [true, false, true, false],
+                keyboard_presses: crate::lua_keyboard_state(["ArrowLeft"]),
+                assigned_inputs: (1 << 17) | (1 << 51),
+                mouse_buttons: 2,
+                mouse_presses: 1,
+                mouse_position: [-5.5, 80.0],
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            runtime.evaluate_text(text, &state).as_deref(),
+            Some("1010100101110011100/-5.5,80")
+        );
+        assert!(runtime.evaluate_draw(draw, &state));
+        state.input =
+            crate::SkinLuaInput { e_buttons: [false, true, false, true], ..Default::default() };
+        runtime.begin_frame();
+        assert!(!runtime.evaluate_draw(draw, &state));
+        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("0101000000000000000/0,0"));
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
 }
 
 #[test]

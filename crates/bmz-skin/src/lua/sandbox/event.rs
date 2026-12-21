@@ -152,10 +152,11 @@ pub(super) fn create_luajava_stub(lua: &Lua) -> mlua::Result<Value> {
     Ok(Value::Table(table))
 }
 
-pub(super) const RESULT_SELECT_ARROWS: u8 = 36;
-pub(super) const RESULT_PANEL: u8 = 37;
-pub(super) const RESULT_AVAILABLE: u8 = 38;
-pub(super) const RESULT_SCOPE: u8 = 39;
+// main_state uses operations 1..=45 in the shared runtime dispatcher.
+pub(super) const RESULT_SELECT_ARROWS: u8 = 46;
+pub(super) const RESULT_PANEL: u8 = 47;
+pub(super) const RESULT_AVAILABLE: u8 = 48;
+pub(super) const RESULT_SCOPE: u8 = 49;
 
 pub(super) fn install_result_api(lua: &Lua, bmz: &Table) -> mlua::Result<()> {
     let result = lua.create_table()?;

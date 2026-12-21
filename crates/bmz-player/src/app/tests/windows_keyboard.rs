@@ -528,21 +528,61 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     app.sync_keyboard_boundary();
     delivery.drained(queue.requests().0);
     let shift = stroke(KeyCode::ShiftLeft, true);
+    app.input.clear_skin_press_edges();
     delivery.receive(&queue, shift.physical_key, true, shift.timestamp, true);
     app.poll_keyboard();
     app.reconcile_keyboard_modifier_releases();
     assert!(app.input.keyboard_key_held("LShift"));
+    assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 59));
     delivery.receive(&queue, shift.physical_key, false, shift.timestamp, true);
     app.poll_keyboard();
     assert!(!app.input.keyboard_key_held("LShift"));
 
     for native in [false, true] {
         let mut key = stroke(KeyCode::ShiftLeft, native);
-        app.dispatch_keyboard(&key, false, false, None);
-        assert!(app.input.keyboard_key_held("LShift"));
-        key.state = ElementState::Released;
-        app.dispatch_keyboard(&key, false, true, None);
+        app.input.clear_skin_press_edges();
+        app.dispatch_keyboard(&key, false, false, true, None);
+        assert_eq!(app.input.skin_keyboard_presses, [0; 4]);
         assert!(!app.input.keyboard_key_held("LShift"));
+        app.dispatch_keyboard(&key, false, false, false, None);
+        assert!(app.input.keyboard_key_held("LShift"));
+        assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 59));
+        for legacy in [true, false] {
+            app.boot.profile_config.skin.legacy_lua_keycodes = legacy;
+            let AppSceneSnapshot::Select(frame) = app.scene_snapshot() else {
+                panic!("expected Select");
+            };
+            assert_eq!(frame.skin_input.lua_input.legacy_keycodes, legacy);
+            assert!(bmz_skin::lua_keyboard_pressed(&frame.skin_input.keyboard, 59));
+            assert!(bmz_skin::lua_keyboard_pressed(
+                &frame.skin_input.lua_input.keyboard_presses,
+                59
+            ));
+        }
+        app.input.clear_skin_press_edges();
+        key.repeat = true;
+        app.dispatch_keyboard(&key, false, false, false, None);
+        assert_eq!(app.input.skin_keyboard_presses, [0; 4]);
+        key.repeat = false;
+        key.state = ElementState::Released;
+        assert!(!app.prepare_keyboard(&key, false));
+        app.dispatch_keyboard(&key, false, false, true, None);
+        assert!(!app.input.keyboard_key_held("LShift"));
+        assert!(!bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard(), 59));
+    }
+
+    // F1 still toggles BMZ's menu. Its make and break never become game holds.
+    for _ in 0..2 {
+        let mut menu = stroke(KeyCode::F1, true);
+        app.input.clear_skin_press_edges();
+        assert!(!app.prepare_keyboard(&menu, false));
+        app.dispatch_keyboard(&menu, false, false, false, None);
+        assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 131));
+        assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard(), 131));
+        assert!(!app.input.keyboard_key_held("F1"));
+        menu.state = ElementState::Released;
+        assert!(!app.prepare_keyboard(&menu, false));
+        assert!(!bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard(), 131));
     }
 
     // Cancel owns the break, even once the next target is armed.

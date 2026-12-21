@@ -81,6 +81,7 @@ fn judge_runtime_lights_the_right_9k_region_timer() {
             is_miss: false,
             timing_ms_suppressed: false,
         }],
+        &Default::default(),
         KeyMode::K9,
         3,
         11_000,
@@ -112,6 +113,7 @@ fn judge_runtime_keeps_each_dp_combo_after_recent_history_expires() {
     let mut state = SkinDrawState::default();
     runtime.ingest_judge_lane_state(
         &[judgement(Lane::Key1, 5, 1_000), judgement(Lane::Key8, 6, 2_000)],
+        &Default::default(),
         KeyMode::K14,
         2,
         3_000,
@@ -121,13 +123,19 @@ fn judge_runtime_keeps_each_dp_combo_after_recent_history_expires() {
 
     let mut break_judgement = judgement(Lane::Key8, 0, 4_000);
     break_judgement.judge = bmz_core::judge::Judge::Bad;
-    runtime.ingest_judge_lane_state(&[break_judgement], KeyMode::K14, 2, 5_000);
+    runtime.ingest_judge_lane_state(
+        &[break_judgement],
+        &Default::default(),
+        KeyMode::K14,
+        2,
+        5_000,
+    );
     runtime.advance(&document, &mut state, 5);
     assert_eq!(&state.judge_combo[..2], &[5, 0]);
 
     // session 側の recent_judgements (800ms) が空になっても、SkinJudge の
     // destination timer が終わるまで左右の最新値を保持する。
-    runtime.ingest_judge_lane_state(&[], KeyMode::K14, 2, 1_000_000);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K14, 2, 1_000_000);
     runtime.advance(&document, &mut state, 1_000);
     assert_eq!(&state.judge_combo[..2], &[5, 0]);
     assert_eq!(state.judge_ms[0], Some(999));
@@ -564,7 +572,7 @@ fn fast_slow_detail_negation_draw_and_lr2_else_follow_the_same_hit() {
             };
             let hits = std::slice::from_ref(&hit);
             let region = build_judge_region_state(hits, now, KeyMode::K7, 1);
-            runtime.ingest_judge_lane_state(hits, KeyMode::K7, 1, now);
+            runtime.ingest_judge_lane_state(hits, &Default::default(), KeyMode::K7, 1, now);
             let mut state =
                 SkinDrawState { fast_slow_threshold_enabled: true, ..Default::default() };
             runtime.advance(&doc, &mut state, 1);

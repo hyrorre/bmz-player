@@ -34,6 +34,7 @@ pub(super) fn result_panel_action(
 
 pub(super) fn result_skin_click_action(event_id: i32) -> Option<ResultSkinClickAction> {
     match event_id {
+        bmz_render::skin::SKIN_EVENT_SCORING_RULE => Some(ResultSkinClickAction::ChangeScoringRule),
         SKIN_EVENT_RESULT_PANEL_IR => Some(ResultSkinClickAction::SetPanel(1)),
         bmz_render::skin::SKIN_EVENT_RESULT_PANEL_TOGGLE => {
             Some(ResultSkinClickAction::TogglePanel)

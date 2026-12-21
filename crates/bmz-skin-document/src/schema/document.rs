@@ -989,7 +989,7 @@ pub struct SkinImageDef {
     pub ref_id: i32,
     #[serde(default)]
     pub click: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::schema_play::deserialize_result_act")]
     pub act: Option<i32>,
     /// `act` を状態参照に使いつつ、クリックイベントは無効にする画像向け。
     /// 未指定時は従来どおり `act` の有無をクリック可否として扱う。
@@ -1010,7 +1010,7 @@ pub struct SkinImageSetDef {
     pub images: Vec<String>,
     #[serde(default)]
     pub click: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::schema_play::deserialize_result_act")]
     pub act: Option<i32>,
     #[serde(default)]
     pub clickable: Option<bool>,

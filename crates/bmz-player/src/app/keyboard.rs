@@ -336,7 +336,7 @@ impl WinitApp {
                     .egui
                     .as_mut()
                     .is_some_and(|ui| ui.raw_keyboard(&event, owns, practice, course));
-                self.dispatch_keyboard(&event, owns, consumed, None);
+                self.dispatch_keyboard(&event, false, owns, consumed, None);
             }
             let opened = !searching && self.select.search.is_active();
             // Opening search happens in the ordered raw stream. Retain
@@ -441,6 +441,7 @@ impl WinitApp {
 
     pub(super) fn prepare_keyboard(&mut self, event: &Stroke, synthetic: bool) -> bool {
         if event.state == ElementState::Released {
+            self.input.release_skin_key(event.physical_key);
             if self.input.keyboard.captured.remove(&event.physical_key) {
                 return true;
             }
@@ -535,6 +536,7 @@ impl WinitApp {
     pub(super) fn dispatch_keyboard(
         &mut self,
         event: &Stroke,
+        synthetic: bool,
         play_owns_keyboard_input: bool,
         egui_consumed: bool,
         search_paste: Option<String>,
@@ -551,6 +553,15 @@ impl WinitApp {
                 self.route_keyboard_input(event);
             }
             return;
+        }
+        // Only the selected backend produces Lua edges. A companion window
+        // event for raw input, a restored hold or a repeat is not a new press.
+        if self.ui.focused && !synthetic && !egui_consumed && !self.keyboard_held(event) {
+            self.input.record_skin_key_press(
+                event.physical_key,
+                event.repeat && !is_window_shift_repeat(event),
+                self.window.as_deref(),
+            );
         }
         if event.physical_key == PhysicalKey::Code(KeyCode::F1)
             && self.global_keyboard_shortcut(event)

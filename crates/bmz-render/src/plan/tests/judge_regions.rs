@@ -225,9 +225,11 @@ fn battle_dedicated_skin_draws_each_players_judge_and_combo() {
 fn battle_ghost_draws_judgements_and_hit_bombs_without_timing_or_miss_bombs() {
     let skin = judge_skin(2);
     let mut runtime = DynamicTimerRuntime::default();
-    for (judge, text, index, bomb) in
-        [(Judge::Great, "GREAT", 1, Some(9)), (Judge::Poor, "POOR", 4, None)]
-    {
+    for (judge, text, index, bomb) in [
+        (Judge::PGreat, "PGREAT", 0, Some(9)),
+        (Judge::Great, "GREAT", 1, Some(9)),
+        (Judge::Poor, "POOR", 4, None),
+    ] {
         let mut ghost = judgement(Lane::Key8, judge, 0, 31_000);
         ghost.text = text.to_owned();
         ghost.side = None;
@@ -241,12 +243,24 @@ fn battle_ghost_draws_judgements_and_hit_bombs_without_timing_or_miss_bombs() {
         snapshot.battle_ghost_lanes[Lane::Key8.index()] = true;
         let mut state = build_play_skin_state(&snapshot, &skin, 40);
         assert_eq!(state.bomb_ms[Lane::Key8.index()], bomb);
-        runtime.ingest_judge_lane_state(&snapshot.recent_judgements, snapshot.key_mode, 2, 40_000);
+        runtime.ingest_judge_lane_state(
+            &snapshot.recent_judgements,
+            &snapshot.battle_ghost_lanes,
+            snapshot.key_mode,
+            2,
+            40_000,
+        );
         runtime.advance(skin.document().unwrap(), &mut state, 40);
         assert_eq!(state.judge_timing_sign, [Some(1), None, None]);
         assert_eq!(state.judge_timing_ms, [Some(-3), None, None]);
         assert_eq!(state.judge_lane_timing_sign[3], None);
         assert_eq!(state.judge_lane_timing_ms[3], None);
+        assert_eq!(state.judge_lane_ms[3], Some(9));
+        assert_eq!(crate::skin::lua_main_state_number(528, &state), 3);
+        assert_eq!(crate::skin::lua_main_state_number(529, &state), i64::from(i32::MIN));
+        for id in [1264, 1265, 19_033, 19_043] {
+            assert!(!crate::skin::lua_main_state_option(id, &[], &state));
+        }
         let plan =
             DrawPlan::from_scene_with_skin(&AppSceneSnapshot::Play(snapshot), &skin, &mut runtime);
         assert_eq!(rendered_judges(&plan), [(0, 1), (1, index)]);

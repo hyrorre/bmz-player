@@ -93,6 +93,7 @@ pub(in crate::ui) fn build_skin_panel(
             });
             path_cache.clear();
         }
+        ui.checkbox(&mut skin.legacy_lua_keycodes, tr!(text, "skin-legacy-lua-keycodes"));
     });
     if let Some(error) = ui.ctx().data_mut(|data| {
         data.get_temp::<Option<String>>(egui::Id::new("skin_folder_error")).flatten()

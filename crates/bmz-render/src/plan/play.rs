@@ -101,6 +101,7 @@ pub(super) fn plan_play(
     let judge_region_count = play_judge_region_count(snapshot, skin);
     dynamic_timers.ingest_judge_lane_state(
         &snapshot.recent_judgements,
+        &snapshot.battle_ghost_lanes,
         key_mode,
         judge_region_count,
         snapshot.time.0,

@@ -311,6 +311,7 @@ fn play_plan_renders_long_note_body() {
         mode: bmz_chart::model::LongNoteMode::Ln,
         head_y: 0.1,
         tail_y: 0.7,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Inactive,
     });
@@ -337,6 +338,7 @@ fn play_plan_colors_long_note_body_by_mode() {
         mode: LongNoteMode::Cn,
         head_y: 0.1,
         tail_y: 0.7,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Inactive,
     });
@@ -345,6 +347,7 @@ fn play_plan_colors_long_note_body_by_mode() {
         mode: LongNoteMode::Hcn,
         head_y: 0.1,
         tail_y: 0.7,
+        tail_clipped: false,
         alpha: 1.0,
         body_state: LongBodyState::Inactive,
     });
@@ -357,6 +360,96 @@ fn play_plan_colors_long_note_body_by_mode() {
     assert!(plan.commands.iter().any(
         |command| matches!(command, DrawCommand::Rect { color, .. } if *color == HCN_BODY_COLOR)
     ));
+}
+
+#[test]
+fn constant_clipping_fills_the_default_tail_without_drawing_a_cap() {
+    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
+        let render = |clipped| {
+            let plan = DrawPlan::from_scene(&constant_long_scene(mode, clipped));
+            let caps = images_for_texture(&plan, DEFAULT_NOTE_TEXTURE);
+            let body = plan.commands.iter().find_map(|command| match command {
+                DrawCommand::Rect { rect, color } if *color == long_note_body_color(mode) => {
+                    Some(*rect)
+                }
+                _ => None,
+            });
+            (caps, body.unwrap())
+        };
+        let (full_caps, full_body) = render(false);
+        let (caps, body) = render(true);
+        assert_eq!(full_caps.len(), 2);
+        assert_eq!(caps, full_caps[..1]);
+        assert!(approx_eq(body.y, full_caps[1].y));
+        assert!(approx_eq(body.y + body.height, full_body.y + full_body.height));
+    }
+}
+
+fn constant_long_scene(mode: LongNoteMode, tail_clipped: bool) -> AppSceneSnapshot {
+    let mut snapshot = RenderSnapshot { show_ln_tail_cap: true, ..Default::default() };
+    snapshot.visible_long_notes.push(VisibleLongNote {
+        lane: Lane::Key1,
+        mode,
+        head_y: 0.0,
+        tail_y: 0.5,
+        tail_clipped,
+        alpha: 1.0,
+        body_state: LongBodyState::Processing,
+    });
+    snapshot
+        .skin_offsets
+        .set(30, crate::skin_offset::SkinOffsetValue { w: 5, h: 3, ..Default::default() });
+    AppSceneSnapshot::Play(snapshot)
+}
+
+fn images_for_texture(plan: &DrawPlan, id: TextureId) -> Vec<Rect> {
+    plan.commands
+        .iter()
+        .filter_map(|command| match command {
+            DrawCommand::Image { rect, texture, .. } if *texture == id => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn constant_clipping_fills_the_resized_document_tail_and_keeps_the_held_head() {
+    let document = serde_json::from_value(serde_json::json!({
+        "type":0, "w":100, "h":100,
+        "source":[{"id":1,"path":"note.png"}],
+        "image":[{"id":"note","src":1,"w":1,"h":1}],
+        "note":{"id":"lanes","note":["note"],"size":[10],
+                "dst":[{"x":10,"y":20,"w":20,"h":60}]},
+        "destination":[{"id":"lanes","offsetcenter":9,"offset":30}]
+    }))
+    .unwrap();
+    let skin = SkinContext::from_manifest_and_document(
+        SkinManifest::default(),
+        document,
+        [SkinDocumentTexture {
+            source_id: "1".into(),
+            texture: SkinTextureId(78),
+            source_size: SkinImageSize { width: 1.0, height: 1.0 },
+        }],
+    );
+    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
+        let render = |clipped| {
+            let plan = DrawPlan::from_scene_with_skin(
+                &constant_long_scene(mode, clipped),
+                &skin,
+                &mut crate::skin::DynamicTimerRuntime::default(),
+            );
+            images_for_texture(&plan, TextureId(78))
+        };
+        let full = render(false);
+        let clipped = render(true);
+        assert_eq!(full.len(), 3);
+        assert_eq!(clipped.len(), 2);
+        assert_eq!(clipped[1], full[1]);
+        assert!(approx_eq(clipped[1].height, 0.13));
+        assert!(approx_eq(clipped[0].y, full[2].y));
+        assert!(approx_eq(clipped[0].y + clipped[0].height, clipped[1].y));
+    }
 }
 
 #[test]

@@ -333,6 +333,7 @@ fn play_skin_document_applies_notes_alpha_to_long_mine_and_processed_fallbacks()
         mode: LongNoteMode::Ln,
         head_y: 0.2,
         tail_y: 0.7,
+        tail_clipped: false,
         alpha: 0.25,
         body_state: LongBodyState::Inactive,
     });

@@ -339,6 +339,7 @@ pub struct SkinLogicalInputSnapshot {
     pub held: [bool; bmz_skin_document::SKIN_BMZ_INPUT_COUNT],
     /// Held keyboard keys as a bit set of libGDX keycodes, for Lua `main_state.key_pressed`.
     pub keyboard: [u64; 4],
+    pub lua_input: bmz_skin_document::SkinLuaInput,
     /// Current system / key / BGM volumes (0.0..=1.0), read by number 57..59 and
     /// Lua `main_state.volume_*` in every scene.
     pub audio_volumes: [f32; 3],
@@ -351,6 +352,7 @@ impl Default for SkinLogicalInputSnapshot {
         Self {
             held: [false; bmz_skin_document::SKIN_BMZ_INPUT_COUNT],
             keyboard: [0; 4],
+            lua_input: Default::default(),
             // The renderer's previous fixed value outside Select.
             audio_volumes: [1.0; 3],
             freq_semitones: 0,
@@ -847,9 +849,19 @@ pub struct VisibleLongNote {
     pub mode: LongNoteMode,
     pub head_y: f32,
     pub tail_y: f32,
+    /// CONSTANT の表示境界で胴体を打ち切り、実際の終端がまだ見えていない。
+    pub tail_clipped: bool,
     pub alpha: f32,
     /// 胴体の表示状態。胴体画像の切り替えに使う。
     pub body_state: LongBodyState,
+}
+
+impl VisibleLongNote {
+    pub(crate) fn show_tail_cap(&self, show_ln_tail: bool) -> bool {
+        !self.tail_clipped
+            && self.tail_y < 1.0
+            && (show_ln_tail || !matches!(self.mode, LongNoteMode::Ln | LongNoteMode::Hln))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

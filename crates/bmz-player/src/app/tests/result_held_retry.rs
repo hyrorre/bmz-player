@@ -610,7 +610,7 @@ fn result_replay_digits_and_skin_save_with_auto_save_off() {
         for code in [KeyCode::Digit1, KeyCode::Numpad2, KeyCode::Digit3] {
             press(&mut app, code, false);
         }
-        app.execute_result_skin_event(318);
+        app.execute_result_skin_event(318, 0);
         let mut args = FluentArgs::new();
         args.set("slot", 4);
         assert_eq!(
@@ -665,7 +665,7 @@ fn course_replay_manual_save_after_the_last_stage_uses_the_same_history_file() {
         app.advance_course_after_finish(last);
         assert!(app.is_course_intermediate_result());
         assert!(app.boot.score_db.replay_path_for_history(last_id).unwrap().is_none());
-        app.execute_result_skin_event(19);
+        app.execute_result_skin_event(19, 0);
         let last_path = app.boot.score_db.replay_path_for_history(last_id).unwrap().unwrap();
         app.finish_course_after_intermediate_result();
         let course = app.result.finished_course.as_ref().unwrap();
@@ -674,7 +674,7 @@ fn course_replay_manual_save_after_the_last_stage_uses_the_same_history_file() {
         assert!(app.boot.score_db.replay_path_for_history(first_id).unwrap().is_none());
         let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
         assert!(!snapshot.replay_saved);
-        app.execute_result_skin_event(316);
+        app.execute_result_skin_event(316, 0);
         let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
         assert!(snapshot.replay_saved);
         assert_eq!(snapshot.saved_replay_slots, [false, true, false, false]);
@@ -695,6 +695,9 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
     use bmz_gameplay::rule::RuleMode;
     with_result_app(|mut app, chart_id, path| {
         enter_result(&mut app, chart_id);
+        app.execute_result_skin_event(345, 1);
+        assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 0);
+        assert!(app.result.result_rule_switched_at.is_none());
         let key4 = PhysicalControl::KeyboardKey("D".into());
         assert!(app.handle_result_control(&app.test_input(&key4, true, false)));
         assert!(app.result.result_exit.is_some());
@@ -806,6 +809,44 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
         let graph = app.result.result_gauge_graph_type;
         assert!(app.handle_result_control(&two));
         assert_ne!(app.result.result_gauge_graph_type, graph);
+
+        // With two comparisons the direction of a skin click is observable.
+        let play = app.result.finished_play.as_mut().unwrap();
+        let mut other = play.comparisons[0].clone();
+        other.rule = RuleMode::Lr2Oraja;
+        other.summary.ex_score = 23;
+        play.comparisons.push(other);
+        play.display_index = 0;
+        let primary = play.summary.ex_score;
+        crate::skin_loader::set_decoded_skin_context(
+            &mut app.renderer,
+            SkinKind::Result,
+            default_skin_manifest(),
+            serde_json::from_value(serde_json::json!({
+                "type":7, "input":1000, "fadeout":3000, "w":100, "h":100,
+                "destination":[{"id":"rules","act":"scoring_rule","click":0,
+                    "dst":[{"x":0,"y":0,"w":100,"h":100}]}]
+            }))
+            .unwrap(),
+            None,
+            vec![],
+            false,
+        );
+        app.result.result_scene_started_at = Instant::now();
+        app.execute_result_skin_event(345, -1);
+        assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 0);
+        app.result.result_scene_started_at = Instant::now() - Duration::from_secs(2);
+        app.handle_result_skin_click(MouseButton::Right, 0.5, 0.5);
+        assert_eq!(app.current_result_summary().unwrap().ex_score, 23);
+        app.handle_result_skin_click(MouseButton::Left, 0.5, 0.5);
+        assert_eq!(app.current_result_summary().unwrap().ex_score, primary);
+        app.execute_result_skin_event(345, 0);
+        assert_eq!(app.current_result_summary().unwrap().ex_score, 17);
+        assert_eq!(app.result.result_gauge_graph_type, graph_type);
+        assert_eq!(app.result.finished_play.as_ref().unwrap().summary.ex_score, primary);
+        app.begin_result_exit(ResultExitAction::Leave);
+        app.execute_result_skin_event(345, -1);
+        assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 1);
     });
 }
 
