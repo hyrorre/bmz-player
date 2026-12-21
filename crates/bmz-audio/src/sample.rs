@@ -146,10 +146,21 @@ impl SampleRegion {
     }
 
     pub fn sample_stereo_linear(&self, position: f64) -> (f32, f32) {
+        self.sample_stereo_linear_with_loop(position, None)
+    }
+
+    pub(crate) fn sample_stereo_linear_with_loop(
+        &self,
+        position: f64,
+        loop_end: Option<usize>,
+    ) -> (f32, f32) {
         let frame = position.floor().max(0.0) as usize;
         let frac = (position - frame as f64) as f32;
         let (left_a, right_a) = self.sample_stereo(frame);
-        let (left_b, right_b) = self.sample_stereo(frame + 1);
+        // A fractional position at the loop boundary interpolates toward the
+        // first frame of the region, not silence or an adjacent slice.
+        let next = if loop_end == Some(frame + 1) { 0 } else { frame + 1 };
+        let (left_b, right_b) = self.sample_stereo(next);
         (lerp(left_a, left_b, frac), lerp(right_a, right_b, frac))
     }
 

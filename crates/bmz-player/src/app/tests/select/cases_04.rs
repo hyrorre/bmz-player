@@ -92,10 +92,11 @@ fn song_preview_settings_take_effect_during_select() {
         HashMap::from([(SoundType::Select, bgm_id)]),
     ));
     app.select.select_assets.install_preview(SelectChartPreview::new(handle));
-    let preview_sample = PreparedSelectPreview::new(
-        DecodedSample { channels: 2, sample_rate: 1_000, frames: [0.0, 0.025].repeat(32) },
-        1_000,
-    );
+    let preview_sample = PreparedSelectPreview::from_output_sample(DecodedSample {
+        channels: 2,
+        sample_rate: 1_000,
+        frames: [0.0, 0.025].repeat(32),
+    });
     let start = Instant::now() - SELECT_PREVIEW_FADE_DURATION;
     assert!(app.select.select_assets.play_preview(
         preview_sample.clone(),

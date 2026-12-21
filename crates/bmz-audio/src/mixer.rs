@@ -224,7 +224,10 @@ impl MixerState {
                 let (mut left, mut right) = if native_rate {
                     sample.sample_stereo(voice.sample_position as usize)
                 } else {
-                    sample.sample_stereo_linear(voice.sample_position)
+                    sample.sample_stereo_linear_with_loop(
+                        voice.sample_position,
+                        voice.sound.loop_playback.then_some(sample_frames),
+                    )
                 };
                 let fade_gain =
                     fade_in_gain(voice.sound.fade_in_frames, voice.played_output_frames);

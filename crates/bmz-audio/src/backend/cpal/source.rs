@@ -166,7 +166,11 @@ impl CpalSharedOutput {
         handle: AudioEngineHandle,
         kind: CpalOutputSourceKind,
     ) -> CpalCommandedOutputSource {
-        handle.set_output_sample_rate(self.inner.sample_rate);
+        if kind == CpalOutputSourceKind::System {
+            handle.set_system_output_sample_rate(self.inner.sample_rate);
+        } else {
+            handle.set_output_sample_rate(self.inner.sample_rate);
+        }
         let id = self.inner.next_source_id.fetch_add(1, Ordering::Relaxed);
         push_output_command(
             &self.inner.output_commands,

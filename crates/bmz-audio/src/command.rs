@@ -107,7 +107,24 @@ impl AudioEngineCommand {
         match self {
             Self::InsertSample { id, sample } => engine.insert_sample(id, sample),
             Self::ReserveSampleSlot { id } => engine.reserve_sample_slot(id),
-            Self::InsertPreparedSample { id, sample } => engine.insert_prepared_sample(id, sample),
+            Self::InsertPreparedSample { id, sample } => {
+                // A command can outlive the output it was prepared for. Preserve
+                // source-frame cursors and never resample a whole file in the callback.
+                if let Some(previous) = engine.samples.get(id)
+                    && previous.sample_rate() != sample.sample_rate
+                    && previous.sample_rate() != 0
+                {
+                    // The next sound set can reuse an ID before its old SE has ended.
+                    let ratio = f64::from(sample.sample_rate) / f64::from(previous.sample_rate());
+                    for voice in &mut engine.mixer.voices {
+                        if voice.sound.sound_id == id {
+                            voice.sample_position *= ratio;
+                        }
+                    }
+                }
+                let frames = sample.frame_count();
+                engine.insert_shared_sample_region(id, sample, 0, frames);
+            }
             Self::Schedule(sound) => engine.schedule(sound),
             Self::ScheduleAll(sounds) => engine.schedule_all(sounds),
             Self::ClearPlayback => engine.clear_playback(),
@@ -398,10 +415,22 @@ impl AudioEngineHandle {
     }
 
     pub fn set_output_sample_rate(&self, rate: u32) {
+        self.update_output_rate(|engine| engine.set_output_sample_rate(rate));
+    }
+
+    /// Keep the shared system bank and the voices' positions in source frames
+    /// across device changes. The mixer handles the ratio until fresh PCM arrives.
+    pub(crate) fn set_system_output_sample_rate(&self, rate: u32) {
+        if AudioEngine::validate_output_sample_rate(rate).is_ok() {
+            self.update_output_rate(|engine| engine.mixer.output_sample_rate = rate);
+        }
+    }
+
+    fn update_output_rate(&self, update: impl FnOnce(&mut AudioEngine)) {
         let Ok(mut engine) = self.engine.lock() else {
             return;
         };
-        engine.set_output_sample_rate(rate);
+        update(&mut engine);
         self.inner.output_sample_rate.store(engine.output_sample_rate(), Ordering::Relaxed);
         self.inner.idle.store(engine.is_idle(), Ordering::Relaxed);
     }
@@ -514,8 +543,8 @@ impl AudioEngineHandle {
         self.push_command(self.prepared_sample_command(id, Arc::new(sample)))
     }
 
-    /// A cached sample can predate a device change. Resolve that rate mismatch
-    /// before queueing the swap so the audio callback only exchanges references.
+    /// Convert a new standalone sample before queueing playback. Swaps of
+    /// equal-length waveforms use their shared source rate even after a reopen.
     pub fn prepared_sample_command(
         &self,
         id: SoundId,
@@ -894,6 +923,74 @@ mod tests {
     ) {
         let time = OutputBufferTime::for_frames(start, pcm.len() / 2, 48_000);
         assert!(processor.render_stereo_at(frame, pcm, Some(time)));
+    }
+
+    #[test]
+    fn system_rate_change_keeps_loop_one_shot_and_queued_swap_in_source_frames() {
+        let handle = AudioEngineHandle::new(AudioEngine::new(24_000));
+        let mut first = handle.processor();
+        let preview = SoundId(1);
+        let bgm = SoundId(2);
+        let sample = |frames| Arc::new(DecodedSample { channels: 1, sample_rate: 24_000, frames });
+        let original = sample(vec![0.0, 0.25, 0.5, 0.75]);
+        let normalized = sample(vec![0.0, -0.25, -0.5, -0.75]);
+        let looping = sample(vec![0.125, 0.25]);
+        let (command, watch) = AudioEngineCommand::watch_sound(preview);
+        assert!(handle.push_commands(vec![
+            handle.prepared_sample_command(bgm, looping.clone()),
+            handle.prepared_sample_command(preview, original.clone()),
+            AudioEngineCommand::PlayNow { sound_id: bgm, volume: 1.0, loop_playback: true },
+            AudioEngineCommand::PlayNow { sound_id: preview, volume: 1.0, loop_playback: false },
+            command,
+        ]));
+        let mut frame = [0.0; 2];
+        assert!(first.render_stereo(0, &mut frame));
+        assert_eq!(frame, [0.125; 2]);
+        assert!(handle.push_command(handle.prepared_sample_command(preview, normalized.clone())));
+        drop(first);
+        handle.set_system_output_sample_rate(48_000);
+        assert_eq!(handle.output_sample_rate(), 48_000);
+        assert_eq!(Arc::strong_count(&looping), 2);
+        let mut reopened = handle.processor();
+        let mut frames = [0.0; 4];
+        assert!(reopened.render_stereo(0, &mut frames));
+        // Frame 1.5 mixes the preview with the midpoint of the last and first BGM frames.
+        assert_eq!(frames, [0.0, 0.0, -0.1875, -0.1875]);
+        assert_eq!(Arc::strong_count(&normalized), 2);
+        assert!(!watch.is_finished());
+        assert!(handle.push_command(AudioEngineCommand::InsertPreparedSample {
+            id: preview,
+            sample: original,
+        }));
+        assert!(reopened.render_stereo(2, &mut frames));
+        assert_eq!(frames, [0.625, 0.625, 0.8125, 0.8125]);
+        assert!(!watch.is_finished());
+        assert!(reopened.render_stereo(4, &mut frames));
+        assert!(watch.is_finished());
+        assert!(reopened.render_stereo(6, &mut frame));
+        assert_eq!(frame, [0.125; 2]);
+    }
+
+    #[test]
+    fn replacement_at_a_different_rate_keeps_the_playing_effect_at_the_same_time() {
+        for (old, new) in [(24_000, 48_000), (48_000, 24_000)] {
+            let handle = AudioEngineHandle::new(AudioEngine::new(old));
+            let id = SoundId(1);
+            let effect = |rate: u32| DecodedSample {
+                channels: 1,
+                sample_rate: rate,
+                frames: (0..(rate / 1000)).map(|i| (i * 1000) as f32 / rate as f32).collect(),
+            };
+            assert!(handle.insert_prepared_sample(id, effect(old)));
+            assert!(handle.play_now(id, 1.0, false));
+            let mut first = handle.processor();
+            assert!(first.render_stereo(0, &mut vec![0.0; old as usize / 1000]));
+            handle.set_system_output_sample_rate(new);
+            assert!(handle.insert_prepared_sample(id, effect(new)));
+            let mut frame = [0.0; 2];
+            assert!(handle.processor().render_stereo(0, &mut frame));
+            assert_eq!(frame, [0.5; 2]);
+        }
     }
 
     #[test]

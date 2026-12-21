@@ -25,8 +25,9 @@ pub struct PreparedSelectPreview {
 }
 
 impl PreparedSelectPreview {
-    pub fn new(sample: DecodedSample, output_sample_rate: u32) -> Self {
-        let sample = Arc::new(sample).at_sample_rate(output_sample_rate);
+    /// Accept PCM already rendered or decoded with size checks at the output rate.
+    pub fn from_output_sample(sample: impl Into<Arc<DecodedSample>>) -> Self {
+        let sample = sample.into();
         let normalization = analyze_decoded_loudness(&sample)
             .map(|analysis| {
                 tracing::debug!(
@@ -40,6 +41,12 @@ impl PreparedSelectPreview {
             })
             .unwrap_or(MusicNormalization::Gain(1.0));
         Self { sample, normalization }
+    }
+
+    pub(crate) fn pcm_bytes(&self) -> usize {
+        // Processed.original shares the same allocation as self.sample.
+        let extra = self.normalization.replacement(true).map_or(0, |s| s.frames.capacity());
+        (self.sample.frames.capacity() + extra) * size_of::<f32>()
     }
 }
 
@@ -107,7 +114,7 @@ impl SelectChartPreview {
         let applied = if changed && let Some(sample) = normalization.replacement(normalize) {
             // Keep the current slot, playback position, fade and one-shot watch.
             self.engine.push_commands(vec![
-                self.engine.prepared_sample_command(id, Arc::clone(sample)),
+                AudioEngineCommand::InsertPreparedSample { id, sample: Arc::clone(sample) },
                 AudioEngineCommand::SetSoundVolume { id, volume },
             ])
         } else if self.last_volume.get().is_some_and(|last| volume_matches(last, volume)) {
@@ -124,6 +131,10 @@ impl SelectChartPreview {
 
     pub fn output_sample_rate(&self) -> u32 {
         self.engine.output_sample_rate()
+    }
+
+    pub(crate) fn engine(&self) -> AudioEngineHandle {
+        self.engine.clone()
     }
 
     pub fn play_sample(&self, sample: DecodedSample, volume: f32, loop_playback: bool) -> bool {
@@ -331,10 +342,11 @@ mod tests {
         let mut processor = engine.processor();
         let preview = SelectChartPreview::new(engine.clone());
         let frames = (1..=20).map(|n| n as f32 / 1_000.0).collect::<Vec<_>>();
-        let prepared = PreparedSelectPreview::new(
-            DecodedSample { channels: 1, sample_rate: 1_000, frames: frames.clone() },
-            1_000,
-        );
+        let prepared = PreparedSelectPreview::from_output_sample(DecodedSample {
+            channels: 1,
+            sample_rate: 1_000,
+            frames: frames.clone(),
+        });
         let cached = prepared.clone();
         assert!(Arc::ptr_eq(&cached.sample, &prepared.sample));
         assert!(Arc::ptr_eq(
@@ -371,10 +383,11 @@ mod tests {
         let preview = SelectChartPreview::new(engine);
         let mut frames = vec![0.01; 64];
         frames[21] = 1.0;
-        let prepared = PreparedSelectPreview::new(
-            DecodedSample { channels: 1, sample_rate: 1_000, frames },
-            1_000,
-        );
+        let prepared = PreparedSelectPreview::from_output_sample(DecodedSample {
+            channels: 1,
+            sample_rate: 1_000,
+            frames,
+        });
         assert!(preview.play_prepared(prepared, 0.5, true, true));
         let mut output = [0.0; 64 * 2 * 3];
         assert!(processor.render_stereo(0, &mut output));
@@ -390,7 +403,7 @@ mod tests {
     fn prepared_preview_attenuates_after_resampling_and_preserves_the_raw_mix() {
         let sample =
             DecodedSample { channels: 2, sample_rate: 500, frames: [0.5, -0.5].repeat(20) };
-        let prepared = PreparedSelectPreview::new(sample, 1_000);
+        let prepared = PreparedSelectPreview::from_output_sample(sample.resampled_to(1_000));
         assert_eq!(prepared.sample.sample_rate, 1_000);
         assert_eq!(prepared.sample.frame_count(), 40);
         assert!(prepared.normalization.replacement(true).is_none());

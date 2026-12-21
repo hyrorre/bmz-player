@@ -47,8 +47,15 @@ pub trait SampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let sample = self.load(path)?;
-        prepare_sample(sample, path, volwav, output_rate, &mut DecodeReservation::new(None))
+        let mut sample = self.load(path)?;
+        sample.sanitize_pcm(path);
+        prepare_sanitized_sample(
+            sample,
+            path,
+            volwav,
+            output_rate,
+            &mut DecodeReservation::new(None),
+        )
     }
 
     fn load_for_engine_with_budget(
@@ -94,6 +101,22 @@ impl SampleLoader for WavSampleLoader {
         self.load_with_limits(path, AudioDecodeLimits::default(), &mut DecodeReservation::new(None))
     }
 
+    fn load_for_engine(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+    ) -> Result<Arc<DecodedSample>, SampleLoadError> {
+        let sample = self.load(path)?;
+        prepare_sanitized_sample(
+            sample,
+            path,
+            volwav,
+            output_rate,
+            &mut DecodeReservation::new(None),
+        )
+    }
+
     fn load_for_engine_with_budget(
         &mut self,
         path: &Path,
@@ -103,7 +126,7 @@ impl SampleLoader for WavSampleLoader {
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
         let mut reservation = DecodeReservation::new(Some(budget));
         let sample = self.load_with_limits(path, AudioDecodeLimits::default(), &mut reservation)?;
-        let sample = prepare_sample(sample, path, volwav, output_rate, &mut reservation)?;
+        let sample = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
         reservation.commit();
         Ok(sample)
     }
@@ -376,7 +399,9 @@ fn decode_for_engine(
     }
 }
 
-pub(crate) fn prepare_sample(
+/// Both built-in decoders already sanitize PCM in `load_with_limits`. Custom
+/// loaders do it in the default `load_for_engine` before sharing this path.
+pub(crate) fn prepare_sanitized_sample(
     mut sample: DecodedSample,
     path: &Path,
     volwav: f32,
@@ -387,7 +412,6 @@ pub(crate) fn prepare_sample(
     limits
         .check_samples(sample.channels, sample.sample_rate, sample.frames.len())
         .map_err(|message| limit_error(path, message))?;
-    sample.sanitize_pcm(path);
     sample.apply_gain(volwav);
     limits
         .check_format(sample.channels, output_rate)
@@ -1337,7 +1361,31 @@ mod tests {
             assert_eq!(sample.frames, [1.36, 0.0, 0.0, 0.0, 0.0, -1.2]);
             let resampled = sample.resampled_to(48_000);
             assert!(resampled.frames.iter().all(|v| v.is_finite() && v.abs() <= 1.36));
+            let prepared = loader.load_for_engine(&path, 0.5, 48_000).unwrap();
+            let budget = ChartDecodeBudget::new(1024);
+            let budgeted = loader.load_for_engine_with_budget(&path, 0.5, 48_000, &budget).unwrap();
+            assert_eq!(prepared.frames, budgeted.frames);
+            assert_eq!(
+                prepared.frames,
+                resampled.frames.iter().map(|v| v * 0.5).collect::<Vec<_>>()
+            );
         }
+    }
+
+    #[test]
+    fn custom_loader_still_repairs_pcm_before_gain_and_interpolation() {
+        struct Unchecked;
+        impl SampleLoader for Unchecked {
+            fn load(&mut self, _: &Path) -> Result<DecodedSample, SampleLoadError> {
+                Ok(DecodedSample {
+                    channels: 1,
+                    sample_rate: 24_000,
+                    frames: vec![1.0, f32::NAN, 6405.997, -1.0],
+                })
+            }
+        }
+        let sample = Unchecked.load_for_engine(Path::new("raw"), 0.5, 48_000).unwrap();
+        assert_eq!(sample.frames, [0.5, 0.25, 0.0, 0.0, 0.0, -0.25, -0.5, -0.5]);
     }
 
     #[test]

@@ -563,6 +563,7 @@ impl WinitApp {
                 audio_open_error: None,
                 system_audio,
                 system_sound_catalog,
+                system_sound_selection: None,
                 system_sound: None,
                 select_enter_pending: false,
                 select_bgm_pending: false,
