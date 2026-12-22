@@ -331,6 +331,8 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
             effective_key_mode: Some(KeyMode::K6),
             seven_to_six: true,
             seven_to_eight: false,
+            key_mode_convert_index: 0,
+            double_mirror_auto_scratch: false,
             seven_to_nine_pattern: 5,
             seven_to_nine_type: 2,
             source_ln_profile_bits: Some(source_ln_bits),

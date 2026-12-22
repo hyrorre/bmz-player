@@ -214,6 +214,9 @@ pub struct PlayDefaultsConfig {
     /// the chart unchanged and remain score-eligible.
     #[serde(default)]
     pub key_mode_conversion: KeyModeConversionConfig,
+    /// Event 356 remembers the DOUBLE MIRROR scratch setting even when conversion is off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub double_mirror_auto_scratch: bool,
     /// beatoraja `sevenToNinePattern` (1..=6). OFF is represented by
     /// `key_mode_conversion = "Off"`, so this value always remembers the last
     /// active placement.
@@ -1520,6 +1523,7 @@ impl PlayDefaultsConfig {
             additional_rules,
             ln_mode_policy,
             key_mode_conversion,
+            double_mirror_auto_scratch,
             seven_to_nine_pattern,
             seven_to_nine_type,
             seven_to_nine_rule_mode,
@@ -1560,6 +1564,7 @@ impl PlayDefaultsConfig {
             && *additional_rules == other.additional_rules
             && *ln_mode_policy == other.ln_mode_policy
             && *key_mode_conversion == other.key_mode_conversion
+            && *double_mirror_auto_scratch == other.double_mirror_auto_scratch
             && *seven_to_nine_pattern == other.seven_to_nine_pattern
             && *seven_to_nine_type == other.seven_to_nine_type
             && *seven_to_nine_rule_mode == other.seven_to_nine_rule_mode

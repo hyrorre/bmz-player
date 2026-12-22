@@ -924,6 +924,7 @@ impl ProfileConfig {
                 additional_rules: Vec::new(),
                 ln_mode_policy: LnPolicySetting::AutoLn,
                 key_mode_conversion: KeyModeConversionConfig::Off,
+                double_mirror_auto_scratch: false,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
                 seven_to_nine_type: SevenToNineType::default(),
                 seven_to_nine_rule_mode: SevenToNineRuleMode::default(),

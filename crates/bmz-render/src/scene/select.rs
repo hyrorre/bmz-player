@@ -32,7 +32,7 @@ pub struct SelectSnapshot {
     pub selection_time: TimeUs,
     pub option_panel_time: TimeUs,
     /// TIMER_PANEL1_OFF..6_OFF (31..36) の経過時間。None は対応タイマーOFF。
-    pub option_panel_off_times: [Option<TimeUs>; 6],
+    pub option_panel_off_times: [Option<TimeUs>; 7],
     pub option_panel: u8,
     pub detail_options: Option<std::sync::Arc<super::detail_options::DetailOptionsSnapshot>>,
     /// Remaining E2 movement in column units (-1..=1); separate from cached labels.
@@ -306,7 +306,7 @@ impl Default for SelectSnapshot {
             skin_offsets: SkinOffsetValues::default(),
             selection_time: TimeUs::default(),
             option_panel_time: TimeUs::default(),
-            option_panel_off_times: [None; 6],
+            option_panel_off_times: [None; 7],
             option_panel: 0,
             detail_options: None,
             detail_options_scroll: 0.0,

@@ -211,11 +211,16 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
             number_values.insert(2320 + index as i32, value(point.measure));
         }
     }
-    // Resolve the same judge values and next-rank sheet while loading and drawing.
+    // Resolve judge values, rates and the next-rank sheet just like the Result draw state.
     let (judge_counts, fast_slow_counts) = super::scene_state::result_skin_counts(summary);
     let state = bmz_render::skin::SkinDrawState {
         ex_score: summary.ex_score,
         total_notes: summary.total_notes,
+        past_notes: summary.total_notes,
+        previous_best_ex_score: summary.previous_best_ex_score,
+        target_ex_score: summary
+            .target_ex_score
+            .filter(|_| summary.skin_attempt.display_rule_index.is_none()),
         result_failed: Some(result_failed_for_skin_ops(summary.clear_type, None)),
         result_bp: Some(summary.bp),
         result_cb: Some(summary.cb),
@@ -224,7 +229,14 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
         fast_slow_counts: Some(fast_slow_counts),
         ..Default::default()
     };
-    for id in [76, 154, 177].into_iter().chain(80..=84).chain(110..=114).chain(410..=427) {
+    let target_ids = [108, 121, 122, 123, 128, 135, 136, 151, 153, 157, 158, 271];
+    for id in [76, 102, 103, 154, 155, 156, 177, 183, 184]
+        .into_iter()
+        .chain(80..=89)
+        .chain(110..=116)
+        .chain(410..=427)
+        .chain(target_ids.into_iter().filter(|_| state.target_ex_score.is_some()))
+    {
         let number = bmz_render::skin::lua_main_state_number(id, &state);
         number_values.insert(id, number.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
     }
@@ -236,12 +248,6 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
     number_values.insert(170, value(previous_best_ex_score));
     number_values.insert(152, difference(summary.ex_score, previous_best_ex_score));
     number_values.insert(172, difference(summary.ex_score, previous_best_ex_score));
-    if let Some(target_ex_score) = summary.target_ex_score {
-        number_values.insert(121, value(target_ex_score));
-        number_values.insert(151, value(target_ex_score));
-        let target_diff = difference(summary.ex_score, target_ex_score);
-        number_values.extend([(108, target_diff), (128, target_diff), (153, target_diff)]);
-    }
     number_values.insert(370, summary.clear_type as i32);
     number_values.insert(371, summary.previous_best_clear_type.unwrap_or(ClearType::NoPlay) as i32);
     if let Some((average_timing_ms, _)) = summary.graph.timing_distribution.stats() {
@@ -424,10 +430,12 @@ pub(super) fn apply_result_summary_lua_load_state(
     }
     // Asset #IF branches must see the finished chart and score before decoding.
     // Share difficulty conversion and rank boundaries with Result rendering.
+    let show_target = summary.skin_attempt.display_rule_index.is_none();
     let result_state = bmz_render::skin::SkinDrawState {
         difficulty: bmz_render::plan::skin_difficulty_code(&summary.difficulty_name),
         ex_score: summary.ex_score,
         total_notes: summary.total_notes,
+        target_ex_score: summary.target_ex_score.filter(|_| show_target),
         skin_attempt: summary.skin_attempt,
         previous_best_ex_score: summary.previous_best_ex_score,
         previous_best_max_combo: summary.previous_best_max_combo,
@@ -443,10 +451,15 @@ pub(super) fn apply_result_summary_lua_load_state(
         331,
         332,
         335,
+        336,
+        352,
+        353,
+        354,
         1330,
         1331,
         1332,
         1335,
+        1336,
     ]) {
         runtime_state
             .option_values
@@ -461,8 +474,15 @@ pub(super) fn apply_result_summary_lua_load_state(
         runtime_state.option_values.insert(option, true);
     }
     runtime_state.text_values.extend([
-        (1, summary.effective_target_name.clone().unwrap_or_default()),
-        (3, bmz_render::skin::target_setting_name(&summary.target.as_string())),
+        (1, summary.effective_target_name.clone().filter(|_| show_target).unwrap_or_default()),
+        (
+            3,
+            if show_target {
+                bmz_render::skin::target_setting_name(&summary.target.as_string())
+            } else {
+                String::new()
+            },
+        ),
         (1001, table_primary.to_string()),
         (1002, table_level.to_string()),
         (1003, table_full.to_string()),
@@ -867,13 +887,7 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     }
     runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_SIX, attempt.seven_to_six);
     runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_EIGHT, attempt.seven_to_eight);
-    for (ref_id, value) in [
-        (360, i32::from(attempt.seven_to_nine_pattern)),
-        (361, i32::from(attempt.seven_to_nine_type)),
-    ] {
-        runtime_state.number_values.insert(ref_id, value);
-        runtime_state.event_index_values.insert(ref_id, value);
-    }
+    apply_attempt_conversion_buttons(runtime_state, attempt);
 
     if let Some(bits) = attempt.source_ln_profile_bits {
         runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_LN_PROFILE, i32::from(bits));
@@ -918,6 +932,21 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     if let Some(has_random) = attempt.has_random_sequence {
         runtime_state.option_values.insert(178, !has_random);
         runtime_state.option_values.insert(179, has_random);
+    }
+}
+
+pub(super) fn apply_attempt_conversion_buttons(
+    runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
+    attempt: bmz_render::snapshot::SkinAttemptState,
+) {
+    runtime_state.event_index_values.insert(355, i32::from(attempt.key_mode_convert_index));
+    runtime_state.event_index_values.insert(356, i32::from(attempt.double_mirror_auto_scratch));
+    for (ref_id, value) in [
+        (360, i32::from(attempt.seven_to_nine_pattern)),
+        (361, i32::from(attempt.seven_to_nine_type)),
+    ] {
+        runtime_state.number_values.insert(ref_id, value);
+        runtime_state.event_index_values.insert(ref_id, value);
     }
 }
 

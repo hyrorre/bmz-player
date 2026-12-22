@@ -443,6 +443,9 @@ impl WinitApp {
         }
         runtime_state.runtime_mode = self.skin.lua_runtime_mode;
         runtime_state.screen_size = self.renderer.render_target_size();
+        runtime_state.event_index_values.extend(
+            skin_display_events::skin_display_options(&self.boot.app_config.video).button_indices(),
+        );
         let binding = self
             .renderer
             .result_skin_document()

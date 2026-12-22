@@ -319,6 +319,16 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             let AppSceneSnapshot::Decide(snapshot) = app.scene_snapshot() else {
                 panic!("expected Decide for {context}");
             };
+            let request = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
+            let attempt = snapshot.skin_attempt;
+            for (button, value) in [
+                (355, i32::from(attempt.key_mode_convert_index)),
+                (356, i32::from(attempt.double_mirror_auto_scratch)),
+                (360, i32::from(attempt.seven_to_nine_pattern)),
+                (361, i32::from(attempt.seven_to_nine_type)),
+            ] {
+                assert_eq!(request.runtime_state.event_index_values[&button], value, "{context}");
+            }
             assert_eq!(
                 snapshot.note_display_duration_ms,
                 slot_settings(expected).2 as i32,

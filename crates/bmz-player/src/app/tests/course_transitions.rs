@@ -142,6 +142,8 @@ fn course_result_freq_matches_skin_screenshot_and_saved_score() {
         assert_eq!(load.freq_semitones, expected_freq);
         assert_eq!(load.text_values.get(&10).map(String::as_str), Some(file_title));
         assert_eq!(load.number_values.get(&90), Some(&if expected_freq == 7 { 180 } else { 120 }));
+        // Two single-note stages, both PGREAT, give a course rate of 100.00%.
+        assert_eq!((load.number_values[&102], load.number_values[&103]), (100, 0));
 
         app.request_manual_screenshot();
         app.render_current_scene(None);
@@ -151,7 +153,9 @@ fn course_result_freq_matches_skin_screenshot_and_saved_score() {
         assert_eq!(rendered.title, title);
         assert_eq!(rendered.course_result.stage_count, 2);
         assert_eq!(rendered.skin_input.freq_semitones, expected_freq);
-        let suffix = format!("_{file_title}_{}.png", rendered.clear_type.as_str());
+        assert_eq!((rendered.ex_score, rendered.total_notes), (4, 2));
+        assert_eq!(rendered.clear_type, ClearType::Max);
+        let suffix = format!("_{file_title} MAX AAA.png");
         app.flush_pending_screenshots("course FREQ screenshot regression test");
         let paths: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

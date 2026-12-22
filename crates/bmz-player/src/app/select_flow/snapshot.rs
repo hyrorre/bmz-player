@@ -166,6 +166,7 @@ impl WinitApp {
         } else {
             DoubleOption::Off
         };
+        let buttons = self.select_conversion_buttons();
         let skin_attempt = bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
             display_rule_index: None,
@@ -186,12 +187,10 @@ impl WinitApp {
             }),
             seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
             seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
-            seven_to_nine_pattern: if conversion == KeyModeConversionConfig::SevenToNine {
-                self.boot.profile_config.play.seven_to_nine_pattern.value()
-            } else {
-                0
-            },
-            seven_to_nine_type: self.boot.profile_config.play.seven_to_nine_type.value(),
+            key_mode_convert_index: buttons.index,
+            double_mirror_auto_scratch: buttons.auto_scratch,
+            seven_to_nine_pattern: buttons.pattern,
+            seven_to_nine_type: buttons.scratch_type,
             source_ln_profile_bits: source_ln_profile
                 .map(crate::skin_extension::source_ln_profile_bits),
             // 1970 reports the selected setting. Keep the effective GBattle mode
@@ -367,7 +366,10 @@ impl WinitApp {
             player_name: String::new(),
             current_fps: 0,
             operating_time_ms: 0,
-            skin_input: Default::default(),
+            skin_input: bmz_render::snapshot::SkinLogicalInputSnapshot {
+                display: skin_display_events::skin_display_options(&self.boot.app_config.video),
+                ..Default::default()
+            },
             skin_attempt,
             skin_offsets: skin_offset_values_from_config(
                 &self.boot.profile_config.skin.select_offsets,

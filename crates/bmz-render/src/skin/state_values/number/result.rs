@@ -352,13 +352,17 @@ pub(in crate::skin) fn bad_plus_poor_plus_miss(counts: DisplayJudgeCounts) -> u3
     counts.bad.saturating_add(poor_plus_miss(counts))
 }
 
+pub(in crate::skin) fn score_rate(ex_score: u32, notes: u32) -> f32 {
+    if notes == 0 { 0.0 } else { ex_score as f32 / (notes as f32 * 2.0) }
+}
+
+fn rate_parts(rate: f32) -> (u32, u32) {
+    // ScoreDataProperty truncates the two products independently, in single precision.
+    ((rate * 100.0) as u32, (rate * 10000.0) as u32 % 100)
+}
+
 pub(in crate::skin) fn score_rate_parts(ex_score: u32, total_notes: u32) -> (u32, u32) {
-    if total_notes == 0 {
-        return (0, 0);
-    }
-    // beatoraja ScoreDataProperty: rateInt=(int)(rate*100), rateAfterDot=((int)(rate*10000))%100
-    let rate_scaled = ex_score.saturating_mul(10000) / total_notes.saturating_mul(2).max(1);
-    (rate_scaled / 100, rate_scaled % 100)
+    rate_parts(score_rate(ex_score, total_notes))
 }
 
 pub(in crate::skin) fn current_score_rate_notes(state: &SkinDrawState) -> Option<u32> {
@@ -374,15 +378,11 @@ pub(in crate::skin) fn current_score_rate_notes(state: &SkinDrawState) -> Option
 pub(in crate::skin) fn current_score_rate_value(state: &SkinDrawState) -> f32 {
     match current_score_rate_notes(state) {
         Some(0) => 1.0,
-        Some(notes) => state.ex_score as f32 / notes.saturating_mul(2).max(1) as f32,
+        Some(notes) => (f64::from(state.ex_score) / (f64::from(notes) * 2.0)) as f32,
         None => 0.0,
     }
 }
 
 pub(in crate::skin) fn current_score_rate_parts(state: &SkinDrawState) -> (u32, u32) {
-    match current_score_rate_notes(state) {
-        Some(0) => (100, 0),
-        Some(notes) => score_rate_parts(state.ex_score, notes),
-        None => (0, 0),
-    }
+    rate_parts(current_score_rate_value(state))
 }

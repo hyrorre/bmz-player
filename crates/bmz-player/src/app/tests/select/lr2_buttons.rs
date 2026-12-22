@@ -7,6 +7,7 @@ fn lr2_select_buttons_cycle_lr2_values_without_opening_settings() {
         (1, TogglePanel(1)),
         (2, TogglePanel(2)),
         (6, TogglePanel(6)),
+        (7, TogglePanel(7)),
         (10, SkinEvent(10)),
         (11, KeyFilter),
         (12, Sort),
@@ -26,13 +27,17 @@ fn lr2_select_buttons_cycle_lr2_values_without_opening_settings() {
         (74, SkinEvent(74)),
         (75, JudgeAutoAdjust),
         (77, Target),
+        (80, SkinEvent(80)),
+        (82, SkinEvent(82)),
+        (355, SkinEvent(355)),
+        (356, SkinEvent(356)),
         (93, DifficultyTab(2)),
     ] {
         assert_eq!(lr2_select_button_action(button), action, "button {button}");
     }
     // LR2 options without an identical BMZ setting are ignored instead of opening BMZ UI.
     // PITCH on/off (32) and type (33) stay unsupported; the amount is slider 26.
-    for button in [7, 8, 18, 20, 29, 32, 33, 41, 58, 70, 71, 73, 76, 80, 83, 90] {
+    for button in [8, 18, 20, 29, 32, 33, 41, 58, 70, 71, 73, 76, 83, 90] {
         assert_eq!(lr2_select_button_action(button), Unsupported, "button {button}");
     }
 }

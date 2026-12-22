@@ -88,7 +88,7 @@ fn detail_options_resolvers_and_lua_text_share_the_snapshot() {
             panel: panel.clone(),
             scroll: -0.5,
         }),
-        option_panel_off_times: [None, Some(TimeUs(100_000)), None, None, None, None],
+        option_panel_off_times: [None, Some(TimeUs(100_000)), None, None, None, None, None],
         ..Default::default()
     };
     let mut document: SkinDocument =

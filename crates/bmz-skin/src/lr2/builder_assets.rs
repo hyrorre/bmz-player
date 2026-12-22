@@ -95,10 +95,12 @@ impl<'a> CsvBuilder<'a> {
         });
         if line.command == "SRC_BUTTON" {
             image["lr2Button"] = json!(true);
+            image["lr2Panel"] = json!(values[13]);
             image["act"] = json!(values[11]);
-            if matches!(self.header.skin_type, 5 | 7 | 15) {
+            // Play and Decide also dispatch the two display buttons. Keep their
+            // LR2 identity so they receive the same left-click rule as Select.
+            if matches!(self.header.skin_type, 5 | 7 | 15) || matches!(values[11], 80 | 82) {
                 image["act"] = json!(bmz_skin_document::LR2_BUTTON_BASE + values[11].clamp(0, 999));
-                image["lr2Panel"] = json!(values[13]);
             }
             if matches!(self.header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13) {
                 match values[11] {
@@ -108,12 +110,10 @@ impl<'a> CsvBuilder<'a> {
                 }
             }
             image["clickable"] = json!(values[12] == 1);
-            image["click"] = json!(if values[14] == 1 {
-                0
-            } else if values[14] == 2 || values[14] < 0 {
-                1
-            } else {
-                2
+            image["click"] = json!(match values[14] {
+                0 => 2, // 左右半分で前・次
+                ..=-1 | 2 => 1,
+                _ => 0,
             });
             image["len"] = json!(values[15]);
         }

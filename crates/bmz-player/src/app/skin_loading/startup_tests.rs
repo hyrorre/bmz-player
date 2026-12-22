@@ -1,5 +1,6 @@
 use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
+use crate::config::profile_config::SevenToNinePattern;
 
 #[test]
 fn select_lua_load_reads_only_the_selected_rival_name() {
@@ -11,6 +12,8 @@ fn select_lua_load_reads_only_the_selected_rival_name() {
             ir_name: None,
             select_rival_name: rival,
             player_stats: &stats,
+            display: Default::default(),
+            conversion_buttons: Default::default(),
         }
         .select_lua_runtime_state(None);
         assert_eq!(state.text_values[&1], rival.unwrap_or_default());
@@ -23,11 +26,31 @@ fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
     let data = ProfileTestDir::new();
     std::fs::create_dir_all(data.paths.data_dir.join("skins/test")).unwrap();
     let path = data.paths.data_dir.join("skins/test/initial-select.luaskin");
-    std::fs::write(&path, r#"return {type=5, name=require("main_state").text(1)}"#).unwrap();
+    std::fs::write(
+        &path,
+        r#"
+        local ms = require('main_state')
+        if skin_config then
+            assert(ms.event_index(80) == 1 and ms.event_index(82) == 0)
+            assert(ms.event_index(355) == 1 and ms.event_index(356) == 1)
+            assert(ms.event_index(360) == 4)
+        end
+        return {type=5, name=ms.text(1)}
+    "#,
+    )
+    .unwrap();
     let mut renderer = Renderer::default();
     let mut pipeline = SkinPipelineRuntime::new();
     let mut profile = ProfileConfig::new_default("test", "Player", 0);
     profile.skin.select = path.to_string_lossy().into_owned();
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    profile.play.seven_to_nine_pattern = SevenToNinePattern::try_from(4u8).unwrap();
+    profile.play.double_mirror_auto_scratch = true;
+    let result_settings = profile.skin.numeric.entry(SkinSlot::Result).or_default();
+    result_settings.number.insert("Panel".into(), 17);
+    let mut config = AppConfig::default();
+    config.video.mode = WindowMode::BorderlessFullscreen;
+    config.video.vsync_mode = crate::config::app_config::VsyncModeConfig::VsyncOff;
     profile.rival.entries.push(crate::bootstrap::profile_tests::local_rival("alice", "Alice"));
     profile.rival.active_rival = "alice".into();
     let (_, _, pending_select, pending_decide, pending_result) = load_initial_skin_textures(
@@ -39,13 +62,17 @@ fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
         &PlayerStatsSnapshot::default(),
         true,
         bmz_skin::LuaSkinRuntimeMode::default(),
-        false,
+        &config,
         Instant::now(),
     );
     assert!(pending_select);
     assert!(pending_decide && pending_result);
     assert!(pipeline.screen_request(SkinKind::Decide).is_some());
     assert!(pipeline.screen_request(SkinKind::Result).is_none());
+    let result_state = &pipeline.initial_result_decode.as_ref().unwrap().runtime_state;
+    assert_eq!(result_state.skin_numeric.number["Panel"], 17);
+    assert_eq!(result_state.event_index_values[&82], 0);
+    assert_eq!(result_state.event_index_values[&360], 4);
     assert!(renderer.select_skin_document().is_none());
     assert_eq!(pipeline.screen_request(SkinKind::Select).unwrap().path, path);
     loop {
@@ -89,6 +116,8 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
                 ir_name: None,
                 select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
+                display: Default::default(),
+                conversion_buttons: Default::default(),
             },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
@@ -151,6 +180,8 @@ return skin
                 ir_name: None,
                 select_rival_name: None,
                 player_stats: stats,
+                display: Default::default(),
+                conversion_buttons: Default::default(),
             },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
@@ -216,6 +247,8 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
             ir_name: None,
             select_rival_name: None,
             player_stats: &stats,
+            display: Default::default(),
+            conversion_buttons: Default::default(),
         },
         &skin,
         bmz_skin::LuaSkinRuntimeMode::default(),
@@ -293,6 +326,8 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
                 ir_name: None,
                 select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
+                display: Default::default(),
+                conversion_buttons: Default::default(),
             },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),

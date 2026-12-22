@@ -55,6 +55,21 @@ pub(crate) const fn session_mode_index(mode: SessionMode) -> usize {
     }
 }
 
+/// KEY MODE CONVERT is independent of the DP FLIP button. BMZ-only conversions
+/// have no corresponding 0.9.0 index and leave the button at OFF.
+pub(crate) const fn key_mode_convert_index(
+    conversion: KeyModeConversionConfig,
+    double: DoubleOption,
+) -> u8 {
+    if double.is_battle() {
+        2
+    } else if matches!(conversion, KeyModeConversionConfig::SevenToNine) {
+        1
+    } else {
+        0
+    }
+}
+
 pub(crate) const fn double_option_index(option: DoubleOption) -> usize {
     match option {
         DoubleOption::Off => 0,

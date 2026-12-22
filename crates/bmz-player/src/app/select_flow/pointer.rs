@@ -1,5 +1,20 @@
 use super::*;
 
+fn skin_click_event(hit: SkinClickHit, button: MouseButton, x: f32, y: f32) -> Option<(i32, i32)> {
+    let SkinClickTarget::Event { event_id, click } = hit.target else { return None };
+    if !select_skin_click_allowed(event_id, button) {
+        return None;
+    }
+    Some((event_id, select_click_event_arg(click, button, hit.rect, x, y)?))
+}
+
+fn display_button_id(event_id: i32) -> i32 {
+    event_id
+        .checked_sub(bmz_render::skin::LR2_BUTTON_BASE)
+        .filter(|id| matches!(id, 80 | 82))
+        .unwrap_or(event_id)
+}
+
 impl WinitApp {
     pub(super) fn route_mouse_wheel(&mut self, delta: MouseScrollDelta) {
         if self.select_navigation_pending()
@@ -65,7 +80,9 @@ impl WinitApp {
             self.scroll_lr2_skin_settings(if select_move == SelectMove::Previous { -1 } else { 1 });
             return;
         }
-        self.move_selection(select_move);
+        if !self.select.option_session.opened_by_click {
+            self.move_selection(select_move);
+        }
     }
 
     pub(super) fn route_mouse_input(&mut self, state: ElementState, button: MouseButton) {
@@ -116,17 +133,11 @@ impl WinitApp {
             self.select.slider_drag = SkinSliderDrag::Idle;
             return;
         }
-        if self.owned_key_filter_active()
-            && self.select.select_option_panel != 0
-            && button == MouseButton::Right
+        if button == MouseButton::Right
+            && (self.select.option_session.opened_by_click
+                || (self.owned_key_filter_active() && self.select.select_option_panel != 0))
         {
-            self.select.option_session.toggle_lr2_panel(
-                0,
-                self.select.select_option_panel,
-                self.input.start_held,
-                self.input.select_held,
-            );
-            self.update_select_option_panel();
+            self.close_clicked_select_panel();
             return;
         }
         if self.detail_options_active() {
@@ -141,9 +152,7 @@ impl WinitApp {
             }
             if let Some(panel) = snapshot.detail_options.as_ref()
                 && let Some(hit) = self.renderer.select_skin_click_hit(&snapshot, x, y)
-                && let SkinClickTarget::Event { event_id, click } = hit.target
-                && select_skin_click_allowed(event_id, button)
-                && let Some(arg) = select_click_event_arg(click, button, hit.rect, x, y)
+                && let Some((event_id, arg)) = skin_click_event(hit, button, x, y)
             {
                 // Resolve slot events against the exact window used for hit testing,
                 // even if the animation crosses a column boundary during this call.
@@ -157,7 +166,22 @@ impl WinitApp {
                 && matches!(
                     hit.target,
                     SkinClickTarget::Event {
-                        event_id: 40 | 42 | 43 | 54 | 55 | 57 | 59 | 77 | 79 | 308,
+                        event_id: 40
+                            | 42
+                            | 43
+                            | 54
+                            | 55
+                            | 57
+                            | 59
+                            | 77
+                            | 79
+                            | 80
+                            | 82
+                            | 308
+                            | 355
+                            | 356
+                            | 360
+                            | 361,
                         ..
                     }
                 )
@@ -167,6 +191,7 @@ impl WinitApp {
             return;
         }
         if button == MouseButton::Left
+            && !self.select.option_session.opened_by_click
             && !in_settings_stack(&self.select.folder_stack)
             && self.select_search_word_hit(x, y)
         {
@@ -225,7 +250,7 @@ impl WinitApp {
         }
     }
 
-    /// Play and Decide have no built-in click events; only Lua `act`s run.
+    /// Play / Decide use hit rectangles captured by the last rendered frame.
     fn handle_skin_lua_act_click(
         &mut self,
         scene: SkinRuntimeScene,
@@ -236,10 +261,9 @@ impl WinitApp {
         let Some(hit) = self.renderer.skin_lua_act_click_hit(scene, x, y) else {
             return;
         };
-        let SkinClickTarget::Event { event_id, click } = hit.target else {
-            return;
-        };
-        if let Some(arg) = select_click_event_arg(click, button, hit.rect, x, y) {
+        if let Some((event_id, arg)) = skin_click_event(hit, button, x, y)
+            && !self.try_skin_display_event(display_button_id(event_id))
+        {
             self.renderer.queue_skin_lua_act(scene, event_id, arg, 0);
         }
     }
@@ -249,6 +273,9 @@ impl WinitApp {
         if self.renderer.result_skin_document().is_some_and(|doc| doc.result_panel.is_some())
             && (!self.result_input_ready() || self.result.result_exit.is_some())
         {
+            return;
+        }
+        if self.try_skin_display_event(display_button_id(event_id)) {
             return;
         }
         match result_skin_click_action(event_id) {
@@ -367,7 +394,9 @@ impl WinitApp {
             return;
         }
         match hit.slider_type {
-            1 => self.apply_select_scroll_slider(hit.value),
+            1 if !self.select.option_session.opened_by_click => {
+                self.apply_select_scroll_slider(hit.value)
+            }
             7 => self.set_lr2_skin_settings_scroll(hit.value),
             8 => {
                 let binding = self
@@ -454,16 +483,14 @@ impl WinitApp {
     ) {
         match hit.target {
             SkinClickTarget::SelectRow { row_index } => {
-                self.handle_select_row_click(row_index, button);
-            }
-            SkinClickTarget::Event { event_id, click } => {
-                if !select_skin_click_allowed(event_id, button) {
-                    return;
+                if !self.select.option_session.opened_by_click {
+                    self.handle_select_row_click(row_index, button);
                 }
-                let Some(arg) = select_click_event_arg(click, button, hit.rect, x, y) else {
-                    return;
-                };
-                self.execute_select_skin_event(event_id, arg);
+            }
+            SkinClickTarget::Event { .. } => {
+                if let Some((event_id, arg)) = skin_click_event(hit, button, x, y) {
+                    self.execute_select_skin_event(event_id, arg);
+                }
             }
         }
     }
@@ -556,6 +583,62 @@ impl WinitApp {
             Some(SelectRowClickAction::CancelSettingsEdit) => self.cancel_settings_edit(),
             Some(SelectRowClickAction::ExitFolder) => self.exit_folder(),
             None => {}
+        }
+    }
+}
+
+#[test]
+fn lr2_play_and_decide_display_buttons_require_the_current_panel_and_left_click() {
+    use bmz_render::skin::{
+        LR2_BUTTON_BASE, SkinContext, SkinDrawState, SkinTextState, default_skin_manifest,
+    };
+    use bmz_skin::SkinKind;
+
+    let root = crate::test_dir::TestDir::new("lr2-display-buttons");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("skin.lr2skin");
+    for (skin_type, kind) in [(0, SkinKind::Play), (6, SkinKind::Decide)] {
+        for id in [80, 82] {
+            assert_eq!(display_button_id(LR2_BUTTON_BASE + id), id);
+            for (enabled, required) in [(1, 1), (1, 0), (1, -1), (0, -1)] {
+                std::fs::write(
+                    &path,
+                    format!(
+                        "#INFORMATION,{skin_type},test,test\n#RESOLUTION,1280,720\n#IMAGE,a.png\n\
+                         #SRC_BUTTON,0,0,0,0,64,32,2,1,0,0,{id},{enabled},{required},1\n\
+                         #DST_BUTTON,0,0,0,0,1280,720,0,255,255,255,255,1,0,0,0,0,0\n"
+                    ),
+                )
+                .unwrap();
+                let doc = bmz_skin::load_lr2_csv_skin(
+                    &path,
+                    kind,
+                    &Default::default(),
+                    &Default::default(),
+                )
+                .unwrap()
+                .document;
+                let context =
+                    SkinContext::from_manifest_and_document(default_skin_manifest(), doc, []);
+                for panel in [0, 1, 2] {
+                    let state = SkinDrawState { select_option_panel: panel, ..Default::default() };
+                    context.static_document_items_split_for_state_and_text(
+                        &state,
+                        &SkinTextState::default(),
+                    );
+                    let hit = context.last_frame_lua_act_hit(0.5, 0.5);
+                    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+                        let allowed = enabled == 1
+                            && button == MouseButton::Left
+                            && (required < 0 || required == i32::from(panel));
+                        assert_eq!(
+                            hit.and_then(|hit| skin_click_event(hit, button, 0.5, 0.5)),
+                            allowed.then_some((LR2_BUTTON_BASE + id, 1)),
+                            "{kind:?} {id} required={required} panel={panel} button={button:?}",
+                        );
+                    }
+                }
+            }
         }
     }
 }

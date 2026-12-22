@@ -321,6 +321,7 @@ mod select_same_folder;
 mod select_search;
 mod select_support;
 mod skin_catalog;
+mod skin_display_events;
 #[path = "app/skin_flow/entry.rs"]
 mod skin_flow_entry;
 #[path = "app/skin_flow/prewarm.rs"]
@@ -1075,6 +1076,9 @@ pub(crate) fn offline_skin_load_state(
         &profile.display_name,
         play.skin_attempt,
     );
+    runtime
+        .event_index_values
+        .extend(bmz_render::snapshot::SkinDisplayOptions::default().button_indices());
     apply_play_chart_facts_lua_load_state(&mut runtime, &play.render_snapshot_cache.skin_chart);
     apply_chart_hashes_lua_load_state(
         &mut runtime,
@@ -1101,6 +1105,8 @@ pub(crate) fn offline_decide_state(
     snapshot.skin_offsets = skin_offset_values_from_config(&profile.skin.decide_offsets);
     let mut state = lua_runtime_state_for_frontend_last_play(&profile.display_name, None, None);
     state.freq_semitones = snapshot.skin_input.freq_semitones;
+    state.event_index_values.extend(snapshot.skin_input.display.button_indices());
+    apply_skin_attempt_lua_load_state(&mut state, snapshot.skin_attempt);
     apply_decide_chart_lua_load_state(&mut state, snapshot);
     lua_runtime_state_with_skin_settings(
         state,
@@ -1145,6 +1151,7 @@ pub(crate) fn offline_result_state(
         Some(view.gauge_type),
     );
     state.freq_semitones = view.skin_input.freq_semitones;
+    state.event_index_values.extend(view.skin_input.display.button_indices());
     state.option_values.extend([(90, !view.result_failed), (91, view.result_failed)]);
     apply_skin_attempt_lua_load_state(&mut state, summary.skin_attempt);
     apply_result_summary_lua_load_state(&mut state, summary, "", table, table);

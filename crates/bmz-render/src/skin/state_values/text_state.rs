@@ -656,6 +656,10 @@ pub fn lua_main_state_number(ref_id: i32, state: &SkinDrawState) -> i64 {
 
 /// 通常の数値描画では非表示のまま、Luaと数値式にはbeatoraja互換の欠損値を渡す。
 pub(in crate::skin) fn lua_missing_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
+    // ScoreDataProperty initializes BEST_RATE to zero, even without ScoreData.
+    if matches!(ref_id, 183 | 184) {
+        return Some(0);
+    }
     if matches!(ref_id, 1163 | 1164)
         && state.select_screen
         && state.select_row_kind == SelectRowKind::Song
@@ -664,7 +668,8 @@ pub(in crate::skin) fn lua_missing_number(ref_id: i32, state: &SkinDrawState) ->
         // beatorajaでは難易度表の未所持譜面にも譜面情報があり、譜面長の初期値は0。
         return Some(0);
     }
-    (matches!(ref_id, 243..=249 | 380..=400 | 528..=533 | 1163 | 1164)
+    (matches!(ref_id, 85..=89 | 102 | 103 | 115 | 116 | 122 | 123 | 135 | 136 | 155..=158 | 285..=289)
+        || matches!(ref_id, 243..=249 | 380..=400 | 528..=533 | 1163 | 1164)
         || matches!(
             SkinLaneValue::decode(ref_id),
             Some((SkinLaneValue::Notes | SkinLaneValue::Rank | SkinLaneValue::Bp, _))

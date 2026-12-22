@@ -279,9 +279,9 @@ fn skin_state_maps_level_failcount_and_float_properties() {
     assert_eq!(skin_state_float_number(101, &state), Some(0.0));
     assert!(approx_eq(skin_state_float_number(102, &state).unwrap(), 0.426));
     assert_eq!(skin_state_float_number(103, &state), Some(0.0));
-    assert_eq!(skin_state_float_number(140, &state), Some(0.0));
+    assert_eq!(skin_state_float_number(140, &state), Some(0.2));
     assert_eq!(skin_state_float_number(146, &state), None);
-    assert_eq!(skin_state_float_number(1102, &state), None);
+    assert_eq!(skin_state_float_number(1102, &state), Some(0.8));
     assert_eq!(skin_state_float_number(372, &state), None);
     assert_eq!(skin_state_float_number(9_999, &state), None);
     assert_eq!(skin_state_number(161, &state), Some(2));
@@ -758,6 +758,36 @@ fn skin_state_number_maps_bmz_hispeed_mode_refs() {
         skin_state_text_with_draw_state(&mode_text, Some(&lr2), &SkinTextState::default()),
         "CHS"
     );
+}
+
+#[test]
+fn skin_button_indices_do_not_replace_numeric_refs() {
+    let mut state = SkinDrawState {
+        select_screen: true,
+        select_in_library: true,
+        select_row_kind: SelectRowKind::Song,
+        select_ex_score: Some(42),
+        select_chart_peak_density: 19.5,
+        ..Default::default()
+    };
+    state.judge_counts.pgreat = 42;
+    state.judge_counts.good = 6;
+    state.skin_attempt.key_mode_convert_index = 2;
+    state.skin_attempt.double_mirror_auto_scratch = true;
+    for (button, expected) in [(80, 1), (82, 1), (355, 2), (356, 1)] {
+        assert_eq!(skin_state_event_index(button, &state), expected);
+        assert_eq!(skin_state_event_index(LR2_BUTTON_BASE + button, &state), expected);
+        assert_eq!(skin_image_index_number(button, &state), Some(i64::from(expected)));
+    }
+    state.display.exclusive_fullscreen = true;
+    state.display.vsync_off = true;
+    assert_eq!(skin_state_event_index(80, &state), 0);
+    assert_eq!(skin_state_event_index(82, &state), 0);
+    assert_eq!(skin_state_number(80, &state), Some(42));
+    assert_eq!(skin_state_number(82, &state), Some(6));
+    assert_eq!(skin_state_number(360, &state), Some(19));
+    assert_eq!(skin_state_number(355, &state), None);
+    assert_eq!(skin_state_number(356, &state), None);
 }
 
 #[test]

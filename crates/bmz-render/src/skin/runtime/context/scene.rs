@@ -14,8 +14,8 @@ impl Default for SkinContext {
             ),
             result_render_cache: Arc::new(Mutex::new(ResultRenderCache::default())),
             playfield_clip_candidate: false,
-            lua_act_clicks: false,
-            lua_act_frame_state: Arc::default(),
+            frame_clicks: false,
+            click_frame_state: Arc::default(),
         }
     }
 }
@@ -34,8 +34,8 @@ impl SkinContext {
             ),
             result_render_cache: Arc::new(Mutex::new(ResultRenderCache::default())),
             playfield_clip_candidate: false,
-            lua_act_clicks: false,
-            lua_act_frame_state: Arc::default(),
+            frame_clicks: false,
+            click_frame_state: Arc::default(),
         }
     }
 
@@ -51,7 +51,7 @@ impl SkinContext {
         document_render::graph::timing_effects::validate(&document, &document_sources);
         let runtime_document_sources = Arc::new(Mutex::new(document_sources.clone()));
         let playfield_clip_candidate = super::play::notes_clip_candidate(&document);
-        let lua_act_clicks = document_has_lua_acts(&document);
+        let frame_clicks = document_has_frame_clicks(&document);
         Self {
             manifest,
             document: Some(document),
@@ -62,8 +62,8 @@ impl SkinContext {
             select_settings_dest_index,
             result_render_cache: Arc::new(Mutex::new(ResultRenderCache::default())),
             playfield_clip_candidate,
-            lua_act_clicks,
-            lua_act_frame_state: Arc::default(),
+            frame_clicks,
+            click_frame_state: Arc::default(),
         }
     }
 
@@ -160,6 +160,7 @@ impl SkinContext {
         text: &SkinTextState<'_>,
     ) -> std::borrow::Cow<'a, SkinDrawState> {
         let Some(runtime) = self.lua_draw_runtime.as_ref() else {
+            self.remember_click_frame(state);
             return std::borrow::Cow::Borrowed(state);
         };
         let mut state = state.clone();
@@ -176,24 +177,28 @@ impl SkinContext {
             enabled_options,
             text_values,
         });
-        if self.lua_act_clicks
-            && let Ok(mut frame) = self.lua_act_frame_state.lock()
-        {
-            *frame = Some(state.clone());
-        }
+        self.remember_click_frame(&state);
         std::borrow::Cow::Owned(state)
     }
 
-    /// The Lua `act` under a Play / Decide click, tested against the last drawn
-    /// frame. These scenes have no built-in click events, so an object with a
-    /// built-in `act` on top takes the click without an action.
+    fn remember_click_frame(&self, state: &SkinDrawState) {
+        if self.frame_clicks
+            && let Ok(mut frame) = self.click_frame_state.lock()
+        {
+            *frame = Some(state.clone());
+        }
+    }
+
+    /// Play and Decide can run Lua callbacks and the two display buttons.
+    /// Other built-ins drawn on top still consume the click.
     pub fn last_frame_lua_act_hit(&self, x: f32, y: f32) -> Option<SkinClickHit> {
-        let runtime = self.lua_draw_runtime.as_ref()?;
-        let mut state = self.lua_act_frame_state.lock().ok()?.clone()?;
-        apply_last_frame_lua(&mut state, runtime);
+        let mut state = self.click_frame_state.lock().ok()?.clone()?;
+        if let Some(runtime) = self.lua_draw_runtime.as_ref() {
+            apply_last_frame_lua(&mut state, runtime);
+        }
         let hit = self.document.as_ref()?.result_click_hit(&state, x, y)?;
         let SkinClickTarget::Event { event_id, .. } = hit.target else { return None };
-        lua_act_callback_id(event_id).map(|_| hit)
+        frame_click_action(event_id).then_some(hit)
     }
 
     pub fn set_user_selected_options(&mut self, enabled_options: Vec<i32>) -> bool {
@@ -580,14 +585,25 @@ impl<T: Default> Drop for RenderCacheLease<'_, T> {
     }
 }
 
-fn document_has_lua_acts(document: &SkinDocument) -> bool {
-    let lua_act = |act: Option<i32>| act.is_some_and(|id| lua_act_callback_id(id).is_some());
-    document.image.iter().any(|image| lua_act(image.act))
-        || document.imageset.iter().any(|imageset| lua_act(imageset.act))
+fn frame_click_action(id: i32) -> bool {
+    matches!(id, 80 | 82)
+        || matches!(id.checked_sub(LR2_BUTTON_BASE), Some(80 | 82))
+        || lua_act_callback_id(id).is_some()
+}
+
+fn document_has_frame_clicks(document: &SkinDocument) -> bool {
+    // Select and Result have separate snapshot-based hit tests.
+    if matches!(document.skin_type, 5 | 7 | 15) {
+        return false;
+    }
+    // A destination can override its image's clickable flag in either direction.
+    // Only the hit test has the conditions for the active destination.
+    document.image.iter().any(|image| image.act.is_some_and(frame_click_action))
+        || document.imageset.iter().any(|set| set.act.is_some_and(frame_click_action))
         || document.destination.iter().any(|entry| match entry {
-            DestinationListEntry::Single(destination) => lua_act(destination.act),
+            DestinationListEntry::Single(dst) => dst.act.is_some_and(frame_click_action),
             DestinationListEntry::Conditional { destinations, .. } => {
-                destinations.iter().any(|destination| lua_act(destination.act))
+                destinations.iter().any(|dst| dst.act.is_some_and(frame_click_action))
             }
         })
 }

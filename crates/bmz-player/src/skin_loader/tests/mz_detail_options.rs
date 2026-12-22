@@ -499,7 +499,7 @@ fn mz_detail_options_all_items_choices_and_animated_clicks() {
             option_panel,
             time: TimeUs(2_000_000),
             option_panel_time: TimeUs(500_000),
-            option_panel_off_times: [None, Some(TimeUs(100_000)), None, None, None, None],
+            option_panel_off_times: [None, Some(TimeUs(100_000)), None, None, None, None, None],
             ..Default::default()
         };
         renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));

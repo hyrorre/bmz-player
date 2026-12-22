@@ -112,6 +112,8 @@ mod property_names;
 mod result;
 #[path = "tests/runtime.rs"]
 mod runtime;
+#[path = "tests/score_rates.rs"]
+mod score_rates;
 #[path = "tests/select.rs"]
 mod select;
 #[path = "tests/timing_visualizer.rs"]

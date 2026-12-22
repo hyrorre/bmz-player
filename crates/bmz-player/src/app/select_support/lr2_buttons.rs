@@ -7,7 +7,7 @@ use super::*;
 /// BMZ-only settings stay in the BMZ settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Lr2SelectButtonAction {
-    /// Opens LR2 option panel 1..6, or closes it when already open.
+    /// Opens LR2 option panel 1..7, or closes it when already open.
     TogglePanel(u8),
     DifficultyTab(usize),
     /// Same meaning as the beatoraja select event with this id.
@@ -39,10 +39,9 @@ pub(in crate::app) enum Lr2SelectButtonAction {
 pub(in crate::app) fn lr2_select_button_action(button: i32) -> Lr2SelectButtonAction {
     use Lr2SelectButtonAction::*;
     match button {
-        // LR2 skin timers cover panels 1..6 (21..26 / 31..36).
-        1..=6 => TogglePanel(button as u8),
+        1..=7 => TogglePanel(button as u8),
         91..=96 => DifficultyTab((button - 91) as usize),
-        10 | 13..=17 | 19 | 57 | 72 | 74 => SkinEvent(button),
+        10 | 13..=17 | 19 | 57 | 72 | 74 | 80 | 82 | 355 | 356 | 360 | 361 => SkinEvent(button),
         11 => KeyFilter,
         12 => Sort,
         40 => Gauge,
@@ -59,8 +58,8 @@ pub(in crate::app) fn lr2_select_button_action(button: i32) -> Lr2SelectButtonAc
         170..=185 | 386..=388 => SkinTarget(button),
         190 => SkinChange,
         220..=229 => SkinItem((button - 220) as usize),
-        // Panels 7..8, FX/EQ, PITCH on/off and type, 2P gauge/HS, score graph, ghost,
-        // BGA size, default target rate, system and favorite tag buttons have no
+        // Panel 8, FX/EQ, PITCH on/off and type, 2P gauge/HS, score graph, ghost,
+        // BGA size, default target rate, system 81/83 and favorite tag buttons have no
         // identical BMZ setting. The pitch amount (FREQ) is slider 26.
         _ => Unsupported,
     }

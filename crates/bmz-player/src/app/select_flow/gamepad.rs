@@ -208,7 +208,9 @@ impl WinitApp {
         if self.route_detail_options_input(&input) {
             return;
         }
-        if self.detail_options_enabled() && self.select.select_option_panel == 1 {
+        if (self.detail_options_enabled() || self.select.option_session.opened_by_click)
+            && self.select.select_option_panel == 1
+        {
             if input.pressed() {
                 let changed = if let Some(cycle) = target_cycle_from_input(input.scene()) {
                     if input.synthesized_analog_axis() {
@@ -756,6 +758,12 @@ impl WinitApp {
             return;
         }
 
+        if self.select.option_session.opened_by_click
+            && self.select.select_option_panel != 1
+            && !self.owned_key_filter_active()
+        {
+            return;
+        }
         if in_settings_stack(&self.select.folder_stack) {
             let _ = self.route_settings_control(input);
             return;
@@ -803,7 +811,7 @@ impl WinitApp {
         }
 
         if self.select.select_option_panel != 0 {
-            // LR2 panels 2..6 are operated with the mouse; ASSIST / DETAIL are in F1 settings.
+            // LR2 panels 2..7 are operated with the mouse; ASSIST / DETAIL are in F1 settings.
             if self.select.select_option_panel > 1 && self.lr2_select_active() {
                 return;
             }

@@ -379,11 +379,11 @@ impl WinitApp {
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
             || options.replay_player.is_some()
             || options.key_mode_conversion != KeyModeConversionConfig::Off;
+        let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
+        snapshot.skin_attempt = skin_attempt;
         self.reload_decide_skin_for_chart(&snapshot, needs_chart_rank);
         // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
         // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
-        let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
-        snapshot.skin_attempt = skin_attempt;
         let mut play_skin_runtime_state = lua_runtime_state_for_play(
             &options,
             self.boot.profile_config.play.auto_play,
@@ -554,27 +554,9 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let Some(source_key_mode) = KeyMode::from_str_opt(&chart.mode) else {
-            return bmz_render::snapshot::SkinAttemptState::default();
-        };
-        let battle_option =
-            matches!(options.double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch);
-        let conversion = if !options.session_mode.is_battle()
-            && options.battle_target.is_none()
-            && !battle_option
-            && options.key_mode_conversion.applies_to(source_key_mode)
-        {
-            options.key_mode_conversion
-        } else {
-            KeyModeConversionConfig::Off
-        };
-        let applied_double_option = if conversion != KeyModeConversionConfig::Off
-            || options.session_mode.is_battle()
-            || options.battle_target.is_some()
-        {
-            DoubleOption::Off
-        } else {
-            options.double_option.normalize_for_key_mode(source_key_mode)
+        let source_key_mode = match KeyMode::from_str_opt(&chart.mode) {
+            Some(mode) => mode,
+            None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
         let (ln_policy_setting, _) = self.play_scoring_settings(options);
         let ln_policy = crate::ln_policy::course_score_ln_policy(
@@ -582,6 +564,7 @@ impl WinitApp {
             options.ln_mode_override,
             chart.ln_profile,
         );
+        let (conversion, applied_double_option) = play_skin_key_options(source_key_mode, options);
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
@@ -596,6 +579,11 @@ impl WinitApp {
             )),
             seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
             seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
+            key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
+                conversion,
+                applied_double_option,
+            ),
+            double_mirror_auto_scratch: applied_double_option == DoubleOption::BattleAutoScratch,
             seven_to_nine_pattern: if conversion == KeyModeConversionConfig::SevenToNine {
                 options.seven_to_nine_pattern.value()
             } else {
@@ -974,6 +962,22 @@ impl WinitApp {
     }
 }
 
+fn play_skin_key_options(
+    source: KeyMode,
+    options: &PlayStartOptions,
+) -> (KeyModeConversionConfig, DoubleOption) {
+    let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
+        && source.battle_mode().is_some();
+    crate::screens::play_session::applied_play_key_options(
+        source,
+        battle_presentation,
+        options.key_mode_conversion,
+        options.double_option,
+        &options.assist,
+        options.replay_player.as_ref(),
+    )
+}
+
 fn play_skin_score_key(
     chart_sha256: [u8; 32],
     ln_profile: crate::ln_policy::ChartLnProfile,
@@ -982,27 +986,7 @@ fn play_skin_score_key(
     ln_policy_setting: LnPolicySetting,
     rule_mode: RuleMode,
 ) -> ScoreKey {
-    let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
-        && source_key_mode.battle_mode().is_some();
-    let battle_option =
-        matches!(options.double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch);
-    let key_mode_conversion = if !battle_presentation
-        && !battle_option
-        && options.key_mode_conversion.applies_to(source_key_mode)
-    {
-        options.key_mode_conversion
-    } else {
-        KeyModeConversionConfig::Off
-    };
-    let mut double_option =
-        if key_mode_conversion != KeyModeConversionConfig::Off || battle_presentation {
-            DoubleOption::Off
-        } else {
-            options.double_option.normalize_for_key_mode(source_key_mode)
-        };
-    if options.assist.auto_scratch {
-        double_option = double_option.with_auto_scratch(true);
-    }
+    let (_, double_option) = play_skin_key_options(source_key_mode, options);
     let ln_policy = crate::ln_policy::course_score_ln_policy(
         ln_policy_setting,
         options.ln_mode_override,
@@ -2116,6 +2100,58 @@ mod first_play_score_key_tests {
     use super::*;
     use crate::ln_policy::{ChartLnProfile, LnScorePolicy};
     use crate::select_options::DoubleOptionScoreBucket;
+
+    #[test]
+    fn double_mirror_skin_layout_matches_the_import_and_score_key_including_replays() {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        use crate::screens::play_session::prepare_play_chart;
+        use crate::screens::play_start::play_session_options_from_start;
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("double-mirror.bms");
+        std::fs::write(&path, "#BPM 120\n#00019:01\n#00016:01\n").unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        for replay in [false, true] {
+            for auto_scratch in [false, true] {
+                for mirror_auto in [false, true] {
+                    let options = PlayStartOptions {
+                        double_option: DoubleOption::Battle.with_auto_scratch(mirror_auto),
+                        assist: crate::config::profile_config::AssistOptionConfig {
+                            auto_scratch,
+                            ..Default::default()
+                        },
+                        replay_player: replay.then(Default::default),
+                        ..Default::default()
+                    };
+                    let expected_auto = mirror_auto || (auto_scratch && !replay);
+                    let expected = DoubleOption::Battle.with_auto_scratch(expected_auto);
+                    let (conversion, applied) = play_skin_key_options(KeyMode::K7, &options);
+                    assert_eq!((conversion, applied), (KeyModeConversionConfig::Off, expected));
+                    let key = play_skin_score_key(
+                        [0; 32],
+                        ChartLnProfile::default(),
+                        KeyMode::K7,
+                        &options,
+                        LnPolicySetting::AutoLn,
+                        RuleMode::Beatoraja,
+                    );
+                    let session = play_session_options_from_start(&boot.app_config, options);
+                    let prepared =
+                        prepare_play_chart(&boot.library_db, id, &session, false).unwrap();
+                    assert_eq!(prepared.chart.metadata.key_mode, KeyMode::K14);
+                    assert_eq!(prepared.applied_arrange.double_option, expected);
+                    assert_eq!(prepared.skin_attempt.key_mode_convert_index, 2);
+                    assert_eq!(prepared.skin_attempt.double_mirror_auto_scratch, expected_auto);
+                    assert_eq!(prepared.score_key.double_option, expected.score_bucket());
+                    assert_eq!(key.double_option, prepared.score_key.double_option);
+                }
+            }
+        }
+    }
 
     #[test]
     fn play_skin_score_key_matches_ln_double_and_rule_dimensions() {

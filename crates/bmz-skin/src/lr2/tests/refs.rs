@@ -61,6 +61,22 @@ fn lr2_numbers_with_other_meanings_use_the_lr2_namespace() {
 }
 
 #[test]
+fn lr2_score_rates_keep_integer_precision_and_result_player_flipping() {
+    let ids = [102, 103, 115, 116, 122, 123, 135, 136, 155, 156, 157, 158, 183, 184];
+    let body = ids.map(number).concat();
+    for skin_type in [0, 5, 6, 7, 15] {
+        let expected = ids.map(|id| {
+            json!(match (skin_type, id) {
+                (7 | 15, 100..=136) => bmz_skin_document::LR2_RESULT_NUMBER_BASE + id - 100,
+                (0, 120..=136) => SKIN_REF_BMZ_LR2_2P_BASE + id - 120,
+                _ => LR2_NUMBER_BASE + id,
+            })
+        });
+        assert_eq!(number_refs(&load(skin_type, &body)), expected, "type {skin_type}");
+    }
+}
+
+#[test]
 fn lr2_options_with_other_meanings_use_the_lr2_namespace() {
     let image = |ops: &str| {
         format!(
@@ -249,7 +265,7 @@ fn lr2_select_style_course_and_hover_conditions_survive_decode() {
     assert!(ops[1]["op"].as_array().unwrap().contains(&json!(LR2_OPTION_BASE + 12)));
     assert!(ops[2]["op"].as_array().unwrap().contains(&json!(LR2_OPTION_BASE + 572)));
 
-    for panel in [0, 1, 3, 7] {
+    for panel in [-1, 0, 1, 3, 7] {
         let hover = load(
             5,
             &format!(
@@ -258,7 +274,7 @@ fn lr2_select_style_course_and_hover_conditions_survive_decode() {
             ),
         );
         assert_eq!(hover["destination"][0]["mouseRect"], json!({"x":1,"y":3,"w":15,"h":25}));
-        let expected = if panel == 0 {
+        let expected = if panel < 0 {
             json!([LR2_OPTION_BASE + 5])
         } else {
             json!([LR2_OPTION_BASE + 5, LR2_OPTION_BASE + 20 + panel])

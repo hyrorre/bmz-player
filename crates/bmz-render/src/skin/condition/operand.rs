@@ -123,6 +123,7 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         SKIN_REF_BMZ_BEST_SCORE_ARRANGE_1P..=SKIN_REF_BMZ_BEST_SCORE_DOUBLE_OPTION => {
             best_score_option_index(event_id, state) as i32
         }
+        1..=7 => i32::from(i32::from(state.select_option_panel) == event_id),
         12 if state.select_owned_keys => state.select_sort_index as i32,
         56 if state.select_owned_keys && state.select_session_mode_index == 3 => 1,
         56 if state.select_owned_keys => state.lr2_select_battle_index,
@@ -146,6 +147,8 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         72 => state.select_bga_index as i32,
         73 => state.select_assist_index as i32,
         75 => i32::from(state.judge_timing_auto_adjust),
+        80 => state.display.screen_mode_index(),
+        82 => state.display.vsync_index(),
         78 => {
             state.skin_attempt.gauge_auto_shift_index.unwrap_or(state.select_gauge_auto_shift_index)
                 as i32
@@ -161,6 +164,8 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         351 => state.assist_mine_mode as i32,
         352 => state.assist_scroll_mode as i32,
         353 => state.assist_long_note_mode as i32,
+        355 => i32::from(state.skin_attempt.key_mode_convert_index),
+        356 => i32::from(state.skin_attempt.double_mirror_auto_scratch),
         360 => i32::from(state.skin_attempt.seven_to_nine_pattern),
         361 => i32::from(state.skin_attempt.seven_to_nine_type),
         400 => i32::from(state.constant_enabled),
@@ -258,12 +263,24 @@ pub(in crate::skin) fn skin_state_float_number(ref_id: i32, state: &SkinDrawStat
         102 => Some(state.resource_load_progress.clamp(0.0, 1.0)),
         103 => Some(select_level_rate(state, None)),
         105..=109 => Some(select_level_rate(state, Some(ref_id - 104))),
-        110..=115 => Some(graph_value(ref_id, state)),
-        140..=145 | 147 => Some(if state.select_screen { graph_value(ref_id, state) } else { 0.0 }),
+        // RateType is shared by graphs, sliders and float_number. FloatType exposes
+        // the same ratios under separate names and numbers, not percentages.
+        110..=115 | 140..=145 | 147 => Some(graph_value(ref_id, state)),
+        85..=89 | 1102 | 1115 | 155
+            if state.total_notes == 0
+                || (state.select_screen && state.select_ex_score.is_none()) =>
+        {
+            None
+        }
+        85..=89 => Some(graph_value(ref_id + 55, state)),
+        1102 => Some(current_score_rate_value(state)),
+        1115 | 155 => Some(graph_value(110, state)),
+        183 => Some(graph_value(113, state)),
+        122 | 135 | 157 => Some(graph_value(115, state)),
         285..=289 => {
             let notes = state.select_total_notes.max(state.total_notes);
             let count = state.rival_judge_counts?[usize::try_from(ref_id - 285).ok()?];
-            (notes > 0).then_some(count as f32 / notes as f32)
+            (notes > 0).then(|| judge_rate(count, notes))
         }
         _ => None,
     }

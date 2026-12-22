@@ -431,6 +431,7 @@ impl WinitApp {
         skin_input.audio_volumes = [mix.master_volume, mix.key_volume, mix.bgm_volume]
             .map(crate::config::play::volume_unit_to_f32);
         skin_input.freq_semitones = self.freq_for_scene(self.current_scene_kind());
+        skin_input.display = skin_display_events::skin_display_options(&self.boot.app_config.video);
         apply_skin_logical_input_to_scene(&mut scene, skin_input);
         self.apply_operating_time_to_scene(&mut scene);
         self.apply_skin_runtime_info_to_scene(&mut scene);

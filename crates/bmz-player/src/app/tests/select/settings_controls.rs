@@ -32,13 +32,111 @@ fn two_controller_app(
 
 #[test]
 #[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn skin_conversion_video_and_panel_events_update_live_select_state() {
+    use crate::config::app_config::VsyncModeConfig;
+    use bmz_render::skin::LR2_BUTTON_BASE;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut app, _, _) = two_controller_app(&event_loop, &data);
+    app.ui.focused = true;
+    app.select.select_items = vec![SelectItem::Chart(select_chart_row(1))];
+    app.select.selected_index = 0;
+    app.select.double_option = DoubleOption::Off;
+    app.boot.profile_config.play.key_mode_conversion = KeyModeConversionConfig::Off;
+    app.boot.profile_config.play.assist.auto_scratch = false;
+    app.execute_select_skin_event(356, -1);
+    assert_eq!(app.select.double_option, DoubleOption::Off);
+    assert!(app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    let saved = toml::to_string(&app.boot.profile_config).unwrap();
+    let loaded: ProfileConfig = toml::from_str(&saved).unwrap();
+    assert!(loaded.play.double_mirror_auto_scratch);
+    let pattern = app.boot.profile_config.play.seven_to_nine_pattern;
+    for (arg, index, double) in [
+        (0, 1, DoubleOption::Off),
+        (1, 2, DoubleOption::BattleAutoScratch),
+        (1, 0, DoubleOption::Off),
+        (-1, 2, DoubleOption::BattleAutoScratch),
+    ] {
+        app.execute_select_skin_event(355, arg);
+        let attempt = app.select_snapshot().skin_attempt;
+        assert_eq!(attempt.key_mode_convert_index, index);
+        assert_eq!(app.select.double_option, double);
+        assert_eq!(app.boot.profile_config.play.double_option, double_config_from_option(double));
+        assert_eq!(app.boot.profile_config.play.seven_to_nine_pattern, pattern);
+        assert_eq!(
+            app.boot.profile_config.play.key_mode_conversion
+                == KeyModeConversionConfig::SevenToNine,
+            index == 1
+        );
+        assert!(!app.boot.profile_config.play.assist.auto_scratch);
+    }
+    app.execute_select_skin_event(LR2_BUTTON_BASE + 356, 1);
+    assert_eq!(app.select.double_option, DoubleOption::Battle);
+    assert!(!app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    app.execute_select_skin_event(360, 1);
+    assert_eq!(app.select.double_option, DoubleOption::Off);
+    assert_eq!(app.select_snapshot().skin_attempt.key_mode_convert_index, 1);
+    app.execute_select_skin_event(355, -1);
+    assert_eq!(app.select_snapshot().skin_attempt.key_mode_convert_index, 0);
+
+    // Ordinary AUTO SCRATCH also makes a manually selected DOUBLE MIRROR play as BATTLE AS.
+    app.boot.profile_config.play.assist.auto_scratch = true;
+    app.execute_select_skin_event(355, -1);
+    assert_eq!(app.select.double_option, DoubleOption::Battle);
+    assert!(!app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    for replay in [false, true] {
+        let options = PlayStartOptions {
+            replay_player: replay.then(Default::default),
+            ..app.play_start_options()
+        };
+        let attempt = app.skin_attempt_for_chart(1, &options);
+        let load =
+            lua_runtime_state_for_play(&options, false, KeyMode::K14, None, "Player", attempt);
+        assert_eq!(load.event_index_values[&355], 2);
+        assert_eq!(load.event_index_values[&356], i32::from(!replay));
+        assert_eq!(attempt.double_option_index, Some(if replay { 2 } else { 3 }));
+    }
+
+    app.boot.app_config.video.mode = WindowMode::BorderlessFullscreen;
+    app.boot.app_config.video.vsync_mode = VsyncModeConfig::AdaptiveVsync;
+    for id in [80, 82] {
+        app.execute_select_skin_event(LR2_BUTTON_BASE + id, 1);
+    }
+    let display = app.select_snapshot().skin_input.display;
+    assert!(display.exclusive_fullscreen && display.vsync_off);
+    app.execute_result_skin_event(80, 1);
+    app.execute_result_skin_event(LR2_BUTTON_BASE + 82, 1);
+    assert_eq!(app.boot.app_config.video.mode, WindowMode::BorderlessFullscreen);
+    assert_eq!(app.boot.app_config.video.vsync_mode, VsyncModeConfig::AdaptiveVsync);
+
+    app.execute_select_skin_event(LR2_BUTTON_BASE + 7, 1);
+    assert_eq!(app.select.select_option_panel, 7);
+    assert!(app.select.option_session.opened_by_click);
+    app.route_keyboard_input(&Stroke {
+        physical_key: PhysicalKey::Code(KeyCode::Escape),
+        state: ElementState::Pressed,
+        repeat: false,
+        timestamp: DeviceTimestamp::MonotonicNs(0),
+        text: None,
+        native: false,
+    });
+    assert_eq!(app.select.select_option_panel, 0);
+    assert!(app.select.option_panel_off_started_at[6].is_some());
+    assert!(!app.select.select_exit_requested);
+    assert!(app.select.select_exit_hold_started_at.is_none());
+}
+
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
 fn kaleid_owned_select_routes_buttons_and_sibling_jumps_through_the_app() {
     use bmz_render::skin::{SkinClickHit, SkinClickTarget, SkinContext};
     use winit::platform::windows::EventLoopBuilderExtWindows;
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-    let (mut app, _, _) = two_controller_app(&event_loop, &data);
+    let (mut app, left, _) = two_controller_app(&event_loop, &data);
     app.ui.focused = true;
     app.select.select_items = (1..=5)
         .map(|difficulty| {
@@ -105,6 +203,42 @@ fn kaleid_owned_select_routes_buttons_and_sibling_jumps_through_the_app() {
     let shift = app.select_snapshot().gauge_auto_shift;
     app.apply_detail_option_control(&key(&app, 2));
     assert_ne!(app.select_snapshot().gauge_auto_shift, shift);
+    // A pinned panel must keep its options live and must not let the same
+    // stroke select a song. Panel 7 accepts mouse interactions only.
+    let tap_key = |app: &mut WinitApp| {
+        for state in [ElementState::Pressed, ElementState::Released] {
+            app.route_keyboard_input(&Stroke {
+                physical_key: PhysicalKey::Code(KeyCode::KeyZ),
+                state,
+                repeat: false,
+                timestamp: DeviceTimestamp::MonotonicNs(0),
+                text: None,
+                native: false,
+            });
+        }
+    };
+    click(&mut app, 1, 0.8);
+    let initial = app.select.arrange_option;
+    tap_key(&mut app);
+    assert_ne!(app.select.arrange_option, initial);
+    let after_keyboard = app.select.arrange_option;
+    for pressed in [true, false] {
+        app.route_gamepad_button_event(&crate::input::gamepad::GamepadButtonEvent {
+            name: "Button1".into(),
+            device_id: left,
+            pressed,
+            timestamp: DeviceTimestamp::MonotonicNs(0),
+            synthesized_analog_axis: false,
+        });
+    }
+    assert_ne!(app.select.arrange_option, after_keyboard);
+    assert_eq!(app.select.select_option_panel, 1);
+    click(&mut app, 7, 0.8);
+    let unchanged = app.select.arrange_option;
+    tap_key(&mut app);
+    assert_eq!(app.select.arrange_option, unchanged);
+    assert_eq!(app.select.select_option_panel, 7);
+    assert_eq!(app.select.selected_index, 0);
     for panel in [1, 2, 3] {
         click(&mut app, panel, 0.8);
         app.update_select_option_panel();
@@ -142,7 +276,16 @@ fn kaleid_owned_select_routes_buttons_and_sibling_jumps_through_the_app() {
     for slot in [ResultSkinSlot::Normal, ResultSkinSlot::Course] {
         assert!(!app.result_lua_runtime_state(slot, false, None).option_values[&2340]);
     }
-    for event in [1, 56, 71, 96] {
+    // EventFactory's panel buttons are available without an owned key filter.
+    // The filter remains mandatory for the other Kaleid actions.
+    for panel in 1..=7 {
+        click(&mut app, panel, 0.8);
+        app.update_select_option_panel();
+        assert_eq!(i32::from(app.select.select_option_panel), panel);
+        click(&mut app, panel, 0.8);
+        assert_eq!(app.select.select_option_panel, 0);
+    }
+    for event in [56, 71, 96] {
         click(&mut app, event, 0.8);
     }
     assert_eq!(app.select.select_option_panel, 0);

@@ -101,6 +101,12 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
                     ir_name: None,
                     select_rival_name: Some("Alice"),
                     player_stats: &PlayerStatsSnapshot::default(),
+                    display: Default::default(),
+                    conversion_buttons: SelectConversionButtons {
+                        index: 1,
+                        pattern: 5,
+                        ..Default::default()
+                    },
                 },
                 &skin,
                 bmz_skin::LuaSkinRuntimeMode::Auto,
@@ -119,14 +125,33 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
     // Without a selected chart the load reads undefined difficulty (150), so the
     // color lookup that beatoraja never runs without a song does not index nil.
     let (state, result) = decide(&mut pipeline, None, None);
+    assert_eq!(state.event_index_values[&355], 1);
+    assert_eq!(state.event_index_values[&360], 5);
     assert_eq!(state.text_values[&1], "");
     assert_eq!(state.option_values.get(&150), Some(&true));
     assert!((151..=155).all(|option| state.option_values.get(&option) == Some(&false)));
     assert_eq!(result.unwrap().document.name, "195,195,195|UNKNOWN0 ");
 
-    let hyper =
-        RenderSnapshot { note_display_duration_ms: 472, ..decide_snapshot("HYPER", "12", "★12") };
+    let hyper = RenderSnapshot {
+        note_display_duration_ms: 472,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState {
+            source_key_mode: Some(KeyMode::K7),
+            key_mode_convert_index: 2,
+            double_mirror_auto_scratch: true,
+            seven_to_nine_type: 2,
+            ..Default::default()
+        },
+        ..decide_snapshot("HYPER", "12", "★12")
+    };
     let (state, result) = decide(&mut pipeline, Some(&hyper), None);
+    // Play-only GHOST options must not leak into Decide.
+    assert_ne!(state.option_values.get(&34), Some(&true));
+    for (button, expected) in [(355, 2), (356, 1), (360, 0), (361, 2)] {
+        assert_eq!(state.event_index_values[&button], expected, "button {button}");
+        if matches!(button, 360 | 361) {
+            assert_eq!(state.number_values[&button], expected, "number {button}");
+        }
+    }
     assert_eq!(state.option_values.get(&153), Some(&true));
     assert_eq!(result.unwrap().document.name, "255,192,0|HYPER12 ★12 | 472 ms | 283");
 
@@ -137,7 +162,9 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
 
     // The difficulty is a document dependency, so a different chart reloads.
     let unknown = decide_snapshot("", "", "");
-    let (_, result) = decide(&mut pipeline, Some(&unknown), None);
+    let (state, result) = decide(&mut pipeline, Some(&unknown), None);
+    assert_eq!(state.event_index_values[&355], 1);
+    assert_eq!(state.event_index_values[&360], 5);
     assert_eq!(result.unwrap().document.name, "195,195,195|UNKNOWN0 ");
 }
 
