@@ -124,6 +124,31 @@ fn bga_and_invisible_events_create_a_timeline_but_do_not_block_a_new_ln_end() {
 }
 
 #[test]
+fn speed_only_rows_can_end_a_cn_or_hold_mines_at_the_exact_beat() {
+    for row in ["0001", "00010000000000"] {
+        let bms = format!("#SPEED01 1.5\n#00111:01\n#001SP:{row}\n#00219:01\n");
+        let chart = modified(
+            &bms,
+            RecordedChartModifiers { longnote_mode: 3, longnote_rate: 1.0, ..Default::default() },
+        );
+        let event = &chart.speed_events[0];
+        if row == "0001" {
+            assert_eq!(event.time.0, 3_000_000);
+        } else {
+            assert_ne!(event.sub_tick, 0);
+        }
+        let position = (event.time, event.tick, event.sub_tick);
+        let pair = &chart.long_notes[0];
+        assert_eq!((pair.end_time, pair.end_tick, pair.end_sub_tick), position);
+
+        let chart = modified(&bms, RecordedChartModifiers { mine_mode: 4, ..Default::default() });
+        assert!(chart.lane_notes[Lane::Key1.index()].iter().any(|note| {
+            note.kind == NoteKind::Mine && (note.time, note.tick, note.sub_tick) == position
+        }));
+    }
+}
+
+#[test]
 fn random_scroll_replaces_the_initial_factor_and_skips_the_synthetic_margin_bar() {
     let settings = RecordedChartModifiers {
         scroll_mode: 2,

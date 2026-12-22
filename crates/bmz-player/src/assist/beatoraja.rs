@@ -360,6 +360,9 @@ type Position = (TimeUs, (ChartTick, u32));
 
 fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
     let mut rows = chart_timeline_rows(chart);
+    for event in &chart.speed_events {
+        rows.entry(event.time).or_insert((event.tick, event.sub_tick));
+    }
     for event in &chart.scroll_events {
         rows.entry(event.time).or_insert((event.tick, 0));
     }
