@@ -21,6 +21,8 @@ pub(super) const MAX_BMSON_MEASURES: u64 = 10_000;
 pub struct MeasureBoundaries {
     pub starts: Vec<u64>,
     pub default_step: u64,
+    /// Sorted, distinct lines before filling in the origin and the tail.
+    pub section_measures: std::ops::Range<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,9 +139,11 @@ pub fn build_measure_boundaries(
     let mut starts: Vec<_> = lines.iter().map(|line| line.y.0).collect();
     starts.sort_unstable();
     starts.dedup();
-    if starts.first().copied() != Some(0) {
+    let add_origin = starts.first().copied() != Some(0);
+    if add_origin {
         starts.insert(0, 0);
     }
+    let section_measures = u32::from(add_origin)..starts.len() as u32;
     let mut last = starts.last().copied().unwrap_or(0);
     // Count both explicit measures and the generated tail before extending the vector.
     let tail = if last <= max_pulse {
@@ -161,7 +165,7 @@ pub fn build_measure_boundaries(
         starts.push(next);
         last = next;
     }
-    Ok(MeasureBoundaries { starts, default_step })
+    Ok(MeasureBoundaries { starts, default_step, section_measures })
 }
 
 pub fn pulse_to_obj_time(pulse: u64, boundaries: &MeasureBoundaries) -> ObjTime {
@@ -397,8 +401,11 @@ mod tests {
 
     #[test]
     fn pulse_to_obj_time_uses_irregular_measure_lengths() {
-        let boundaries =
-            MeasureBoundaries { starts: vec![0, 960, 1_680, 2_640], default_step: 960 };
+        let boundaries = MeasureBoundaries {
+            starts: vec![0, 960, 1_680, 2_640],
+            default_step: 960,
+            section_measures: 0..4,
+        };
         let time = pulse_to_obj_time(1_680, &boundaries);
         assert_eq!(time.track().0, 2);
         assert_eq!(time.numerator(), 0);
@@ -415,6 +422,7 @@ mod tests {
             1_000,
         )
         .unwrap();
+        assert_eq!(boundaries.section_measures, 1..3);
         let time = pulse_to_obj_time(720, &boundaries);
         assert_eq!(time.track().0, 1);
         assert_eq!(time.numerator(), 0);
@@ -424,6 +432,17 @@ mod tests {
     fn build_measure_boundaries_defaults_to_common_time() {
         let boundaries = build_measure_boundaries(None, 240, 2_000).unwrap();
         assert_eq!(boundaries.starts, vec![0, 960, 1_920, 2_880]);
+        assert!(boundaries.section_measures.is_empty());
+    }
+
+    #[test]
+    fn explicit_section_range_excludes_duplicates_and_generated_tail() {
+        use bms_rs::bmson::pulse::PulseNumber;
+
+        let lines = [720, 0, 720].map(|y| BarLine { y: PulseNumber(y) });
+        let boundaries = build_measure_boundaries(Some(&lines), 240, 2_000).unwrap();
+        assert_eq!(boundaries.starts, [0, 720, 1_680, 2_640]);
+        assert_eq!(boundaries.section_measures, 0..2);
     }
 
     #[test]

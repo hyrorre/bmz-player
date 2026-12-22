@@ -699,6 +699,7 @@ impl EguiLayer {
                                     obs_scene_picker: &mut self.obs_scene_picker,
                                     key_config: &mut self.key_config,
                                     data_dir: &app_paths.data_dir,
+                                    profile_root,
                                 },
                                 &mut settings,
                                 &mut library,

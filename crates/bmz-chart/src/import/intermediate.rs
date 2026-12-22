@@ -63,6 +63,8 @@ pub struct IntermediateMetadata {
     pub total: Option<f64>,
     /// BMSON `info.total` is a percentage of beatoraja's default BMS TOTAL.
     pub total_is_bmson_percent: bool,
+    pub bmson_popn_5k: bool,
+    pub bmson_section_measures: std::ops::Range<u32>,
     pub stage_file: String,
     pub banner_file: String,
     pub backbmp_file: String,
@@ -102,6 +104,7 @@ pub struct IntermediateResources {
 #[derive(Debug, Clone, Copy)]
 pub struct MetricSoundSlice {
     pub wav_key: u16,
+    pub channel: u32,
     pub resolution: u64,
     pub pulse: u64,
     pub origin: u64,

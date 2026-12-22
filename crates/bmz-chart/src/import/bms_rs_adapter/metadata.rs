@@ -29,6 +29,8 @@ pub(super) fn build_metadata(bms: &Bms) -> IntermediateMetadata {
         initial_bpm,
         total,
         total_is_bmson_percent: false,
+        bmson_popn_5k: false,
+        bmson_section_measures: 0..0,
         stage_file: bms
             .sprite
             .stage_file

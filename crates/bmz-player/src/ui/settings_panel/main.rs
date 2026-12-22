@@ -28,6 +28,7 @@ pub(in crate::ui) fn build_settings_panel(
             text,
             state.library,
             state.data_dir,
+            state.profile_root,
             library,
         );
         build_audio_video_settings_sections(

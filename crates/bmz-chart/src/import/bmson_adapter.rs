@@ -161,6 +161,8 @@ fn parse_bmson_intermediate(
         bmson_subtitle(bmson.info.subtitle.as_ref(), bmson.info.chart_name.as_ref());
     intermediate.metadata.difficulty_name.clear();
     intermediate.metadata.total_is_bmson_percent = true;
+    intermediate.metadata.bmson_popn_5k = layout == BmsonLaneLayout::Pms5;
+    intermediate.metadata.bmson_section_measures = boundaries.section_measures.clone();
     intermediate.metadata.play_level = bmson.info.level.to_string();
     intermediate.resources.wavs = sounds.wavs;
     intermediate.resources.metric_sound_slices = sounds.metric;

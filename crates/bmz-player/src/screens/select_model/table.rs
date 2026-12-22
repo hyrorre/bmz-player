@@ -413,15 +413,6 @@ pub(super) fn course_chart_total_notes(
     chart.scored_total_notes(policy)
 }
 
-fn course_ln_fallback(constraint: CourseLnConstraint) -> Option<bmz_chart::model::LongNoteMode> {
-    match constraint {
-        CourseLnConstraint::Default => None,
-        CourseLnConstraint::Ln => Some(bmz_chart::model::LongNoteMode::Ln),
-        CourseLnConstraint::Cn => Some(bmz_chart::model::LongNoteMode::Cn),
-        CourseLnConstraint::Hcn => Some(bmz_chart::model::LongNoteMode::Hcn),
-    }
-}
-
 /// Returns one folder item per level of the difficulty table, ordered by the
 /// table's `level_order`, followed by any courses imported from that table.
 pub fn table_level_folder_items(

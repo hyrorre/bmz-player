@@ -65,6 +65,11 @@ pub fn gauge_total_for_play(
     total_notes: u32,
     rule_mode: RuleMode,
 ) -> f64 {
+    if rule_mode == RuleMode::Beatoraja
+        && let Some(total) = metadata.beatoraja_modifier_total
+    {
+        return total;
+    }
     if let Some(percent) = metadata.bmson_total_percent {
         let base = if rule_mode == RuleMode::Beatoraja {
             bmz_chart::model::beatoraja_default_total(metadata.key_mode, total_notes)

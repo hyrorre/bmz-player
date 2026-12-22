@@ -322,12 +322,10 @@ impl AppliedArrange {
     }
 
     pub const fn score_persistence_disabled(&self) -> bool {
-        // Same-layout retries must not publish a pre-RANDOM auto scratch
-        // layout as a native BMZ BATTLE AS score or replay.
-        BeatorajaReplayLayout::auto_scratch_before_random(
-            self.beatoraja_replay_layout,
-            self.double_option,
-        ) || self.key_mode_conversion.score_persistence_disabled(self.seven_to_nine_rule_mode)
+        // Imported chart changes and pre-RANDOM scratch removal cannot
+        // be published as native arrangements on retry.
+        BeatorajaReplayLayout::disables_saving(self.beatoraja_replay_layout, self.double_option)
+            || self.key_mode_conversion.score_persistence_disabled(self.seven_to_nine_rule_mode)
     }
 
     pub const fn seven_to_six(&self) -> bool {

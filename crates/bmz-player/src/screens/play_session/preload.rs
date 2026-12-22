@@ -1211,6 +1211,11 @@ fn transform_chart_import_with_source(
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
     let mut import = import;
+    if let Some(settings) =
+        options.beatoraja_replay_layout.and_then(BeatorajaReplayLayout::modifiers)
+    {
+        settings.validate_chart(&import.chart)?;
+    }
     if options.replay_player.is_some()
         && let Some(layout) = options.beatoraja_replay_layout
     {
@@ -1227,7 +1232,7 @@ fn transform_chart_import_with_source(
             {
                 bail!("beatoraja 7-to-9 replay requires a 7K source chart and PMS input layout");
             }
-            BeatorajaReplayLayout::DoubleMirror
+            BeatorajaReplayLayout::DoubleMirror { .. }
                 if source.battle_mode().is_none() || !options.double_option.is_battle() =>
             {
                 bail!("beatoraja DOUBLE MIRROR replay requires a 5K, 7K or 24K source chart");
@@ -1536,11 +1541,18 @@ fn transform_chart_for_play(
     if applied_double_option == DoubleOption::BattleAutoScratch {
         chart.metadata.source_note_counts = Some(crate::ir::payload::chart_note_counts(&chart));
     }
-    let mut assist_runtime = crate::assist::apply_chart_assists(
-        &mut chart,
-        options.assist,
-        options.arrange_seed.unwrap_or(0),
-    );
+    // The upstream replay modifiers (including EXTRA NOTE) run on the
+    // original layout, before DOUBLE MIRROR, FLIP, RANDOM and 7 -> 9.
+    let modifiers = options.beatoraja_replay_layout.and_then(BeatorajaReplayLayout::modifiers);
+    let mut assist_runtime = if let Some(settings) = modifiers {
+        settings.apply(&mut chart, options.assist)
+    } else {
+        crate::assist::apply_chart_assists(
+            &mut chart,
+            options.assist,
+            options.arrange_seed.unwrap_or(0),
+        )
+    };
     let arrange = if seven_to_six || seven_to_eight {
         normalize_arrange_for_scratchless_conversion(options.arrange)
     } else {
@@ -1574,7 +1586,7 @@ fn transform_chart_for_play(
     // DP BATTLE is one SP chart played twice. Select BGM additions once before
     // cloning, then let the existing independent side arrangements act on both.
     let extra_before_battle = applied_double_option.is_battle();
-    let mut extra_note_start_id = if extra_before_battle {
+    let mut extra_note_start_id = if extra_before_battle && modifiers.is_none() {
         crate::assist::apply_extra_note_assist(
             &mut chart,
             options.assist,
@@ -1663,7 +1675,7 @@ fn transform_chart_for_play(
     );
     if seven_to_nine {
         let timing = match options.beatoraja_replay_layout {
-            Some(BeatorajaReplayLayout::SevenToNine { threshold_ms }) => {
+            Some(BeatorajaReplayLayout::SevenToNine { threshold_ms, .. }) => {
                 seven_to_nine::ScratchTiming::Beatoraja(threshold_ms)
             }
             _ => seven_to_nine::ScratchTiming::Native(
@@ -1677,7 +1689,7 @@ fn transform_chart_for_play(
             timing,
         );
     }
-    if !extra_before_battle {
+    if !extra_before_battle && modifiers.is_none() {
         extra_note_start_id = crate::assist::apply_extra_note_assist(
             &mut chart,
             options.assist,
@@ -1707,7 +1719,7 @@ fn transform_chart_for_play(
     applied_arrange.seven_to_nine_pattern = options.seven_to_nine_pattern;
     applied_arrange.seven_to_nine_type = options.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = options.seven_to_nine_rule_mode;
-    if seven_to_nine || applied_double_option.is_battle() {
+    if seven_to_nine || applied_double_option.is_battle() || modifiers.is_some() {
         applied_arrange.beatoraja_replay_layout = options.beatoraja_replay_layout;
     }
     applied_arrange.freq_semitones = options.freq_semitones;
@@ -1759,7 +1771,7 @@ pub(super) fn auto_scratch_chart_lanes(
     battle_presentation: bool,
     mode: KeyMode,
 ) -> &'static [Lane] {
-    if options.beatoraja_replay_layout == Some(BeatorajaReplayLayout::DoubleMirror) {
+    if matches!(options.beatoraja_replay_layout, Some(BeatorajaReplayLayout::DoubleMirror { .. })) {
         &[]
     } else if applied_double_option == DoubleOption::BattleAutoScratch {
         mode.auto_scratch_lanes(false)

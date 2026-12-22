@@ -597,10 +597,16 @@ fn course_metadata_metrics_use_stored_ln_counts_and_double_multiplier() {
     };
     assert!(!disabled(&retry), "native BATTLE AS keeps its own score bucket");
     retry[1].beatoraja_replay_layout =
-        Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror);
+        Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror { modifiers: None });
     assert!(disabled(&retry), "the second stage alone must block a course score");
     retry[1].double_option = DoubleOption::Battle;
     assert!(!disabled(&retry), "manual scratch uses the ordinary arrangement order");
+    retry[1].double_option = DoubleOption::Off;
+    retry[1].beatoraja_replay_layout =
+        Some(crate::storage::replay::BeatorajaReplayLayout::Modified {
+            modifiers: serde_json::from_value(serde_json::json!({"mineMode": 1})).unwrap(),
+        });
+    assert!(disabled(&retry), "a single modified stage must block the whole course score");
 
     let mut options = options;
     options[0].seven_to_nine_rule_mode = crate::config::profile_config::SevenToNineRuleMode::Keys9;

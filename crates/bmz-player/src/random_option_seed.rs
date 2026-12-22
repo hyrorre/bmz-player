@@ -169,6 +169,13 @@ impl JavaRandom {
     pub fn next_bool(&mut self) -> bool {
         self.next(1) != 0
     }
+
+    /// java.util.Random.nextDouble() consumes two successive generator states.
+    pub(crate) fn next_double(&mut self) -> f64 {
+        let high = i64::from(self.next(26));
+        let low = i64::from(self.next(27));
+        ((high << 27) + low) as f64 / (1_u64 << 53) as f64
+    }
 }
 
 #[cfg(test)]

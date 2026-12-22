@@ -22,6 +22,7 @@ use crate::random_option_seed::JavaRandom;
 use crate::select_options::ArrangeOption;
 
 mod auto_scratch;
+pub(crate) mod beatoraja;
 mod extra_notes;
 
 pub use auto_scratch::{has_auto_scratch_notes, move_auto_scratch_notes_to_background};
@@ -330,15 +331,10 @@ fn initial_scroll_factor(chart: &PlayableChart) -> f64 {
 /// 再計算する。公開 chart model では同じ効果になるよう、時刻を持つ全要素の tick を
 /// 固定 BPM の TimingMap で張り直す。
 fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
+    chart.metadata.retimed_to_constant_bpm = true;
     let timing = TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &[]);
     let tick_at = |time| timing.time_to_tick(time);
-    let position_at = |time| {
-        let tick = timing.time_to_tick_f64(time);
-        (
-            ChartTick(tick as u64),
-            (tick.fract() * bmz_chart::timing::IMPORT_TICK_SCALE as f64) as u32,
-        )
-    };
+    let position_at = |time| constant_position(&timing, time);
     for note in chart.lane_notes.iter_mut().flatten() {
         (note.tick, note.sub_tick) = position_at(note.time);
     }
@@ -383,6 +379,11 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
     for line in &mut chart.bar_lines {
         (line.tick, line.sub_tick) = position_at(line.time);
     }
+}
+
+fn constant_position(timing: &TimingMap, time: TimeUs) -> (ChartTick, u32) {
+    let tick = timing.time_to_tick_f64(time);
+    (ChartTick(tick as u64), (tick.fract() * bmz_chart::timing::IMPORT_TICK_SCALE as f64) as u32)
 }
 
 fn remove_long_notes(chart: &mut PlayableChart, rate: f64, rng: &mut JavaRandom) -> bool {
@@ -475,32 +476,10 @@ fn add_long_notes(
             assist_added |= pair_mode != LongNoteMode::Ln;
             let end_id = next_id;
             next_id.0 = next_id.0.saturating_add(1);
-            note.kind = NoteKind::LongStart;
-            additions.push(NoteEvent {
-                id: end_id,
-                lane,
-                kind: NoteKind::LongEnd,
-                tick: end_tick,
-                sub_tick: end_sub_tick,
-                time: end_time,
-                sound: None,
-                layered_sounds: Vec::new(),
-                damage: None,
-            });
-            pairs.push(LongNotePair {
-                lane,
-                style: LongNoteStyle::ChannelPair,
-                mode: Some(pair_mode),
-                start_note_id: note.id,
-                end_note_id: end_id,
-                start_tick: note.tick,
-                start_sub_tick: note.sub_tick,
-                end_tick,
-                end_sub_tick,
-                start_time: note.time,
-                end_time,
-                sound: note.sound,
-            });
+            let (end, pair) =
+                make_long_note(note, pair_mode, end_id, end_time, end_tick, end_sub_tick);
+            additions.push(end);
+            pairs.push(pair);
         }
         chart.lane_notes[lane_index].append(&mut additions);
         chart.lane_notes[lane_index].sort_by_key(|note| (note.time, note.id));
@@ -511,6 +490,43 @@ fn add_long_notes(
         chart.metadata.long_note_mode_defined = true;
     }
     (added, added && assist_added)
+}
+
+fn make_long_note(
+    note: &mut NoteEvent,
+    mode: LongNoteMode,
+    end_id: NoteId,
+    end_time: TimeUs,
+    end_tick: ChartTick,
+    end_sub_tick: u32,
+) -> (NoteEvent, LongNotePair) {
+    note.kind = NoteKind::LongStart;
+    let end = NoteEvent {
+        id: end_id,
+        lane: note.lane,
+        kind: NoteKind::LongEnd,
+        tick: end_tick,
+        sub_tick: end_sub_tick,
+        time: end_time,
+        sound: None,
+        layered_sounds: Vec::new(),
+        damage: None,
+    };
+    let pair = LongNotePair {
+        lane: note.lane,
+        style: LongNoteStyle::ChannelPair,
+        mode: Some(mode),
+        start_note_id: note.id,
+        end_note_id: end_id,
+        start_tick: note.tick,
+        start_sub_tick: note.sub_tick,
+        end_tick,
+        end_sub_tick,
+        start_time: note.time,
+        end_time,
+        sound: note.sound,
+    };
+    (end, pair)
 }
 
 fn remove_mines(chart: &mut PlayableChart) -> bool {
@@ -577,6 +593,14 @@ fn remove_kaleid_visual_notes(chart: &mut PlayableChart) {
 }
 
 fn chart_timeline(chart: &PlayableChart) -> Vec<(TimeUs, (ChartTick, u32))> {
+    let mut rows = chart_object_rows(chart);
+    for line in &chart.bar_lines {
+        rows.entry(line.time).or_insert((line.tick, line.sub_tick));
+    }
+    rows.into_iter().collect()
+}
+
+fn chart_object_rows(chart: &PlayableChart) -> BTreeMap<TimeUs, (ChartTick, u32)> {
     let mut timeline = BTreeMap::new();
     for note in chart.lane_notes.iter().flatten() {
         timeline.entry(note.time).or_insert((note.tick, note.sub_tick));
@@ -587,10 +611,7 @@ fn chart_timeline(chart: &PlayableChart) -> Vec<(TimeUs, (ChartTick, u32))> {
     for event in &chart.timing_events {
         timeline.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
-    for line in &chart.bar_lines {
-        timeline.entry(line.time).or_insert((line.tick, line.sub_tick));
-    }
-    timeline.into_iter().collect()
+    timeline
 }
 
 fn lane_is_blank_at(chart: &PlayableChart, lane: Lane, time: TimeUs) -> bool {

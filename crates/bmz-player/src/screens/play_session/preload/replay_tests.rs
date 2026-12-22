@@ -63,6 +63,11 @@ fn play(options: PlaySessionOptions) -> GameSession {
     apply_arrange_override(&mut retry, &transformed.applied_arrange);
     assert_eq!(retry.beatoraja_replay_layout, options.beatoraja_replay_layout);
     assert!(retry.score_save_disabled);
+    if retry.beatoraja_replay_layout.and_then(BeatorajaReplayLayout::modifiers).is_some() {
+        // A fresh user profile can have incompatible assists on a manual retry.
+        retry.assist.mine_mode = crate::config::profile_config::AssistMineMode::AddBlank;
+        retry.assist.long_note_mode = crate::config::profile_config::AssistLongNoteMode::Remove;
+    }
     let retry = play_session_options_from_start(&AppConfig::default(), retry);
     let retried =
         transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &retry).unwrap();
@@ -75,6 +80,7 @@ fn play(options: PlaySessionOptions) -> GameSession {
             .collect::<Vec<_>>()
     };
     assert_eq!(layout(&retried.chart), layout(&transformed.chart));
+    assert!(retried.score_save_disabled);
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(transformed.chart), &profile, options);
     session.audio_clock.running = true;
@@ -84,6 +90,48 @@ fn play(options: PlaySessionOptions) -> GameSession {
         &mut bmz_audio::queue::ScheduledSoundQueue::new(),
     );
     session
+}
+
+#[test]
+fn recorded_modifiers_survive_course_loading_and_retry_before_mirror_and_key_conversion() {
+    for (conversion, expected_mode, lane) in
+        [(0, KeyMode::K7, Lane::Key1), (1, KeyMode::K9, Lane::Key2), (2, KeyMode::K14, Lane::Key1)]
+    {
+        let mut replay = imported(json!({
+            "keyModeConvert": conversion, "sevenToNinePattern": 6, "randomoption": 1,
+            "chartModifiers": { "longnoteMode": 3, "longnoteRate": 1.0, "seed": 42 },
+            "keylog": [
+                {"keycode": i32::from(conversion == 1), "time": 2000, "pressed": true},
+                {"keycode": i32::from(conversion == 1), "time": 4000, "pressed": false}
+            ]
+        }));
+        let before = replay.events.clone();
+        assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+        assert_eq!(before, replay.events);
+        let options = options_for(replay);
+        assert!(options.score_save_disabled);
+        let session = play(options);
+        assert_eq!(session.primary_key_mode, expected_mode);
+        let mut lanes = session
+            .chart
+            .long_notes
+            .iter()
+            .map(|pair| {
+                assert_eq!(pair.mode, Some(LongNoteMode::Cn));
+                assert_eq!((pair.start_time.0, pair.end_time.0), (2_000_000, 4_000_000));
+                pair.lane
+            })
+            .collect::<Vec<_>>();
+        lanes.sort_by_key(|lane| lane.index());
+        if conversion == 2 {
+            assert_eq!(lanes, [lane, Lane::Key14]);
+            assert_eq!(session.scored_total_notes, 6);
+        } else {
+            assert_eq!(lanes, [lane]);
+            assert_eq!(session.scored_total_notes, 3);
+        }
+        assert_eq!(session.score.ex_score(), 4);
+    }
 }
 
 #[test]
@@ -227,7 +275,7 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
     assert_eq!(options.h_random_threshold_ms, Some(125));
     assert_eq!(
         options.beatoraja_replay_layout,
-        Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 84 })
+        Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 84, modifiers: None })
     );
     let mut wrong_chart = chart();
     wrong_chart.chart.metadata.key_mode = KeyMode::K9;

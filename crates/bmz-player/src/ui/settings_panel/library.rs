@@ -7,6 +7,7 @@ pub(super) fn build_library_settings_sections(
     text: Localizer,
     state: &mut LibrarySettingsState,
     data_dir: &Path,
+    profile_root: &Path,
     actions: &mut EguiLibraryActions,
 ) -> bool {
     let mut save_clicked = false;
@@ -425,6 +426,7 @@ pub(super) fn build_library_settings_sections(
         &mut state.replay,
         &mut imports.replay,
         &mut imports.cancel_replay,
+        profile_root,
         text,
     );
     actions.imports = imports;

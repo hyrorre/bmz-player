@@ -93,6 +93,7 @@ pub(super) fn build_replay_import_section(
     form: &mut ReplayImportForm,
     request: &mut Option<ImportBeatorajaReplaysRequest>,
     cancel: &mut bool,
+    profile_root: &Path,
     text: Localizer,
 ) {
     let ReplayImportForm { path, device_type, overwrite, progress, feedback } = form;
@@ -101,22 +102,22 @@ pub(super) fn build_replay_import_section(
         .subpage(1)
         .id_salt("settings_replay_import")
         .show(ui, |ui| {
-            ui.label("playerフォルダ、replayフォルダ、または単一の.brdファイルを指定します。");
+            ui.label(tr!(text, "settings-replay-import-source"));
             ui.horizontal(|ui| {
                 ui.label("PATH");
                 ui.add(
                     egui::TextEdit::singleline(path)
                         .desired_width(260.0)
-                        .hint_text("/path/to/player or replay"),
+                        .hint_text("player / replay / replaylog / .brd"),
                 );
             });
             ui.horizontal(|ui| {
-                if ui.button("フォルダを選択").clicked()
+                if ui.button(tr!(text, "common-choose-folder")).clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                 {
                     *path = folder.to_string_lossy().into_owned();
                 }
-                if ui.button(".brdを選択").clicked()
+                if ui.button(tr!(text, "common-choose-file")).clicked()
                     && let Some(file) =
                         rfd::FileDialog::new().add_filter("beatoraja Replay", &["brd"]).pick_file()
                 {
@@ -124,13 +125,18 @@ pub(super) fn build_replay_import_section(
                 }
             });
             ui.horizontal(|ui| {
-                ui.label("入力デバイス");
+                ui.label(tr!(text, "settings-score-import-device"));
                 ui.selectable_value(device_type, InputDeviceKind::Keyboard, "Keyboard");
                 ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
                 ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
-            ui.checkbox(overwrite, "既存のローカルReplayスロットも上書きする");
-            if ui.add_enabled(progress.is_none(), egui::Button::new("Replayをインポート")).clicked()
+            ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
+            if ui
+                .add_enabled(
+                    progress.is_none(),
+                    egui::Button::new(tr!(text, "settings-score-import-button")),
+                )
+                .clicked()
             {
                 let trimmed = path.trim();
                 if trimmed.is_empty() {
@@ -153,8 +159,17 @@ pub(super) fn build_replay_import_section(
                         .show_percentage()
                         .text(format!("{} / {}", progress.done, progress.total)),
                 );
-                if ui.button("インポートをキャンセル").clicked() {
+                if ui.button(tr!(text, "common-cancel")).clicked() {
                     *cancel = true;
+                }
+            }
+            ui.small(tr!(text, "settings-replay-import-history"));
+            if ui.button(tr!(text, "settings-replay-import-open")).clicked() {
+                let path =
+                    crate::storage::replay_import::history_directory(&profile_root.join("replay"));
+                let path = std::path::absolute(&path).unwrap_or(path);
+                if let Err(message) = open_directory(&path, text) {
+                    *feedback = ImportFeedback { message, error: true };
                 }
             }
             feedback.show(ui);
