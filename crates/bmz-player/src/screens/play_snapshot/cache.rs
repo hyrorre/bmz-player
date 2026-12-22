@@ -33,6 +33,8 @@ pub struct PlayRenderSnapshotCache {
     pub(super) bpm_graph_segments: Arc<[bmz_render::chart_graph::BpmGraphSegment]>,
     /// All notes unjudged; the gameplay thread publishes later judge states.
     pub(crate) play_note_graphs: PlayNoteGraphs,
+    /// 0秒のBPM変更を含む表示用の値。HS-FIX STARTは譜面ヘッダの初期BPMを使う。
+    pub(super) start_bpm: f64,
     pub(super) min_bpm: f64,
     pub(super) max_bpm: f64,
     pub(super) has_bpm_stop: bool,
@@ -40,8 +42,6 @@ pub struct PlayRenderSnapshotCache {
     pub(super) end_of_note_time: TimeUs,
     pub(super) scroll_integral: ScrollIntegralCache,
     pub(super) missed_notes: super::missed_notes::MissedNoteFallCache,
-    /// SPEED イベントの `(time_us, factor)`。beatoraja と同じく時間で補間する。
-    pub(super) speed_segments: Arc<[(f64, f64)]>,
     /// 始点 tick 順。判定の保持状態を参照するために元のペア番号を記録する。
     pub(super) long_note_index: Arc<[LongNoteIndexEntry]>,
     /// 元のペア番号順。逆スクロールでは始点順の索引を使わない。
@@ -112,14 +112,6 @@ impl PlayRenderSnapshotCache {
         let scroll_integral = ScrollIntegralCache::from_segments(
             chart.scroll_events.iter().map(|event| (event.tick.0 as f64, event.factor)),
         );
-        let speed_segments = Arc::from(
-            chart
-                .speed_events
-                .iter()
-                .map(|event| (event.time.0 as f64, event.factor))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
         let mut long_note_index: Vec<_> = chart
             .long_notes
             .iter()
@@ -164,6 +156,7 @@ impl PlayRenderSnapshotCache {
             judge_graph_density,
             bpm_graph_segments,
             play_note_graphs,
+            start_bpm: timing.bpm_at_time(TimeUs(0)),
             min_bpm,
             max_bpm,
             has_bpm_stop,
@@ -171,7 +164,6 @@ impl PlayRenderSnapshotCache {
             end_of_note_time,
             scroll_integral,
             missed_notes,
-            speed_segments,
             long_note_index: long_note_index.into(),
             dummy_longs: chart.dummy_long_flags().into(),
             bga_events,

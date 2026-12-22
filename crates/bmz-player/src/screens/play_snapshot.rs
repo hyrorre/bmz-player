@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bmz_chart::model::LongNoteMode;
 use bmz_chart::model::{
     BarLine, BgaArgbEvent, BgaAssetId, BgaEvent, BgaEventKind, BgaOpacityEvent, NoteEvent,
-    NoteKind, PlayableChart, TimingEventKind,
+    NoteKind, PlayableChart, SpeedEvent, TimingEventKind,
 };
 use bmz_chart::timing::{TICKS_PER_MEASURE, TimingMap};
 use bmz_core::judge::{Judge, TimingSide};
@@ -52,11 +52,13 @@ pub(crate) use projection::{PlayfieldProjection, ProjectionClock};
 
 pub use bga::{bga_texture_id, display_bga_frame, display_video_bga_frame};
 pub(crate) use bga::{display_duration_ms_for_bpm_hispeed, hispeed_for_green_number_values};
-pub(crate) use build::build_render_state_with_target_and_bga_frames_cached;
 pub use build::{
     apply_prepared_chart_to_render_snapshot, build_render_snapshot,
     build_render_snapshot_with_bga_frames, build_render_snapshot_with_target_and_bga_frames,
     build_render_snapshot_with_target_and_bga_frames_cached, update_render_snapshot_play_options,
+};
+pub(crate) use build::{
+    build_render_state_with_target_and_bga_frames_cached, update_adjusted_cover,
 };
 pub use cache::{PlayRenderSnapshotCache, PlaySkinChartFacts};
 pub use display::apply_fast_slow_display_filter;
@@ -71,7 +73,8 @@ pub(crate) fn final_opponent_render_snapshot(
         .map(|opponent| display::opponent_render_snapshot(&opponent))
 }
 pub(crate) use scroll::{
-    current_scroll_multiplier, current_scroll_multiplier_for_session, scroll_factor_at, speed_at,
+    current_scroll_multiplier, current_scroll_multiplier_for_session, scroll_factor_at,
+    speed_at_note,
 };
 pub use visuals::{
     refresh_pending_play_input_visuals, refresh_play_skin_visuals,

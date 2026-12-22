@@ -290,16 +290,9 @@ impl PlayfieldProjection {
         snapshot.playback_rate_percent = Some(self.playback_rate_percent);
         snapshot.bpm_change_preview =
             bpm_change_preview(&self.cache.bpm_changes, lane_now, self.playback_rate_percent);
-        let cursor_tick = self.timing_map.time_to_tick_f64(scroll_render_time(lane_now));
-        let multiplier = current_scroll_multiplier_from_segments(
-            &self.cache.scroll_integral,
-            render_speed(
-                &self.cache.speed_segments,
-                self.constant_enabled,
-                scroll_render_time(lane_now),
-            ),
-            cursor_tick,
-        );
+        let position =
+            ScrollPosition::new(&self.chart, &self.timing_map, lane_now, self.constant_enabled);
+        let multiplier = position.multiplier(&self.cache.scroll_integral);
         snapshot.note_display_duration_ms = display_duration_ms_for_bpm_hispeed(
             effective_bpm_for_playback_rate(snapshot.now_bpm, self.playback_rate_percent) as f32,
             self.hispeed,
@@ -333,7 +326,7 @@ impl PlayfieldProjection {
             &view,
             chart_now,
             &self.cache,
-            lane_now,
+            position,
         );
         if let Some(opponent) = &self.opponent {
             let mode = self.chart.metadata.key_mode;
@@ -366,7 +359,12 @@ impl PlayfieldProjection {
                 &opponent_view,
                 chart_now,
                 &opponent.cache,
-                lane_now,
+                ScrollPosition::new(
+                    &opponent.chart,
+                    &opponent.timing_map,
+                    lane_now,
+                    self.constant_enabled,
+                ),
             );
         }
     }

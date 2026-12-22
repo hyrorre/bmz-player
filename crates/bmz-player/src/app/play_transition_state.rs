@@ -130,8 +130,10 @@ impl DecideTransition {
 pub(super) struct PendingPlayStart {
     pub(super) chart_id: i64,
     pub(super) options: PlayStartOptions,
-    /// 変換済み譜面の静的 skin 値を placeholder snapshot へ反映済みか。
-    pub(super) prepared_chart_applied: bool,
+    /// 譜面準備後に表示へ反映したレーン時刻。スキンのplaystartや表示調整が後から変わり得る。
+    pub(super) prepared_lane_time: Option<TimeUs>,
+    /// 全カバー無効時のHS自動調整は表示時刻にかかわらず曲頭のBPMを使う。
+    pub(super) start_bpm: f64,
     pub(super) play_config_key_mode: KeyMode,
     pub(super) lane: PendingPlayLaneState,
     pub(super) lane_actions: Vec<PlayLaneAction>,
@@ -155,10 +157,16 @@ impl PendingPlayStart {
             self.options.clone(),
         );
         session_options.play_config_key_mode = Some(self.play_config_key_mode);
-        let initial =
-            crate::screens::play_session::initial_session_hispeed(chart, profile, &session_options);
         let mode_config = profile.play_mode_config(self.play_config_key_mode);
-        let now_bpm = snapshot.now_bpm as f32;
+        let lane_now = TimeUs(snapshot.time.0.saturating_add(mode_config.visual_offset_us));
+        let initial = crate::screens::play_session::initial_session_hispeed(
+            chart,
+            profile,
+            &session_options,
+            lane_now,
+        );
+        self.start_bpm = snapshot.now_bpm;
+        snapshot.now_bpm = initial.display_bpm;
         let actions = &self.lane_actions;
         self.lane.rebase_to_prepared_chart(
             snapshot,
@@ -171,14 +179,14 @@ impl PendingPlayStart {
                         lane,
                         action,
                         profile,
-                        now_bpm,
+                        self.start_bpm,
                         speed_locked,
                     );
                 }
             },
         );
         self.lane.apply_to_snapshot(snapshot);
-        self.prepared_chart_applied = true;
+        self.prepared_lane_time = Some(lane_now);
     }
 
     pub(super) fn from_snapshot(
@@ -205,7 +213,8 @@ impl PendingPlayStart {
         Self {
             chart_id,
             options,
-            prepared_chart_applied: false,
+            prepared_lane_time: None,
+            start_bpm: snapshot.now_bpm,
             play_config_key_mode,
             lane: PendingPlayLaneState::from_snapshot(
                 snapshot,
@@ -242,7 +251,11 @@ pub(super) struct PendingPlayLaneState {
     pub(super) lane_cover_visible: bool,
     pub(super) lane_target: PlayLaneTarget,
     pub(super) lane_cover_changing: bool,
-    pub(super) hsfix_base_bpm: f32,
+    pub(super) hsfix_base_bpm: f64,
+    /// 操作用の曲頭倍率、HS-FIX基準に含まれない分、表示調整後の倍率。
+    pub(super) scroll_multiplier: f32,
+    pub(super) hsfix_scroll_multiplier: f32,
+    pub(super) display_scroll_multiplier: f32,
     /// Classic + HS-FIXでBPM150基準のHS値を実効倍率へ変換する係数。
     /// HS CONFIG = LR2。
     pub(super) lr2_hispeed: bool,
@@ -301,11 +314,14 @@ impl PendingPlayLaneState {
             lane_target: PlayLaneTarget::Lift,
             lane_cover_changing: snapshot.lane_cover_changing,
             hsfix_base_bpm,
+            scroll_multiplier: 1.0,
+            hsfix_scroll_multiplier: 1.0,
+            display_scroll_multiplier: 1.0,
             lr2_hispeed,
             classic_hsfix_scale: crate::screens::play_snapshot::classic_hsfix_scale_for_option(
                 lr2_hispeed,
                 hs_fix,
-                f64::from(hsfix_base_bpm),
+                hsfix_base_bpm,
                 playback_rate_percent,
             ),
             hispeed_auto_adjust: mode_config.hispeed_auto_adjust,
@@ -332,35 +348,38 @@ impl PendingPlayLaneState {
         }
     }
 
-    pub(super) fn refresh_floating_hispeed(&mut self, now_bpm: f32, speed_locked: bool) {
-        if self.hispeed_mode != HispeedMode::Floating || speed_locked {
+    fn effective_hsfix_bpm(self) -> f64 {
+        crate::screens::play_snapshot::effective_bpm_for_playback_rate(
+            self.hsfix_base_bpm,
+            self.playback_rate_percent,
+        )
+    }
+
+    pub(super) fn refresh_floating_hispeed(&mut self) {
+        if self.hispeed_mode != HispeedMode::Floating {
             return;
         }
         let visible =
             crate::config::play::visible_lane_fraction(self.active_lane_cover(), self.lift);
-        let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-            f64::from(now_bpm),
-            self.playback_rate_percent,
-        );
         self.hispeed =
             clamp_hispeed(crate::screens::play_snapshot::hispeed_for_green_number_values(
                 self.target_green_number.max(1) as f32,
                 visible,
-                now_bpm,
-                1.0,
+                self.effective_hsfix_bpm(),
+                self.hsfix_scroll_multiplier,
             ));
     }
 
     pub(super) fn refresh_floating_hispeed_without_lane_effects(
         &mut self,
-        now_bpm: f32,
+        now_bpm: f64,
         speed_locked: bool,
     ) {
         if self.hispeed_mode != HispeedMode::Floating || speed_locked {
             return;
         }
         let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-            f64::from(now_bpm),
+            now_bpm,
             self.playback_rate_percent,
         );
         self.hispeed =
@@ -368,13 +387,8 @@ impl PendingPlayLaneState {
                 self.target_green_number.max(1) as f32,
                 1.0,
                 now_bpm,
-                1.0,
+                self.scroll_multiplier,
             ));
-    }
-
-    pub(super) fn refresh_cover_hispeed(&mut self, now_bpm: f32, speed_locked: bool) {
-        let target_bpm = if self.hispeed_auto_adjust { now_bpm } else { self.hsfix_base_bpm };
-        self.refresh_floating_hispeed(target_bpm, speed_locked);
     }
 
     /// 実譜面の準備ができたときに、placeholderの初期HSを実sessionと同じ値へ置き換え、
@@ -398,56 +412,53 @@ impl PendingPlayLaneState {
         lane.lane_cover = initial.lane_cover;
         // snapshotのMAIN BPMは初期BPMのことがあるため、実効倍率と同じ計算の値を使う。
         lane.hsfix_base_bpm = initial.hsfix_base_bpm;
+        lane.scroll_multiplier = initial.scroll_multiplier;
+        lane.display_scroll_multiplier = initial.display_scroll_multiplier;
+        lane.hsfix_scroll_multiplier =
+            if hs_fix == HsFixOption::MainBpm { 1.0 } else { initial.scroll_multiplier };
         lane.classic_hsfix_scale = initial.classic_hsfix_scale;
         lane.lane_cover_changing = lane_cover_changing;
         replay(&mut lane);
         *self = lane;
     }
 
-    pub(super) fn current_green_number(self, now_bpm: f32) -> u32 {
-        let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-            f64::from(now_bpm),
-            self.playback_rate_percent,
-        ) as f32;
+    pub(super) fn current_green_number(self) -> u32 {
         let duration = crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
-            now_bpm,
+            self.effective_hsfix_bpm() as f32,
             self.hispeed,
             self.active_lane_cover(),
             self.lift,
-            1.0,
+            self.hsfix_scroll_multiplier,
         );
         green_number_from_display_duration(duration)
     }
 
-    pub(super) fn current_full_lane_green_number(self, now_bpm: f32) -> u32 {
-        let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-            f64::from(now_bpm),
-            self.playback_rate_percent,
-        ) as f32;
+    fn normal_scroll_multiplier(self) -> f32 {
+        let multiplier = self.hsfix_scroll_multiplier;
+        if multiplier.is_finite() && multiplier > 0.0 { multiplier } else { 1.0 }
+    }
+
+    pub(super) fn current_full_lane_green_number(self) -> u32 {
         let duration = crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
-            now_bpm,
+            self.effective_hsfix_bpm() as f32,
             self.hispeed,
             0.0,
             0.0,
-            1.0,
+            self.normal_scroll_multiplier(),
         );
         green_number_from_display_duration(duration)
     }
 
-    pub(super) fn refresh_normal_hispeed(&mut self, now_bpm: f32, speed_locked: bool) {
-        if self.hispeed_mode != HispeedMode::Normal || speed_locked {
+    pub(super) fn refresh_normal_hispeed(&mut self) {
+        if self.hispeed_mode != HispeedMode::Normal {
             return;
         }
-        let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-            f64::from(now_bpm),
-            self.playback_rate_percent,
-        );
         self.hispeed =
             clamp_hispeed(crate::screens::play_snapshot::hispeed_for_green_number_values(
                 crate::config::play::normal_hispeed_green_number(self.normal_hispeed_level) as f32,
                 1.0,
-                now_bpm,
-                1.0,
+                self.effective_hsfix_bpm(),
+                self.normal_scroll_multiplier(),
             ));
     }
 
@@ -488,20 +499,21 @@ impl PendingPlayLaneState {
                 self.hispeed,
                 snapshot.lane_cover,
                 self.lift,
-                1.0,
+                self.display_scroll_multiplier,
             )
             .round()
             .clamp(0.0, i32::MAX as f32) as i32;
+        crate::screens::play_snapshot::update_adjusted_cover(snapshot);
     }
 }
 
-fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) -> f32 {
-    (match hs_fix {
+fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) -> f64 {
+    match hs_fix {
         HsFixOption::Off | HsFixOption::StartBpm => snapshot.now_bpm,
         HsFixOption::MaxBpm => snapshot.max_bpm,
         HsFixOption::MainBpm => snapshot.main_bpm,
         HsFixOption::MinBpm => snapshot.min_bpm,
-    }) as f32
+    }
 }
 
 /// プレイ中の補助操作 (E1/E2 + 鍵盤・SCR、Start2回押し等) の入力 resolver。

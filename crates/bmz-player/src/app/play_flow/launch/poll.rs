@@ -283,11 +283,17 @@ impl WinitApp {
             }
         }
 
+        // Playのスキンが譜面より後に確定した場合も、READYと同じ時刻で表示する。
+        let playstart = self.play_skin_playstart_offset();
+        let lane_now =
+            TimeUs(playstart.0.saturating_add(self.boot.profile_config.judge.visual_offset_us));
         let pending_options = self
             .play
             .pending_play_start
             .as_ref()
-            .filter(|pending| pending.chart_id == chart_id && !pending.prepared_chart_applied)
+            .filter(|pending| {
+                pending.chart_id == chart_id && pending.prepared_lane_time != Some(lane_now)
+            })
             .map(|pending| pending.options.clone());
         let Some(options) = pending_options else {
             return;
@@ -306,6 +312,7 @@ impl WinitApp {
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;
         };
+        snapshot.time = playstart;
         apply_prepared_chart_to_render_snapshot(
             snapshot,
             &prepared.chart,

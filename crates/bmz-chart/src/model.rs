@@ -433,8 +433,16 @@ pub struct ScrollEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpeedEvent {
     pub tick: ChartTick,
+    /// Fraction of a tick at this interpolation point, in IMPORT_TICK_SCALE units.
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub factor: f64,
+}
+
+impl SpeedEvent {
+    pub fn scroll_tick(&self) -> f64 {
+        crate::timing::fractional_tick(self.tick, self.sub_tick)
+    }
 }
 
 /// `#EXRANK` / chA0 による判定ランク変更イベント。

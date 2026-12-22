@@ -6,7 +6,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
     lane: &mut PendingPlayLaneState,
     action: PlayLaneAction,
     profile: &ProfileConfig,
-    now_bpm: f32,
+    now_bpm: f64,
     speed_locked: bool,
 ) -> bool {
     if speed_locked {
@@ -22,7 +22,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                 }
                 match lane.hispeed_mode {
                     HispeedMode::Normal | HispeedMode::Classic => {
-                        lane.target_green_number = lane.current_green_number(now_bpm);
+                        lane.target_green_number = lane.current_green_number();
                         lane.hispeed_mode = HispeedMode::Floating;
                     }
                     HispeedMode::Floating => {
@@ -31,9 +31,9 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                         if lane.hispeed_mode == HispeedMode::Normal {
                             lane.normal_hispeed_level =
                                 crate::config::play::normal_hispeed_level_for_green_number(
-                                    lane.current_full_lane_green_number(now_bpm),
+                                    lane.current_full_lane_green_number(),
                                 );
-                            lane.refresh_normal_hispeed(now_bpm, false);
+                            lane.refresh_normal_hispeed();
                         }
                     }
                 }
@@ -43,7 +43,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
             if lane.hispeed_mode == HispeedMode::Normal {
                 lane.normal_hispeed_level =
                     adjusted_normal_hispeed_level(lane.normal_hispeed_level, change);
-                lane.refresh_normal_hispeed(now_bpm, false);
+                lane.refresh_normal_hispeed();
             } else {
                 let step = PlayHispeedSteps::for_profile(
                     profile,
@@ -70,12 +70,12 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                 return false;
             }
             let current = match lane.hispeed_mode {
-                HispeedMode::Normal | HispeedMode::Classic => lane.current_green_number(now_bpm),
+                HispeedMode::Normal | HispeedMode::Classic => lane.current_green_number(),
                 HispeedMode::Floating => lane.target_green_number,
             };
             lane.target_green_number = adjusted_green_number(current, delta);
             lane.hispeed_mode = HispeedMode::Floating;
-            lane.refresh_floating_hispeed(now_bpm, false);
+            lane.refresh_floating_hispeed();
         }
         PlayLaneAction::ToggleLaneCoverVisibility => {
             if !lane.sudden_enabled {
@@ -84,7 +84,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
             let was_visible = lane.lane_cover_visible;
             lane.lane_cover_visible = !lane.lane_cover_visible;
             if !was_visible && lane.lane_cover_visible {
-                lane.refresh_cover_hispeed(now_bpm, false);
+                lane.refresh_floating_hispeed();
             }
         }
         PlayLaneAction::VisualOffsetDelta(_) | PlayLaneAction::ToggleVisualOffsetAutoAdjust => {
@@ -97,7 +97,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
 fn apply_pending_lane_cover_delta(
     lane: &mut PendingPlayLaneState,
     profile: &ProfileConfig,
-    now_bpm: f32,
+    now_bpm: f64,
     delta: f32,
     analog: bool,
 ) {
@@ -133,12 +133,12 @@ fn apply_pending_lane_cover_delta(
         PlayLaneTarget::Sudden => {
             lane.lane_cover = (lane.lane_cover - delta)
                 .clamp(0.0, crate::config::play::lane_cover_max_for_lift(lane.lift));
-            lane.refresh_cover_hispeed(now_bpm, false);
+            lane.refresh_floating_hispeed();
         }
         PlayLaneTarget::Lift => {
             lane.lift = (lane.lift + delta).clamp(0.0, (1.0 - lane.lane_cover).clamp(0.0, 1.0));
             if lane.hispeed_auto_adjust {
-                lane.refresh_floating_hispeed(now_bpm, false);
+                lane.refresh_floating_hispeed();
             }
         }
         PlayLaneTarget::Hidden => {

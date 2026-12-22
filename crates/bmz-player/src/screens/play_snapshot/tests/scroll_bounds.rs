@@ -188,6 +188,7 @@ fn negative_bpm_fold_keeps_the_missed_hln_body_until_its_end() {
 
 #[test]
 fn positive_scroll_bound_keeps_every_visible_tick_across_changes_and_duplicates() {
+    let chart = chart();
     let timing = bmz_chart::timing::build_timing_map(120.0, Vec::new());
     for segments in [
         vec![],
@@ -199,6 +200,7 @@ fn positive_scroll_bound_keeps_every_visible_tick_across_changes_and_duplicates(
         for cursor in [-50.0, 0.0, 95.9, 96.0, 191.9, 192.0, 399.0, 600.0, 2000.0] {
             for speed in [0.01, 1.0, 10.0] {
                 let context = ScrollContext {
+                    chart: &chart,
                     timing_map: &timing,
                     render_time: TimeUs(0),
                     hispeed: 2.345,
@@ -226,6 +228,7 @@ fn positive_scroll_bound_keeps_every_visible_tick_across_changes_and_duplicates(
 
 #[test]
 fn non_forward_scroll_and_speed_keep_unrestricted_candidates() {
+    let chart = chart();
     let timing = bmz_chart::timing::build_timing_map(120.0, Vec::new());
     for factor in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         let cache = ScrollIntegralCache::from_segments([(1000.0, factor)]);
@@ -234,6 +237,7 @@ fn non_forward_scroll_and_speed_keep_unrestricted_candidates() {
     let cache = ScrollIntegralCache::from_segments([]);
     for speed in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         let context = ScrollContext {
+            chart: &chart,
             timing_map: &timing,
             render_time: TimeUs(0),
             hispeed: 1.0,

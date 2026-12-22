@@ -350,7 +350,7 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
         event.tick = tick_at(event.time);
     }
     for event in &mut chart.speed_events {
-        event.tick = tick_at(event.time);
+        (event.tick, event.sub_tick) = position_at(event.time);
     }
     for event in &mut chart.judge_rank_events {
         event.tick = tick_at(event.time);

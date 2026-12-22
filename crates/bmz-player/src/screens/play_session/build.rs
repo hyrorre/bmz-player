@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::time::ChartTick;
 use bmz_gameplay::gauge::GaugeRules;
 
 fn gauge_rules(
@@ -118,6 +119,7 @@ pub fn apply_placeholder_session_visuals(
         )
     };
     let hispeed_mode = initial_hispeed_mode(&mode_config, hs_fix, speed_locked);
+    snapshot.hsfix_index = hsfix_index_from_option(hs_fix);
     snapshot.hispeed_mode_index = hispeed_mode_index(hispeed_mode);
     snapshot.base_hispeed_index = match mode_config.base_hispeed {
         BaseHispeedConfig::Classic | BaseHispeedConfig::Lr2 => 0,
@@ -142,7 +144,7 @@ pub fn apply_placeholder_session_visuals(
             target_green_number,
             snapshot.lane_cover,
             snapshot.lift,
-            snapshot.now_bpm as f32,
+            snapshot.now_bpm,
             options.playback_rate_percent,
             classic_hsfix_scale,
         )
@@ -532,6 +534,7 @@ fn build_rule_session(
         constant_enabled,
         hsfix_base_bpm,
         hispeed,
+        ..
     } = initial_lane_speed(
         &chart,
         &timing_map,
@@ -905,6 +908,7 @@ struct InitialLaneSpeed {
     lane_cover: f32,
     constant_enabled: bool,
     hsfix_base_bpm: f64,
+    scroll_multiplier: f32,
     hispeed: f32,
 }
 
@@ -946,6 +950,12 @@ fn initial_lane_speed(
     let constant_enabled = mode_config.constant_enabled
         && options.session_mode != crate::select_options::SessionMode::Practice;
     let hsfix_base_bpm = hsfix_base_bpm_for_chart(chart, timing_map, hs_fix, constant_enabled);
+    let scroll_multiplier = crate::screens::play_snapshot::current_scroll_multiplier(
+        chart,
+        timing_map,
+        TimeUs(0),
+        constant_enabled,
+    );
     let hispeed = if speed_locked {
         1.0
     } else {
@@ -956,11 +966,10 @@ fn initial_lane_speed(
             // SUDDEN+無効時の保存値はFloatingの可視範囲に含めない。
             if lanecover_enabled_from_mode_config(mode_config) { lane_cover } else { 0.0 },
             lift,
-            chart,
-            timing_map,
+            hsfix_base_bpm,
+            scroll_multiplier,
             hs_fix,
             options.playback_rate_percent,
-            constant_enabled,
         )
     };
     InitialLaneSpeed {
@@ -971,6 +980,7 @@ fn initial_lane_speed(
         lane_cover,
         constant_enabled,
         hsfix_base_bpm,
+        scroll_multiplier,
         hispeed,
     }
 }
@@ -985,7 +995,12 @@ pub struct InitialSessionHispeed {
     pub lift: f32,
     pub lane_cover: f32,
     /// HS-FIXの基準BPM。LR2の表示変換係数とFloatingの再計算に使う。
-    pub hsfix_base_bpm: f32,
+    pub hsfix_base_bpm: f64,
+    /// 曲頭のSCROLL × 実効SPEED。開始前の操作は表示オフセットに依存しない。
+    pub scroll_multiplier: f32,
+    /// READYの表示時刻でのBPMとSCROLL × 実効SPEED。
+    pub display_bpm: f64,
+    pub display_scroll_multiplier: f32,
     /// LR2 + HS-FIXで表示HSと実効倍率を変換する係数。それ以外は1.0。
     pub classic_hsfix_scale: f32,
 }
@@ -995,6 +1010,7 @@ pub fn initial_session_hispeed(
     chart: &PlayableChart,
     profile: &ProfileConfig,
     options: &PlaySessionOptions,
+    lane_now: TimeUs,
 ) -> InitialSessionHispeed {
     let play_config_key_mode = play_config_key_mode(chart.metadata.key_mode, options);
     let mode_config = profile.play_mode_config(play_config_key_mode);
@@ -1026,7 +1042,19 @@ pub fn initial_session_hispeed(
         display_hispeed,
         lift: speed.lift,
         lane_cover: speed.lane_cover,
-        hsfix_base_bpm: speed.hsfix_base_bpm as f32,
+        hsfix_base_bpm: speed.hsfix_base_bpm,
+        scroll_multiplier: speed.scroll_multiplier,
+        display_bpm: timing_map.bpm_at_time(lane_now),
+        display_scroll_multiplier: if lane_now.0 <= 0 {
+            speed.scroll_multiplier
+        } else {
+            crate::screens::play_snapshot::current_scroll_multiplier(
+                chart,
+                &timing_map,
+                lane_now,
+                speed.constant_enabled,
+            )
+        },
         classic_hsfix_scale,
     }
 }
@@ -1116,33 +1144,23 @@ pub(super) fn hispeed_mode_index(mode: HispeedMode) -> i32 {
     }
 }
 
-pub(super) fn initial_hispeed_for_mode(
+fn initial_hispeed_for_mode(
     mode_config: &PlayModeConfig,
     hispeed_mode: HispeedMode,
     target_green_number: u32,
     lane_cover: f32,
     lift: f32,
-    chart: &PlayableChart,
-    timing_map: &bmz_chart::timing::TimingMap,
+    hsfix_base_bpm: f64,
+    scroll_multiplier: f32,
     hs_fix: HsFixOption,
     playback_rate_percent: u16,
-    constant_enabled: bool,
 ) -> f32 {
     let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-        hsfix_base_bpm_for_chart(chart, timing_map, hs_fix, constant_enabled),
+        hsfix_base_bpm,
         playback_rate_percent,
     );
     // MAIN はノーツ位置の SCROLL / SPEED を含むため、倍率を重ねて掛けない。
-    let scroll_multiplier = if hs_fix == HsFixOption::MainBpm {
-        1.0
-    } else {
-        crate::screens::play_snapshot::current_scroll_multiplier(
-            chart,
-            timing_map,
-            TimeUs(0),
-            constant_enabled,
-        )
-    };
+    let scroll_multiplier = if hs_fix == HsFixOption::MainBpm { 1.0 } else { scroll_multiplier };
     match hispeed_mode {
         HispeedMode::Classic => crate::config::play::classic_effective_hispeed(
             mode_config.hispeed,
@@ -1211,21 +1229,19 @@ pub(crate) fn main_bpm_for_chart(
     let mut counted = std::collections::HashSet::new();
     let mut counts = std::collections::HashMap::<u64, u32>::new();
     let mut values = Vec::new();
-    let speed_segments: Vec<_> =
-        chart.speed_events.iter().map(|event| (event.time.0 as f64, event.factor)).collect();
-    let mut count_candidate = |note_id: bmz_core::ids::NoteId,
-                               tick: bmz_core::time::ChartTick,
-                               time: bmz_core::time::TimeUs| {
+    let mut count_candidate = |note_id: NoteId, tick: ChartTick, sub_tick: u32, time: TimeUs| {
         if !counted.insert(note_id) {
             return;
         }
         let bpm = timing_map.bpm_at_time(time);
         let scroll = crate::screens::play_snapshot::scroll_factor_at(chart, tick.0 as f64);
-        let speed = if constant_enabled {
-            1.0
-        } else {
-            crate::screens::play_snapshot::speed_at(&speed_segments, time.0 as f64)
-        };
+        let speed = crate::screens::play_snapshot::speed_at_note(
+            &chart.speed_events,
+            time,
+            tick,
+            sub_tick,
+            constant_enabled,
+        );
         if !bpm.is_finite()
             || bpm <= 0.0
             || !scroll.is_finite()
@@ -1253,11 +1269,11 @@ pub(crate) fn main_bpm_for_chart(
     };
     for note in chart.lane_notes.iter().flatten() {
         if matches!(note.kind, NoteKind::Tap | NoteKind::LongStart) {
-            count_candidate(note.id, note.tick, note.time);
+            count_candidate(note.id, note.tick, note.sub_tick, note.time);
         }
     }
     for long in &chart.long_notes {
-        count_candidate(long.start_note_id, long.start_tick, long.start_time);
+        count_candidate(long.start_note_id, long.start_tick, long.start_sub_tick, long.start_time);
     }
     values
         .into_iter()
@@ -1283,12 +1299,12 @@ pub(super) fn placeholder_hispeed_for_mode(
     target_green_number: u32,
     lane_cover: f32,
     lift: f32,
-    now_bpm: f32,
+    now_bpm: f64,
     playback_rate_percent: u16,
     classic_hsfix_scale: f32,
 ) -> f32 {
     let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-        f64::from(now_bpm),
+        now_bpm,
         playback_rate_percent,
     );
     match hispeed_mode {

@@ -34,7 +34,11 @@ fn speed_chart(
 }
 
 fn speed_2_chart() -> bmz_chart::model::PlayableChart {
-    speed_chart(vec![SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 2.0 }], Vec::new())
+    speed_chart(vec![speed_event(0, 0, 2.0)], Vec::new())
+}
+
+fn speed_event(tick: u64, us: i64, factor: f64) -> SpeedEvent {
+    SpeedEvent { tick: ChartTick(tick), sub_tick: 0, time: TimeUs(us), factor }
 }
 
 fn lane_profile(
@@ -134,6 +138,8 @@ fn assert_paths_use_multiplier(
 #[test]
 fn constant_off_applies_speed_to_render_green_number_and_hispeed() {
     assert_paths_use_multiplier(speed_2_chart(), false, 2.0, 0.5);
+    let delayed = speed_chart(vec![speed_event(1920, 1_000_000, 1.5)], Vec::new());
+    assert_paths_use_multiplier(delayed, false, 1.5, 0.5);
 }
 
 #[test]
@@ -146,7 +152,7 @@ fn constant_on_ignores_speed_for_render_green_number_and_hispeed() {
 fn constant_disables_only_speed_when_scroll_is_also_used() {
     let chart = || {
         speed_chart(
-            vec![SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 2.0 }],
+            vec![speed_event(0, 0, 2.0)],
             vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: 0.5 }],
         )
     };
@@ -251,13 +257,8 @@ fn toggling_constant_keeps_classic_hispeed_and_updates_green_number() {
 
 #[test]
 fn constant_ignores_interpolated_speed_and_restores_it_when_disabled() {
-    let chart = speed_chart(
-        vec![
-            SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 1.0 },
-            SpeedEvent { tick: ChartTick(3840), time: TimeUs(2_000_000), factor: 3.0 },
-        ],
-        Vec::new(),
-    );
+    let chart =
+        speed_chart(vec![speed_event(0, 0, 1.0), speed_event(3840, 2_000_000, 3.0)], Vec::new());
     let profile = lane_profile(BaseHispeedConfig::Classic, FloatingPolicyConfig::Disabled, false);
     let mut session = session_at(
         chart,
@@ -283,12 +284,12 @@ fn constant_ignores_interpolated_speed_and_restores_it_when_disabled() {
 }
 
 #[test]
-fn constant_and_time_based_speed_across_bpm_change_and_stop() {
+fn beat_based_speed_freezes_at_a_stop_for_main_bpm_green_numbers_and_hispeed() {
     let mut chart = speed_chart(
         vec![
-            SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 1.0 },
+            speed_event(0, 0, 1.0),
             // 1s で BPM 240 + STOP 0.5s。その後 1920 ticks (0.5s) で 2.0s。
-            SpeedEvent { tick: ChartTick(3840), time: TimeUs(2_000_000), factor: 3.0 },
+            speed_event(3840, 2_000_000, 3.0),
         ],
         Vec::new(),
     );
@@ -306,20 +307,36 @@ fn constant_and_time_based_speed_across_bpm_change_and_stop() {
             kind: TimingEventKind::Stop { duration_us: 500_000 },
         },
     ];
-    let profile = lane_profile(BaseHispeedConfig::Classic, FloatingPolicyConfig::Disabled, false);
+    let profile = lane_profile(BaseHispeedConfig::Classic, FloatingPolicyConfig::Locked, false);
     let mut session = session_at(
         chart,
         &profile,
-        crate::screens::play_session::PlaySessionOptions::default(),
+        crate::screens::play_session::PlaySessionOptions {
+            hs_fix: crate::select_options::HsFixOption::MainBpm,
+            ..Default::default()
+        },
         1_250_000,
     );
-    // STOP 中の 1.25s。時間比 0.625 で 2.25 (tick 比 0.5 の 2.0 ではない)。
-    let now = TimeUs(1_250_000);
-    assert_close(
-        crate::screens::play_snapshot::current_scroll_multiplier_for_session(&session, now),
-        2.25,
-        "time based speed",
-    );
+    // ノーツが置かれた2拍目では BPM 240、SPEED 2。STOP 中も同じ倍率を保つ。
+    assert_eq!(session.hsfix_base_bpm, 480.0);
+    assert_close(session.hispeed, 1.0, "initial MAIN speed");
+    for us in [1_000_000, 1_250_000, 1_499_999, 1_500_000] {
+        let now = TimeUs(us);
+        assert_close(
+            crate::screens::play_snapshot::current_scroll_multiplier_for_session(&session, now),
+            2.0,
+            "stopped speed",
+        );
+        assert_close(hispeed_for_green_number(&session, 0.0, now), 1.0, "floating");
+        assert_close(hispeed_for_normal_level(&session, 18, now), 1.0, "normal");
+        assert_eq!(current_green_number(&session, now), 300);
+        let snapshot =
+            crate::screens::play_snapshot::build_render_snapshot(&session, now, &[], None);
+        assert_eq!(snapshot.note_display_duration_ms, 500);
+    }
+    let now = TimeUs(1_750_000);
+    assert_close(hispeed_for_green_number(&session, 0.0, now), 0.8, "resumed floating");
+    assert_eq!(current_green_number(&session, now), 240);
     session.constant_enabled = true;
     assert_close(
         crate::screens::play_snapshot::current_scroll_multiplier_for_session(&session, now),
@@ -374,7 +391,7 @@ fn main_bpm_initial_hispeed_applies_scroll_and_effective_speed_once() {
                 (BaseHispeedConfig::Classic, FloatingPolicyConfig::Locked),
             ] {
                 let chart = speed_chart(
-                    vec![SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: speed }],
+                    vec![speed_event(0, 0, speed)],
                     vec![ScrollEvent { tick: ChartTick(0), time: TimeUs(0), factor: scroll }],
                 );
                 let profile = lane_profile(base, floating, constant);

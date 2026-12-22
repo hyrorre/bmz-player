@@ -37,7 +37,7 @@ pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
         event.tick = compress_import_tick(event.tick);
     }
     for event in &mut draft.speed_events {
-        event.tick = compress_import_tick(event.tick);
+        (event.tick, event.sub_tick) = split_import_tick(event.tick);
     }
     for event in &mut draft.judge_rank_events {
         event.tick = compress_import_tick(event.tick);

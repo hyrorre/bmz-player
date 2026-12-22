@@ -1,5 +1,5 @@
 use super::*;
-use bmz_chart::model::{ScrollEvent, SpeedEvent, TimingEvent, TimingEventKind};
+use bmz_chart::model::{ScrollEvent, TimingEvent, TimingEventKind};
 use bmz_core::freq::freq_playback_rate_percent;
 use bmz_render::skin::{
     SKIN_REF_BMZ_BPM_CHANGE_NEXT_BPM, SKIN_REF_BMZ_BPM_CHANGE_PREVIOUS_BPM, lua_main_state_number,
@@ -249,8 +249,7 @@ fn consecutive_stops_have_no_intermediate_resume_and_zero_duration_stop_is_ignor
 #[test]
 fn speed_interpolation_does_not_create_preview_changes() {
     let mut chart = chart();
-    chart.speed_events =
-        vec![SpeedEvent { tick: ChartTick(3840), time: TimeUs(2_000_000), factor: 3.0 }];
+    chart.speed_events = vec![speed_event(0, 0, 1.0), speed_event(3840, 2_000_000, 3.0)];
     assert!(preview_points(&chart).is_empty());
 }
 

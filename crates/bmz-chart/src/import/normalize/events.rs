@@ -115,7 +115,7 @@ pub(super) fn build_speed_events(
     for object in &intermediate.objects {
         if let IntermediateObjectKind::SetSpeed { factor } = object.kind {
             let tick = object_to_tick(object, &intermediate.measures)?;
-            out.push(SpeedEvent { tick, time: timing_map.tick_to_time(tick), factor });
+            out.push(SpeedEvent { tick, sub_tick: 0, time: timing_map.tick_to_time(tick), factor });
         }
     }
     Ok(out)

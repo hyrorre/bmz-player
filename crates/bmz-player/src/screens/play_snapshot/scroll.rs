@@ -12,6 +12,7 @@ pub(super) fn scroll_render_time(render_now: TimeUs) -> TimeUs {
 /// tick との差分でノートの y を出す。これにより BPM が上がれば見かけのスクロール
 /// 速度も上がり、STOP 中はカーソル tick が停止する。
 pub(super) struct ScrollContext<'a> {
+    pub(super) chart: &'a PlayableChart,
     pub(super) timing_map: &'a TimingMap,
     pub(super) render_time: TimeUs,
     pub(super) hispeed: f32,
@@ -27,8 +28,8 @@ pub(super) struct ScrollContext<'a> {
 }
 
 impl<'a> ScrollContext<'a> {
-    pub(super) fn cursor_tick(&self, render_now: TimeUs) -> f64 {
-        self.timing_map.time_to_tick_f64(render_now)
+    pub(super) fn tick_at_time(&self, time: TimeUs) -> f64 {
+        scroll_tick_at_time(self.chart, self.timing_map, time)
     }
 
     pub(super) fn visibility_start(&self, render_now: TimeUs) -> TimeUs {
@@ -69,7 +70,7 @@ impl<'a> ScrollContext<'a> {
     /// ノートの正規化進捗（0.0=判定ライン, 1.0=画面上端）。判定ラインより手前 (delta<0)
     /// と画面上端より奥のノートは `None`。SCROLL を区間積分し、SPEED を一律に掛ける。
     pub(super) fn visible_y_at_time(&self, time: TimeUs, cursor_tick: f64) -> Option<f32> {
-        self.visible_y_at_tick(self.timing_map.time_to_tick_f64(time), time, cursor_tick)
+        self.visible_y_at_tick(self.tick_at_time(time), time, cursor_tick)
     }
 
     pub(super) fn visible_y_at_tick(
@@ -208,6 +209,7 @@ pub(super) fn visible_long_notes<'a>(
 /// `1..=end_second` のうち、単純スクロール画面に入り得る秒線を返す。
 /// tick は時間に対して単調非減少なので、STOP があっても二分探索できる。
 pub(super) fn visible_time_line_seconds(
+    chart: &PlayableChart,
     timing_map: &TimingMap,
     end_second: i64,
     render_now: TimeUs,
@@ -228,7 +230,7 @@ pub(super) fn visible_time_line_seconds(
         while low < high {
             let middle = low + (high - low) / 2;
             let time = TimeUs(middle.saturating_mul(1_000_000));
-            if timing_map.time_to_tick_f64(scroll_render_time(time)) <= upper_tick {
+            if scroll_tick_at_time(chart, timing_map, time) <= upper_tick {
                 low = middle.saturating_add(1);
             } else {
                 high = middle;
@@ -267,24 +269,14 @@ pub(super) fn accumulate_scroll(segments: &[(f64, f64)], from_tick: f64, to_tick
 }
 
 /// 緑数字・HS 計算用の現在のスクロール倍率 (SCROLL × 実効 SPEED)。
-/// 描画側の `current_scroll_multiplier_from_segments` と同じ規則で求める。
 pub(crate) fn current_scroll_multiplier(
     chart: &PlayableChart,
     timing_map: &TimingMap,
     render_now: TimeUs,
     constant_enabled: bool,
 ) -> f32 {
-    let scroll_time = scroll_render_time(render_now);
-    let cursor_tick = timing_map.time_to_tick_f64(scroll_time);
-    let scroll = scroll_factor_at(chart, cursor_tick);
-    let speed = effective_speed(constant_enabled, || {
-        speed_at_by(
-            &chart.speed_events,
-            |event| (event.time.0 as f64, event.factor),
-            scroll_time.0 as f64,
-        )
-    });
-    (scroll * speed) as f32
+    let position = ScrollPosition::new(chart, timing_map, render_now, constant_enabled);
+    (scroll_factor_at(chart, position.tick) * position.speed) as f32
 }
 
 /// 指定tickで有効なSCROLL倍率。イベント前は1.0。
@@ -306,29 +298,50 @@ pub(crate) fn current_scroll_multiplier_for_session(
     )
 }
 
-/// 描画用キャッシュから現在のスクロール倍率 (SCROLL × 実効 SPEED) を求める。
-/// `speed` は `render_speed` で求めた実効 SPEED を渡す。
-pub(super) fn current_scroll_multiplier_from_segments(
-    scroll_integral: &ScrollIntegralCache,
-    speed: f64,
-    cursor_tick: f64,
-) -> f32 {
-    (scroll_integral.factor_at(cursor_tick) * speed) as f32
+/// 先頭余白は時刻をµs、イベント位置を整数tickだけ移動する。最初のBPM変化・
+/// STOPまでは、元の小節線を原点にして余白の端数を拍位置に混ぜない。
+/// カーソルも、秒線やリプレイ入力など時刻だけを持つ要素も同じ座標系に置く。
+fn scroll_tick_at_time(chart: &PlayableChart, timing: &TimingMap, time: TimeUs) -> f64 {
+    let margin = chart.metadata.start_note_margin;
+    if margin.0 <= 0 || time >= timing.segments[0].end_time {
+        return timing.time_to_tick_f64(time);
+    }
+    let origin = chart.bar_lines.get(1).filter(|bar| bar.time == margin).map_or_else(
+        || bmz_chart::start_margin::margin_ticks_for(margin.0, chart.metadata.initial_bpm) as f64,
+        BarLine::scroll_tick,
+    );
+    if time < margin {
+        origin * time.0.max(0) as f64 / margin.0 as f64
+    } else {
+        origin + timing.time_to_tick_f64(TimeUs(time.0 - margin.0))
+    }
 }
 
-/// 描画時刻の実効 SPEED。CONSTANT 中は 1.0。
-pub(super) fn render_speed(
-    speed_segments: &[(f64, f64)],
-    constant_enabled: bool,
-    scroll_time: TimeUs,
-) -> f64 {
-    effective_speed(constant_enabled, || speed_at(speed_segments, scroll_time.0 as f64))
+/// 緑数字とノーツの投影で同じカーソルと SPEED を使う。SCROLL や負 BPM の
+/// 折り返しを適用する前の譜面位置なので、逆スクロール中も拍は進む。
+#[derive(Clone, Copy)]
+pub(super) struct ScrollPosition {
+    pub(super) lane_now: TimeUs,
+    pub(super) tick: f64,
+    pub(super) speed: f64,
 }
 
-/// beatoraja の `enableConstant` 中は SPEED を無視して 1.0 固定にする。
-/// SCROLL は CONSTANT の影響を受けないため、呼び出し側で別に掛ける。
-fn effective_speed(constant_enabled: bool, speed: impl FnOnce() -> f64) -> f64 {
-    if constant_enabled { 1.0 } else { speed() }
+impl ScrollPosition {
+    pub(super) fn new(
+        chart: &PlayableChart,
+        timing: &TimingMap,
+        lane_now: TimeUs,
+        constant_enabled: bool,
+    ) -> Self {
+        let time = scroll_render_time(lane_now);
+        let tick = scroll_tick_at_time(chart, timing, time);
+        let speed = speed_at(&chart.speed_events, time, tick, constant_enabled);
+        Self { lane_now, tick, speed }
+    }
+
+    pub(super) fn multiplier(self, scroll_integral: &ScrollIntegralCache) -> f32 {
+        (scroll_integral.factor_at(self.tick) * self.speed) as f32
+    }
 }
 
 #[cfg(test)]
@@ -339,40 +352,61 @@ pub(super) fn factor_before(segments: &[(f64, f64)], tick: f64) -> f64 {
         .map_or(1.0, |index| segments[index].1)
 }
 
-/// 指定時刻 (μs) における SPEED の現在値を返す。beatoraja の
-/// `LaneRenderer.getCurrentSpeed` に合わせ、隣接イベント間は時間で線形補間する。
-/// 最初のイベント前は時刻 0 の 1.0 から補間し、最後のイベント以降はその値で固定。
-pub(crate) fn speed_at(segments: &[(f64, f64)], time: f64) -> f64 {
-    speed_at_by(segments, |segment| *segment, time)
+pub(super) fn speed_at(
+    events: &[SpeedEvent],
+    time: TimeUs,
+    tick: f64,
+    constant_enabled: bool,
+) -> f64 {
+    speed_from_delta(events, time, constant_enabled, |prev| tick - prev.scroll_tick())
 }
 
-/// `speed_at` の本体。`key` で各イベントの `(time_us, factor)` を取り出す。
-/// 描画キャッシュと譜面の `SpeedEvent` の両方で同じ補間規則を使うために共通化する。
-fn speed_at_by<T>(items: &[T], key: impl Fn(&T) -> (f64, f64), time: f64) -> f64 {
-    if items.is_empty() {
+pub(crate) fn speed_at_note(
+    events: &[SpeedEvent],
+    time: TimeUs,
+    tick: ChartTick,
+    sub_tick: u32,
+    constant_enabled: bool,
+) -> f64 {
+    speed_from_delta(events, time, constant_enabled, |prev| tick_delta(prev, tick, sub_tick))
+}
+
+// MAINは実効BPMが等しいノーツをまとめる。絶対位置を先にf64にすると同じ分割でも
+// 小節によって差が生じるため、差分をインポート時の整数精度で求める。
+fn tick_delta(from: &SpeedEvent, tick: ChartTick, sub_tick: u32) -> f64 {
+    let scale = i128::from(bmz_chart::timing::IMPORT_TICK_SCALE);
+    let delta = (i128::from(tick.0) - i128::from(from.tick.0)) * scale + i128::from(sub_tick)
+        - i128::from(from.sub_tick);
+    delta as f64 / scale as f64
+}
+
+/// beatoraja 0.9.0 LaneRenderer.getCurrentSpeed は時刻で前後の指定を選び、
+/// その間の拍位置で補間する。先頭の指定は曲の冒頭から有効。同時刻は最後の指定を使う。
+fn speed_from_delta(
+    events: &[SpeedEvent],
+    time: TimeUs,
+    constant_enabled: bool,
+    elapsed: impl FnOnce(&SpeedEvent) -> f64,
+) -> f64 {
+    if constant_enabled || events.is_empty() {
         return 1.0;
     }
-    // time を挟む直前 (prev) / 直後 (next) のイベントを探す。
-    let next_index = items.partition_point(|item| key(item).0 <= time);
-    let prev = next_index.checked_sub(1).map(|index| key(&items[index]));
-    let next = items.get(next_index).map(&key);
-    interpolate_speed(prev, next, time)
-}
-
-pub(super) fn interpolate_speed(
-    prev: Option<(f64, f64)>,
-    next: Option<(f64, f64)>,
-    time: f64,
-) -> f64 {
-    // 初期値省略時、beatoraja は時刻 0 を SPEED 1.0 の始点として扱う。
-    let (t0, f0) = prev.unwrap_or((0.0, 1.0));
-    let Some((t1, f1)) = next else {
-        return f0;
+    let next = events.partition_point(|event| event.time <= time);
+    let Some(prev) = events[..next].last() else {
+        return events[0].factor;
     };
-    let span = t1 - t0;
-    if span <= f64::EPSILON {
-        return f1;
+    let Some(next) = events.get(next) else {
+        return prev.factor;
+    };
+    let span = tick_delta(prev, next.tick, next.sub_tick);
+    if span <= 0.0 {
+        return next.factor;
     }
-    let ratio = ((time - t0) / span).clamp(0.0, 1.0);
-    f0 + (f1 - f0) * ratio
+    // At the exact event time, rounding the chart position to µs must not
+    // nudge the cursor into the next interval.
+    if time == prev.time {
+        return prev.factor;
+    }
+    let ratio = (elapsed(prev) / span).clamp(0.0, 1.0);
+    prev.factor + (next.factor - prev.factor) * ratio
 }

@@ -1263,21 +1263,25 @@ fn main_bpm_counts_only_taps_and_long_starts_with_positive_scroll() {
     bpm_chart.speed_events = vec![
         bmz_chart::model::SpeedEvent {
             tick: bmz_core::time::ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             factor: 1.0,
         },
         bmz_chart::model::SpeedEvent {
             tick: bmz_core::time::ChartTick(1_000),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             factor: 2.0,
         },
         bmz_chart::model::SpeedEvent {
             tick: bmz_core::time::ChartTick(2_000),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             factor: 1.0,
         },
         bmz_chart::model::SpeedEvent {
             tick: bmz_core::time::ChartTick(3_000),
+            sub_tick: 0,
             time: TimeUs(3_000_000),
             factor: 1.0,
         },
