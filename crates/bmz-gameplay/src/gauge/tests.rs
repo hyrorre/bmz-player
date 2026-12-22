@@ -99,13 +99,90 @@ fn bmson_total_percent_is_resolved_against_the_selected_rules_scored_note_count(
 }
 
 #[test]
-fn beatoraja_modify_damage_matches_upstream_thresholds_and_signed_note_terms() {
-    let gauge = definition_for_property(GaugeType::ExHard, GaugeProperty::FiveKeys);
+fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
+    let base = definition_for_property(GaugeType::ExHard, GaugeProperty::FiveKeys);
+    assert_eq!(base.modifier, GaugeModifier::LimitIncrement);
     for (total, notes, expected) in
         [(200.0, 1000, -15.0), (128.0, 1000, -50.0), (260.0, 100, -10.0)]
     {
-        let compiled = compile_gauge_definition(&gauge, total, notes);
-        assert_eq!(compiled.values[GaugeJudgeIndex::Bd as usize], expected);
+        let compiled = compile_gauge_definition(&base, total, notes);
+        assert_eq!(compiled.values, [0.0, 0.0, 0.0, -10.0, -20.0, -10.0]);
+        let legacy = GaugeState::for_play(
+            GaugeType::ExHard,
+            GaugeAutoShiftMode::Off,
+            total,
+            notes,
+            GaugeRules {
+                key_mode: KeyMode::K5,
+                rule_mode: RuleMode::Beatoraja,
+                property: GaugeProperty::FiveKeys,
+                legacy_beatoraja_damage: true,
+            },
+        );
+        assert_eq!(legacy.current().definition.values[GaugeJudgeIndex::Bd as usize], expected);
+    }
+}
+
+#[test]
+fn beatoraja_lr2_damage_takes_the_larger_of_total_and_note_count_scales() {
+    let hard = definition_for_property(GaugeType::Hard, GaugeProperty::Lr2);
+    let ex = definition_for_property(GaugeType::ExHard, GaugeProperty::Lr2);
+    for (notes, scale) in [
+        (0, 10.0),
+        (20, 10.0),
+        (21, 9.8),
+        (29, 8.2),
+        (30, 7.0),
+        (45, 6.0),
+        (60, 5.0),
+        (100, 4.0 + 25.0 / 65.0),
+        (125, 4.0),
+        (200, 3.4),
+        (250, 3.0),
+        (400, 2.4),
+        (500, 2.0),
+        (750, 1.5),
+        (999, 1.002),
+        (1000, 1.0),
+        (1300, 1.0),
+    ] {
+        for (base, damage) in [(&hard, -6.0), (&ex, -12.0)] {
+            let compiled = compile_gauge_definition(base, 260.0, notes);
+            assert_eq!(compiled.values[0], 0.1);
+            assert_eq!(compiled.values[3], damage * scale, "{notes} notes");
+            assert_eq!(compiled.values[5], -2.0 * scale, "{notes} notes");
+        }
+    }
+    // At 500 notes the note multiplier is 2. The TOTAL threshold is inclusive.
+    for (total, scale) in [(240.0, 2.0), (160.0, 2.0), (159.9, 2.5), (128.0, 5.0)] {
+        assert_eq!(compile_gauge_definition(&hard, total, 500).values[3], -6.0 * scale);
+    }
+}
+
+#[test]
+fn beatoraja_revision_does_not_change_other_rules_or_their_course_overrides() {
+    for rule_mode in [RuleMode::Lr2Oraja, RuleMode::Lr2, RuleMode::Dx] {
+        for property in [GaugeProperty::FiveKeys, GaugeProperty::Lr2] {
+            let build = |legacy_beatoraja_damage| {
+                GaugeState::for_play(
+                    GaugeType::ExHard,
+                    GaugeAutoShiftMode::Off,
+                    200.0,
+                    1000,
+                    GaugeRules {
+                        key_mode: KeyMode::K5,
+                        rule_mode,
+                        property,
+                        legacy_beatoraja_damage,
+                    },
+                )
+            };
+            let current = build(false);
+            assert_eq!(current, build(true));
+            if rule_mode == RuleMode::Lr2Oraja && property == GaugeProperty::FiveKeys {
+                assert_eq!(current.current().definition.values[3], -10.0 * (10.0 / 7.0));
+            }
+        }
     }
 }
 

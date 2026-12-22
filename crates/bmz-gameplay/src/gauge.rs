@@ -143,6 +143,16 @@ pub struct GaugeCarryValue {
     pub value: f32,
 }
 
+/// The selected rule, effective key mode and optional course override can
+/// differ between the player and a recorded opponent on the same chart.
+#[derive(Debug, Clone, Copy)]
+pub struct GaugeRules {
+    pub property: GaugeProperty,
+    pub rule_mode: RuleMode,
+    pub key_mode: KeyMode,
+    pub legacy_beatoraja_damage: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GaugeState {
     pub selected: GaugeType,
@@ -200,32 +210,15 @@ impl GaugeState {
         rule_mode: RuleMode,
         key_mode: KeyMode,
     ) -> Self {
-        let gauges = gauge_definitions_for_rule_mode_and_keymode(property, rule_mode, key_mode)
-            .into_iter()
-            .map(|definition| {
-                let definition = compile::compile_gauge_definition_for_rule(
-                    &definition,
-                    total,
-                    total_notes,
-                    rule_mode,
-                );
-                SingleGaugeState {
-                    value: definition.init,
-                    legacy_hp: definition.legacy.map(|_| f64::from(definition.init)),
-                    definition,
-                    death_point: None,
-                }
-            })
-            .collect();
-
-        Self {
+        Self::new_with_auto_shift_property_and_rule_mode_and_keymode(
             selected,
-            original: selected,
-            auto_shift: false,
-            auto_shift_mode: GaugeAutoShiftMode::Off,
-            bottom_shiftable_gauge: GaugeType::AssistEasy,
-            gauges,
-        }
+            GaugeAutoShiftMode::Off,
+            total,
+            total_notes,
+            property,
+            rule_mode,
+            key_mode,
+        )
     }
 
     pub fn new_auto_shift(total: f64, total_notes: u32) -> Self {
@@ -297,6 +290,22 @@ impl GaugeState {
         rule_mode: RuleMode,
         key_mode: KeyMode,
     ) -> Self {
+        Self::for_play(
+            selected,
+            mode,
+            total,
+            total_notes,
+            GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_damage: false },
+        )
+    }
+
+    pub fn for_play(
+        selected: GaugeType,
+        mode: GaugeAutoShiftMode,
+        total: f64,
+        total_notes: u32,
+        rules: GaugeRules,
+    ) -> Self {
         let start = match mode {
             GaugeAutoShiftMode::BestClear => {
                 if is_course_gauge(selected) {
@@ -310,18 +319,33 @@ impl GaugeState {
             | GaugeAutoShiftMode::HardToGroove
             | GaugeAutoShiftMode::SelectToUnder => selected,
         };
-        let mut state = Self::new_with_property_and_rule_mode_and_keymode(
-            start,
-            total,
-            total_notes,
-            property,
-            rule_mode,
-            key_mode,
-        );
-        state.original = selected;
-        state.auto_shift = mode != GaugeAutoShiftMode::Off;
-        state.auto_shift_mode = mode;
-        state
+        let gauges = rules
+            .definitions()
+            .into_iter()
+            .map(|base| {
+                let definition = compile::compile_gauge_definition_for_rule(
+                    &base,
+                    total,
+                    total_notes,
+                    rules.rule_mode,
+                    rules.legacy_beatoraja_damage,
+                );
+                SingleGaugeState {
+                    value: definition.init,
+                    legacy_hp: definition.legacy.map(|_| f64::from(definition.init)),
+                    definition,
+                    death_point: None,
+                }
+            })
+            .collect();
+        Self {
+            selected: start,
+            original: selected,
+            auto_shift: mode != GaugeAutoShiftMode::Off,
+            auto_shift_mode: mode,
+            bottom_shiftable_gauge: GaugeType::AssistEasy,
+            gauges,
+        }
     }
 
     pub fn set_bottom_shiftable_gauge(&mut self, gauge_type: GaugeType) {

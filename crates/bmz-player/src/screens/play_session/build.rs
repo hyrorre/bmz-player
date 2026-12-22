@@ -1,4 +1,19 @@
 use super::*;
+use bmz_gameplay::gauge::GaugeRules;
+
+fn gauge_rules(
+    key_mode: KeyMode,
+    rule_mode: RuleMode,
+    property: Option<GaugeProperty>,
+    replay: Option<&ReplayPlayer>,
+) -> GaugeRules {
+    GaugeRules {
+        key_mode,
+        rule_mode,
+        property: GaugeProperty::for_rule_mode(key_mode, rule_mode, property),
+        legacy_beatoraja_damage: replay.is_some_and(|player| player.legacy_beatoraja_damage),
+    }
+}
 
 /// Rule/gauge key mode after chart conversion and battle presentation.
 pub(crate) fn effective_primary_key_mode(
@@ -63,31 +78,21 @@ pub fn apply_placeholder_session_visuals(
         bottom_shiftable_gauge_from_config(profile.play.bottom_shiftable_gauge)
     };
     let rule_mode = options.playback_rule(profile.play.rule_mode);
-    let gauge_property =
-        GaugeProperty::for_rule_mode(rule_key_mode, rule_mode, options.gauge_property);
     // TOTAL は譜面パース前で不明だが、init/max/border は TOTAL 非依存なので
     // ノーツ数由来のデフォルト TOTAL で代用して問題ない。
     let gauge_total = gauge_total_for_chart_and_rule_mode(None, snapshot.total_notes, rule_mode);
-    let mut gauge = if gauge_auto_shift != GaugeAutoShiftMode::Off {
-        GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
-            gauge_type,
-            gauge_auto_shift,
-            gauge_total,
-            snapshot.total_notes,
-            gauge_property,
-            rule_mode,
+    let mut gauge = GaugeState::for_play(
+        gauge_type,
+        gauge_auto_shift,
+        gauge_total,
+        snapshot.total_notes,
+        gauge_rules(
             rule_key_mode,
-        )
-    } else {
-        GaugeState::new_with_property_and_rule_mode_and_keymode(
-            gauge_type,
-            gauge_total,
-            snapshot.total_notes,
-            gauge_property,
             rule_mode,
-            rule_key_mode,
-        )
-    };
+            options.gauge_property,
+            options.replay_player.as_ref(),
+        ),
+    );
     gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
     if let Some(values) = &options.initial_gauge_values {
         gauge.set_initial_values(values);
@@ -560,32 +565,18 @@ fn build_rule_session(
         bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode);
     // 単曲時はチャートのキーモードから GaugeProperty を導出、コース時は
     // `apply_course_constraints` が CourseGaugeConstraint から決めた値を使う。
-    let gauge_property =
-        GaugeProperty::for_rule_mode(primary_key_mode, rule_mode, options.gauge_property);
-    let mut gauge = {
-        if gauge_auto_shift != GaugeAutoShiftMode::Off {
-            let mut gauge = GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
-                gauge_type,
-                gauge_auto_shift,
-                gauge_total,
-                scored_total_notes,
-                gauge_property,
-                rule_mode,
-                primary_key_mode,
-            );
-            gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
-            gauge
-        } else {
-            GaugeState::new_with_property_and_rule_mode_and_keymode(
-                gauge_type,
-                gauge_total,
-                scored_total_notes,
-                gauge_property,
-                rule_mode,
-                primary_key_mode,
-            )
-        }
-    };
+    let primary_gauge_rules =
+        gauge_rules(primary_key_mode, rule_mode, options.gauge_property, replay_player.as_ref());
+    let mut gauge = GaugeState::for_play(
+        gauge_type,
+        gauge_auto_shift,
+        gauge_total,
+        scored_total_notes,
+        primary_gauge_rules,
+    );
+    if gauge_auto_shift != GaugeAutoShiftMode::Off {
+        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
+    }
     // Course play carries the previous chart's gauge value over; this overrides
     // the initial value computed by GaugeState::new* above.
     if let Some(values) = &initial_gauge_values {
@@ -595,13 +586,12 @@ fn build_rule_session(
     }
     let opponent_gauge = battle_presentation.then(|| {
         if let Some(opponent_gauge_type) = options.opponent_gauge_override {
-            GaugeState::new_with_property_and_rule_mode_and_keymode(
+            GaugeState::for_play(
                 opponent_gauge_type,
+                GaugeAutoShiftMode::Off,
                 gauge_total,
                 scored_total_notes,
-                gauge_property,
-                rule_mode,
-                primary_key_mode,
+                primary_gauge_rules,
             )
         } else {
             gauge.clone()
@@ -701,34 +691,31 @@ fn build_rule_session(
                     judge
                 },
                 gauge: {
-                    let property =
-                        GaugeProperty::for_rule_mode(key_mode, rule_mode, options.gauge_property);
+                    let rules = gauge_rules(
+                        key_mode,
+                        rule_mode,
+                        options.gauge_property,
+                        opponent.replay_player.as_ref(),
+                    );
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played
                     // with: a play that GAS continued is scored to its end.
-                    if rule_mode == RuleMode::Lr2 && gauge_auto_shift != GaugeAutoShiftMode::Off {
-                        let mut gauge =
-                            GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
-                                gauge_type,
-                                gauge_auto_shift,
-                                gauge_total,
-                                scored_total_notes,
-                                property,
-                                rule_mode,
-                                key_mode,
-                            );
-                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
-                        gauge
+                    let mode = if rule_mode == RuleMode::Lr2 {
+                        gauge_auto_shift
                     } else {
-                        GaugeState::new_with_property_and_rule_mode_and_keymode(
-                            gauge_type,
-                            gauge_total,
-                            scored_total_notes,
-                            property,
-                            rule_mode,
-                            key_mode,
-                        )
+                        GaugeAutoShiftMode::Off
+                    };
+                    let mut gauge = GaugeState::for_play(
+                        gauge_type,
+                        mode,
+                        gauge_total,
+                        scored_total_notes,
+                        rules,
+                    );
+                    if mode != GaugeAutoShiftMode::Off {
+                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
                     }
+                    gauge
                 },
                 chart,
                 key_mode,

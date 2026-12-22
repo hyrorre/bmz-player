@@ -8,7 +8,7 @@ pub fn default_gauge_definitions() -> Vec<GaugeDefinition> {
 /// 指定 `GaugeProperty` に対応するゲージ定義一式を返す。
 /// beatoraja `GaugeProperty.java` の全ゲージ値をプロパティ別に引く。
 pub fn gauge_definitions_for(property: GaugeProperty) -> Vec<GaugeDefinition> {
-    gauge_definition_table(property).to_vec()
+    gauge_definition_table(property, GaugeModifier::LimitIncrement).to_vec()
 }
 
 pub fn gauge_definitions_for_rule_mode(
@@ -23,23 +23,33 @@ pub fn gauge_definitions_for_rule_mode_and_keymode(
     rule_mode: RuleMode,
     key_mode: KeyMode,
 ) -> Vec<GaugeDefinition> {
-    match rule_mode {
-        RuleMode::Beatoraja => gauge_definitions_for(property),
-        RuleMode::Lr2Oraja if property == GaugeProperty::Lr2 => lr2oraja_gauge_definitions(),
-        RuleMode::Lr2Oraja => gauge_definitions_for(property),
-        RuleMode::Lr2 => legacy_gauge_definitions(),
-        RuleMode::Dx => {
-            if key_mode == KeyMode::K9 {
-                dx_pop_gauge_definition_table().to_vec()
-            } else {
-                dx_iidx_gauge_definitions()
+    GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_damage: false }.definitions()
+}
+
+impl GaugeRules {
+    pub(super) fn definitions(self) -> Vec<GaugeDefinition> {
+        match self.rule_mode {
+            RuleMode::Beatoraja if !self.legacy_beatoraja_damage => {
+                gauge_definitions_for(self.property)
             }
+            RuleMode::Lr2Oraja if self.property == GaugeProperty::Lr2 => {
+                lr2oraja_gauge_definitions()
+            }
+            // LR2oraja with an explicit FiveKeys override retains its own damage scale.
+            RuleMode::Beatoraja | RuleMode::Lr2Oraja => {
+                gauge_definition_table(self.property, GaugeModifier::ModifyDamage).to_vec()
+            }
+            RuleMode::Lr2 => legacy_gauge_definitions(),
+            RuleMode::Dx if self.key_mode == KeyMode::K9 => {
+                dx_pop_gauge_definition_table().to_vec()
+            }
+            RuleMode::Dx => dx_iidx_gauge_definitions(),
         }
     }
 }
 
 pub(super) fn lr2oraja_gauge_definitions() -> Vec<GaugeDefinition> {
-    let mut definitions = gauge_definition_table(GaugeProperty::Lr2).to_vec();
+    let mut definitions = gauge_definitions_for(GaugeProperty::Lr2);
     for definition in &mut definitions {
         match definition.gauge_type {
             GaugeType::Hard => {
@@ -94,7 +104,10 @@ pub(super) fn dx_iidx_gauge_definitions() -> Vec<GaugeDefinition> {
 }
 
 /// beatoraja `GaugeProperty.java` の `GaugeElementProperty` 表。
-pub(super) fn gauge_definition_table(property: GaugeProperty) -> [GaugeDefinition; 9] {
+fn gauge_definition_table(
+    property: GaugeProperty,
+    five_keys_exhard: GaugeModifier,
+) -> [GaugeDefinition; 9] {
     match property {
         GaugeProperty::FiveKeys => [
             def(
@@ -144,7 +157,7 @@ pub(super) fn gauge_definition_table(property: GaugeProperty) -> [GaugeDefinitio
             def(
                 GaugeType::ExHard,
                 Some(ClearType::ExHard),
-                GaugeModifier::ModifyDamage,
+                five_keys_exhard,
                 0.0,
                 100.0,
                 100.0,
