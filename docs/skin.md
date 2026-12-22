@@ -3556,11 +3556,11 @@ image / imageset refから現在値を取得でき、option 400はCONSTANT有効
 画面と同期の設定は[映像設定](settings.md)に保存します。PlayとDecideでは最後に描画したフレームのクリック領域を使います。
 `destination.clickable` がある場合は `image` / `imageset` の指定より優先します。画像の `clickable` が
 `false` でも、`true` を指定した配置では画像の `act` が有効です。
-355（`keymode_convert`）と356（`double_mirror_scratch`）は選曲中に設定値、プレイとリザルトでは実際の配置を返します。
+355（`keymode_convert`）と356（`double_mirror_scratch`）は選曲中に設定値、Decide入場時のLua読込からプレイとリザルトまで実際の配置を返します。
 DOUBLE MIRRORはBMZのDP OPTIONのBATTLE / BATTLE ASに対応します。
 変換を無効にしていても356で次回の皿の扱いを設定できます。通常のAUTO SCRATCHは変更しません。
 通常のAUTO SCRATCHが有効なときは、356が手動でもDOUBLE MIRRORをBATTLE ASでプレイします。
-Playスキンの読込時から356は1です。リプレイでは記録された配置を使います。
+このときDecideスキンの読込時から356は1です。リプレイでは記録された配置を使います。
 `number(80)`、`number(82)` など、番号が同じ数値プロパティの意味は維持します。
 
 イベント79で選んだライバルに選択譜面の

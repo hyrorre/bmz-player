@@ -379,11 +379,11 @@ impl WinitApp {
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
             || options.replay_player.is_some()
             || options.key_mode_conversion != KeyModeConversionConfig::Off;
+        let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
+        snapshot.skin_attempt = skin_attempt;
         self.reload_decide_skin_for_chart(&snapshot, needs_chart_rank);
         // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
         // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
-        let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
-        snapshot.skin_attempt = skin_attempt;
         let mut play_skin_runtime_state = lua_runtime_state_for_play(
             &options,
             self.boot.profile_config.play.auto_play,

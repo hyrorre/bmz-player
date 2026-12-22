@@ -887,15 +887,7 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     }
     runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_SIX, attempt.seven_to_six);
     runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_EIGHT, attempt.seven_to_eight);
-    runtime_state.event_index_values.insert(355, i32::from(attempt.key_mode_convert_index));
-    runtime_state.event_index_values.insert(356, i32::from(attempt.double_mirror_auto_scratch));
-    for (ref_id, value) in [
-        (360, i32::from(attempt.seven_to_nine_pattern)),
-        (361, i32::from(attempt.seven_to_nine_type)),
-    ] {
-        runtime_state.number_values.insert(ref_id, value);
-        runtime_state.event_index_values.insert(ref_id, value);
-    }
+    apply_attempt_conversion_buttons(runtime_state, attempt);
 
     if let Some(bits) = attempt.source_ln_profile_bits {
         runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_LN_PROFILE, i32::from(bits));
@@ -940,6 +932,21 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     if let Some(has_random) = attempt.has_random_sequence {
         runtime_state.option_values.insert(178, !has_random);
         runtime_state.option_values.insert(179, has_random);
+    }
+}
+
+pub(super) fn apply_attempt_conversion_buttons(
+    runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
+    attempt: bmz_render::snapshot::SkinAttemptState,
+) {
+    runtime_state.event_index_values.insert(355, i32::from(attempt.key_mode_convert_index));
+    runtime_state.event_index_values.insert(356, i32::from(attempt.double_mirror_auto_scratch));
+    for (ref_id, value) in [
+        (360, i32::from(attempt.seven_to_nine_pattern)),
+        (361, i32::from(attempt.seven_to_nine_type)),
+    ] {
+        runtime_state.number_values.insert(ref_id, value);
+        runtime_state.event_index_values.insert(ref_id, value);
     }
 }
 

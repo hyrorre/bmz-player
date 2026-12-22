@@ -390,7 +390,12 @@ pub(super) fn frontend_skin_load(
     }
     if kind == SkinKind::Decide {
         let no_chart = RenderSnapshot::default();
-        apply_decide_chart_lua_load_state(&mut runtime_state, frontend_chart.unwrap_or(&no_chart));
+        let chart = frontend_chart.unwrap_or(&no_chart);
+        // Startup and Select-side reloads have no play attempt yet.
+        if chart.skin_attempt.source_key_mode.is_some() {
+            apply_attempt_conversion_buttons(&mut runtime_state, chart.skin_attempt);
+        }
+        apply_decide_chart_lua_load_state(&mut runtime_state, chart);
     }
     Some(FrontendSkinLoad {
         path,
