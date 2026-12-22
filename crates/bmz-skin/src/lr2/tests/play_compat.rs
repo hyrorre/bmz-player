@@ -11,6 +11,17 @@ fn process(commands: &[&str]) -> CsvBuilder<'static> {
 }
 
 #[test]
+fn lr2_play_notes_share_the_first_valid_destination_offsets() {
+    let builder = process(&[
+        "#DST_NOTE,99,0,20,300,20,10,0,255,255,255,255,1,0,0,0,0,0,0,0,0,43",
+        "#DST_NOTE,1,0,20,300,20,10,0,255,255,255,255,1,0,0,0,0,0,0,0,0,41,42",
+        "#DST_NOTE,2,0,40,300,20,10,0,255,255,255,255,1,0,0,0,0,0,0,0,0,44",
+    ]);
+    let (value, _) = builder.finish();
+    assert_eq!(value["destination"], json!([{"id": "notes", "offsets": [30, 41, 42]}]));
+}
+
+#[test]
 fn lr2_play_all_offset_uses_a_separate_id_from_turntable_rotation() {
     let fixture = unique_test_dir("bmz-lr2-turntable-offset");
     let path = fixture.join("play.lr2skin");

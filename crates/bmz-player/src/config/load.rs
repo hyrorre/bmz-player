@@ -352,6 +352,73 @@ mod tests {
     }
 
     #[test]
+    fn lr2_notes_offset_migrates_only_the_legacy_named_play_setting() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let legacy = SkinOffsetConfig {
+            id: 31,
+            name: Some("Notes offset".into()),
+            h: 8,
+            ..Default::default()
+        };
+        let current = SkinOffsetConfig { id: 30, h: 4, ..legacy.clone() };
+        let custom = SkinOffsetConfig { name: Some("Plate".into()), ..legacy.clone() };
+        let unnamed = SkinOffsetConfig { name: None, ..legacy.clone() };
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = "data:skins/play.lr2skin".into();
+        profile.skin.play7_offsets = vec![legacy.clone(), custom.clone(), unnamed.clone()];
+        profile.skin.battle7 = "data:skins/battle.lr2skin".into();
+        profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.play9 = "data:skins/play.json".into();
+        profile.skin.play9_offsets = vec![legacy.clone()];
+        profile.skin.play5 = "data:skins/custom.lr2skin".into();
+        profile.skin.play5_offsets = vec![legacy.clone()];
+        profile.skin.play14 = profile.skin.play5.clone();
+        profile.skin.play14_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.play10 = "data:skins/unavailable.lr2skin".into();
+        profile.skin.play10_offsets = vec![legacy.clone()];
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("play.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        std::fs::write(skins.join("battle.lr2skin"), "#INFORMATION,12,Battle,Test,\n").unwrap();
+        std::fs::write(
+            skins.join("custom.lr2skin"),
+            "#INFORMATION,1,Custom,Test,\n#CUSTOMOFFSET,Notes offset,31,0,0,0,1,0,0\n",
+        )
+        .unwrap();
+        let path = root.join("profile.toml");
+        std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+        let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+        assert_eq!(
+            loaded.skin.play7_offsets,
+            vec![SkinOffsetConfig { id: 30, ..legacy.clone() }, custom, unnamed]
+        );
+        assert_eq!(loaded.skin.battle7_offsets, vec![current.clone()]);
+        assert_eq!(
+            loaded.skin.play5_offsets,
+            vec![SkinOffsetConfig { id: 30, ..legacy.clone() }, legacy.clone()]
+        );
+        assert_eq!(loaded.skin.play14_offsets, vec![current, legacy.clone()]);
+        assert_eq!(loaded.skin.play10_offsets, loaded.skin.play5_offsets);
+        assert_eq!(loaded.skin.play9_offsets, vec![legacy]);
+
+        // Once the header is available we can discard only the obsolete binding.
+        std::fs::write(&path, toml::to_string(&loaded).unwrap()).unwrap();
+        std::fs::write(skins.join("unavailable.lr2skin"), "#INFORMATION,3,Plain,Test,\n").unwrap();
+        let restored = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+        assert_eq!(restored.skin.play10_offsets, &loaded.skin.play10_offsets[..1]);
+        assert_eq!(restored.skin.play5_offsets, loaded.skin.play5_offsets);
+    }
+
+    #[test]
     fn load_profile_migrates_unnamed_lr2_offset_only_when_the_header_confirms_it() {
         use crate::config::profile_config::SkinOffsetConfig;
 

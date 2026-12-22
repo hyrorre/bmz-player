@@ -93,7 +93,12 @@ impl<'a> CsvBuilder<'a> {
             self.note.destinations[lane as usize] = Some(destination);
         }
         if !self.note_marker_inserted {
-            self.destinations.push(json!({ "id": "notes" }));
+            // LR2PlaySkinLoader binds the shared SkinNote at the first valid DST_NOTE.
+            // Its trailing offsets supplement the built-in Notes offset for every lane.
+            let offsets: Vec<_> = std::iter::once(LR2_OFFSET_NOTES)
+                .chain(line.fields.iter().skip(21).filter_map(|field| parse_option_token(field)))
+                .collect();
+            self.destinations.push(json!({ "id": "notes", "offsets": offsets }));
             self.note_marker_inserted = true;
         }
         while self.note.dst.len() < lane as usize {

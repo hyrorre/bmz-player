@@ -270,7 +270,7 @@ pub struct SkinAccessGrant {
     pub roots: Vec<String>,
 }
 
-pub(crate) fn migrate_lr2_play_all_offset(
+pub(crate) fn migrate_lr2_play_slot_offsets(
     paths: &AppPaths,
     access: &BTreeMap<String, SkinAccessGrant>,
     path: &str,
@@ -281,14 +281,51 @@ pub(crate) fn migrate_lr2_play_all_offset(
         return;
     }
 
-    let migrate_unnamed = offsets.iter().any(|offset| offset.id == 1 && offset.name.is_none())
-        && paths
+    const NOTES: &str = "Notes offset";
+    let legacy_notes =
+        |offset: &SkinOffsetConfig| offset.id == 31 && offset.name.as_deref() == Some(NOTES);
+    let header = if offsets
+        .iter()
+        .any(|offset| (offset.id == 1 && offset.name.is_none()) || legacy_notes(offset))
+    {
+        paths
             .resolve_optional_path_ref(path)
             .ok()
             .flatten()
             .and_then(|entry| paths.skin_path_context_with_access(access, &entry).ok())
             .and_then(|context| bmz_skin::load_lr2_csv_skin_info_with_context(&context).ok())
-            .is_some_and(|info| info.has_legacy_all_offset);
+    } else {
+        None
+    };
+
+    // A skin can also declare its own ID 31 and use it on other objects.
+    // Preserve that binding while initializing the shared note offset once.
+    if let Some(index) = offsets.iter().position(legacy_notes) {
+        let current = offsets.iter().position(|offset| {
+            offset.id == 30 && matches!(offset.name.as_deref(), None | Some(NOTES))
+        });
+        // A missing or inaccessible skin must not erase its custom binding.
+        let keep_31 = header.as_ref().is_none_or(|info| info.declares_notes_offset_31);
+        match (current, keep_31) {
+            (None, false) => offsets[index].id = 30,
+            (None, true) => {
+                offsets.insert(index, SkinOffsetConfig { id: 30, ..offsets[index].clone() })
+            }
+            (Some(current), true) => {
+                // The settings UI shares the first saved value with the same name.
+                offsets[current].name = Some(NOTES.into());
+                if current > index {
+                    offsets.swap(current, index);
+                }
+            }
+            (Some(_), false) => {}
+        }
+        if !keep_31 {
+            offsets.retain(|offset| !legacy_notes(offset));
+        }
+    }
+
+    let migrate_unnamed = header.is_some_and(|info| info.has_legacy_all_offset);
 
     const NAME: &str = "All offset(%)";
     let has_named_legacy =
@@ -343,7 +380,7 @@ impl SkinConfig {
             (&self.battle7, &mut self.battle7_offsets),
             (&self.battle24, &mut self.battle24_offsets),
         ] {
-            migrate_lr2_play_all_offset(paths, &self.external_access, path, offsets);
+            migrate_lr2_play_slot_offsets(paths, &self.external_access, path, offsets);
         }
     }
 

@@ -1,6 +1,100 @@
 use super::*;
 
 #[test]
+fn lr2_notes_offset_resizes_the_shared_lane_and_keeps_ln_caps_joined() {
+    use bmz_core::lane::{KeyMode, Lane};
+    use bmz_render::plan::Color;
+    use bmz_render::skin::NotesOffsetCenter;
+    use bmz_render::skin_offset::SkinOffsetValue;
+    use bmz_render::snapshot::{NoteVisualKind, RenderSnapshot, VisibleNote};
+
+    let root = unique_test_dir("lr2-notes-offset");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,Notes offset,Test\n\
+         #DST_NOTE,1,0,100,300,20,10,0,255,255,255,255,1,0,0,0,0,0,0,0,0,30,42\n\
+         #DST_NOTE,2,0,120,300,20,10,0,255,255,255,255,1,0,0,0,0,0\n",
+    )
+    .unwrap();
+    let mut state = SkinDrawState::default();
+    state.skin_offsets.set(30, SkinOffsetValue { h: 8, ..Default::default() });
+    state.skin_offsets.set(42, SkinOffsetValue { x: 3, ..Default::default() });
+    for (center, y) in [
+        (NotesOffsetCenter::Skin, 292.0),
+        (NotesOffsetCenter::Bottom, 292.0),
+        (NotesOffsetCenter::Center, 296.0),
+        (NotesOffsetCenter::Top, 300.0),
+    ] {
+        let mut runtime = LuaLoadRuntimeState::default();
+        runtime.skin_numeric.notes_offset_center = center;
+        let doc = decode_beatoraja_skin_with_options_and_runtime_state(
+            &path,
+            SkinKind::Play,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &runtime,
+        )
+        .unwrap()
+        .document;
+        let defs = crate::ui::SceneSkinDefs::from_play_document(Some(&doc));
+        let mut notes = defs.offset.iter().filter(|offset| offset.name == "Notes offset");
+        assert_eq!(notes.next().unwrap().id, 30);
+        assert!(notes.next().is_none());
+        let (w, h) = (doc.w as f32, doc.h as f32);
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
+        for (lane, x) in [(Lane::Key1, 103.0), (Lane::Key2, 123.0)] {
+            let cap = |progress| {
+                skin.note_rect_for_progress(lane, KeyMode::K7, progress, 10.0 / h, &state).unwrap()
+            };
+            let head = cap(0.0);
+            assert!((head.x * w - x).abs() < 0.001, "{center:?} {head:?}");
+            assert!((head.y * h - y).abs() < 0.001, "{center:?} {head:?}");
+            assert!((head.height * h - 18.0).abs() < 0.001);
+            let tail = cap(0.5);
+            let body = skin.note_body_rect(lane, KeyMode::K7, 0.0, 0.5, &state).unwrap();
+            assert!((body.y - (tail.y + tail.height)).abs() < 0.0001);
+            assert!((body.y + body.height - head.y).abs() < 0.0001);
+        }
+        let mut snapshot = RenderSnapshot {
+            key_mode: KeyMode::K7,
+            show_hidden_notes: true,
+            skin_offsets: state.skin_offsets,
+            ..Default::default()
+        };
+        for kind in [NoteVisualKind::Invisible, NoteVisualKind::ReplayInput(None)] {
+            snapshot.visible_notes[Lane::Key1.index()].push(VisibleNote {
+                lane: Lane::Key1,
+                time: TimeUs(0),
+                y: 0.0,
+                alpha: 0.5,
+                kind,
+                processed_judge: None,
+                pms_miss_fall: None,
+            });
+        }
+        let plan = DrawPlan::from_scene_with_skin(
+            &AppSceneSnapshot::Play(snapshot),
+            &skin,
+            &mut DynamicTimerRuntime::default(),
+        );
+        let hidden_y = if center == NotesOffsetCenter::Skin { 300.0 } else { y };
+        for (outline, top) in [
+            (Color::rgba(1.0, 165.0 / 255.0, 0.0, 0.5), hidden_y),
+            (Color::rgba(1.0, 1.0, 1.0, 0.5), y),
+        ] {
+            let edges = plan.commands.iter().filter_map(|command| match command {
+                DrawCommand::Rect { rect, color } if *color == outline => Some(rect.y * h),
+                _ => None,
+            });
+            assert_eq!(edges.clone().count(), 4);
+            assert!((edges.reduce(f32::min).unwrap() - top).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
 fn lr2_cache_tracks_deferred_image_conditions_without_shifting_later_slots() {
     let root = unique_test_dir("lr2-runtime-image-cache");
     fs::create_dir_all(&root).unwrap();

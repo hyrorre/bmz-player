@@ -348,7 +348,7 @@ fn restore_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, app_paths: &
             slot,
             SkinSlot::Select | SkinSlot::Decide | SkinSlot::Result | SkinSlot::CourseResult
         ) {
-            crate::config::profile_config::migrate_lr2_play_all_offset(
+            crate::config::profile_config::migrate_lr2_play_slot_offsets(
                 app_paths,
                 &skin.external_access,
                 path,
@@ -515,6 +515,31 @@ notes = "new.png"
             root.join("cache"),
             root.join("logs"),
         )
+    }
+
+    #[test]
+    fn lr2_notes_offset_restores_the_legacy_id_from_history_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = app_paths(&temp);
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("play.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        let path = "data:skins/play.lr2skin";
+        let mut skin = SkinConfig::default();
+        let legacy = SkinOffsetConfig {
+            id: 31,
+            name: Some("Notes offset".into()),
+            h: 8,
+            ..Default::default()
+        };
+        skin.history.insert(
+            path.into(),
+            SkinHistoryEntryConfig { offsets: vec![legacy.clone()], ..Default::default() },
+        );
+        assert!(switch_skin_slot(&mut skin, SkinSlot::Play7, &paths, path.into()));
+        let current = SkinOffsetConfig { id: 30, ..legacy };
+        assert_eq!(skin.play7_offsets.as_slice(), std::slice::from_ref(&current));
+        assert_eq!(skin.history[&skin_slot_history_key(SkinSlot::Play7, path)].offsets, [current]);
     }
 
     #[test]

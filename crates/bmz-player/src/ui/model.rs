@@ -156,7 +156,7 @@ impl SceneSkinDefs {
         // 末尾へ追加する。runtime の ID map では後勝ちになる一方、設定値は名前で
         // 独立して保持される。
         for mut offset in beatoraja_play_common_offsets() {
-            if lr2 && offset.id == 10 {
+            if lr2 && matches!(offset.id, 10 | 30) {
                 // The LR2 header can also expose rotation and alpha on this row.
                 self.offset.retain(|declared| {
                     if declared.id != offset.id || declared.name != offset.name {
