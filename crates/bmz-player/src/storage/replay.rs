@@ -51,6 +51,10 @@ pub struct ReplayFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     pub version: u32,
+    /// The source .brd explicitly identified beatoraja as its effective
+    /// scoring rule. Older and native recordings keep their rule selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recorded_beatoraja_rule: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     pub chart_sha256: String,
@@ -142,15 +146,19 @@ pub enum BeatorajaReplayLayout {
 }
 
 impl BeatorajaReplayLayout {
-    /// PrimaryScoringSelection uses beatoraja for a converted chart. External
-    /// files can be opened under any profile rule. A manual retry inherits
-    /// only placement, without the original replay player.
+    /// Converted layouts and explicitly recorded beatoraja rules must play
+    /// under beatoraja even when opened from a different profile. A manual
+    /// retry inherits only placement, without the original replay player.
     pub(crate) fn playback_rule(
         layout: Option<Self>,
         replay: Option<&ReplayPlayer>,
         selected: RuleMode,
     ) -> RuleMode {
-        if layout.is_some() && replay.is_some() { RuleMode::Beatoraja } else { selected }
+        if replay.is_some_and(|player| player.recorded_beatoraja_rule || layout.is_some()) {
+            RuleMode::Beatoraja
+        } else {
+            selected
+        }
     }
 
     pub(crate) const fn auto_scratch_before_random(
@@ -230,6 +238,7 @@ impl ReplayFile {
             next_index: 0,
             next_scoring_time: None,
             display_presses: None,
+            recorded_beatoraja_rule: self.recorded_beatoraja_rule,
             judge_window_rates: self.judge_window_rates,
         }
     }
@@ -291,6 +300,7 @@ impl ReplayFile {
             branch_decisions: None,
             version: REPLAY_FILE_VERSION,
             judge_revision: REPLAY_JUDGE_REVISION,
+            recorded_beatoraja_rule: false,
             judge_window_rates: None,
             chart_sha256: hash_to_hex(&chart_sha256),
             ln_policy: ln_policy.as_str().to_string(),

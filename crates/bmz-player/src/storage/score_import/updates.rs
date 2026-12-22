@@ -7,7 +7,8 @@ pub(super) fn import(
     library: &LibraryDatabase,
     scores: &mut ScoreDatabase,
 ) -> Result<ScoreImportReport> {
-    let optional = optional_columns(source, "scorelog", &["oldavgjudge", "avgjudge"])?;
+    let optional =
+        optional_columns(source, "scorelog", &["oldavgjudge", "avgjudge", "scoring_rule"])?;
     let mut stmt = source.prepare(&format!(
         "SELECT sha256, mode, date, oldclear, clear, oldscore, score, oldcombo, combo,
                 oldminbp, minbp, {optional} FROM scorelog"
@@ -26,6 +27,9 @@ pub(super) fn import(
         while let Some(row) = rows.next()? {
             report.scanned += 1;
             let result = (|| -> Result<()> {
+                if skip_alternate_rule(&mut report, row.get::<_, Option<String>>(13)?.as_deref()) {
+                    return Ok(());
+                }
                 let sha = row.get::<_, String>(0)?.to_ascii_lowercase();
                 let mode: i64 = row.get(1)?;
                 let date =

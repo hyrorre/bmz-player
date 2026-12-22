@@ -1077,6 +1077,35 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
 }
 
 #[test]
+fn result_video_export_keeps_the_recorded_rule_for_ordinary_layouts() {
+    use bmz_gameplay::rule::RuleMode;
+
+    let mut fixture = Fixture::new();
+    fixture.save_replay();
+    fixture.options.replay_slot = None;
+    for (recorded, expected) in [(false, RuleMode::Dx), (true, RuleMode::Beatoraja)] {
+        let mut snapshot = result_snapshot(&fixture);
+        let mut profile: ProfileConfig = toml::from_str(&snapshot.profile_toml).unwrap();
+        profile.play.rule_mode = RuleMode::Dx;
+        snapshot.profile_toml = toml::to_string(&profile).unwrap();
+        let file = snapshot.result_replay.as_mut().unwrap();
+        file.recorded_beatoraja_rule = recorded;
+        file.input_excludes_start_margin = recorded;
+        assert!(file.beatoraja_replay_layout().is_none());
+        let inputs = prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(snapshot),
+        )
+        .unwrap();
+        let prepared = inputs.start().unwrap();
+        assert_eq!(prepared.play.session.rule_mode, expected);
+        assert_eq!(prepared.profile.play.rule_mode, expected);
+    }
+}
+
+#[test]
 fn result_video_export_uses_queued_inputs_without_a_slot_or_history_file() {
     let mut fixture = Fixture::new();
     fixture.save_replay_at_freq(7, bmz_core::freq::FreqAudioMode::Frequency);
@@ -1342,6 +1371,10 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
             "sha256": sha,
             "keyModeConvert": 1,
             "sevenToNinePattern": 6,
+            "primaryScoringRuleId": "beatoraja",
+            "judgeAlgorithm": "Score",
+            "config": {"judgetype": "Lowest"},
+            "scoringSettings": {"customJudge": true, "keyPerfectGreat": 150, "longnoteMargin": 40},
             "keylog": [
                 { "presstime": 250_000, "keycode": 1, "pressed": true },
                 { "presstime": 1_000_000, "keycode": 7, "pressed": true }
@@ -1377,6 +1410,9 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     let session = &simulation.prepared.play.session;
     assert_eq!(session.primary_key_mode, bmz_core::lane::KeyMode::K9);
     assert!(session.replay_lane_projection.is_none());
+    assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Score);
+    assert_eq!(session.judge.core.window_set.note.pgreat_us, 30_000);
+    assert_eq!(session.judge.core.window_set.long_note_release_margin_us, 80_000);
     assert_eq!((session.score.ex_score(), session.score.bp()), (4, 0));
 }
 

@@ -355,6 +355,15 @@ DURATIONは未消費のBADと空POORを同じ走査で比較し、同じ距離�
 リプレイに判定アルゴリズムの記録があれば、再生・動画出力・G-BATTLEでその記録を使います。
 記録がなければプロフィールの設定を使います。
 
+beatoraja 0.9.0のリプレイでは、曲ごとに`scoringSettings.customJudge`が有効なとき、
+ランク反映後のPGREAT・GREAT・GOODの幅に`keyPerfectGreat`・`keyGreat`・`keyGood`を掛けます。
+上流の`AbstractJudgeManager`と同じく、スクラッチとLN終端の実際の判定にも鍵盤の倍率を使います。
+皿専用の倍率は上流の候補探索に使われますが、各幅はBAD以内に収まるため探索範囲の両端は変わりません。
+`longnoteMargin`は鍵盤LNの解放猶予だけに適用します。9Kの200 msは50%なら100 msです。
+各倍率の省略値は100%です。鍵盤・皿のPGREATは25〜400%、他の倍率は0〜400%を受け付け、
+有効な設定がこの範囲を外れる録画は取り込みを中止します。
+コースのNO GOOD・NO GREATはカスタム判定の有無にかかわらず適用します。
+
 ## MultiBad
 
 LR2oraja / DX modeでは、押下時に選ばれたノーツ周辺のBAD範囲ノーツへ追加BADを出します。

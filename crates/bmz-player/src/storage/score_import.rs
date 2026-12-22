@@ -255,6 +255,44 @@ fn open_source(path: &Path) -> Result<Connection> {
     .with_context(|| format!("failed to open source database: {}", path.display()))
 }
 
+// RuleScoreStore uses the same table layouts in separate files. In
+// particular, scorelog has no per-row discriminator at all.
+fn is_alternate_rule_database(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    name == "score-lunaticrave2.db"
+        || matches!(
+            name.strip_suffix(".db").and_then(|stem| stem.split_once('_')),
+            Some((
+                "score" | "scoredatalog" | "scorelog",
+                "lr2" | "pulsus" | "raindrop" | "bemuse" | "angolmois"
+            ))
+        )
+}
+
+// ScoreDataLogDatabaseAccessor writes BMSPlayerRule.name(), not the
+// requested primary rule. Legacy rows have no scoring_rule.
+fn skip_alternate_rule(report: &mut ScoreImportReport, rule: Option<&str>) -> bool {
+    let Some(rule) = rule else { return false };
+    if matches!(
+        rule,
+        "Beatoraja_5"
+            | "Beatoraja_7"
+            | "Beatoraja_9"
+            | "Beatoraja_24"
+            | "Beatoraja_Other"
+            | "Default"
+            | "beatoraja"
+    ) {
+        return false;
+    }
+    report.skipped += 1;
+    report.issue(ScoreImportIssueKind::Unsupported, format!("unsupported scoring_rule: {rule:?}"));
+    true
+}
+
 fn import_files(
     request: &ScoreImportRequest,
     library_db: &mut LibraryDatabase,
@@ -264,6 +302,9 @@ fn import_files(
 ) -> Result<ScoreImportReport> {
     if !request.path.is_file() {
         bail!("score database file does not exist: {}", request.path.display());
+    }
+    if !request.kind.uses_lr2_schema() && is_alternate_rule_database(&request.path) {
+        bail!("unsupported beatoraja scoring rule database: {}", request.path.display());
     }
 
     let source = open_source(&request.path)?;
@@ -629,16 +670,26 @@ fn import_beatoraja_scores_with_device_type(
         bail!("beatoraja score database must contain score or scoredatalog table");
     };
 
+    // These markers are specific to RuleScoreStore and its attempt log,
+    // even when the source was renamed or found next to score.db.
+    if table_exists(&source, "native_score")?
+        || (table == "scoredatalog" && source.column_exists(None, table, "native_score")?)
+    {
+        bail!("unsupported beatoraja scoring rule database (native_score)");
+    }
     let player_stats =
         if table == "score" { read_beatoraja_player_stats(&source) } else { Ok(None) };
     let mut report = ScoreImportReport::default();
     let mut chart_cache: HashMap<[u8; 32], ChartSource> = HashMap::new();
     let mut course_index = None;
-    let count_columns =
-        optional_columns(&source, table, &["playcount", "clearcount", "avgjudge", "trophy"])?;
+    let optional = optional_columns(
+        &source,
+        table,
+        &["playcount", "clearcount", "avgjudge", "trophy", "scoring_rule"],
+    )?;
     let sql = format!(
         "SELECT sha256, mode, clear, epg, lpg, egr, lgr, egd, lgd, ebd, lbd,
-                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option, {count_columns}
+                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option, {optional}
          FROM {table}"
     );
     let mut stmt = source.prepare(&sql)?;
@@ -654,6 +705,9 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         };
+        if skip_alternate_rule(&mut report, row.scoring_rule.as_deref()) {
+            continue;
+        }
         if is_course_hash(&row.sha256, 64) || (row.sha256.len() == 64 && row.mode >= 10) {
             if table == "score" {
                 let index = match &course_index {

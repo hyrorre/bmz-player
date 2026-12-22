@@ -36,6 +36,9 @@ const REPLAY_IMPORT_CONVERSION: &str = "beatoraja-replay-v3";
 // Only files with key-mode metadata need a fresh conversion. Keep large
 // libraries of ordinary pre-0.9.0 replays on their original fingerprint.
 const KEY_MODE_IMPORT_CONVERSION: &str = "beatoraja-replay-v4";
+// 0.9.0 records the scoring rule, algorithm and custom judge settings.
+// Keep the key-mode marker for the narrowly scoped slot repair below.
+const SCORING_IMPORT_CONVERSION: &str = "beatoraja-replay-v5";
 
 #[derive(Clone, Copy)]
 struct ReplayImportDefaults {
@@ -305,9 +308,9 @@ fn flush_slots(
     // recording under Off, or honor a stale legacy doubleoption. Move only
     // exact matches of that import, never a different recording or BMZ slot.
     let mut obsolete = Vec::new();
-    for record in
-        records.iter().filter(|row| row.source_fingerprint.starts_with(KEY_MODE_IMPORT_CONVERSION))
-    {
+    for record in records.iter().filter(|row| {
+        row.source_fingerprint.split(':').take(2).any(|part| part == KEY_MODE_IMPORT_CONVERSION)
+    }) {
         for bucket in [
             DoubleOptionScoreBucket::Off,
             DoubleOptionScoreBucket::Battle,
@@ -382,15 +385,22 @@ fn import_one(
         BeatorajaReplayDocument::Single(replay) => std::slice::from_ref(replay.as_ref()),
         BeatorajaReplayDocument::Course(stages) => stages.as_slice(),
     };
-    let revision = if stages.iter().any(BeatorajaReplay::uses_default_seven_to_nine_type) {
-        format!("{KEY_MODE_IMPORT_CONVERSION}:{}", defaults.seven_to_nine_type.value())
-    } else if stages.iter().any(BeatorajaReplay::has_key_mode_settings) {
-        KEY_MODE_IMPORT_CONVERSION.to_string()
-    } else {
-        REPLAY_IMPORT_CONVERSION.to_string()
-    };
+    let mut revision = Vec::new();
+    if stages.iter().any(BeatorajaReplay::has_090_metadata) {
+        revision.push(SCORING_IMPORT_CONVERSION.to_owned());
+    }
+    if stages.iter().any(BeatorajaReplay::has_key_mode_settings) {
+        revision.push(KEY_MODE_IMPORT_CONVERSION.to_owned());
+        if stages.iter().any(BeatorajaReplay::uses_default_seven_to_nine_type) {
+            revision.push(defaults.seven_to_nine_type.value().to_string());
+        }
+    }
+    if revision.is_empty() {
+        revision.push(REPLAY_IMPORT_CONVERSION.to_owned());
+    }
     let source_fingerprint = format!(
-        "{revision}:{}:{}:{source_fingerprint}",
+        "{}:{}:{}:{source_fingerprint}",
+        revision.join(":"),
         request.device_kind.as_str(),
         defaults.h_random_threshold_ms,
     );
@@ -436,6 +446,7 @@ fn import_one(
     let converted = replay.to_replay_file(BeatorajaReplayConversion {
         key_mode,
         ln_policy,
+        judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
         device_kind: request.device_kind,
         h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
         seven_to_nine_type: defaults.seven_to_nine_type,
@@ -680,6 +691,7 @@ fn import_course_replay(
             .to_replay_file(BeatorajaReplayConversion {
                 key_mode,
                 ln_policy,
+                judge_constraint: target.definition.constraints.judge,
                 device_kind: request.device_kind,
                 h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
                 seven_to_nine_type: defaults.seven_to_nine_type,
@@ -975,6 +987,7 @@ mod tests {
         CourseJudgeConstraint, CourseKind, CourseLnConstraint, CourseSpeedConstraint,
     };
     use bmz_core::time::TimeUs;
+    use bmz_gameplay::judge::model::JudgeAlgorithm;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use rusqlite::Connection;
@@ -1208,7 +1221,7 @@ mod tests {
         old.bottom_shiftable_gauge = None;
         save_replay_for_import(&path, &old).unwrap();
         slot.source_fingerprint =
-            slot.source_fingerprint.replacen(REPLAY_IMPORT_CONVERSION, "beatoraja-replay-v2", 1);
+            slot.source_fingerprint.replacen(SCORING_IMPORT_CONVERSION, "beatoraja-replay-v2", 1);
         scores.upsert_replay_slot(&slot).unwrap();
 
         assert_eq!(import(&mut scores).replaced, 1);
@@ -1222,6 +1235,66 @@ mod tests {
             })
         );
         assert_eq!(import(&mut scores).unchanged, 1);
+    }
+
+    #[test]
+    fn reimport_upgrades_standard_and_converted_scoring_once_and_preserves_last_good_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(format!("{}.brd", "02".repeat(32)));
+        let (library, mut scores) = databases();
+        let paths = profile_paths(temp.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        for previous in [REPLAY_IMPORT_CONVERSION, KEY_MODE_IMPORT_CONVERSION] {
+            let mut data = replay_value();
+            data["primaryScoringRuleId"] = json!("beatoraja");
+            data["judgeAlgorithm"] = json!("Score");
+            data["scoringSettings"] = json!({"customJudge": true, "keyPerfectGreat": 75});
+            if previous == KEY_MODE_IMPORT_CONVERSION {
+                data["keyModeConvert"] = json!(1);
+                data["sevenToNinePattern"] = json!(6);
+                data["sevenToNineType"] = json!(2);
+            }
+            fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
+            assert_eq!(import(&mut scores).imported, 1);
+            let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+            assert!(slot.source_fingerprint.starts_with(SCORING_IMPORT_CONVERSION));
+            let path = paths.root_dir.join(&slot.replay_path);
+            let mut old = load_replay(&path).unwrap();
+            old.recorded_beatoraja_rule = false;
+            old.judge_algorithm = None;
+            old.judge_window_rates = None;
+            old.judge_revision = 0;
+            save_replay_for_import(&path, &old).unwrap();
+            let hash = slot.source_fingerprint.rsplit_once(':').unwrap().1;
+            slot.source_fingerprint = format!("{previous}:keyboard:125:{hash}");
+            scores.upsert_replay_slot(&slot).unwrap();
+
+            assert_eq!(import(&mut scores).replaced, 1);
+            let current = load_replay(&path).unwrap();
+            assert_eq!(current.judge_revision, super::super::replay::REPLAY_JUDGE_REVISION);
+            assert_eq!(current.seven_to_nine.is_some(), previous == KEY_MODE_IMPORT_CONVERSION);
+            assert!(current.player().recorded_beatoraja_rule);
+            assert_eq!(current.player().judge_algorithm, Some(JudgeAlgorithm::Score));
+            assert_eq!(current.player().judge_window_rates.unwrap().keys, [75, 100, 100]);
+            assert_eq!(import(&mut scores).unchanged, 1);
+
+            let good = fs::read(&path).unwrap();
+            let fingerprint = scores.replay_slot(key, 0).unwrap().unwrap().source_fingerprint;
+            data["primaryScoringRuleId"] = json!("lr2");
+            fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
+            let report = import(&mut scores);
+            assert_eq!((report.unsupported, report.imported), (1, 0));
+            assert!(report.issues[0].message.contains("primaryScoringRuleId"));
+            assert_eq!(fs::read(&path).unwrap(), good);
+            assert_eq!(
+                scores.replay_slot(key, 0).unwrap().unwrap().source_fingerprint,
+                fingerprint
+            );
+        }
     }
 
     #[test]
@@ -1477,7 +1550,7 @@ mod tests {
         fs::create_dir_all(&replay_dir).unwrap();
         // The filename identifies the complete two-stage course, while the
         // array contains only the first played stage (a failed attempt).
-        let source = replay_dir.join("02020202020303030303_07.brd");
+        let source = replay_dir.join("02020202020303030303_0507.brd");
         fs::write(&source, gzip(json!([replay_value()]).to_string().as_bytes())).unwrap();
         let (mut library_db, mut score_db) = databases();
         let mut second_chart = chart();
@@ -1515,10 +1588,14 @@ mod tests {
             constraints: CourseConstraints {
                 class: CourseClassConstraint::GradeMirrorAllowed,
                 speed: CourseSpeedConstraint::Free,
-                judge: CourseJudgeConstraint::Normal,
+                judge: CourseJudgeConstraint::NoGood,
                 gauge: CourseGaugeConstraint::Lr2,
                 ln: CourseLnConstraint::Default,
-                source_constraints: vec!["grade_mirror".to_string(), "gauge_lr2".to_string()],
+                source_constraints: vec![
+                    "grade_mirror".to_string(),
+                    "no_good".to_string(),
+                    "gauge_lr2".to_string(),
+                ],
             },
             trophies: Vec::new(),
             release: true,
@@ -1572,6 +1649,8 @@ mod tests {
         assert_eq!(replays.len(), 1);
         let stage = load_replay(&paths.root_dir.join(&replays[0].replay_path)).unwrap();
         assert!(stage.input_excludes_start_margin);
+        assert_eq!(stage.judge_window_rates, None);
+        assert_eq!(stage.judge_revision, 0);
 
         let repeated = import_beatoraja_replays(
             &library_db,
@@ -1600,6 +1679,9 @@ mod tests {
         first["keyModeConvert"] = json!(1);
         first["sevenToNinePattern"] = json!(6);
         first["sevenToNineType"] = json!(2);
+        first["judgeAlgorithm"] = json!("Duration");
+        first["scoringSettings"] =
+            json!({"customJudge": true, "keyGreat": 125, "longnoteMargin": 50});
         let mut second = replay_value();
         second["sha256"] = json!("03".repeat(32));
         second["randomoption"] = json!(99);
@@ -1626,6 +1708,16 @@ mod tests {
         assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
         second["keyModeConvert"] = json!(2);
         second["doubleMirrorScratch"] = json!(1);
+        second["primaryScoringRuleId"] = json!("pulsus");
+        let refused = replace(&second);
+        assert_eq!(refused.unsupported, 1);
+        assert!(refused.issues[0].message.contains("stage 2"));
+        assert!(refused.issues[0].message.contains("primaryScoringRuleId"));
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        second["primaryScoringRuleId"] = json!("beatoraja");
+        second["requestedPrimaryScoringRuleId"] = json!("pulsus");
+        second["scoringSettings"] = json!({});
+        second["config"] = json!({"judgetype": "Lowest"});
         assert_eq!(replace(&second).replaced, 1);
         assert!(!old_path.exists());
         assert!(!old_path.parent().unwrap().exists());
@@ -1640,11 +1732,18 @@ mod tests {
             .unwrap()
             .unwrap();
         let stages = score_db.list_course_replays(current.course_score_id).unwrap();
+        assert!(current.source_fingerprint.starts_with(SCORING_IMPORT_CONVERSION));
         assert_eq!(stages.len(), 2);
         let stage = |i: usize| load_replay(&paths.root_dir.join(&stages[i].replay_path)).unwrap();
         assert_eq!(stage(0).played_at, 1_700_100_000);
         assert_eq!(stage(0).seven_to_nine.unwrap().scratch, SevenToNineType::Alternation);
         assert_eq!(stage(1).double_option_bucket(), DoubleOptionScoreBucket::BattleAutoScratch);
+        assert_eq!(stage(0).judge_algorithm, Some(JudgeAlgorithm::Duration));
+        assert_eq!(stage(0).judge_window_rates.unwrap().keys, [100, 125, 0]);
+        assert_eq!(stage(0).judge_window_rates.unwrap().long_note_margin, 50);
+        assert_eq!(stage(1).judge_algorithm, Some(JudgeAlgorithm::Lowest));
+        assert_eq!(stage(1).judge_window_rates.unwrap().scratch, [100, 100, 0]);
+        assert!(stage(1).player().recorded_beatoraja_rule);
 
         let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);

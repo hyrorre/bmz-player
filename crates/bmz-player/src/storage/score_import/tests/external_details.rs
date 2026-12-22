@@ -6,6 +6,100 @@ fn number(conn: &Connection, sql: &str) -> i64 {
 }
 
 #[test]
+fn keeps_alternate_rule_databases_out_of_standard_scores_even_when_renamed() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let root = tempfile::tempdir().unwrap();
+    let mut request = ScoreImportRequest {
+        path: root.path().join("backup.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+    };
+    let backup = Connection::open(&request.path).unwrap();
+    create_beatoraja_source(&backup, &sha, 100, 0);
+    backup
+        .execute_batch("CREATE TABLE native_score(sha256, mode, native_score, native_max_score)")
+        .unwrap();
+    let mut reject = |request: &ScoreImportRequest| {
+        let error = import_scores(request, &mut library, &mut scores, 200).unwrap_err();
+        assert!(error.to_string().contains("scoring rule database"), "{error:#}");
+    };
+    reject(&request);
+    backup
+        .execute_batch(
+            "DROP TABLE native_score;
+        ALTER TABLE score RENAME TO scoredatalog;
+        ALTER TABLE scoredatalog ADD COLUMN native_score INTEGER",
+        )
+        .unwrap();
+    reject(&request);
+    for file in [
+        "score_lr2.db",
+        "Scoredatalog_Bemuse.DB",
+        "scorelog_raindrop.db",
+        "score_angolmois.db",
+        "score_pulsus.db",
+        "score-lunaticrave2.db",
+    ] {
+        request.path = root.path().join(file);
+        create_beatoraja_source(&Connection::open(&request.path).unwrap(), &sha, 100, 0);
+        reject(&request);
+    }
+    assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM score_history"), 0);
+    request.path = root.path().join("score_backup.db");
+    create_beatoraja_source(&Connection::open(&request.path).unwrap(), &sha, 100, 0);
+    assert_eq!(import_scores(&request, &mut library, &mut scores, 200).unwrap().imported, 1);
+}
+
+#[test]
+fn mixed_scoring_rule_history_skips_nonstandard_and_unknown_rows_in_sibling_logs() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("score.db");
+    let best = Connection::open(&path).unwrap();
+    create_beatoraja_source(&best, &sha, 100, 0);
+    best.execute("DELETE FROM score", []).unwrap();
+    let log = Connection::open(root.path().join("scoredatalog.db")).unwrap();
+    for date in 1..=4 {
+        create_beatoraja_source(&log, &sha, date, 0);
+    }
+    // The importer deduplicates identical judgments even at different dates.
+    log.execute_batch(
+        "ALTER TABLE score RENAME TO scoredatalog;
+         ALTER TABLE scoredatalog ADD COLUMN scoring_rule TEXT;
+         UPDATE scoredatalog SET combo=combo+date;
+         UPDATE scoredatalog SET scoring_rule='Beatoraja_7' WHERE date=2;
+         UPDATE scoredatalog SET scoring_rule='LunaticRave2' WHERE date=3;
+         UPDATE scoredatalog SET scoring_rule='FutureRule' WHERE date=4;",
+    )
+    .unwrap();
+    let updates = Connection::open(root.path().join("scorelog.db")).unwrap();
+    updates.execute_batch("CREATE TABLE scorelog(sha256,mode,date,oldclear,clear,oldscore,score,oldcombo,combo,oldminbp,minbp,scoring_rule)").unwrap();
+    for (date, rule) in [(100, "Beatoraja_7"), (101, "Pulsus")] {
+        updates
+            .execute(
+                "INSERT INTO scorelog VALUES(?1,0,?2,2,5,10,12,3,4,3,2,?3)",
+                params![hash_to_hex(&sha), date, rule],
+            )
+            .unwrap();
+    }
+    let request = ScoreImportRequest {
+        path,
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+    };
+    let report = import_scores(&request, &mut library, &mut scores, 300).unwrap();
+    assert_eq!(
+        (report.scanned, report.imported, report.skipped, report.failed),
+        (6, 3, 3, 0),
+        "{report:?}"
+    );
+    assert_eq!(report.issues[0].kind, ScoreImportIssueKind::Unsupported);
+    assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM score_history"), 2);
+    assert_eq!(number(scores.conn(), "SELECT MAX(played_at) FROM score_history"), 2);
+    assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM imported_best_updates"), 1);
+}
+
+#[test]
 fn discovers_old_and_new_favorites_and_preserves_profile_overrides() {
     let (mut library, mut scores, sha, _) = open_test_databases();
     let root = tempfile::tempdir().unwrap();
