@@ -414,8 +414,12 @@ fn build_rule_session(
     let initial_gauge_value = options.initial_gauge_value;
     let initial_gauge_values = options.initial_gauge_values.clone();
     let initial_course_combo = options.initial_course_combo.unwrap_or(0);
+    let mut assist = options.assist_runtime;
     let mut replay_player = options.replay_player;
     if let Some(player) = &mut replay_player {
+        if player.recorded_judge_assist {
+            crate::assist::mark_expanded_judge(&mut assist);
+        }
         player.apply_chart_start_margin(chart.metadata.start_note_margin);
         if !profile.play.show_replay_inputs {
             player.display_presses = None;
@@ -792,7 +796,7 @@ fn build_rule_session(
         play_config_key_mode,
         primary_key_mode,
         scored_total_notes,
-        assist: options.assist_runtime,
+        assist,
         timing_map,
         input_system,
         score: ScoreState::for_rule_mode(primary_key_mode, rule_mode),

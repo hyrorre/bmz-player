@@ -5,22 +5,26 @@ use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use bmz_core::clear::GaugeType;
+use bmz_core::course::CourseJudgeConstraint;
 use bmz_core::input::{InputDeviceKind, InputKind, ScratchDirection};
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
+use bmz_gameplay::rule::RuleMode;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
+use crate::config::profile_config::{AssistOptionConfig, SevenToNinePattern, SevenToNineType};
 use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption};
 
-use super::replay::{RecordedGaugeAutoShift, RecordedSevenToNine, ReplayFile};
+use super::replay::{
+    REPLAY_JUDGE_REVISION, RecordedGaugeAutoShift, RecordedSevenToNine, ReplayFile,
+};
 
 const MAX_OUTER_JSON_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_KEY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -53,7 +57,7 @@ struct BeatorajaReplayData {
     #[serde(default, rename = "keyModeConvert")]
     key_mode_convert: Option<i32>,
     #[serde(default, rename = "doubleMirrorScratch")]
-    double_mirror_scratch: i32,
+    double_mirror_scratch: Option<i32>,
     #[serde(default, rename = "sevenToNinePattern")]
     seven_to_nine_pattern: i64,
     #[serde(default, rename = "sevenToNineType")]
@@ -72,11 +76,44 @@ struct BeatorajaReplayData {
     doubleoption: i64,
     #[serde(default)]
     config: Option<BeatorajaPlayConfig>,
+    #[serde(default, rename = "primaryScoringRuleId")]
+    primary_scoring_rule_id: Option<String>,
+    #[serde(default, rename = "requestedPrimaryScoringRuleId")]
+    requested_primary_scoring_rule_id: Option<String>,
+    #[serde(default, rename = "scoringRuleVersion")]
+    scoring_rule_version: Option<i32>,
+    #[serde(default, rename = "scoringFrameUs")]
+    scoring_frame_us: Option<i64>,
+    #[serde(default, rename = "judgeAlgorithm")]
+    judge_algorithm: Option<String>,
     /// Recorded since upstream 0def25a; older replays play with current settings.
     #[serde(default, rename = "scoringSettings")]
     scoring_settings: Option<BeatorajaScoringSettings>,
     #[serde(default, rename = "chartModifiers")]
     chart_modifiers: Option<BeatorajaChartModifiers>,
+}
+
+impl BeatorajaReplayData {
+    fn validate_scoring_rule(&self) -> Result<()> {
+        // BMSPlayer records the effective rule even if the requested rule
+        // fell back to beatoraja. A different effective rule cannot be
+        // reproduced by a BMZ beatoraja replay or stored in its slots.
+        let rule = self.primary_scoring_rule_id.as_deref().unwrap_or("beatoraja");
+        if rule != "beatoraja" {
+            bail!("unsupported beatoraja replay primaryScoringRuleId: {rule:?}");
+        }
+        if let Some(version) = self.scoring_rule_version
+            && version != 1
+        {
+            bail!("unsupported beatoraja replay scoringRuleVersion: {version}");
+        }
+        if let Some(period) = self.scoring_frame_us
+            && period != 0
+        {
+            bail!("unsupported beatoraja replay scoringFrameUs: {period}");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -100,15 +137,66 @@ impl BeatorajaChartModifiers {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct BeatorajaScoringSettings {
-    // libGDX omits fields with their default values: NONE and ASSISTEASY.
-    #[serde(default, rename = "gaugeAutoShift")]
+    custom_judge: bool,
+    key_perfect_great: i32,
+    key_great: i32,
+    key_good: i32,
+    scratch_perfect_great: i32,
+    scratch_great: i32,
+    scratch_good: i32,
+    longnote_margin: i32,
     gauge_auto_shift: i64,
-    #[serde(default, rename = "bottomShiftableGauge")]
     bottom_shiftable_gauge: i64,
 }
 
+// libGDX omits default values. Even {} records custom judge OFF,
+// gauge auto-shift NONE and bottom ASSISTEASY.
+impl Default for BeatorajaScoringSettings {
+    fn default() -> Self {
+        Self {
+            custom_judge: false,
+            key_perfect_great: 100,
+            key_great: 100,
+            key_good: 100,
+            scratch_perfect_great: 100,
+            scratch_great: 100,
+            scratch_good: 100,
+            longnote_margin: 100,
+            gauge_auto_shift: 0,
+            bottom_shiftable_gauge: 0,
+        }
+    }
+}
+
 impl BeatorajaScoringSettings {
+    fn judge_options(&self) -> Result<AssistOptionConfig> {
+        let rate = |name: &str, value: i32, min: i32| -> Result<u16> {
+            if !self.custom_judge {
+                return Ok(100);
+            }
+            if !(min..=400).contains(&value) {
+                bail!("invalid beatoraja scoringSettings.{name}: {value} (expected {min}..=400)");
+            }
+            Ok(value as u16)
+        };
+        // In 0.9.0 AbstractJudgeManager builds the grading windows for
+        // all note types from the key rates. The separate scratch rates
+        // only enter a search bounded by the unscaled BAD / MISS windows.
+        Ok(AssistOptionConfig {
+            expand_judge: self.custom_judge,
+            key_pgreat_rate: rate("keyPerfectGreat", self.key_perfect_great, 25)?,
+            key_great_rate: rate("keyGreat", self.key_great, 0)?,
+            key_good_rate: rate("keyGood", self.key_good, 0)?,
+            scratch_pgreat_rate: rate("scratchPerfectGreat", self.scratch_perfect_great, 25)?,
+            scratch_great_rate: rate("scratchGreat", self.scratch_great, 0)?,
+            scratch_good_rate: rate("scratchGood", self.scratch_good, 0)?,
+            long_note_margin_rate: rate("longnoteMargin", self.longnote_margin, 0)?,
+            ..Default::default()
+        })
+    }
+
     fn gauge_auto_shift(&self) -> Option<RecordedGaugeAutoShift> {
         let mode = match self.gauge_auto_shift {
             0 => GaugeAutoShiftMode::Off,
@@ -135,15 +223,13 @@ struct BeatorajaPlayConfig {
     judgetype: Option<String>,
 }
 
-impl BeatorajaPlayConfig {
-    fn judge_algorithm(&self) -> Option<JudgeAlgorithm> {
-        match self.judgetype.as_deref() {
-            None | Some("Combo") => Some(JudgeAlgorithm::Combo),
-            Some("Duration") => Some(JudgeAlgorithm::Duration),
-            Some("Lowest") => Some(JudgeAlgorithm::Lowest),
-            Some("Score") => Some(JudgeAlgorithm::Score),
-            Some(_) => None,
-        }
+fn judge_algorithm(name: &str) -> Option<JudgeAlgorithm> {
+    match name {
+        "Combo" => Some(JudgeAlgorithm::Combo),
+        "Duration" => Some(JudgeAlgorithm::Duration),
+        "Lowest" => Some(JudgeAlgorithm::Lowest),
+        "Score" => Some(JudgeAlgorithm::Score),
+        _ => None,
     }
 }
 
@@ -180,6 +266,7 @@ impl LegacyKeyInput {
 pub struct BeatorajaReplayConversion {
     pub key_mode: KeyMode,
     pub ln_policy: LnScorePolicy,
+    pub judge_constraint: CourseJudgeConstraint,
     pub device_kind: InputDeviceKind,
     pub h_random_threshold_ms: Option<u32>,
     /// Fallback from config_player.json for legacy 7→9 recordings.
@@ -245,7 +332,14 @@ pub fn decode_beatoraja_replay_document(reader: impl Read) -> Result<BeatorajaRe
             Ok(BeatorajaReplayDocument::Single(Box::new(decode_replay_data(*data)?)))
         }
         BeatorajaReplayDocumentData::Course(stages) => Ok(BeatorajaReplayDocument::Course(
-            stages.into_iter().map(decode_replay_data).collect::<Result<Vec<_>>>()?,
+            stages
+                .into_iter()
+                .enumerate()
+                .map(|(index, stage)| {
+                    decode_replay_data(stage)
+                        .with_context(|| format!("course replay stage {}", index + 1))
+                })
+                .collect::<Result<Vec<_>>>()?,
         )),
     }
 }
@@ -257,6 +351,7 @@ fn decode_replay_data(data: BeatorajaReplayData) -> Result<BeatorajaReplay> {
     if data.pattern.as_ref().is_some_and(|pattern| !pattern.is_empty()) {
         bail!("legacy beatoraja PatternModifyLog replays are not supported");
     }
+    data.validate_scoring_rule()?;
     let key_inputs = match data.keyinput.as_deref() {
         Some(encoded) if !encoded.is_empty() => decode_packed_key_input(encoded)?,
         _ => decode_legacy_key_input(&data.keylog)?,
@@ -283,6 +378,27 @@ impl BeatorajaReplay {
 
     pub fn has_key_input(&self) -> bool {
         !self.key_inputs.is_empty()
+    }
+
+    pub(super) fn uses_custom_judge(&self) -> bool {
+        self.data.scoring_settings.as_ref().is_some_and(|settings| settings.custom_judge)
+    }
+
+    // There is no file version in .brd. The old sevenToNinePattern and
+    // doubleoption fields alone do not establish a 0.9.0 recording.
+    pub(super) fn has_090_metadata(&self) -> bool {
+        let data = &self.data;
+        data.judge_algorithm.is_some()
+            || data.scoring_settings.is_some()
+            || data.primary_scoring_rule_id.is_some()
+            || data.requested_primary_scoring_rule_id.is_some()
+            || data.scoring_rule_version.is_some()
+            || data.scoring_frame_us.is_some()
+            || data.chart_modifiers.is_some()
+            || data.key_mode_convert.is_some()
+            || data.double_mirror_scratch.is_some()
+            || data.seven_to_nine_type.is_some()
+            || data.seven_to_nine_hran_threshold_bpm.is_some()
     }
 
     pub(super) fn has_key_mode_settings(&self) -> bool {
@@ -332,7 +448,7 @@ impl BeatorajaReplay {
             }
             2 if source.battle_mode().is_some() => {
                 let auto = if data.key_mode_convert == Some(2) {
-                    data.double_mirror_scratch > 0
+                    data.double_mirror_scratch.unwrap_or_default() > 0
                 } else {
                     data.doubleoption == 3
                 };
@@ -417,17 +533,28 @@ impl BeatorajaReplay {
             conversion.h_random_threshold_ms,
         );
         file.judge_algorithm =
-            self.data.config.as_ref().and_then(BeatorajaPlayConfig::judge_algorithm);
+            self.data.judge_algorithm.as_deref().and_then(judge_algorithm).or_else(|| {
+                let config = self.data.config.as_ref()?;
+                judge_algorithm(config.judgetype.as_deref().unwrap_or("Combo"))
+            });
         if let Some(recorded) = seven_to_nine {
             file = file.with_seven_to_nine(recorded);
         }
-        if let Some(auto_shift) =
-            self.data.scoring_settings.as_ref().and_then(BeatorajaScoringSettings::gauge_auto_shift)
-        {
-            file = file.with_gauge_auto_shift(auto_shift);
+        if let Some(settings) = &self.data.scoring_settings {
+            let judge = settings.judge_options()?;
+            file.recorded_judge_assist = crate::assist::has_expanded_judge(judge);
+            file.judge_window_rates = Some(crate::assist::judge_window_rates(
+                judge,
+                RuleMode::Beatoraja,
+                conversion.judge_constraint,
+            ));
+            if let Some(auto_shift) = settings.gauge_auto_shift() {
+                file = file.with_gauge_auto_shift(auto_shift);
+            }
         }
         file.input_excludes_start_margin = true;
-        file.judge_revision = 0;
+        file.recorded_beatoraja_rule = self.data.primary_scoring_rule_id.is_some();
+        file.judge_revision = if self.has_090_metadata() { REPLAY_JUDGE_REVISION } else { 0 };
         Ok(file)
     }
 }
@@ -788,6 +915,7 @@ mod tests {
     use std::io::Write;
 
     use base64::engine::general_purpose::URL_SAFE;
+    use bmz_gameplay::judge::window::JudgeWindowRates;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use serde_json::json;
@@ -833,6 +961,7 @@ mod tests {
         BeatorajaReplayConversion {
             key_mode,
             ln_policy: LnScorePolicy::AutoCn,
+            judge_constraint: CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Controller,
             h_random_threshold_ms: Some(125),
             seven_to_nine_type: SevenToNineType::Fixed,
@@ -885,6 +1014,140 @@ mod tests {
         assert_eq!(converted.effective_s_random_scheme().unwrap(), SRandomScheme::Legacy40MsV1);
         assert!(converted.input_excludes_start_margin);
         assert_eq!(converted.judge_algorithm, None);
+        assert_eq!(converted.judge_window_rates, None);
+        assert!(!converted.player().recorded_beatoraja_rule);
+        assert_eq!(converted.judge_revision, 0);
+    }
+
+    #[test]
+    fn recorded_algorithm_wins_then_falls_back_to_config_then_profile() {
+        for (algorithm, config, expected) in [
+            ("Combo", json!({"judgetype": "Score"}), Some(JudgeAlgorithm::Combo)),
+            ("Duration", json!({}), Some(JudgeAlgorithm::Duration)),
+            ("Lowest", json!(null), Some(JudgeAlgorithm::Lowest)),
+            ("Score", json!({"judgetype": "Unknown"}), Some(JudgeAlgorithm::Score)),
+            ("Other", json!({"judgetype": "Lowest"}), Some(JudgeAlgorithm::Lowest)),
+            ("Other", json!({}), Some(JudgeAlgorithm::Combo)),
+            ("Other", json!({"judgetype": "Unknown"}), None),
+            ("score", json!(null), None),
+        ] {
+            let mut value = base_json();
+            value["judgeAlgorithm"] = json!(algorithm);
+            value["config"] = config;
+            let file = decode_json(value).to_replay_file(conversion(KeyMode::K7)).unwrap();
+            assert_eq!(file.player().judge_algorithm, expected);
+            assert_eq!(file.judge_revision, REPLAY_JUDGE_REVISION);
+        }
+    }
+
+    #[test]
+    fn only_the_effective_standard_scoring_rule_is_playable() {
+        let mut value = base_json();
+        value["primaryScoringRuleId"] = json!("beatoraja");
+        value["requestedPrimaryScoringRuleId"] = json!("angolmois");
+        value["primaryScoringFallbackReason"] = json!("Single-song play only");
+        value["scoringRuleVersion"] = json!(1);
+        value["scoringFrameUs"] = json!(0);
+        let file = decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).unwrap();
+        assert!(file.player().recorded_beatoraja_rule);
+        assert_eq!(file.judge_revision, REPLAY_JUDGE_REVISION);
+        assert_eq!(file.judge_window_rates, None);
+
+        let reject = |name: &str, invalid: serde_json::Value| {
+            let mut invalid_value = value.clone();
+            invalid_value[name] = invalid;
+            let bytes = gzip(invalid_value.to_string().as_bytes());
+            let error = decode_beatoraja_replay(&bytes[..]).unwrap_err();
+            assert!(error.to_string().contains(name), "{error:#}");
+        };
+        for id in ["lr2", "pulsus", "raindrop", "bemuse", "angolmois", "future", ""] {
+            reject("primaryScoringRuleId", json!(id));
+        }
+        reject("scoringRuleVersion", json!(2));
+        reject("scoringFrameUs", json!(1000));
+        reject("scoringFrameUs", json!(-1));
+    }
+
+    #[test]
+    fn scoring_settings_apply_recorded_key_rates_to_all_windows_and_course_limits() {
+        let convert = |settings: serde_json::Value, constraint| {
+            let mut value = base_json();
+            value["scoringSettings"] = settings;
+            let mut options = conversion(KeyMode::K7);
+            options.judge_constraint = constraint;
+            let file = decode_json(value).to_replay_file(options).unwrap();
+            assert_eq!(file.judge_revision, REPLAY_JUDGE_REVISION);
+            file.player().judge_window_rates.unwrap()
+        };
+        for settings in [
+            json!({}),
+            json!({"customJudge": false, "keyGreat": 155, "longnoteMargin": 0}),
+            json!({"customJudge": true}),
+        ] {
+            assert_eq!(
+                convert(settings, CourseJudgeConstraint::Normal),
+                JudgeWindowRates::default()
+            );
+        }
+        let settings = json!({
+            "customJudge": true, "keyPerfectGreat": 25, "keyGood": 400,
+            "scratchPerfectGreat": 400, "scratchGreat": 0, "scratchGood": 0,
+            "longnoteMargin": 0
+        });
+        for (constraint, expected) in [
+            (CourseJudgeConstraint::Normal, [25, 100, 400]),
+            (CourseJudgeConstraint::NoGood, [25, 100, 0]),
+            (CourseJudgeConstraint::NoGreat, [25, 0, 0]),
+        ] {
+            let rates = convert(settings.clone(), constraint);
+            assert_eq!(rates.keys, expected);
+            assert_eq!(rates.scratch, expected);
+            assert_eq!(rates.long_note_margin, 0);
+        }
+        let rates = convert(json!({}), CourseJudgeConstraint::NoGreat);
+        assert_eq!(rates.keys, [100, 0, 0]);
+        assert_eq!(rates.scratch, rates.keys);
+    }
+
+    #[test]
+    fn expanded_judge_eligibility_precedes_window_projection_and_course_limits() {
+        for (settings, expected) in [
+            (json!({"customJudge":true,"keyGreat":125}), true),
+            (json!({"customJudge":true,"scratchGreat":150}), true),
+            (json!({"customJudge":true,"longnoteMargin":101}), true),
+            (json!({"customJudge":true,"keyGreat":100,"scratchGood":90}), false),
+            (json!({"customJudge":false,"keyPerfectGreat":200}), false),
+        ] {
+            let mut value = base_json();
+            value["scoringSettings"] = settings.clone();
+            let mut options = conversion(KeyMode::K7);
+            options.judge_constraint = CourseJudgeConstraint::NoGreat;
+            let file = decode_json(value).to_replay_file(options).unwrap();
+            let encoded = toml::to_string(&file).unwrap();
+            let player = toml::from_str::<ReplayFile>(&encoded).unwrap().player();
+            assert_eq!(player.recorded_judge_assist, expected, "{settings}");
+            let rates = player.judge_window_rates.unwrap();
+            assert_eq!(rates.keys, [100, 0, 0]);
+            assert_eq!(rates.scratch, rates.keys);
+        }
+    }
+
+    #[test]
+    fn invalid_active_judge_settings_do_not_silently_change_the_recording() {
+        for (field, invalid) in [
+            ("keyPerfectGreat", 24),
+            ("keyGreat", -1),
+            ("keyGood", 401),
+            ("scratchPerfectGreat", 0),
+            ("scratchGreat", 401),
+            ("scratchGood", -1),
+            ("longnoteMargin", 401),
+        ] {
+            let mut value = base_json();
+            value["scoringSettings"] = json!({"customJudge": true, (field): invalid});
+            let error = decode_json(value).to_replay_file(conversion(KeyMode::K7)).unwrap_err();
+            assert!(error.to_string().contains(field), "{error:#}");
+        }
     }
 
     #[test]
@@ -900,6 +1163,7 @@ mod tests {
             value["config"] = config;
             let converted = decode_json(value).to_replay_file(conversion(KeyMode::K7)).unwrap();
             assert_eq!(converted.judge_algorithm, expected);
+            assert_eq!(converted.judge_revision, 0);
         }
     }
 

@@ -345,34 +345,7 @@ impl WinitApp {
                 .ok()
                 .and_then(|mut charts| charts.pop())
         });
-        let (ln_policy_setting, rule_mode) = self
-            .play
-            .active_course
-            .as_ref()
-            .map(|course| (course.ln_policy_setting, course.rule_mode))
-            .unwrap_or((
-                self.boot.profile_config.play.ln_mode_policy,
-                self.boot.profile_config.play.rule_mode,
-            ));
-        let rule_mode = options.playback_rule(rule_mode);
-        snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(rule_mode);
-        snapshot.ln_score_policy_index = chart_metadata.as_ref().map(|chart| {
-            crate::skin_extension::ln_score_policy_index(crate::ln_policy::course_score_ln_policy(
-                ln_policy_setting,
-                options.ln_mode_override,
-                chart.ln_profile,
-            ))
-        });
-        if let Some(chart) = &chart_metadata {
-            let policy = crate::ln_policy::course_score_ln_policy(
-                ln_policy_setting,
-                options.ln_mode_override,
-                chart.ln_profile,
-            );
-            let source_key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
-            let multiplier = decide_total_notes_multiplier(source_key_mode, &options);
-            snapshot.total_notes = chart.scored_total_notes(policy).saturating_mul(multiplier);
-        }
+        self.apply_pending_chart_scoring(&mut snapshot, chart_metadata.as_ref(), &options);
         // Begin chart/audio work before waiting for the Decide skin or loading
         // presentation images. The options and source copy are fixed above.
         let preparation_started_at = Instant::now();
@@ -401,9 +374,6 @@ impl WinitApp {
         };
         snapshot.difficulty_tables =
             decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
-        snapshot.judge_rank = snapshot
-            .judge_rank
-            .map(|percent| bmz_gameplay::judge::window::loaded_judge_percent(percent, rule_mode));
         // Only a branch, replay or mode change can replace the scanned rank.
         // Let the Decide decoder share Play's chart notification in those cases.
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
@@ -606,12 +576,7 @@ impl WinitApp {
         } else {
             options.double_option.normalize_for_key_mode(source_key_mode)
         };
-        let ln_policy_setting = self
-            .play
-            .active_course
-            .as_ref()
-            .map(|course| course.ln_policy_setting)
-            .unwrap_or(self.boot.profile_config.play.ln_mode_policy);
+        let (ln_policy_setting, _) = self.play_scoring_settings(options);
         let ln_policy = crate::ln_policy::course_score_ln_policy(
             ln_policy_setting,
             options.ln_mode_override,
@@ -728,13 +693,30 @@ impl WinitApp {
         apply_lr2_best_clear_load_options(runtime_state, clear);
     }
 
-    pub(super) fn play_skin_score_key_for_chart_id(
+    /// Decide and direct Play entry use the same recorded settings until the
+    /// worker publishes the transformed chart, including its actual branch.
+    pub(super) fn apply_pending_chart_scoring(
         &self,
-        chart_id: i64,
+        snapshot: &mut RenderSnapshot,
+        chart: Option<&ChartListItem>,
         options: &PlayStartOptions,
     ) -> Option<ScoreKey> {
-        let chart = self.play_skin_chart(chart_id)?;
-        Some(self.play_skin_score_key_for_chart(&chart, options))
+        let key = chart.map(|chart| self.play_skin_score_key_for_chart(chart, options));
+        let rule = key.map_or_else(|| self.play_scoring_settings(options).1, |key| key.rule_mode);
+        snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(rule);
+        snapshot.ln_score_policy_index =
+            key.map(|key| crate::skin_extension::ln_score_policy_index(key.ln_policy));
+        if let (Some(chart), Some(key)) = (chart, key) {
+            let source = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+            snapshot.total_notes = chart
+                .scored_total_notes(key.ln_policy)
+                .saturating_mul(decide_total_notes_multiplier(source, options));
+            snapshot.judge_rank = Some(chart.judge_percent(rule));
+        }
+        snapshot.judge_rank = snapshot
+            .judge_rank
+            .map(|rank| bmz_gameplay::judge::window::loaded_judge_percent(rank, rule));
+        key
     }
 
     pub(super) fn apply_play_chart_lua_load_state(
@@ -747,12 +729,8 @@ impl WinitApp {
         // The worker supplies the selected, transformed chart's facts before Lua runs.
         // Keep the signature independent of whether on_chart has arrived yet.
         apply_chart_length_lua_load_state(state, None);
-        let rule = self
-            .play
-            .active_course
-            .as_ref()
-            .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
-        apply_scoring_rule_lua_load_state(state, options.playback_rule(rule), None, None);
+        let (_, rule) = self.play_scoring_settings(options);
+        apply_scoring_rule_lua_load_state(state, rule, None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
         state.text_values.extend([(1001, primary), (1002, secondary), (1003, fallback)]);
@@ -763,7 +741,7 @@ impl WinitApp {
         );
     }
 
-    fn play_skin_chart(&self, chart_id: i64) -> Option<ChartListItem> {
+    pub(super) fn play_skin_chart(&self, chart_id: i64) -> Option<ChartListItem> {
         self.play_library().list_charts_by_ids(&[chart_id]).ok().and_then(|mut charts| charts.pop())
     }
 
@@ -787,15 +765,7 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> ScoreKey {
-        let (ln_policy_setting, rule_mode) = self
-            .play
-            .active_course
-            .as_ref()
-            .map(|course| (course.ln_policy_setting, course.rule_mode))
-            .unwrap_or((
-                self.boot.profile_config.play.ln_mode_policy,
-                self.boot.profile_config.play.rule_mode,
-            ));
+        let (ln_policy_setting, rule_mode) = self.play_scoring_settings(options);
         let source_key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
         play_skin_score_key(
             chart.sha256,
@@ -803,7 +773,7 @@ impl WinitApp {
             source_key_mode,
             options,
             ln_policy_setting,
-            options.playback_rule(rule_mode),
+            rule_mode,
         )
     }
 

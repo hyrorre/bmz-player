@@ -65,7 +65,11 @@ impl PlayMediaCache {
         running: &mut crate::audio::RunningPlaySession,
         mode: ResultRetryMode,
     ) -> Self {
+        // A manual retry keeps the recorded arrangement, not the recording's
+        // scoring clock, LN policy or assists. Reimport before publishing
+        // any cached skin or score state. The BGA resources are still usable.
         let prepared_chart = (mode == ResultRetryMode::SameArrange
+            && running.session.replay_player.is_none()
             && running.session.chart.metadata.conditional.is_none())
         .then(|| PreparedPlayChart {
             chart: Arc::clone(&running.session.chart),

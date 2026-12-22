@@ -595,6 +595,43 @@ fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
 }
 
 #[test]
+fn expanded_judge_lamp_applies_only_to_the_recorded_play() {
+    use crate::screens::play_finish::play_result_from_session;
+    use bmz_gameplay::session::AssistLevel;
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let source = Arc::new(chart());
+    for (recording, expected) in [
+        (Some(true), AssistLevel::Assist),
+        (Some(false), AssistLevel::LightAssist),
+        (None, AssistLevel::LightAssist),
+    ] {
+        let mut options = PlaySessionOptions::default();
+        options.assist_runtime.level = AssistLevel::LightAssist;
+        options.replay_player = recording.map(|recorded_judge_assist| ReplayPlayer {
+            recorded_judge_assist,
+            ..Default::default()
+        });
+        let mut play = build_game_session(source.clone(), &profile, options);
+        assert_eq!(play.assist.level, expected);
+        assert_eq!(
+            play.assist.effective_mask & crate::assist::EXPAND_JUDGE_MASK != 0,
+            recording == Some(true)
+        );
+        play.state = bmz_gameplay::session::PlayState::Finished;
+        play.gauge.set_initial_value(100.0);
+        let lamp = play_result_from_session(&play).clear_type;
+        assert_eq!(
+            lamp,
+            if recording == Some(true) {
+                bmz_core::clear::ClearType::AssistEasy
+            } else {
+                bmz_core::clear::ClearType::LightAssistEasy
+            }
+        );
+    }
+}
+
+#[test]
 fn beatoraja_damage_follows_each_replay_even_with_auto_shift_and_carry() {
     use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
 

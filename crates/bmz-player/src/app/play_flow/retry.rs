@@ -174,7 +174,17 @@ impl WinitApp {
         mut cache: PlayMediaCache,
         mode: ResultRetryMode,
     ) {
-        let kind = retry_preload_kind(mode, cache.prepared_chart.is_some());
+        let (setting, rule) = self.play_scoring_settings(&options);
+        let reusable = cache.prepared_chart.as_ref().is_some_and(|chart| {
+            chart.score_key.rule_mode == rule
+                && chart.score_key.ln_policy
+                    == crate::ln_policy::course_score_ln_policy(
+                        setting,
+                        options.ln_mode_override,
+                        chart.source_ln_profile,
+                    )
+        });
+        let kind = retry_preload_kind(mode, reusable);
         let prepared = cache
             .prepared_chart
             .as_ref()

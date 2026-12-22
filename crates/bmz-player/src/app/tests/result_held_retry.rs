@@ -88,6 +88,89 @@ fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn external_replay_and_manual_retry_reimport_their_own_clock_and_ln_policy() {
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+    use crate::storage::replay::ReplayFile;
+    use bmz_core::time::TimeUs;
+
+    with_result_app(|mut app, _, path| {
+        let path = path.with_file_name("clock.bms");
+        std::fs::write(&path, "#TITLE Retry\n#BPM 120\n#RANK 1\n#DEFEXRANK 82\n#WAV01 a.wav\n#00011:01\n#00159:0101\n")
+            .unwrap();
+        let imported = crate::storage::import::import_chart_file(
+            &mut app.boot.library_db,
+            &path,
+            None,
+            Some(1),
+            0,
+        )
+        .unwrap();
+        let id = imported.chart_id;
+        app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        app.boot.profile_config.play.ln_mode_policy = LnPolicySetting::AutoLn;
+        let mut file = ReplayFile::new(
+            imported.chart.identity.file_sha256,
+            1,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![],
+        );
+        file.recorded_beatoraja_rule = true;
+        file.ln_policy = "ForceCn".into();
+        let receive = |app: &mut WinitApp| {
+            let pending = app.play.pending_play_preload.take().unwrap();
+            pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap().preloaded
+        };
+        app.start_external_replay(Ok(file));
+        let initial = app.play.last_play_snapshot.as_ref().unwrap();
+        assert_eq!(initial.total_notes, 3);
+        // #DEFEXRANK is relative to 7K NORMAL (75%).
+        assert_eq!(initial.judge_rank, Some(82 * 75 / 100));
+        assert_eq!(
+            initial.rule_mode_index,
+            crate::skin_extension::rule_mode_index(RuleMode::Beatoraja)
+        );
+        let recorded = receive(&mut app);
+        assert_eq!(recorded.score_key.rule_mode, RuleMode::Beatoraja);
+        assert_eq!(recorded.score_key.ln_policy, LnScorePolicy::ForceCn);
+        assert_eq!(recorded.chart.metadata.start_note_margin, TimeUs(1_000_000));
+        assert_eq!(bmz_gameplay::score::scored_note_count(&recorded.chart), 3);
+
+        // Even a supplied cache from another scoring context must be rejected.
+        enter_result(&mut app, id);
+        app.result.finished_play.as_mut().unwrap().applied_arrange =
+            recorded.applied_arrange.clone();
+        app.play.play_media_cache = Some(PlayMediaCache {
+            chart_id: id,
+            prepared_chart: Some(recorded.prepared_chart()),
+            chart_normalization_gain: 1.0,
+            bga_frames: Default::default(),
+            bga_animations: Default::default(),
+            bga_assets: vec![],
+            video_bga_decoders: Default::default(),
+        });
+        app.retry_last_chart_with_mode(ResultRetryMode::SameArrange);
+        let initial = app.play.last_play_snapshot.as_ref().unwrap();
+        assert_eq!(initial.total_notes, 2);
+        assert_eq!(initial.judge_rank, Some(50)); // LR2 reads #RANK 1.
+        assert_eq!(initial.rule_mode_index, crate::skin_extension::rule_mode_index(RuleMode::Lr2));
+        let retry = receive(&mut app);
+        assert!(!Arc::ptr_eq(&recorded.chart, &retry.chart));
+        assert_eq!(retry.score_key.rule_mode, RuleMode::Lr2);
+        assert_eq!(retry.score_key.ln_policy, LnScorePolicy::ForceLn);
+        assert_eq!(retry.chart.metadata.start_note_margin, TimeUs(2_000_000));
+        assert_eq!(bmz_gameplay::score::scored_note_count(&retry.chart), 2);
+        assert_eq!(
+            retry.applied_arrange.bms_random_choices,
+            recorded.applied_arrange.bms_random_choices
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
     use crate::storage::replay::{ReplayFile, save_replay};
     with_result_app(|mut app, chart_id, path| {

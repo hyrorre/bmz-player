@@ -258,8 +258,13 @@ pub(super) fn load_inputs_with_profile(
     };
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
-    if replay.as_ref().and_then(ReplayFile::beatoraja_replay_layout).is_some() {
-        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+    if let Some(file) = &replay {
+        if file.recorded_beatoraja_rule || file.beatoraja_replay_layout().is_some() {
+            profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        }
+        if let Some(setting) = file.recorded_ln_setting()? {
+            profile.play.ln_mode_policy = setting;
+        }
     }
     let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
     let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
@@ -379,6 +384,15 @@ fn play_options(
             play_options.seven_to_nine_pattern = recorded.pattern;
             play_options.seven_to_nine_type = recorded.scratch;
             play_options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
+        } else if (file.recorded_beatoraja_rule || file.input_excludes_start_margin)
+            && play_options
+                .key_mode_conversion
+                .score_persistence_disabled(play_options.seven_to_nine_rule_mode)
+        {
+            // Imported key logs use the recorded lanes. As in live playback, only
+            // allow a profile projection that can replay those original inputs.
+            play_options.key_mode_conversion =
+                crate::config::profile_config::KeyModeConversionConfig::Off;
         }
         play_options.bms_random_seed = None;
         play_options.bms_random_choices = file.bms_random_choices.clone();

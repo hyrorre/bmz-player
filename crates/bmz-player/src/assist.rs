@@ -98,6 +98,28 @@ pub fn merge_auto_scratch_assist_level(
     }
 }
 
+/// Check all raw rates, including scratch rates that do not directly
+/// determine the effective beatoraja grading windows.
+pub(crate) fn has_expanded_judge(config: AssistOptionConfig) -> bool {
+    config.expand_judge
+        && [
+            config.key_pgreat_rate,
+            config.key_great_rate,
+            config.key_good_rate,
+            config.scratch_pgreat_rate,
+            config.scratch_great_rate,
+            config.scratch_good_rate,
+            config.long_note_margin_rate,
+        ]
+        .into_iter()
+        .any(|rate| rate > 100)
+}
+
+pub(crate) fn mark_expanded_judge(runtime: &mut AssistRuntime) {
+    runtime.configured_mask |= EXPAND_JUDGE_MASK;
+    mark_effect(runtime, EXPAND_JUDGE_MASK, AssistLevel::Assist);
+}
+
 /// EXTRA NOTE以外を、譜面依存の有効性を判定しながら適用する。
 ///
 /// 呼び出し位置は LN policy の後、DOUBLE / lane arrange の前とする。
@@ -125,20 +147,8 @@ pub fn apply_chart_assists(
     let mut rng = JavaRandom::new(seed);
     let scored_before = scored_head_count(chart);
 
-    if config.expand_judge
-        && [
-            config.key_pgreat_rate,
-            config.key_great_rate,
-            config.key_good_rate,
-            config.scratch_pgreat_rate,
-            config.scratch_great_rate,
-            config.scratch_good_rate,
-            config.long_note_margin_rate,
-        ]
-        .into_iter()
-        .any(|rate| rate > 100)
-    {
-        mark_effect(&mut runtime, EXPAND_JUDGE_MASK, AssistLevel::Assist);
+    if has_expanded_judge(config) {
+        mark_expanded_judge(&mut runtime);
     }
 
     match config.scroll_mode {

@@ -69,6 +69,7 @@ impl Lr2ScoreRow {
 
 #[derive(Debug)]
 pub(super) struct BeatorajaScoreRow {
+    pub(super) scoring_rule: Option<String>,
     pub(super) counts: Option<(u32, u32)>,
     pub(super) sha256: String,
     pub(super) mode: i64,
@@ -123,6 +124,7 @@ pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow
         option: row.get(21)?,
         avg_us: valid_avg(row.get(24)?),
         trophy: row.get(25)?,
+        scoring_rule: row.get(26)?,
     })
 }
 

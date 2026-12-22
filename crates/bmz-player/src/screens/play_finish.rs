@@ -719,6 +719,9 @@ fn finish_session_snapshot_result(
         practice_mode,
         finish_mode,
     } = request;
+    // The history row, previous best and manual replay slots must all use
+    // the rule that actually judged this attempt.
+    let score_key = score_key.with_rule_mode(snapshot.rule_mode);
     let mut ir_privacy = ir_privacy.cloned().unwrap_or_default();
     let sha256 = crate::storage::common::hash_to_hex(&snapshot.result.chart_sha256);
     ir_privacy.disabled |=

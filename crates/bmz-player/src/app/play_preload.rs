@@ -177,6 +177,20 @@ impl PlayPreloadSource {
 }
 
 impl WinitApp {
+    /// Resolve once per launch path so the Decide count, Lua load state,
+    /// retry cache and the chart worker use the same score identity.
+    pub(super) fn play_scoring_settings(
+        &self,
+        options: &PlayStartOptions,
+    ) -> (LnPolicySetting, RuleMode) {
+        let profile = &self.boot.profile_config.play;
+        let (ln, rule) = self.play.active_course.as_ref().map_or_else(
+            || (options.replay_ln_setting.unwrap_or(profile.ln_mode_policy), profile.rule_mode),
+            |course| (course.ln_policy_setting, course.rule_mode),
+        );
+        (ln, options.playback_rule(rule))
+    }
+
     pub(super) fn spawn_play_preload(
         &mut self,
         chart_id: i64,
@@ -191,6 +205,7 @@ impl WinitApp {
             .then_some(deadline)
         };
         let key_mode = self.play_skin_key_mode_for_chart(chart_id, &options);
+        let scoring = self.play_scoring_settings(&options);
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(
             &self.play_session_app_config(),
@@ -198,12 +213,7 @@ impl WinitApp {
             key_mode,
             options,
         );
-        (options.ln_policy_setting, options.rule_mode) = self
-            .play
-            .active_course
-            .as_ref()
-            .map(|course| (course.ln_policy_setting, course.rule_mode))
-            .unwrap_or((profile.play.ln_mode_policy, profile.play.rule_mode));
+        (options.ln_policy_setting, options.rule_mode) = scoring;
         options.read_archive_assets = true;
         self.skin.skin_pipeline.bump_generation(SkinKind::Play);
         self.skin.skin_pipeline.set_pending(SkinKind::Play, false);

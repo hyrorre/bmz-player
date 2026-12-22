@@ -28,6 +28,7 @@ fn imported(mut value: serde_json::Value) -> ReplayFile {
         .to_replay_file(BeatorajaReplayConversion {
             key_mode: chart.metadata.key_mode,
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
+            judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Keyboard,
             h_random_threshold_ms: Some(125),
             seven_to_nine_type: SevenToNineType::Fixed,
@@ -86,6 +87,39 @@ fn play(options: PlaySessionOptions) -> GameSession {
 }
 
 #[test]
+fn single_replay_restores_its_ln_policy_without_overriding_a_course() {
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+    use crate::screens::play_start::apply_replay;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.bms");
+    std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00159:0101\n").unwrap();
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    assert_eq!(profile.play.ln_mode_policy, LnPolicySetting::AutoLn);
+    let mut replay = imported(json!({
+        "primaryScoringRuleId": "beatoraja",
+        "keylog": [{"keycode": 6, "time": 2000, "pressed": true}]
+    }));
+    replay.ln_policy = "ForceCn".into();
+    let mut start = PlayStartOptions::default();
+    apply_replay(&mut start, &replay).unwrap();
+    let options = play_session_options_from_start(&AppConfig::default(), start);
+    let chart = bmz_chart::import::import_chart(&path, None, false).unwrap();
+    let prepared =
+        transform_chart_import_with_source(chart, LegacySource::NotLegacy, &options).unwrap();
+    assert_eq!(prepared.score_key.ln_policy, LnScorePolicy::ForceCn);
+    let session = build_game_session(Arc::new(prepared.chart), &profile, options);
+    assert_eq!(session.scored_total_notes, 2);
+    assert_eq!(options_for(replay.clone()).ln_policy_setting, LnPolicySetting::AutoLn);
+
+    replay.ln_policy = "Unknown".into();
+    let mut invalid = PlayStartOptions::default();
+    assert!(apply_replay(&mut invalid, &replay).is_err());
+    assert!(invalid.replay_player.is_none());
+    assert!(invalid.replay_ln_setting.is_none());
+}
+
+#[test]
 fn imported_layout_uses_its_original_rule_only_while_playing_the_recording() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Lr2;
@@ -115,6 +149,60 @@ fn imported_layout_uses_its_original_rule_only_while_playing_the_recording() {
     })));
     ordinary.rule_mode = RuleMode::Lr2;
     assert_eq!(ordinary.chart_rule(), RuleMode::Lr2);
+}
+
+#[test]
+fn explicit_beatoraja_scoring_is_local_to_playback_even_under_a_different_profile() {
+    use crate::config::profile_config::JudgeAlgorithmConfig;
+    use bmz_gameplay::judge::model::JudgeAlgorithm;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+    profile.play.assist.expand_judge = true;
+    profile.play.assist.key_pgreat_rate = 25;
+    let file = imported(json!({
+        "primaryScoringRuleId": "beatoraja",
+        "requestedPrimaryScoringRuleId": "angolmois",
+        "judgeAlgorithm": "Score",
+        "config": {"judgetype": "Duration"},
+        "scoringSettings": {
+            "customJudge": true, "keyPerfectGreat": 200, "scratchPerfectGreat": 25
+        },
+        "keylog": [
+            {"keycode": 6, "time": 2028, "pressed": true},
+            {"keycode": 7, "time": 4028, "pressed": true}
+        ]
+    }));
+    let mut start = PlayStartOptions { assist: profile.play.assist, ..Default::default() };
+    crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+    assert_eq!(start.playback_rule(profile.play.rule_mode), RuleMode::Beatoraja);
+    let mut options = play_session_options_from_start(&AppConfig::default(), start);
+    options.rule_mode = profile.play.rule_mode;
+    let transformed =
+        transform_chart_import_with_source(chart(), LegacySource::NotLegacy, &options).unwrap();
+    assert_eq!(transformed.score_key.rule_mode, RuleMode::Beatoraja);
+    let mut session = build_game_session(Arc::new(transformed.chart), &profile, options);
+    assert_eq!(session.rule_mode, RuleMode::Beatoraja);
+    assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Score);
+    assert_eq!(session.judge.core.window_rates.scratch, [200, 100, 100]);
+    session.audio_clock.running = true;
+    session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+    bmz_gameplay::session::advance_session_frame(
+        &mut session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert_eq!((session.scored_total_notes, session.score.ex_score()), (2, 4));
+
+    let mut retry = PlayStartOptions { assist: profile.play.assist, ..Default::default() };
+    apply_arrange_override(&mut retry, &transformed.applied_arrange);
+    assert_eq!(retry.playback_rule(profile.play.rule_mode), RuleMode::Lr2);
+    let retry = play_session_options_from_start(&AppConfig::default(), retry);
+    let manual = build_game_session(Arc::new(chart().chart), &profile, retry);
+    assert!(manual.replay_player.is_none());
+    assert_eq!(manual.rule_mode, RuleMode::Lr2);
+    assert_eq!(manual.judge.core.algorithm, JudgeAlgorithm::Lowest);
+    assert_eq!(manual.judge.core.window_rates.keys[0], 25);
 }
 
 #[test]

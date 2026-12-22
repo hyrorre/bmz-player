@@ -284,6 +284,9 @@ pub struct PlayStartOptions {
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
     pub replay_player: Option<ReplayPlayer>,
+    /// Single-chart replays use their recorded policy. A course has its own
+    /// normalized policy and constraints for all stages.
+    pub replay_ln_setting: Option<crate::ln_policy::LnPolicySetting>,
     /// Target required by `SessionMode::GBattle`.
     pub battle_target: Option<BattleTarget>,
     pub chart_zero_time: TimeUs,
@@ -526,7 +529,7 @@ pub fn play_session_options_from_start(
         judge_constraint: start_options.judge_constraint,
         speed_constraint: start_options.speed_constraint,
         ln_mode_override: start_options.ln_mode_override,
-        ln_policy_setting: Default::default(),
+        ln_policy_setting: start_options.replay_ln_setting.unwrap_or_default(),
         rule_mode: Default::default(),
         gauge_property: start_options.course_gauge_property_override,
         gamepad_slots: GamepadSlotMap::from_runtime_or_legacy(
@@ -588,9 +591,10 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
     runtime: &AudioRuntime,
 ) -> Result<RunningPlaySession> {
     let chart_zero_time = start_options.chart_zero_time;
+    let ln_setting = start_options.replay_ln_setting.unwrap_or(profile.play.ln_mode_policy);
     let mut session_options = play_session_options_from_start(app_config, start_options);
     session_options.sample_rate = runtime.sample_rate();
-    session_options.ln_policy_setting = profile.play.ln_mode_policy;
+    session_options.ln_policy_setting = ln_setting;
     let prepared = load_prepared_play_session_for_chart_with_input_backend(
         library_db,
         chart_id,
@@ -626,8 +630,9 @@ pub fn prepare_play_session_for_chart_with_winit_input(
     start_options: PlayStartOptions,
 ) -> Result<PreparedInputPlaySession> {
     let input = SharedInputBackend::default();
+    let ln_setting = start_options.replay_ln_setting.unwrap_or(profile.play.ln_mode_policy);
     let mut session_options = play_session_options_from_start(app_config, start_options);
-    session_options.ln_policy_setting = profile.play.ln_mode_policy;
+    session_options.ln_policy_setting = ln_setting;
     let prepared = load_prepared_play_session_for_chart_with_input_backend(
         library_db,
         chart_id,
@@ -872,16 +877,26 @@ pub fn apply_queued_replay(
     options: &mut PlayStartOptions,
     replay: &crate::storage::replay::QueuedCourseReplay,
 ) -> Result<()> {
-    apply_replay(options, &replay.replay)
+    // The course owns the LN policy for all stages.
+    apply_replay_settings(options, &replay.replay, None)
+}
+
+pub(crate) fn apply_replay(options: &mut PlayStartOptions, replay: &ReplayFile) -> Result<()> {
+    apply_replay_settings(options, replay, replay.recorded_ln_setting()?)
 }
 
 /// Restore recorded playback settings without replacing the caller's display
 /// options or course constraints. Validate both sides before changing anything.
-pub(crate) fn apply_replay(options: &mut PlayStartOptions, replay: &ReplayFile) -> Result<()> {
+fn apply_replay_settings(
+    options: &mut PlayStartOptions,
+    replay: &ReplayFile,
+    ln_setting: Option<crate::ln_policy::LnPolicySetting>,
+) -> Result<()> {
     let s_random_scheme = replay.effective_s_random_scheme()?;
     let s_random_scheme_2p = replay
         .effective_s_random_scheme_2p()
         .map_err(|error| error.context("unsupported 2P arrangement scheme"))?;
+    options.replay_ln_setting = ln_setting;
     options.replay_player = Some(replay.player());
     // Course entries start with fresh play options. Keep current overlays,
     // but never let a trainer layout or a new random draw replace the recording.

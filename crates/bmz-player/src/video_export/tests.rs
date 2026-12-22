@@ -1077,6 +1077,110 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
 }
 
 #[test]
+fn result_replay_uses_recorded_ln_policy_and_falls_back_for_legacy_files() {
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.options.chart,
+        "#TITLE Replay LN\n#BPM 120\n#WAV01 click.wav\n#00159:0101\n",
+    )
+    .unwrap();
+    fixture.save_replay();
+    fixture.options.replay_slot = None;
+    for (policy, expected, notes) in [
+        ("ForceCn", LnScorePolicy::ForceCn, 2),
+        ("AutoHcn", LnScorePolicy::ForceHcn, 2),
+        ("", LnScorePolicy::ForceLn, 1),
+    ] {
+        let mut snapshot = result_snapshot(&fixture);
+        let mut profile: ProfileConfig = toml::from_str(&snapshot.profile_toml).unwrap();
+        profile.play.ln_mode_policy = LnPolicySetting::AutoLn;
+        snapshot.profile_toml = toml::to_string(&profile).unwrap();
+        snapshot.result_replay.as_mut().unwrap().ln_policy = policy.into();
+        let inputs = prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(snapshot),
+        )
+        .unwrap();
+        let play = inputs.start().unwrap().play;
+        assert_eq!(play.score_key.ln_policy, expected);
+        assert_eq!(play.session.scored_total_notes, notes);
+    }
+}
+
+#[test]
+fn exported_beatoraja_inputs_keep_their_recorded_lanes_across_profile_conversions() {
+    use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+    use crate::storage::replay::{load_replay, save_replay};
+    use KeyModeConversionConfig::{Off, SevenToEight, SevenToNine, SevenToSix, SpToDp};
+    use SevenToNineRuleMode::{Keys7, Keys9};
+    use bmz_core::lane::Lane;
+
+    let mut fixture = Fixture::new();
+    fs::write(&fixture.options.chart, "#BPM 120\n#WAV01 click.wav\n#00119:01\n").unwrap();
+    fixture.save_replay();
+    let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
+    let mut file = load_replay(&replay_path).unwrap();
+    assert_eq!(file.events[0].lane, Lane::Key7);
+    file.input_excludes_start_margin = true;
+
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    for recorded in [true, false] {
+        file.recorded_beatoraja_rule = recorded;
+        save_replay(&replay_path, &file).unwrap();
+        for (conversion, rule, expected) in [
+            (SevenToSix, Keys7, Off),
+            (SevenToEight, Keys7, Off),
+            (SpToDp, Keys7, Off),
+            (SevenToNine, Keys9, Off),
+            (SevenToNine, Keys7, SevenToNine),
+        ] {
+            profile.play.key_mode_conversion = conversion;
+            profile.play.seven_to_nine_rule_mode = rule;
+            crate::config::save::save_profile_config(&path, &profile).unwrap();
+            let mut simulation = fixture.simulation();
+            simulation.advance_to(48_000 * 5, |_| Ok(())).unwrap();
+            let play = &simulation.prepared.play;
+            assert_eq!(play.session.score.ex_score(), 2, "{conversion:?} {rule:?} {recorded}");
+            assert_eq!(play.applied_arrange.key_mode_conversion, expected);
+        }
+    }
+}
+
+#[test]
+fn result_video_export_keeps_the_recorded_rule_for_ordinary_layouts() {
+    use bmz_gameplay::rule::RuleMode;
+
+    let mut fixture = Fixture::new();
+    fixture.save_replay();
+    fixture.options.replay_slot = None;
+    for (recorded, expected) in [(false, RuleMode::Dx), (true, RuleMode::Beatoraja)] {
+        let mut snapshot = result_snapshot(&fixture);
+        let mut profile: ProfileConfig = toml::from_str(&snapshot.profile_toml).unwrap();
+        profile.play.rule_mode = RuleMode::Dx;
+        snapshot.profile_toml = toml::to_string(&profile).unwrap();
+        let file = snapshot.result_replay.as_mut().unwrap();
+        file.recorded_beatoraja_rule = recorded;
+        file.input_excludes_start_margin = recorded;
+        assert!(file.beatoraja_replay_layout().is_none());
+        let inputs = prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(snapshot),
+        )
+        .unwrap();
+        let prepared = inputs.start().unwrap();
+        assert_eq!(prepared.play.session.rule_mode, expected);
+        assert_eq!(prepared.profile.play.rule_mode, expected);
+    }
+}
+
+#[test]
 fn result_video_export_uses_queued_inputs_without_a_slot_or_history_file() {
     let mut fixture = Fixture::new();
     fixture.save_replay_at_freq(7, bmz_core::freq::FreqAudioMode::Frequency);
@@ -1342,6 +1446,10 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
             "sha256": sha,
             "keyModeConvert": 1,
             "sevenToNinePattern": 6,
+            "primaryScoringRuleId": "beatoraja",
+            "judgeAlgorithm": "Score",
+            "config": {"judgetype": "Lowest"},
+            "scoringSettings": {"customJudge": true, "keyPerfectGreat": 150, "longnoteMargin": 40},
             "keylog": [
                 { "presstime": 250_000, "keycode": 1, "pressed": true },
                 { "presstime": 1_000_000, "keycode": 7, "pressed": true }
@@ -1377,6 +1485,10 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     let session = &simulation.prepared.play.session;
     assert_eq!(session.primary_key_mode, bmz_core::lane::KeyMode::K9);
     assert!(session.replay_lane_projection.is_none());
+    assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Score);
+    assert_eq!(session.judge.core.window_set.note.pgreat_us, 30_000);
+    assert_eq!(session.judge.core.window_set.long_note_release_margin_us, 80_000);
+    assert_eq!(session.assist.level, bmz_gameplay::session::AssistLevel::Assist);
     assert_eq!((session.score.ex_score(), session.score.bp()), (4, 0));
 }
 
