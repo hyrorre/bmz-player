@@ -313,6 +313,60 @@ fn bms_poor_animation_and_layer2_do_not_create_modifier_rows() {
 }
 
 #[test]
+fn constant_bmson_without_bars_keeps_notes_on_replay_and_second_lines() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use crate::screens::play_snapshot::build_render_snapshot;
+    use bmz_gameplay::replay::{ReplayPlayer, ReplayPress};
+    use std::sync::Arc;
+
+    // The first note is at 10 ms. The 990 ms margin adds 1900 whole ticks
+    // before CONSTANT recomputes all positions from their absolute times.
+    let source = json!({
+        "version": "1.0.0",
+        "info": {"title":"t","artist":"a","genre":"g","level":1,"mode_hint":"beat-7k",
+                 "init_bpm":120,"resolution":1000,"total":150},
+        "sound_channels": [{"name":"a.wav","notes":[{"x":1,"y":20,"l":0,"c":false}]}],
+        "lines": []
+    });
+    let original = bmz_chart::import::import_chart_bytes_with_random_source(
+        std::path::Path::new("chart.bmson"),
+        source.to_string().as_bytes(),
+        bmz_chart::import::BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart;
+    assert!(original.bar_lines.is_empty());
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let hit = TimeUs(1_000_000);
+    for scroll_mode in [0, 1] {
+        let chart =
+            apply(original.clone(), RecordedChartModifiers { scroll_mode, ..Default::default() });
+        assert_eq!(chart.metadata.start_note_margin, TimeUs(990_000));
+        let mut session =
+            build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+        session.hispeed = 4.0;
+        session.replay_player = Some(ReplayPlayer {
+            display_presses: Some(Arc::from([ReplayPress {
+                lane: Lane::Key2,
+                time: hit,
+                judgement: None,
+            }])),
+            ..Default::default()
+        });
+        for now in [TimeUs(900_000), hit] {
+            let frame = build_render_snapshot(&session, now, &[], None);
+            let note = frame.visible_notes[Lane::Key1.index()][0].y;
+            let press = frame.visible_notes[Lane::Key2.index()][0].y;
+            let second = frame.time_lines.iter().find(|line| line.time == hit).unwrap().y;
+            assert!((note - press).abs() < 1e-6, "{scroll_mode} {now:?} {note} {press}");
+            assert!((note - second).abs() < 1e-6, "{scroll_mode} {now:?} {note} {second}");
+        }
+    }
+}
+
+#[test]
 fn bmson_modifiers_use_only_explicit_lines_and_always_visit_the_origin() {
     let channels = json!([{"name":"a.wav","notes":[
         {"x":1,"y":960,"l":0,"c":false},{"x":2,"y":2400,"l":0,"c":false}

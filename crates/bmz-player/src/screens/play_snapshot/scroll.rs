@@ -303,7 +303,12 @@ pub(crate) fn current_scroll_multiplier_for_session(
 /// カーソルも、秒線やリプレイ入力など時刻だけを持つ要素も同じ座標系に置く。
 fn scroll_tick_at_time(chart: &PlayableChart, timing: &TimingMap, time: TimeUs) -> f64 {
     let margin = chart.metadata.start_note_margin;
-    if margin.0 <= 0 || time >= timing.segments[0].end_time {
+    // CONSTANT は先頭余白も含めた実時刻から全ノーツを再配置済み。
+    // 入力時刻の補正用に余白を残し、描画では整数 tick への丸めを適用しない。
+    if chart.metadata.retimed_to_constant_bpm
+        || margin.0 <= 0
+        || time >= timing.segments[0].end_time
+    {
         return timing.time_to_tick_f64(time);
     }
     let origin = chart.bar_lines.get(1).filter(|bar| bar.time == margin).map_or_else(

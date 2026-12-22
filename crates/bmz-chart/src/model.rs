@@ -57,6 +57,8 @@ pub struct ChartMetadata {
     pub battle_first_player_total: Option<u32>,
     /// Amount already added to the source timeline to make room for the first note.
     pub start_note_margin: TimeUs,
+    /// CONSTANT rebuilt all tick positions from absolute times, including the start margin.
+    pub retimed_to_constant_bpm: bool,
     pub free_zones: Vec<FreeZone>,
     /// Isolated voices retain their original resource identity even when BMSON slices retime.
     pub isolated_sound_sources: std::collections::BTreeMap<u32, u32>,
@@ -188,6 +190,7 @@ impl Default for ChartMetadata {
             source_note_counts: None,
             battle_first_player_total: None,
             start_note_margin: TimeUs(0),
+            retimed_to_constant_bpm: false,
             free_zones: Vec::new(),
             isolated_sound_sources: Default::default(),
             conditional: None,

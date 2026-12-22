@@ -167,6 +167,7 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         source_note_counts: None,
         battle_first_player_total: None,
         start_note_margin: TimeUs(0),
+        retimed_to_constant_bpm: false,
         free_zones: Vec::new(),
         isolated_sound_sources: Default::default(),
         conditional: input.conditional.clone(),

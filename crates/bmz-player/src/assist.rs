@@ -331,6 +331,7 @@ fn initial_scroll_factor(chart: &PlayableChart) -> f64 {
 /// 再計算する。公開 chart model では同じ効果になるよう、時刻を持つ全要素の tick を
 /// 固定 BPM の TimingMap で張り直す。
 fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
+    chart.metadata.retimed_to_constant_bpm = true;
     let timing = TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &[]);
     let tick_at = |time| timing.time_to_tick(time);
     let position_at = |time| constant_position(&timing, time);
