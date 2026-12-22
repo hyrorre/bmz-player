@@ -403,8 +403,8 @@ SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 - 増やすか減らすかはボタンの種類（＋のみ / −のみ / 左右半分）で決まります。難易度・キー・ソートのフィルターは常に次へ進みます。
 - 現在値がEX-HARDやR-RANDOMなどのBMZ独自の値の場合は、次へ進むと先頭の値、前へ戻ると末尾の値へ移ります。
 - BATTLEはSESSION MODE・DP OPTION・KEY CONVERSIONを書き換えます。D-BATTLEはDP OPTIONのBATTLE、SP-TO-DPはKEY CONVERSIONのSP TO DP、G-BATTLEはSESSION MODEのG-BATTLEです。
-- KEY MODE CONVERT では OFF、7K→9K、DOUBLE MIRROR を切り替えます。DOUBLE MIRROR SCRATCH で左右の皿を手動または AUTO に設定できます。
-- 表示モードと垂直同期のボタンは、[映像設定](settings.md)に反映します。
+- KEY MODE CONVERT では OFF、7K→9K、DOUBLE MIRROR を切り替えます。DOUBLE MIRROR SCRATCH で左右の皿を手動または AUTO に設定できます。通常の AUTO SCRATCH が有効なときは、手動を選んでいても BATTLE AS でプレイします。
+- 表示モードと垂直同期のボタンは、[映像設定](settings.md)に反映します。曲決定中やプレイ中も、指定されたパネルの状態で左クリックしたときだけ切り替わります。
 - BMZ独自の値や、FXなどBMZに同じ設定がない項目は、ボタンでは変更しません。これらはBMZ メニューから変更します。対応表は[スキン仕様](skin.md#lr2のselect--result)を参照してください。
 - 画面下部の設定表示には、BMZの実際の値を表示します。
 

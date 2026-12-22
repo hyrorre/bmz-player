@@ -95,10 +95,12 @@ impl<'a> CsvBuilder<'a> {
         });
         if line.command == "SRC_BUTTON" {
             image["lr2Button"] = json!(true);
+            image["lr2Panel"] = json!(values[13]);
             image["act"] = json!(values[11]);
-            if matches!(self.header.skin_type, 5 | 7 | 15) {
+            // Play and Decide also dispatch the two display buttons. Keep their
+            // LR2 identity so they receive the same left-click rule as Select.
+            if matches!(self.header.skin_type, 5 | 7 | 15) || matches!(values[11], 80 | 82) {
                 image["act"] = json!(bmz_skin_document::LR2_BUTTON_BASE + values[11].clamp(0, 999));
-                image["lr2Panel"] = json!(values[13]);
             }
             if matches!(self.header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13) {
                 match values[11] {

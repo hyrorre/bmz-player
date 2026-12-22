@@ -586,7 +586,9 @@ impl<T: Default> Drop for RenderCacheLease<'_, T> {
 }
 
 fn frame_click_action(id: i32) -> bool {
-    matches!(id, 80 | 82) || lua_act_callback_id(id).is_some()
+    matches!(id, 80 | 82)
+        || matches!(id.checked_sub(LR2_BUTTON_BASE), Some(80 | 82))
+        || lua_act_callback_id(id).is_some()
 }
 
 fn document_has_frame_clicks(document: &SkinDocument) -> bool {
@@ -594,10 +596,9 @@ fn document_has_frame_clicks(document: &SkinDocument) -> bool {
     if matches!(document.skin_type, 5 | 7 | 15) {
         return false;
     }
-    document
-        .image
-        .iter()
-        .any(|image| image.clickable != Some(false) && image.act.is_some_and(frame_click_action))
+    // A destination can override its image's clickable flag in either direction.
+    // Only the hit test has the conditions for the active destination.
+    document.image.iter().any(|image| image.act.is_some_and(frame_click_action))
         || document.imageset.iter().any(|set| set.act.is_some_and(frame_click_action))
         || document.destination.iter().any(|entry| match entry {
             DestinationListEntry::Single(dst) => dst.act.is_some_and(frame_click_action),

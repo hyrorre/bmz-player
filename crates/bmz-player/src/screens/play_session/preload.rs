@@ -1444,6 +1444,29 @@ fn note_ids_are_unique(chart: &PlayableChart) -> bool {
     chart.lane_notes.iter().flatten().all(|note| seen.insert(note.id))
 }
 
+/// Resolve the same layout for skin loading, the score key and the chart itself.
+/// A replay already records whether its BATTLE arrangement used automatic scratches.
+pub(crate) fn applied_play_key_options(
+    source: KeyMode,
+    battle_presentation: bool,
+    conversion: KeyModeConversionConfig,
+    double: DoubleOption,
+    assist: &AssistOptionConfig,
+    replay: Option<&ReplayPlayer>,
+) -> (KeyModeConversionConfig, DoubleOption) {
+    if battle_presentation {
+        return (KeyModeConversionConfig::Off, DoubleOption::Off);
+    }
+    if !double.is_battle() && conversion.applies_to(source) {
+        return (conversion, DoubleOption::Off);
+    }
+    let mut applied = double.normalize_for_key_mode(source);
+    if assist.auto_scratch && replay.is_none() {
+        applied = applied.with_auto_scratch(true);
+    }
+    (KeyModeConversionConfig::Off, applied)
+}
+
 fn transform_chart_for_play(
     import: ImportResult,
     options: &PlaySessionOptions,
@@ -1472,35 +1495,22 @@ fn transform_chart_for_play(
     let battle_presentation = (options.session_mode.is_battle()
         || options.battle_opponent.is_some())
         && source_key_mode.battle_mode().is_some();
-    let battle_option =
-        matches!(options.double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch);
-    let requested_conversion = if battle_presentation || battle_option {
-        KeyModeConversionConfig::Off
-    } else {
-        options.key_mode_conversion
+    let key_options = |mode, presentation| {
+        applied_play_key_options(
+            mode,
+            presentation,
+            options.key_mode_conversion,
+            options.double_option,
+            &options.assist,
+            options.replay_player.as_ref(),
+        )
     };
-    let key_mode_conversion = if requested_conversion.applies_to(source_key_mode) {
-        requested_conversion
-    } else {
-        KeyModeConversionConfig::Off
-    };
+    let (key_mode_conversion, applied_double_option) =
+        key_options(source_key_mode, battle_presentation);
     let seven_to_six = key_mode_conversion == KeyModeConversionConfig::SevenToSix;
     let seven_to_eight = key_mode_conversion == KeyModeConversionConfig::SevenToEight;
     let seven_to_nine = key_mode_conversion == KeyModeConversionConfig::SevenToNine;
     let sp_to_dp = key_mode_conversion == KeyModeConversionConfig::SpToDp;
-    // SessionMode のbattle、または明示したbattle targetは表示用に2P側を作るが、
-    // 通常のBATTLE譜面オプションとは異なり、1P側のスコアキーと保存可否を維持する。
-    let mut applied_double_option =
-        if key_mode_conversion != KeyModeConversionConfig::Off || battle_presentation {
-            DoubleOption::Off
-        } else {
-            options.double_option.normalize_for_key_mode(source_key_mode)
-        };
-    // AUTO SCRATCH 併用の BATTLE は BATTLE AS として専用 bucket へ保存する
-    // (LR2 も D-BATTLE 中の AUTO SCRATCH はイージー扱いにしない)。
-    if options.assist.auto_scratch && options.replay_player.is_none() {
-        applied_double_option = applied_double_option.with_auto_scratch(true);
-    }
     // The key's DOUBLE option is worked out from the key mode before the LR2 re-read, as the select
     // screen does. A result is not saved when the option applied to the chart is in another bucket.
     let key_double_option = match legacy_source {
@@ -1509,24 +1519,7 @@ fn transform_chart_for_play(
             let battle_presentation = (options.session_mode.is_battle()
                 || options.battle_opponent.is_some())
                 && matches!(mode, KeyMode::K5 | KeyMode::K7);
-            let conversion = if !battle_presentation
-                && !battle_option
-                && options.key_mode_conversion.applies_to(mode)
-            {
-                options.key_mode_conversion
-            } else {
-                KeyModeConversionConfig::Off
-            };
-            let mut double_option =
-                if conversion != KeyModeConversionConfig::Off || battle_presentation {
-                    DoubleOption::Off
-                } else {
-                    options.double_option.normalize_for_key_mode(mode)
-                };
-            if options.assist.auto_scratch && options.replay_player.is_none() {
-                double_option = double_option.with_auto_scratch(true);
-            }
-            double_option
+            key_options(mode, battle_presentation).1
         }
         _ => applied_double_option,
     };

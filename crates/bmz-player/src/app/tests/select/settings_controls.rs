@@ -81,6 +81,24 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
     app.execute_select_skin_event(355, -1);
     assert_eq!(app.select_snapshot().skin_attempt.key_mode_convert_index, 0);
 
+    // Ordinary AUTO SCRATCH also makes a manually selected DOUBLE MIRROR play as BATTLE AS.
+    app.boot.profile_config.play.assist.auto_scratch = true;
+    app.execute_select_skin_event(355, -1);
+    assert_eq!(app.select.double_option, DoubleOption::Battle);
+    assert!(!app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    for replay in [false, true] {
+        let options = PlayStartOptions {
+            replay_player: replay.then(Default::default),
+            ..app.play_start_options()
+        };
+        let attempt = app.skin_attempt_for_chart(1, &options);
+        let load =
+            lua_runtime_state_for_play(&options, false, KeyMode::K14, None, "Player", attempt);
+        assert_eq!(load.event_index_values[&355], 2);
+        assert_eq!(load.event_index_values[&356], i32::from(!replay));
+        assert_eq!(attempt.double_option_index, Some(if replay { 2 } else { 3 }));
+    }
+
     app.boot.app_config.video.mode = WindowMode::BorderlessFullscreen;
     app.boot.app_config.video.vsync_mode = VsyncModeConfig::AdaptiveVsync;
     for id in [80, 82] {

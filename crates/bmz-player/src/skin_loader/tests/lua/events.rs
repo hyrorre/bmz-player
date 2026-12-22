@@ -319,6 +319,58 @@ fn decide_and_play_clicks_use_only_supported_actions_of_the_last_drawn_frame() {
 }
 
 #[test]
+fn play_and_decide_can_enable_the_only_image_action_at_its_destination() {
+    let root = unique_test_dir("bmz-single-image-act");
+    fs::create_dir_all(&root).unwrap();
+    for skin_type in [6, 0] {
+        let (lua, document) = install_lua_skin(
+            &root.join(format!("skin{skin_type}.lua")),
+            &format!(
+                r#"
+                local visible = true
+                return {{type={skin_type}, w=100, h=100,
+                    image={{{{id='button', src=0, w=1, h=1, clickable=false,
+                        act=function() visible = false end}}}},
+                    destination={{{{id='button', clickable=true, draw=function() return visible end,
+                        dst={{{{x=0,y=0,w=20,h=20}}}}}}}}}}
+            "#
+            ),
+        );
+        let action = image_act(&document, "button");
+        let frame = |context: &SkinContext| {
+            context.begin_frame();
+            context.static_document_items_split_for_state_and_text(
+                &SkinDrawState::default(),
+                &SkinTextState::default(),
+            );
+            context.last_frame_lua_act_hit(0.1, 0.9).map(|hit| hit.target)
+        };
+        assert!(
+            matches!(frame(&lua), Some(SkinClickTarget::Event { event_id, .. }) if event_id == action)
+        );
+        assert!(lua.queue_lua_act(action, 1, 0));
+        assert_eq!(frame(&lua), None);
+
+        for clickable in [Some(true), Some(false), None] {
+            let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+                "type":skin_type,"w":100,"h":100,
+                "image":[{"id":"button","src":"0","w":1,"h":1,"act":80,"clickable":false}],
+                "destination":[{"id":"button","clickable":clickable,"dst":[{"x":0,"y":0,"w":20,"h":20}]}]
+            })).unwrap();
+            let context = SkinContext::from_manifest_and_document(
+                bmz_render::skin::default_skin_manifest(),
+                doc,
+                [],
+            );
+            assert_eq!(
+                matches!(frame(&context), Some(SkinClickTarget::Event { event_id: 80, .. })),
+                clickable == Some(true)
+            );
+        }
+    }
+}
+
+#[test]
 fn decide_and_play_display_buttons_work_without_a_lua_vm() {
     for skin_type in [6, 0] {
         let doc: SkinDocument = serde_json::from_value(serde_json::json!({
