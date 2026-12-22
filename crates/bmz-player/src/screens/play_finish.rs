@@ -364,6 +364,11 @@ impl FinishSessionSnapshot {
         graphs: &[ResultGraphCollector],
     ) -> Self {
         let source_key_mode = match applied_arrange.key_mode_conversion {
+            KeyModeConversionConfig::DpToSp => match session.chart.metadata.key_mode {
+                KeyMode::K5 => KeyMode::K10,
+                KeyMode::K7 => KeyMode::K14,
+                other => other,
+            },
             KeyModeConversionConfig::SpToDp => session
                 .chart
                 .metadata

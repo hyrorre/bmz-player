@@ -580,6 +580,8 @@ mod seven_to_eight;
 mod seven_to_nine;
 #[path = "play_session/seven_to_six.rs"]
 mod seven_to_six;
+#[path = "play_session/dp_to_sp.rs"]
+mod dp_to_sp;
 #[path = "play_session/sp_to_dp.rs"]
 mod sp_to_dp;
 
