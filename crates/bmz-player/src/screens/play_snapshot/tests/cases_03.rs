@@ -1,21 +1,31 @@
 use super::*;
 
 #[test]
-fn speed_at_ramps_from_one_at_zero_before_first_event() {
-    // beatoraja は初期値省略時、時刻 0 の 1.0 から最初の SPEED まで補間する。
-    let segments = [(1000.0, 2.0)];
-    assert!((super::speed_at(&segments, 0.0) - 1.0).abs() < 1e-6);
-    assert!((super::speed_at(&segments, 500.0) - 1.5).abs() < 1e-6);
-    assert!((super::speed_at(&segments, 1000.0) - 2.0).abs() < 1e-6);
-    assert!((super::speed_at(&segments, 2000.0) - 2.0).abs() < 1e-6);
+fn speed_at_uses_the_first_factor_from_the_start() {
+    let events = [speed_event(1920, 1_000_000, 2.0), speed_event(3840, 2_000_000, 3.0)];
+    for time in [-500_000, 0, 500_000, 1_000_000] {
+        let tick = time as f64 * 1920.0 / 1_000_000.0;
+        assert_eq!(super::speed_at(&events, TimeUs(time), tick, false), 2.0);
+        assert_eq!(super::speed_at(&events, TimeUs(time), tick, true), 1.0);
+    }
+    assert_eq!(super::speed_at(&[], TimeUs(0), 0.0, false), 1.0);
 }
 
 #[test]
 fn speed_at_keeps_last_factor_at_duplicate_tick() {
-    let segments = [(0.0, 1.0), (1000.0, 2.0), (1000.0, 3.0), (2000.0, 5.0)];
-
-    assert!((super::speed_at(&segments, 1000.0) - 3.0).abs() < 1e-6);
-    assert!((super::speed_at(&segments, 1500.0) - 4.0).abs() < 1e-6);
+    let events = [
+        speed_event(0, 0, 1.0),
+        speed_event(1920, 1_000_000, 2.0),
+        speed_event(1920, 1_000_000, 3.0),
+        speed_event(3840, 2_000_000, 5.0),
+    ];
+    let at = |us, tick| super::speed_at(&events, TimeUs(us), tick, false);
+    assert_eq!(at(500_000, 960.0), 1.5);
+    assert_eq!(at(1_000_000, 1920.0), 3.0);
+    assert_eq!(at(1_500_000, 2880.0), 4.0);
+    // Same chart position at distinct times cannot define a slope.
+    let collapsed = [speed_event(100, 100, 2.0), speed_event(100, 200, 4.0)];
+    assert_eq!(super::speed_at(&collapsed, TimeUs(150), 100.0, false), 4.0);
 }
 
 #[test]
@@ -52,9 +62,8 @@ fn accumulate_scroll_preserves_boundaries_reverse_and_negative_factors() {
 
 #[test]
 fn build_render_snapshot_applies_speed_factor() {
-    use bmz_chart::model::SpeedEvent;
     let mut chart = chart();
-    chart.speed_events = vec![SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 2.0 }];
+    chart.speed_events = vec![speed_event(0, 0, 2.0)];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
@@ -72,31 +81,28 @@ fn build_render_snapshot_applies_speed_factor() {
 
 #[test]
 fn build_render_snapshot_applies_current_speed_to_whole_lane() {
-    use bmz_chart::model::SpeedEvent;
     let mut chart = chart();
-    // 初期値を省略し、ノートと同じ 1s 地点に SPEED 3.0 だけを置く。
-    // beatoraja は現在時刻の SPEED をレーン全体に掛けるため、時刻 0 では 1.0。
-    chart.speed_events =
-        vec![SpeedEvent { tick: ChartTick(1920), time: TimeUs(1_000_000), factor: 3.0 }];
+    // 最初の指定は 0.5s。1s のノーツにもカーソル位置の SPEED を掛ける。
+    chart.speed_events = vec![speed_event(960, 500_000, 1.5), speed_event(1920, 1_000_000, 3.0)];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
 
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
     let y = snapshot.visible_notes[Lane::Key1.index()][0].y;
-    assert!((y - 0.5).abs() < 1e-3, "expected ~0.5 with SPEED 1.0 at time 0, got {y}");
-    assert_eq!(snapshot.note_display_duration_ms, 2000);
+    assert!(approx_eq(y, 0.75));
+    assert_eq!(snapshot.note_display_duration_ms, 1333);
 
-    // 0.5s 地点は 1.0→3.0 の中間 2.0。残り距離 0.25 × 2.0 = 0.5。
-    let snapshot = build_render_snapshot(&session, TimeUs(500_000), &[], None);
+    // 0.75s 地点の SPEED は 2.25。残り距離 0.125 × 2.25。
+    let snapshot = build_render_snapshot(&session, TimeUs(750_000), &[], None);
     let y = snapshot.visible_notes[Lane::Key1.index()][0].y;
-    assert!((y - 0.5).abs() < 1e-3, "expected ~0.5 with interpolated SPEED 2.0, got {y}");
-    assert_eq!(snapshot.note_display_duration_ms, 1000);
+    assert!(approx_eq(y, 0.28125));
+    assert_eq!(snapshot.note_display_duration_ms, 889);
 }
 
 #[test]
-fn speed_interpolates_by_time_across_bpm_change() {
-    use bmz_chart::model::{SpeedEvent, TimingEvent, TimingEventKind};
+fn speed_interpolates_by_beat_across_bpm_change() {
+    use bmz_chart::model::{TimingEvent, TimingEventKind};
     let mut chart = chart();
     // 1s (1920 ticks) で BPM 120→240。SPEED は 0s=1.0 → 1.5s(3840 ticks)=3.0。
     chart.timing_events = vec![TimingEvent {
@@ -105,21 +111,65 @@ fn speed_interpolates_by_time_across_bpm_change() {
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     }];
-    chart.speed_events = vec![
-        SpeedEvent { tick: ChartTick(0), time: TimeUs(0), factor: 1.0 },
-        SpeedEvent { tick: ChartTick(3840), time: TimeUs(1_500_000), factor: 3.0 },
-    ];
+    chart.speed_events = vec![speed_event(0, 0, 1.0), speed_event(3840, 1_500_000, 3.0)];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
-    // 時間比 2/3 で 1.0 + 2.0 × 2/3。tick 比 (1/2) の 2.0 にはならない。
-    let multiplier = super::current_scroll_multiplier(
-        &session.chart,
-        &session.timing_map,
-        TimeUs(1_000_000),
-        false,
-    );
-    assert!((multiplier - 7.0 / 3.0).abs() < 1e-4, "got {multiplier}");
+    // 1s で2拍、そこからは0.25sごとに1拍進む。
+    for (us, expected) in [(500_000, 1.5), (1_000_000, 2.0), (1_250_000, 2.5), (1_500_000, 3.0)] {
+        assert_eq!(super::current_scroll_multiplier_for_session(&session, TimeUs(us)), expected);
+    }
+}
+
+#[test]
+fn speed_uses_the_unreflected_beat_even_when_scroll_reverses_or_stops() {
+    use bmz_chart::model::{ScrollEvent, TimingEvent};
+
+    let mut chart = chart();
+    chart.timing_events =
+        [TimingEventKind::BpmReflection, TimingEventKind::BpmChange { bpm: 240.0 }]
+            .map(|kind| TimingEvent {
+                tick: ChartTick(1920),
+                sub_tick: 0,
+                time: TimeUs(1_000_000),
+                kind,
+            })
+            .into();
+    chart.speed_events = vec![speed_event(0, 0, 1.0), speed_event(3840, 1_500_000, 3.0)];
+    chart.scroll_events = vec![
+        ScrollEvent { tick: ChartTick(1920), time: TimeUs(1_000_000), factor: -0.5 },
+        ScrollEvent { tick: ChartTick(3360), time: TimeUs(1_375_000), factor: 0.0 },
+    ];
+    let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+    let now = TimeUs(1_250_000);
+    assert_eq!(timing.reflected_judge_time(now), TimeUs(750_000));
+    assert_eq!(super::current_scroll_multiplier(&chart, &timing, now, false), -1.25);
+    assert_eq!(super::current_scroll_multiplier(&chart, &timing, now, true), -0.5);
+    let at_zero = ScrollPosition::new(&chart, &timing, TimeUs(1_375_000), false);
+    assert_eq!(at_zero.speed, 2.75);
+    assert_eq!(super::current_scroll_multiplier(&chart, &timing, at_zero.lane_now, false), 0.0);
+}
+
+#[test]
+fn speed_keeps_sub_tick_boundaries_for_rendering_and_main_bpm() {
+    use crate::screens::play_session::main_bpm_for_chart;
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    // The entire first measure lasts 250 µs (0.48 ticks).
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("speed-sub-tick.bms"),
+        b"#TITLE SPEED\n#BPM 120\n#WAV01 a.wav\n#00002:0.000125\n#00011:0001\n\
+          #SPEED01 1\n#SPEED02 3\n#000SP:01\n#001SP:02\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    assert_eq!(chart.speed_events[1].scroll_tick(), 0.48);
+    let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+    assert_eq!(super::current_scroll_multiplier(&chart, &timing, TimeUs(125), false), 2.0);
+    assert_eq!(main_bpm_for_chart(&chart, &timing, false), 240.0);
+    assert_eq!(main_bpm_for_chart(&chart, &timing, true), 120.0);
 }
 
 #[test]

@@ -484,14 +484,15 @@ fn build_render_snapshot_doubles_distance_with_scroll_factor_two() {
 
 #[test]
 fn speed_at_interpolates_linearly_between_events() {
-    let segments = [(0.0, 1.0), (3840.0, 2.0)];
+    let events = [speed_event(0, 0, 1.0), speed_event(3840, 2_000_000, 2.0)];
+    let at = |us, tick| super::speed_at(&events, TimeUs(us), tick, false);
     // 区間内の中央は中間値 1.5。
-    assert!((super::speed_at(&segments, 1920.0) - 1.5).abs() < 1e-6);
+    assert_eq!(at(1_000_000, 1920.0), 1.5);
     // 1/4 地点。
-    assert!((super::speed_at(&segments, 960.0) - 1.25).abs() < 1e-6);
+    assert_eq!(at(500_000, 960.0), 1.25);
     // 境界の値そのもの。
-    assert!((super::speed_at(&segments, 0.0) - 1.0).abs() < 1e-6);
-    assert!((super::speed_at(&segments, 3840.0) - 2.0).abs() < 1e-6);
+    assert_eq!(at(0, 0.0), 1.0);
+    assert_eq!(at(2_000_000, 3840.0), 2.0);
     // 最後のイベント以降はその factor で固定 (補間されない)。
-    assert!((super::speed_at(&segments, 5000.0) - 2.0).abs() < 1e-6);
+    assert_eq!(at(2_500_000, 4800.0), 2.0);
 }

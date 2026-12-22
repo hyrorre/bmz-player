@@ -31,6 +31,10 @@ fn approx_eq(left: f32, right: f32) -> bool {
     (left - right).abs() < 0.0001
 }
 
+fn speed_event(tick: u64, time_us: i64, factor: f64) -> SpeedEvent {
+    SpeedEvent { tick: ChartTick(tick), sub_tick: 0, time: TimeUs(time_us), factor }
+}
+
 fn chart_with_bpm_changes() -> PlayableChart {
     use bmz_chart::model::{TimingEvent, TimingEventKind};
     PlayableChart {

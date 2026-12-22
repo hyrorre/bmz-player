@@ -152,11 +152,17 @@ Normalも同じ逆算式を使うが、`visible = 1.0`、目標緑数字は段�
 計算後の倍率は`0.01..=20.0`に収めます。現在位置のSCROLL/SPEED倍率が正でない
 場合は譜面先頭の正の倍率、それも利用できなければ1.0を使います。
 
-`scroll_multiplier`は現在位置のSCROLL倍率と、現在時刻のSPEED値の積です。SPEEDは
-beatorajaと同じく時間で線形補間し、初期値を省略した譜面では時刻0の1.0から
-最初の値へ補間します。CONSTANT中はbeatorajaの`enableConstant`と同じくSPEEDを
-1.0として扱い、SCROLLだけを掛けます。SCROLL/SPEEDの解釈は、ノーツ描画、緑数字、
-HSの初期値と再計算で共通です。
+`scroll_multiplier`は現在位置のSCROLL倍率とSPEED値の積です。ノーツ描画、緑数字、
+HSの初期値と再計算で同じSPEEDを使います。描画では現在のSPEEDがレーン全体に掛かります。
+
+beatoraja 0.9.0に合わせ、`#SPEED`（SPチャンネル）を指定した譜面では最初の指定値を
+曲の冒頭から使います。指定がなければ1.0、最後の指定以降はその値で固定です。
+前後の指定の間は、小節長の変更を含む譜面上の拍位置で線形補間します。
+たとえば4拍の間に1.0から3.0へ変わる場合、2拍進んだ位置で2.0になります。
+BPMが変わると1秒間に進む拍数が変わり、STOP中は補間も止まります。
+負BPMの折り返しやSCROLLによる逆方向の移動は、補間に使う拍位置には影響しません。
+同じ時刻に複数の指定がある場合はその時刻から最後の指定を使います。
+CONSTANT中はSPEEDを1.0として扱い、SCROLLだけを掛けます。
 
 skinの`NUMBER_DURATION` (312)には導出した表示時間、
 `NUMBER_DURATION_GREEN` (313)には緑数字を渡します。CONSTANTは導出した表示時間を
@@ -188,7 +194,7 @@ HS-FIXの選択肢とBPM基準は次のとおりです。
 | `MIN BPM` | 初期BPMとBPM変化イベントの最小BPM |
 
 MAIN BPMの集計対象はTapとLN始点です。ノーツ位置の`SCROLL`が正のものだけを数え、負値と0は除外します。
-BPM、SCROLL、SPEED、および積が有限かつ正でないノーツも除外します。SPEEDはノーツ時刻で評価します。
+BPM、SCROLL、SPEED、および積が有限かつ正でないノーツも除外します。SPEEDは各ノーツの拍位置で評価します。
 CONSTANT有効時は集計でもSPEEDを1.0として扱い、CONSTANTを切り替えたときはMAINの基準値を更新します。
 
 `FLOATING`はHS-FIXにかかわらずFloatingで開始します。Floating無効の`NORMAL`、`CLASSIC`、
@@ -224,7 +230,7 @@ play skinの`event_index(55)`は`0=OFF`, `1=START`, `2=MAX`, `3=MAIN`,
 
 HS・緑数字の設定値は即座に反映します。判定と音声はそれぞれの時計で進めます。表示する位置だけを補間し、
 途中で再操作した場合はその時点の表示倍率から新しい倍率へつなぎます。初期表示とリトライ・Viewer seekでは
-新しい演奏の倍率から開始します。BPM・SCROLL・SPEEDの変化自体には補間を加えません。
+新しい演奏の倍率から開始します。BPM・SCROLL・SPEEDの変化にこのHSアニメーションは適用しません。
 
 主な操作は次のとおりです。詳細は`docs/controls.md`を参照してください。
 

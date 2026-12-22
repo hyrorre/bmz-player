@@ -522,7 +522,6 @@ fn apply(
     use super::intermediate::IntermediateObjectKind as K;
     retime!(
         scroll_events: K::SetScroll { .. },
-        speed_events: K::SetSpeed { .. },
         judge_rank_events: K::SetJudgeRank { .. },
         bgm_volume_events: K::SetBgmVolume { .. },
         key_volume_events: K::SetKeyVolume { .. },
@@ -531,6 +530,10 @@ fn apply(
         bga_argb_events: K::SetBgaArgb { .. },
         bga_keybound_events: K::BgaKeybound { .. }
     );
+    for event in &mut chart.speed_events {
+        event.time = at_ext(event.tick, event.sub_tick, event.time);
+        event.tick.0 = event.tick.0.saturating_add(shift_ticks);
+    }
     for line in &mut chart.bar_lines {
         line.time = at_ext(line.tick, line.sub_tick, line.time);
         line.tick.0 = line.tick.0.saturating_add(shift_ticks);
@@ -1600,8 +1603,8 @@ mod tests {
             chart.scroll_events.iter().map(|e| (e.tick.0, e.time.0, e.factor)).collect();
         assert_eq!(at, [(3840, 2_000_000, 2.0), (3841, 2_000_585, 4.0), (3841, 4_000_781, 3.0)]);
         let at: Vec<_> =
-            chart.speed_events.iter().map(|e| (e.tick.0, e.time.0, e.factor)).collect();
-        assert_eq!(at, [(3841, 2_000_585, 2.0), (3841, 4_000_781, 3.0)]);
+            chart.speed_events.iter().map(|e| (e.scroll_tick(), e.time.0, e.factor)).collect();
+        assert_eq!(at, [(3841.125, 2_000_585, 2.0), (3841.5, 4_000_781, 3.0)]);
         let bars: Vec<_> = chart.bar_lines.iter().map(|b| (b.measure, b.time.0)).collect();
         assert_eq!(bars, [(0, 0), (1, 2_000_000), (2, 4_000_781)]);
     }

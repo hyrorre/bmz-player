@@ -1211,21 +1211,18 @@ pub(crate) fn main_bpm_for_chart(
     let mut counted = std::collections::HashSet::new();
     let mut counts = std::collections::HashMap::<u64, u32>::new();
     let mut values = Vec::new();
-    let speed_segments: Vec<_> =
-        chart.speed_events.iter().map(|event| (event.time.0 as f64, event.factor)).collect();
-    let mut count_candidate = |note_id: bmz_core::ids::NoteId,
-                               tick: bmz_core::time::ChartTick,
-                               time: bmz_core::time::TimeUs| {
+    let mut count_candidate = |note_id: NoteId, tick: f64, time: TimeUs| {
         if !counted.insert(note_id) {
             return;
         }
         let bpm = timing_map.bpm_at_time(time);
-        let scroll = crate::screens::play_snapshot::scroll_factor_at(chart, tick.0 as f64);
-        let speed = if constant_enabled {
-            1.0
-        } else {
-            crate::screens::play_snapshot::speed_at(&speed_segments, time.0 as f64)
-        };
+        let scroll = crate::screens::play_snapshot::scroll_factor_at(chart, tick);
+        let speed = crate::screens::play_snapshot::speed_at(
+            &chart.speed_events,
+            time,
+            tick,
+            constant_enabled,
+        );
         if !bpm.is_finite()
             || bpm <= 0.0
             || !scroll.is_finite()
@@ -1253,11 +1250,15 @@ pub(crate) fn main_bpm_for_chart(
     };
     for note in chart.lane_notes.iter().flatten() {
         if matches!(note.kind, NoteKind::Tap | NoteKind::LongStart) {
-            count_candidate(note.id, note.tick, note.time);
+            count_candidate(note.id, note.scroll_tick(), note.time);
         }
     }
     for long in &chart.long_notes {
-        count_candidate(long.start_note_id, long.start_tick, long.start_time);
+        count_candidate(
+            long.start_note_id,
+            bmz_chart::timing::fractional_tick(long.start_tick, long.start_sub_tick),
+            long.start_time,
+        );
     }
     values
         .into_iter()

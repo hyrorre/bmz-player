@@ -657,6 +657,41 @@ fn hispeed_motion_projects_every_object_with_cubic_easing_across_publications_an
 }
 
 #[test]
+fn speed_projection_follows_stretched_measures_bpm_and_stop() {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("speed-position.bms"),
+        b"#TITLE SPEED\n#BPM 120\n#BPM01 240\n#STOP01 48\n#WAV01 a.wav\n\
+          #SPEED01 1\n#SPEED02 3\n#00002:0.5\n#00102:1.5\n#000SP:01\n#002SP:02\n\
+          #00108:01\n#00109:01\n#00111:000100\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    let session = session(chart);
+    let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+    let pool = PlayfieldProjection::pool(&session, &cache);
+    let mut clock = ProjectionClock::default();
+    let mut projected = base(&session, TimeUs(0), &cache);
+    // Eight beats between SPEED points. The note is on beat four.
+    // At beat two BPM doubles and STOP holds the cursor for 250 ms.
+    for (us, y, duration) in [
+        (1_000_000, 0.75, 667),
+        (1_125_000, 0.75, 667),
+        (1_250_000, 0.75, 667),
+        (1_500_000, 0.4375, 571),
+    ] {
+        let now = TimeUs(us);
+        pool[0].project(&mut projected, now, &mut clock);
+        assert_playfield_eq(&projected, &build_render_snapshot(&session, now, &[], None));
+        assert_eq!(projected.visible_notes[Lane::Key1.index()][0].y, y, "{us}");
+        assert_eq!(projected.note_display_duration_ms, duration, "{us}");
+    }
+}
+
+#[test]
 fn projection_matches_existing_playfield_rules_and_published_judgements() {
     for key_mode in [KeyMode::K7, KeyMode::K9] {
         for fade in [-100, 0, 100] {
@@ -684,6 +719,7 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
                 });
                 chart.speed_events.push(SpeedEvent {
                     tick: ChartTick(1000),
+                    sub_tick: 0,
                     time: TimeUs(520_833),
                     factor: 1.5,
                 });

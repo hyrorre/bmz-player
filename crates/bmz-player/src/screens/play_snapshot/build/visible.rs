@@ -7,13 +7,14 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     session: &PlayfieldView<'_>,
     chart_now: TimeUs,
     cache: &PlayRenderSnapshotCache,
-    lane_render_now: TimeUs,
+    position: ScrollPosition,
 ) {
     // playstart 中は見た目の基準だけ 0 に固定し、音声時刻は負値のまま維持する。
+    let lane_render_now = position.lane_now;
     if lane_render_now.0 < 0 {
         return;
     }
-    let scroll_time = scroll_render_time(lane_render_now);
+    let scroll_time = lane_render_now;
     let reflection = session.timing_map.bpm_reflection_at(scroll_time);
     let scroll = ScrollContext {
         timing_map: session.timing_map,
@@ -23,9 +24,9 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         lookahead_ticks: TICKS_PER_MEASURE as f64,
         scroll_integral: &cache.scroll_integral,
         reflection_tick: reflection.map(|point| point.tick.0 as f64),
-        speed: render_speed(&cache.speed_segments, session.constant_enabled, scroll_time),
+        speed: position.speed,
     };
-    let cursor_tick = scroll.cursor_tick(scroll_time);
+    let cursor_tick = position.tick;
     let tick_upper_bound = scroll.simple_tick_upper_bound(cursor_tick);
 
     if snapshot.judge_area && !session.player_two {
@@ -657,7 +658,7 @@ fn replay_press_candidates_match_a_full_scan_before_and_after_bpm_reflections() 
             reflection_tick: map.bpm_reflection_at(render_time).map(|point| point.tick.0 as f64),
             speed: 1.0,
         };
-        let cursor = scroll.cursor_tick(render_time);
+        let cursor = map.time_to_tick_f64(render_time);
         let expected: Vec<_> = presses
             .iter()
             .filter(|p| p.time >= render_time)

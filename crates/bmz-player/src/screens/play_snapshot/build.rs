@@ -177,7 +177,12 @@ pub fn build_render_snapshot_with_target_and_bga_frames_cached(
         &super::projection::PlayfieldView::from(session),
         chart_now,
         cache,
-        lane_render_time(session, chart_now),
+        ScrollPosition::new(
+            &session.chart,
+            &session.timing_map,
+            lane_render_time(session, chart_now),
+            session.constant_enabled,
+        ),
     );
     snapshot
 }
@@ -213,16 +218,13 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
     // beatoraja の LaneRenderer と同じく、現在 BPM と緑数字は表示オフセットを
     // 適用したレーン時刻から求める。判定演出や BGA の時計には適用しない。
     let now_bpm = session.timing_map.bpm_at_time(lane_render_now);
-    let cursor_tick = session.timing_map.time_to_tick_f64(scroll_render_time(lane_render_now));
-    let scroll_multiplier = current_scroll_multiplier_from_segments(
-        &cache.scroll_integral,
-        render_speed(
-            &cache.speed_segments,
-            session.constant_enabled,
-            scroll_render_time(lane_render_now),
-        ),
-        cursor_tick,
-    );
+    let scroll_multiplier = ScrollPosition::new(
+        &session.chart,
+        &session.timing_map,
+        lane_render_now,
+        session.constant_enabled,
+    )
+    .multiplier(&cache.scroll_integral);
     let note_display_duration_ms =
         note_display_duration_ms(session, now_bpm as f32, scroll_multiplier);
     let lane_cover = if session.lanecover_enabled && session.lane_cover_visible {

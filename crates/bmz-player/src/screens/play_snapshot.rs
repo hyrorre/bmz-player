@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bmz_chart::model::LongNoteMode;
 use bmz_chart::model::{
     BarLine, BgaArgbEvent, BgaAssetId, BgaEvent, BgaEventKind, BgaOpacityEvent, NoteEvent,
-    NoteKind, PlayableChart, TimingEventKind,
+    NoteKind, PlayableChart, SpeedEvent, TimingEventKind,
 };
 use bmz_chart::timing::{TICKS_PER_MEASURE, TimingMap};
 use bmz_core::judge::{Judge, TimingSide};

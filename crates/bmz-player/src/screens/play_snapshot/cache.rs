@@ -40,8 +40,6 @@ pub struct PlayRenderSnapshotCache {
     pub(super) end_of_note_time: TimeUs,
     pub(super) scroll_integral: ScrollIntegralCache,
     pub(super) missed_notes: super::missed_notes::MissedNoteFallCache,
-    /// SPEED イベントの `(time_us, factor)`。beatoraja と同じく時間で補間する。
-    pub(super) speed_segments: Arc<[(f64, f64)]>,
     /// 始点 tick 順。判定の保持状態を参照するために元のペア番号を記録する。
     pub(super) long_note_index: Arc<[LongNoteIndexEntry]>,
     /// 元のペア番号順。逆スクロールでは始点順の索引を使わない。
@@ -112,14 +110,6 @@ impl PlayRenderSnapshotCache {
         let scroll_integral = ScrollIntegralCache::from_segments(
             chart.scroll_events.iter().map(|event| (event.tick.0 as f64, event.factor)),
         );
-        let speed_segments = Arc::from(
-            chart
-                .speed_events
-                .iter()
-                .map(|event| (event.time.0 as f64, event.factor))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        );
         let mut long_note_index: Vec<_> = chart
             .long_notes
             .iter()
@@ -171,7 +161,6 @@ impl PlayRenderSnapshotCache {
             end_of_note_time,
             scroll_integral,
             missed_notes,
-            speed_segments,
             long_note_index: long_note_index.into(),
             dummy_longs: chart.dummy_long_flags().into(),
             bga_events,
