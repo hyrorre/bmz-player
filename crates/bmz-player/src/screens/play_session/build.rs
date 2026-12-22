@@ -119,6 +119,7 @@ pub fn apply_placeholder_session_visuals(
         )
     };
     let hispeed_mode = initial_hispeed_mode(&mode_config, hs_fix, speed_locked);
+    snapshot.hsfix_index = hsfix_index_from_option(hs_fix);
     snapshot.hispeed_mode_index = hispeed_mode_index(hispeed_mode);
     snapshot.base_hispeed_index = match mode_config.base_hispeed {
         BaseHispeedConfig::Classic | BaseHispeedConfig::Lr2 => 0,
@@ -143,7 +144,7 @@ pub fn apply_placeholder_session_visuals(
             target_green_number,
             snapshot.lane_cover,
             snapshot.lift,
-            snapshot.now_bpm as f32,
+            snapshot.now_bpm,
             options.playback_rate_percent,
             classic_hsfix_scale,
         )
@@ -994,7 +995,7 @@ pub struct InitialSessionHispeed {
     pub lift: f32,
     pub lane_cover: f32,
     /// HS-FIXの基準BPM。LR2の表示変換係数とFloatingの再計算に使う。
-    pub hsfix_base_bpm: f32,
+    pub hsfix_base_bpm: f64,
     /// 曲頭のSCROLL × 実効SPEED。開始前の操作は表示オフセットに依存しない。
     pub scroll_multiplier: f32,
     /// READYの表示時刻でのBPMとSCROLL × 実効SPEED。
@@ -1041,7 +1042,7 @@ pub fn initial_session_hispeed(
         display_hispeed,
         lift: speed.lift,
         lane_cover: speed.lane_cover,
-        hsfix_base_bpm: speed.hsfix_base_bpm as f32,
+        hsfix_base_bpm: speed.hsfix_base_bpm,
         scroll_multiplier: speed.scroll_multiplier,
         display_bpm: timing_map.bpm_at_time(lane_now),
         display_scroll_multiplier: if lane_now.0 <= 0 {
@@ -1298,12 +1299,12 @@ pub(super) fn placeholder_hispeed_for_mode(
     target_green_number: u32,
     lane_cover: f32,
     lift: f32,
-    now_bpm: f32,
+    now_bpm: f64,
     playback_rate_percent: u16,
     classic_hsfix_scale: f32,
 ) -> f32 {
     let now_bpm = crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-        f64::from(now_bpm),
+        now_bpm,
         playback_rate_percent,
     );
     match hispeed_mode {

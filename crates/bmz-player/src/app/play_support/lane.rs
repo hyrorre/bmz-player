@@ -6,7 +6,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
     lane: &mut PendingPlayLaneState,
     action: PlayLaneAction,
     profile: &ProfileConfig,
-    now_bpm: f32,
+    now_bpm: f64,
     speed_locked: bool,
 ) -> bool {
     if speed_locked {
@@ -97,7 +97,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
 fn apply_pending_lane_cover_delta(
     lane: &mut PendingPlayLaneState,
     profile: &ProfileConfig,
-    now_bpm: f32,
+    now_bpm: f64,
     delta: f32,
     analog: bool,
 ) {

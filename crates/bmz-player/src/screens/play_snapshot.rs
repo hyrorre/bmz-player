@@ -52,11 +52,13 @@ pub(crate) use projection::{PlayfieldProjection, ProjectionClock};
 
 pub use bga::{bga_texture_id, display_bga_frame, display_video_bga_frame};
 pub(crate) use bga::{display_duration_ms_for_bpm_hispeed, hispeed_for_green_number_values};
-pub(crate) use build::build_render_state_with_target_and_bga_frames_cached;
 pub use build::{
     apply_prepared_chart_to_render_snapshot, build_render_snapshot,
     build_render_snapshot_with_bga_frames, build_render_snapshot_with_target_and_bga_frames,
     build_render_snapshot_with_target_and_bga_frames_cached, update_render_snapshot_play_options,
+};
+pub(crate) use build::{
+    build_render_state_with_target_and_bga_frames_cached, update_adjusted_cover,
 };
 pub use cache::{PlayRenderSnapshotCache, PlaySkinChartFacts};
 pub use display::apply_fast_slow_display_filter;

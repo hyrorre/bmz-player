@@ -75,6 +75,10 @@ pub fn apply_prepared_chart_to_render_snapshot(
     )
     .round()
     .clamp(0.0, i32::MAX as f32) as i32;
+    update_adjusted_cover(snapshot);
+}
+
+pub(crate) fn update_adjusted_cover(snapshot: &mut RenderSnapshot) {
     snapshot.adjusted_cover_progress = compute_adjusted_cover_progress(
         snapshot.hidden_enabled,
         snapshot.lane_cover,
@@ -225,8 +229,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         session.constant_enabled,
     )
     .multiplier(&cache.scroll_integral);
-    let note_display_duration_ms =
-        note_display_duration_ms(session, now_bpm as f32, scroll_multiplier);
+    let note_display_duration_ms = note_display_duration_ms(session, now_bpm, scroll_multiplier);
     let lane_cover = if session.lanecover_enabled && session.lane_cover_visible {
         crate::config::play::clamp_lane_cover_for_lift(session.lane_cover, session.lift)
     } else {
@@ -661,9 +664,12 @@ pub fn update_render_snapshot_play_options(
     snapshot.hidden_enabled = session.hidden_enabled;
     snapshot.hispeed_auto_adjust = session.hispeed_auto_adjust;
     let lane_render_now = lane_render_time(session, chart_now);
+    snapshot.now_bpm = session.timing_map.bpm_at_time(lane_render_now);
+    snapshot.hsfix_index = session.hsfix_index;
+    update_adjusted_cover(snapshot);
     snapshot.note_display_duration_ms = note_display_duration_ms(
         session,
-        session.timing_map.bpm_at_time(lane_render_now) as f32,
+        snapshot.now_bpm,
         current_scroll_multiplier_for_session(session, lane_render_now),
     );
     snapshot.hidden_cover = session.hidden_cover;

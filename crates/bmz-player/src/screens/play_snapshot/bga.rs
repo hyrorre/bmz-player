@@ -67,7 +67,7 @@ fn poor_bga_from_events<'a>(
 
 pub(super) fn note_display_duration_ms(
     session: &GameSession,
-    now_bpm: f32,
+    now_bpm: f64,
     scroll_multiplier: f32,
 ) -> i32 {
     let lane_cover = if session.lane_cover_visible {
@@ -75,10 +75,9 @@ pub(super) fn note_display_duration_ms(
     } else {
         0.0
     };
-    let now_bpm = effective_bpm_for_playback_rate(
-        f64::from(now_bpm),
-        session.audio_clock.playback_rate_percent(),
-    ) as f32;
+    let now_bpm =
+        effective_bpm_for_playback_rate(now_bpm, session.audio_clock.playback_rate_percent())
+            as f32;
     display_duration_ms_for_bpm_hispeed(
         now_bpm,
         session.hispeed,

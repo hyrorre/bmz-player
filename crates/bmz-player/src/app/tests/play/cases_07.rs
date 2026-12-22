@@ -340,7 +340,8 @@ fn assert_pending_chart_matches_session(
 ) -> PendingComparison {
     let chart_key_mode = chart.metadata.key_mode;
     let label = format!("{hs_fix:?} {timing:?} {chart_key_mode:?}/{play_config_key_mode:?}");
-    let start_options = PlayStartOptions { hs_fix, ..Default::default() };
+    let mut start_options = PlayStartOptions { hs_fix, ..Default::default() };
+    crate::screens::play_start::apply_freq_option(&mut start_options, profile.play.freq_semitones);
     let app_config = AppConfig::default();
     // preloadと同じく、実sessionには設定対象キーモードを明示して渡す。
     let mut session_options = crate::screens::play_start::play_session_options_from_start(
@@ -476,6 +477,25 @@ fn assert_pending_chart_matches_session(
     assert_eq!(snapshot.now_bpm, ready.now_bpm, "{label}");
     assert_eq!(snapshot.note_display_duration_ms, ready.note_display_duration_ms, "{label}");
     assert_eq!(snapshot.target_green_number, ready.target_green_number, "{label}");
+    assert_eq!(snapshot.adjusted_rate, ready.adjusted_rate, "{label}");
+    assert_eq!(snapshot.adjusted_rate_adot, ready.adjusted_rate_adot, "{label}");
+    assert_eq!(snapshot.adjusted_cover_progress, ready.adjusted_cover_progress, "{label}");
+    let mut refreshed = crate::screens::play_snapshot::build_render_snapshot(
+        &session,
+        TimeUs(-1_000_000),
+        &[],
+        None,
+    );
+    crate::screens::play_snapshot::update_render_snapshot_play_options(
+        &mut refreshed,
+        &session,
+        playstart,
+    );
+    assert_eq!(refreshed.now_bpm, ready.now_bpm, "{label}");
+    assert_eq!(refreshed.note_display_duration_ms, ready.note_display_duration_ms, "{label}");
+    assert_eq!(refreshed.adjusted_rate, ready.adjusted_rate, "{label}");
+    assert_eq!(refreshed.adjusted_rate_adot, ready.adjusted_rate_adot, "{label}");
+    assert_eq!(refreshed.adjusted_cover_progress, ready.adjusted_cover_progress, "{label}");
     PendingComparison {
         placeholder_base,
         pending_before_actions,
@@ -579,6 +599,42 @@ fn pending_speed_uses_the_active_bpm_at_zero_without_changing_start_hsfix() {
 }
 
 #[test]
+fn pending_speed_applies_freq_before_rounding_a_fractional_bpm() {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("pending-speed-freq.bms"),
+        b"#BPM 67.66\n#WAV01 a.wav\n#SPEED01 2\n#001SP:01\n#00119:01\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.25, 1.0);
+    profile.play.freq_semitones = -7;
+    profile.play.lane_effect = LaneEffectConfig::Off;
+    profile.lane.lift_enabled = false;
+    profile.lane.floating_policy = FloatingPolicyConfig::Toggle;
+    for timing in TIMINGS {
+        for actions in [&[][..], &[PlayLaneAction::GreenNumberDelta(1)]] {
+            let result = assert_pending_chart_matches_session(
+                &profile,
+                chart.clone(),
+                KeyMode::K7,
+                HsFixOption::Off,
+                timing,
+                actions,
+                TimeUs(0),
+            );
+            if actions.is_empty() {
+                // 240000 / (67.66 * 0.67 * 3.25 * 2) is just over 814.5 ms.
+                assert_eq!(result.duration_ms, 815);
+            }
+        }
+    }
+}
+
+#[test]
 fn pending_speed_uses_playstart_and_visual_offset_only_for_display() {
     use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
 
@@ -652,6 +708,17 @@ fn pending_speed_uses_playstart_and_visual_offset_only_for_display() {
             TimeUs(-20_000),
         );
         assert_eq!(result.duration_ms, 333);
+        let mut hidden = profile.clone();
+        hidden.play.lane_effect = LaneEffectConfig::Hidden;
+        assert_pending_chart_matches_session(
+            &hidden,
+            change.clone(),
+            KeyMode::K7,
+            HsFixOption::MainBpm,
+            timing,
+            &[],
+            TimeUs(-20_000),
+        );
     }
 }
 
