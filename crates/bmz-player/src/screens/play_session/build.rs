@@ -11,7 +11,7 @@ fn gauge_rules(
         key_mode,
         rule_mode,
         property: GaugeProperty::for_rule_mode(key_mode, rule_mode, property),
-        legacy_beatoraja_damage: replay.is_some_and(|player| player.legacy_beatoraja_damage),
+        legacy_beatoraja_gauge: replay.is_some_and(|player| player.legacy_beatoraja_gauge),
     }
 }
 

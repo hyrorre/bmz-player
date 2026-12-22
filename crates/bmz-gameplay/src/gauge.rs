@@ -150,7 +150,7 @@ pub struct GaugeRules {
     pub property: GaugeProperty,
     pub rule_mode: RuleMode,
     pub key_mode: KeyMode,
-    pub legacy_beatoraja_damage: bool,
+    pub legacy_beatoraja_gauge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -295,7 +295,7 @@ impl GaugeState {
             mode,
             total,
             total_notes,
-            GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_damage: false },
+            GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_gauge: false },
         )
     }
 
@@ -328,7 +328,7 @@ impl GaugeState {
                     total,
                     total_notes,
                     rules.rule_mode,
-                    rules.legacy_beatoraja_damage,
+                    rules.legacy_beatoraja_gauge,
                 );
                 SingleGaugeState {
                     value: definition.init,

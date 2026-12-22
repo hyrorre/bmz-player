@@ -13,7 +13,7 @@ pub(super) fn compile_gauge_definition_for_rule(
     total: f64,
     total_notes: u32,
     rule_mode: RuleMode,
-    legacy_beatoraja_damage: bool,
+    legacy_beatoraja_gauge: bool,
 ) -> GaugeRuntimeDefinition {
     let mut values = base.values;
     if base.modifier == GaugeModifier::Pop && total_notes >= 1537 {
@@ -25,9 +25,15 @@ pub(super) fn compile_gauge_definition_for_rule(
             && rule_mode == RuleMode::Beatoraja
             && *value < 0.0
         {
-            *value * beatoraja_damage_scale(total, total_notes, legacy_beatoraja_damage)
+            *value * beatoraja_damage_scale(total, total_notes, legacy_beatoraja_gauge)
         } else {
-            apply_modifier(*value, base.modifier, total, total_notes)
+            apply_modifier(
+                *value,
+                base.modifier,
+                total,
+                total_notes,
+                rule_mode == RuleMode::Beatoraja && !legacy_beatoraja_gauge,
+            )
         };
     }
 
@@ -114,25 +120,38 @@ pub fn legacy_judge_damage(total: f64, total_notes: u32) -> Option<[[f64; 6]; 6]
     ])
 }
 
-pub(super) fn apply_modifier(
+fn apply_modifier(
     value: f32,
     modifier: GaugeModifier,
     total: f64,
     total_notes: u32,
+    beatoraja_recovery: bool,
 ) -> f32 {
     match modifier {
         GaugeModifier::None => value,
         GaugeModifier::Total => {
             if value > 0.0 && total_notes > 0 {
-                value * total as f32 / total_notes as f32
+                // GrooveGauge.TOTAL uses the model's double TOTAL until the final cast.
+                if beatoraja_recovery {
+                    (f64::from(value) * total / f64::from(total_notes)) as f32
+                } else {
+                    value * total as f32 / total_notes as f32
+                }
             } else {
                 value
             }
         }
         GaugeModifier::LimitIncrement => {
             if value > 0.0 && total_notes > 0 {
-                let pg = ((2.0 * total as f32 - 320.0) / total_notes as f32).clamp(0.0, 0.15);
-                value * pg / 0.15
+                if beatoraja_recovery {
+                    // LIMIT_INCREMENT casts the cap to float before applying its ratio.
+                    let pg = ((2.0 * total - 320.0) / f64::from(total_notes))
+                        .clamp(0.0, f64::from(0.15_f32)) as f32;
+                    value * (pg / 0.15)
+                } else {
+                    let pg = ((2.0 * total as f32 - 320.0) / total_notes as f32).clamp(0.0, 0.15);
+                    value * pg / 0.15
+                }
             } else {
                 value
             }

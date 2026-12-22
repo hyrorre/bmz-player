@@ -110,8 +110,8 @@ pub struct ReplayPlayer {
     pub events: Vec<ReplayEvent>,
     pub judge_algorithm: Option<JudgeAlgorithm>,
     pub dx_pop_judge_revision: DxPopJudgeRevision,
-    /// Use the pre-0.9.0 FiveKeys EX-HARD and GAUGE_LR2 damage formulas.
-    pub legacy_beatoraja_damage: bool,
+    /// Preserve BMZ's earlier recovery rounding and FiveKeys EX-HARD / GAUGE_LR2 damage.
+    pub legacy_beatoraja_gauge: bool,
     /// Older BMZ recordings interpreted BMSON rank indices as percentages.
     pub legacy_bmson_rank: bool,
     /// BMZ before revision 7 used unfiltered DEFEXRANK headers.

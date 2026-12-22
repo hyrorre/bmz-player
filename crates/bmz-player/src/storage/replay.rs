@@ -33,7 +33,7 @@ const SEVEN_TO_NINE_REPLAY_VERSION: u32 = 10;
 /// Revision 7 resolves rank commands in active source order and honors BMSON defaults.
 /// Revision 8 reads the branches of a dynamic `#CONDITIONAL` chart with OpenLR2's clock under
 /// LR2 (older replays play them on BMZ's clock).
-/// Revision 9 follows beatoraja 0.9.0 for FiveKeys EX-HARD and short-chart GAUGE_LR2 damage.
+/// Revision 9 matches beatoraja 0.9.0 recovery precision, FiveKeys EX-HARD and GAUGE_LR2 damage.
 pub const REPLAY_JUDGE_REVISION: u32 = 9;
 
 /// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
@@ -219,7 +219,7 @@ impl ReplayFile {
             // Imported beatoraja replays already used rank indices, including revision 0.
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
             legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
-            legacy_beatoraja_damage: self.judge_revision < 9,
+            legacy_beatoraja_gauge: self.judge_revision < 9,
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,

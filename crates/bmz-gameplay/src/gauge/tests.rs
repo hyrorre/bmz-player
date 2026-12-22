@@ -99,6 +99,46 @@ fn bmson_total_percent_is_resolved_against_the_selected_rules_scored_note_count(
 }
 
 #[test]
+fn beatoraja_recovery_rounds_after_division_and_preserves_legacy_clears() {
+    // beatoraja 0.9.0, #TOTAL 144.85714. Rounding the numerator to f32
+    // before division changes the clear result at the 80% border.
+    for (legacy_beatoraja_gauge, expected, qualified) in
+        [(false, 79.999_985_f32, false), (true, 80.000_01_f32, true)]
+    {
+        let mut gauge = GaugeState::for_play(
+            GaugeType::Normal,
+            GaugeAutoShiftMode::Off,
+            144.85714,
+            26,
+            GaugeRules {
+                key_mode: KeyMode::K7,
+                rule_mode: RuleMode::Beatoraja,
+                property: GaugeProperty::SevenKeys,
+                legacy_beatoraja_gauge,
+            },
+        );
+        for _ in 0..12 {
+            gauge.apply_judge(Judge::Poor, 1.0);
+        }
+        for _ in 0..14 {
+            gauge.apply_judge(Judge::PGreat, 1.0);
+        }
+        assert_eq!(gauge.current().value, expected);
+        assert_eq!(gauge.current().is_qualified(), qualified);
+    }
+}
+
+#[test]
+fn beatoraja_recovery_matches_the_hard_cap_and_operation_order() {
+    let hard = definition_for_property(GaugeType::Hard, GaugeProperty::SevenKeys);
+    // 0.9.0 GrooveGauge, #TOTAL 175.12345, 800 judgments (400 CNs).
+    let compiled = compile_gauge_definition(&hard, 175.12345, 800);
+    assert_eq!(&compiled.values.map(f32::to_bits)[..3], &[0x3d1a_dd36, 0x3cf7_c856, 0x3bf7_c856]);
+    assert_eq!(&compile_gauge_definition(&hard, 160.0, 800).values[..3], &[0.0; 3]);
+    assert_eq!(compile_gauge_definition(&hard, 300.0, 800).values, hard.values);
+}
+
+#[test]
 fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
     let base = definition_for_property(GaugeType::ExHard, GaugeProperty::FiveKeys);
     assert_eq!(base.modifier, GaugeModifier::LimitIncrement);
@@ -116,7 +156,7 @@ fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
                 key_mode: KeyMode::K5,
                 rule_mode: RuleMode::Beatoraja,
                 property: GaugeProperty::FiveKeys,
-                legacy_beatoraja_damage: true,
+                legacy_beatoraja_gauge: true,
             },
         );
         assert_eq!(legacy.current().definition.values[GaugeJudgeIndex::Bd as usize], expected);
@@ -162,18 +202,18 @@ fn beatoraja_lr2_damage_takes_the_larger_of_total_and_note_count_scales() {
 #[test]
 fn beatoraja_revision_does_not_change_other_rules_or_their_course_overrides() {
     for rule_mode in [RuleMode::Lr2Oraja, RuleMode::Lr2, RuleMode::Dx] {
-        for property in [GaugeProperty::FiveKeys, GaugeProperty::Lr2] {
-            let build = |legacy_beatoraja_damage| {
+        for property in [GaugeProperty::FiveKeys, GaugeProperty::Lr2, GaugeProperty::SevenKeys] {
+            let build = |legacy_beatoraja_gauge| {
                 GaugeState::for_play(
                     GaugeType::ExHard,
                     GaugeAutoShiftMode::Off,
-                    200.0,
+                    200.3,
                     1000,
                     GaugeRules {
                         key_mode: KeyMode::K5,
                         rule_mode,
                         property,
-                        legacy_beatoraja_damage,
+                        legacy_beatoraja_gauge,
                     },
                 )
             };

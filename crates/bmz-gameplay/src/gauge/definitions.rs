@@ -23,13 +23,13 @@ pub fn gauge_definitions_for_rule_mode_and_keymode(
     rule_mode: RuleMode,
     key_mode: KeyMode,
 ) -> Vec<GaugeDefinition> {
-    GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_damage: false }.definitions()
+    GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_gauge: false }.definitions()
 }
 
 impl GaugeRules {
     pub(super) fn definitions(self) -> Vec<GaugeDefinition> {
         match self.rule_mode {
-            RuleMode::Beatoraja if !self.legacy_beatoraja_damage => {
+            RuleMode::Beatoraja if !self.legacy_beatoraja_gauge => {
                 gauge_definitions_for(self.property)
             }
             RuleMode::Lr2Oraja if self.property == GaugeProperty::Lr2 => {
