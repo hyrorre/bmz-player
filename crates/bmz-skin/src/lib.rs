@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use bmz_skin_document::SkinDocument;
-pub use bmz_skin_document::{KeyPressTotals, SkinKeyLogFrame, SkinLuaInput};
+pub use bmz_skin_document::{KeyPressTotals, SkinKeyLogFrame, SkinLuaInput, SkinNumericConfig};
 use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 
@@ -177,6 +177,8 @@ pub struct Lr2ContinueAssets {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LuaLoadRuntimeState {
+    /// User choices for this particular skin. Distinct from main_state.number IDs.
+    pub skin_numeric: SkinNumericConfig,
     /// Applied FREQ used when chart metadata arrives during Play or Result skin loading.
     pub freq_semitones: i8,
     /// Resolved assets from the previous LR2 scene; immutable for a Result entry.
@@ -574,12 +576,32 @@ fn decode_skin_document_value(
     }
 }
 
-fn normalize_lua_skin_document(value: JsonValue) -> JsonValue {
+fn normalize_lua_skin_document(mut value: JsonValue) -> JsonValue {
+    normalize_lua_skin_numbers(&mut value);
     let value = bmz_skin_document::normalize_lua_json_skin_integer_numbers(value);
     let value = normalize_lua_skin_category_map(value);
     let value = normalize_lua_skin_offset_map(value);
     let value = normalize_lua_skin_category_labels(value);
     normalize_lua_skin_offset_flags(value)
+}
+
+/// LuaSkinLoader uses LuaJ's toint for these values, including values computed
+/// by division. Do this before the general skin geometry rounding pass.
+fn normalize_lua_skin_numbers(value: &mut JsonValue) {
+    let Some(numbers) = value.get_mut("number").and_then(JsonValue::as_array_mut) else {
+        return;
+    };
+    for number in numbers {
+        stringify_json_scalar(number.get_mut("category"));
+        for field in ["min", "max", "def"] {
+            if let Some(value) = number.get_mut(field)
+                && let Some(n) =
+                    value.as_f64().or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+            {
+                *value = JsonValue::from(n as i32);
+            }
+        }
+    }
 }
 
 /// Rm-skin の `processHeader()` は `category = { property = {...}, filepath = {...} }` 形式。

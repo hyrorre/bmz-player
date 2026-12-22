@@ -113,10 +113,14 @@ impl WinitApp {
         {
             let selection = play_skin_selection_for_session(&skin, key_mode, session_mode);
             let mut offset_state = runtime_state.clone();
-            offset_state.offset_values.clear();
-            offset_state.offset_id_values.clear();
-            apply_skin_offsets_to_lua_runtime_state(&mut offset_state, selection.offsets);
+            apply_skin_settings_to_lua_runtime_state(
+                &mut offset_state,
+                selection.offsets,
+                selection.numeric,
+            );
+            let same_numeric = runtime_state.skin_numeric == offset_state.skin_numeric;
             if request.offsets
+                && same_numeric
                 && old_path == selection.path.trim()
                 && old_options == *selection.options
                 && old_files == *selection.files
@@ -147,6 +151,7 @@ impl WinitApp {
                 return;
             }
             let play_options_only = self.play.active_play.is_some()
+                && same_numeric
                 && old_path == selection.path.trim()
                 && old_files == *selection.files
                 && old_options != *selection.options;
@@ -407,9 +412,11 @@ impl WinitApp {
         runtime_state.screen_size = self.renderer.render_target_size();
         let selection =
             play_skin_selection_for_session(&self.boot.profile_config.skin, key_mode, session_mode);
-        runtime_state.offset_values.clear();
-        runtime_state.offset_id_values.clear();
-        apply_skin_offsets_to_lua_runtime_state(&mut runtime_state, selection.offsets);
+        apply_skin_settings_to_lua_runtime_state(
+            &mut runtime_state,
+            selection.offsets,
+            selection.numeric,
+        );
         let trimmed = selection.path.trim();
         let signature = play_skin_signature(
             key_mode,

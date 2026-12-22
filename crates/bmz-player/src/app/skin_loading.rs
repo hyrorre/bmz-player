@@ -66,7 +66,7 @@ pub(super) fn load_initial_skin_textures(
                         skin.result_files.clone()
                     },
                     lua_runtime_state_with_mode(
-                        lua_runtime_state_with_skin_offsets(
+                        lua_runtime_state_with_skin_settings(
                             lua_runtime_state_for_result(
                                 false,
                                 frontend.ir_name,
@@ -78,6 +78,7 @@ pub(super) fn load_initial_skin_textures(
                                 frontend.player_name,
                             ),
                             &skin.result_offsets,
+                            skin.numeric(SkinSlot::Result),
                         ),
                         lua_runtime_mode,
                     ),
@@ -120,9 +121,10 @@ pub(super) fn load_initial_skin_textures(
                         active_select_options,
                         active_select_files.clone(),
                         lua_runtime_state_with_mode(
-                            lua_runtime_state_with_skin_offsets(
+                            lua_runtime_state_with_skin_settings(
                                 frontend.select_lua_runtime_state(None),
                                 &skin.select_offsets,
+                                skin.numeric(SkinSlot::Select),
                             ),
                             lua_runtime_mode,
                         ),
@@ -204,7 +206,11 @@ pub(super) fn load_initial_skin_textures(
                         skin.decide_files.clone()
                     },
                     lua_runtime_state_with_mode(
-                        lua_runtime_state_with_skin_offsets(runtime_state, &skin.decide_offsets),
+                        lua_runtime_state_with_skin_settings(
+                            runtime_state,
+                            &skin.decide_offsets,
+                            skin.numeric(SkinSlot::Decide),
+                        ),
                         lua_runtime_mode,
                     ),
                 )
@@ -312,24 +318,27 @@ pub(super) fn frontend_skin_load(
     select_last_played_at: Option<i64>,
     frontend_chart: Option<&RenderSnapshot>,
 ) -> Option<FrontendSkinLoad> {
-    let (path_text, options, files, offsets) = match kind {
+    let (path_text, options, files, offsets, slot) = match kind {
         SkinKind::Select => (
             skin.select.as_str(),
             &skin.select_options,
             &skin.select_files,
             skin.select_offsets.as_slice(),
+            SkinSlot::Select,
         ),
         SkinKind::Decide => (
             skin.decide.as_str(),
             &skin.decide_options,
             &skin.decide_files,
             skin.decide_offsets.as_slice(),
+            SkinSlot::Decide,
         ),
         SkinKind::Result => (
             skin.result.as_str(),
             &skin.result_options,
             &skin.result_files,
             skin.result_offsets.as_slice(),
+            SkinSlot::Result,
         ),
         SkinKind::Play => unreachable!("play skin handled via spawn_play_skin_decode_for"),
     };
@@ -388,7 +397,7 @@ pub(super) fn frontend_skin_load(
         },
         files: if trimmed.is_empty() { BTreeMap::new() } else { files.clone() },
         runtime_state: lua_runtime_state_with_mode(
-            lua_runtime_state_with_skin_offsets(runtime_state, offsets),
+            lua_runtime_state_with_skin_settings(runtime_state, offsets, skin.numeric(slot)),
             lua_runtime_mode,
         ),
     })

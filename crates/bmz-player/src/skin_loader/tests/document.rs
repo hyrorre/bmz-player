@@ -377,6 +377,9 @@ fn play_skin_selection_for_returns_per_mode_fields() {
     skin.play14_files.insert("d".to_string(), "w.png".to_string());
     skin.play7_offsets.push(SkinOffsetConfig { id: 30, h: 7, ..Default::default() });
     skin.play14_offsets.push(SkinOffsetConfig { id: 30, h: 14, ..Default::default() });
+    for (slot, value) in [(SkinSlot::Play7, 7), (SkinSlot::Play14, 14), (SkinSlot::Battle7, 27)] {
+        skin.numeric.entry(slot).or_default().number.insert("Height".into(), value);
+    }
 
     let s4 = play_skin_selection_for(&skin, KeyMode::K4);
     assert_eq!(s4.path, "skin4.json");
@@ -394,6 +397,7 @@ fn play_skin_selection_for_returns_per_mode_fields() {
     assert_eq!(s7.path, "skin7.json");
     assert!(s7.options.contains_key("b"));
     assert_eq!(s7.offsets[0].h, 7);
+    assert_eq!(s7.numeric.number["Height"], 7);
 
     let s8 = play_skin_selection_for(&skin, KeyMode::K8);
     assert_eq!(s8.path, "skin8.json");
@@ -411,6 +415,7 @@ fn play_skin_selection_for_returns_per_mode_fields() {
     assert_eq!(s14.path, "skin14.json");
     assert!(s14.files.contains_key("d"));
     assert_eq!(s14.offsets[0].h, 14);
+    assert_eq!(s14.numeric.number["Height"], 14);
 
     let battle5 = play_skin_selection_for_session(&skin, KeyMode::K5, SessionMode::AutoplayBattle);
     assert_eq!(battle5.path, "battle5.json");
@@ -421,6 +426,7 @@ fn play_skin_selection_for_returns_per_mode_fields() {
     let g_battle7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::GBattle);
     assert_eq!(g_battle7.path, "battle7.json");
     assert_eq!(g_battle7.key_mode, KeyMode::K7);
+    assert_eq!(g_battle7.numeric.number["Height"], 27);
 
     skin.battle5.clear();
     skin.battle7.clear();
@@ -433,6 +439,7 @@ fn play_skin_selection_for_returns_per_mode_fields() {
     assert_eq!(fallback7.path, "skin7.json");
     assert_eq!(fallback7.key_mode, KeyMode::K7);
     assert!(fallback7.options.contains_key("b"));
+    assert_eq!(fallback7.numeric.number["Height"], 7);
 
     let practice7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::Practice);
     assert_eq!(practice7.path, "skin7.json");

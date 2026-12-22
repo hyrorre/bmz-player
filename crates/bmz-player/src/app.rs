@@ -73,7 +73,7 @@ use crate::config::profile_config::{
     HispeedChangeTypeConfig, HispeedConfigPreset, HispeedDirectionConfig, HsFixConfig,
     InputActionConfig, JudgeAlgorithmConfig, KeyModeConversionConfig, LaneEffectConfig,
     LaneViewConfig, PlayDefaultsConfig, PlayModeConfig, ProfileConfig, ProfileInputConfig,
-    RandomOptionConfig, SkinConfig, SkinOffsetConfig, TargetOptionConfig,
+    RandomOptionConfig, SkinConfig, SkinOffsetConfig, SkinSlot, TargetOptionConfig,
     normalize_classic_hispeed_step, normalize_floating_hispeed_step,
     normalize_hispeed_change_ratio, replay_slot_rule_indices,
 };
@@ -1083,7 +1083,7 @@ pub(crate) fn offline_skin_load_state(
     );
     let selection =
         crate::skin_loader::play_skin_selection_for_session(&profile.skin, skin_key_mode, mode);
-    lua_runtime_state_with_skin_offsets(runtime, selection.offsets)
+    lua_runtime_state_with_skin_settings(runtime, selection.offsets, selection.numeric)
 }
 
 pub(crate) fn offline_result_sounds(
@@ -1102,7 +1102,11 @@ pub(crate) fn offline_decide_state(
     let mut state = lua_runtime_state_for_frontend_last_play(&profile.display_name, None, None);
     state.freq_semitones = snapshot.skin_input.freq_semitones;
     apply_decide_chart_lua_load_state(&mut state, snapshot);
-    lua_runtime_state_with_skin_offsets(state, &profile.skin.decide_offsets)
+    lua_runtime_state_with_skin_settings(
+        state,
+        &profile.skin.decide_offsets,
+        profile.skin.numeric(SkinSlot::Decide),
+    )
 }
 
 pub(crate) fn offline_result_state(
@@ -1144,7 +1148,12 @@ pub(crate) fn offline_result_state(
     state.option_values.extend([(90, !view.result_failed), (91, view.result_failed)]);
     apply_skin_attempt_lua_load_state(&mut state, summary.skin_attempt);
     apply_result_summary_lua_load_state(&mut state, summary, "", table, table);
-    (view, lua_runtime_state_with_skin_offsets(state, &profile.skin.result_offsets))
+    let state = lua_runtime_state_with_skin_settings(
+        state,
+        &profile.skin.result_offsets,
+        profile.skin.numeric(SkinSlot::Result),
+    );
+    (view, state)
 }
 
 pub(crate) fn offline_skin_video_gating(

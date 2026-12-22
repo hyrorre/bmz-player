@@ -103,6 +103,12 @@ pub struct SkinDocument {
     pub filepath: Vec<SkinFilepathDef>,
     #[serde(default)]
     pub offset: Vec<SkinOffsetDef>,
+    /// Editable integer options. Display digits use `value`, not this header.
+    #[serde(default)]
+    pub number: Vec<SkinNumberDef>,
+    /// Supplied by the selected Play slot after loading the source document.
+    #[serde(skip)]
+    pub notes_offset_center: NotesOffsetCenter,
     #[serde(default)]
     pub source: Vec<SkinSourceDef>,
     /// Image sequences assembled by format adapters, keyed by source ID.
@@ -711,6 +717,86 @@ pub struct SongListDigitGlyphs {
     pub decimal: Option<u32>,
     #[serde(default)]
     pub percent: Option<u32>,
+}
+
+/// beatoraja SkinHeader.CustomNumber normalizes both the range and its default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkinNumberDef {
+    pub category: String,
+    pub name: String,
+    pub min: i32,
+    pub max: i32,
+    pub def: i32,
+}
+
+impl<'de> Deserialize<'de> for SkinNumberDef {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Number {
+            #[serde(default)]
+            category: String,
+            name: String,
+            #[serde(default)]
+            min: i32,
+            #[serde(default)]
+            max: i32,
+            #[serde(default)]
+            def: i32,
+        }
+        let Number { category, name, min, max, def } = Number::deserialize(deserializer)?;
+        let (min, max) = (min.min(max), min.max(max));
+        Ok(Self { category, name, min, max, def: def.clamp(min, max) })
+    }
+}
+
+impl SkinNumberDef {
+    pub fn value(&self, saved: &std::collections::BTreeMap<String, i32>) -> i32 {
+        saved.get(&self.name).copied().unwrap_or(self.def).clamp(self.min, self.max)
+    }
+}
+
+/// Values in a profile have a separate namespace from property options, even
+/// when both declarations have the same display name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct SkinNumericConfig {
+    #[serde(default)]
+    pub notes_offset_center: NotesOffsetCenter,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub number: std::collections::BTreeMap<String, i32>,
+}
+
+impl SkinNumericConfig {
+    pub fn is_default(&self) -> bool {
+        self.notes_offset_center == NotesOffsetCenter::Skin && self.number.is_empty()
+    }
+}
+
+/// User choices are restricted to the middle column of the skin's 3×3 grid.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(from = "i32", into = "i32")]
+pub enum NotesOffsetCenter {
+    #[default]
+    Skin = 0,
+    Bottom = 2,
+    Center = 5,
+    Top = 8,
+}
+
+impl From<i32> for NotesOffsetCenter {
+    fn from(value: i32) -> Self {
+        match value {
+            2 => Self::Bottom,
+            5 => Self::Center,
+            8 => Self::Top,
+            _ => Self::Skin,
+        }
+    }
+}
+
+impl From<NotesOffsetCenter> for i32 {
+    fn from(center: NotesOffsetCenter) -> Self {
+        center as Self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

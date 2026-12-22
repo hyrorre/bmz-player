@@ -23,6 +23,59 @@ fn lr2_skin_targets_map_to_bmz_slots() {
 }
 
 #[test]
+fn lr2_skin_numbers_wrap_without_overflow_and_notes_center_is_play_only() {
+    let paths =
+        AppPaths::from_dirs("resources".into(), "data".into(), "cache".into(), "logs".into());
+    let text = Localizer::new(AppLocale::En);
+    let document: SkinDocument = serde_json::from_value(serde_json::json!({
+        "type": 0,
+        "property": [{"name": "Levels", "item": [{"name": "On", "op": 900}]}],
+        "filepath": [{"name": "Picture", "path": "missing/*.png"}],
+        "number": [
+            {"name": "Levels", "min": 1, "max": 3, "def": 2},
+            {"name": "Levels", "min": -2147483648i64, "max": 2147483647, "def": 2147483647},
+            {"name": "Fixed", "min": 5, "max": 5}
+        ]
+    }))
+    .unwrap();
+    let defs = SceneSkinDefs::from_play_document(Some(&document));
+    let target = Lr2SkinTarget::from_button(170).unwrap();
+    let select = Lr2SkinTarget::from_button(175).unwrap();
+    let mut skin = SkinConfig::default();
+    let rows = |skin: &SkinConfig| lr2_skin_items(target, &defs, skin, &paths, text);
+    let cycle = |skin: &mut SkinConfig, index, direction| {
+        lr2_cycle_skin_item(target, &defs, skin, &paths, index, direction)
+    };
+
+    assert_eq!(rows(&skin).len(), 5);
+    assert_eq!(rows(&skin)[2].value, i32::MAX.to_string());
+    assert_eq!(rows(&skin)[3].value, "5");
+    assert!(!cycle(&mut skin, 3, 1));
+    assert!(skin.numeric.is_empty());
+    for (dir, label) in [
+        (1, "Bottom"),
+        (1, "Center"),
+        (1, "Top"),
+        (1, "Skin default"),
+        (-1, "Top"),
+        (1, "Skin default"),
+    ] {
+        assert!(cycle(&mut skin, 4, dir));
+        assert_eq!(rows(&skin)[4].value, label);
+    }
+    assert!(skin.numeric.is_empty());
+    for (dir, expected) in [(1, i32::MIN), (-1, i32::MAX), (-1, i32::MAX - 1)] {
+        assert!(cycle(&mut skin, 2, dir));
+        assert_eq!(rows(&skin)[2].value, expected.to_string());
+    }
+    assert!(skin.play7_options.is_empty());
+    assert_eq!(lr2_skin_items(select, &defs, &skin, &paths, text).len(), 4);
+    assert!(!lr2_cycle_skin_item(select, &defs, &mut skin, &paths, 4, 1));
+    assert!(!cycle(&mut skin, 5, 1));
+    assert!(skin.numeric(SkinSlot::Select).is_default());
+}
+
+#[test]
 fn lr2_skin_change_wraps_through_default_and_candidates_keeping_history() {
     let target = Lr2SkinTarget::from_button(175).unwrap();
     let app_paths =
@@ -82,7 +135,7 @@ fn lr2_skin_items_list_options_then_files_and_cycle_with_wraparound() {
     let mut skin =
         SkinConfig { select: "data:skins/t/select.lr2skin".to_string(), ..Default::default() };
     let rows = |skin: &SkinConfig| {
-        lr2_skin_items(target, &defs, skin, &app_paths)
+        lr2_skin_items(target, &defs, skin, &app_paths, Localizer::new(AppLocale::Ja))
             .into_iter()
             .map(|item| (item.name, item.value))
             .collect::<Vec<_>>()

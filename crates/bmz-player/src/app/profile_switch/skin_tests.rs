@@ -99,8 +99,10 @@ local skin = {
     property = {{ name = "Theme", item = {{ name = "One", op = 900 }, { name = "Two", op = 901 }} }},
     filepath = {{ name = "Parts", path = "parts/*.txt" }},
     offset = {{ name = "Panel", id = 42, x = true }},
+    number = {{ name = "Panel", min = 1, max = 20, def = 5 }},
 }
 if skin_config == nil then return skin end
+skin.input = skin_config.number.Panel
 skin.name = state.text(2) .. ":" .. skin_config.option.Theme .. ":" .. skin_config.offset.Panel.x
 skin.text = {{ id = "file", constantText = skin_config.get_path("parts/*.txt") }}
 skin.name = skin.name .. ":" .. state.text(1)
@@ -120,6 +122,10 @@ return skin
         profile.skin.select = "resource:skins/test/select.luaskin".into();
         profile.skin.select_options.insert("Theme".into(), theme.into());
         profile.skin.select_files.insert("Parts".into(), format!("parts/{file}.txt"));
+        if index == 0 {
+            let settings = profile.skin.numeric.entry(SkinSlot::Select).or_default();
+            settings.number.insert("Panel".into(), 17);
+        }
         profile.skin.select_offsets.push(SkinOffsetConfig {
             id: 42,
             name: Some("Panel".into()),
@@ -140,6 +146,7 @@ return skin
         assert_eq!(result.generation, generation);
         let decoded = result.result.unwrap();
         let rival = if index == 0 { "Alice" } else { "" };
+        assert_eq!(decoded.document.input, if index == 0 { 17 } else { 5 });
         assert_eq!(
             decoded.document.name,
             format!("{player}:{}:{}:{rival}", 900 + index, index * 10)

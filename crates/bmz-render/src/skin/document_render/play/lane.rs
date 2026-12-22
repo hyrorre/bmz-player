@@ -180,7 +180,10 @@ macro_rules! skin_document_render_play_lane_methods {
                     total.a = total.a.saturating_add(offset.a);
                     total
                 });
-            let anchor = skin_offset_anchor(destination.offset_center);
+            let anchor = skin_offset_anchor(match self.notes_offset_center {
+                NotesOffsetCenter::Skin => destination.offset_center,
+                center => i32::from(center),
+            });
             let pivot = anchor.unwrap_or(Point { x: 0.0, y: 0.0 });
             let canvas_w = self.w.max(1) as f32;
             let canvas_h = self.h.max(1) as f32;

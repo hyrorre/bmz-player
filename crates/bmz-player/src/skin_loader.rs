@@ -25,7 +25,7 @@ use bmz_skin::{
 };
 use rayon::prelude::*;
 
-use crate::config::profile_config::{SkinConfig, SkinOffsetConfig};
+use crate::config::profile_config::{SkinConfig, SkinOffsetConfig, SkinSlot};
 use crate::paths::{AppPaths, resolve_app_paths};
 use crate::select_options::SessionMode;
 
@@ -45,13 +45,14 @@ pub(crate) fn document_video_options(
     document.source.iter().find(|s| s.id == id).map(skin_video_options).unwrap_or_default()
 }
 
-/// `SkinConfig` から key_mode に対応するプレイスキン path / options / files / offsets を借用する。
+/// `SkinConfig` から key_mode に対応するプレイスキンのパスと各種設定を借用する。
 pub struct PlaySkinSelection<'a> {
     pub key_mode: KeyMode,
     pub path: &'a str,
     pub options: &'a BTreeMap<String, String>,
     pub files: &'a BTreeMap<String, String>,
     pub offsets: &'a [SkinOffsetConfig],
+    pub numeric: &'a bmz_skin::SkinNumericConfig,
 }
 
 /// `SkinConfig` から key_mode に応じたプレイスキン設定の参照を取り出す。
@@ -63,6 +64,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play5_options,
             files: &skin.play5_files,
             offsets: &skin.play5_offsets,
+            numeric: skin.numeric(SkinSlot::Play5),
         },
         KeyMode::K4 => PlaySkinSelection {
             key_mode,
@@ -70,6 +72,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play4_options,
             files: &skin.play4_files,
             offsets: &skin.play4_offsets,
+            numeric: skin.numeric(SkinSlot::Play4),
         },
         KeyMode::K6 => PlaySkinSelection {
             key_mode,
@@ -77,6 +80,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play6_options,
             files: &skin.play6_files,
             offsets: &skin.play6_offsets,
+            numeric: skin.numeric(SkinSlot::Play6),
         },
         KeyMode::K7 => PlaySkinSelection {
             key_mode,
@@ -84,6 +88,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play7_options,
             files: &skin.play7_files,
             offsets: &skin.play7_offsets,
+            numeric: skin.numeric(SkinSlot::Play7),
         },
         KeyMode::K8 => PlaySkinSelection {
             key_mode,
@@ -91,6 +96,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play8_options,
             files: &skin.play8_files,
             offsets: &skin.play8_offsets,
+            numeric: skin.numeric(SkinSlot::Play8),
         },
         KeyMode::K10 => PlaySkinSelection {
             key_mode,
@@ -98,6 +104,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play10_options,
             files: &skin.play10_files,
             offsets: &skin.play10_offsets,
+            numeric: skin.numeric(SkinSlot::Play10),
         },
         KeyMode::K14 => PlaySkinSelection {
             key_mode,
@@ -105,6 +112,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play14_options,
             files: &skin.play14_files,
             offsets: &skin.play14_offsets,
+            numeric: skin.numeric(SkinSlot::Play14),
         },
         KeyMode::K24 => PlaySkinSelection {
             key_mode,
@@ -112,6 +120,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play24_options,
             files: &skin.play24_files,
             offsets: &skin.play24_offsets,
+            numeric: skin.numeric(SkinSlot::Play24),
         },
         KeyMode::K48 => PlaySkinSelection {
             key_mode,
@@ -119,6 +128,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play48_options,
             files: &skin.play48_files,
             offsets: &skin.play48_offsets,
+            numeric: skin.numeric(SkinSlot::Play48),
         },
         KeyMode::K9 => PlaySkinSelection {
             key_mode,
@@ -126,6 +136,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             options: &skin.play9_options,
             files: &skin.play9_files,
             offsets: &skin.play9_offsets,
+            numeric: skin.numeric(SkinSlot::Play9),
         },
     }
 }
@@ -152,6 +163,7 @@ pub fn play_skin_selection_for_session(
                     options: &skin.battle5_options,
                     files: &skin.battle5_files,
                     offsets: &skin.battle5_offsets,
+                    numeric: skin.numeric(SkinSlot::Battle5),
                 }
             }
         }
@@ -165,6 +177,7 @@ pub fn play_skin_selection_for_session(
                     options: &skin.battle7_options,
                     files: &skin.battle7_files,
                     offsets: &skin.battle7_offsets,
+                    numeric: skin.numeric(SkinSlot::Battle7),
                 }
             }
         }
@@ -174,6 +187,7 @@ pub fn play_skin_selection_for_session(
             options: &skin.battle24_options,
             files: &skin.battle24_files,
             offsets: &skin.battle24_offsets,
+            numeric: skin.numeric(SkinSlot::Battle24),
         },
         _ => play_skin_selection_for(skin, key_mode),
     }

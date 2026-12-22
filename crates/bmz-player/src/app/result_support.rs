@@ -158,11 +158,13 @@ pub(super) fn result_skin_signature_for_config(
     slot: ResultSkinSlot,
     mut runtime_state: bmz_skin::LuaLoadRuntimeState,
 ) -> ResultSkinSignature {
-    runtime_state.offset_values.clear();
-    runtime_state.offset_id_values.clear();
     match slot {
         ResultSkinSlot::Normal => {
-            apply_skin_offsets_to_lua_runtime_state(&mut runtime_state, &skin.result_offsets);
+            apply_skin_settings_to_lua_runtime_state(
+                &mut runtime_state,
+                &skin.result_offsets,
+                skin.numeric(SkinSlot::Result),
+            );
             (
                 slot,
                 skin.result.trim().to_string(),
@@ -172,9 +174,10 @@ pub(super) fn result_skin_signature_for_config(
             )
         }
         ResultSkinSlot::Course => {
-            apply_skin_offsets_to_lua_runtime_state(
+            apply_skin_settings_to_lua_runtime_state(
                 &mut runtime_state,
                 &skin.course_result_offsets,
+                skin.numeric(SkinSlot::CourseResult),
             );
             (
                 slot,

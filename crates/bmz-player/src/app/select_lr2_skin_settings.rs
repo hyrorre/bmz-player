@@ -7,7 +7,14 @@ use bmz_render::scene::Lr2SkinSettingsSnapshot;
 use super::*;
 use crate::ui::{Lr2SkinTarget, lr2_cycle_skin_item, lr2_skin_items};
 
-type SettingsKey = (Lr2SkinTarget, String, BTreeMap<String, String>, BTreeMap<String, String>);
+struct SettingsKey {
+    target: Lr2SkinTarget,
+    path: String,
+    options: BTreeMap<String, String>,
+    files: BTreeMap<String, String>,
+    numeric: bmz_skin::SkinNumericConfig,
+    locale: crate::i18n::AppLocale,
+}
 
 #[derive(Default)]
 pub(super) struct Lr2SkinSettingsRuntime {
@@ -17,7 +24,7 @@ pub(super) struct Lr2SkinSettingsRuntime {
     /// keeps the open panel and scene timers instead of restarting the scene, so
     /// the next click still lands on the settings.
     keep_select_scene: bool,
-    /// Rebuilt when the edited slot's skin path, options or files change, so
+    /// Rebuilt when the edited slot's skin settings or UI language change, so
     /// edits from the F1 settings screen are shown too.
     cache: RefCell<Option<(SettingsKey, SceneSkinDefs, Lr2SkinSettingsSnapshot)>>,
 }
@@ -52,18 +59,39 @@ impl WinitApp {
         let runtime = &self.select.lr2_skin_settings;
         let skin = &self.boot.profile_config.skin;
         let target = runtime.target;
-        let (path, options, files) = target.settings_key(skin);
-        let key = (target, path, options, files);
+        let settings = target.settings(skin);
+        let locale = self.boot.profile_config.ui.locale();
         let mut cache = runtime.cache.borrow_mut();
-        if cache.as_ref().is_some_and(|(cached, ..)| *cached == key) {
+        if cache.as_ref().is_some_and(|(cached, ..)| {
+            cached.target == target
+                && cached.locale == locale
+                && cached.path == settings.path
+                && cached.options == *settings.options
+                && cached.files == *settings.files
+                && cached.numeric == *settings.numeric
+        }) {
             return;
         }
-        let defs =
-            skin_defs_from_path(&self.boot.app_paths, skin, &key.1, target.is_play(), Some(&key.2));
-        let items = lr2_skin_items(target, &defs, skin, &self.boot.app_paths)
-            .into_iter()
-            .map(|item| (item.name, item.value))
-            .collect();
+        let key = SettingsKey {
+            target,
+            path: settings.path.to_string(),
+            options: settings.options.clone(),
+            files: settings.files.clone(),
+            numeric: settings.numeric.clone(),
+            locale,
+        };
+        let defs = skin_defs_from_path(
+            &self.boot.app_paths,
+            skin,
+            settings.path,
+            target.is_play(),
+            Some(settings.options),
+        );
+        let items =
+            lr2_skin_items(target, &defs, skin, &self.boot.app_paths, Localizer::new(locale))
+                .into_iter()
+                .map(|item| (item.name, item.value))
+                .collect();
         let snapshot = Lr2SkinSettingsSnapshot {
             target_button: target.button(),
             skin_name: defs.name.clone(),

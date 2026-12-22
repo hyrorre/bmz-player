@@ -56,22 +56,16 @@ impl Lr2SkinTarget {
     }
 
     pub(crate) fn is_play(self) -> bool {
-        !matches!(
-            self.0,
-            SkinSlot::Select | SkinSlot::Decide | SkinSlot::Result | SkinSlot::CourseResult
-        )
+        self.0.is_play()
     }
 
-    /// The slot's path, options and files; the customize list changes with them.
-    pub(crate) fn settings_key(
-        self,
-        skin: &SkinConfig,
-    ) -> (String, BTreeMap<String, String>, BTreeMap<String, String>) {
-        (
-            skin_slot_path(skin, self.0).to_string(),
-            slot_options(skin, self.0).clone(),
-            slot_files(skin, self.0).clone(),
-        )
+    pub(crate) fn settings(self, skin: &SkinConfig) -> Lr2SkinSettings<'_> {
+        Lr2SkinSettings {
+            path: skin_slot_path(skin, self.0),
+            options: slot_options(skin, self.0),
+            files: slot_files(skin, self.0),
+            numeric: skin.numeric(self.0),
+        }
     }
 
     pub(crate) fn reload_request(self) -> SkinReloadRequest {
@@ -104,6 +98,13 @@ impl Lr2SkinTarget {
         let next = paths[step_index(index, paths.len(), direction)].to_string();
         switch_skin_slot(skin, self.0, app_paths, next)
     }
+}
+
+pub(crate) struct Lr2SkinSettings<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) options: &'a BTreeMap<String, String>,
+    pub(crate) files: &'a BTreeMap<String, String>,
+    pub(crate) numeric: &'a SkinNumericConfig,
 }
 
 fn slot_options(skin: &SkinConfig, slot: SkinSlot) -> &BTreeMap<String, String> {
@@ -154,7 +155,7 @@ fn step_index(index: usize, len: usize, direction: i32) -> usize {
     if direction >= 0 { (index + 1) % len } else { (index + len - 1) % len }
 }
 
-/// One row of LR2's customize list: an option, then the file selections.
+/// One row of LR2's customize list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Lr2SkinItem {
     pub(crate) name: String,
@@ -168,11 +169,11 @@ pub(crate) fn lr2_skin_items(
     defs: &SceneSkinDefs,
     skin: &SkinConfig,
     app_paths: &AppPaths,
+    text: Localizer,
 ) -> Vec<Lr2SkinItem> {
-    let options = slot_options(skin, target.0);
-    let files = slot_files(skin, target.0);
+    let Lr2SkinSettings { path, options, files, numeric } = target.settings(skin);
     let context = (!defs.filepath.is_empty())
-        .then(|| skin_root_path(app_paths, skin_slot_path(skin, target.0), &skin.external_access))
+        .then(|| skin_root_path(app_paths, path, &skin.external_access))
         .flatten();
     let properties = defs.property.iter().map(|prop| Lr2SkinItem {
         name: prop.name.clone(),
@@ -186,7 +187,15 @@ pub(crate) fn lr2_skin_items(
         });
         Lr2SkinItem { name: filepath.name.clone(), value: file_value_label(selected.as_deref()) }
     });
-    properties.chain(file_items).collect()
+    let numbers = defs.number.iter().map(|number| Lr2SkinItem {
+        name: number.name.clone(),
+        value: number.value(&numeric.number).to_string(),
+    });
+    let anchor = target.0.has_notes_offset_center(defs).then(|| Lr2SkinItem {
+        name: tr!(text, "skin-notes-offset-center"),
+        value: notes_offset_center_label(numeric.notes_offset_center, text),
+    });
+    properties.chain(file_items).chain(numbers).chain(anchor).collect()
 }
 
 fn file_value_label(selected: Option<&str>) -> String {
@@ -221,6 +230,38 @@ pub(crate) fn lr2_cycle_skin_item(
         }
         options.insert(prop.name.clone(), next);
         return true;
+    }
+    if let Some(index) = index.checked_sub(defs.property.len() + defs.filepath.len()) {
+        let numeric = skin.numeric(target.0);
+        if let Some(number) = defs.number.get(index) {
+            let current = number.value(&numeric.number);
+            let next = if direction >= 0 {
+                if current == number.max { number.min } else { current + 1 }
+            } else if current == number.min {
+                number.max
+            } else {
+                current - 1
+            };
+            if current == next {
+                return false;
+            }
+            skin.numeric.entry(target.0).or_default().number.insert(number.name.clone(), next);
+            return true;
+        }
+        if index == defs.number.len() && target.0.has_notes_offset_center(defs) {
+            let current = NOTE_CENTERS
+                .iter()
+                .position(|value| *value == numeric.notes_offset_center)
+                .unwrap_or_default();
+            let next = NOTE_CENTERS[step_index(current, NOTE_CENTERS.len(), direction)];
+            let values = skin.numeric.entry(target.0).or_default();
+            values.notes_offset_center = next;
+            if values.is_default() {
+                skin.numeric.remove(&target.0);
+            }
+            return true;
+        }
+        return false;
     }
     let Some(filepath) = defs.filepath.get(index - defs.property.len()) else {
         return false;

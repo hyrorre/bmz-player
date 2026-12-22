@@ -184,6 +184,8 @@ pub(in crate::ui) fn build_skin_panel(
         .auto_shrink([false, false])
         .max_height(ui.available_height().max(40.0))
         .show(ui, |ui| {
+            let mut defaults = SkinNumericConfig::default();
+            let numeric = skin.numeric.get_mut(&editor.slot).unwrap_or(&mut defaults);
             // Borrow each slot's independent settings together with its matching definitions.
             macro_rules! edit_slot {
                 ($path:ident, $options:ident, $files:ident, $offsets:ident) => {
@@ -196,9 +198,12 @@ pub(in crate::ui) fn build_skin_panel(
                         app_paths,
                         path_cache,
                         &skin.external_access,
-                        &mut skin.$options,
-                        &mut skin.$files,
-                        &mut skin.$offsets,
+                        SkinEditorValues {
+                            options: &mut skin.$options,
+                            files: &mut skin.$files,
+                            offsets: &mut skin.$offsets,
+                            numeric,
+                        },
                         text,
                     )
                 };
@@ -247,6 +252,11 @@ pub(in crate::ui) fn build_skin_panel(
                     course_result_offsets
                 ),
             }
+            if numeric.is_default() {
+                skin.numeric.remove(&editor.slot);
+            } else if !defaults.is_default() {
+                skin.numeric.insert(editor.slot, defaults);
+            }
         });
     SkinPanelActions { save: save_clicked, reset: reset_clicked, reload }
 }
@@ -261,9 +271,7 @@ fn build_scene_skin_defs_with_reload(
     app_paths: &AppPaths,
     path_cache: &mut SkinUiPathCache,
     access: &BTreeMap<String, crate::config::profile_config::SkinAccessGrant>,
-    options: &mut BTreeMap<String, String>,
-    files: &mut BTreeMap<String, String>,
-    offsets: &mut Vec<SkinOffsetConfig>,
+    values: SkinEditorValues<'_>,
     text: Localizer,
 ) {
     let edit = build_scene_skin_defs(
@@ -273,9 +281,7 @@ fn build_scene_skin_defs_with_reload(
         skin_path,
         SkinUiAccess { paths: app_paths, grants: access },
         path_cache,
-        options,
-        files,
-        offsets,
+        values,
         text,
     );
     if edit.changed {
@@ -357,6 +363,7 @@ mod tests {
                 options: BTreeMap::from([("Custom".into(), "Previous".into())]),
                 files: skin.select_files.clone(),
                 offsets: skin.select_offsets.clone(),
+                ..Default::default()
             },
         );
         let before = skin.clone();
@@ -504,6 +511,85 @@ mod tests {
         editor.search = "判定".into();
         assert!(editor.matches("判定文字"));
         assert!(!editor.matches("背景"));
+    }
+
+    #[test]
+    fn skin_numeric_editor_drags_clamps_and_resets_with_the_notes_anchor() {
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Skin);
+        SkinEditorState { slot: SkinSlot::Play7, search: String::new() }.store(&ctx);
+        let paths =
+            AppPaths::from_dirs("resources".into(), "data".into(), "cache".into(), "logs".into());
+        let document: SkinDocument = serde_json::from_value(serde_json::json!({
+            "type": 0, "number": [{"name": "Line", "category": "Lane", "min": 5, "max": 24, "def": 12}]
+        })).unwrap();
+        let meta = SkinConfigMeta {
+            play7: SceneSkinDefs::from_play_document(Some(&document)),
+            ..Default::default()
+        };
+        let mut skin = SkinConfig::default();
+        skin.numeric.entry(SkinSlot::Play7).or_default().notes_offset_center =
+            NotesOffsetCenter::Top;
+        let text = Localizer::new(AppLocale::En);
+        let frame = |skin: &mut SkinConfig, events| {
+            let mut reload = false;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 1800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let actions = build_skin_panel(
+                        ui,
+                        skin,
+                        &meta,
+                        &SkinCatalog::default(),
+                        &paths,
+                        &mut SkinUiPathCache::default(),
+                        text,
+                    );
+                    reload |= actions.reload.play7;
+                },
+            );
+            let labels: HashMap<_, _> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.job.text.clone(), text.pos + text.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect();
+            (labels, reload)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (labels, _) = frame(&mut skin, vec![]);
+        for label in ["Line", "Custom numbers", "Notes Offset Center", "Top"] {
+            assert!(labels.contains_key(label), "missing {label}");
+        }
+        let start = labels["12"];
+        let end = start + egui::vec2(80.0, 0.0);
+        frame(&mut skin, vec![egui::Event::PointerMoved(start), button(start, true)]);
+        let (_, changed) = frame(&mut skin, vec![egui::Event::PointerMoved(end)]);
+        let (labels, _) = frame(&mut skin, vec![button(end, false)]);
+        assert!(changed);
+        assert_eq!(skin.numeric(SkinSlot::Play7).number["Line"], 24);
+        let reset = labels[&text.text("skin-reset-defaults")];
+        frame(&mut skin, vec![egui::Event::PointerMoved(reset), button(reset, true)]);
+        assert!(frame(&mut skin, vec![button(reset, false)]).1);
+        assert!(skin.numeric.is_empty());
+        let (labels, _) = frame(&mut skin, vec![]);
+        assert!(labels.contains_key("12") && labels.contains_key("Skin default"));
     }
 
     #[test]

@@ -181,6 +181,11 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         document_cache,
         Some(&path_context),
     )?;
+    // Apply the user's choice to this decoded copy only. Cached documents keep
+    // every conditional destination's own offsetcenter for the Skin setting.
+    if kind == SkinKind::Play {
+        document.notes_offset_center = runtime_state.skin_numeric.notes_offset_center;
+    }
     let mut document_us = elapsed_us(document_start);
     anyhow::ensure!(!cancelled(), "skin decode cancelled");
     tracing::debug!(

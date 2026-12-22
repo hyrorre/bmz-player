@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn notes_offset_center_overrides_only_the_note_anchor_and_keeps_ln_edges_joined() {
+    let mut doc: SkinDocument = serde_json::from_value(serde_json::json!({
+        "w":100,"h":100,
+        "note":{"id":"lanes","size":[10],"dst":[{"x":10,"y":20,"w":20,"h":60}]},
+        "destination":[{"id":"other","offsetcenter":1,"offset":30},
+            {"if":[],"values":[{"id":"lanes","offsetcenter":9,"offsets":[30,40]}]}]
+    }))
+    .unwrap();
+    let mut state = SkinDrawState::default();
+    state.skin_offsets.set(30, SkinOffsetValue { w: 5, h: 6, ..Default::default() });
+    state.skin_offsets.set(40, SkinOffsetValue { x: 1, y: 2, w: -1, h: -2, ..Default::default() });
+    for (center, x, y) in
+        [(0, 0.07, 0.68), (2, 0.09, 0.64), (5, 0.09, 0.66), (8, 0.09, 0.68), (9, 0.07, 0.68)]
+    {
+        doc.notes_offset_center = NotesOffsetCenter::from(center);
+        let skin =
+            SkinContext::from_manifest_and_document(default_skin_manifest(), doc.clone(), []);
+        let layout = skin.prepare_note_layout(KeyMode::K7, &state);
+        let head = layout.note_rect(Lane::Key1, 0.0, 0.1).unwrap();
+        assert!(approx_eq(head.x, x) && approx_eq(head.y, y), "{center}: {head:?}");
+        assert!(approx_eq(head.width, 0.24) && approx_eq(head.height, 0.14));
+        assert_eq!(layout.hidden_note_rect(Lane::Key1, 0.0, 0.1), Some(head));
+        let tail = layout.note_rect(Lane::Key1, 0.5, 0.1).unwrap();
+        let body = layout.body_rect(Lane::Key1, 0.0, 0.5).unwrap();
+        assert!(approx_eq(body.y, tail.y + tail.height));
+        assert!(approx_eq(body.y + body.height, head.y));
+    }
+}
+
+#[test]
 fn notes_offsetcenter_keeps_the_top_right_anchor_and_aligns_hidden_notes_and_ln_caps() {
     let document = serde_json::from_value(serde_json::json!({
         "w":100,"h":100,

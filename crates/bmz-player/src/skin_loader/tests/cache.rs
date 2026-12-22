@@ -197,6 +197,56 @@ fn lr2_play_mode_invalidates_documents_and_random_includes_are_not_cached() {
 }
 
 #[test]
+fn skin_numbers_invalidate_lua_documents_but_notes_center_is_applied_after_cache_lookup() {
+    use bmz_render::skin::{DestinationListEntry, NotesOffsetCenter};
+
+    let root = unique_test_dir("skin-number-cache");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lua");
+    fs::write(
+        &path,
+        r#"
+        if not skin_config then
+            return {type=0, number={{name="Size", min=1, max=10, def=2}}}
+        end
+        return {type=0, input=rawget(skin_config.number, "Size"),
+            note={id="notes",dst={{x=0,y=0,w=5,h=100}}},
+            destination={{id="notes",offset=30,offsetcenter=9}}}
+        "#,
+    )
+    .unwrap();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    for (number, center, hits) in [
+        (5, NotesOffsetCenter::Bottom, 0),
+        (5, NotesOffsetCenter::Top, 1),
+        (9, NotesOffsetCenter::Center, 0),
+        (5, NotesOffsetCenter::Skin, 1),
+    ] {
+        let mut state = LuaLoadRuntimeState::default();
+        state.skin_numeric.notes_offset_center = center;
+        state.skin_numeric.number.insert("Size".into(), number);
+        let decoded = decode_beatoraja_skin_with_options_and_runtime_state_and_caches(
+            &path,
+            SkinKind::Play,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &state,
+            Some(cache.clone()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(decoded.stats.document_cache_hits, hits);
+        assert_eq!(decoded.document.input, number);
+        assert_eq!(decoded.document.notes_offset_center, center);
+        let DestinationListEntry::Single(dst) = &decoded.document.destination[0] else { panic!() };
+        assert_eq!(dst.offset_center, 9);
+    }
+}
+
+#[test]
 fn screen_dimensions_invalidate_only_documents_with_load_time_reads() {
     let root = unique_test_dir("screen-dimensions-cache");
     fs::create_dir_all(&root).unwrap();

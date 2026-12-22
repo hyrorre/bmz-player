@@ -67,6 +67,7 @@ pub struct SceneSkinDefs {
     /// Localized display text keyed by property name. Saved values keep the names.
     pub property_labels: HashMap<String, SkinPropertyLabels>,
     pub filepath: Vec<SkinFilepathDef>,
+    pub number: Vec<SkinNumberDef>,
     pub offset: Vec<SkinOffsetDef>,
     /// Skin header name / author (LR2 text 50 / 51 in the embedded skin settings).
     pub name: String,
@@ -83,6 +84,19 @@ impl SceneSkinDefs {
                 property: doc.property.clone(),
                 property_labels: doc.property_labels.clone(),
                 filepath: doc.filepath.clone(),
+                number: {
+                    // skin_config.number is keyed by name. The last declaration wins.
+                    let mut seen = std::collections::HashSet::new();
+                    let mut numbers: Vec<_> = doc
+                        .number
+                        .iter()
+                        .rev()
+                        .filter(|def| seen.insert(&def.name))
+                        .cloned()
+                        .collect();
+                    numbers.reverse();
+                    numbers
+                },
                 offset: doc.offset.clone(),
                 name: doc.name.clone(),
                 author: doc.author.clone(),
@@ -131,7 +145,10 @@ impl SceneSkinDefs {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.property.is_empty() && self.filepath.is_empty() && self.offset.is_empty()
+        self.property.is_empty()
+            && self.filepath.is_empty()
+            && self.number.is_empty()
+            && self.offset.is_empty()
     }
 
     pub(super) fn append_play_common_offsets(&mut self, lr2: bool) {
@@ -139,7 +156,21 @@ impl SceneSkinDefs {
         // 末尾へ追加する。runtime の ID map では後勝ちになる一方、設定値は名前で
         // 独立して保持される。
         for mut offset in beatoraja_play_common_offsets() {
-            if lr2 && offset.id == 10 {
+            // Match the LR2 loader: a skin can already own ID 30. Expose
+            // resizing on that row without copying a named 31 onto it.
+            if lr2
+                && offset.id == 30
+                && !self.offset.iter().any(|def| def.id == 30 && def.name == offset.name)
+                && let Some(declared) = self.offset.iter_mut().find(|def| def.id == 30)
+            {
+                declared.x = true;
+                declared.y = true;
+                declared.w = true;
+                declared.h = true;
+                declared.a = true;
+                continue;
+            }
+            if lr2 && matches!(offset.id, 10 | 30) {
                 // The LR2 header can also expose rotation and alpha on this row.
                 self.offset.retain(|declared| {
                     if declared.id != offset.id || declared.name != offset.name {
@@ -168,6 +199,24 @@ impl SceneSkinDefs {
             self.offset.push(bar_line);
         }
     }
+
+    /// Older editors could save both a custom LR2 offset and the common
+    /// Notes offset at 30. Keep both editable without changing the cached header.
+    pub(super) fn for_saved_offsets(
+        &self,
+        slot: SkinSlot,
+        offsets: &[SkinOffsetConfig],
+    ) -> std::borrow::Cow<'_, Self> {
+        let mut defs = std::borrow::Cow::Borrowed(self);
+        if slot.is_play()
+            && offsets.iter().any(|o| o.id == 30 && o.name.as_deref() == Some("Notes offset"))
+            && !self.offset.iter().any(|d| d.id == 30 && d.name == "Notes offset")
+            && self.offset.iter().any(|d| d.id == 30 && d.category == "LR2")
+        {
+            defs.to_mut().offset.push(play_notes_offset());
+        }
+        defs
+    }
 }
 
 /// All offset(%) は描画全体へ、Notes / Judge offset は変換時に付けた offset ID で効く。
@@ -180,6 +229,20 @@ fn localized_label(labels: &HashMap<String, String>, locale: AppLocale) -> Optio
         .find_map(|locale| labels.get(locale.code()))
         .map(String::as_str)
         .filter(|label| !label.trim().is_empty())
+}
+
+fn play_notes_offset() -> SkinOffsetDef {
+    SkinOffsetDef {
+        category: "beatoraja".to_string(),
+        name: "Notes offset".to_string(),
+        id: 30,
+        x: true,
+        y: true,
+        w: true,
+        h: true,
+        r: false,
+        a: true,
+    }
 }
 
 pub(super) fn beatoraja_play_common_offsets() -> [SkinOffsetDef; 4] {
@@ -195,17 +258,7 @@ pub(super) fn beatoraja_play_common_offsets() -> [SkinOffsetDef; 4] {
             r: false,
             a: false,
         },
-        SkinOffsetDef {
-            category: "beatoraja".to_string(),
-            name: "Notes offset".to_string(),
-            id: 30,
-            x: true,
-            y: true,
-            w: true,
-            h: true,
-            r: false,
-            a: true,
-        },
+        play_notes_offset(),
         SkinOffsetDef {
             category: "beatoraja".to_string(),
             name: "Judge offset".to_string(),

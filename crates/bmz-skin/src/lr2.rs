@@ -32,6 +32,7 @@ use processor::Processor;
 use refs::*;
 
 const LR2_OFFSET_LIFT: i32 = 3;
+const LR2_OFFSET_NOTES: i32 = 30;
 const LR2_OFFSET_JUDGE_1P: i32 = 32;
 const LR2_REFERENCE_IMAGES: [i32; 5] = [100, 101, 102, 110, 111];
 
@@ -407,6 +408,10 @@ pub struct Lr2SkinInfo {
     pub name: String,
     pub author: String,
     pub has_legacy_all_offset: bool,
+    /// Old BMZ play headers synthesized Notes offset at 31 only if it was free.
+    pub declares_notes_offset_31: bool,
+    /// The skin uses 30 exclusively for other named offsets.
+    pub custom_offset_30_only: bool,
 }
 
 /// Reads only the header commands, for skin lists. The type and name are the ones a full
@@ -422,11 +427,17 @@ pub fn load_lr2_csv_skin_info_with_context(
     // Older BMZ added All offset at ID 1 only when the skin did not already use it.
     let has_legacy_all_offset = matches!(header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13)
         && !header.offsets.iter().any(|offset| offset.id == 1);
+    let declares_notes_offset_31 =
+        header.offsets.iter().any(|offset| offset.id == 31 && offset.name == "Notes offset");
+    let custom_offset_30_only = header.offsets.iter().any(|o| o.id == LR2_OFFSET_NOTES)
+        && !header.offsets.iter().any(|o| o.id == LR2_OFFSET_NOTES && o.name == "Notes offset");
     Ok(Lr2SkinInfo {
         skin_type: header.skin_type,
         name: header.name,
         author: header.author,
         has_legacy_all_offset,
+        declares_notes_offset_31,
+        custom_offset_30_only,
     })
 }
 
@@ -638,7 +649,12 @@ fn apply_default_play_header_items(header: &mut Header) {
         );
     }
     add_builtin_offset(header, "All offset(%)", 10, [true, true, true, true, false, false]);
-    add_builtin_offset(header, "Notes offset", 31, [false, false, false, true, false, false]);
+    add_builtin_offset(
+        header,
+        "Notes offset",
+        LR2_OFFSET_NOTES,
+        [true, true, true, true, false, true],
+    );
     add_builtin_offset(header, "Judge offset", 32, [true, true, true, true, false, true]);
     add_builtin_offset(header, "Judge Detail offset", 33, [true, true, true, true, false, true]);
 }

@@ -148,6 +148,7 @@ WMII_FHDの画像（`ref = 90`）とKaleidのLuaテキスト（`main_state.event
 | LR2 2P数値 | Play ref=120..136を2Pの実スコア・コンボ・判定数・達成率・スコア差へ接続します。ref=120は確定値で、カウントアップ補間は未対応 |
 | BGAの色・透明度 | destinationのRGBAをBase / Layer / Layer2 / POORのtintと乗算します。Ambientにも合成前に適用します。[core/resolve](../crates/bmz-render/src/skin/document_render/core/resolve.rs)、[回帰テスト](../crates/bmz-render/src/skin/tests/play/ambient.rs) |
 | destination変換 | `center`、`offset` / `offsets`、`filter`に対応します。`offsetcenter`で通常・相対オブジェクト、クリップ、ノーツの拡縮基準点を指定できます。[geometry](../crates/bmz-render/src/skin/geometry.rs)、[animation](../crates/bmz-render/src/skin/animation.rs)、[core評価](../crates/bmz-render/src/skin/document_render/core/) |
+| Notes Offset Center | プレイスキンのノーツの拡縮基準をスキン既定・下・中央・上から選べます。LNの両端・胴体、不可視ノーツ枠、リプレイ入力枠にも適用します。[仕様](skin.md#判定線とノーツの描画順)、[レイアウトテスト](../crates/bmz-render/src/skin/tests/play/prepared_layout.rs)、[描画テスト](../crates/bmz-render/src/plan/tests/hidden_notes.rs)、[LR2 CSV テスト](../crates/bmz-player/src/skin_loader/tests/lr2/scenes.rs) |
 | Playの鍵盤・スクラッチ別判定 | beatorajaのtimer 240〜245、数値528〜533、領域別EARLY/LATE条件とその名前に対応します。[仕様とID一覧](skin.md#beatoraja-の鍵盤スクラッチ別判定) |
 | stretch | static imageに加えslider・hiddenCover・judge・BGA等の適用経路があります。[graph/image](../crates/bmz-render/src/skin/document_render/graph/image.rs)、[judge](../crates/bmz-render/src/skin/document_render/play/judge.rs)、[core/resolve](../crates/bmz-render/src/skin/document_render/core/resolve.rs) |
 | graph | type `101/102/110..115/140..149`の値解決に対応します。通常の画像グラフは`divx` / `divy`で分割した画像から`timer` / `cycle`でフレームを選び、スコア率などに応じて塗りつぶします。[graph値](../crates/bmz-render/src/skin/state_values/graph.rs)、[graph描画](../crates/bmz-render/src/skin/document_render/graph/image.rs) |
@@ -244,6 +245,7 @@ closure/module stateを維持し、frameごとのmain_stateを参照します。
 | `main_state.audio_*` | ロード時は宣言的な音声命令、`act` / `customEvents`内では実行時に全sceneで鳴らします。音量の省略は1.0です。`audio_preload` / `audio_dispose`は無作用でtrueを返します。[app側テスト](../crates/bmz-player/src/skin_audio.rs) |
 | `main_state.volume_*` / `set_volume_*` | runtime VMで現在のマスター / キー / BGM音量を読み書きします。書き込みはSelectの音量スライダーと同じくプロファイルへ保存します。[runtimeテスト](../crates/bmz-skin/src/tests/lua_runtime_events.rs) |
 | `skin_config.enabled_options` | ヘッダのproperty順の選択opです。読んだopだけを文書の依存値に記録します |
+| CustomNumber / `skin_config.number` | JSON / Lua の整数項目の範囲・初期値と、プロフィール別の編集・保存に対応します。Luaでは読込時と実行時に宣言した名前で取得できます。[仕様](skin.md#スキンの数値設定customnumber)、[Luaテスト](../crates/bmz-skin/src/tests/cases_01.rs) |
 | file / module解決 | Lua / JSON / LR2共通の`SkinPathContext`の許可rootに限定します。require / dofile / loadfile、include、source、font/page、audio、PMchara、DXA、wildcardを扱う。ライブラリ外の既存指定は[entryごとの再許可](skin.md#スキンのファイル参照と外部スキンの許可)が必要 |
 | パスの大小文字 | 完全一致を優先し、ASCIIの大小文字の差を階層ごとに補正します。入れ子のwildcardと保存済みの選択にも対応します。[許可範囲とリンクの回帰テスト](../crates/bmz-skin-assets/src/path_policy_tests.rs) |
 | `filepath`で選択したフォルダ内の素材 | Lua / JSONの`source.path`と`font.path`で選択先に子素材がない場合は、beatorajaと同様に欠損として扱います。[仕様](skin.md#スキンのファイル参照と外部スキンの許可)、[回帰テスト](../crates/bmz-player/src/skin_loader/tests/paths.rs) |
@@ -300,4 +302,7 @@ timerの単位・OFF値・書き込み制約・失敗時の値は[skin.md](skin.
 
 外部スキンの存在を条件にするテストは、素材が無いと早期returnする場合があります。
 テスト成功件数だけで、そのスキンを検証したと判断しないでください。
+CustomNumberの実データ確認では、`BMZ_MODERN_CHIC_090_DIR` にbeatoraja 0.9.0同梱の
+`skin/ModernChic` の絶対パスを指定し、`cargo test -p bmz-skin --locked --lib modern_chic_090_custom_numbers` を実行します。
+5K・7K・10K・14Kで判定ラインの初期値、保存値、上限を超えた値から生成した描画データを比較します。
 検証コマンドの選択は[AGENTS.md](../AGENTS.md)に集約します。
