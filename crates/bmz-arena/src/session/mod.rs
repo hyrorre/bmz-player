@@ -223,6 +223,7 @@ impl Session {
                     host: host_seat,
                     taken_over: SeatSet::new(),
                     retry_picker: None,
+                    decided_pick: None,
                 },
                 host_seq: 0,
                 last_sent: None,
@@ -780,17 +781,10 @@ impl Session {
         if seat == self.my_seat {
             return;
         }
-        self.seats.remove(&seat);
-        if let Some(host) = self.host.as_mut() {
-            host.agg.scores.retain(|s| s.seat != seat);
-            host.agg.taken_over.insert(seat);
-            if host.agg.picker == seat {
-                host.agg.picker = self.host_seat;
-            }
-            host.unacked.values_mut().for_each(|(_, set)| {
-                set.remove(&seat);
-            });
-            host.unacked.retain(|_, (_, set)| !set.is_empty());
+        // The one place that drops what is kept for the person in a seat (also used on the
+        // host's return from a lost connection).
+        self.forget_seat(seat);
+        if self.host.is_some() {
             self.match_event(Ev::Left { seat });
         }
     }

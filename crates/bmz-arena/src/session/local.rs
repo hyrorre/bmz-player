@@ -9,6 +9,7 @@ use bmz_arena_proto::{
     PlayStart, RoomRules, Seat, Sha256Hex, StartStage, Tick,
 };
 
+use super::decide::result_fits;
 use super::plus;
 use crate::api::{ArenaEvent, Timeouts};
 use crate::clean::{
@@ -383,7 +384,15 @@ impl LocalPlay {
     /// The player application quit before the start was complete or during the play.
     pub fn play_end(self, cx: &mut Lcx, play_id: PlayId, reason: PlayEndReason) -> LocalPlay {
         match self {
-            LocalPlay::Playing { job, play, batch, ended, total_notes } if play == play_id => {
+            // As in the room, the first end that holds is kept (a resend says what this holds).
+            // After quitting, no later end is sent or takes its place (it would make the forfeit
+            // a finished play); after a result the room took, quitting is not either.
+            LocalPlay::Playing { job, play, batch, ended, total_notes }
+                if play == play_id
+                    && !matches!(ended, Some(LocalEnd::Quit))
+                    && !(reason == PlayEndReason::Aborted
+                        && holds_result(&ended, play, total_notes)) =>
+            {
                 let attempt = job.attempt_id;
                 cx.out.push(LOut::Broadcast(attempt, AttemptBody::PlayEnd { play_id, reason }));
                 let ended = match (reason, ended) {
@@ -410,8 +419,14 @@ impl LocalPlay {
 
     pub fn result(self, cx: &mut Lcx, result: PlayResult) -> LocalPlay {
         match self {
+            // The first end that holds is kept, as in the room: a second result, or one after
+            // quitting, is neither sent nor put in the place of the first (what is resent after a
+            // reconnection must be what the room took). A result out of range holds nothing, so
+            // a correct one that follows is taken.
             LocalPlay::Playing { job, play, batch, ended, total_notes }
-                if play == result.play_id =>
+                if play == result.play_id
+                    && !matches!(ended, Some(LocalEnd::Quit))
+                    && !holds_result(&ended, play, total_notes) =>
             {
                 let result = clean_result(result);
                 cx.out.push(LOut::Broadcast(job.attempt_id, AttemptBody::Result(result.clone())));
@@ -419,8 +434,7 @@ impl LocalPlay {
                     Some(LocalEnd::Finished { reason, .. }) => {
                         Some(LocalEnd::Finished { reason, result: Some(result) })
                     }
-                    Some(LocalEnd::Quit) => Some(LocalEnd::Quit),
-                    None => Some(LocalEnd::Finished {
+                    _ => Some(LocalEnd::Finished {
                         reason: PlayEndReason::Finished,
                         result: Some(result),
                     }),
@@ -477,7 +491,6 @@ impl LocalPlay {
         }
     }
 
-    /// What this device has to tell the host about where it stands (after a reconnection).
     /// The result this device made, and whether the host can take it (the values are within what
     /// the play allows). One the host can never take is sent once and not resent.
     pub fn result_is_takeable(&self) -> bool {
@@ -487,16 +500,12 @@ impl LocalPlay {
                 total_notes,
                 ended: Some(LocalEnd::Finished { result: Some(result), .. }),
                 ..
-            } => {
-                result.play_id == *play
-                    && u64::from(result.ex) <= u64::from(*total_notes) * 2
-                    && result.max_combo <= *total_notes
-                    && result.clear <= 10
-            }
+            } => result_fits(result, *play, *total_notes),
             _ => true,
         }
     }
 
+    /// What this device has to tell the host about where it stands (after a reconnection).
     pub fn report(&self) -> Vec<(AttemptId, AttemptBody, bool)> {
         // `(attempt, body, to_everyone)`
         let mut all = Vec::new();
@@ -533,6 +542,15 @@ impl LocalPlay {
         }
         all
     }
+}
+
+/// The play ended with a result the room can take.
+fn holds_result(ended: &Option<LocalEnd>, play: PlayId, total_notes: u32) -> bool {
+    matches!(
+        ended,
+        Some(LocalEnd::Finished { result: Some(result), .. })
+            if result_fits(result, play, total_notes)
+    )
 }
 
 /// The size the `PlayStart` JSON has, without producing it: the notes dominate.

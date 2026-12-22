@@ -212,6 +212,10 @@ impl Session {
         }
         let host = Recipient::Seat(self.host_seat);
         let status = self.my_status;
+        // The host learns what this device can do from its `Hello`, which was lost if the device
+        // entered while the host (or itself) was cut.
+        let hello = self.hello_message();
+        self.relay(host, hello);
         // The status is always sent again: what was sent while the host's link was cut (or
         // while this one was) did not arrive, whatever `status_sent` says.
         if self.status_given {

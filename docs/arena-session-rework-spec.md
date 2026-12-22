@@ -240,7 +240,7 @@ struct SeatEntry {
 | `Aborting` | `waiting` の席の `Left` | 同上 | |
 | `Aborting` | 期限 | `Idle` | 残った席の `owes` に試行と理由を入れる |
 | `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドと選曲者を進める（現行の `next_round_plan`）。`Void` は保つ |
-| `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は同じ `State` の `picker` を読むので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、次の提案・確定の前に `Host` 以外へ戻したら返す）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る`Idle` での変更は従来どおり（`Host` ならホストにする）（第6回レビュー）|
+| `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は同じ `State` の `picker` を読むので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、`Idle` で `Host` へ変えたときの選曲者も同じく覚える。勝敗が決まった時点の方式を `Agg.decided_pick` に覚え、それが `Host` 以外で、`advance` のときに `Host` になっていれば、交互なら次に選ぶ席を覚える（同じ画面のうちに戻せば覚えない）。次の提案・確定の前に `Host` 以外へ戻したら返す。`retry_picker` は `(席, membership_id)` で持ち、戻すときに席の入室が同じであることを確かめる。席の人が去るとき（`forget_seat`。`Left` とホスト復帰時の両方がここを通る）と `restart_match()` で消し、`Down` では残す。第7回レビュー）。終えたラウンド数は `rounds_reached(rounds, round, decided)`（`Decided` は `round`、ほかは `round - 1`）で、部屋側と端末側が共有する（`history.len()` は使わない。第7回レビュー）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る。`Idle` で `Host` に変えたときも選曲者をホストにする（第6回レビュー）。`Idle` でも元の選曲者を覚えて返す（下の行。第7回レビュー）|
 | どれでも | `owes` を持つ席の `Aborted`（同じ試行） | 変わらない | `owes` を消す |
 
 - `Aborting` に入るとき、`waiting` は全 player（ホスト席を含む）。`notice` に理由を入れる。`Aborting` を抜けるまで次の提案は受けない。`owes` を持つ席がいる間の提案は `peer_unconfirmed` で断る（現行どおり）。
@@ -273,6 +273,8 @@ struct SeatEntry {
 - 表示の例外（第5回レビューの対応）: 自分の演奏を開始できなかった端末（`Releasing` の前に切断した、`Releasing` で開始の期限までに `PlayStarted` を返さなかった、開始に失敗した）は、`Dropping` へ進み `floor` を上げた時点で試行を手放し、相手の表示（`watch.rs`）もそこで終わる。そのとき部屋が結果を持っていなければ `OpponentResult` は出ない。ランプはあとで届く `RoundFinished.results[].clear` にある。`Playing` の端末の `floor` は `State`・`Settled`・`Abort` でしか上がらず、どれも部屋の結果を伴うので、`OpponentResult` の保証は変わらない。
 
 - `Link::Down` の間は送らない。復帰のとき、第5.3節の「現在の報告」を送る。
+- 送る側も、部屋と同じく最初に成立した終わりを保つ（第7回レビュー）。`Playing` の `ended` が範囲内の結果を持つ間は、次の `Result` と `PlayEnd(Aborted)` を無視し（送らず、置き換えない）、`ended` が `Quit` のあとは、どの `PlayEnd` と `Result` も無視する。範囲外の結果は置き換えられる。
+- メンバーは、接続が戻るたび（`resend_after_reconnect`）に `Hello` も送る。ホストの切断中に入室した端末の起動時の `Hello` は中継で失われる。次の `Beat` で `recheck_after_beat` が送り直すので自然に直るが、それまで `caps_ok` が偽で参加できないので、復帰の直後に送る（第7回レビュー）。
 - 相手の表示（`OpponentBegin` など）は `LocalPlay` と別に `watch.rs` が持ち、照合を通った `PlayStart`・`Judges`・`Tick`・`PlayEnd`・`Result` から作る。判定列の保留とゲージの間引きは現行の `play.rs` から移す。`watch.rs` は `PlayStart` の `total_notes`（`clean_play_start` のあとの値）を持ち、`Result` を第3.2節と同じ検査（`result_fits`）に通す。通ったものだけを表示し、そのときに `result_shown` を立てる（無効な結果は立てない）。ホストでは、最後の `Result` が勝敗を決めて表示を終わらせる前に表示するため、表示を `Match` より先に処理する（`on_attempt`）。
 
 ## 4. 勝敗の確定 `decide()`
@@ -873,6 +875,18 @@ pub struct ArenaSnapshot {
 | 5 | `h5_the_participants_stay_during_aborting` |
 | B1・B2（入室不明の中継） | `h1_without_entries_the_round_is_given_when_the_host_is_lost_or_leaves`、`h1_without_entries_a_settled_that_arrived_is_not_given_twice`、`h1_without_entries_an_attempt_aborted_before_the_release_is_given_to_neither`、`h3_without_entries_a_device_that_took_the_seat_over_is_given_nothing`、`h3_without_entries_the_device_that_played_is_still_given_its_round`（`NetOptions.unknown_membership`）。`src/session/tests.rs` の `a_participant_entry_of_0_for_my_seat_falls_back_to_the_seat_number` は `played` で判定する形に変えた |
 | R1・N2 | `h2_host_fixed_and_back_gives_the_pick_back_to_the_retry`、`h2_host_fixed_twice_and_back_still_restores_the_first_picker`、`h2_a_decided_round_host_fixed_and_back_is_not_affected`、`h2_the_retry_picker_is_forgotten_after_the_next_proposal`、`h2_a_void_round_with_the_round_limit_reached_begins_a_new_match`、`h2_the_round_limit_lowered_in_idle_begins_a_new_match` |
+
+### 10.4f 第7回レビューの回帰テスト
+
+すべて `tests/review7.rs`。
+
+| 番号 | テスト名の接頭辞と内容 |
+| --- | --- |
+| 1 | `i1_`: ゲストの入れ替わり（`Finished` 中、`Idle` 中、31秒の切断後、ホストの切断中、入室IDを送らない中継）では選曲権を渡さない。同じゲストの `Resume`・切断中の切り替えでは返す。ホストの切断中に入室したゲストが参加できる |
+| 2 | `i2_`: `NextRound`・自動進行で始まる新しいマッチはホストが選曲する（`Idle` での変更と直接の提案は比較条件） |
+| 3 | `i3_`: 101引き分けのあとの上限101・102、無制限への切り替えで履歴が100件になること、境界 |
+| 4 | `i4_`: 2件目の結果、結果のあとの中断、中断のあとの終わりと結果は、送らず再送にも使わない（3席目の表示にもランプを出さない）。範囲外のあとの訂正は通る |
+| 往復 | `i5_`: `Idle` での往復、`Decided` の結果画面から `Idle` をまたぐ往復で元の選曲者に返す。退室・新しいマッチ・受理した提案で忘れる |
 
 ### 10.5 第2段階での扱い
 

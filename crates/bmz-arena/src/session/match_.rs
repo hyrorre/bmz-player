@@ -6,17 +6,17 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, Outcome, Participant,
-    PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient, RoomRules,
-    RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult, SessionId,
-    SettledRecord, StartStage,
+    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, MembershipId, Outcome,
+    Participant, PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient,
+    RoomRules, RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult,
+    SessionId, SettledRecord, StartStage,
 };
 
 use super::decide::{
     CheckedPlay, CheckedResult, End, Facts, SeatFacts, Verdict, decide, seat_results,
 };
 use super::plus;
-use super::release::{Pings, next_after, release_plan};
+use super::release::{Pings, next_after, release_plan, rounds_reached};
 use super::seats::{Presence, SeatMap, SeatSet, Seats, eligible_seats};
 use crate::api::{IdSource, Timeouts};
 use crate::clean::{JUDGES_PER_MESSAGE, clean_chart, clean_play_start, same_sha};
@@ -136,10 +136,20 @@ pub(crate) struct Agg {
     /// device that sits there now has no part in the attempt: the room shows no mark or result of
     /// it for the seat. Cleared when the attempt is over and the selection begins again.
     pub taken_over: SeatSet,
-    /// The picker a void round kept for its retry, while the host fixes the pick to itself
-    /// (`SetSettings` with `Host` during `Finished(Void)`): switching away from `Host` before the
-    /// next proposal gives the pick back to it. Cleared when an attempt settles or is proposed.
-    pub retry_picker: Option<Seat>,
+    /// Whose pick the room takes back when the host, having fixed the pick to itself, switches
+    /// away from `Host` again before the next proposal: the picker of an idle room or of a void
+    /// round at the time of `Host`, or, when `Host` was chosen on the result of a decided round,
+    /// the one the alternation would have gone on to (noted as the room moves on). Cleared when
+    /// an attempt settles or is proposed.
+    ///
+    /// It belongs to one player of one match: it is kept with the entry of the device, and goes
+    /// when that device leaves the seat (`forget_seat`; a mere `Down` keeps it) or a new match
+    /// begins (`restart_match`). A relay that sends no entries gives 0 for every device, so there
+    /// only the `Left` notice (or the seat being gone on the host's return) tells them apart.
+    pub retry_picker: Option<(Seat, MembershipId)>,
+    /// The pick mode in force when the last round was decided. If it is another one than `Host`
+    /// and `Host` is in force as the room moves on, `Host` was chosen on the result.
+    pub decided_pick: Option<PickMode>,
 }
 
 pub(crate) struct RoundPlan {
@@ -326,7 +336,7 @@ impl Cx<'_> {
         // The round limit applies to a void round too: `rounds` can be lowered while it is shown
         // (Review 6, N2). Without a change it is never reached by a void round.
         let rounds = self.agg.settings.rounds;
-        if rounds > 0 && u32::try_from(self.agg.history.len()).unwrap_or(u32::MAX) >= rounds {
+        if rounds_reached(rounds, self.agg.round, decided) {
             return RoundPlan { round: 1, picker: self.agg.host, new_match: true };
         }
         if void {
@@ -354,14 +364,15 @@ impl Cx<'_> {
         rules
     }
 
-    /// The picker after the host set the pick mode while the room is `Idle` or `Finished` (Review 6,
-    /// points 2, R1 and N2).
+    /// The picker after the host set the pick mode while the room is `Idle` or `Finished`
+    /// (Review 6, points 2, R1 and N2; Review 7).
     ///
     /// A void round keeps its number and its picker (the same player picks again). When the host
-    /// fixes the pick to itself (`Host`) the host picks from the next proposal on, without a round
-    /// being consumed; the picker the retry had is kept, and given back when the host switches to
-    /// another mode before the next proposal. Other modes do not move the picker. After a decided
-    /// round the mode alone decides who picks next. A change of `rounds` that the match has
+    /// fixes the pick to itself (`Host`) in `Idle` or after a void round, the host picks from the
+    /// next proposal on, without a round being consumed; the picker the room had is kept, and
+    /// given back when the host switches to another mode before the next proposal. Other modes do
+    /// not move the picker. On the result of a decided round the mode alone decides who picks
+    /// next; `advance` notes whose turn `Host` took. A change of `rounds` that the match has
     /// already reached ends it: in `Idle` a new match begins, after a void round the plan of the
     /// next proposal does (`next_round_plan`).
     fn set_picker_for(&mut self, m: &Match, pick: PickMode) {
@@ -369,27 +380,39 @@ impl Cx<'_> {
         let void_round = matches!(m, Match::Finished { outcome: Outcome::Void { .. }, .. });
         if idle || void_round {
             if pick == PickMode::Host {
-                if void_round && self.agg.picker != self.agg.host && self.agg.retry_picker.is_none()
-                {
-                    self.agg.retry_picker = Some(self.agg.picker);
+                if self.agg.retry_picker.is_none() {
+                    self.note_retry_picker(self.agg.picker);
                 }
                 self.agg.picker = self.agg.host;
-            } else if let Some(picker) = self.agg.retry_picker.take() {
-                self.agg.picker =
-                    if self.seats.contains_key(&picker) { picker } else { self.agg.host };
+            } else if let Some((seat, membership)) = self.agg.retry_picker.take() {
+                let same = self.seats.get(&seat).is_some_and(|e| e.membership == membership);
+                self.agg.picker = if same { seat } else { self.agg.host };
             }
         }
-        let rounds = self.agg.settings.rounds;
-        let reached = u32::try_from(self.agg.history.len()).unwrap_or(u32::MAX) >= rounds;
-        if idle && rounds > 0 && reached {
+        if idle && rounds_reached(self.agg.settings.rounds, self.agg.round, false) {
             self.restart_match();
             self.agg.round = 1;
             self.agg.picker = self.agg.host;
-            self.agg.retry_picker = None;
         }
     }
 
-    /// A new match: new `session_id`, no wins, draws or history.
+    /// Keeps `seat`, with the entry of the device in it, as the one to give the pick back to.
+    fn note_retry_picker(&mut self, seat: Seat) {
+        if seat != self.agg.host {
+            self.agg.retry_picker = self.seats.get(&seat).map(|e| (seat, e.membership));
+        }
+    }
+
+    /// Without a round limit only the latest `MAX_HISTORY` rounds are kept (all of the excess
+    /// goes at once: the history of a match that had a limit can be far longer).
+    fn trim_history(&mut self) {
+        if self.agg.settings.rounds == 0 {
+            let excess = self.agg.history.len().saturating_sub(MAX_HISTORY);
+            self.agg.history.drain(..excess);
+        }
+    }
+
+    /// A new match: new `session_id`, no wins, draws or history, and nothing kept for a retry.
     fn restart_match(&mut self) {
         self.agg.session_id = SessionId::from_u64((self.ids)());
         for score in &mut self.agg.scores {
@@ -397,6 +420,8 @@ impl Cx<'_> {
         }
         self.agg.draws = 0;
         self.agg.history.clear();
+        self.agg.retry_picker = None;
+        self.agg.decided_pick = None;
     }
 
     /// Goes on to the next selection.
@@ -404,6 +429,18 @@ impl Cx<'_> {
         let plan = self.next_round_plan(m);
         if plan.new_match {
             self.restart_match();
+        }
+        // `Host` was chosen on the result of a decided round: the pick it takes from the next
+        // player is noted, to be given back if the host switches away before the next proposal.
+        let decided_pick = self.agg.decided_pick.take();
+        if self.agg.settings.pick == PickMode::Host
+            && decided_pick.is_some_and(|pick| pick != PickMode::Host)
+        {
+            let up: Vec<Seat> =
+                self.seats.iter().filter(|(_, e)| e.is_up()).map(|(s, _)| *s).collect();
+            if let Some(next) = next_after(self.agg.picker, &up) {
+                self.note_retry_picker(next);
+            }
         }
         self.agg.round = plan.round;
         self.agg.picker = plan.picker;
@@ -437,6 +474,8 @@ impl Cx<'_> {
         void_abort_to: Vec<Seat>,
     ) -> Match {
         self.agg.retry_picker = None;
+        self.agg.decided_pick =
+            matches!(outcome, Outcome::Decided { .. }).then_some(self.agg.settings.pick);
         if let Outcome::Void { reason } = &outcome {
             self.agg.notice = Some(*reason);
             for seat in void_abort_to {
@@ -477,9 +516,7 @@ impl Cx<'_> {
                 }
                 None => self.agg.draws = self.agg.draws.saturating_add(1),
             }
-            if self.agg.settings.rounds == 0 && self.agg.history.len() > MAX_HISTORY {
-                self.agg.history.remove(0);
-            }
+            self.trim_history();
         }
         self.acts.push(Act::Settle { id: attempt.id, record });
         // A seat another device took over is no longer a player of the round (its forfeit is in
@@ -750,6 +787,7 @@ impl Match {
             Req::SetSettings { settings } => match self {
                 Match::Idle | Match::Finished { .. } => {
                     cx.agg.settings = settings;
+                    cx.trim_history();
                     cx.set_picker_for(&self, settings.pick);
                     (self, Ok(()))
                 }

@@ -757,6 +757,48 @@ impl Net {
         }
     }
 
+    /// A device enters a free seat of a room of more than two (`NetOptions.capacity`).
+    pub fn join(&mut self, seat: Seat) {
+        assert!(!self.seats.contains_key(&seat), "the seat is taken");
+        self.next_conn += 1;
+        self.next_membership += 1;
+        let conn = Conn(self.next_conn);
+        let membership = MembershipId(self.next_membership);
+        self.seats.insert(
+            seat,
+            RelaySeat {
+                name: format!("player{seat}"),
+                conn,
+                token: format!("token{seat}"),
+                down_since: None,
+                membership,
+                lapsed_conn: None,
+            },
+        );
+        let node = self.make_node(seat, false);
+        self.nodes.push(node);
+        let others: Vec<Seat> =
+            self.nodes.iter().filter(|n| n.seat != seat && n.up).map(|n| n.seat).collect();
+        for other in others {
+            self.input(
+                other,
+                Input::Relay(FromRelay::Joined {
+                    seat,
+                    name: format!("player{seat}"),
+                    conn,
+                    membership_id: self.entry(membership),
+                }),
+            );
+        }
+        let index = self.index(seat);
+        let now = self.now;
+        let outs = self.nodes[index].session.poll(now);
+        self.process(index, outs);
+        let command = self.nodes[index].sim.status_command();
+        self.command(index, command);
+        self.settle();
+    }
+
     /// The application of the seat restarts and enters the room again: the old seat is left, a
     /// new `Session` and `SimPlayer` take the seat.
     pub fn rejoin(&mut self, seat: Seat) {

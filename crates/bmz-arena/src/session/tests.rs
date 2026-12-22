@@ -52,6 +52,7 @@ fn agg() -> Agg {
         host: HOST,
         taken_over: Default::default(),
         retry_picker: None,
+        decided_pick: None,
     }
 }
 

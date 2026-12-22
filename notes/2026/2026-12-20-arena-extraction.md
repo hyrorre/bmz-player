@@ -215,7 +215,7 @@
 
 ### 2026-12-21 第4回レビューの修正（PR #329）
 
-オーナーの第4回レビューの7件（P1が3件、P2が4件）に対応した。仕様は `D:\BMS\bmz-v054-arrange\.local\spec-329-r4.md` で、文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4c節ほか）に反映した。実装の順は 7、3、2、6、5、1、4。
+オーナーの第4回レビューの7件（P1が3件、P2が4件）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4c節ほか）に反映した。実装の順は 7、3、2、6、5、1、4。
 
 - 指摘7（`ActionResult.revision`）: `emit_result` が `commit_view` を呼んで応答の版を決めたあと、`finish` の `sync_state` で `host_seq` が進んで版がもう1つ進み、応答の版が次の操作に使えなかった。`emit_result` は `commit_view` を呼ばず、`finish` が最後の `commit_view` のあとで、出力の中の `ActionResult` の `revision` を書き換える。`Net::process` が全端末の応答の版を `Session::revision()` と照合する。
 - 指摘3（拒否された提案）: `Match::propose` は検査の前に `advance` を呼んでいたので、`PeerBusy` などで断っても勝ち数、履歴、`session_id` が戻らなかった。次の選曲者、ラウンド、予約中の規則を仮に計算して検査をすべて済ませ、受理が決まってから `advance` する（`Cx::rules_when_idle` を追加）。`NextRound` と自動進行は変えない。
@@ -251,7 +251,7 @@
 
 ### 2026-12-22 第5回レビューの修正（PR #329）
 
-オーナーの第5回レビュー（必須1件、P1が2件、P2が2件、P3が3件）に対応した。仕様は `D:\BMS\bmz-v054-arrange\.local\spec-329-r5.md`、文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4d節ほか）に反映した。実装の順は ①、⑦、⑥、②、M、③、④、⑤、文書。判断はすべて仕様書の推奨（第12節）に従った。
+オーナーの第5回レビュー（必須1件、P1が2件、P2が2件、P3が3件）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4d節ほか）に反映した。実装の順は ①、⑦、⑥、②、M、③、④、⑤、文書。判断はすべて仕様書の推奨（第12節）に従った。
 
 - ①（`Cargo.lock`）: main（0.5.6）を `git merge --no-ff` で取り込み、`cargo update --workspace --offline` で `bmz-arena` と `bmz-arena-proto` の2か所だけを 0.5.6 にして、同じマージコミットに入れた。`origin/main` との lock の差分は、この2つの `[[package]]` の追加だけ。
 - ⑦（要求番号の衝突）: `emit_result` が、内容の違う同じ `request_id` への `DuplicateRequest` で元の記録を書き換えていた。`record_result`（最初の答えだけを書く）と `answer_event`（イベントだけ出す）に分け、内容違いの応答は `answer_event` だけにした。
@@ -273,7 +273,7 @@
 
 ### 2026-12-22 第6回レビューの修正（PR #329）
 
-オーナーの第6回レビュー（P2が2件、P3が3件。`D:\BMS\bmz-v054-arrange\.local\pr329-review6.md`）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4e節ほか）に反映した。
+オーナーの第6回レビュー（P2が2件、P3が3件）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4e節ほか）に反映した。
 
 - ①（解除の `State` の直前に切れた端末の閉室）: 切れた時点では解除を知らず、復帰したときには `attempt` が無いので、閉室の列挙（`unsettled_released`、`shown_attempt`）に入らなかった。`close` に、進行中に見ていた試行（`seen_live`）で `last_settled`・`history` の `participants` に自分の席と入室がある試行を足した（`seen_settled`。入室の 0 は `took_part` と同じ扱い。`participants` が空なら記録の `results` の席）。内容は記録のものでホストと一致し、1試行1回は `settled` で保つ。
 - ②（無効試合のあとのホスト固定）: `Void` は選曲者とラウンドを保つ作りで、`SetSettings` が選曲者を更新するのは `Idle` のときだけだった。判断: `Finished(Void)` で `pick` を `Host` に変えたとき、選曲者をホストにする（ラウンドは消費しない）。それ以外（変更なし、`Alternate`・`Rotate` への変更）は動かさない。`Decided` の次の選曲者は従来どおり変更後の `pick` で決まる。部屋側（`next_round_plan`）と端末側（`proposal_plan`）はどちらも `State.picker` を読むので、更新を1か所（`SetSettings`）に置けば `allowed.propose` と `Propose` が一致する。`Rotate` へ変えた場合の `Void` 後の選曲者は元のまま。
@@ -288,3 +288,16 @@
   - N1: コメントを条件に合わせて整理（`set_picker_for` の doc に移した）。
   - N2: `next_round_plan`・`proposal_plan` が `Void` にも `rounds` の上限を適用し、済んだラウンド数以下に下げたときは新しいマッチにする。`Idle` では設定の変更で新しいマッチに入る。
   - 修正前の（第6回レビュー対応のままの）コードで失敗することを確かめた: `h1_without_entries_the_round_is_given_when_the_host_is_lost_or_leaves`、`h3_without_entries_a_device_that_took_the_seat_over_is_given_nothing`、`h2_host_fixed_and_back_gives_the_pick_back_to_the_retry`、`h2_host_fixed_twice_and_back_still_restores_the_first_picker`、`h2_a_void_round_with_the_round_limit_reached_begins_a_new_match`、`h2_the_round_limit_lowered_in_idle_begins_a_new_match`。
+
+### 2026-12-22 第7回レビューの修正（PR #329）
+
+オーナーの第7回レビュー（P2が2件、P3が2件）に対応した。
+
+- ①②（`retry_picker` が席と部屋に残る）: `(席, membership_id)` で持つようにし、`forget_seat`（`on_left` もここを通るようにした）と `restart_match()` で消す。戻すときは入室の一致も確かめる。`Down` では残す。入室IDを送らない中継（0）では、退室の通知かホスト復帰時の不在でだけ消える（ホストの切断中の入れ替わりは区別できない）。
+- ③（`history.len()` を消化数にしていた）: `release::rounds_reached` を部屋側（`next_round_plan`、`set_picker_for`）と端末側（`proposal_plan`）で共有する。無制限へ変えたときは `trim_history` で超過分をまとめて落とす。
+- ④（2件目の結果）: `LocalPlay` が、範囲内の結果を持つ間は次の結果と `PlayEnd(Aborted)` を無視し、中断のあとは結果を無視する（いずれも部屋の「最初の終わりを残す」と同じ）。
+- あわせて直したもの: ホストの切断中に入室したメンバーは、起動時の `Hello` が中継で失われ、ホストの復帰の直後は `caps_ok` が偽だった。次の `Beat`（既定で5秒後）で `recheck_after_beat` が `Hello` を送り直すので自然に直るが、それまでは提案が `unsupported` になり、相手の提案の参加者にもならなかった。接続の復帰のたびに `Hello` を送り直して、この間をなくした。
+- ④の追加: 中断（`Quit`）のあとは、どの終わり（`PlayEnd(Finished)`・`PlayEnd(Failed)`）も受け付けない。以前は `Finished` に置き換わり、次の結果が送られて棄権が勝ちになり得た。
+- ホスト固定の往復: `Idle` で `Host` にして戻したときも、元の選曲者に返す（これまでは `Void` の結果画面だけ）。`Decided` の結果画面で `Host` にし、部屋が `Idle` へ進んでから戻した場合も順番がずれていたので、進むときに、交互なら次に選ぶはずだった人を覚える（勝敗が決まった時点の方式 `Agg.decided_pick` が `Host` 以外のときだけ）。結果画面の中だけの往復は、もともとずれない。
+- 回帰テスト `i1_`〜`i5_`（`tests/review7.rs`、30件。3席の試験のために `Net::join` を足した）。6b15c081 の `src/` では最初の24件のうち18件が失敗し、残る6件は比較条件。追加の6件は、追加の修正の前のコードで `i4_no_later_end_replaces_a_quit`、`i4_a_third_seat_is_not_shown_a_lamp_after_a_quit`、`i5_` の3件が失敗した（`i5_comparisons_of_the_decided_round` は比較条件）。
+- 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継。

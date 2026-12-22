@@ -10,6 +10,7 @@ use bmz_arena_proto::{
 
 use super::match_::{Ev, HostReturn, Req};
 use super::mirror::{PKind, Pending, Then, ThenKind};
+use super::release::rounds_reached;
 use super::seats::{SeatEntry, SeatReq, SeatSet};
 use super::{REQUEST_LOG, ReqRecord, Session, plus};
 use crate::api::{Action, AllowedActions, PlayerStatus};
@@ -34,7 +35,7 @@ pub(crate) fn proposal_plan(room: &RoomState) -> (Seat, u32) {
         return (room.picker, room.round);
     }
     let rounds = room.settings.rounds;
-    if rounds > 0 && u32::try_from(room.history.len()).unwrap_or(u32::MAX) >= rounds {
+    if rounds_reached(rounds, room.round, decided) {
         return (room.host, 1);
     }
     if void {
@@ -601,6 +602,9 @@ impl Session {
             host.agg.taken_over.insert(seat);
             if host.agg.picker == seat {
                 host.agg.picker = self.host_seat;
+            }
+            if host.agg.retry_picker.is_some_and(|(picker, _)| picker == seat) {
+                host.agg.retry_picker = None;
             }
             host.unacked.values_mut().for_each(|(_, set)| {
                 set.remove(&seat);

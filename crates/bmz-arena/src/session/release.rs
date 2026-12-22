@@ -23,6 +23,15 @@ pub fn release_plan(one_way: &[(Seat, Duration)]) -> ReleasePlan {
     }
 }
 
+/// Whether a match with the limit `rounds` (0: none) has used all of it, from the number of the
+/// round the room shows: a `decided` round on its result screen is used, while the number of an
+/// idle room or of a void round is still to be played. The history cannot tell (it is cut to the
+/// latest rounds without a limit). The room and the device's `allowed` both go by this.
+pub(crate) fn rounds_reached(rounds: u32, round: u32, decided: bool) -> bool {
+    let consumed = if decided { round } else { round.saturating_sub(1) };
+    rounds > 0 && consumed >= rounds
+}
+
 /// The seat after `prev` in seat order, wrapping around: the rotation of the picker.
 /// `seats` ascending; `None` when there are no seats.
 pub fn next_after(prev: Seat, seats: &[Seat]) -> Option<Seat> {
