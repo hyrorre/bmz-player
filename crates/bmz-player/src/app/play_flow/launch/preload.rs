@@ -554,16 +554,17 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let Some(source_key_mode) = KeyMode::from_str_opt(&chart.mode) else {
-            return bmz_render::snapshot::SkinAttemptState::default();
+        let source_key_mode = match KeyMode::from_str_opt(&chart.mode) {
+            Some(mode) => mode,
+            None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
-        let (conversion, applied_double_option) = play_skin_key_options(source_key_mode, options);
         let (ln_policy_setting, _) = self.play_scoring_settings(options);
         let ln_policy = crate::ln_policy::course_score_ln_policy(
             ln_policy_setting,
             options.ln_mode_override,
             chart.ln_profile,
         );
+        let (conversion, applied_double_option) = play_skin_key_options(source_key_mode, options);
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
