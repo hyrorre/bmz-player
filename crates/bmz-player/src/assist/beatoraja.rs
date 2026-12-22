@@ -82,8 +82,15 @@ impl RecordedChartModifiers {
     pub(crate) fn validate_chart(self, chart: &PlayableChart) -> Result<()> {
         self.validate()?;
         self.validate_source_mode(chart.metadata.key_mode)?;
+        Self::validate_chart_features(
+            chart.metadata.has_conditional(),
+            !chart.metadata.free_zones.is_empty(),
+        )
+    }
+
+    pub(crate) fn validate_chart_features(conditional: bool, free_zone: bool) -> Result<()> {
         ensure!(
-            !chart.metadata.has_conditional() && chart.metadata.free_zones.is_empty(),
+            !conditional && !free_zone,
             "beatoraja chartModifiers require a fixed chart without free zones"
         );
         Ok(())
@@ -264,6 +271,7 @@ impl RecordedChartModifiers {
             for lane in &mut chart.lane_notes {
                 lane.retain(|note| !ends.contains(&note.id));
             }
+            reset_removed_ln_slices(chart, &removed);
         }
         if !added.is_empty() {
             chart.metadata.long_note_mode_defined = true;
@@ -374,6 +382,46 @@ impl RecordedChartModifiers {
 }
 
 type Position = (TimeUs, (ChartTick, u32));
+
+// LongNoteModifier constructs NormalNote(wav), dropping the BMSON slice.
+// BGM and other notes can share the old SoundId, so only remap the new taps.
+fn reset_removed_ln_slices(chart: &mut PlayableChart, heads: &BTreeSet<NoteId>) {
+    let Some(source) = &mut chart.metadata.bmson_source else { return };
+    let is_sliced = |sound: &bmz_chart::model::SoundAssetRef| {
+        sound.slice.is_some_and(|slice| slice.start_us != 0 || slice.duration_us.is_some())
+    };
+    let mut whole = BTreeMap::new();
+    for (sound, &channel) in chart.sounds.iter().zip(&source.sound_channels) {
+        if let Some(channel) = channel
+            && !is_sliced(sound)
+        {
+            whole.entry(channel).or_insert(sound.id);
+        }
+    }
+    for note in chart.lane_notes.iter_mut().flatten() {
+        if !heads.contains(&note.id) {
+            continue;
+        }
+        let Some(id) = note.sound else { continue };
+        // HLN and release gates can append private copies after channel indexing.
+        let original = chart.metadata.isolated_sound_sources.get(&id.0).copied().unwrap_or(id.0);
+        let Some(&Some(channel)) = source.sound_channels.get(original as usize) else { continue };
+        let sound = &chart.sounds[original as usize];
+        if is_sliced(sound) {
+            note.sound = Some(*whole.entry(channel).or_insert_with(|| {
+                let mut asset = chart.sounds[original as usize].clone();
+                let id = SoundId(chart.sounds.len() as u32);
+                asset.id = id;
+                asset.slice = None;
+                chart.sounds.push(asset);
+                let channels = &mut std::sync::Arc::make_mut(source).sound_channels;
+                channels.resize(id.0 as usize, None);
+                channels.push(Some(channel));
+                id
+            }));
+        }
+    }
+}
 
 fn same_wav(metadata: &ChartMetadata, left: SoundId, right: SoundId) -> bool {
     if left == right {

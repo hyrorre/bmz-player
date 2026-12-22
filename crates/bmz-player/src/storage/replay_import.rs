@@ -20,7 +20,7 @@ use super::beatoraja_replay::{
 };
 use super::library_db::{ChartListItem, LibraryDatabase};
 use super::replay::{
-    imported_course_replay_file_name, replay_slot_file_name, save_replay_for_import,
+    ReplayFile, imported_course_replay_file_name, replay_slot_file_name, save_replay_for_import,
 };
 use super::score_db::{
     CourseReplayRecord, CourseScoreChartRecord, CourseScoreInsert, ReplaySlotRecord, ScoreDatabase,
@@ -487,6 +487,7 @@ fn import_one(
         h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
         seven_to_nine_type: defaults.seven_to_nine_type,
     })?;
+    validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
     if let Some((name, digest)) = history {
         return name.save(profile_paths, history_files, chart, digest, &converted);
     }
@@ -736,6 +737,14 @@ fn import_course_replay(
                 seven_to_nine_type: defaults.seven_to_nine_type,
             })
             .with_context(|| format!("cannot convert course replay stage {}", position + 1))?;
+        validate_replay_chart(
+            library_db,
+            chart,
+            &converted,
+            ln_setting,
+            crate::screens::select_model::course_ln_fallback(target.definition.constraints.ln),
+        )
+        .with_context(|| format!("cannot convert course replay stage {}", position + 1))?;
         played_at = played_at.max(converted.played_at);
         if position == 0 {
             course_arrange = converted.arrange.clone();
@@ -894,6 +903,59 @@ fn course_replay_slot_from_stem(stem: &str, base: &str) -> Option<u8> {
     }
 }
 
+// Reject unplayable recordings before replacing any slot. The library scan
+// may have selected a different static branch from the recorded one.
+fn validate_replay_chart(
+    library_db: &LibraryDatabase,
+    chart: &ChartListItem,
+    file: &ReplayFile,
+    ln_setting: LnPolicySetting,
+    course_fallback: Option<bmz_chart::model::LongNoteMode>,
+) -> Result<()> {
+    // The .brd converter sets a judge revision only for 0.9.0 metadata.
+    let modifiers = file.beatoraja_chart_modifiers;
+    if modifiers.is_none() && (!chart.has_bms_random || file.judge_revision == 0) {
+        return Ok(());
+    }
+    // An empty BMSON conditional_blocks array can leave only a source flag.
+    if !chart.has_bms_random
+        && chart.kaleid.version == bmz_chart::kaleid::INTERPRETATION_VERSION
+        && chart.kaleid.source.conditional == chart.kaleid.effective.conditional
+    {
+        return super::replay::RecordedChartModifiers::validate_chart_features(
+            chart.kaleid.effective.conditional,
+            chart.kaleid.effective.free_zone,
+        );
+    }
+    let (_, imported) = library_db.load_chart_source_bytes(
+        chart.chart_id,
+        bmz_chart::import::BmsRandomSource::Choices {
+            random: file.bms_random_choices.clone().unwrap_or_default(),
+            switches: file.bms_switch_choices.clone().unwrap_or_default(),
+        },
+    )?;
+    if let Some(modifiers) = modifiers {
+        modifiers.validate_chart(&imported.chart)?;
+    }
+    if chart.has_bms_random {
+        // Key codes were interpreted using the library layout. A different
+        // branch can turn the same code from a key into a scratch direction.
+        if KeyMode::from_str_opt(&chart.mode) != Some(imported.chart.metadata.key_mode) {
+            bail!("recorded branch and library chart disagree on key mode");
+        }
+        // A normalized score key can force LN when the scan saw no LN.
+        // Only reject if applying it would change the recorded branch's rules.
+        let profile = crate::ln_policy::ChartLnProfile::from_chart(&imported.chart);
+        let effective =
+            |setting| crate::ln_policy::course_score_ln_policy(setting, course_fallback, profile);
+        let stored = file.recorded_ln_setting()?.context("missing replay long-note policy")?;
+        if effective(stored) != effective(ln_setting) {
+            bail!("stored long-note policy cannot reproduce the recorded branch");
+        }
+    }
+    Ok(())
+}
+
 fn ensure_consistent_chart_rows(charts: &[ChartListItem]) -> Result<()> {
     let Some(first) = charts.first() else {
         return Ok(());
@@ -1049,6 +1111,7 @@ mod tests {
             metadata: ChartMetadata {
                 title: "Import Target".to_string(),
                 key_mode: KeyMode::K7,
+                kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
                 ..Default::default()
             },
             lane_notes: std::array::from_fn(|_| Vec::new()),
@@ -1110,6 +1173,167 @@ mod tests {
             network_db: root.join("profile/network.db"),
             replay_dir: root.join("profile/replay"),
         }
+    }
+
+    #[test]
+    fn unsupported_chart_modifiers_leave_the_existing_slot_and_bytes_unchanged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let player = tmp.path().join("player");
+        fs::create_dir_all(player.join("replay")).unwrap();
+        let paths = profile_paths(tmp.path());
+        let (mut library, mut scores) = databases();
+        let chart_path = tmp.path().join("conditional.bms");
+        fs::write(
+            &chart_path,
+            "#TITLE Dynamic\n#BPM 120\n#WAV01 a.wav\n#00119:01\n\
+             #CONDITIONAL 2\n#WHEN SCORE>=2\n#00311:0101\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n",
+        )
+        .unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &chart_path, None, Some(1), 0)
+                .unwrap();
+        assert!(imported.chart.metadata.has_conditional());
+        let hash = imported.chart.identity.file_sha256;
+        let hex = crate::storage::common::hash_to_hex(&hash);
+        let source = player.join("replay").join(format!("{hex}.brd"));
+        let request = ImportBeatorajaReplaysRequest::new(&player);
+        let mut value = replay_value();
+        value["sha256"] = json!(hex);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(report.imported, 1, "{:?}", report.issues);
+        let key = ScoreKey::new(hash, crate::ln_policy::LnScorePolicy::ForceLn);
+        let slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let saved = paths.root_dir.join(&slot.replay_path);
+        let bytes = fs::read(&saved).unwrap();
+
+        value["chartModifiers"] = json!({"seed": 1, "scrollMode": 1});
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!((report.unsupported, report.replaced), (1, 0));
+        assert!(report.issues[0].message.contains("chartModifiers"));
+        assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+        assert_eq!(fs::read(&saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn chart_modifiers_validate_the_recorded_random_branch_before_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let player = tmp.path().join("player");
+        fs::create_dir_all(player.join("replay")).unwrap();
+        let paths = profile_paths(tmp.path());
+        let (mut library, mut scores) = databases();
+        let chart_path = tmp.path().join("random.bms");
+        let bytes = b"#TITLE Branch\n#BPM 120\n#WAV01 a.wav\n#00111:01\n\
+             #RANDOM 4\n#IF 2\n#001SF:01\n#ENDIF\n\
+             #IF 3\n#00219:01\n#ENDIF\n#IF 4\n#00251:0101\n#ENDIF\n#ENDRANDOM\n";
+        fs::write(&chart_path, bytes).unwrap();
+        let imported = bmz_chart::import::import_chart_bytes_with_random_source(
+            &chart_path,
+            bytes,
+            bmz_chart::import::BmsRandomSource::Choices { random: vec![1], switches: vec![] },
+            false,
+        )
+        .unwrap();
+        assert!(imported.chart.metadata.has_bms_random);
+        assert_eq!(imported.chart.metadata.key_mode, KeyMode::K5);
+        assert!(imported.chart.long_notes.is_empty());
+        library
+            .upsert_chart_import(&ChartImportRecord {
+                root_id: None,
+                file_path: &chart_path,
+                file_size: bytes.len() as u64,
+                modified_at: 1,
+                scanned_at: 1,
+                chart: &imported.chart,
+            })
+            .unwrap();
+        let hash = imported.chart.identity.file_sha256;
+        let hex = crate::storage::common::hash_to_hex(&hash);
+        let source = player.join("replay").join(format!("{hex}.brd"));
+        let mut value = replay_value();
+        value["sha256"] = json!(hex);
+        value["chartModifiers"] = json!({"seed": 1, "scrollMode": 1});
+        let request = ImportBeatorajaReplaysRequest::new(&player);
+        // The scanned branch is 5K without LN. The other branches contain a
+        // free zone, switch to 7K, or require the recorded CN setting.
+        for (branch, problem) in
+            [(1, None), (2, Some("chartModifiers")), (3, Some("key mode")), (4, Some("long-note"))]
+        {
+            value["rand"] = json!([branch]);
+            fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+            let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+            if let Some(problem) = problem {
+                assert_eq!((report.unsupported, report.replaced), (1, 0), "branch {branch}");
+                assert!(report.issues[0].message.contains(problem), "{:?}", report.issues);
+            } else {
+                assert_eq!(report.imported, 1, "{:?}", report.issues);
+            }
+        }
+        let key = ScoreKey::new(hash, crate::ln_policy::LnScorePolicy::ForceLn);
+        let slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let replay = load_replay(&paths.root_dir.join(slot.replay_path)).unwrap();
+        assert_eq!(replay.bms_random_choices, Some(vec![1]));
+        // The same LN branch is safe with the original LN fallback, including
+        // a 0.9.0 recording with no chart modifiers.
+        value.as_object_mut().unwrap().remove("chartModifiers");
+        value["primaryScoringRuleId"] = json!("beatoraja");
+        value["rand"] = json!([4]);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let refused = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(refused.unsupported, 1);
+        value["mode"] = json!(0);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let accepted = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(accepted.replaced, 1, "{:?}", accepted.issues);
+
+        // A mixed course can store AutoLn. A course CN constraint overrides
+        // the fallback of AutoLn on branch 4, but cannot override ForceLn.
+        let chart = library.preferred_chart_metadata(hash).unwrap().remove(0).chart;
+        let slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let mut stage = load_replay(&paths.root_dir.join(slot.replay_path)).unwrap();
+        assert_eq!(stage.bms_random_choices, Some(vec![4]));
+        let validate = |file: &ReplayFile| {
+            validate_replay_chart(
+                &library,
+                &chart,
+                file,
+                LnPolicySetting::AutoLn,
+                Some(bmz_chart::model::LongNoteMode::Cn),
+            )
+        };
+        assert!(validate(&stage).is_err());
+        stage.ln_policy = crate::ln_policy::LnScorePolicy::AutoLn.as_str().to_string();
+        validate(&stage).unwrap();
+    }
+
+    #[test]
+    fn empty_bmson_conditional_blocks_do_not_block_chart_modifiers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut library, mut scores) = databases();
+        let path = tmp.path().join("fixed.bmson");
+        let chart = json!({
+            "version":"1.0.0", "info":{"title":"Fixed", "artist":"", "genre":"", "level":1,
+                "init_bpm":120, "resolution":240, "mode_hint":"beat-7k"},
+            "sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":960,"l":0,"c":false}]}],
+            "conditional_blocks":[]
+        });
+        fs::write(&path, chart.to_string()).unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0)
+                .unwrap();
+        assert!(!imported.chart.metadata.has_conditional());
+        let hex = crate::storage::common::hash_to_hex(&imported.chart.identity.file_sha256);
+        let source = tmp.path().join(format!("{hex}.brd"));
+        let mut value = replay_value();
+        value["sha256"] = json!(hex);
+        value["chartModifiers"] = json!({"seed": 1, "scrollMode": 1});
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let report =
+            import_beatoraja_replays(&library, &mut scores, &profile_paths(tmp.path()), &request)
+                .unwrap();
+        assert_eq!(report.imported, 1, "{:?}", report.issues);
     }
 
     #[test]
@@ -1604,6 +1828,7 @@ mod tests {
         second_chart.identity.file_md5 = [3; 16];
         second_chart.identity.file_sha256 = [3; 32];
         second_chart.metadata.title = "Unplayed Target".to_string();
+        second_chart.metadata.kaleid.effective.free_zone = true;
         library_db
             .upsert_chart_import(&ChartImportRecord {
                 root_id: None,
@@ -1762,6 +1987,14 @@ mod tests {
         assert!(refused.issues[0].message.contains("primaryScoringRuleId"));
         assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
         second["primaryScoringRuleId"] = json!("beatoraja");
+        second["chartModifiers"] = json!({"seed": 1, "scrollMode": 1});
+        let refused = replace(&second);
+        assert_eq!((refused.unsupported, refused.replaced), (1, 0));
+        assert!(refused.issues[0].message.contains("stage 2"));
+        assert!(refused.issues[0].message.contains("chartModifiers"));
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+        second.as_object_mut().unwrap().remove("chartModifiers");
         second["requestedPrimaryScoringRuleId"] = json!("pulsus");
         second["scoringSettings"] = json!({});
         second["config"] = json!({"judgetype": "Lowest"});

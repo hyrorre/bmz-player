@@ -121,6 +121,57 @@ fn total_uses_the_source_scoring_count_and_recovery_uses_the_modified_count() {
 }
 
 #[test]
+fn bmson_ln_removal_resets_only_the_converted_heads_sound_slice() {
+    let remove =
+        RecordedChartModifiers { longnote_mode: 1, longnote_rate: 1.0, ..Default::default() };
+    for has_whole_sound in [true, false] {
+        let mut notes = vec![
+            json!({"x":0,"y":0,"l":0,"c":false}),
+            json!({"x":1,"y":240,"l":240,"c":true}),
+            json!({"x":0,"y":240,"l":0,"c":true}),
+            json!({"x":2,"y":720,"l":120,"c":true,"t":4}),
+        ];
+        if has_whole_sound {
+            notes.push(json!({"x":3,"y":960,"l":0,"c":false}));
+        }
+        let chart = bmson(
+            "beat-7k",
+            json!([
+                {"name":"voice.wav","notes":notes},
+                {"name":"voice.wav","notes":[{"x":4,"y":960,"l":0,"c":false}]},
+                {"name":"up.wav","notes":[{"x":1,"y":480,"l":0,"c":false,"up":true}]}
+            ]),
+            json!({}),
+        );
+        let lane_sound =
+            |chart: &PlayableChart, lane: Lane| chart.lane_notes[lane.index()][0].sound.unwrap();
+        let original = lane_sound(&chart, Lane::Key1);
+        let isolated = lane_sound(&chart, Lane::Key2);
+        assert!(chart.metadata.isolated_sound_sources.contains_key(&isolated.0));
+        let slice = chart.sounds[original.0 as usize].slice.unwrap();
+        assert_eq!(slice.start_us, 500_000);
+        assert!(chart.bgm_events.iter().any(|event| event.sound == original));
+        let count = chart.sounds.len();
+        let chart = apply(chart, remove);
+        let whole = lane_sound(&chart, Lane::Key1);
+        assert_eq!(chart.lane_notes[Lane::Key1.index()].len(), 1);
+        assert_eq!(chart.lane_notes[Lane::Key1.index()][0].kind, NoteKind::Tap);
+        assert_eq!(whole, lane_sound(&chart, Lane::Key2));
+        assert_ne!(whole, lane_sound(&chart, Lane::Key4));
+        assert_eq!(chart.sounds.len(), count + usize::from(!has_whole_sound));
+        if has_whole_sound {
+            assert_eq!(whole, lane_sound(&chart, Lane::Key3));
+        }
+        assert!(same_wav(&chart.metadata, whole, original));
+        let sound = &chart.sounds[whole.0 as usize];
+        assert_eq!(sound.path, chart.sounds[original.0 as usize].path);
+        assert!(sound.slice.is_none_or(|s| s.start_us == 0 && s.duration_us.is_none()));
+        assert!(chart.bgm_events.iter().any(|event| event.sound == original));
+        assert_eq!(chart.sounds[original.0 as usize].slice, Some(slice));
+    }
+}
+
+#[test]
 fn ln_removal_draws_for_both_ends_and_preserves_the_end_time_for_blank_mines() {
     let chart = modified(
         "#00151:01010101\n#00119:01\n",

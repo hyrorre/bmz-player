@@ -80,20 +80,25 @@ pub use virtual_folder::{
     virtual_folder_summary,
 };
 
+pub(crate) fn course_ln_fallback(
+    constraint: CourseLnConstraint,
+) -> Option<bmz_chart::model::LongNoteMode> {
+    match constraint {
+        CourseLnConstraint::Default => None,
+        CourseLnConstraint::Ln => Some(bmz_chart::model::LongNoteMode::Ln),
+        CourseLnConstraint::Cn => Some(bmz_chart::model::LongNoteMode::Cn),
+        CourseLnConstraint::Hcn => Some(bmz_chart::model::LongNoteMode::Hcn),
+    }
+}
+
 pub fn normalized_course_ln_policy_for_charts(
     setting: LnPolicySetting,
     constraint: CourseLnConstraint,
     charts: &[ChartListItem],
 ) -> LnScorePolicy {
-    let fallback = match constraint {
-        CourseLnConstraint::Default => None,
-        CourseLnConstraint::Ln => Some(bmz_chart::model::LongNoteMode::Ln),
-        CourseLnConstraint::Cn => Some(bmz_chart::model::LongNoteMode::Cn),
-        CourseLnConstraint::Hcn => Some(bmz_chart::model::LongNoteMode::Hcn),
-    };
     crate::ln_policy::course_score_ln_policy_for_profiles(
         setting,
-        fallback,
+        course_ln_fallback(constraint),
         charts.iter().map(|chart| chart.ln_profile),
     )
 }
