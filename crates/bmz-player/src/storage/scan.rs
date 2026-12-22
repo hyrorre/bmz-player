@@ -118,6 +118,24 @@ pub struct ScanReport {
     pub discovery_issues: Vec<ScanDiscoveryIssue>,
 }
 
+impl ScanReport {
+    /// Number of file registrations retained pending confirmation, separate from
+    /// the number actually removed in `summary.removed_files`.
+    pub fn pending_removal_count(&self) -> usize {
+        self.removals.len()
+    }
+
+    /// Callers returning only a summary/count must not lose a pending review.
+    pub(crate) fn into_completed_summary(self) -> Result<ScanSummary> {
+        anyhow::ensure!(
+            self.removals.is_empty(),
+            "{} registrations retained pending confirmation; rescan in Select to review removals",
+            self.pending_removal_count()
+        );
+        Ok(self.summary)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScanTiming {
     pub total_ms: u128,

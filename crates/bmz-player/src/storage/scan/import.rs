@@ -8,6 +8,7 @@ use crate::storage::library_db::{ChartImportSource, encoding_revision_matches, l
 /// 1回のバッチで並列パースするファイル数
 pub(super) const IMPORT_BATCH_SIZE: usize = 256;
 
+/// Unconfirmed bulk removals are retained. Check [`ScanReport::pending_removal_count`].
 pub fn scan_song_roots(
     db: &mut LibraryDatabase,
     roots: &[PathEntry],
@@ -753,6 +754,7 @@ pub(crate) fn bundled_sample_current(
     // Parent and partial scans can own this file. Use a binary index range
     // covering the normalized directory (the byte after '/' is '0').
     let key = library_path_key(root);
+    let key = key.trim_end_matches('/');
     Ok(db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM chart_files f
          JOIN chart_file_links l ON l.chart_file_id=f.id JOIN charts c ON c.id=l.chart_id

@@ -642,6 +642,15 @@ mod tests {
         assert_eq!(launch().startup_scan.unwrap().summary.imported, 1);
         assert!(launch().startup_scan.is_none());
         let mut boot = launch();
+        let with_separator = folder.canonicalize().unwrap().join("");
+        assert!(
+            crate::storage::scan::bundled_sample_current(
+                &boot.library_db,
+                &with_separator,
+                &config.scan
+            )
+            .unwrap()
+        );
         let parent = boot.library_db.upsert_root(folder.parent().unwrap(), true, true).unwrap();
         boot.library_db.conn().execute("UPDATE chart_files SET root_id=?1", [parent]).unwrap();
         drop(boot);

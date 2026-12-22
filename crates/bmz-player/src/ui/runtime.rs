@@ -56,7 +56,7 @@ impl EguiLayer {
             skin_ui_path_cache: SkinUiPathCache::default(),
             license_notice_text: None,
             update_dialog_active: false,
-            delete_score_dialog_active: false,
+            select_modal_dialog_active: false,
             library_settings: LibrarySettingsState::default(),
             audio_device_picker: AudioDevicePickerState::default(),
             obs_scene_picker: ObsScenePickerState::default(),
@@ -265,7 +265,7 @@ impl EguiLayer {
             self.visible,
             practice,
             course,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
             self.ctx.egui_wants_keyboard_input()
                 || event.physical_key == PhysicalKey::Code(KeyCode::Tab),
@@ -362,7 +362,7 @@ impl EguiLayer {
             self.visible,
             practice_overlay,
             select_course_builder,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
             response.consumed,
         );
@@ -400,7 +400,7 @@ impl EguiLayer {
     pub fn blocks_game_input(&self, practice_overlay: bool) -> bool {
         blocks_game_input_for_modal_state(
             practice_overlay,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
         )
     }
@@ -458,7 +458,7 @@ impl EguiLayer {
             self.font_coverage = font_coverage;
         }
         self.update_dialog_active = false;
-        self.delete_score_dialog_active = false;
+        self.select_modal_dialog_active = false;
         self.reset_menu_session_caches();
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
@@ -533,7 +533,7 @@ impl EguiLayer {
         let removal_review = select.removal_review.filter(|_| {
             info.scene == "Select" && !update_dialog_allowed && !delete_score_dialog_allowed
         });
-        self.delete_score_dialog_active = delete_score_dialog_allowed || removal_review.is_some();
+        self.select_modal_dialog_active = delete_score_dialog_allowed || removal_review.is_some();
         let full_output = ctx.run_ui(raw_input, |ui| {
             if crate::cli::latency_validation_enabled() {
                 egui::Area::new(egui::Id::new("latency_test_banner"))

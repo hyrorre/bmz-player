@@ -62,11 +62,18 @@ impl LibraryDatabase {
         &mut self,
         index: &mut ChartPathIndex,
         request: &PruneRequest<'_>,
+        moved_paths: &HashSet<String>,
     ) -> Result<usize> {
         let mut report = crate::storage::scan::ScanReport::default();
         self.collect_missing_chart_files(index, request, &mut report.removals)?;
-        self.finish_song_scan(&mut report, None, None)?;
-        Ok(report.summary.removed_files)
+        // Only the revalidated merge inventory proves an intentional move.
+        // Never extend that authorization to unrelated missing registrations.
+        let approved = (report.pending_removal_count()
+            >= crate::storage::scan::REMOVAL_CONFIRMATION_LIMIT
+            && report.removals.values().all(|path| moved_paths.contains(path)))
+        .then(|| report.removals.clone());
+        self.finish_song_scan(&mut report, None, approved.as_ref())?;
+        Ok(report.into_completed_summary()?.removed_files)
     }
 
     pub(crate) fn collect_missing_chart_files(

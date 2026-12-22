@@ -255,10 +255,11 @@ impl LibraryDatabase {
     }
 
     /// Disabled/offline roots and rootless CLI/Viewer imports retain their records.
+    /// Returns an error if cleanup requires a bulk removal review in Select.
     pub fn reconcile_configured_song_roots(&mut self, roots: &[PathEntry]) -> Result<usize> {
         let mut report = ScanReport::default();
         self.apply_scan_cleanup(&mut report, Some(roots), None, false)?;
-        Ok(report.summary.removed_files)
+        Ok(report.into_completed_summary()?.removed_files)
     }
 
     /// Full scans combine omissions and registrations outside the configured roots.
@@ -320,9 +321,9 @@ impl LibraryDatabase {
         if !ids.is_empty() {
             let mut check = tx.prepare("SELECT path FROM chart_files WHERE id=?1")?;
             for (id, path) in removed {
-                let current: String = check.query_row([id], |row| row.get(0))?;
+                let current: Option<String> = check.query_row([id], |row| row.get(0)).optional()?;
                 anyhow::ensure!(
-                    current == *path,
+                    current.as_deref() == Some(path.as_str()),
                     "registration changed during scan; rescan required"
                 );
             }
