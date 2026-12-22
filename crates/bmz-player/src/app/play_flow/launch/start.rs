@@ -270,12 +270,11 @@ impl WinitApp {
         }
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
-        let score_key = self.play_skin_score_key_for_chart_id(chart_id, &options);
-        if let Some(score_key) = score_key {
-            snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(score_key.rule_mode);
-            snapshot.ln_score_policy_index =
-                Some(crate::skin_extension::ln_score_policy_index(score_key.ln_policy));
-        }
+        let score_key = self.apply_pending_chart_scoring(
+            &mut snapshot,
+            self.play_skin_chart(chart_id).as_ref(),
+            &options,
+        );
         // active sessionのinstall前からref 150とFIRST_PLAYを正しいScoreKeyで
         // 評価できるよう、選曲行の集約値を今回のプレイ条件の値で置き換える。
         let previous_best = score_key

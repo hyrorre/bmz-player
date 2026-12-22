@@ -1139,12 +1139,9 @@ pub(super) fn lane_skips_result_exit(lane: Lane) -> bool {
     )
 }
 
-pub(super) fn retry_preload_kind(
-    mode: ResultRetryMode,
-    cached_chart_available: bool,
-) -> RetryPreloadKind {
+pub(super) fn retry_preload_kind(mode: ResultRetryMode, reusable_chart: bool) -> RetryPreloadKind {
     match mode {
-        ResultRetryMode::SameArrange if cached_chart_available => {
+        ResultRetryMode::SameArrange if reusable_chart => {
             RetryPreloadKind::CachedChartWithFreshAudio
         }
         ResultRetryMode::SameArrange | ResultRetryMode::DifferentArrange => {

@@ -106,6 +106,9 @@ pub struct ReplayPlayer {
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     /// An imported replay with an explicit effective beatoraja scoring rule.
     pub recorded_beatoraja_rule: bool,
+    /// Eligibility is computed from all source rates before course limits
+    /// or key-only window projection discard the scratch rates.
+    pub recorded_judge_assist: bool,
     pub judge_window_rates: Option<crate::judge::window::JudgeWindowRates>,
     pub kaleid: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,

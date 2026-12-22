@@ -395,6 +395,11 @@ fn import_one(
             revision.push(defaults.seven_to_nine_type.value().to_string());
         }
     }
+    // Earlier imports kept only the effective windows. Scratch-only or
+    // course-limited expansions cannot be recovered from those windows.
+    if stages.iter().any(BeatorajaReplay::uses_custom_judge) {
+        revision.push("judge-assist-v1".to_owned());
+    }
     if revision.is_empty() {
         revision.push(REPLAY_IMPORT_CONVERSION.to_owned());
     }
@@ -1234,6 +1239,35 @@ mod tests {
                 bottom_shiftable_gauge: GaugeType::Easy,
             })
         );
+        assert_eq!(import(&mut scores).unchanged, 1);
+    }
+
+    #[test]
+    fn reimport_restores_scratch_only_assist_once_without_widening_key_windows() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join(format!("{}.brd", "02".repeat(32)));
+        let (library, mut scores) = databases();
+        let paths = profile_paths(temp.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let mut data = replay_value();
+        data["scoringSettings"] = json!({"customJudge":true, "scratchGood":150});
+        fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
+        assert_eq!(import(&mut scores).imported, 1);
+        let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let mut old = load_replay(&path).unwrap();
+        old.recorded_judge_assist = false;
+        save_replay_for_import(&path, &old).unwrap();
+        slot.source_fingerprint = slot.source_fingerprint.replace(":judge-assist-v1:", ":");
+        scores.upsert_replay_slot(&slot).unwrap();
+        assert_eq!(import(&mut scores).replaced, 1);
+        let current = load_replay(&path).unwrap().player();
+        assert!(current.recorded_judge_assist);
+        assert_eq!(current.judge_window_rates.unwrap(), Default::default());
         assert_eq!(import(&mut scores).unchanged, 1);
     }
 

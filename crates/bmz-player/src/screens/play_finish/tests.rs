@@ -1196,6 +1196,77 @@ fn finish_session_result_skips_all_storage_for_key_mode_conversion() {
 }
 
 #[test]
+fn manual_retry_slot_uses_the_judged_rule_even_with_a_stale_replay_key() {
+    use crate::storage::play_result::save_replay_to_slot;
+    use bmz_gameplay::rule::RuleMode;
+
+    let root = tempfile::tempdir().unwrap();
+    let paths = profile_paths(root.path());
+    paths.ensure_dirs().unwrap();
+    let mut scores = open_score_db();
+    let mut network = open_network_db();
+    let mut play = session();
+    play.gauge.set_initial_value(100.0);
+    play.replay_recorder.events.push(ReplayEvent {
+        applied_after: None,
+        lane: Lane::Key1,
+        kind: InputKind::Press,
+        time: TimeUs(0),
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    });
+    let recorded = score_key(&play);
+    let mut first_path = None;
+    for (i, rule) in [RuleMode::Beatoraja, RuleMode::Lr2, RuleMode::Dx].into_iter().enumerate() {
+        play.rule_mode = rule;
+        let mut finished = finish_session_result(
+            &mut scores,
+            &mut network,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &paths,
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &Default::default(),
+                session: &play,
+                source_ln_profile: ChartLnProfile::from_chart(&play.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 1_700_000_000 + i as i64,
+                applied_arrange: &AppliedArrange::default(),
+                target_ex_score: None,
+                score_key: recorded,
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+        assert_eq!(finished.rule_mode, rule);
+        let path = save_replay_to_slot(
+            &mut scores,
+            &paths,
+            &finished.result,
+            &mut finished.stored,
+            finished.ln_policy,
+            finished.double_option,
+            finished.rule_mode,
+            3,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            scores.replay_slot(recorded.with_rule_mode(rule), 3).unwrap().unwrap().replay_path,
+            path
+        );
+        let original = first_path.get_or_insert(path);
+        assert_eq!(&scores.replay_slot(recorded, 3).unwrap().unwrap().replay_path, original);
+        assert!(paths.root_dir.join(&*original).is_file());
+    }
+}
+
+#[test]
 fn finish_session_result_skips_storage_for_replay_playback() {
     let root = make_temp_dir("finish-replay");
     let paths = ProfilePaths {

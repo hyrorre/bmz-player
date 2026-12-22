@@ -258,10 +258,13 @@ pub(super) fn load_inputs_with_profile(
     };
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
-    if replay.as_ref().is_some_and(|file| {
-        file.recorded_beatoraja_rule || file.beatoraja_replay_layout().is_some()
-    }) {
-        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+    if let Some(file) = &replay {
+        if file.recorded_beatoraja_rule || file.beatoraja_replay_layout().is_some() {
+            profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        }
+        if let Some(setting) = file.recorded_ln_setting()? {
+            profile.play.ln_mode_policy = setting;
+        }
     }
     let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
     let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;

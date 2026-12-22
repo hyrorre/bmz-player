@@ -12,7 +12,6 @@ use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
-use bmz_gameplay::judge::window::JudgeWindowRates;
 use bmz_gameplay::rule::RuleMode;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -172,7 +171,7 @@ impl Default for BeatorajaScoringSettings {
 }
 
 impl BeatorajaScoringSettings {
-    fn judge_window_rates(&self, constraint: CourseJudgeConstraint) -> Result<JudgeWindowRates> {
+    fn judge_options(&self) -> Result<AssistOptionConfig> {
         let rate = |name: &str, value: i32, min: i32| -> Result<u16> {
             if !self.custom_judge {
                 return Ok(100);
@@ -185,7 +184,7 @@ impl BeatorajaScoringSettings {
         // In 0.9.0 AbstractJudgeManager builds the grading windows for
         // all note types from the key rates. The separate scratch rates
         // only enter a search bounded by the unscaled BAD / MISS windows.
-        let assist = AssistOptionConfig {
+        Ok(AssistOptionConfig {
             expand_judge: self.custom_judge,
             key_pgreat_rate: rate("keyPerfectGreat", self.key_perfect_great, 25)?,
             key_great_rate: rate("keyGreat", self.key_great, 0)?,
@@ -195,8 +194,7 @@ impl BeatorajaScoringSettings {
             scratch_good_rate: rate("scratchGood", self.scratch_good, 0)?,
             long_note_margin_rate: rate("longnoteMargin", self.longnote_margin, 0)?,
             ..Default::default()
-        };
-        Ok(crate::assist::judge_window_rates(assist, RuleMode::Beatoraja, constraint))
+        })
     }
 
     fn gauge_auto_shift(&self) -> Option<RecordedGaugeAutoShift> {
@@ -382,6 +380,10 @@ impl BeatorajaReplay {
         !self.key_inputs.is_empty()
     }
 
+    pub(super) fn uses_custom_judge(&self) -> bool {
+        self.data.scoring_settings.as_ref().is_some_and(|settings| settings.custom_judge)
+    }
+
     // There is no file version in .brd. The old sevenToNinePattern and
     // doubleoption fields alone do not establish a 0.9.0 recording.
     pub(super) fn has_090_metadata(&self) -> bool {
@@ -539,8 +541,13 @@ impl BeatorajaReplay {
             file = file.with_seven_to_nine(recorded);
         }
         if let Some(settings) = &self.data.scoring_settings {
-            file.judge_window_rates =
-                Some(settings.judge_window_rates(conversion.judge_constraint)?);
+            let judge = settings.judge_options()?;
+            file.recorded_judge_assist = crate::assist::has_expanded_judge(judge);
+            file.judge_window_rates = Some(crate::assist::judge_window_rates(
+                judge,
+                RuleMode::Beatoraja,
+                conversion.judge_constraint,
+            ));
             if let Some(auto_shift) = settings.gauge_auto_shift() {
                 file = file.with_gauge_auto_shift(auto_shift);
             }
@@ -908,6 +915,7 @@ mod tests {
     use std::io::Write;
 
     use base64::engine::general_purpose::URL_SAFE;
+    use bmz_gameplay::judge::window::JudgeWindowRates;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use serde_json::json;
@@ -1099,6 +1107,29 @@ mod tests {
         let rates = convert(json!({}), CourseJudgeConstraint::NoGreat);
         assert_eq!(rates.keys, [100, 0, 0]);
         assert_eq!(rates.scratch, rates.keys);
+    }
+
+    #[test]
+    fn expanded_judge_eligibility_precedes_window_projection_and_course_limits() {
+        for (settings, expected) in [
+            (json!({"customJudge":true,"keyGreat":125}), true),
+            (json!({"customJudge":true,"scratchGreat":150}), true),
+            (json!({"customJudge":true,"longnoteMargin":101}), true),
+            (json!({"customJudge":true,"keyGreat":100,"scratchGood":90}), false),
+            (json!({"customJudge":false,"keyPerfectGreat":200}), false),
+        ] {
+            let mut value = base_json();
+            value["scoringSettings"] = settings.clone();
+            let mut options = conversion(KeyMode::K7);
+            options.judge_constraint = CourseJudgeConstraint::NoGreat;
+            let file = decode_json(value).to_replay_file(options).unwrap();
+            let encoded = toml::to_string(&file).unwrap();
+            let player = toml::from_str::<ReplayFile>(&encoded).unwrap().player();
+            assert_eq!(player.recorded_judge_assist, expected, "{settings}");
+            let rates = player.judge_window_rates.unwrap();
+            assert_eq!(rates.keys, [100, 0, 0]);
+            assert_eq!(rates.scratch, rates.keys);
+        }
     }
 
     #[test]

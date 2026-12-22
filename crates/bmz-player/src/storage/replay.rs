@@ -14,7 +14,7 @@ use bmz_gameplay::rule::RuleMode;
 use serde::{Deserialize, Serialize};
 
 use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
-use crate::ln_policy::LnScorePolicy;
+use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
@@ -55,6 +55,8 @@ pub struct ReplayFile {
     /// scoring rule. Older and native recordings keep their rule selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recorded_beatoraja_rule: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recorded_judge_assist: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     pub chart_sha256: String,
@@ -218,6 +220,17 @@ impl ReplayFile {
         self.judge_revision < CONDITIONAL_OPENLR2_CLOCK_REVISION
     }
 
+    /// Old replay files without this field inherit the playback profile.
+    pub(crate) fn recorded_ln_setting(&self) -> Result<Option<LnPolicySetting>> {
+        if self.ln_policy.is_empty() {
+            return Ok(None);
+        }
+        let Some(policy) = LnScorePolicy::from_str_opt(&self.ln_policy) else {
+            bail!("unsupported replay long note policy");
+        };
+        Ok(Some(policy.as_setting()))
+    }
+
     pub fn player(&self) -> ReplayPlayer {
         ReplayPlayer {
             ready_holds: self.ready_holds.clone(),
@@ -239,6 +252,7 @@ impl ReplayFile {
             next_scoring_time: None,
             display_presses: None,
             recorded_beatoraja_rule: self.recorded_beatoraja_rule,
+            recorded_judge_assist: self.recorded_judge_assist,
             judge_window_rates: self.judge_window_rates,
         }
     }
@@ -301,6 +315,7 @@ impl ReplayFile {
             version: REPLAY_FILE_VERSION,
             judge_revision: REPLAY_JUDGE_REVISION,
             recorded_beatoraja_rule: false,
+            recorded_judge_assist: false,
             judge_window_rates: None,
             chart_sha256: hash_to_hex(&chart_sha256),
             ln_policy: ln_policy.as_str().to_string(),

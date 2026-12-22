@@ -1077,6 +1077,41 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
 }
 
 #[test]
+fn result_replay_uses_recorded_ln_policy_and_falls_back_for_legacy_files() {
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.options.chart,
+        "#TITLE Replay LN\n#BPM 120\n#WAV01 click.wav\n#00159:0101\n",
+    )
+    .unwrap();
+    fixture.save_replay();
+    fixture.options.replay_slot = None;
+    for (policy, expected, notes) in [
+        ("ForceCn", LnScorePolicy::ForceCn, 2),
+        ("AutoHcn", LnScorePolicy::ForceHcn, 2),
+        ("", LnScorePolicy::ForceLn, 1),
+    ] {
+        let mut snapshot = result_snapshot(&fixture);
+        let mut profile: ProfileConfig = toml::from_str(&snapshot.profile_toml).unwrap();
+        profile.play.ln_mode_policy = LnPolicySetting::AutoLn;
+        snapshot.profile_toml = toml::to_string(&profile).unwrap();
+        snapshot.result_replay.as_mut().unwrap().ln_policy = policy.into();
+        let inputs = prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(snapshot),
+        )
+        .unwrap();
+        let play = inputs.start().unwrap().play;
+        assert_eq!(play.score_key.ln_policy, expected);
+        assert_eq!(play.session.scored_total_notes, notes);
+    }
+}
+
+#[test]
 fn result_video_export_keeps_the_recorded_rule_for_ordinary_layouts() {
     use bmz_gameplay::rule::RuleMode;
 
@@ -1413,6 +1448,7 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Score);
     assert_eq!(session.judge.core.window_set.note.pgreat_us, 30_000);
     assert_eq!(session.judge.core.window_set.long_note_release_margin_us, 80_000);
+    assert_eq!(session.assist.level, bmz_gameplay::session::AssistLevel::Assist);
     assert_eq!((session.score.ex_score(), session.score.bp()), (4, 0));
 }
 
