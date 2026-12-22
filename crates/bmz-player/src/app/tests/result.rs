@@ -769,6 +769,17 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     app.refresh_visible_select_folder_summaries();
     app.select.replay_slot_cache.replace(None);
     *app.select.details.get_mut() = Default::default();
+    // Shadow only this connection's table to simulate a failed action read.
+    app.boot
+        .score_db
+        .conn()
+        .execute_batch("CREATE TEMP TABLE replay_slots (unavailable INTEGER)")
+        .unwrap();
+    assert_eq!(app.selected_chart_replay_slots(), [false; 4]);
+    assert!(app.select.replay_slot_cache.borrow().is_none());
+    app.boot.score_db.conn().execute_batch("DROP TABLE temp.replay_slots").unwrap();
+    let _ = app.select_battle_choices();
+    assert!(app.select.replay_slot_cache.borrow().is_none());
     let _ = app.select_snapshot();
     assert!(
         app.select.replay_slot_cache.borrow().is_none(),

@@ -86,7 +86,7 @@ impl WinitApp {
         let best_available = row.and_then(|row| row.best_score.as_ref()).is_some_and(|score| {
             !score.replay_path.is_empty() || self.selected_mybest_ghost().is_some()
         });
-        let slots = self.selected_chart_replay_slots();
+        let slots = self.display_replay_slots();
         let rival_name = self
             .boot
             .profile_config
@@ -435,11 +435,8 @@ impl WinitApp {
                     gauge_type_from_ir(&best.gauge_type),
                 );
             }
-            SelectBattleChoice::Replay { slot, available } => {
-                if !available {
-                    self.show_ir_battle_error(&format!("REPLAY {} is empty", slot + 1));
-                    return;
-                }
+            SelectBattleChoice::Replay { slot, .. } => {
+                // The displayed slots can still be loading. Check the chosen slot directly.
                 self.start_replay_slot_battle(chart_id, slot);
             }
             SelectBattleChoice::Rival { available, .. } => {
@@ -615,7 +612,7 @@ impl WinitApp {
         let record = match self.boot.score_db.replay_slot(key, slot) {
             Ok(Some(record)) => record,
             Ok(None) => {
-                self.show_ir_battle_error("replay slot is empty");
+                self.show_ir_battle_error(&format!("REPLAY {} is empty", slot + 1));
                 return;
             }
             Err(error) => {

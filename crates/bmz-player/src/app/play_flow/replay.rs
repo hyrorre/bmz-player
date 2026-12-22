@@ -159,15 +159,13 @@ impl WinitApp {
         {
             return slots;
         }
-        let slots = self
-            .boot
-            .score_db
-            .replay_slots_for_chart(key)
-            .map(|slots| slots.map(|slot| slot.is_some()))
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "failed to load replay slots for selected score bucket");
-                [false; 4]
-            });
+        let slots = match self.boot.score_db.replay_slots_for_chart(key) {
+            Ok(slots) => slots.map(|slot| slot.is_some()),
+            Err(error) => {
+                tracing::warn!(%error,"failed to load replay slots for selected score bucket");
+                return [false; 4];
+            }
+        };
         self.select.replay_slot_cache.replace(Some((key, slots)));
         slots
     }

@@ -100,7 +100,7 @@ struct Request {
 struct Loaded {
     selection: Selection,
     lr2: Lr2SelectCache,
-    slots: Option<(ScoreKey, [bool; 4])>,
+    slots: Option<(ScoreKey, Option<[bool; 4]>)>,
     tables: Option<SelectedChartDifficultyTables>,
 }
 
@@ -123,12 +123,13 @@ impl Request {
             lr2.option_history
                 .insert(chart.chart_id, CachedQuery { value, queried_at: Instant::now() });
         }
-        let slots = self.replay.and_then(|key| {
-            scores
+        let slots = self.replay.map(|key| {
+            let slots = scores
                 .replay_slots_for_chart(key)
                 .inspect_err(|error| tracing::warn!(%error, "failed to load replay slots"))
                 .ok()
-                .map(|slots| (key, slots.map(|s| s.is_some())))
+                .map(|slots| slots.map(|s| s.is_some()));
+            (key, slots)
         });
         let tables = self
             .sources
@@ -143,19 +144,25 @@ pub(super) struct DetailLoader {
     worker: Option<(mpsc::Sender<Request>, mpsc::Receiver<Loaded>)>,
     busy: bool,
     obsolete: bool,
-    retry: Option<Instant>,
+    worker_retry: Option<Instant>,
+    replay_retry: Option<(ScoreKey, Instant)>,
 }
 
 impl DetailLoader {
     pub(super) fn invalidate(&mut self) {
         self.obsolete = self.busy;
-        self.retry = None;
+        self.worker_retry = None;
+        self.replay_retry = None;
+    }
+
+    fn replay_ready(&self, key: ScoreKey, now: Instant) -> bool {
+        self.replay_retry.is_none_or(|(failed, at)| failed != key || now >= at)
     }
 
     fn failed(&mut self) {
         self.worker = None;
         self.busy = false;
-        self.retry = Some(Instant::now() + Duration::from_secs(1));
+        self.worker_retry = Some(Instant::now() + Duration::from_secs(1));
     }
 
     fn request(&mut self, boot: &BootstrappedApp, request: Request) {
@@ -166,8 +173,9 @@ impl DetailLoader {
             let (results, rx) = mpsc::channel();
             let spawn =
                 std::thread::Builder::new().name("select-details".into()).spawn(move || {
-                    let dbs = LibraryDatabase::open_read_only(&library)
-                        .and_then(|db| Ok((db, ScoreDatabase::open_read_only(&scores)?)));
+                    let dbs = LibraryDatabase::open_read_only(&library).and_then(|db| {
+                        Ok((db, ScoreDatabase::open_interactive_read_only(&scores)?))
+                    });
                     let (library, scores) = match dbs {
                         Ok(dbs) => dbs,
                         Err(error) => {
@@ -192,6 +200,7 @@ impl DetailLoader {
             self.failed();
             return;
         }
+        self.worker_retry = None;
         self.busy = true;
         self.obsolete = false;
     }
@@ -201,7 +210,14 @@ impl DetailLoader {
         match rx.try_recv() {
             Ok(result) => {
                 self.busy = false;
-                (!self.obsolete && result.selection == selection).then_some(result)
+                if self.obsolete || result.selection != selection {
+                    return None;
+                }
+                if let Some((key, slots)) = result.slots {
+                    self.replay_retry =
+                        slots.is_none().then(|| (key, Instant::now() + Duration::from_secs(1)));
+                }
+                Some(result)
             }
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -233,12 +249,8 @@ impl WinitApp {
         if let Some(result) = loader.poll(selection) {
             lr2.same_folder.extend(result.lr2.same_folder);
             lr2.option_history.extend(result.lr2.option_history);
-            if let Some(slots) = result.slots {
-                self.select.replay_slot_cache.replace(Some(slots));
-            } else if selection.key.is_some()
-                && self.select.replay_slot_cache.borrow().as_ref().map(|c| c.0) != selection.key
-            {
-                loader.retry = Some(Instant::now() + Duration::from_secs(1));
+            if let Some((key, Some(slots))) = result.slots {
+                self.select.replay_slot_cache.replace(Some((key, slots)));
             }
             if result.tables.is_some() {
                 *tables = result.tables;
@@ -249,11 +261,12 @@ impl WinitApp {
         let history = chart.and_then(|c| lr2.option_history.get(&c.chart_id)?.cached(now));
         let memberships = tables.as_ref().and_then(|c| c.cached(&self.boot, hashes, revision));
         let replay = selection.key.filter(|key| {
-            self.select.replay_slot_cache.borrow().as_ref().is_none_or(|c| c.0 != *key)
+            loader.replay_ready(*key, now)
+                && self.select.replay_slot_cache.borrow().as_ref().is_none_or(|c| c.0 != *key)
         });
         let need_tables = memberships.is_none() && hashes != ChartTableHashes::default();
         if !loader.busy
-            && loader.retry.is_none_or(|at| now >= at)
+            && loader.worker_retry.is_none_or(|at| now >= at)
             && (need_tables
                 || replay.is_some()
                 || (chart.is_some() && (difficulties.is_none() || history.is_none())))
@@ -331,11 +344,57 @@ mod tests {
                 continue;
             }
             let result = result.unwrap();
-            assert_eq!(result.slots.unwrap().1, [false; 4]);
+            assert_eq!(result.slots.unwrap().1, Some([false; 4]));
             assert!(result.tables.unwrap().cached(&boot, selection.hashes, 0).is_some());
             assert!(result.lr2.same_folder.contains_key(&chart.folder_path));
             assert_eq!(result.lr2.option_history[&chart.chart_id].value, Some(0));
         }
+    }
+
+    #[test]
+    fn failed_replay_read_only_delays_the_failed_score_key() {
+        let key = ScoreKey::new(
+            [1; 32],
+            crate::ln_policy::score_ln_policy(
+                LnPolicySetting::AutoLn,
+                select_chart_row(1).chart.unwrap().ln_profile,
+            ),
+        );
+        let other = ScoreKey { chart_sha256: [2; 32], ..key };
+        let selection = Selection {
+            key: Some(key),
+            generation: 1,
+            hashes: Default::default(),
+            chart_id: Some(1),
+            ln: LnPolicySetting::AutoLn,
+            rule: RuleMode::Beatoraja,
+        };
+        let (results, rx) = mpsc::channel();
+        let mut loader = DetailLoader {
+            worker: Some((mpsc::channel().0, rx)),
+            busy: true,
+            ..Default::default()
+        };
+        let failed = || Loaded {
+            selection,
+            lr2: Default::default(),
+            slots: Some((key, None)),
+            tables: None,
+        };
+        results.send(failed()).unwrap();
+        assert!(loader.poll(Selection { generation: 2, ..selection }).is_none());
+        assert!(loader.replay_retry.is_none());
+        results.send(failed()).unwrap();
+        let now = Instant::now();
+        assert!(loader.poll(selection).is_some());
+        assert!(loader.worker_retry.is_none());
+        let (_, retry) = loader.replay_retry.unwrap();
+        assert!(retry >= now + Duration::from_secs(1));
+        assert!(!loader.replay_ready(key, now));
+        assert!(loader.replay_ready(other, now));
+        assert!(loader.replay_ready(key, retry));
+        loader.invalidate();
+        assert!(loader.replay_ready(key, now));
     }
 
     #[test]
