@@ -7,6 +7,31 @@ use super::*;
 mod songlist_diagnostics;
 
 #[test]
+fn custom_numbers_normalize_ranges_and_are_independent_of_display_values() {
+    let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+        "number":[
+            {"name":"alpha","category":"graph","min":10,"max":-4,"def":21},
+            {"name":"fixed","min":-7,"max":-7},
+            {"name":"wide","min":i32::MIN,"max":i32::MAX,"def":-2},
+            {"name":"zero"}
+        ],
+        "value":[{"id":"alpha","ref":42}]
+    }))
+    .unwrap();
+    let alpha = &doc.number[0];
+    assert_eq!((alpha.min, alpha.max, alpha.def), (-4, 10, 10));
+    assert_eq!(alpha.category, "graph");
+    assert_eq!(doc.number[1].def, -7);
+    assert_eq!(doc.number[2].def, -2);
+    assert_eq!(doc.number[3].def, 0);
+    let saved = [("alpha".into(), i32::MIN), ("wide".into(), i32::MAX)].into();
+    assert_eq!(alpha.value(&saved), -4);
+    assert_eq!(doc.number[2].value(&saved), i32::MAX);
+    assert_eq!(doc.value[0].ref_id, 42);
+    assert!(serde_json::from_str::<SkinDocument>(r#"{"number":[{"min":1}]}"#).is_err());
+}
+
+#[test]
 fn property_defaults_use_names_and_fall_back_to_the_first_item() {
     let value = serde_json::json!({"property": [
         {"def": "2", "item": [{"name":"other","op":2},{"name":"2","op":932}]},

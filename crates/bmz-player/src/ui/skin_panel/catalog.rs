@@ -313,9 +313,10 @@ fn save_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, path: &str) {
     let options = skin_slot_options_mut(skin, slot).clone();
     let files = skin_slot_files_mut(skin, slot).clone();
     let offsets = skin_slot_offsets_mut(skin, slot).clone();
+    let numeric = skin.numeric(slot).clone();
     skin.history.insert(
         skin_slot_history_key(slot, path),
-        SkinHistoryEntryConfig { options, files, offsets },
+        SkinHistoryEntryConfig { options, files, offsets, numeric },
     );
 }
 
@@ -361,6 +362,7 @@ fn restore_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, app_paths: &
     *skin_slot_options_mut(skin, slot) = entry.options;
     *skin_slot_files_mut(skin, slot) = entry.files;
     *skin_slot_offsets_mut(skin, slot) = entry.offsets;
+    skin.set_numeric(slot, entry.numeric);
 }
 use super::*;
 
@@ -368,6 +370,44 @@ use super::*;
 mod tests {
     use super::*;
     use crate::config::profile_config::SkinAccessGrant;
+
+    #[test]
+    fn skin_numeric_settings_round_trip_per_slot_and_per_skin_without_changing_legacy_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = app_paths(&temp);
+        let mut skin: SkinConfig = toml::from_str("play7 = 'data:skins/a.luaskin'").unwrap();
+        assert!(skin.numeric(SkinSlot::Play7).is_default());
+        assert!(!toml::to_string(&skin).unwrap().contains("numeric"));
+        let first = SkinNumericConfig {
+            number: BTreeMap::from([("判定ラインの高さ".to_string(), 17)]),
+            notes_offset_center: NotesOffsetCenter::Bottom,
+        };
+        let second = SkinNumericConfig {
+            number: BTreeMap::from([("判定ラインの高さ".to_string(), -1)]),
+            notes_offset_center: NotesOffsetCenter::Top,
+        };
+        skin.set_numeric(SkinSlot::Play7, first.clone());
+        skin.set_numeric(SkinSlot::Battle7, second.clone());
+        let before = skin.clone();
+        assert!(switch_skin_slot(&mut skin, SkinSlot::Play7, &paths, "data:skins/b.json".into()));
+        assert!(skin.numeric(SkinSlot::Play7).is_default());
+        assert_eq!(skin.numeric(SkinSlot::Battle7), &second);
+        skin.set_numeric(SkinSlot::Play7, second.clone());
+        let serialized = toml::to_string(&skin).unwrap();
+        assert!(serialized.contains("[numeric.play7.number]"));
+        let mut restored: SkinConfig = toml::from_str(&serialized).unwrap();
+        assert_eq!(restored.numeric(SkinSlot::Play7), &second);
+        assert!(switch_skin_slot(&mut restored, SkinSlot::Play7, &paths, before.play7.clone()));
+        assert_eq!(restored.numeric(SkinSlot::Play7), &first);
+        assert_eq!(restored.numeric(SkinSlot::Battle7), &second);
+        assert!(!skin_reload_request_from_diff(&before, &restored).any());
+        restored.set_numeric(SkinSlot::Play7, SkinNumericConfig::default());
+        let request = skin_reload_request_from_diff(&before, &restored);
+        assert!(request.play7 && !request.offsets && !request.select);
+        let invalid: SkinConfig =
+            toml::from_str("[numeric.play7]\nnotes_offset_center = 9").unwrap();
+        assert_eq!(invalid.numeric(SkinSlot::Play7).notes_offset_center, NotesOffsetCenter::Skin);
+    }
 
     #[test]
     fn switching_after_rebase_does_not_overwrite_an_existing_destination_history() {
@@ -446,6 +486,7 @@ notes = "new.png"
                     options: BTreeMap::from([("Layout".into(), "Saved".into())]),
                     files: BTreeMap::from([("Notes".into(), "saved.png".into())]),
                     offsets: vec![SkinOffsetConfig { id: 30, x: 12, ..Default::default() }],
+                    ..Default::default()
                 };
                 let mut skin = SkinConfig {
                     play7: old.into(),
@@ -587,6 +628,7 @@ notes = "new.png"
             options: BTreeMap::from([("Layout".into(), "External".into())]),
             files: BTreeMap::from([("Notes".into(), "external.png".into())]),
             offsets: vec![SkinOffsetConfig { id: 30, x: 12, ..Default::default() }],
+            ..Default::default()
         };
         let mut skin = SkinConfig {
             external_access: BTreeMap::from([(

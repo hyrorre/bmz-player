@@ -3,6 +3,14 @@
 /// - property: ComboBox で選択肢を選び `options` へ書き込む。
 /// - filepath: `path` グロブにマッチするファイルを ComboBox で選び `files` へ書き込む。
 /// - offset: 宣言された要素ごとに x/y/w/h/r/a を編集し `offsets` (名前単位) へ反映。
+/// - number: 表示用の value や同名の property から独立した整数値。
+pub(super) struct SkinEditorValues<'a> {
+    pub(super) options: &'a mut BTreeMap<String, String>,
+    pub(super) files: &'a mut BTreeMap<String, String>,
+    pub(super) offsets: &'a mut Vec<SkinOffsetConfig>,
+    pub(super) numeric: &'a mut SkinNumericConfig,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(in crate::ui) struct SceneSkinEdit {
     pub(in crate::ui) changed: bool,
@@ -29,18 +37,33 @@ fn combo_width_for_labels<'a>(ui: &egui::Ui, labels: impl IntoIterator<Item = &'
         .max(spacing.combo_width)
 }
 
-pub(in crate::ui) fn build_scene_skin_defs(
+pub(super) const NOTE_CENTERS: [NotesOffsetCenter; 4] = [
+    NotesOffsetCenter::Skin,
+    NotesOffsetCenter::Bottom,
+    NotesOffsetCenter::Center,
+    NotesOffsetCenter::Top,
+];
+
+pub(super) fn notes_offset_center_label(center: NotesOffsetCenter, text: Localizer) -> String {
+    match center {
+        NotesOffsetCenter::Skin => tr!(text, "skin-notes-anchor-default"),
+        NotesOffsetCenter::Bottom => tr!(text, "skin-notes-anchor-bottom"),
+        NotesOffsetCenter::Center => tr!(text, "skin-notes-anchor-middle"),
+        NotesOffsetCenter::Top => tr!(text, "skin-notes-anchor-top"),
+    }
+}
+
+pub(super) fn build_scene_skin_defs(
     ui: &mut egui::Ui,
     slot: SkinSlot,
     defs: &SceneSkinDefs,
     skin_path: &str,
     access: SkinUiAccess<'_>,
     path_cache: &mut SkinUiPathCache,
-    options: &mut BTreeMap<String, String>,
-    files: &mut BTreeMap<String, String>,
-    offsets: &mut Vec<SkinOffsetConfig>,
+    values: SkinEditorValues<'_>,
     text: Localizer,
 ) -> SceneSkinEdit {
+    let SkinEditorValues { options, files, offsets, numeric } = values;
     let mut changed = false;
     let mut offsets_changed = false;
     let editor = SkinEditorState::load(ui.ctx());
@@ -64,7 +87,15 @@ pub(in crate::ui) fn build_scene_skin_defs(
         let property_matches = |prop: &SkinPropertyDef| {
             editor.matches(&prop.name) || editor.matches(defs.property_label(&prop.name, locale))
         };
-        let any_match = defs.property.iter().any(property_matches)
+        let number_matches = |number: &SkinNumberDef| {
+            editor.matches(&number.name) || editor.matches(&number.category)
+        };
+        let center_label = tr!(text, "skin-notes-offset-center");
+        let show_center = slot.has_notes_offset_center(defs)
+            && (editor.matches(&center_label) || editor.matches("Notes Offset Center"));
+        let any_match = show_center
+            || defs.number.iter().any(number_matches)
+            || defs.property.iter().any(property_matches)
             || defs.filepath.iter().any(|file| editor.matches(&file.name))
             || defs
                 .offset
@@ -241,10 +272,60 @@ pub(in crate::ui) fn build_scene_skin_defs(
                 }
             });
         }
+        if !defs.number.is_empty() {
+            ui.add_space(8.0);
+            ui.strong(tr!(text, "skin-section-numbers"));
+            ui.separator();
+            let row_height = ui.text_style_height(&egui::TextStyle::Body)
+                + ui.spacing().item_spacing.y
+                + ui.spacing().interact_size.y;
+            for (index, number) in defs.number.iter().enumerate() {
+                if !number_matches(number) {
+                    continue;
+                }
+                show_culled_skin_row(ui, ("number", index, &number.name), row_height, |ui| {
+                    ui.add(egui::Label::new(&number.name).truncate()).on_hover_text(&number.name);
+                    let mut value = number.value(&numeric.number);
+                    ui.horizontal(|ui| {
+                        let range = number.min..=number.max;
+                        if ui
+                            .add_enabled(
+                                number.min != number.max,
+                                egui::DragValue::new(&mut value).range(range).speed(1.0),
+                            )
+                            .changed()
+                        {
+                            numeric.number.insert(number.name.clone(), value);
+                            changed = true;
+                        }
+                        ui.weak(format!("{} … {}", number.min, number.max));
+                    });
+                });
+            }
+        }
         if !defs.offset.is_empty() {
             ui.add_space(8.0);
             ui.strong(tr!(text, "skin-section-offsets"));
             ui.separator();
+            if show_center {
+                ui.label(center_label);
+                let mut center = numeric.notes_offset_center;
+                egui::ComboBox::from_id_salt("notes_offset_center")
+                    .selected_text(notes_offset_center_label(center, text))
+                    .show_ui(ui, |ui| {
+                        for value in NOTE_CENTERS {
+                            ui.selectable_value(
+                                &mut center,
+                                value,
+                                notes_offset_center_label(value, text),
+                            );
+                        }
+                    });
+                if center != numeric.notes_offset_center {
+                    numeric.notes_offset_center = center;
+                    changed = true;
+                }
+            }
             let row_height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.spacing().item_spacing.y
                 + ui.spacing().interact_size.y;
@@ -305,6 +386,7 @@ pub(in crate::ui) fn build_scene_skin_defs(
                 options,
                 files,
                 offsets,
+                numeric,
             );
             offsets_changed |= *offsets != previous_offsets;
         }
@@ -431,7 +513,14 @@ pub(in crate::ui) fn reset_scene_skin_to_defaults(
     offsets: &mut Vec<SkinOffsetConfig>,
 ) -> bool {
     let path_context = skin_root.map(SkinUiPathContext::legacy);
-    reset_scene_skin_to_defaults_with_context(defs, path_context.as_ref(), options, files, offsets)
+    reset_scene_skin_to_defaults_with_context(
+        defs,
+        path_context.as_ref(),
+        options,
+        files,
+        offsets,
+        &mut SkinNumericConfig::default(),
+    )
 }
 
 pub(in crate::ui) fn reset_scene_skin_to_defaults_with_context(
@@ -440,6 +529,7 @@ pub(in crate::ui) fn reset_scene_skin_to_defaults_with_context(
     options: &mut BTreeMap<String, String>,
     files: &mut BTreeMap<String, String>,
     offsets: &mut Vec<SkinOffsetConfig>,
+    numeric: &mut SkinNumericConfig,
 ) -> bool {
     if defs.is_empty() {
         return false;
@@ -447,6 +537,7 @@ pub(in crate::ui) fn reset_scene_skin_to_defaults_with_context(
     let previous_options = options.clone();
     let previous_files = files.clone();
     let previous_offsets = offsets.clone();
+    let numeric_changed = !std::mem::take(numeric).is_default();
     options.clear();
     files.clear();
     let scene_offset_names: std::collections::HashSet<&str> =
@@ -458,7 +549,10 @@ pub(in crate::ui) fn reset_scene_skin_to_defaults_with_context(
         None => !scene_offset_ids.contains(&offset.id),
     });
     let _ = fill_missing_skin_defaults_with_context(defs, path_context, options, files);
-    *options != previous_options || *files != previous_files || *offsets != previous_offsets
+    numeric_changed
+        || *options != previous_options
+        || *files != previous_files
+        || *offsets != previous_offsets
 }
 
 #[cfg(test)]

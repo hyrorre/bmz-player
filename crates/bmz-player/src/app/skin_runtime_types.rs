@@ -145,10 +145,14 @@ pub(super) fn qwilight_native_offsets_equal(
         })
 }
 
-pub(super) fn apply_skin_offsets_to_lua_runtime_state(
+pub(super) fn apply_skin_settings_to_lua_runtime_state(
     runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
     offsets: &[SkinOffsetConfig],
+    numeric: &bmz_skin::SkinNumericConfig,
 ) {
+    runtime_state.skin_numeric.clone_from(numeric);
+    runtime_state.offset_values.clear();
+    runtime_state.offset_id_values.clear();
     for offset in offsets {
         let value = bmz_skin::LuaSkinOffsetValue {
             x: offset.x,
@@ -165,11 +169,12 @@ pub(super) fn apply_skin_offsets_to_lua_runtime_state(
     }
 }
 
-pub(super) fn lua_runtime_state_with_skin_offsets(
+pub(super) fn lua_runtime_state_with_skin_settings(
     mut runtime_state: bmz_skin::LuaLoadRuntimeState,
     offsets: &[SkinOffsetConfig],
+    numeric: &bmz_skin::SkinNumericConfig,
 ) -> bmz_skin::LuaLoadRuntimeState {
-    apply_skin_offsets_to_lua_runtime_state(&mut runtime_state, offsets);
+    apply_skin_settings_to_lua_runtime_state(&mut runtime_state, offsets, numeric);
     runtime_state
 }
 

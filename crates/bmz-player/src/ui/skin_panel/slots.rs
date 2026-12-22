@@ -8,28 +8,11 @@ pub(in crate::ui) struct SkinPanelActions {
     pub(in crate::ui) reload: SkinReloadRequest,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::ui) enum SkinSlot {
-    Select,
-    Decide,
-    Play4,
-    Play5,
-    Play6,
-    Play7,
-    Play8,
-    Play9,
-    Play10,
-    Play14,
-    Play24,
-    Play48,
-    Battle5,
-    Battle7,
-    Battle24,
-    Result,
-    CourseResult,
-}
-
 impl SkinSlot {
+    pub(super) fn has_notes_offset_center(self, defs: &SceneSkinDefs) -> bool {
+        self.is_play() && defs.offset.iter().any(|offset| offset.id == 30)
+    }
+
     /// locale を切り替えても egui の永続 widget ID が変わらないよう、
     /// i18n 前に ID へ使われていた日本語ラベルを固定 salt として維持する。
     pub(in crate::ui) const fn path_combo_id(self) -> &'static str {
@@ -136,6 +119,11 @@ pub(in crate::ui) fn skin_reload_request_from_diff(
     after: &SkinConfig,
 ) -> SkinReloadRequest {
     let mut request = SkinReloadRequest::default();
+    for &slot in before.numeric.keys().chain(after.numeric.keys()) {
+        if before.numeric(slot) != after.numeric(slot) {
+            request_skin_reload(&mut request, slot, false);
+        }
+    }
     let select_offsets_changed = before.select_offsets != after.select_offsets;
     let decide_offsets_changed = before.decide_offsets != after.decide_offsets;
     let play4_offsets_changed = before.play4_offsets != after.play4_offsets;

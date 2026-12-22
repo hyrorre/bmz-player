@@ -413,6 +413,97 @@ fn lua_skin_config_get_path_applies_directory_selection_to_child_wildcard() {
 }
 
 #[test]
+fn modern_chic_090_custom_numbers_control_sp_and_dp_judge_lines_when_available() {
+    use bmz_skin_document::{DestinationListEntry, SkinDstEntry};
+
+    // Opt in only for the official 0.9.0 distribution. Older installs lack the number list.
+    let Some(root) = std::env::var_os("BMZ_MODERN_CHIC_090_DIR") else {
+        return;
+    };
+    let name = "判定ラインの高さ（0以下はデフォルト値12になります）";
+    for (keys, sides) in [(5, 1), (7, 1), (10, 2), (14, 2)] {
+        let path = Path::new(&root).join(format!("play{keys}_hw.luaskin"));
+        let header = load_lua_skin_header_value(&path).unwrap();
+        let defs: SkinDocument = serde_path_to_error::deserialize(header.value).unwrap();
+        assert_eq!(defs.number.len(), 8);
+        let judge = defs.number.iter().find(|def| def.name == name).unwrap();
+        assert_eq!((judge.min, judge.max, judge.def), (0, 24, 12));
+        for (saved, height) in [(None, 12), (Some(17), 17), (Some(99), 24)] {
+            let mut state = LuaLoadRuntimeState::default();
+            if let Some(saved) = saved {
+                state.skin_numeric.number.insert(name.into(), saved);
+            }
+            let loaded =
+                load_lua_skin_with_runtime_state(&path, &BTreeMap::new(), &BTreeMap::new(), &state)
+                    .unwrap_or_else(|err| panic!("{}: {err:#}", path.display()));
+            let mut lines = 0;
+            for entry in &loaded.document.destination {
+                if let DestinationListEntry::Single(dst) = entry
+                    && dst.id == "judge_line"
+                {
+                    let SkinDstEntry::Frame(frame) = &dst.dst[0] else { panic!() };
+                    assert_eq!(frame.h, Some(height), "{keys}K {saved:?}");
+                    lines += 1;
+                }
+            }
+            assert_eq!(lines, sides, "{keys}K {saved:?}");
+        }
+    }
+}
+
+#[test]
+fn skin_config_numbers_reach_load_and_runtime_without_exposing_undeclared_values() {
+    let root = unique_test_dir("bmz-skin-numbers");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play7.luaskin");
+    fs::write(
+        &path,
+        r#"
+        if not skin_config then
+            return {type=0, property={{name="size",item={{name="shown",op=901}}}},
+                number={
+                    {name="size",category=7,min=10,max=-5,def=15},
+                    {name="size two",min=-10,max=0,def=-7/2},
+                    {name="same",min=0,max=2,def=1},
+                    {name="same",min=8,max=11,def=9}
+                }}
+        end
+        local cfg = skin_config.number
+        assert(skin_config.option.size == 901 and cfg.unknown == nil)
+        assert(cfg.same == 9 and rawget(cfg, "size two") == -3)
+        local calls = 0
+        return {type=0, input=cfg.size, value={{id="size",value=function()
+            calls = calls + 1
+            return skin_config.number.size + calls
+        end}}}
+        "#,
+    )
+    .unwrap();
+    for (saved, effective) in [(None, 10), (Some(-11), -5), (Some(4), 4)] {
+        let mut state =
+            LuaLoadRuntimeState { runtime_mode: LuaSkinRuntimeMode::Compat, ..Default::default() };
+        state.skin_numeric.number.insert("unknown".into(), 123);
+        if let Some(saved) = saved {
+            state.skin_numeric.number.insert("size".into(), saved);
+        }
+        let mut loaded =
+            load_lua_skin_with_runtime_state(&path, &BTreeMap::new(), &BTreeMap::new(), &state)
+                .unwrap();
+        assert_eq!(loaded.document.input, effective);
+        assert_eq!(loaded.document.number[0].category, "7");
+        assert_eq!(loaded.document.number[1].def, -3);
+        let slot = loaded.document.value[0].value_expr.rsplit(':').next().unwrap().parse().unwrap();
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        for n in 1..=2 {
+            assert_eq!(
+                runtime.evaluate_number(slot, &TestLuaMainState::default()),
+                Some(f64::from(effective + n))
+            );
+        }
+    }
+}
+
+#[test]
 fn lua_skin_config_offset_exposes_zero_defaults_by_name() {
     let root = unique_test_dir("bmz-skin-lua");
     fs::create_dir_all(&root).unwrap();

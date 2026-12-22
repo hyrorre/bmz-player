@@ -32,7 +32,11 @@ fn coincident_hidden_note_and_mine() -> RenderSnapshot {
 }
 
 fn document_skin() -> SkinContext {
-    let doc = serde_json::from_str(
+    document_skin_with_center(crate::skin::NotesOffsetCenter::Skin)
+}
+
+fn document_skin_with_center(center: crate::skin::NotesOffsetCenter) -> SkinContext {
+    let mut doc: crate::skin::SkinDocument = serde_json::from_str(
         r#"{
         "type": 0, "w": 100, "h": 100,
         "note": {"id":"notes","dst":[{"x":10,"y":20,"w":5,"h":60}]},
@@ -40,6 +44,7 @@ fn document_skin() -> SkinContext {
     }"#,
     )
     .unwrap();
+    doc.notes_offset_center = center;
     SkinContext::from_manifest_and_document(SkinManifest::default(), doc, [])
 }
 
@@ -151,6 +156,41 @@ fn hidden_note_draws_over_coincident_mine_in_both_playfields() {
 }
 
 #[test]
+fn notes_offset_center_applies_to_both_outlines_and_mines_in_the_draw_plan() {
+    use crate::skin::NotesOffsetCenter;
+
+    let mut snapshot = coincident_hidden_note_and_mine();
+    let notes = &mut snapshot.visible_notes[Lane::Key1.index()];
+    notes.push(VisibleNote { kind: NoteVisualKind::ReplayInput(None), ..notes[0].clone() });
+    snapshot.skin_offsets.set(30, SkinOffsetValue { x: 3, y: 7, w: 6, h: 8, ..Default::default() });
+    let scene = AppSceneSnapshot::Play(snapshot);
+    let mut bottom = None;
+    for (center, delta) in [
+        (NotesOffsetCenter::Bottom, 0.0),
+        (NotesOffsetCenter::Center, 0.04),
+        (NotesOffsetCenter::Top, 0.08),
+    ] {
+        let plan = DrawPlan::from_scene_with_skin(
+            &scene,
+            &document_skin_with_center(center),
+            &mut crate::skin::DynamicTimerRuntime::default(),
+        );
+        let (_, mine) = mines(&plan).next().unwrap();
+        assert!(approx_eq(mine.y, *bottom.get_or_insert(mine.y) + delta));
+        let hidden = borders(&plan).into_iter().map(|(_, rect)| rect);
+        let replay = plan.commands.iter().filter_map(|command| match command {
+            DrawCommand::Rect { color, rect } if *color == Color::rgba(1.0, 1.0, 1.0, 0.5) => {
+                Some(*rect)
+            }
+            _ => None,
+        });
+        let expected = note_outline_borders(mine);
+        assert!(hidden.eq(expected.iter().copied()));
+        assert!(replay.eq(expected.iter().copied()));
+    }
+}
+
+#[test]
 fn replay_input_outlines_match_note_geometry_and_keep_their_judgement_colors() {
     let cases = [
         (Some((Judge::PGreat, TimingSide::Fast)), Color::rgba(0.0, 1.0, 0.0, 0.5)),
@@ -221,6 +261,42 @@ fn hidden_note_fade_covers_each_border_pixel_once() {
                 .count();
             let on_border = !(2..30).contains(&column) || !(2..6).contains(&row);
             assert_eq!(layers, usize::from(on_border), "pixel ({column}, {row})");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn notes_offset_center_gpu_keeps_both_outlines_on_the_expanded_left_edge() {
+    use crate::renderer::{InternalResolutionMode, Renderer, SurfaceSize};
+    use crate::skin::NotesOffsetCenter;
+
+    let mut renderer = Renderer::default();
+    renderer.set_internal_resolution_mode(InternalResolutionMode::Native);
+    renderer.attach_offscreen(SurfaceSize { width: 1000, height: 1000 }).unwrap();
+    for (center, dy) in [
+        (NotesOffsetCenter::Bottom, 0),
+        (NotesOffsetCenter::Center, 30),
+        (NotesOffsetCenter::Top, 60),
+    ] {
+        renderer.set_skin_context(document_skin_with_center(center));
+        let mut snapshot = coincident_hidden_note_and_mine();
+        snapshot.visible_mines[Lane::Key1.index()].clear();
+        let notes = &mut snapshot.visible_notes[Lane::Key1.index()];
+        notes[0].alpha = 1.0;
+        notes.push(VisibleNote {
+            y: 0.25,
+            kind: NoteVisualKind::ReplayInput(None),
+            ..notes[0].clone()
+        });
+        snapshot.skin_offsets.set(30, SkinOffsetValue { w: 4, h: 6, ..Default::default() });
+        renderer.render_scene(AppSceneSnapshot::Play(snapshot)).unwrap();
+        let pixels = renderer.read_offscreen_rgba().unwrap();
+        let pixel = |x: usize, y: usize| &pixels[(1000 * y + x) * 4..(1000 * y + x + 1) * 4];
+        for (y, color) in [(430 + dy, [255, 165, 0, 255]), (580 + dy, [255, 255, 255, 255])] {
+            assert_eq!(pixel(81, y), &color, "{center:?} at {y}");
+            assert_eq!(pixel(79, y), &[0, 0, 0, 255]);
+            assert_eq!(pixel(81, y - 30), &[0, 0, 0, 255]);
         }
     }
 }

@@ -14,7 +14,8 @@ use bmz_core::input::InputDeviceKind;
 use bmz_core::lane::KeyMode;
 use bmz_gameplay::rule::RuleMode;
 use bmz_render::skin::{
-    SkinDocument, SkinFilepathDef, SkinOffsetDef, SkinPropertyDef, SkinPropertyLabels,
+    NotesOffsetCenter, SkinDocument, SkinFilepathDef, SkinNumberDef, SkinNumericConfig,
+    SkinOffsetDef, SkinPropertyDef, SkinPropertyLabels,
 };
 use bmz_render::skin_offset::SKIN_OFFSET_BAR_LINE;
 use bmz_render::ui::EguiFrame;
@@ -39,7 +40,8 @@ use crate::config::profile_config::{
     HispeedConfigPreset, HsFixConfig, IrConfig, IrCredentialStoreConfig, IrProviderConfig,
     IrProviderRoleConfig, IrSendPolicyConfig, JudgeAlgorithmConfig, ProfileConfig,
     RELEASE_BOUNCE_MS_MAX, RandomOptionConfig, ReplaySlotRule, SkinConfig, SkinHistoryEntryConfig,
-    SkinOffsetConfig, TargetOptionConfig, normalize_classic_hispeed_step, normalized_ir_base_url,
+    SkinOffsetConfig, SkinSlot, TargetOptionConfig, normalize_classic_hispeed_step,
+    normalized_ir_base_url,
 };
 use crate::config::settings_registry::SettingsEntryId;
 use crate::distribution::{Distribution, DistributionKind, PackageDataLocation, UpdateMethod};

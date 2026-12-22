@@ -109,10 +109,11 @@ fn queue_profile_select_skin(
             crate::app::skin_loading::select_skin_options(options, experimental_detail_options),
             if trimmed.is_empty() { BTreeMap::new() } else { skin.select_files.clone() },
             lua_runtime_state_with_mode(
-                lua_runtime_state_with_skin_offsets(
+                lua_runtime_state_with_skin_settings(
                     FrontendLuaLoadInputs::from_profile(profile, player_stats)
                         .select_lua_runtime_state(None),
                     &skin.select_offsets,
+                    skin.numeric(SkinSlot::Select),
                 ),
                 runtime_mode,
             ),

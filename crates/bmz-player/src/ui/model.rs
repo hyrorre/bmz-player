@@ -67,6 +67,7 @@ pub struct SceneSkinDefs {
     /// Localized display text keyed by property name. Saved values keep the names.
     pub property_labels: HashMap<String, SkinPropertyLabels>,
     pub filepath: Vec<SkinFilepathDef>,
+    pub number: Vec<SkinNumberDef>,
     pub offset: Vec<SkinOffsetDef>,
     /// Skin header name / author (LR2 text 50 / 51 in the embedded skin settings).
     pub name: String,
@@ -83,6 +84,19 @@ impl SceneSkinDefs {
                 property: doc.property.clone(),
                 property_labels: doc.property_labels.clone(),
                 filepath: doc.filepath.clone(),
+                number: {
+                    // skin_config.number is keyed by name. The last declaration wins.
+                    let mut seen = std::collections::HashSet::new();
+                    let mut numbers: Vec<_> = doc
+                        .number
+                        .iter()
+                        .rev()
+                        .filter(|def| seen.insert(&def.name))
+                        .cloned()
+                        .collect();
+                    numbers.reverse();
+                    numbers
+                },
                 offset: doc.offset.clone(),
                 name: doc.name.clone(),
                 author: doc.author.clone(),
@@ -131,7 +145,10 @@ impl SceneSkinDefs {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.property.is_empty() && self.filepath.is_empty() && self.offset.is_empty()
+        self.property.is_empty()
+            && self.filepath.is_empty()
+            && self.number.is_empty()
+            && self.offset.is_empty()
     }
 
     pub(super) fn append_play_common_offsets(&mut self, lr2: bool) {

@@ -87,7 +87,7 @@ pub(super) fn execute_lua_skin(
         .map_err(|_| anyhow!("lua header dependency tracker lock poisoned"))?
         .screen_size;
     header_instruction_budget.begin_inference();
-    let header_json = lua_value_to_json(
+    let mut header_json = lua_value_to_json(
         &header_lua,
         header,
         "$",
@@ -97,6 +97,8 @@ pub(super) fn execute_lua_skin(
         &header_instruction_budget,
         &mut table_budget,
     )?;
+    crate::normalize_lua_skin_numbers(&mut header_json);
+    let skin_numbers = skin_config_numbers_from_header(&header_json, runtime_state)?;
     let skin_options = skin_config_options_from_header(&header_json, options, &mut warnings);
     let skin_files = skin_files_from_header(path_context, &header_json, files);
     let skin_offsets = skin_config_offsets_from_header(&header_json, runtime_state);
@@ -143,6 +145,7 @@ pub(super) fn execute_lua_skin(
     )?;
     let skin_enabled_options = skin_config_enabled_options_from_header(&header_json, &skin_options);
     install_skin_config_enabled_options(&lua, &skin_enabled_options, Some(dependencies.clone()))?;
+    install_skin_config_numbers(&lua, &skin_numbers)?;
     let value = eval_skin_source(&lua, &source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute lua skin: {}", input.display()))?;
     let native_panel = value
@@ -190,6 +193,11 @@ pub(super) fn execute_lua_skin(
     record_static_skin_config_option_dependencies(&source, &skin_options, &dependencies);
 
     if let JsonValue::Object(ref mut root) = json {
+        // A skin may return only the generated objects on its second pass.
+        // Keep the same declarations for the settings UI as for the two VMs.
+        if let Some(numbers) = header_json.get_mut("number") {
+            root.insert("number".to_string(), numbers.take());
+        }
         postprocess_lua_skin_json(root, &mut warnings);
 
         if !native_panel && let Some(panel) = result_panel_default {
@@ -345,6 +353,7 @@ pub(super) fn execute_lua_skin(
             options,
             skin_config_options: &skin_options,
             skin_config_enabled_options: &skin_enabled_options,
+            skin_numbers: &skin_numbers,
             skin_files: &skin_files,
             skin_offsets: &skin_offsets,
             runtime_state: if dead_point.is_some() {
@@ -412,6 +421,7 @@ pub(super) struct LuaSkinRuntimeRequest<'a> {
     pub(super) options: &'a BTreeMap<String, String>,
     pub(super) skin_config_options: &'a BTreeMap<String, i64>,
     pub(super) skin_config_enabled_options: &'a [i64],
+    pub(super) skin_numbers: &'a BTreeMap<String, i32>,
     pub(super) skin_files: &'a SkinFileSelections,
     pub(super) skin_offsets: &'a BTreeMap<String, LuaSkinOffsetValue>,
     pub(super) runtime_state: &'a LuaLoadRuntimeState,
@@ -429,6 +439,7 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         options,
         skin_config_options,
         skin_config_enabled_options,
+        skin_numbers,
         skin_files,
         skin_offsets,
         runtime_state,
@@ -455,6 +466,7 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
     runtime_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?.clean_runtime =
         true;
     install_skin_config_enabled_options(&lua, skin_config_enabled_options, None)?;
+    install_skin_config_numbers(&lua, skin_numbers)?;
     let main_state_dispatch = install_runtime_main_state_dispatch(&lua)?;
     if local_panel {
         lua.set_app_data(PanelObservers::default());

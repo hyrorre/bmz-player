@@ -206,7 +206,7 @@ fn qwilight_saved_adjustments_reload_and_move_layout_for_each_key_mode() {
             number_values: BTreeMap::from([(bmz_render::skin::SKIN_REF_BMZ_KEY_MODE, mode)]),
             ..Default::default()
         };
-        apply_skin_offsets_to_lua_runtime_state(&mut state, offsets);
+        apply_skin_settings_to_lua_runtime_state(&mut state, offsets, &Default::default());
         state
     };
     let defaults = state_for(7, &[]);
@@ -707,8 +707,11 @@ fn lua_runtime_offsets_keep_names_distinct_and_runtime_ids_last_wins() {
         SkinOffsetConfig { name: Some("First".to_string()), id: 42, x: 10, ..Default::default() },
         SkinOffsetConfig { name: Some("Second".to_string()), id: 42, x: 20, ..Default::default() },
     ];
-    let state =
-        lua_runtime_state_with_skin_offsets(bmz_skin::LuaLoadRuntimeState::default(), &offsets);
+    let state = lua_runtime_state_with_skin_settings(
+        bmz_skin::LuaLoadRuntimeState::default(),
+        &offsets,
+        &Default::default(),
+    );
 
     assert_eq!(state.offset_values["First"].x, 10);
     assert_eq!(state.offset_values["Second"].x, 20);

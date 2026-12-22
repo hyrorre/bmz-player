@@ -1,3 +1,31 @@
+pub(super) fn skin_config_numbers_from_header(
+    header: &JsonValue,
+    runtime_state: &LuaLoadRuntimeState,
+) -> Result<BTreeMap<String, i32>> {
+    let Some(declarations) = header.get("number") else {
+        return Ok(BTreeMap::new());
+    };
+    let numbers: Vec<bmz_skin_document::SkinNumberDef> =
+        serde_json::from_value(declarations.clone()).context("invalid skin number header")?;
+    Ok(numbers
+        .into_iter()
+        .map(|number| {
+            let value = number.value(&runtime_state.skin_numeric.number);
+            (number.name, value)
+        })
+        .collect())
+}
+
+pub(super) fn install_skin_config_numbers(
+    lua: &Lua,
+    numbers: &BTreeMap<String, i32>,
+) -> Result<()> {
+    let config = lua.globals().raw_get::<Table>("skin_config")?;
+    let values = lua.create_table_from(numbers.iter().map(|(name, n)| (name.as_str(), *n)))?;
+    config.raw_set("number", values)?;
+    Ok(())
+}
+
 pub(super) fn skin_config_options_from_header(
     header: &JsonValue,
     selected: &BTreeMap<String, String>,
