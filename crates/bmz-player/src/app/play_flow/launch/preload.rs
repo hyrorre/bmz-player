@@ -1306,7 +1306,10 @@ mod replay_key_mode_conversion_tests {
         let options = PlayStartOptions {
             key_mode_conversion: KeyModeConversionConfig::SevenToNine,
             seven_to_nine_rule_mode: SevenToNineRuleMode::Keys9,
-            beatoraja_replay_layout: Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 125 }),
+            beatoraja_replay_layout: Some(BeatorajaReplayLayout::SevenToNine {
+                threshold_ms: 125,
+                modifiers: None,
+            }),
             replay_player: Some(Default::default()),
             ..Default::default()
         };

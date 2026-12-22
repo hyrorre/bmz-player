@@ -1,0 +1,392 @@
+//! beatoraja 0.9.0 ChartScoringPlan for imported recordings. Native BMZ
+//! assists have different random draws, EXTRA NOTE depth and placement order.
+
+use super::*;
+use anyhow::{Result, ensure};
+use bmz_core::ids::SoundId;
+use bmz_core::lane::{KeyMode, LANE_COUNT};
+use serde::{Deserialize, Deserializer, Serialize};
+
+// ReplayData.ChartModifiers uses zero defaults. In particular an omitted
+// longnoteRate is 0, even though PlayerConfig starts at 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordedChartModifiers {
+    seed: i64,
+    scroll_mode: i32,
+    scroll_section: i32,
+    #[serde(deserialize_with = "finite_rate")]
+    scroll_rate: f64,
+    longnote_mode: i32,
+    #[serde(deserialize_with = "finite_rate")]
+    longnote_rate: f64,
+    mine_mode: i32,
+    // The upstream modifier records this value but does not use it.
+    extranote_type: i32,
+    extranote_depth: i32,
+    extranote_scratch: bool,
+}
+
+// Both floating-point fields are private and cannot contain NaN.
+impl Eq for RecordedChartModifiers {}
+
+fn finite_rate<'de, D: Deserializer<'de>>(de: D) -> Result<f64, D::Error> {
+    let value = f64::deserialize(de)?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom("non-finite beatoraja chartModifiers rate"))
+    }
+}
+
+impl RecordedChartModifiers {
+    pub(crate) fn active(&self) -> bool {
+        self.scroll_mode != 0
+            || self.longnote_mode != 0
+            || self.mine_mode != 0
+            || self.extranote_depth != 0
+    }
+
+    pub(crate) fn validate(self) -> Result<()> {
+        ensure!((0..=2).contains(&self.scroll_mode), "invalid chartModifiers.scrollMode");
+        if self.scroll_mode == 2 {
+            ensure!(
+                (1..=1024).contains(&self.scroll_section),
+                "invalid chartModifiers.scrollSection"
+            );
+            ensure!((0.0..=1.0).contains(&self.scroll_rate), "invalid chartModifiers.scrollRate");
+        }
+        ensure!((0..=5).contains(&self.longnote_mode), "invalid chartModifiers.longnoteMode");
+        if self.longnote_mode != 0 {
+            ensure!(
+                (0.0..=1.0).contains(&self.longnote_rate),
+                "invalid chartModifiers.longnoteRate"
+            );
+        }
+        ensure!((0..=4).contains(&self.mine_mode), "invalid chartModifiers.mineMode");
+        ensure!((0..=100).contains(&self.extranote_depth), "invalid chartModifiers.extranoteDepth");
+        Ok(())
+    }
+
+    pub(crate) fn validate_source_mode(self, mode: KeyMode) -> Result<()> {
+        // The UE 6K projection omits lanes on which beatoraja can place
+        // mines and EXTRA NOTE, changing both draw order and scored notes.
+        ensure!(
+            mode != KeyMode::K6 || (self.mine_mode <= 1 && self.extranote_depth == 0),
+            "beatoraja chartModifiers cannot add mines or EXTRA NOTE to a 6K projection"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn validate_chart(self, chart: &PlayableChart) -> Result<()> {
+        self.validate()?;
+        self.validate_source_mode(chart.metadata.key_mode)?;
+        ensure!(
+            !chart.metadata.has_conditional() && chart.metadata.free_zones.is_empty(),
+            "beatoraja chartModifiers require a fixed chart without free zones"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn apply(
+        self,
+        chart: &mut PlayableChart,
+        options: AssistOptionConfig,
+    ) -> AssistRuntime {
+        let mut runtime = AssistRuntime {
+            configured_mask: configured_mask(options.replay_display_options()),
+            judge_area: options.judge_area,
+            mark_note: options.mark_note,
+            scroll_mode: i64::from(self.scroll_mode),
+            long_note_mode: i64::from(self.longnote_mode),
+            mine_mode: i64::from(self.mine_mode),
+            extra_note_depth: self.extranote_depth as u8,
+            ..Default::default()
+        };
+        for (enabled, mask) in [
+            (self.scroll_mode == 1, CONSTANT_MASK),
+            (self.longnote_mode == 1, LEGACY_NOTE_MASK),
+            (self.mine_mode == 1, NO_MINE_MASK),
+            (self.extranote_depth > 0, EXTRA_NOTE_MASK),
+        ] {
+            if enabled {
+                runtime.configured_mask |= mask;
+            }
+        }
+        let before = scored_head_count(chart);
+        let mut lanes = chart.metadata.key_mode.active_lanes().to_vec();
+        // The model visits the scratch after the keys on each side.
+        if lanes.first() == Some(&Lane::Scratch) {
+            let per_side =
+                if chart.metadata.key_mode.is_double() { lanes.len() / 2 } else { lanes.len() };
+            lanes[..per_side].rotate_left(1);
+        }
+        // Modifier passes retain the original time lines, even if an LN end,
+        // a mine or a scroll change is removed by an earlier pass.
+        let mut timeline =
+            if self.longnote_mode != 0 || self.mine_mode > 1 || self.extranote_depth > 0 {
+                source_timeline(chart)
+            } else {
+                Vec::new()
+            };
+        match self.scroll_mode {
+            1 => {
+                // CONSTANT reads the first TimeLine after the start margin
+                // has been inserted. A BPM change at zero can override #BPM.
+                for event in chart.timing_events.iter().take_while(|e| e.time == TimeUs(0)) {
+                    if let TimingEventKind::BpmChange { bpm } = event.kind {
+                        chart.metadata.initial_bpm = bpm;
+                    }
+                }
+                if remove_scroll_changes(chart) {
+                    mark_effect(&mut runtime, CONSTANT_MASK, AssistLevel::LightAssist);
+                }
+                let timing = TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &[]);
+                for (time, position) in &mut timeline {
+                    *position = constant_position(&timing, *time);
+                }
+            }
+            2 => self.add_scroll(chart),
+            _ => {}
+        }
+        if self.longnote_mode != 0 && self.long_notes(chart, &timeline, &lanes) {
+            mark_effect(&mut runtime, LEGACY_NOTE_MASK, AssistLevel::Assist);
+        }
+        if self.mine_mode == 1 && remove_mines(chart) {
+            mark_effect(&mut runtime, NO_MINE_MASK, AssistLevel::LightAssist);
+        }
+        if (self.mine_mode > 1 || self.extranote_depth > 0)
+            && self.add_mines_and_extra(chart, &timeline, &lanes)
+        {
+            mark_effect(&mut runtime, EXTRA_NOTE_MASK, AssistLevel::Assist);
+        }
+        apply_scored_note_delta(chart, before);
+        runtime
+    }
+
+    fn add_scroll(self, chart: &mut PlayableChart) {
+        let base = initial_scroll_factor(chart);
+        let mut rng = JavaRandom::new(self.seed ^ 0x5343_524f_4c4c);
+        chart.scroll_events.clear();
+        if base != 1.0 && self.scroll_section > 1 {
+            chart.scroll_events.push(ScrollEvent {
+                tick: ChartTick(0),
+                time: TimeUs(0),
+                factor: base,
+            });
+        }
+        // BMSModelUtils.setStartNoteTime inserts an empty TimeLine at zero
+        // without a section line. BMZ also inserts a bar for this margin.
+        let margin = chart.metadata.start_note_margin;
+        for (index, line) in chart.bar_lines.iter().filter(|bar| bar.time >= margin).enumerate() {
+            if (index + 1) % self.scroll_section as usize == 0 {
+                let factor =
+                    base * (1.0 + rng.next_double() * self.scroll_rate * 2.0 - self.scroll_rate);
+                chart.scroll_events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
+            }
+        }
+    }
+
+    fn long_notes(self, chart: &mut PlayableChart, timeline: &[Position], lanes: &[Lane]) -> bool {
+        let mut rng = JavaRandom::new(self.seed);
+        let mut next_id = next_note_id(chart);
+        let mut added = Vec::new();
+        let mut removed = BTreeSet::new();
+        let mut assist = false;
+        for (index, &(time, _)) in timeline.iter().enumerate() {
+            for &lane in lanes {
+                let notes = &mut chart.lane_notes[lane.index()];
+                let Some(i) = visible_index(notes, time) else { continue };
+                if self.longnote_mode == 1 {
+                    // Ends also consume a draw but follow the head's result.
+                    if matches!(notes[i].kind, NoteKind::LongStart | NoteKind::LongEnd)
+                        && rng.next_double() < self.longnote_rate
+                        && notes[i].kind == NoteKind::LongStart
+                    {
+                        removed.insert(notes[i].id);
+                        notes[i].kind = NoteKind::Tap;
+                        notes[i].layered_sounds.clear();
+                        assist = true;
+                    }
+                    continue;
+                }
+                let Some(&(end_time, (tick, sub))) = timeline.get(index + 1) else { continue };
+                if notes[i].kind != NoteKind::Tap
+                    || visible_index(notes, end_time).is_some()
+                    || rng.next_double() >= self.longnote_rate
+                {
+                    continue;
+                }
+                let kind = if self.longnote_mode == 5 {
+                    (rng.next_double() * 3.0) as i32 + 2
+                } else {
+                    self.longnote_mode
+                };
+                let mode = match kind {
+                    2 => LongNoteMode::Ln,
+                    3 => LongNoteMode::Cn,
+                    _ => LongNoteMode::Hcn,
+                };
+                assist |= mode != LongNoteMode::Ln;
+                notes[i].layered_sounds.clear();
+                let (end, pair) = make_long_note(&mut notes[i], mode, next_id, end_time, tick, sub);
+                next_id.0 = next_id.0.saturating_add(1);
+                added.push(end);
+                chart.long_notes.push(pair);
+            }
+        }
+        if !removed.is_empty() {
+            let mut ends = BTreeSet::new();
+            chart.long_notes.retain(|pair| {
+                if removed.contains(&pair.start_note_id) {
+                    ends.insert(pair.end_note_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            for lane in &mut chart.lane_notes {
+                lane.retain(|note| !ends.contains(&note.id));
+            }
+        }
+        if !added.is_empty() {
+            chart.metadata.long_note_mode_defined = true;
+            append_notes(chart, added);
+        }
+        assist
+    }
+
+    fn add_mines_and_extra(
+        self,
+        chart: &mut PlayableChart,
+        timeline: &[Position],
+        lanes: &[Lane],
+    ) -> bool {
+        let mut rng = JavaRandom::new(self.seed ^ 0x4d49_4e45);
+        let mut held = [false; LANE_COUNT];
+        let mut next_id = next_note_id(chart);
+        let mut added = Vec::new();
+        let mut last_sound = [None; LANE_COUNT];
+        let mut offset = 0;
+        let mut sounds = if self.extranote_depth > 0 {
+            std::mem::take(&mut chart.bgm_events)
+        } else {
+            Vec::new()
+        }
+        .into_iter()
+        .peekable();
+        let mut extra = false;
+        for &(time, (tick, sub_tick)) in timeline {
+            let mut blank = [false; LANE_COUNT];
+            for (key, &lane) in lanes.iter().enumerate() {
+                let notes = &chart.lane_notes[lane.index()];
+                if let Some(i) = visible_index(notes, time) {
+                    match notes[i].kind {
+                        NoteKind::LongStart => held[key] = true,
+                        NoteKind::LongEnd => held[key] = false,
+                        _ => {}
+                    }
+                } else {
+                    blank[key] = !held[key];
+                }
+            }
+            let mut mines = [false; LANE_COUNT];
+            for key in 0..lanes.len() {
+                mines[key] = blank[key]
+                    && match self.mine_mode {
+                        2 => rng.next_double() > 0.9,
+                        3 => {
+                            (key > 0 && !blank[key - 1])
+                                || (key + 1 < lanes.len() && !blank[key + 1])
+                        }
+                        4 => true,
+                        _ => false,
+                    };
+            }
+            // ExtraNoteModifier computes blanks once per time line. A later
+            // BGM sound may replace an earlier addition at the same position.
+            let mut placed: [Option<SoundId>; LANE_COUNT] = [None; LANE_COUNT];
+            for _ in 0..self.extranote_depth {
+                let Some(sound) = sounds.peek().filter(|event| event.time == time).map(|e| e.sound)
+                else {
+                    break;
+                };
+                for _ in 1..lanes.len() {
+                    if last_sound[offset] == Some(sound) {
+                        break;
+                    }
+                    offset = (offset + 1) % lanes.len();
+                }
+                if let Some(key) =
+                    (0..lanes.len()).map(|n| (offset + n) % lanes.len()).find(|&key| {
+                        blank[key]
+                            && !mines[key]
+                            && (self.extranote_scratch || !lanes[key].is_scratch_or_wheel())
+                    })
+                {
+                    placed[key] = Some(sound);
+                    last_sound[key] = Some(sound);
+                    sounds.next();
+                    extra = true;
+                }
+            }
+            while let Some(event) = sounds.next_if(|event| event.time == time) {
+                chart.bgm_events.push(event);
+            }
+            for (key, &lane) in lanes.iter().enumerate() {
+                if mines[key] || placed[key].is_some() {
+                    added.push(NoteEvent {
+                        id: next_id,
+                        lane,
+                        kind: if mines[key] { NoteKind::Mine } else { NoteKind::Tap },
+                        tick,
+                        sub_tick,
+                        time,
+                        sound: placed[key],
+                        layered_sounds: Vec::new(),
+                        damage: mines[key].then_some(10.0),
+                    });
+                    next_id.0 = next_id.0.saturating_add(1);
+                }
+            }
+        }
+        chart.bgm_events.extend(sounds);
+        append_notes(chart, added);
+        extra
+    }
+}
+
+type Position = (TimeUs, (ChartTick, u32));
+
+fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
+    let mut rows = chart_timeline_rows(chart);
+    for event in &chart.scroll_events {
+        rows.entry(event.time).or_insert((event.tick, 0));
+    }
+    for event in &chart.bga_events {
+        rows.entry(event.time).or_insert((event.tick, 0));
+    }
+    rows.into_iter().collect()
+}
+
+fn visible_index(notes: &[NoteEvent], time: TimeUs) -> Option<usize> {
+    let start = notes.partition_point(|note| note.time < time);
+    (start..notes.len())
+        .take_while(|&i| notes[i].time == time)
+        .find(|&i| notes[i].kind != NoteKind::Invisible)
+}
+
+fn append_notes(chart: &mut PlayableChart, additions: Vec<NoteEvent>) {
+    if additions.is_empty() {
+        return;
+    }
+    for note in additions {
+        chart.lane_notes[note.lane.index()].push(note);
+    }
+    for notes in &mut chart.lane_notes {
+        notes.sort_by_key(|note| (note.time, note.id));
+    }
+}
+
+#[cfg(test)]
+mod tests;

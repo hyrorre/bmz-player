@@ -158,10 +158,10 @@ pub(super) fn course_play_metrics_from_chart_metadata(
                 DoubleOption::Battle | DoubleOption::BattleAutoScratch
             )
             && start_options.key_mode_conversion.applies_to(key_mode);
-        // One stage with the imported pre-RANDOM scratch removal disables
-        // saving the entire same-layout course retry.
+        // A single imported chart change or pre-RANDOM scratch removal
+        // disables saving the entire same-layout course retry.
         has_score_disabling_key_mode_conversion |=
-            crate::storage::replay::BeatorajaReplayLayout::auto_scratch_before_random(
+            crate::storage::replay::BeatorajaReplayLayout::disables_saving(
                 start_options.beatoraja_replay_layout,
                 start_options.double_option,
             ) || conversion_applies

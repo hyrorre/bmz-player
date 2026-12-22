@@ -23,10 +23,13 @@ use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption};
 
 use super::replay::{
-    REPLAY_JUDGE_REVISION, RecordedGaugeAutoShift, RecordedSevenToNine, ReplayFile,
+    REPLAY_JUDGE_REVISION, RecordedChartModifiers, RecordedGaugeAutoShift, RecordedSevenToNine,
+    ReplayFile,
 };
 
 const MAX_OUTER_JSON_BYTES: u64 = 64 * 1024 * 1024;
+// Bound the input before hashing as well, allowing for gzip overhead.
+const MAX_BRD_BYTES: u64 = MAX_OUTER_JSON_BYTES + 1024 * 1024;
 const MAX_KEY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const KEY_INPUT_RECORD_BYTES: usize = 9;
 const MAX_REPLAY_EVENTS: usize = MAX_KEY_INPUT_BYTES as usize / KEY_INPUT_RECORD_BYTES;
@@ -90,7 +93,7 @@ struct BeatorajaReplayData {
     #[serde(default, rename = "scoringSettings")]
     scoring_settings: Option<BeatorajaScoringSettings>,
     #[serde(default, rename = "chartModifiers")]
-    chart_modifiers: Option<BeatorajaChartModifiers>,
+    chart_modifiers: Option<RecordedChartModifiers>,
 }
 
 impl BeatorajaReplayData {
@@ -113,26 +116,6 @@ impl BeatorajaReplayData {
             bail!("unsupported beatoraja replay scoringFrameUs: {period}");
         }
         Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct BeatorajaChartModifiers {
-    scroll_mode: i32,
-    longnote_mode: i32,
-    mine_mode: i32,
-    extranote_depth: i32,
-}
-
-impl BeatorajaChartModifiers {
-    // ChartScoringPlan.modifiers() saves a seed and rates even when no
-    // modifiers run. Only these switches change the chart before conversion.
-    fn active(&self) -> bool {
-        self.scroll_mode > 0
-            || self.longnote_mode > 0
-            || self.mine_mode > 0
-            || self.extranote_depth > 0
     }
 }
 
@@ -305,8 +288,19 @@ pub fn load_beatoraja_replay(path: &Path) -> Result<BeatorajaReplay> {
 pub(crate) fn load_beatoraja_replay_document_with_fingerprint(
     path: &Path,
 ) -> Result<(BeatorajaReplayDocument, String)> {
-    let bytes = std::fs::read(path)
+    let file = std::fs::File::open(path)
         .with_context(|| format!("failed to open beatoraja replay: {}", path.display()))?;
+    let len = file.metadata()?.len();
+    anyhow::ensure!(
+        len <= MAX_BRD_BYTES,
+        "beatoraja replay exceeds the {MAX_BRD_BYTES}-byte limit"
+    );
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_BRD_BYTES + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_BRD_BYTES,
+        "beatoraja replay exceeds the {MAX_BRD_BYTES}-byte limit"
+    );
     let fingerprint = super::common::hash_to_hex(&Sha256::digest(&bytes));
     let replay = decode_beatoraja_replay_document(bytes.as_slice())
         .with_context(|| format!("failed to decode beatoraja replay: {}", path.display()))?;
@@ -401,6 +395,10 @@ impl BeatorajaReplay {
             || data.seven_to_nine_hran_threshold_bpm.is_some()
     }
 
+    pub(super) fn has_chart_modifiers(&self) -> bool {
+        self.data.chart_modifiers.as_ref().is_some_and(RecordedChartModifiers::active)
+    }
+
     pub(super) fn has_key_mode_settings(&self) -> bool {
         self.data.key_mode_convert == Some(0) || self.key_mode_convert() != 0
     }
@@ -475,10 +473,10 @@ impl BeatorajaReplay {
     pub fn to_replay_file(&self, conversion: BeatorajaReplayConversion) -> Result<ReplayFile> {
         let chart_sha256 = self.chart_sha256()?;
         let (double_option, seven_to_nine) = self.playback_layout(conversion)?;
-        if (double_option.is_battle() || seven_to_nine.is_some())
-            && self.data.chart_modifiers.as_ref().is_some_and(BeatorajaChartModifiers::active)
-        {
-            bail!("beatoraja key-mode conversion with active chartModifiers is not supported");
+        let modifiers = self.data.chart_modifiers.filter(RecordedChartModifiers::active);
+        if let Some(settings) = modifiers {
+            settings.validate()?;
+            settings.validate_source_mode(conversion.key_mode)?;
         }
         // DOUBLE MIRROR duplicates before RANDOM; 7→9 moves the already
         // arranged 7K notes, while its key log contains the nine PMS buttons.
@@ -539,6 +537,9 @@ impl BeatorajaReplay {
             });
         if let Some(recorded) = seven_to_nine {
             file = file.with_seven_to_nine(recorded);
+        }
+        if let Some(settings) = modifiers {
+            file = file.with_chart_modifiers(settings);
         }
         if let Some(settings) = &self.data.scoring_settings {
             let judge = settings.judge_options()?;
@@ -926,6 +927,14 @@ mod tests {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(bytes).unwrap();
         encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn oversized_brd_is_rejected_before_reading_the_payload() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(MAX_BRD_BYTES + 1).unwrap();
+        let error = load_beatoraja_replay_document_with_fingerprint(file.path()).unwrap_err();
+        assert!(error.to_string().contains("byte limit"), "{error:#}");
     }
 
     fn packed_keyinput(records: &[(i8, i64)]) -> String {
@@ -1476,21 +1485,79 @@ mod tests {
     }
 
     #[test]
-    fn active_chart_modifiers_are_rejected_only_for_converted_layouts() {
+    fn only_active_chart_modifiers_require_the_extended_replay_format() {
+        let round_trip =
+            |file: &ReplayFile| super::super::replay::parse_replay(&toml::to_string(file).unwrap());
         let mut value = base_json();
         value["chartModifiers"] = json!({"seed": 42, "longnoteRate": 1.0, "extranoteType": 1});
-        for id in [1, 2] {
+        for id in [0, 1, 2] {
             value["keyModeConvert"] = json!(id);
-            assert!(decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).is_ok());
+            let inactive =
+                decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).unwrap();
+            assert_eq!(inactive.version, if id == 1 { 10 } else { 9 });
+            assert_eq!(inactive.beatoraja_chart_modifiers, None);
             for field in ["scrollMode", "longnoteMode", "mineMode", "extranoteDepth"] {
                 let mut modified = value.clone();
                 modified["chartModifiers"][field] = json!(1);
                 let replay = decode_json(modified);
-                let error = replay.to_replay_file(conversion(KeyMode::K7)).unwrap_err();
-                assert!(error.to_string().contains("chartModifiers"), "{field}");
+                let mut file = replay.to_replay_file(conversion(KeyMode::K7)).unwrap();
+                assert_eq!(file.version, 11);
+                assert!(file.supported_version());
+                let parsed = round_trip(&file).unwrap();
+                assert!(parsed.beatoraja_chart_modifiers.is_some());
+                assert_eq!(parsed.beatoraja_replay_layout(), file.beatoraja_replay_layout());
+                assert_eq!(parsed.events, inactive.events);
+                assert_eq!(parsed.seven_to_nine, inactive.seven_to_nine);
                 assert!(replay.to_replay_file(conversion(KeyMode::K14)).is_ok());
+                file.version = inactive.version;
+                assert!(round_trip(&file).is_err());
+                file.version = 11;
+                file.beatoraja_chart_modifiers = None;
+                assert!(round_trip(&file).is_err());
             }
         }
+    }
+
+    #[test]
+    fn invalid_chart_settings_and_unrepresentable_ue_lanes_are_refused() {
+        for settings in [
+            json!({"scrollMode": -1}),
+            json!({"scrollMode": 3}),
+            json!({"scrollMode": 2, "scrollSection": 0}),
+            json!({"scrollMode": 2, "scrollSection": 1025}),
+            json!({"scrollMode": 2, "scrollSection": 1, "scrollRate": 1.001}),
+            json!({"longnoteMode": 6}),
+            json!({"longnoteMode": 1, "longnoteRate": -0.01}),
+            json!({"mineMode": 5}),
+            json!({"extranoteDepth": 101}),
+        ] {
+            let mut value = base_json();
+            value["chartModifiers"] = settings;
+            let error = decode_json(value).to_replay_file(conversion(KeyMode::K7)).unwrap_err();
+            assert!(error.to_string().contains("chartModifiers"), "{error}");
+        }
+        let mut value = base_json();
+        value["chartModifiers"] = json!({"extranoteDepth": 100, "seed": -1234});
+        let replay = decode_json(value);
+        assert!(replay.to_replay_file(conversion(KeyMode::K6)).is_err());
+        let mut file = replay.to_replay_file(conversion(KeyMode::K7)).unwrap();
+        let before = file.events.clone();
+        assert!(
+            crate::screens::play_start::normalize_battle_replay_for_key_mode(
+                &mut file,
+                KeyMode::K7
+            )
+            .is_err()
+        );
+        assert_eq!(file.events, before);
+        let bad =
+            toml::to_string(&file).unwrap().replace("extranoteDepth = 100", "extranoteDepth = -1");
+        assert!(super::super::replay::parse_replay(&bad).is_err());
+        let nan =
+            toml::to_string(&file).unwrap().replace("longnoteRate = 0.0", "longnoteRate = nan");
+        assert!(super::super::replay::parse_replay(&nan).is_err());
+        file.input_excludes_start_margin = false;
+        assert!(super::super::replay::parse_replay(&toml::to_string(&file).unwrap()).is_err());
     }
 
     #[test]

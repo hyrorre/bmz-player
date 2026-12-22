@@ -27,6 +27,9 @@ use super::score_db::{
     ScoreKey, ScoreSourceKind,
 };
 
+mod history;
+pub(crate) use history::history_directory;
+
 const DEFAULT_BEATORAJA_H_RANDOM_THRESHOLD_MS: u32 =
     crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS;
 const REPLAY_IMPORT_DB_BATCH_SIZE: usize = 256;
@@ -39,6 +42,8 @@ const KEY_MODE_IMPORT_CONVERSION: &str = "beatoraja-replay-v4";
 // 0.9.0 records the scoring rule, algorithm and custom judge settings.
 // Keep the key-mode marker for the narrowly scoped slot repair below.
 const SCORING_IMPORT_CONVERSION: &str = "beatoraja-replay-v5";
+// v5 accepted unconverted charts without applying their active modifiers.
+const MODIFIERS_IMPORT_CONVERSION: &str = "beatoraja-replay-v6";
 
 #[derive(Clone, Copy)]
 struct ReplayImportDefaults {
@@ -85,6 +90,7 @@ pub struct ReplayImportIssue {
 pub struct ReplayImportReport {
     pub scanned: usize,
     pub imported: usize,
+    pub history_imported: usize,
     pub replaced: usize,
     pub unchanged: usize,
     pub missing_chart: usize,
@@ -105,9 +111,10 @@ pub struct ReplayImportReport {
 impl ReplayImportReport {
     pub fn summary(&self) -> String {
         format!(
-            "scanned={}, imported={}, replaced={}, unchanged={}, missing_chart={}, protected_slot={}, empty_input={}, course_imported={}, course_replay={}, missing_course={}, unsupported={}, cancelled={}, elapsed_ms={}",
+            "scanned={}, imported={}, history_imported={}, replaced={}, unchanged={}, missing_chart={}, protected_slot={}, empty_input={}, course_imported={}, course_replay={}, missing_course={}, unsupported={}, cancelled={}, elapsed_ms={}",
             self.scanned,
             self.imported,
+            self.history_imported,
             self.replaced,
             self.unchanged,
             self.missing_chart,
@@ -131,6 +138,7 @@ pub struct ReplayImportProgress {
 
 enum ImportOneOutcome {
     Imported { replaced: bool, record: ReplaySlotRecord, legacy_path: Option<String> },
+    ImportedHistory { replaced: bool },
     ImportedCourse { replaced: bool },
     Unchanged,
     MissingChart(String),
@@ -176,7 +184,15 @@ pub fn import_beatoraja_replays_with_progress(
     is_cancelled: impl Fn() -> bool,
 ) -> Result<ReplayImportReport> {
     let started = Instant::now();
-    let (replay_paths, player_root) = discover_replay_paths(&request.source)?;
+    let (replay_paths, player_root) =
+        history::discover_replay_paths(&request.source, &is_cancelled)?;
+    if is_cancelled() {
+        return Ok(ReplayImportReport {
+            cancelled: true,
+            elapsed_ms: started.elapsed().as_millis(),
+            ..Default::default()
+        });
+    }
     let (defaults, threshold_warning) = load_import_defaults(player_root.as_deref());
     let course_targets = replay_course_targets(library_db)?;
     profile_paths.ensure_dirs()?;
@@ -186,6 +202,7 @@ pub fn import_beatoraja_replays_with_progress(
     let mut report = ReplayImportReport { threshold_warning, ..Default::default() };
     let mut pending_records = Vec::with_capacity(REPLAY_IMPORT_DB_BATCH_SIZE);
     let mut legacy_paths = Vec::new();
+    let mut history_files = history::HistoryFiles::default();
     for path in replay_paths {
         if is_cancelled() {
             report.cancelled = true;
@@ -200,6 +217,7 @@ pub fn import_beatoraja_replays_with_progress(
             &path,
             defaults,
             &course_targets,
+            &mut history_files,
         ) {
             Ok(ImportOneOutcome::Imported { replaced, record, legacy_path }) => {
                 legacy_paths.extend(legacy_path);
@@ -210,6 +228,11 @@ pub fn import_beatoraja_replays_with_progress(
             Ok(ImportOneOutcome::ImportedCourse { replaced }) => {
                 report.imported += 1;
                 report.course_imported += 1;
+                report.replaced += usize::from(replaced);
+            }
+            Ok(ImportOneOutcome::ImportedHistory { replaced }) => {
+                report.imported += 1;
+                report.history_imported += 1;
                 report.replaced += usize::from(replaced);
             }
             Ok(ImportOneOutcome::Unchanged) => report.unchanged += 1,
@@ -378,15 +401,20 @@ fn import_one(
     source_path: &Path,
     defaults: ReplayImportDefaults,
     course_targets: &[CourseReplayTarget],
+    history_files: &mut history::HistoryFiles,
 ) -> Result<ImportOneOutcome> {
+    let history = history::HistoryName::from_path(source_path)?;
     let (document, source_fingerprint) =
         load_beatoraja_replay_document_with_fingerprint(source_path)?;
+    let history = history.map(|name| (name, source_fingerprint.as_str()));
     let stages = match &document {
         BeatorajaReplayDocument::Single(replay) => std::slice::from_ref(replay.as_ref()),
         BeatorajaReplayDocument::Course(stages) => stages.as_slice(),
     };
     let mut revision = Vec::new();
-    if stages.iter().any(BeatorajaReplay::has_090_metadata) {
+    if stages.iter().any(BeatorajaReplay::has_chart_modifiers) {
+        revision.push(MODIFIERS_IMPORT_CONVERSION.to_owned());
+    } else if stages.iter().any(BeatorajaReplay::has_090_metadata) {
         revision.push(SCORING_IMPORT_CONVERSION.to_owned());
     }
     if stages.iter().any(BeatorajaReplay::has_key_mode_settings) {
@@ -411,6 +439,9 @@ fn import_one(
     );
     let replay = match document {
         BeatorajaReplayDocument::Single(replay) => *replay,
+        BeatorajaReplayDocument::Course(_) if history.is_some() => {
+            bail!("beatoraja replay logs only support single-chart recordings");
+        }
         BeatorajaReplayDocument::Course(stages) => {
             return import_course_replay(
                 library_db,
@@ -456,6 +487,9 @@ fn import_one(
         h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
         seven_to_nine_type: defaults.seven_to_nine_type,
     })?;
+    if let Some((name, digest)) = history {
+        return name.save(profile_paths, history_files, chart, digest, &converted);
+    }
     let slot = replay_slot_from_path(source_path)?;
     let rule_mode = RuleMode::Beatoraja;
     let key = ScoreKey::with_options(
@@ -883,44 +917,6 @@ fn replay_ln_setting(replay: &BeatorajaReplay) -> Result<LnPolicySetting> {
     }
 }
 
-fn discover_replay_paths(source: &Path) -> Result<(Vec<PathBuf>, Option<PathBuf>)> {
-    if source.is_file() {
-        if !has_brd_extension(source) {
-            bail!("beatoraja replay file must have a .brd extension");
-        }
-        let player_root = source
-            .parent()
-            .and_then(|parent| {
-                parent.file_name().is_some_and(|name| name == "replay").then_some(parent)
-            })
-            .and_then(Path::parent)
-            .map(Path::to_path_buf);
-        return Ok((vec![source.to_path_buf()], player_root));
-    }
-    if !source.is_dir() {
-        bail!("beatoraja replay source does not exist: {}", source.display());
-    }
-
-    let nested_replay = source.join("replay");
-    let (replay_dir, player_root) = if nested_replay.is_dir() {
-        (nested_replay, Some(source.to_path_buf()))
-    } else {
-        let root = source
-            .file_name()
-            .is_some_and(|name| name == "replay")
-            .then(|| source.parent().map(Path::to_path_buf))
-            .flatten();
-        (source.to_path_buf(), root)
-    };
-    let mut paths = fs::read_dir(&replay_dir)
-        .with_context(|| format!("failed to read replay directory: {}", replay_dir.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.is_file() && has_brd_extension(path))
-        .collect::<Vec<_>>();
-    paths.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
-    Ok((paths, player_root))
-}
-
 fn has_brd_extension(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("brd"))
 }
@@ -948,8 +944,10 @@ fn load_import_defaults(player_root: Option<&Path>) -> (ReplayImportDefaults, Op
         );
     };
     let path = player_root.join("config_player.json");
-    let config = fs::read(&path)
+    let config = fs::symlink_metadata(&path)
         .ok()
+        .filter(|meta| meta.is_file() && !crate::paths::is_link_or_reparse_point(meta))
+        .and_then(|_| fs::read(&path).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .unwrap_or_default();
     let seven_to_nine_type = config
@@ -978,6 +976,8 @@ fn load_import_defaults(player_root: Option<&Path>) -> (ReplayImportDefaults, Op
 
 #[cfg(test)]
 mod tests {
+    mod history_import;
+
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::io::Write;
@@ -1282,7 +1282,9 @@ mod tests {
             import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
         };
         let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
-        for previous in [REPLAY_IMPORT_CONVERSION, KEY_MODE_IMPORT_CONVERSION] {
+        for previous in
+            [REPLAY_IMPORT_CONVERSION, KEY_MODE_IMPORT_CONVERSION, SCORING_IMPORT_CONVERSION]
+        {
             let mut data = replay_value();
             data["primaryScoringRuleId"] = json!("beatoraja");
             data["judgeAlgorithm"] = json!("Score");
@@ -1291,17 +1293,27 @@ mod tests {
                 data["keyModeConvert"] = json!(1);
                 data["sevenToNinePattern"] = json!(6);
                 data["sevenToNineType"] = json!(2);
+            } else if previous == SCORING_IMPORT_CONVERSION {
+                data["chartModifiers"] = json!({"seed": 1, "mineMode": 2});
             }
             fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
             assert_eq!(import(&mut scores).imported, 1);
             let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
-            assert!(slot.source_fingerprint.starts_with(SCORING_IMPORT_CONVERSION));
+            let modified = previous == SCORING_IMPORT_CONVERSION;
+            let revision =
+                if modified { MODIFIERS_IMPORT_CONVERSION } else { SCORING_IMPORT_CONVERSION };
+            assert!(slot.source_fingerprint.starts_with(revision));
             let path = paths.root_dir.join(&slot.replay_path);
             let mut old = load_replay(&path).unwrap();
-            old.recorded_beatoraja_rule = false;
-            old.judge_algorithm = None;
-            old.judge_window_rates = None;
-            old.judge_revision = 0;
+            if modified {
+                old.beatoraja_chart_modifiers = None;
+                old.version = 9;
+            } else {
+                old.recorded_beatoraja_rule = false;
+                old.judge_algorithm = None;
+                old.judge_window_rates = None;
+                old.judge_revision = 0;
+            }
             save_replay_for_import(&path, &old).unwrap();
             let hash = slot.source_fingerprint.rsplit_once(':').unwrap().1;
             slot.source_fingerprint = format!("{previous}:keyboard:125:{hash}");
@@ -1311,6 +1323,7 @@ mod tests {
             let current = load_replay(&path).unwrap();
             assert_eq!(current.judge_revision, super::super::replay::REPLAY_JUDGE_REVISION);
             assert_eq!(current.seven_to_nine.is_some(), previous == KEY_MODE_IMPORT_CONVERSION);
+            assert_eq!(current.beatoraja_chart_modifiers.is_some(), modified);
             assert!(current.player().recorded_beatoraja_rule);
             assert_eq!(current.player().judge_algorithm, Some(JudgeAlgorithm::Score));
             assert_eq!(current.player().judge_window_rates.unwrap().keys, [75, 100, 100]);

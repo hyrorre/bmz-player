@@ -216,9 +216,14 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
         Some(BeatorajaReplayLayout::SevenToNine { .. }) => {
             anyhow::bail!("7-to-9 replay inputs cannot be used as a 7K G-BATTLE opponent");
         }
-        Some(BeatorajaReplayLayout::DoubleMirror) => {
+        Some(BeatorajaReplayLayout::DoubleMirror { .. }) => {
             anyhow::bail!(
                 "DOUBLE MIRROR needs both sides and cannot be used as an SP G-BATTLE opponent"
+            );
+        }
+        Some(BeatorajaReplayLayout::Modified { .. }) => {
+            anyhow::bail!(
+                "beatoraja chartModifiers cannot be reproduced on a G-BATTLE opponent chart"
             );
         }
         None => {}
@@ -913,9 +918,10 @@ fn apply_replay_settings(
     options.s_random_scheme_2p = Some(s_random_scheme_2p);
     options.h_random_threshold_ms = replay.h_random_threshold_ms;
     options.beatoraja_replay_layout = replay.beatoraja_replay_layout();
-    if options.beatoraja_replay_layout == Some(BeatorajaReplayLayout::DoubleMirror) {
+    if options.beatoraja_replay_layout.is_some() {
         options.key_mode_conversion = KeyModeConversionConfig::Off;
     }
+    options.score_save_disabled |= replay.beatoraja_chart_modifiers.is_some();
     if let Some(recorded) = replay.seven_to_nine {
         options.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
         options.seven_to_nine_pattern = recorded.pattern;

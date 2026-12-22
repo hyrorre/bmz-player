@@ -436,10 +436,12 @@ fn build_rule_session(
         && !session_mode.is_practice()
         && (session_mode.primary_autoplay() || profile.play.auto_play || options.autoplay);
     // AUTO SCRATCH はリプレイ再生ではキーログと食い違うため掛けない。
-    let auto_scratch = options.beatoraja_replay_layout != Some(BeatorajaReplayLayout::DoubleMirror)
-        && (options.double_option == DoubleOption::BattleAutoScratch
-            || (profile.cli_auto_scratch() && !is_replay)
-            || (options.assist.auto_scratch && !is_replay));
+    let auto_scratch = !matches!(
+        options.beatoraja_replay_layout,
+        Some(BeatorajaReplayLayout::DoubleMirror { .. })
+    ) && (options.double_option == DoubleOption::BattleAutoScratch
+        || (profile.cli_auto_scratch() && !is_replay)
+        || (options.assist.auto_scratch && !is_replay));
     let autoplay = if autoplay_enabled {
         Some(AutoplayController::default())
     } else if session_mode == SessionMode::GBattle

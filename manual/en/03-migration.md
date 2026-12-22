@@ -59,7 +59,11 @@ See [Play options](05-play-options.md) for details about rules.
 
 You can also import beatoraja replays.
 In Settings → **Data import**, switch the page at the top to **Replay import**,
-then select beatoraja's `player/<player name>` folder, its `replay` folder, or a single `.brd` file.
+then select beatoraja's `player/<player name>` folder to import saved slots and the replay history from version 0.9.0.
+Select `replay` for slots only or `replaylog` for history only. You can also select a single `.brd` file.
+
+History is stored separately from slots. Click **Open replay history folder**, then open the month and day folders.
+Close settings and drop the `.bmzreplay` file you want to play on the song selection screen.
 
 ## 4. Move your skins
 

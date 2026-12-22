@@ -575,7 +575,7 @@ impl Fixture {
             ln_policy: key.ln_policy,
             double_option: key.double_option,
             rule_mode: key.rule_mode,
-            slot: 1,
+            slot: 0,
             rule: crate::config::profile_config::ReplaySlotRule::Always,
             replay_path: "replay/fixture.json".into(),
             played_at: 0,
@@ -1415,6 +1415,9 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
             "gauge": 2,
             "randomoptionseed": 42,
             "config": { "judgetype": "Duration" },
+            "chartModifiers": {
+                "scrollMode": 2, "scrollSection": 1, "scrollRate": 0.5, "seed": 123456789
+            },
             "keylog": [
                 { "presstime": 250_000, "keycode": 0, "pressed": true },
                 { "presstime": 270_000, "keycode": 0, "pressed": false },
@@ -1466,12 +1469,52 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     )
     .unwrap();
     assert_eq!(report.imported, 1, "{report:?}");
+    for (slot, name) in [(2, "Combo"), (3, "Lowest")] {
+        let path = fixture.root.join(format!("{sha}_{slot}.brd"));
+        let mut compressed = GzEncoder::new(fs::File::create(&path).unwrap(), Compression::fast());
+        serde_json::to_writer(
+            &mut compressed,
+            &json!({
+                "sha256": sha,
+                "judgeAlgorithm": name,
+                "keylog": [{ "presstime": 250_000, "keycode": 0, "pressed": true }]
+            }),
+        )
+        .unwrap();
+        compressed.finish().unwrap();
+        let report = import_beatoraja_replays(
+            &library,
+            &mut scores,
+            &profile_paths,
+            &ImportBeatorajaReplaysRequest::new(&path),
+        )
+        .unwrap();
+        assert_eq!(report.imported, 1, "{report:?}");
+    }
     drop(scores);
 
-    fixture.options.replay_slot = Some(0);
+    // CLI and chart tools use 1..=4. The imported rows use 0..=3.
+    let exported_slot = |number| {
+        let args = format!("export video chart.bms -o out.mp4 --replay-slot {number}");
+        let crate::cli::Command::Export(options) =
+            crate::cli::parse_command(args.split_whitespace()).unwrap()
+        else {
+            panic!()
+        };
+        options.replay_slot
+    };
+    for (number, algorithm) in [(3, JudgeAlgorithm::Combo), (4, JudgeAlgorithm::Lowest)] {
+        fixture.options.replay_slot = exported_slot(number);
+        let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+        assert_eq!(prepared.play.session.judge.core.algorithm, algorithm, "slot {number}");
+    }
+    fixture.options.replay_slot = exported_slot(1);
     let mut simulation = fixture.simulation();
     let session = &simulation.prepared.play.session;
     assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Duration);
+    assert_eq!(session.chart.scroll_events[0].time, TimeUs(750_000));
+    assert_eq!(session.chart.scroll_events[0].factor, 0.8019562653423589);
+    assert_eq!(session.chart.scroll_events[1].factor, 0.6307510034093498);
     assert_eq!(session.chart.metadata.start_note_margin, TimeUs(750_000));
     assert_eq!(session.replay_player.as_ref().unwrap().events[0].time, TimeUs(1_000_000));
     simulation.advance_to(5 * 48_000, |_| Ok(())).unwrap();
@@ -1479,7 +1522,7 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     assert_eq!(session.score.ex_score(), 4);
     assert_eq!(session.score.bp(), 0);
 
-    fixture.options.replay_slot = Some(1);
+    fixture.options.replay_slot = exported_slot(2);
     let mut simulation = fixture.simulation();
     simulation.advance_to(5 * 48_000, |_| Ok(())).unwrap();
     let session = &simulation.prepared.play.session;

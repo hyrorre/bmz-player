@@ -229,6 +229,9 @@ pub(super) fn load_inputs_with_profile(
         );
         Some(*file)
     } else if let Some(slot) = options.replay_slot {
+        // Export options retain the 1-based CLI / chart tools selection,
+        // including when serialized for the video worker. DB rows start at 0.
+        ensure!((1..=4).contains(&slot), "replay slot must be 1..4");
         let key = crate::storage::score_db::ScoreKey::with_options(
             imported.chart.identity.file_sha256,
             crate::ln_policy::score_ln_policy_for_chart(
@@ -244,7 +247,7 @@ pub(super) fn load_inputs_with_profile(
         let record = scores
             .as_ref()
             .context("profile has no score database")?
-            .replay_slot(key, slot)?
+            .replay_slot(key, slot - 1)?
             .context("replay slot is empty")?;
         let replay_path = profile_paths.root_dir.join(&record.replay_path);
         Some(crate::storage::replay::load_replay_for_chart_policy_and_double_option(
@@ -372,9 +375,7 @@ fn play_options(
         play_options.s_random_scheme_2p = Some(file.effective_s_random_scheme_2p()?);
         play_options.h_random_threshold_ms = file.h_random_threshold_ms;
         play_options.beatoraja_replay_layout = file.beatoraja_replay_layout();
-        if play_options.beatoraja_replay_layout
-            == Some(crate::storage::replay::BeatorajaReplayLayout::DoubleMirror)
-        {
+        if play_options.beatoraja_replay_layout.is_some() {
             play_options.key_mode_conversion =
                 crate::config::profile_config::KeyModeConversionConfig::Off;
         }

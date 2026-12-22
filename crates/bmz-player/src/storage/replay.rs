@@ -13,6 +13,7 @@ use bmz_gameplay::replay::ReplayPlayer;
 use bmz_gameplay::rule::RuleMode;
 use serde::{Deserialize, Serialize};
 
+pub use crate::assist::beatoraja::RecordedChartModifiers;
 use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
 use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
 use crate::screens::play_session::SRandomScheme;
@@ -22,6 +23,8 @@ pub const REPLAY_FILE_VERSION: u32 = 9;
 /// Only imported 7→9 recordings use PMS input lanes on a 7K source chart.
 /// Native recordings stay at v9 so they can still be opened by older clients.
 const SEVEN_TO_NINE_REPLAY_VERSION: u32 = 10;
+/// Readers that ignore chart modifiers would play a different set of notes.
+const CHART_MODIFIERS_REPLAY_VERSION: u32 = 11;
 /// Revision 1 updated DX POP windows. Revision 2 updates scoring and passage judgement.
 /// Revision 3 applies the HCN EmptyPoor policy in the shared judge before recording history.
 /// Revision 4 applies HCN and HLN gauge changes in chart order at chart and input
@@ -94,6 +97,9 @@ pub struct ReplayFile {
     /// Native BMZ replays instead project their original 7K inputs at playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seven_to_nine: Option<RecordedSevenToNine>,
+    /// Only present on imports with an active 0.9.0 chart modifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beatoraja_chart_modifiers: Option<RecordedChartModifiers>,
     /// LR2 FREQ semitones the play ran at. Omitted for FREQ 0, so replays
     /// from before FREQ and FREQ 0 plays share one layout and play at 100%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,8 +149,9 @@ pub struct RecordedSevenToNine {
 /// Additional placement rules needed to play or retry an imported layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BeatorajaReplayLayout {
-    SevenToNine { threshold_ms: u32 },
-    DoubleMirror,
+    Modified { modifiers: RecordedChartModifiers },
+    SevenToNine { threshold_ms: u32, modifiers: Option<RecordedChartModifiers> },
+    DoubleMirror { modifiers: Option<RecordedChartModifiers> },
 }
 
 impl BeatorajaReplayLayout {
@@ -167,7 +174,26 @@ impl BeatorajaReplayLayout {
         layout: Option<Self>,
         double: DoubleOption,
     ) -> bool {
-        matches!((layout, double), (Some(Self::DoubleMirror), DoubleOption::BattleAutoScratch))
+        matches!(
+            (layout, double),
+            (Some(Self::DoubleMirror { .. }), DoubleOption::BattleAutoScratch)
+        )
+    }
+
+    pub(crate) const fn modifiers(self) -> Option<RecordedChartModifiers> {
+        match self {
+            Self::Modified { modifiers } => Some(modifiers),
+            Self::SevenToNine { modifiers, .. } | Self::DoubleMirror { modifiers } => modifiers,
+        }
+    }
+
+    pub(crate) const fn disables_saving(layout: Option<Self>, double: DoubleOption) -> bool {
+        if let Some(layout) = layout
+            && layout.modifiers().is_some()
+        {
+            return true;
+        }
+        Self::auto_scratch_before_random(layout, double)
     }
 }
 
@@ -193,26 +219,39 @@ impl From<Vec<ReplayEvent>> for ReplayInputs {
 
 impl ReplayFile {
     pub(crate) fn beatoraja_replay_layout(&self) -> Option<BeatorajaReplayLayout> {
+        let modifiers = self.beatoraja_chart_modifiers;
         if let Some(recorded) = self.seven_to_nine {
-            Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: recorded.threshold_ms })
+            Some(BeatorajaReplayLayout::SevenToNine {
+                threshold_ms: recorded.threshold_ms,
+                modifiers,
+            })
         } else if self.input_excludes_start_margin && self.double_option().is_battle() {
             // Older imports also used this flag to distinguish beatoraja's
             // unshifted key log from BMZ recordings (see player()).
-            Some(BeatorajaReplayLayout::DoubleMirror)
+            Some(BeatorajaReplayLayout::DoubleMirror { modifiers })
         } else {
-            None
+            modifiers.map(|modifiers| BeatorajaReplayLayout::Modified { modifiers })
         }
     }
 
     pub(super) fn with_seven_to_nine(mut self, conversion: RecordedSevenToNine) -> Self {
-        self.version = SEVEN_TO_NINE_REPLAY_VERSION;
+        self.version = self.version.max(SEVEN_TO_NINE_REPLAY_VERSION);
         self.seven_to_nine = Some(conversion);
         self
     }
 
+    pub(super) fn with_chart_modifiers(mut self, settings: RecordedChartModifiers) -> Self {
+        self.version = CHART_MODIFIERS_REPLAY_VERSION;
+        self.beatoraja_chart_modifiers = Some(settings);
+        self
+    }
+
     pub(crate) fn supported_version(&self) -> bool {
-        self.version <= REPLAY_FILE_VERSION
-            || (self.version == SEVEN_TO_NINE_REPLAY_VERSION && self.seven_to_nine.is_some())
+        match self.version {
+            CHART_MODIFIERS_REPLAY_VERSION => self.beatoraja_chart_modifiers.is_some(),
+            SEVEN_TO_NINE_REPLAY_VERSION => self.seven_to_nine.is_some(),
+            version => version <= REPLAY_FILE_VERSION,
+        }
     }
 
     /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
@@ -330,6 +369,7 @@ impl ReplayFile {
             bottom_shiftable_gauge: None,
             h_random_threshold_ms: None,
             seven_to_nine: None,
+            beatoraja_chart_modifiers: None,
             freq_semitones: None,
             freq_audio_mode: Default::default(),
             judge_algorithm: None,
@@ -662,15 +702,34 @@ fn save_replay_with_durability(
     replay: &ReplayFile,
     sync_file: bool,
 ) -> Result<(String, ReplaySizes)> {
+    let (bytes, toml_len) = encode_local_replay(replay)?;
+    write_replay_bytes(path, &bytes, sync_file)?;
+    Ok(replay_info(&bytes, toml_len))
+}
+
+/// History has no slot row. Compare the actual converted output so reimports
+/// also repair damaged files and pick up option and converter changes.
+pub(super) fn save_imported_history_if_changed(
+    path: &Path,
+    replay: &ReplayFile,
+    previous_len: Option<u64>,
+) -> Result<bool> {
+    let (bytes, _) = encode_local_replay(replay)?;
+    if previous_len == Some(bytes.len() as u64) && read_local_replay(path)? == bytes {
+        return Ok(false);
+    }
+    write_replay_bytes(path, &bytes, false)?;
+    Ok(true)
+}
+
+fn encode_local_replay(replay: &ReplayFile) -> Result<(Vec<u8>, usize)> {
     let text = toml::to_string_pretty(replay)?;
     anyhow::ensure!(text.len() <= LOCAL_TOML_LIMIT, "replay TOML too large");
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
     encoder.write_all(text.as_bytes())?;
     let bytes = encoder.finish()?;
     anyhow::ensure!(bytes.len() <= LOCAL_FILE_LIMIT, "replay file too large");
-
-    write_replay_bytes(path, &bytes, sync_file)?;
-    Ok(replay_info(&bytes, text.len()))
+    Ok((bytes, text.len()))
 }
 
 pub(crate) fn cache_download(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -707,9 +766,20 @@ pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<Re
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     let replay: ReplayFile = toml::from_str(text)?;
+    if let Some(settings) = replay.beatoraja_chart_modifiers {
+        if replay.version != CHART_MODIFIERS_REPLAY_VERSION
+            || !replay.input_excludes_start_margin
+            || !settings.active()
+        {
+            bail!("invalid beatoraja chartModifiers replay");
+        }
+        settings.validate()?;
+    } else if replay.version == CHART_MODIFIERS_REPLAY_VERSION {
+        bail!("missing beatoraja chartModifiers");
+    }
     if replay.version == SEVEN_TO_NINE_REPLAY_VERSION || replay.seven_to_nine.is_some() {
         let lanes = bmz_core::lane::KeyMode::K9.active_lanes();
-        if replay.version != SEVEN_TO_NINE_REPLAY_VERSION
+        if !matches!(replay.version, SEVEN_TO_NINE_REPLAY_VERSION | CHART_MODIFIERS_REPLAY_VERSION)
             || replay.seven_to_nine.is_none()
             || replay.double_option() != DoubleOption::Off
             || replay.double_option_bucket() != DoubleOptionScoreBucket::Off

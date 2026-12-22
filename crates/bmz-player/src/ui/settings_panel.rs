@@ -52,6 +52,7 @@ pub(super) struct SettingsPanelState<'a> {
     pub(super) obs_scene_picker: &'a mut ObsScenePickerState,
     pub(super) key_config: &'a mut EguiKeyConfigUiState,
     pub(super) data_dir: &'a Path,
+    pub(super) profile_root: &'a Path,
 }
 
 #[derive(Default)]
@@ -327,6 +328,7 @@ mod library_state_tests {
                 Localizer::new(AppLocale::En),
                 &mut LibrarySettingsState::default(),
                 Path::new("."),
+                Path::new("profiles/default"),
                 &mut actions,
             ));
         });
