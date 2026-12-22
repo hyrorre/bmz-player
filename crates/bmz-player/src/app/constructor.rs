@@ -348,6 +348,7 @@ impl WinitApp {
                 select_items,
                 replay_slot_cache: RefCell::new(None),
                 select_distribution_cache: RefCell::new(HashMap::new()),
+                details: Box::default(),
                 lr2_select_cache: Box::default(),
                 lr2_skin_settings: Box::default(),
                 virtual_folders,

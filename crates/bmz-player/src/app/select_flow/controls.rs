@@ -571,6 +571,14 @@ impl WinitApp {
             return;
         }
 
+        self.select.details.get_mut().invalidate();
+        *self.select.lr2_select_cache.get_mut() = Default::default();
+        self.select.replay_slot_cache.replace(None);
+        for item in &mut self.select.select_items {
+            if let SelectItem::Chart(row) = item {
+                row.replay_slots = [false; 4];
+            }
+        }
         self.select.select_folder_summaries.sync_score_context(
             &mut self.select.select_items,
             self.boot.profile_config.play.ln_mode_policy,

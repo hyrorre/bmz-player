@@ -150,6 +150,7 @@ impl WinitApp {
         self.select.select_assets.invalidate_library();
         self.invalidate_select_folder_summaries();
         self.invalidate_difficulty_table_memberships();
+        self.select.details.get_mut().invalidate();
         self.select.replay_slot_cache.replace(None);
         *self.select.lr2_select_cache.get_mut() = Default::default();
         refresh_select_chart_rows_from_db(

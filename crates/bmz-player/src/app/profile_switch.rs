@@ -529,6 +529,8 @@ impl WinitApp {
         self.select.selection_generation = self.select.selection_generation.wrapping_add(1);
         self.jobs.download_selections.clear();
         self.select.select_items.clear();
+        *self.select.details.get_mut() = Default::default();
+        *self.select.lr2_select_cache.get_mut() = Default::default();
         self.select.selected_replay_slot = None;
         *self.select.replay_slot_cache.borrow_mut() = None;
         self.select.select_folder_summaries = prepared.folder_summaries;

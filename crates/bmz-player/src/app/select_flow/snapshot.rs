@@ -10,6 +10,7 @@ impl WinitApp {
         let locale = self.boot.profile_config.ui.locale();
         let text = Localizer::new(locale);
         let selected = self.select.select_items.get(self.select.selected_index);
+        let details = self.select_chart_details();
         let session_mode = if self.select.ir_battle.active {
             SessionMode::GBattle
         } else {
@@ -238,7 +239,8 @@ impl WinitApp {
                 _ => None,
             },
         };
-        let battle_choices = self.select_battle_choices();
+        let battle_choices =
+            if self.select.ir_battle.active { self.select_battle_choices() } else { Vec::new() };
         let displayed_index = if self.select.ir_battle.active {
             self.select.ir_battle.cursor
         } else {
@@ -302,9 +304,9 @@ impl WinitApp {
                 selection_time,
                 self.boot.profile_config.play.rule_mode,
             );
-            selected_row.replay_slots = self.selected_chart_replay_slots();
-            selected_row.same_folder_difficulties = self.selected_same_folder_difficulties();
-            selected_row.lr2_option_history = self.selected_lr2_option_history();
+            selected_row.replay_slots = self.display_replay_slots();
+            selected_row.same_folder_difficulties = details.difficulties;
+            selected_row.lr2_option_history = details.history;
         }
         let scroll_remaining = self.select_bar_scroll_remaining();
         let scroll_center = select_scroll_center_index(
@@ -360,7 +362,7 @@ impl WinitApp {
             .filter(|_| !self.select.ir_battle.active)
             .and_then(|path| self.select.select_folder_summaries.current_folder_summary(path));
         SelectSnapshot {
-            difficulty_tables: self.selected_difficulty_table_memberships(selected),
+            difficulty_tables: details.memberships,
             screen_size: [0, 0],
             time: self.select_time(),
             player_name: String::new(),
@@ -405,7 +407,10 @@ impl WinitApp {
             selected_replay_slot: if self.select.ir_battle.active {
                 None
             } else {
-                self.selected_replay_slot_for_selected()
+                super::play_flow_replay::normalize_replay_slot(
+                    self.display_replay_slots(),
+                    self.select.selected_replay_slot,
+                )
             },
             battle: self.select_battle_preview(&battle_choices),
             selected_title: if self.select.ir_battle.active {

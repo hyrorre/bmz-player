@@ -767,9 +767,23 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
         )
         .unwrap();
     app.refresh_visible_select_folder_summaries();
+    app.select.replay_slot_cache.replace(None);
+    *app.select.details.get_mut() = Default::default();
+    let _ = app.select_snapshot();
+    assert!(
+        app.select.replay_slot_cache.borrow().is_none(),
+        "the first snapshot must not read replay slots synchronously"
+    );
     // The list contains both copies, and the folder distribution counts their score key once.
     wait_for_lamps(&mut app, ClearType::NoPlay, 2);
-    let before = app.selected_same_folder_difficulties().unwrap();
+    let start = Instant::now();
+    let before = loop {
+        if let Some(value) = app.select_chart_details().difficulties {
+            break value;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1));
+    };
     assert_eq!(before[2].clear_index, 0);
 
     let mut finished = debug_boot_finished_play_session();
@@ -828,7 +842,7 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     assert_eq!(app.view_state(), AppViewState::Select);
     assert!(app.select.list_loader.loading());
     let first = app.select_snapshot();
-    let after = app.selected_same_folder_difficulties().unwrap();
+    let after = app.select_chart_details().difficulties.unwrap();
     assert_eq!(after[2].clear_index, ClearType::LightAssistEasy as i64);
     assert_eq!(after[2].charts, before[2].charts);
     assert_eq!(first.selected_index as usize, initial_index);
