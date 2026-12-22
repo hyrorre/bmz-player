@@ -65,7 +65,9 @@ impl WinitApp {
             self.scroll_lr2_skin_settings(if select_move == SelectMove::Previous { -1 } else { 1 });
             return;
         }
-        self.move_selection(select_move);
+        if !self.select.option_session.opened_by_click {
+            self.move_selection(select_move);
+        }
     }
 
     pub(super) fn route_mouse_input(&mut self, state: ElementState, button: MouseButton) {
@@ -116,17 +118,11 @@ impl WinitApp {
             self.select.slider_drag = SkinSliderDrag::Idle;
             return;
         }
-        if self.owned_key_filter_active()
-            && self.select.select_option_panel != 0
-            && button == MouseButton::Right
+        if button == MouseButton::Right
+            && (self.select.option_session.opened_by_click
+                || (self.owned_key_filter_active() && self.select.select_option_panel != 0))
         {
-            self.select.option_session.toggle_lr2_panel(
-                0,
-                self.select.select_option_panel,
-                self.input.start_held,
-                self.input.select_held,
-            );
-            self.update_select_option_panel();
+            self.close_clicked_select_panel();
             return;
         }
         if self.detail_options_active() {
@@ -157,7 +153,22 @@ impl WinitApp {
                 && matches!(
                     hit.target,
                     SkinClickTarget::Event {
-                        event_id: 40 | 42 | 43 | 54 | 55 | 57 | 59 | 77 | 79 | 308,
+                        event_id: 40
+                            | 42
+                            | 43
+                            | 54
+                            | 55
+                            | 57
+                            | 59
+                            | 77
+                            | 79
+                            | 80
+                            | 82
+                            | 308
+                            | 355
+                            | 356
+                            | 360
+                            | 361,
                         ..
                     }
                 )
@@ -167,6 +178,7 @@ impl WinitApp {
             return;
         }
         if button == MouseButton::Left
+            && !self.select.option_session.opened_by_click
             && !in_settings_stack(&self.select.folder_stack)
             && self.select_search_word_hit(x, y)
         {
@@ -225,7 +237,7 @@ impl WinitApp {
         }
     }
 
-    /// Play and Decide have no built-in click events; only Lua `act`s run.
+    /// Play / Decide use hit rectangles captured by the last rendered frame.
     fn handle_skin_lua_act_click(
         &mut self,
         scene: SkinRuntimeScene,
@@ -239,7 +251,9 @@ impl WinitApp {
         let SkinClickTarget::Event { event_id, click } = hit.target else {
             return;
         };
-        if let Some(arg) = select_click_event_arg(click, button, hit.rect, x, y) {
+        if let Some(arg) = select_click_event_arg(click, button, hit.rect, x, y)
+            && !self.try_skin_display_event(event_id)
+        {
             self.renderer.queue_skin_lua_act(scene, event_id, arg, 0);
         }
     }
@@ -249,6 +263,13 @@ impl WinitApp {
         if self.renderer.result_skin_document().is_some_and(|doc| doc.result_panel.is_some())
             && (!self.result_input_ready() || self.result.result_exit.is_some())
         {
+            return;
+        }
+        let button = event_id
+            .checked_sub(bmz_render::skin::LR2_BUTTON_BASE)
+            .filter(|id| matches!(id, 80 | 82))
+            .unwrap_or(event_id);
+        if self.try_skin_display_event(button) {
             return;
         }
         match result_skin_click_action(event_id) {
@@ -367,7 +388,9 @@ impl WinitApp {
             return;
         }
         match hit.slider_type {
-            1 => self.apply_select_scroll_slider(hit.value),
+            1 if !self.select.option_session.opened_by_click => {
+                self.apply_select_scroll_slider(hit.value)
+            }
             7 => self.set_lr2_skin_settings_scroll(hit.value),
             8 => {
                 let binding = self
@@ -454,7 +477,9 @@ impl WinitApp {
     ) {
         match hit.target {
             SkinClickTarget::SelectRow { row_index } => {
-                self.handle_select_row_click(row_index, button);
+                if !self.select.option_session.opened_by_click {
+                    self.handle_select_row_click(row_index, button);
+                }
             }
             SkinClickTarget::Event { event_id, click } => {
                 if !select_skin_click_allowed(event_id, button) {

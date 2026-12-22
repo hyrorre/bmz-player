@@ -596,6 +596,11 @@ impl WinitApp {
             )),
             seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
             seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
+            key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
+                conversion,
+                applied_double_option,
+            ),
+            double_mirror_auto_scratch: applied_double_option == DoubleOption::BattleAutoScratch,
             seven_to_nine_pattern: if conversion == KeyModeConversionConfig::SevenToNine {
                 options.seven_to_nine_pattern.value()
             } else {

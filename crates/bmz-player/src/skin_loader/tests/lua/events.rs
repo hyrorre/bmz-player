@@ -270,7 +270,7 @@ fn select_clicks_use_the_lua_draws_and_timers_of_the_last_drawn_frame() {
 }
 
 #[test]
-fn decide_and_play_clicks_hit_only_lua_acts_of_the_last_drawn_frame() {
+fn decide_and_play_clicks_use_only_supported_actions_of_the_last_drawn_frame() {
     let root = unique_test_dir("bmz-decide-lua-act-hit");
     fs::create_dir_all(&root).unwrap();
     for skin_type in [6, 0] {
@@ -310,11 +310,43 @@ fn decide_and_play_clicks_hit_only_lua_acts_of_the_last_drawn_frame() {
         assert_eq!(hit(0.05, 0.95), None, "type {skin_type}: nothing drawn yet");
         frame();
         assert_eq!(hit(0.05, 0.95), Some(act), "type {skin_type}");
-        // A built-in act drawn on top takes the click; these scenes have no action for it.
+        // Selection-only built-ins on top consume clicks in Play / Decide.
         assert_eq!(hit(0.55, 0.95), None, "type {skin_type}");
         assert!(context.queue_lua_act(act, 1, 0));
         frame();
         assert_eq!(hit(0.05, 0.95), None, "type {skin_type}: hidden by the act");
+    }
+}
+
+#[test]
+fn decide_and_play_display_buttons_work_without_a_lua_vm() {
+    for skin_type in [6, 0] {
+        let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+            "type":skin_type,"w":100,"h":100,
+            "image":[{"id":"mode","src":"0","w":1,"h":1,"act":80}],
+            "destination":[
+                {"id":"mode","dst":[{"x":0,"y":0,"w":20,"h":20}]},
+                {"id":"mode","act":82,"dst":[{"x":50,"y":0,"w":10,"h":10}]}
+            ]
+        }))
+        .unwrap();
+        let context = SkinContext::from_manifest_and_document(
+            bmz_render::skin::default_skin_manifest(),
+            doc,
+            [],
+        );
+        assert!(context.last_frame_lua_act_hit(0.05, 0.95).is_none());
+        context.static_document_items_split_for_state_and_text(
+            &SkinDrawState::default(),
+            &bmz_render::skin::SkinTextState::default(),
+        );
+        for (x, expected) in [(0.05, 80), (0.55, 82)] {
+            let hit = context.last_frame_lua_act_hit(x, 0.95).unwrap();
+            assert!(
+                matches!(hit.target, SkinClickTarget::Event {event_id, ..} if event_id == expected)
+            );
+        }
+        assert!(context.last_frame_lua_act_hit(0.3, 0.95).is_none());
     }
 }
 

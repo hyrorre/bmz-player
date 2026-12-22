@@ -157,7 +157,10 @@ impl WinitApp {
             0
         } else if self.detail_options_enabled() {
             self.select.option_session.panel
-        } else if self.lr2_select_active() || self.owned_key_filter_active() {
+        } else if self.select.option_session.opened_by_click
+            || self.lr2_select_active()
+            || self.owned_key_filter_active()
+        {
             self.select
                 .option_session
                 .lr2_panel_for_holds(self.input.start_held, self.input.select_held)

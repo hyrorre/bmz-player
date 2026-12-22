@@ -83,10 +83,10 @@ impl<'a> CsvBuilder<'a> {
             self.map_destination_conditions(&mut dst, ops.len());
             if let Some((rect, panel)) = self.mouse_rects.get(&variant.id) {
                 dst["mouseRect"] = rect.clone();
-                // SRC_ONMOUSE panel=0 is unrestricted. Its panel constraint is
-                // independent of DST options and must also gate drawing.
-                if *panel != 0 {
-                    let op = if (1..=9).contains(panel) {
+                // As for SRC_BUTTON, negative means any panel and zero means none open.
+                // The hover rect must also be gated independently of the DST options.
+                if *panel >= 0 {
+                    let op = if (0..=7).contains(panel) {
                         bmz_skin_document::LR2_OPTION_BASE + 20 + panel
                     } else {
                         // An invalid panel never matches LR2's current panel.

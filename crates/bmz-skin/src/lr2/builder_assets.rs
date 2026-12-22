@@ -108,12 +108,10 @@ impl<'a> CsvBuilder<'a> {
                 }
             }
             image["clickable"] = json!(values[12] == 1);
-            image["click"] = json!(if values[14] == 1 {
-                0
-            } else if values[14] == 2 || values[14] < 0 {
-                1
-            } else {
-                2
+            image["click"] = json!(match values[14] {
+                0 => 2, // 左右半分で前・次
+                ..=-1 | 2 => 1,
+                _ => 0,
             });
             image["len"] = json!(values[15]);
         }

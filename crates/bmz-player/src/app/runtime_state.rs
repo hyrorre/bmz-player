@@ -110,7 +110,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) left_first_select: bool,
     pub(super) select_bar_started_at: Instant,
     pub(super) option_panel_started_at: Instant,
-    pub(super) option_panel_off_started_at: [Option<Instant>; 6],
+    pub(super) option_panel_off_started_at: [Option<Instant>; 7],
     pub(super) select_option_panel: u8,
     pub(super) option_session: super::select_flow_panel_session::OptionPanelSession,
     pub(super) detail_options: super::select_flow_detail_options::DetailOptionsState,
@@ -449,6 +449,7 @@ pub(super) struct UiRuntimeState {
     /// 現在ウィンドウへ適用済みのウィンドウモード。
     /// config 側との差分検出でライブ反映の要否を判定する。
     pub(super) applied_window_mode: WindowMode,
+    pub(super) skin_display_toggles: skin_display_events::SkinDisplayToggles,
     /// 現在ウィンドウへ適用済みのモニター設定値。モニターだけの変更もライブ反映する。
     pub(super) applied_monitor_name: String,
     /// 排他surface初期化失敗後、この起動セッションだけBorderlessを維持する。

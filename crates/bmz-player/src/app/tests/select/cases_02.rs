@@ -305,7 +305,7 @@ fn select_option_panel_open_sound_occurs_once_when_returning_with_e1_held() {
     let next_panel = select_option_panel_for_holds(input.start_held, input.select_held);
     let base = Instant::now();
     let mut on_started_at = base;
-    let mut off_started_at = [None; 6];
+    let mut off_started_at = [None; 7];
     let mut exit_hold = None;
     assert!(transition_select_option_panel(
         &mut panel,
@@ -333,7 +333,7 @@ fn select_option_panel_transition_tracks_independent_off_timers() {
     let base = Instant::now();
     let mut current = 1;
     let mut on_started_at = base;
-    let mut off_started_at = [None; 6];
+    let mut off_started_at = [None; 7];
     let mut exit_hold = Some(base);
 
     assert!(transition_select_option_panel(
@@ -419,7 +419,7 @@ fn select_option_panel_switch_starts_exit_and_entrance_together_for_e2_and_both_
     let base = Instant::now();
     let mut current = 2;
     let mut on = base;
-    let mut off = [None; 6];
+    let mut off = [None; 7];
     let mut exit_hold = None;
     for (step, start, select, expected) in [
         (1, true, true, 3),

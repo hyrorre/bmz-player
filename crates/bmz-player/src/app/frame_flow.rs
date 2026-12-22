@@ -61,7 +61,7 @@ impl WinitApp {
         self.select.select_scene_started_at = now;
         self.restart_select_bar_timer_without_scroll(now);
         self.select.option_panel_started_at = now;
-        self.select.option_panel_off_started_at = [None; 6];
+        self.select.option_panel_off_started_at = [None; 7];
     }
 
     pub(super) fn arm_select_scene_timers_after_render(
@@ -81,7 +81,7 @@ impl WinitApp {
         self.select.select_scene_started_at = now;
         self.restart_select_bar_timer_without_scroll(now);
         self.select.option_panel_started_at = now;
-        self.select.option_panel_off_started_at = [None; 6];
+        self.select.option_panel_off_started_at = [None; 7];
     }
 
     pub(super) fn current_frame_limit(&self) -> u32 {

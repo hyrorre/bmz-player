@@ -319,9 +319,7 @@ pub(in crate::skin) fn test_skin_op(
                 && (op != 100
                     || matches!(state.select_row_kind, SelectRowKind::Song | SelectRowKind::Course))
         }
-        21 => state.select_option_panel == 1,
-        22 => state.select_option_panel == 2,
-        23 => state.select_option_panel == 3,
+        21..=27 => i32::from(state.select_option_panel) == op - 20,
         160..=164 => select_key_mode_option_matches(op, state),
         1160 | 1161 | SKIN_OPTION_BMZ_KEY_MODE_24K | SKIN_OPTION_BMZ_KEY_MODE_48K => {
             select_key_mode_option_matches(op, state)

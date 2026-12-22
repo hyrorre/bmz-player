@@ -477,6 +477,12 @@ impl FinishSessionSnapshot {
                 effective_key_mode: Some(session.primary_key_mode),
                 seven_to_six: applied_arrange.seven_to_six(),
                 seven_to_eight: applied_arrange.seven_to_eight(),
+                key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
+                    applied_arrange.key_mode_conversion,
+                    applied_arrange.double_option,
+                ),
+                double_mirror_auto_scratch: applied_arrange.double_option
+                    == crate::select_options::DoubleOption::BattleAutoScratch,
                 seven_to_nine_pattern: if applied_arrange.key_mode_conversion
                     == KeyModeConversionConfig::SevenToNine
                 {

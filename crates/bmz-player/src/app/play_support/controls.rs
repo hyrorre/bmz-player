@@ -52,7 +52,7 @@ pub(in crate::app) fn select_option_panel_sound_for_scene_transition(
 pub(in crate::app) fn transition_select_option_panel(
     current_panel: &mut u8,
     on_started_at: &mut Instant,
-    off_started_at: &mut [Option<Instant>; 6],
+    off_started_at: &mut [Option<Instant>; 7],
     exit_hold_started_at: &mut Option<Instant>,
     next_panel: u8,
     now: Instant,
@@ -61,11 +61,15 @@ pub(in crate::app) fn transition_select_option_panel(
         return false;
     }
     *exit_hold_started_at = None;
-    if let Some(index) = current_panel.checked_sub(1).filter(|index| *index < 6) {
-        off_started_at[index as usize] = Some(now);
+    if let Some(off) =
+        current_panel.checked_sub(1).and_then(|i| off_started_at.get_mut(usize::from(i)))
+    {
+        *off = Some(now);
     }
-    if let Some(index) = next_panel.checked_sub(1).filter(|index| *index < 6) {
-        off_started_at[index as usize] = None;
+    if let Some(off) =
+        next_panel.checked_sub(1).and_then(|i| off_started_at.get_mut(usize::from(i)))
+    {
+        *off = None;
     }
     *current_panel = next_panel;
     *on_started_at = now;

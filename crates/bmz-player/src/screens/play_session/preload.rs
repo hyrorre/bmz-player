@@ -769,6 +769,12 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         effective_key_mode: Some(imported.chart.metadata.key_mode),
         seven_to_six: imported.applied_arrange.seven_to_six(),
         seven_to_eight: imported.applied_arrange.seven_to_eight(),
+        key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
+            imported.applied_arrange.key_mode_conversion,
+            imported.applied_arrange.double_option,
+        ),
+        double_mirror_auto_scratch: imported.applied_arrange.double_option
+            == DoubleOption::BattleAutoScratch,
         seven_to_nine_pattern: if imported.applied_arrange.key_mode_conversion
             == KeyModeConversionConfig::SevenToNine
         {

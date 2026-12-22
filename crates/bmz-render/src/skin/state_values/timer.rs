@@ -60,9 +60,9 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
         Some(44) => state.gauge_max_ms,
         Some(45) => state.gauge_max_2p_ms,
         Some(11) => Some(state.select_bar_elapsed_ms),
-        Some(21..=26) => (state.select_option_panel == (timer.unwrap() - 20) as u8)
+        Some(21..=27) => (state.select_option_panel == (timer.unwrap() - 20) as u8)
             .then_some(state.select_option_panel_elapsed_ms),
-        Some(31..=36) => state.select_option_panel_off_elapsed_ms[(timer.unwrap() - 31) as usize],
+        Some(31..=37) => state.select_option_panel_off_elapsed_ms[(timer.unwrap() - 31) as usize],
         Some(348..=352) => score_target_timer_elapsed_ms(timer.unwrap(), state),
         Some(46) => state.judge_ms[0],
         Some(47) => state.judge_ms[1],

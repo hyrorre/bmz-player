@@ -232,6 +232,12 @@ pub(in crate::skin) fn skin_number_with_window(
         82 | 112 => Some(state.judge_counts.good as i64),
         83 | 113 => Some(state.judge_counts.bad as i64),
         84 | 114 => Some(state.judge_counts.poor as i64),
+        // A selected chart with no saved score is distinct from a recorded zero.
+        85..=89 | 102 | 103 | 115 | 116 | 155 | 156
+            if state.select_screen && state.select_ex_score.is_none() =>
+        {
+            None
+        }
         85 => judge_rate_int(state.judge_counts.pgreat, state.total_notes),
         86 => judge_rate_int(state.judge_counts.great, state.total_notes),
         87 => judge_rate_int(state.judge_counts.good, state.total_notes),
@@ -542,8 +548,8 @@ pub(in crate::skin) fn skin_number_with_window(
             let value = last_play_datetime_numbers(state.last_played_at)[(ref_id - 243) as usize];
             (value != i32::MIN).then_some(i64::from(value))
         }
-        // NUMBER_RIVAL_SCORE / MAXCOMBO / MISSCOUNT (IR ライバルベスト)。
-        271 => state.rival_ex_score,
+        // NUMBER_RIVAL_SCORE also exposes the active target in Play and Result.
+        271 => state.rival_ex_score.or_else(|| state.target_ex_score.map(i64::from)),
         275 => state.rival_max_combo,
         276 => state.rival_bp,
         280..=284 => {
@@ -562,7 +568,7 @@ pub(in crate::skin) fn skin_number_with_window(
         285..=289 => {
             let notes = state.select_total_notes.max(state.total_notes);
             let count = state.rival_judge_counts?[(ref_id - 285) as usize];
-            (notes > 0).then_some(i64::from(count) * 100 / i64::from(notes))
+            judge_rate_int(count, notes)
         }
         // NUMBER_HIGHSCORE / NUMBER_HIGHSCORE2。Playでは保存済み最終値、
         // Resultでは保存前ベストを返し、未プレイはいずれも0。

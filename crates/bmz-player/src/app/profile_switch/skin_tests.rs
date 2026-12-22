@@ -103,6 +103,7 @@ local skin = {
 }
 if skin_config == nil then return skin end
 skin.input = skin_config.number.Panel
+skin.fadeout = state.event_index(356)
 skin.name = state.text(2) .. ":" .. skin_config.option.Theme .. ":" .. skin_config.offset.Panel.x
 skin.text = {{ id = "file", constantText = skin_config.get_path("parts/*.txt") }}
 skin.name = skin.name .. ":" .. state.text(1)
@@ -122,6 +123,7 @@ return skin
         profile.skin.select = "resource:skins/test/select.luaskin".into();
         profile.skin.select_options.insert("Theme".into(), theme.into());
         profile.skin.select_files.insert("Parts".into(), format!("parts/{file}.txt"));
+        profile.play.double_mirror_auto_scratch = index == 0;
         if index == 0 {
             let settings = profile.skin.numeric.entry(SkinSlot::Select).or_default();
             settings.number.insert("Panel".into(), 17);
@@ -137,7 +139,7 @@ return skin
             &profile,
             &mut pipeline,
             bmz_skin::LuaSkinRuntimeMode::Compat,
-            false,
+            &AppConfig::default(),
             &PlayerStatsSnapshot::default(),
         )
         .unwrap();
@@ -147,6 +149,7 @@ return skin
         let decoded = result.result.unwrap();
         let rival = if index == 0 { "Alice" } else { "" };
         assert_eq!(decoded.document.input, if index == 0 { 17 } else { 5 });
+        assert_eq!(decoded.document.fadeout, if index == 0 { 1 } else { 0 });
         assert_eq!(
             decoded.document.name,
             format!("{player}:{}:{}:{rival}", 900 + index, index * 10)
@@ -178,7 +181,7 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
         &profile,
         &mut pipeline,
         Default::default(),
-        false,
+        &AppConfig::default(),
         &PlayerStatsSnapshot::default(),
     )
     .unwrap();
@@ -192,7 +195,7 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
         &profile,
         &mut pipeline,
         Default::default(),
-        false,
+        &AppConfig::default(),
         &PlayerStatsSnapshot::default(),
     )
     .unwrap();
@@ -213,7 +216,7 @@ fn profile_select_skin_preparation_handles_default_missing_and_unsupported_paths
             &profile,
             &mut pipeline,
             Default::default(),
-            false,
+            &AppConfig::default(),
             &PlayerStatsSnapshot::default()
         )
         .is_err()
@@ -252,6 +255,8 @@ return skin
             ("bmz_detail_options".into(), if enabled { "0" } else { "1" }.into()),
         ]);
         save_profile_config(&boot.profile_paths.profile_toml, &boot.profile_config).unwrap();
+        let mut app_config = AppConfig::default();
+        app_config.select.experimental_detail_options = enabled;
         drop(boot);
         let mut pipeline = SkinPipelineRuntime::new();
         for action in [
@@ -272,7 +277,7 @@ return skin
                 profile,
                 &mut pipeline,
                 Default::default(),
-                enabled,
+                &app_config,
                 &PlayerStatsSnapshot::default(),
             )
             .unwrap();
@@ -300,7 +305,7 @@ return skin
                 &fallback,
                 &mut pipeline,
                 Default::default(),
-                enabled,
+                &app_config,
                 &PlayerStatsSnapshot::default(),
             )
             .unwrap();

@@ -17,13 +17,14 @@ pub(super) fn plan_result(
             (snapshot.elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
         );
         let grade_diff = crate::skin::result_grade_diff_label(&state).unwrap_or_default();
+        let show_target = snapshot.skin_attempt.display_rule_index.is_none();
         let text = SkinTextState {
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: snapshot.player_name.as_str(),
             system_message: &snapshot.overlay.system_message,
-            rival_or_target_name: snapshot.effective_target_name.as_deref(),
-            target: &snapshot.target,
+            rival_or_target_name: snapshot.effective_target_name.as_deref().filter(|_| show_target),
+            target: if show_target { &snapshot.target } else { "" },
             title: snapshot.title.as_str(),
             subtitle: snapshot.subtitle.as_str(),
             artist: snapshot.artist.as_str(),
@@ -137,6 +138,9 @@ pub(super) fn build_result_skin_draw_state(
             .checked_sub(result_ranktime_ms)
             .filter(|elapsed_after_rank| *elapsed_after_rank >= 0)
     };
+    // BMZ retains the primary target for this attempt. Secondary scoring rules
+    // do not have a comparable target in a beatoraja skin.
+    let show_target = snapshot.skin_attempt.display_rule_index.is_none();
     crate::skin::SkinDrawState {
         system_message_visible: !snapshot.overlay.system_message.is_empty(),
         screen_size: snapshot.screen_size,
@@ -149,6 +153,7 @@ pub(super) fn build_result_skin_draw_state(
         select_master_volume: snapshot.skin_input.audio_volumes[0],
         select_key_volume: snapshot.skin_input.audio_volumes[1],
         select_bgm_volume: snapshot.skin_input.audio_volumes[2],
+        display: snapshot.skin_input.display,
         freq_semitones: snapshot.skin_input.freq_semitones,
         playback_rate_percent: bmz_core::freq::freq_playback_rate_percent(
             snapshot.skin_input.freq_semitones,
@@ -212,9 +217,9 @@ pub(super) fn build_result_skin_draw_state(
         end_of_note: true,
         best_ex_score: snapshot.best_ex_score,
         best_clear_index: snapshot.best_clear_type.map(|c| c as i64),
-        target_ex_score: snapshot.target_ex_score,
+        target_ex_score: snapshot.target_ex_score.filter(|_| show_target),
         best_max_combo: snapshot.best_max_combo,
-        target_max_combo: snapshot.target_max_combo,
+        target_max_combo: snapshot.target_max_combo.filter(|_| show_target),
         best_bp: snapshot.best_bp,
         result_bp: Some(snapshot.bp),
         result_cb: Some(snapshot.cb),
@@ -223,8 +228,8 @@ pub(super) fn build_result_skin_draw_state(
         previous_best_clear_index: snapshot.previous_best_clear_type.map(|c| c as i64),
         previous_best_max_combo: snapshot.previous_best_max_combo,
         previous_best_bp: snapshot.previous_best_bp,
-        target_bp: snapshot.target_bp,
-        target_clear_index: snapshot.target_clear_type.map(|c| c as i64),
+        target_bp: snapshot.target_bp.filter(|_| show_target),
+        target_clear_index: snapshot.target_clear_type.filter(|_| show_target).map(|c| c as i64),
         select_clear_index: snapshot.clear_type as i64,
         select_course_levels: snapshot.course_levels,
         lr2_opponent: snapshot.battle_opponent.clone(),

@@ -526,7 +526,7 @@ impl Renderer {
         self.skin_context_for(scene).queue_lua_float_writer(event_id, value)
     }
 
-    /// The Lua `act` under a click in the Play or Decide skin, tested against
+    /// The Lua callback or display button under a Play or Decide click, tested against
     /// the last drawn frame. Select and Result have their own hit tests. The
     /// hit rect is in normalized surface coordinates, like `x` / `y`.
     pub fn skin_lua_act_click_hit(

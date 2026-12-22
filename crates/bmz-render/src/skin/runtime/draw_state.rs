@@ -46,7 +46,7 @@ pub struct SkinDrawState {
     pub skin_attempt: SkinAttemptState,
     pub select_bar_elapsed_ms: i32,
     pub select_option_panel_elapsed_ms: i32,
-    pub select_option_panel_off_elapsed_ms: [Option<i32>; 6],
+    pub select_option_panel_off_elapsed_ms: [Option<i32>; 7],
     pub select_option_panel: u8,
     pub detail_options: Option<Arc<crate::scene::detail_options::DetailOptionsSnapshot>>,
     pub detail_options_scroll: f32,
@@ -321,6 +321,7 @@ pub struct SkinDrawState {
     pub select_bgm_volume: f32,
     /// profile の FREQ（半音、-12..=12）。LR2 number 66 / slider 26 が読む。
     pub freq_semitones: i8,
+    pub display: crate::snapshot::SkinDisplayOptions,
     /// Rate applied to displayed BPM numbers. Graphs retain chart-space BPM.
     pub playback_rate_percent: u16,
     /// 選択中バーにバナー画像があるか (OPTION_NO_BANNER=192 / OPTION_BANNER=193)。
@@ -578,7 +579,7 @@ impl Default for SkinDrawState {
             skin_attempt: SkinAttemptState::default(),
             select_bar_elapsed_ms: 0,
             select_option_panel_elapsed_ms: 0,
-            select_option_panel_off_elapsed_ms: [None; 6],
+            select_option_panel_off_elapsed_ms: [None; 7],
             select_option_panel: 0,
             detail_options: None,
             detail_options_scroll: 0.0,
@@ -745,6 +746,7 @@ impl Default for SkinDrawState {
             select_key_volume: 1.0,
             select_bgm_volume: 1.0,
             freq_semitones: 0,
+            display: Default::default(),
             playback_rate_percent: 100,
             select_has_banner: false,
             select_has_document: false,

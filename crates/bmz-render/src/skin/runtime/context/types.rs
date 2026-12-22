@@ -281,10 +281,9 @@ pub struct SkinContext {
     /// Whether any option branch has a clipped `notes` destination. Destinations are
     /// fixed at load, so skins without one skip the per-frame playfield clip lookup.
     pub(in crate::skin) playfield_clip_candidate: bool,
-    /// Whether an image, imageset or destination has a Lua `act`.
-    pub(in crate::skin) lua_act_clicks: bool,
-    /// The last drawn state of a skin with Lua `act`s, for Play / Decide clicks.
-    pub(in crate::skin) lua_act_frame_state: Arc<Mutex<Option<SkinDrawState>>>,
+    /// Whether Play / Decide needs the last drawn state to resolve clicks.
+    pub(in crate::skin) frame_clicks: bool,
+    pub(in crate::skin) click_frame_state: Arc<Mutex<Option<SkinDrawState>>>,
 }
 
 impl PartialEq for SkinContext {

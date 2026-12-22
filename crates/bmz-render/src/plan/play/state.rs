@@ -137,6 +137,7 @@ pub(in crate::plan) fn build_play_skin_state(
         select_master_volume: snapshot.skin_input.audio_volumes[0],
         select_key_volume: snapshot.skin_input.audio_volumes[1],
         select_bgm_volume: snapshot.skin_input.audio_volumes[2],
+        display: snapshot.skin_input.display,
         freq_semitones: snapshot.skin_input.freq_semitones,
         playback_rate_percent: snapshot.playback_rate_percent.unwrap_or(100),
         select_arrange_index: crate::skin::select_arrange_index(&snapshot.arrange),

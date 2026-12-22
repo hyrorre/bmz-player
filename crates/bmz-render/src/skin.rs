@@ -314,6 +314,7 @@ fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
         }
         SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P => Some(lr2_gauge_image_index(state.gauge_type)),
         SKIN_REF_BMZ_LR2_GAUGE_TYPE_2P => state.opponent_gauge_type.map(lr2_gauge_image_index),
+        1..=7 if state.select_screen => Some(i64::from(skin_state_event_index(ref_id, state))),
         11 if state.select_screen => Some(state.select_mode_index as i64),
         SKIN_REF_BMZ_SELECT_MODE_INDEX if state.select_screen => {
             Some(state.select_mode_extended_index as i64)
@@ -380,6 +381,7 @@ fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
         342 => Some(i64::from(state.hispeed_auto_adjust)),
         344 => Some(extended_arrange_ref_index(state) as i64),
         345 => Some(extended_arrange_2p_ref_index(state) as i64),
+        80 | 82 | 355 | 356 => Some(i64::from(skin_state_event_index(ref_id, state))),
         SKIN_REF_BMZ_BEST_SCORE_ARRANGE_1P..=SKIN_REF_BMZ_BEST_SCORE_DOUBLE_OPTION => {
             Some(best_score_option_index(ref_id, state))
         }

@@ -101,6 +101,8 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
                     ir_name: None,
                     select_rival_name: Some("Alice"),
                     player_stats: &PlayerStatsSnapshot::default(),
+                    display: Default::default(),
+                    conversion_buttons: Default::default(),
                 },
                 &skin,
                 bmz_skin::LuaSkinRuntimeMode::Auto,

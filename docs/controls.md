@@ -389,10 +389,11 @@ SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 - BMZのASSISTとDETAILの設定は、BMZ メニューで変更します。
 - スキン内のスキン設定（SKIN SETTINGS）の上では、マウスホイールで一覧をスクロールします。クリックは曲バーへ渡しません。
 
-スキンのパネルボタン（LR2 button 1〜6）は次のように動作します。
+スキンのパネルボタン（LR2 button 1〜7）は次のように動作します。
 
 - クリックすると対応するパネルを固定表示し、同じボタンをもう一度クリックすると閉じます。
 - パネル1の固定表示中も、鍵盤・ゲームパッドで設定を変更できます。
+- Esc または右クリックで固定表示を閉じます。固定中は背後の選曲リストをスクロールせず、曲も決定しません。
 - E1 / E2の押下状態を変えると、hold操作に戻ります。
 - 検索・設定画面・フォーカスの喪失・画面やプロファイルの切り替えでは、固定表示を解除します。
 
@@ -402,6 +403,8 @@ SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 - 増やすか減らすかはボタンの種類（＋のみ / −のみ / 左右半分）で決まります。難易度・キー・ソートのフィルターは常に次へ進みます。
 - 現在値がEX-HARDやR-RANDOMなどのBMZ独自の値の場合は、次へ進むと先頭の値、前へ戻ると末尾の値へ移ります。
 - BATTLEはSESSION MODE・DP OPTION・KEY CONVERSIONを書き換えます。D-BATTLEはDP OPTIONのBATTLE、SP-TO-DPはKEY CONVERSIONのSP TO DP、G-BATTLEはSESSION MODEのG-BATTLEです。
+- KEY MODE CONVERT では OFF、7K→9K、DOUBLE MIRROR を切り替えます。DOUBLE MIRROR SCRATCH で左右の皿を手動または AUTO に設定できます。
+- 表示モードと垂直同期のボタンは、[映像設定](settings.md)に反映します。
 - BMZ独自の値や、FXなどBMZに同じ設定がない項目は、ボタンでは変更しません。これらはBMZ メニューから変更します。対応表は[スキン仕様](skin.md#lr2のselect--result)を参照してください。
 - 画面下部の設定表示には、BMZの実際の値を表示します。
 

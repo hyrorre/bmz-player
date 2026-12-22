@@ -47,7 +47,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         skin_offsets: Default::default(),
         selection_time: TimeUs(345_000),
         option_panel_time: TimeUs(0),
-        option_panel_off_times: [None; 6],
+        option_panel_off_times: [None; 7],
         option_panel: 0,
         detail_options: None,
         detail_options_scroll: 0.0,

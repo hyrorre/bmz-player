@@ -65,7 +65,7 @@ pub(super) fn button_index(button: i32, state: &SkinDrawState) -> i32 {
             6 => 4,
             _ => -1,
         },
-        10 => skin_state_event_index(button, state),
+        10 | 80 | 82 | 355 | 356 | 360 | 361 => skin_state_event_index(button, state),
         72 => match state.select_bga_index {
             0 => 1,
             1 => 2,

@@ -249,7 +249,7 @@ fn lr2_select_style_course_and_hover_conditions_survive_decode() {
     assert!(ops[1]["op"].as_array().unwrap().contains(&json!(LR2_OPTION_BASE + 12)));
     assert!(ops[2]["op"].as_array().unwrap().contains(&json!(LR2_OPTION_BASE + 572)));
 
-    for panel in [0, 1, 3, 7] {
+    for panel in [-1, 0, 1, 3, 7] {
         let hover = load(
             5,
             &format!(
@@ -258,7 +258,7 @@ fn lr2_select_style_course_and_hover_conditions_survive_decode() {
             ),
         );
         assert_eq!(hover["destination"][0]["mouseRect"], json!({"x":1,"y":3,"w":15,"h":25}));
-        let expected = if panel == 0 {
+        let expected = if panel < 0 {
             json!([LR2_OPTION_BASE + 5])
         } else {
             json!([LR2_OPTION_BASE + 5, LR2_OPTION_BASE + 20 + panel])

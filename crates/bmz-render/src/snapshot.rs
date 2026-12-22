@@ -129,6 +129,10 @@ pub struct SkinAttemptState {
     pub effective_key_mode: Option<KeyMode>,
     pub seven_to_six: bool,
     pub seven_to_eight: bool,
+    /// Button 355. Select reports the setting, other scenes the applied conversion.
+    pub key_mode_convert_index: u8,
+    /// Button 356 is separate from the general AUTO SCRATCH assist.
+    pub double_mirror_auto_scratch: bool,
     /// beatoraja ref 360互換。7K TO 9K無効時は0、有効時は1..=6。
     pub seven_to_nine_pattern: u8,
     /// beatoraja ref 361互換。0=FIXED, 1=NO MASHING, 2=ALTERNATION。
@@ -159,6 +163,8 @@ impl SkinAttemptState {
         self.effective_key_mode = newer.effective_key_mode.or(self.effective_key_mode);
         self.seven_to_six = newer.seven_to_six;
         self.seven_to_eight = newer.seven_to_eight;
+        self.key_mode_convert_index = newer.key_mode_convert_index;
+        self.double_mirror_auto_scratch = newer.double_mirror_auto_scratch;
         self.seven_to_nine_pattern = newer.seven_to_nine_pattern;
         self.seven_to_nine_type = newer.seven_to_nine_type;
         self.source_ln_profile_bits = newer.source_ln_profile_bits.or(self.source_ln_profile_bits);
@@ -333,6 +339,28 @@ pub struct OverlaySnapshot {
     pub fps_text: String,
 }
 
+/// Display settings read by beatoraja / LR2 buttons 80 and 82.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkinDisplayOptions {
+    pub exclusive_fullscreen: bool,
+    pub vsync_off: bool,
+}
+
+impl SkinDisplayOptions {
+    pub fn screen_mode_index(self) -> i32 {
+        i32::from(!self.exclusive_fullscreen)
+    }
+
+    pub fn vsync_index(self) -> i32 {
+        i32::from(!self.vsync_off)
+    }
+
+    /// The two screen buttons use 0 for exclusive or unsynced and 1 otherwise.
+    pub fn button_indices(self) -> [(i32, i32); 2] {
+        [(80, self.screen_mode_index()), (82, self.vsync_index())]
+    }
+}
+
 /// BMZ skin extension logical inputs in E1/E2/E3/E4/UI Left/Right/Up/Down order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkinLogicalInputSnapshot {
@@ -345,6 +373,7 @@ pub struct SkinLogicalInputSnapshot {
     pub audio_volumes: [f32; 3],
     /// Profile FREQ in semitones (-12..=12), read by LR2 number 66 / slider 26 in every scene.
     pub freq_semitones: i8,
+    pub display: SkinDisplayOptions,
 }
 
 impl Default for SkinLogicalInputSnapshot {
@@ -356,6 +385,7 @@ impl Default for SkinLogicalInputSnapshot {
             // The renderer's previous fixed value outside Select.
             audio_volumes: [1.0; 3],
             freq_semitones: 0,
+            display: SkinDisplayOptions::default(),
         }
     }
 }

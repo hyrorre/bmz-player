@@ -72,7 +72,13 @@ impl WinitApp {
             SkinRuntimeScene::Select => self.execute_select_skin_event(id, arg1),
             SkinRuntimeScene::Result => self.execute_result_skin_event(id, arg1),
             SkinRuntimeScene::Decide | SkinRuntimeScene::Play => {
-                tracing::debug!(id, ?scene, "Lua custom event action has no built-in event here");
+                if !self.try_skin_display_event(id) {
+                    tracing::debug!(
+                        id,
+                        ?scene,
+                        "Lua custom event action has no built-in event here"
+                    );
+                }
             }
         }
     }

@@ -50,7 +50,10 @@ impl WinitApp {
             return;
         }
         match event_id {
-            1..=3 | 56 if self.owned_key_filter_active() => {
+            1..=7 if !self.detail_options_enabled() => {
+                self.execute_lr2_select_button(event_id, arg);
+            }
+            56 if self.owned_key_filter_active() => {
                 self.execute_lr2_select_button(event_id, arg);
             }
             71 if self.owned_key_filter_active() => {
@@ -145,6 +148,9 @@ impl WinitApp {
             77 => self.cycle_select_target(arg),
             79 => self.cycle_active_rival(arg),
             78 => self.cycle_select_gauge_auto_shift(arg),
+            80 | 82 => {
+                self.try_skin_display_event(event_id);
+            }
             89 => self.toggle_favorite_song_selected(),
             90 => self.toggle_favorite_chart_selected(),
             210 => self.open_primary_ir_for_selected(),
@@ -213,6 +219,8 @@ impl WinitApp {
             351 => self.cycle_assist_mine_mode(arg),
             352 => self.cycle_assist_scroll_mode(arg),
             353 => self.cycle_assist_long_note_mode(arg),
+            355 => self.cycle_key_mode_convert(arg),
+            356 => self.toggle_double_mirror_scratch(),
             360 => self.cycle_seven_to_nine_pattern(arg),
             361 => self.cycle_seven_to_nine_type(arg),
             400 => self.toggle_select_constant(),
@@ -294,6 +302,8 @@ impl WinitApp {
     }
 
     pub(super) fn cycle_select_double_option(&mut self, arg: i32) {
+        self.boot.profile_config.play.double_mirror_auto_scratch =
+            self.select_conversion_buttons().auto_scratch;
         self.select.double_option =
             cycle_double_option_with_direction(self.select.double_option, arg);
         if matches!(
@@ -310,14 +320,51 @@ impl WinitApp {
         self.play_system_sound(crate::system_sound::SoundType::OptionChange);
     }
 
-    pub(super) fn cycle_seven_to_nine_pattern(&mut self, arg: i32) {
-        let current = if self.boot.profile_config.play.key_mode_conversion
-            == KeyModeConversionConfig::SevenToNine
-        {
-            self.boot.profile_config.play.seven_to_nine_pattern.value()
+    pub(super) fn select_conversion_buttons(&self) -> SelectConversionButtons {
+        SelectConversionButtons::new(&self.boot.profile_config, self.select.double_option)
+    }
+
+    fn cycle_key_mode_convert(&mut self, arg: i32) {
+        let buttons = self.select_conversion_buttons();
+        // Local two-player battle is not one of BMZ's DP options.
+        let next = cycle_u8(buttons.index, 3, arg >= 0);
+        let auto = buttons.auto_scratch;
+        self.boot.profile_config.play.double_mirror_auto_scratch = auto;
+        if next != 0 && self.select.session_mode.is_battle() {
+            self.set_session_mode(SessionMode::Normal);
+        }
+        self.boot.profile_config.play.key_mode_conversion = if next == 1 {
+            KeyModeConversionConfig::SevenToNine
         } else {
-            0
+            KeyModeConversionConfig::Off
         };
+        if next == 2 {
+            self.select.double_option = DoubleOption::Battle.with_auto_scratch(auto);
+        } else if self.select.double_option.is_battle() {
+            self.select.double_option = DoubleOption::Off;
+        }
+        self.finish_skin_conversion_change();
+    }
+
+    fn toggle_double_mirror_scratch(&mut self) {
+        let auto = !self.select_conversion_buttons().auto_scratch;
+        self.boot.profile_config.play.double_mirror_auto_scratch = auto;
+        self.select.double_option = self.select.double_option.with_auto_scratch(auto);
+        self.finish_skin_conversion_change();
+    }
+
+    fn finish_skin_conversion_change(&mut self) {
+        self.boot.profile_config.play.double_option =
+            double_config_from_option(self.select.double_option);
+        self.boot.profile_config.updated_at = now_unix_seconds();
+        self.invalidate_play_preload();
+        self.play.play_media_cache = None;
+        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+    }
+
+    pub(super) fn cycle_seven_to_nine_pattern(&mut self, arg: i32) {
+        let buttons = self.select_conversion_buttons();
+        let current = buttons.pattern;
         let next = if arg >= 0 {
             (current + 1) % 7
         } else if current == 0 {
@@ -325,28 +372,22 @@ impl WinitApp {
         } else {
             current - 1
         };
+        self.boot.profile_config.play.double_mirror_auto_scratch = buttons.auto_scratch;
         if next == 0 {
             self.boot.profile_config.play.key_mode_conversion = KeyModeConversionConfig::Off;
         } else if let Ok(pattern) = SevenToNinePattern::try_from(next) {
             self.boot.profile_config.play.key_mode_conversion =
                 KeyModeConversionConfig::SevenToNine;
             self.boot.profile_config.play.seven_to_nine_pattern = pattern;
-            self.boot.profile_config.play.double_option = DoubleOptionConfig::Off;
             self.select.double_option = DoubleOption::Off;
         }
-        self.boot.profile_config.updated_at = now_unix_seconds();
-        self.invalidate_play_preload();
-        self.play.play_media_cache = None;
-        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+        self.finish_skin_conversion_change();
     }
 
     pub(super) fn cycle_seven_to_nine_type(&mut self, arg: i32) {
         self.boot.profile_config.play.seven_to_nine_type =
             self.boot.profile_config.play.seven_to_nine_type.next(arg >= 0);
-        self.boot.profile_config.updated_at = now_unix_seconds();
-        self.invalidate_play_preload();
-        self.play.play_media_cache = None;
-        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+        self.finish_skin_conversion_change();
     }
 
     pub(super) fn cycle_select_hs_fix(&mut self, arg: i32) {

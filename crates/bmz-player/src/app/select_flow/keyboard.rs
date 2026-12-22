@@ -341,7 +341,17 @@ impl WinitApp {
         if self.route_detail_options_input(input) {
             return;
         }
-        if self.detail_options_enabled() && self.select.select_option_panel == 1 {
+        let clicked = self.select.option_session.opened_by_click;
+        if clicked {
+            if standard == Some(StandardKey::Escape) && pressed && !repeat {
+                self.close_clicked_select_panel();
+                return;
+            }
+            if self.select.select_option_panel != 1 && !self.owned_key_filter_active() {
+                return;
+            }
+        }
+        if (clicked || self.detail_options_enabled()) && self.select.select_option_panel == 1 {
             if pressed && !repeat {
                 if let Some(slot) = digit_to_replay_slot(&control) {
                     self.start_replay_for_selected(slot);
@@ -540,7 +550,7 @@ impl WinitApp {
         }
 
         if self.select.select_option_panel != 0 {
-            // LR2 panels 2..6 are operated with the mouse; ASSIST / DETAIL are in F1 settings.
+            // LR2 panels 2..7 are operated with the mouse; ASSIST / DETAIL are in F1 settings.
             if self.select.select_option_panel > 1 && self.lr2_select_active() {
                 return;
             }

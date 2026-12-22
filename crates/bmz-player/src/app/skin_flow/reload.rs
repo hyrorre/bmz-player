@@ -66,13 +66,11 @@ impl WinitApp {
             &self.boot.app_paths,
             &mut self.skin.skin_pipeline,
             texture_request,
-            FrontendLuaLoadInputs {
-                rule_mode: self.boot.profile_config.play.rule_mode,
-                player_name: &self.boot.profile_config.display_name,
-                ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
-                select_rival_name: self.select.select_ir.active_rival_display_name(),
-                player_stats: &self.select.player_stats,
-            },
+            FrontendLuaLoadInputs::from_select(
+                &self.boot.profile_config,
+                &self.boot.app_config,
+                &self.select,
+            ),
             &skin,
             self.skin.lua_runtime_mode,
             self.boot.app_config.select.experimental_detail_options,
@@ -222,13 +220,11 @@ impl WinitApp {
         frontend_skin_load(
             &self.boot.app_paths,
             SkinKind::Select,
-            FrontendLuaLoadInputs {
-                rule_mode: self.boot.profile_config.play.rule_mode,
-                player_name: &self.boot.profile_config.display_name,
-                ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
-                select_rival_name: self.select.select_ir.active_rival_display_name(),
-                player_stats: &self.select.player_stats,
-            },
+            FrontendLuaLoadInputs::from_select(
+                &self.boot.profile_config,
+                &self.boot.app_config,
+                &self.select,
+            ),
             &self.boot.profile_config.skin,
             self.skin.lua_runtime_mode,
             self.boot.app_config.select.experimental_detail_options,
@@ -317,13 +313,11 @@ impl WinitApp {
             &self.boot.app_paths,
             &mut self.skin.skin_pipeline,
             request,
-            FrontendLuaLoadInputs {
-                rule_mode: self.boot.profile_config.play.rule_mode,
-                player_name: &self.boot.profile_config.display_name,
-                ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
-                select_rival_name: self.select.select_ir.active_rival_display_name(),
-                player_stats: &self.select.player_stats,
-            },
+            FrontendLuaLoadInputs::from_select(
+                &self.boot.profile_config,
+                &self.boot.app_config,
+                &self.select,
+            ),
             &skin,
             self.skin.lua_runtime_mode,
             self.boot.app_config.select.experimental_detail_options,
@@ -410,6 +404,9 @@ impl WinitApp {
     ) {
         runtime_state.runtime_mode = self.skin.lua_runtime_mode;
         runtime_state.screen_size = self.renderer.render_target_size();
+        runtime_state.event_index_values.extend(
+            skin_display_events::skin_display_options(&self.boot.app_config.video).button_indices(),
+        );
         let selection =
             play_skin_selection_for_session(&self.boot.profile_config.skin, key_mode, session_mode);
         apply_skin_settings_to_lua_runtime_state(

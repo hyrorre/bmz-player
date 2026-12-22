@@ -276,14 +276,22 @@ fn lr2_button_indices_and_click_panel_restrictions_are_separate_from_bmz() {
         ),
         -1
     );
-    let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+    let mut doc: SkinDocument = serde_json::from_value(serde_json::json!({
         "w":100,"h":100,"lr2":true,
         "image":[{"id":"button","src":"src","w":10,"h":10,"act":90040,"clickable":true,"lr2Panel":1}],
         "destination":[{"id":"button","dst":[{"x":10,"y":10,"w":10,"h":10}]}]
     })).unwrap();
-    assert!(doc.result_click_hit(&state, 0.15, 0.85).is_none());
-    let state = SkinDrawState { select_option_panel: 1, ..state };
-    assert!(doc.result_click_hit(&state, 0.15, 0.85).is_some());
+    for panel in [0, 1, 7] {
+        let state = SkinDrawState { select_option_panel: panel, ..state.clone() };
+        for required in [-1, 0, 1, 7] {
+            doc.image[0].lr2_panel = Some(required);
+            assert_eq!(
+                doc.result_click_hit(&state, 0.15, 0.85).is_some(),
+                required < 0 || required == i32::from(panel)
+            );
+            assert!(doc.result_click_hit(&state, 0.25, 0.85).is_none());
+        }
+    }
 }
 
 #[test]

@@ -175,7 +175,7 @@ impl WinitApp {
             &player_stats,
             !viewer_mode,
             options.lua_skin_runtime_mode,
-            boot.app_config.select.experimental_detail_options,
+            &boot.app_config,
             startup_started_at,
         );
         skin_pipeline.set_pending(SkinKind::Select, pending_select_skin);
@@ -390,7 +390,7 @@ impl WinitApp {
                 left_first_select: false,
                 select_bar_started_at: now,
                 option_panel_started_at: now,
-                option_panel_off_started_at: [None; 6],
+                option_panel_off_started_at: [None; 7],
                 select_option_panel: 0,
                 option_session: Default::default(),
                 detail_options: Default::default(),
@@ -583,6 +583,7 @@ impl WinitApp {
                 idle_inhibitor: None,
                 log_buffer,
                 applied_window_mode: initial_window_mode,
+                skin_display_toggles: Default::default(),
                 applied_monitor_name: initial_monitor_name,
                 exclusive_fullscreen_fallback_active: false,
                 focused: true,

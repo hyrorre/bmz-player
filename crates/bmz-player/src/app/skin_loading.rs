@@ -17,12 +17,12 @@ pub(super) fn load_initial_skin_textures(
     player_stats: &PlayerStatsSnapshot,
     load_frontend_skins: bool,
     lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode,
-    experimental_detail_options: bool,
+    app_config: &AppConfig,
     startup_started_at: Instant,
 ) -> (Option<SkinManifest>, HashMap<SkinKind, Vec<ActiveSkinVideoSource>>, bool, bool, bool) {
     tracing::info!("startup initial skin texture load begin");
     let skin = &profile.skin;
-    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats);
+    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats, app_config);
     // Queue Select before loading the default assets. Its decode overlaps
     // window/surface initialization and ensure_window installs it before presenting.
     let mut pending_select = false;
@@ -50,6 +50,17 @@ pub(super) fn load_initial_skin_textures(
             }
         };
         if !result_path.as_os_str().is_empty() && is_decodable_skin_path(&result_path) {
+            let mut result_state = lua_runtime_state_for_result(
+                false,
+                frontend.ir_name,
+                false,
+                false,
+                KeyMode::default(),
+                BTreeMap::new(),
+                [None; bmz_core::lane::LANE_COUNT],
+                frontend.player_name,
+            );
+            frontend.apply_buttons(&mut result_state);
             pipeline.initial_result_decode = Some(
                 SkinDecodeRequest::new(
                     generation,
@@ -67,16 +78,7 @@ pub(super) fn load_initial_skin_textures(
                     },
                     lua_runtime_state_with_mode(
                         lua_runtime_state_with_skin_settings(
-                            lua_runtime_state_for_result(
-                                false,
-                                frontend.ir_name,
-                                false,
-                                false,
-                                KeyMode::default(),
-                                BTreeMap::new(),
-                                [None; bmz_core::lane::LANE_COUNT],
-                                frontend.player_name,
-                            ),
+                            result_state,
                             &skin.result_offsets,
                             skin.numeric(SkinSlot::Result),
                         ),
@@ -101,8 +103,10 @@ pub(super) fn load_initial_skin_textures(
         let empty_files = BTreeMap::new();
         let active_select_options =
             if select_trimmed.is_empty() { &empty_options } else { &skin.select_options };
-        let active_select_options =
-            select_skin_options(active_select_options, experimental_detail_options);
+        let active_select_options = select_skin_options(
+            active_select_options,
+            app_config.select.experimental_detail_options,
+        );
         let active_select_files =
             if select_trimmed.is_empty() { &empty_files } else { &skin.select_files };
         match select_path {
@@ -428,7 +432,34 @@ pub(super) fn spawn_frontend_skin_decode(
     );
 }
 
-/// Profile values that Select / Decide skins read while loading.
+/// Select exposes the saved conversion even if the current row is a folder
+/// or its chart cannot use the conversion. Play and Result use the attempt.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SelectConversionButtons {
+    pub(super) index: u8,
+    pub(super) auto_scratch: bool,
+    pub(super) pattern: u8,
+    pub(super) scratch_type: u8,
+}
+
+impl SelectConversionButtons {
+    pub(super) fn new(profile: &ProfileConfig, double: DoubleOption) -> Self {
+        let play = &profile.play;
+        let index = crate::skin_extension::key_mode_convert_index(play.key_mode_conversion, double);
+        Self {
+            index,
+            auto_scratch: match double {
+                DoubleOption::Battle => false,
+                DoubleOption::BattleAutoScratch => true,
+                _ => play.double_mirror_auto_scratch,
+            },
+            pattern: if index == 1 { play.seven_to_nine_pattern.value() } else { 0 },
+            scratch_type: play.seven_to_nine_type.value(),
+        }
+    }
+}
+
+/// Profile and display values that Select / Decide skins read while loading.
 #[derive(Clone, Copy)]
 pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) rule_mode: bmz_gameplay::rule::RuleMode,
@@ -436,20 +467,49 @@ pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) ir_name: Option<&'a str>,
     pub(super) select_rival_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
+    pub(super) display: bmz_render::snapshot::SkinDisplayOptions,
+    pub(super) conversion_buttons: SelectConversionButtons,
 }
 
 impl<'a> FrontendLuaLoadInputs<'a> {
     pub(super) fn from_profile(
         profile: &'a ProfileConfig,
         player_stats: &'a PlayerStatsSnapshot,
+        app_config: &AppConfig,
     ) -> Self {
+        let double = double_option_from_profile(profile.play.double_option);
         Self {
             rule_mode: profile.play.rule_mode,
             player_name: &profile.display_name,
             ir_name: result_ir_skin_name(&profile.ir),
             select_rival_name: crate::screens::select_ir::configured_rival_name(profile),
+            display: skin_display_events::skin_display_options(&app_config.video),
+            conversion_buttons: SelectConversionButtons::new(profile, double),
             player_stats,
         }
+    }
+
+    pub(super) fn from_select(
+        profile: &'a ProfileConfig,
+        app_config: &AppConfig,
+        select: &'a SelectRuntimeState,
+    ) -> Self {
+        Self {
+            select_rival_name: select.select_ir.active_rival_display_name(),
+            conversion_buttons: SelectConversionButtons::new(profile, select.double_option),
+            ..Self::from_profile(profile, &select.player_stats, app_config)
+        }
+    }
+
+    fn apply_buttons(self, state: &mut bmz_skin::LuaLoadRuntimeState) {
+        state.event_index_values.extend(self.display.button_indices());
+        let buttons = self.conversion_buttons;
+        state.event_index_values.extend([
+            (355, i32::from(buttons.index)),
+            (356, i32::from(buttons.auto_scratch)),
+            (360, i32::from(buttons.pattern)),
+            (361, i32::from(buttons.scratch_type)),
+        ]);
     }
 
     pub(super) fn select_lua_runtime_state(
@@ -473,6 +533,7 @@ impl<'a> FrontendLuaLoadInputs<'a> {
         );
         runtime_state.text_values.insert(1, self.select_rival_name.unwrap_or_default().to_string());
         apply_player_stats_lua_load_state(&mut runtime_state, self.player_stats);
+        self.apply_buttons(&mut runtime_state);
         runtime_state
     }
 }
