@@ -105,12 +105,35 @@ pub struct ScanDiscoveryIssue {
     pub message: String,
 }
 
+pub(crate) type RemovalCandidates = std::collections::BTreeMap<i64, String>;
+pub(crate) const REMOVAL_CONFIRMATION_LIMIT: usize = 1000;
+
 #[derive(Debug, Clone, Default)]
 pub struct ScanReport {
     pub summary: ScanSummary,
+    /// Retained until the caller has checked the saved root configuration.
+    pub(crate) removals: RemovalCandidates,
     pub timing: ScanTiming,
     pub failures: Vec<ScanFailure>,
     pub discovery_issues: Vec<ScanDiscoveryIssue>,
+}
+
+impl ScanReport {
+    /// Number of file registrations retained pending confirmation, separate from
+    /// the number actually removed in `summary.removed_files`.
+    pub fn pending_removal_count(&self) -> usize {
+        self.removals.len()
+    }
+
+    /// Callers returning only a summary/count must not lose a pending review.
+    pub(crate) fn into_completed_summary(self) -> Result<ScanSummary> {
+        anyhow::ensure!(
+            self.removals.is_empty(),
+            "{} registrations retained pending confirmation; rescan in Select to review removals",
+            self.pending_removal_count()
+        );
+        Ok(self.summary)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -171,6 +194,7 @@ pub use discovery::{ChartFileEntry, discover_chart_files};
 pub(crate) use discovery::{
     enclosing_song_folders, folder_has_document, folder_has_loose_chart, is_excluded_name,
 };
+pub(crate) use import::{bundled_sample_current, scan_before_cleanup};
 pub use import::{scan_song_roots, scan_song_roots_with_pause, scan_song_roots_with_progress};
 pub use pause::ScanPause;
 

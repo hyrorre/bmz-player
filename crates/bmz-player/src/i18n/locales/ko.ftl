@@ -1128,6 +1128,11 @@ library-scan-checking = 채보 확인 중 { $done } / { $total }개
 library-scan-finishing = 등록 정보 정리 중
 library-scan-complete = 라이브러리 스캔이 완료되었습니다
 library-scan-unchanged = 라이브러리에 변경 사항이 없습니다
+library-review-title = 악보 등록 확인
+library-review-message = 악보 { $count }개를 찾지 못했거나 등록 폴더 범위를 벗어났습니다. 드라이브 연결과 하위 폴더 설정을 확인하세요. 등록 해제를 선택하면 다시 검색하고 대상이 일치할 때만 등록을 해제합니다. 곡 파일과 점수는 유지됩니다.
+library-review-keep = 등록 유지
+library-review-rescan = 다시 검색
+library-review-remove = 재확인 후 등록 해제
 library-scan-incomplete = 일부 채보나 폴더를 처리하지 못했습니다
 library-scan-encrypted-zip =
     { $count ->

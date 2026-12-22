@@ -245,11 +245,11 @@ pub(super) fn folder_summary_for_table(
     ln_policy_setting: LnPolicySetting,
     rule_mode: RuleMode,
 ) -> Result<SelectFolderSummary> {
-    let mut entries =
-        library_db.list_table_entries_with_chart_at_level(source_url, level_filter)?;
-    entries = dedupe_table_entries(entries);
-    let charts = entries.into_iter().filter_map(|entry| entry.chart).collect();
-    folder_summary_for_charts(score_db, charts, ln_policy_setting, rule_mode)
+    // folder_summary_for_scores already deduplicates score keys across levels.
+    folder_summary_for_scores(
+        score_db,
+        library_db.table_score_inputs(source_url, level_filter, ln_policy_setting, rule_mode)?,
+    )
 }
 
 pub(super) fn folder_summary_for_charts(

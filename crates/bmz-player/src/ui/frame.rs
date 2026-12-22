@@ -50,6 +50,7 @@ pub struct EguiSelectInput<'a> {
     pub course_preview: Option<&'a SelectCourseRow>,
     pub course_editor: &'a CourseEditorData,
     pub course_builder: Option<SelectCourseBuilderData<'a>>,
+    pub removal_review: Option<usize>,
     pub delete_score_dialog: Option<&'a mut DeleteScoreDialogState>,
 }
 
@@ -163,11 +164,19 @@ pub struct EguiImportActions {
     pub cancel_replay: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RemovalAction {
+    Keep,
+    Rescan,
+    Remove,
+}
+
 #[derive(Default)]
 pub struct EguiSceneActions {
     pub practice: PracticeCursorAction,
     pub course_editor: Option<CourseEditorAction>,
     pub course_builder: Option<SelectCourseBuilderAction>,
+    pub removal_action: Option<RemovalAction>,
     pub open_delete_score_dialog: bool,
     pub delete_score_dialog: Option<DeleteScoreDialogAction>,
 }

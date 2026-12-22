@@ -11,6 +11,16 @@ use bmz_gameplay::score::ScoreState;
 use super::*;
 use crate::storage::migration::{SCORE_MIGRATIONS, run_migrations};
 
+#[test]
+fn interactive_readers_limit_lock_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("score.db");
+    drop(Connection::open(&path).unwrap());
+    let db = ScoreDatabase::open_interactive_read_only(&path).unwrap();
+    let timeout: i64 = db.conn().query_row("PRAGMA busy_timeout", [], |row| row.get(0)).unwrap();
+    assert_eq!(timeout, 100);
+}
+
 fn score_with_ex_score(ex_score: u32) -> ScoreState {
     let mut score = ScoreState::default();
     for index in 0..(ex_score / 2) {

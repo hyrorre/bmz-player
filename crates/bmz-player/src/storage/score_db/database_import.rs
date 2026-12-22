@@ -44,10 +44,12 @@ impl ScoreDatabase {
             conn: Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
         })
     }
-    pub(crate) fn open_ir_read_only(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(std::time::Duration::from_millis(100))?;
-        Ok(Self { conn })
+
+    /// Limit lock waits for interactive readers without changing import/export timeouts.
+    pub(crate) fn open_interactive_read_only(path: &Path) -> Result<Self> {
+        let db = Self::open_read_only(path)?;
+        db.conn.busy_timeout(std::time::Duration::from_millis(100))?;
+        Ok(db)
     }
 
     pub fn open(path: &Path) -> Result<Self> {

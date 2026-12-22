@@ -348,6 +348,7 @@ impl WinitApp {
                 select_items,
                 replay_slot_cache: RefCell::new(None),
                 select_distribution_cache: RefCell::new(HashMap::new()),
+                details: Box::default(),
                 lr2_select_cache: Box::default(),
                 lr2_skin_settings: Box::default(),
                 virtual_folders,
@@ -628,6 +629,18 @@ impl WinitApp {
             "startup constructor timings"
         );
         constructor_phase.complete();
+        if let Some(report) = &mut app.boot.startup_scan
+            && !report.removals.is_empty()
+        {
+            app.jobs.song_scan.review = Some(QueuedSongScan {
+                roots: Vec::new(),
+                force: false,
+                label: "startup cleanup review".into(),
+                scope: SongScanScope::Library,
+                start_failures: 0,
+                approved: Some(Arc::new(std::mem::take(&mut report.removals))),
+            });
+        }
         Ok(app)
     }
 }

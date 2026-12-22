@@ -59,6 +59,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) select_distribution_cache: RefCell<HashMap<i64, CachedSelectChartDistribution>>,
     /// LR2 select data of the selected chart, cleared when the select list reloads.
     /// Boxed to keep `WinitApp` small.
+    pub(super) details: Box<RefCell<super::select_same_folder::DetailLoader>>,
     pub(super) lr2_select_cache: Box<RefCell<super::select_same_folder::Lr2SelectCache>>,
     /// LR2 select skins' embedded skin settings. Boxed to keep `WinitApp` small.
     pub(super) lr2_skin_settings: Box<super::select_lr2_skin_settings::Lr2SkinSettingsRuntime>,
@@ -471,10 +472,13 @@ pub(super) struct QueuedSongScan {
     pub(super) label: String,
     pub(super) scope: SongScanScope,
     pub(super) start_failures: u8,
+    pub(super) approved: Option<Arc<crate::storage::scan::RemovalCandidates>>,
 }
 
 #[derive(Default)]
 pub(super) struct SongScanRuntime {
+    pub(super) running: Option<QueuedSongScan>,
+    pub(super) review: Option<QueuedSongScan>,
     pub(super) pending: Option<PendingSongScan>,
     /// Select外の要求とworker起動待ちをFIFOで保持する。
     pub(super) queued: VecDeque<QueuedSongScan>,
@@ -491,7 +495,10 @@ impl SongScanRuntime {
     }
 
     pub(super) fn take_ready(&mut self, now: Instant) -> Option<QueuedSongScan> {
-        if self.pending.is_some() || self.retry_at.is_some_and(|at| now < at) {
+        if self.review.is_some()
+            || self.pending.is_some()
+            || self.retry_at.is_some_and(|at| now < at)
+        {
             return None;
         }
         self.queued.pop_front()

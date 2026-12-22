@@ -59,7 +59,9 @@ fn song_scan_completion_toast(
     let mut messages = Vec::new();
     if let Some(error) = cleanup_error {
         messages.push(song_scan_error_message(error, text));
-    } else if matches!(scope, SongScanScope::Library | SongScanScope::Paths) {
+    } else if !report.removals.is_empty()
+        || matches!(scope, SongScanScope::Library | SongScanScope::Paths)
+    {
         let mut encrypted = report.discovery_issues.iter().filter(|issue| issue.encrypted_zip);
         if let Some(first) = encrypted.next() {
             let count = 1 + encrypted.count();
@@ -79,7 +81,11 @@ fn song_scan_completion_toast(
             {
                 messages.push(text.text("library-scan-incomplete"));
             }
-        } else {
+        } else if report.removals.is_empty()
+            || summary.failed != 0
+            || summary.deferred != 0
+            || summary.discovery_skipped != 0
+        {
             messages.push(text.text(song_scan_result_message(summary)));
         }
     }
@@ -96,6 +102,23 @@ fn song_scan_completion_toast(
 }
 
 impl SongScanRuntime {
+    fn resolve_review(&mut self, action: crate::ui::RemovalAction) {
+        use crate::ui::RemovalAction;
+        let Some(mut request) = self.review.take() else { return };
+        match action {
+            RemovalAction::Keep => return,
+            // A rescan alone never authorizes a smaller, nonempty set either.
+            RemovalAction::Rescan => request.approved = Some(Arc::default()),
+            RemovalAction::Remove => {}
+        }
+        // Both buttons initiate a manual scan, even when the prompt came from startup.
+        request.scope = match request.scope {
+            SongScanScope::Startup | SongScanScope::Library => SongScanScope::Library,
+            SongScanScope::Downloads | SongScanScope::Paths => SongScanScope::Paths,
+        };
+        self.queued.push_front(request);
+    }
+
     fn start_worker(
         &mut self,
         pending: PendingSongScan,
@@ -129,6 +152,7 @@ impl SongScanRuntime {
         // Keep registrations available for retry (and late arrivals) until a worker owns them.
         registrations.retain(|(id, _)| !ids.contains(id));
         self.retry_at = None;
+        self.running = Some(request);
         self.pending = Some(pending);
         SongScanStart::Started
     }
@@ -193,6 +217,7 @@ impl WinitApp {
             label,
             scope,
             start_failures: 0,
+            approved: None,
         });
         self.start_queued_song_scan_if_idle();
     }
@@ -258,14 +283,16 @@ impl WinitApp {
         {
             tracing::error!(%error, "failed to publish downloaded song roots");
         }
+        let (check_tx, check_rx) = mpsc::channel::<mpsc::Sender<Result<()>>>();
         let pending = PendingSongScan {
             finished: rx,
             progress: Arc::downgrade(&worker_progress),
-            library_roots,
+            library_roots: library_roots.clone().map(|roots| (roots, check_rx)),
             scope,
             download_ids,
             download_dirs,
         };
+        let approved = request.approved.clone();
         let started = self.jobs.song_scan.start_worker(
             pending,
             request,
@@ -277,7 +304,7 @@ impl WinitApp {
                     let result = (|| -> Result<SongScanResult> {
                         migrate_library_db(&library_db_path)?;
                         let mut library_db = LibraryDatabase::open(&library_db_path)?;
-                        let report = scan_songs_with_pause(
+                        let mut report = scan_before_cleanup(
                             &mut library_db,
                             &roots,
                             &scan_config,
@@ -288,14 +315,31 @@ impl WinitApp {
                                 *worker_progress.lock().unwrap() = progress;
                             },
                         )?;
-                        if matches!(scope, SongScanScope::Paths | SongScanScope::Downloads) {
+                        // Never wait for Select while holding a SQLite transaction.
+                        let cleanup_error = if let Some(configured) = library_roots {
+                            let (reply, checked) = mpsc::channel();
+                            check_tx.send(reply).map_err(|_| anyhow::anyhow!("scan cancelled"))?;
+                            checked
+                                .recv()?
+                                .and_then(|()| {
+                                    library_db.finish_song_scan(
+                                        &mut report,
+                                        Some(&configured),
+                                        approved.as_deref(),
+                                    )
+                                })
+                                .err()
+                        } else {
+                            library_db.finish_song_scan(&mut report, None, approved.as_deref())?;
                             library_db.register_partial_song_roots(&roots)?;
-                        }
-                        let downloaded = crate::song_download::verify_download_registrations(
+                            None
+                        };
+                        let downloaded = crate::song_download::verify_scan_downloads(
                             &library_db,
                             downloads,
+                            &report.removals,
                         )?;
-                        Ok(SongScanResult { report, downloaded })
+                        Ok(SongScanResult { report, downloaded, cleanup_error })
                     })();
                     drop(worker_progress);
                     let _ = tx.send(result);
@@ -319,45 +363,41 @@ impl WinitApp {
         }
     }
 
+    pub(in crate::app) fn review_song_removals(&mut self, action: crate::ui::RemovalAction) {
+        self.jobs.song_scan.resolve_review(action);
+        self.start_queued_song_scan_if_idle();
+    }
+
+    pub(in crate::app) fn check_scan_roots(&mut self, roots: &[PathEntry]) -> Result<()> {
+        let current =
+            crate::songs_cmd::configured_library_roots(&self.boot.app_config, &self.boot.app_paths);
+        self.jobs.config_saver.flush();
+        let saved = crate::config::load::load_app_config(&self.boot.app_paths.config_toml)?;
+        let saved = crate::songs_cmd::configured_library_roots(&saved, &self.boot.app_paths);
+        anyhow::ensure!(
+            same_song_scan_roots(roots, &current) && same_song_scan_roots(roots, &saved),
+            "song roots changed during scan; rescan again to remove obsolete registrations"
+        );
+        Ok(())
+    }
+
     pub(in crate::app) fn poll_pending_song_scan(&mut self) {
         let Some(pending) = self.jobs.song_scan.pending.take() else {
             return;
         };
+        if let Some((roots, check)) = &pending.library_roots
+            && let Ok(reply) = check.try_recv()
+        {
+            let _ = reply.send(self.check_scan_roots(roots));
+        }
         let mut keep_pending = true;
         match pending.finished.try_recv() {
             Ok(Ok(result)) => {
-                let mut report = result.report;
-                let mut roots_reconciled = false;
-                let mut cleanup_error = None;
-                if let Some(roots) = &pending.library_roots {
-                    let current = crate::songs_cmd::configured_library_roots(
-                        &self.boot.app_config,
-                        &self.boot.app_paths,
-                    );
-                    // Read back what queued saves have written, not an older file.
-                    self.jobs.config_saver.flush();
-                    let cleanup = (|| -> Result<usize> {
-                        let saved =
-                            crate::config::load::load_app_config(&self.boot.app_paths.config_toml)?;
-                        let saved = crate::songs_cmd::configured_library_roots(
-                            &saved,
-                            &self.boot.app_paths,
-                        );
-                        anyhow::ensure!(
-                            same_song_scan_roots(roots, &current)
-                                && same_song_scan_roots(roots, &saved),
-                            "song roots changed during scan; rescan again to remove obsolete registrations"
-                        );
-                        self.boot.library_db.reconcile_configured_song_roots(&saved)
-                    })();
-                    match cleanup {
-                        Ok(removed) => {
-                            report.summary.removed_files += removed;
-                            roots_reconciled = true;
-                        }
-                        Err(error) => cleanup_error = Some(error),
-                    }
-                }
+                let report = result.report;
+                let cleanup_error = result.cleanup_error;
+                let roots_reconciled = pending.library_roots.is_some()
+                    && cleanup_error.is_none()
+                    && report.removals.is_empty();
                 tracing::info!(
                     removed_files = report.summary.removed_files,
                     "obsolete song registrations removed"
@@ -449,6 +489,14 @@ impl WinitApp {
                 ) {
                     self.show_left_overlay_toast(message);
                 }
+                if !report.removals.is_empty()
+                    && cleanup_error.is_none()
+                    && let Some(mut request) = self.jobs.song_scan.running.take()
+                {
+                    request.approved = Some(Arc::new(report.removals));
+                    request.start_failures = 0;
+                    self.jobs.song_scan.review = Some(request);
+                }
                 keep_pending = false;
             }
             Ok(Err(error)) => {
@@ -487,6 +535,8 @@ impl WinitApp {
         }
         if keep_pending {
             self.jobs.song_scan.pending = Some(pending);
+        } else {
+            self.jobs.song_scan.running = None;
         }
     }
 }
@@ -510,6 +560,56 @@ mod tests {
         ));
         edited.recursive = false;
         assert!(!same_song_scan_roots(&[original], &[edited]));
+    }
+
+    #[test]
+    fn startup_review_requeues_manual_scans_and_preserves_the_approval_boundary() {
+        use crate::ui::RemovalAction;
+        let text = Localizer::new(crate::i18n::AppLocale::Ja);
+        for (scope, expected) in [
+            (SongScanScope::Startup, SongScanScope::Library),
+            (SongScanScope::Library, SongScanScope::Library),
+            (SongScanScope::Downloads, SongScanScope::Paths),
+            (SongScanScope::Paths, SongScanScope::Paths),
+        ] {
+            for action in [RemovalAction::Keep, RemovalAction::Rescan, RemovalAction::Remove] {
+                let mut scan = SongScanRuntime::default();
+                let files = Arc::new(crate::storage::scan::RemovalCandidates::from([(
+                    1,
+                    "song.bms".into(),
+                )]));
+                scan.review = Some(QueuedSongScan {
+                    scope,
+                    approved: Some(files.clone()),
+                    ..request("review", Path::new("songs"))
+                });
+                scan.resolve_review(action);
+                assert!(scan.review.is_none());
+                let next = scan.take_ready(Instant::now());
+                if action == RemovalAction::Keep {
+                    assert!(next.is_none());
+                    continue;
+                }
+                let next = next.unwrap();
+                assert_eq!(next.scope, expected);
+                let approved = next.approved.unwrap();
+                if action == RemovalAction::Rescan {
+                    assert!(approved.is_empty());
+                } else {
+                    assert_eq!(approved, files);
+                }
+                assert_eq!(
+                    song_scan_completion_toast(
+                        &ScanReport::default(),
+                        next.scope,
+                        None,
+                        false,
+                        text
+                    ),
+                    Some(text.text("library-scan-unchanged"))
+                );
+            }
+        }
     }
 
     #[test]
@@ -556,6 +656,21 @@ mod tests {
         };
         let warning = "暗号化された「secret.zip」の譜面を読み込めませんでした";
         assert_eq!(toast(&report), warning);
+        let mut held = ScanReport::default();
+        held.removals.insert(1, "song.bms".into());
+        assert!(
+            song_scan_completion_toast(&held, SongScanScope::Library, None, false, text).is_none()
+        );
+        held.discovery_issues.push(issue.clone());
+        held.summary.everything_fallback_reason = Some("index unavailable".into());
+        held.summary.everything_fallback_roots = 1;
+        for scope in [SongScanScope::Startup, SongScanScope::Library, SongScanScope::Paths] {
+            let message = song_scan_completion_toast(&held, scope, None, true, text).unwrap();
+            assert!(message.contains(warning));
+            assert!(message.contains("index unavailable"));
+            assert!(message.contains(&text.text("toast-chart-download-failed")));
+            assert!(!message.contains(&text.text("library-scan-unchanged")));
+        }
         report.summary.discovery_skipped += 1;
         report
             .discovery_issues
@@ -639,7 +754,12 @@ mod tests {
             scan.start_worker(pending, request, &mut registrations, &mut downloads, now, || {
                 thread::Builder::new().spawn(move || {
                     let report = ScanReport { summary, ..Default::default() };
-                    tx.send(Ok(SongScanResult { report, downloaded: Vec::new() })).unwrap();
+                    tx.send(Ok(SongScanResult {
+                        report,
+                        cleanup_error: None,
+                        downloaded: Vec::new(),
+                    }))
+                    .unwrap();
                 })
             }),
             SongScanStart::Started
@@ -730,6 +850,7 @@ mod tests {
             label: label.into(),
             scope: SongScanScope::Paths,
             start_failures: 0,
+            approved: None,
         }
     }
 
@@ -789,6 +910,7 @@ mod tests {
                 thread::Builder::new().spawn(move || {
                     tx.send(Ok(SongScanResult {
                         report: ScanReport::default(),
+                        cleanup_error: None,
                         downloaded: vec![],
                     }))
                     .unwrap();
@@ -1056,7 +1178,10 @@ mod tests {
             assert_eq!(request.scope, SongScanScope::Library);
             assert!(request.force);
             assert_eq!(request.roots[0].path, "library");
-            let pending = PendingSongScan { library_roots: Some(Vec::new()), ..pending(vec![]) };
+            let pending = PendingSongScan {
+                library_roots: Some((Vec::new(), mpsc::channel().1)),
+                ..pending(vec![])
+            };
             assert_deferred(
                 scan.start_worker(
                     pending,

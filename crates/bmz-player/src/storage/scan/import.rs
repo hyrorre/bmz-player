@@ -8,6 +8,7 @@ use crate::storage::library_db::{ChartImportSource, encoding_revision_matches, l
 /// 1回のバッチで並列パースするファイル数
 pub(super) const IMPORT_BATCH_SIZE: usize = 256;
 
+/// Unconfirmed bulk removals are retained. Check [`ScanReport::pending_removal_count`].
 pub fn scan_song_roots(
     db: &mut LibraryDatabase,
     roots: &[PathEntry],
@@ -33,6 +34,21 @@ pub fn scan_song_roots_with_progress(
 /// Like [`scan_song_roots_with_progress`], but `pause` can hold the scan. It waits only
 /// between write transactions, so other library.db writers are not blocked meanwhile.
 pub fn scan_song_roots_with_pause(
+    db: &mut LibraryDatabase,
+    roots: &[PathEntry],
+    scan: &ScanConfig,
+    scanned_at: i64,
+    force: bool,
+    pause: &ScanPause,
+    on_progress: impl FnMut(ScanProgress),
+) -> Result<ScanReport> {
+    let mut report = scan_before_cleanup(db, roots, scan, scanned_at, force, pause, on_progress)?;
+    pause.wait();
+    db.finish_song_scan(&mut report, None, None)?;
+    Ok(report)
+}
+
+pub(crate) fn scan_before_cleanup(
     db: &mut LibraryDatabase,
     roots: &[PathEntry],
     scan: &ScanConfig,
@@ -703,7 +719,7 @@ pub fn scan_song_roots_with_pause(
                 protected_roots: &protected_roots,
             };
             pause.wait();
-            report.summary.removed_files += db.prune_missing_chart_files(&mut index, &request)?;
+            db.collect_missing_chart_files(&mut index, &request, &mut report.removals)?;
             db.update_root_scanned_at(root_id, scanned_at)?;
         }
     }
@@ -713,6 +729,45 @@ pub fn scan_song_roots_with_pause(
     report.timing.batch_wait_ms = batch_wait_time.as_millis();
     report.timing.total_ms = total_start.elapsed().as_millis();
     Ok(report)
+}
+
+/// The bundled single-chart root should never require a library-wide prune on
+/// an ordinary launch. Fall back to the normal importer for any other layout.
+pub(crate) fn bundled_sample_current(
+    db: &LibraryDatabase,
+    root: &Path,
+    scan: &ScanConfig,
+) -> Result<bool> {
+    let native = ScanConfig { use_everything: false, ..scan.clone() };
+    let found = discover_chart_files_with_pause(root, true, &native, &ScanPause::default(), |_| {});
+    let [entry] = found.entries.as_slice() else { return Ok(false) };
+    if !found.root_readable
+        || !found.complete
+        || !found.archives.is_empty()
+        || entry.path != root.join("sample-playable.bms")
+    {
+        return Ok(false);
+    }
+    if !db.chart_file_fingerprint(&entry.path)?.is_some_and(|fp| unchanged_file(&fp, entry)) {
+        return Ok(false);
+    }
+    // Parent and partial scans can own this file. Use a binary index range
+    // covering the normalized directory (the byte after '/' is '0').
+    let key = library_path_key(root);
+    let key = key.trim_end_matches('/');
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM chart_files f
+         JOIN chart_file_links l ON l.chart_file_id=f.id JOIN charts c ON c.id=l.chart_id
+         WHERE f.root_id IS NOT NULL AND f.path=?2 AND c.has_document=?3
+         AND (SELECT count(*) FROM chart_files WHERE path >= ?1 AND path < ?4)=1)",
+        rusqlite::params![
+            format!("{key}/"),
+            library_path_key(&entry.path),
+            entry.has_document,
+            format!("{key}0")
+        ],
+        |row| row.get(0),
+    )?)
 }
 
 fn unchanged_file(

@@ -95,6 +95,16 @@ fn shared_http_archive_registers_multiple_chart_hashes_before_completion() {
     let report =
         crate::storage::scan::scan_song_roots(&mut db, &roots, &config.scan, 1, true).unwrap();
     assert_eq!(report.summary.imported, 2);
+    let excluded = db
+        .conn()
+        .prepare("SELECT id,path FROM chart_files")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let retained = verify_scan_downloads(&db, scans.clone(), &excluded).unwrap();
+    assert!(retained[0].identities.is_empty());
     let registrations = verify_download_registrations(&db, scans.clone()).unwrap();
     assert_eq!(registrations.len(), 1);
     assert_eq!(registrations[0].task_ids.len(), 2);

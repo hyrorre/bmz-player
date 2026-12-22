@@ -569,6 +569,58 @@ fn load_select_items_in_table_level_dedupes_matched_chart_and_stale_hash_row() {
 }
 
 #[test]
+fn table_lamps_and_list_agree_on_mixed_hashes_and_conflicts() {
+    use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+    let (mut db, _) = open_in_memory_dbs();
+    let chart = chart("Mixed");
+    db.upsert_chart_import(&record_for_chart("/songs/mixed.bms", &chart)).unwrap();
+    let sha = hash_to_hex(&chart.identity.file_sha256);
+    let md5 = hash_to_hex(&chart.identity.file_md5);
+    let entries = [
+        (md5.clone(), sha.clone()),
+        ("ab".repeat(16), sha.clone()),
+        (md5.clone(), "cd".repeat(32)),
+        (md5.clone(), String::new()),
+        (String::new(), sha),
+        (md5, "invalid".into()),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (md5, sha256))| FetchedTableEntry {
+        level: i.to_string(),
+        md5,
+        sha256,
+        ..Default::default()
+    })
+    .collect();
+    let source = "https://example.com/mixed/";
+    db.upsert_difficulty_table(&FetchedDifficultyTable {
+        source_url: source.into(),
+        head_url: source.into(),
+        name: "Mixed".into(),
+        symbol: "★".into(),
+        level_order: vec![],
+        entries,
+        courses: vec![],
+        fetched_at: 1,
+    })
+    .unwrap();
+    for (level, expected) in [true, false, false, true, true, true].into_iter().enumerate() {
+        let level = level.to_string();
+        let list = db.list_table_entries_with_chart_at_level(source, Some(&level)).unwrap();
+        let inputs = db
+            .table_score_inputs(source, Some(&level), LnPolicySetting::AutoLn, RuleMode::Beatoraja)
+            .unwrap();
+        assert_eq!(list[0].chart.is_some(), expected, "level {level}");
+        assert_eq!(inputs.len(), usize::from(expected), "level {level}");
+        if let Some(chart) = &list[0].chart {
+            assert_eq!(inputs[0].0.chart_sha256, chart.sha256);
+            assert_eq!(inputs[0].1, chart.scored_total_notes_for_setting(LnPolicySetting::AutoLn));
+        }
+    }
+}
+
+#[test]
 fn load_select_items_in_table_level_dedupes_md5_and_sha256_rows_for_same_chart() {
     let (mut library_db, score_db) = open_in_memory_dbs();
     let chart = chart("Dual Hash Song");

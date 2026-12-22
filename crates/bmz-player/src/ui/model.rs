@@ -571,7 +571,7 @@ pub struct EguiLayer {
     /// ライセンス表示パネルに出す結合済み notice text。
     pub(super) license_notice_text: Option<String>,
     pub(super) update_dialog_active: bool,
-    pub(super) delete_score_dialog_active: bool,
+    pub(super) select_modal_dialog_active: bool,
     pub(super) library_settings: LibrarySettingsState,
     /// 本体設定パネル: 出力デバイス選択用の列挙キャッシュ。
     pub(super) audio_device_picker: AudioDevicePickerState,

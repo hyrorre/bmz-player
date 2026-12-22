@@ -13,11 +13,13 @@ fn rank_kind_name(kind: JudgeRankKind) -> &'static str {
 pub(super) const CHART_HASH_LOOKUP_BATCH_SIZE: usize = 500;
 pub(super) const CHART_ANALYSIS_LOOKUP_BATCH_SIZE: usize = 500;
 
-pub(super) fn charts_by_hash_column(
+pub(super) fn charts_by_hash_column<T>(
     conn: &Connection,
     column: &'static str,
     hashes: &[&str],
-) -> Result<HashMap<String, ChartListItem>> {
+    columns: &str,
+    map_row: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<HashMap<String, T>> {
     debug_assert!(matches!(column, "md5" | "sha256"));
     let mut map = HashMap::new();
     if hashes.is_empty() {
@@ -31,7 +33,7 @@ pub(super) fn charts_by_hash_column(
     for chunk in unique_hashes.chunks(CHART_HASH_LOOKUP_BATCH_SIZE) {
         let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(", ");
         let sql = format!(
-            "SELECT {CHART_LIST_ITEM_COLUMNS_C}, latest.lookup_hash
+            "SELECT {columns}, latest.lookup_hash
              FROM charts c
              JOIN (
                  SELECT {column} AS lookup_hash, MAX(id) AS chart_id
@@ -42,7 +44,7 @@ pub(super) fn charts_by_hash_column(
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter().copied()), |row| {
-            Ok((row.get::<_, String>("lookup_hash")?, chart_list_item_from_row(row)?))
+            Ok((row.get::<_, String>("lookup_hash")?, map_row(row)?))
         })?;
         for row in rows {
             let (hash, chart) = row?;

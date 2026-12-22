@@ -21,8 +21,7 @@ impl ChartTableHashes {
 
 pub(super) struct SelectedChartDifficultyTables {
     hashes: ChartTableHashes,
-    enabled_sources: Vec<String>,
-    account: Option<RianTableIdentity>,
+    sources: MembershipSources,
     state: SelectedMemberships,
 }
 
@@ -33,7 +32,7 @@ enum SelectedMemberships {
 
 /// Inputs other than the chart that decide which memberships a lookup returns.
 #[derive(Clone, Default, PartialEq, Eq)]
-struct MembershipSources {
+pub(super) struct MembershipSources {
     enabled_sources: Vec<String>,
     account: Option<RianTableIdentity>,
     /// Bumped whenever stored tables change, including a refetch of the same source.
@@ -41,7 +40,7 @@ struct MembershipSources {
 }
 
 impl MembershipSources {
-    fn current(boot: &BootstrappedApp, revision: u64) -> Self {
+    pub(super) fn current(boot: &BootstrappedApp, revision: u64) -> Self {
         Self {
             enabled_sources: table_source_order(&boot.app_config),
             account: RianTableIdentity::from_ir_config(&boot.profile_config.ir),
@@ -49,7 +48,7 @@ impl MembershipSources {
         }
     }
 
-    fn is_current(&self, boot: &BootstrappedApp, revision: u64) -> bool {
+    pub(super) fn is_current(&self, boot: &BootstrappedApp, revision: u64) -> bool {
         self.revision == revision
             && self.account == RianTableIdentity::from_ir_config(&boot.profile_config.ir)
             && self
@@ -106,14 +105,6 @@ impl PlayDifficultyTables {
 }
 
 impl WinitApp {
-    pub(super) fn selected_difficulty_table_memberships(
-        &self,
-        selected: Option<&SelectItem>,
-    ) -> DifficultyTableMemberships {
-        let mut cached = self.select.difficulty_table_memberships.borrow_mut();
-        select_memberships(&self.boot, &mut cached, selected)
-    }
-
     /// Loads the memberships for a new Play stage.
     pub(super) fn capture_play_difficulty_tables(&mut self, hashes: ChartTableHashes) {
         self.play.difficulty_table_memberships = PlayDifficultyTables::capture(
@@ -151,52 +142,65 @@ pub(super) fn decide_memberships(
     if in_course { DifficultyTableMemberships::EMPTY } else { chart_memberships(boot, hashes) }
 }
 
+impl SelectedChartDifficultyTables {
+    pub(super) fn cached(
+        &self,
+        boot: &BootstrappedApp,
+        hashes: ChartTableHashes,
+        revision: u64,
+    ) -> Option<DifficultyTableMemberships> {
+        if self.hashes != hashes || !self.sources.is_current(boot, revision) {
+            return None;
+        }
+        match &self.state {
+            SelectedMemberships::Loaded(value) => Some(value.clone()),
+            SelectedMemberships::RetryAt(at) if Instant::now() < *at => {
+                Some(DifficultyTableMemberships::EMPTY)
+            }
+            SelectedMemberships::RetryAt(_) => None,
+        }
+    }
+
+    pub(super) fn load(
+        library: &LibraryDatabase,
+        hashes: ChartTableHashes,
+        sources: MembershipSources,
+    ) -> Self {
+        let state = match load_memberships(
+            library,
+            hashes,
+            &sources.enabled_sources,
+            sources.account.as_ref().map(RianTableIdentity::source_prefix),
+        ) {
+            Ok(value) => SelectedMemberships::Loaded(value),
+            Err(_) => SelectedMemberships::RetryAt(Instant::now() + Duration::from_secs(1)),
+        };
+        Self { hashes, sources, state }
+    }
+}
+
+#[cfg(test)]
 fn select_memberships(
     boot: &BootstrappedApp,
     cached: &mut Option<SelectedChartDifficultyTables>,
     selected: Option<&SelectItem>,
 ) -> DifficultyTableMemberships {
-    let Some(SelectItem::Chart(row)) = selected else {
-        return DifficultyTableMemberships::EMPTY;
-    };
+    let Some(SelectItem::Chart(row)) = selected else { return DifficultyTableMemberships::EMPTY };
     let hashes = ChartTableHashes { sha256: row.score_sha256(), md5: row.score_md5() };
     if hashes == ChartTableHashes::default() {
         return DifficultyTableMemberships::EMPTY;
     }
-    let account = RianTableIdentity::from_ir_config(&boot.profile_config.ir);
-    if let Some(cached) = cached
-        && cached.hashes == hashes
-        && cached.account == account
-        && cached
-            .enabled_sources
-            .iter()
-            .map(String::as_str)
-            .eq(super::select_support::enabled_table_source_urls(&boot.app_config))
-    {
-        match &cached.state {
-            SelectedMemberships::Loaded(memberships) => return memberships.clone(),
-            SelectedMemberships::RetryAt(retry_at) if Instant::now() < *retry_at => {
-                return DifficultyTableMemberships::EMPTY;
-            }
-            SelectedMemberships::RetryAt(_) => {}
-        }
+    if let Some(value) = cached.as_ref().and_then(|c| c.cached(boot, hashes, 0)) {
+        return value;
     }
-
-    let enabled_sources = table_source_order(&boot.app_config);
-    let (state, memberships) = match load_memberships(
+    let value = SelectedChartDifficultyTables::load(
         &boot.library_db,
         hashes,
-        &enabled_sources,
-        account.as_ref().map(RianTableIdentity::source_prefix),
-    ) {
-        Ok(memberships) => (SelectedMemberships::Loaded(memberships.clone()), memberships),
-        Err(_) => (
-            SelectedMemberships::RetryAt(Instant::now() + Duration::from_secs(1)),
-            DifficultyTableMemberships::EMPTY,
-        ),
-    };
-    *cached = Some(SelectedChartDifficultyTables { hashes, enabled_sources, account, state });
-    memberships
+        MembershipSources::current(boot, 0),
+    );
+    let result = value.cached(boot, hashes, 0).unwrap_or_default();
+    *cached = Some(value);
+    result
 }
 
 fn chart_memberships(

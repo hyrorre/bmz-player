@@ -1261,6 +1261,7 @@ impl WinitApp {
                         self.remove_unreferenced_replay_files(&result.unreferenced_replay_paths);
                         self.select.delete_score_dialog = None;
                         self.invalidate_select_folder_summaries();
+                        self.select.details.get_mut().invalidate();
                         self.select.replay_slot_cache.replace(None);
                         *self.select.lr2_select_cache.get_mut() = Default::default();
                         self.reload_select_items();

@@ -57,6 +57,7 @@ impl WinitApp {
         ) {
             return;
         }
+        self.select.details.get_mut().invalidate();
         self.select.replay_slot_cache.replace(None);
         self.select.select_folder_summaries.scores_changed();
         self.invalidate_select_distributions();
@@ -277,6 +278,7 @@ impl WinitApp {
         } else if folder_changed {
             self.select.search.clear_message();
         }
+        self.select.details.get_mut().invalidate();
         self.select.replay_slot_cache.replace(None);
         self.select.selected_index = restored_select_index(
             &self.select.select_items,

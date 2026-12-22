@@ -2,6 +2,37 @@ use super::*;
 use crate::storage::score_db::ScoreKey;
 use bmz_gameplay::rule::RuleMode;
 
+const SCORE_COLUMNS: &str = "sha256, total_notes, has_undefined_ln, has_defined_ln, has_defined_cn,
+                       has_defined_hcn, has_defined_hln, undefined_ln_pairs, defined_ln_pairs,
+                       defined_cn_pairs, defined_hcn_pairs, defined_hln_pairs";
+
+fn score_input(
+    row: &rusqlite::Row<'_>,
+    setting: LnPolicySetting,
+    rule_mode: RuleMode,
+) -> rusqlite::Result<(ScoreKey, u32)> {
+    let profile = ChartLnProfile {
+        has_undefined_ln: row.get(2)?,
+        has_defined_ln: row.get(3)?,
+        has_defined_cn: row.get(4)?,
+        has_defined_hcn: row.get(5)?,
+        has_defined_hln: row.get(6)?,
+    };
+    let counts = ChartLnCounts {
+        undefined_ln_pairs: row.get(7)?,
+        defined_ln_pairs: row.get(8)?,
+        defined_cn_pairs: row.get(9)?,
+        defined_hcn_pairs: row.get(10)?,
+        defined_hln_pairs: row.get(11)?,
+    };
+    let sha256 = hex_to_hash(row.get_ref(0)?.as_str()?)?;
+    let policy = crate::ln_policy::score_ln_policy(setting, profile);
+    Ok((
+        ScoreKey::new(sha256, policy).with_rule_mode(rule_mode),
+        counts.scored_total_notes_for_setting(row.get(1)?, setting),
+    ))
+}
+
 const FOLDER_IN_SONG_ROOT: &str = "rtrim(replace(folder_path, char(92), '/'), '/') = roots.path
     OR instr(replace(folder_path, char(92), '/'), roots.path || '/') = 1";
 
@@ -619,31 +650,43 @@ impl LibraryDatabase {
         setting: LnPolicySetting,
         rule_mode: RuleMode,
     ) -> Result<Vec<(ScoreKey, u32)>> {
-        let columns = "sha256, total_notes, has_undefined_ln, has_defined_ln, has_defined_cn,
-                       has_defined_hcn, has_defined_hln, undefined_ln_pairs, defined_ln_pairs,
-                       defined_cn_pairs, defined_hcn_pairs, defined_hln_pairs";
-        self.map_charts_in_folders(folder_paths, columns, |row| {
-            let profile = ChartLnProfile {
-                has_undefined_ln: row.get(2)?,
-                has_defined_ln: row.get(3)?,
-                has_defined_cn: row.get(4)?,
-                has_defined_hcn: row.get(5)?,
-                has_defined_hln: row.get(6)?,
-            };
-            let counts = ChartLnCounts {
-                undefined_ln_pairs: row.get(7)?,
-                defined_ln_pairs: row.get(8)?,
-                defined_cn_pairs: row.get(9)?,
-                defined_hcn_pairs: row.get(10)?,
-                defined_hln_pairs: row.get(11)?,
-            };
-            let sha256 = hex_to_hash(row.get_ref(0)?.as_str()?)?;
-            let policy = crate::ln_policy::score_ln_policy(setting, profile);
-            Ok((
-                ScoreKey::new(sha256, policy).with_rule_mode(rule_mode),
-                counts.scored_total_notes_for_setting(row.get(1)?, setting),
-            ))
+        self.map_charts_in_folders(folder_paths, SCORE_COLUMNS, |row| {
+            score_input(row, setting, rule_mode)
         })
+    }
+
+    pub(crate) fn table_score_inputs(
+        &self,
+        source: &str,
+        level: Option<&str>,
+        setting: LnPolicySetting,
+        rule_mode: RuleMode,
+    ) -> Result<Vec<(ScoreKey, u32)>> {
+        let mut sql = String::from(
+            "SELECT e.md5,e.sha256 FROM difficulty_table_entries e
+            JOIN difficulty_tables t ON t.id=e.table_id WHERE t.source_url=?1",
+        );
+        if level.is_some() {
+            sql.push_str(" AND e.level=?2");
+        }
+        let mut stmt = self.conn.prepare(&sql)?;
+        let hashes = stmt
+            .query_map(rusqlite::params_from_iter(std::iter::once(source).chain(level)), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let matches = self.match_table_charts(
+            hashes.iter().map(|(md5, sha)| (md5.as_str(), sha.as_str())),
+            &format!("{SCORE_COLUMNS}, c.md5"),
+            |row| {
+                Ok((
+                    score_input(row, setting, rule_mode)?,
+                    hex_to_hash(row.get_ref("md5")?.as_str()?)?,
+                ))
+            },
+            |(_, md5)| *md5,
+        )?;
+        Ok(matches.into_iter().flatten().map(|(input, _)| input).collect())
     }
 
     fn map_charts_in_folders<T>(

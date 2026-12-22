@@ -1128,6 +1128,11 @@ library-scan-checking = 正在检查谱面 { $done } / { $total } 张
 library-scan-finishing = 正在整理登记信息
 library-scan-complete = 曲库扫描完成
 library-scan-unchanged = 曲库没有变化
+library-review-title = 确认谱面注册
+library-review-message = 有 { $count } 个谱面未找到或超出已设置的文件夹范围。请检查硬盘连接和子文件夹设置。选择取消注册后会重新扫描，仅在对象完全一致时取消注册。歌曲文件和成绩会保留。
+library-review-keep = 保留注册
+library-review-rescan = 重新扫描
+library-review-remove = 复查并取消注册
 library-scan-incomplete = 部分谱面或文件夹未能处理
 library-scan-encrypted-zip =
     { $count ->

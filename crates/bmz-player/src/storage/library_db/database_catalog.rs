@@ -135,59 +135,29 @@ impl LibraryDatabase {
             )?,
             None => super::super::difficulty_table_db::list_table_entries(&self.conn, source_url)?,
         };
-        let normalized: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                (
-                    hex_to_hash::<16>(row.md5.trim())
-                        .map(|hash| hash_to_hex(&hash))
-                        .unwrap_or_default(),
-                    hex_to_hash::<32>(row.sha256.trim())
-                        .map(|hash| hash_to_hex(&hash))
-                        .unwrap_or_default(),
-                )
-            })
-            .collect();
-        let md5_refs: Vec<_> = normalized
-            .iter()
-            .filter(|(md5, _)| !md5.is_empty())
-            .map(|(md5, _)| md5.as_str())
-            .collect();
-        let sha256_refs: Vec<_> = normalized
-            .iter()
-            .filter(|(_, sha)| !sha.is_empty())
-            .map(|(_, sha)| sha.as_str())
-            .collect();
-        let md5_charts = self.charts_by_md5s(&md5_refs)?;
-        let sha256_charts = self.charts_by_sha256s(&sha256_refs)?;
-
+        let charts = self.match_table_charts(
+            rows.iter().map(|row| (row.md5.as_str(), row.sha256.as_str())),
+            CHART_LIST_ITEM_COLUMNS_C,
+            chart_list_item_from_row,
+            |chart| chart.md5,
+        )?;
         Ok(rows
             .into_iter()
-            .zip(normalized)
-            .map(|(row, (md5, sha256))| {
-                let chart = sha256_charts
-                    .get(&sha256)
-                    .cloned()
-                    .or_else(|| md5_charts.get(&md5).cloned())
-                    .filter(|chart| {
-                        (sha256.is_empty() || sha256 == hash_to_hex(&chart.sha256))
-                            && (md5.is_empty() || md5 == hash_to_hex(&chart.md5))
-                    });
-                TableEntryListItem {
-                    level: row.level,
-                    mode: row.mode,
-                    md5: row.md5,
-                    sha256: row.sha256,
-                    title: row.title,
-                    artist: row.artist,
-                    comment: row.comment,
-                    url: row.url,
-                    append_url: row.append_url,
-                    ipfs: row.ipfs,
-                    append_ipfs: row.append_ipfs,
-                    org_md5: row.org_md5,
-                    chart,
-                }
+            .zip(charts)
+            .map(|(row, chart)| TableEntryListItem {
+                level: row.level,
+                mode: row.mode,
+                md5: row.md5,
+                sha256: row.sha256,
+                title: row.title,
+                artist: row.artist,
+                comment: row.comment,
+                url: row.url,
+                append_url: row.append_url,
+                ipfs: row.ipfs,
+                append_ipfs: row.append_ipfs,
+                org_md5: row.org_md5,
+                chart,
             })
             .collect())
     }
@@ -209,15 +179,44 @@ impl LibraryDatabase {
         )
     }
 
-    pub(super) fn charts_by_md5s(&self, md5s: &[&str]) -> Result<HashMap<String, ChartListItem>> {
-        charts_by_hash_column(&self.conn, "md5", md5s)
+    // A valid SHA-256 is mandatory when supplied. An MD5 lookup cannot rescue a
+    // missing SHA-256, and a second supplied hash must agree with the selected copy.
+    pub(super) fn match_table_charts<'a, T: Clone>(
+        &self,
+        entries: impl Iterator<Item = (&'a str, &'a str)>,
+        columns: &str,
+        map: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+        md5_of: impl Fn(&T) -> [u8; 16],
+    ) -> Result<Vec<Option<T>>> {
+        let keys: Vec<_> = entries
+            .map(|(md5, sha)| {
+                let md5 = hex_to_hash::<16>(md5.trim()).ok();
+                let sha = hex_to_hash::<32>(sha.trim()).ok();
+                (md5, sha.map(|h| hash_to_hex(&h)).or_else(|| md5.map(|h| hash_to_hex(&h))))
+            })
+            .collect();
+        let (sha, md5): (Vec<_>, Vec<_>) =
+            keys.iter().filter_map(|(_, key)| key.as_deref()).partition(|k| k.len() == 64);
+        let mut found = charts_by_hash_column(&self.conn, "sha256", &sha, columns, &map)?;
+        found.extend(charts_by_hash_column(&self.conn, "md5", &md5, columns, map)?);
+        Ok(keys
+            .into_iter()
+            .map(|(md5, key)| {
+                let chart = found.get(key.as_ref()?)?;
+                md5.is_none_or(|hash| md5_of(chart) == hash).then(|| chart.clone())
+            })
+            .collect())
     }
 
-    pub(super) fn charts_by_sha256s(
-        &self,
-        sha256s: &[&str],
-    ) -> Result<HashMap<String, ChartListItem>> {
-        charts_by_hash_column(&self.conn, "sha256", sha256s)
+    #[cfg(test)]
+    pub(super) fn charts_by_md5s(&self, md5s: &[&str]) -> Result<HashMap<String, ChartListItem>> {
+        charts_by_hash_column(
+            &self.conn,
+            "md5",
+            md5s,
+            CHART_LIST_ITEM_COLUMNS_C,
+            chart_list_item_from_row,
+        )
     }
 
     pub fn upsert_course(

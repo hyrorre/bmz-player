@@ -1129,6 +1129,11 @@ library-scan-checking = 正在檢查譜面 { $done } / { $total } 張
 library-scan-finishing = 正在整理登錄資料
 library-scan-complete = 曲庫掃描完成
 library-scan-unchanged = 曲庫沒有變更
+library-review-title = 確認譜面登記
+library-review-message = 找不到 { $count } 個譜面，或這些譜面已超出所設定的資料夾範圍。請檢查硬碟連接及子資料夾設定。選擇取消登記後會重新掃描，只有對象完全相同才會取消登記。歌曲檔案及成績會保留。
+library-review-keep = 保留登記
+library-review-rescan = 重新掃描
+library-review-remove = 複查並取消登記
 library-scan-incomplete = 部分譜面或資料夾無法處理
 library-scan-encrypted-zip =
     { $count ->

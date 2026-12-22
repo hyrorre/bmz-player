@@ -365,6 +365,7 @@ impl WinitApp {
             }
         };
         if saved {
+            self.select.details.get_mut().invalidate();
             self.select.replay_slot_cache.replace(None);
             self.notify_replay_slot_saved(slot);
             tracing::info!(slot, "saved result replay slot");

@@ -77,7 +77,7 @@ impl PreparedResidual {
                         display_path(&dest)
                     )
                 })?;
-                prune_missing_files(db, &dest, roots)
+                prune_missing_files(db, &dest, roots, &HashSet::new())
                     .with_context(|| format!("rescan required after {error:#}"))?;
             }
             return Err(error);
@@ -224,7 +224,7 @@ fn scan_folder_with_depth(
         "scan incomplete: {}",
         display_path(dir)
     );
-    Ok(report.summary)
+    report.into_completed_summary()
 }
 
 fn register_folder(db: &mut LibraryDatabase, dir: &Path) -> Result<()> {
@@ -332,13 +332,25 @@ fn retire_source(
         })()
         .with_context(|| format!("partial backup at {}", display_path(&backup)))?;
     }
-    prune_missing_files(db, &preview.source, roots).with_context(|| {
+    let moved_paths = preview
+        .source_files
+        .files
+        .keys()
+        .filter(|path| is_chart(path) && !preview.left_in_source.contains_key(*path))
+        .map(|path| crate::storage::library_db::library_path_key(&preview.source.join(path)))
+        .collect();
+    prune_missing_files(db, &preview.source, roots, &moved_paths).with_context(|| {
         format!("saved backup at {}; rescan {}", display_path(&backup), display_path(parent))
     })?;
     Ok(backup)
 }
 
-fn prune_missing_files(db: &mut LibraryDatabase, dir: &Path, roots: &[PathEntry]) -> Result<()> {
+fn prune_missing_files(
+    db: &mut LibraryDatabase,
+    dir: &Path,
+    roots: &[PathEntry],
+    moved_paths: &HashSet<String>,
+) -> Result<()> {
     let mut index = db.chart_paths_not_discovered(&HashSet::new(), Some(dir))?;
     db.prune_missing_chart_files(
         &mut index,
@@ -348,6 +360,7 @@ fn prune_missing_files(db: &mut LibraryDatabase, dir: &Path, roots: &[PathEntry]
             omission_proves_absence: false,
             protected_roots: roots,
         },
+        moved_paths,
     )?;
     Ok(())
 }

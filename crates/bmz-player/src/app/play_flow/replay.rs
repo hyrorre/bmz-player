@@ -53,12 +53,19 @@ fn external_replay_reports_unsupported_scheme_on_either_side() {
 
 impl WinitApp {
     pub(super) fn reset_selected_replay_slot(&mut self) {
-        self.select.selected_replay_slot =
-            normalize_replay_slot(self.selected_item_replay_slots(), None);
+        self.select.selected_replay_slot = normalize_replay_slot(self.display_replay_slots(), None);
     }
 
     pub(super) fn normalize_selected_replay_slot(&mut self) {
-        let slots = self.selected_item_replay_slots();
+        // A refresh may not include the active Battle bucket. Keep the user's
+        // selection until the matching slots are known (display and actions normalize it).
+        if let Some(key) = self.selected_replay_key()
+            && key.double_option != crate::select_options::DoubleOptionScoreBucket::Off
+            && self.select.replay_slot_cache.borrow().as_ref().is_none_or(|c| c.0 != key)
+        {
+            return;
+        }
+        let slots = self.display_replay_slots();
         self.select.selected_replay_slot =
             normalize_replay_slot(slots, self.select.selected_replay_slot);
     }
@@ -69,7 +76,7 @@ impl WinitApp {
 
     pub(super) fn cycle_selected_replay_slot(&mut self, direction: i32) -> bool {
         let slots = self.selected_item_replay_slots();
-        let current = self.select.selected_replay_slot;
+        let current = normalize_replay_slot(slots, self.select.selected_replay_slot);
         let next = cycle_replay_slot(slots, current, direction);
         self.select.selected_replay_slot = next;
         if next == current {
@@ -109,15 +116,32 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn selected_chart_replay_slots(&self) -> [bool; 4] {
-        let Some(row) = self.selected_chart_row() else {
+    pub(super) fn display_replay_slots(&self) -> [bool; 4] {
+        let Some(item) = self.select.select_items.get(self.select.selected_index) else {
             return [false; 4];
         };
-        let Some(chart) = row.chart.as_ref() else {
-            return [false; 4];
-        };
+        let SelectItem::Chart(row) = item else { return replay_slots_for_item(item) };
+        let Some(key) = self.selected_replay_key() else { return [false; 4] };
+        if let Some((cached, slots)) = *self.select.replay_slot_cache.borrow()
+            && cached == key
+        {
+            return slots;
+        }
+        if row.score_key(
+            self.boot.profile_config.play.ln_mode_policy,
+            self.boot.profile_config.play.rule_mode,
+        ) == Some(key)
+        {
+            row.replay_slots
+        } else {
+            [false; 4]
+        }
+    }
+
+    pub(super) fn selected_replay_key(&self) -> Option<ScoreKey> {
+        let chart = self.selected_chart_row()?.chart.as_ref()?;
         let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
-        let key = crate::storage::score_db::ScoreKey::with_options(
+        Some(ScoreKey::with_options(
             chart.sha256,
             crate::ln_policy::score_ln_policy(
                 self.boot.profile_config.play.ln_mode_policy,
@@ -125,21 +149,23 @@ impl WinitApp {
             ),
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket(),
             self.boot.profile_config.play.rule_mode,
-        );
+        ))
+    }
+
+    pub(super) fn selected_chart_replay_slots(&self) -> [bool; 4] {
+        let Some(key) = self.selected_replay_key() else { return [false; 4] };
         if let Some((cached_key, slots)) = *self.select.replay_slot_cache.borrow()
             && cached_key == key
         {
             return slots;
         }
-        let slots = self
-            .boot
-            .score_db
-            .replay_slots_for_chart(key)
-            .map(|slots| slots.map(|slot| slot.is_some()))
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "failed to load replay slots for selected score bucket");
-                [false; 4]
-            });
+        let slots = match self.boot.score_db.replay_slots_for_chart(key) {
+            Ok(slots) => slots.map(|slot| slot.is_some()),
+            Err(error) => {
+                tracing::warn!(%error,"failed to load replay slots for selected score bucket");
+                return [false; 4];
+            }
+        };
         self.select.replay_slot_cache.replace(Some((key, slots)));
         slots
     }

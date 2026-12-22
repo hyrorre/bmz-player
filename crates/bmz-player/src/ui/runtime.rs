@@ -56,7 +56,7 @@ impl EguiLayer {
             skin_ui_path_cache: SkinUiPathCache::default(),
             license_notice_text: None,
             update_dialog_active: false,
-            delete_score_dialog_active: false,
+            select_modal_dialog_active: false,
             library_settings: LibrarySettingsState::default(),
             audio_device_picker: AudioDevicePickerState::default(),
             obs_scene_picker: ObsScenePickerState::default(),
@@ -265,7 +265,7 @@ impl EguiLayer {
             self.visible,
             practice,
             course,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
             self.ctx.egui_wants_keyboard_input()
                 || event.physical_key == PhysicalKey::Code(KeyCode::Tab),
@@ -362,7 +362,7 @@ impl EguiLayer {
             self.visible,
             practice_overlay,
             select_course_builder,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
             response.consumed,
         );
@@ -400,7 +400,7 @@ impl EguiLayer {
     pub fn blocks_game_input(&self, practice_overlay: bool) -> bool {
         blocks_game_input_for_modal_state(
             practice_overlay,
-            self.update_dialog_active || self.delete_score_dialog_active,
+            self.update_dialog_active || self.select_modal_dialog_active,
             self.profile_manager.busy,
         )
     }
@@ -458,7 +458,7 @@ impl EguiLayer {
             self.font_coverage = font_coverage;
         }
         self.update_dialog_active = false;
-        self.delete_score_dialog_active = false;
+        self.select_modal_dialog_active = false;
         self.reset_menu_session_caches();
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
@@ -530,7 +530,10 @@ impl EguiLayer {
         self.update_dialog_active = update_dialog_allowed;
         let delete_score_dialog_allowed =
             select.delete_score_dialog.is_some() && info.scene == "Select";
-        self.delete_score_dialog_active = delete_score_dialog_allowed;
+        let removal_review = select.removal_review.filter(|_| {
+            info.scene == "Select" && !update_dialog_allowed && !delete_score_dialog_allowed
+        });
+        self.select_modal_dialog_active = delete_score_dialog_allowed || removal_review.is_some();
         let full_output = ctx.run_ui(raw_input, |ui| {
             if crate::cli::latency_validation_enabled() {
                 egui::Area::new(egui::Id::new("latency_test_banner"))
@@ -559,6 +562,31 @@ impl EguiLayer {
             if update_dialog_allowed && let Some(dialog) = update_dialog {
                 settings.update_dialog =
                     build_update_dialog(ui.ctx(), dialog, &app_paths.data_dir, text);
+            }
+            if let Some(count) = removal_review {
+                let modal =
+                    egui::Modal::new(egui::Id::new("review_song_removals")).show(ui.ctx(), |ui| {
+                        ui.set_max_width(480.0);
+                        ui.heading(tr!(text, "library-review-title"));
+                        let mut args = FluentArgs::new();
+                        args.set("count", count as i64);
+                        ui.label(text.format("library-review-message", &args));
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tr!(text, "library-review-keep")).clicked() {
+                                scene.removal_action = Some(RemovalAction::Keep);
+                            }
+                            if ui.button(tr!(text, "library-review-rescan")).clicked() {
+                                scene.removal_action = Some(RemovalAction::Rescan);
+                            }
+                            if ui.button(tr!(text, "library-review-remove")).clicked() {
+                                scene.removal_action = Some(RemovalAction::Remove);
+                            }
+                        });
+                    });
+                if modal.should_close() {
+                    scene.removal_action = Some(RemovalAction::Keep);
+                }
             }
             if delete_score_dialog_allowed
                 && let Some(dialog) = select.delete_score_dialog.as_deref_mut()
