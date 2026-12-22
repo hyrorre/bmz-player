@@ -36,6 +36,16 @@ pub struct PlayableChart {
     pub end_time: TimeUs,
 }
 
+/// BMSON distinctions lost when projecting lanes, generating bars and slicing audio.
+#[derive(Debug, Clone)]
+pub struct BmsonSource {
+    pub popn_5k: bool,
+    /// Original measures at which the file supplied a line, before the start margin.
+    pub section_measures: std::ops::Range<u32>,
+    /// Original sound channel by SoundId. Key and mine samples have no sound channel.
+    pub sound_channels: Vec<Option<u32>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChartMetadata {
     pub kaleid: crate::kaleid::KaleidProvenance,
@@ -62,6 +72,7 @@ pub struct ChartMetadata {
     pub conditional_revision: usize,
     /// File syntax used to import the chart. Runtime transforms preserve this provenance.
     pub source_format: ChartSourceFormat,
+    pub bmson_source: Option<std::sync::Arc<BmsonSource>>,
     pub title: String,
     pub subtitle: String,
     pub artist: String,
@@ -80,6 +91,9 @@ pub struct ChartMetadata {
     pub total: Option<f64>,
     /// Original BMSON TOTAL percentage for rule-specific gameplay calculation.
     pub bmson_total_percent: Option<f64>,
+    /// Runtime-only TOTAL resolved before applying recorded beatoraja chart modifiers.
+    /// Other rules can score the same chart using the original header values.
+    pub beatoraja_modifier_total: Option<f64>,
     pub stage_file: String,
     pub banner_file: String,
     pub backbmp_file: String,
@@ -183,6 +197,7 @@ impl Default for ChartMetadata {
             conditional_evaluation_times: Vec::new(),
             conditional_revision: 0,
             source_format: ChartSourceFormat::Unknown,
+            bmson_source: None,
             title: String::new(),
             subtitle: String::new(),
             artist: String::new(),
@@ -197,6 +212,7 @@ impl Default for ChartMetadata {
             initial_bpm: 0.0,
             total: None,
             bmson_total_percent: None,
+            beatoraja_modifier_total: None,
             stage_file: String::new(),
             banner_file: String::new(),
             backbmp_file: String::new(),

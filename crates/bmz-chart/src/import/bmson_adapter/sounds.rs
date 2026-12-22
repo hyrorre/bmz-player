@@ -41,13 +41,14 @@ pub(super) fn build(
     );
     let mut channel_keys = Vec::with_capacity(bmson.sound_channels.len());
     let mut up_keys = HashMap::new();
-    for channel in &bmson.sound_channels {
+    for (index, channel) in bmson.sound_channels.iter().enumerate() {
         let mut by_pulse = HashMap::new();
         for (pulse, slice, origin, end) in bmson_sound_slice_plan(channel, &metric_times) {
             let wav_key = add_sound(&channel.name, Some(slice))?;
             by_pulse.insert(pulse, wav_key);
             sounds.metric.push(MetricSoundSlice {
                 wav_key,
+                channel: index as u32,
                 resolution: bmson.info.resolution.get(),
                 pulse,
                 origin,

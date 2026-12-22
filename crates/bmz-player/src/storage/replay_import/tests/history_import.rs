@@ -39,6 +39,55 @@ fn history_names_keep_calendar_and_collision_suffixes_distinct_from_slots() {
 }
 
 #[test]
+fn replaylog_restores_cn_and_custom_judge_before_modifying_the_chart() {
+    use crate::config::app_config::AppConfig;
+    use crate::ln_policy::LnScorePolicy;
+    use crate::screens::play_session::{prepare_play_chart, scored_chart_metrics_from_prepared};
+    use crate::screens::play_start::{
+        PlayStartOptions, apply_replay, play_session_options_from_start,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let player = tmp.path().join("source");
+    let path = tmp.path().join("source.bms");
+    fs::write(&path, "#TITLE Recorded CN\n#BPM 120\n#WAV01 a.wav\n#00159:0101\n").unwrap();
+    let (mut library, mut scores) = databases();
+    let imported =
+        crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0).unwrap();
+    let hash = imported.chart.identity.file_sha256;
+    let mut value = replay_value();
+    value["sha256"] = json!(crate::storage::common::hash_to_hex(&hash));
+    value["mode"] = json!(1);
+    value["primaryScoringRuleId"] = json!("beatoraja");
+    value["scoringSettings"] = json!({"customJudge": true, "scratchGreat": 125});
+    value["chartModifiers"] = json!({"seed": 1, "scrollMode": 1});
+    let source = day(&player).join("20261207_120000.brd");
+    fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+    let paths = profile_paths(tmp.path());
+    let request = ImportBeatorajaReplaysRequest::new(&source);
+    let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+    assert_eq!(report.history_imported, 1, "{report:?}");
+    let files = outputs(&paths);
+    assert_eq!(files.len(), 1);
+    let file = load_replay(&files[0]).unwrap();
+    assert_eq!(file.ln_policy, LnScorePolicy::ForceCn.as_str());
+    assert!(file.recorded_judge_assist);
+    let mut start = PlayStartOptions::default();
+    apply_replay(&mut start, &file).unwrap();
+    let mut options = play_session_options_from_start(&AppConfig::default(), start);
+    options.rule_mode = RuleMode::Lr2;
+    let prepared = prepare_play_chart(&library, imported.chart_id, &options, false).unwrap();
+    assert_eq!(prepared.score_key.ln_policy, LnScorePolicy::ForceCn);
+    assert_eq!(prepared.score_key.rule_mode, RuleMode::Beatoraja);
+    assert_eq!(scored_chart_metrics_from_prepared(&prepared).total_notes, 2);
+    assert!(prepared.score_save_disabled);
+    assert!(prepared.chart.metadata.beatoraja_modifier_total.is_some());
+    let again = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+    assert_eq!(again.unchanged, 1);
+    assert_eq!(outputs(&paths), files);
+}
+
+#[test]
 fn player_import_keeps_log_suffixes_out_of_slots_and_plays_the_converted_inputs() {
     let tmp = tempfile::tempdir().unwrap();
     let player = tmp.path().join("source");

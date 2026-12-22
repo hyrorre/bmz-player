@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::{Value, json};
 
 fn fixture(bms: &str) -> PlayableChart {
     let root = tempfile::tempdir().unwrap();
@@ -9,13 +10,114 @@ fn fixture(bms: &str) -> PlayableChart {
 
 // Additional cases checked with 0.9.0 BMSModelUtils.setStartNoteTime
 // followed by ChartScoringPlan, with seed 123456789.
-fn modified(bms: &str, mut settings: RecordedChartModifiers) -> PlayableChart {
-    let mut chart = fixture(&format!("#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n{bms}"));
+fn modified(bms: &str, settings: RecordedChartModifiers) -> PlayableChart {
+    let chart = fixture(&format!("#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n{bms}"));
+    apply(chart, settings)
+}
+
+fn bmson(mode: &str, channels: Value, mut source: Value) -> PlayableChart {
+    source["version"] = json!("1.0.0");
+    source["info"] = json!({
+        "title": "t", "artist": "a", "genre": "g", "level": 1, "mode_hint": mode,
+        "init_bpm": 120, "resolution": 240, "total": 150,
+    });
+    source["sound_channels"] = channels;
+    bmz_chart::import::import_chart_bytes_with_random_source(
+        std::path::Path::new("chart.bmson"),
+        source.to_string().as_bytes(),
+        bmz_chart::import::BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart
+}
+
+fn apply(mut chart: PlayableChart, mut settings: RecordedChartModifiers) -> PlayableChart {
     bmz_chart::start_margin::apply_start_note_margin(&mut chart);
     settings.seed = 123456789;
     settings.validate_chart(&chart).unwrap();
     settings.apply(&mut chart, AssistOptionConfig::default());
     chart
+}
+
+#[test]
+fn total_uses_the_source_scoring_count_and_recovery_uses_the_modified_count() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use bmz_core::clear::GaugeType;
+    use bmz_gameplay::gauge::{GaugeState, gauge_total_for_play};
+    use bmz_gameplay::score::scored_note_count;
+    use std::sync::Arc;
+
+    let add_cn =
+        RecordedChartModifiers { longnote_mode: 3, longnote_rate: 1.0, ..Default::default() };
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.play.additional_rules = vec![RuleMode::Lr2Oraja];
+    let check = |chart: &PlayableChart, expected_notes, expected_total: f64| {
+        let options = PlaySessionOptions {
+            gauge_override: Some(GaugeType::Normal),
+            compare_rules: true,
+            ..Default::default()
+        };
+        let session = build_game_session(Arc::new(chart.clone()), &profile, options);
+        assert_eq!(session.scored_total_notes, expected_notes);
+        assert_eq!(
+            gauge_total_for_play(&chart.metadata, expected_notes, RuleMode::Beatoraja),
+            expected_total
+        );
+        let expected = GaugeState::new(GaugeType::Normal, expected_total, expected_notes);
+        assert_eq!(session.gauge.current().definition.values, expected.current().definition.values);
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.rule_mode, RuleMode::Lr2Oraja);
+        let total = gauge_total_for_play(&chart.metadata, expected_notes, other.rule_mode);
+        assert_eq!(
+            other.gauge.current().definition.values[0],
+            total as f32 / expected_notes as f32
+        );
+    };
+    // 400 alternating taps, with a final BGM row for the last CN end.
+    let source =
+        format!("#00111:{}\n#00119:{}\n#00201:01\n", "0100".repeat(200), "0001".repeat(200));
+    let default = 7.605 * 400.0 / 10.5;
+    for (header, expected) in
+        [("", default), ("#TOTAL 0", default), ("#TOTAL 300", 300.0), ("#TOTAL 350", 350.0)]
+    {
+        let chart = modified(&format!("{header}\n{source}"), add_cn);
+        check(&chart, 800, expected);
+        if header.is_empty() {
+            assert_eq!(chart.metadata.total, None);
+            assert_eq!(gauge_total_for_play(&chart.metadata, 800, RuleMode::Lr2Oraja), 320.0);
+            assert_eq!(
+                gauge_total_for_play(&chart.metadata, 800, RuleMode::Dx),
+                7.605 * 800.0 / 14.5
+            );
+        }
+    }
+
+    // BMSON TOTAL is a percentage of the default for the original 400 CN endpoints.
+    let notes =
+        (0..200).map(|i| json!({"x":1,"y":960+i*24,"l":12,"t":2,"c":false})).collect::<Vec<_>>();
+    let chart = bmson("beat-7k", json!([{"name":"a.wav","notes":notes}]), json!({}));
+    assert_eq!(scored_note_count(&chart), 400);
+    let remove =
+        RecordedChartModifiers { longnote_mode: 1, longnote_rate: 1.0, ..Default::default() };
+    let chart = apply(chart, remove);
+    check(&chart, 200, default * 1.5);
+    assert_eq!(chart.metadata.bmson_total_percent, Some(150.0));
+    assert_eq!(gauge_total_for_play(&chart.metadata, 200, RuleMode::Lr2Oraja), 288.0);
+    assert_eq!(gauge_total_for_play(&chart.metadata, 200, RuleMode::Dx), 390.0);
+    let notes = (0..400).map(|i| json!({"x":0,"y":960+i*24,"l":0,"c":false})).collect::<Vec<_>>();
+    let chart = bmson(
+        "beat-7k",
+        json!([
+            {"name":"a.wav","notes":notes},
+            {"name":"b.wav","notes":[{"x":2,"y":720,"l":0,"c":false}]}
+        ]),
+        json!({}),
+    );
+    let extra = RecordedChartModifiers { extranote_depth: 1, ..Default::default() };
+    check(&apply(chart, extra), 401, 260.0 * 1.5);
 }
 
 #[test]
@@ -124,6 +226,190 @@ fn bga_and_invisible_events_create_a_timeline_but_do_not_block_a_new_ln_end() {
 }
 
 #[test]
+fn bms_poor_animation_and_layer2_do_not_create_modifier_rows() {
+    let settings = RecordedChartModifiers {
+        longnote_mode: 3,
+        longnote_rate: 1.0,
+        mine_mode: 2,
+        ..Default::default()
+    };
+    let chart = |row| {
+        modified(
+            &format!("#BMP01 a.png\n#BMP02 b.png\n#00111:01\n{row}\n#00219:01\n#00312:01\n"),
+            settings,
+        )
+    };
+    let mines = |chart: &PlayableChart| {
+        chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind == NoteKind::Mine)
+            .map(|note| (note.lane, note.time))
+            .collect::<Vec<_>>()
+    };
+    let expected = mines(&chart(""));
+    for row in ["#00106:0102", "#0010A:0002", "#00106:0102\n#0010A:0002"] {
+        let result = chart(row);
+        let pair = &result.long_notes[0];
+        assert_eq!((pair.start_time.0, pair.end_time.0), (2_000_000, 4_000_000));
+        assert_eq!(mines(&result), expected);
+        assert!(result.bga_events.iter().any(|e| e.time.0 == 3_000_000));
+    }
+    for row in ["#00104:0002", "#00107:0002", "#00106:0102\n#00104:0002"] {
+        assert_eq!(chart(row).long_notes[0].end_time.0, 3_000_000);
+    }
+}
+
+#[test]
+fn bmson_modifiers_use_only_explicit_lines_and_always_visit_the_origin() {
+    let channels = json!([{"name":"a.wav","notes":[
+        {"x":1,"y":960,"l":0,"c":false},{"x":2,"y":2400,"l":0,"c":false}
+    ]}]);
+    let settings = RecordedChartModifiers {
+        longnote_mode: 3,
+        longnote_rate: 1.0,
+        mine_mode: 2,
+        scroll_mode: 2,
+        scroll_section: 1,
+        scroll_rate: 0.5,
+        ..Default::default()
+    };
+    for (extra, suppress_bars) in [(json!({}), false), (json!({"lines":[]}), true)] {
+        let source = bmson("beat-7k", channels.clone(), extra);
+        assert_eq!(source.bar_lines.is_empty(), suppress_bars);
+        let chart = apply(source, settings);
+        let pair = &chart.long_notes[0];
+        assert_eq!((pair.start_time.0, pair.end_time.0), (2_000_000, 5_000_000));
+        assert!(chart.scroll_events.is_empty());
+        let at_zero = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind == NoteKind::Mine && note.time.0 == 0)
+            .map(|note| note.lane)
+            .collect::<Vec<_>>();
+        assert_eq!(at_zero, [Lane::Key1, Lane::Key7]);
+    }
+    // The generated origin and tail bars do not count towards SCROLL.
+    let chart = apply(bmson("beat-7k", channels.clone(), json!({"lines":[{"y":1440}]})), settings);
+    assert_eq!(chart.long_notes[0].end_time.0, 3_000_000);
+    assert_eq!(chart.scroll_events.iter().map(|e| e.time.0).collect::<Vec<_>>(), [3_000_000]);
+    // BMSON poor_events do create an individual row, unlike BMS #06 frames.
+    let poor = json!({"bga": {
+        "bga_header":[{"id":1,"name":"p.png"}], "bga_events":[], "layer_events":[],
+        "poor_events":[{"y":1440,"id":1}]
+    }});
+    let chart = apply(bmson("beat-7k", channels, poor), settings);
+    assert_eq!(chart.long_notes[0].end_time.0, 3_000_000);
+    assert!(chart.scroll_events.is_empty());
+}
+
+#[test]
+fn bmson_native_assists_keep_display_bars_and_leave_total_unmodified() {
+    let channels = json!([{"name":"a.wav","notes":[
+        {"x":1,"y":960,"l":0,"c":false},{"x":2,"y":2400,"l":0,"c":false}
+    ]}]);
+    let mut native = bmson("beat-7k", channels, json!({}));
+    let mut recorded = native.clone();
+    apply_chart_assists(
+        &mut native,
+        AssistOptionConfig {
+            long_note_mode: AssistLongNoteMode::AddCn,
+            long_note_rate: 1.0,
+            ..Default::default()
+        },
+        123456789,
+    );
+    assert_eq!(native.long_notes[0].end_time.0, 4_000_000);
+    assert_eq!(native.metadata.bmson_total_percent, Some(150.0));
+    assert_eq!(native.metadata.beatoraja_modifier_total, None);
+
+    let add_cn =
+        RecordedChartModifiers { longnote_mode: 3, longnote_rate: 1.0, ..Default::default() };
+    add_cn.apply(&mut recorded, AssistOptionConfig::default());
+    assert_eq!(recorded.long_notes[0].end_time.0, 5_000_000);
+    assert_eq!(recorded.metadata.bmson_total_percent, Some(150.0));
+    assert_eq!(recorded.metadata.beatoraja_modifier_total, Some(390.0));
+}
+
+#[test]
+fn bmson_random_scroll_keeps_the_initial_rate_until_the_first_explicit_line() {
+    let channels = json!([{"name":"a.wav","notes":[{"x":1,"y":960,"l":0,"c":false}]}]);
+    let events = |mut source: Value, scroll_section| {
+        source["scroll_events"] = json!([{"y":0,"rate":2}]);
+        let chart = apply(
+            bmson("beat-7k", channels.clone(), source),
+            RecordedChartModifiers {
+                scroll_mode: 2,
+                scroll_section,
+                scroll_rate: 0.5,
+                ..Default::default()
+            },
+        );
+        chart.scroll_events.iter().map(|e| (e.time.0, e.factor)).collect::<Vec<_>>()
+    };
+    assert_eq!(events(json!({}), 1), [(0, 2.0)]);
+    assert_eq!(events(json!({"lines":[]}), 1), [(0, 2.0)]);
+    assert_eq!(
+        events(json!({"lines":[{"y":1440}]}), 1),
+        [(0, 2.0), (3_000_000, 1.6039125306847177)]
+    );
+    assert_eq!(
+        events(json!({"lines":[{"y":0},{"y":1440}]}), 1),
+        [(0, 1.6039125306847177), (3_000_000, 1.2615020068186995)]
+    );
+    assert_eq!(
+        events(json!({"lines":[{"y":0},{"y":1440},{"y":1920},{"y":2400}]}), 2),
+        [(0, 2.0), (3_000_000, 1.6039125306847177), (5_000_000, 1.2615020068186995)]
+    );
+}
+
+#[test]
+fn bmson_extra_uses_original_channels_and_retains_each_slice_for_playback() {
+    let settings = RecordedChartModifiers { extranote_depth: 1, ..Default::default() };
+    let first = json!({"x":0,"y":960,"l":0,"c":false});
+    let second = json!({"x":0,"y":1200,"l":0,"c":true});
+    let repeated = json!([{"name":"a.wav","notes":[first,second]}]);
+    let separate = json!([{"name":"a.wav","notes":[first]},{"name":"a.wav","notes":[second]}]);
+    for (mode, channels, lanes) in [
+        ("beat-7k", repeated.clone(), [Lane::Key1, Lane::Key1]),
+        ("beat-7k", separate, [Lane::Key1, Lane::Key7]),
+        ("popn-5k", repeated, [Lane::Key5, Lane::Key5]),
+    ] {
+        let source = bmson(mode, channels, json!({}));
+        let sounds = source.bgm_events.iter().map(|event| event.sound).collect::<Vec<_>>();
+        assert_ne!(sounds[0], sounds[1]);
+        let chart = apply(source, settings);
+        assert!(chart.bgm_events.is_empty());
+        let notes =
+            chart.lane_notes.iter().flatten().map(|n| (n.lane, n.sound)).collect::<Vec<_>>();
+        assert_eq!(notes, [(lanes[0], Some(sounds[0])), (lanes[1], Some(sounds[1]))]);
+    }
+}
+
+#[test]
+fn bmson_popn_five_key_mines_stay_within_the_source_layout() {
+    let channels = json!([{"name":"a.wav","notes":[{"x":1,"y":240,"l":0,"c":false}]}]);
+    let settings = RecordedChartModifiers { mine_mode: 4, ..Default::default() };
+    for (mode, width) in [("popn-5k", 5), ("popn-9k", 9)] {
+        let chart = apply(bmson(mode, channels.clone(), json!({"lines":[]})), settings);
+        assert_eq!(chart.metadata.key_mode, KeyMode::K9);
+        // The inserted row and the shifted origin both receive mines.
+        for t in [0, 500_000, 1_000_000] {
+            let row = chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .filter(|n| n.time.0 == t)
+                .map(|n| n.lane)
+                .collect::<Vec<_>>();
+            assert_eq!(row, &KeyMode::K9.active_lanes()[..width]);
+        }
+    }
+}
+
+#[test]
 fn speed_only_rows_can_end_a_cn_or_hold_mines_at_the_exact_beat() {
     for row in ["0001", "00010000000000"] {
         let bms = format!("#SPEED01 1.5\n#00111:01\n#001SP:{row}\n#00219:01\n");
@@ -212,6 +498,7 @@ fn chart_scoring_plan_matches_beatoraja_090_after_every_pass() {
         };
         let mut chart = source.clone();
         settings.apply(&mut chart, AssistOptionConfig::default());
+        assert_eq!(chart.metadata.beatoraja_modifier_total, (stage > 0).then_some(180.0));
         if stage >= 1 {
             assert_eq!(
                 chart.scroll_events.iter().map(|row| (row.time.0, row.factor)).collect::<Vec<_>>(),

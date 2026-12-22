@@ -592,10 +592,14 @@ fn remove_kaleid_visual_notes(chart: &mut PlayableChart) {
 }
 
 fn chart_timeline(chart: &PlayableChart) -> Vec<(TimeUs, (ChartTick, u32))> {
-    chart_timeline_rows(chart).into_iter().collect()
+    let mut rows = chart_object_rows(chart);
+    for line in &chart.bar_lines {
+        rows.entry(line.time).or_insert((line.tick, line.sub_tick));
+    }
+    rows.into_iter().collect()
 }
 
-fn chart_timeline_rows(chart: &PlayableChart) -> BTreeMap<TimeUs, (ChartTick, u32)> {
+fn chart_object_rows(chart: &PlayableChart) -> BTreeMap<TimeUs, (ChartTick, u32)> {
     let mut timeline = BTreeMap::new();
     for note in chart.lane_notes.iter().flatten() {
         timeline.entry(note.time).or_insert((note.tick, note.sub_tick));
@@ -605,9 +609,6 @@ fn chart_timeline_rows(chart: &PlayableChart) -> BTreeMap<TimeUs, (ChartTick, u3
     }
     for event in &chart.timing_events {
         timeline.entry(event.time).or_insert((event.tick, event.sub_tick));
-    }
-    for line in &chart.bar_lines {
-        timeline.entry(line.time).or_insert((line.tick, line.sub_tick));
     }
     timeline
 }

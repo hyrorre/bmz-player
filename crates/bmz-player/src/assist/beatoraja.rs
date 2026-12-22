@@ -3,6 +3,7 @@
 
 use super::*;
 use anyhow::{Result, ensure};
+use bmz_chart::model::{BarLine, BgaEventKind, ChartMetadata};
 use bmz_core::ids::SoundId;
 use bmz_core::lane::{KeyMode, LANE_COUNT};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -93,6 +94,16 @@ impl RecordedChartModifiers {
         chart: &mut PlayableChart,
         options: AssistOptionConfig,
     ) -> AssistRuntime {
+        // PlayerResource fixes TOTAL once the source LN policy is known.
+        // GrooveGauge divides that value by the *modified* scoring count.
+        if self.active() {
+            chart.metadata.beatoraja_modifier_total =
+                Some(bmz_gameplay::gauge::gauge_total_for_play(
+                    &chart.metadata,
+                    bmz_gameplay::score::scored_note_count(chart),
+                    RuleMode::Beatoraja,
+                ));
+        }
         let mut runtime = AssistRuntime {
             configured_mask: configured_mask(options.replay_display_options()),
             judge_area: options.judge_area,
@@ -115,6 +126,10 @@ impl RecordedChartModifiers {
         }
         let before = scored_head_count(chart);
         let mut lanes = chart.metadata.key_mode.active_lanes().to_vec();
+        if chart.metadata.bmson_source.as_ref().is_some_and(|source| source.popn_5k) {
+            // The PMS input and skin layout is 9K, but the model still visits five lanes.
+            lanes.truncate(5);
+        }
         // The model visits the scratch after the keys on each side.
         if lanes.first() == Some(&Lane::Scratch) {
             let per_side =
@@ -167,23 +182,24 @@ impl RecordedChartModifiers {
     fn add_scroll(self, chart: &mut PlayableChart) {
         let base = initial_scroll_factor(chart);
         let mut rng = JavaRandom::new(self.seed ^ 0x5343_524f_4c4c);
+        let interval = self.scroll_section as usize;
+        let mut changes = source_sections(&chart.metadata, &chart.bar_lines)
+            .skip(interval - 1)
+            .step_by(interval)
+            .peekable();
         chart.scroll_events.clear();
-        if base != 1.0 && self.scroll_section > 1 {
+        // A BMSON origin need not be a section line, even with interval 1.
+        if base != 1.0 && changes.peek().is_none_or(|line| line.time != TimeUs(0)) {
             chart.scroll_events.push(ScrollEvent {
                 tick: ChartTick(0),
                 time: TimeUs(0),
                 factor: base,
             });
         }
-        // BMSModelUtils.setStartNoteTime inserts an empty TimeLine at zero
-        // without a section line. BMZ also inserts a bar for this margin.
-        let margin = chart.metadata.start_note_margin;
-        for (index, line) in chart.bar_lines.iter().filter(|bar| bar.time >= margin).enumerate() {
-            if (index + 1) % self.scroll_section as usize == 0 {
-                let factor =
-                    base * (1.0 + rng.next_double() * self.scroll_rate * 2.0 - self.scroll_rate);
-                chart.scroll_events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
-            }
+        for line in changes {
+            let factor =
+                base * (1.0 + rng.next_double() * self.scroll_rate * 2.0 - self.scroll_rate);
+            chart.scroll_events.push(ScrollEvent { tick: line.tick, time: line.time, factor });
         }
     }
 
@@ -312,7 +328,8 @@ impl RecordedChartModifiers {
                     break;
                 };
                 for _ in 1..lanes.len() {
-                    if last_sound[offset] == Some(sound) {
+                    if last_sound[offset].is_some_and(|last| same_wav(&chart.metadata, last, sound))
+                    {
                         break;
                     }
                     offset = (offset + 1) % lanes.len();
@@ -358,8 +375,45 @@ impl RecordedChartModifiers {
 
 type Position = (TimeUs, (ChartTick, u32));
 
+fn same_wav(metadata: &ChartMetadata, left: SoundId, right: SoundId) -> bool {
+    if left == right {
+        return true;
+    }
+    let Some(source) = &metadata.bmson_source else { return false };
+    let channel = |id: SoundId| source.sound_channels.get(id.0 as usize).copied().flatten();
+    channel(left).is_some_and(|id| channel(right) == Some(id))
+}
+
+fn source_sections<'a>(
+    metadata: &'a ChartMetadata,
+    bars: &'a [BarLine],
+) -> impl Iterator<Item = &'a BarLine> {
+    // BMZ numbers the artificial leading bar as measure 0. The original
+    // section numbers all shift by one, including BMSON's explicit lines.
+    let shift = u32::from(metadata.start_note_margin.0 > 0);
+    bars.iter().filter(move |bar| {
+        bar.measure.checked_sub(shift).is_some_and(|measure| {
+            metadata
+                .bmson_source
+                .as_ref()
+                .is_none_or(|source| source.section_measures.contains(&measure))
+        })
+    })
+}
+
 fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
-    let mut rows = chart_timeline_rows(chart);
+    let mut rows = chart_object_rows(chart);
+    for line in source_sections(&chart.metadata, &chart.bar_lines) {
+        rows.entry(line.time).or_insert((line.tick, line.sub_tick));
+    }
+    // BMSONDecoder always creates a row at pulse zero, even for lines: [].
+    // setStartNoteTime keeps that row and inserts a new, empty row at zero.
+    rows.entry(TimeUs(0)).or_insert((ChartTick(0), 0));
+    let margin = chart.metadata.start_note_margin;
+    if margin.0 > 0 {
+        let tick = bmz_chart::start_margin::margin_ticks_for(margin.0, chart.metadata.initial_bpm);
+        rows.entry(margin).or_insert((ChartTick(tick), 0));
+    }
     for event in &chart.speed_events {
         rows.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
@@ -367,6 +421,13 @@ fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
         rows.entry(event.time).or_insert((event.tick, 0));
     }
     for event in &chart.bga_events {
+        // BMS #06 is a single animation on the section's first row.
+        // jbms-parser ignores #0A. BMSON poor_events are timed individually.
+        if chart.metadata.bmson_source.is_none()
+            && matches!(event.kind, BgaEventKind::Poor | BgaEventKind::Layer2)
+        {
+            continue;
+        }
         rows.entry(event.time).or_insert((event.tick, 0));
     }
     rows.into_iter().collect()
