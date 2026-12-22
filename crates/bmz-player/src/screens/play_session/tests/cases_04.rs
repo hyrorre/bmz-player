@@ -570,6 +570,85 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
     );
 }
 
+fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
+    BattleOpponentOptions {
+        ghost: None,
+        replay_player: Some(player),
+        replay_judge_rate_percent: 100,
+        gauge: None,
+        arrange: ArrangeOption::Normal,
+        arrange_2p: ArrangeOption::Normal,
+        double_option: DoubleOption::Off,
+        arrange_seed: None,
+        arrange_seed_2p: None,
+        legacy_arrange_seed: false,
+        packed_seed: None,
+        lr2_seed: None,
+        bms_random_choices: None,
+        bms_switch_choices: None,
+        arrange_pattern: None,
+        s_random_scheme: SRandomScheme::default(),
+        s_random_scheme_2p: None,
+        h_random_threshold_ms: None,
+        conditional_keeps_bmz_clock: false,
+    }
+}
+
+#[test]
+fn beatoraja_damage_follows_each_replay_even_with_auto_shift_and_carry() {
+    use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
+
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let player = |revision| {
+        let mut replay =
+            ReplayFile::new([0; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        replay.judge_revision = revision;
+        replay.player()
+    };
+    let source = |key_mode| {
+        let mut source = chart();
+        source.metadata.key_mode = key_mode;
+        source.metadata.total = Some(128.0);
+        source.total_notes = 1000;
+        Arc::new(source)
+    };
+    for key_mode in [KeyMode::K5, KeyMode::K10] {
+        for (revision, expected) in
+            [(None, 50.0), (Some(0), 10.0), (Some(8), 10.0), (Some(REPLAY_JUDGE_REVISION), 50.0)]
+        {
+            let mut session = build_game_session(
+                source(key_mode),
+                &profile,
+                PlaySessionOptions {
+                    gauge_override: Some(GaugeType::ExHard),
+                    gauge_auto_shift: GaugeAutoShiftMode::BestClear,
+                    initial_gauge_value: Some(60.0),
+                    replay_player: revision.map(player),
+                    ..Default::default()
+                },
+            );
+            session.gauge.apply_judge(bmz_core::judge::Judge::Bad, 1.0);
+            assert_eq!(session.gauge.selected, GaugeType::ExHard);
+            assert_eq!(session.gauge.current().value, expected, "{key_mode:?} {revision:?}");
+        }
+    }
+
+    let session = build_game_session(
+        source(KeyMode::K10),
+        &profile,
+        PlaySessionOptions {
+            session_mode: SessionMode::GBattle,
+            gauge_override: Some(GaugeType::ExHard),
+            battle_opponent: Some(replay_opponent(player(8))),
+            opponent_chart: Some(source(KeyMode::K5)),
+            ..Default::default()
+        },
+    );
+    let opponent = session.opponent.independent.as_ref().unwrap();
+    assert_eq!(session.gauge.current().definition.values[3], -10.0);
+    assert_eq!(opponent.gauge.current().definition.values[3], -50.0);
+}
+
 #[test]
 fn dx_pop_replays_use_the_recorded_judge_revision() {
     use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
@@ -1404,27 +1483,7 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
         .unwrap();
     let options = PlaySessionOptions {
         session_mode: SessionMode::Normal,
-        battle_opponent: Some(BattleOpponentOptions {
-            ghost: None,
-            replay_player: Some(ReplayPlayer::default()),
-            replay_judge_rate_percent: 100,
-            gauge: None,
-            arrange: ArrangeOption::Normal,
-            arrange_2p: ArrangeOption::Normal,
-            double_option: DoubleOption::Off,
-            arrange_seed: None,
-            arrange_seed_2p: None,
-            legacy_arrange_seed: false,
-            packed_seed: None,
-            lr2_seed: None,
-            bms_random_choices: None,
-            bms_switch_choices: None,
-            arrange_pattern: None,
-            s_random_scheme: SRandomScheme::default(),
-            s_random_scheme_2p: None,
-            h_random_threshold_ms: None,
-            conditional_keeps_bmz_clock: false,
-        }),
+        battle_opponent: Some(replay_opponent(ReplayPlayer::default())),
         ..PlaySessionOptions::default()
     };
 
@@ -1518,27 +1577,7 @@ fn g_battle_target_replay_judges_its_chart_but_displays_primary_arrangement() {
     let options = PlaySessionOptions {
         session_mode: SessionMode::GBattle,
         arrange: ArrangeOption::Mirror,
-        battle_opponent: Some(BattleOpponentOptions {
-            ghost: None,
-            replay_player: Some(ReplayPlayer::default()),
-            replay_judge_rate_percent: 100,
-            gauge: None,
-            arrange: ArrangeOption::Normal,
-            arrange_2p: ArrangeOption::Normal,
-            double_option: DoubleOption::Off,
-            arrange_seed: None,
-            arrange_seed_2p: None,
-            legacy_arrange_seed: false,
-            packed_seed: None,
-            lr2_seed: None,
-            bms_random_choices: None,
-            bms_switch_choices: None,
-            arrange_pattern: None,
-            s_random_scheme: SRandomScheme::default(),
-            s_random_scheme_2p: None,
-            h_random_threshold_ms: None,
-            conditional_keeps_bmz_clock: false,
-        }),
+        battle_opponent: Some(replay_opponent(ReplayPlayer::default())),
         ..PlaySessionOptions::default()
     };
 

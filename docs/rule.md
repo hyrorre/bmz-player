@@ -409,6 +409,18 @@ max(260.0, 7.605 * total_notes / (0.01 * total_notes + 6.5))
 通常ゲージは20%で始まり、クリアに70%必要です。BADで2%、POORで4%減ります。
 コース編集で24KEYSを指定すると、コースのゲージ種別にKeyboardを使います。
 
+ゲージの増減量には beatoraja 0.9.0 の
+[ゲージ定義](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/play/GaugeProperty.java#L81)と
+[ノーツ数補正](https://github.com/exch-bms2/beatoraja/blob/16d41cb6dd9df1c7d09f38d1858b17184e5115d2/src/bms/player/beatoraja/play/GrooveGauge.java#L135-L162)を使います。
+
+- TOTAL に比例する回復量は、判定ごとの係数と TOTAL の積を判定数で割ってから単精度に丸めます。
+  HARD 系で回復量に上限を設ける場合は、上限を倍精度で計算してから単精度の比率を掛けます。
+- FiveKeys の EX-HARD は、TOTAL やノーツ数によらず BAD で10、POOR で20、空 POOR で10ポイント減ります。
+- `GAUGE_LR2` を指定した HARD と EX-HARD は、TOTAL から求めた倍率とノーツ数から求めた倍率の大きい方を使います。
+  ノーツ数による倍率は、20以下で10倍、30で7倍、60で5倍、125で4倍、250で3倍、500で2倍、1,000以上で1倍です。
+  21〜29は1ノーツ増えるごとに10倍から0.2ずつ引き、30以上は区間ごとに直線補間します。
+- [判定リビジョン](score-persistence.md#判定リビジョンと処理済み数)が8以前のリプレイでは録画時の計算を維持します。
+
 ### LR2oraja
 
 コースで明示されたゲージpropertyを使います。指定がなければ`GaugeProperty.LR2`です。

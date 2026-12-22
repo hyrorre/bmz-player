@@ -5,7 +5,7 @@ pub fn compile_gauge_definition(
     total: f64,
     total_notes: u32,
 ) -> GaugeRuntimeDefinition {
-    compile_gauge_definition_for_rule(base, total, total_notes, RuleMode::Beatoraja)
+    compile_gauge_definition_for_rule(base, total, total_notes, RuleMode::Beatoraja, false)
 }
 
 pub(super) fn compile_gauge_definition_for_rule(
@@ -13,6 +13,7 @@ pub(super) fn compile_gauge_definition_for_rule(
     total: f64,
     total_notes: u32,
     rule_mode: RuleMode,
+    legacy_beatoraja_gauge: bool,
 ) -> GaugeRuntimeDefinition {
     let mut values = base.values;
     if base.modifier == GaugeModifier::Pop && total_notes >= 1537 {
@@ -24,9 +25,15 @@ pub(super) fn compile_gauge_definition_for_rule(
             && rule_mode == RuleMode::Beatoraja
             && *value < 0.0
         {
-            *value * beatoraja_damage_scale(total, total_notes)
+            *value * beatoraja_damage_scale(total, total_notes, legacy_beatoraja_gauge)
         } else {
-            apply_modifier(*value, base.modifier, total, total_notes)
+            apply_modifier(
+                *value,
+                base.modifier,
+                total,
+                total_notes,
+                rule_mode == RuleMode::Beatoraja && !legacy_beatoraja_gauge,
+            )
         };
     }
 
@@ -113,25 +120,38 @@ pub fn legacy_judge_damage(total: f64, total_notes: u32) -> Option<[[f64; 6]; 6]
     ])
 }
 
-pub(super) fn apply_modifier(
+fn apply_modifier(
     value: f32,
     modifier: GaugeModifier,
     total: f64,
     total_notes: u32,
+    beatoraja_recovery: bool,
 ) -> f32 {
     match modifier {
         GaugeModifier::None => value,
         GaugeModifier::Total => {
             if value > 0.0 && total_notes > 0 {
-                value * total as f32 / total_notes as f32
+                // GrooveGauge.TOTAL uses the model's double TOTAL until the final cast.
+                if beatoraja_recovery {
+                    (f64::from(value) * total / f64::from(total_notes)) as f32
+                } else {
+                    value * total as f32 / total_notes as f32
+                }
             } else {
                 value
             }
         }
         GaugeModifier::LimitIncrement => {
             if value > 0.0 && total_notes > 0 {
-                let pg = ((2.0 * total as f32 - 320.0) / total_notes as f32).clamp(0.0, 0.15);
-                value * pg / 0.15
+                if beatoraja_recovery {
+                    // LIMIT_INCREMENT casts the cap to float before applying its ratio.
+                    let pg = ((2.0 * total - 320.0) / f64::from(total_notes))
+                        .clamp(0.0, f64::from(0.15_f32)) as f32;
+                    value * (pg / 0.15)
+                } else {
+                    let pg = ((2.0 * total as f32 - 320.0) / total_notes as f32).clamp(0.0, 0.15);
+                    value * pg / 0.15
+                }
             } else {
                 value
             }
@@ -164,14 +184,17 @@ pub(super) fn apply_modifier(
     }
 }
 
-fn beatoraja_damage_scale(total: f64, total_notes: u32) -> f32 {
+fn beatoraja_damage_scale(total: f64, total_notes: u32, legacy: bool) -> f32 {
     let thresholds = [240.0, 230.0, 210.0, 200.0, 180.0, 160.0, 150.0, 130.0, 120.0];
     let scales: [f32; 10] = [1.0, 1.11, 1.25, 1.5, 1.666, 2.0, 2.5, 3.333, 5.0, 10.0];
     let total_scale = scales[thresholds.iter().take_while(|&&threshold| total < threshold).count()];
+    if !legacy {
+        return total_scale.max(lr2_note_damage_multiplier(total_notes));
+    }
     let mut note_scale = 1.0_f32;
     let mut note = 1000_u32;
     let mut multiplier = 0.002_f32;
-    // Preserve the upstream OR and signed subtraction, including negative terms.
+    // Pre-0.9.0 recordings include the negative terms of the old OR loop.
     while note > total_notes || note > 1 {
         note_scale += multiplier * (i64::from(note) - i64::from(total_notes.max(note / 2))) as f32;
         note /= 2;
@@ -184,13 +207,18 @@ pub(super) fn modify_damage_scale(total: f64, total_notes: u32) -> f32 {
     let fix1_divisor = ((total / 16.0).floor() - 5.0).clamp(1.0, 10.0);
     let fix1 = (10.0 / fix1_divisor) as f32;
 
+    fix1.max(lr2_note_damage_multiplier(total_notes))
+}
+
+// beatoraja 0.9.0 and LR2oraja share only the note-count part of this scale.
+fn lr2_note_damage_multiplier(total_notes: u32) -> f32 {
     let notes = total_notes as f32;
-    let fix2 = if total_notes <= 20 {
+    if total_notes <= 20 {
         10.0
     } else if total_notes < 30 {
         8.0 + 0.2 * (30.0 - notes)
     } else if total_notes < 60 {
-        5.0 + 0.2 * (60.0 - notes) / 3.0
+        5.0 + (60.0 - notes) / 15.0
     } else if total_notes < 125 {
         4.0 + (125.0 - notes) / 65.0
     } else if total_notes < 250 {
@@ -201,9 +229,7 @@ pub(super) fn modify_damage_scale(total: f64, total_notes: u32) -> f32 {
         1.0 + 0.002 * (1000.0 - notes)
     } else {
         1.0
-    };
-
-    fix1.max(fix2)
+    }
 }
 
 pub(super) fn iidx_total_value(total_notes: u32) -> f32 {
