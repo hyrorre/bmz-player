@@ -328,15 +328,20 @@ LR2ルールでは、S-RANDOMとS-RANDOM-EXを、OpenLR2の配置と同じにし
 
 | 場合 | 理由 |
 |---|---|
-| D-BATTLE / BATTLE AS、相手の譜面を持たないG-BATTLE、KEY CONVERSION、練習モード、ランダムトレーナー | OpenLR2に同じ処理が無い |
-| 動的`#CONDITIONAL`を含む譜面 | 譜面を読み込み直さないので、OpenLR2の時刻にならない |
-| PMS、BMSON、24K / 48K、BMZ拡張のノート（POTION、FREE ZONE、dummy）を含む譜面 | OpenLR2に無い |
+| D-BATTLE / BATTLE AS、相手の譜面を持たないG-BATTLE、KEY CONVERSION、練習モード、ランダムトレーナー | OpenLR2に同じ処理が無い。相手の譜面を持つG-BATTLEでは、BATTLEの指定は譜面に効かないので、対象外にしない |
+| 動的`#CONDITIONAL`を含む譜面 | 時刻はOpenLR2に揃えて読み直すが、分岐の評価のたびに譜面を作り直すので、OpenLR2の配置ループは使わない |
+| PMS | LR2には9鍵の配置があるが、BMZが未対応（[#313](https://github.com/hyrorre/bmz-player/issues/313)） |
+| BMSON、24K / 48K、BMZ拡張のノート（POTION、FREE ZONE、dummy）を含む譜面 | OpenLR2に無い |
 | DPのFLIP | 第1段では未対応 |
 | OpenLR2が配置を終えられない譜面 | 次の節 |
 
 OpenLR2は、あるオブジェクトの避ける条件で置けるレーンが無いとき（候補が無い、または候補がすべて同じ時刻の別のノーツの置いたレーン）、乱数を引き直し続けて終わりません。BMZは、そのような譜面を検出し、OpenLR2の配置を使わずにBMZのS-RANDOMで配置して、ログに記録します。
 
-G-BATTLEの相手が`openlr2_v1`で記録したプレイ（既定の`RIVALCHART`）は、相手の`lr2_seed`をコピーして、自分側も相手と同じOpenLR2の配置で置きます。相手の譜面も、相手の記録だけで同じ配置にします。自分のseedは使いません。相手の記録がOpenLR2の配置を要求しても、`RIVALCHART MIRROR`、LR2ルールでない設定、配置を再現できない譜面のときは、起動を失敗させず、警告を残してBMZのS-RANDOMで自分側を配置します。その側には、`openlr2_v1`を記録しません。相手の側の配置は、相手の記録から再現できる限りそのままです。
+G-BATTLEの相手が`openlr2_v1`で記録したプレイ（既定の`RIVALCHART`）は、相手の`lr2_seed`をコピーして、自分側も相手と同じOpenLR2の配置で置きます。相手の譜面も、相手の記録だけで同じ配置にします。自分のseedは使いません。相手の譜面を記録どおりに再現できないとき（LR2ルールでない設定など）は、相手のレーンが違うままプレイしないように、プレイを開始せずエラーを表示します。`RIVALCHART MIRROR`では、反転した配置をOpenLR2で置けないので、起動を失敗させず、警告を残して自分側をBMZのS-RANDOM（「S-RANDOM補正」の設定にかかわらず、OFF (LR2)と同じ方式）で配置します。自分側に`openlr2_v1`は記録しません。
+
+G-BATTLEで譜面を複製しない設定（`NONE`、`RIVALOPTION`）では、自分側は新しく配置します。通常のプレイと同じ条件でOpenLR2の配置を使い、同じオプションと同じseedなら通常のプレイと同じ配置になります。`RIVALCHART`と`RIVALCHART MIRROR`でも、相手に複製できる配置seedが無いときは同じです。リプレイを指定しない動画出力も、新しいプレイとして同じ条件で配置します。
+
+SPで2P側がRANDOMだったリプレイは、2P側の配置seedを持ちません。`openlr2_v1`の配置は`lr2_seed`から再現できるので、G-BATTLEの相手に指定できます。
 
 KEY7のライバルの`RIVALCHART`でS-RANDOMをコピーするときは、ライバルの配置seedを使いません。自分のLR2のseedからOpenLR2の配置を決めます。LR2ルールのRANDOMが、以前からライバルのseedを使わず自分のseedで置いていたのと同じです。
 

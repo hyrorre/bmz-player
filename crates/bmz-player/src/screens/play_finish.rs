@@ -1377,5 +1377,5 @@ fn ensure_storable_session(session: &GameSession, readiness: FinishSessionReadin
 #[cfg(test)]
 #[path = "play_finish/tests.rs"]
 mod tests;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 pub(crate) use tests::session as fixture_finished_session;

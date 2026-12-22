@@ -84,6 +84,67 @@ pub fn apply_from_bytes_placed(
         // Already read.
         return Ok(PlacementOutcome::NotPlaced);
     }
+    let (resolved, scanned_key_mode) =
+        lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?;
+    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
+    // channel layout is rebuilt with LR2's lane construction.
+    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
+    let dsc = resolved
+        .lines()
+        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
+    let rebuild_lanes = !pms && !dsc;
+    if chart.metadata.conditional.is_some() {
+        // A dynamic #CONDITIONAL is not placed as OpenLR2 places it: the caller falls back to
+        // BMZ's S-RANDOM (or fails, for a record that asks for the OpenLR2 placement).
+        apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes)?;
+        return Ok(PlacementOutcome::NotPlaced);
+    }
+    let text = bms_rs_adapter::blank_extension_lines(&resolved);
+    let placement = placement.filter(|_| {
+        rebuild_lanes
+            && super::openlr2_placement::supports_s_random(scanned_key_mode)
+            && !super::openlr2_objects::has_bmz_extension_notes(chart)
+    });
+    let (_, _, outcome) = apply(
+        chart,
+        &intermediate,
+        &text,
+        pms,
+        rebuild_lanes,
+        scanned_key_mode,
+        placement,
+        &mut SequentialIds::default(),
+    )?;
+    if rebuild_lanes {
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(scanned_key_mode);
+    }
+    Ok(outcome)
+}
+
+/// The key mode OpenLR2 plays `bytes` in: the one [`apply_from_bytes_placed`] places the notes on
+/// and leaves in the chart. A caller that prepares an [`Lr2Placement`] must use this, as OpenLR2's
+/// RANDOM tables draw from the sequence by key mode. `chart` is the chart before the re-read.
+pub fn lr2_play_key_mode(
+    chart: &PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+) -> Result<KeyMode, ImportError> {
+    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
+        return Ok(lr2_scan_key_mode(bytes));
+    }
+    Ok(lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?.1)
+}
+
+/// The text OpenLR2's steps read for `chart`, and the key mode of the play.
+fn lr2_text_and_key_mode(
+    chart: &PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+) -> Result<(String, KeyMode), ImportError> {
     // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
     // with a NUL or BOM byte instead of '#', so nothing is loaded.
     let mut resolved = if wide_text_bom(bytes) {
@@ -105,45 +166,13 @@ pub fn apply_from_bytes_placed(
     {
         resolved = kept_text(&resolved, &flags);
     }
-    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
-    // channel layout is rebuilt with LR2's lane construction.
-    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
-    let dsc = resolved
-        .lines()
-        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
-    let rebuild_lanes = !pms && !dsc;
-    if chart.metadata.conditional.is_some() {
-        // A dynamic #CONDITIONAL is not placed as OpenLR2 places it: the caller falls back to
-        // BMZ's S-RANDOM (or fails, for a record that asks for the OpenLR2 placement).
-        apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes)?;
-        return Ok(PlacementOutcome::NotPlaced);
-    }
-    let text = bms_rs_adapter::blank_extension_lines(&resolved);
     // The key mode OpenLR2's loop sees is the one its scan of the file gives, narrowed when the
     // import dropped the `#CONDITIONAL` program, so the notes are placed on the lanes in play.
     let scanned_key_mode = match (&scan_source, &decoded) {
         (Some(source), Some(text)) => lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text)),
         _ => lr2_scan_key_mode(bytes),
     };
-    let placement = placement.filter(|_| {
-        rebuild_lanes
-            && super::openlr2_placement::supports_s_random(scanned_key_mode)
-            && !super::openlr2_objects::has_bmz_extension_notes(chart)
-    });
-    let (_, _, outcome) = apply(
-        chart,
-        &intermediate,
-        &text,
-        pms,
-        rebuild_lanes,
-        scanned_key_mode,
-        placement,
-        &mut SequentialIds::default(),
-    )?;
-    if rebuild_lanes {
-        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(scanned_key_mode);
-    }
-    Ok(outcome)
+    Ok((resolved, scanned_key_mode))
 }
 
 /// The text of a chart whose `#CONDITIONAL` program the import dropped: the lines the import keeps
@@ -439,7 +468,7 @@ pub fn keeps_bmz_clock(chart: &PlayableChart) -> bool {
 /// the channel numbers of any data line, whatever its objects: channels 18 / 19
 /// make 7 keys and P2 channels make a double mode. Lines inside an `#IF` other
 /// than `#IF 1` are skipped. `.pms` and `#FP/DSC` are 9 keys and not handled here.
-pub fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
+pub(super) fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
     let mut mode = 5;
     let mut skip = false;
     // fgets pieces; a piece of a long line that does not start with '#' is ignored.

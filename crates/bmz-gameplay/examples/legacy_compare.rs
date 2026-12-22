@@ -185,7 +185,13 @@ fn compare(req: &Request) -> Result<Value> {
     // S-RANDOM is placed by the loader, with the random sequence after the tables.
     let mut prepared = None;
     if s_random {
-        let scanned = bmz_chart::import::openlr2::lr2_scan_key_mode(&chart_bytes);
+        let scanned = bmz_chart::import::openlr2::lr2_play_key_mode(
+            &imported.chart,
+            Path::new(&req.chart_path),
+            &chart_bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
         prepared = Some(arrange::prepare(rng, scanned, &arrange_options)?);
         let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(

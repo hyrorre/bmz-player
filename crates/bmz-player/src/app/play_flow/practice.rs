@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::play_preload::wait_for_previous_play_pcm;
 use crate::screens::practice::PracticeProperty;
+use bmz_core::key_mode::SourceKeyMode;
 
 pub(in crate::app) struct PendingPracticeAudio {
     generation: u64,
@@ -384,6 +385,63 @@ pub(super) fn apply_session_mode_start_policy(options: &mut PlayStartOptions) {
     }
 }
 
+/// Checks that `replay` can be the G-BATTLE opponent of `chart` and keeps the input of the side
+/// that is played back.
+pub(super) fn prepare_battle_replay(
+    library_db: &crate::storage::library_db::LibraryDatabase,
+    chart_id: i64,
+    chart: &bmz_chart::model::PlayableChart,
+    ln_mode_policy: crate::ln_policy::LnPolicySetting,
+    replay: &mut crate::storage::replay::ReplayFile,
+    verified_bytes: Option<&[u8]>,
+) -> Result<()> {
+    let ln_policy = crate::ln_policy::score_ln_policy_for_chart(ln_mode_policy, chart);
+    if replay.chart_sha256_bytes()? != chart.identity.file_sha256 {
+        anyhow::bail!("battle replay chart hash does not match selected chart");
+    }
+    if !replay.ln_policy.is_empty()
+        && crate::ln_policy::LnScorePolicy::from_str_opt(&replay.ln_policy) != Some(ln_policy)
+    {
+        anyhow::bail!("battle replay long note policy does not match selected chart");
+    }
+    let key_mode = battle_replay_key_mode(library_db, chart_id, chart, replay, verified_bytes)?;
+    crate::screens::play_start::normalize_battle_replay_for_key_mode(replay, key_mode)
+}
+
+/// The key mode `replay` was played in. A play OpenLR2's S-RANDOM placed (`openlr2_v1`) used the
+/// key mode LR2 reads from the file, which can be single where the ordinary load (and so the
+/// library) says double: a 2P note under a `#RANDOM` branch that was not selected, for one.
+fn battle_replay_key_mode(
+    library_db: &crate::storage::library_db::LibraryDatabase,
+    chart_id: i64,
+    chart: &bmz_chart::model::PlayableChart,
+    replay: &crate::storage::replay::ReplayFile,
+    verified_bytes: Option<&[u8]>,
+) -> Result<SourceKeyMode> {
+    let placed = crate::screens::play_start::openlr2_placed_sides(replay).contains(&true);
+    let Some(seed) = replay.lr2_seed.filter(|_| placed) else {
+        return Ok(chart.source_key_mode());
+    };
+    let random = bmz_chart::import::BmsRandomSource::Lr2Seed(seed);
+    let (source, import) = library_db.load_chart_source_bytes_with_verified_bytes(
+        chart_id,
+        random.clone(),
+        verified_bytes,
+    )?;
+    let bytes = match verified_bytes {
+        Some(bytes) if source.chart.chart_id == chart_id => bytes.to_vec(),
+        _ => source.locator()?.read_bytes()?,
+    };
+    let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
+    Ok(SourceKeyMode::new(bmz_chart::import::openlr2::lr2_play_key_mode(
+        &import.chart,
+        &source.path,
+        &bytes,
+        &random,
+        encoding,
+    )?))
+}
+
 impl WinitApp {
     pub(super) fn route_practice_lane_control(&mut self, input: &ResolvedInput) -> bool {
         let pressed = input.pressed();
@@ -573,22 +631,13 @@ impl WinitApp {
         if let crate::screens::play_start::BattleTargetPlayback::Replay(replay) =
             &mut target.playback
         {
-            let ln_policy = crate::ln_policy::score_ln_policy_for_chart(
-                self.boot.profile_config.play.ln_mode_policy,
+            prepare_battle_replay(
+                &self.boot.library_db,
+                chart_id,
                 &chart,
-            );
-            if replay.chart_sha256_bytes()? != chart.identity.file_sha256 {
-                anyhow::bail!("battle replay chart hash does not match selected chart");
-            }
-            if !replay.ln_policy.is_empty()
-                && crate::ln_policy::LnScorePolicy::from_str_opt(&replay.ln_policy)
-                    != Some(ln_policy)
-            {
-                anyhow::bail!("battle replay long note policy does not match selected chart");
-            }
-            crate::screens::play_start::normalize_battle_replay_for_key_mode(
+                self.boot.profile_config.play.ln_mode_policy,
                 replay,
-                chart.source_key_mode(),
+                verified_bytes,
             )?;
         }
         Ok(())

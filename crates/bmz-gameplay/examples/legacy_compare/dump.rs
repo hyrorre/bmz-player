@@ -54,7 +54,13 @@ pub fn dump_chart(
     let wants_arrangement =
         options.arrange.iter().any(|&a| a != arrange::NORMAL) || options.dp_flip;
     if wants_arrangement {
-        let key_mode = bmz_chart::import::openlr2::lr2_scan_key_mode(&bytes);
+        let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
+            &imported.chart,
+            path,
+            &bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
         let mut prepared = arrange::prepare(rng, key_mode, options)?;
         let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(

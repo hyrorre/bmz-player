@@ -398,6 +398,7 @@ fn play_options(
         play_options.bms_random_seed = None;
         play_options.bms_random_choices = file.bms_random_choices.clone();
         play_options.lr2_seed = file.lr2_seed;
+        play_options.lr2_placement = crate::screens::play_session::Lr2PlacementMode::Recorded;
         play_options.bms_switch_choices = file.bms_switch_choices.clone();
         play_options.arrange_pattern = file.lane_shuffle_pattern.clone();
         play_options.conditional_keeps_bmz_clock = file.conditional_keeps_bmz_clock();
@@ -652,6 +653,71 @@ mod tests {
             ffmpeg_mux_args: Vec::new(),
             seed: Some(1),
         }
+    }
+
+    /// Export without a replay is a new AUTO play: the same OpenLR2 S-RANDOM lanes as AUTO play
+    /// with the same seed. Export of a replay keeps the recorded placement.
+    #[test]
+    fn export_places_s_random_as_auto_play_does_and_keeps_a_replays_scheme() {
+        use crate::screens::play_session::{Lr2PlacementMode, SRandomScheme};
+        use crate::screens::play_start::{PlayStartOptions, play_session_options_from_start};
+
+        let text = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00313:01\n#00414:01\n\
+            #00515:01\n#00618:01\n#00719:01\n#00811:0101\n#00912:0101\n#01013:01010101\n\
+            #01116:01010101\n#01215:0101\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.bms");
+        std::fs::write(&path, text).unwrap();
+        let mut library = export_library().unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0)
+                .unwrap();
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        profile.play.random = crate::config::profile_config::RandomOptionConfig::SRandom;
+        let chart_id = imported.chart_id;
+        let lanes = |options: &PlaySessionOptions| {
+            let prepared = prepare_play_chart(&library, chart_id, options, false).unwrap();
+            let lanes: Vec<Vec<_>> = prepared
+                .chart
+                .lane_notes
+                .iter()
+                .map(|notes| notes.iter().map(|note| note.time).collect())
+                .collect();
+            (lanes, prepared.applied_arrange)
+        };
+        let seed = 1234;
+        let export = play_options(&options(), &profile, &imported.chart, None, seed).unwrap();
+        assert_eq!(export.arrange, ArrangeOption::SRandom);
+        let mut auto = play_session_options_from_start(
+            &crate::config::app_config::AppConfig::default(),
+            PlayStartOptions {
+                session_mode: crate::select_options::SessionMode::Autoplay,
+                autoplay: true,
+                arrange: ArrangeOption::SRandom,
+                arrange_seed: Some(seed as i64),
+                arrange_seed_2p: Some(0),
+                bms_random_seed: Some(seed),
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            },
+        );
+        auto.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let (export_lanes, export_applied) = lanes(&export);
+        let (auto_lanes, auto_applied) = lanes(&auto);
+        assert_eq!(auto_applied.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(export_applied.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(export_lanes, auto_lanes);
+
+        // A replay recorded with BMZ's S-RANDOM without a threshold keeps it.
+        let replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::SRandom, Some(7), None, vec![])
+                .with_seed_scheme(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+                .with_s_random_scheme(SRandomScheme::NoThresholdV1);
+        let play =
+            play_options(&options(), &profile, &imported.chart, Some(&replay), seed).unwrap();
+        assert_eq!(play.lr2_placement, Lr2PlacementMode::Recorded);
+        assert_eq!(lanes(&play).1.s_random_scheme, SRandomScheme::NoThresholdV1);
     }
 
     #[test]
