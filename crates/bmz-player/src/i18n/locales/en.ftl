@@ -1137,6 +1137,11 @@ library-scan-checking = Checking charts { $done } / { $total }
 library-scan-finishing = Finishing library scan
 library-scan-complete = Library scan complete
 library-scan-unchanged = No changes to the library
+library-review-title = Review chart registrations
+library-review-message = The scan found { $count } chart files missing or outside the configured folders. Check the drive and subfolder settings. Removing registrations runs another scan and only removes the same set. Song files and scores are kept.
+library-review-keep = Keep registrations
+library-review-rescan = Rescan
+library-review-remove = Recheck and remove
 library-scan-incomplete = Some charts or folders could not be processed
 library-scan-encrypted-zip =
     { $count ->

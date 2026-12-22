@@ -898,6 +898,7 @@ impl WinitApp {
                 || in_settings_stack(&self.select.folder_stack)
                 || self.select.course_builder.is_some()
                 || self.select.delete_score_dialog.is_some()
+                || self.jobs.song_scan.review.is_some()
                 || self.jobs.updates.has_dialog()
                 || self.ui.egui.as_ref().is_some_and(|ui| ui.menu_or_modal_open()),
         )

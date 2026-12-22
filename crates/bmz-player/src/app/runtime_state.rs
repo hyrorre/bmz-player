@@ -472,10 +472,13 @@ pub(super) struct QueuedSongScan {
     pub(super) label: String,
     pub(super) scope: SongScanScope,
     pub(super) start_failures: u8,
+    pub(super) approved: Option<Arc<crate::storage::scan::RemovalCandidates>>,
 }
 
 #[derive(Default)]
 pub(super) struct SongScanRuntime {
+    pub(super) running: Option<QueuedSongScan>,
+    pub(super) review: Option<QueuedSongScan>,
     pub(super) pending: Option<PendingSongScan>,
     /// Select外の要求とworker起動待ちをFIFOで保持する。
     pub(super) queued: VecDeque<QueuedSongScan>,
@@ -492,7 +495,10 @@ impl SongScanRuntime {
     }
 
     pub(super) fn take_ready(&mut self, now: Instant) -> Option<QueuedSongScan> {
-        if self.pending.is_some() || self.retry_at.is_some_and(|at| now < at) {
+        if self.review.is_some()
+            || self.pending.is_some()
+            || self.retry_at.is_some_and(|at| now < at)
+        {
             return None;
         }
         self.queued.pop_front()

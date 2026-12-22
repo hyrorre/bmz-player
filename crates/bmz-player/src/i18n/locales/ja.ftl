@@ -1128,6 +1128,11 @@ library-scan-checking = 譜面を確認中（{ $done } / { $total }件）
 library-scan-finishing = 登録情報を整理中
 library-scan-complete = ライブラリのスキャンが完了しました
 library-scan-unchanged = ライブラリに変更はありませんでした
+library-review-title = 譜面の登録を確認
+library-review-message = 今回のスキャンで { $count } 件の譜面が見つからないか、登録フォルダの範囲外になりました。ドライブの接続とサブフォルダの設定を確認してください。登録解除を選ぶと再スキャンし、対象が一致した場合だけ登録を解除します。曲ファイルとスコアは残ります。
+library-review-keep = 登録を残す
+library-review-rescan = 再スキャン
+library-review-remove = 再確認して登録解除
 library-scan-incomplete = 一部の譜面やフォルダを処理できませんでした
 library-scan-encrypted-zip =
     { $count ->

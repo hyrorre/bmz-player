@@ -220,6 +220,59 @@ fn db() -> LibraryDatabase {
     LibraryDatabase::from_connection(conn)
 }
 
+#[test]
+fn mass_removal_combines_missing_and_out_of_scope_and_requires_exact_rescan() {
+    let dir = temp();
+    let root = entry(dir.path(), true);
+    let mut db = db();
+    db.set_configured_song_roots(std::slice::from_ref(&root)).unwrap();
+    let id = db.upsert_root(dir.path(), true, true).unwrap();
+    let seed = |dir: &Path, n: usize| {
+        db.conn().execute(
+            "WITH RECURSIVE numbers(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM numbers WHERE i<?3)
+             INSERT INTO chart_files(root_id,path,file_size,modified_at,md5,sha256,scanned_at,parse_status)
+             SELECT ?1,?2||'/'||i||'.bms',1,1,'','',1,'Failed' FROM numbers",
+             rusqlite::params![id,library_path_key(dir),n]).unwrap();
+    };
+    seed(dir.path(), REMOVAL_CONFIRMATION_LIMIT / 2);
+    seed(&dir.path().with_extension("old"), REMOVAL_CONFIRMATION_LIMIT / 2);
+    let scan = |db: &mut LibraryDatabase, approved| {
+        let roots = std::slice::from_ref(&root);
+        let mut report =
+            scan_before_cleanup(db, roots, &config(), 2, false, &Default::default(), |_| {})
+                .unwrap();
+        assert_eq!(report.removals.len(), REMOVAL_CONFIRMATION_LIMIT / 2);
+        db.finish_song_scan(&mut report, Some(roots), approved).unwrap();
+        report
+    };
+    let held = scan(&mut db, None);
+    assert_eq!(held.summary.removed_files, 0);
+    assert_eq!(held.removals.len(), REMOVAL_CONFIRMATION_LIMIT);
+    assert_eq!(count(&db, "SELECT count(*) FROM chart_files"), REMOVAL_CONFIRMATION_LIMIT as i64);
+    db.conn().execute("UPDATE chart_files SET path=path||'.bms' WHERE id=1", []).unwrap();
+    let changed = scan(&mut db, Some(&held.removals));
+    assert_eq!(changed.summary.removed_files, 0);
+    assert_ne!(changed.removals, held.removals);
+    let mut smaller = ScanReport { removals: changed.removals.clone(), ..Default::default() };
+    smaller.removals.pop_last();
+    db.finish_song_scan(&mut smaller, None, Some(&Default::default())).unwrap();
+    assert_eq!(smaller.summary.removed_files, 0);
+    assert_eq!(smaller.removals.len(), REMOVAL_CONFIRMATION_LIMIT - 1);
+    db.set_configured_song_roots(&[]).unwrap();
+    let mut stale = changed.clone();
+    assert!(
+        db.finish_song_scan(&mut stale, Some(std::slice::from_ref(&root)), Some(&changed.removals))
+            .is_err()
+    );
+    assert_eq!(count(&db, "SELECT count(*) FROM chart_files"), REMOVAL_CONFIRMATION_LIMIT as i64);
+    assert_eq!(db.configured_song_roots().unwrap(), Some(vec![]));
+    db.set_configured_song_roots(std::slice::from_ref(&root)).unwrap();
+    let accepted = scan(&mut db, Some(&changed.removals));
+    assert_eq!(accepted.summary.removed_files, REMOVAL_CONFIRMATION_LIMIT);
+    assert!(accepted.removals.is_empty());
+    assert_eq!(count(&db, "SELECT count(*) FROM chart_files"), 0);
+}
+
 fn entry(path: &Path, recursive: bool) -> PathEntry {
     PathEntry {
         path: path.to_string_lossy().into_owned(),

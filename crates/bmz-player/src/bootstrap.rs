@@ -22,7 +22,9 @@ use crate::screens::play_start::{
 use crate::storage::collection_db::CollectionDatabase;
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::network_db::NetworkDatabase;
-use crate::storage::scan::{ScanReport, scan_song_roots};
+use crate::storage::scan::ScanReport;
+#[cfg(test)]
+use crate::storage::scan::scan_song_roots;
 use crate::storage::score_db::ScoreDatabase;
 use bmz_gameplay::input::backend::InputBackend;
 
@@ -332,26 +334,33 @@ pub(crate) fn bootstrap_with_paths_mode(
             |row| row.get::<_, bool>(0),
         )?;
     let synchronous_scan = scan_mode != StartupScan::Disabled && !deferred_startup_scan;
-    let scan_roots = if synchronous_scan {
+    let sample_current = scan_mode == StartupScan::Select
+        && !app_config.scan.auto_rescan_on_startup
+        && bundled_sample_root.as_deref().is_some_and(|root| {
+            crate::storage::scan::bundled_sample_current(&library_db, root, &app_config.scan)
+                .unwrap_or(false)
+        });
+    let scan_roots = if synchronous_scan && !sample_current {
         startup_scan_roots(&app_config, bundled_sample_root.as_deref())
     } else {
         Vec::new()
     };
-    let mut startup_scan = if scan_roots.is_empty() {
+    let reconcile = synchronous_scan && app_config.scan.auto_rescan_on_startup && had_saved_config;
+    let startup_scan = if scan_roots.is_empty() && !reconcile {
         None
     } else {
-        Some(scan_song_roots(
+        let mut report = crate::storage::scan::scan_before_cleanup(
             &mut library_db,
             &scan_roots,
             &app_config.scan,
             now_unix_seconds(),
             false,
-        )?)
+            &Default::default(),
+            |_| {},
+        )?;
+        library_db.finish_song_scan(&mut report, reconcile.then_some(&library_roots), None)?;
+        Some(report)
     };
-    if synchronous_scan && app_config.scan.auto_rescan_on_startup && had_saved_config {
-        let removed = library_db.reconcile_configured_song_roots(&library_roots)?;
-        startup_scan.get_or_insert_with(Default::default).summary.removed_files += removed;
-    }
     tracing::info!(
         scan_root_count = scan_roots.len(),
         deferred_startup_scan,
@@ -615,6 +624,37 @@ mod tests {
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].path, "G:/samples");
         assert!(!roots[0].recursive);
+    }
+
+    #[test]
+    fn select_skips_only_an_unchanged_bundled_sample() {
+        let data = profile_tests::ProfileTestDir::new();
+        data.paths.ensure_required_dirs().unwrap();
+        let folder = data.paths.resource_dir.join("songs/sample-playable");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("sample-playable.bms");
+        let mut config = AppConfig::default();
+        config.scan.auto_rescan_on_startup = false;
+        save_app_config(&data.paths.config_toml, &config).unwrap();
+        let launch =
+            || bootstrap_with_paths_mode(data.paths.clone(), StartupScan::Select, None).unwrap();
+        std::fs::write(&file, "#TITLE First\n#BPM 120\n#00111:01\n").unwrap();
+        assert_eq!(launch().startup_scan.unwrap().summary.imported, 1);
+        assert!(launch().startup_scan.is_none());
+        let mut boot = launch();
+        let parent = boot.library_db.upsert_root(folder.parent().unwrap(), true, true).unwrap();
+        boot.library_db.conn().execute("UPDATE chart_files SET root_id=?1", [parent]).unwrap();
+        drop(boot);
+        assert!(launch().startup_scan.is_none());
+        std::fs::write(&file, "#TITLE Changed\n#BPM 120\n#00111:01\n").unwrap();
+        assert_eq!(launch().startup_scan.unwrap().summary.imported, 1);
+        std::fs::write(folder.join("other.bms"), "#TITLE Added\n#BPM 120\n#00111:01\n").unwrap();
+        let boot = launch();
+        assert_eq!(boot.startup_scan.unwrap().summary.imported, 1);
+        boot.library_db.conn().execute("UPDATE chart_files SET root_id=?1", [parent]).unwrap();
+        drop(boot.library_db);
+        std::fs::remove_file(folder.join("other.bms")).unwrap();
+        assert_eq!(launch().startup_scan.unwrap().summary.removed_files, 1);
     }
 
     #[test]

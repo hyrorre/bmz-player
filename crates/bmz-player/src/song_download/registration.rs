@@ -12,6 +12,14 @@ pub fn downloaded_chart_identities(
     db: &LibraryDatabase,
     scan_path: &Path,
 ) -> Result<Vec<ChartDownloadIdentity>> {
+    identities_excluding(db, scan_path, &Default::default())
+}
+
+fn identities_excluding(
+    db: &LibraryDatabase,
+    scan_path: &Path,
+    excluded: &crate::storage::scan::RemovalCandidates,
+) -> Result<Vec<ChartDownloadIdentity>> {
     let archive_root;
     let scan_path = if crate::song_archive::is_archive(scan_path) {
         archive_root = crate::chart_source::ChartLocator::Archive {
@@ -26,17 +34,41 @@ pub fn downloaded_chart_identities(
     let mut folders = db.list_descendant_folder_paths(&scan_path.to_string_lossy())?;
     folders.push(scan_path.to_string_lossy().into_owned());
     let refs: Vec<_> = folders.iter().map(String::as_str).collect();
-    Ok(db
-        .list_charts_in_folders(&refs)?
-        .into_iter()
-        .map(|chart| ChartDownloadIdentity { sha256: Some(chart.sha256), md5: Some(chart.md5) })
-        .collect())
+    let mut identities = Vec::new();
+    for chart in db.list_charts_in_folders(&refs)? {
+        if !excluded.is_empty() {
+            let mut links = db
+                .conn()
+                .prepare_cached("SELECT chart_file_id FROM chart_file_links WHERE chart_id=?1")?;
+            let mut ids = links.query([chart.chart_id])?;
+            let mut present = false;
+            while let Some(row) = ids.next()? {
+                if !excluded.contains_key(&row.get::<_, i64>(0)?) {
+                    present = true;
+                    break;
+                }
+            }
+            if !present {
+                continue;
+            }
+        }
+        identities.push(ChartDownloadIdentity { sha256: Some(chart.sha256), md5: Some(chart.md5) });
+    }
+    Ok(identities)
 }
 
 /// Verify a shared scan target once, then fan out its registration to every task.
 pub fn verify_download_registrations(
     db: &LibraryDatabase,
     downloads: Vec<(DownloadTaskId, ChartDownloadResult)>,
+) -> Result<Vec<DownloadScanRegistration>> {
+    verify_scan_downloads(db, downloads, &Default::default())
+}
+
+pub(crate) fn verify_scan_downloads(
+    db: &LibraryDatabase,
+    downloads: Vec<(DownloadTaskId, ChartDownloadResult)>,
+    excluded: &crate::storage::scan::RemovalCandidates,
 ) -> Result<Vec<DownloadScanRegistration>> {
     let mut groups: HashMap<PathBuf, Vec<DownloadTaskId>> = HashMap::new();
     for (id, result) in downloads {
@@ -45,7 +77,7 @@ pub fn verify_download_registrations(
     groups
         .into_iter()
         .map(|(scan_path, task_ids)| {
-            let identities = downloaded_chart_identities(db, &scan_path)?;
+            let identities = identities_excluding(db, &scan_path, excluded)?;
             Ok(DownloadScanRegistration { task_ids, scan_path, identities })
         })
         .collect()

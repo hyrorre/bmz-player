@@ -26,6 +26,7 @@ pub use bulk::{
     BulkDownloadBatch, BulkDownloadCounts, BulkDownloadPlan, BulkDownloadPreview,
     BulkDownloadScope, prepare_bulk_download,
 };
+pub(crate) use registration::verify_scan_downloads;
 pub use registration::{
     DownloadScanRegistration, attach_download_registrations, downloaded_chart_identities,
     verify_download_registrations,

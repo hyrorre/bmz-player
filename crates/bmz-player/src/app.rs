@@ -158,7 +158,6 @@ use crate::skin_loader::{decode_beatoraja_skin_request, install_decoded_skin};
 use crate::song_download::{
     ChartDownloadRequest, MissingChartAction, choose_missing_chart_action, open_browser_urls,
 };
-use crate::songs_cmd::scan_songs_with_pause;
 use crate::storage::collection_db::FavoriteHints;
 use crate::storage::common::hash_to_hex;
 use crate::storage::difficulty_table_db::DifficultyTableRecord;
@@ -169,6 +168,7 @@ use crate::storage::replay_import::{
     ImportBeatorajaReplaysRequest, ReplayImportProgress, ReplayImportReport,
     import_beatoraja_replays_with_progress, write_replay_import_details,
 };
+use crate::storage::scan::scan_before_cleanup;
 use crate::storage::scan::{ScanPhase, ScanProgress, ScanReport, SongScanScope};
 use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, ScoreKey};
 use crate::storage::score_import::{ScoreImportRequest, import_profile_data};

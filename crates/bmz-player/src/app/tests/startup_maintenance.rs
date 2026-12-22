@@ -29,12 +29,17 @@ fn finish_unchanged_scan(app: &mut WinitApp, roots: &[PathEntry]) {
     app.jobs.song_scan.pending = Some(PendingSongScan {
         finished,
         progress: std::sync::Weak::new(),
-        library_roots: Some(roots.to_vec()),
+        library_roots: Some((roots.to_vec(), mpsc::channel().1)),
         scope: SongScanScope::Startup,
         download_ids: Vec::new(),
         download_dirs: Vec::new(),
     });
-    tx.send(Ok(SongScanResult { report: Default::default(), downloaded: Vec::new() })).unwrap();
+    let mut report = ScanReport::default();
+    let cleanup_error = app
+        .check_scan_roots(roots)
+        .and_then(|()| app.boot.library_db.finish_song_scan(&mut report, Some(roots), None))
+        .err();
+    tx.send(Ok(SongScanResult { report, cleanup_error, downloaded: Vec::new() })).unwrap();
     app.poll_pending_song_scan();
 }
 
@@ -49,6 +54,8 @@ fn startup_scan_refreshes_removed_root_even_when_no_charts_changed() {
     crate::config::app_config::normalize_song_root_paths(&mut boot.app_config.songs.roots);
     let mut app = select_app(boot, &event_loop);
     app.save_app_config_now().unwrap();
+    // Publish the saved spelling and bundled sample just as bootstrap does.
+    app.publish_song_scope().unwrap();
     let roots = crate::songs_cmd::configured_library_roots(&app.boot.app_config, &data.paths);
     let song_root = app.boot.app_config.songs.roots[0].path.clone();
     let contains_root = |app: &WinitApp| {
@@ -141,7 +148,11 @@ fn library_rescan_applies_ir_folder_settings_before_debounced_save() {
     assert!(app.select.applied_ir_roots.is_empty());
     assert!(!load_policy().blocks_path(&chart));
     let pending = app.jobs.song_scan.pending.take().unwrap();
-    pending.finished.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    let (roots, check) = pending.library_roots.unwrap();
+    let reply = check.recv_timeout(Duration::from_secs(10)).unwrap();
+    reply.send(app.check_scan_roots(&roots)).unwrap();
+    let result = pending.finished.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert!(result.cleanup_error.is_none());
 }
 
 #[test]

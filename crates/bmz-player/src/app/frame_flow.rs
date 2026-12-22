@@ -360,6 +360,13 @@ impl WinitApp {
                             max_entries: crate::course::LOCAL_COURSE_MAX_ENTRIES,
                         }
                     }),
+                    removal_review: self
+                        .jobs
+                        .song_scan
+                        .review
+                        .as_ref()
+                        .and_then(|r| r.approved.as_ref())
+                        .map(|files| files.len()),
                     delete_score_dialog: self.select.delete_score_dialog.as_mut(),
                 },
                 result: EguiResultInput {
@@ -416,7 +423,9 @@ impl WinitApp {
                     scene,
                     practice_overlay,
                     select_course_builder,
-                    self.jobs.updates.has_dialog() || self.select.delete_score_dialog.is_some(),
+                    self.jobs.updates.has_dialog()
+                        || self.select.delete_score_dialog.is_some()
+                        || self.jobs.song_scan.review.is_some(),
                 )
             });
         if !use_idle_frame {
@@ -981,6 +990,9 @@ impl WinitApp {
         }
         if let Some(action) = settings.update_dialog {
             self.handle_update_dialog_action(action);
+        }
+        if let Some(action) = scene.removal_action {
+            self.review_song_removals(action);
         }
         if scene.open_delete_score_dialog {
             self.open_delete_score_dialog_for_selected();

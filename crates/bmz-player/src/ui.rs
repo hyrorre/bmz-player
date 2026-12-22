@@ -142,7 +142,7 @@ pub(crate) use frame::EguiChartTools;
 pub use frame::{
     EguiDeviceActions, EguiDeviceStatus, EguiImportActions, EguiLibraryActions, EguiLibraryInput,
     EguiOutput, EguiResultInput, EguiRunContext, EguiSceneActions, EguiSelectInput,
-    EguiSettingsActions, EguiSettingsInput, SkinConfigAction, SongRescan,
+    EguiSettingsActions, EguiSettingsInput, RemovalAction, SkinConfigAction, SongRescan,
 };
 use ir_manual_ui::*;
 use ir_state::*;

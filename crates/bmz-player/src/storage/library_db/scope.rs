@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::app_config::PathEntry;
+use crate::storage::scan::{REMOVAL_CONFIRMATION_LIMIT, RemovalCandidates, ScanReport};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SongRootPath {
@@ -255,10 +256,96 @@ impl LibraryDatabase {
 
     /// Disabled/offline roots and rootless CLI/Viewer imports retain their records.
     pub fn reconcile_configured_song_roots(&mut self, roots: &[PathEntry]) -> Result<usize> {
+        let mut report = ScanReport::default();
+        self.apply_scan_cleanup(&mut report, Some(roots), None, false)?;
+        Ok(report.summary.removed_files)
+    }
+
+    /// Full scans combine omissions and registrations outside the configured roots.
+    /// A confirmation is valid only for the exact registrations found again on rescan.
+    pub(crate) fn finish_song_scan(
+        &mut self,
+        report: &mut ScanReport,
+        roots: Option<&[PathEntry]>,
+        approved: Option<&RemovalCandidates>,
+    ) -> Result<()> {
+        self.apply_scan_cleanup(report, roots, approved, true)
+    }
+
+    fn apply_scan_cleanup(
+        &mut self,
+        report: &mut ScanReport,
+        roots: Option<&[PathEntry]>,
+        approved: Option<&RemovalCandidates>,
+        require_published_scope: bool,
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
         let tx = self.conn.transaction()?;
-        let previous = SongRootScope::load(&tx)?;
-        let configured = previous.retained_roots(roots);
-        store_scope_roots(&tx, &configured)?;
+        if let Some(roots) = roots {
+            let previous = SongRootScope::load(&tx)?;
+            let configured = if require_published_scope {
+                // Settings can be published between Select's reply and this transaction.
+                // Preserve IR-only edits, which don't change the scan scope.
+                let published: Vec<_> =
+                    previous.roots.into_iter().flatten().filter(|r| !r.partial_scan).collect();
+                anyhow::ensure!(
+                    published.len() == roots.len()
+                        && published.iter().zip(roots).all(|(r, expected)| {
+                            r.entry.path == expected.path
+                                && r.entry.enabled == expected.enabled
+                                && r.entry.recursive == expected.recursive
+                        }),
+                    "published song roots changed before cleanup"
+                );
+                published
+            } else {
+                previous.retained_roots(roots)
+            };
+            store_scope_roots(&tx, &configured)?;
+            Self::collect_outside_scope(&tx, configured, &mut report.removals)?;
+        }
+        let removed = &report.removals;
+        if (removed.len() >= REMOVAL_CONFIRMATION_LIMIT || approved.is_some())
+            && !removed.is_empty()
+            && approved != Some(removed)
+        {
+            tracing::warn!(
+                registrations = removed.len(),
+                "retaining library registrations pending confirmation"
+            );
+            // Roll back the retirement of partial roots as well.
+            return Ok(());
+        }
+        let ids: Vec<_> = removed.keys().copied().collect();
+        if !ids.is_empty() {
+            let mut check = tx.prepare("SELECT path FROM chart_files WHERE id=?1")?;
+            for (id, path) in removed {
+                let current: String = check.query_row([id], |row| row.get(0))?;
+                anyhow::ensure!(
+                    current == *path,
+                    "registration changed during scan; rescan required"
+                );
+            }
+            super::database_write::inherit_first_seen_at(&tx, &ids)?;
+            super::database_write::delete_chart_files(&tx, &ids)?;
+        }
+        if roots.is_some() {
+            tx.execute("DELETE FROM roots WHERE NOT EXISTS (SELECT 1 FROM chart_files WHERE root_id = roots.id)", [])?;
+        }
+        tx.commit()?;
+        report.summary.removed_files += ids.len();
+        report.removals.clear();
+        let elapsed = started.elapsed().as_millis();
+        report.timing.total_ms += elapsed;
+        report.timing.prune_ms += elapsed;
+        Ok(())
+    }
+
+    fn collect_outside_scope(
+        tx: &Connection,
+        configured: Vec<SongRootPath>,
+        removed: &mut RemovalCandidates,
+    ) -> Result<()> {
         let scope = SongRootScope { roots: Some(configured) };
         // Same membership as `scope.contains_file`, with each root normalized once.
         let scopes: Vec<RootScope> = scope
@@ -274,7 +361,6 @@ impl LibraryDatabase {
                 std::iter::once(RootScope::of(&root.entry)).chain(canonical)
             })
             .collect();
-        let mut removed = Vec::new();
         {
             let mut stmt =
                 tx.prepare("SELECT id, path FROM chart_files WHERE root_id IS NOT NULL")?;
@@ -282,14 +368,11 @@ impl LibraryDatabase {
             while let Some(row) = rows.next()? {
                 let key = scope_key(row.get_ref(1)?.as_str()?);
                 if !scopes.iter().any(|scope| scope.contains_key(&key)) {
-                    removed.push(row.get(0)?);
+                    removed.insert(row.get(0)?, row.get(1)?);
                 }
             }
         }
-        super::database_write::delete_chart_files(&tx, &removed)?;
-        tx.execute("DELETE FROM roots WHERE NOT EXISTS (SELECT 1 FROM chart_files WHERE root_id = roots.id)", [])?;
-        tx.commit()?;
-        Ok(removed.len())
+        Ok(())
     }
 }
 
@@ -302,7 +385,8 @@ pub(crate) fn configured_song_roots(conn: &Connection) -> Result<Option<Vec<Path
 fn store_scope_roots(conn: &Connection, roots: &[SongRootPath]) -> Result<()> {
     conn.execute(
         "INSERT INTO library_song_scope (id, roots_json) VALUES (1, ?1)
-         ON CONFLICT(id) DO UPDATE SET roots_json = excluded.roots_json",
+         ON CONFLICT(id) DO UPDATE SET roots_json = excluded.roots_json
+         WHERE library_song_scope.roots_json <> excluded.roots_json",
         [serde_json::to_string(roots)?],
     )?;
     Ok(())
