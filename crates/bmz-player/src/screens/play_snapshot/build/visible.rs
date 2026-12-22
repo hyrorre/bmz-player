@@ -17,6 +17,7 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     let scroll_time = lane_render_now;
     let reflection = session.timing_map.bpm_reflection_at(scroll_time);
     let scroll = ScrollContext {
+        chart: session.chart,
         timing_map: session.timing_map,
         render_time: scroll_time,
         hispeed: session.hispeed,
@@ -291,7 +292,7 @@ fn visit_replay_presses(
             let time = anchor.map_or(press.time, |point| {
                 bmz_chart::timing::reflect_time(press.time, point.time)
             });
-            scroll.timing_map.time_to_tick_f64(time)
+            scroll.tick_at_time(time)
         };
         // Only a strictly forward scroll integral yields an upper bound. With
         // reverse SCROLL or SPEED retain the exact visibility test for every press.
@@ -377,9 +378,13 @@ fn populate_visible_guide_lines(
     }
 
     let end_second = (session.chart.end_time.0.max(0) / 1_000_000).min(21_600);
-    for second in
-        visible_time_line_seconds(session.timing_map, end_second, visible_from, tick_upper_bound)
-    {
+    for second in visible_time_line_seconds(
+        session.chart,
+        session.timing_map,
+        end_second,
+        visible_from,
+        tick_upper_bound,
+    ) {
         let time = TimeUs(second.saturating_mul(1_000_000));
         let Some(alpha) = constant_object_alpha(session, scroll_time, time) else {
             continue;
@@ -542,7 +547,7 @@ fn body_tail(
     }
     let time = limit.time;
     let y = *limit.y.get_or_insert_with(|| {
-        let tick = scroll.timing_map.time_to_tick_f64(time);
+        let tick = scroll.tick_at_time(time);
         scroll.progress_from_delta(scroll.scroll_delta(cursor_tick, tick))
     });
     Some((y, true))
@@ -636,6 +641,7 @@ fn replay_press_candidates_match_a_full_scan_before_and_after_bpm_reflections() 
     });
     let forward = ScrollIntegralCache::from_segments([]);
     let reverse = ScrollIntegralCache::from_segments([(1_152_000.0, -1.0)]);
+    let chart = crate::screens::play_snapshot::tests::chart();
     for (count, render_time, integral) in [
         (0, 0, &forward),
         (1, 0, &forward),
@@ -649,6 +655,7 @@ fn replay_press_candidates_match_a_full_scan_before_and_after_bpm_reflections() 
         let map = TimingMap::from_chart_timing_events(120.0, &reflections[..count]);
         let render_time = TimeUs(render_time);
         let scroll = ScrollContext {
+            chart: &chart,
             timing_map: &map,
             render_time,
             hispeed: 4.0,

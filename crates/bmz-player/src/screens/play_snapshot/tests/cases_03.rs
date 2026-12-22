@@ -156,7 +156,7 @@ fn speed_keeps_sub_tick_boundaries_for_rendering_and_main_bpm() {
     use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
 
     // The entire first measure lasts 250 µs (0.48 ticks).
-    let chart = import_chart_bytes_with_assets(
+    let mut chart = import_chart_bytes_with_assets(
         std::path::Path::new("speed-sub-tick.bms"),
         b"#TITLE SPEED\n#BPM 120\n#WAV01 a.wav\n#00002:0.000125\n#00011:0001\n\
           #SPEED01 1\n#SPEED02 3\n#000SP:01\n#001SP:02\n",
@@ -169,6 +169,103 @@ fn speed_keeps_sub_tick_boundaries_for_rendering_and_main_bpm() {
     let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
     assert_eq!(super::current_scroll_multiplier(&chart, &timing, TimeUs(125), false), 2.0);
     assert_eq!(main_bpm_for_chart(&chart, &timing, false), 240.0);
+    assert_eq!(main_bpm_for_chart(&chart, &timing, true), 120.0);
+
+    // 通常プレイでは初打を1秒へ移動する。余白の1919.76 tickが補間の進捗に混ざらない。
+    assert_eq!(bmz_chart::start_margin::apply_start_note_margin(&mut chart), TimeUs(999_875));
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    session.hispeed = 1.0;
+    let now = TimeUs(1_000_000);
+    assert_eq!(super::current_scroll_multiplier_for_session(&session, now), 2.0);
+    assert_eq!(main_bpm_for_chart(&session.chart, &session.timing_map, false), 240.0);
+    assert_eq!(build_render_snapshot(&session, now, &[], None).note_display_duration_ms, 1000);
+}
+
+#[test]
+fn speed_margin_aligns_replay_seconds_judge_area_and_constant_tail() {
+    use bmz_gameplay::replay::{ReplayPlayer, ReplayPress};
+
+    let mut chart = chart_with_long_note();
+    chart.speed_events = vec![speed_event(0, 0, 2.0)];
+    // At 120 BPM this shifts every object by 1900.8 ticks, truncated to 1900.
+    bmz_chart::start_margin::apply_fixed_start_margin(&mut chart, TimeUs(990_000));
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, Default::default());
+    session.hispeed = 1.0;
+    session.assist.judge_area = true;
+    let now = TimeUs(1_000_000);
+    session.replay_player = Some(ReplayPlayer {
+        display_presses: Some(Arc::from([ReplayPress {
+            lane: Lane::Key1,
+            time: now,
+            judgement: None,
+        }])),
+        ..Default::default()
+    });
+
+    let frame = build_render_snapshot(&session, now, &[], None);
+    let [press] = frame.visible_notes[Lane::Key1.index()].as_slice() else {
+        panic!("expected the replay press at the judge line");
+    };
+    assert_eq!(press.y, 0.0);
+    let second = frame.time_lines.iter().find(|line| line.time == now).unwrap();
+    assert_eq!(second.y, 0.0);
+    let last = frame.time_lines.iter().find(|line| line.time == TimeUs(2_000_000));
+    assert_eq!(last.unwrap().y, 1.0);
+    let pgreat_us = session.judge.core.window_set.note.bands(true)[0];
+    assert!(approx_eq(frame.judge_area_key_y[0], pgreat_us as f32 / 1_000_000.0));
+
+    session.constant_enabled = true;
+    session.hispeed = 2.0;
+    session.target_green_number = 300;
+    let frame = build_render_snapshot(&session, now, &[], None);
+    let [long] = frame.visible_long_notes.as_slice() else { panic!("expected one LN") };
+    assert!(long.tail_clipped);
+    assert!(approx_eq(long.tail_y, 0.5));
+}
+
+#[test]
+fn speed_margin_does_not_shift_the_cursor_again_after_a_stop() {
+    use bmz_chart::model::TimingEvent;
+
+    let mut chart = chart();
+    chart.timing_events = vec![TimingEvent {
+        tick: ChartTick(960),
+        sub_tick: 0,
+        time: TimeUs(500_000),
+        kind: TimingEventKind::Stop { duration_us: 500_000 },
+    }];
+    chart.speed_events = vec![speed_event(0, 0, 1.0), speed_event(1920, 1_500_000, 3.0)];
+    // 小節線のない譜面に1900.8 tick分の余白を設ける。
+    let margin = TimeUs(990_000);
+    bmz_chart::start_margin::apply_fixed_start_margin(&mut chart, margin);
+    let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+    for (us, expected) in [(250_000, 1.5), (750_000, 2.0), (1_250_000, 2.5)] {
+        let now = TimeUs(margin.0 + us);
+        assert_eq!(super::current_scroll_multiplier(&chart, &timing, now, false), expected);
+    }
+}
+
+#[test]
+fn speed_repeated_fractions_share_main_bpm() {
+    use crate::screens::play_session::main_bpm_for_chart;
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    // 小節の1/7に3打、各小節の先頭に計2打。同じ位置の3打は小節番号によらず同じ倍率。
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("speed-repeated-fractions.bms"),
+        b"#TITLE SPEED\n#BPM 120\n#WAV01 a.wav\n#SPEED01 1\n#SPEED02 3\n\
+          #001SP:0102\n#002SP:0102\n#009SP:0102\n\
+          #00111:01010000000000\n#00211:01010000000000\n#00911:00010000000000\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+    let main_bpm = main_bpm_for_chart(&chart, &timing, false);
+    assert!((main_bpm - 120.0 * (1.0 + 4.0 / 7.0)).abs() < 1e-6, "{main_bpm}");
     assert_eq!(main_bpm_for_chart(&chart, &timing, true), 120.0);
 }
 

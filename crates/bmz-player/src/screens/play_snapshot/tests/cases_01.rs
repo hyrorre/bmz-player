@@ -189,14 +189,18 @@ fn simple_scroll_time_line_range_uses_visible_seconds_only() {
     use bmz_chart::timing::build_timing_map;
 
     let timing_map = build_timing_map(120.0, Vec::new());
+    let chart = chart();
     let upper_tick = timing_map.time_to_tick_f64(TimeUs(184_000_000));
     assert_eq!(
-        visible_time_line_seconds(&timing_map, 600, TimeUs(180_100_000), Some(upper_tick)),
+        visible_time_line_seconds(&chart, &timing_map, 600, TimeUs(180_100_000), Some(upper_tick)),
         181..185
     );
     // SCROLL/SPEED path keeps all candidates because negative SCROLL can make
     // past lines visible again.
-    assert_eq!(visible_time_line_seconds(&timing_map, 600, TimeUs(180_100_000), None), 1..601);
+    assert_eq!(
+        visible_time_line_seconds(&chart, &timing_map, 600, TimeUs(180_100_000), None),
+        1..601
+    );
 }
 
 #[test]
@@ -220,7 +224,8 @@ fn simple_scroll_time_line_range_handles_stop_tick_boundaries() {
             <= timing_map.time_to_tick_f64(TimeUs(1_100_000))
     );
 
-    let visible = visible_time_line_seconds(&timing_map, 5, TimeUs(0), Some(during_stop_tick));
+    let visible =
+        visible_time_line_seconds(&chart(), &timing_map, 5, TimeUs(0), Some(during_stop_tick));
     for second in 1..=5 {
         let tick = timing_map.time_to_tick_f64(TimeUs(second * 1_000_000));
         assert_eq!(visible.contains(&second), tick <= during_stop_tick);

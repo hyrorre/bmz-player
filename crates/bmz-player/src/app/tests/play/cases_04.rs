@@ -652,6 +652,9 @@ fn pending_lr2_hsfix_hispeed_tracks_chart_base_bpm() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: false,
         hsfix_base_bpm: 300.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: true,
         classic_hsfix_scale: 0.5,
         hispeed_auto_adjust: false,
@@ -683,6 +686,9 @@ fn pending_lr2_hsfix_hispeed_tracks_chart_base_bpm() {
         lift: 0.0,
         lane_cover: 0.0,
         hsfix_base_bpm: 150.0,
+        scroll_multiplier: 1.0,
+        display_bpm: 150.0,
+        display_scroll_multiplier: 1.0,
         classic_hsfix_scale: 1.0,
     };
     lane.rebase_to_prepared_chart(&snapshot, &mode_config, HsFixOption::MaxBpm, initial, |lane| {

@@ -249,6 +249,9 @@ fn pending_hispeed_changes_use_displayed_mode_without_mutating_profile() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: false,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -289,6 +292,9 @@ fn pending_disabled_covers_use_zero_cover_as_auto_adjust_trigger() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: true,
@@ -330,6 +336,9 @@ fn pending_disabled_covers_without_auto_adjust_change_hispeed_directly() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -377,6 +386,9 @@ fn pending_hidden_cover_reverses_digital_and_analog_lane_actions() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -423,6 +435,9 @@ fn pending_lane_state_preserves_sub_one_hsfix_bpm() {
         lift: lane.lift,
         lane_cover: lane.lane_cover,
         hsfix_base_bpm: 0.5,
+        scroll_multiplier: 1.0,
+        display_bpm: 120.0,
+        display_scroll_multiplier: 1.0,
         classic_hsfix_scale: 1.0,
     };
     lane.rebase_to_prepared_chart(&snapshot, &mode_config, HsFixOption::MinBpm, initial, |_| {});
@@ -450,6 +465,9 @@ fn pending_green_number_change_switches_displayed_state_to_floating() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -498,6 +516,9 @@ fn pending_floating_to_normal_uses_full_lane_rounding_boundaries() {
             lane_target: PlayLaneTarget::Lift,
             lane_cover_changing: true,
             hsfix_base_bpm: 120.0,
+            scroll_multiplier: 1.0,
+            hsfix_scroll_multiplier: 1.0,
+            display_scroll_multiplier: 1.0,
             lr2_hispeed: false,
             classic_hsfix_scale: 1.0,
             hispeed_auto_adjust: false,
@@ -515,7 +536,7 @@ fn pending_floating_to_normal_uses_full_lane_rounding_boundaries() {
         assert_eq!(lane.hispeed_mode, HispeedMode::Normal);
         assert_eq!(lane.normal_hispeed_level, expected_level);
         let expected_green = crate::config::play::normal_hispeed_green_number(expected_level);
-        assert_eq!(lane.current_full_lane_green_number(120.0), expected_green);
+        assert_eq!(lane.current_full_lane_green_number(), expected_green);
     }
 }
 
@@ -540,6 +561,9 @@ fn pending_normal_hispeed_action_changes_level_and_ignores_lane_effects() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -555,7 +579,7 @@ fn pending_normal_hispeed_action_changes_level_and_ignores_lane_effects() {
     ));
 
     assert_eq!(lane.normal_hispeed_level, 19);
-    assert_eq!(lane.current_full_lane_green_number(120.0), 280);
+    assert_eq!(lane.current_full_lane_green_number(), 280);
 }
 
 #[test]
@@ -579,6 +603,9 @@ fn pending_hispeed_policy_rejects_unavailable_controls() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,
@@ -636,6 +663,9 @@ fn pending_lane_state_rejects_all_no_speed_controls() {
         lane_target: PlayLaneTarget::Lift,
         lane_cover_changing: true,
         hsfix_base_bpm: 120.0,
+        scroll_multiplier: 1.0,
+        hsfix_scroll_multiplier: 1.0,
+        display_scroll_multiplier: 1.0,
         lr2_hispeed: false,
         classic_hsfix_scale: 1.0,
         hispeed_auto_adjust: false,

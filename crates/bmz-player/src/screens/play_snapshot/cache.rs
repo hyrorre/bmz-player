@@ -33,6 +33,8 @@ pub struct PlayRenderSnapshotCache {
     pub(super) bpm_graph_segments: Arc<[bmz_render::chart_graph::BpmGraphSegment]>,
     /// All notes unjudged; the gameplay thread publishes later judge states.
     pub(crate) play_note_graphs: PlayNoteGraphs,
+    /// 0秒のBPM変更を含む表示用の値。HS-FIX STARTは譜面ヘッダの初期BPMを使う。
+    pub(super) start_bpm: f64,
     pub(super) min_bpm: f64,
     pub(super) max_bpm: f64,
     pub(super) has_bpm_stop: bool,
@@ -154,6 +156,7 @@ impl PlayRenderSnapshotCache {
             judge_graph_density,
             bpm_graph_segments,
             play_note_graphs,
+            start_bpm: timing.bpm_at_time(TimeUs(0)),
             min_bpm,
             max_bpm,
             has_bpm_stop,

@@ -39,7 +39,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     snapshot.total_notes = total_notes;
     snapshot.chart_total_gauge =
         bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, total_notes, rule_mode) as f32;
-    snapshot.now_bpm = chart.metadata.initial_bpm;
+    snapshot.now_bpm = cache.start_bpm;
     snapshot.main_bpm = chart.metadata.initial_bpm;
     snapshot.min_bpm = cache.min_bpm;
     snapshot.max_bpm = cache.max_bpm;

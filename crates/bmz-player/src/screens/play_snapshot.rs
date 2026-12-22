@@ -71,7 +71,8 @@ pub(crate) fn final_opponent_render_snapshot(
         .map(|opponent| display::opponent_render_snapshot(&opponent))
 }
 pub(crate) use scroll::{
-    current_scroll_multiplier, current_scroll_multiplier_for_session, scroll_factor_at, speed_at,
+    current_scroll_multiplier, current_scroll_multiplier_for_session, scroll_factor_at,
+    speed_at_note,
 };
 pub use visuals::{
     refresh_pending_play_input_visuals, refresh_play_skin_visuals,
