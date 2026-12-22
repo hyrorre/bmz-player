@@ -543,6 +543,96 @@ notes = "new.png"
     }
 
     #[test]
+    fn lr2_notes_offset_keeps_a_differently_named_id_30_when_restoring_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = app_paths(&temp);
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        let path = "data:skins/play.lr2skin";
+        let plate =
+            SkinOffsetConfig { id: 30, name: Some("Plate".into()), h: 3, ..Default::default() };
+        let notes = SkinOffsetConfig {
+            id: 31,
+            name: Some("Notes offset".into()),
+            h: 8,
+            ..Default::default()
+        };
+        for declared in [false, true] {
+            let extra = if declared { "#CUSTOMOFFSET,Notes offset,31,0,0,0,1,0,0\n" } else { "" };
+            std::fs::write(
+                skins.join("play.lr2skin"),
+                format!("#INFORMATION,0,Custom,Test,\n#CUSTOMOFFSET,Plate,30,0,0,0,1,0,0\n{extra}"),
+            )
+            .unwrap();
+            let context =
+                bmz_skin::SkinPathContext::for_entry(&skins.join("play.lr2skin")).unwrap();
+            let doc = bmz_skin::load_lr2_csv_skin_with_path_context(
+                &context,
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            let defs = SceneSkinDefs::from_play_document(Some(&doc.document));
+            for offsets in [vec![plate.clone(), notes.clone()], vec![notes.clone(), plate.clone()]]
+            {
+                let expected = if declared { offsets.clone() } else { vec![plate.clone()] };
+                let mut skin = SkinConfig::default();
+                skin.history
+                    .insert(path.into(), SkinHistoryEntryConfig { offsets, ..Default::default() });
+                assert!(switch_skin_slot(&mut skin, SkinSlot::Play7, &paths, path.into()));
+                assert_eq!(skin.play7_offsets, expected);
+                assert_eq!(
+                    skin.history[&skin_slot_history_key(SkinSlot::Play7, path)].offsets,
+                    expected
+                );
+                let rows = defs.for_saved_offsets(SkinSlot::Play7, &skin.play7_offsets);
+                let mut at_30 = rows.offset.iter().filter(|def| def.id == 30);
+                let row = at_30.next().unwrap();
+                assert_eq!(row.name, "Plate");
+                assert!(row.x && row.y && row.w && row.h && row.a && at_30.next().is_none());
+                sync_skin_offsets_with_defs(&rows.offset, &mut skin.play7_offsets);
+                assert_eq!(skin.play7_offsets.iter().find(|o| o.id == 30), Some(&plate));
+                assert_eq!(skin.play7_offsets.len(), expected.len());
+                assert!(!sync_skin_offsets_with_defs(&rows.offset, &mut skin.play7_offsets));
+            }
+
+            if declared {
+                // Editing only the skin's 31 must not create a second 30 on reload.
+                let migrate = |offsets: &mut Vec<SkinOffsetConfig>| {
+                    crate::config::profile_config::migrate_lr2_play_slot_offsets(
+                        &paths,
+                        &Default::default(),
+                        path,
+                        offsets,
+                    );
+                };
+                let mut only_31 = vec![notes.clone()];
+                migrate(&mut only_31);
+                assert_eq!(only_31.as_slice(), std::slice::from_ref(&notes));
+                assert!(!sync_skin_offsets_with_defs(&defs.offset, &mut only_31));
+
+                // Older editors may have saved both names at 30. Keep the
+                // original draw order and prefer Notes 30 for the shared name.
+                let common = SkinOffsetConfig { id: 30, h: 4, ..notes.clone() };
+                let mut offsets = vec![notes.clone(), plate.clone(), common.clone()];
+                migrate(&mut offsets);
+                assert_eq!(offsets, [plate.clone(), common.clone(), notes.clone()]);
+                let rows = defs.for_saved_offsets(SkinSlot::Play7, &offsets);
+                sync_skin_offsets_with_defs(&rows.offset, &mut offsets);
+                assert_eq!(
+                    offsets,
+                    [plate.clone(), SkinOffsetConfig { h: 4, ..notes.clone() }, common]
+                );
+                let saved = offsets.clone();
+                migrate(&mut offsets);
+                assert_eq!(offsets, saved);
+                assert!(!sync_skin_offsets_with_defs(&rows.offset, &mut offsets));
+            }
+        }
+    }
+
+    #[test]
     fn lr2_play_skin_switch_migrates_path_only_history_before_restoring_it() {
         let temp = tempfile::tempdir().unwrap();
         let paths = app_paths(&temp);

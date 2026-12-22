@@ -410,6 +410,8 @@ pub struct Lr2SkinInfo {
     pub has_legacy_all_offset: bool,
     /// Old BMZ play headers synthesized Notes offset at 31 only if it was free.
     pub declares_notes_offset_31: bool,
+    /// The skin uses 30 exclusively for other named offsets.
+    pub custom_offset_30_only: bool,
 }
 
 /// Reads only the header commands, for skin lists. The type and name are the ones a full
@@ -427,12 +429,15 @@ pub fn load_lr2_csv_skin_info_with_context(
         && !header.offsets.iter().any(|offset| offset.id == 1);
     let declares_notes_offset_31 =
         header.offsets.iter().any(|offset| offset.id == 31 && offset.name == "Notes offset");
+    let custom_offset_30_only = header.offsets.iter().any(|o| o.id == LR2_OFFSET_NOTES)
+        && !header.offsets.iter().any(|o| o.id == LR2_OFFSET_NOTES && o.name == "Notes offset");
     Ok(Lr2SkinInfo {
         skin_type: header.skin_type,
         name: header.name,
         author: header.author,
         has_legacy_all_offset,
         declares_notes_offset_31,
+        custom_offset_30_only,
     })
 }
 

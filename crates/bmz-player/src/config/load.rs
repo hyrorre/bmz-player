@@ -377,6 +377,8 @@ mod tests {
         profile.skin.play14_offsets = vec![legacy.clone(), current.clone()];
         profile.skin.play10 = "data:skins/unavailable.lr2skin".into();
         profile.skin.play10_offsets = vec![legacy.clone()];
+        profile.skin.play6 = "data:skins/unavailable-custom.lr2skin".into();
+        profile.skin.play6_offsets = vec![legacy.clone()];
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let paths = crate::paths::AppPaths::from_dirs(
@@ -407,14 +409,21 @@ mod tests {
             vec![SkinOffsetConfig { id: 30, ..legacy.clone() }, legacy.clone()]
         );
         assert_eq!(loaded.skin.play14_offsets, vec![current, legacy.clone()]);
-        assert_eq!(loaded.skin.play10_offsets, loaded.skin.play5_offsets);
+        assert_eq!(loaded.skin.play10_offsets.as_slice(), std::slice::from_ref(&legacy));
+        assert_eq!(loaded.skin.play6_offsets.as_slice(), std::slice::from_ref(&legacy));
         assert_eq!(loaded.skin.play9_offsets, vec![legacy]);
 
         // Once the header is available we can discard only the obsolete binding.
         std::fs::write(&path, toml::to_string(&loaded).unwrap()).unwrap();
         std::fs::write(skins.join("unavailable.lr2skin"), "#INFORMATION,3,Plain,Test,\n").unwrap();
+        std::fs::write(
+            skins.join("unavailable-custom.lr2skin"),
+            "#INFORMATION,0,Custom,Test,\n#CUSTOMOFFSET,Plate,30,1,0,0,0,0,0\n#CUSTOMOFFSET,Notes offset,31,0,0,0,1,0,0\n",
+        )
+        .unwrap();
         let restored = load_profile_config_with_skin_paths(&path, &paths).unwrap();
-        assert_eq!(restored.skin.play10_offsets, &loaded.skin.play10_offsets[..1]);
+        assert_eq!(restored.skin.play10_offsets, &loaded.skin.play5_offsets[..1]);
+        assert_eq!(restored.skin.play6_offsets, loaded.skin.play6_offsets);
         assert_eq!(restored.skin.play5_offsets, loaded.skin.play5_offsets);
     }
 

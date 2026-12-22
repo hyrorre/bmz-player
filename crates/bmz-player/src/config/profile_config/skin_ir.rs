@@ -298,27 +298,34 @@ pub(crate) fn migrate_lr2_play_slot_offsets(
         None
     };
 
-    // A skin can also declare its own ID 31 and use it on other objects.
-    // Preserve that binding while initializing the shared note offset once.
-    if let Some(index) = offsets.iter().position(legacy_notes) {
-        let current = offsets.iter().position(|offset| {
-            offset.id == 30 && matches!(offset.name.as_deref(), None | Some(NOTES))
+    // Without the header a named 31 may be a separate, user-defined
+    // adjustment. Defer migration until we can resolve both bindings.
+    if let Some(info) = &header
+        && let Some(index) = offsets.iter().position(legacy_notes)
+    {
+        let keep_31 = info.declares_notes_offset_31;
+        let current = offsets.iter().position(|o| {
+            o.id == 30
+                && (o.name.as_deref() == Some(NOTES)
+                    || (o.name.is_none() && !info.custom_offset_30_only))
         });
-        // A missing or inaccessible skin must not erase its custom binding.
-        let keep_31 = header.as_ref().is_none_or(|info| info.declares_notes_offset_31);
-        match (current, keep_31) {
-            (None, false) => offsets[index].id = 30,
-            (None, true) => {
-                offsets.insert(index, SkinOffsetConfig { id: 30, ..offsets[index].clone() })
-            }
-            (Some(current), true) => {
+        if let Some(current) = current {
+            if keep_31 {
                 // The settings UI shares the first saved value with the same name.
-                offsets[current].name = Some(NOTES.into());
-                if current > index {
-                    offsets.swap(current, index);
+                offsets[current].name.get_or_insert_with(|| NOTES.into());
+                let shared = SkinOffsetConfig { id: 31, ..offsets[current].clone() };
+                if current > index && offsets[index] != shared {
+                    // Move only 31, preserving the order of any distinct 30s.
+                    offsets[index..=current].rotate_left(1);
                 }
             }
-            (Some(_), false) => {}
+        } else if !offsets.iter().any(|offset| offset.id == 30) {
+            // A differently named ID 30 already drives this lane when saved.
+            if !keep_31 {
+                offsets[index].id = 30;
+            } else if !info.custom_offset_30_only {
+                offsets.insert(index, SkinOffsetConfig { id: 30, ..offsets[index].clone() });
+            }
         }
         if !keep_31 {
             offsets.retain(|offset| !legacy_notes(offset));

@@ -64,6 +64,8 @@ pub(super) fn build_scene_skin_defs(
     text: Localizer,
 ) -> SceneSkinEdit {
     let SkinEditorValues { options, files, offsets, numeric } = values;
+    let editor_defs = defs.for_saved_offsets(slot, offsets);
+    let defs = editor_defs.as_ref();
     let mut changed = false;
     let mut offsets_changed = false;
     let editor = SkinEditorState::load(ui.ctx());
