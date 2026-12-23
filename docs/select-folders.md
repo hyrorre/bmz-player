@@ -11,6 +11,9 @@ BMZの選曲ルートには、beatorajaの標準フォルダに相当する仮�
 - LEVEL（5K / 7K / 9K / 10K / 14K / 24K / 48K）
 - NEW（当日から7日前、および直近7日）
 
+SCORE RANKのRANK Fには、クリアランプがNOPLAYではなく、EXスコア率が22.22%未満の譜面を表示します。
+FAILEDでEXスコアが0の譜面も含みます。22.22%以上は従来のRANK E以上の条件に従います。
+
 FAVORITEは既存のコレクション機能を使い、登録がある場合はMY BESTの直後に表示します。
 MY BESTを非表示にした場合は、機能フォルダ群の末尾に表示します。INVISIBLEは実装しません。
 FAVORITEと配下のFAVORITE CHART / FAVORITE SONGは、beatoraja系スキンではFEATURE FOLDER系、LR2スキンでは従来のカスタムフォルダとして表示します。

@@ -55,6 +55,7 @@ items = [
   { id = "c", name = "RANK C", query = "clear > 0 && score_rate >= 44.44 && score_rate < 55.55" },
   { id = "d", name = "RANK D", query = "clear > 0 && score_rate >= 33.33 && score_rate < 44.44" },
   { id = "e", name = "RANK E", query = "clear > 0 && score_rate >= 22.22 && score_rate < 33.33" },
+  { id = "f", name = "RANK F", query = "clear > 0 && score_rate < 22.22" },
 ]
 
 [[folders]]

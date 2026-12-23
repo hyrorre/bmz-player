@@ -443,6 +443,77 @@ fn built_in_score_folders_exclude_no_play_scores() {
 }
 
 #[test]
+fn built_in_rank_f_includes_failed_zero_and_excludes_no_play_and_rank_e() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let profile = tempfile::tempdir().unwrap();
+    for (title, result) in [
+        ("Failed zero", Some((ClearType::Failed, 0))),
+        ("Below boundary", Some((ClearType::Failed, 1110))),
+        ("Cleared below boundary", Some((ClearType::Normal, 1000))),
+        ("At boundary", Some((ClearType::Failed, 1111))),
+        ("Above boundary", Some((ClearType::Normal, 1112))),
+        ("No play zero", Some((ClearType::NoPlay, 0))),
+        ("No record", None),
+    ] {
+        let mut chart = chart(title);
+        // 1111 EX / 5000 max EX = exactly 22.22%.
+        chart.total_notes = 2500;
+        library
+            .upsert_chart_import(&record_for_chart(&format!("/songs/{title}.bms"), &chart))
+            .unwrap();
+        if let Some((clear, ex)) = result {
+            let mut record = score_for_chart(chart.identity.file_sha256);
+            record.clear_type = clear;
+            record.total_notes = chart.total_notes;
+            record.score = ScoreState::default();
+            record.score.judges.fast_great = ex;
+            scores.insert_score(&record).unwrap();
+        }
+    }
+    let load = |path: &str, roots: Option<&[String]>| {
+        load_select_items_in_virtual_folder(
+            &library,
+            &scores,
+            profile.path(),
+            path,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            roots,
+        )
+        .unwrap()
+        .iter()
+        .map(|item| item.display_name().to_string())
+        .collect::<Vec<_>>()
+    };
+    let roots = ["/songs".to_owned()];
+    for scope in [None, Some(roots.as_slice())] {
+        assert_eq!(
+            load("bmz-filter:score-rank/f", scope),
+            ["Below boundary", "Cleared below boundary", "Failed zero"]
+        );
+        assert_eq!(load("bmz-filter:score-rank/e", scope), ["Above boundary", "At boundary"]);
+    }
+    assert_eq!(
+        load("bmz-filter:score-rank", None),
+        ["RANK AAA", "RANK AA", "RANK A", "RANK B", "RANK C", "RANK D", "RANK E", "RANK F"]
+    );
+    let summary = virtual_folder_summary(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:score-rank/f",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        &roots,
+    )
+    .unwrap();
+    assert_eq!(summary.lamp_counts[0], 0);
+    assert_eq!(summary.lamp_counts[1], 2);
+    assert_eq!(summary.lamp_counts[5], 1);
+    assert_eq!(summary.lamp_counts.iter().sum::<u32>(), 3);
+}
+
+#[test]
 fn my_best_score_prefilter_preserves_selection_and_summary() {
     let (mut library, mut scores) = open_in_memory_dbs();
     let roots = [r"\songs\".to_string()];
