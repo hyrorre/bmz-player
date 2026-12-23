@@ -8,6 +8,46 @@ use crate::storage::score_db::BestScoreSummary;
 
 use super::*;
 
+#[test]
+fn discord_reports_the_players_controls_for_battle_and_converted_charts() {
+    use crate::gameplay_runtime::PlaySessionObservation;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    for (layout, options, expected) in [
+        (
+            KeyMode::K14,
+            PlaySessionOptions {
+                session_mode: SessionMode::GBattle,
+                play_config_key_mode: Some(KeyMode::K7),
+                ..Default::default()
+            },
+            "7Keys",
+        ),
+        (
+            KeyMode::K14,
+            PlaySessionOptions { double_option: DoubleOption::Battle, ..Default::default() },
+            "14Keys",
+        ),
+        (
+            KeyMode::K9,
+            PlaySessionOptions {
+                key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                seven_to_nine_rule_mode: crate::config::profile_config::SevenToNineRuleMode::Keys7,
+                ..Default::default()
+            },
+            "9Keys",
+        ),
+    ] {
+        let mut chart = app_test_chart();
+        chart.metadata.key_mode = layout;
+        let session = build_game_session(std::sync::Arc::new(chart), &profile, options);
+        assert_eq!(
+            discord_key_mode_label(&PlaySessionObservation::from_session(&session)),
+            expected
+        );
+    }
+}
+
 fn installed_lr2_test_root() -> PathBuf {
     std::env::var_os("BMZ_TEST_LR2_SKIN_ROOT")
         .map(PathBuf::from)

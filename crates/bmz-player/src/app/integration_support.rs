@@ -18,7 +18,10 @@ pub(super) fn window_title_for_scene(scene_kind: AppSceneKind) -> &'static str {
     }
 }
 
-pub(super) fn discord_key_mode_label(key_mode: KeyMode) -> String {
+pub(super) fn discord_key_mode_label(
+    session: &crate::gameplay_runtime::PlaySessionObservation,
+) -> String {
+    let key_mode = session.play_config_key_mode;
     let value = key_mode.as_str().strip_suffix('K').unwrap_or(key_mode.as_str());
     format!("{value}Keys")
 }

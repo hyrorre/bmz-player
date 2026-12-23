@@ -1569,11 +1569,15 @@ fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() 
 #[test]
 fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
     use crate::config::profile_config::{IrProviderConfig, IrSendPolicyConfig};
-    use crate::screens::play_finish::store_session_result;
+    use crate::screens::play_finish::{
+        FinishResultMode, FinishSessionResultRequest, finish_session_result,
+    };
 
-    for (channel, source, display, with_opponent) in
-        [("11", KeyMode::K5, KeyMode::K10, false), ("19", KeyMode::K7, KeyMode::K14, true)]
-    {
+    for (channel, source, display, with_opponent, arrange, label) in [
+        ("11", KeyMode::K5, KeyMode::K10, false, ArrangeOption::Random, "random"),
+        ("19", KeyMode::K7, KeyMode::K14, true, ArrangeOption::Random, "random"),
+        ("19", KeyMode::K7, KeyMode::K14, false, ArrangeOption::SRandom, "s-random"),
+    ] {
         let (path, db, id) = register_temp_bms(&format!(
             "#TITLE G Battle IR\n#BPM 120\n#LNOBJ ZZ\n#000{channel}:01ZZ\n#001D2:01\n"
         ));
@@ -1598,7 +1602,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             profile,
             PlaySessionOptions {
                 session_mode: SessionMode::GBattle,
-                arrange: ArrangeOption::Random,
+                arrange,
                 arrange_seed: Some(321),
                 battle_opponent: with_opponent.then(|| replay_opponent(ReplayPlayer::default())),
                 ..Default::default()
@@ -1611,24 +1615,48 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
         prepared.session.state = bmz_gameplay::session::PlayState::Finished;
         prepared.session.score.judges.fast_pgreat = 1;
         prepared.session.score.past_notes = 1;
-        let stored = store_session_result(
+        let finished = finish_session_result(
             &mut boot.score_db,
             &mut boot.network_db,
-            &boot.profile_paths,
-            &profile.replay,
-            &profile.ir,
-            &prepared.session,
-            100,
-            &prepared.applied_arrange,
-            prepared.score_key,
-            false,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &boot.profile_paths,
+                replay_config: &profile.replay,
+                ir_config: &profile.ir,
+                session: &prepared.session,
+                source_ln_profile: prepared.source_ln_profile,
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 100,
+                applied_arrange: &prepared.applied_arrange,
+                target_ex_score: None,
+                score_key: prepared.score_key,
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
         )
         .unwrap();
+        assert_eq!(finished.applied_arrange.arrange_2p, ArrangeOption::Normal);
+        assert_eq!(finished.applied_arrange.seed_2p, None);
+        assert_eq!(finished.applied_arrange.s_random_scheme_2p, None);
+        let stored = &finished.stored;
+        let history: (i64, String) = boot
+            .score_db
+            .conn()
+            .query_row(
+                "SELECT random_seed, arrange_2p FROM score_history WHERE id = ?1",
+                [stored.score_history_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(history, (321, ArrangeOption::Normal.to_persistent_str().to_owned()));
         let replay = crate::storage::replay::load_replay(
             &boot.profile_paths.root_dir.join(&stored.replay_path),
         )
         .unwrap();
         assert_eq!(replay.arrange_seed, Some(321));
+        assert_eq!(replay.random_seed, Some(321));
+        assert!(replay.s_random_scheme_2p.is_empty());
         assert_eq!(replay.arrange_seed_2p, None);
         assert_eq!(replay.arrange_2p_option(), ArrangeOption::Normal);
         let jobs = boot.network_db.pending_ir_score_jobs(100, 10).unwrap();
@@ -1640,7 +1668,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             assert_eq!(payload.rule.key_mode, source.as_str());
             assert_eq!(payload.rule.play_mode, "single");
             assert_eq!(payload.play_options["double_option"], "off");
-            assert_eq!(payload.play_options["arrange_1p"], "random");
+            assert_eq!(payload.play_options["arrange_1p"], label);
             assert_eq!(payload.play_options["arrange_2p"], "normal");
             assert_eq!(payload.play_options["seed"], "321");
             assert_eq!(payload.play_options["random_seed"], "321");

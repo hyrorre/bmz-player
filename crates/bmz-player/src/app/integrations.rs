@@ -127,8 +127,7 @@ impl WinitApp {
             AppSceneKind::Play => {
                 if let Some(active_play) = &self.play.active_play {
                     let metadata = &active_play.running.session.chart.metadata;
-                    let key_mode =
-                        discord_key_mode_label(active_play.running.session.play_config_key_mode);
+                    let key_mode = discord_key_mode_label(&active_play.running.session);
                     let title = discord_join_metadata(&metadata.title, &metadata.subtitle, " ");
                     let artist =
                         discord_join_metadata(&metadata.artist, &metadata.subartist, " / ");

@@ -778,11 +778,10 @@ fn finish_session_snapshot_result(
                 device_type: InputDeviceKind::Keyboard,
             }
         } else {
-            let applied_arrange = &recorded_arrange;
-            let arrange = applied_arrange.arrange;
-            let arrange_seed = applied_arrange.seed;
-            let random_seed = applied_arrange.packed_beatoraja_seed(snapshot.primary_key_mode);
-            let arrange_pattern = applied_arrange.pattern.clone();
+            let arrange = recorded_arrange.arrange;
+            let arrange_seed = recorded_arrange.seed;
+            let random_seed = recorded_arrange.packed_beatoraja_seed(snapshot.primary_key_mode);
+            let arrange_pattern = recorded_arrange.pattern.clone();
             store_play_result(
                 score_db,
                 profile_paths,
@@ -794,7 +793,7 @@ fn finish_session_snapshot_result(
                     playtime_seconds: snapshot.playtime_seconds,
                     ln_policy: score_key.ln_policy,
                     double_option: score_key.double_option,
-                    applied_double_option: applied_arrange.double_option,
+                    applied_double_option: recorded_arrange.double_option,
                     random_seed,
                     gauge_option: String::new(),
                     start_gauge: snapshot.start_gauge,
@@ -808,22 +807,22 @@ fn finish_session_snapshot_result(
                     branch_decisions: snapshot.branch_decisions.clone(),
                     kaleid: Some(snapshot.kaleid.clone()),
                     arrange,
-                    arrange_2p: applied_arrange.arrange_2p,
+                    arrange_2p: recorded_arrange.arrange_2p,
                     arrange_seed,
-                    arrange_seed_2p: applied_arrange.seed_2p,
-                    lr2_seed: applied_arrange.lr2_seed,
-                    bms_random_choices: applied_arrange.bms_random_choices.clone(),
-                    bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
-                    seed_scheme: if applied_arrange.legacy_seed {
+                    arrange_seed_2p: recorded_arrange.seed_2p,
+                    lr2_seed: recorded_arrange.lr2_seed,
+                    bms_random_choices: recorded_arrange.bms_random_choices.clone(),
+                    bms_switch_choices: recorded_arrange.bms_switch_choices.clone(),
+                    seed_scheme: if recorded_arrange.legacy_seed {
                         crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
                     } else {
                         crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
                     },
-                    s_random_scheme: applied_arrange.s_random_scheme,
-                    s_random_scheme_2p: applied_arrange.s_random_scheme_2p,
-                    h_random_threshold_ms: applied_arrange.h_random_threshold_ms,
-                    freq_semitones: applied_arrange.freq_semitones,
-                    freq_audio_mode: applied_arrange.freq_audio_mode,
+                    s_random_scheme: recorded_arrange.s_random_scheme,
+                    s_random_scheme_2p: recorded_arrange.s_random_scheme_2p,
+                    h_random_threshold_ms: recorded_arrange.h_random_threshold_ms,
+                    freq_semitones: recorded_arrange.freq_semitones,
+                    freq_audio_mode: recorded_arrange.freq_audio_mode,
                     arrange_pattern,
                     update_score: snapshot.assist.score_update_enabled(),
                     mode: finish_mode.store_mode(),
@@ -935,7 +934,7 @@ fn finish_session_snapshot_result(
         course_combo: snapshot.course_combo,
         course_max_combo: snapshot.course_max_combo,
         replay_playback,
-        arrange: applied_arrange.arrange,
+        arrange: recorded_arrange.arrange,
         applied_arrange: recorded_arrange,
         ln_policy: score_key.ln_policy,
         double_option: score_key.double_option,
