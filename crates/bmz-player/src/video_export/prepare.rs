@@ -336,12 +336,13 @@ fn play_options(
 ) -> Result<PlaySessionOptions> {
     let mut play_options = crate::app::offline_play_options(profile);
     if options.battle {
+        let source = chart.source_key_mode();
         ensure!(
-            chart.layout_key_mode().raw().battle_mode().is_some(),
+            source.raw().battle_mode().is_some(),
             "--battle for video export requires a 5K, 7K or 24K chart"
         );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
-        play_options.play_config_key_mode = Some(chart.layout_key_mode().raw());
+        play_options.play_config_key_mode = Some(source.raw());
     }
     play_options.read_archive_assets = true;
     play_options.bms_random_seed = Some(seed);
@@ -652,6 +653,30 @@ mod tests {
             ffmpeg_mux_args: Vec::new(),
             seed: Some(1),
         }
+    }
+
+    #[test]
+    fn battle_eligibility_follows_the_source_even_when_both_layouts_are_dp() {
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        let options = VideoExportOptions { battle: true, ..options() };
+        let load = |data: &[u8]| {
+            bmz_chart::import::import_chart_bytes_with_assets(
+                std::path::Path::new("chart.bms"),
+                data,
+                bmz_chart::import::BmsRandomSource::Lr2Seed(1),
+                bmz_chart::import::AssetLookup::Declared,
+            )
+            .unwrap()
+            .chart
+        };
+        let mut expanded = load(b"#BPM 120\n#WAV01 a.wav\n#00119:01\n");
+        let dp = load(b"#PLAYER 3\n#BPM 120\n#WAV01 a.wav\n#00119:01\n#00129:01\n");
+        assert!(crate::screens::play_session::apply_sp_to_dp(&mut expanded));
+        assert_eq!(expanded.layout_key_mode(), dp.layout_key_mode());
+        let play = play_options(&options, &profile, &expanded, None, 1).unwrap();
+        assert_eq!(play.session_mode, crate::select_options::SessionMode::AutoplayBattle);
+        assert_eq!(play.play_config_key_mode, Some(expanded.source_key_mode().raw()));
+        assert!(play_options(&options, &profile, &dp, None, 1).is_err());
     }
 
     #[test]
