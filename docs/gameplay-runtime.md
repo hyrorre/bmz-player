@@ -9,17 +9,34 @@ skin、egui、surface acquire / submit / presentを担当します。
 （`OpponentRuntime`）に保持します。表示用の値は`display_state`から取得し、独立した
 対戦相手がある場合はその状態を優先します。各方式の判定と時計の進め方は維持します。
 
-対戦時のキーモードは用途ごとに区別します。譜面の読み込み時にLN設定を反映し、
-レーンの複製や自動皿の除外を行う前に、元のキーモードとノーツ内訳を
-`ChartMetadata::battle_source`へ保存します。IRの譜面情報はこの値を使います。
+## キーモードの決定
 
-| 7Kをプレイした場合 | 元譜面 | 判定・操作設定（`primary_key_mode`） | レーン配置（`chart.metadata.key_mode`） |
-|---|---|---|---|
-| 通常 | 7K | 7K | 7K |
-| G-BATTLE | 7K | 7K | 14K（2Pは表示専用） |
-| D-BATTLE / BATTLE AS | 7K | 14K | 14K（両側を採点） |
+`bmz-core::key_mode::PlayKeyModes`は元譜面と適用した変換だけを保持します。
+各用途の型はこの組み合わせから決まり、独立に上書きできません。
+`SourceKeyMode`は譜面の識別、`RuleKeyMode`は判定とゲージ、`InputKeyMode`は
+操作・HS・プレイスキンの設定枠、`LayoutKeyMode`は表示専用の相手を含むレーン配置に使います。
 
-5K→10K、24K→48Kも同じ関係です。元からDPの譜面では`battle_source`は空です。
+| プレイ条件 | 元譜面 | 判定 | 操作設定 | レーン配置 |
+|---|---|---|---|---|
+| 通常 | 7K | 7K | 7K | 7K |
+| G-BATTLE / AUTO BATTLE | 7K | 7K | 7K | 14K（2Pは表示専用） |
+| D-BATTLE / BATTLE AS | 7K | 14K | 14K | 14K（両側を採点） |
+| SP TO DP | 7K | 14K | 14K | 14K（保存なし） |
+| 元からDP、FLIPを含む | 14K | 14K | 14K | 14K |
+| 7K TO 9K、7K判定 | 7K | 7K | 9K | 9K |
+| 7K TO 9K、9K判定 | 7K | 9K | 9K | 9K（保存なし） |
+| 7K TO 6K / 8K | 7K | 6K / 8K | 6K / 8K | 6K / 8K（保存なし） |
+
+`bmz-player::play_key_modes`は対戦セッションまたは明示した相手、DP OPTIONのBATTLE、
+キー数変換の順に優先します。対戦の拡張対象は5K→10K、7K→14K、24K→48Kです。
+SP TO DPは5Kと7Kだけが対象です。対象外の譜面では元のモードを使います。
+FLIPはDPの左右を入れ替えます。リプレイでは記録済みのBATTLE ASの選択を維持します。
+
+譜面の読み込み時にLN設定を反映し、レーンの複製や自動皿の除外を行う前に、
+元のキーモードとノーツ内訳を`ChartMetadata::battle_source`へ保存します。
+IRの譜面情報はこの値を使います。元からDPの譜面では`battle_source`は空です。
+
+## 入力と描画の分離
 
 ```text
 以前: window/event loop

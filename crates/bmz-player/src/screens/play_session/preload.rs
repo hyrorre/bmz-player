@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -1345,12 +1346,8 @@ fn resolve_lr2_arrangement(
     }
     let mut rng = import.lr2_random_state.take()?;
     let key_mode = import.chart.metadata.key_mode;
-    let battle_option = options.double_option.normalize_for_key_mode(key_mode).is_battle();
-    let battle_presentation = (options.session_mode.is_battle()
-        || options.battle_opponent.is_some())
-        && key_mode.battle_mode().is_some();
-    let converted = !battle_presentation && options.key_mode_conversion.applies_to(key_mode);
-    if battle_option || converted {
+    let applied = options.key_options().resolve(SourceKeyMode::new(key_mode));
+    if applied.double_option().is_battle() || applied.conversion() != KeyModeConversionConfig::Off {
         return None;
     }
 
@@ -1440,28 +1437,6 @@ fn note_ids_are_unique(chart: &PlayableChart) -> bool {
     chart.lane_notes.iter().flatten().all(|note| seen.insert(note.id))
 }
 
-/// Resolve the same layout for skin loading, the score key and the chart itself.
-/// A replay already records whether its BATTLE arrangement used automatic scratches.
-pub(crate) fn applied_play_key_options(
-    source: KeyMode,
-    battle_presentation: bool,
-    conversion: KeyModeConversionConfig,
-    double: DoubleOption,
-    assist: &AssistOptionConfig,
-    replay: Option<&ReplayPlayer>,
-) -> (KeyModeConversionConfig, DoubleOption) {
-    if battle_presentation {
-        return (KeyModeConversionConfig::Off, DoubleOption::Off);
-    }
-    if !double.is_battle() && conversion.applies_to(source) {
-        return (conversion, DoubleOption::Off);
-    }
-    let applied = double
-        .normalize_for_key_mode(source)
-        .apply_auto_scratch_assist(assist.auto_scratch && replay.is_none());
-    (KeyModeConversionConfig::Off, applied)
-}
-
 fn transform_chart_for_play(
     import: ImportResult,
     options: &PlaySessionOptions,
@@ -1487,21 +1462,11 @@ fn transform_chart_for_play(
         || chart.metadata.conditional_revision != 0)
         .then(|| bmz_chart::conditional::ConditionalAudioKeys::capture(&chart));
     let source_key_mode = chart.metadata.key_mode;
-    let battle_presentation = (options.session_mode.is_battle()
-        || options.battle_opponent.is_some())
-        && source_key_mode.battle_mode().is_some();
-    let key_options = |mode, presentation| {
-        applied_play_key_options(
-            mode,
-            presentation,
-            options.key_mode_conversion,
-            options.double_option,
-            &options.assist,
-            options.replay_player.as_ref(),
-        )
-    };
-    let (key_mode_conversion, applied_double_option) =
-        key_options(source_key_mode, battle_presentation);
+    let key_options = options.key_options();
+    let applied = key_options.resolve(SourceKeyMode::new(source_key_mode));
+    let battle_presentation = applied.modes().has_display_only_opponent();
+    let key_mode_conversion = applied.conversion();
+    let applied_double_option = applied.double_option();
     let seven_to_six = key_mode_conversion == KeyModeConversionConfig::SevenToSix;
     let seven_to_eight = key_mode_conversion == KeyModeConversionConfig::SevenToEight;
     let seven_to_nine = key_mode_conversion == KeyModeConversionConfig::SevenToNine;
@@ -1510,11 +1475,7 @@ fn transform_chart_for_play(
     // screen does. A result is not saved when the option applied to the chart is in another bucket.
     let key_double_option = match legacy_source {
         LegacySource::Reread(keys) if keys.key_mode != source_key_mode => {
-            let mode = keys.key_mode;
-            let battle_presentation = (options.session_mode.is_battle()
-                || options.battle_opponent.is_some())
-                && matches!(mode, KeyMode::K5 | KeyMode::K7);
-            key_options(mode, battle_presentation).1
+            key_options.resolve(SourceKeyMode::new(keys.key_mode)).double_option()
         }
         _ => applied_double_option,
     };

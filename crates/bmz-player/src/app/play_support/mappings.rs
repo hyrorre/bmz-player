@@ -60,36 +60,26 @@ pub(in crate::app) fn play_skin_key_mode_for_options(
     key_mode_conversion: KeyModeConversionConfig,
     has_battle_target: bool,
 ) -> KeyMode {
-    if session_mode.is_battle() || has_battle_target {
-        return chart_key_mode;
-    }
-    let double_option = double_option.normalize_for_key_mode(chart_key_mode);
-    match double_option {
-        DoubleOption::Battle | DoubleOption::BattleAutoScratch => {
-            DoubleOption::battle_key_mode(chart_key_mode)
-        }
-        DoubleOption::Off | DoubleOption::Flip
-            if key_mode_conversion.applies_to(chart_key_mode) =>
-        {
-            key_mode_conversion.effective_key_mode(chart_key_mode)
-        }
-        DoubleOption::Off | DoubleOption::Flip => chart_key_mode,
-    }
+    crate::play_key_modes::PlayKeyOptions::for_profile(
+        session_mode,
+        has_battle_target,
+        double_option,
+        key_mode_conversion,
+    )
+    .resolve(bmz_core::key_mode::SourceKeyMode::new(chart_key_mode))
+    .modes()
+    .input()
+    .raw()
 }
 
-pub(in crate::app) const fn uses_battle_presentation(
+pub(in crate::app) fn uses_battle_presentation(
     source_key_mode: KeyMode,
     rendered_key_mode: KeyMode,
     session_mode: SessionMode,
     has_battle_target: bool,
 ) -> bool {
     (session_mode.is_battle() || has_battle_target)
-        && matches!(
-            (source_key_mode, rendered_key_mode),
-            (KeyMode::K5, KeyMode::K10)
-                | (KeyMode::K7, KeyMode::K14)
-                | (KeyMode::K24, KeyMode::K48)
-        )
+        && source_key_mode.battle_mode() == Some(rendered_key_mode)
 }
 
 pub(in crate::app) fn effective_play_key_mode(
@@ -107,14 +97,13 @@ pub(in crate::app) fn key_mode_conversion_for_session(
     double: DoubleOption,
     has_battle_target: bool,
 ) -> KeyModeConversionConfig {
-    if session.is_battle()
-        || has_battle_target
-        || matches!(double, DoubleOption::Battle | DoubleOption::BattleAutoScratch)
-    {
-        KeyModeConversionConfig::Off
-    } else {
-        conversion
-    }
+    crate::play_key_modes::PlayKeyOptions::for_profile(
+        session,
+        has_battle_target,
+        double,
+        conversion,
+    )
+    .available_conversion()
 }
 
 pub(in crate::app) fn skin_reload_request_includes_key_mode(

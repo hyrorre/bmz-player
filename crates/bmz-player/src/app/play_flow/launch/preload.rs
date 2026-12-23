@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
 use crate::storage::replay::BeatorajaReplayLayout;
+use bmz_core::key_mode::SourceKeyMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum ChartPlaySourcePolicy {
@@ -565,19 +566,16 @@ impl WinitApp {
             options.ln_mode_override,
             chart.ln_profile,
         );
-        let (conversion, applied_double_option) = play_skin_key_options(source_key_mode, options);
+        let applied = options.key_options().resolve(SourceKeyMode::new(source_key_mode));
+        let conversion = applied.conversion();
+        let applied_double_option = applied.double_option();
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
             display_rule_index: None,
             best_score_options: None,
             source_key_mode: Some(source_key_mode),
-            effective_key_mode: Some(crate::skin_extension::effective_key_mode(
-                source_key_mode,
-                applied_double_option,
-                options.session_mode,
-                conversion,
-            )),
+            effective_key_mode: Some(applied.modes().rule().raw()),
             seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
             seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
             key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
@@ -819,12 +817,7 @@ impl WinitApp {
     ) {
         let source_key_mode = self.key_mode_for_chart(chart_id);
         options.key_mode_conversion = key_mode_conversion_for_replay_playback(options);
-        options.key_mode_conversion = key_mode_conversion_for_session(
-            options.key_mode_conversion,
-            options.session_mode,
-            options.double_option,
-            options.battle_target.is_some(),
-        );
+        options.key_mode_conversion = options.key_options().available_conversion();
         if !options.key_mode_conversion.applies_to(source_key_mode) {
             return;
         }
@@ -963,22 +956,6 @@ impl WinitApp {
     }
 }
 
-fn play_skin_key_options(
-    source: KeyMode,
-    options: &PlayStartOptions,
-) -> (KeyModeConversionConfig, DoubleOption) {
-    let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
-        && source.battle_mode().is_some();
-    crate::screens::play_session::applied_play_key_options(
-        source,
-        battle_presentation,
-        options.key_mode_conversion,
-        options.double_option,
-        &options.assist,
-        options.replay_player.as_ref(),
-    )
-}
-
 fn play_skin_score_key(
     chart_sha256: [u8; 32],
     ln_profile: crate::ln_policy::ChartLnProfile,
@@ -987,7 +964,8 @@ fn play_skin_score_key(
     ln_policy_setting: LnPolicySetting,
     rule_mode: RuleMode,
 ) -> ScoreKey {
-    let (_, double_option) = play_skin_key_options(source_key_mode, options);
+    let double_option =
+        options.key_options().resolve(SourceKeyMode::new(source_key_mode)).double_option();
     let ln_policy = crate::ln_policy::course_score_ln_policy(
         ln_policy_setting,
         options.ln_mode_override,
@@ -997,15 +975,7 @@ fn play_skin_score_key(
 }
 
 fn decide_total_notes_multiplier(source_key_mode: KeyMode, options: &PlayStartOptions) -> u32 {
-    let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
-        && source_key_mode.battle_mode().is_some();
-    if battle_presentation {
-        return 1;
-    }
-    match options.double_option.normalize_for_key_mode(source_key_mode) {
-        DoubleOption::Battle | DoubleOption::BattleAutoScratch => 2,
-        DoubleOption::Off | DoubleOption::Flip => 1,
-    }
+    options.key_options().resolve(SourceKeyMode::new(source_key_mode)).note_multiplier()
 }
 
 pub(in crate::app) fn rival_arrange_options(
@@ -2130,8 +2100,9 @@ mod first_play_score_key_tests {
                     };
                     let expected_auto = mirror_auto || (auto_scratch && !replay);
                     let expected = DoubleOption::Battle.with_auto_scratch(expected_auto);
-                    let (conversion, applied) = play_skin_key_options(KeyMode::K7, &options);
-                    assert_eq!((conversion, applied), (KeyModeConversionConfig::Off, expected));
+                    let applied = options.key_options().resolve(SourceKeyMode::new(KeyMode::K7));
+                    assert_eq!(applied.conversion(), KeyModeConversionConfig::Off);
+                    assert_eq!(applied.double_option(), expected);
                     let key = play_skin_score_key(
                         [0; 32],
                         ChartLnProfile::default(),

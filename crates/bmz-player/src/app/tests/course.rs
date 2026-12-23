@@ -583,6 +583,17 @@ fn course_metadata_metrics_use_stored_ln_counts_and_double_multiplier() {
     .unwrap();
     assert!(!score_enabled_snapshot.has_score_disabling_key_mode_conversion);
 
+    let mut opponent = options.clone();
+    opponent[1].session_mode = SessionMode::GBattle;
+    let single_side = course_play_metrics_from_chart_metadata(
+        &definition,
+        crate::ln_policy::LnPolicySetting::ForceCn,
+        &opponent,
+        vec![first.clone(), second.clone()],
+    )
+    .unwrap();
+    assert_eq!(single_side.metrics.total_notes, 101 + 202);
+
     let mut retry = options.clone();
     retry[1].double_option = DoubleOption::BattleAutoScratch;
     let disabled = |entries: &[PlayStartOptions]| {
@@ -845,14 +856,11 @@ fn course_ir_selection_matches_the_battle_option_applied_at_start() {
             row.may_have_battle_stage = eligible;
             let bucket = row.ir_double_option(selected, auto_scratch);
             assert_eq!(bucket, if eligible { expected } else { Bucket::Off });
-            let (_, applied) = crate::screens::play_session::applied_play_key_options(
-                mode,
-                false,
-                options.key_mode_conversion,
-                selected,
-                &options.assist,
-                None,
-            );
+            options.double_option = selected;
+            let applied = options
+                .key_options()
+                .resolve(bmz_core::key_mode::SourceKeyMode::new(mode))
+                .double_option();
             assert_eq!(bucket, applied.score_bucket());
         }
     }

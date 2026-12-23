@@ -465,7 +465,7 @@ impl DoubleOption {
         matches!(self, Self::Battle | Self::BattleAutoScratch)
     }
 
-    pub fn normalize_for_key_mode(self, key_mode: KeyMode) -> Self {
+    pub const fn normalize_for_key_mode(self, key_mode: KeyMode) -> Self {
         match self {
             Self::Off => Self::Off,
             Self::Flip if key_mode.is_double() => Self::Flip,

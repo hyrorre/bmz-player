@@ -1,5 +1,6 @@
 use super::skin_ir::default_true;
 use super::*;
+use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
@@ -372,24 +373,31 @@ impl KeyModeConversionConfig {
         }
     }
 
+    pub(crate) const fn resolve(
+        self,
+        source: SourceKeyMode,
+        rule: SevenToNineRuleMode,
+    ) -> Option<PlayKeyModes> {
+        let transformation = match self {
+            Self::Off => return None,
+            Self::SpToDp => KeyTransformation::SpToDp,
+            Self::SevenToNine => KeyTransformation::SevenToNine {
+                keep_seven_key_rules: matches!(rule, SevenToNineRuleMode::Keys7),
+            },
+            Self::SevenToSix => KeyTransformation::SevenToSix,
+            Self::SevenToEight => KeyTransformation::SevenToEight,
+        };
+        PlayKeyModes::try_new(source, transformation)
+    }
+
     pub const fn applies_to(self, source: KeyMode) -> bool {
-        match self {
-            Self::Off => false,
-            Self::SpToDp => matches!(source, KeyMode::K5 | KeyMode::K7),
-            Self::SevenToNine | Self::SevenToSix | Self::SevenToEight => {
-                matches!(source, KeyMode::K7)
-            }
-        }
+        self.resolve(SourceKeyMode::new(source), SevenToNineRuleMode::Keys7).is_some()
     }
 
     pub const fn effective_key_mode(self, source: KeyMode) -> KeyMode {
-        match (self, source) {
-            (Self::SpToDp, KeyMode::K5) => KeyMode::K10,
-            (Self::SpToDp, KeyMode::K7) => KeyMode::K14,
-            (Self::SevenToNine, KeyMode::K7) => KeyMode::K9,
-            (Self::SevenToSix, KeyMode::K7) => KeyMode::K6,
-            (Self::SevenToEight, KeyMode::K7) => KeyMode::K8,
-            _ => source,
+        match self.resolve(SourceKeyMode::new(source), SevenToNineRuleMode::Keys7) {
+            Some(modes) => modes.input().raw(),
+            None => source,
         }
     }
 

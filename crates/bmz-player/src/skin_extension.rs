@@ -149,20 +149,6 @@ pub(crate) const fn source_ln_profile_bits(profile: ChartLnProfile) -> u8 {
         })
 }
 
-pub(crate) const fn effective_key_mode(
-    source: KeyMode,
-    double_option: DoubleOption,
-    session_mode: SessionMode,
-    key_mode_conversion: KeyModeConversionConfig,
-) -> KeyMode {
-    if session_mode.is_battle()
-        || matches!(double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch)
-    {
-        return DoubleOption::battle_key_mode(source);
-    }
-    key_mode_conversion.effective_key_mode(source)
-}
-
 /// Select に公開する実効 key mode。
 ///
 /// SessionMode の battle は 5K/7K/24K の専用 battle skin を選ぶための状態であり、
@@ -174,10 +160,16 @@ pub(crate) const fn select_effective_key_mode(
     session_mode: SessionMode,
     key_mode_conversion: KeyModeConversionConfig,
 ) -> KeyMode {
-    if session_mode.uses_battle_skin() {
-        return source;
-    }
-    effective_key_mode(source, double_option, SessionMode::Normal, key_mode_conversion)
+    crate::play_key_modes::PlayKeyOptions::for_profile(
+        session_mode,
+        false,
+        double_option,
+        key_mode_conversion,
+    )
+    .resolve(bmz_core::key_mode::SourceKeyMode::new(source))
+    .modes()
+    .input()
+    .raw()
 }
 
 #[cfg(test)]
