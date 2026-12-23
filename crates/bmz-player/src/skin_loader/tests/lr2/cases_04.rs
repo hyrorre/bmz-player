@@ -421,7 +421,7 @@ fn wmii_fhd_lr2skin_uses_full_note_lane_region_when_available() {
         .document
         .note_lane_area(
             bmz_core::lane::Lane::Scratch,
-            bmz_core::lane::KeyMode::K7,
+            bmz_core::key_mode::LayoutKeyMode::K7,
             &decoded.document.enabled_options(),
         )
         .expect("WMII scratch lane area should decode");

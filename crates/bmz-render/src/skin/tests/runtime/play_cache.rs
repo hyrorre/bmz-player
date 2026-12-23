@@ -79,12 +79,12 @@ fn prepared_lr2_layout_preserves_lua_condition_calls_even_without_a_base_area() 
             ..Default::default()
         };
         for lane in Lane::ALL {
-            let _ = note_lane_area_for_state(&document, lane, KeyMode::K7, &options, &state);
-            let _ = lr2_note_frame(&document, lane, KeyMode::K7, &options, &state);
+            let _ = note_lane_area_for_state(&document, lane, LayoutKeyMode::K7, &options, &state);
+            let _ = lr2_note_frame(&document, lane, LayoutKeyMode::K7, &options, &state);
         }
         let expected = std::mem::take(&mut *runtime.0.lock().unwrap());
         assert!(!expected.is_empty());
-        let _ = skin.prepare_note_layout(KeyMode::K7, &state);
+        let _ = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         assert_eq!(*runtime.0.lock().unwrap(), expected, "base area={with_base_area}");
     }
 }

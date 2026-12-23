@@ -3,7 +3,8 @@ use super::*;
 
 /// RANK NORMAL: PGREAT 18 / GREAT 40 / GOOD 100 / BAD 200 ms.
 fn legacy_engine() -> JudgeEngine {
-    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let window =
+        crate::judge::window::note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
     engine.set_legacy_inline_mines(true);
     engine
@@ -136,7 +137,8 @@ fn legacy_mine_before_its_tap_is_judged_in_lane_order() {
 #[test]
 fn shared_mine_sweep_is_unchanged_without_inline_mines() {
     let chart = chart_with_mine_and_taps(TimeUs(1_000_000), &[(1, TimeUs(1_020_000))]);
-    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let window =
+        crate::judge::window::note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
     let outcome = engine.process_input(&chart, press_at(TimeUs(1_000_000)));
     assert!(outcome.mine_hits.is_empty());

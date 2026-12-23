@@ -9,7 +9,9 @@ use bmz_chart::model::PlayableChart;
 use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::ids::NoteId;
 use bmz_core::input::InputDeviceKind;
-use bmz_core::lane::{KeyMode, LANE_COUNT};
+#[cfg(test)]
+use bmz_core::lane::KeyMode;
+use bmz_core::lane::LANE_COUNT;
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::{GaugeCarryValue, GaugeState};
@@ -22,7 +24,7 @@ use bmz_gameplay::session::{
     AssistLevel, AssistRuntime, GameSession, PlayState, ResultJudgementDetail,
 };
 
-use crate::config::profile_config::{IrConfig, KeyModeConversionConfig, ReplayConfig};
+use crate::config::profile_config::{IrConfig, ReplayConfig};
 use crate::ir::payload::{IrSubmissionContext, build_score_submission};
 use crate::ln_policy::ChartLnProfile;
 use crate::paths::ProfilePaths;
@@ -315,9 +317,7 @@ pub struct FinishSessionSnapshot {
     playtime_seconds: u32,
     skin_attempt: bmz_render::snapshot::SkinAttemptState,
     result: PlayResult,
-    result_lane_key_mode: KeyMode,
     auto_scratch_lanes: [bool; LANE_COUNT],
-    primary_key_mode: KeyMode,
     replay_events: Vec<ReplayEvent>,
     ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     judge_algorithm: JudgeAlgorithm,
@@ -345,6 +345,10 @@ pub struct FinishSessionSnapshot {
 }
 
 impl FinishSessionSnapshot {
+    fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
+        self.chart.metadata.key_modes
+    }
+
     pub(crate) fn helper_result(&self) -> &PlayResult {
         &self.result
     }
@@ -363,40 +367,8 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         graphs: &[ResultGraphCollector],
     ) -> Self {
-        let source_key_mode = applied_arrange.source_key_mode.unwrap_or_else(|| {
-            match applied_arrange.key_mode_conversion {
-                KeyModeConversionConfig::SpToDp => session
-                    .chart
-                    .metadata
-                    .key_mode
-                    .battle_source()
-                    .unwrap_or(session.chart.metadata.key_mode),
-                KeyModeConversionConfig::SevenToNine
-                | KeyModeConversionConfig::SevenToSix
-                | KeyModeConversionConfig::SevenToEight => KeyMode::K7,
-                KeyModeConversionConfig::Off if applied_arrange.double_option.is_battle() => {
-                    session
-                        .chart
-                        .metadata
-                        .key_mode
-                        .battle_source()
-                        .unwrap_or(session.chart.metadata.key_mode)
-                }
-                KeyModeConversionConfig::Off => session.primary_key_mode,
-            }
-        });
         let session_mode_index = usize::from(session.session_mode_index);
-        let chart = if applied_arrange.key_mode_conversion == KeyModeConversionConfig::SevenToNine
-            && matches!(
-                applied_arrange.seven_to_nine_rule_mode,
-                crate::config::profile_config::SevenToNineRuleMode::Keys7
-            ) {
-            let mut source_rule_chart = (*session.chart).clone();
-            source_rule_chart.metadata.key_mode = KeyMode::K7;
-            Arc::new(source_rule_chart)
-        } else {
-            Arc::clone(&session.chart)
-        };
+        let chart = Arc::clone(&session.chart);
         // End the presentation at the recorded audio time, even if scoring lagged behind it.
         let recorded_stop = session.finished_early || session.manually_stopped;
         let settled_time = session.result_settled_at();
@@ -426,12 +398,10 @@ impl FinishSessionSnapshot {
                         bmz_gameplay::session::skin_judge_percent(
                             &other.chart,
                             other.replay_player.as_ref(),
-                            other.primary_key_mode,
                             other.rule_mode,
                         ),
                     );
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
-                    summary.key_mode = other.primary_key_mode;
                     summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
                         &other.chart.metadata,
                         session.conditional.reference_total.unwrap_or(result.total_notes),
@@ -456,7 +426,6 @@ impl FinishSessionSnapshot {
                             &other.chart,
                             &result,
                             applied_arrange,
-                            other.chart.metadata.key_mode,
                             &other.auto_scratch_lanes,
                         ),
                         interrupted: comparison.interrupted,
@@ -469,31 +438,11 @@ impl FinishSessionSnapshot {
                 ghost_display: 0,
                 display_rule_index: None,
                 best_score_options: None,
-                source_key_mode: Some(source_key_mode),
-                effective_key_mode: Some(session.primary_key_mode),
-                seven_to_six: applied_arrange.seven_to_six(),
-                seven_to_eight: applied_arrange.seven_to_eight(),
-                key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
-                    applied_arrange.key_mode_conversion,
-                    applied_arrange.double_option,
-                ),
-                double_mirror_auto_scratch: applied_arrange.double_option
-                    == crate::select_options::DoubleOption::BattleAutoScratch,
-                seven_to_nine_pattern: if applied_arrange.key_mode_conversion
-                    == KeyModeConversionConfig::SevenToNine
-                {
-                    applied_arrange.seven_to_nine_pattern.value()
-                } else {
-                    0
-                },
-                seven_to_nine_type: applied_arrange.seven_to_nine_type.value(),
+                keys: applied_arrange.skin_keys(session.key_modes()),
                 source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
                     source_ln_profile,
                 )),
                 session_mode_index: Some(session_mode_index),
-                double_option_index: Some(crate::skin_extension::double_option_index(
-                    applied_arrange.double_option,
-                )),
                 hsfix_index: usize::try_from(session.hsfix_index).ok(),
                 gauge_auto_shift_index: Some(crate::skin_extension::gauge_auto_shift_index(
                     session.gauge.auto_shift_mode,
@@ -513,15 +462,7 @@ impl FinishSessionSnapshot {
                 has_random_sequence: Some(session.chart.metadata.has_bms_random),
             },
             result: play_result_from_session(session),
-            // Battle presentation only scores the SP side of a DP-shaped chart.
-            // 7K-to-9K can keep 7K rules on nine physical lanes.
-            result_lane_key_mode: if session.display_only_lane_mask.iter().any(|&masked| masked) {
-                session.primary_key_mode
-            } else {
-                session.chart.metadata.key_mode
-            },
             auto_scratch_lanes: session.auto_scratch_lanes,
-            primary_key_mode: session.primary_key_mode,
             replay_events: session.replay_recorder.events.clone(),
             ready_holds: session.replay_recorder.ready_holds.clone(),
             judge_algorithm: session.judge.core.algorithm,
@@ -567,7 +508,6 @@ impl FinishSessionSnapshot {
             judge_percent: bmz_gameplay::session::skin_judge_percent(
                 &session.chart,
                 session.replay_player.as_ref(),
-                session.primary_key_mode,
                 session.rule_mode,
             ),
             note_judge_window: session.judge.core.window_set.note,
@@ -680,7 +620,6 @@ impl FinishSessionSnapshot {
             snapshot.rule_mode,
         ) as f32;
         summary.skin_attempt = snapshot.skin_attempt;
-        summary.key_mode = snapshot.primary_key_mode;
         summary.note_judge_window = Some(snapshot.note_judge_window);
         summary.arrange = applied_arrange.arrange.as_str().to_string();
         summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
@@ -690,13 +629,7 @@ impl FinishSessionSnapshot {
     }
 
     pub(crate) fn lane_details(&self, applied_arrange: &AppliedArrange) -> ResultLaneDetails {
-        ResultLaneDetails::new(
-            &self.chart,
-            &self.result,
-            applied_arrange,
-            self.result_lane_key_mode,
-            &self.auto_scratch_lanes,
-        )
+        ResultLaneDetails::new(&self.chart, &self.result, applied_arrange, &self.auto_scratch_lanes)
     }
 }
 
@@ -721,6 +654,14 @@ fn finish_session_snapshot_result(
         practice_mode,
         finish_mode,
     } = request;
+    // Skin and same-layout retry can show a duplicate of the player's arrangement
+    // on 2P. Only independent scoring sides belong in history, replays and IR.
+    let mut recorded_arrange = applied_arrange.clone();
+    if snapshot.key_modes().has_display_only_opponent() {
+        recorded_arrange.arrange_2p = crate::select_options::ArrangeOption::Normal;
+        recorded_arrange.seed_2p = None;
+        recorded_arrange.s_random_scheme_2p = None;
+    }
     // The history row, previous best and manual replay slots must all use
     // the rule that actually judged this attempt.
     let score_key = score_key.with_rule_mode(snapshot.rule_mode);
@@ -767,10 +708,10 @@ fn finish_session_snapshot_result(
                 device_type: InputDeviceKind::Keyboard,
             }
         } else {
-            let arrange = applied_arrange.arrange;
-            let arrange_seed = applied_arrange.seed;
-            let random_seed = applied_arrange.packed_beatoraja_seed(snapshot.primary_key_mode);
-            let arrange_pattern = applied_arrange.pattern.clone();
+            let arrange = recorded_arrange.arrange;
+            let arrange_seed = recorded_arrange.seed;
+            let random_seed = recorded_arrange.packed_beatoraja_seed(snapshot.key_modes().rule());
+            let arrange_pattern = recorded_arrange.pattern.clone();
             store_play_result(
                 score_db,
                 profile_paths,
@@ -782,7 +723,7 @@ fn finish_session_snapshot_result(
                     playtime_seconds: snapshot.playtime_seconds,
                     ln_policy: score_key.ln_policy,
                     double_option: score_key.double_option,
-                    applied_double_option: applied_arrange.double_option,
+                    applied_double_option: recorded_arrange.double_option,
                     random_seed,
                     gauge_option: String::new(),
                     start_gauge: snapshot.start_gauge,
@@ -796,22 +737,22 @@ fn finish_session_snapshot_result(
                     branch_decisions: snapshot.branch_decisions.clone(),
                     kaleid: Some(snapshot.kaleid.clone()),
                     arrange,
-                    arrange_2p: applied_arrange.arrange_2p,
+                    arrange_2p: recorded_arrange.arrange_2p,
                     arrange_seed,
-                    arrange_seed_2p: applied_arrange.seed_2p,
-                    lr2_seed: applied_arrange.lr2_seed,
-                    bms_random_choices: applied_arrange.bms_random_choices.clone(),
-                    bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
-                    seed_scheme: if applied_arrange.legacy_seed {
+                    arrange_seed_2p: recorded_arrange.seed_2p,
+                    lr2_seed: recorded_arrange.lr2_seed,
+                    bms_random_choices: recorded_arrange.bms_random_choices.clone(),
+                    bms_switch_choices: recorded_arrange.bms_switch_choices.clone(),
+                    seed_scheme: if recorded_arrange.legacy_seed {
                         crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
                     } else {
                         crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
                     },
-                    s_random_scheme: applied_arrange.s_random_scheme,
-                    s_random_scheme_2p: applied_arrange.s_random_scheme_2p,
-                    h_random_threshold_ms: applied_arrange.h_random_threshold_ms,
-                    freq_semitones: applied_arrange.freq_semitones,
-                    freq_audio_mode: applied_arrange.freq_audio_mode,
+                    s_random_scheme: recorded_arrange.s_random_scheme,
+                    s_random_scheme_2p: recorded_arrange.s_random_scheme_2p,
+                    h_random_threshold_ms: recorded_arrange.h_random_threshold_ms,
+                    freq_semitones: recorded_arrange.freq_semitones,
+                    freq_audio_mode: recorded_arrange.freq_audio_mode,
                     arrange_pattern,
                     update_score: snapshot.assist.score_update_enabled(),
                     mode: finish_mode.store_mode(),
@@ -873,7 +814,7 @@ fn finish_session_snapshot_result(
                 stored: &stored,
                 played_at,
                 score_key,
-                applied_arrange,
+                applied_arrange: &recorded_arrange,
                 source_ln_profile,
                 finish_mode,
                 chart_length_ms,
@@ -923,8 +864,8 @@ fn finish_session_snapshot_result(
         course_combo: snapshot.course_combo,
         course_max_combo: snapshot.course_max_combo,
         replay_playback,
-        arrange: applied_arrange.arrange,
-        applied_arrange: applied_arrange.clone(),
+        arrange: recorded_arrange.arrange,
+        applied_arrange: recorded_arrange,
         ln_policy: score_key.ln_policy,
         double_option: score_key.double_option,
         rule_mode: score_key.rule_mode,
@@ -1043,8 +984,8 @@ fn enqueue_ir_jobs(
             },
             double_option: score_key.double_option,
             applied_double_option: applied_arrange.double_option,
-            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.primary_key_mode),
-            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.primary_key_mode),
+            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
             seed_scheme: if applied_arrange.legacy_seed {
                 crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
             } else {

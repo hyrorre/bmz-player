@@ -793,7 +793,6 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
             &chart,
             &play.result,
             &play.applied_arrange,
-            play.summary.key_mode,
             &[false; bmz_core::lane::LANE_COUNT],
         );
         let mut summary = play.summary.clone();

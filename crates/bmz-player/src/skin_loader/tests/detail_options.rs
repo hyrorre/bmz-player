@@ -255,7 +255,7 @@ pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
                     item.row(
                         &p,
                         DetailContext {
-                            mode: Some(bmz_core::lane::KeyMode::K7),
+                            mode: Some(InputKeyMode::K7),
                             gas: GaugeAutoShiftConfig::Off,
                             practice: false,
                             course: false,

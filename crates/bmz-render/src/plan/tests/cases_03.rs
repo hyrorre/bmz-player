@@ -433,7 +433,9 @@ fn pms_missed_note_plan(dst2: Option<i32>) -> DrawPlan {
         }],
     );
     let mut snapshot = RenderSnapshot {
-        key_mode: KeyMode::K9,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9),
+        ),
         mark_processed_note: true,
         ..RenderSnapshot::default()
     };
@@ -596,7 +598,10 @@ fn skin_lane_height_uses_document_note_area_for_lane_cover_offsets() {
     let manifest: SkinManifest = SkinManifest::default();
     let skin = SkinContext::from_manifest_and_document(manifest, document, []);
 
-    assert!(approx_eq(skin_lane_height_px(&skin, KeyMode::K7, 1080.0), 723.0));
+    assert!(approx_eq(
+        skin_lane_height_px(&skin, bmz_core::key_mode::LayoutKeyMode::K7, 1080.0),
+        723.0
+    ));
 }
 
 #[test]

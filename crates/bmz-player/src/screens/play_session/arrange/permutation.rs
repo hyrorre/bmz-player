@@ -17,7 +17,7 @@ pub(super) fn apply_arrange_side(
         arrange,
         ArrangeOption::AllScratch | ArrangeOption::RandomEx | ArrangeOption::SRandomEx
     );
-    let groups = arrange_lane_groups_for_side(chart.metadata.key_mode, include_scratch, side);
+    let groups = arrange_lane_groups_for_side(chart.layout_key_mode().raw(), include_scratch, side);
     if groups.is_empty() {
         return None;
     }
@@ -62,7 +62,7 @@ pub(super) fn apply_arrange_side(
         ArrangeOption::FRandom | ArrangeOption::MFRandom => {
             let perm = f_random_lane_permutation_for_side(
                 seed.unwrap_or_else(generate_arrange_seed),
-                chart.metadata.key_mode,
+                chart.layout_key_mode().raw(),
                 arrange,
                 side,
                 legacy_seed,
@@ -396,7 +396,7 @@ pub(super) fn apply_note_arrange(
     h_random_threshold_ms: Option<u32>,
 ) {
     let include_scratch = matches!(arrange, ArrangeOption::AllScratch | ArrangeOption::SRandomEx);
-    let groups = arrange_lane_groups(chart.metadata.key_mode, include_scratch);
+    let groups = arrange_lane_groups(chart.layout_key_mode().raw(), include_scratch);
     apply_note_arrange_for_groups(
         chart,
         arrange,

@@ -161,7 +161,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
         ..Default::default()
     };
 
-    for (index, lane) in snapshot.key_mode.active_lanes().iter().copied().enumerate() {
+    for (index, lane) in snapshot.layout_key_mode().active_lanes().iter().copied().enumerate() {
         snapshot.visible_notes[lane.index()].push(VisibleNote {
             lane,
             time: TimeUs(12_500_000 + index as i64 * 80_000),
@@ -271,7 +271,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         total_gauge: 260.0,
         judge_rank: Some(75),
         note_judge_window: None,
-        key_mode: bmz_core::lane::KeyMode::K7,
+
         has_long_notes: true,
         ln_mode_index: 1,
         rule_mode_index: 0,

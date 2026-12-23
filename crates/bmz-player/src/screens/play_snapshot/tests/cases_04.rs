@@ -40,7 +40,12 @@ fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
     use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    assert!(crate::screens::play_session::apply_seven_to_nine(
+        &mut chart,
+        Default::default(),
+        Default::default(),
+        125
+    ));
     chart.metadata.judge_rank_spec = Some(bmz_chart::model::JudgeRankSpec {
         value: 2,
         kind: bmz_chart::model::JudgeRankKind::BmsRank,
@@ -48,12 +53,31 @@ fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
     let options = PlaySessionOptions {
         key_mode_conversion: KeyModeConversionConfig::SevenToNine,
         seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
-        play_config_key_mode: Some(KeyMode::K9),
         ..Default::default()
     };
+    let mut loading =
+        bmz_render::snapshot::RenderSnapshot { judge_rank: Some(75), ..Default::default() };
+    crate::screens::play_session::apply_placeholder_session_visuals(
+        &mut loading,
+        &profile,
+        chart.metadata.key_modes,
+        &options,
+    );
+    assert_eq!(loading.fs_threshold_ms, 20);
+    apply_prepared_chart_to_render_snapshot(
+        &mut loading,
+        &chart,
+        &PlayRenderSnapshotCache::from_chart(&chart),
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+    );
+    assert_eq!(loading.judge_rank, Some(75));
+    assert_eq!(loading.fs_threshold_ms, 20);
+    assert_eq!(loading.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
+
     let session = build_game_session(Arc::new(chart), &profile, options);
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
-    assert_eq!(session.primary_key_mode, KeyMode::K7);
+    assert_eq!(session.key_modes().rule().raw(), KeyMode::K7);
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.judge_rank, Some(75));
     assert_eq!(snapshot.fs_threshold_ms, 20);
 }
@@ -245,7 +269,7 @@ fn scratch_angle_offsets_advance_in_the_same_direction_for_both_players() {
 fn build_render_snapshot_sets_matching_14k_turntable_offsets() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
     let snapshot = build_render_snapshot(&session, TimeUs(6_000_000), &[], None);
@@ -258,7 +282,7 @@ fn build_render_snapshot_sets_matching_14k_turntable_offsets() {
 fn scratch_offsets_render_with_beatoraja_rotation_after_skin_conversion() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     let document: SkinDocument = serde_json::from_str(
         r#"
@@ -298,7 +322,7 @@ fn scratch_offsets_render_with_beatoraja_rotation_after_skin_conversion() {
     {
         let snapshot = build_render_snapshot(&session, visual_time, &[], None);
         let state = SkinDrawState {
-            key_mode: KeyMode::K14,
+            skin_attempt: snapshot.skin_attempt,
             skin_offsets: snapshot.skin_offsets,
             ..SkinDrawState::default()
         };

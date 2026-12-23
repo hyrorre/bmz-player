@@ -24,7 +24,7 @@ fn launched(
     pattern: Option<&[u8]>,
 ) -> (Vec<u32>, AppliedArrange) {
     let mut source = chart();
-    source.metadata.key_mode = mode;
+    source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
     for (i, notes) in source.lane_notes.iter_mut().enumerate() {
         notes.push(NoteEvent {
             id: NoteId(i as u32),

@@ -1,5 +1,5 @@
 use bmz_chart::model::{JudgeRankEvent, JudgeRankKind, JudgeRankSpec};
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::RuleKeyMode;
 
 use crate::rule::RuleMode;
 
@@ -15,7 +15,7 @@ pub fn judge_rank_to_percent(rank: i32) -> i32 {
     beatoraja_rank_to_percent_for_table(rank, BEATORAJA_NORMAL_JUDGE_RANK)
 }
 
-pub fn beatoraja_judge_rank_to_percent_for_keymode(rank: i32, key_mode: KeyMode) -> i32 {
+pub fn beatoraja_judge_rank_to_percent_for_keymode(rank: i32, key_mode: RuleKeyMode) -> i32 {
     let table = beatoraja_rank_table_for_keymode(key_mode);
     beatoraja_rank_to_percent_for_table(rank, table)
 }
@@ -53,12 +53,12 @@ pub fn judge_rank_spec_to_percent_optional_for_rule_mode(
     spec: Option<JudgeRankSpec>,
     rule_mode: RuleMode,
 ) -> i32 {
-    judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(spec, KeyMode::K7, rule_mode)
+    judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(spec, RuleKeyMode::K7, rule_mode)
 }
 
 pub fn judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
     spec: Option<JudgeRankSpec>,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
 ) -> i32 {
     match rule_mode {
@@ -77,7 +77,7 @@ pub fn loaded_judge_percent(percent: i32, rule: RuleMode) -> i32 {
     }
 }
 
-fn beatoraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>, key_mode: KeyMode) -> i32 {
+fn beatoraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>, key_mode: RuleKeyMode) -> i32 {
     match spec {
         None => beatoraja_judge_rank_to_percent_for_keymode(2, key_mode),
         Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsRank }) => {
@@ -126,7 +126,7 @@ fn lr2oraja_judge_rank_spec_to_percent(spec: Option<JudgeRankSpec>) -> i32 {
 
 /// beatoraja `JudgeWindowRule.NORMAL` に合わせ、PG/GR/GD/BD のみ倍率適用する。
 pub fn judge_window_for_rank(base: JudgeWindow, percent: i32) -> JudgeWindow {
-    beatoraja_judge_window_for_rank_and_keymode(base, percent, KeyMode::K7)
+    beatoraja_judge_window_for_rank_and_keymode(base, percent, RuleKeyMode::K7)
 }
 
 pub fn judge_windows_for_rank(base: JudgeWindows, percent: i32) -> JudgeWindows {
@@ -198,14 +198,14 @@ pub fn judge_window_for_rule_mode(
     percent: i32,
     rule_mode: RuleMode,
 ) -> JudgeWindow {
-    judge_window_for_rule_mode_and_keymode(base, percent, rule_mode, KeyMode::K7)
+    judge_window_for_rule_mode_and_keymode(base, percent, rule_mode, RuleKeyMode::K7)
 }
 
 pub fn judge_window_for_rule_mode_and_keymode(
     base: JudgeWindow,
     percent: i32,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
 ) -> JudgeWindow {
     match rule_mode {
         RuleMode::Beatoraja => beatoraja_judge_window_for_rank_and_keymode(base, percent, key_mode),
@@ -220,14 +220,14 @@ pub fn judge_windows_for_rule_mode(
     percent: i32,
     rule_mode: RuleMode,
 ) -> JudgeWindows {
-    judge_windows_for_rule_mode_and_keymode(base, percent, rule_mode, KeyMode::K7)
+    judge_windows_for_rule_mode_and_keymode(base, percent, rule_mode, RuleKeyMode::K7)
 }
 
 pub fn judge_windows_for_rule_mode_and_keymode(
     base: JudgeWindows,
     percent: i32,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
 ) -> JudgeWindows {
     JudgeWindowRates::default().for_rank(base, percent, rule_mode, key_mode)
 }
@@ -238,7 +238,7 @@ impl JudgeWindowRates {
         base: JudgeWindows,
         percent: i32,
         rule_mode: RuleMode,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
     ) -> JudgeWindows {
         if rule_mode == RuleMode::Lr2 {
             return self.apply(legacy_judge_windows(percent));
@@ -280,7 +280,7 @@ pub fn judge_window_from_chart_rank_for_rule_mode(
 }
 
 pub const fn note_judge_window_for_rule_mode(
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
 ) -> JudgeWindow {
     match rule_mode {
@@ -289,14 +289,14 @@ pub const fn note_judge_window_for_rule_mode(
         RuleMode::Lr2 => legacy_window(75),
         // PMS 5K/9K はどちらも K9 として取り込まれる。beatoraja 5K (K5) は IIDX 判定。
         RuleMode::Dx => match key_mode {
-            KeyMode::K9 => dx_pop_note_judge_window(),
+            RuleKeyMode::K9 => dx_pop_note_judge_window(),
             _ => dx_note_judge_window(),
         },
     }
 }
 
 pub const fn judge_windows_for_keymode_and_rule_mode(
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
 ) -> JudgeWindows {
     match rule_mode {
@@ -304,16 +304,16 @@ pub const fn judge_windows_for_keymode_and_rule_mode(
         RuleMode::Lr2Oraja => lr2oraja_judge_windows(),
         RuleMode::Lr2 => legacy_judge_windows(75),
         RuleMode::Dx => match key_mode {
-            KeyMode::K9 => dx_pop_judge_windows(),
+            RuleKeyMode::K9 => dx_pop_judge_windows(),
             _ => dx_judge_windows(),
         },
     }
 }
 
 /// beatoraja `JudgeProperty` NOTE table for the default player rule of a key mode.
-pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
+pub const fn beatoraja_note_judge_window_for_keymode(key_mode: RuleKeyMode) -> JudgeWindow {
     match key_mode {
-        KeyMode::K24 | KeyMode::K48 => JudgeWindow {
+        RuleKeyMode::K24 | RuleKeyMode::K48 => JudgeWindow {
             pgreat_us: 30_000,
             great_us: 90_000,
             good_us: 200_000,
@@ -323,7 +323,7 @@ pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> Judge
             empty_poor_slow_us: 200_000,
             fast_bands: None,
         },
-        KeyMode::K5 | KeyMode::K10 => JudgeWindow {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => JudgeWindow {
             pgreat_us: 20_000,
             great_us: 50_000,
             good_us: 100_000,
@@ -333,7 +333,7 @@ pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> Judge
             empty_poor_slow_us: 150_000,
             fast_bands: None,
         },
-        KeyMode::K9 => JudgeWindow {
+        RuleKeyMode::K9 => JudgeWindow {
             pgreat_us: 20_000,
             great_us: 50_000,
             good_us: 117_000,
@@ -343,7 +343,7 @@ pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> Judge
             empty_poor_slow_us: 175_000,
             fast_bands: None,
         },
-        KeyMode::K7 | KeyMode::K14 => JudgeWindow {
+        RuleKeyMode::K7 | RuleKeyMode::K14 => JudgeWindow {
             pgreat_us: 20_000,
             great_us: 60_000,
             good_us: 150_000,
@@ -354,7 +354,7 @@ pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> Judge
             fast_bands: None,
         },
         // beatoraja `Beatoraja_Other` uses SEVENKEYS rules.
-        KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
+        RuleKeyMode::K4 | RuleKeyMode::K6 | RuleKeyMode::K8 => JudgeWindow {
             pgreat_us: 20_000,
             great_us: 60_000,
             good_us: 150_000,
@@ -367,9 +367,9 @@ pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> Judge
     }
 }
 
-pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
+pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: RuleKeyMode) -> JudgeWindow {
     match key_mode {
-        KeyMode::K5 | KeyMode::K10 => JudgeWindow {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => JudgeWindow {
             pgreat_us: 30_000,
             great_us: 60_000,
             good_us: 110_000,
@@ -379,10 +379,14 @@ pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: KeyMode) -> Ju
             empty_poor_slow_us: 160_000,
             fast_bands: None,
         },
-        KeyMode::K9 | KeyMode::K24 | KeyMode::K48 => {
+        RuleKeyMode::K9 | RuleKeyMode::K24 | RuleKeyMode::K48 => {
             beatoraja_note_judge_window_for_keymode(key_mode)
         }
-        KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
+        RuleKeyMode::K7
+        | RuleKeyMode::K14
+        | RuleKeyMode::K4
+        | RuleKeyMode::K6
+        | RuleKeyMode::K8 => JudgeWindow {
             pgreat_us: 30_000,
             great_us: 70_000,
             good_us: 160_000,
@@ -395,9 +399,11 @@ pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: KeyMode) -> Ju
     }
 }
 
-pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
+pub const fn beatoraja_long_note_end_judge_window_for_keymode(
+    key_mode: RuleKeyMode,
+) -> JudgeWindow {
     match key_mode {
-        KeyMode::K24 | KeyMode::K48 => JudgeWindow {
+        RuleKeyMode::K24 | RuleKeyMode::K48 => JudgeWindow {
             pgreat_us: 160_000,
             great_us: 200_000,
             good_us: 260_000,
@@ -407,7 +413,7 @@ pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode)
             empty_poor_slow_us: 0,
             fast_bands: Some([25_000, 75_000, 140_000]),
         },
-        KeyMode::K5 | KeyMode::K10 => JudgeWindow {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => JudgeWindow {
             pgreat_us: 120_000,
             great_us: 150_000,
             good_us: 200_000,
@@ -417,7 +423,7 @@ pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode)
             empty_poor_slow_us: 0,
             fast_bands: None,
         },
-        KeyMode::K9 => JudgeWindow {
+        RuleKeyMode::K9 => JudgeWindow {
             pgreat_us: 120_000,
             great_us: 150_000,
             good_us: 217_000,
@@ -427,7 +433,11 @@ pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode)
             empty_poor_slow_us: 0,
             fast_bands: None,
         },
-        KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
+        RuleKeyMode::K7
+        | RuleKeyMode::K14
+        | RuleKeyMode::K4
+        | RuleKeyMode::K6
+        | RuleKeyMode::K8 => JudgeWindow {
             pgreat_us: 120_000,
             great_us: 160_000,
             good_us: 200_000,
@@ -440,9 +450,11 @@ pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode)
     }
 }
 
-pub const fn beatoraja_long_scratch_end_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
+pub const fn beatoraja_long_scratch_end_judge_window_for_keymode(
+    key_mode: RuleKeyMode,
+) -> JudgeWindow {
     match key_mode {
-        KeyMode::K5 | KeyMode::K10 => JudgeWindow {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => JudgeWindow {
             pgreat_us: 130_000,
             great_us: 160_000,
             good_us: 110_000,
@@ -452,10 +464,14 @@ pub const fn beatoraja_long_scratch_end_judge_window_for_keymode(key_mode: KeyMo
             empty_poor_slow_us: 0,
             fast_bands: None,
         },
-        KeyMode::K9 | KeyMode::K24 | KeyMode::K48 => {
+        RuleKeyMode::K9 | RuleKeyMode::K24 | RuleKeyMode::K48 => {
             beatoraja_long_note_end_judge_window_for_keymode(key_mode)
         }
-        KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
+        RuleKeyMode::K7
+        | RuleKeyMode::K14
+        | RuleKeyMode::K4
+        | RuleKeyMode::K6
+        | RuleKeyMode::K8 => JudgeWindow {
             pgreat_us: 130_000,
             great_us: 170_000,
             good_us: 210_000,
@@ -468,7 +484,7 @@ pub const fn beatoraja_long_scratch_end_judge_window_for_keymode(key_mode: KeyMo
     }
 }
 
-pub const fn beatoraja_judge_windows_for_keymode(key_mode: KeyMode) -> JudgeWindows {
+pub const fn beatoraja_judge_windows_for_keymode(key_mode: RuleKeyMode) -> JudgeWindows {
     JudgeWindows {
         note: beatoraja_note_judge_window_for_keymode(key_mode),
         scratch: beatoraja_scratch_judge_window_for_keymode(key_mode),
@@ -477,7 +493,7 @@ pub const fn beatoraja_judge_windows_for_keymode(key_mode: KeyMode) -> JudgeWind
         long_note_end_fast: None,
         long_scratch_end_fast: None,
         long_note_release_margin_us: match key_mode {
-            KeyMode::K9 => 200_000,
+            RuleKeyMode::K9 => 200_000,
             _ => 0,
         },
         long_scratch_release_margin_us: 0,
@@ -487,12 +503,12 @@ pub const fn beatoraja_judge_windows_for_keymode(key_mode: KeyMode) -> JudgeWind
 pub fn beatoraja_judge_window_for_rank_and_keymode(
     base: JudgeWindow,
     percent: i32,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
 ) -> JudgeWindow {
     apply_band_rates(beatoraja_ranked_window(base, percent, key_mode), [100; 3])
 }
 
-fn beatoraja_ranked_window(base: JudgeWindow, percent: i32, key_mode: KeyMode) -> JudgeWindow {
+fn beatoraja_ranked_window(base: JudgeWindow, percent: i32, key_mode: RuleKeyMode) -> JudgeWindow {
     let fixjudge = beatoraja_fixjudge_for_keymode(key_mode);
     let fast = beatoraja_create_judge_bands(
         {
@@ -548,12 +564,12 @@ fn beatoraja_create_judge_bands(base: [i64; 4], percent: i32, fixjudge: [bool; 5
     judge
 }
 
-fn beatoraja_rank_table_for_keymode(key_mode: KeyMode) -> [i32; 5] {
-    if key_mode == KeyMode::K9 { BEATORAJA_PMS_JUDGE_RANK } else { BEATORAJA_NORMAL_JUDGE_RANK }
+fn beatoraja_rank_table_for_keymode(key_mode: RuleKeyMode) -> [i32; 5] {
+    if key_mode == RuleKeyMode::K9 { BEATORAJA_PMS_JUDGE_RANK } else { BEATORAJA_NORMAL_JUDGE_RANK }
 }
 
-fn beatoraja_fixjudge_for_keymode(key_mode: KeyMode) -> [bool; 5] {
-    if key_mode == KeyMode::K9 { BEATORAJA_PMS_FIX_JUDGE } else { BEATORAJA_NORMAL_FIX_JUDGE }
+fn beatoraja_fixjudge_for_keymode(key_mode: RuleKeyMode) -> [bool; 5] {
+    if key_mode == RuleKeyMode::K9 { BEATORAJA_PMS_FIX_JUDGE } else { BEATORAJA_NORMAL_FIX_JUDGE }
 }
 
 /// LR2 本家の RANK 別判定表 (PGREAT / GREAT / GOOD)。BAD は 200ms 固定、
@@ -682,7 +698,7 @@ pub const fn dx_judge_windows() -> JudgeWindows {
 
 /// LR2oraja Endless Dream (rian) `JudgeProperty.POP` の NOTE 窓。DX MODE の PMS 譜面で使う。
 ///
-/// 参照側では POPN_5K / POPN_9K が対象で、BMZ は PMS 5K も `KeyMode::K9` として
+/// 参照側では POPN_5K / POPN_9K が対象で、BMZ は PMS 5K も `RuleKeyMode::K9` として
 /// 取り込むため K9 で選ぶ。参照値 (PG, GR, GD, BD, MS の {LATE, EARLY}) は
 /// {-25000,25000}, {-50000,50000}, {-116667,116667}, {-183333,183333}, {-183333,529167}。
 /// MS の EARLY/LATE を空POORの FAST/SLOW 幅に対応付ける。
@@ -794,13 +810,15 @@ pub enum DxPopJudgeRevision {
 
 /// リプレイ再生時の DX MODE POP は記録時の判定窓を使う。
 pub const fn replay_judge_windows_for_keymode_and_rule_mode(
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
     dx_pop_revision: DxPopJudgeRevision,
 ) -> JudgeWindows {
     match (rule_mode, key_mode, dx_pop_revision) {
-        (RuleMode::Dx, KeyMode::K9, DxPopJudgeRevision::Legacy) => dx_pop_legacy_judge_windows(),
-        (RuleMode::Dx, KeyMode::K9, DxPopJudgeRevision::V1ToV4) => {
+        (RuleMode::Dx, RuleKeyMode::K9, DxPopJudgeRevision::Legacy) => {
+            dx_pop_legacy_judge_windows()
+        }
+        (RuleMode::Dx, RuleKeyMode::K9, DxPopJudgeRevision::V1ToV4) => {
             dx_pop_judge_windows_with_release(233_333, 116_667)
         }
         _ => judge_windows_for_keymode_and_rule_mode(key_mode, rule_mode),
@@ -814,14 +832,14 @@ pub fn judge_percent_at_time(
     now: bmz_core::time::TimeUs,
     rule_mode: RuleMode,
 ) -> i32 {
-    judge_percent_at_time_for_keymode(header_rank, events, now, KeyMode::K7, rule_mode)
+    judge_percent_at_time_for_keymode(header_rank, events, now, RuleKeyMode::K7, rule_mode)
 }
 
 pub fn judge_percent_at_time_for_keymode(
     header_rank: Option<JudgeRankSpec>,
     events: &[JudgeRankEvent],
     now: bmz_core::time::TimeUs,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
 ) -> i32 {
     let mut percent = judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(

@@ -10,12 +10,7 @@ fn summary(s: &GameSession) -> ResultSummary {
         &play_result_from_session(s),
         &StoredPlayResult::default(),
         &s.chart,
-        bmz_gameplay::session::skin_judge_percent(
-            &s.chart,
-            s.replay_player.as_ref(),
-            s.primary_key_mode,
-            s.rule_mode,
-        ),
+        bmz_gameplay::session::skin_judge_percent(&s.chart, s.replay_player.as_ref(), s.rule_mode),
     )
 }
 
@@ -279,7 +274,8 @@ fn measure_dense_chart_rule_scoring() {
 fn simultaneous_rules_match_single_runs_including_ln_cn_hcn_mines_and_all_gauges() {
     for mode in [KeyMode::K7, KeyMode::K9] {
         let mut chart = chart();
-        Arc::make_mut(&mut chart).metadata.key_mode = mode;
+        Arc::make_mut(&mut chart).metadata.key_modes =
+            bmz_core::key_mode::PlayKeyModes::from_import(mode);
         let singles = RuleMode::ALL.map(|rule| run_rules(chart.clone(), rule, &[]));
         for primary in RuleMode::ALL {
             let (multi, graphs) = run_rules(chart.clone(), primary, &RuleMode::ALL);

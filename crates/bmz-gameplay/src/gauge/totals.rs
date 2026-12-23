@@ -2,7 +2,7 @@ use super::*;
 
 /// beatoraja `BMSPlayerRule.calculateDefaultTotal` 相当。
 pub fn default_gauge_total(total_notes: u32) -> f64 {
-    bmz_chart::model::beatoraja_default_total(KeyMode::K7, total_notes)
+    bmz_chart::model::beatoraja_default_total(RuleKeyMode::K7, total_notes)
 }
 
 /// LR2oraja endlessdream `BMSPlayerRule.calculateDefaultTotal` 相当。
@@ -14,12 +14,30 @@ pub fn lr2oraja_default_gauge_total(total_notes: u32) -> f64 {
 
 /// 譜面メタの `#TOTAL` が未指定または 0 以下のとき beatoraja 既定式へフォールバックする。
 pub fn gauge_total_for_chart(metadata_total: Option<f64>, total_notes: u32) -> f64 {
-    gauge_total_for_key_mode(KeyMode::K7, metadata_total, total_notes)
+    gauge_total_for_key_mode(RuleKeyMode::K7, metadata_total, total_notes)
 }
 
-/// 選曲・リザルト・IR の共通値。BMSON は取り込み時に換算した TOTAL を優先する。
+/// Unmodified chart values for library listings and IR submissions.
+///
+/// ```compile_fail,E0308
+/// use bmz_core::key_mode::PlayKeyModes;
+/// use bmz_gameplay::gauge::gauge_total_for_source;
+/// fn chart_total(modes: PlayKeyModes) -> f64 {
+///     gauge_total_for_source(modes.layout(), None, 400)
+/// }
+/// ```
+pub fn gauge_total_for_source(
+    source: bmz_core::key_mode::SourceKeyMode,
+    metadata_total: Option<f64>,
+    total_notes: u32,
+) -> f64 {
+    let native = bmz_core::key_mode::PlayKeyModes::native(source);
+    gauge_total_for_key_mode(native.rule(), metadata_total, total_notes)
+}
+
+/// 現在の判定モードでの値。BMSON は取り込み時に換算した TOTAL を優先する。
 pub fn gauge_total_for_key_mode(
-    mode: KeyMode,
+    mode: RuleKeyMode,
     metadata_total: Option<f64>,
     total_notes: u32,
 ) -> f64 {
@@ -72,14 +90,14 @@ pub fn gauge_total_for_play(
     }
     if let Some(percent) = metadata.bmson_total_percent {
         let base = if rule_mode == RuleMode::Beatoraja {
-            bmz_chart::model::beatoraja_default_total(metadata.key_mode, total_notes)
+            bmz_chart::model::beatoraja_default_total(metadata.key_modes.rule(), total_notes)
         } else {
             gauge_total_for_chart_and_rule_mode(None, total_notes, rule_mode)
         };
         return if percent > 0.0 { base * (percent / 100.0) } else { base };
     }
     if rule_mode == RuleMode::Beatoraja {
-        return gauge_total_for_key_mode(metadata.key_mode, metadata.total, total_notes);
+        return gauge_total_for_key_mode(metadata.key_modes.rule(), metadata.total, total_notes);
     }
     gauge_total_for_chart_and_rule_mode(metadata.total, total_notes, rule_mode)
 }

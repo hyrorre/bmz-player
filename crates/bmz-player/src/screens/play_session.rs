@@ -18,6 +18,8 @@ use bmz_chart::model::{
 use bmz_chart::start_margin::apply_start_note_margin;
 use bmz_core::clear::GaugeType;
 use bmz_core::ids::NoteId;
+use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+use bmz_core::key_mode::{RuleKeyMode, SourceKeyMode};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::autoplay::AutoplayController;
@@ -134,11 +136,6 @@ pub struct PlaySessionOptions {
     /// Preload workers read archive chart assets into memory. Other callers import only the
     /// chart, so the window thread never decodes an archive.
     pub read_archive_assets: bool,
-    /// Profile slot for per-key presentation settings and bindings; `None` uses
-    /// the played chart mode. G-BATTLE passes the source 5K/7K mode while the
-    /// chart is expanded to 10K/14K. D-BATTLE ignores this override and always
-    /// uses the 10K/14K slot, because the player plays both sides.
-    pub play_config_key_mode: Option<KeyMode>,
     /// The authoritative launch mode. Practice-specific runtime state is
     /// derived from this value instead of being configured independently.
     pub session_mode: SessionMode,
@@ -281,7 +278,7 @@ pub struct BattleOpponentOptions {
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
     /// Runtime provenance only; this is not added to existing replay formats.
-    pub source_key_mode: Option<KeyMode>,
+    pub source_key_mode: Option<SourceKeyMode>,
     pub arrange: ArrangeOption,
     pub arrange_2p: ArrangeOption,
     pub double_option: DoubleOption,
@@ -317,6 +314,15 @@ pub struct AppliedArrange {
 }
 
 impl AppliedArrange {
+    pub(crate) fn skin_keys(&self, modes: PlayKeyModes) -> bmz_render::snapshot::SkinKeyState {
+        bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
+            modes,
+            flip: self.double_option == DoubleOption::Flip,
+            seven_to_nine_pattern: self.seven_to_nine_pattern.value(),
+            seven_to_nine_type: self.seven_to_nine_type.value(),
+        })
+    }
+
     pub const fn key_mode_converted(&self) -> bool {
         !matches!(self.key_mode_conversion, KeyModeConversionConfig::Off)
     }
@@ -343,7 +349,7 @@ impl AppliedArrange {
         // Never turn an incomplete DP seed into an SP seed in course history or IR.
         if self.legacy_seed
             || (self.seed_2p.is_none()
-                && (self.source_key_mode.is_some_and(KeyMode::is_double)
+                && (self.source_key_mode.is_some_and(SourceKeyMode::is_double)
                     || self.double_option.is_battle()))
         {
             return None;
@@ -358,7 +364,7 @@ impl AppliedArrange {
         i64::try_from(seeds.pack()).ok()
     }
 
-    pub fn packed_beatoraja_seed(&self, key_mode: KeyMode) -> Option<i64> {
+    pub fn packed_beatoraja_seed(&self, key_mode: RuleKeyMode) -> Option<i64> {
         if self.legacy_seed {
             return None;
         }
@@ -474,13 +480,23 @@ impl PreloadedPlaySession {
     }
 }
 
-impl PlaySessionOptions {
-    /// The opponent occupies display lanes only. D-BATTLE uses both sides for scoring.
-    fn opponent_layout_source(&self, chart: &PlayableChart) -> Option<KeyMode> {
-        let source = chart.metadata.battle_source?;
-        (self.session_mode.is_battle() || self.battle_opponent.is_some()).then_some(source.key_mode)
+/// Only an imported layout may be converted. Preserve counts for direct chart
+/// conversions too, even when there was no preload to capture them before assists.
+fn prepare_key_transformation(
+    chart: &mut PlayableChart,
+    transformation: KeyTransformation,
+) -> Option<PlayKeyModes> {
+    if chart.metadata.key_modes.transformation() != KeyTransformation::Native {
+        return None;
     }
+    let modes = PlayKeyModes::try_new(chart.source_key_mode(), transformation)?;
+    if chart.metadata.source_note_counts.is_none() {
+        chart.metadata.source_note_counts = Some(bmz_gameplay::score::chart_note_counts(chart));
+    }
+    Some(modes)
+}
 
+impl PlaySessionOptions {
     fn playback_rule(&self, selected: RuleMode) -> RuleMode {
         BeatorajaReplayLayout::playback_rule(
             self.beatoraja_replay_layout,
@@ -499,7 +515,6 @@ impl Default for PlaySessionOptions {
         Self {
             compare_rules: false,
             read_archive_assets: false,
-            play_config_key_mode: None,
             session_mode: SessionMode::Normal,
             autoplay: false,
             key_mode_conversion: KeyModeConversionConfig::Off,
@@ -590,16 +605,24 @@ mod seven_to_six;
 mod sp_to_dp;
 
 pub(crate) use arrange_mirror::{CopiedArrangement, mirror_copied_arrangement};
+#[cfg(test)]
+pub(crate) use arrange_pipeline::apply_double_option;
 pub(crate) use arrange_pipeline::preview_arrange_pattern;
 pub(crate) use arrange_pipeline::second_player_lane_mask;
+#[cfg(test)]
+pub(crate) fn expand_opponent_for_test(chart: &mut PlayableChart) {
+    arrange_pipeline::apply_battle_double_option(chart, KeyTransformation::OpponentBattle);
+    assert!(chart.metadata.key_modes.has_display_only_opponent());
+}
+
 pub use arrange_pipeline::{apply_arrange, apply_arrange_pair, generate_arrange_seed};
 pub use build::{
     InitialSessionHispeed, apply_placeholder_session_visuals, build_game_session,
     build_game_session_with_input_backend, initial_session_hispeed,
 };
 pub(crate) use build::{
-    beatoraja_chart_last_time, build_game_session_reusing_chart_index, effective_primary_key_mode,
-    judge_algorithm_from_config, main_bpm_for_chart,
+    beatoraja_chart_last_time, build_game_session_reusing_chart_index, judge_algorithm_from_config,
+    main_bpm_for_chart,
 };
 pub use preload::{
     ScoredChartMetrics, build_audio_engine_for_chart, build_practice_prepared_from_preloaded,
@@ -612,7 +635,7 @@ pub use preload::{
     scored_chart_metrics_from_prepared, scored_note_count_for_chart,
 };
 pub(crate) use preload::{
-    applied_play_key_options, load_play_session_for_chart_with_verified_bytes_and_callbacks,
+    load_play_session_for_chart_with_verified_bytes_and_callbacks,
     load_play_session_reloading_audio_with_progress,
     load_source_chart_for_chart_with_verified_bytes, preload_prepared_play_chart,
     prepare_play_chart, prepare_preloaded_play_audio,

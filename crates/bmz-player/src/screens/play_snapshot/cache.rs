@@ -84,18 +84,12 @@ impl PlayRenderSnapshotCache {
 
     /// Cache a single transformed chart. Build a new cache for a different chart or layout.
     pub fn from_chart(chart: &PlayableChart) -> Self {
-        Self::for_rule(
-            chart,
-            None,
-            chart.metadata.key_mode,
-            bmz_gameplay::rule::RuleMode::Beatoraja,
-        )
+        Self::for_rule(chart, None, bmz_gameplay::rule::RuleMode::Beatoraja)
     }
 
     pub(crate) fn for_rule(
         chart: &PlayableChart,
         replay: Option<&bmz_gameplay::replay::ReplayPlayer>,
-        mode: KeyMode,
         rule: bmz_gameplay::rule::RuleMode,
     ) -> Self {
         let judge_graph_density = Arc::from(build_judge_graph_density(chart).into_boxed_slice());
@@ -144,9 +138,7 @@ impl PlayRenderSnapshotCache {
                 genre: chart.metadata.genre.clone(),
                 difficulty_name: chart.metadata.difficulty_name.clone(),
                 play_level: chart.metadata.play_level.clone(),
-                judge_rank: Some(bmz_gameplay::session::skin_judge_percent(
-                    chart, replay, mode, rule,
-                )),
+                judge_rank: Some(bmz_gameplay::session::skin_judge_percent(chart, replay, rule)),
                 has_long_notes: !chart.long_notes.is_empty(),
                 min_bpm,
                 max_bpm,

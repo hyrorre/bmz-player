@@ -14,6 +14,7 @@
 //! 生の名前が必要なキーコンフィグ待ち受け・診断表示は、解決前の専用経路で扱う。
 
 use bmz_core::input::ScratchDirection;
+use bmz_core::key_mode::InputKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_gameplay::input::backend::{DeviceId, DeviceTimestamp, PhysicalControl};
 
@@ -351,11 +352,12 @@ impl ResolvedControl {
     /// プレイ用 resolver ([`super::PlayOptionInput`]) の解決結果から作る。
     pub(super) fn for_play(
         slot: Option<PlayerSide>,
-        mode: KeyMode,
+        mode: InputKeyMode,
         binding: Option<bmz_gameplay::input::binding::BindingResolution>,
         actions: &ActionTable,
         control: &PhysicalControl,
     ) -> Self {
+        let mode = mode.raw();
         let lane = binding.map(|binding| {
             // 方向未指定のスクラッチは、解決した binding 自身のコントロール名から方向を推測する。
             let scratch = binding.scratch_direction.or_else(|| {
@@ -879,10 +881,10 @@ struct ActionEntry {
 
 impl ActionTable {
     pub(super) fn from_config(input: &ProfileInputConfig) -> Self {
-        Self::for_play(input, KeyMode::K7)
+        Self::for_play(input, InputKeyMode::K7)
     }
 
-    pub(super) fn for_play(input: &ProfileInputConfig, key_mode: KeyMode) -> Self {
+    pub(super) fn for_play(input: &ProfileInputConfig, key_mode: InputKeyMode) -> Self {
         let mut table = Self::default();
         for entry in &input.ui.bindings {
             let Some(action) = entry.action else { continue };
@@ -898,7 +900,7 @@ impl ActionTable {
             }
             let controls = keyboard_aliases(
                 device,
-                crate::config::play_input::play_action_control(key_mode, entry),
+                crate::config::play_input::play_action_control(key_mode.raw(), entry),
             );
             for control in controls {
                 table.entries.push(ActionEntry {

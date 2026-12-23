@@ -19,23 +19,22 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
         7 => (KeyMode::K7, KeyMode::K14, 9),
         _ => unreachable!(),
     };
-    let chart = |dp| {
-        let mut bms = format!("#TITLE G-BATTLE\n#BPM 120\n#00211:01010101\n#0031{last}:01\n");
-        if dp {
-            bms.push_str(&format!("#00221:01010101\n#0032{last}:01\n"));
-        }
-        import_chart_bytes_with_random_source(
-            Path::new("battle.bms"),
-            bms.as_bytes(),
-            BmsRandomSource::Seed(None),
-            false,
-        )
-        .unwrap()
-        .chart
-    };
-    let opponent = Arc::new(chart(false));
-    let primary = Arc::new(chart(true));
-    assert_eq!((opponent.metadata.key_mode, primary.metadata.key_mode), (mode, expanded));
+    let bms = format!("#TITLE G-BATTLE\n#BPM 120\n#00211:01010101\n#0031{last}:01\n");
+    let mut primary = import_chart_bytes_with_random_source(
+        Path::new("battle.bms"),
+        bms.as_bytes(),
+        BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart;
+    let opponent = Arc::new(primary.clone());
+    crate::screens::play_session::expand_opponent_for_test(&mut primary);
+    let primary = Arc::new(primary);
+    assert_eq!(
+        (opponent.layout_key_mode().raw(), primary.layout_key_mode().raw()),
+        (mode, expanded)
+    );
     let notes = &opponent.lane_notes[Lane::Key1.index()];
     let seed = BattleOpponentOptions {
         ghost: None,
@@ -89,7 +88,6 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
             primary.clone(),
             &ProfileConfig::new_default("test", "Test", 1),
             PlaySessionOptions {
-                play_config_key_mode: Some(mode),
                 session_mode: SessionMode::GBattle,
                 opponent_chart: target.as_ref().map(|_| opponent.clone()),
                 battle_opponent: target,
@@ -104,7 +102,10 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
         let now = TimeUs(notes[index].time.0 + 10_000);
         let mut snapshot = build_render_snapshot(&session, now, &session.recent_judgements, None);
         snapshot.ready_elapsed_time = Some(now);
-        snapshot.skin_attempt.source_key_mode = Some(mode);
+        assert_eq!(
+            snapshot.skin_attempt.keys.source_key_mode(),
+            Some(bmz_core::key_mode::SourceKeyMode::new(mode))
+        );
         assert_eq!(snapshot.ex_score, 0);
         assert_eq!(snapshot.opponent.as_ref().unwrap().ex_score, ex, "{keys}K {name}");
         frames.push((name, snapshot, sprite));

@@ -21,7 +21,7 @@ pub(super) fn skin_offsets_from_session(
     }
     set_scratch_angle_offsets(
         &mut values,
-        session.chart.metadata.key_mode,
+        session.chart.layout_key_mode(),
         skin_visual_time(chart_time, play_elapsed),
         &session.lane_scratch_angle_delta_ms,
     );
@@ -30,7 +30,7 @@ pub(super) fn skin_offsets_from_session(
 
 pub(super) fn set_scratch_angle_offsets(
     values: &mut SkinOffsetValues,
-    key_mode: KeyMode,
+    key_mode: bmz_core::key_mode::LayoutKeyMode,
     visual_time: TimeUs,
     lane_scratch_angle_delta_ms: &[i64; LANE_COUNT],
 ) {

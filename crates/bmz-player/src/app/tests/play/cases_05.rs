@@ -4,6 +4,7 @@ use crate::app::play_flow_practice::{
     practice_gamepad_action,
 };
 use crate::app::scene_state::{playback_overlay_suffix, scene_freq_semitones};
+use bmz_core::key_mode::InputKeyMode;
 
 #[test]
 fn viewer_seek_skips_only_the_ready_presentation() {
@@ -107,7 +108,7 @@ fn battle_target_start_policy_preserves_every_session_mode() {
     }
 }
 
-fn practice_gamepad_test_input(key_mode: KeyMode) -> PlayOptionInput {
+fn practice_gamepad_test_input(key_mode: InputKeyMode) -> PlayOptionInput {
     let entry =
         |control: &str, lane, scratch_direction| bmz_gameplay::input::binding::BindingEntry {
             device: None,
@@ -133,7 +134,7 @@ fn practice_gamepad_test_input(key_mode: KeyMode) -> PlayOptionInput {
 
 #[test]
 fn practice_gamepad_uses_play_lanes_for_horizontal_controls() {
-    let input = practice_gamepad_test_input(KeyMode::K7);
+    let input = practice_gamepad_test_input(InputKeyMode::K7);
     let action = |button: &str| {
         practice_gamepad_action(
             DeviceId(16),
@@ -152,7 +153,7 @@ fn practice_gamepad_uses_play_lanes_for_horizontal_controls() {
 
 #[test]
 fn practice_gamepad_scratch_moves_cursor_without_double_counting_analog_press() {
-    let input = practice_gamepad_test_input(KeyMode::K7);
+    let input = practice_gamepad_test_input(InputKeyMode::K7);
     let down = PhysicalControl::GamepadButton("Axis1+".to_string());
     let up = PhysicalControl::GamepadButton("Axis1-".to_string());
 
@@ -175,7 +176,7 @@ fn practice_gamepad_scratch_moves_cursor_without_double_counting_analog_press() 
 #[test]
 fn practice_gamepad_dp_normalizes_second_player_key_parity() {
     let input = PlayOptionInput::from_bindings_for_test(
-        KeyMode::K14,
+        InputKeyMode::K14,
         LaneBinding {
             entries: vec![
                 bmz_gameplay::input::binding::BindingEntry {

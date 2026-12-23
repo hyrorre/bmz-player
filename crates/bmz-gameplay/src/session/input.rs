@@ -234,7 +234,7 @@ pub(super) fn update_lane_edge(
 /// beatoraja の `auto_minduration` (80ms) 経過で `auto_presstime` を MIN_VALUE に戻す挙動に対応。
 /// beatoraja 同様、LN ホールド中 (`state.processing != null`) は release しない。
 pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         let lane_index = lane.index();
         if let Some(release_at) = session.lane_auto_release_at[lane_index]
             && audio_now.0 >= release_at.0
@@ -487,7 +487,7 @@ pub(super) fn record_ready_holds(session: &mut GameSession) {
     if session.comparison_only || session.conditional.processed_time.is_some() {
         return;
     }
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         let i = lane.index();
         let Some(started_at) = session.scoring_keyon(i) else { continue };
         if session.display_only_lane_mask[i]
@@ -528,7 +528,7 @@ impl GameSession {
         if self.conditional.processed_time.is_some() {
             return;
         }
-        for &lane in self.chart.metadata.key_mode.active_lanes() {
+        for &lane in self.chart.layout_key_mode().active_lanes() {
             let i = lane.index();
             if !self.display_only_lane_mask[i]
                 && !self.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane))
@@ -545,7 +545,7 @@ pub(super) fn restore_ready_holds(session: &mut GameSession) {
         return;
     }
     if let Some(player) = &session.replay_player {
-        let lanes = session.chart.metadata.key_mode.active_lanes();
+        let lanes = session.chart.layout_key_mode().active_lanes();
         let enabled = |lane: Lane| session.replay_lane_mask.is_none_or(|mask| mask[lane.index()]);
         for &lane in lanes {
             if enabled(lane) {
@@ -586,7 +586,7 @@ pub(super) fn restore_ready_holds(session: &mut GameSession) {
         && rival.conditional.processed_time.is_none()
         && let Some(player) = &rival.replay_player
     {
-        let lanes = rival.chart.metadata.key_mode.active_lanes();
+        let lanes = rival.chart.layout_key_mode().active_lanes();
         for hold in &player.ready_holds {
             if !lanes.contains(&hold.lane) {
                 continue;
@@ -625,7 +625,7 @@ pub fn rebase_pre_ready_visual_times(session: &mut GameSession, chart_time: Time
     }
 
     let clock_delta_us = chart_time.0.saturating_sub(wall_clock_now.0);
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         let lane_index = lane.index();
         for time in [
             &mut session.lane_keyon_started_at[lane_index],
@@ -665,7 +665,7 @@ pub(super) fn update_scratch_angle_phase_for_frame(
         elapsed_us / 1000
     };
     session.scratch_motion.advance_with_legacy_ms(
-        session.chart.metadata.key_mode,
+        session.chart.layout_key_mode(),
         elapsed_us,
         legacy_ms,
         &session.lane_keyon_started_at,
@@ -823,7 +823,7 @@ pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeU
         };
         next[lane.index()][LaneKeyHold::slot(event.scratch_direction)].get_or_insert(event.kind);
     }
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         let i = lane.index();
         if session.replay_lane_mask.is_some_and(|mask| !mask[i]) {
             continue;
@@ -852,8 +852,7 @@ fn closest_pending_scratch_lane(
     exclude: Option<Lane>,
 ) -> Option<Lane> {
     chart
-        .metadata
-        .key_mode
+        .layout_key_mode()
         .active_lanes()
         .iter()
         .copied()
@@ -1282,7 +1281,7 @@ fn is_processed_long_start(session: &GameSession, note: &NoteEvent) -> bool {
 
 pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
     let mut lane_keyon_started_at = [None; LANE_COUNT];
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         let idx = lane.index();
         let Some(keyon_started_at) = session.scoring_keyon(idx) else {
             continue;

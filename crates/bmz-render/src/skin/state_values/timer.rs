@@ -85,7 +85,7 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
         }
         Some(id) => {
             if let Some(kind) = SkinKeyProperty::for_timer(id)
-                && let Some(lane) = kind.lane(id, state.key_mode)
+                && let Some(lane) = kind.lane(id, state.layout_key_mode())
             {
                 let i = lane.index();
                 return match kind {

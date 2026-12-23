@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -8,6 +9,109 @@ mod replay_tests;
 #[cfg(test)]
 mod conditional_tests {
     use super::*;
+
+    #[test]
+    fn conditional_battle_keeps_both_sides_and_scoring_when_the_branch_changes() {
+        check_battle_branch(0);
+    }
+
+    #[test]
+    fn conditional_battle_extra_notes_cannot_claim_future_source_or_copy_ids() {
+        check_battle_branch(16);
+    }
+
+    fn check_battle_branch(extra_note_depth: u8) {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("battle.bmc");
+        std::fs::write(
+            &path,
+            concat!(
+                "#BPM 120\n#WAV01 a.wav\n#00019:01\n#00001:00010000\n",
+                "#CONDITIONAL 1\n#WHEN AUTO==1\n#00311:0101\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n"
+            ),
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        for (mode, target, double) in [
+            (SessionMode::GBattle, true, DoubleOption::Off),
+            (SessionMode::Normal, true, DoubleOption::Off),
+            (SessionMode::AutoplayBattle, false, DoubleOption::Off),
+            (SessionMode::Normal, false, DoubleOption::Battle),
+        ] {
+            let mut session = load_prepared_play_session_for_chart(
+                &boot.library_db,
+                id,
+                &boot.profile_config,
+                PlaySessionOptions {
+                    autoplay: true,
+                    session_mode: mode,
+                    double_option: double,
+                    assist: AssistOptionConfig { extra_note_depth, ..Default::default() },
+                    battle_opponent: target
+                        .then(super::legacy_reread_tests::battle_opponent_options),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .session;
+            let initial = session.chart.metadata.key_modes;
+            let original_copy = session.chart.notes_for_lane(Lane::Key14)[0].id;
+            let next_extra_note = crate::assist::next_note_id(&session.chart);
+            let sides = if double.is_battle() { 2 } else { 1 };
+            let added = u32::from(extra_note_depth > 0);
+            let before_branch = |chart: &PlayableChart| {
+                chart
+                    .lane_notes
+                    .iter()
+                    .flatten()
+                    .filter(|n| n.time > TimeUs(1_000_000) && n.time < TimeUs(3_000_000))
+                    .map(|n| n.id)
+                    .collect::<Vec<_>>()
+            };
+            let extras = before_branch(&session.chart);
+            assert_eq!(extras.len(), (sides * added) as usize, "{mode:?} {double:?}");
+            assert_eq!(initial.has_display_only_opponent(), !double.is_battle());
+            assert_eq!(initial.source().raw(), KeyMode::K7);
+            assert_eq!(initial.layout().raw(), KeyMode::K14);
+            assert_eq!(session.chart.metadata.source_note_counts.unwrap().total, 2);
+            session.audio_clock.running = true;
+            session
+                .audio_clock
+                .current_frame
+                .store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+            bmz_gameplay::session::advance_session_frame(
+                &mut session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            assert_eq!(session.chart.metadata.key_modes, initial, "{mode:?}");
+            assert_eq!(session.chart.metadata.source_note_counts.unwrap().total, 3);
+            assert_eq!(before_branch(&session.chart), extras, "{mode:?} {double:?}");
+            assert_eq!(
+                session.scored_total_notes,
+                sides * (3 + added),
+                "{mode:?} {double:?} depth={extra_note_depth}"
+            );
+            let shown = if mode == SessionMode::Normal && target { 1 } else { 2 };
+            // Adding notes after either battle expansion must not reuse a future copy's ID.
+            assert!(session.chart.lane_notes.iter().flatten().all(|n| n.id < next_extra_note));
+            assert_eq!(session.chart.notes_for_lane(Lane::Key14)[0].id, original_copy);
+            assert_eq!(
+                session
+                    .chart
+                    .notes_for_lane(Lane::Key8)
+                    .iter()
+                    .filter(|note| note.time >= TimeUs(3_000_000))
+                    .count(),
+                shown,
+                "{mode:?}"
+            );
+            assert!(note_ids_are_unique(&session.chart));
+        }
+    }
 
     #[test]
     fn conditional_import_storage_transform_and_result_use_selected_notes() {
@@ -155,7 +259,7 @@ mod lr2_tests {
         assert_eq!(bms_random_source_for_chart(&options), BmsRandomSource::Lr2Seed(2179));
 
         let plain = transform("", &options);
-        assert_eq!(plain.source_key_mode, KeyMode::K7);
+        assert_eq!(plain.chart.source_key_mode().raw(), KeyMode::K7);
         assert_eq!(lr2_table(&plain.chart), [1, 5, 2, 6, 3, 7, 4]);
         // The pattern is the ordinary lane pattern, so replays and retries reuse it.
         assert_eq!(
@@ -166,7 +270,7 @@ mod lr2_tests {
         let drawn = transform("#RANDOM 3\n#IF 1\n#ENDIF\n#ENDRANDOM\n", &options);
         assert_eq!(drawn.applied_arrange.bms_random_choices, [1]);
         assert_eq!(lr2_table(&drawn.chart), [5, 1, 6, 2, 7, 4, 3]);
-        let seed = drawn.applied_arrange.packed_beatoraja_seed(KeyMode::K7).unwrap();
+        let seed = drawn.applied_arrange.packed_beatoraja_seed(RuleKeyMode::K7).unwrap();
         let seeded = transform(
             "",
             &PlaySessionOptions {
@@ -179,12 +283,33 @@ mod lr2_tests {
     }
 
     #[test]
+    fn lr2_opponent_uses_primary_lane_draw_even_with_double_battle_selected() {
+        let header = "#RANDOM 3\n#IF 1\n#ENDIF\n#ENDRANDOM\n";
+        for session_mode in [SessionMode::GBattle, SessionMode::Normal] {
+            let options = PlaySessionOptions {
+                session_mode,
+                battle_opponent: (session_mode == SessionMode::Normal)
+                    .then(super::legacy_reread_tests::battle_opponent_options),
+                double_option: DoubleOption::Battle,
+                // A fixed fallback seed makes a skipped LR2 draw observable.
+                arrange_seed: Some(0),
+                ..opponent_options(ArrangeOption::Random)
+            };
+            let result = transform(header, &options);
+            assert_eq!(result.applied_arrange.bms_random_choices, [1]);
+            assert_eq!(result.applied_arrange.double_option, DoubleOption::Off);
+            assert_eq!(result.applied_arrange.lr2_seed, Some(2179));
+            assert_eq!(lr2_table(&result.chart), [5, 1, 6, 2, 7, 4, 3]);
+        }
+    }
+
+    #[test]
     fn lr2_mirror_keeps_the_branch_and_reproduces_the_reflected_lanes_with_its_seed() {
         let options = opponent_options(ArrangeOption::Random);
         let mirror = PlaySessionOptions { mirror_lr2_arrangement: true, ..options.clone() };
         let mirrored = transform("", &mirror);
         assert_eq!(lr2_table(&mirrored.chart), [7, 3, 6, 2, 5, 1, 4]);
-        assert_eq!(mirrored.applied_arrange.packed_beatoraja_seed(KeyMode::K7), Some(6481));
+        assert_eq!(mirrored.applied_arrange.packed_beatoraja_seed(RuleKeyMode::K7), Some(6481));
 
         let header = "#RANDOM 3\n#00811:01\n#IF 1\n#ENDIF\n";
         let original = transform(header, &options);
@@ -238,8 +363,8 @@ mod lr2_tests {
             transform_chart_import_with_source(import, LegacySource::NotLegacy, options).unwrap()
         };
         let chart = load(&options);
-        assert_eq!(chart.source_key_mode, KeyMode::K14);
-        let packed = chart.applied_arrange.packed_beatoraja_seed(KeyMode::K14).unwrap();
+        assert_eq!(chart.chart.source_key_mode().raw(), KeyMode::K14);
+        let packed = chart.applied_arrange.packed_beatoraja_seed(RuleKeyMode::K14).unwrap();
         let seeds = RandomOptionSeeds::unpack(packed as u64, true).unwrap();
         let reproduced = load(&PlaySessionOptions {
             lr2_seed: None,
@@ -270,7 +395,7 @@ mod lr2_tests {
             },
         );
         assert_eq!(chart.applied_arrange.pattern, Some(pattern));
-        assert_eq!(chart.applied_arrange.packed_beatoraja_seed(KeyMode::K7), None);
+        assert_eq!(chart.applied_arrange.packed_beatoraja_seed(RuleKeyMode::K7), None);
     }
 
     #[test]
@@ -307,7 +432,7 @@ mod lr2_tests {
         let mut replay = ReplayFile::new(
             [0; 32],
             0,
-            applied.packed_beatoraja_seed(KeyMode::K7),
+            applied.packed_beatoraja_seed(RuleKeyMode::K7),
             applied.arrange,
             applied.seed,
             applied.pattern.clone(),
@@ -474,14 +599,20 @@ pub fn load_game_session_for_chart_with_input_backend(
     library_db: &LibraryDatabase,
     chart_id: i64,
     profile: &ProfileConfig,
-    options: PlaySessionOptions,
+    mut options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
 ) -> Result<GameSession> {
-    let (source, mut import) =
-        library_db.load_chart_source_bytes(chart_id, bms_random_source_for_chart(&options))?;
-    let _ = apply_legacy_source_timing(library_db, &source, &mut import, &options)?;
+    apply_load_profile(&mut options, profile);
+    let (loaded, opponent) = load_session_charts(&options, |request| {
+        let (source, mut import) =
+            library_db.load_chart_source_bytes(chart_id, bms_random_source_for_chart(request))?;
+        let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, request)?;
+        Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources: None })
+    })?;
+    options.assist_runtime = loaded.assist_runtime;
+    options.opponent_chart = opponent;
     Ok(build_game_session_with_input_backend(
-        Arc::new(import.chart),
+        Arc::new(loaded.chart),
         profile,
         options,
         input_backend,
@@ -587,6 +718,15 @@ pub fn load_prepared_play_session_for_chart(
     )
 }
 
+// Apply these before installing the conditional chart transform. Otherwise an
+// option such as --auto-scratch only affects the initially visible branch.
+fn apply_load_profile(options: &mut PlaySessionOptions, profile: &ProfileConfig) {
+    let cli_auto_scratch = profile.cli_auto_scratch();
+    options.assist.auto_scratch |= cli_auto_scratch;
+    options.score_save_disabled |= cli_auto_scratch;
+    options.rule_mode = profile.play.rule_mode;
+}
+
 pub fn load_prepared_play_session_for_chart_with_input_backend(
     library_db: &LibraryDatabase,
     chart_id: i64,
@@ -594,14 +734,8 @@ pub fn load_prepared_play_session_for_chart_with_input_backend(
     mut options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
 ) -> Result<PreparedPlaySession> {
-    let cli_auto_scratch = profile.cli_auto_scratch();
-    options.assist.auto_scratch |= cli_auto_scratch;
-    options.score_save_disabled |= cli_auto_scratch;
-    let preloaded = preload_play_session_for_chart(
-        library_db,
-        chart_id,
-        PlaySessionOptions { rule_mode: profile.play.rule_mode, ..options.clone() },
-    )?;
+    apply_load_profile(&mut options, profile);
+    let preloaded = preload_play_session_for_chart(library_db, chart_id, options.clone())?;
     Ok(build_prepared_play_session_from_preloaded(preloaded, profile, options, input_backend))
 }
 
@@ -694,7 +828,7 @@ pub(crate) fn prepare_play_chart(
 fn opponent_play_options(
     options: &PlaySessionOptions,
     opponent: &BattleOpponentOptions,
-    source_key_mode: KeyMode,
+    source_key_mode: SourceKeyMode,
 ) -> PlaySessionOptions {
     let mut opponent_options = options.clone();
     opponent_options.session_mode = SessionMode::Normal;
@@ -731,6 +865,26 @@ fn opponent_play_options(
     opponent_options
 }
 
+/// Direct sessions and preloads use different asset loaders, but the same
+/// source, opponent and conditional transformation rules.
+fn load_session_charts(
+    options: &PlaySessionOptions,
+    load: impl Fn(&PlaySessionOptions) -> Result<PlayChartImport>,
+) -> Result<(TransformedPlayChart, Option<Arc<PlayableChart>>)> {
+    let primary = load(options)?;
+    let Some(opponent) = &options.battle_opponent else {
+        return Ok((transform_loaded_chart(primary, options)?, None));
+    };
+    let opponent_options =
+        opponent_play_options(options, opponent, primary.import.chart.source_key_mode());
+    let opponent_chart =
+        Arc::new(transform_loaded_chart(load(&opponent_options)?, &opponent_options)?.chart);
+    // Supply the opponent to the same transform that materializes later branches.
+    let mut with_opponent = options.clone();
+    with_opponent.opponent_chart = Some(Arc::clone(&opponent_chart));
+    Ok((transform_loaded_chart(primary, &with_opponent)?, Some(opponent_chart)))
+}
+
 pub(crate) fn prepare_play_chart_with_verified_bytes(
     library_db: &LibraryDatabase,
     chart_id: i64,
@@ -741,55 +895,22 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
     let chart_length_ms =
         library_db.chart_length_ms_by_id(chart_id)?.unwrap_or_default().max(0) as u64;
     let chart_parse_started_at = Instant::now();
-    let imported = load_play_chart_with_verified_bytes(
-        library_db,
-        chart_id,
-        options,
-        prefetch_assets,
-        verified_bytes,
-    )?;
-    let opponent_chart = if let Some(opponent) = &options.battle_opponent {
-        let opponent_options = opponent_play_options(options, opponent, imported.source_key_mode);
-        Some(Arc::new(
-            load_play_chart_with_verified_bytes(
-                library_db,
-                chart_id,
-                &opponent_options,
-                prefetch_assets,
-                verified_bytes,
-            )?
-            .chart,
-        ))
-    } else {
-        None
-    };
+    let (imported, opponent_chart) = load_session_charts(options, |request| {
+        load_source_chart_import_for_play(
+            library_db,
+            chart_id,
+            request,
+            prefetch_assets,
+            verified_bytes,
+        )
+    })?;
     let chart_parse_elapsed = chart_parse_started_at.elapsed();
     let skin_attempt = bmz_render::snapshot::SkinAttemptState {
-        source_key_mode: Some(imported.source_key_mode),
-        effective_key_mode: Some(imported.chart.metadata.key_mode),
-        seven_to_six: imported.applied_arrange.seven_to_six(),
-        seven_to_eight: imported.applied_arrange.seven_to_eight(),
-        key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
-            imported.applied_arrange.key_mode_conversion,
-            imported.applied_arrange.double_option,
-        ),
-        double_mirror_auto_scratch: imported.applied_arrange.double_option
-            == DoubleOption::BattleAutoScratch,
-        seven_to_nine_pattern: if imported.applied_arrange.key_mode_conversion
-            == KeyModeConversionConfig::SevenToNine
-        {
-            imported.applied_arrange.seven_to_nine_pattern.value()
-        } else {
-            0
-        },
-        seven_to_nine_type: imported.applied_arrange.seven_to_nine_type.value(),
+        keys: imported.applied_arrange.skin_keys(imported.chart.metadata.key_modes),
         source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
             imported.source_ln_profile,
         )),
         session_mode_index: Some(crate::skin_extension::session_mode_index(options.session_mode)),
-        double_option_index: Some(crate::skin_extension::double_option_index(
-            imported.applied_arrange.double_option,
-        )),
         hsfix_index: Some(crate::skin_extension::hsfix_index(options.hs_fix)),
         ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
             imported.chart.metadata.long_note_mode,
@@ -798,33 +919,11 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         has_random_sequence: Some(imported.chart.metadata.has_bms_random),
         ..Default::default()
     };
-    let mut primary_chart = imported.chart;
-    if (options.session_mode.is_battle() || options.battle_opponent.is_some())
-        && let Some(opponent) = opponent_chart.as_deref()
-    {
-        if options.session_mode == SessionMode::GBattle {
-            // G-BATTLE presents the same base arrangement on both sides;
-            // EXTRA NOTE additions belong only to the player. The opponent remains available below
-            // for replay judgement or autoplay fallback.
-            let mut primary_display = primary_chart.clone();
-            if let Some(first) = imported.extra_note_start_id {
-                for notes in &mut primary_display.lane_notes {
-                    notes.retain(|note| note.id < first);
-                }
-            }
-            apply_battle_opponent_chart(&mut primary_chart, &primary_display);
-        } else {
-            apply_battle_opponent_chart(&mut primary_chart, opponent);
-        }
-    }
-    let chart = Arc::new(primary_chart);
+    let chart = Arc::new(imported.chart);
     let prepared_chart = PreparedPlayChart {
         render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache::for_rule(
             &chart,
             options.replay_player.as_ref(),
-            options
-                .opponent_layout_source(&chart)
-                .unwrap_or_else(|| effective_primary_key_mode(chart.metadata.key_mode, options)),
             options.chart_rule(),
         ),
         chart,
@@ -903,7 +1002,7 @@ fn load_prepared_play_chart(
         chart_id,
         &prepared_chart.chart,
         &audio,
-        options.opponent_layout_source(&prepared_chart.chart).is_some(),
+        prepared_chart.chart.metadata.key_modes.has_display_only_opponent(),
         prepared_chart.archive_resources.is_some(),
     )?;
     let normalization_elapsed = normalization_started_at.elapsed();
@@ -1039,7 +1138,6 @@ pub(super) struct TransformedPlayChart {
     pub(super) assist_runtime: bmz_gameplay::session::AssistRuntime,
     pub(super) extra_note_start_id: Option<bmz_core::ids::NoteId>,
     pub(super) score_save_disabled: bool,
-    pub(super) source_key_mode: KeyMode,
 }
 
 pub fn load_source_chart_for_chart(
@@ -1078,7 +1176,7 @@ struct PlayChartImport {
 /// DB (and so the select screen) keys scores by the chart as the ordinary load reads it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LegacySourceKeys {
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     ln_profile: ChartLnProfile,
 }
 
@@ -1104,7 +1202,7 @@ fn apply_legacy_source_timing(
 ) -> Result<LegacySource> {
     if options.chart_rule() == RuleMode::Lr2 {
         let keys = LegacySourceKeys {
-            key_mode: import.chart.metadata.key_mode,
+            key_mode: import.chart.source_key_mode(),
             ln_profile: ChartLnProfile::from_chart(&import.chart),
         };
         if options.conditional_keeps_bmz_clock && import.chart.metadata.conditional.is_some() {
@@ -1180,23 +1278,14 @@ pub(super) fn load_transformed_chart_for_play(
     chart_id: i64,
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
-    load_play_chart_with_verified_bytes(library_db, chart_id, options, true, None)
+    let loaded = load_source_chart_import_for_play(library_db, chart_id, options, true, None)?;
+    transform_loaded_chart(loaded, options)
 }
 
-fn load_play_chart_with_verified_bytes(
-    library_db: &LibraryDatabase,
-    chart_id: i64,
+fn transform_loaded_chart(
+    loaded: PlayChartImport,
     options: &PlaySessionOptions,
-    prefetch_assets: bool,
-    verified_bytes: Option<&[u8]>,
 ) -> Result<TransformedPlayChart> {
-    let loaded = load_source_chart_import_for_play(
-        library_db,
-        chart_id,
-        options,
-        prefetch_assets,
-        verified_bytes,
-    )?;
     let mut transformed =
         transform_chart_import_with_source(loaded.import, loaded.legacy_source, options)?;
     transformed.archive_resources = loaded.archive_resources;
@@ -1218,13 +1307,13 @@ fn transform_chart_import_with_source(
     if options.replay_player.is_some()
         && let Some(layout) = options.beatoraja_replay_layout
     {
-        let source = import.chart.metadata.key_mode;
+        let source = import.chart.source_key_mode();
         if options.session_mode.is_battle() || options.battle_opponent.is_some() {
             bail!("converted beatoraja replay cannot be used for a battle session");
         }
         match layout {
             BeatorajaReplayLayout::SevenToNine { .. }
-                if source != KeyMode::K7
+                if source != SourceKeyMode::K7
                     || options.key_mode_conversion != KeyModeConversionConfig::SevenToNine
                     || options.seven_to_nine_rule_mode != SevenToNineRuleMode::Keys9
                     || options.double_option != DoubleOption::Off =>
@@ -1232,7 +1321,7 @@ fn transform_chart_import_with_source(
                 bail!("beatoraja 7-to-9 replay requires a 7K source chart and PMS input layout");
             }
             BeatorajaReplayLayout::DoubleMirror { .. }
-                if source.battle_mode().is_none() || !options.double_option.is_battle() =>
+                if !source.supports_battle() || !options.double_option.is_battle() =>
             {
                 bail!("beatoraja DOUBLE MIRROR replay requires a 5K, 7K or 24K source chart");
             }
@@ -1341,13 +1430,10 @@ fn resolve_lr2_arrangement(
         return None;
     }
     let mut rng = import.lr2_random_state.take()?;
-    let key_mode = import.chart.metadata.key_mode;
-    let battle_option = options.double_option.normalize_for_key_mode(key_mode).is_battle();
-    let battle_presentation = (options.session_mode.is_battle()
-        || options.battle_opponent.is_some())
-        && key_mode.battle_mode().is_some();
-    let converted = !battle_presentation && options.key_mode_conversion.applies_to(key_mode);
-    if battle_option || converted {
+    let source = import.chart.source_key_mode();
+    let key_mode = source.raw();
+    let applied = options.key_options().resolve(source);
+    if applied.double_option().is_battle() || applied.conversion() != KeyModeConversionConfig::Off {
         return None;
     }
 
@@ -1437,28 +1523,6 @@ fn note_ids_are_unique(chart: &PlayableChart) -> bool {
     chart.lane_notes.iter().flatten().all(|note| seen.insert(note.id))
 }
 
-/// Resolve the same layout for skin loading, the score key and the chart itself.
-/// A replay already records whether its BATTLE arrangement used automatic scratches.
-pub(crate) fn applied_play_key_options(
-    source: KeyMode,
-    battle_presentation: bool,
-    conversion: KeyModeConversionConfig,
-    double: DoubleOption,
-    assist: &AssistOptionConfig,
-    replay: Option<&ReplayPlayer>,
-) -> (KeyModeConversionConfig, DoubleOption) {
-    if battle_presentation {
-        return (KeyModeConversionConfig::Off, DoubleOption::Off);
-    }
-    if !double.is_battle() && conversion.applies_to(source) {
-        return (conversion, DoubleOption::Off);
-    }
-    let applied = double
-        .normalize_for_key_mode(source)
-        .apply_auto_scratch_assist(assist.auto_scratch && replay.is_none());
-    (KeyModeConversionConfig::Off, applied)
-}
-
 fn transform_chart_for_play(
     import: ImportResult,
     options: &PlaySessionOptions,
@@ -1483,22 +1547,12 @@ fn transform_chart_for_play(
     let conditional_audio = (chart.metadata.conditional.is_some()
         || chart.metadata.conditional_revision != 0)
         .then(|| bmz_chart::conditional::ConditionalAudioKeys::capture(&chart));
-    let source_key_mode = chart.metadata.key_mode;
-    let battle_presentation = (options.session_mode.is_battle()
-        || options.battle_opponent.is_some())
-        && source_key_mode.battle_mode().is_some();
-    let key_options = |mode, presentation| {
-        applied_play_key_options(
-            mode,
-            presentation,
-            options.key_mode_conversion,
-            options.double_option,
-            &options.assist,
-            options.replay_player.as_ref(),
-        )
-    };
-    let (key_mode_conversion, applied_double_option) =
-        key_options(source_key_mode, battle_presentation);
+    let source_key_mode = chart.source_key_mode();
+    let key_options = options.key_options();
+    let applied = key_options.resolve(source_key_mode);
+    let battle_presentation = applied.modes().has_display_only_opponent();
+    let key_mode_conversion = applied.conversion();
+    let applied_double_option = applied.double_option();
     let seven_to_six = key_mode_conversion == KeyModeConversionConfig::SevenToSix;
     let seven_to_eight = key_mode_conversion == KeyModeConversionConfig::SevenToEight;
     let seven_to_nine = key_mode_conversion == KeyModeConversionConfig::SevenToNine;
@@ -1507,11 +1561,7 @@ fn transform_chart_for_play(
     // screen does. A result is not saved when the option applied to the chart is in another bucket.
     let key_double_option = match legacy_source {
         LegacySource::Reread(keys) if keys.key_mode != source_key_mode => {
-            let mode = keys.key_mode;
-            let battle_presentation = (options.session_mode.is_battle()
-                || options.battle_opponent.is_some())
-                && matches!(mode, KeyMode::K5 | KeyMode::K7);
-            key_options(mode, battle_presentation).1
+            key_options.resolve(keys.key_mode).double_option()
         }
         _ => applied_double_option,
     };
@@ -1529,15 +1579,20 @@ fn transform_chart_for_play(
         options.chart_rule(),
     );
     apply_score_ln_policy_to_chart(ln_policy, &mut chart);
-    if battle_presentation || applied_double_option.is_battle() {
-        chart.metadata.battle_source = Some(bmz_chart::model::BattleSource {
-            key_mode: source_key_mode,
-            notes: crate::ir::payload::chart_note_counts(&chart),
-        });
-    }
-    // The upstream replay modifiers (including EXTRA NOTE) run on the
-    // original layout, before DOUBLE MIRROR, FLIP, RANDOM and 7 -> 9.
+    // Capture the unmodified chart before an assist, beatoraja replay modifier
+    // or change of layout can add or remove notes. Ordinary charts need no extra scan.
     let modifiers = options.beatoraja_replay_layout.and_then(BeatorajaReplayLayout::modifiers);
+    if applied.modes().transformation() != KeyTransformation::Native
+        || modifiers.is_some()
+        || options.assist.auto_scratch
+        || options.assist.extra_note_depth > 0
+        || options.assist.long_note_mode != crate::config::profile_config::AssistLongNoteMode::Off
+        || options.assist.mine_mode != crate::config::profile_config::AssistMineMode::Off
+    {
+        chart.metadata.source_note_counts = Some(bmz_gameplay::score::chart_note_counts(&chart));
+    }
+    // The upstream replay modifiers (including EXTRA NOTE) run on the original
+    // layout, before DOUBLE MIRROR, FLIP, RANDOM and 7 -> 9.
     let mut assist_runtime = if let Some(settings) = modifiers {
         settings.apply(&mut chart, options.assist)
     } else {
@@ -1609,7 +1664,7 @@ fn transform_chart_for_play(
     ) {
         // beatoraja ModeModifier runs AutoplayModifier before side RANDOM.
         // Remove the display dummies too, so per-note shuffles see free lanes.
-        let lanes = chart.metadata.key_mode.auto_scratch_lanes(false);
+        let lanes = chart.metadata.key_modes.auto_scratch_lanes();
         crate::assist::move_auto_scratch_notes_to_background(&mut chart, lanes);
         for lane in lanes {
             chart.lane_notes[lane.index()].retain(|note| note.kind == NoteKind::Invisible);
@@ -1651,13 +1706,13 @@ fn transform_chart_for_play(
             chart.total_notes,
             bmz_gameplay::score::scored_head_count_excluding_lanes(
                 &chart,
-                &second_player_lane_mask(chart.metadata.key_mode),
+                &second_player_lane_mask(chart.layout_key_mode()),
             ),
         ));
         // Arrange the 1P chart first, then clone that resolved placement to
         // 2P. Applying arrange_2p independently made G-BATTLE's opponent fall
         // in NORMAL while the player used RANDOM/MIRROR.
-        apply_battle_double_option(&mut chart);
+        apply_battle_double_option(&mut chart, KeyTransformation::OpponentBattle);
         applied_arrange.arrange_2p = applied_arrange.arrange;
         applied_arrange.seed_2p = applied_arrange.seed;
         applied_arrange.s_random_scheme_2p = Some(applied_arrange.s_random_scheme);
@@ -1681,6 +1736,7 @@ fn transform_chart_for_play(
             options.seven_to_nine_pattern,
             options.seven_to_nine_type,
             timing,
+            options.seven_to_nine_rule_mode,
         );
     }
     if !extra_before_battle && modifiers.is_none() {
@@ -1693,12 +1749,7 @@ fn transform_chart_for_play(
     }
     // LR2oraja Endless Dream と同じく全譜面オプションの後で判定し、配置で
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
-    let auto_scratch_lanes = auto_scratch_chart_lanes(
-        options,
-        applied_double_option,
-        battle_presentation,
-        chart.metadata.key_mode,
-    );
+    let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
         crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
@@ -1727,7 +1778,7 @@ fn transform_chart_for_play(
         // assists added to or took from the first player's lanes.
         let heads_now = bmz_gameplay::score::scored_head_count_excluding_lanes(
             &chart,
-            &second_player_lane_mask(chart.metadata.key_mode),
+            &second_player_lane_mask(chart.layout_key_mode()),
         );
         chart.metadata.battle_first_player_total =
             Some((i64::from(total) + i64::from(heads_now) - i64::from(heads)).max(0) as u32);
@@ -1737,7 +1788,7 @@ fn transform_chart_for_play(
         keys.apply(&mut chart);
     }
 
-    TransformedPlayChart {
+    let mut transformed = TransformedPlayChart {
         ir_source: None,
         archive_resources: None,
         chart,
@@ -1750,8 +1801,26 @@ fn transform_chart_for_play(
             || conversion_persistence_disabled
             || key_bucket_differs
             || crate::cli::latency_validation_enabled(),
-        source_key_mode,
+    };
+    if battle_presentation
+        && options.battle_opponent.is_some()
+        && let Some(opponent) = options.opponent_chart.as_deref()
+    {
+        if options.session_mode == SessionMode::GBattle {
+            // G-BATTLE shows the primary arrangement on both sides, except EXTRA NOTE.
+            // The separate opponent still owns its replay judgement.
+            let mut display = transformed.chart.clone();
+            if let Some(first) = transformed.extra_note_start_id {
+                for notes in &mut display.lane_notes {
+                    notes.retain(|note| note.id < first);
+                }
+            }
+            apply_battle_opponent_chart(&mut transformed.chart, &display);
+        } else {
+            apply_battle_opponent_chart(&mut transformed.chart, opponent);
+        }
     }
+    transformed
 }
 
 /// 譜面上で自動演奏にするスクラッチレーン。
@@ -1759,31 +1828,31 @@ fn transform_chart_for_play(
 /// BATTLE ASはリプレイ再生でも両側を自動演奏する。beatorajaのDOUBLE MIRROR AUTOは
 /// 配置前に処理済みなので再度掛けない。単体のAUTO SCRATCHは、リプレイの
 /// キーログと食い違うため再生では掛けない。G-BATTLEの2P側は相手の表示用なので含めない。
-pub(super) fn auto_scratch_chart_lanes(
-    options: &PlaySessionOptions,
-    applied_double_option: DoubleOption,
-    battle_presentation: bool,
-    mode: KeyMode,
-) -> &'static [Lane] {
+fn auto_scratch_chart_lanes(options: &PlaySessionOptions, modes: PlayKeyModes) -> &'static [Lane] {
     if matches!(options.beatoraja_replay_layout, Some(BeatorajaReplayLayout::DoubleMirror { .. })) {
         &[]
-    } else if applied_double_option == DoubleOption::BattleAutoScratch {
-        mode.auto_scratch_lanes(false)
-    } else if options.assist.auto_scratch && options.replay_player.is_none() {
-        mode.auto_scratch_lanes(battle_presentation)
+    } else if matches!(
+        modes.transformation(),
+        KeyTransformation::DoubleBattle { auto_scratch: true }
+    ) || (options.assist.auto_scratch && options.replay_player.is_none())
+    {
+        modes.auto_scratch_lanes()
     } else {
         &[]
     }
 }
 
 pub(super) fn effective_arrange_seed(
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     arrange: ArrangeOption,
     arrange_seed: Option<i64>,
     random_trainer_seed: Option<i64>,
     recorded_pattern: Option<&[u8]>,
 ) -> Option<i64> {
-    if key_mode == KeyMode::K7 && arrange == ArrangeOption::Random && recorded_pattern.is_none() {
+    if key_mode == SourceKeyMode::K7
+        && arrange == ArrangeOption::Random
+        && recorded_pattern.is_none()
+    {
         random_trainer_seed.or(arrange_seed)
     } else {
         arrange_seed
@@ -1923,9 +1992,7 @@ pub fn build_practice_prepared_from_preloaded(
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.session_mode_index =
         Some(crate::skin_extension::session_mode_index(SessionMode::Practice));
-    skin_attempt.effective_key_mode = Some(session.primary_key_mode);
-    skin_attempt.double_option_index =
-        Some(crate::skin_extension::double_option_index(applied_arrange.double_option));
+    skin_attempt.keys = applied_arrange.skin_keys(session.key_modes());
     skin_attempt.hsfix_index = usize::try_from(session.hsfix_index).ok();
     skin_attempt.gauge_auto_shift_index =
         Some(crate::skin_extension::gauge_auto_shift_index(session.gauge.auto_shift_mode));
@@ -1999,9 +2066,6 @@ fn install_chart_normalization(session: &mut GameSession, audio: &mut AudioEngin
 
 impl PreloadedPlaySession {
     fn apply_loaded_chart(&self, options: &mut PlaySessionOptions) {
-        if let Some(mode) = options.opponent_layout_source(&self.chart) {
-            options.play_config_key_mode = Some(mode);
-        }
         options.score_save_disabled |= self.score_save_disabled;
         options.double_option = self.applied_arrange.double_option;
         options.assist_runtime = self.assist_runtime;
@@ -2068,7 +2132,7 @@ pub fn build_prepared_play_session_from_preloaded(
     );
     let mut skin_attempt = preloaded.skin_attempt;
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
-    skin_attempt.effective_key_mode = Some(session.primary_key_mode);
+    skin_attempt.keys = applied_arrange.skin_keys(session.key_modes());
     skin_attempt.hsfix_index = usize::try_from(session.hsfix_index).ok();
     skin_attempt.gauge_auto_shift_index =
         Some(crate::skin_extension::gauge_auto_shift_index(session.gauge.auto_shift_mode));
@@ -2125,7 +2189,7 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     let mut audible_chart;
     let chart = if battle_presentation {
         audible_chart = chart.clone();
-        let excluded = second_player_lane_mask(chart.metadata.key_mode);
+        let excluded = second_player_lane_mask(chart.layout_key_mode());
         for (index, notes) in audible_chart.lane_notes.iter_mut().enumerate() {
             if excluded[index] {
                 notes.clear();
@@ -2212,7 +2276,7 @@ mod legacy_reread_tests {
     /// (the expression of `select_support::snapshot` and `select_flow::navigation`).
     fn select_key(text: &str, options: &PlaySessionOptions) -> ScoreKey {
         let chart = library_chart(text);
-        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         ScoreKey::with_options(
             chart.sha256,
             score_ln_policy(options.ln_policy_setting, chart.ln_profile),
@@ -2241,7 +2305,7 @@ mod legacy_reread_tests {
         let options = legacy(LnPolicySetting::AutoLn, DoubleOption::Battle);
         let read = read(K1_TEXT, &options);
         assert_eq!(read.score_key, select_key(K1_TEXT, &options));
-        assert_eq!(read.chart.metadata.key_mode, KeyMode::K14);
+        assert_eq!(read.chart.layout_key_mode().raw(), KeyMode::K14);
         assert!(read.score_save_disabled);
     }
 
@@ -2326,7 +2390,7 @@ mod legacy_reread_tests {
             assert_eq!(read.score_key, select_key(text, &options), "{text}");
             assert_eq!(read.source_ln_profile, row.ln_profile, "{text}");
             assert_eq!(
-                read.source_key_mode,
+                read.chart.source_key_mode().raw(),
                 KeyMode::from_str_opt(&row.mode).unwrap_or_default(),
                 "{text}"
             );
@@ -2363,8 +2427,8 @@ mod legacy_reread_tests {
                 let what = format!("{what} seed {seed}");
                 let (options, normal) = plain(&text, seed);
                 let (_, fixed) = plain(SWITCH_WRAPPED_STATIC, seed);
-                assert_eq!(normal.chart.metadata.key_mode, KeyMode::K7, "{what}");
-                assert_eq!(normal.source_key_mode, KeyMode::K7, "{what}");
+                assert_eq!(normal.chart.layout_key_mode().raw(), KeyMode::K7, "{what}");
+                assert_eq!(normal.chart.source_key_mode().raw(), KeyMode::K7, "{what}");
                 assert_eq!(normal.chart.total_notes, 3, "{what}");
                 assert_eq!(normal.chart.total_notes, fixed.chart.total_notes, "{what}");
                 assert!(!normal.score_save_disabled, "{what}");
@@ -2375,7 +2439,7 @@ mod legacy_reread_tests {
                     ..legacy(LnPolicySetting::AutoLn, DoubleOption::Battle)
                 };
                 let doubled = read(&text, &battle);
-                assert_eq!(doubled.chart.metadata.key_mode, KeyMode::K14, "{what}");
+                assert_eq!(doubled.chart.layout_key_mode().raw(), KeyMode::K14, "{what}");
                 assert_eq!(doubled.chart.total_notes, 6, "{what}");
                 assert!(!doubled.score_save_disabled, "{what}");
                 assert_eq!(doubled.score_key, select_key(&text, &battle), "{what}");
@@ -2386,8 +2450,8 @@ mod legacy_reread_tests {
                     ..legacy(LnPolicySetting::AutoLn, DoubleOption::Off)
                 };
                 let nine_read = read(&text, &nine);
-                assert_eq!(nine_read.chart.metadata.key_mode, KeyMode::K9, "{what}");
-                assert_eq!(nine_read.source_key_mode, KeyMode::K7, "{what}");
+                assert_eq!(nine_read.chart.layout_key_mode().raw(), KeyMode::K9, "{what}");
+                assert_eq!(nine_read.chart.source_key_mode().raw(), KeyMode::K7, "{what}");
             }
         }
     }
@@ -2537,7 +2601,8 @@ mod legacy_reread_tests {
                 conditional_keeps_bmz_clock: opponent_keeps,
                 ..battle_opponent_options()
             };
-            let opponent_options = opponent_play_options(&host, &opponent, KeyMode::K7);
+            let opponent_options =
+                opponent_play_options(&host, &opponent, SourceKeyMode::new(KeyMode::K7));
             let margin = |keeps| TimeUs(if keeps { 500_000 } else { 0 });
             let host_read = read(text, &host);
             let opponent_read = read(text, &opponent_options);
@@ -3240,7 +3305,6 @@ mod legacy_reread_tests {
     fn o7_2f_the_g_battle_copy_has_distinct_ids() {
         let mut options = no_assist_options(RuleMode::Lr2);
         options.session_mode = SessionMode::GBattle;
-        options.play_config_key_mode = Some(KeyMode::K5);
         let read = read(&v_text("31"), &options);
         assert_unique_note_ids(&read.chart);
         assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1, Lane::Key8]);
@@ -3267,7 +3331,7 @@ mod legacy_reread_tests {
         AutoCopy,
     }
 
-    fn battle_opponent_options() -> BattleOpponentOptions {
+    pub(super) fn battle_opponent_options() -> BattleOpponentOptions {
         BattleOpponentOptions {
             replay_player: Some(bmz_gameplay::replay::ReplayPlayer::default()),
             replay_judge_rate_percent: 100,
@@ -3322,11 +3386,9 @@ mod legacy_reread_tests {
             Second::ReplayOpponent => {
                 options.session_mode = SessionMode::GBattle;
                 options.battle_opponent = Some(battle_opponent_options());
-                options.play_config_key_mode = Some(KeyMode::K5);
             }
             Second::AutoCopy => {
                 options.session_mode = SessionMode::GBattle;
-                options.play_config_key_mode = Some(KeyMode::K5);
             }
         }
         let mut chart = read(text, &options).chart;
@@ -3388,10 +3450,9 @@ mod legacy_reread_tests {
         let mut probe = options.clone();
         if second != Second::Single {
             probe.session_mode = SessionMode::GBattle;
-            probe.play_config_key_mode = Some(KeyMode::K5);
         }
         let chart = read(text, &probe).chart;
-        let second_side = second_player_lane_mask(chart.metadata.key_mode);
+        let second_side = second_player_lane_mask(chart.layout_key_mode());
         let mut presses: Vec<(Lane, i64, i64)> = chart
             .lane_notes
             .iter()
@@ -3570,7 +3631,6 @@ mod legacy_reread_tests {
         let mut options = no_assist_options(RuleMode::Lr2);
         options.session_mode = SessionMode::AutoplayBattle;
         options.autoplay = true;
-        options.play_config_key_mode = Some(KeyMode::K5);
         options.lr2_seed = Some(0);
         let mut opponent_options = options.clone();
         opponent_options.lr2_seed = Some(1);
@@ -4047,7 +4107,7 @@ mod legacy_reread_tests {
             None,
         );
         let state = bmz_render::skin::SkinDrawState {
-            key_mode: snapshot.key_mode,
+            skin_attempt: snapshot.skin_attempt,
             rule_mode_index: crate::skin_extension::rule_mode_index(session.rule_mode),
             max_combo: snapshot.max_combo,
             total_notes: snapshot.total_notes,
@@ -4081,10 +4141,10 @@ mod legacy_reread_tests {
             &[(Lane::Key1, 2_000_000, 2_010_000)],
             1_000,
         );
-        assert_eq!(session.chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K5);
         assert_eq!(skin_point_score_of(&session, false), 100_000);
         let session = play_to_the_end(FC_TEXT, RuleMode::Beatoraja, &press, 1_000);
-        assert_eq!(session.chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K5);
         // Beatoraja's 5 keys: 100,000 for a GREAT of one note, as before.
         assert_eq!(skin_point_score_of(&session, false), 100_000);
     }

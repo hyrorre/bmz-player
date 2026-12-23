@@ -12,7 +12,7 @@ fn sequence_chart(key_mode: KeyMode, lane: Lane, frames: &[i64]) -> PlayableChar
 
 fn sequence_chart_at_times(key_mode: KeyMode, lane: Lane, times: &[i64]) -> PlayableChart {
     let mut result = chart();
-    result.metadata.key_mode = key_mode;
+    result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     for (index, &time) in times.iter().enumerate() {
         result.lane_notes[lane.index()].push(note((index + 1) as u32, lane, time));
     }
@@ -228,7 +228,7 @@ fn lm_violation_bucket_prefers_the_destination_with_the_larger_gap() {
 
 fn lm_golden_chart() -> PlayableChart {
     let mut result = chart();
-    result.metadata.key_mode = KeyMode::K7;
+    result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     for (id, lane, frame) in [
         (1, Lane::Key1, 120),
         (2, Lane::Key1, 126),
@@ -248,7 +248,7 @@ fn lm_golden_chart() -> PlayableChart {
 
 fn replay_compatibility_chart() -> PlayableChart {
     let mut result = chart();
-    result.metadata.key_mode = KeyMode::K7;
+    result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     for (id, lane, time) in [
         (1, Lane::Key1, 1_000_000),
         (2, Lane::Key1, 1_020_000),
@@ -372,7 +372,7 @@ fn lm_120hz_v1_has_fixed_golden_rng_order_and_is_deterministic() {
 
 fn arranged_dp_chart(seed_1p: i64, seed_2p: i64) -> PlayableChart {
     let mut result = chart();
-    result.metadata.key_mode = KeyMode::K14;
+    result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     for index in 0..10_u32 {
         let time = time_for_logical_frame(120 + i64::from(index) * 6);
         result.lane_notes[Lane::Key1.index()].push(note(index + 1, Lane::Key1, time));
@@ -430,7 +430,7 @@ fn lm_long_note_reserves_its_destination_until_the_matching_end() {
     use bmz_core::time::ChartTick;
 
     let mut result = chart();
-    result.metadata.key_mode = KeyMode::K7;
+    result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let start_time = time_for_logical_frame(120);
     let tap_time = time_for_logical_frame(126);
     let end_time = time_for_logical_frame(140);
@@ -516,7 +516,7 @@ fn lm_s_random_keeps_a_complete_bijection_in_every_supported_key_mode() {
         KeyMode::K14,
     ] {
         let mut result = chart();
-        result.metadata.key_mode = key_mode;
+        result.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
         let source_lanes: Vec<_> = key_mode
             .active_lanes()
             .iter()

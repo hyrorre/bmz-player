@@ -65,7 +65,9 @@ fn installed_play_judge_lines_render_behind_notes() {
             play_elapsed_time: now,
             ready_elapsed_time: Some(now),
             resources_loaded: true,
-            key_mode: mode,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(mode),
+            ),
             now_bpm: 150.0,
             ..Default::default()
         };

@@ -146,7 +146,7 @@ fn show_lane_grid(
             |ui| ui.label(label),
         );
     };
-    let mode = details.key_mode;
+    let mode = details.key_mode.raw();
     // Keep each half-octave together within the 544 px panel. The last row
     // contains the two wheel lanes, which share a column on the play field.
     let columns = if mode.is_keyboard() { 6 } else { lanes.len() };

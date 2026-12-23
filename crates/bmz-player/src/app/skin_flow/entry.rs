@@ -10,6 +10,12 @@ impl WinitApp {
         if kind == SkinKind::Play {
             self.publish_prepared_play_chart();
         }
+        self.wait_for_requested_skin(kind);
+    }
+
+    /// A corrected slot may be queued while publishing a prepared chart.
+    /// Do not recursively publish it again when updating the entry gate.
+    pub(super) fn wait_for_requested_skin(&mut self, kind: SkinKind) {
         if self.is_kind_pending_decode(kind) {
             self.skin.scene_entry_waits.insert(kind);
         } else {

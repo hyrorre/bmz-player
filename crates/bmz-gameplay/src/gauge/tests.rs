@@ -111,7 +111,7 @@ fn beatoraja_recovery_rounds_after_division_and_preserves_legacy_clears() {
             144.85714,
             26,
             GaugeRules {
-                key_mode: KeyMode::K7,
+                key_mode: RuleKeyMode::K7,
                 rule_mode: RuleMode::Beatoraja,
                 property: GaugeProperty::SevenKeys,
                 legacy_beatoraja_gauge,
@@ -153,7 +153,7 @@ fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
             total,
             notes,
             GaugeRules {
-                key_mode: KeyMode::K5,
+                key_mode: RuleKeyMode::K5,
                 rule_mode: RuleMode::Beatoraja,
                 property: GaugeProperty::FiveKeys,
                 legacy_beatoraja_gauge: true,
@@ -210,7 +210,7 @@ fn beatoraja_revision_does_not_change_other_rules_or_their_course_overrides() {
                     200.3,
                     1000,
                     GaugeRules {
-                        key_mode: KeyMode::K5,
+                        key_mode: RuleKeyMode::K5,
                         rule_mode,
                         property,
                         legacy_beatoraja_gauge,
@@ -255,7 +255,7 @@ fn lr2oraja_exhardclass_closes_below_but_not_at_two_percent() {
     }
     assert_eq!(definition_for_property(GaugeType::ExHardClass, GaugeProperty::Lr2).death, 0.0);
     assert_eq!(
-        definition_for_rule_mode_and_keymode(GaugeType::ExHardClass, RuleMode::Dx, KeyMode::K9)
+        definition_for_rule_mode_and_keymode(GaugeType::ExHardClass, RuleMode::Dx, RuleKeyMode::K9)
             .death,
         0.0
     );
@@ -402,7 +402,7 @@ fn definition_for_property(gauge_type: GaugeType, property: GaugeProperty) -> Ga
 
 fn definition_for_rule_mode(gauge_type: GaugeType, rule_mode: RuleMode) -> GaugeDefinition {
     gauge_definitions_for_rule_mode(
-        GaugeProperty::for_rule_mode(KeyMode::K7, rule_mode, None),
+        GaugeProperty::for_rule_mode(RuleKeyMode::K7, rule_mode, None),
         rule_mode,
     )
     .into_iter()
@@ -413,7 +413,7 @@ fn definition_for_rule_mode(gauge_type: GaugeType, rule_mode: RuleMode) -> Gauge
 fn definition_for_rule_mode_and_keymode(
     gauge_type: GaugeType,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
 ) -> GaugeDefinition {
     gauge_definitions_for_rule_mode_and_keymode(GaugeProperty::SevenKeys, rule_mode, key_mode)
         .into_iter()
@@ -461,9 +461,9 @@ fn class_gauges_drain_strictly_more_than_normal() {
 #[test]
 fn keyboard_gauge_progression_follows_each_rules_total_and_penalties() {
     use bmz_chart::model::ChartMetadata;
-    for mode in [KeyMode::K24, KeyMode::K48] {
+    for mode in [RuleKeyMode::K24, RuleKeyMode::K48] {
         let mut metadata = ChartMetadata {
-            key_mode: mode,
+            key_modes: bmz_core::key_mode::PlayKeyModes::from_import(mode.raw()),
             bmson_total_percent: Some(100.0),
             ..Default::default()
         };
@@ -510,10 +510,10 @@ fn keyboard_gauge_progression_follows_each_rules_total_and_penalties() {
 
 #[test]
 fn gauge_property_from_keymode_matches_beatoraja_player_rule() {
-    assert_eq!(GaugeProperty::from_keymode(KeyMode::K5), GaugeProperty::FiveKeys);
-    assert_eq!(GaugeProperty::from_keymode(KeyMode::K10), GaugeProperty::FiveKeys);
-    assert_eq!(GaugeProperty::from_keymode(KeyMode::K7), GaugeProperty::SevenKeys);
-    assert_eq!(GaugeProperty::from_keymode(KeyMode::K14), GaugeProperty::SevenKeys);
+    assert_eq!(GaugeProperty::from_keymode(RuleKeyMode::K5), GaugeProperty::FiveKeys);
+    assert_eq!(GaugeProperty::from_keymode(RuleKeyMode::K10), GaugeProperty::FiveKeys);
+    assert_eq!(GaugeProperty::from_keymode(RuleKeyMode::K7), GaugeProperty::SevenKeys);
+    assert_eq!(GaugeProperty::from_keymode(RuleKeyMode::K14), GaugeProperty::SevenKeys);
 }
 
 #[test]
@@ -708,7 +708,7 @@ fn dx_9key_pop_gauges_keep_zero_death_border() {
         GaugeType::ExHardClass,
     ] {
         let definition =
-            definition_for_rule_mode_and_keymode(gauge_type, RuleMode::Dx, KeyMode::K9);
+            definition_for_rule_mode_and_keymode(gauge_type, RuleMode::Dx, RuleKeyMode::K9);
         assert_eq!(definition.death, 0.0, "{gauge_type:?}");
     }
 }
@@ -716,47 +716,54 @@ fn dx_9key_pop_gauges_keep_zero_death_border() {
 #[test]
 fn dx_9key_gauge_definitions_match_endless_dream_pop_mode() {
     let assist =
-        definition_for_rule_mode_and_keymode(GaugeType::AssistEasy, RuleMode::Dx, KeyMode::K9);
+        definition_for_rule_mode_and_keymode(GaugeType::AssistEasy, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(assist.modifier, GaugeModifier::Pop);
     assert_eq!((assist.min, assist.max, assist.init, assist.border), (2.0, 120.0, 30.0, 65.0));
     assert_eq!(assist.values, [1.2, 1.2, 0.6, -0.937, -2.929, -2.929]);
 
-    let easy = definition_for_rule_mode_and_keymode(GaugeType::Easy, RuleMode::Dx, KeyMode::K9);
+    let easy = definition_for_rule_mode_and_keymode(GaugeType::Easy, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!((easy.min, easy.max, easy.init, easy.border), (2.0, 120.0, 30.0, 85.0));
     assert_eq!(easy.values, [1.2, 1.2, 0.6, -0.937, -2.929, -2.929]);
 
-    let normal = definition_for_rule_mode_and_keymode(GaugeType::Normal, RuleMode::Dx, KeyMode::K9);
+    let normal =
+        definition_for_rule_mode_and_keymode(GaugeType::Normal, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(normal.modifier, GaugeModifier::Pop);
     assert_eq!((normal.min, normal.max, normal.init, normal.border), (2.0, 120.0, 30.0, 85.0));
     assert_eq!(normal.values, [1.2, 1.2, 0.6, -1.992, -5.976, -5.976]);
 
-    let hard = definition_for_rule_mode_and_keymode(GaugeType::Hard, RuleMode::Dx, KeyMode::K9);
+    let hard = definition_for_rule_mode_and_keymode(GaugeType::Hard, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(hard.modifier, GaugeModifier::Pop);
     assert_eq!(hard.values, [1.2, 1.2, 0.6, -3.984, -11.952, -11.952]);
 
-    let exhard = definition_for_rule_mode_and_keymode(GaugeType::ExHard, RuleMode::Dx, KeyMode::K9);
+    let exhard =
+        definition_for_rule_mode_and_keymode(GaugeType::ExHard, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(exhard.values, [1.2, 1.2, 0.6, -7.968, -23.906, -23.906]);
 
-    let hazard = definition_for_rule_mode_and_keymode(GaugeType::Hazard, RuleMode::Dx, KeyMode::K9);
+    let hazard =
+        definition_for_rule_mode_and_keymode(GaugeType::Hazard, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!((hazard.min, hazard.max, hazard.init, hazard.border), (0.0, 100.0, 100.0, 0.0));
     assert_eq!(hazard.values, [0.15, 0.06, 0.0, -100.0, -100.0, -100.0]);
 
-    let class = definition_for_rule_mode_and_keymode(GaugeType::Class, RuleMode::Dx, KeyMode::K9);
+    let class =
+        definition_for_rule_mode_and_keymode(GaugeType::Class, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(class.values, [0.15, 0.15, 0.06, -1.5, -3.0, -3.0]);
     assert_eq!(class.guts, DX_HARD_GUTS);
 
     let exclass =
-        definition_for_rule_mode_and_keymode(GaugeType::ExClass, RuleMode::Dx, KeyMode::K9);
+        definition_for_rule_mode_and_keymode(GaugeType::ExClass, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(exclass.values, [0.15, 0.15, 0.03, -3.0, -6.0, -6.0]);
     let exhard_class =
-        definition_for_rule_mode_and_keymode(GaugeType::ExHardClass, RuleMode::Dx, KeyMode::K9);
+        definition_for_rule_mode_and_keymode(GaugeType::ExHardClass, RuleMode::Dx, RuleKeyMode::K9);
     assert_eq!(exhard_class.values, [0.15, 0.15, 0.0, -5.0, -10.0, -10.0]);
 
-    let k7_with_pms_override =
-        gauge_definitions_for_rule_mode_and_keymode(GaugeProperty::Pms, RuleMode::Dx, KeyMode::K7)
-            .into_iter()
-            .find(|definition| definition.gauge_type == GaugeType::Normal)
-            .unwrap();
+    let k7_with_pms_override = gauge_definitions_for_rule_mode_and_keymode(
+        GaugeProperty::Pms,
+        RuleMode::Dx,
+        RuleKeyMode::K7,
+    )
+    .into_iter()
+    .find(|definition| definition.gauge_type == GaugeType::Normal)
+    .unwrap();
     assert_eq!(k7_with_pms_override.modifier, GaugeModifier::Iidx);
     assert_eq!(k7_with_pms_override.init, 22.0);
 }
@@ -778,7 +785,7 @@ fn dx_9key_damage_preserves_clear_border_and_floor() {
                 total_notes,
                 GaugeProperty::Pms,
                 RuleMode::Dx,
-                KeyMode::K9,
+                RuleKeyMode::K9,
             );
             for (judge, damage) in
                 [(Judge::Bad, bad), (Judge::Poor, poor), (Judge::EmptyPoor, poor)]
@@ -820,7 +827,8 @@ fn dx_9key_pop_recovery_uses_note_count_formula_and_dense_good_boost() {
     assert_eq!(pop_total_value(3072), 300.0);
     assert_eq!(pop_total_value(3073), 298.0);
 
-    let normal = definition_for_rule_mode_and_keymode(GaugeType::Normal, RuleMode::Dx, KeyMode::K9);
+    let normal =
+        definition_for_rule_mode_and_keymode(GaugeType::Normal, RuleMode::Dx, RuleKeyMode::K9);
     let below = compile_gauge_definition(&normal, 999.0, 1536);
     let dense = compile_gauge_definition(&normal, 999.0, 1537);
     assert!((below.values[GaugeJudgeIndex::Pg as usize] - 0.234_375).abs() < 0.000_001);
@@ -1020,7 +1028,7 @@ fn assist_easy_gauge_clears_with_light_assist_lamp_in_every_definition_table() {
         tables.push((format!("{property:?}"), gauge_definitions_for(property)));
     }
     for rule_mode in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
-        for key_mode in [KeyMode::K7, KeyMode::K9] {
+        for key_mode in [RuleKeyMode::K7, RuleKeyMode::K9] {
             tables.push((
                 format!("{rule_mode:?}/{key_mode:?}"),
                 gauge_definitions_for_rule_mode_and_keymode(

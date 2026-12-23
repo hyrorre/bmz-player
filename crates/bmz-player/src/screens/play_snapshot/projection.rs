@@ -18,7 +18,7 @@ pub(super) struct PlayfieldJudgeView<'a> {
 }
 
 pub(super) struct PlayfieldView<'a> {
-    pub player_two: bool,
+    pub opponent_layout: Option<bmz_core::key_mode::LayoutKeyMode>,
     pub chart: &'a PlayableChart,
     pub timing_map: &'a TimingMap,
     pub judge: PlayfieldJudgeView<'a>,
@@ -39,7 +39,7 @@ pub(super) struct PlayfieldView<'a> {
 impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
     fn from(session: &'a GameSession) -> Self {
         Self {
-            player_two: false,
+            opponent_layout: None,
             chart: &session.chart,
             timing_map: &session.timing_map,
             judge: PlayfieldJudgeView {
@@ -144,8 +144,9 @@ impl PlayfieldProjection {
 
     pub(crate) fn update(&mut self, session: &GameSession, time: TimeUs) {
         if let Some(opponent) = session.opponent.independent.as_ref().filter(|opponent| {
-            !opponent.display_uses_primary_arrangement
-                || opponent.chart.metadata.kaleid.source.conditional
+            session.key_modes().has_display_only_opponent()
+                && (!opponent.display_uses_primary_arrangement
+                    || opponent.chart.metadata.kaleid.source.conditional)
         }) {
             let projection = self.opponent.get_or_insert_with(|| OpponentProjection::new(opponent));
             projection.update(opponent);
@@ -209,7 +210,7 @@ impl PlayfieldProjection {
         self.skin_timers.apply(snapshot);
         set_scratch_angle_offsets(
             &mut snapshot.skin_offsets,
-            self.chart.metadata.key_mode,
+            self.chart.layout_key_mode(),
             play_elapsed_time,
             &self.lane_scratch_angle_delta_ms,
         );
@@ -247,7 +248,7 @@ impl PlayfieldProjection {
             self.cache.end_of_note_time,
         );
         let view = PlayfieldView {
-            player_two: false,
+            opponent_layout: None,
             chart: &self.chart,
             timing_map: &self.timing_map,
             judge: PlayfieldJudgeView {
@@ -329,7 +330,7 @@ impl PlayfieldProjection {
             position,
         );
         if let Some(opponent) = &self.opponent {
-            let mode = self.chart.metadata.key_mode;
+            let mode = self.chart.layout_key_mode();
             for lane in mode.active_lanes().iter().filter(|&&lane| mode.is_second_player(lane)) {
                 snapshot.visible_notes[lane.index()].clear();
                 snapshot.visible_mines[lane.index()].clear();
@@ -338,7 +339,7 @@ impl PlayfieldProjection {
             snapshot.visible_long_notes.retain(|note| !mode.is_second_player(note.lane));
             snapshot.visible_free_zones.retain(|zone| !mode.is_second_player(zone.lane));
             let opponent_view = PlayfieldView {
-                player_two: true,
+                opponent_layout: Some(mode),
                 hide_auto_scratch_notes: false,
                 // Practice は対戦相手を持たない。相手の譜面は自分の ID 集合と対応しない。
                 practice_source_hidden_notes: None,
@@ -417,10 +418,7 @@ impl OpponentProjection {
 
 impl PlayfieldView<'_> {
     pub(super) fn output_lane(&self, lane: Lane) -> Lane {
-        if !self.player_two {
-            return lane;
-        }
-        self.chart.metadata.key_mode.battle_mode().map_or(lane, |mode| mode.flipped_lane(lane))
+        self.opponent_layout.map_or(lane, |mode| mode.flipped_lane(lane))
     }
 }
 

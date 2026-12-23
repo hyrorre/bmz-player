@@ -41,11 +41,11 @@ impl WinitApp {
                 let input = &self.boot.profile_config.input;
                 visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
                     input,
-                    visual.key_mode,
+                    start.key_modes.input(),
                     slots,
                 );
                 self.play.play_option_input = Some(PlayOptionInput::new(
-                    visual.key_mode,
+                    start.key_modes.input(),
                     visual.binding.clone(),
                     input,
                     slots,
@@ -81,6 +81,14 @@ impl WinitApp {
                             Ok(mut prepared) => {
                                 // The translator is built only when this session opens.
                                 prepared.session_options.gamepad_slots = slots;
+                                let input = prepared.preloaded.chart.metadata.key_modes.input();
+                                prepared.session_options.hs_fix = hs_fix_option_from_profile(
+                                    self.boot.profile_config.play_mode_config(input).hs_fix,
+                                );
+                                prepared.preloaded.skin_attempt.hsfix_index =
+                                    Some(crate::skin_extension::hsfix_index(
+                                        prepared.session_options.hs_fix,
+                                    ));
                                 if let Some(diagnostic) =
                                     prepared.preloaded.chart.metadata.kaleid.diagnostics.first()
                                 {
@@ -254,11 +262,7 @@ impl WinitApp {
             return;
         };
 
-        if let Some(decide) = &mut self.play.pending_decide
-            && decide.chart_id == chart_id
-        {
-            decide.snapshot.judge_rank = prepared.render_snapshot_cache.skin_chart.judge_rank;
-        }
+        self.publish_prepared_decide_chart(chart_id, &prepared);
 
         // Archive metadata becomes an absolute generation path in the worker.
         // Publish these images during Decide/LOAD, before audio completes.
@@ -285,26 +289,33 @@ impl WinitApp {
 
         // Playのスキンが譜面より後に確定した場合も、READYと同じ時刻で表示する。
         let playstart = self.play_skin_playstart_offset();
-        let lane_now =
-            TimeUs(playstart.0.saturating_add(self.boot.profile_config.judge.visual_offset_us));
-        let pending_options = self
-            .play
-            .pending_play_start
-            .as_ref()
-            .filter(|pending| {
-                pending.chart_id == chart_id && pending.prepared_lane_time != Some(lane_now)
-            })
-            .map(|pending| pending.options.clone());
-        let Some(options) = pending_options else {
+        let Some(pending) =
+            self.play.pending_play_start.as_ref().filter(|p| p.chart_id == chart_id)
+        else {
             return;
         };
-        let battle_presentation = uses_battle_presentation(
-            self.key_mode_for_chart(chart_id),
-            prepared.chart.metadata.key_mode,
-            options.session_mode,
-            options.battle_target.is_some(),
-        );
+        let modes = prepared.chart.metadata.key_modes;
+        let mode_changed = pending.key_modes != modes;
+        let input_changed = pending.key_modes.input() != modes.input();
+        let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
+            !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys)
+        });
+        let offset = self.boot.profile_config.judge.visual_offset_us;
+        let lane_now = TimeUs(playstart.0.saturating_add(offset));
+        if !mode_changed && !skin_changed && pending.prepared_lane_time == Some(lane_now) {
+            return;
+        }
+        let mut options = pending.options.clone();
         let app_config = self.play_session_app_config();
+        let gamepad_slots = self.play_preload_gamepad_slots(chart_id).unwrap_or_default();
+        if input_changed {
+            self.activate_play_start_key_mode(modes.input(), &mut options);
+        }
+        let refreshed = skin_changed.then(|| {
+            let attempt = self.queue_play_skin_for_chart(chart_id, &options, None, Some(&prepared));
+            self.wait_for_requested_skin(SkinKind::Play);
+            attempt
+        });
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let hashes = ChartTableHashes::from(&prepared.chart.identity);
         self.refresh_play_difficulty_tables(hashes);
@@ -313,16 +324,20 @@ impl WinitApp {
             return;
         };
         snapshot.time = playstart;
-        apply_prepared_chart_to_render_snapshot(
+        if let Some((attempt, best_ex_score)) = refreshed {
+            snapshot.skin_attempt.best_score_options = attempt.best_score_options;
+            snapshot.best_ex_score = best_ex_score;
+            snapshot.projected_best_ex_score = snapshot.best_ex_score.map(|_| 0);
+        }
+        let initialize =
+            mode_changed.then(|| play_session_options_from_start(&app_config, options.clone()));
+        Self::apply_prepared_play_visuals(
             snapshot,
-            &prepared.chart,
-            &prepared.render_snapshot_cache,
-            prepared.score_key.rule_mode,
-            battle_presentation,
+            &prepared,
+            &self.boot.profile_config,
+            initialize.as_ref(),
         );
         snapshot.difficulty_tables = difficulty_tables;
-        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
         ResolvedTarget::apply_to_loading_snapshot(
             options.resolved_target.as_ref(),
             options.target,
@@ -332,6 +347,11 @@ impl WinitApp {
         if let Some(pending) =
             self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)
         {
+            if let Some(input) =
+                pending.resolve_key_modes(modes, &self.boot.profile_config, gamepad_slots)
+            {
+                self.play.play_option_input = Some(input);
+            }
             pending.rebase_lane_to_prepared_chart(
                 &prepared.chart,
                 snapshot,
@@ -347,6 +367,47 @@ impl WinitApp {
             bpm_graph_segments = snapshot.bpm_graph_segments.len(),
             "published prepared chart to play skin before media completion"
         );
+        if input_changed {
+            self.sync_play_control_holds_from_pressed_controls();
+        }
+    }
+
+    /// A conditional branch can change the mode while Decide is already visible.
+    /// Update each snapshot once and request new skins only if their key properties changed.
+    fn publish_prepared_decide_chart(&mut self, chart_id: i64, prepared: &PreparedPlayChart) {
+        let Some(decide) =
+            self.play.pending_decide.as_mut().filter(|d| d.chart_id == chart_id && !d.cancel)
+        else {
+            return;
+        };
+        let snapshot = &mut decide.snapshot;
+        if matches!(snapshot.skin_attempt.keys, bmz_render::snapshot::SkinKeyState::Resolved(_)) {
+            return;
+        }
+        let changed = !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys);
+        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        snapshot.judge_rank = prepared.render_snapshot_cache.skin_chart.judge_rank;
+        snapshot.total_notes = crate::screens::play_snapshot::player_note_count(&prepared.chart);
+        snapshot.rule_mode_index =
+            crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
+        snapshot.ln_score_policy_index =
+            Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
+        let input = prepared.chart.metadata.key_modes.input();
+        let config = self.boot.profile_config.play_mode_config(input);
+        snapshot.skin_attempt.hsfix_index =
+            Some(crate::skin_extension::hsfix_index(hs_fix_option_from_profile(config.hs_fix)));
+        snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(&config);
+        if changed {
+            let options = decide.options.clone();
+            let mut updated = snapshot.clone();
+            (updated.skin_attempt, updated.best_ex_score) =
+                self.queue_play_skin_for_chart(chart_id, &options, None, Some(prepared));
+            self.reload_decide_skin_for_chart(&updated, false);
+            self.request_scene_skin(SkinKind::Decide);
+            if let Some(decide) = &mut self.play.pending_decide {
+                decide.snapshot = updated;
+            }
+        }
     }
 
     fn abort_failed_play_preload(&mut self, chart_id: i64, generation: u64, error: &str) -> bool {

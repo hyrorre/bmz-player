@@ -11,7 +11,7 @@ fn chart(mode: KeyMode) -> PlayableChart {
     chart.lane_notes = std::array::from_fn(|_| Vec::new());
     chart.long_notes.clear();
     chart.timing_events.clear();
-    chart.metadata.key_mode = mode;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
     chart.metadata.initial_bpm = 150.0;
     chart.total_notes = 0;
     chart

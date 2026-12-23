@@ -84,7 +84,12 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
             resolved_target: rival_score.map(|ex_score| ResolvedTarget::new("Alice", ex_score)),
             ..Default::default()
         };
-        apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+        apply_placeholder_session_visuals(
+            &mut snapshot,
+            &profile,
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            &options,
+        );
         assert_eq!(snapshot.target_ex_score, effective_score);
         assert_eq!(draw_texts(&mut renderer, snapshot), expected);
     }
@@ -94,7 +99,12 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
         ..Default::default()
     };
     let mut snapshot = RenderSnapshot { ready_elapsed_time: Some(TimeUs(0)), ..Default::default() };
-    apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+    apply_placeholder_session_visuals(
+        &mut snapshot,
+        &profile,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        &options,
+    );
     assert_eq!(snapshot.target_ex_score, Some(0));
     assert_eq!(draw_texts(&mut renderer, snapshot), ["NO DATA", "RIVAL 1", "NO DATA"]);
 }
@@ -141,7 +151,12 @@ fn lua_effective_target_ref_reads_the_current_frame_after_unresolved_load() {
         let options = PlaySessionOptions { target: TargetOption::RankNext, ..Default::default() };
         let expected = ["Load=", "ID=NEXT RANK", "Name=NEXT RANK"];
         let mut loading = RenderSnapshot::default();
-        apply_placeholder_session_visuals(&mut loading, &profile, KeyMode::K7, &options);
+        apply_placeholder_session_visuals(
+            &mut loading,
+            &profile,
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            &options,
+        );
         assert_eq!(loading.target_ex_score, None);
         assert_eq!(draw_texts(&mut renderer, loading.clone()), expected, "{mode:?}");
 

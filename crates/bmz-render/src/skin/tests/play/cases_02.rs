@@ -32,7 +32,7 @@ fn skin_document_resolves_lane_note_images() {
     let key2 = document
         .note_image_render_item(
             Lane::Key2,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             Rect { x: 0.0, y: 0.0, width: 0.1, height: 0.1 },
             &sources,
         )
@@ -40,7 +40,7 @@ fn skin_document_resolves_lane_note_images() {
     let scratch = document
         .note_image_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             Rect { x: 0.0, y: 0.0, width: 0.1, height: 0.1 },
             &sources,
         )
@@ -98,7 +98,7 @@ fn skin_document_uses_scratch_lnactive_for_unpressed_long_body() {
     let scratch = document
         .note_long_body_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             Rect { x: 0.0, y: 0.0, width: 0.1, height: 0.1 },
             LongNoteMode::Ln,
             LongBodyState::Inactive,

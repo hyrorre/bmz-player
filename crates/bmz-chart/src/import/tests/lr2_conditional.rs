@@ -149,7 +149,7 @@ fn describe(chart: &PlayableChart) -> String {
         chart.metadata.legacy_song_runtime_ms.map(f64::to_bits),
         chart.metadata.judge_rank,
         chart.metadata.total,
-        chart.metadata.key_mode,
+        chart.source_key_mode().raw(),
     ));
     out
 }

@@ -1,8 +1,9 @@
 use super::*;
+use bmz_core::key_mode::LayoutKeyMode;
 
 pub(super) fn skin_lane_height_px(
     skin: &SkinContext,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     fallback_canvas_h: f32,
 ) -> f32 {
     skin.document()
@@ -74,7 +75,7 @@ pub(super) fn push_play_bar_line(
     commands: &mut Vec<DrawCommand>,
     skin: &SkinContext,
     skin_state: &crate::skin::SkinDrawState,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     board: Rect,
     lift: f32,
     bar: &crate::snapshot::VisibleBarLine,
@@ -99,7 +100,7 @@ pub(super) fn push_play_aux_lines(
     skin: &SkinContext,
     skin_state: &crate::skin::SkinDrawState,
     snapshot: &RenderSnapshot,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     board: Rect,
     lift: f32,
     skin_offsets: &SkinOffsetValues,
@@ -416,7 +417,7 @@ mod tests {
             &SkinContext::default(),
             &crate::skin::SkinDrawState::default(),
             snapshot,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
             0.0,
             &SkinOffsetValues::default(),

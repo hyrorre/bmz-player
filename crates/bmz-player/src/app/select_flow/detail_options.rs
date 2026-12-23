@@ -1,5 +1,6 @@
 use super::*;
 use crate::select_detail_options::{CATALOG, DetailContext, DetailEffects, DetailOptionDef};
+use bmz_core::key_mode::InputKeyMode;
 use bmz_render::scene::detail_options::{
     DETAIL_OPTIONS_CLOSE_MS, DetailOptionsClosingSnapshot, DetailOptionsSnapshot, DetailValueKind,
     detail_options_viewport,
@@ -30,7 +31,7 @@ struct DetailOptionsCacheKey {
     cursor: usize,
     locale: crate::i18n::AppLocale,
     amounts: [u32; 3],
-    active_mode: KeyMode,
+    active_mode: InputKeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
     /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
@@ -288,22 +289,8 @@ impl WinitApp {
         Some(DetailOptionsClosingSnapshot { panel: panel?, scroll })
     }
 
-    pub(super) fn detail_options_mode(&self) -> KeyMode {
-        let source = match self.select.select_items.get(self.select.selected_index) {
-            Some(SelectItem::Chart(row)) => {
-                row.chart.as_ref().and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            }
-            Some(SelectItem::Course(row)) => row.common_key_mode,
-            _ => self.select.select_mode_filter.key_mode(),
-        };
-        let mode = detail_edit_mode(source, self.selected_key_mode_conversion());
-        play_skin_key_mode_for_options(
-            mode,
-            self.select.double_option,
-            self.select.session_mode,
-            KeyModeConversionConfig::Off,
-            self.select.ir_battle.active,
-        )
+    pub(super) fn detail_options_mode(&self) -> InputKeyMode {
+        self.selected_play_config_key_mode().unwrap_or(InputKeyMode::K7)
     }
 
     fn detail_options_nine_key(&self) -> bool {
@@ -632,13 +619,6 @@ impl WinitApp {
     }
 }
 
-fn detail_edit_mode(
-    source: Option<KeyMode>,
-    conversion: crate::config::profile_config::KeyModeConversionConfig,
-) -> KeyMode {
-    source.map(|mode| effective_play_key_mode(mode, conversion)).unwrap_or(KeyMode::K7)
-}
-
 /// 詳細パネルの操作。E1〜E4 は対象外。
 ///
 /// - 9K: レーンの割り当てを、同じ入力に割り当てた選曲の矢印操作より優先する。
@@ -714,7 +694,9 @@ pub(super) fn lr2_freq_slider_save_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::select_flow_mode_config::edit_mode_for_source;
     use crate::input::gamepad::GamepadSlotMap;
+    use bmz_core::key_mode::SourceKeyMode;
 
     #[test]
     fn reordered_detail_input_preserves_selected_id_and_moves_in_display_order() {
@@ -883,7 +865,7 @@ mod tests {
                     Some(DetailInput::Value(direction))
                 );
                 let before = item.value(&profile);
-                assert!(item.adjust(&mut profile, Some(KeyMode::K7), direction));
+                assert!(item.adjust(&mut profile, Some(InputKeyMode::K7), direction));
                 assert_eq!(item.value(&profile), before + i64::from(direction));
             }
             for (key, direction) in [("Z", 1), ("S", -1), ("M", 1), ("K", -1)] {
@@ -904,6 +886,13 @@ mod tests {
         }
     }
 
+    fn round_trip_profile(profile: &ProfileConfig) -> ProfileConfig {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        crate::config::save::save_profile_config(&path, profile).unwrap();
+        crate::config::load::load_profile_config(&path).unwrap()
+    }
+
     #[test]
     fn detail_battle_uses_launch_profile_slot_and_preserves_converted_mode_settings() {
         use crate::config::profile_config::KeyModeConversionConfig as Conversion;
@@ -920,35 +909,54 @@ mod tests {
                 (SessionMode::Normal, DoubleOption::BattleAutoScratch, false),
                 (SessionMode::Normal, DoubleOption::Off, true),
             ] {
-                let normalized =
-                    key_mode_conversion_for_session(conversion, session, double, target);
-                let mode = detail_edit_mode(Some(KeyMode::K7), normalized);
-                assert_eq!(mode, KeyMode::K7);
-                assert_eq!(mode, effective_play_key_mode(KeyMode::K7, normalized));
+                let options = crate::play_key_modes::PlayKeyOptions::for_profile(
+                    session, target, double, conversion,
+                );
+                assert_eq!(options.available_conversion(), Conversion::Off);
+                let mode = edit_mode_for_source(Some(SourceKeyMode::K7), options);
+                assert_eq!(
+                    mode,
+                    if double.is_battle() { InputKeyMode::K14 } else { InputKeyMode::K7 }
+                );
+                assert_eq!(mode, options.resolve(SourceKeyMode::K7).modes().input());
                 let mut profile = ProfileConfig::new_default("test", "Test", 0);
-                let converted_mode = effective_play_key_mode(KeyMode::K7, conversion);
+                let converted_mode = edit_mode_for_source(
+                    Some(SourceKeyMode::K7),
+                    crate::play_key_modes::PlayKeyOptions::for_profile(
+                        SessionMode::Normal,
+                        false,
+                        DoubleOption::Off,
+                        conversion,
+                    ),
+                );
                 profile.activate_play_mode(converted_mode);
                 profile.sync_active_play_mode();
                 profile.activate_play_mode(mode);
                 let original = profile.play_mode_config(converted_mode);
+                let original_sp = profile.play_mode_config(InputKeyMode::K7);
                 for id in [crate::select_detail_options::LANE_COVER_ID, 304, 702] {
                     let item = CATALOG.iter().find(|item| item.id == id).unwrap();
                     let before = item.value(&profile);
                     assert!(item.adjust(&mut profile, Some(mode), 1));
                     assert_ne!(item.value(&profile), before);
                 }
-                let serialized = toml::to_string(&profile).unwrap();
-                let loaded: ProfileConfig = toml::from_str(&serialized).unwrap();
+                let loaded = round_trip_profile(&profile);
                 assert_eq!(loaded.play_mode_config(mode), profile.play_mode_config(mode));
-                assert_eq!(loaded.play_mode_config(converted_mode), original);
+                if mode != converted_mode {
+                    assert_eq!(loaded.play_mode_config(converted_mode), original);
+                }
+                if mode != InputKeyMode::K7 {
+                    assert_eq!(loaded.play_mode_config(InputKeyMode::K7), original_sp);
+                }
             }
             assert_eq!(
-                key_mode_conversion_for_session(
-                    conversion,
+                crate::play_key_modes::PlayKeyOptions::for_profile(
                     SessionMode::Normal,
+                    false,
                     DoubleOption::Off,
-                    false
-                ),
+                    conversion
+                )
+                .available_conversion(),
                 conversion
             );
         }
@@ -957,13 +965,25 @@ mod tests {
     #[test]
     fn detail_unresolved_mode_edits_and_persists_7k_without_converting_the_fallback() {
         use crate::config::profile_config::KeyModeConversionConfig;
-        let conversion = KeyModeConversionConfig::SevenToNine;
-        assert_eq!(detail_edit_mode(Some(KeyMode::K7), conversion), KeyMode::K9);
-        assert_eq!(detail_edit_mode(Some(KeyMode::K14), conversion), KeyMode::K14);
-        let target = detail_edit_mode(None, conversion);
-        assert_eq!(target, KeyMode::K7);
+        let options = crate::play_key_modes::PlayKeyOptions::for_profile(
+            SessionMode::Normal,
+            false,
+            DoubleOption::Off,
+            KeyModeConversionConfig::SevenToNine,
+        );
+        assert_eq!(edit_mode_for_source(Some(SourceKeyMode::K7), options), InputKeyMode::K9);
+        assert_eq!(edit_mode_for_source(Some(SourceKeyMode::K14), options), InputKeyMode::K14);
+        let target = edit_mode_for_source(None, options);
+        assert_eq!(target, InputKeyMode::K7);
+        let battle = crate::play_key_modes::PlayKeyOptions::for_profile(
+            SessionMode::Normal,
+            false,
+            DoubleOption::Battle,
+            KeyModeConversionConfig::Off,
+        );
+        assert_eq!(edit_mode_for_source(None, battle), InputKeyMode::K7);
         let mut p = ProfileConfig::new_default("test", "Test", 0);
-        p.activate_play_mode(KeyMode::K9);
+        p.activate_play_mode(InputKeyMode::K9);
         let original = toml::to_string(&p.lane).unwrap();
         assert!(
             DetailOptionDef::by_id(crate::select_detail_options::LANE_COVER_ID)
@@ -971,10 +991,10 @@ mod tests {
                 .select_choice(&mut p, Some(target), 1)
         );
         let edited = toml::to_string(&p.lane).unwrap();
-        p.activate_play_mode(KeyMode::K9);
+        p.activate_play_mode(InputKeyMode::K9);
         assert_eq!(toml::to_string(&p.lane).unwrap(), original);
-        let mut loaded: ProfileConfig = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
-        loaded.activate_play_mode(KeyMode::K7);
+        let mut loaded = round_trip_profile(&p);
+        loaded.activate_play_mode(InputKeyMode::K7);
         assert_eq!(toml::to_string(&loaded.lane).unwrap(), edited);
         let row = DetailOptionDef::by_id(crate::select_detail_options::LANE_COVER_ID).unwrap().row(
             &loaded,

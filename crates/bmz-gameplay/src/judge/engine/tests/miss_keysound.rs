@@ -70,7 +70,7 @@ fn miss_keysound_does_not_repeat_nonvanishing_bad_or_play_invisible_or_mine() {
         crate::judge::window::dx_pop_judge_windows(),
         RuleMode::Dx,
         JudgeAlgorithm::Combo,
-        KeyMode::K9,
+        RuleKeyMode::K9,
     );
     assert_eq!(engine.process_input(&chart, press_at(TimeUs(850_000))).events[0].judge, Judge::Bad);
     assert!(

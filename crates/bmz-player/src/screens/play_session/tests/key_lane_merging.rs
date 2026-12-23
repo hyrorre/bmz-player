@@ -37,7 +37,7 @@ fn key_event(backend: &SharedInputBackend, key: &str, kind: InputKind, time: i64
 
 fn key1_chart(times: &[i64]) -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key1.index()] = times
         .iter()
         .enumerate()

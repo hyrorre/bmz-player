@@ -60,7 +60,9 @@ fn right_side_7k() -> Vec<Dst> {
 
 fn snapshot(key_mode: KeyMode) -> RenderSnapshot {
     RenderSnapshot {
-        key_mode,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+        ),
         judge_area: true,
         judge_area_key_y: KEY_EDGES,
         judge_area_scratch_y: SCRATCH_EDGES,

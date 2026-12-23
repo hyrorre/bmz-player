@@ -18,7 +18,7 @@ const END: i64 = 12_000_000;
 
 fn chart_of(mode: KeyMode, taps: &[(Lane, i64)], mines: &[(Lane, i64)]) -> PlayableChart {
     let mut chart = taps_chart(&taps.iter().map(|&(l, ms)| (l, ms * 1_000)).collect::<Vec<_>>());
-    chart.metadata.key_mode = mode;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
     for (id, &(lane, ms)) in (100..).zip(mines) {
         push_note(&mut chart, lane, NoteKind::Mine, ms * 1_000, id, Some(10.0));
     }

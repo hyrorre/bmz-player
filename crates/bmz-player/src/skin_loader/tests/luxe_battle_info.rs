@@ -30,7 +30,7 @@ fn select_snapshot() -> SelectSnapshot {
         rows: vec![SelectRowSnapshot {
             kind: SelectRowKind::Song,
             in_library: true,
-            chart_key_mode: Some(KeyMode::K7),
+            chart_key_mode: Some(bmz_core::key_mode::SourceKeyMode::K7),
             ..Default::default()
         }],
         ..Default::default()
@@ -170,7 +170,7 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
         pattern[1..8].copy_from_slice(&[2, 5, 3, 7, 1, 4, 6]);
         let single = SelectBattleSnapshot {
             name: "opponent name must stay hidden".into(),
-            key_mode: KeyMode::K7,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K7,
             arrange: Some("RANDOM".into()),
             lane_shuffle_pattern: pattern,
             ..Default::default()
@@ -192,7 +192,7 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
         pattern[1..8].copy_from_slice(&[9, 12, 10, 14, 8, 11, 13]);
         pattern[8..15].copy_from_slice(&[7, 6, 5, 4, 3, 2, 1]);
         let double = SelectBattleSnapshot {
-            key_mode: KeyMode::K14,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K14,
             arrange: Some("RANDOM".into()),
             arrange_2p: Some("MIRROR".into()),
             double_option: Some("FLIP".into()),
@@ -214,7 +214,7 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
         ten_pattern[1..6].copy_from_slice(&[9, 12, 10, 8, 11]);
         ten_pattern[8..13].copy_from_slice(&[5, 4, 3, 2, 1]);
         snapshot.battle = Some(Arc::new(SelectBattleSnapshot {
-            key_mode: KeyMode::K10,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K10,
             lane_shuffle_pattern: ten_pattern,
             ..double.clone()
         }));
@@ -247,7 +247,7 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
             }
         }
         snapshot.battle = Some(Arc::new(SelectBattleSnapshot {
-            key_mode: KeyMode::K9,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K9,
             lane_shuffle_pattern: vec![0, 9, 5, 3, 7, 1, 8, 4, 2, 6, 10, 11, 12, 13, 14, 15],
             ..single.clone()
         }));
@@ -299,7 +299,7 @@ fn luxe_battle_info_frames_keep_the_native_edge_glow_continuous() {
     for (key_mode, (texture, native), panel) in panels {
         let snapshot = SelectSnapshot {
             battle: Some(Arc::new(SelectBattleSnapshot {
-                key_mode,
+                key_mode: bmz_core::key_mode::SourceKeyMode::new(key_mode),
                 arrange: Some("RANDOM".into()),
                 ..Default::default()
             })),
@@ -356,7 +356,7 @@ fn luxe_battle_info_draws_lanes_8_and_9_like_the_numbered_tiles() {
         .unwrap();
     let snapshot = SelectSnapshot {
         battle: Some(Arc::new(SelectBattleSnapshot {
-            key_mode: KeyMode::K9,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K9,
             arrange: Some("RANDOM".into()),
             lane_shuffle_pattern: vec![0, 9, 5, 3, 7, 1, 8, 4, 2, 6, 10, 11, 12, 13, 14, 15],
             ..Default::default()

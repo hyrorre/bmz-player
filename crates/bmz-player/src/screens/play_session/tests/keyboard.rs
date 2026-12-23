@@ -9,7 +9,7 @@ use bmz_gameplay::session::advance_session_frame;
 
 fn all_lanes(mode: KeyMode, simultaneous: bool) -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = mode;
+    chart.metadata.key_modes = PlayKeyModes::from_import(mode);
     for (column, &lane) in mode.active_lanes().iter().enumerate() {
         let at = 2_000_000 + if simultaneous { 0 } else { column as i64 * 180_000 };
         chart.lane_notes[lane.index()].push(note(column as u32 + 1, lane, at));
@@ -143,7 +143,9 @@ fn keyboard_arrangements_keep_each_side_and_retry_static_and_per_note_lanes() {
             }
             if mode == KeyMode::K48 {
                 assert!(applied.pattern_is_partial);
-                assert!(applied.packed_beatoraja_seed(mode).is_some());
+                assert!(
+                    applied.packed_beatoraja_seed(PlayKeyModes::from_import(mode).rule()).is_some()
+                );
             }
         }
     }
@@ -182,7 +184,7 @@ fn keyboard_mirror_keeps_the_exact_permutation_without_inverting_a_seed() {
         mirrored.pattern.as_deref(),
     );
     assert_eq!(applied.pattern, mirrored.pattern);
-    assert_eq!(applied.packed_beatoraja_seed(mode), None);
+    assert_eq!(applied.packed_beatoraja_seed(PlayKeyModes::from_import(mode).rule()), None);
     assert_eq!(source.notes_for_lane(Lane::Key24)[0].id, NoteId(25));
     assert_eq!(source.notes_for_lane(Lane::WheelUp)[0].id, NoteId(1));
     assert_eq!(source.notes_for_lane(Lane::Key25)[0].id, NoteId(27));
@@ -221,9 +223,9 @@ fn replay_uses_the_complete_legacy_layout_and_does_not_pack_a_partial_dp_seed() 
         assert_eq!(source.notes_for_lane(lane)[0].id, NoteId(u32::from(legacy[lane.index()]) + 1));
     }
     applied.seed_2p = None;
-    applied.source_key_mode = Some(KeyMode::K48);
+    applied.source_key_mode = Some(SourceKeyMode::K48);
     assert!(applied.packed_beatoraja_seed_from_sides().is_none());
-    applied.source_key_mode = Some(KeyMode::K24);
+    applied.source_key_mode = Some(SourceKeyMode::K24);
     assert!(applied.packed_beatoraja_seed_from_sides().is_some());
     applied.double_option = DoubleOption::Battle;
     assert!(applied.packed_beatoraja_seed_from_sides().is_none());
@@ -233,9 +235,9 @@ fn replay_uses_the_complete_legacy_layout_and_does_not_pack_a_partial_dp_seed() 
 fn keyboard_battle_duplicates_wheels_and_keeps_the_opponent_out_of_primary_scoring() {
     let mut source = all_lanes(KeyMode::K24, false);
     apply_double_option(&mut source, DoubleOption::Battle);
-    assert_eq!(source.metadata.key_mode, KeyMode::K48);
+    assert_eq!(source.layout_key_mode().raw(), KeyMode::K48);
     assert_eq!(source.total_notes, 52);
-    let p2 = second_player_lane_mask(KeyMode::K48);
+    let p2 = second_player_lane_mask(bmz_core::key_mode::LayoutKeyMode::K48);
     assert_eq!(bmz_gameplay::score::scored_note_count_excluding_lanes(&source, &p2), 26);
     for &lane in KeyMode::K24.active_lanes() {
         let other = KeyMode::K48.flipped_lane(lane);
@@ -251,6 +253,13 @@ fn keyboard_battle_duplicates_wheels_and_keeps_the_opponent_out_of_primary_scori
         &profile,
         PlaySessionOptions { double_option: DoubleOption::BattleAutoScratch, ..Default::default() },
     );
+    // An unapplied AS request cannot change the scoring of a prepared D-BATTLE.
+    assert_eq!(session.scored_total_notes, 52);
+    assert!(!session.auto_scratch_lanes.iter().any(|&lane| lane));
+
+    let mut source = all_lanes(KeyMode::K24, false);
+    apply_double_option(&mut source, DoubleOption::BattleAutoScratch);
+    let session = build_game_session(Arc::new(source), &profile, PlaySessionOptions::default());
     assert_eq!(session.scored_total_notes, 48);
     for &lane in KeyMode::K48.active_lanes() {
         assert_eq!(session.auto_scratch_lanes[lane.index()], lane.is_wheel());

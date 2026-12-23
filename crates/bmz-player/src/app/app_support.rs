@@ -151,34 +151,18 @@ pub(super) fn course_play_metrics_from_chart_metadata(
             chart.ln_profile,
         );
         let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
-        let conversion_applies = !start_options.session_mode.is_battle()
-            && start_options.battle_target.is_none()
-            && !matches!(
-                start_options.double_option,
-                DoubleOption::Battle | DoubleOption::BattleAutoScratch
-            )
-            && start_options.key_mode_conversion.applies_to(key_mode);
+        let applied =
+            start_options.key_options().resolve(bmz_core::key_mode::SourceKeyMode::new(key_mode));
         // A single imported chart change or pre-RANDOM scratch removal
         // disables saving the entire same-layout course retry.
         has_score_disabling_key_mode_conversion |=
             crate::storage::replay::BeatorajaReplayLayout::disables_saving(
                 start_options.beatoraja_replay_layout,
-                start_options.double_option,
-            ) || conversion_applies
-                && start_options
-                    .key_mode_conversion
-                    .score_persistence_disabled(start_options.seven_to_nine_rule_mode);
-        let double_option = if conversion_applies {
-            DoubleOption::Off
-        } else {
-            start_options.double_option.normalize_for_key_mode(key_mode)
-        };
-        let multiplier =
-            if matches!(double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch) {
-                2
-            } else {
-                1
-            };
+                applied.double_option(),
+            ) || applied
+                .conversion()
+                .score_persistence_disabled(start_options.seven_to_nine_rule_mode);
+        let multiplier = applied.note_multiplier();
         total_notes = total_notes
             .saturating_add(chart.scored_total_notes(score_policy).saturating_mul(multiplier));
         ln_mode = crate::ln_policy::max_long_note_mode(

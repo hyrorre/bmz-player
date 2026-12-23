@@ -173,7 +173,7 @@ pub(super) fn build_result_skin_draw_state(
         result_extended_arrange_2p_index: crate::skin::extended_arrange_index(&snapshot.arrange_2p),
         random_lane_refs: crate::skin::fixed_random_lane_refs(
             &snapshot.lane_shuffle_pattern,
-            snapshot.key_mode,
+            snapshot.skin_attempt.keys.arrangement_layout(),
             &snapshot.arrange,
             &snapshot.arrange_2p,
         ),
@@ -246,7 +246,6 @@ pub(super) fn build_result_skin_draw_state(
         note_judge_window: snapshot.note_judge_window,
         has_stagefile: snapshot.stagefile_background,
         stagefile_image_size: snapshot.stagefile_image_size,
-        key_mode: snapshot.key_mode,
         now_bpm: snapshot.initial_bpm,
         min_bpm: snapshot.min_bpm,
         max_bpm: snapshot.max_bpm,

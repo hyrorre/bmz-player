@@ -161,7 +161,9 @@ fn main() -> Result<()> {
         let AppSceneSnapshot::Play(mut snapshot) = bmz_render::sample::sample_play_scene() else {
             unreachable!()
         };
-        snapshot.key_mode = key_mode;
+        snapshot.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+        );
         snapshot.resources_loaded = true;
         snapshot.resource_load_progress = 1.0;
         snapshot.duration = TimeUs(120_000_000);

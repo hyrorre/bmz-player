@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct ObsLifecycle {
     pub(super) scene: Option<ObsEventKey>,
     // Keep the last attempt's mode through PLAY_END, quick retry and reconnect.
-    pub(super) play_key_mode: Option<KeyMode>,
+    pub(super) play_key_mode: Option<InputKeyMode>,
     play_ended: bool,
     /// A retry attempt whose PLAY_START waits for the recording restart.
     play_start_deferred: bool,
@@ -15,7 +15,7 @@ impl ObsLifecycle {
     pub(super) fn transition(
         &mut self,
         scene: ObsEventKey,
-        key_mode: Option<KeyMode>,
+        key_mode: Option<InputKeyMode>,
     ) -> Vec<ObsTrigger> {
         if scene == ObsEventKey::PlayEnded {
             return self.end_play();
@@ -56,7 +56,7 @@ impl ObsLifecycle {
         self.replace_play(self.play_key_mode)
     }
 
-    pub(super) fn replace_play(&mut self, mode: Option<KeyMode>) -> Vec<ObsTrigger> {
+    pub(super) fn replace_play(&mut self, mode: Option<InputKeyMode>) -> Vec<ObsTrigger> {
         let mut events = self.end_play();
         self.scene = Some(ObsEventKey::Play);
         self.play_key_mode = mode;
@@ -146,14 +146,14 @@ mod tests {
     #[test]
     fn implicit_play_end_keeps_the_attempt_mode_until_the_next_play() {
         let mut state = ObsLifecycle::default();
-        state.transition(ObsEventKey::Play, Some(KeyMode::K7));
+        state.transition(ObsEventKey::Play, Some(InputKeyMode::K7));
         assert_eq!(
             state.transition(ObsEventKey::Result, None),
             [ObsTrigger::PlayEnd, ObsTrigger::ResultStart]
         );
-        assert_eq!(state.play_key_mode, Some(KeyMode::K7));
-        state.transition(ObsEventKey::Play, Some(KeyMode::K14));
-        assert_eq!(state.play_key_mode, Some(KeyMode::K14));
+        assert_eq!(state.play_key_mode, Some(InputKeyMode::K7));
+        state.transition(ObsEventKey::Play, Some(InputKeyMode::K14));
+        assert_eq!(state.play_key_mode, Some(InputKeyMode::K14));
     }
 
     #[test]

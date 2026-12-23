@@ -129,7 +129,9 @@ fn antique_bga_brightness_gpu_changes_only_its_own_visible_region() {
                 play_elapsed_time: TimeUs(15_000_000),
                 ready_elapsed_time: Some(TimeUs(12_000_000)),
                 resources_loaded: true,
-                key_mode: KeyMode::K7,
+                skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
                 has_bga: true,
                 bga_enabled: true,
                 bga_base: Some(DisplayBgaFrame::opaque(700_001, 640.0, 360.0)),
@@ -397,7 +399,9 @@ fn antique_ambient_gpu_preview() {
             play_elapsed_time: TimeUs(15_000_000),
             ready_elapsed_time: Some(TimeUs(12_000_000)),
             resources_loaded: true,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             has_bga: !name.ends_with("fallback"),
             bga_enabled: true,
             bga_base: (!name.ends_with("fallback"))

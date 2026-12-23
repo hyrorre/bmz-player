@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 10] = [
     KeyMode::K4,
@@ -17,7 +18,15 @@ impl ProfileConfig {
     /// Returns the effective settings for `key_mode`. The active mode is read
     /// from the legacy-compatible editable mirror so unsaved UI changes are
     /// immediately visible to play/session construction.
-    pub fn play_mode_config(&self, key_mode: KeyMode) -> PlayModeConfig {
+    ///
+    /// ```compile_fail,E0308
+    /// use bmz_core::key_mode::PlayKeyModes;
+    /// use bmz_player::config::profile_config::ProfileConfig;
+    /// fn read_profile(profile: &ProfileConfig, modes: PlayKeyModes) {
+    ///     profile.play_mode_config(modes.rule());
+    /// }
+    /// ```
+    pub fn play_mode_config(&self, key_mode: InputKeyMode) -> PlayModeConfig {
         if key_mode != self.active_play_mode && self.cli_play.is_some() {
             let mut effective = self.clone();
             effective.activate_play_mode(key_mode);
@@ -33,7 +42,7 @@ impl ProfileConfig {
     }
 
     /// Stores the editable mirror and replaces it with `key_mode` settings.
-    pub fn activate_play_mode(&mut self, key_mode: KeyMode) {
+    pub fn activate_play_mode(&mut self, key_mode: InputKeyMode) {
         if key_mode == self.active_play_mode {
             return;
         }
@@ -84,7 +93,7 @@ impl ProfileConfig {
                 .entry(key_mode.play_map_key().to_string())
                 .or_insert_with(|| legacy.clone());
         }
-        self.active_play_mode = KeyMode::K7;
+        self.active_play_mode = InputKeyMode::K7;
         let mode7 = self.play_mode.get(KeyMode::K7.play_map_key()).cloned().unwrap_or(legacy);
         self.apply_editable_play_mode_config(&mode7);
         if let Some(cli) = cli {
@@ -213,9 +222,16 @@ mod tests {
         profile.normalize_play_mode_configs();
 
         assert_eq!(profile.play_mode.len(), PLAY_MODE_CONFIG_MODES.len());
-        let expected = profile.play_mode_config(KeyMode::K7);
+        let expected = profile.play_mode_config(InputKeyMode::K7);
         for key_mode in PLAY_MODE_CONFIG_MODES {
-            assert_eq!(profile.play_mode_config(key_mode), expected, "{}", key_mode.as_str());
+            assert_eq!(
+                profile.play_mode_config(
+                    bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input()
+                ),
+                expected,
+                "{}",
+                key_mode.as_str()
+            );
         }
     }
 
@@ -231,7 +247,7 @@ mod tests {
         profile.play.hs_fix = HsFixConfig::StartBpm;
         profile.judge.visual_offset_us = 4_000;
 
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         profile.lane.hispeed = 4.25;
         profile.lane.target_green_number = 240;
         profile.lane.sudden = 610;
@@ -242,7 +258,7 @@ mod tests {
         profile.play.hs_fix = HsFixConfig::MaxBpm;
         profile.judge.visual_offset_us = -11_000;
 
-        profile.activate_play_mode(KeyMode::K7);
+        profile.activate_play_mode(InputKeyMode::K7);
         assert_eq!(profile.lane.hispeed, 2.75);
         assert_eq!(profile.lane.target_green_number, 290);
         assert_eq!(profile.lane.sudden, 350);
@@ -250,7 +266,7 @@ mod tests {
         assert_eq!(profile.play.hs_fix, HsFixConfig::StartBpm);
         assert_eq!(profile.judge.visual_offset_us, 4_000);
 
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         assert_eq!(profile.lane.hispeed, 4.25);
         assert_eq!(profile.lane.target_green_number, 240);
         assert_eq!(profile.lane.sudden, 610);
@@ -276,7 +292,14 @@ mod tests {
 
         assert_eq!(loaded.lane.target_green_number, 300);
         for key_mode in PLAY_MODE_CONFIG_MODES {
-            assert_eq!(loaded.play_mode_config(key_mode).target_green_number, 300);
+            assert_eq!(
+                loaded
+                    .play_mode_config(
+                        bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input()
+                    )
+                    .target_green_number,
+                300
+            );
         }
         assert!(
             !toml::to_string(&loaded)

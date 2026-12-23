@@ -282,7 +282,7 @@ pub(crate) fn print_effective_with_profile(
             0,
             Some(&paths.library_db),
         )?;
-        profile.activate_play_mode(imported.chart.metadata.key_mode);
+        profile.activate_play_mode(imported.chart.metadata.key_modes.input());
     }
     profile.set_cli_play(play.clone());
     window.apply(&mut app)?;
@@ -477,6 +477,7 @@ pub(super) fn extract(
 mod tests {
     use super::*;
     use crate::cli::{Command, parse_cli_command};
+    use bmz_core::key_mode::InputKeyMode;
     fn parse(s: &str) -> crate::cli::ParsedCommand {
         parse_cli_command(s.split_whitespace()).unwrap()
     }
@@ -541,7 +542,6 @@ mod tests {
     #[test]
     fn floating_target_and_fixed_hispeed_use_last_option_and_restore_profile() {
         use crate::config::profile_config::{BaseHispeedConfig, FloatingPolicyConfig};
-        use bmz_core::lane::KeyMode;
 
         let mut profile = ProfileConfig::new_default("default", "Tester", 0);
         profile.lane.base_hispeed = BaseHispeedConfig::Lr2;
@@ -550,8 +550,8 @@ mod tests {
         profile.lane.target_green_number = 350;
         profile.play.assist.mark_note = true;
         profile.play.show_ln_tail_cap = true;
-        let k7 = profile.play_mode_config(KeyMode::K7);
-        let k14 = profile.play_mode_config(KeyMode::K14);
+        let k7 = profile.play_mode_config(InputKeyMode::K7);
+        let k14 = profile.play_mode_config(InputKeyMode::K14);
 
         let Command::Run(o) = parse("chart.bms -P --hispeed 3 --green-number=250 --mark-note off --judge-area on --show-ln-tail-cap off").command else { panic!() };
         assert!(!o.play_overrides.values.contains_key("hispeed"));
@@ -564,15 +564,15 @@ mod tests {
                 && !profile.play.show_ln_tail_cap
         );
         profile.lane.hispeed = 4.75; // Multiplier copied back from the active Floating session.
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         assert_eq!(profile.lane.target_green_number, 250);
         profile.lane.hispeed = 5.5;
         let dir = TestDir::new();
         let path = dir.path().join("profile.toml");
         crate::config::save::save_profile_config(&path, &profile).unwrap();
         let saved = crate::config::load::load_profile_config(&path).unwrap();
-        assert_eq!(saved.play_mode_config(KeyMode::K7), k7);
-        assert_eq!(saved.play_mode_config(KeyMode::K14), k14);
+        assert_eq!(saved.play_mode_config(InputKeyMode::K7), k7);
+        assert_eq!(saved.play_mode_config(InputKeyMode::K14), k14);
         assert!(
             saved.play.assist.mark_note
                 && !saved.play.assist.judge_area
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(profile.lane.target_green_number, k14.target_green_number);
         assert_eq!(profile.lane.floating_policy, FloatingPolicyConfig::Disabled);
         profile.clear_cli_play();
-        assert_eq!(profile.play_mode_config(KeyMode::K14), k14);
+        assert_eq!(profile.play_mode_config(InputKeyMode::K14), k14);
     }
 
     #[test]
@@ -653,14 +653,13 @@ mod tests {
     }
     #[test]
     fn temporary_play_values_survive_mode_switches_but_never_save() {
-        use bmz_core::lane::KeyMode;
         let mut profile = ProfileConfig::new_default("default", "Tester", 0);
         profile.lane.hispeed = 1.25;
         profile.sync_active_play_mode();
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         profile.lane.hispeed = 2.25;
         profile.sync_active_play_mode();
-        profile.activate_play_mode(KeyMode::K7);
+        profile.activate_play_mode(InputKeyMode::K7);
         let original_gauge = profile.play.gauge;
         let Command::Run(o) = parse(
             "chart.bms --hispeed 3 --gauge hard --gas off --seed 42 --show-invisible-notes on",
@@ -672,7 +671,7 @@ mod tests {
         profile.set_cli_play(o.play_overrides.clone());
         assert_eq!(profile.lane.hispeed, 3.0);
         profile.sync_active_play_mode();
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         assert_eq!(profile.lane.hispeed, 3.0);
         profile.display_name = "Unrelated edit".into();
         let dir = TestDir::new();
@@ -683,14 +682,14 @@ mod tests {
         assert!(!saved.play.show_hidden_notes);
         assert_eq!(saved.display_name, "Unrelated edit");
         assert_eq!(saved.lane.hispeed, 1.25);
-        saved.activate_play_mode(KeyMode::K14);
+        saved.activate_play_mode(InputKeyMode::K14);
         assert_eq!(saved.lane.hispeed, 2.25);
         // Select entry drops overrides; a subsequent chart uses stored mode values.
         profile.clear_cli_play();
         assert_eq!(profile.lane.hispeed, 2.25);
         assert_eq!(profile.play.gauge, original_gauge);
         assert_eq!(profile.cli_seed(), None);
-        profile.activate_play_mode(KeyMode::K7);
+        profile.activate_play_mode(InputKeyMode::K7);
         assert_eq!(profile.lane.hispeed, 1.25);
     }
     #[test]

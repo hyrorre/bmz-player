@@ -26,7 +26,7 @@ fn imported(mut value: serde_json::Value) -> ReplayFile {
     decode_beatoraja_replay(encoded.finish().unwrap().as_slice())
         .unwrap()
         .to_replay_file(BeatorajaReplayConversion {
-            key_mode: chart.metadata.key_mode,
+            key_mode: chart.source_key_mode(),
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
             judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Keyboard,
@@ -106,12 +106,18 @@ fn recorded_modifiers_survive_course_loading_and_retry_before_mirror_and_key_con
             ]
         }));
         let before = replay.events.clone();
-        assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+        assert!(
+            normalize_battle_replay_for_key_mode(
+                &mut replay,
+                bmz_core::key_mode::SourceKeyMode::K7
+            )
+            .is_err()
+        );
         assert_eq!(before, replay.events);
         let options = options_for(replay);
         assert!(options.score_save_disabled);
         let session = play(options);
-        assert_eq!(session.primary_key_mode, expected_mode);
+        assert_eq!(session.key_modes().rule().raw(), expected_mode);
         let mut lanes = session
             .chart
             .long_notes
@@ -267,7 +273,10 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
         ]
     }));
     let before = replay.events.clone();
-    assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+    assert!(
+        normalize_battle_replay_for_key_mode(&mut replay, bmz_core::key_mode::SourceKeyMode::K7)
+            .is_err()
+    );
     assert_eq!(replay.events, before);
     let options = options_for(replay);
     assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);
@@ -278,12 +287,13 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
         Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 84, modifiers: None })
     );
     let mut wrong_chart = chart();
-    wrong_chart.chart.metadata.key_mode = KeyMode::K9;
+    wrong_chart.chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     assert!(
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );
     let session = play(options);
-    assert_eq!(session.primary_key_mode, KeyMode::K9);
+    assert_eq!(session.key_modes().rule().raw(), KeyMode::K9);
     assert!(session.replay_lane_projection.is_none());
     assert_eq!(session.chart.lane_notes[Lane::Key2.index()].len(), 1);
     assert_eq!(session.chart.lane_notes[Lane::Key9.index()].len(), 1);
@@ -306,12 +316,13 @@ fn double_mirror_auto_moves_original_scratches_before_random_ex() {
     let options = options_for(replay);
     assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
     let mut wrong_chart = chart();
-    wrong_chart.chart.metadata.key_mode = KeyMode::K14;
+    wrong_chart.chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     assert!(
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );
     let session = play(options);
-    assert_eq!(session.primary_key_mode, KeyMode::K14);
+    assert_eq!(session.key_modes().rule().raw(), KeyMode::K14);
     assert_eq!(session.chart.bgm_events.len(), 2);
     assert!(!session.auto_scratch_lanes[Lane::Scratch.index()]);
     assert_eq!(session.chart.lane_notes[Lane::Scratch.index()].len(), 1);

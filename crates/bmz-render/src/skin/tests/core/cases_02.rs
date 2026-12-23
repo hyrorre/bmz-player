@@ -418,7 +418,7 @@ fn skin_document_prefers_lnbody_active_for_pressed_long_body_in_new_format() {
     let pressed = document
         .note_long_body_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             rect,
             LongNoteMode::Ln,
             LongBodyState::Processing,
@@ -429,7 +429,7 @@ fn skin_document_prefers_lnbody_active_for_pressed_long_body_in_new_format() {
     let unpressed = document
         .note_long_body_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             rect,
             LongNoteMode::Ln,
             LongBodyState::Inactive,
@@ -484,7 +484,7 @@ fn skin_document_animates_csv_ln_body_only_while_processing() {
     let pressed = document
         .note_long_body_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             rect,
             LongNoteMode::Ln,
             LongBodyState::Processing,
@@ -495,7 +495,7 @@ fn skin_document_animates_csv_ln_body_only_while_processing() {
     let unpressed = document
         .note_long_body_render_item(
             Lane::Scratch,
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             rect,
             LongNoteMode::Ln,
             LongBodyState::Inactive,

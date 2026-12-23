@@ -105,6 +105,39 @@ fn apply_play_arrange_to_snapshot_sets_skin_values() {
 }
 
 #[test]
+fn running_frame_keeps_the_loaded_modes_when_launch_metadata_is_stale() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_core::lane::KeyMode::{K7, K14};
+    use bmz_render::snapshot::{SkinAttemptState, SkinKeyState, SkinPlayKeys};
+
+    let modes =
+        PlayKeyModes::try_new(SourceKeyMode::new(K7), KeyTransformation::OpponentBattle).unwrap();
+    let stale = SkinPlayKeys::new(PlayKeyModes::from_import(K14));
+    for keys in [SkinKeyState::Unknown, SkinKeyState::Planned(stale), SkinKeyState::Resolved(stale)]
+    {
+        let mut snapshot = RenderSnapshot {
+            skin_attempt: SkinAttemptState::resolved(modes),
+            ..Default::default()
+        };
+        let score_key = crate::storage::score_db::ScoreKey::new(
+            [7; 32],
+            crate::ln_policy::LnScorePolicy::ForceHcn,
+        );
+        apply_play_mode_to_snapshot(
+            &mut snapshot,
+            SkinAttemptState { keys, ..Default::default() },
+            score_key,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(snapshot.skin_attempt.keys.modes(), Some(modes));
+        assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(K7));
+        assert_eq!(snapshot.layout_key_mode().raw(), K14);
+    }
+}
+
+#[test]
 fn apply_play_mode_to_snapshot_sets_skin_attempt_and_mode_flags() {
     use bmz_gameplay::rule::RuleMode;
     use bmz_render::snapshot::{SkinAttemptState, SkinBestScoreOptions};
@@ -118,7 +151,12 @@ fn apply_play_mode_to_snapshot_sets_skin_attempt_and_mode_flags() {
             double_option: 1,
         }),
         session_mode_index: Some(1),
-        double_option_index: Some(1),
+        keys: bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
+            flip: true,
+            ..bmz_render::snapshot::SkinPlayKeys::new(
+                bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14),
+            )
+        }),
         ..Default::default()
     };
     let score_key =

@@ -1,9 +1,17 @@
 use super::*;
 use crate::app::select_flow_mode_config::select_arrange_option_lane;
+use bmz_core::key_mode::InputKeyMode;
 
 #[test]
 fn select_arrange_lane_distinguishes_all_sp_modes_from_dp_and_unresolved_modes() {
-    for mode in [KeyMode::K4, KeyMode::K5, KeyMode::K6, KeyMode::K7, KeyMode::K8, KeyMode::K9] {
+    for mode in [
+        InputKeyMode::K4,
+        InputKeyMode::K5,
+        InputKeyMode::K6,
+        InputKeyMode::K7,
+        InputKeyMode::K8,
+        InputKeyMode::K9,
+    ] {
         for lane in Lane::ALL {
             let expected = match lane {
                 Lane::Key8 => Lane::Key1,
@@ -17,7 +25,7 @@ fn select_arrange_lane_distinguishes_all_sp_modes_from_dp_and_unresolved_modes()
             );
         }
     }
-    for mode in [Some(KeyMode::K10), Some(KeyMode::K14), None] {
+    for mode in [Some(InputKeyMode::K10), Some(InputKeyMode::K14), None] {
         for lane in Lane::ALL {
             assert_eq!(
                 select_arrange_option_lane(SelectInputModeConfig::Key7Key14, mode, lane),
@@ -31,14 +39,14 @@ fn select_arrange_lane_distinguishes_all_sp_modes_from_dp_and_unresolved_modes()
 #[test]
 fn select_arrange_lane_preserves_nine_key_input_layout_and_option_controls() {
     for mode in [
-        Some(KeyMode::K4),
-        Some(KeyMode::K5),
-        Some(KeyMode::K6),
-        Some(KeyMode::K7),
-        Some(KeyMode::K8),
-        Some(KeyMode::K9),
-        Some(KeyMode::K10),
-        Some(KeyMode::K14),
+        Some(InputKeyMode::K4),
+        Some(InputKeyMode::K5),
+        Some(InputKeyMode::K6),
+        Some(InputKeyMode::K7),
+        Some(InputKeyMode::K8),
+        Some(InputKeyMode::K9),
+        Some(InputKeyMode::K10),
+        Some(InputKeyMode::K14),
         None,
     ] {
         for lane in Lane::ALL {

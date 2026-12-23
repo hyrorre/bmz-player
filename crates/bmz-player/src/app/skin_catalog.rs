@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 use rayon::prelude::*;
 
 /// Start scanning after first present. An earlier settings or LR2 request starts
@@ -369,12 +370,12 @@ pub(super) fn push_skin_candidate(
 
 /// LR2 Play skin candidates in fallback order: the played key mode first, then
 /// 7K and the other LR2 Play types. Lua / JSON skins cannot hand over CONTINUE assets.
-pub(super) fn lr2_play_skin_candidates(catalog: &SkinCatalog, key_mode: KeyMode) -> Vec<&str> {
+pub(super) fn lr2_play_skin_candidates(catalog: &SkinCatalog, key_mode: InputKeyMode) -> Vec<&str> {
     let preferred = match key_mode {
-        KeyMode::K5 => &catalog.play5,
-        KeyMode::K9 => &catalog.play9,
-        KeyMode::K10 => &catalog.play10,
-        KeyMode::K14 => &catalog.play14,
+        InputKeyMode::K5 => &catalog.play5,
+        InputKeyMode::K9 => &catalog.play9,
+        InputKeyMode::K10 => &catalog.play10,
+        InputKeyMode::K14 => &catalog.play14,
         _ => &catalog.play7,
     };
     let mut paths = Vec::new();

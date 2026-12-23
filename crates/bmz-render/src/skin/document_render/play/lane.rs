@@ -13,7 +13,7 @@ macro_rules! skin_document_render_play_lane_public_methods {
         fn note_lane_area(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             enabled_options: &[i32],
         ) -> Option<Rect> {
             let note = self.note.as_ref()?;
@@ -48,8 +48,8 @@ macro_rules! skin_document_render_play_lane_public_methods {
 
         fn primary_note_lane_height_px(&self) -> Option<i32> {
             let enabled_options = self.enabled_options();
-            self.note_lane_area(Lane::Scratch, KeyMode::K7, &enabled_options)
-                .or_else(|| self.note_lane_area(Lane::Key1, KeyMode::K7, &enabled_options))
+            self.note_lane_area(Lane::Scratch, LayoutKeyMode::K7, &enabled_options)
+                .or_else(|| self.note_lane_area(Lane::Key1, LayoutKeyMode::K7, &enabled_options))
                 .map(|area| {
                     if self.note.as_ref().is_some_and(|note| note.lr2_horizontal) {
                         ((1.0 - area.x).max(0.0) * self.w.max(1) as f32).round() as i32
@@ -69,7 +69,7 @@ macro_rules! skin_document_render_play_lane_methods {
         fn note_group_render_items(
             &self,
             note_y: f32,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             state: &SkinDrawState,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Vec<SkinRenderItem> {
@@ -83,7 +83,7 @@ macro_rules! skin_document_render_play_lane_methods {
             &self,
             destinations: &[SkinDestinationDef],
             note_y: f32,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             state: &SkinDrawState,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Vec<SkinRenderItem> {

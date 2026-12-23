@@ -330,7 +330,6 @@ fn lr2_numbers_follow_lr2_definitions() {
     let lr2 = |id: i32, state: &SkinDrawState| skin_state_number(LR2_NUMBER_BASE + id, state);
     let mut state = SkinDrawState {
         play_screen: true,
-        key_mode: KeyMode::K7,
         total_notes: 100,
         past_notes: 50,
         ex_score: 120,
@@ -442,6 +441,41 @@ fn lr2_options_follow_lr2_definitions() {
 }
 
 #[test]
+fn lr2_selected_best_uses_the_saved_chart_even_when_the_next_play_will_not_save() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+
+    for change in [
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+        KeyTransformation::SevenToNine { keep_seven_key_rules: false },
+        KeyTransformation::SevenToSix,
+        KeyTransformation::SevenToEight,
+        KeyTransformation::OpponentBattle,
+    ] {
+        let planned = PlayKeyModes::try_new(SourceKeyMode::K7, change).unwrap();
+        let state = SkinDrawState {
+            select_screen: true,
+            select_row_kind: SelectRowKind::Song,
+            select_in_library: true,
+            select_chart_key_mode: Some(SourceKeyMode::K7),
+            select_total_notes: 1,
+            select_ex_score: Some(2),
+            judge_counts: crate::snapshot::DisplayJudgeCounts { pgreat: 1, ..Default::default() },
+            skin_attempt: SkinAttemptState {
+                keys: crate::snapshot::SkinKeyState::Select {
+                    planned: Some(planned),
+                    buttons: Default::default(),
+                    double_option_index: 0,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(skin_state_number(LR2_NUMBER_BASE + 70, &state), Some(200_000), "{change:?}");
+        assert_eq!(lr2_level_bar_limit(&state), 12);
+    }
+}
+
+#[test]
 fn lr2_select_numbers_follow_lr2_definitions() {
     let mut state = SkinDrawState {
         select_screen: true,
@@ -454,7 +488,6 @@ fn lr2_select_numbers_follow_lr2_definitions() {
         judge_timing_offset_ms: -15,
         select_sort_index: 2,
         select_double_option_index: 1,
-        key_mode: KeyMode::K7,
         judge_counts: crate::snapshot::DisplayJudgeCounts {
             pgreat: 300,
             great: 180,
@@ -532,8 +565,7 @@ fn lr2_select_dp_conditions_follow_style_instead_of_chart() {
             let state = SkinDrawState {
                 select_screen: true,
                 lr2_select_mode_index: mode,
-                key_mode,
-                select_chart_key_mode: Some(key_mode),
+                select_chart_key_mode: Some(SourceKeyMode::new(key_mode)),
                 ..Default::default()
             };
             assert_eq!(
@@ -611,7 +643,7 @@ fn lr2_level_bar_uses_same_folder_difficulties() {
         select_screen: true,
         select_row_kind: SelectRowKind::Song,
         select_in_library: true,
-        select_chart_key_mode: Some(KeyMode::K7),
+        select_chart_key_mode: Some(SourceKeyMode::K7),
         select_same_folder: Some([
             empty,
             Slot { charts: 1, level: Some(5), clear_index: 4 },

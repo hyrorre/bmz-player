@@ -26,7 +26,7 @@ pub(super) trait LegacyPolling {
     /// Whether the next millisecond is still polled.
     fn legacy_playing(&self) -> bool;
     /// The key mode of the chart being polled.
-    fn legacy_key_mode(&self) -> KeyMode;
+    fn legacy_key_mode(&self) -> LayoutKeyMode;
     /// The earliest branch evaluation not made yet.
     fn next_legacy_evaluation(&self) -> Option<TimeUs>;
     /// Whether every lane comes from one recorded replay.
@@ -429,8 +429,8 @@ impl LegacyPolling for GameSession {
     fn conditional_mut(&mut self) -> &mut super::conditional::ConditionalRuntime {
         &mut self.conditional
     }
-    fn legacy_key_mode(&self) -> KeyMode {
-        self.chart.metadata.key_mode
+    fn legacy_key_mode(&self) -> LayoutKeyMode {
+        self.chart.layout_key_mode()
     }
     fn next_legacy_evaluation(&self) -> Option<TimeUs> {
         super::conditional::next_evaluation_for(&self.chart, &self.conditional)
@@ -615,8 +615,8 @@ impl LegacyPolling for LegacyOpponent<'_> {
     fn conditional_mut(&mut self) -> &mut super::conditional::ConditionalRuntime {
         &mut self.opponent.conditional
     }
-    fn legacy_key_mode(&self) -> KeyMode {
-        self.opponent.chart.metadata.key_mode
+    fn legacy_key_mode(&self) -> LayoutKeyMode {
+        self.opponent.chart.layout_key_mode()
     }
     fn next_legacy_evaluation(&self) -> Option<TimeUs> {
         super::conditional::next_evaluation_for(&self.opponent.chart, &self.opponent.conditional)

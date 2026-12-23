@@ -6,7 +6,7 @@ use anyhow::Result;
 use bmz_chart::model::{JudgeRankKind, JudgeRankSpec, PlayableChart};
 use bmz_chart::practice::apply_practice_section;
 use bmz_core::clear::GaugeType;
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::{GaugeProperty, GaugeState};
 use bmz_gameplay::rule::RuleMode;
@@ -159,10 +159,16 @@ impl Default for PracticeProperty {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PracticeRuleContext {
     pub rule_mode: RuleMode,
-    pub key_mode: KeyMode,
+    pub key_mode: RuleKeyMode,
+}
+
+impl Default for PracticeRuleContext {
+    fn default() -> Self {
+        Self { rule_mode: RuleMode::default(), key_mode: RuleKeyMode::K7 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,18 +184,8 @@ impl PracticeGaugeBounds {
 }
 
 impl PracticeRuleContext {
-    pub fn for_play_session(
-        rule_mode: RuleMode,
-        chart_key_mode: KeyMode,
-        options: &crate::screens::play_session::PlaySessionOptions,
-    ) -> Self {
-        Self {
-            rule_mode,
-            key_mode: crate::screens::play_session::effective_primary_key_mode(
-                chart_key_mode,
-                options,
-            ),
-        }
+    pub fn for_chart(rule_mode: RuleMode, chart: &PlayableChart) -> Self {
+        Self { rule_mode, key_mode: chart.metadata.key_modes.rule() }
     }
 
     pub fn is_dx(self) -> bool {
@@ -342,7 +338,7 @@ pub fn load_practice_property(
 }
 
 fn practice_judgerank_percent(chart: &PlayableChart, rule_mode: RuleMode) -> i32 {
-    bmz_gameplay::session::skin_judge_percent(chart, None, chart.metadata.key_mode, rule_mode)
+    bmz_gameplay::session::skin_judge_percent(chart, None, rule_mode)
 }
 
 fn migrate_legacy_practice_property(
@@ -638,6 +634,8 @@ fn sha256_hex(hash: &[u8; 32]) -> String {
 #[cfg(test)]
 mod tests {
     use bmz_core::chart::ChartIdentity;
+    use bmz_core::key_mode::PlayKeyModes;
+    use bmz_core::lane::KeyMode;
 
     use super::*;
     use bmz_chart::model::ChartMetadata;
@@ -724,9 +722,12 @@ mod tests {
                 let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
                 let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
                 let mut chart = empty_chart(120_000);
-                chart.metadata.key_mode = key_mode;
+                chart.metadata.key_modes = PlayKeyModes::from_import(key_mode);
                 let path = practice_property_path(&paths, &chart.identity.file_sha256);
-                let rules = PracticeRuleContext { rule_mode, key_mode };
+                let rules = PracticeRuleContext {
+                    rule_mode,
+                    key_mode: PlayKeyModes::from_import(key_mode).rule(),
+                };
                 let cli = PracticeCliOverrides { start_time_ms: Some(5000), end_time_ms };
                 let load = || {
                     load_practice_property(
@@ -747,7 +748,10 @@ mod tests {
                 assert_eq!(fresh.gauge, gauge.into());
                 assert_eq!(fresh.total, Some(250.0));
                 assert_eq!(fresh.gauge_category, None);
-                assert_eq!(rules.gauge_category(&fresh), GaugeProperty::from_keymode(key_mode));
+                assert_eq!(
+                    rules.gauge_category(&fresh),
+                    GaugeProperty::from_keymode(rules.key_mode)
+                );
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 let mut wrong_type = serde_json::to_value(&fresh).unwrap();
                 wrong_type["start_gauge"] = serde_json::json!("broken");
@@ -773,7 +777,7 @@ mod tests {
         let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
         let chart = empty_chart(120_000);
         let path = practice_property_path(&paths, &chart.identity.file_sha256);
-        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: KeyMode::K9 };
+        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: RuleKeyMode::K9 };
         let load = || {
             load_practice_property(
                 &paths,
@@ -811,7 +815,7 @@ mod tests {
         };
         save_practice_property(&paths, &chart.identity.file_sha256, &saved).unwrap();
         let original = std::fs::read(&path).unwrap();
-        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: KeyMode::K9 };
+        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: RuleKeyMode::K9 };
         for cli in [
             PracticeCliOverrides::default(),
             PracticeCliOverrides { start_time_ms: Some(15_000), end_time_ms: Some(40_000) },
@@ -866,7 +870,7 @@ mod tests {
                 125,
             ),
         ] {
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = PlayKeyModes::from_import(key_mode);
             chart.metadata.judge_rank_spec = Some(spec);
             assert_eq!(practice_judgerank_percent(&chart, RuleMode::Beatoraja), expected);
         }
@@ -911,9 +915,9 @@ mod tests {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
         let mut chart = empty_chart(120_000);
-        chart.metadata.key_mode = KeyMode::K9;
+        chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K9);
         let hash = &chart.identity.file_sha256;
-        let lr2 = PracticeRuleContext { rule_mode: RuleMode::Lr2Oraja, key_mode: KeyMode::K9 };
+        let lr2 = PracticeRuleContext { rule_mode: RuleMode::Lr2Oraja, key_mode: RuleKeyMode::K9 };
         let bea = PracticeRuleContext { rule_mode: RuleMode::Beatoraja, ..lr2 };
         let mut property = PracticeProperty {
             format_version: 1,
@@ -960,7 +964,7 @@ mod tests {
         let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
         let chart = empty_chart(120_000);
         let hash = &chart.identity.file_sha256;
-        let rules = |rule_mode| PracticeRuleContext { rule_mode, key_mode: KeyMode::K7 };
+        let rules = |rule_mode| PracticeRuleContext { rule_mode, key_mode: RuleKeyMode::K7 };
         for modes in
             [[Beatoraja, Lr2Oraja, Dx], [Lr2Oraja, Beatoraja, Dx], [Dx, Lr2Oraja, Beatoraja]]
         {
@@ -1108,8 +1112,11 @@ mod tests {
             (RuleMode::Beatoraja, KeyMode::K7, GaugeTypeConfig::Hard, 20),
             (RuleMode::Lr2Oraja, KeyMode::K9, GaugeTypeConfig::Normal, 20),
         ] {
-            chart.metadata.key_mode = key_mode;
-            let rules = PracticeRuleContext { rule_mode, key_mode };
+            chart.metadata.key_modes = PlayKeyModes::from_import(key_mode);
+            let rules = PracticeRuleContext {
+                rule_mode,
+                key_mode: PlayKeyModes::from_import(key_mode).rule(),
+            };
             let property = load_practice_property(
                 &paths,
                 &chart.identity.file_sha256,
@@ -1157,12 +1164,18 @@ mod tests {
                 &chart.identity.file_sha256,
                 &chart,
                 GaugeTypeConfig::Hard,
-                PracticeRuleContext { rule_mode, key_mode },
+                PracticeRuleContext {
+                    rule_mode,
+                    key_mode: PlayKeyModes::from_import(key_mode).rule(),
+                },
                 &Default::default(),
             )
             .unwrap();
             assert_eq!(loaded.start_gauge, value);
-            let rules = PracticeRuleContext { rule_mode, key_mode };
+            let rules = PracticeRuleContext {
+                rule_mode,
+                key_mode: PlayKeyModes::from_import(key_mode).rule(),
+            };
             assert_eq!(rules.gauge_bounds(&loaded).start(&loaded), expected, "{rules:?} {gauge:?}");
             assert_eq!(loaded.gauge, saved.gauge);
             assert_eq!(loaded.gauge_category, saved.gauge_category);
@@ -1178,7 +1191,7 @@ mod tests {
             (RuleMode::Beatoraja, Some(GaugeProperty::Pms), 100),
             (RuleMode::Beatoraja, None, 100),
         ] {
-            let rules = PracticeRuleContext { rule_mode, key_mode: KeyMode::K9 };
+            let rules = PracticeRuleContext { rule_mode, key_mode: RuleKeyMode::K9 };
             let mut selected = PracticeProperty {
                 gauge_category: category,
                 start_gauge: 119,
@@ -1194,7 +1207,7 @@ mod tests {
             assert_eq!(selected, keyboard);
             assert_eq!(selected.start_gauge, expected);
         }
-        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: KeyMode::K9 };
+        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: RuleKeyMode::K9 };
         for gauge in PracticeGaugeType::VALUES {
             let mut property =
                 PracticeProperty { gauge: PracticeGaugeType::AutoShift, ..Default::default() };
@@ -1219,7 +1232,10 @@ mod tests {
     #[test]
     fn keyboard_practice_turbo_changes_steps_and_preserves_dx_locks() {
         for mode in [KeyMode::K24, KeyMode::K48] {
-            let rules = PracticeRuleContext { rule_mode: RuleMode::Beatoraja, key_mode: mode };
+            let rules = PracticeRuleContext {
+                rule_mode: RuleMode::Beatoraja,
+                key_mode: PlayKeyModes::from_import(mode).rule(),
+            };
             let mut p = PracticeProperty {
                 end_time_ms: 60_000,
                 start_gauge: 1,
@@ -1275,7 +1291,7 @@ mod tests {
 
     #[test]
     fn practice_keyboard_uses_actual_maximum_and_keeps_dx_fixed_fields_unchanged() {
-        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: KeyMode::K9 };
+        let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: RuleKeyMode::K9 };
         let mut property = PracticeProperty {
             start_gauge: 119,
             judgerank: 222,

@@ -395,7 +395,7 @@ impl VideoExportPanel {
 
     fn snapshot(mut profile: ProfileConfig) -> Result<QueuedExportProfile> {
         // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
-        profile.activate_play_mode(bmz_core::lane::KeyMode::K7);
+        profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
         let ir_table_source_prefix = RianTableIdentity::from_ir_config(&profile.ir)
             .map(|identity| identity.source_prefix().to_owned());
         profile.ir = Default::default();
@@ -710,23 +710,38 @@ mod tests {
 
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let mut profile = data.boot().profile_config;
-        profile.activate_play_mode(KeyMode::K7);
+        profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
         profile.play.hs_fix = HsFixConfig::StartBpm;
         let mut play = crate::app::video_export_test_play();
-        play.applied_arrange.source_key_mode = Some(KeyMode::K7);
+        use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+        play.applied_arrange.source_key_mode = Some(SourceKeyMode::K7);
         for (mode, double, conversion) in [
             (KeyMode::K14, DoubleOption::Battle, KeyModeConversionConfig::Off),
             (KeyMode::K9, DoubleOption::Off, KeyModeConversionConfig::SevenToNine),
         ] {
-            profile.activate_play_mode(mode);
+            profile.activate_play_mode(PlayKeyModes::from_import(mode).input());
             profile.play.hs_fix = HsFixConfig::MaxBpm;
             play.applied_arrange.double_option = double;
             play.applied_arrange.key_mode_conversion = conversion;
+            let transformation = if double.is_battle() {
+                KeyTransformation::DoubleBattle { auto_scratch: false }
+            } else {
+                KeyTransformation::SevenToNine { keep_seven_key_rules: true }
+            };
+            play.summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+                PlayKeyModes::try_new(SourceKeyMode::K7, transformation).unwrap(),
+            );
             let snapshot = crate::app::result_video_export_profile(&profile, &play);
             let queued = VideoExportPanel::snapshot(snapshot).unwrap();
             let export: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
-            assert_eq!(export.play_mode_config(KeyMode::K7).hs_fix, HsFixConfig::MaxBpm);
-            assert_eq!(profile.play_mode_config(KeyMode::K7).hs_fix, HsFixConfig::StartBpm);
+            assert_eq!(
+                export.play_mode_config(bmz_core::key_mode::InputKeyMode::K7).hs_fix,
+                HsFixConfig::MaxBpm
+            );
+            assert_eq!(
+                profile.play_mode_config(bmz_core::key_mode::InputKeyMode::K7).hs_fix,
+                HsFixConfig::StartBpm
+            );
         }
     }
 

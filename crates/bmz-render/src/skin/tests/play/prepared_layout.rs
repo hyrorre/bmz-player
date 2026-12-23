@@ -18,7 +18,7 @@ fn notes_offset_center_overrides_only_the_note_anchor_and_keeps_ln_edges_joined(
         doc.notes_offset_center = NotesOffsetCenter::from(center);
         let skin =
             SkinContext::from_manifest_and_document(default_skin_manifest(), doc.clone(), []);
-        let layout = skin.prepare_note_layout(KeyMode::K7, &state);
+        let layout = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         let head = layout.note_rect(Lane::Key1, 0.0, 0.1).unwrap();
         assert!(approx_eq(head.x, x) && approx_eq(head.y, y), "{center}: {head:?}");
         assert!(approx_eq(head.width, 0.24) && approx_eq(head.height, 0.14));
@@ -41,7 +41,7 @@ fn notes_offsetcenter_keeps_the_top_right_anchor_and_aligns_hidden_notes_and_ln_
     let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
     let mut state = SkinDrawState::default();
     state.skin_offsets.set(30, SkinOffsetValue { w: 5, h: 3, ..Default::default() });
-    let layout = skin.prepare_note_layout(KeyMode::K7, &state);
+    let layout = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
     let rect = layout.note_rect(Lane::Key1, 0.0, 0.1).unwrap();
     assert!(approx_eq(rect.x, 0.05) && approx_eq(rect.y, 0.7));
     assert!(approx_eq(rect.width, 0.25) && approx_eq(rect.height, 0.13));
@@ -68,7 +68,7 @@ fn lr2_vertical_chords_keep_dst_origins_and_share_displacement_with_lift() {
     let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
     for (lift, offset_lift_px) in [(0.0, 0), (0.13, 52)] {
         let state = SkinDrawState { lift, offset_lift_px, ..Default::default() };
-        let layout = skin.prepare_note_layout(KeyMode::K5, &state);
+        let layout = skin.prepare_note_layout(LayoutKeyMode::K5, &state);
         let progress = 0.5 / (1.0 - lift);
         for (lane, top, height) in [(Lane::Key1, 395, 5), (Lane::Scratch, 391, 13)] {
             let height = height as f32;
@@ -110,11 +110,11 @@ fn lr2_five_key_layout_uses_the_same_slots_for_note_geometry_and_sprites() {
     );
     let state = SkinDrawState::default();
     for (mode, lane, expected_x) in [
-        (KeyMode::K5, Lane::Scratch, 0.35),
-        (KeyMode::K10, Lane::Scratch, 0.35),
-        (KeyMode::K10, Lane::Key8, 0.40),
-        (KeyMode::K10, Lane::Key12, 0.60),
-        (KeyMode::K10, Lane::Scratch2, 0.75),
+        (LayoutKeyMode::K5, Lane::Scratch, 0.35),
+        (LayoutKeyMode::K10, Lane::Scratch, 0.35),
+        (LayoutKeyMode::K10, Lane::Key8, 0.40),
+        (LayoutKeyMode::K10, Lane::Key12, 0.60),
+        (LayoutKeyMode::K10, Lane::Scratch2, 0.75),
     ] {
         let prepared = skin.prepare_note_layout(mode, &state);
         let rect = prepared.note_rect(lane, 0.5, prepared.note_height(lane).unwrap()).unwrap();
@@ -141,7 +141,7 @@ fn qwilight_long_note_geometry_overlaps_body_and_keeps_independent_animated_caps
         mock_source("1", 20.0, 10.0).into_values(),
     );
     let state = SkinDrawState { play_timer_ms: Some(50), ..Default::default() };
-    let notes = skin.prepare_note_layout(KeyMode::K7, &state);
+    let notes = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
     let lane = Lane::Key1;
     let head = notes.note_rect(lane, 0.0, 0.1).unwrap();
     let tail = notes.note_rect(lane, 0.5, 0.1).unwrap();
@@ -186,7 +186,7 @@ fn lr2_horizontal_scroll_aligns_notes_long_bodies_lines_and_lift() {
     for lift in [0, 90] {
         let state =
             SkinDrawState { lr2_horizontal: true, offset_lift_px: lift, ..Default::default() };
-        let notes = skin.prepare_note_layout(KeyMode::K7, &state);
+        let notes = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         for lane in [Lane::Key1, Lane::Key2] {
             let height = notes.note_height(lane).unwrap();
             let head = notes.note_rect(lane, 0.0, height).unwrap();
@@ -206,10 +206,10 @@ fn lr2_horizontal_scroll_aligns_notes_long_bodies_lines_and_lift() {
             assert_eq!(notes.missed_rect(lane, 1.0, height), None);
             assert_eq!(
                 Some(tail),
-                skin.note_rect_for_progress(lane, KeyMode::K7, 0.5, height, &state)
+                skin.note_rect_for_progress(lane, LayoutKeyMode::K7, 0.5, height, &state)
             );
         }
-        let lines = skin.document_bar_line_items(0.5, KeyMode::K7, &state);
+        let lines = skin.document_bar_line_items(0.5, LayoutKeyMode::K7, &state);
         let SkinRenderItem::Image { rect, .. } = lines[0] else { panic!("line") };
         assert!(approx_eq(rect.x, (550.0 + lift as f32 / 2.0) / 1000.0));
         assert!(approx_eq(rect.y, 0.0));
@@ -245,7 +245,7 @@ fn lr2_prepared_notes_animate_and_use_auto_sprites_only_for_assisted_lanes() {
         let mut state = SkinDrawState { elapsed_ms: time, autoplay, ..Default::default() };
         state.auto_note_lanes[Lane::Key1.index()] = assisted;
         state.hold_ms[Lane::Key1.index()] = Some(50);
-        let prepared = skin.prepare_note_layout(KeyMode::K7, &state);
+        let prepared = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         for item in [
             prepared.tap_item(Lane::Key1, rect, false),
             prepared.cap_item(Lane::Key1, rect, LongNoteMode::Ln, false),
@@ -269,7 +269,9 @@ fn lr2_prepared_notes_animate_and_use_auto_sprites_only_for_assisted_lanes() {
     }
     let state = SkinDrawState { elapsed_ms: 99, ..Default::default() };
     assert!(
-        skin.prepare_note_layout(KeyMode::K7, &state).note_rect(Lane::Key1, 0.0, 0.1).is_none()
+        skin.prepare_note_layout(LayoutKeyMode::K7, &state)
+            .note_rect(Lane::Key1, 0.0, 0.1)
+            .is_none()
     );
 }
 
@@ -295,14 +297,14 @@ fn prepared_layout_matches_uncached_geometry_across_modes_and_frame_changes() {
         vec![SkinDstEntry::Conditional { if_ops: vec![900], frames }];
     let mut skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
     for key_mode in [
-        KeyMode::K4,
-        KeyMode::K5,
-        KeyMode::K6,
-        KeyMode::K7,
-        KeyMode::K8,
-        KeyMode::K9,
-        KeyMode::K10,
-        KeyMode::K14,
+        LayoutKeyMode::K4,
+        LayoutKeyMode::K5,
+        LayoutKeyMode::K6,
+        LayoutKeyMode::K7,
+        LayoutKeyMode::K8,
+        LayoutKeyMode::K9,
+        LayoutKeyMode::K10,
+        LayoutKeyMode::K14,
     ] {
         for options in [vec![900], vec![], vec![900]] {
             skin.set_user_selected_options(options);
@@ -357,11 +359,11 @@ fn prepared_layout_preserves_missing_geometry_and_disabled_missed_notes() {
     ] {
         let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
         let state = SkinDrawState::default();
-        let prepared = skin.prepare_note_layout(KeyMode::K7, &state);
+        let prepared = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         for lane in Lane::ALL {
             assert_eq!(
                 prepared.note_rect(lane, 0.5, 0.02),
-                skin.note_rect_for_progress(lane, KeyMode::K7, 0.5, 0.02, &state)
+                skin.note_rect_for_progress(lane, LayoutKeyMode::K7, 0.5, 0.02, &state)
             );
             assert_eq!(prepared.body_rect(lane, 0.0, 0.5), None);
             assert_eq!(prepared.missed_rect(lane, 0.5, 0.02), None);
@@ -402,14 +404,14 @@ fn prepared_tap_sprites_preserve_lane_mapping_missing_assets_and_duplicate_ids()
             sources,
         );
         for key_mode in [
-            KeyMode::K4,
-            KeyMode::K5,
-            KeyMode::K6,
-            KeyMode::K7,
-            KeyMode::K8,
-            KeyMode::K9,
-            KeyMode::K10,
-            KeyMode::K14,
+            LayoutKeyMode::K4,
+            LayoutKeyMode::K5,
+            LayoutKeyMode::K6,
+            LayoutKeyMode::K7,
+            LayoutKeyMode::K8,
+            LayoutKeyMode::K9,
+            LayoutKeyMode::K10,
+            LayoutKeyMode::K14,
         ] {
             let state = SkinDrawState::default();
             let prepared = skin.prepare_note_layout(key_mode, &state);
@@ -467,7 +469,7 @@ fn json_auto_sprites_replace_only_auto_lanes_and_fall_back_per_part() {
         let mut state = SkinDrawState::default();
         state.auto_note_lanes[Lane::Scratch.index()] = auto;
         state.auto_note_lanes[Lane::Key1.index()] = auto;
-        let prepared = skin.prepare_note_layout(KeyMode::K7, &state);
+        let prepared = skin.prepare_note_layout(LayoutKeyMode::K7, &state);
         let expected = if auto { 0.5 } else { 0.0 };
         assert_eq!(uv_x(prepared.tap_item(Lane::Scratch, rect, false)), expected);
         // An undefined LN start uses the auto tap sprite, like the normal set.

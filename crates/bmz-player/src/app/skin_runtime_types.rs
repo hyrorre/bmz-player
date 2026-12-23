@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 pub(super) struct ActiveSkinVideoSource {
     pub(super) texture: SkinTextureId,
@@ -52,7 +53,7 @@ pub(super) struct PendingSkinRenderProbe {
 }
 
 pub(super) type PlaySkinSignature = (
-    KeyMode,
+    InputKeyMode,
     SessionMode,
     String,
     BTreeMap<String, String>,
@@ -69,7 +70,7 @@ pub(super) type ResultSkinSignature = (
 );
 
 pub(super) fn play_skin_signature(
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
     session_mode: SessionMode,
     path: &str,
     options: &BTreeMap<String, String>,

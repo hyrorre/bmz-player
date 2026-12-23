@@ -5,7 +5,6 @@ use std::time::Duration;
 use bmz_chart::model::{LongNoteMode, PlayableChart};
 use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::ids::NoteId;
-use bmz_core::lane::KeyMode;
 use bmz_gameplay::gauge::gauge_total_for_key_mode;
 use bmz_gameplay::result::PlayResult;
 use bmz_gameplay::score::JudgeCounts;
@@ -52,7 +51,6 @@ pub struct ResultSummary {
     pub judge_rank: Option<i32>,
     /// Final effective note judge window in chart time, frozen at session finish.
     pub note_judge_window: Option<bmz_gameplay::judge::model::JudgeWindow>,
-    pub key_mode: KeyMode,
     /// LN policy / course constraint適用後の実効譜面にLNが含まれるか。
     pub has_long_notes: bool,
     /// LN policy / course constraint適用後の実効LN種別。
@@ -190,7 +188,9 @@ impl ResultSummary {
             chart_sha256: Some(chart.identity.file_sha256),
             last_played_at: None,
             skin_attempt: bmz_render::snapshot::SkinAttemptState {
-                effective_key_mode: Some(metadata.key_mode),
+                keys: bmz_render::snapshot::SkinKeyState::Resolved(
+                    bmz_render::snapshot::SkinPlayKeys::new(metadata.key_modes),
+                ),
                 ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
                     metadata.long_note_mode,
                 )),
@@ -216,13 +216,12 @@ impl ResultSummary {
             max_bpm: initial_bpm,
             main_bpm: initial_bpm,
             total_gauge: gauge_total_for_key_mode(
-                metadata.key_mode,
+                metadata.key_modes.rule(),
                 metadata.total,
                 result.total_notes,
             ) as f32,
             judge_rank: Some(judge_percent),
             note_judge_window: None,
-            key_mode: metadata.key_mode,
             has_long_notes: !chart.long_notes.is_empty(),
             long_note_mode: metadata.long_note_mode,
             judge_counts: ResultJudgeCounts::from_judge_counts(&result.score.judges),

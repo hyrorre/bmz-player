@@ -884,6 +884,7 @@ fn accumulate_axis_rotation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmz_core::key_mode::InputKeyMode;
 
     #[test]
     fn ending_keeps_previous_axis_travel_but_ignores_new_ticks() {
@@ -897,7 +898,7 @@ mod tests {
             }],
         };
         let mut play = PlayOptionInput::from_bindings_for_test(
-            bmz_core::lane::KeyMode::K7,
+            InputKeyMode::K7,
             binding,
             LaneBinding { entries: vec![] },
         );

@@ -15,7 +15,7 @@ struct RankedWindowInputs {
     rates: crate::judge::window::JudgeWindowRates,
     percent: i32,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     playback_rate_percent: u16,
 }
 
@@ -70,7 +70,7 @@ impl JudgeCore {
     }
 
     pub(super) fn rebind_chart(&mut self, old: &PlayableChart, new: &PlayableChart) {
-        for &lane in new.metadata.key_mode.active_lanes() {
+        for &lane in new.layout_key_mode().active_lanes() {
             let state = &mut self.lanes[lane.index()];
             state.next_note_index = 0;
             state.next_mine_index = 0;
@@ -99,7 +99,7 @@ impl JudgeCore {
         base: JudgeWindows,
         percent: i32,
         rule_mode: RuleMode,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
         playback_rate_percent: u16,
     ) {
         let inputs = RankedWindowInputs {
@@ -145,7 +145,7 @@ impl JudgeCore {
         self.orphan_charge_ends.iter_mut().for_each(BTreeSet::clear);
         self.hln = Default::default();
         self.free_zone_scratched.clear();
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             let next = chart.first_note_index_at_or_after(lane, start_time);
             self.lanes[lane.index()] = LaneJudgeState {
                 next_note_index: next,
@@ -187,7 +187,7 @@ impl JudgeCore {
     /// an orphaned charge end with the current windows. Holds, HLN and free
     /// zones have their own deadlines, so callers check those separately.
     pub(super) fn next_miss_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
-        self.next_miss_due_in(chart, chart.metadata.key_mode.active_lanes())
+        self.next_miss_due_in(chart, chart.layout_key_mode().active_lanes())
     }
 
     /// `next_miss_due` for the notes of `lanes` alone.
@@ -223,7 +223,7 @@ impl JudgeCore {
         // Bound the scan. Without a Mine or Potion nearby, stop at the last note scanned.
         const SCAN: usize = 64;
         let mut due = None;
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             if lane_keyon_started_at[lane.index()].is_none() {
                 continue;
             }
@@ -261,7 +261,7 @@ impl JudgeCore {
     ) -> JudgeOutcome {
         let mut outcome = JudgeOutcome::default();
 
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             let lane_index = lane.index();
             let lane_state = &mut self.lanes[lane.index()];
             let notes = chart.notes_for_lane(lane);

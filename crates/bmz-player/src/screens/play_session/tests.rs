@@ -112,7 +112,12 @@ fn play_target_display_name_survives_placeholder_and_session_preparation() {
             ..Default::default()
         };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
-        apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+        apply_placeholder_session_visuals(
+            &mut snapshot,
+            &profile,
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            &options,
+        );
         assert_eq!(snapshot.target, target.as_string());
         assert_eq!(snapshot.effective_target_name.as_deref().unwrap_or_default(), expected_name);
         if name.is_some() {
@@ -140,7 +145,12 @@ fn missing_rival_score_leaves_the_comparison_to_the_configured_target() {
     ] {
         let options = PlaySessionOptions { target, ..Default::default() };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
-        apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+        apply_placeholder_session_visuals(
+            &mut snapshot,
+            &profile,
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            &options,
+        );
         assert_eq!(snapshot.effective_target_name.as_deref(), expected);
         let prepared = build_prepared_play_session_from_preloaded(
             preloaded_play_session(chart()),
@@ -215,7 +225,7 @@ fn note(id: u32, lane: Lane, time_us: i64) -> NoteEvent {
 
 fn chart_with_two_notes_same_lane() -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     chart.lane_notes[Lane::Key1.index()].push(note(2, Lane::Key1, 1_020_000));
     chart

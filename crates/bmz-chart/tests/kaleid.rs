@@ -107,7 +107,7 @@ fn free_zone_pair_spans_measures_and_legacy_needs_no_file_metadata() {
     assert_eq!(pair.metadata.free_zones[0].end_time, TimeUs(6_000_000));
     let legacy = bms("also-not-a-file.bms", "#00117:01\n#00127:01\n");
     assert_eq!(legacy.metadata.free_zones.len(), 2);
-    assert_eq!(legacy.metadata.key_mode, KeyMode::K10);
+    assert_eq!(legacy.source_key_mode().raw(), KeyMode::K10);
     let pms = bms("ordinary.pms", "#00117:01\n");
     assert!(pms.metadata.free_zones.is_empty());
     assert_eq!(pms.total_notes, 1);
@@ -116,7 +116,7 @@ fn free_zone_pair_spans_measures_and_legacy_needs_no_file_metadata() {
 #[test]
 fn dummy_keys_participate_in_layout_detection_and_st_adds_a_bar() {
     let chart = bms("x.bms", "#001I9:01\n#001ST:0001\n");
-    assert_eq!(chart.metadata.key_mode, KeyMode::K14);
+    assert_eq!(chart.source_key_mode().raw(), KeyMode::K14);
     assert!(chart.bar_lines.iter().any(|line| line.time == TimeUs(3_000_000)));
 }
 
@@ -158,7 +158,7 @@ fn bmson_extensions_keep_mode_hint_and_overlapping_free_zone_spans() {
     assert_eq!(chart.speed_events[0].factor, 2.0);
     assert_eq!(chart.bgm_events.len(), 2);
     assert!(chart.bgm_events.iter().any(|event| event.time == TimeUs(2_000_000)));
-    assert_eq!(chart.metadata.key_mode, KeyMode::K7);
+    assert_eq!(chart.source_key_mode().raw(), KeyMode::K7);
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn bmson_branches_retime_slices_without_changing_source_identity_or_mode_hint() 
     let program = chart.metadata.conditional.as_ref().unwrap();
     let selected = program.materialize(&[Some(0), Some(0)]).unwrap();
     assert_eq!(selected.identity, chart.identity);
-    assert_eq!(selected.metadata.key_mode, KeyMode::K7);
+    assert_eq!(selected.source_key_mode().raw(), KeyMode::K7);
     assert_eq!(selected.total_notes, 3);
     assert_eq!(program.evaluation_time(1, &selected), TimeUs(2_250_000));
     let first = selected.lane_notes[Lane::Key2.index()][0].sound.unwrap();

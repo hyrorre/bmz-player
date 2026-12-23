@@ -163,7 +163,7 @@ macro_rules! skin_document_render_graph_judge_methods {
             let graph_type = graph.graph_type();
             let notes_revision = runtime_graphs.play_note_graphs.map(|play| play.notes_revision);
             let judge_revision = runtime_graphs.play_note_graphs.map(|play| play.judge_revision);
-            let pms_colors = state.key_mode == KeyMode::K9;
+            let pms_colors = state.rule_key_mode() == RuleKeyMode::K9;
             if graph_type == 0 && !runtime_graphs.result_note_graph_buckets.is_empty() {
                 let key = result_note_graph_cache_key(
                     destination_index,

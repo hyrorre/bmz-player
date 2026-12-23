@@ -2,7 +2,12 @@ use super::*;
 
 #[test]
 fn keyboard_result_refs_include_high_keys_and_all_four_wheel_lanes_in_lua() {
-    let mut state = SkinDrawState { key_mode: KeyMode::K48, ..Default::default() };
+    let mut state = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K48),
+        ),
+        ..Default::default()
+    };
     for &lane in KeyMode::K48.active_lanes() {
         let n = lane.index() as u32 + 1;
         state.result_lane_scores[lane.index()] = Some(crate::scene::ResultLaneScore {
@@ -30,6 +35,38 @@ fn keyboard_result_refs_include_high_keys_and_all_four_wheel_lanes_in_lua() {
 }
 
 #[test]
+fn result_lane_text_uses_the_input_board_including_converted_keys_but_not_the_opponent() {
+    use crate::scene::ResultLaneScore;
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+
+    for (source, change, last, other) in [
+        (SourceKeyMode::K5, KeyTransformation::OpponentBattle, Lane::Key5, Lane::Key8),
+        (SourceKeyMode::K7, KeyTransformation::OpponentBattle, Lane::Key7, Lane::Key8),
+        (SourceKeyMode::K24, KeyTransformation::OpponentBattle, Lane::Key24, Lane::Key25),
+        (
+            SourceKeyMode::K7,
+            KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+            Lane::Key9,
+            Lane::Scratch,
+        ),
+    ] {
+        let modes = PlayKeyModes::try_new(source, change).unwrap();
+        let mut state = SkinDrawState {
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(modes),
+            ..Default::default()
+        };
+        let score = Some(ResultLaneScore { notes: 1, ex_score: 2, bp: 0, auto_scratch: false });
+        state.result_lane_scores[last.index()] = score;
+        state.result_lane_scores[other.index()] = score;
+        let text = lua_main_state_text_values(&state, &SkinTextState::default());
+        assert_eq!(text[&SkinLaneValue::Rank.id(last)], "AAA");
+        assert_eq!(text[&SkinLaneValue::ExRate.id(last)], "100.0%");
+        assert!(!text.contains_key(&SkinLaneValue::Rank.id(other)));
+        assert!(!text.contains_key(&SkinLaneValue::ExRate.id(other)));
+    }
+}
+
+#[test]
 fn result_lane_refs_show_scores_and_distinguish_auto_empty_and_unused_lanes() {
     use crate::scene::ResultLaneScore;
 
@@ -37,6 +74,9 @@ fn result_lane_refs_show_scores_and_distinguish_auto_empty_and_unused_lanes() {
     else {
         unreachable!();
     };
+    snapshot.skin_attempt = crate::snapshot::SkinAttemptState::resolved(
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+    );
     snapshot.lane_scores[Lane::Scratch.index()] =
         Some(ResultLaneScore { notes: 0, ex_score: 0, bp: 0, auto_scratch: false });
     snapshot.lane_scores[Lane::Key1.index()] =

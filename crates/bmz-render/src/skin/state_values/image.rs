@@ -417,7 +417,11 @@ pub(super) fn lr2_rule_point_score(
     total_notes: u32,
 ) -> u32 {
     let raw = bmz_gameplay::score::lr2_point_score(pgreat, great, good, total_notes);
-    if matches!(state.key_mode, KeyMode::K7 | KeyMode::K14) { raw } else { raw / 20 * 10 }
+    if matches!(state.rule_key_mode(), RuleKeyMode::K7 | RuleKeyMode::K14) {
+        raw
+    } else {
+        raw / 20 * 10
+    }
 }
 
 pub(super) fn skin_point_score(state: &SkinDrawState) -> u32 {
@@ -429,24 +433,28 @@ pub(super) fn skin_point_score(state: &SkinDrawState) -> u32 {
     if state.rule_mode_index == crate::snapshot::LR2_RULE_MODE_INDEX {
         return lr2_rule_point_score(state, counts.pgreat, counts.great, counts.good, total_notes);
     }
-    let numerator = match state.key_mode {
-        KeyMode::K5 | KeyMode::K10 => {
+    let numerator = match state.rule_key_mode() {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => {
             100_000_u64 * u64::from(counts.pgreat)
                 + 100_000_u64 * u64::from(counts.great)
                 + 50_000_u64 * u64::from(counts.good)
         }
-        KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => {
+        RuleKeyMode::K7
+        | RuleKeyMode::K14
+        | RuleKeyMode::K4
+        | RuleKeyMode::K6
+        | RuleKeyMode::K8 => {
             150_000_u64 * u64::from(counts.pgreat)
                 + 100_000_u64 * u64::from(counts.great)
                 + 20_000_u64 * u64::from(counts.good)
                 + 50_000_u64 * u64::from(state.max_combo)
         }
-        KeyMode::K24 | KeyMode::K48 => {
+        RuleKeyMode::K24 | RuleKeyMode::K48 => {
             1_000_000_u64 * u64::from(counts.pgreat)
                 + 700_000_u64 * u64::from(counts.great)
                 + 400_000_u64 * u64::from(counts.good)
         }
-        KeyMode::K9 => {
+        RuleKeyMode::K9 => {
             100_000_u64 * u64::from(counts.pgreat)
                 + 70_000_u64 * u64::from(counts.great)
                 + 40_000_u64 * u64::from(counts.good)

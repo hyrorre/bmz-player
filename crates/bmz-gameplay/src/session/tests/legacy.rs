@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use bmz_core::input::{InputKind, ScratchDirection};
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
@@ -69,15 +70,15 @@ fn two_tap_chart(first: TimeUs, second: TimeUs) -> PlayableChart {
     chart.lane_notes[lane].push(next);
     chart.total_notes = 2;
     chart.end_time = second;
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
 pub(super) fn legacy_session(chart: PlayableChart) -> GameSession {
     let mut session = session_with_autoplay(chart);
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     session.rule_mode = RuleMode::Lr2;
-    session.primary_key_mode = KeyMode::K7;
+
     session.base_judge_windows = windows;
     session.base_judge_window = windows.note;
     session.judge = JudgeEngine::new_with_window_set(windows, RuleMode::Lr2)
@@ -237,7 +238,7 @@ fn missed_and_pressed_chart(missed: TimeUs, pressed: TimeUs) -> PlayableChart {
     });
     chart.total_notes = 2;
     chart.end_time = pressed;
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -404,7 +405,7 @@ pub(super) fn legacy_replay_session(chart: PlayableChart, events: Vec<ReplayEven
 pub(super) fn legacy_ln_chart(lane: Lane) -> PlayableChart {
     let mut chart = chart_with_hcn_long_note();
     chart.metadata.long_note_mode = LongNoteMode::Ln;
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let mut notes = std::mem::take(&mut chart.lane_notes[Lane::Key1.index()]);
     for note in &mut notes {
         note.lane = lane;
@@ -505,7 +506,7 @@ fn legacy_mine_chart() -> PlayableChart {
     chart.lane_notes[Lane::Key1.index()].push(tap);
     chart.total_notes = 1;
     chart.end_time = TimeUs(2_000_000);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -1135,7 +1136,6 @@ pub(super) fn legacy_battle_host_with(
     session.opponent.independent = Some(BattleOpponentSession {
         conditional: Default::default(),
         chart: Arc::clone(&session.chart),
-        key_mode: KeyMode::K7,
         scored_total_notes: session.scored_total_notes,
         judge: JudgeEngine::new_with_window_set(windows, RuleMode::Lr2)
             .with_chart_index(Arc::clone(&session.chart)),
@@ -1268,7 +1268,7 @@ fn tap_mine_tap_chart() -> PlayableChart {
     notes.sort_by_key(|note| note.time);
     chart.total_notes = 2;
     chart.end_time = TimeUs(3_000_000);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -1359,7 +1359,7 @@ pub(super) fn taps_chart(taps: &[(Lane, i64)]) -> PlayableChart {
     }
     chart.total_notes = taps.len() as u32;
     chart.end_time = TimeUs(taps.iter().map(|&(_, time)| time).max().unwrap_or(0));
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -1621,7 +1621,7 @@ fn legacy_auto_play_holds_no_key_over_a_mine_however_the_frames_are_split() {
     notes.sort_by_key(|note| note.time);
     chart.total_notes = 2;
     chart.end_time = TimeUs(2_000_000);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let splits: [&[i64]; 5] = [
         &[2_500_000],
         &[1_050_000, 2_500_000],
@@ -1667,7 +1667,7 @@ fn mines_and_notes_chart(mines: &[i64], taps: &[i64], ln: bool) -> PlayableChart
     chart.end_time = notes.iter().map(|note| note.time).max().unwrap();
     chart.lane_notes[Lane::Key1.index()] = notes;
     chart.total_notes = taps.len() as u32 + u32::from(ln);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -1806,7 +1806,7 @@ pub(super) fn assert_same_in_three_updates(runs: &[ThreeUpdateRun]) {
 fn legacy_auto_note_before_a_branch_evaluation_judges_the_same_in_every_update() {
     let body = "#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:01\n#DEFAULT\n#00211:0101\n#ENDCONDITIONAL";
     let mut chart = super::conditional::imported(body);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let at = chart.metadata.conditional.as_ref().unwrap().evaluation_time(0, &chart);
     let poll = (at.0 - 1).div_euclid(1_000) * 1_000;
     assert!(at.0 > poll + 300, "evaluation {at:?}");
@@ -1881,7 +1881,7 @@ fn legacy_auto_on_a_mine_only_lane_does_not_take_the_note_cap() {
     chart.lane_notes[Lane::Key2.index()].push(tap);
     chart.total_notes = 1;
     chart.end_time = TimeUs(2_000_000);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let runs = run_in_three_updates(3_000_000, || {
         let mut session = legacy_session(chart.clone());
         session.autoplay = Some(AutoplayController::default());
@@ -1910,7 +1910,7 @@ fn o4_chart(body: &str) -> PlayableChart {
         None,
     )
     .unwrap();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -2569,7 +2569,7 @@ fn o6_c1f_a_stroke_and_a_press_again_in_one_poll_is_one_press_and_no_release() {
 fn legacy_poll_judges_the_lanes_of_a_keyboard_mode() {
     for lane in [Lane::Key15, Lane::Key30, Lane::WheelUp] {
         let mut chart = taps_chart(&[(lane, 1_000_000)]);
-        chart.metadata.key_mode = KeyMode::K48;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K48);
         chart.total_notes = 1;
         let mut session = legacy_session(chart);
         session.replay_player = Some(ReplayPlayer {

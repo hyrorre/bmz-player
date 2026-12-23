@@ -548,7 +548,6 @@ impl WinitApp {
         let mut session = build_viewer_seek_session(
             Arc::clone(&running.seek_chart),
             running.seek_best_lamp,
-            running.session.play_config_key_mode,
             &self.boot.profile_config,
             session_options,
             input.clone(),
@@ -918,15 +917,11 @@ fn viewer_seek_options(
 fn build_viewer_seek_session(
     chart: Arc<PlayableChart>,
     best_lamp: u8,
-    play_config_key_mode: KeyMode,
     profile: &ProfileConfig,
-    mut options: crate::screens::play_session::PlaySessionOptions,
+    options: crate::screens::play_session::PlaySessionOptions,
     input: SharedInputBackend,
     chart_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> bmz_gameplay::session::GameSession {
-    // The reused chart already contains the Battle presentation's duplicated 2P lanes.
-    // Preserve the source mode so those lanes remain separate from the player's score.
-    options.play_config_key_mode = Some(play_config_key_mode);
     let mut session = crate::screens::play_session::build_game_session_reusing_chart_index(
         chart,
         profile,
@@ -1155,7 +1150,6 @@ mod tests {
             build_viewer_seek_session(
                 seek_chart.clone(),
                 best_lamp,
-                KeyMode::K7,
                 &profile,
                 options.clone(),
                 SharedInputBackend::default(),
@@ -1278,7 +1272,6 @@ mod tests {
             let mut seek = build_viewer_seek_session(
                 chart.clone(),
                 0,
-                KeyMode::K7,
                 &profile,
                 options,
                 SharedInputBackend::default(),
@@ -1311,23 +1304,25 @@ mod tests {
             [(KeyMode::K5, KeyMode::K10), (KeyMode::K7, KeyMode::K14)]
         {
             let mut chart = crate::app::tests::app_test_chart();
-            chart.metadata.key_mode = expanded_mode;
-            for (index, lane) in [Lane::Key1, Lane::Key8].into_iter().enumerate() {
-                for (note_index, time) in [1_000_000, 2_000_000].into_iter().enumerate() {
-                    chart.lane_notes[lane.index()].push(NoteEvent {
-                        id: NoteId((index * 2 + note_index + 1) as u32),
-                        lane,
-                        kind: NoteKind::Tap,
-                        tick: ChartTick((note_index as u64 + 1) * 192),
-                        sub_tick: 0,
-                        time: TimeUs(time),
-                        sound: None,
-                        layered_sounds: Vec::new(),
-                        damage: None,
-                    });
-                }
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(source_mode);
+            let lane = Lane::Key1;
+            for (note_index, time) in [1_000_000, 2_000_000].into_iter().enumerate() {
+                chart.lane_notes[lane.index()].push(NoteEvent {
+                    id: NoteId((note_index + 1) as u32),
+                    lane,
+                    kind: NoteKind::Tap,
+                    tick: ChartTick((note_index as u64 + 1) * 192),
+                    sub_tick: 0,
+                    time: TimeUs(time),
+                    sound: None,
+                    layered_sounds: Vec::new(),
+                    damage: None,
+                });
             }
-            chart.total_notes = 4;
+            chart.total_notes = 2;
+            crate::screens::play_session::expand_opponent_for_test(&mut chart);
+            assert_eq!(chart.layout_key_mode().raw(), expanded_mode);
+            assert_eq!(chart.total_notes, 4);
             chart.end_time = TimeUs(3_000_000);
             let profile = ProfileConfig::new_default("test", "Test", 1);
             let options = play_session_options_from_start(
@@ -1343,7 +1338,6 @@ mod tests {
             let mut session = build_viewer_seek_session(
                 chart,
                 0,
-                source_mode,
                 &profile,
                 options,
                 SharedInputBackend::default(),
@@ -1351,7 +1345,7 @@ mod tests {
             );
             assert!(Arc::ptr_eq(session.judge.chart_index().unwrap(), &chart_index));
             assert!(Arc::ptr_eq(&session.timing_map, chart_index.timing_map()));
-            assert_eq!(session.primary_key_mode, source_mode);
+            assert_eq!(session.key_modes().rule().raw(), source_mode);
             assert_eq!(session.scored_total_notes, 2);
             assert!(session.display_only_lane_mask[Lane::Key8.index()]);
 
@@ -1386,8 +1380,6 @@ mod tests {
     #[test]
     fn viewer_battle_seek_scores_a_2p_note_stored_after_the_resume_cursor_once() {
         use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
-        use bmz_chart::model::LongNotePair;
-        use bmz_core::ids::NoteId;
         use bmz_gameplay::session::{advance_session_frame, prepare_viewer_seek};
 
         let text = "#BPM 120\n#WAV01 key.wav\n#00004:00\n#00051:0001\n#00102:0.001\n\
@@ -1411,28 +1403,11 @@ mod tests {
         )
         .unwrap();
         let mut chart = imported.chart;
-        // The Battle presentation: KEY1 duplicated to the display-only 2P lane KEY8.
-        let copies: Vec<_> = chart.lane_notes[Lane::Key1.index()]
-            .iter()
-            .map(|note| bmz_chart::model::NoteEvent {
-                lane: Lane::Key8,
-                id: NoteId(note.id.0 + 100),
-                ..note.clone()
-            })
-            .collect();
-        chart.lane_notes[Lane::Key8.index()] = copies;
-        let pairs: Vec<_> = chart
-            .long_notes
-            .iter()
-            .map(|pair| LongNotePair {
-                lane: Lane::Key8,
-                start_note_id: NoteId(pair.start_note_id.0 + 100),
-                end_note_id: NoteId(pair.end_note_id.0 + 100),
-                ..pair.clone()
-            })
-            .collect();
-        chart.long_notes.extend(pairs);
-        chart.metadata.key_mode = KeyMode::K14;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+        crate::screens::play_session::expand_opponent_for_test(&mut chart);
+        let p2 = chart.notes_for_lane(Lane::Key8);
+        assert_eq!(p2.len(), chart.notes_for_lane(Lane::Key1).len());
+        assert!(p2.windows(2).any(|pair| pair[0].time > pair[1].time));
         let chart = Arc::new(chart);
         let mut profile = ProfileConfig::new_default("test", "Test", 1);
         profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
@@ -1448,7 +1423,6 @@ mod tests {
             build_viewer_seek_session(
                 chart.clone(),
                 0,
-                KeyMode::K7,
                 &profile,
                 options,
                 SharedInputBackend::default(),
@@ -1530,7 +1504,6 @@ mod tests {
                 build_viewer_seek_session(
                     chart.clone(),
                     0,
-                    KeyMode::K7,
                     &profile,
                     options,
                     SharedInputBackend::default(),
@@ -1672,7 +1645,6 @@ mod tests {
                     build_viewer_seek_session(
                         chart.clone(),
                         0,
-                        KeyMode::K7,
                         &profile,
                         options,
                         SharedInputBackend::default(),
@@ -1739,7 +1711,7 @@ mod tests {
         use bmz_gameplay::{replay::ReplayPlayer, session::ReplaySeekCache};
 
         let mut chart = crate::app::tests::app_test_chart();
-        chart.metadata.key_mode = KeyMode::K7;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         chart.end_time = TimeUs(600_000_000);
         let mut events = Vec::new();
         let mut note_id = 0;
@@ -1811,7 +1783,6 @@ mod tests {
             build_viewer_seek_session(
                 chart.clone(),
                 0,
-                KeyMode::K7,
                 &profile,
                 options.clone(),
                 SharedInputBackend::default(),

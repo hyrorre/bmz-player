@@ -4,6 +4,7 @@ use bmz_chart::model::{
     LongNoteMode, LongNotePair, NoteEvent, NoteKind, PlayableChart, TimingEventKind,
 };
 use bmz_core::ids::NoteId;
+use bmz_core::key_mode::InputKeyMode;
 use bmz_core::lane::KeyMode;
 use bmz_core::time::TimeUs;
 use bmz_skin_document::ResultNoteGraphBucket;
@@ -271,8 +272,9 @@ pub fn judge_rank_option_id(judge_rank: Option<i32>) -> Option<i32> {
     }
 }
 
-pub fn rm_skin_fs_threshold_ms(judge_rank: Option<i32>, key_mode: KeyMode) -> i32 {
-    let is_5_or_7 = matches!(key_mode, KeyMode::K5 | KeyMode::K7);
+/// The threshold follows the selected play skin (9K even with 7K rules).
+pub fn rm_skin_fs_threshold_ms(judge_rank: Option<i32>, input: InputKeyMode) -> i32 {
+    let is_5_or_7 = matches!(input.raw(), KeyMode::K5 | KeyMode::K7);
     if is_5_or_7 {
         match judge_rank_option_id(judge_rank) {
             Some(183) => 20,
@@ -300,7 +302,7 @@ mod tests {
             identity: ChartIdentity { file_md5: [0; 16], file_sha256: [0; 32] },
             metadata: ChartMetadata {
                 initial_bpm: 120.0,
-                key_mode: KeyMode::K7,
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 ..ChartMetadata::default()
             },
             lane_notes: std::array::from_fn(|_| Vec::new()),
@@ -416,10 +418,11 @@ mod tests {
 
     #[test]
     fn rm_skin_fs_threshold_ms_maps_judge_rank_options() {
+        let input = |mode| bmz_core::key_mode::PlayKeyModes::from_import(mode).input();
         for (percent, ms) in [(25, 5), (50, 10), (82, 15), (100, 20), (125, 25), (180, 25)] {
-            assert_eq!(rm_skin_fs_threshold_ms(Some(percent), KeyMode::K7), ms);
+            assert_eq!(rm_skin_fs_threshold_ms(Some(percent), input(KeyMode::K7)), ms);
         }
-        assert_eq!(rm_skin_fs_threshold_ms(None, KeyMode::K10), 20);
+        assert_eq!(rm_skin_fs_threshold_ms(None, input(KeyMode::K10)), 20);
     }
 
     #[test]

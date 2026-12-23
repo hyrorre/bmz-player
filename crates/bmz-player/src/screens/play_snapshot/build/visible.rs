@@ -30,7 +30,7 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     let cursor_tick = position.tick;
     let tick_upper_bound = scroll.simple_tick_upper_bound(cursor_tick);
 
-    if snapshot.judge_area && !session.player_two {
+    if snapshot.judge_area && session.opponent_layout.is_none() {
         let judge_now = session.timing_map.reflected_judge_time(lane_render_now);
         snapshot.judge_area_key_y =
             judge_area_edges(&scroll, cursor_tick, judge_now, session.judge.window_set.note);
@@ -47,7 +47,7 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         tick_upper_bound,
         cache,
     );
-    if !session.player_two {
+    if session.opponent_layout.is_none() {
         if !session.replay_presses.is_empty() {
             populate_replay_presses(snapshot, session, &scroll, cursor_tick, tick_upper_bound);
         }
@@ -83,13 +83,14 @@ fn populate_visible_notes(
 ) {
     // 9KEYS は既定 skin も見逃しノーツを落とす。それ以外は skin の DST_NOTE2 がある場合だけ残す。
     let reflected = scroll.reflection_tick.is_some();
-    let keep_missed_notes =
-        !reflected && (snapshot.key_mode == KeyMode::K9 || session.missed_note_fall);
+    let keep_missed_notes = !reflected
+        && (snapshot.layout_key_mode() == bmz_core::key_mode::LayoutKeyMode::K9
+            || session.missed_note_fall);
     let note_lower_time = (!reflected && !keep_missed_notes).then_some(lane_render_now);
     let missed = keep_missed_notes.then(|| {
         cache.missed_notes.frame(lane_render_now, session.judge.window_set.note.empty_poor_slow_us)
     });
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().active_lanes() {
         if scratch_notes_hidden(snapshot, session, lane) {
             continue;
         }

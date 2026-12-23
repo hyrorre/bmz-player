@@ -211,7 +211,6 @@ fn viewer_seek_prefills_independent_battle_opponent() {
         ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
-        key_mode: opponent_chart.metadata.key_mode,
         scored_total_notes: 1,
         judge: JudgeEngine::new(window),
         base_judge_windows: JudgeWindows::uniform(window),
@@ -256,7 +255,6 @@ fn viewer_seek_prefills_a_beatoraja_replay_opponent_as_before() {
         ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
-        key_mode: opponent_chart.metadata.key_mode,
         scored_total_notes: 1,
         judge: JudgeEngine::new(window),
         base_judge_windows: JudgeWindows::uniform(window),
@@ -1031,7 +1029,7 @@ fn update_scratch_angle_phase_accumulates_directionless_scratch_until_release() 
 #[test]
 fn kaleid_motion_keeps_both_directions_and_sub_millisecond_intervals_across_wraps() {
     let mut chart = chart_with_keysound();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let mut session = session_with_autoplay(chart);
     session.scratch_angle_last_render_at = Some(TimeUs(0));
     for lane in [Lane::Scratch, Lane::Scratch2] {

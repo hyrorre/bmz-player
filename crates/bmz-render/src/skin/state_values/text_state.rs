@@ -515,13 +515,8 @@ pub(super) fn lua_main_state_text_values(
     refs.extend(190..=196);
     refs.extend(200..=219);
     refs.extend(SKIN_TEXT_BMZ_DAILY_RECENT_BASE..=SKIN_TEXT_BMZ_DAILY_RECENT_LAST);
-    for (lane, score) in Lane::ALL
-        .iter()
-        .copied()
-        .zip(draw_state.result_lane_scores.iter())
-        .take(draw_state.key_mode.pattern_len())
-    {
-        if score.is_some() {
+    for &lane in draw_state.skin_attempt.keys.input_key_mode().active_lanes() {
+        if draw_state.result_lane_scores[lane.index()].is_some() {
             refs.push(SkinLaneValue::Rank.id(lane));
             refs.push(SkinLaneValue::ExRate.id(lane));
         }

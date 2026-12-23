@@ -356,6 +356,29 @@ fn local_backfill_payload_uses_history_counts_and_options() {
 }
 
 #[test]
+fn backfill_derives_both_rule_fields_from_the_unmodified_chart_mode() {
+    for (mode, play_mode, option) in [
+        ("5K", "single", DoubleOption::Battle),
+        ("7K", "single", DoubleOption::BattleAutoScratch),
+        ("24K", "single", DoubleOption::Battle),
+        ("10K", "double", DoubleOption::Off),
+        ("14K", "double", DoubleOption::Flip),
+        ("48K", "double", DoubleOption::Off),
+        ("unknown", "single", DoubleOption::Off),
+    ] {
+        let mut chart = test_chart();
+        chart.mode = mode.to_owned();
+        let mut row = test_row();
+        row.double_option = option.score_bucket();
+        row.applied_double_option = option;
+        let payload = build_local_score_submission(&row, &chart, None, None);
+        assert_eq!(payload.chart.mode, mode);
+        assert_eq!(payload.rule.key_mode, mode);
+        assert_eq!(payload.rule.play_mode, play_mode, "{mode} {option:?}");
+    }
+}
+
+#[test]
 fn local_backfill_payload_resolves_mixed_auto_mode_from_library_profile() {
     let mut row = test_row();
     row.ln_policy = LnScorePolicy::AutoLn;

@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bmz_core::input::InputKind;
 use bmz_core::judge::{Judge, TimingSide};
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_core::key_mode::{LayoutKeyMode, RuleKeyMode};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_gameplay::session::{SkinRuntimeEvent, SkinRuntimeEventKind};
 use serde::Deserialize;
@@ -187,10 +189,10 @@ impl SkinDefinition {
     }
 }
 
-fn skin_note_index(document: &SkinDocument, lane: Lane, key_mode: KeyMode) -> usize {
+fn skin_note_index(document: &SkinDocument, lane: Lane, key_mode: LayoutKeyMode) -> usize {
     // LR2 conversion keeps eight slots per side even for five-key layouts.
-    let layout = if document.lr2 && matches!(key_mode, KeyMode::K5 | KeyMode::K10) {
-        KeyMode::K14
+    let layout = if document.lr2 && matches!(key_mode, LayoutKeyMode::K5 | LayoutKeyMode::K10) {
+        LayoutKeyMode::K14
     } else {
         key_mode
     };
@@ -199,10 +201,10 @@ fn skin_note_index(document: &SkinDocument, lane: Lane, key_mode: KeyMode) -> us
 
 /// beatoraja スキンの `note` 配列インデックスをキーモードに応じて返す。
 /// スキン側の並び順: 1P [Key1..KeyN, Scratch], 2P [Key(N+1)..Key(2N), Scratch2]
-fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
+fn beatoraja_note_index(lane: Lane, key_mode: LayoutKeyMode) -> usize {
     match key_mode {
-        KeyMode::K24 | KeyMode::K48 => lane.keyboard_index().unwrap_or(0),
-        KeyMode::K5 => match lane {
+        LayoutKeyMode::K24 | LayoutKeyMode::K48 => lane.keyboard_index().unwrap_or(0),
+        LayoutKeyMode::K5 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -210,7 +212,7 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key5 => 4,
             _ => 5, // Scratch
         },
-        KeyMode::K7 => match lane {
+        LayoutKeyMode::K7 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -220,7 +222,7 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key7 => 6,
             _ => 7, // Scratch
         },
-        KeyMode::K6 => match lane {
+        LayoutKeyMode::K6 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -229,14 +231,14 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key6 => 5,
             _ => 5,
         },
-        KeyMode::K4 => match lane {
+        LayoutKeyMode::K4 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
             Lane::Key4 => 3,
             _ => 3,
         },
-        KeyMode::K10 => match lane {
+        LayoutKeyMode::K10 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -250,7 +252,7 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key12 => 10,
             _ => 11, // Scratch2
         },
-        KeyMode::K14 => match lane {
+        LayoutKeyMode::K14 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -268,7 +270,7 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key14 => 14,
             _ => 15, // Scratch2
         },
-        KeyMode::K9 => match lane {
+        LayoutKeyMode::K9 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -280,7 +282,7 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
             Lane::Key9 => 8,
             _ => 8,
         },
-        KeyMode::K8 => match lane {
+        LayoutKeyMode::K8 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,
             Lane::Key3 => 2,
@@ -334,10 +336,13 @@ fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
         41 | 77 => Some(state.select_target_index as i64),
         42 => Some(arrange_ref_index(state) as i64),
         43 => Some(arrange_2p_ref_index(state) as i64),
-        54 => {
-            Some(state.skin_attempt.double_option_index.unwrap_or(state.select_double_option_index)
-                as i64)
-        }
+        54 => Some(
+            state
+                .skin_attempt
+                .keys
+                .double_option_index()
+                .unwrap_or(state.select_double_option_index) as i64,
+        ),
         55 => Some(state.skin_attempt.hsfix_index.unwrap_or(state.select_hs_fix_index) as i64),
         72 => Some(state.select_bga_index as i64),
         75 => Some(i64::from(state.judge_timing_auto_adjust)),
@@ -397,9 +402,11 @@ fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
         SKIN_REF_BMZ_RULE_MODE => Some(state.displayed_rule_mode_index() as i64),
         SKIN_REF_BMZ_LN_POLICY_SETTING => state.ln_policy_setting_index.map(|index| index as i64),
         SKIN_REF_BMZ_LN_SCORE_POLICY => state.ln_score_policy_index.map(|index| index as i64),
-        SKIN_REF_BMZ_SOURCE_KEY_MODE => {
-            state.skin_attempt.source_key_mode.map(skin_key_mode_number_i64)
-        }
+        SKIN_REF_BMZ_SOURCE_KEY_MODE => state
+            .skin_attempt
+            .keys
+            .source_key_mode()
+            .map(|mode| skin_key_mode_number_i64(mode.raw())),
         SKIN_REF_BMZ_SOURCE_LN_PROFILE => state.skin_attempt.source_ln_profile_bits.map(i64::from),
         321..=324 => {
             let slot = (ref_id - 321) as usize;
@@ -412,8 +419,8 @@ fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
         343 => Some(i64::from(state.guide_se_enabled)),
         400 => Some(i64::from(state.constant_enabled)),
         // beatorajaの7K TO 9K設定。patternは無効時0、有効時1..=6。
-        360 => Some(i64::from(state.skin_attempt.seven_to_nine_pattern)),
-        361 => Some(i64::from(state.skin_attempt.seven_to_nine_type)),
+        360 => Some(i64::from(state.skin_attempt.keys.buttons().pattern)),
+        361 => Some(i64::from(state.skin_attempt.keys.buttons().scratch_type)),
         370 if state.select_screen || state.result_failed.is_some() => {
             Some(state.select_clear_index)
         }

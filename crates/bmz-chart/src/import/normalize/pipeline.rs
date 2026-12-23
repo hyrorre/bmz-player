@@ -164,7 +164,8 @@ fn isolate_hln_sounds(chart: &mut PlayableChart, starts: &LongNoteStarts) {
 pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata {
     ChartMetadata {
         kaleid: input.kaleid.clone(),
-        battle_source: None,
+        key_modes: bmz_core::key_mode::PlayKeyModes::from_import(input.key_mode),
+        source_note_counts: None,
         battle_first_player_total: None,
         start_note_margin: TimeUs(0),
         retimed_to_constant_bpm: false,
@@ -206,6 +207,5 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         append_url: input.append_url.clone(),
         bms_headers: input.bms_headers.clone(),
         miss_text: input.miss_text.clone(),
-        key_mode: input.key_mode,
     }
 }

@@ -305,15 +305,83 @@ fn lane_cover_changing_op_is_true_while_lane_cover_is_visible() {
 
 #[test]
 fn play_key_mode_ops_use_play_key_mode() {
-    let play_14k = SkinDrawState { key_mode: KeyMode::K14, ..SkinDrawState::default() };
+    let play_14k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
+        ..SkinDrawState::default()
+    };
 
     assert!(test_skin_op(162, &[], &play_14k));
     assert!(!test_skin_op(160, &[], &play_14k));
 
-    let play_6k = SkinDrawState { key_mode: KeyMode::K6, ..SkinDrawState::default() };
+    let play_6k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K6),
+        ),
+        ..SkinDrawState::default()
+    };
     assert!(test_skin_op(SKIN_OPTION_BMZ_KEY_MODE_BASE + 2, &[], &play_6k));
     assert!(test_skin_op(SKIN_OPTION_BMZ_NO_SCRATCH, &[], &play_6k));
     assert_eq!(skin_state_number(SKIN_REF_BMZ_KEY_MODE, &play_6k), Some(6));
+}
+
+#[test]
+fn attempt_key_refs_and_buttons_are_replaced_as_one_unit() {
+    use crate::snapshot::{SkinKeyState, SkinPlayKeys};
+    use KeyMode::*;
+    use bmz_core::key_mode::{KeyTransformation::*, PlayKeyModes, SourceKeyMode};
+
+    for (source, change, layout, effective, button, double) in [
+        (K7, Native, K7, K7, 0, 0),
+        (K14, Native, K14, K14, 0, 0),
+        (K5, OpponentBattle, K10, K5, 0, 0),
+        (K7, OpponentBattle, K14, K7, 0, 0),
+        (K24, OpponentBattle, K48, K24, 0, 0),
+        (K7, DoubleBattle { auto_scratch: false }, K14, K14, 2, 2),
+        (K7, DoubleBattle { auto_scratch: true }, K14, K14, 2, 3),
+        (K7, SpToDp, K14, K14, 0, 0),
+        (K7, SevenToNine { keep_seven_key_rules: true }, K9, K7, 1, 0),
+        (K7, SevenToNine { keep_seven_key_rules: false }, K9, K9, 1, 0),
+        (K7, SevenToSix, K6, K6, 0, 0),
+        (K7, SevenToEight, K8, K8, 0, 0),
+    ] {
+        let modes = PlayKeyModes::try_new(SourceKeyMode::new(source), change).unwrap();
+        let plan = SkinAttemptState {
+            keys: SkinKeyState::Planned(SkinPlayKeys {
+                flip: true,
+                ..SkinPlayKeys::new(PlayKeyModes::from_import(K48))
+            }),
+            hsfix_index: Some(4),
+            ..Default::default()
+        };
+        let mut attempt = plan;
+        let actual = SkinAttemptState {
+            keys: SkinKeyState::Resolved(SkinPlayKeys {
+                seven_to_nine_pattern: 5,
+                ..SkinPlayKeys::new(modes)
+            }),
+            hsfix_index: Some(1),
+            ..Default::default()
+        };
+        attempt.merge_known(actual);
+        attempt.merge_known(plan);
+        assert_eq!(attempt, actual);
+        let state =
+            SkinDrawState { skin_attempt: attempt, play_screen: true, ..Default::default() };
+        assert_eq!(state.layout_key_mode().raw(), layout);
+        for (id, value) in [(19180, source), (1903, effective)] {
+            assert_eq!(skin_state_number(id, &state), Some(skin_key_mode_number_i64(value)));
+            assert_eq!(skin_state_event_index(id, &state), skin_key_mode_number(value));
+        }
+        assert_eq!(skin_state_number(1904, &state), Some(effective.lane_count() as i64));
+        assert_eq!(skin_state_event_index(54, &state), double);
+        assert_eq!(skin_state_event_index(355, &state), button);
+        assert_eq!(skin_state_event_index(356, &state), i32::from(double == 3));
+        assert_eq!(skin_state_event_index(360, &state), if button == 1 { 5 } else { 0 });
+        assert_eq!(test_skin_op(19189, &[], &state), change == SevenToSix);
+        assert_eq!(test_skin_op(19197, &[], &state), change == SevenToEight);
+    }
 }
 
 #[test]
@@ -327,18 +395,19 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
         skin_attempt: SkinAttemptState {
             display_rule_index: None,
             best_score_options: None,
-            source_key_mode: Some(KeyMode::K7),
-            effective_key_mode: Some(KeyMode::K6),
-            seven_to_six: true,
-            seven_to_eight: false,
-            key_mode_convert_index: 0,
-            double_mirror_auto_scratch: false,
-            seven_to_nine_pattern: 5,
-            seven_to_nine_type: 2,
+            keys: crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
+                seven_to_nine_type: 2,
+                ..crate::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                        bmz_core::key_mode::KeyTransformation::SevenToSix,
+                    )
+                    .unwrap(),
+                )
+            }),
             source_ln_profile_bits: Some(source_ln_bits),
             session_mode_index: Some(3),
             ghost_display: 0,
-            double_option_index: Some(1),
             hsfix_index: Some(4),
             gauge_auto_shift_index: Some(2),
             bottom_shiftable_gauge_index: Some(1),
@@ -354,18 +423,55 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
     assert_eq!(skin_state_number(SKIN_REF_BMZ_SOURCE_KEY_MODE, &state), Some(7));
     assert_eq!(skin_state_number(SKIN_REF_BMZ_SOURCE_LN_PROFILE, &state), Some(5));
     assert_eq!(skin_state_number(SKIN_REF_BMZ_SELECT_SESSION_MODE, &state), Some(3));
-    assert_eq!(skin_state_number(54, &state), Some(1));
+    assert_eq!(skin_state_number(54, &state), Some(0));
+    let flip = SkinDrawState {
+        skin_attempt: SkinAttemptState {
+            keys: crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
+                flip: true,
+                ..crate::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K14),
+                        bmz_core::key_mode::KeyTransformation::Native,
+                    )
+                    .unwrap(),
+                )
+            }),
+            ..state.skin_attempt
+        },
+        ..state.clone()
+    };
+    assert_eq!(skin_state_number(54, &flip), Some(1));
     assert_eq!(skin_state_number(55, &state), Some(4));
     assert_eq!(skin_state_number(78, &state), Some(2));
     assert_eq!(skin_state_number(308, &state), Some(2));
     assert_eq!(skin_state_number(340, &state), Some(2));
     assert_eq!(skin_state_number(341, &state), Some(1));
-    assert_eq!(skin_state_number(360, &state), Some(5));
+    assert_eq!(skin_state_number(360, &state), Some(0));
+    let nine = SkinDrawState {
+        skin_attempt: SkinAttemptState {
+            keys: crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
+                seven_to_nine_pattern: 5,
+                seven_to_nine_type: 2,
+                ..crate::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                        bmz_core::key_mode::KeyTransformation::SevenToNine {
+                            keep_seven_key_rules: true,
+                        },
+                    )
+                    .unwrap(),
+                )
+            }),
+            ..state.skin_attempt
+        },
+        ..state.clone()
+    };
+    assert_eq!(skin_state_number(360, &nine), Some(5));
     assert_eq!(skin_state_number(361, &state), Some(2));
     assert_eq!(skin_image_index_number(308, &state), Some(2));
-    assert_eq!(skin_image_index_number(360, &state), Some(5));
+    assert_eq!(skin_image_index_number(360, &nine), Some(5));
     assert_eq!(skin_image_index_number(361, &state), Some(2));
-    assert_eq!(skin_state_event_index(360, &state), 5);
+    assert_eq!(skin_state_event_index(360, &nine), 5);
     assert_eq!(skin_state_event_index(361, &state), 2);
     assert_eq!(skin_state_event_index(308, &state), 2);
 
@@ -375,9 +481,15 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
     assert!(!test_skin_op(SKIN_OPTION_BMZ_SEVEN_TO_EIGHT, &[], &state));
     let seven_to_eight = SkinDrawState {
         skin_attempt: SkinAttemptState {
-            effective_key_mode: Some(KeyMode::K8),
-            seven_to_six: false,
-            seven_to_eight: true,
+            keys: crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
+                ..crate::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                        bmz_core::key_mode::KeyTransformation::SevenToEight,
+                    )
+                    .unwrap(),
+                )
+            }),
             ..state.skin_attempt
         },
         ..state.clone()

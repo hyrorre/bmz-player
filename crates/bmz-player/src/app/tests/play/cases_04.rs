@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 #[test]
 fn active_lane_state_keeps_green_number_captured_when_switching_to_fhs() {
@@ -232,8 +233,8 @@ fn play_option_control_distinguishes_two_player_gamepads() {
         Some(DeviceId(22)),
     ]);
     let play_input = PlayOptionInput::new(
-        KeyMode::K14,
-        crate::config::play::lane_binding_for_chart_with_slots(&input, KeyMode::K14, slots),
+        InputKeyMode::K14,
+        crate::config::play::lane_binding_for_chart_with_slots(&input, InputKeyMode::K14, slots),
         &input,
         slots,
     );
@@ -278,7 +279,7 @@ fn bounce_bypass_requires_synthesized_axis_bound_to_profile_scratch_lane() {
     );
     let slots = crate::input::gamepad::GamepadSlotMap::from_device_ids([Some(DeviceId(11)), None]);
     let binding =
-        crate::config::play::lane_binding_for_chart_with_slots(&input, KeyMode::K14, slots);
+        crate::config::play::lane_binding_for_chart_with_slots(&input, InputKeyMode::K14, slots);
     let event = |name: &str, device_id, synthesized_analog_axis| {
         crate::input::gamepad::GamepadButtonEvent {
             name: name.to_string(),
@@ -359,8 +360,8 @@ fn play_option_control_prioritizes_two_player_lane_over_other_devices_e2_button(
         Some(DeviceId(22)),
     ]);
     let play_input = PlayOptionInput::new(
-        KeyMode::K14,
-        crate::config::play::lane_binding_for_chart_with_slots(&input, KeyMode::K14, slots),
+        InputKeyMode::K14,
+        crate::config::play::lane_binding_for_chart_with_slots(&input, InputKeyMode::K14, slots),
         &input,
         slots,
     );

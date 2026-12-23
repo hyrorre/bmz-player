@@ -56,7 +56,7 @@ fn keyboard_every_column_maps_once_including_wheel_chords() {
             "sound_channels":[{"name":"tone.wav","notes":notes},
                 {"name":"bg.wav","notes":[{"x":n+1,"y":0,"l":240,"c":false}]}]
         }));
-        assert_eq!(chart.metadata.key_mode, mode);
+        assert_eq!(chart.source_key_mode().raw(), mode);
         assert_eq!(chart.metadata.judge_rank_spec.unwrap().kind, JudgeRankKind::BmsRank);
         assert_eq!(chart.metadata.total, Some(450.0));
         assert_eq!(chart.total_notes, n);

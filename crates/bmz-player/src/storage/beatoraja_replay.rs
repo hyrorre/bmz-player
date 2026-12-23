@@ -7,6 +7,7 @@ use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use bmz_core::clear::GaugeType;
 use bmz_core::course::CourseJudgeConstraint;
 use bmz_core::input::{InputDeviceKind, InputKind, ScratchDirection};
+use bmz_core::key_mode::SourceKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
@@ -278,7 +279,7 @@ impl LegacyKeyInput {
 
 #[derive(Debug, Clone, Copy)]
 pub struct BeatorajaReplayConversion {
-    pub key_mode: KeyMode,
+    pub key_mode: SourceKeyMode,
     pub ln_policy: LnScorePolicy,
     pub judge_constraint: CourseJudgeConstraint,
     pub device_kind: InputDeviceKind,
@@ -465,7 +466,7 @@ impl BeatorajaReplay {
         let data = &self.data;
         let source = conversion.key_mode;
         match self.key_mode_convert() {
-            1 if source == KeyMode::K7 => {
+            1 if source == SourceKeyMode::K7 => {
                 let pattern = u8::try_from(data.seven_to_nine_pattern)
                     .ok()
                     .and_then(|value| SevenToNinePattern::try_from(value).ok())
@@ -484,7 +485,7 @@ impl BeatorajaReplay {
                     Some(RecordedSevenToNine { pattern, scratch, threshold_ms }),
                 ))
             }
-            2 if source.battle_mode().is_some() => {
+            2 if source.supports_battle() => {
                 let auto = if data.key_mode_convert == Some(2) {
                     data.double_mirror_scratch.unwrap_or_default() > 0
                 } else {
@@ -492,7 +493,7 @@ impl BeatorajaReplay {
                 };
                 Ok((DoubleOption::Battle.with_auto_scratch(auto), None))
             }
-            3 if source.battle_mode().is_some() => {
+            3 if source.supports_battle() => {
                 // This is a two-player match, not the legacy single-player DP option.
                 bail!(
                     "beatoraja BATTLE requires independent 1P/2P judgements and gauges; local two-player replays are not supported"
@@ -529,8 +530,22 @@ impl BeatorajaReplay {
         }
         // DOUBLE MIRROR duplicates before RANDOM; 7→9 moves the already
         // arranged 7K notes, while its key log contains the nine PMS buttons.
-        let arrange_mode = battle_key_mode(conversion.key_mode, double_option);
-        let event_key_mode = if seven_to_nine.is_some() { KeyMode::K9 } else { arrange_mode };
+        let conversion_kind = if seven_to_nine.is_some() {
+            crate::config::profile_config::KeyModeConversionConfig::SevenToNine
+        } else {
+            crate::config::profile_config::KeyModeConversionConfig::Off
+        };
+        let modes = crate::play_key_modes::PlayKeyOptions::for_profile(
+            crate::select_options::SessionMode::Normal,
+            false,
+            double_option,
+            conversion_kind,
+        )
+        .resolve(conversion.key_mode)
+        .modes();
+        let arrange_mode =
+            if seven_to_nine.is_some() { modes.source().raw() } else { modes.input().raw() };
+        let event_key_mode = modes.input().raw();
         ensure_supported_key_mode(event_key_mode)?;
 
         let arrange = beatoraja_arrange_option(self.data.randomoption, arrange_mode)?;
@@ -706,10 +721,6 @@ fn ensure_supported_key_mode(key_mode: KeyMode) -> Result<()> {
         bail!("beatoraja replay key mode {} is not supported", key_mode.as_str());
     }
     Ok(())
-}
-
-fn battle_key_mode(key_mode: KeyMode, double_option: DoubleOption) -> KeyMode {
-    if double_option.is_battle() { DoubleOption::battle_key_mode(key_mode) } else { key_mode }
 }
 
 pub(super) fn seven_to_nine_type(value: i32) -> SevenToNineType {
@@ -1031,7 +1042,7 @@ mod tests {
 
     fn conversion(key_mode: KeyMode) -> BeatorajaReplayConversion {
         BeatorajaReplayConversion {
-            key_mode,
+            key_mode: SourceKeyMode::new(key_mode),
             ln_policy: LnScorePolicy::AutoCn,
             judge_constraint: CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Controller,
@@ -1631,7 +1642,7 @@ mod tests {
         assert!(
             crate::screens::play_start::normalize_battle_replay_for_key_mode(
                 &mut file,
-                KeyMode::K7
+                bmz_core::key_mode::SourceKeyMode::K7
             )
             .is_err()
         );
@@ -1663,8 +1674,11 @@ mod tests {
                 let mut converted =
                     decode_json(value.clone()).to_replay_file(conversion(source)).unwrap();
                 let before = converted.events.clone();
-                let error =
-                    normalize_battle_replay_for_key_mode(&mut converted, source).unwrap_err();
+                let error = normalize_battle_replay_for_key_mode(
+                    &mut converted,
+                    bmz_core::key_mode::SourceKeyMode::new(source),
+                )
+                .unwrap_err();
                 assert!(error.to_string().contains("DOUBLE MIRROR"));
                 assert_eq!(converted.events, before);
             }
@@ -1675,7 +1689,11 @@ mod tests {
                     decode_json(value.clone()).to_replay_file(conversion(doubled)).unwrap();
                 assert_eq!(dp.double_option(), DoubleOption::Flip);
                 let before = dp.events.clone();
-                normalize_battle_replay_for_key_mode(&mut dp, doubled).unwrap();
+                normalize_battle_replay_for_key_mode(
+                    &mut dp,
+                    bmz_core::key_mode::SourceKeyMode::new(doubled),
+                )
+                .unwrap();
                 assert_eq!(dp.events, before);
             }
         }

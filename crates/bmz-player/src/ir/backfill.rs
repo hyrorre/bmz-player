@@ -4,7 +4,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use bmz_chart::model::LongNoteMode;
 use bmz_core::input::InputDeviceKind;
-use bmz_gameplay::gauge::gauge_total_for_key_mode;
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_gameplay::gauge::gauge_total_for_source;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -817,25 +818,28 @@ fn build_local_score_submission(
         .insert("submission_source".to_string(), Value::String(LOCAL_BACKFILL_SOURCE.to_string()));
     play_options.insert("local_score_history_id".to_string(), serde_json::json!(row.id));
 
+    let chart_payload = chart_payload_from_library(
+        chart,
+        analysis,
+        if row.double_option == DoubleOptionScoreBucket::Off {
+            scored_total_notes
+        } else {
+            base_total_notes
+        },
+        row.ln_policy,
+    );
+    let play_mode = chart_payload.play_mode();
+    let key_mode = chart_payload.mode.clone();
     IrScoreSubmission {
         client: IrClientInfo {
             name: "BMZ".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
         },
-        chart: chart_payload_from_library(
-            chart,
-            analysis,
-            if row.double_option == DoubleOptionScoreBucket::Off {
-                scored_total_notes
-            } else {
-                base_total_notes
-            },
-            row.ln_policy,
-        ),
+        chart: chart_payload,
         rule: IrRulePayload {
-            play_mode: play_mode_payload(&chart.mode),
-            key_mode: chart.mode.clone(),
+            play_mode,
+            key_mode,
             gauge: if row.gauge_option.is_empty() {
                 row.gauge_type.clone()
             } else {
@@ -940,8 +944,8 @@ fn chart_payload_from_library(
         .unwrap_or_else(|| u32::from(chart.has_mines));
     let (ln, cn, hcn) = long_note_counts_for_policy(chart, ln_policy);
     let metadata_total = if chart.bms_total > 0.0 { Some(chart.bms_total) } else { None };
-    let gauge_total = gauge_total_for_key_mode(
-        bmz_core::lane::KeyMode::from_str_opt(&chart.mode).unwrap_or_default(),
+    let gauge_total = gauge_total_for_source(
+        chart.source_key_mode().unwrap_or(SourceKeyMode::K7),
         metadata_total,
         score_total_notes,
     );
@@ -1030,14 +1034,6 @@ fn effective_ln_mode_payload(
 
 fn arrange_option_ir(arrange: ArrangeOption) -> String {
     arrange.as_str().to_ascii_lowercase()
-}
-
-fn play_mode_payload(value: &str) -> String {
-    match value {
-        "10K" | "14K" | "48K" => "double",
-        _ => "single",
-    }
-    .to_string()
 }
 
 fn subartists(value: &str) -> Vec<String> {

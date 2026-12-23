@@ -494,7 +494,7 @@ fn o1_chart(channel: &str) -> PlayableChart {
         None,
     )
     .unwrap();
-    imported.chart.metadata.key_mode = KeyMode::K7;
+    imported.chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     imported.chart
 }
 
@@ -713,7 +713,7 @@ pub(super) fn import_lr2_k7(filename: &str, text: &str) -> PlayableChart {
         None,
     )
     .unwrap();
-    imported.chart.metadata.key_mode = KeyMode::K7;
+    imported.chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     imported.chart
 }
 
@@ -1046,7 +1046,7 @@ fn o17_battle_chart() -> PlayableChart {
         })
         .collect();
     chart.long_notes.extend(pairs);
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     chart
 }
 
@@ -1172,7 +1172,7 @@ fn o17_2_a_seek_keeps_the_processed_note_cap_reached_before_it() {
         (Lane::Key2, 4_000_000),
         (Lane::Key2, 5_000_000),
     ]);
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let make = || {
         let mut session = legacy_session(chart.clone());
         session.autoplay = Some(AutoplayController::for_lanes(&[Lane::Key1]));
@@ -1319,7 +1319,7 @@ pub(super) fn load_chart_for(text: &str, rule: RuleMode) -> PlayableChart {
         )
         .unwrap();
     }
-    imported.chart.metadata.key_mode = KeyMode::K7;
+    imported.chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     imported.chart
 }
 

@@ -71,7 +71,7 @@ impl WinitApp {
 
     pub(super) fn sync_active_play_realtime_profile_settings(&mut self) {
         let pending_key_mode =
-            self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode);
+            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input());
         let accepted = sync_play_realtime_profile_settings(
             self.play
                 .active_play
@@ -92,7 +92,7 @@ impl WinitApp {
         let Some((key_mode, visual_offset_us, auto_adjust_active)) =
             self.play.active_play.as_ref().map(|active| {
                 (
-                    active.running.session.play_config_key_mode,
+                    active.running.session.key_modes().input(),
                     active.running.session.offsets.visual_offset_us,
                     active.running.session.input_offset_auto_adjust.is_some(),
                 )
@@ -176,7 +176,7 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active_play| active_play.running.session.play_config_key_mode)
+            .map(|active_play| active_play.running.session.key_modes().input())
         else {
             return;
         };

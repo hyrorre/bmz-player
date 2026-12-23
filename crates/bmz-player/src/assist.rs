@@ -445,7 +445,7 @@ fn add_long_notes(
         .iter()
         .flat_map(|zone| zone.inner_notes.iter().copied())
         .collect();
-    for &lane in chart.metadata.key_mode.active_lanes() {
+    for &lane in chart.layout_key_mode().active_lanes() {
         let lane_index = lane.index();
         let occupied: BTreeSet<TimeUs> =
             chart.lane_notes[lane_index].iter().map(|note| note.time).collect();
@@ -540,7 +540,7 @@ fn remove_mines(chart: &mut PlayableChart) -> bool {
 
 fn add_mines(chart: &mut PlayableChart, mode: AssistMineMode, rng: &mut JavaRandom) {
     let timeline = chart_timeline(chart);
-    let active_lanes = chart.metadata.key_mode.active_lanes();
+    let active_lanes = chart.layout_key_mode().active_lanes();
     let mut next_id = next_note_id(chart);
     for &(time, (tick, sub_tick)) in &timeline {
         let blank: Vec<bool> =
@@ -622,15 +622,63 @@ fn lane_is_blank_at(chart: &PlayableChart, lane: Lane, time: TimeUs) -> bool {
             .any(|pair| pair.lane == lane && pair.start_time <= time && time < pair.end_time)
 }
 
+// Conditional branches can add original notes after an assist has already
+// produced notes on an earlier branch. Keep these ranges disjoint regardless
+// of whether the assist runs before or after the two sides are joined.
+//   [0, 2^29)     imported positions
+//   [2^29, 2^30)  pre-copy assists, including D-BATTLE EXTRA NOTE
+//   [2^30, 2^31)  copies of both ranges above
+//   [2^31, ...)   additions after expansion
+const CONDITIONAL_ASSIST_BASE: u32 = 1 << 29;
+const CONDITIONAL_COPY_BASE: u32 = 2 * CONDITIONAL_ASSIST_BASE;
+
+fn changes_branches(chart: &PlayableChart) -> bool {
+    chart.metadata.conditional.is_some() || chart.metadata.conditional_revision != 0
+}
+
+pub(crate) fn battle_copy_ids(
+    chart: &PlayableChart,
+    opponent: Option<&PlayableChart>,
+) -> impl FnMut(NoteId) -> NoteId + use<> {
+    let mut next = next_note_id(chart);
+    let stable = changes_branches(chart)
+        && next.0 <= CONDITIONAL_COPY_BASE
+        && opponent.is_none_or(|other| highest_note_id(other) < CONDITIONAL_COPY_BASE);
+    move |source| {
+        if stable {
+            NoteId(CONDITIONAL_COPY_BASE + source.0)
+        } else {
+            let id = next;
+            next.0 = next.0.saturating_add(1);
+            id
+        }
+    }
+}
+
 /// The first ID no note of the chart has and no entry of its LR2 times (`legacy_note_ms`) keys.
 /// A note removed by an earlier step can leave its entry behind; a new note must not take its ID,
 /// or it would be judged at the removed note's time.
 pub(crate) fn next_note_id(chart: &PlayableChart) -> NoteId {
-    NoteId(highest_note_id(chart).saturating_add(1))
+    NoteId(last_reserved_note_id(chart).saturating_add(1))
+}
+
+fn last_reserved_note_id(chart: &PlayableChart) -> u32 {
+    let highest = highest_note_id(chart);
+    if !changes_branches(chart) {
+        return highest;
+    }
+    use bmz_core::key_mode::KeyTransformation;
+    let first_available = match chart.metadata.key_modes.transformation() {
+        KeyTransformation::OpponentBattle | KeyTransformation::DoubleBattle { .. } => {
+            2 * CONDITIONAL_COPY_BASE
+        }
+        _ => CONDITIONAL_ASSIST_BASE,
+    };
+    highest.max(first_available - 1)
 }
 
 /// The largest ID of a note of the chart or a key of its LR2 times.
-pub(crate) fn highest_note_id(chart: &PlayableChart) -> u32 {
+fn highest_note_id(chart: &PlayableChart) -> u32 {
     chart
         .lane_notes
         .iter()
@@ -693,7 +741,9 @@ mod tests {
         PlayableChart {
             identity: compute_chart_identity(b"assist"),
             metadata: ChartMetadata {
-                key_mode: bmz_core::lane::KeyMode::K7,
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(
+                    bmz_core::lane::KeyMode::K7,
+                ),
                 initial_bpm: 120.0,
                 ..Default::default()
             },

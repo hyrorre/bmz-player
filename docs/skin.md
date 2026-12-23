@@ -1435,6 +1435,7 @@ Luaのruntime callbackでは`main_state.number("bmz_lane_notes_key1")`または`
 各範囲の先頭から `key15` 〜 `key48`、`wheelup`、`wheeldown`、`wheelup2`、`wheeldown2` の順に対応します。
 たとえば `bmz_lane_rank_key25` は48Kの2P最初の鍵盤、`bmz_lane_bp_wheeldown2` は2Pホイール下のBPです。
 
+- 成績はプレイヤーの入力レーンに対応します。7K→9Kでは7K判定でも9鍵目まで対象になり、G-BATTLEの相手用レーンには成績を設定しません。
 - プレイ時にAuto Scratchが適用されたレーンのランクは`AUTO`です。EX RATEとBPは空欄になります。
 - Luaスキンのロード時にも同じランク・EX RATE・BPを取得できます。成績に応じて表示列や画像を選べます。
 - Auto Scratchが適用されていない使用レーンでは、ノーツ数が0でもBPを返します。ランクとEX RATEは空欄です。
@@ -4028,7 +4029,9 @@ beatoraja result skin互換の`450..469`は、BMZではplay/select skinにも拡
 
 `467` / `468`はbeatorajaに対応する定義がないため未使用です。resultでは
 RANDOM / R-RANDOM / RANDOM-EX（ScratchはRANDOM-EXのみ）の固定配置を返します。
-playでは現在プレイ中の同じ固定配置を返します。selectでは「このまま開始した場合に
+playでは現在プレイ中の同じ固定配置を返します。7K→9Kでは判定ルールにかかわらず、
+変換前に決定した7Kの固定配置を返します。G-BATTLEの表示用レーンは配置に含めません。
+selectでは「このまま開始した場合に
 適用する予定の配置」を返し、通常の未抽選RANDOMや予定配置がない場合は全て`0`です。
 リプレイや将来のライバル配置コピーなど、選曲中に配置が確定している機能が
 select snapshotへ予定配置を設定します。
@@ -4064,7 +4067,7 @@ select snapshotへ予定配置を設定します。
 | ref / option | kind | meaning |
 | ---: | --- | --- |
 | 1903 | number / event_index | key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`, `24`, `48`) |
-| 1904 | number | Scratchを含む実レーン数 |
+| 1904 | number | `1903`のモードに対応するScratchを含むレーン数 |
 | 1905..1912 | option | 順に4K / 5K / 6K / 7K / 8K / 9K / 10K / 14K完全一致 |
 | 1913 | option | Scratchなし (4K / 6K / 8K / 9K) |
 | 1914 | option | single play (5K / 7K / 24K) |
@@ -4073,9 +4076,28 @@ select snapshotへ予定配置を設定します。
 | 20500 / 20501 | option | BMZ拡張の24K / 48Kの実効モード |
 | 20502 / 20503 | option | BMZ拡張の24K / 48Kの元譜面モード |
 
-`1903..1915`は、Selectでは現在の設定を適用した場合、Decide / Play / Resultでは実際に
-開始した試行の**実効key mode**を返します。SelectのSessionMode `AUTO BATTLE` / `G-BATTLE`
-は5K/7K/24Kのまま維持し、7K→6K変換と通常のDP OPTION `BATTLE`だけを反映します。
+選曲中の曲行では、`1903..1915`は現在の設定で使う操作モードを表します。
+Decide・Play・Resultでは試行の判定モードを表します。譜面の読み込みまでは予定値を使い、
+読み込み後に元譜面、実効モード、変換ボタンをまとめて確定します。
+スキンの選択には操作モードを使い、ノーツは相手側も含む配置で描きます。
+PlayとResultのSCORE（`100`）は判定モードの計算式を使います。
+例えば7K→9Kで7K判定を選ぶと、9Kスキン上でも7Kの得点を表示します。
+LR2の選曲画面の自己ベスト（`70`）には保存済みの判定数と元譜面のキー数を使います。
+7K→9Kの9K判定など、スコアを保存しない設定を選んでも自己ベストの表示は変わりません。
+
+| 元譜面と設定 | `19180` | Selectの`1903` | Decide以降の`1903` / `1904` | 描画する配置 |
+| --- | ---: | ---: | ---: | ---: |
+| 7K 通常 | 7 | 7 | 7 / 8 | 7K |
+| 7K G-BATTLE・AUTO BATTLE | 7 | 7 | 7 / 8 | 14K |
+| 7K D-BATTLE・BATTLE AS・SP TO DP | 7 | 14 | 14 / 16 | 14K |
+| 元から14K（相手ありを含む） | 14 | 14 | 14 / 16 | 14K |
+| 7K→9K、7K判定 | 7 | 9 | 7 / 8 | 9K |
+| 7K→9K、9K判定 | 7 | 9 | 9 / 9 | 9K |
+
+5Kと24Kでも、対戦相手の表示専用レーンを追加するときは自分のキー数を維持します。
+相手の判定やノーツを右側に表示するのは、表示専用レーンを追加したときだけです。
+元からDPの譜面では、自分の右側のレーンと判定表示を維持します。
+選曲時のボタン`355`と`356`は設定値を示すため、選択行で適用できない場合も操作できます。
 
 ### BMZ Select Key Filter Index
 
@@ -4163,7 +4185,7 @@ destinationの条件式では`draw: "number(19250)==10"`のように参照でき
 
 | ref / option | kind | meaning |
 | ---: | --- | --- |
-| 19180 | number / event_index / imageset ref | 変換前key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`) |
+| 19180 | number / event_index / imageset ref | 変換前key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`, `24`, `48`) |
 | 19181..19188 | option | 変換前key modeです。順に4K / 5K / 6K / 7K / 8K / 9K / 10K / 14K |
 | 19189 | option | 7K→6K変換をこの試行へ適用した |
 | 19190 | number / event_index / imageset ref | 変換前LN profile bitmask (`0..15`) |

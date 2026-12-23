@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use bmz_core::course::CourseDefinition;
 use bmz_core::input::InputDeviceKind;
+#[cfg(test)]
 use bmz_core::lane::KeyMode;
 use bmz_gameplay::rule::RuleMode;
 use serde::Serialize;
@@ -531,7 +532,8 @@ fn import_one(
     };
     ensure_consistent_chart_rows(&charts)?;
 
-    let key_mode = KeyMode::from_str_opt(&chart.mode)
+    let key_mode = chart
+        .source_key_mode()
         .with_context(|| format!("unsupported library key mode: {}", chart.mode))?;
     let ln_setting = replay_ln_setting(&replay)?;
     let ln_policy = score_ln_policy(ln_setting, chart.ln_profile);
@@ -827,7 +829,8 @@ fn import_course_replay(
     for (position, ((stage, chart), sha256)) in
         stages.iter().zip(charts.iter()).zip(stage_hashes.iter()).enumerate()
     {
-        let key_mode = KeyMode::from_str_opt(&chart.mode)
+        let key_mode = chart
+            .source_key_mode()
             .with_context(|| format!("unsupported library key mode: {}", chart.mode))?;
         let converted = stage
             .convert_with_devices(
@@ -1046,7 +1049,7 @@ fn validate_replay_chart(
     if chart.has_bms_random {
         // Key codes were interpreted using the library layout. A different
         // branch can turn the same code from a key into a scratch direction.
-        if KeyMode::from_str_opt(&chart.mode) != Some(imported.chart.metadata.key_mode) {
+        if chart.source_key_mode() != Some(imported.chart.source_key_mode()) {
             bail!("recorded branch and library chart disagree on key mode");
         }
         // A normalized score key can force LN when the scan saw no LN.
@@ -1216,7 +1219,7 @@ mod tests {
             identity: compute_chart_identity(b"beatoraja replay import test"),
             metadata: ChartMetadata {
                 title: "Import Target".to_string(),
-                key_mode: KeyMode::K7,
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
                 ..Default::default()
             },
@@ -1351,7 +1354,7 @@ mod tests {
         )
         .unwrap();
         assert!(imported.chart.metadata.has_bms_random);
-        assert_eq!(imported.chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(imported.chart.source_key_mode().raw(), KeyMode::K5);
         assert!(imported.chart.long_notes.is_empty());
         library
             .upsert_chart_import(&ChartImportRecord {

@@ -74,7 +74,7 @@ impl AutoplayController {
     /// apart (OpenLR2 stores them by their truncated milliseconds).
     pub fn poll_edges_until(&mut self, chart: &PlayableChart, now: TimeUs) -> Vec<AutoEdge> {
         let mut out = Vec::new();
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             if !self.is_lane_enabled(lane) {
                 continue;
             }
@@ -149,7 +149,7 @@ impl AutoplayController {
         }
         self.played.clear();
         self.not_before = Some(start_time);
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             self.next_note_index[lane.index()] =
                 chart.first_note_index_at_or_after(lane, start_time);
         }

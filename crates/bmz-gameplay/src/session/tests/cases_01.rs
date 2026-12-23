@@ -99,7 +99,6 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
         ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
-        key_mode: opponent_chart.metadata.key_mode,
         scored_total_notes: 1,
         judge: JudgeEngine::new(window),
         base_judge_windows: JudgeWindows::uniform(window),
@@ -178,14 +177,13 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
         .extend(chart_with_mine(TimeUs(100_000), 8.0).lane_notes[Lane::Key1.index()].clone());
     let opponent_chart = Arc::new(opponent_chart);
     let window = JudgeWindow::symmetric(16_000, 40_000, 80_000, 120_000, 500_000, 200_000);
-    let mut session = session_with_autoplay(chart_with_keysound());
+    let mut session = session_with_autoplay(with_opponent_layout(chart_with_keysound()));
     session.autoplay = None;
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     session.opponent.independent = Some(BattleOpponentSession {
         ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
-        key_mode: opponent_chart.metadata.key_mode,
         scored_total_notes: 1,
         judge: JudgeEngine::new(window),
         base_judge_windows: JudgeWindows::uniform(window),
@@ -241,7 +239,6 @@ fn independent_battle_opponent_applies_hcn_hold_and_release_ticks() {
             ghost: None,
             conditional: Default::default(),
             chart: Arc::clone(&chart),
-            key_mode: chart.metadata.key_mode,
             scored_total_notes: 2,
             judge: JudgeEngine::new(session.base_judge_window),
             base_judge_windows: session.base_judge_windows,

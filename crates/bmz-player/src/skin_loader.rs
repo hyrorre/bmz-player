@@ -8,6 +8,8 @@ use anyhow::{Context, Result};
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::SampleLoader;
 use bmz_audio::sample::DecodedSample;
+use bmz_core::key_mode::InputKeyMode;
+#[cfg(test)]
 use bmz_core::lane::KeyMode;
 use bmz_render::assets::RgbaImageAsset;
 use bmz_render::bitmap_font::BitmapFont;
@@ -47,7 +49,7 @@ pub(crate) fn document_video_options(
 
 /// `SkinConfig` から key_mode に対応するプレイスキンのパスと各種設定を借用する。
 pub struct PlaySkinSelection<'a> {
-    pub key_mode: KeyMode,
+    pub key_mode: InputKeyMode,
     pub path: &'a str,
     pub options: &'a BTreeMap<String, String>,
     pub files: &'a BTreeMap<String, String>,
@@ -56,9 +58,9 @@ pub struct PlaySkinSelection<'a> {
 }
 
 /// `SkinConfig` から key_mode に応じたプレイスキン設定の参照を取り出す。
-pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkinSelection<'_> {
+pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: InputKeyMode) -> PlaySkinSelection<'_> {
     match key_mode {
-        KeyMode::K5 => PlaySkinSelection {
+        InputKeyMode::K5 => PlaySkinSelection {
             key_mode,
             path: skin.play5.as_str(),
             options: &skin.play5_options,
@@ -66,7 +68,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play5_offsets,
             numeric: skin.numeric(SkinSlot::Play5),
         },
-        KeyMode::K4 => PlaySkinSelection {
+        InputKeyMode::K4 => PlaySkinSelection {
             key_mode,
             path: skin.play4.as_str(),
             options: &skin.play4_options,
@@ -74,7 +76,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play4_offsets,
             numeric: skin.numeric(SkinSlot::Play4),
         },
-        KeyMode::K6 => PlaySkinSelection {
+        InputKeyMode::K6 => PlaySkinSelection {
             key_mode,
             path: skin.play6.as_str(),
             options: &skin.play6_options,
@@ -82,7 +84,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play6_offsets,
             numeric: skin.numeric(SkinSlot::Play6),
         },
-        KeyMode::K7 => PlaySkinSelection {
+        InputKeyMode::K7 => PlaySkinSelection {
             key_mode,
             path: skin.play7.as_str(),
             options: &skin.play7_options,
@@ -90,7 +92,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play7_offsets,
             numeric: skin.numeric(SkinSlot::Play7),
         },
-        KeyMode::K8 => PlaySkinSelection {
+        InputKeyMode::K8 => PlaySkinSelection {
             key_mode,
             path: skin.play8.as_str(),
             options: &skin.play8_options,
@@ -98,7 +100,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play8_offsets,
             numeric: skin.numeric(SkinSlot::Play8),
         },
-        KeyMode::K10 => PlaySkinSelection {
+        InputKeyMode::K10 => PlaySkinSelection {
             key_mode,
             path: skin.play10.as_str(),
             options: &skin.play10_options,
@@ -106,7 +108,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play10_offsets,
             numeric: skin.numeric(SkinSlot::Play10),
         },
-        KeyMode::K14 => PlaySkinSelection {
+        InputKeyMode::K14 => PlaySkinSelection {
             key_mode,
             path: skin.play14.as_str(),
             options: &skin.play14_options,
@@ -114,7 +116,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play14_offsets,
             numeric: skin.numeric(SkinSlot::Play14),
         },
-        KeyMode::K24 => PlaySkinSelection {
+        InputKeyMode::K24 => PlaySkinSelection {
             key_mode,
             path: skin.play24.as_str(),
             options: &skin.play24_options,
@@ -122,7 +124,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play24_offsets,
             numeric: skin.numeric(SkinSlot::Play24),
         },
-        KeyMode::K48 => PlaySkinSelection {
+        InputKeyMode::K48 => PlaySkinSelection {
             key_mode,
             path: skin.play48.as_str(),
             options: &skin.play48_options,
@@ -130,7 +132,7 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             offsets: &skin.play48_offsets,
             numeric: skin.numeric(SkinSlot::Play48),
         },
-        KeyMode::K9 => PlaySkinSelection {
+        InputKeyMode::K9 => PlaySkinSelection {
             key_mode,
             path: skin.play9.as_str(),
             options: &skin.play9_options,
@@ -146,19 +148,19 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
 /// それ以外のキーモードも通常スロットを使う。
 pub fn play_skin_selection_for_session(
     skin: &SkinConfig,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
     session_mode: SessionMode,
 ) -> PlaySkinSelection<'_> {
     if !session_mode.uses_battle_skin() {
         return play_skin_selection_for(skin, key_mode);
     }
     match key_mode {
-        KeyMode::K5 => {
+        InputKeyMode::K5 => {
             if skin.battle5.trim().is_empty() {
-                play_skin_selection_for(skin, KeyMode::K5)
+                play_skin_selection_for(skin, InputKeyMode::K5)
             } else {
                 PlaySkinSelection {
-                    key_mode: KeyMode::K5,
+                    key_mode: InputKeyMode::K5,
                     path: skin.battle5.as_str(),
                     options: &skin.battle5_options,
                     files: &skin.battle5_files,
@@ -167,12 +169,12 @@ pub fn play_skin_selection_for_session(
                 }
             }
         }
-        KeyMode::K7 => {
+        InputKeyMode::K7 => {
             if skin.battle7.trim().is_empty() {
-                play_skin_selection_for(skin, KeyMode::K7)
+                play_skin_selection_for(skin, InputKeyMode::K7)
             } else {
                 PlaySkinSelection {
-                    key_mode: KeyMode::K7,
+                    key_mode: InputKeyMode::K7,
                     path: skin.battle7.as_str(),
                     options: &skin.battle7_options,
                     files: &skin.battle7_files,
@@ -181,7 +183,7 @@ pub fn play_skin_selection_for_session(
                 }
             }
         }
-        KeyMode::K24 => PlaySkinSelection {
+        InputKeyMode::K24 => PlaySkinSelection {
             key_mode,
             path: &skin.battle24,
             options: &skin.battle24_options,
@@ -237,10 +239,10 @@ pub fn default_skin_document_path_from_paths(app_paths: &AppPaths, kind: SkinKin
 
 pub(crate) fn default_session_skin_path(
     paths: &AppPaths,
-    mode: KeyMode,
+    mode: InputKeyMode,
     session: SessionMode,
 ) -> PathBuf {
-    if mode == KeyMode::K24 && session.uses_battle_skin() {
+    if mode == InputKeyMode::K24 && session.uses_battle_skin() {
         return default_skin_root_from_paths(paths).join("battle24.json");
     }
     default_play_skin_document_path_from_paths(paths, mode)
@@ -248,19 +250,19 @@ pub(crate) fn default_session_skin_path(
 
 pub fn default_play_skin_document_path_from_paths(
     app_paths: &AppPaths,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
 ) -> PathBuf {
     let file_name = match key_mode {
-        KeyMode::K4 => "play4.json",
-        KeyMode::K5 => "play5.json",
-        KeyMode::K6 => "play6.json",
-        KeyMode::K7 => "play7.json",
-        KeyMode::K8 => "play8.json",
-        KeyMode::K9 => "play9.json",
-        KeyMode::K10 => "play10.json",
-        KeyMode::K14 => "play14.json",
-        KeyMode::K24 => "play24.json",
-        KeyMode::K48 => "play48.json",
+        InputKeyMode::K4 => "play4.json",
+        InputKeyMode::K5 => "play5.json",
+        InputKeyMode::K6 => "play6.json",
+        InputKeyMode::K7 => "play7.json",
+        InputKeyMode::K8 => "play8.json",
+        InputKeyMode::K9 => "play9.json",
+        InputKeyMode::K10 => "play10.json",
+        InputKeyMode::K14 => "play14.json",
+        InputKeyMode::K24 => "play24.json",
+        InputKeyMode::K48 => "play48.json",
     };
     default_skin_root_from_paths(app_paths).join(file_name)
 }

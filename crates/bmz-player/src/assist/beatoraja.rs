@@ -5,7 +5,8 @@ use super::*;
 use anyhow::{Result, ensure};
 use bmz_chart::model::{BarLine, BgaEventKind, ChartMetadata};
 use bmz_core::ids::SoundId;
-use bmz_core::lane::{KeyMode, LANE_COUNT};
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_core::lane::LANE_COUNT;
 use serde::{Deserialize, Deserializer, Serialize};
 
 // ReplayData.ChartModifiers uses zero defaults. In particular an omitted
@@ -69,11 +70,11 @@ impl RecordedChartModifiers {
         Ok(())
     }
 
-    pub(crate) fn validate_source_mode(self, mode: KeyMode) -> Result<()> {
+    pub(crate) fn validate_source_mode(self, mode: SourceKeyMode) -> Result<()> {
         // The UE 6K projection omits lanes on which beatoraja can place
         // mines and EXTRA NOTE, changing both draw order and scored notes.
         ensure!(
-            mode != KeyMode::K6 || (self.mine_mode <= 1 && self.extranote_depth == 0),
+            mode != SourceKeyMode::K6 || (self.mine_mode <= 1 && self.extranote_depth == 0),
             "beatoraja chartModifiers cannot add mines or EXTRA NOTE to a 6K projection"
         );
         Ok(())
@@ -81,7 +82,7 @@ impl RecordedChartModifiers {
 
     pub(crate) fn validate_chart(self, chart: &PlayableChart) -> Result<()> {
         self.validate()?;
-        self.validate_source_mode(chart.metadata.key_mode)?;
+        self.validate_source_mode(chart.source_key_mode())?;
         Self::validate_chart_features(
             chart.metadata.has_conditional(),
             !chart.metadata.free_zones.is_empty(),
@@ -132,7 +133,7 @@ impl RecordedChartModifiers {
             }
         }
         let before = scored_head_count(chart);
-        let mut lanes = chart.metadata.key_mode.active_lanes().to_vec();
+        let mut lanes = chart.layout_key_mode().active_lanes().to_vec();
         if chart.metadata.bmson_source.as_ref().is_some_and(|source| source.popn_5k) {
             // The PMS input and skin layout is 9K, but the model still visits five lanes.
             lanes.truncate(5);
@@ -140,7 +141,7 @@ impl RecordedChartModifiers {
         // The model visits the scratch after the keys on each side.
         if lanes.first() == Some(&Lane::Scratch) {
             let per_side =
-                if chart.metadata.key_mode.is_double() { lanes.len() / 2 } else { lanes.len() };
+                if chart.layout_key_mode().is_double() { lanes.len() / 2 } else { lanes.len() };
             lanes[..per_side].rotate_left(1);
         }
         // Modifier passes retain the original time lines, even if an LN end,

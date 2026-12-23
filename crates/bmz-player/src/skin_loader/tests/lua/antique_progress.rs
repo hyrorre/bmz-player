@@ -117,7 +117,9 @@ fn antique_loading_progress_keeps_the_label_and_percentage_visible_on_gpu() {
             play_elapsed_time: TimeUs(500_000),
             ready_elapsed_time,
             resource_load_progress: progress,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             ..RenderSnapshot::default()
         }));
         renderer.render_last_plan().unwrap();

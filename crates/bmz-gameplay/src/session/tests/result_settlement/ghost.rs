@@ -1,7 +1,7 @@
 use super::*;
 
 fn with_ghost(chart: PlayableChart, judges: &[Judge]) -> GameSession {
-    let mut session = dx_human_session(tap_chart(TimeUs(2_000_000)), 0).0;
+    let mut session = dx_human_session(with_opponent_layout(tap_chart(TimeUs(2_000_000))), 0).0;
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     session.display_only_lane_mask[Lane::Key9.index()] = true;
     let mut opponent = independent_replay(session_with_autoplay(chart), ReplayPlayer::default());

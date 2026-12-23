@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::{InputKeyMode, LayoutKeyMode};
 
 #[test]
 fn smoke_play_frame_counter_only_exits_at_the_requested_count() {
@@ -48,7 +49,7 @@ fn active_play_visual_offset_sync_preserves_auto_adjusted_value() {
 }
 
 fn adjust_visual_offset_ms_for_test(profile: &mut ProfileConfig, key_mode: KeyMode, delta: i32) {
-    profile.activate_play_mode(key_mode);
+    profile.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input());
     assert!(crate::config::settings_registry::adjust_settings_value(
         profile,
         crate::config::settings_registry::SettingsEntryId::VisualOffsetMs,
@@ -65,7 +66,7 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
     adjust_visual_offset_ms_for_test(&mut profile, KeyMode::K14, 8);
     sync_play_realtime_profile_settings(
         None,
-        Some(KeyMode::K14),
+        Some(InputKeyMode::K14),
         &mut last_play_snapshot,
         &profile,
     );
@@ -77,7 +78,7 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
         profile.judge.visual_offset_auto_adjust = !profile.judge.visual_offset_auto_adjust;
         sync_play_realtime_profile_settings(
             None,
-            Some(KeyMode::K14),
+            Some(InputKeyMode::K14),
             &mut last_play_snapshot,
             &profile,
         );
@@ -93,7 +94,7 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
         &profile,
         crate::screens::play_session::PlaySessionOptions::default(),
     );
-    let key_mode = session.play_config_key_mode;
+    let key_mode = session.key_modes().input().raw();
     let mut gameplay = crate::gameplay_runtime::GameplayClient::new(session);
     let applied_arrange = crate::screens::play_session::AppliedArrange::default();
     let mut last_play_snapshot = Some(RenderSnapshot::default());
@@ -133,7 +134,7 @@ fn realtime_profile_sync_resets_timing_auto_adjust_when_either_offset_changes() 
         &profile,
         crate::screens::play_session::PlaySessionOptions::default(),
     );
-    let key_mode = session.play_config_key_mode;
+    let key_mode = session.key_modes().input().raw();
     let mut gameplay = crate::gameplay_runtime::GameplayClient::new(session);
     let applied_arrange = crate::screens::play_session::AppliedArrange::default();
     let mut last_play_snapshot = None;
@@ -212,10 +213,10 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
-    let mut visual = PendingPlayVisualInput::new(KeyMode::K7, binding, false);
+    let mut visual = PendingPlayVisualInput::new(binding, false);
     let press = physical_key_to_device_input(
         PhysicalKey::Code(KeyCode::KeyZ),
         ElementState::Pressed,
@@ -227,7 +228,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     let mut snapshot = RenderSnapshot::default();
     crate::screens::play_snapshot::refresh_pending_play_input_visuals(
         &mut snapshot,
-        visual.key_mode,
+        bmz_core::key_mode::LayoutKeyMode::K7,
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
@@ -247,7 +248,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     visual.apply_event(&release, TimeUs(160_000));
     crate::screens::play_snapshot::refresh_pending_play_input_visuals(
         &mut snapshot,
-        visual.key_mode,
+        LayoutKeyMode::K7,
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
@@ -263,10 +264,10 @@ fn pending_play_input_state_hands_off_without_resetting_keybeam_timer() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
-    let mut visual = PendingPlayVisualInput::new(KeyMode::K7, binding, false);
+    let mut visual = PendingPlayVisualInput::new(binding, false);
     let press = physical_key_to_device_input(
         PhysicalKey::Code(KeyCode::KeyZ),
         ElementState::Pressed,
@@ -323,7 +324,7 @@ fn pending_gamepad_axis_reaches_ready_even_after_last_placeholder_frame() {
             &profile,
             crate::screens::play_session::PlaySessionOptions::default(),
         );
-        let mut visual = PendingPlayVisualInput::new(KeyMode::K7, binding.clone(), suppress);
+        let mut visual = PendingPlayVisualInput::new(binding.clone(), suppress);
         let input = SharedInputBackend::default();
         input.push_shared_event(event(InputKind::Press));
         if early {
@@ -348,10 +349,10 @@ fn pending_play_input_suppresses_human_keybeam_for_full_autoplay() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
-    let mut visual = PendingPlayVisualInput::new(KeyMode::K7, binding, true);
+    let mut visual = PendingPlayVisualInput::new(binding, true);
     let press = physical_key_to_device_input(
         PhysicalKey::Code(KeyCode::KeyZ),
         ElementState::Pressed,
@@ -894,8 +895,7 @@ fn play_exit_hold_zero_ms_exits_immediately_on_e1_e2_chord() {
         PlayStartOptions::default(),
         &snapshot,
         &app.boot.profile_config,
-        KeyMode::K7,
-        KeyMode::K7,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         Default::default(),
     ));
     app.play.last_play_snapshot = Some(snapshot);

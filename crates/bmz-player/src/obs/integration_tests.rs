@@ -227,7 +227,10 @@ async fn play_rules_keep_order_and_pair_each_end_with_its_start_mode() -> Result
     let (tx, worker, mut server) =
         start(ObsConnectionState::new(config(rules)), VecDeque::new(), false).await?;
     for mode in PLAY_MODE_CONFIG_MODES {
-        tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(mode)))?;
+        tx.send(ObsCommand::ApplyEvent(
+            ObsEventKey::Play,
+            Some(bmz_core::key_mode::PlayKeyModes::from_import(mode).input()),
+        ))?;
         expect_named_scene(&mut server, mode.as_str()).await?;
         expect_scene(&mut server, ObsTrigger::PlayStart).await?;
         // Installing the loaded session repeats Play. It must not restart or replace the attempt.
@@ -263,16 +266,16 @@ async fn viewer_replacement_runs_old_end_before_new_start_in_one_transition() ->
         scene_rule(ObsTrigger::ResultStart),
     ]));
     let (tx, worker, mut server) = start(state, VecDeque::new(), false).await?;
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K7)))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(InputKeyMode::K7)))?;
     expect_named_scene(&mut server, "7K").await?;
-    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    tx.send(ObsCommand::ReplacePlay(InputKeyMode::K14))?;
     // The completed preload repeats Play while the old overlay lookup is pending.
-    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(KeyMode::K14)))?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play, Some(InputKeyMode::K14)))?;
     expect_hide_play_overlay(&mut server).await?;
     expect_named_scene(&mut server, "14K").await?;
     tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded, None))?;
     expect_named_scene(&mut server, "14K").await?;
-    tx.send(ObsCommand::ReplacePlay(KeyMode::K7))?;
+    tx.send(ObsCommand::ReplacePlay(InputKeyMode::K7))?;
     expect_named_scene(&mut server, "7K").await?;
     tx.send(ObsCommand::ApplyEvent(ObsEventKey::Result, None))?;
     expect_hide_play_overlay(&mut server).await?;
@@ -420,7 +423,7 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
     cfg.enabled = true;
     cfg.host = format!("ws://{}", listener.local_addr()?);
     let mut obs = ObsController::spawn(cfg).unwrap();
-    obs.scene_with_mode(ObsEventKey::Play, Some(KeyMode::K7));
+    obs.scene_with_mode(ObsEventKey::Play, Some(InputKeyMode::K7));
     let already_recording = matches!(case, ReconnectPlay::DeferredRetry);
     let mut server = accept_mock(&listener, already_recording).await?;
     expect_scene(&mut server, ObsTrigger::MainStart).await?;
@@ -453,9 +456,9 @@ async fn reconnect_play(case: ReconnectPlay) -> Result<()> {
             for scene in [ObsEventKey::Result, ObsEventKey::MusicSelect, ObsEventKey::Decide] {
                 obs.scene(scene);
             }
-            obs.scene_with_mode(ObsEventKey::Play, Some(KeyMode::K14));
+            obs.scene_with_mode(ObsEventKey::Play, Some(InputKeyMode::K14));
         }
-        ReconnectPlay::ViewerReplacement => obs.replace_play(KeyMode::K14),
+        ReconnectPlay::ViewerReplacement => obs.replace_play(InputKeyMode::K14),
         ReconnectPlay::EndedOffline => obs.play_ended(),
         ReconnectPlay::OfflineRetry => obs.retry_play(),
         ReconnectPlay::SameEndedPlay | ReconnectPlay::DeferredRetry => {}
@@ -667,9 +670,9 @@ async fn viewer_replacement_flushes_old_stop_even_without_matching_start_rules()
     cfg.record_stop_wait_ms = 10_000;
     let mut state = ObsConnectionState::new(cfg);
     state.main_started = true;
-    state.lifecycle.transition(ObsEventKey::Play, Some(KeyMode::K7));
+    state.lifecycle.transition(ObsEventKey::Play, Some(InputKeyMode::K7));
     let (tx, worker, mut server) = start(state, VecDeque::new(), true).await?;
-    tx.send(ObsCommand::ReplacePlay(KeyMode::K14))?;
+    tx.send(ObsCommand::ReplacePlay(InputKeyMode::K14))?;
     // The mock times out after four seconds, well before the configured delay.
     expect_record_request(&mut server, "StopRecord").await?;
     tx.send(ObsCommand::Close)?;

@@ -174,7 +174,9 @@ fn adfx02_bpm_preview_signed_values_have_only_negative_signs_and_correct_digit_s
                         play_elapsed_time: TimeUs(15_000_000),
                         ready_elapsed_time: Some(TimeUs(12_000_000)),
                         resources_loaded: true,
-                        key_mode: KeyMode::K7,
+                        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                        ),
                         bpm_change_preview: BpmChangePreviewSnapshot {
                             next: Some(UpcomingBpmChange { remaining_ms: 500, from_bpm, to_bpm }),
                             since_last_change_ms: None,
@@ -439,7 +441,9 @@ fn adfx02_bpm_preview_gpu_draws_colored_digits_next_to_the_lane() {
                     play_elapsed_time: TimeUs(15_000_000),
                     ready_elapsed_time: Some(TimeUs(12_000_000)),
                     resources_loaded: true,
-                    key_mode: KeyMode::K7,
+                    skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                    ),
                     now_bpm: from_bpm,
                     bpm_change_preview: BpmChangePreviewSnapshot {
                         next: Some(UpcomingBpmChange { remaining_ms, from_bpm, to_bpm }),
@@ -710,7 +714,9 @@ fn adfx02_bpm_preview_judge_detail_screenshots() {
             play_elapsed_time: TimeUs(15_000_000),
             ready_elapsed_time: Some(TimeUs(12_000_000)),
             resources_loaded: true,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             now_bpm: 155.0,
             ex_score: 1_234,
             past_notes: 700,
@@ -918,7 +924,9 @@ fn adfx02_bpm_preview_moves_with_lift_and_judge_offsets() {
             play_elapsed_time: TimeUs(15_000_000),
             ready_elapsed_time: Some(TimeUs(12_000_000)),
             resources_loaded: true,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             lift,
             skin_offsets,
             recent_judgements: vec![DisplayJudgement {

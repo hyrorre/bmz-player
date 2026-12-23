@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 /// Only the auto-exit deadline pauses. Skin timers and input keep their scene clock.
 #[derive(Default)]
@@ -356,7 +357,7 @@ pub(super) struct IntegrationRuntimeState {
     pub(super) discord_presence: Option<DiscordPresenceHandle>,
     pub(super) discord_presence_config: Option<DiscordPresenceConfig>,
     pub(super) last_obs_event_key: Option<crate::obs::ObsEventKey>,
-    pub(super) last_obs_viewer_play: Option<(PathBuf, KeyMode)>,
+    pub(super) last_obs_viewer_play: Option<(PathBuf, InputKeyMode)>,
 }
 
 pub(super) struct SmokeRuntime {

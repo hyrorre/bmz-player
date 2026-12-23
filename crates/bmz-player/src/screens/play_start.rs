@@ -5,7 +5,7 @@ use bmz_core::course::{
     CourseClassConstraint, CourseConstraints, CourseGaugeConstraint, CourseJudgeConstraint,
     CourseKind, CourseLnConstraint, CourseSpeedConstraint,
 };
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::SourceKeyMode;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty};
 use bmz_gameplay::input::backend::{InputBackend, NullInputBackend};
@@ -208,7 +208,7 @@ fn lr2_seed_from_ir(seed: i64) -> Option<u32> {
 /// 前後する場合がある。再生対象を元譜面のレーンへ限定し、分岐評価の区間ごとに安定ソートする。
 pub(crate) fn normalize_battle_replay_for_key_mode(
     replay: &mut ReplayFile,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
 ) -> Result<()> {
     // Filtering a converted key log to the original chart would silently
     // change PMS inputs or discard the entire second side of DOUBLE MIRROR.
@@ -244,7 +244,7 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     if missing_1p_arrangement || missing_2p_arrangement {
         anyhow::bail!("battle replay has no seed or pattern for its recorded arrangement");
     }
-    let active_lanes = key_mode.active_lanes();
+    let active_lanes = key_mode.raw().active_lanes();
     replay.ready_holds.retain(|hold| active_lanes.contains(&hold.lane));
     if let Some(evidence) = &mut replay.kaleid {
         let mut removed_indices = Vec::new();
@@ -481,7 +481,6 @@ pub fn play_session_options_from_start(
             && !start_options.autoplay
             && start_options.battle_target.is_none()
             && start_options.replay_player.is_none(),
-        play_config_key_mode: None,
         session_mode: start_options.session_mode,
         autoplay: start_options.autoplay,
         key_mode_conversion: start_options.key_mode_conversion,
@@ -861,7 +860,7 @@ pub fn apply_arrange_override(
     // Mixed keyboard DP can have a fixed layout with no inverse seed on
     // one side. The per-note side is applied independently on retry.
     options.arrange_pattern = if (arrange.pattern_is_partial
-        && !arrange.source_key_mode.is_some_and(KeyMode::is_keyboard))
+        && !arrange.source_key_mode.is_some_and(SourceKeyMode::is_keyboard))
         || (arrange.lr2_seed.is_some() && arrange.seed.is_some())
     {
         None
@@ -1103,10 +1102,17 @@ mod tests {
             scratch_direction: None,
         };
         replay.ready_holds = vec![hold(Lane::Key8), hold(Lane::Key1)];
-        normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).unwrap();
+        normalize_battle_replay_for_key_mode(&mut replay, bmz_core::key_mode::SourceKeyMode::K7)
+            .unwrap();
         assert_eq!(replay.ready_holds, [hold(Lane::Key1)]);
         replay.ready_holds = vec![hold(Lane::Key8)];
-        assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+        assert!(
+            normalize_battle_replay_for_key_mode(
+                &mut replay,
+                bmz_core::key_mode::SourceKeyMode::K7
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1134,7 +1140,8 @@ mod tests {
             event(Lane::Key2, 20, InputKind::Release),
         ];
 
-        normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).unwrap();
+        normalize_battle_replay_for_key_mode(&mut replay, bmz_core::key_mode::SourceKeyMode::K7)
+            .unwrap();
 
         assert_eq!(replay.events.len(), 3);
         assert!(replay.events.iter().all(|event| event.lane != Lane::Key8));

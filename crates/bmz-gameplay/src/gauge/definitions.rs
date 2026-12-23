@@ -15,13 +15,13 @@ pub fn gauge_definitions_for_rule_mode(
     property: GaugeProperty,
     rule_mode: RuleMode,
 ) -> Vec<GaugeDefinition> {
-    gauge_definitions_for_rule_mode_and_keymode(property, rule_mode, KeyMode::K7)
+    gauge_definitions_for_rule_mode_and_keymode(property, rule_mode, RuleKeyMode::K7)
 }
 
 pub fn gauge_definitions_for_rule_mode_and_keymode(
     property: GaugeProperty,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
 ) -> Vec<GaugeDefinition> {
     GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_gauge: false }.definitions()
 }
@@ -40,7 +40,7 @@ impl GaugeRules {
                 gauge_definition_table(self.property, GaugeModifier::ModifyDamage).to_vec()
             }
             RuleMode::Lr2 => legacy_gauge_definitions(),
-            RuleMode::Dx if self.key_mode == KeyMode::K9 => {
+            RuleMode::Dx if self.key_mode == RuleKeyMode::K9 => {
                 dx_pop_gauge_definition_table().to_vec()
             }
             RuleMode::Dx => dx_iidx_gauge_definitions(),

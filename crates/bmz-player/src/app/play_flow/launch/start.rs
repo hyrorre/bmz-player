@@ -7,28 +7,8 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) {
-        let play_skin_key_mode = self.play_skin_key_mode_for_chart(chart_id, options);
-        let skin_attempt = self.skin_attempt_for_chart(chart_id, options);
-        let mut play_skin_runtime_state = lua_runtime_state_for_play(
-            options,
-            self.boot.profile_config.play.auto_play,
-            play_skin_key_mode,
-            self.play_skin_previous_best_ex_score(chart_id, options),
-            &self.boot.profile_config.display_name,
-            skin_attempt,
-        );
-        self.apply_lr2_play_best_clear_load_state(
-            chart_id,
-            options,
-            play_skin_key_mode,
-            &mut play_skin_runtime_state,
-        );
-        self.apply_play_chart_lua_load_state(chart_id, options, &mut play_skin_runtime_state);
-        self.spawn_play_skin_decode_for(
-            play_skin_key_mode,
-            options.session_mode,
-            play_skin_runtime_state,
-        );
+        let prepared = self.play_preload_prepared_chart(chart_id);
+        self.queue_play_skin_for_chart(chart_id, options, None, prepared.as_ref());
         self.request_scene_skin(SkinKind::Play);
     }
 
@@ -277,9 +257,14 @@ impl WinitApp {
         );
         // active sessionのinstall前からref 150とFIRST_PLAYを正しいScoreKeyで
         // 評価できるよう、選曲行の集約値を今回のプレイ条件の値で置き換える。
-        let previous_best = score_key
-            .and_then(|key| self.boot.score_db.best_scores_for_charts(&[key]).ok())
-            .and_then(|mut rows| rows.pop());
+        let prepared_chart = self.play_preload_prepared_chart(chart_id);
+        let score_key = prepared_chart.as_ref().map(|prepared| prepared.score_key).or(score_key);
+        // Select previews the operation slot and exposes raw settings. A direct
+        // launch must rebuild the attempt from its own options, even on the same slot.
+        if matches!(snapshot.skin_attempt.keys, bmz_render::snapshot::SkinKeyState::Select { .. }) {
+            snapshot.skin_attempt = Default::default();
+        }
+        let previous_best = self.play_entry_best(score_key);
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
         snapshot.skin_attempt.best_score_options = previous_best.and_then(|best| best.play_options);
         snapshot.best_ex_score = previous_best_ex_score;
@@ -327,95 +312,57 @@ impl WinitApp {
         snapshot.stagefile_background = self.play.play_stagefile_loaded;
         snapshot.stagefile_image_size = self.play.play_stagefile_size;
         snapshot.backbmp_background = self.play.play_backbmp_loaded;
-        let prepared_chart = self.play_preload_prepared_chart(chart_id);
-        if let Some(prepared) = &prepared_chart {
-            snapshot.rule_mode_index =
-                crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
-            snapshot.ln_score_policy_index =
-                Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
-        }
-        if let Some(prepared) = &prepared_chart {
-            let battle_presentation = uses_battle_presentation(
-                self.key_mode_for_chart(chart_id),
-                prepared.chart.metadata.key_mode,
-                options.session_mode,
-                options.battle_target.is_some(),
-            );
-            apply_prepared_chart_to_render_snapshot(
-                &mut snapshot,
-                &prepared.chart,
-                &prepared.render_snapshot_cache,
-                prepared.score_key.rule_mode,
-                battle_presentation,
-            );
-            snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        }
         // preload 完了で install_active_play がフル snapshot に置き換えるまでの間、
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
-        let key_mode = self.activate_play_start_key_mode(chart_id, &mut options);
+        let key_modes = prepared_chart
+            .as_ref()
+            .map(|prepared| prepared.chart.metadata.key_modes)
+            .or_else(|| snapshot.skin_attempt.keys.modes())
+            .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
+        let key_mode = key_modes.input();
+        self.activate_play_start_key_mode(key_mode, &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
-        if let Some(chart) = self.skin_attempt_chart(chart_id) {
+        if snapshot.skin_attempt.keys.modes().is_none()
+            && let Some(chart) = self.skin_attempt_chart(chart_id)
+        {
             let entry_skin_attempt = self.skin_attempt_from_options(&chart, &options);
-            if entry_skin_attempt.source_key_mode.is_some() {
+            if entry_skin_attempt.keys.source_key_mode().is_some() {
                 snapshot.skin_attempt.merge_known(entry_skin_attempt);
             }
         }
         let mut session_options =
             play_session_options_from_start(&self.play_session_app_config(), options.clone());
-        session_options.play_config_key_mode = Some(key_mode);
         // ノーツ入力は preload したセッションの割り当てで動くので、E1〜E4 や補助操作も
         // 同じ割り当てに揃える。
         if let Some(slots) = self.play_preload_gamepad_slots(chart_id) {
             session_options.gamepad_slots = slots;
         }
-        // CLIの一時上書き中とコースのNoSpeed制約中は、profileの量を書き換えない。
-        if self.boot.profile_config.cli_play.is_none()
-            && session_options.speed_constraint != bmz_core::course::CourseSpeedConstraint::NoSpeed
-            && self.boot.profile_config.fill_zero_lane_cover_amounts()
-        {
-            self.boot.profile_config.sync_active_play_mode();
-            tracing::info!(
-                key_mode = ?key_mode,
-                "filled zero lane cover amounts for play start"
-            );
-        }
-        crate::screens::play_session::apply_placeholder_session_visuals(
-            &mut snapshot,
-            &self.boot.profile_config,
-            key_mode,
-            &session_options,
-        );
-        // placeholder 初期値の算出には上で反映した正確な TOTAL / BPM を使い、
-        // その後に chart 依存の派生値を実セッションと同じ値へ揃える。
         if let Some(prepared) = &prepared_chart {
-            let battle_presentation = uses_battle_presentation(
-                self.key_mode_for_chart(chart_id),
-                prepared.chart.metadata.key_mode,
-                session_options.session_mode,
-                session_options.battle_opponent.is_some(),
-            );
-            apply_prepared_chart_to_render_snapshot(
+            if !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys) {
+                self.queue_play_skin_for_chart(chart_id, &options, None, Some(prepared));
+                self.wait_for_requested_skin(SkinKind::Play);
+            }
+            Self::apply_prepared_play_visuals(
                 &mut snapshot,
-                &prepared.chart,
-                &prepared.render_snapshot_cache,
-                prepared.score_key.rule_mode,
-                battle_presentation,
+                prepared,
+                &self.boot.profile_config,
+                Some(&session_options),
             );
-            snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        }
-        // 譜面変換はWAVロードより先に完了する。preload workerが先行公開した
-        // 実配置を使い、Play入場直後のロード画面からRANDOM refを表示する。
-        if let Some(prepared) = &prepared_chart {
-            apply_play_arrange_to_snapshot(&mut snapshot, &prepared.applied_arrange);
+        } else {
+            crate::screens::play_session::apply_placeholder_session_visuals(
+                &mut snapshot,
+                &self.boot.profile_config,
+                key_modes,
+                &session_options,
+            );
         }
         let mut pending_play_start = PendingPlayStart::from_snapshot(
             chart_id,
             options,
             &snapshot,
             &self.boot.profile_config,
-            key_mode,
-            key_mode,
+            key_modes,
             session_options.gamepad_slots,
         );
         if let Some(prepared) = &prepared_chart {
@@ -447,19 +394,68 @@ impl WinitApp {
         self.play.last_started_chart_id = Some(chart_id);
     }
 
-    /// Play 開始時に使う profile slot を有効にして返す。
+    /// 譜面が入場前後のどちらで確定しても、正確なノーツ数・BPM・判定ランクで
+    /// 初期表示を組み立てる。同じモードの再公開ではロード中の操作を維持する。
+    pub(super) fn apply_prepared_play_visuals(
+        snapshot: &mut RenderSnapshot,
+        prepared: &PreparedPlayChart,
+        profile: &ProfileConfig,
+        initialize: Option<&crate::screens::play_session::PlaySessionOptions>,
+    ) {
+        snapshot.rule_mode_index =
+            crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
+        snapshot.ln_score_policy_index =
+            Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
+        apply_prepared_chart_to_render_snapshot(
+            snapshot,
+            &prepared.chart,
+            &prepared.render_snapshot_cache,
+            prepared.score_key.rule_mode,
+        );
+        if let Some(options) = initialize {
+            crate::screens::play_session::apply_placeholder_session_visuals(
+                snapshot,
+                profile,
+                prepared.chart.metadata.key_modes,
+                options,
+            );
+            // placeholder は譜面未着時に現在 BPM を使う。実譜面では開始時の変速と区別する。
+            snapshot.main_bpm = prepared.chart.metadata.initial_bpm;
+        }
+        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        // The worker may have started with a different slot. Keep the HS-FIX
+        // already applied to the actual input profile (also on late arrival).
+        snapshot.skin_attempt.hsfix_index = usize::try_from(snapshot.hsfix_index).ok();
+        apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
+    }
+
     /// D-BATTLE は 10K/14K の slot、G-BATTLE は元譜面の slot を使う。
-    pub(super) fn activate_play_start_key_mode(
+    pub(super) fn activate_play_profile(
         &mut self,
-        chart_id: i64,
+        mode: bmz_core::key_mode::InputKeyMode,
         options: &mut PlayStartOptions,
-    ) -> KeyMode {
-        let key_mode = self.play_skin_key_mode_for_chart(chart_id, options);
-        self.boot.profile_config.activate_play_mode(key_mode);
+    ) {
+        self.boot.profile_config.activate_play_mode(mode);
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         options.hs_fix = self.select.hs_fix_option;
-        key_mode
+    }
+
+    /// 新規開始時だけ量を補完する。Practice 設定への復帰では直前の調整値を保持する。
+    pub(super) fn activate_play_start_key_mode(
+        &mut self,
+        mode: bmz_core::key_mode::InputKeyMode,
+        options: &mut PlayStartOptions,
+    ) {
+        self.activate_play_profile(mode, options);
+        // CLIの一時上書き中とコースのNoSpeed制約中は、profileの量を書き換えない。
+        if self.boot.profile_config.cli_play.is_none()
+            && options.speed_constraint != bmz_core::course::CourseSpeedConstraint::NoSpeed
+            && self.boot.profile_config.fill_zero_lane_cover_amounts()
+        {
+            self.boot.profile_config.sync_active_play_mode();
+            tracing::info!(key_mode = ?mode, "filled zero lane cover amounts for play start");
+        }
     }
 
     /// FAST/SLOW 表示モード (Auto / ThresholdMs) を snapshot へ適用する。

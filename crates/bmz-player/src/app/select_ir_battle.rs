@@ -2,6 +2,7 @@ use super::*;
 use crate::config::profile_config::RivalSourceConfig;
 use crate::screens::play_start::{BattleTarget, BattleTargetPlayback, SeedScheme};
 use crate::storage::score_db::ScoreKey;
+use bmz_core::key_mode::SourceKeyMode;
 
 use sha2::{Digest, Sha256};
 use std::sync::mpsc::TryRecvError;
@@ -118,10 +119,10 @@ impl WinitApp {
         choices
     }
 
-    pub(super) fn select_ir_battle_source(&self) -> Option<(i64, [u8; 32], KeyMode)> {
+    pub(super) fn select_ir_battle_source(&self) -> Option<(i64, [u8; 32], SourceKeyMode)> {
         let row = self.selected_chart_row()?;
         let chart = row.chart.as_ref()?;
-        Some((chart.chart_id, row.score_sha256()?, KeyMode::from_str_opt(&chart.mode)?))
+        Some((chart.chart_id, row.score_sha256()?, chart.source_key_mode()?))
     }
 
     fn select_ir_battle_is_available(&self) -> bool {
@@ -468,8 +469,12 @@ impl WinitApp {
             self.show_ir_folder_disabled();
             return;
         }
-        let key_mode =
-            self.select_ir_battle_source().map(|(_, _, key_mode)| key_mode).unwrap_or_default();
+        let Some((selected_id, selected_hash, key_mode)) = self.select_ir_battle_source() else {
+            return;
+        };
+        if selected_id != chart_id || selected_hash != sha256 {
+            return;
+        }
         let is_bms_ir =
             crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
                 .is_some_and(crate::ir::bms_ir::is_bms_ir_config);
@@ -599,7 +604,7 @@ impl WinitApp {
         let Some(chart) = row.chart.as_ref() else {
             return;
         };
-        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         let key = crate::storage::score_db::ScoreKey::with_options(
             chart.sha256,
             crate::ln_policy::score_ln_policy(
@@ -650,7 +655,7 @@ impl WinitApp {
             chart.ln_profile,
         );
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
-        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         let double_option =
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket();
         let Some(score) = self
@@ -848,7 +853,7 @@ async fn download_ir_battle_target(
     provider: &str,
     score_id: &str,
     chart_sha256: [u8; 32],
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     ln_policy: crate::ln_policy::LnScorePolicy,
     replay_dir: &Path,
     entry: crate::screens::select_ir::SelectIrBattleEntry,

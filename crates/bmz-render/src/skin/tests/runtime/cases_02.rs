@@ -3,7 +3,12 @@ use super::*;
 #[test]
 fn keyboard_runtime_resolves_all_timers_and_judges_on_each_side() {
     for key_mode in [KeyMode::K24, KeyMode::K48] {
-        let mut state = SkinDrawState { key_mode, ..Default::default() };
+        let mut state = SkinDrawState {
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+            ),
+            ..Default::default()
+        };
         for (column, &lane) in key_mode.active_lanes().iter().enumerate() {
             let i = lane.index();
             let ms = (column as i32 + 1) * 10;
@@ -109,7 +114,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
             ),
         ],
         &Default::default(),
-        KeyMode::K14,
+        LayoutKeyMode::K14,
         2,
         700_000,
     );
@@ -131,7 +136,7 @@ fn bmz_split_judge_runtime_keeps_scratch_and_keys_independent_past_800ms() {
 
     // 標準の800msリストが空になっても、標準・拡張の両チャンネルを
     // renderer runtime に残し、各 destination の終端で表示を止める。
-    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K14, 2, 1_800_000);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), LayoutKeyMode::K14, 2, 1_800_000);
     runtime.advance(&document, &mut state, 1_800);
     assert_eq!(skin_timer_elapsed_ms(Some(19_010), &state), Some(1_700));
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), Some(1_400));
@@ -151,7 +156,7 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
     runtime.ingest_judge_lane_state(
         &[split_judgement(Lane::Key1, Judge::PGreat, None, -3_000, 1_000_000, true)],
         &Default::default(),
-        KeyMode::K7,
+        LayoutKeyMode::K7,
         1,
         1_000_000,
     );
@@ -163,7 +168,7 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
     assert_eq!(skin_state_number(528, &state), Some(3));
     assert!(!test_skin_op(1244, &[], &state));
 
-    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K7, 1, 0);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), LayoutKeyMode::K7, 1, 0);
     runtime.advance(&document, &mut state, 0);
     assert_eq!(skin_timer_elapsed_ms(Some(19_011), &state), None);
     assert_eq!(skin_timer_elapsed_ms(Some(240), &state), None);
@@ -181,7 +186,7 @@ fn ghost_scratch_replaces_the_previous_timing_without_losing_the_judgement() {
     for (time, ghost) in [(1_000, false), (2_000, true)] {
         ghost_lanes[Lane::Scratch2.index()] = ghost;
         let hit = split_judgement(Lane::Scratch2, Judge::PGreat, None, -3_000, time, true);
-        runtime.ingest_judge_lane_state(&[hit], &ghost_lanes, KeyMode::K14, 2, time);
+        runtime.ingest_judge_lane_state(&[hit], &ghost_lanes, LayoutKeyMode::K14, 2, time);
         runtime.advance(&document, &mut state, (time / 1_000) as i32);
         assert_eq!(skin_timer_elapsed_ms(Some(244), &state), Some(0));
         assert!(test_skin_op(19_022, &[], &state));
@@ -200,7 +205,7 @@ fn split_judge_threshold_zero_clears_exact_pgreat_direction() {
     {
         let hits = [Lane::Scratch, Lane::Key1]
             .map(|lane| split_judgement(lane, Judge::PGreat, Some(side), delta, time, false));
-        runtime.ingest_judge_lane_state(&hits, &Default::default(), KeyMode::K7, 1, time);
+        runtime.ingest_judge_lane_state(&hits, &Default::default(), LayoutKeyMode::K7, 1, time);
         runtime.advance(&document, &mut state, 0);
         for slot in 0..2 {
             assert!(test_skin_op(19_020 + slot, &[], &state));
@@ -308,7 +313,7 @@ fn bmz_split_judge_runtime_maps_third_region_scratch_and_keys() {
             ),
         ],
         &Default::default(),
-        KeyMode::K14,
+        LayoutKeyMode::K14,
         3,
         200_000,
     );
@@ -612,27 +617,27 @@ fn keybeam_new_release_is_identified_even_with_the_same_millisecond_elapsed() {
 #[test]
 fn keybeam_timer_lane_mapping_matches_skin_timer_mapping() {
     assert_eq!(
-        SkinKeyProperty::KeyOn.lane(108, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOn.lane(108, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Key8.index())
     );
     assert_eq!(
-        SkinKeyProperty::KeyOn.lane(109, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOn.lane(109, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Key9.index())
     );
     assert_eq!(
-        SkinKeyProperty::KeyOn.lane(110, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOn.lane(110, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Scratch2.index())
     );
     assert_eq!(
-        SkinKeyProperty::KeyOff.lane(128, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOff.lane(128, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Key8.index())
     );
     assert_eq!(
-        SkinKeyProperty::KeyOff.lane(129, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOff.lane(129, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Key9.index())
     );
     assert_eq!(
-        SkinKeyProperty::KeyOff.lane(130, KeyMode::K9).map(Lane::index),
+        SkinKeyProperty::KeyOff.lane(130, LayoutKeyMode::K9).map(Lane::index),
         Some(Lane::Scratch2.index())
     );
 }
@@ -949,7 +954,7 @@ fn notes_offset_resizes_note_from_beatoraja_bottom_anchor() {
         crate::skin_offset::SkinOffsetValue { x: 10, y: 20, w: 5, h: 20, r: 0, a: 0 },
     );
 
-    let area = document.note_lane_area(Lane::Key1, KeyMode::K7, &[]).unwrap();
+    let area = document.note_lane_area(Lane::Key1, LayoutKeyMode::K7, &[]).unwrap();
     let center_y = area.y + area.height * 0.5;
     let original = Rect { x: area.x, y: center_y - 0.05, width: area.width, height: 0.1 };
     let rect = document

@@ -66,13 +66,13 @@ pub(in crate::skin) fn eval_skin_draw_atom_operand(
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_hold") {
         return SkinKeyProperty::KeyOn
-            .lane(timer_id, state.key_mode)
+            .lane(timer_id, state.layout_key_mode())
             .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_hold_active[lane]) as f32);
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_fade") {
         return SkinKeyProperty::KeyOff
-            .lane(timer_id, state.key_mode)
+            .lane(timer_id, state.layout_key_mode())
             .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_fade_active[lane]) as f32);
     }
@@ -141,8 +141,11 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         41 => state.select_target_index as i32,
         42 => arrange_ref_index(state) as i32,
         43 => arrange_2p_ref_index(state) as i32,
-        54 => state.skin_attempt.double_option_index.unwrap_or(state.select_double_option_index)
-            as i32,
+        54 => state
+            .skin_attempt
+            .keys
+            .double_option_index()
+            .unwrap_or(state.select_double_option_index) as i32,
         55 => state.skin_attempt.hsfix_index.unwrap_or(state.select_hs_fix_index) as i32,
         72 => state.select_bga_index as i32,
         73 => state.select_assist_index as i32,
@@ -164,10 +167,10 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         351 => state.assist_mine_mode as i32,
         352 => state.assist_scroll_mode as i32,
         353 => state.assist_long_note_mode as i32,
-        355 => i32::from(state.skin_attempt.key_mode_convert_index),
-        356 => i32::from(state.skin_attempt.double_mirror_auto_scratch),
-        360 => i32::from(state.skin_attempt.seven_to_nine_pattern),
-        361 => i32::from(state.skin_attempt.seven_to_nine_type),
+        355 => i32::from(state.skin_attempt.keys.buttons().index),
+        356 => i32::from(state.skin_attempt.keys.buttons().auto_scratch),
+        360 => i32::from(state.skin_attempt.keys.buttons().pattern),
+        361 => i32::from(state.skin_attempt.keys.buttons().scratch_type),
         400 => i32::from(state.constant_enabled),
         340 => {
             state.skin_attempt.judge_algorithm_index.unwrap_or(state.select_judge_algorithm_index)
@@ -195,9 +198,11 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         SKIN_REF_BMZ_SELECT_SESSION_MODE => {
             state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index) as i32
         }
-        SKIN_REF_BMZ_SOURCE_KEY_MODE => {
-            state.skin_attempt.source_key_mode.map_or(0, skin_key_mode_number)
-        }
+        SKIN_REF_BMZ_SOURCE_KEY_MODE => state
+            .skin_attempt
+            .keys
+            .source_key_mode()
+            .map_or(0, |mode| skin_key_mode_number(mode.raw())),
         SKIN_REF_BMZ_SOURCE_LN_PROFILE => {
             i32::from(state.skin_attempt.source_ln_profile_bits.unwrap_or_default())
         }
@@ -224,7 +229,7 @@ pub(in crate::skin) fn skin_state_lane_judge_event_index(
     event_id: i32,
     state: &SkinDrawState,
 ) -> Option<i32> {
-    let lane = SkinKeyProperty::Judge.lane(event_id, state.key_mode)?;
+    let lane = SkinKeyProperty::Judge.lane(event_id, state.layout_key_mode())?;
     Some(match state.lane_judge[lane.index()] {
         None => 0,
         Some(0) => 1,

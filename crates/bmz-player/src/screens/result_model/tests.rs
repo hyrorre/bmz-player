@@ -57,6 +57,42 @@ fn failed_result_summary_uses_record_bp_and_cb() {
 }
 
 #[test]
+fn result_lane_scores_only_include_the_input_lanes() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_core::lane::KeyMode;
+
+    for (source, change, expected) in [
+        (SourceKeyMode::K5, KeyTransformation::OpponentBattle, KeyMode::K5),
+        (SourceKeyMode::K7, KeyTransformation::OpponentBattle, KeyMode::K7),
+        (SourceKeyMode::K24, KeyTransformation::OpponentBattle, KeyMode::K24),
+        (SourceKeyMode::K7, KeyTransformation::DoubleBattle { auto_scratch: false }, KeyMode::K14),
+        (
+            SourceKeyMode::K7,
+            KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+            KeyMode::K9,
+        ),
+        (SourceKeyMode::K14, KeyTransformation::Native, KeyMode::K14),
+    ] {
+        let mut chart = chart();
+        chart.metadata.key_modes = PlayKeyModes::try_new(source, change).unwrap();
+        let details = ResultLaneDetails::new(
+            &chart,
+            &play_result(),
+            &Default::default(),
+            &[false; bmz_core::lane::LANE_COUNT],
+        );
+        let scores = details.skin_scores();
+        for lane in Lane::ALL {
+            assert_eq!(
+                scores[lane.index()].is_some(),
+                expected.active_lanes().contains(&lane),
+                "{source:?} {change:?} {lane:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
     let mut chart = chart();
     let mut note = NoteEvent {
@@ -115,7 +151,6 @@ fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
         &chart,
         &result,
         &Default::default(),
-        KeyMode::K7,
         &Lane::ALL.map(|lane| lane == Lane::Scratch),
     );
     let key = details.lanes[Lane::Key2.index()].score;

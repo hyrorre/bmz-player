@@ -14,16 +14,16 @@ fn bundled_default_json_skin_documents_decode() {
     }
 
     for (key_mode, expected_type) in [
-        (KeyMode::K4, 22),
-        (KeyMode::K5, 1),
-        (KeyMode::K6, 23),
-        (KeyMode::K7, 0),
-        (KeyMode::K8, 24),
-        (KeyMode::K9, 4),
-        (KeyMode::K10, 3),
-        (KeyMode::K14, 2),
-        (KeyMode::K24, 16),
-        (KeyMode::K48, 17),
+        (InputKeyMode::K4, 22),
+        (InputKeyMode::K5, 1),
+        (InputKeyMode::K6, 23),
+        (InputKeyMode::K7, 0),
+        (InputKeyMode::K8, 24),
+        (InputKeyMode::K9, 4),
+        (InputKeyMode::K10, 3),
+        (InputKeyMode::K14, 2),
+        (InputKeyMode::K24, 16),
+        (InputKeyMode::K48, 17),
     ] {
         let path = default_play_skin_document_path_from_paths(&app_paths, key_mode);
         let decoded = decode_beatoraja_skin(&path, SkinKind::Play)
@@ -102,7 +102,7 @@ fn bundled_default_play_and_result_display_extended_arrange_labels() {
     let app_paths = test_app_paths();
     for (path, kind, ids) in [
         (
-            default_play_skin_document_path_from_paths(&app_paths, KeyMode::K7),
+            default_play_skin_document_path_from_paths(&app_paths, InputKeyMode::K7),
             SkinKind::Play,
             [
                 ("play_arrange_1p_f", "1P F-RANDOM", "event_index(344) == 10"),
@@ -381,71 +381,73 @@ fn play_skin_selection_for_returns_per_mode_fields() {
         skin.numeric.entry(slot).or_default().number.insert("Height".into(), value);
     }
 
-    let s4 = play_skin_selection_for(&skin, KeyMode::K4);
+    let s4 = play_skin_selection_for(&skin, InputKeyMode::K4);
     assert_eq!(s4.path, "skin4.json");
     assert!(s4.options.contains_key("g"));
 
-    let s5 = play_skin_selection_for(&skin, KeyMode::K5);
+    let s5 = play_skin_selection_for(&skin, InputKeyMode::K5);
     assert_eq!(s5.path, "skin5.json");
     assert!(s5.options.contains_key("a"));
 
-    let s6 = play_skin_selection_for(&skin, KeyMode::K6);
+    let s6 = play_skin_selection_for(&skin, InputKeyMode::K6);
     assert_eq!(s6.path, "skin6.json");
     assert!(s6.options.contains_key("f"));
 
-    let s7 = play_skin_selection_for(&skin, KeyMode::K7);
+    let s7 = play_skin_selection_for(&skin, InputKeyMode::K7);
     assert_eq!(s7.path, "skin7.json");
     assert!(s7.options.contains_key("b"));
     assert_eq!(s7.offsets[0].h, 7);
     assert_eq!(s7.numeric.number["Height"], 7);
 
-    let s8 = play_skin_selection_for(&skin, KeyMode::K8);
+    let s8 = play_skin_selection_for(&skin, InputKeyMode::K8);
     assert_eq!(s8.path, "skin8.json");
     assert!(s8.options.contains_key("h"));
 
-    let s9 = play_skin_selection_for(&skin, KeyMode::K9);
+    let s9 = play_skin_selection_for(&skin, InputKeyMode::K9);
     assert_eq!(s9.path, "skin9.json");
     assert!(s9.options.contains_key("e"));
 
-    let s10 = play_skin_selection_for(&skin, KeyMode::K10);
+    let s10 = play_skin_selection_for(&skin, InputKeyMode::K10);
     assert_eq!(s10.path, "skin10.json");
     assert!(s10.files.contains_key("c"));
 
-    let s14 = play_skin_selection_for(&skin, KeyMode::K14);
+    let s14 = play_skin_selection_for(&skin, InputKeyMode::K14);
     assert_eq!(s14.path, "skin14.json");
     assert!(s14.files.contains_key("d"));
     assert_eq!(s14.offsets[0].h, 14);
     assert_eq!(s14.numeric.number["Height"], 14);
 
-    let battle5 = play_skin_selection_for_session(&skin, KeyMode::K5, SessionMode::AutoplayBattle);
+    let battle5 =
+        play_skin_selection_for_session(&skin, InputKeyMode::K5, SessionMode::AutoplayBattle);
     assert_eq!(battle5.path, "battle5.json");
-    assert_eq!(battle5.key_mode, KeyMode::K5);
-    let battle7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::AutoplayBattle);
+    assert_eq!(battle5.key_mode, InputKeyMode::K5);
+    let battle7 =
+        play_skin_selection_for_session(&skin, InputKeyMode::K7, SessionMode::AutoplayBattle);
     assert_eq!(battle7.path, "battle7.json");
-    assert_eq!(battle7.key_mode, KeyMode::K7);
-    let g_battle7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::GBattle);
+    assert_eq!(battle7.key_mode, InputKeyMode::K7);
+    let g_battle7 = play_skin_selection_for_session(&skin, InputKeyMode::K7, SessionMode::GBattle);
     assert_eq!(g_battle7.path, "battle7.json");
-    assert_eq!(g_battle7.key_mode, KeyMode::K7);
+    assert_eq!(g_battle7.key_mode, InputKeyMode::K7);
     assert_eq!(g_battle7.numeric.number["Height"], 27);
 
     skin.battle5.clear();
     skin.battle7.clear();
     let fallback5 =
-        play_skin_selection_for_session(&skin, KeyMode::K5, SessionMode::AutoplayBattle);
+        play_skin_selection_for_session(&skin, InputKeyMode::K5, SessionMode::AutoplayBattle);
     assert_eq!(fallback5.path, "skin5.json");
-    assert_eq!(fallback5.key_mode, KeyMode::K5);
+    assert_eq!(fallback5.key_mode, InputKeyMode::K5);
     assert!(fallback5.options.contains_key("a"));
-    let fallback7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::GBattle);
+    let fallback7 = play_skin_selection_for_session(&skin, InputKeyMode::K7, SessionMode::GBattle);
     assert_eq!(fallback7.path, "skin7.json");
-    assert_eq!(fallback7.key_mode, KeyMode::K7);
+    assert_eq!(fallback7.key_mode, InputKeyMode::K7);
     assert!(fallback7.options.contains_key("b"));
     assert_eq!(fallback7.numeric.number["Height"], 7);
 
-    let practice7 = play_skin_selection_for_session(&skin, KeyMode::K7, SessionMode::Practice);
+    let practice7 = play_skin_selection_for_session(&skin, InputKeyMode::K7, SessionMode::Practice);
     assert_eq!(practice7.path, "skin7.json");
     assert!(practice7.options.contains_key("b"));
     assert_eq!(
-        play_skin_selection_for_session(&skin, KeyMode::K14, SessionMode::Normal).path,
+        play_skin_selection_for_session(&skin, InputKeyMode::K14, SessionMode::Normal).path,
         "skin14.json"
     );
 }

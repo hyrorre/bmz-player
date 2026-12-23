@@ -69,7 +69,7 @@ fn cn_and_pressed_cap_sprites_are_selected_per_note_and_fall_back_to_ln() {
         sources.values().cloned(),
     );
     let state = SkinDrawState::default();
-    let layout = skin.prepare_note_layout(KeyMode::K5, &state);
+    let layout = skin.prepare_note_layout(LayoutKeyMode::K5, &state);
     let rect = Rect { x: 0.0, y: 0.0, width: 0.2, height: 0.1 };
     let selected = |item: Option<SkinRenderItem>| {
         let Some(SkinRenderItem::Image { uv, .. }) = item else { panic!("missing sprite") };
@@ -94,7 +94,7 @@ fn cn_and_pressed_cap_sprites_are_selected_per_note_and_fall_back_to_ln() {
         assert_eq!(
             selected(doc.note_long_body_render_item(
                 Lane::Key1,
-                KeyMode::K5,
+                LayoutKeyMode::K5,
                 rect,
                 mode,
                 body,
@@ -109,13 +109,13 @@ fn cn_and_pressed_cap_sprites_are_selected_per_note_and_fall_back_to_ln() {
     note.cnbody_active.clear();
     note.cnstart.clear();
     assert_eq!(
-        selected(doc.note_ln_start_render_item(Lane::Key1, KeyMode::K5, rect, Cn, &sources)),
+        selected(doc.note_ln_start_render_item(Lane::Key1, LayoutKeyMode::K5, rect, Cn, &sources)),
         "lh"
     );
     assert_eq!(
         selected(doc.note_long_body_render_item(
             Lane::Key1,
-            KeyMode::K5,
+            LayoutKeyMode::K5,
             rect,
             Cn,
             Processing,
@@ -125,11 +125,13 @@ fn cn_and_pressed_cap_sprites_are_selected_per_note_and_fall_back_to_ln() {
         "la"
     );
     doc.note.as_mut().unwrap().hcnstart[0].clear();
-    assert!(doc.note_ln_start_render_item(Lane::Key1, KeyMode::K5, rect, Hcn, &sources).is_none());
+    assert!(
+        doc.note_ln_start_render_item(Lane::Key1, LayoutKeyMode::K5, rect, Hcn, &sources).is_none()
+    );
     assert_eq!(
         selected(doc.note_ln_start_render_item(
             Lane::Key1,
-            KeyMode::K5,
+            LayoutKeyMode::K5,
             rect,
             LongNoteMode::Hln,
             &sources
@@ -137,10 +139,12 @@ fn cn_and_pressed_cap_sprites_are_selected_per_note_and_fall_back_to_ln() {
         "lh"
     );
     doc.note.as_mut().unwrap().lnstart[0].clear();
-    assert!(doc.note_ln_start_render_item(Lane::Key1, KeyMode::K5, rect, Ln, &sources).is_none());
+    assert!(
+        doc.note_ln_start_render_item(Lane::Key1, LayoutKeyMode::K5, rect, Ln, &sources).is_none()
+    );
     doc.note.as_mut().unwrap().lnstart.clear();
     assert_eq!(
-        selected(doc.note_ln_start_render_item(Lane::Key1, KeyMode::K5, rect, Ln, &sources)),
+        selected(doc.note_ln_start_render_item(Lane::Key1, LayoutKeyMode::K5, rect, Ln, &sources)),
         "tap"
     );
 }
@@ -159,7 +163,7 @@ fn draw_order_uses_one_based_skin_slots_and_rejects_a_partial_permutation() {
                 .unwrap();
         let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), doc, []);
         let state = SkinDrawState::default();
-        let layout = skin.prepare_note_layout(KeyMode::K5, &state);
+        let layout = skin.prepare_note_layout(LayoutKeyMode::K5, &state);
         let result = layout.ordered_lanes(KeyMode::K5.active_lanes());
         if order == [6, 5, 4, 3, 2, 1] {
             assert_eq!(

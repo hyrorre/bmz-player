@@ -30,14 +30,91 @@ fn select_state(mode: &str) -> SkinDrawState {
 }
 
 #[test]
+fn select_preview_and_play_rules_use_different_modes_for_seven_to_nine() {
+    use crate::snapshot::{SkinAttemptState, SkinConversionButtons, SkinKeyState, SkinPlayKeys};
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    let modes = PlayKeyModes::try_new(
+        SourceKeyMode::new(KeyMode::K7),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    let mut state = select_state("ALL");
+    state.select_row_kind = SelectRowKind::Song;
+    let select = SkinAttemptState {
+        keys: SkinKeyState::Select {
+            planned: Some(modes),
+            buttons: SkinConversionButtons { index: 1, pattern: 5, ..Default::default() },
+            double_option_index: 0,
+        },
+        ..Default::default()
+    };
+    state.skin_attempt = select;
+    assert_eq!(skin_state_number(1903, &state), Some(9));
+    assert_eq!(skin_state_event_index(1903, &state), 9);
+    assert_eq!(skin_state_number(1904, &state), Some(9));
+    assert_eq!(skin_state_number(19180, &state), Some(7));
+
+    state.select_screen = false;
+    let keys = SkinPlayKeys { seven_to_nine_pattern: 5, ..SkinPlayKeys::new(modes) };
+    for phase in [SkinKeyState::Planned(keys), SkinKeyState::Resolved(keys)] {
+        state.skin_attempt.merge_known(SkinAttemptState { keys: phase, ..Default::default() });
+        state.skin_attempt.merge_known(select);
+        assert_eq!(state.skin_attempt.keys, phase);
+        assert_eq!(skin_state_number(1903, &state), Some(7));
+        assert_eq!(skin_state_event_index(1903, &state), 7);
+        assert_eq!(skin_state_number(1904, &state), Some(8));
+        assert_eq!(skin_state_number(19180, &state), Some(7));
+        assert_eq!(skin_state_event_index(360, &state), 5);
+    }
+}
+
+#[test]
+fn selected_incompatible_chart_keeps_editable_conversion_buttons() {
+    use crate::snapshot::{SkinConversionButtons, SkinKeyState};
+    let mut state = select_state("ALL");
+    state.select_row_kind = SelectRowKind::Song;
+    state.skin_attempt.keys = SkinKeyState::Select {
+        planned: Some(bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14)),
+        buttons: SkinConversionButtons { index: 2, auto_scratch: true, ..Default::default() },
+        double_option_index: 3,
+    };
+    assert_eq!(skin_state_number(1903, &state), Some(14));
+    assert_eq!(skin_state_number(19180, &state), Some(14));
+    assert_eq!(skin_state_event_index(355, &state), 2);
+    assert_eq!(skin_state_event_index(356, &state), 1);
+}
+
+#[test]
+fn updates_without_keys_merge_profile_values_into_a_resolved_attempt() {
+    use crate::snapshot::SkinAttemptState;
+    let mut attempt =
+        SkinAttemptState::resolved(bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7));
+    let keys = attempt.keys;
+    attempt.merge_known(SkinAttemptState {
+        hsfix_index: Some(3),
+        has_bga: Some(true),
+        ..Default::default()
+    });
+    assert_eq!(attempt.keys, keys);
+    assert_eq!(attempt.hsfix_index, Some(3));
+    assert_eq!(attempt.has_bga, Some(true));
+}
+
+#[test]
 fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
     for (index, filter) in
         ["ALL", "7K", "14K", "9K", "5K", "10K", "24K", "48K"].into_iter().enumerate()
     {
         let mut state = select_state(filter);
         state.select_row_kind = SelectRowKind::Song;
-        state.select_chart_key_mode = Some(KeyMode::K24);
-        state.skin_attempt.source_key_mode = Some(KeyMode::K24);
+        state.select_chart_key_mode = Some(SourceKeyMode::K24);
+        use crate::snapshot::{SkinKeyState, SkinPlayKeys};
+        use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+        state.skin_attempt.keys = SkinKeyState::Select {
+            planned: Some(PlayKeyModes::from_import(KeyMode::K24)),
+            buttons: Default::default(),
+            double_option_index: 0,
+        };
         for op in 2500..=2507 {
             assert_eq!(
                 test_skin_ops(&[op], &[], &state),
@@ -46,9 +123,19 @@ fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
             );
         }
         assert!(test_skin_ops(&[1160, -1161, 20500, -20501, 20502, -20503], &[], &state));
-        state.skin_attempt.effective_key_mode = Some(KeyMode::K48);
+        let battle = PlayKeyModes::try_new(
+            SourceKeyMode::new(KeyMode::K24),
+            KeyTransformation::DoubleBattle { auto_scratch: false },
+        )
+        .unwrap();
+        state.skin_attempt.keys = SkinKeyState::Select {
+            planned: Some(battle),
+            buttons: crate::snapshot::SkinConversionButtons { index: 2, ..Default::default() },
+            double_option_index: 2,
+        };
         assert!(test_skin_ops(&[-1160, 1161, -20500, 20501, 20502, -20503], &[], &state));
         state.select_screen = false;
+        state.skin_attempt.keys = SkinKeyState::Resolved(SkinPlayKeys::new(battle));
         assert!(test_skin_ops(&[1161, 20501, 20502, -20503], &[], &state));
         assert!(!test_skin_ops(&[2500 + index as i32], &[], &state));
     }
@@ -186,7 +273,7 @@ fn bmz_ref_19250_is_independent_of_chart_key_mode() {
     {
         let state = SkinDrawState {
             select_row_kind: SelectRowKind::Song,
-            select_chart_key_mode: Some(chart),
+            select_chart_key_mode: Some(SourceKeyMode::new(chart)),
             ..select_state(filter)
         };
         let id = SKIN_REF_BMZ_SELECT_MODE_INDEX;

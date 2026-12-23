@@ -12,11 +12,11 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
         for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
             let mut profile = ProfileConfig::new_default("default", "Default", 1);
             profile.normalize_play_mode_configs();
-            profile.activate_play_mode(sp);
+            profile.activate_play_mode(PlayKeyModes::from_import(sp).input());
             profile.lane.hispeed = 2.75;
             profile.lane.target_green_number = 285;
             profile.sync_active_play_mode();
-            profile.activate_play_mode(dp);
+            profile.activate_play_mode(PlayKeyModes::from_import(dp).input());
             profile.lane.hispeed = 4.5;
             profile.lane.target_green_number = 220;
             profile.play.lane_effect = LaneEffectConfig::Sudden;
@@ -72,7 +72,7 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 }
             };
             let mut source = chart();
-            source.metadata.key_mode = sp;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(sp);
             source.total_notes = 1;
             source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
             apply_double_option(&mut source, double);
@@ -85,15 +85,20 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 ..Default::default()
             };
             let mut placeholder = bmz_render::snapshot::RenderSnapshot::default();
-            apply_placeholder_session_visuals(&mut placeholder, &profile, dp, &options);
+            apply_placeholder_session_visuals(
+                &mut placeholder,
+                &profile,
+                source.metadata.key_modes,
+                &options,
+            );
             let mut session = build_game_session_with_input_backend(
                 Arc::new(source),
                 &profile,
                 options,
                 Box::new(backend.clone()),
             );
-            assert_eq!(session.play_config_key_mode, dp);
-            assert_eq!(session.primary_key_mode, dp);
+            assert_eq!(session.key_modes().input().raw(), dp);
+            assert_eq!(session.key_modes().rule().raw(), dp);
             assert_eq!(session.hispeed, 4.5);
             assert_eq!(session.target_green_number, 220);
             assert_eq!(session.offsets.visual_offset_us, -12_000);
@@ -145,7 +150,7 @@ fn double_battle_as_replay_leaves_both_scratches_unscored_on_the_replay_clock() 
     for sp in [KeyMode::K5, KeyMode::K7] {
         for viewing_rate in [25, 100, 300] {
             let mut source = chart();
-            source.metadata.key_mode = sp;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(sp);
             source.total_notes = 2;
             source.end_time = TimeUs(1_500_000);
             source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));

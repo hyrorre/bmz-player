@@ -153,13 +153,7 @@ fn offline_decode(
         &Default::default(),
         &bmz_skin::LuaLoadRuntimeState {
             runtime_mode: bmz_skin::LuaSkinRuntimeMode::Compat,
-            ..offline_skin_load_state(
-                play,
-                profile,
-                None,
-                play.session.chart.metadata.key_mode,
-                SessionMode::Autoplay,
-            )
+            ..offline_skin_load_state(play, profile, None, SessionMode::Autoplay)
         },
     )
     .unwrap();

@@ -3,6 +3,7 @@
 //! 選ばれる枝が KEY1 に 2000 のノートを足す。NORMAL ゲージ（閉店しない）。
 use bmz_core::clear::GaugeType;
 use bmz_core::input::InputKind;
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::lane::Lane;
 
 use super::legacy::{
@@ -709,14 +710,13 @@ fn beatoraja_closing_host(press_us: i64, updates: &[i64]) -> GameSession {
         press_on(Lane::Key1, InputKind::Release, 1_050_000),
     ]);
     let windows = crate::judge::window::judge_windows_for_keymode_and_rule_mode(
-        KeyMode::K7,
+        RuleKeyMode::K7,
         RuleMode::Beatoraja,
     );
     host.opponent.independent = Some(BattleOpponentSession {
         ghost: None,
         conditional: super::super::conditional::ConditionalRuntime::from_player(Some(&player)),
         chart: Arc::clone(&host.chart),
-        key_mode: KeyMode::K7,
         scored_total_notes: host.scored_total_notes,
         judge: JudgeEngine::new_with_window_set(windows, RuleMode::Beatoraja)
             .with_chart_index(Arc::clone(&host.chart)),

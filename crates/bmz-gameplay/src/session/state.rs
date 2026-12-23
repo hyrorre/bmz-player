@@ -17,7 +17,7 @@ pub struct ScratchMotion {
 impl ScratchMotion {
     pub fn advance(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         elapsed_us: i64,
         keyon: &[Option<TimeUs>; LANE_COUNT],
         held: &[LaneKeyHold; LANE_COUNT],
@@ -35,7 +35,7 @@ impl ScratchMotion {
 
     pub(super) fn advance_with_legacy_ms(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         elapsed_us: i64,
         legacy_ms: i64,
         keyon: &[Option<TimeUs>; LANE_COUNT],
@@ -259,12 +259,6 @@ pub struct GameSession {
     /// Result can preserve the mode even when a battle target is attached.
     pub session_mode_index: u8,
     pub chart: Arc<PlayableChart>,
-    /// Source chart mode used to select per-key player presentation settings.
-    /// BATTLE can expand the rendered chart to K10/K14 while this remains K5/K7.
-    pub play_config_key_mode: KeyMode,
-    /// 判定窓・スコア・ゲージ規則に使う元譜面側のキーモード。
-    /// battle 表示では `chart.metadata.key_mode` が K10/K14 でも K5/K7 を保持する。
-    pub primary_key_mode: KeyMode,
     /// LN policy / course override 適用後の譜面で実際にスコア対象となるノート数。
     /// Tap と LongStart に加えて、CN / HCN の LongEnd を数える。
     pub scored_total_notes: u32,
@@ -466,6 +460,11 @@ impl RuleComparison {
 }
 
 impl GameSession {
+    /// Read the resolved modes from the same chart the judge is advancing.
+    pub fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
+        self.chart.metadata.key_modes
+    }
+
     /// Inclusive replay cutoff when the user ends play. Input compensation can
     /// leave scoring behind the audio clock even at an explicit completion.
     pub fn replay_stop_scored_through(&self) -> Option<TimeUs> {
@@ -536,7 +535,6 @@ impl GameSession {
 pub struct BattleOpponentSession {
     pub conditional: super::conditional::ConditionalRuntime,
     pub chart: Arc<PlayableChart>,
-    pub key_mode: KeyMode,
     pub scored_total_notes: u32,
     pub judge: JudgeEngine,
     pub base_judge_windows: JudgeWindows,
@@ -857,7 +855,7 @@ impl AutoKeysoundScheduler {
     /// Skip notes before the seek position while keeping notes exactly on the boundary.
     pub fn starting_at(chart: &PlayableChart, start_time: TimeUs) -> Self {
         let mut scheduler = Self { not_before: Some(start_time), ..Self::default() };
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             scheduler.next_note_index[lane.index()] =
                 chart.first_note_index_at_or_after(lane, start_time);
         }
@@ -897,7 +895,7 @@ impl AutoKeysoundScheduler {
         audio: &mut dyn AudioScheduler,
         play_end: &PlayEndSignal,
     ) {
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             let lane_index = lane.index();
             if display_only_lane_mask[lane_index] {
                 continue;

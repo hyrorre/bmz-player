@@ -94,19 +94,19 @@ fn note_group_lift_offset_matches_note_lift_once() {
         document,
         [source_texture],
     );
-    let note_height = skin.document_note_height(Lane::Key1, KeyMode::K7).unwrap();
+    let note_height = skin.document_note_height(Lane::Key1, LayoutKeyMode::K7).unwrap();
     let state_no_lift = SkinDrawState { offset_lift_px: 0, ..SkinDrawState::default() };
     let state_lifted = SkinDrawState { offset_lift_px: 10, ..SkinDrawState::default() };
 
     let note_no_lift = skin
-        .note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.0, note_height, &state_no_lift)
+        .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.0, note_height, &state_no_lift)
         .unwrap();
     let note_lifted = skin
-        .note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.0, note_height, &state_lifted)
+        .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.0, note_height, &state_lifted)
         .unwrap();
 
     let bar_bottom_y = |state: &SkinDrawState| {
-        let items = skin.document_bar_line_items(0.0, KeyMode::K7, state);
+        let items = skin.document_bar_line_items(0.0, LayoutKeyMode::K7, state);
         let Some(SkinRenderItem::Image { rect, .. }) = items.first() else { panic!() };
         rect.y + rect.height
     };

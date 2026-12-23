@@ -191,10 +191,11 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
             let mut runtime_state = lua_runtime_state_for_play(
                 &options,
                 false,
-                KeyMode::K7,
                 None,
                 "Player",
-                Default::default(),
+                bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
             );
             runtime_state.runtime_mode = runtime_mode;
             let loaded = bmz_skin::load_lua_skin_with_runtime_state(
@@ -259,10 +260,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let normal = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
         false,
-        KeyMode::K7,
         None,
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(normal.text_values.get(&2).map(String::as_str), Some("Player"));
     assert_eq!(normal.option_values.get(&61), Some(&true));
@@ -287,11 +289,16 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
             arrange_2p: 11,
             double_option: 1,
         }),
-        source_key_mode: Some(KeyMode::K7),
-        effective_key_mode: Some(KeyMode::K6),
-        seven_to_six: true,
-        seven_to_nine_pattern: 5,
-        seven_to_nine_type: 2,
+        keys: bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
+            seven_to_nine_type: 2,
+            ..bmz_render::snapshot::SkinPlayKeys::new(
+                bmz_core::key_mode::PlayKeyModes::try_new(
+                    bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                    bmz_core::key_mode::KeyTransformation::SevenToSix,
+                )
+                .unwrap(),
+            )
+        }),
         source_ln_profile_bits: Some(source_ln_bits),
         session_mode_index: Some(3),
         ln_mode_index: Some(2),
@@ -299,14 +306,8 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         has_random_sequence: Some(true),
         ..Default::default()
     };
-    let extended = lua_runtime_state_for_play(
-        &PlayStartOptions::default(),
-        false,
-        KeyMode::K6,
-        None,
-        "Player",
-        attempt,
-    );
+    let extended =
+        lua_runtime_state_for_play(&PlayStartOptions::default(), false, None, "Player", attempt);
     assert_eq!(
         extended.number_values.get(&bmz_render::skin::SKIN_REF_BMZ_SOURCE_KEY_MODE),
         Some(&7)
@@ -327,7 +328,33 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         extended.option_values.get(&bmz_render::skin::SKIN_OPTION_BMZ_SEVEN_TO_EIGHT),
         Some(&false)
     );
-    assert_eq!(extended.event_index_values.get(&360), Some(&5));
+    assert_eq!(extended.event_index_values.get(&360), Some(&0));
+    let nine = lua_runtime_state_for_play(
+        &PlayStartOptions::default(),
+        false,
+        None,
+        "Player",
+        bmz_render::snapshot::SkinAttemptState {
+            keys: bmz_render::snapshot::SkinKeyState::Resolved(
+                bmz_render::snapshot::SkinPlayKeys {
+                    seven_to_nine_pattern: 5,
+                    seven_to_nine_type: 2,
+                    ..bmz_render::snapshot::SkinPlayKeys::new(
+                        bmz_core::key_mode::PlayKeyModes::try_new(
+                            bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                            bmz_core::key_mode::KeyTransformation::SevenToNine {
+                                keep_seven_key_rules: true,
+                            },
+                        )
+                        .unwrap(),
+                    )
+                },
+            ),
+            ..attempt
+        },
+    );
+    assert_eq!(nine.event_index_values.get(&360), Some(&5));
+    assert_eq!(nine.number_values[&bmz_render::skin::SKIN_REF_BMZ_KEY_MODE], 7);
     assert_eq!(extended.option_values.get(&19200), Some(&true));
     assert_eq!(extended.number_values.get(&19201), Some(&2));
     assert_eq!(extended.event_index_values.get(&19202), Some(&11));
@@ -341,10 +368,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let played_zero = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
         false,
-        KeyMode::K7,
         Some(0),
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(played_zero.number_values.get(&150), Some(&0));
     assert_eq!(
@@ -355,10 +383,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let played = lua_runtime_state_for_play(
         &PlayStartOptions::default(),
         false,
-        KeyMode::K7,
         Some(1234),
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(played.number_values.get(&150), Some(&1234));
     assert_eq!(played.number_values.get(&170), Some(&1234));
@@ -370,10 +399,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let autoplay = lua_runtime_state_for_play(
         &PlayStartOptions { autoplay: true, ..PlayStartOptions::default() },
         false,
-        KeyMode::K7,
         None,
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(autoplay.option_values.get(&33), Some(&true));
     assert_eq!(autoplay.option_values.get(&60), Some(&true));
@@ -385,10 +415,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
             ..PlayStartOptions::default()
         },
         false,
-        KeyMode::K7,
         None,
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(replay.option_values.get(&33), Some(&false));
     assert_eq!(replay.option_values.get(&84), Some(&true));
@@ -396,10 +427,11 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
     let practice = lua_runtime_state_for_play(
         &PlayStartOptions { session_mode: SessionMode::Practice, ..PlayStartOptions::default() },
         true,
-        KeyMode::K7,
         Some(1234),
         "Player",
-        Default::default(),
+        bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
     );
     assert_eq!(practice.option_values.get(&60), Some(&true));
     assert_eq!(practice.option_values.get(&32), Some(&true));
@@ -1278,115 +1310,122 @@ fn loaded_skin_reset_preserves_non_skin_profile_settings() {
 
 #[test]
 fn play_skin_key_mode_uses_battle_double_mode() {
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    let play_skin_key_mode_for_options = |source, double, session, conversion, target| {
+        crate::play_key_modes::PlayKeyOptions::for_profile(session, target, double, conversion)
+            .resolve(source)
+            .modes()
+            .input()
+    };
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::SevenToNine,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::BattleAutoScratch,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K5,
+            SourceKeyMode::K5,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K10
+        InputKeyMode::K10
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Flip,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K14,
+            SourceKeyMode::K14,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Off,
             SessionMode::AutoplayBattle,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::AutoplayBattle,
             KeyModeConversionConfig::SevenToSix,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             true,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Off,
             SessionMode::Normal,
             KeyModeConversionConfig::SevenToNine,
             false,
         ),
-        KeyMode::K9
+        InputKeyMode::K9
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K5,
+            SourceKeyMode::K5,
             DoubleOption::Off,
             SessionMode::Normal,
             KeyModeConversionConfig::SpToDp,
             false,
         ),
-        KeyMode::K10
+        InputKeyMode::K10
     );
 }
 #[test]

@@ -3,6 +3,7 @@
 //! 各テストは [`Pipeline`] へ backend と同じ [`ControlInputEvent`] を入れ、押下集合の追跡、
 //! [`resolve_input`] による解決、画面側の Action 決定までを通す。
 
+use bmz_core::key_mode::InputKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_gameplay::input::backend::{DeviceId, DeviceTimestamp, PhysicalControl};
 use winit::event::ElementState;
@@ -285,6 +286,7 @@ impl Pipeline {
 
     /// プレイセッションを始める。`mode` は現在の設定対象モード。
     fn start_play(&mut self, mode: KeyMode) {
+        let mode = bmz_core::key_mode::PlayKeyModes::from_import(mode).input();
         self.play = Some(crate::app::PlayOptionInput::new(
             mode,
             crate::config::play::lane_binding_for_chart_with_slots(&self.input, mode, self.slots),
@@ -1253,7 +1255,7 @@ fn lane_markers_survive_save_and_reload_and_stay_out_of_play_bindings() {
     // プレイと競合検出は marker を割り当てとして扱わない。
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &loaded.input,
-        KeyMode::K14,
+        InputKeyMode::K14,
         both_slots(),
     );
     assert!(
@@ -1262,8 +1264,12 @@ fn lane_markers_survive_save_and_reload_and_stay_out_of_play_bindings() {
             .iter()
             .all(|entry| !entry.control.is_empty())
     );
-    pipeline.play =
-        Some(crate::app::PlayOptionInput::new(KeyMode::K14, binding, &loaded.input, both_slots()));
+    pipeline.play = Some(crate::app::PlayOptionInput::new(
+        InputKeyMode::K14,
+        binding,
+        &loaded.input,
+        both_slots(),
+    ));
     let play = pipeline.event(pad(RIGHT, "Button1", true));
     assert_eq!(play.play().and_then(ResolvedControl::ui_key), None);
 }

@@ -105,7 +105,6 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
         total_gauge: last.map(|summary| summary.total_gauge).unwrap_or(0.0),
         judge_rank: last.and_then(|summary| summary.judge_rank),
         note_judge_window: last.and_then(|summary| summary.note_judge_window),
-        key_mode: last.map(|summary| summary.key_mode).unwrap_or_default(),
         has_long_notes: last.is_some_and(|summary| summary.has_long_notes),
         long_note_mode: last.map(|summary| summary.long_note_mode).unwrap_or_default(),
         judge_counts: course.judge_counts.clone(),
@@ -362,8 +361,11 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
         chart_sha256: None,
         last_played_at: None,
         skin_attempt: bmz_render::snapshot::SkinAttemptState {
-            source_key_mode: Some(KeyMode::K7),
-            effective_key_mode: Some(KeyMode::K7),
+            keys: bmz_render::snapshot::SkinKeyState::Resolved(
+                bmz_render::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
+            ),
             source_ln_profile_bits: Some(bmz_render::snapshot::SKIN_SOURCE_LN_DEFINED_CN_BIT),
             session_mode_index: Some(0),
             ln_mode_index: Some(1),
@@ -391,7 +393,6 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
         total_gauge: 363.0,
         judge_rank: Some(75),
         note_judge_window: None,
-        key_mode: KeyMode::K7,
         has_long_notes: true,
         long_note_mode: bmz_chart::model::LongNoteMode::Cn,
         judge_counts,

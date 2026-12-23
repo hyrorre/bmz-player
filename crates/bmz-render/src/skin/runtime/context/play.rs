@@ -61,7 +61,7 @@ impl SkinContext {
     pub fn document_note_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
     ) -> Option<SkinRenderItem> {
         let document = self.document.as_ref()?;
@@ -71,7 +71,7 @@ impl SkinContext {
     pub fn document_processed_note_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
     ) -> Option<SkinRenderItem> {
         let document = self.document.as_ref()?;
@@ -81,7 +81,7 @@ impl SkinContext {
     pub fn document_ln_start_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
         mode: LongNoteMode,
     ) -> Option<SkinRenderItem> {
@@ -92,7 +92,7 @@ impl SkinContext {
     pub fn document_ln_end_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
         mode: LongNoteMode,
     ) -> Option<SkinRenderItem> {
@@ -104,7 +104,7 @@ impl SkinContext {
     pub fn document_long_body_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
         mode: LongNoteMode,
         state: LongBodyState,
@@ -128,7 +128,7 @@ impl SkinContext {
     pub fn document_mine_item(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         rect: Rect,
     ) -> Option<SkinRenderItem> {
         let document = self.document.as_ref()?;
@@ -139,7 +139,7 @@ impl SkinContext {
         self.document.as_ref().map_or(0, |document| document.notes_destination_offset(state).alpha)
     }
 
-    pub fn document_note_height(&self, lane: Lane, key_mode: KeyMode) -> Option<f32> {
+    pub fn document_note_height(&self, lane: Lane, key_mode: LayoutKeyMode) -> Option<f32> {
         let document = self.document.as_ref()?;
         document.note_height_for_lane(lane, key_mode)
     }
@@ -164,7 +164,7 @@ impl SkinContext {
     pub fn document_bar_line_items(
         &self,
         note_y: f32,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         state: &SkinDrawState,
     ) -> Vec<SkinRenderItem> {
         let Some(document) = self.document.as_ref() else {
@@ -177,7 +177,7 @@ impl SkinContext {
     pub fn document_bpm_line_items(
         &self,
         note_y: f32,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         state: &SkinDrawState,
     ) -> Vec<SkinRenderItem> {
         let Some(document) = self.document.as_ref() else {
@@ -193,7 +193,7 @@ impl SkinContext {
     pub fn document_stop_line_items(
         &self,
         note_y: f32,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         state: &SkinDrawState,
     ) -> Vec<SkinRenderItem> {
         let Some(document) = self.document.as_ref() else {
@@ -215,7 +215,7 @@ impl SkinContext {
     pub fn document_time_line_items(
         &self,
         note_y: f32,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         state: &SkinDrawState,
     ) -> Vec<SkinRenderItem> {
         let Some(document) = self.document.as_ref() else {
@@ -353,7 +353,7 @@ impl SkinContext {
     pub fn note_rect_for_progress(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         note_y: f32,
         note_height: f32,
         state: &SkinDrawState,
@@ -374,7 +374,7 @@ impl SkinContext {
     pub fn missed_note_rect_for_fall(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         fall: f32,
         note_height: f32,
         state: &SkinDrawState,
@@ -405,7 +405,7 @@ impl SkinContext {
     pub fn note_body_rect(
         &self,
         lane: Lane,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         head_y: f32,
         tail_y: f32,
         state: &SkinDrawState,

@@ -149,7 +149,7 @@ pub(super) fn lane_keyon_ms(
     chart_time: TimeUs,
     play_elapsed: TimeUs,
 ) -> [Option<i32>; LANE_COUNT] {
-    session.chart.metadata.key_mode.map_active_lanes(|lane_index| {
+    session.chart.layout_key_mode().map_active_lanes(|lane_index| {
         lane_key_timer_ms(session.lane_keyon_started_at[lane_index], chart_time, play_elapsed)
     })
 }
@@ -159,7 +159,7 @@ pub(super) fn lane_keyoff_ms(
     chart_time: TimeUs,
     play_elapsed: TimeUs,
 ) -> [Option<i32>; LANE_COUNT] {
-    session.chart.metadata.key_mode.map_active_lanes(|lane_index| {
+    session.chart.layout_key_mode().map_active_lanes(|lane_index| {
         lane_key_timer_ms(session.lane_keyoff_started_at[lane_index], chart_time, play_elapsed)
     })
 }
@@ -182,11 +182,11 @@ pub fn refresh_play_skin_visuals_with_input_elapsed(
     snapshot.skin_offsets = skin_offsets_from_session(session, snapshot.time, input_elapsed);
     snapshot.scratch_motion = Some((input_elapsed, session.scratch_motion));
     PlaySkinTimers::from_session(session).apply(snapshot);
-    snapshot.keyon_ms.0 = session.chart.metadata.key_mode.map_active_lanes(|lane_index| {
+    snapshot.keyon_ms.0 = session.chart.layout_key_mode().map_active_lanes(|lane_index| {
         session.lane_keyon_started_at[lane_index]
             .map(|started_at| skin_timer_elapsed_ms(input_elapsed, started_at))
     });
-    snapshot.keyoff_ms.0 = session.chart.metadata.key_mode.map_active_lanes(|lane_index| {
+    snapshot.keyoff_ms.0 = session.chart.layout_key_mode().map_active_lanes(|lane_index| {
         session.lane_keyoff_started_at[lane_index]
             .map(|started_at| skin_timer_elapsed_ms(input_elapsed, started_at))
     });
@@ -194,7 +194,7 @@ pub fn refresh_play_skin_visuals_with_input_elapsed(
 
 pub fn refresh_pending_play_input_visuals(
     snapshot: &mut RenderSnapshot,
-    key_mode: KeyMode,
+    key_mode: bmz_core::key_mode::LayoutKeyMode,
     lane_keyon_started_at: [Option<TimeUs>; LANE_COUNT],
     lane_keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
     lane_scratch_angle_delta_ms: [i64; LANE_COUNT],

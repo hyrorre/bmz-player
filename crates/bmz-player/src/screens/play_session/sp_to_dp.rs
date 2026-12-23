@@ -30,10 +30,8 @@ impl Side {
 /// note unit, and Scratch is assigned to the side with fewer nearby key notes.
 /// Long-note endpoints always remain on the same side.
 pub fn apply_sp_to_dp(chart: &mut PlayableChart) -> bool {
-    let target_mode = match chart.metadata.key_mode {
-        KeyMode::K5 => KeyMode::K10,
-        KeyMode::K7 => KeyMode::K14,
-        _ => return false,
+    let Some(modes) = prepare_key_transformation(chart, KeyTransformation::SpToDp) else {
+        return false;
     };
 
     let mut source_notes = Vec::new();
@@ -188,7 +186,7 @@ pub fn apply_sp_to_dp(chart: &mut PlayableChart) -> bool {
         notes.sort_by_key(|note| (note.time, note.tick, note.id));
     }
     chart.lane_notes = destination_notes;
-    chart.metadata.key_mode = target_mode;
+    chart.metadata.key_modes = modes;
     chart.total_notes = chart
         .lane_notes
         .iter()
@@ -196,7 +194,7 @@ pub fn apply_sp_to_dp(chart: &mut PlayableChart) -> bool {
         .filter(|note| matches!(note.kind, NoteKind::Tap | NoteKind::LongStart))
         .count() as u32;
     tracing::info!(
-        mode = target_mode.as_str(),
+        mode = modes.layout().as_str(),
         total_notes = chart.total_notes,
         "converted SP chart to DP"
     );
@@ -244,7 +242,10 @@ mod tests {
     fn chart(mode: KeyMode) -> PlayableChart {
         PlayableChart {
             identity: compute_chart_identity(b"sp-to-dp"),
-            metadata: ChartMetadata { key_mode: mode, ..Default::default() },
+            metadata: ChartMetadata {
+                key_modes: PlayKeyModes::from_import(mode),
+                ..Default::default()
+            },
             lane_notes: std::array::from_fn(|_| Vec::new()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),
@@ -304,7 +305,7 @@ mod tests {
             }
 
             assert!(apply_sp_to_dp(&mut chart));
-            assert_eq!(chart.metadata.key_mode, target);
+            assert_eq!(chart.layout_key_mode().raw(), target);
             assert!(chart.lane_notes.iter().take(8).flatten().next().is_some());
             assert!(
                 chart.lane_notes[Lane::Key8.index()..=last_2p.index()]

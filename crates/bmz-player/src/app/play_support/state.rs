@@ -366,15 +366,15 @@ pub(in crate::app) fn apply_current_play_options_to_profile(
 
 pub(in crate::app) fn select_video_export_profile(
     profile: &ProfileConfig,
-    source_mode: Option<KeyMode>,
-    play_mode: Option<KeyMode>,
+    source_mode: Option<SourceKeyMode>,
+    play_mode: Option<InputKeyMode>,
     options: CurrentPlayOptions,
 ) -> ProfileConfig {
     let mut snapshot = profile.clone();
     snapshot.activate_play_mode(play_mode.unwrap_or(snapshot.active_play_mode));
     apply_current_play_options_to_profile(&mut snapshot, None, None, options, profile.updated_at);
     snapshot.sync_active_play_mode();
-    if let Some(source_mode) = source_mode
+    if let Some(source_mode) = source_mode.map(|mode| PlayKeyModes::native(mode).input())
         && source_mode != snapshot.active_play_mode
     {
         // Export builds play options from the source slot and reads HS from the played slot.
@@ -519,7 +519,7 @@ pub(in crate::app) fn update_pre_ready_play_snapshot_options_for_session(
 /// 稼働中または準備済みのsessionが変更を受け付けたときだけtrueを返す。
 pub(in crate::app) fn sync_play_realtime_profile_settings(
     active_play: Option<(&mut crate::gameplay_runtime::GameplayClient, &AppliedArrange)>,
-    pending_play_config_key_mode: Option<KeyMode>,
+    pending_play_config_key_mode: Option<InputKeyMode>,
     last_play_snapshot: &mut Option<RenderSnapshot>,
     profile: &ProfileConfig,
 ) -> bool {
@@ -527,7 +527,7 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
         gameplay.set_hispeed_transition_ms(profile.lane.hispeed_transition_ms);
         let profile = profile.clone();
         let accepted = gameplay.edit(move |session| {
-            let key_mode = session.play_config_key_mode;
+            let key_mode = session.key_modes().input();
             session.audio_mix = crate::config::play::audio_mix_from_profile(&profile)
                 .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
             let offsets =
@@ -567,7 +567,7 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
 pub(in crate::app) fn apply_profile_judge_timing_to_snapshot(
     snapshot: &mut RenderSnapshot,
     profile: &ProfileConfig,
-    play_config_key_mode: KeyMode,
+    play_config_key_mode: InputKeyMode,
 ) {
     let visual_offset_us =
         crate::config::play::play_offsets_from_profile_for_mode(profile, play_config_key_mode)
@@ -598,6 +598,7 @@ pub(in crate::app) fn play_exit_hold_elapsed(
     started_at.is_some_and(|started_at| now.duration_since(started_at) >= duration)
 }
 use super::*;
+use bmz_core::key_mode::{InputKeyMode, PlayKeyModes, SourceKeyMode};
 
 pub(in crate::app) fn active_lane_state_for_observation(
     session: &crate::gameplay_runtime::PlaySessionObservation,

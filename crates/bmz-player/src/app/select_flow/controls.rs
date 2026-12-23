@@ -914,11 +914,8 @@ impl WinitApp {
 
     pub(super) fn adjust_visual_offset_ms(&mut self, delta_ms: i32) -> bool {
         let runtime_mode = crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
-            self.play
-                .active_play
-                .as_ref()
-                .map(|active| active.running.session.play_config_key_mode),
-            self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode),
+            self.play.active_play.as_ref().map(|active| active.running.session.key_modes().input()),
+            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input()),
         );
         if let Some(key_mode) = runtime_mode {
             self.boot.profile_config.activate_play_mode(key_mode);

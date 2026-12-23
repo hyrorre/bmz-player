@@ -5,6 +5,7 @@ pub mod freq;
 pub mod ids;
 pub mod input;
 pub mod judge;
+pub mod key_mode;
 pub mod lane;
 pub mod latency;
 pub mod replay;

@@ -52,86 +52,21 @@ pub(in crate::app) fn double_config_from_option(double_option: DoubleOption) -> 
     }
 }
 
-/// Session battle uses the source profile slot; D-BATTLE uses the DP slot.
-pub(in crate::app) fn play_skin_key_mode_for_options(
-    chart_key_mode: KeyMode,
-    double_option: DoubleOption,
-    session_mode: SessionMode,
-    key_mode_conversion: KeyModeConversionConfig,
-    has_battle_target: bool,
-) -> KeyMode {
-    if session_mode.is_battle() || has_battle_target {
-        return chart_key_mode;
-    }
-    let double_option = double_option.normalize_for_key_mode(chart_key_mode);
-    match double_option {
-        DoubleOption::Battle | DoubleOption::BattleAutoScratch => {
-            DoubleOption::battle_key_mode(chart_key_mode)
-        }
-        DoubleOption::Off | DoubleOption::Flip
-            if key_mode_conversion.applies_to(chart_key_mode) =>
-        {
-            key_mode_conversion.effective_key_mode(chart_key_mode)
-        }
-        DoubleOption::Off | DoubleOption::Flip => chart_key_mode,
-    }
-}
-
-pub(in crate::app) const fn uses_battle_presentation(
-    source_key_mode: KeyMode,
-    rendered_key_mode: KeyMode,
-    session_mode: SessionMode,
-    has_battle_target: bool,
-) -> bool {
-    (session_mode.is_battle() || has_battle_target)
-        && matches!(
-            (source_key_mode, rendered_key_mode),
-            (KeyMode::K5, KeyMode::K10)
-                | (KeyMode::K7, KeyMode::K14)
-                | (KeyMode::K24, KeyMode::K48)
-        )
-}
-
-pub(in crate::app) fn effective_play_key_mode(
-    chart_key_mode: KeyMode,
-    key_mode_conversion: KeyModeConversionConfig,
-) -> KeyMode {
-    key_mode_conversion.effective_key_mode(chart_key_mode)
-}
-
-/// Battle modes already double the chart, so a requested key-mode conversion
-/// is turned off for them.
-pub(in crate::app) fn key_mode_conversion_for_session(
-    conversion: KeyModeConversionConfig,
-    session: SessionMode,
-    double: DoubleOption,
-    has_battle_target: bool,
-) -> KeyModeConversionConfig {
-    if session.is_battle()
-        || has_battle_target
-        || matches!(double, DoubleOption::Battle | DoubleOption::BattleAutoScratch)
-    {
-        KeyModeConversionConfig::Off
-    } else {
-        conversion
-    }
-}
-
 pub(in crate::app) fn skin_reload_request_includes_key_mode(
     request: SkinReloadRequest,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
 ) -> bool {
     match key_mode {
-        KeyMode::K4 => request.play4,
-        KeyMode::K5 => request.play5,
-        KeyMode::K6 => request.play6,
-        KeyMode::K7 => request.play7,
-        KeyMode::K8 => request.play8,
-        KeyMode::K9 => request.play9,
-        KeyMode::K10 => request.play10,
-        KeyMode::K14 => request.play14,
-        KeyMode::K24 => request.play24,
-        KeyMode::K48 => request.play48,
+        InputKeyMode::K4 => request.play4,
+        InputKeyMode::K5 => request.play5,
+        InputKeyMode::K6 => request.play6,
+        InputKeyMode::K7 => request.play7,
+        InputKeyMode::K8 => request.play8,
+        InputKeyMode::K9 => request.play9,
+        InputKeyMode::K10 => request.play10,
+        InputKeyMode::K14 => request.play14,
+        InputKeyMode::K24 => request.play24,
+        InputKeyMode::K48 => request.play48,
     }
 }
 
@@ -193,3 +128,4 @@ pub(in crate::app) fn target_config_from_option(target: TargetOption) -> TargetO
     }
 }
 use super::*;
+use bmz_core::key_mode::InputKeyMode;

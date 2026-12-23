@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::app_config::ObsRule;
+use bmz_core::key_mode::InputKeyMode;
 use tokio::net::TcpListener;
 use tokio_tungstenite::accept_async;
 
@@ -47,7 +48,7 @@ fn unsupported_key_mode_skips_only_the_invalid_rule_even_if_the_previous_play_ma
     }
     rules[0].key_mode = Some(KeyMode::K7);
     let mut queue = RuleQueue::default();
-    queue.enqueue(&cfg, &[ObsTrigger::ResultStart], Some(KeyMode::K7), false);
+    queue.enqueue(&cfg, &[ObsTrigger::ResultStart], Some(InputKeyMode::K7), false);
     assert_eq!(queue.queue.len(), 1);
     assert_eq!(queue.queue[0].action, ObsRuleAction::StartRecord);
 }
@@ -65,7 +66,7 @@ fn deferred_retry_filters_all_actions_by_the_original_mode() {
     rules[2].key_mode = Some(KeyMode::K14);
     rules[3].key_mode = Some(KeyMode::K7);
     let mut state = ObsConnectionState::new(cfg);
-    state.lifecycle.transition(ObsEventKey::Play, Some(KeyMode::K7));
+    state.lifecycle.transition(ObsEventKey::Play, Some(InputKeyMode::K7));
     state.is_recording = true;
     let mut queue = RuleQueue::default();
     let events = state.lifecycle.retry();

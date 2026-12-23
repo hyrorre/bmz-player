@@ -81,14 +81,6 @@ impl WinitApp {
         let phase =
             StartupPhase::begin(startup_started_at, "startup_play_options_and_input_bindings");
         boot.profile_config.select.mode_filter = select_mode_filter.as_str().to_string();
-        if !viewer_mode
-            && let Some(key_mode) = crate::app::select_flow_mode_config::select_item_play_mode(
-                select_items.first(),
-                select_mode_filter,
-            )
-        {
-            boot.profile_config.activate_play_mode(key_mode);
-        }
         let boot_chart_id = resolve_boot_chart_id(&boot.library_db, &options);
         log_startup_options(&options);
 
@@ -118,6 +110,21 @@ impl WinitApp {
         let arrange_option = arrange_option_from_profile(boot.profile_config.play.random);
         let arrange_option_2p = arrange_option_from_profile(boot.profile_config.play.random2);
         let double_option = double_option_from_profile(boot.profile_config.play.double_option);
+        if !viewer_mode {
+            let options = crate::play_key_modes::PlayKeyOptions::for_profile(
+                session_mode,
+                false,
+                double_option,
+                boot.profile_config.play.key_mode_conversion,
+            );
+            if let Some(mode) = crate::app::select_flow_mode_config::select_item_play_mode(
+                select_items.first(),
+                select_mode_filter,
+                options,
+            ) {
+                boot.profile_config.activate_play_mode(mode);
+            }
+        }
         let hs_fix_option = hs_fix_option_from_profile(boot.profile_config.play.hs_fix);
         let target_option = target_option_from_profile(boot.profile_config.play.target);
         let select_keys = SceneInputResolver::from_profile(&boot.profile_config.input);
@@ -246,7 +253,7 @@ impl WinitApp {
                         None,
                         false,
                         false,
-                        KeyMode::default(),
+                        bmz_render::snapshot::SkinKeyState::Unknown,
                         BTreeMap::new(),
                         [None; bmz_core::lane::LANE_COUNT],
                         &boot.profile_config.display_name,

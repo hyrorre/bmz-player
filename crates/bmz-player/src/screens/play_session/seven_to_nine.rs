@@ -15,7 +15,13 @@ pub fn apply_seven_to_nine(
     conversion_type: SevenToNineType,
     no_mashing_threshold_ms: u32,
 ) -> bool {
-    convert(chart, pattern, conversion_type, ScratchTiming::Native(no_mashing_threshold_ms))
+    convert(
+        chart,
+        pattern,
+        conversion_type,
+        ScratchTiming::Native(no_mashing_threshold_ms),
+        SevenToNineRuleMode::Keys7,
+    )
 }
 
 /// A .brd can put the same scratch on a different key at a sub-ms or LN
@@ -31,10 +37,16 @@ pub(super) fn convert(
     pattern: SevenToNinePattern,
     conversion_type: SevenToNineType,
     timing: ScratchTiming,
+    rule: SevenToNineRuleMode,
 ) -> bool {
-    if chart.metadata.key_mode != KeyMode::K7 {
+    let Some(modes) = prepare_key_transformation(
+        chart,
+        KeyTransformation::SevenToNine {
+            keep_seven_key_rules: matches!(rule, SevenToNineRuleMode::Keys7),
+        },
+    ) else {
         return false;
-    }
+    };
 
     let (key_start, scratch_key, rest_key) = placement(pattern);
     let key_destinations: [Lane; 7] = std::array::from_fn(|index| {
@@ -128,7 +140,7 @@ pub(super) fn convert(
         notes.sort_by_key(|note| (note.time, note.tick, note.id));
     }
     chart.lane_notes = destination_notes;
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = modes;
     chart.total_notes = chart
         .lane_notes
         .iter()
@@ -235,7 +247,10 @@ mod tests {
     fn chart() -> PlayableChart {
         PlayableChart {
             identity: compute_chart_identity(b"seven-to-nine"),
-            metadata: ChartMetadata { key_mode: KeyMode::K7, ..Default::default() },
+            metadata: ChartMetadata {
+                key_modes: PlayKeyModes::from_import(KeyMode::K7),
+                ..Default::default()
+            },
             lane_notes: std::array::from_fn(|_| Vec::new()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),
@@ -286,7 +301,13 @@ mod tests {
         // A fractional start margin must not split the 125 ms boundary.
         bmz_chart::start_margin::apply_fixed_start_margin(&mut imported, TimeUs(200));
         let convert_with = |chart: &mut PlayableChart, timing| {
-            convert(chart, SevenToNinePattern::Sc9Key1To7, SevenToNineType::NoMashing, timing);
+            convert(
+                chart,
+                SevenToNinePattern::Sc9Key1To7,
+                SevenToNineType::NoMashing,
+                timing,
+                SevenToNineRuleMode::Keys7,
+            );
         };
         convert_with(&mut imported, ScratchTiming::Beatoraja(125));
         convert_with(&mut native, ScratchTiming::Native(125));
@@ -309,6 +330,7 @@ mod tests {
             SevenToNinePattern::Sc9Key1To7,
             SevenToNineType::NoMashing,
             ScratchTiming::Beatoraja(125),
+            SevenToNineRuleMode::Keys7,
         );
         assert_eq!(imported.lane_notes[Lane::Key9.index()].len(), 4);
         assert!(imported.lane_notes[Lane::Key8.index()].is_empty());
@@ -341,7 +363,7 @@ mod tests {
             assert!(chart.lane_notes[first_key.index()].iter().any(|note| note.id == NoteId(1)));
             assert!(chart.lane_notes[last_key.index()].iter().any(|note| note.id == NoteId(2)));
             assert!(chart.lane_notes[scratch.index()].iter().any(|note| note.id == NoteId(3)));
-            assert_eq!(chart.metadata.key_mode, KeyMode::K9);
+            assert_eq!(chart.layout_key_mode().raw(), KeyMode::K9);
         }
     }
 

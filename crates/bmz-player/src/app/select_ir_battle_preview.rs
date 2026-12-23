@@ -1,11 +1,13 @@
 use super::select_ir_battle::SelectBattleChoice;
 use super::*;
 use crate::screens::play_start::{BattleTargetArrangement, BattleTargetPlayback, SeedScheme};
+use bmz_core::key_mode::SourceKeyMode;
 use bmz_render::scene::SelectBattleSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PreviewKey {
     chart_id: i64,
+    key_mode: SourceKeyMode,
     score: crate::storage::score_db::ScoreKey,
     cursor: usize,
 }
@@ -49,7 +51,7 @@ impl SelectBattlePreviewRuntime {
 }
 
 impl WinitApp {
-    fn select_battle_preview_key(&self) -> Option<(PreviewKey, KeyMode)> {
+    fn select_battle_preview_key(&self) -> Option<PreviewKey> {
         let (chart_id, sha256, key_mode) = self.select_ir_battle_source()?;
         let chart = self.selected_chart_row()?.chart.as_ref()?;
         let score = crate::storage::score_db::ScoreKey::with_options(
@@ -61,7 +63,7 @@ impl WinitApp {
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket(),
             self.boot.profile_config.play.rule_mode,
         );
-        Some((PreviewKey { chart_id, score, cursor: self.select.ir_battle.cursor }, key_mode))
+        Some(PreviewKey { chart_id, key_mode, score, cursor: self.select.ir_battle.cursor })
     }
 
     pub(super) fn select_battle_preview(
@@ -71,7 +73,8 @@ impl WinitApp {
         if !self.select.ir_battle.active {
             return None;
         }
-        let (key, key_mode) = self.select_battle_preview_key()?;
+        let key = self.select_battle_preview_key()?;
+        let key_mode = key.key_mode;
         let choice = choices.get(self.select.ir_battle.cursor)?;
         let mut preview =
             SelectBattleSnapshot { name: choice.title(), key_mode, ..Default::default() };
@@ -145,9 +148,10 @@ impl WinitApp {
         if !self.select.ir_battle.active {
             return;
         }
-        let Some((key, key_mode)) = self.select_battle_preview_key() else {
+        let Some(key) = self.select_battle_preview_key() else {
             return;
         };
+        let key_mode = key.key_mode;
         let sha256 = key.score.chart_sha256;
         let runtime = &mut self.select.ir_battle.preview;
         runtime.poll(key);
@@ -226,7 +230,7 @@ impl WinitApp {
 
 fn arrangement_preview(
     name: String,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     arrangement: &BattleTargetArrangement,
 ) -> SelectBattleSnapshot {
     SelectBattleSnapshot {
@@ -257,7 +261,7 @@ fn known_arrange(value: Option<&str>) -> Option<ArrangeOption> {
 
 fn ranking_preview(
     entry: &crate::screens::select_ir::SelectIrBattleEntry,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
 ) -> SelectBattleSnapshot {
     let arrange = known_arrange(entry.arrange_1p.as_deref());
     let arrange_2p = known_arrange(entry.arrange_2p.as_deref());
@@ -303,6 +307,7 @@ mod tests {
     #[test]
     fn battle_preview_discards_completed_or_failed_workers_after_cursor_and_chart_changes() {
         let first = PreviewKey {
+            key_mode: SourceKeyMode::K7,
             chart_id: 1,
             cursor: 1,
             score: crate::storage::score_db::ScoreKey::new(
@@ -312,9 +317,12 @@ mod tests {
         };
         let mut changed_score = first;
         changed_score.score.chart_sha256 = [2; 32];
-        for next in
-            [PreviewKey { cursor: 2, ..first }, PreviewKey { chart_id: 2, ..first }, changed_score]
-        {
+        for next in [
+            PreviewKey { cursor: 2, ..first },
+            PreviewKey { chart_id: 2, ..first },
+            PreviewKey { key_mode: SourceKeyMode::K14, ..first },
+            changed_score,
+        ] {
             let mut runtime = SelectBattlePreviewRuntime::default();
             runtime.poll(first);
             let (sender, receiver) = mpsc::channel();
@@ -360,28 +368,28 @@ mod tests {
             seed_scheme: SeedScheme::Beatoraja24,
             double_option: None,
         };
-        let missing = ranking_preview(&entry, KeyMode::K7);
+        let missing = ranking_preview(&entry, SourceKeyMode::K7);
         assert!(missing.arrange.is_none());
         assert!(missing.lane_shuffle_pattern.is_empty());
         entry.arrange_1p = Some("random".into());
-        assert!(ranking_preview(&entry, KeyMode::K7).lane_shuffle_pattern.is_empty());
+        assert!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.is_empty());
         entry.random_seed = Some(0);
-        assert_eq!(ranking_preview(&entry, KeyMode::K7).lane_shuffle_pattern.len(), 16);
+        assert_eq!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.len(), 16);
         // LR2 rows draw from a fresh LR2 sequence, assuming the chart has no #RANDOM.
         entry.seed_scheme = SeedScheme::Lr2;
         entry.random_seed = Some(2179);
         assert_eq!(
-            ranking_preview(&entry, KeyMode::K7).lane_shuffle_pattern,
+            ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern,
             [0, 1, 3, 5, 7, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15]
         );
         entry.random_seed = Some(0x7fff);
-        assert!(ranking_preview(&entry, KeyMode::K7).lane_shuffle_pattern.is_empty());
+        assert!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.is_empty());
         entry.seed_scheme = SeedScheme::Beatoraja24;
         entry.random_seed = Some(0);
         entry.arrange_1p = Some("unrecognized".into());
-        assert!(ranking_preview(&entry, KeyMode::K7).arrange.is_none());
+        assert!(ranking_preview(&entry, SourceKeyMode::K7).arrange.is_none());
         entry.arrange_1p = Some("s-random".into());
-        let dynamic = ranking_preview(&entry, KeyMode::K7);
+        let dynamic = ranking_preview(&entry, SourceKeyMode::K7);
         assert_eq!(dynamic.arrange.as_deref(), Some("S-RANDOM"));
         assert!(dynamic.lane_shuffle_pattern.is_empty());
     }

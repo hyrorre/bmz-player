@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use bmz_core::chart::ChartIdentity;
 use bmz_core::ids::{NoteId, SoundId};
+use bmz_core::key_mode::{LayoutKeyMode, PlayKeyModes, RuleKeyMode, SourceKeyMode};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::{ChartTick, TimeUs};
 
@@ -49,8 +50,11 @@ pub struct BmsonSource {
 #[derive(Debug, Clone)]
 pub struct ChartMetadata {
     pub kaleid: crate::kaleid::KaleidProvenance,
-    /// Source chart before battle expansion. `key_mode` describes the current lane layout.
-    pub battle_source: Option<BattleSource>,
+    /// Import sets the source. Applying a play option changes only the transformation.
+    pub key_modes: PlayKeyModes,
+    /// Source counts after LN policy and before layout transformations or assists.
+    /// Unmodified charts can compute the same counts directly.
+    pub source_note_counts: Option<ChartNoteCounts>,
     /// The first player's note count of a G-BATTLE chart whose second-player lanes copy the first
     /// player's chart (no opponent given): the count before the copy, plus what the assists changed
     /// on the first player's lanes. `None` for every other chart.
@@ -114,20 +118,12 @@ pub struct ChartMetadata {
     /// nanasi の `#TEXT00` (ミス時に表示するテキスト)。未定義なら None。
     /// チャネル #99 の `text_events` には含めない。
     pub miss_text: Option<std::sync::Arc<str>>,
-    pub key_mode: KeyMode,
     /// `#LNMODE` / BMSON `ln_type`。未指定時は LR2 互換の LN (終点判定なし)。
     pub long_note_mode: LongNoteMode,
     /// True when the source chart explicitly declared its long-note mode.
     /// False means long notes should be treated as undefined until player
     /// policy resolves them.
     pub long_note_mode_defined: bool,
-}
-
-/// Original chart identity after LN policy, before adding the second side or removing scratches.
-#[derive(Debug, Clone, Copy)]
-pub struct BattleSource {
-    pub key_mode: KeyMode,
-    pub notes: ChartNoteCounts,
 }
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
@@ -194,7 +190,8 @@ impl Default for ChartMetadata {
     fn default() -> Self {
         Self {
             kaleid: Default::default(),
-            battle_source: None,
+            key_modes: PlayKeyModes::from_import(KeyMode::default()),
+            source_note_counts: None,
             battle_first_player_total: None,
             start_note_margin: TimeUs(0),
             retimed_to_constant_bpm: false,
@@ -234,7 +231,6 @@ impl Default for ChartMetadata {
             append_url: String::new(),
             bms_headers: BTreeMap::new(),
             miss_text: None,
-            key_mode: KeyMode::default(),
             long_note_mode: LongNoteMode::default(),
             long_note_mode_defined: false,
         }
@@ -243,7 +239,7 @@ impl Default for ChartMetadata {
 
 /// beatoraja default #TOTAL for the resolved number of scored notes.
 /// BMSON percentages are relative to this value, including counted CN/HCN ends.
-pub fn beatoraja_default_total(mode: KeyMode, total_notes: u32) -> f64 {
+pub fn beatoraja_default_total(mode: RuleKeyMode, total_notes: u32) -> f64 {
     let n = f64::from(total_notes);
     if mode.is_keyboard() {
         300.0_f64.max(7.605 * (n + 100.0) / (0.01 * n + 6.5))
@@ -607,6 +603,14 @@ pub struct BgaAssetRef {
 }
 
 impl PlayableChart {
+    pub const fn source_key_mode(&self) -> SourceKeyMode {
+        self.metadata.key_modes.source()
+    }
+
+    pub const fn layout_key_mode(&self) -> LayoutKeyMode {
+        self.metadata.key_modes.layout()
+    }
+
     /// Last placement, excluding poor-only BGA, timing events and PCM tails.
     pub fn last_placement_time(&self, include_layer2: bool) -> TimeUs {
         self.lane_notes

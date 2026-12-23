@@ -70,7 +70,7 @@ pub(super) fn load_practice_defaults(
     }
     let rules = crate::screens::practice::PracticeRuleContext {
         rule_mode,
-        key_mode: import.chart.metadata.key_mode,
+        key_mode: import.chart.metadata.key_modes.rule(),
     };
     let property = load_practice_property(
         profile_paths,
@@ -88,7 +88,7 @@ pub(super) fn load_practice_defaults(
     let graph = crate::screens::result_model::ResultGraphCollector::default()
         .snapshot_for_result_parts(&import.chart, &Default::default(), None);
     let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
-    let is_double = import.chart.metadata.key_mode.is_double();
+    let is_double = import.chart.layout_key_mode().is_double();
     Ok(PracticeChartDefaults {
         property,
         rules,
@@ -161,7 +161,7 @@ mod tests {
                 value,
                 kind: bmz_chart::model::JudgeRankKind::BmsRank,
             }),
-            KeyMode::K7,
+            bmz_core::key_mode::RuleKeyMode::K7,
             bmz_gameplay::rule::RuleMode::Lr2,
         )
     }
@@ -227,7 +227,7 @@ mod tests {
             chart_title: String::new(),
             property: PracticeProperty { playback_rate_percent: 300, ..Default::default() },
             rules: crate::screens::practice::PracticeRuleContext {
-                key_mode: KeyMode::K7,
+                key_mode: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7).rule(),
                 rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
             },
             phase: PracticePhase::Config,
@@ -588,7 +588,7 @@ impl WinitApp {
             }
             crate::screens::play_start::normalize_battle_replay_for_key_mode(
                 replay,
-                chart.metadata.key_mode,
+                chart.source_key_mode(),
             )?;
         }
         Ok(())
@@ -784,10 +784,9 @@ impl WinitApp {
                 return;
             };
             if let Some(preloaded) = &self.play.preloaded_play_session {
-                practice.rules = crate::screens::practice::PracticeRuleContext::for_play_session(
+                practice.rules = crate::screens::practice::PracticeRuleContext::for_chart(
                     self.boot.profile_config.play.rule_mode,
-                    preloaded.preloaded.chart.metadata.key_mode,
-                    &preloaded.session_options,
+                    &preloaded.preloaded.chart,
                 );
                 clamp_practice_property(
                     &mut practice.property,
@@ -979,17 +978,21 @@ impl WinitApp {
             battle_target,
             ..Default::default()
         };
-        let key_mode = self.play_skin_key_mode_for_chart(chart_id, &preload_options);
-        let play_config_key_mode = self.key_mode_for_chart(chart_id);
-        self.boot.profile_config.activate_play_mode(play_config_key_mode);
-        self.select.hs_fix_option =
-            hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
-        preload_options.hs_fix = self.select.hs_fix_option;
-        let mut session_options = play_session_options_from_start(
+        let key_modes = self
+            .play
+            .preloaded_play_session
+            .as_ref()
+            .filter(|preloaded| preloaded.chart_id == chart_id)
+            .map_or_else(
+                || self.planned_key_modes_for_chart(chart_id, &preload_options),
+                |preloaded| preloaded.preloaded.chart.metadata.key_modes,
+            );
+        let key_mode = key_modes.input();
+        self.activate_play_profile(key_mode, &mut preload_options);
+        let session_options = play_session_options_from_start(
             &self.play_session_app_config(),
             preload_options.clone(),
         );
-        session_options.play_config_key_mode = Some(play_config_key_mode);
         let mut snapshot = self
             .play
             .last_play_snapshot
@@ -998,7 +1001,7 @@ impl WinitApp {
         crate::screens::play_session::apply_placeholder_session_visuals(
             &mut snapshot,
             &self.boot.profile_config,
-            key_mode,
+            key_modes,
             &session_options,
         );
         let mut pending_play_start = PendingPlayStart::from_snapshot(
@@ -1006,8 +1009,7 @@ impl WinitApp {
             preload_options,
             &snapshot,
             &self.boot.profile_config,
-            key_mode,
-            play_config_key_mode,
+            key_modes,
             session_options.gamepad_slots,
         );
         pending_play_start.lane.lane_cover_changing = self.play_lane_value_changing();
@@ -1038,10 +1040,9 @@ impl WinitApp {
             && let Some(preloaded) = self.play.preloaded_play_session.as_ref()
             && preloaded.chart_id == practice.chart_id
         {
-            practice.rules = crate::screens::practice::PracticeRuleContext::for_play_session(
+            practice.rules = crate::screens::practice::PracticeRuleContext::for_chart(
                 self.boot.profile_config.play.rule_mode,
-                preloaded.preloaded.chart.metadata.key_mode,
-                &preloaded.session_options,
+                &preloaded.preloaded.chart,
             );
         }
         let (chart_id, start_time_ms) = {

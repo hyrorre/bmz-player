@@ -187,7 +187,7 @@ pub(super) struct PlayKeyPressCounter {
 
 impl PlayKeyPressCounter {
     pub(super) fn advance(&mut self, session: &GameSession, frame: &SessionFrame, now: Instant) {
-        let mode = session.chart.metadata.key_mode;
+        let mode = session.chart.layout_key_mode().raw();
         let mut presses = frame
             .skin_events
             .iter()

@@ -7,11 +7,11 @@ use bmz_render::snapshot::{
     DisplayJudgement, LongBodyState, NoteVisualKind, RenderSnapshot, VisibleLongNote, VisibleNote,
 };
 
-fn keyboard_skins() -> [(KeyMode, SessionMode, i32); 3] {
+fn keyboard_skins() -> [(InputKeyMode, SessionMode, i32); 3] {
     [
-        (KeyMode::K24, SessionMode::Normal, 16),
-        (KeyMode::K48, SessionMode::Normal, 17),
-        (KeyMode::K24, SessionMode::GBattle, 18),
+        (InputKeyMode::K24, SessionMode::Normal, 16),
+        (InputKeyMode::K48, SessionMode::Normal, 17),
+        (InputKeyMode::K24, SessionMode::GBattle, 18),
     ]
 }
 
@@ -27,12 +27,12 @@ fn keyboard_slots_and_battle_are_independent_and_restore_saved_files() {
     skin.play48_options.insert("side".into(), "right".into());
     let skin: SkinConfig = toml::from_str(&toml::to_string(&skin).unwrap()).unwrap();
     let select = |mode, session| play_skin_selection_for_session(&skin, mode, session);
-    assert_eq!(select(KeyMode::K24, SessionMode::Normal).path, "single.json");
-    assert_eq!(select(KeyMode::K24, SessionMode::Practice).path, "single.json");
-    assert_eq!(select(KeyMode::K48, SessionMode::Normal).options["side"], "right");
-    assert_eq!(select(KeyMode::K48, SessionMode::GBattle).path, "double.json");
+    assert_eq!(select(InputKeyMode::K24, SessionMode::Normal).path, "single.json");
+    assert_eq!(select(InputKeyMode::K24, SessionMode::Practice).path, "single.json");
+    assert_eq!(select(InputKeyMode::K48, SessionMode::Normal).options["side"], "right");
+    assert_eq!(select(InputKeyMode::K48, SessionMode::GBattle).path, "double.json");
     for session in [SessionMode::GBattle, SessionMode::AutoplayBattle] {
-        let battle = select(KeyMode::K24, session);
+        let battle = select(InputKeyMode::K24, session);
         assert_eq!(battle.path, "battle.luaskin");
         assert_eq!(battle.files["image"], "wheel.png");
     }
@@ -41,7 +41,7 @@ fn keyboard_slots_and_battle_are_independent_and_restore_saved_files() {
 #[test]
 fn bundled_keyboard_skins_cover_all_columns_and_both_wheel_directions() {
     for (source, session, ty) in keyboard_skins() {
-        let mode = if ty == 18 { KeyMode::K48 } else { source };
+        let mode = if ty == 18 { KeyMode::K48 } else { source.raw() };
         let path = default_session_skin_path(&test_app_paths(), source, session);
         let decoded = decode_beatoraja_skin(&path, SkinKind::Play).unwrap();
         let doc = &decoded.document;
@@ -110,7 +110,10 @@ fn bundled_keyboard_skins_cover_all_columns_and_both_wheel_directions() {
                 .iter()
                 .filter_map(|item| {
                     let DestinationListEntry::Single(d) = item else { return None };
-                    kind.lane(d.timer?, mode)
+                    kind.lane(
+                        d.timer?,
+                        bmz_core::key_mode::PlayKeyModes::from_import(mode).layout(),
+                    )
                 })
                 .collect::<Vec<_>>();
             lanes.sort();
@@ -176,7 +179,12 @@ fn kaleid_keyboard_layouts_cover_every_key_and_wheel() {
                     let lanes = doc
                         .all_destinations(&doc.enabled_options())
                         .iter()
-                        .filter_map(|d| kind.lane(d.timer?, mode))
+                        .filter_map(|d| {
+                            kind.lane(
+                                d.timer?,
+                                bmz_core::key_mode::PlayKeyModes::from_import(mode).layout(),
+                            )
+                        })
                         .collect::<BTreeSet<_>>();
                     assert_eq!(
                         lanes,
@@ -198,7 +206,9 @@ fn assert_kaleid_keyboard_taps(renderer: &mut Renderer, mode: KeyMode) {
         play_elapsed_time: now,
         ready_elapsed_time: Some(now),
         resources_loaded: true,
-        key_mode: mode,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(mode),
+        ),
         ..Default::default()
     };
     let mut images = |frame: &RenderSnapshot| {
@@ -240,7 +250,7 @@ fn keyboard_render_default_and_reference_skins() {
     }
     let mut cases = Vec::new();
     for (source, session, ty) in keyboard_skins() {
-        let mode = if ty == 18 { KeyMode::K48 } else { source };
+        let mode = if ty == 18 { KeyMode::K48 } else { source.raw() };
         cases.push((
             format!("bmz-{ty}"),
             mode,
@@ -275,7 +285,9 @@ fn keyboard_render_default_and_reference_skins() {
             ready_elapsed_time: Some(now),
             duration: TimeUs(105_000_000),
             resources_loaded: true,
-            key_mode: mode,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(mode),
+            ),
             title: format!("BMZ   /   {}", mode.as_str()),
             artist: "Keyboard test".into(),
             now_bpm: 150.,
@@ -287,7 +299,13 @@ fn keyboard_render_default_and_reference_skins() {
             ..Default::default()
         };
         if ty == 18 {
-            frame.skin_attempt.source_key_mode = Some(KeyMode::K24);
+            frame.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::try_new(
+                    bmz_core::key_mode::SourceKeyMode::new(KeyMode::K24),
+                    bmz_core::key_mode::KeyTransformation::OpponentBattle,
+                )
+                .unwrap(),
+            );
             frame.opponent = Some(bmz_render::snapshot::OpponentRenderSnapshot {
                 combo: 456,
                 max_combo: 500,

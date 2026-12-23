@@ -17,7 +17,7 @@ fn timing_judge_window_tracks_runtime_rules_and_playback_speed() {
             let mut profile = ProfileConfig::new_default("default", "Default", 1);
             profile.play.rule_mode = rule;
             let mut chart = chart();
-            chart.metadata.key_mode = mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
             chart.metadata.judge_rank = Some(rank);
             chart.metadata.judge_rank_spec = Some(JudgeRankSpec { value: rank, kind });
             chart.judge_rank_events.push(JudgeRankEvent {
@@ -123,7 +123,6 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
         &chart,
         &cache,
         bmz_gameplay::rule::RuleMode::Lr2Oraja,
-        false,
     );
 
     assert_eq!(snapshot.title, "Prepared title");
@@ -145,11 +144,48 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
 }
 
 #[test]
+fn prepared_chart_keeps_arrangement_details_only_for_the_same_modes() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_render::snapshot::{RenderSnapshot, SkinKeyState, SkinPlayKeys};
+
+    let nine = PlayKeyModes::try_new(
+        SourceKeyMode::new(KeyMode::K7),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    for keys in [
+        SkinPlayKeys { flip: true, ..SkinPlayKeys::new(PlayKeyModes::from_import(KeyMode::K14)) },
+        SkinPlayKeys { seven_to_nine_pattern: 3, seven_to_nine_type: 2, ..SkinPlayKeys::new(nine) },
+    ] {
+        let mut chart = chart();
+        let mut snapshot = RenderSnapshot::default();
+        let apply = |snapshot: &mut RenderSnapshot, chart: &PlayableChart| {
+            apply_prepared_chart_to_render_snapshot(
+                snapshot,
+                chart,
+                &PlayRenderSnapshotCache::from_chart(chart),
+                bmz_gameplay::rule::RuleMode::Beatoraja,
+            );
+        };
+        chart.metadata.key_modes = keys.modes;
+        for initial in [SkinKeyState::Planned(keys), SkinKeyState::Resolved(keys)] {
+            snapshot.skin_attempt.keys = initial;
+            apply(&mut snapshot, &chart);
+            assert_eq!(snapshot.skin_attempt.keys, SkinKeyState::Resolved(keys));
+        }
+        chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
+        apply(&mut snapshot, &chart);
+        assert_eq!(
+            snapshot.skin_attempt.keys,
+            SkinKeyState::Resolved(SkinPlayKeys::new(chart.metadata.key_modes))
+        );
+    }
+}
+
+#[test]
 fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
-    chart.lane_notes[Lane::Key8.index()].push(tap_note(2, Lane::Key8, 0, 1_000_000));
-    chart.total_notes = 1;
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
     let cache = PlayRenderSnapshotCache::from_chart(&chart);
     let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
 
@@ -158,12 +194,28 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
         &chart,
         &cache,
         bmz_gameplay::rule::RuleMode::Beatoraja,
-        true,
     );
 
-    assert_eq!(snapshot.key_mode, KeyMode::K14);
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K14);
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.total_notes, 1);
+}
+
+#[test]
+fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
+    let mut chart = chart();
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K24);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    let cache = PlayRenderSnapshotCache::from_chart(&chart);
+    let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
+    apply_prepared_chart_to_render_snapshot(
+        &mut snapshot,
+        &chart,
+        &cache,
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+    );
+    assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K48);
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K24));
 }
 
 #[test]

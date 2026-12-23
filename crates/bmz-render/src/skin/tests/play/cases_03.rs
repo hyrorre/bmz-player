@@ -463,7 +463,7 @@ fn random_lane_refs_map_beatoraja_pattern_numbers() {
     pattern[Lane::Key2.index()] = Lane::Key3.index() as u8;
     pattern[Lane::Key3.index()] = Lane::Key1.index() as u8;
 
-    let refs = fixed_random_lane_refs(&pattern, KeyMode::K7, "RANDOM", "NORMAL");
+    let refs = fixed_random_lane_refs(&pattern, LayoutKeyMode::K7, "RANDOM", "NORMAL");
     let state = SkinDrawState {
         result_arrange_index: 2,
         random_lane_refs: refs,
@@ -494,7 +494,7 @@ fn random_lane_refs_map_beatoraja_pattern_numbers() {
 fn random_lane_refs_hide_for_non_fixed_random() {
     let refs = fixed_random_lane_refs(
         &(0..LANE_COUNT as u8).collect::<Vec<_>>(),
-        KeyMode::K7,
+        LayoutKeyMode::K7,
         "S-RANDOM",
         "NORMAL",
     );
@@ -514,7 +514,7 @@ fn random_lane_refs_use_each_sides_arrange() {
     let mut pattern = (0..LANE_COUNT as u8).collect::<Vec<_>>();
     pattern[Lane::Key1.index()] = Lane::Key7.index() as u8;
     pattern[Lane::Key8.index()] = Lane::Key10.index() as u8;
-    let refs = fixed_random_lane_refs(&pattern, KeyMode::K14, "NORMAL", "RANDOM");
+    let refs = fixed_random_lane_refs(&pattern, LayoutKeyMode::K14, "NORMAL", "RANDOM");
     let p2_random = SkinDrawState {
         result_arrange_index: 0,
         result_arrange_2p_index: 2,
@@ -529,7 +529,7 @@ fn random_lane_refs_use_each_sides_arrange() {
     let p1_random = SkinDrawState {
         result_arrange_index: 2,
         result_arrange_2p_index: 0,
-        random_lane_refs: fixed_random_lane_refs(&pattern, KeyMode::K14, "RANDOM", "NORMAL"),
+        random_lane_refs: fixed_random_lane_refs(&pattern, LayoutKeyMode::K14, "RANDOM", "NORMAL"),
         ..p2_random
     };
     assert_eq!(skin_state_imageset_index(450, &p1_random), Some(7));

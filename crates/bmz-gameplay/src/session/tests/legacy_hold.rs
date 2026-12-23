@@ -4,7 +4,8 @@
 use bmz_chart::model::LongNoteMode;
 use bmz_core::clear::GaugeType;
 use bmz_core::input::InputKind;
-use bmz_core::lane::{KeyMode, Lane};
+use bmz_core::key_mode::RuleKeyMode;
+use bmz_core::lane::Lane;
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 
@@ -149,7 +150,7 @@ fn session_for_rule(chart: PlayableChart, rule: RuleMode, events: Vec<ReplayEven
     let mut session = legacy_replay_session(chart, events);
     if rule != RuleMode::Lr2 {
         let windows =
-            crate::judge::window::judge_windows_for_keymode_and_rule_mode(KeyMode::K7, rule);
+            crate::judge::window::judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, rule);
         session.rule_mode = rule;
         session.base_judge_windows = windows;
         session.base_judge_window = windows.note;
@@ -160,7 +161,7 @@ fn session_for_rule(chart: PlayableChart, rule: RuleMode, events: Vec<ReplayEven
         GaugeType::Normal,
         160.0,
         1_000,
-        GaugeProperty::for_rule_mode(KeyMode::K7, rule, None),
+        GaugeProperty::for_rule_mode(RuleKeyMode::K7, rule, None),
         rule,
     );
     session.gauge.set_initial_value(50.0);
@@ -1175,7 +1176,7 @@ fn unjudged_scratch_press_integrates_the_missed_hln_before_changing_hold() {
         GaugeType::Normal,
         19.0,
         1,
-        GaugeProperty::for_rule_mode(KeyMode::K7, RuleMode::Lr2, None),
+        GaugeProperty::for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2, None),
         RuleMode::Lr2,
     );
     let (mut live, _keys) = legacy_human_session_with(chart.clone(), &[]);

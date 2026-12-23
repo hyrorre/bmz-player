@@ -1,6 +1,5 @@
 use bmz_chart::model::LongNoteMode;
 use bmz_core::clear::GaugeType;
-use bmz_core::lane::KeyMode;
 use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::rule::RuleMode;
@@ -149,35 +148,23 @@ pub(crate) const fn source_ln_profile_bits(profile: ChartLnProfile) -> u8 {
         })
 }
 
-pub(crate) const fn effective_key_mode(
-    source: KeyMode,
-    double_option: DoubleOption,
-    session_mode: SessionMode,
-    key_mode_conversion: KeyModeConversionConfig,
-) -> KeyMode {
-    if session_mode.is_battle()
-        || matches!(double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch)
-    {
-        return DoubleOption::battle_key_mode(source);
+/// Keep the editable buttons independent of the selected chart's capabilities.
+pub(crate) fn select_keys(
+    planned: Option<crate::play_key_modes::ResolvedKeyOptions>,
+    double: DoubleOption,
+    buttons: bmz_render::snapshot::SkinConversionButtons,
+) -> bmz_render::snapshot::SkinKeyState {
+    let double =
+        if planned.is_some_and(|applied| applied.conversion() != KeyModeConversionConfig::Off) {
+            DoubleOption::Off
+        } else {
+            double
+        };
+    bmz_render::snapshot::SkinKeyState::Select {
+        planned: planned.map(|applied| applied.modes()),
+        buttons,
+        double_option_index: double_option_index(double),
     }
-    key_mode_conversion.effective_key_mode(source)
-}
-
-/// Select に公開する実効 key mode。
-///
-/// SessionMode の battle は 5K/7K/24K の専用 battle skin を選ぶための状態であり、
-/// 選曲中の譜面モード自体は 10K/14K/48K に変換しない。DP OPTION の BATTLE は従来どおり
-/// Normal/Practice/Autoplay で 10K/14K/48K を返す。
-pub(crate) const fn select_effective_key_mode(
-    source: KeyMode,
-    double_option: DoubleOption,
-    session_mode: SessionMode,
-    key_mode_conversion: KeyModeConversionConfig,
-) -> KeyMode {
-    if session_mode.uses_battle_skin() {
-        return source;
-    }
-    effective_key_mode(source, double_option, SessionMode::Normal, key_mode_conversion)
 }
 
 #[cfg(test)]
@@ -214,6 +201,14 @@ mod tests {
 
     #[test]
     fn select_keeps_source_key_mode_for_battle_sessions() {
+        use bmz_core::lane::KeyMode;
+        let select_effective_key_mode = |source, double, session, conversion| {
+            let planned = crate::play_key_modes::PlayKeyOptions::for_profile(
+                session, false, double, conversion,
+            )
+            .resolve(bmz_core::key_mode::SourceKeyMode::new(source));
+            select_keys(Some(planned), double, Default::default()).effective_key_mode().unwrap()
+        };
         assert_eq!(
             select_effective_key_mode(
                 KeyMode::K5,

@@ -232,7 +232,10 @@ fn byte_import_matches_file_import_and_keeps_raw_identity_for_all_formats() {
         assert_eq!(from_bytes.chart.identity, compute_chart_identity(text.as_bytes()));
         assert_eq!(from_bytes.chart.identity, from_file.chart.identity);
         assert_eq!(from_bytes.chart.metadata.title, from_file.chart.metadata.title);
-        assert_eq!(from_bytes.chart.metadata.key_mode, from_file.chart.metadata.key_mode);
+        assert_eq!(
+            from_bytes.chart.source_key_mode().raw(),
+            from_file.chart.source_key_mode().raw()
+        );
         assert_eq!(from_bytes.chart.metadata.source_format, from_file.chart.metadata.source_format);
         assert_eq!(from_bytes.chart.total_notes, from_file.chart.total_notes);
         assert_eq!(from_bytes.bms_random_choices, from_file.bms_random_choices);

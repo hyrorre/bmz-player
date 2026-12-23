@@ -3,6 +3,7 @@ use crate::config::profile_config::ProfileConfig;
 use crate::screens::play_session::{PlaySessionOptions, build_game_session};
 use bmz_audio::clock::AudioClock;
 use bmz_chart::model::{LongNotePair, LongNoteStyle, ScrollEvent, SpeedEvent, TimingEvent};
+use bmz_core::lane::KeyMode;
 use bmz_gameplay::judge::model::{ActiveLongNote, LongNoteEndRef};
 use std::sync::atomic::AtomicU64;
 
@@ -507,7 +508,7 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
     use crate::select_options::DoubleOption;
 
     let mut chart = mixed_chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     for (lane, id_offset) in [(Lane::Scratch, 10), (Lane::Scratch2, 20)] {
         for source in [Lane::Key3, Lane::Key1, Lane::Key2] {
             let mut notes = chart.notes_for_lane(source).to_vec();
@@ -529,6 +530,12 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
         chart.long_notes.push(long);
     }
     chart.long_notes.sort_by_key(|long| long.start_time);
+    let mut battle = chart.clone();
+    battle.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    battle.lane_notes[Lane::Scratch2.index()].clear();
+    battle.long_notes.retain(|long| long.lane != Lane::Scratch2);
+    crate::screens::play_session::apply_double_option(&mut battle, DoubleOption::BattleAutoScratch);
+    let battle = Arc::new(battle);
     let chart = Arc::new(chart);
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
     profile.play.show_hidden_notes = true;
@@ -561,7 +568,9 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
         ),
     ] {
         profile.play.hide_auto_scratch_notes = hide_notes;
-        let mut session = build_game_session(chart.clone(), &profile, options);
+        let source =
+            if options.double_option == DoubleOption::BattleAutoScratch { &battle } else { &chart };
+        let mut session = build_game_session(Arc::clone(source), &profile, options);
         let now = TimeUs(0);
         session.hispeed = 1.0;
         session.audio_clock.pause_at(now);
@@ -697,7 +706,7 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
         for fade in [-100, 0, 100] {
             for constant in [false, true] {
                 let mut chart = mixed_chart();
-                chart.metadata.key_mode = key_mode;
+                chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
                 chart.timing_events = vec![
                     TimingEvent {
                         tick: ChartTick(1152),

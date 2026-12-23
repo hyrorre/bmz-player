@@ -1,6 +1,5 @@
 //! G-BATTLE opponent panel added to the separately installed ADFX02/ECFN select skin.
 use super::*;
-use bmz_core::lane::KeyMode;
 use bmz_render::plan::TextureId;
 use bmz_render::scene::SelectBattleSnapshot;
 use ecfn_detail_options::{decode, skin_path};
@@ -143,7 +142,7 @@ fn pattern(keys: &[u8]) -> Vec<u8> {
 fn single(arrange: &str, keys: &[u8]) -> SelectBattleSnapshot {
     SelectBattleSnapshot {
         name: "opponent name must stay hidden".into(),
-        key_mode: KeyMode::K7,
+        key_mode: bmz_core::key_mode::SourceKeyMode::K7,
         arrange: Some(arrange.into()),
         lane_shuffle_pattern: pattern(keys),
         ..Default::default()
@@ -176,7 +175,7 @@ fn ecfn_battle_info_draws_the_opponent_like_the_native_windows() {
         flip[1..8].copy_from_slice(&[9, 12, 10, 14, 8, 11, 13]);
         flip[8..15].copy_from_slice(&[7, 6, 5, 4, 3, 2, 1]);
         let double = SelectBattleSnapshot {
-            key_mode: KeyMode::K14,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K14,
             arrange_2p: Some("MIRROR".into()),
             double_option: Some("FLIP".into()),
             lane_shuffle_pattern: flip,
@@ -192,7 +191,7 @@ fn ecfn_battle_info_draws_the_opponent_like_the_native_windows() {
 
         // 9K lanes 8 and 9, and a scratch moved by RANDOM-EX, have no Starseeker tile.
         panel.show(Some(SelectBattleSnapshot {
-            key_mode: KeyMode::K9,
+            key_mode: bmz_core::key_mode::SourceKeyMode::K9,
             lane_shuffle_pattern: vec![0, 9, 5, 3, 7, 1, 8, 4, 2, 6, 10, 11, 12, 13, 14, 15],
             ..single("RANDOM", &[])
         }));

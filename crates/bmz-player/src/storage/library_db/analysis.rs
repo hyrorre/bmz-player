@@ -18,7 +18,7 @@ impl ChartAnalysis {
     ) -> Self {
         let seconds = analysis_distribution_seconds(chart);
         let mut distribution = vec![ChartDistributionSecond::default(); seconds.max(1)];
-        let mut lane_notes = Lane::ALL[..chart.metadata.key_mode.pattern_len()]
+        let mut lane_notes = Lane::ALL[..chart.layout_key_mode().pattern_len()]
             .iter()
             .map(|lane| ChartLaneNotes { lane_index: lane.index() as u8, ..Default::default() })
             .collect::<Vec<_>>();
@@ -156,8 +156,8 @@ impl ChartAnalysis {
             density,
             peak_density,
             end_density,
-            total_gauge: gauge_total_for_key_mode(
-                chart.metadata.key_mode,
+            total_gauge: gauge_total_for_source(
+                chart.source_key_mode(),
                 chart.metadata.total,
                 canonical_total_notes,
             ),

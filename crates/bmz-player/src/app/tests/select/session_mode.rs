@@ -24,12 +24,12 @@ pub(super) fn assert_battle_session_mode_snapshots(app: &mut WinitApp) {
     }
     app.set_session_mode(SessionMode::Normal);
     app.select.double_option = DoubleOption::Battle;
-    assert_eq!(app.select_snapshot().skin_attempt.effective_key_mode, Some(KeyMode::K14));
+    assert_eq!(app.select_snapshot().skin_attempt.keys.effective_key_mode(), Some(KeyMode::K14));
     assert_eq!(app.selected_arrange_option_lane(Lane::Key8), Lane::Key8);
     app.open_select_ir_battle();
     let snapshot = app.select_snapshot();
     assert_eq!(snapshot.skin_attempt.session_mode_index, Some(0));
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.assist, "G-BATTLE");
     assert_eq!(app.selected_arrange_option_lane(Lane::Key8), Lane::Key1);
     app.execute_select_skin_event(SKIN_EVENT_SELECT_SESSION_MODE, -1);
@@ -219,6 +219,7 @@ fn session_mode_skin_clicks_update_profile_like_keyboard_without_starting_play()
 #[test]
 #[ignore = "creates a Winit event loop; run alone with --ignored"]
 fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
+    use bmz_core::key_mode::InputKeyMode;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
     let event_loop =
@@ -243,17 +244,17 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
     app.viewer_mode = false;
     // Distinct HS-FIX and duration values show which slot each step uses.
     let slots = [
-        (KeyMode::K5, HsFixConfig::StartBpm, 450),
-        (KeyMode::K7, HsFixConfig::MinBpm, 472),
-        (KeyMode::K10, HsFixConfig::MaxBpm, 417),
-        (KeyMode::K14, HsFixConfig::MainBpm, 400),
+        (InputKeyMode::K5, HsFixConfig::StartBpm, 450),
+        (InputKeyMode::K7, HsFixConfig::MinBpm, 472),
+        (InputKeyMode::K10, HsFixConfig::MaxBpm, 417),
+        (InputKeyMode::K14, HsFixConfig::MainBpm, 400),
     ];
     for (mode, hs_fix, duration_ms) in slots {
         app.boot.profile_config.activate_play_mode(mode);
         app.boot.profile_config.play.hs_fix = hs_fix;
         app.boot.profile_config.lane.target_green_number =
             crate::config::play::green_number_from_duration_ms(duration_ms);
-        if mode == KeyMode::K7 {
+        if mode == InputKeyMode::K7 {
             app.boot.profile_config.play.lane_effect = LaneEffectConfig::HiddenSudden;
             let lane = &mut app.boot.profile_config.lane;
             lane.floating_policy = FloatingPolicyConfig::Locked;
@@ -264,8 +265,9 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         }
         app.boot.profile_config.sync_active_play_mode();
     }
-    let slot_settings = |mode: KeyMode| slots.iter().find(|(slot, _, _)| *slot == mode).unwrap();
-    let assert_slot = |app: &WinitApp, mode: KeyMode, context: &str| {
+    let slot_settings =
+        |mode: InputKeyMode| slots.iter().find(|(slot, _, _)| *slot == mode).unwrap();
+    let assert_slot = |app: &WinitApp, mode: InputKeyMode, context: &str| {
         assert_eq!(app.boot.profile_config.active_play_mode, mode, "{context}");
         assert_eq!(app.boot.profile_config.play.hs_fix, slot_settings(mode).1, "{context}");
         assert_eq!(app.select.hs_fix_option, hs_fix_option_from_profile(slot_settings(mode).1));
@@ -280,7 +282,8 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         assert_eq!(app.select_snapshot().note_display_duration_ms, Some(expected));
     }
 
-    for (index, source, doubled) in [(0, KeyMode::K7, KeyMode::K14), (1, KeyMode::K5, KeyMode::K10)]
+    for (index, source, doubled) in
+        [(0, InputKeyMode::K7, InputKeyMode::K14), (1, InputKeyMode::K5, InputKeyMode::K10)]
     {
         let chart_id = index as i64 + 1;
         app.select.selected_index = index;
@@ -322,10 +325,10 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             let request = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
             let attempt = snapshot.skin_attempt;
             for (button, value) in [
-                (355, i32::from(attempt.key_mode_convert_index)),
-                (356, i32::from(attempt.double_mirror_auto_scratch)),
-                (360, i32::from(attempt.seven_to_nine_pattern)),
-                (361, i32::from(attempt.seven_to_nine_type)),
+                (355, i32::from(attempt.keys.buttons().index)),
+                (356, i32::from(attempt.keys.buttons().auto_scratch)),
+                (360, i32::from(attempt.keys.buttons().pattern)),
+                (361, i32::from(attempt.keys.buttons().scratch_type)),
             ] {
                 assert_eq!(request.runtime_state.event_index_values[&button], value, "{context}");
             }
@@ -338,10 +341,48 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             app.play.pending_decide = None;
             app.invalidate_play_preload();
 
-            assert_eq!(app.activate_play_start_key_mode(chart_id, &mut options), expected);
+            let input_mode = app.planned_key_modes_for_chart(chart_id, &options).input();
+            assert_eq!(input_mode, expected);
+            app.activate_play_start_key_mode(input_mode, &mut options);
             assert_slot(&app, expected, &context);
             assert_eq!(options.hs_fix, app.select.hs_fix_option, "{context}");
         }
     }
     app.set_session_mode(SessionMode::Normal);
+    app.select.double_option = DoubleOption::Battle;
+    let mut mixed = select_course_row(2, 2);
+    mixed.common_key_mode = None;
+    let mut unresolved = select_chart_row(7);
+    unresolved.chart = None;
+    for item in [
+        SelectItem::Course(mixed),
+        SelectItem::Chart(unresolved),
+        chart_row_with_mode(8, "unknown"),
+        chart_row_with_mode(9, "14K"),
+    ] {
+        app.select.select_items = vec![item];
+        app.select.selected_index = 0;
+        let keys = app.select_snapshot().skin_attempt.keys;
+        let source = app
+            .selected_chart_row()
+            .and_then(|row| row.chart.as_ref())
+            .and_then(|chart| chart.source_key_mode());
+        assert_eq!(keys.source_key_mode(), source);
+        assert_eq!(keys.effective_key_mode(), source.map(|mode| mode.raw()));
+        assert_eq!(keys.buttons().index, 2, "button 355 still shows the saved setting");
+        let expected = match app.select.select_items.first() {
+            Some(SelectItem::Course(_)) => None,
+            _ if source.is_some() => Some(InputKeyMode::K14),
+            _ => Some(InputKeyMode::K7),
+        };
+        assert_eq!(app.selected_play_config_key_mode(), expected);
+        assert_eq!(app.detail_options_mode(), expected.unwrap_or(InputKeyMode::K7));
+        for panel in [0, 2, 0] {
+            app.select.select_option_panel = panel;
+            app.sync_selected_play_mode();
+            if let Some(mode) = expected {
+                assert_slot(&app, mode, "opening the detail panel does not switch slots");
+            }
+        }
+    }
 }

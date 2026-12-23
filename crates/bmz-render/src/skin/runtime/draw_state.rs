@@ -42,7 +42,6 @@ pub struct SkinDrawState {
     pub play_timer_ms: Option<i32>,
     pub rhythm_timer_ms: Option<i32>,
     pub quarter_note_elapsed_ms: Option<i32>,
-    pub key_mode: KeyMode,
     pub skin_attempt: SkinAttemptState,
     pub select_bar_elapsed_ms: i32,
     pub select_option_panel_elapsed_ms: i32,
@@ -536,10 +535,18 @@ pub struct SkinDrawState {
     /// 設定項目の編集モード中 (`in_settings` と併用)。
     pub settings_editing: bool,
     /// 選曲中の曲行キーモード。beatoraja OPTION_MODE_* (160..164) 用。
-    pub select_chart_key_mode: Option<KeyMode>,
+    pub select_chart_key_mode: Option<SourceKeyMode>,
 }
 
 impl SkinDrawState {
+    pub fn layout_key_mode(&self) -> LayoutKeyMode {
+        self.skin_attempt.keys.layout_key_mode()
+    }
+
+    pub fn rule_key_mode(&self) -> RuleKeyMode {
+        self.skin_attempt.keys.rule_key_mode()
+    }
+
     pub(in crate::skin) fn displayed_rule_mode_index(&self) -> usize {
         self.skin_attempt.display_rule_index.unwrap_or(self.rule_mode_index)
     }
@@ -575,7 +582,6 @@ impl Default for SkinDrawState {
             play_timer_ms: None,
             rhythm_timer_ms: None,
             quarter_note_elapsed_ms: None,
-            key_mode: KeyMode::default(),
             skin_attempt: SkinAttemptState::default(),
             select_bar_elapsed_ms: 0,
             select_option_panel_elapsed_ms: 0,

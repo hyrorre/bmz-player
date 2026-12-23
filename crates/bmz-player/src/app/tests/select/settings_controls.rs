@@ -1,6 +1,7 @@
 //! 設定フォルダの操作と、プレー中の 1P / 2P 割り当て (WinitApp を作るテスト)。
 
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 fn two_controller_app(
     event_loop: &EventLoop<AppUserEvent>,
@@ -48,7 +49,7 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
     app.boot.profile_config.play.assist.auto_scratch = false;
     app.execute_select_skin_event(356, -1);
     assert_eq!(app.select.double_option, DoubleOption::Off);
-    assert!(app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    assert!(app.select_snapshot().skin_attempt.keys.buttons().auto_scratch);
     let saved = toml::to_string(&app.boot.profile_config).unwrap();
     let loaded: ProfileConfig = toml::from_str(&saved).unwrap();
     assert!(loaded.play.double_mirror_auto_scratch);
@@ -61,7 +62,7 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
     ] {
         app.execute_select_skin_event(355, arg);
         let attempt = app.select_snapshot().skin_attempt;
-        assert_eq!(attempt.key_mode_convert_index, index);
+        assert_eq!(attempt.keys.buttons().index, index);
         assert_eq!(app.select.double_option, double);
         assert_eq!(app.boot.profile_config.play.double_option, double_config_from_option(double));
         assert_eq!(app.boot.profile_config.play.seven_to_nine_pattern, pattern);
@@ -74,29 +75,28 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
     }
     app.execute_select_skin_event(LR2_BUTTON_BASE + 356, 1);
     assert_eq!(app.select.double_option, DoubleOption::Battle);
-    assert!(!app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    assert!(!app.select_snapshot().skin_attempt.keys.buttons().auto_scratch);
     app.execute_select_skin_event(360, 1);
     assert_eq!(app.select.double_option, DoubleOption::Off);
-    assert_eq!(app.select_snapshot().skin_attempt.key_mode_convert_index, 1);
+    assert_eq!(app.select_snapshot().skin_attempt.keys.buttons().index, 1);
     app.execute_select_skin_event(355, -1);
-    assert_eq!(app.select_snapshot().skin_attempt.key_mode_convert_index, 0);
+    assert_eq!(app.select_snapshot().skin_attempt.keys.buttons().index, 0);
 
     // Ordinary AUTO SCRATCH also makes a manually selected DOUBLE MIRROR play as BATTLE AS.
     app.boot.profile_config.play.assist.auto_scratch = true;
     app.execute_select_skin_event(355, -1);
     assert_eq!(app.select.double_option, DoubleOption::Battle);
-    assert!(!app.select_snapshot().skin_attempt.double_mirror_auto_scratch);
+    assert!(!app.select_snapshot().skin_attempt.keys.buttons().auto_scratch);
     for replay in [false, true] {
         let options = PlayStartOptions {
             replay_player: replay.then(Default::default),
             ..app.play_start_options()
         };
-        let attempt = app.skin_attempt_for_chart(1, &options);
-        let load =
-            lua_runtime_state_for_play(&options, false, KeyMode::K14, None, "Player", attempt);
+        let attempt = app.skin_attempt_from_options(&app.skin_attempt_chart(1).unwrap(), &options);
+        let load = lua_runtime_state_for_play(&options, false, None, "Player", attempt);
         assert_eq!(load.event_index_values[&355], 2);
         assert_eq!(load.event_index_values[&356], i32::from(!replay));
-        assert_eq!(attempt.double_option_index, Some(if replay { 2 } else { 3 }));
+        assert_eq!(attempt.keys.double_option_index(), Some(if replay { 2 } else { 3 }));
     }
 
     app.boot.app_config.video.mode = WindowMode::BorderlessFullscreen;
@@ -404,15 +404,14 @@ fn play_in_progress_resolves_input_with_the_play_start_slots() {
         Default::default(),
         &RenderSnapshot::default(),
         &app.boot.profile_config,
-        KeyMode::K14,
-        KeyMode::K14,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
         start_slots,
     ));
     app.play.play_option_input = Some(PlayOptionInput::new(
-        KeyMode::K14,
+        InputKeyMode::K14,
         crate::config::play::lane_binding_for_chart_with_slots(
             &app.boot.profile_config.input,
-            KeyMode::K14,
+            InputKeyMode::K14,
             start_slots,
         ),
         &app.boot.profile_config.input,

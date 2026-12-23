@@ -34,8 +34,20 @@ fn lr2_2p_bomb_destination_uses_play_key_mode_op() {
         a
     };
 
-    let active_14k = SkinDrawState { key_mode: KeyMode::K14, bomb_ms, ..Default::default() };
-    let inactive_7k = SkinDrawState { key_mode: KeyMode::K7, bomb_ms, ..Default::default() };
+    let active_14k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
+        bomb_ms,
+        ..Default::default()
+    };
+    let inactive_7k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
+        bomb_ms,
+        ..Default::default()
+    };
 
     assert_eq!(document.static_image_render_items(&sources, &active_14k).len(), 1);
     assert!(document.static_image_render_items(&sources, &inactive_7k).is_empty());
@@ -65,10 +77,10 @@ fn note_rect_for_progress_shifts_with_lift() {
     let state_lifted = SkinDrawState { offset_lift_px: 72, ..SkinDrawState::default() };
 
     let rect_no_lift = skin
-        .note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.0, note_height, &state_no_lift)
+        .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.0, note_height, &state_no_lift)
         .unwrap();
     let rect_lifted = skin
-        .note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.0, note_height, &state_lifted)
+        .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.0, note_height, &state_lifted)
         .unwrap();
 
     let judge_no_lift = 580.0 / 720.0;
@@ -133,7 +145,7 @@ fn pms_missed_note_skin(dst2: i32) -> SkinContext {
 }
 
 fn missed_note_bottom(skin: &SkinContext, fall: f32, state: &SkinDrawState) -> Option<f32> {
-    skin.missed_note_rect_for_fall(Lane::Key1, KeyMode::K9, fall, 0.1, state)
+    skin.missed_note_rect_for_fall(Lane::Key1, LayoutKeyMode::K9, fall, 0.1, state)
         .map(|rect| rect.y + rect.height)
 }
 
@@ -187,9 +199,9 @@ fn note_body_rect_shifts_with_lift() {
     let state_lifted = SkinDrawState { offset_lift_px: 72, ..SkinDrawState::default() };
 
     let rect_no_lift =
-        skin.note_body_rect(Lane::Key1, KeyMode::K7, 0.0, 0.5, &state_no_lift).unwrap();
+        skin.note_body_rect(Lane::Key1, LayoutKeyMode::K7, 0.0, 0.5, &state_no_lift).unwrap();
     let rect_lifted =
-        skin.note_body_rect(Lane::Key1, KeyMode::K7, 0.0, 0.5, &state_lifted).unwrap();
+        skin.note_body_rect(Lane::Key1, LayoutKeyMode::K7, 0.0, 0.5, &state_lifted).unwrap();
 
     // beatoraja 座標系（y-up）での body 位置:
     //   body.y      = tail_bottom = area.height * (1 - tail_y) = 580/720 * 0.5 = 290/720
@@ -224,7 +236,7 @@ fn notes_offset_keeps_long_note_caps_joined_to_body() {
     )
     .unwrap();
     let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
-    let note_height = skin.document_note_height(Lane::Key1, KeyMode::K7).unwrap();
+    let note_height = skin.document_note_height(Lane::Key1, LayoutKeyMode::K7).unwrap();
 
     for offset_h in [-4, 6] {
         let mut offsets = SkinOffsetValues::default();
@@ -233,11 +245,13 @@ fn notes_offset_keeps_long_note_caps_joined_to_body() {
             crate::skin_offset::SkinOffsetValue { h: offset_h, ..Default::default() },
         );
         let state = SkinDrawState { skin_offsets: offsets, ..SkinDrawState::default() };
-        let head =
-            skin.note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.0, note_height, &state).unwrap();
-        let tail =
-            skin.note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.5, note_height, &state).unwrap();
-        let body = skin.note_body_rect(Lane::Key1, KeyMode::K7, 0.0, 0.5, &state).unwrap();
+        let head = skin
+            .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.0, note_height, &state)
+            .unwrap();
+        let tail = skin
+            .note_rect_for_progress(Lane::Key1, LayoutKeyMode::K7, 0.5, note_height, &state)
+            .unwrap();
+        let body = skin.note_body_rect(Lane::Key1, LayoutKeyMode::K7, 0.0, 0.5, &state).unwrap();
 
         assert!(approx_eq(body.y, tail.y + tail.height));
         assert!(approx_eq(body.y + body.height, head.y));
@@ -384,7 +398,9 @@ fn skin_image_index_number_maps_replay_slot_rules() {
 #[test]
 fn timing_judge_areas_follow_beatoraja_mode_windows() {
     let areas = beatoraja_timing_judge_areas(&SkinDrawState {
-        key_mode: KeyMode::K7,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         judge_rank: None,
         ..SkinDrawState::default()
     });
@@ -397,9 +413,63 @@ fn timing_judge_areas_follow_beatoraja_mode_windows() {
 }
 
 #[test]
+fn timing_graph_uses_the_seven_key_rules_on_a_converted_nine_key_board() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    let modes = PlayKeyModes::try_new(
+        SourceKeyMode::new(KeyMode::K7),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    for rule_mode_index in [0, 1, 2, 3] {
+        let seven = SkinDrawState {
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
+            rule_mode_index,
+            judge_rank: Some(75),
+            ..Default::default()
+        };
+        let converted = SkinDrawState {
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(modes),
+            ..seven.clone()
+        };
+        assert_eq!(timing_judge_areas(&converted), timing_judge_areas(&seven));
+    }
+}
+
+#[test]
+fn score_ref_uses_the_rule_even_when_the_same_nine_lanes_are_visible() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+
+    for rule_mode_index in [0, crate::snapshot::LR2_RULE_MODE_INDEX] {
+        for (keep_seven_key_rules, expected) in [(true, 200_000), (false, 100_000)] {
+            let modes = PlayKeyModes::try_new(
+                SourceKeyMode::K7,
+                KeyTransformation::SevenToNine { keep_seven_key_rules },
+            )
+            .unwrap();
+            let mut state = SkinDrawState {
+                skin_attempt: crate::snapshot::SkinAttemptState::resolved(modes),
+                rule_mode_index,
+                total_notes: 1,
+                max_combo: 1,
+                ..Default::default()
+            };
+            state.judge_counts.pgreat = 1;
+            assert_eq!(state.layout_key_mode(), LayoutKeyMode::K9);
+            assert_eq!(lua_main_state_number(100, &state), expected);
+            state.result_failed = Some(false);
+            assert_eq!(lua_main_state_number(100, &state), expected);
+        }
+    }
+}
+
+#[test]
 fn timing_judge_areas_apply_pms_rank_rule() {
     let areas = beatoraja_timing_judge_areas(&SkinDrawState {
-        key_mode: KeyMode::K9,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9),
+        ),
         judge_rank: Some(33),
         ..SkinDrawState::default()
     });
@@ -421,7 +491,9 @@ fn timing_judge_bands_use_effective_window_instead_of_rank_and_rule() {
         )
     };
     let state = SkinDrawState {
-        key_mode: KeyMode::K7,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         judge_rank: Some(0),
         rule_mode_index: 1,
         note_judge_window: Some(window),
@@ -451,7 +523,9 @@ fn timing_judge_areas_without_session_follow_rule_mode() {
     for (key_mode, pgreat, good) in [(KeyMode::K7, 16.666, 116.666), (KeyMode::K9, 25.0, 116.667)] {
         for rank in [None, Some(0), Some(4), Some(150)] {
             let areas = timing_judge_areas(&SkinDrawState {
-                key_mode,
+                skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+                ),
                 judge_rank: rank,
                 rule_mode_index: 2,
                 ..Default::default()
@@ -675,17 +749,17 @@ fn note_lane_area_resolves_flat_frame_dst_after_expansion() {
 
     let enabled: Vec<i32> = vec![];
     // Key1 is index 0 → first Frame
-    let area = document.note_lane_area(Lane::Key1, KeyMode::K7, &enabled).unwrap();
+    let area = document.note_lane_area(Lane::Key1, LayoutKeyMode::K7, &enabled).unwrap();
     assert!(approx_eq(area.x, 90.0 / 1280.0));
     assert!(approx_eq(area.y, 0.0));
     assert!(approx_eq(area.width, 50.0 / 1280.0));
     assert!(approx_eq(area.height, 580.0 / 720.0));
     // Key2 is index 1 → second Frame
-    let area2 = document.note_lane_area(Lane::Key2, KeyMode::K7, &enabled).unwrap();
+    let area2 = document.note_lane_area(Lane::Key2, LayoutKeyMode::K7, &enabled).unwrap();
     assert!(approx_eq(area2.x, 140.0 / 1280.0));
     assert!(approx_eq(area2.width, 40.0 / 1280.0));
     // Scratch is index 7 → eighth Frame
-    let scratch = document.note_lane_area(Lane::Scratch, KeyMode::K7, &enabled).unwrap();
+    let scratch = document.note_lane_area(Lane::Scratch, LayoutKeyMode::K7, &enabled).unwrap();
     assert!(approx_eq(scratch.x, 20.0 / 1280.0));
     assert!(approx_eq(scratch.width, 70.0 / 1280.0));
 }
@@ -720,28 +794,28 @@ fn note_lane_area_resolves_conditional_dst_for_enabled_option() {
 
     let enabled = vec![920];
     // Key1 is index 0
-    let area = document.note_lane_area(Lane::Key1, KeyMode::K7, &enabled).unwrap();
+    let area = document.note_lane_area(Lane::Key1, LayoutKeyMode::K7, &enabled).unwrap();
     assert!(approx_eq(area.x, 90.0 / 1280.0));
     assert!(approx_eq(area.y, 0.0));
     assert!(approx_eq(area.width, 50.0 / 1280.0));
     assert!(approx_eq(area.height, 580.0 / 720.0));
 
     // Scratch is index 7
-    let scratch_area = document.note_lane_area(Lane::Scratch, KeyMode::K7, &enabled).unwrap();
+    let scratch_area = document.note_lane_area(Lane::Scratch, LayoutKeyMode::K7, &enabled).unwrap();
     assert!(approx_eq(scratch_area.x, 20.0 / 1280.0));
     assert!(approx_eq(scratch_area.width, 70.0 / 1280.0));
 
     // Without the required option, returns None
-    assert!(document.note_lane_area(Lane::Key1, KeyMode::K7, &[]).is_none());
+    assert!(document.note_lane_area(Lane::Key1, LayoutKeyMode::K7, &[]).is_none());
 }
 
 #[test]
 fn beatoraja_note_index_maps_6k_lanes_without_scratch() {
-    assert_eq!(beatoraja_note_index(Lane::Key1, KeyMode::K6), 0);
-    assert_eq!(beatoraja_note_index(Lane::Key2, KeyMode::K6), 1);
-    assert_eq!(beatoraja_note_index(Lane::Key3, KeyMode::K6), 2);
-    assert_eq!(beatoraja_note_index(Lane::Key4, KeyMode::K6), 3);
-    assert_eq!(beatoraja_note_index(Lane::Key5, KeyMode::K6), 4);
-    assert_eq!(beatoraja_note_index(Lane::Key6, KeyMode::K6), 5);
-    assert_eq!(beatoraja_note_index(Lane::Scratch, KeyMode::K6), 5);
+    assert_eq!(beatoraja_note_index(Lane::Key1, LayoutKeyMode::K6), 0);
+    assert_eq!(beatoraja_note_index(Lane::Key2, LayoutKeyMode::K6), 1);
+    assert_eq!(beatoraja_note_index(Lane::Key3, LayoutKeyMode::K6), 2);
+    assert_eq!(beatoraja_note_index(Lane::Key4, LayoutKeyMode::K6), 3);
+    assert_eq!(beatoraja_note_index(Lane::Key5, LayoutKeyMode::K6), 4);
+    assert_eq!(beatoraja_note_index(Lane::Key6, LayoutKeyMode::K6), 5);
+    assert_eq!(beatoraja_note_index(Lane::Scratch, LayoutKeyMode::K6), 5);
 }
