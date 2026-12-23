@@ -301,3 +301,19 @@
 - ホスト固定の往復: `Idle` で `Host` にして戻したときも、元の選曲者に返す（これまでは `Void` の結果画面だけ）。`Decided` の結果画面で `Host` にし、部屋が `Idle` へ進んでから戻した場合も順番がずれていたので、進むときに、交互なら次に選ぶはずだった人を覚える（勝敗が決まった時点の方式 `Agg.decided_pick` が `Host` 以外のときだけ）。結果画面の中だけの往復は、もともとずれない。
 - 回帰テスト `i1_`〜`i5_`（`tests/review7.rs`、30件。3席の試験のために `Net::join` を足した）。6b15c081 の `src/` では最初の24件のうち18件が失敗し、残る6件は比較条件。追加の6件は、追加の修正の前のコードで `i4_no_later_end_replaces_a_quit`、`i4_a_third_seat_is_not_shown_a_lamp_after_a_quit`、`i5_` の3件が失敗した（`i5_comparisons_of_the_decided_round` は比較条件）。
 - 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継。
+
+### 2026-12-23 第8回レビューの修正（PR #329）
+
+オーナーの第8回レビュー（P2が1件）に対応した。文書は `docs/arena.md` と `docs/arena-session-rework-spec.md`（第10.4g節ほか）に反映した。
+
+- 原因: 退室した選曲者の `agg.picker` を `forget_seat` がホストに替え、`Decided` のあとの「次の席」をそのホストから計算していた。ゲストが入れ替わる時点が進行の前か後かで、次の選曲者が変わった。
+- 直し方: 試行を提案した席を `agg.picker` とは別に `Agg.attempt_picker` に持ち、`State` に `AttemptView.picker` として載せる（`PROTOCOL` は 2 のまま）。次の選曲者とラウンド番号の計算は `release.rs` の `Turn` にまとめ、部屋側の進行、端末側の提案判定、`advance` の `retry_picker` の記録がそこだけを呼ぶ。`RoomState.picker` の意味と、退室でホストに替える処理は変えていない。
+- 同じ種類の漏れ: ゲストが選んだラウンドのあと、ホストの切断中にホスト自身が SELECT へ戻ると部屋が次へ進み、切断中のホストの席を飛ばしてゲストが続けて選べた（以前からの動作）。`Turn::next_in_rotation` で、ホストの席は接続の状態にかかわらず順番に入れる。
+- 相談中の現状（`j5_` で固定）: ホストが選んだラウンドのあとは、ゲストが入れ替わる時点で次の選曲者が変わる。進行の時点で切断中のゲストの席は順番を飛ばす。
+- 回帰テスト `j1_`〜`j5_`（`tests/review8.rs`、33件）。修正前のコード（12094cb8）に `AttemptView.picker` を見る確認を外して最初の30件を足すと13件が失敗し、17件は比較条件として通る。失敗するもの: `j1_` の7件、`j2_` の3件（`j2_comparisons_after_the_guests_round` は演奏中に入れ替える場合で失敗する）、`j4_` の3件。ホストの切断中の自動進行の3件は、ホストの席を入れる修正だけを外すと失敗する。
+- 期待値を変えた既存テスト: `q1_a_seat_taken_over_while_the_host_was_cut_is_a_leave_and_a_join`（不具合を期待値にしていた）。
+- 実行結果（2026-12-23、Windows、debug）:
+  - `cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`: 警告なし。
+  - `cargo test -p bmz-arena -p bmz-arena-proto --locked`: `bmz-arena` は454件、`bmz-arena-proto` は76件が成功。失敗0件。
+  - `cargo test -p bmz-arena --locked -- --ignored`（fuzz）: 8件が成功。
+- 未確認: 実際の BMZ の画面、WebSocket 経由の通信、実物の中継。

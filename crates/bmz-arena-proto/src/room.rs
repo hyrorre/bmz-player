@@ -217,6 +217,12 @@ pub struct AttemptView {
     /// attempt, whatever happens to the seats.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub participants: Vec<Participant>,
+    /// The seat whose proposal this attempt is. It does not change during the attempt, also when
+    /// that seat is left or taken by another device (`RoomState.picker` goes to the host then).
+    /// After a decided round the picker of the next one is the seat after this one. `None`: the
+    /// host did not send it; `RoomState.picker` is used in its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker: Option<Seat>,
 }
 
 /// Rounds won by a seat.

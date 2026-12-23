@@ -35,7 +35,7 @@ PR #329 で合意した、`bmz-arena` の状態管理の作り直しと `bmz-are
 
 | 持ち物 | 持つ端末 | 内容 |
 | --- | --- | --- |
-| 集計 | ホスト | `session_id`、`settings`、`rules`、`round`、`picker`、`scores`、`draws`、`history`、`notice`、次の `attempt_id`、`host_seq` |
+| 集計 | ホスト | `session_id`、`settings`、`rules`、`round`、`picker`、`attempt_picker`（試行を提案した席）、`scores`、`draws`、`history`、`notice`、次の `attempt_id`、`host_seq` |
 | 結果確定通知の保持 | ホスト | 第5.4節 |
 | `Mirror` | メンバー | 最後に採用した `RoomState`、応答待ちの要求1件 |
 | `floor`、`settled` | 全端末 | 第5.2節、第5.4節 |
@@ -221,7 +221,7 @@ struct SeatEntry {
 | 状態 | 入力 | 次の状態 | 出力 |
 | --- | --- | --- | --- |
 | `Idle` | 選曲者の `Propose`（検査は現行どおり） | `Proposed` | `ActionResult`。`ready` つきなら選曲者を `ready` に入れる |
-| `Finished` | 次の選曲者の `Propose` | 検査をすべて通ったときだけ、ラウンドを進めてから `Proposed`。断ったときは `Finished` のまま何も変えない（勝ち数、履歴、`session_id`、`taken_over`、予約中の規則、各席の `left_select`） | 同上。断った理由は現行と同じ順（`NotPicker`、`StaleState`、`NotAllowed`、席の状態、`PeerUnconfirmed`、`NotEnoughPlayers`、`PeerBusy`、`RulesViolation`）。規則の検査は、予約中の規則を当てたあとの規則で行う |
+| `Finished` | 次の選曲者の `Propose` | 検査をすべて通ったときだけ、ラウンドを進めてから `Proposed`。断ったときは `Finished` のまま何も変えない（勝ち数、履歴、`session_id`、`taken_over`、予約中の規則、各席の `left_select`） | 同上。断った理由は現行と同じ順（`NotPicker`、`StaleState`、`NotAllowed`、席の状態、`PeerUnconfirmed`、`NotEnoughPlayers`、`PeerBusy`、`RulesViolation`）。規則の検査は、予約中の規則を当てたあとの規則で行う。受理したら、`advance` のあとに `Agg.attempt_picker` を提案した席にする |
 | `Proposed` | `Have(true)` が全席そろう | `Confirming` | |
 | `Proposed` | `Have(false)`、期限（未回答は未所持） | `Idle` | `notice` に `chart_not_found` とその席 |
 | `Proposed`、`Confirming` | 選曲者の `Cancel`、選曲者が SELECT を離れた、規則の変更、player の `Left` | `Idle` | `notice`。現行どおり |
@@ -239,8 +239,8 @@ struct SeatEntry {
 | `Aborting` | `Aborted` | `waiting` が空なら `Idle`、まだなら `Aborting` | |
 | `Aborting` | `waiting` の席の `Left` | 同上 | |
 | `Aborting` | 期限 | `Idle` | 残った席の `owes` に試行と理由を入れる |
-| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドと選曲者を進める（現行の `next_round_plan`）。`Void` は保つ |
-| `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は同じ `State` の `picker` を読むので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、`Idle` で `Host` へ変えたときの選曲者も同じく覚える。勝敗が決まった時点の方式を `Agg.decided_pick` に覚え、それが `Host` 以外で、`advance` のときに `Host` になっていれば、交互なら次に選ぶ席を覚える（同じ画面のうちに戻せば覚えない）。次の提案・確定の前に `Host` 以外へ戻したら返す。`retry_picker` は `(席, membership_id)` で持ち、戻すときに席の入室が同じであることを確かめる。席の人が去るとき（`forget_seat`。`Left` とホスト復帰時の両方がここを通る）と `restart_match()` で消し、`Down` では残す。第7回レビュー）。終えたラウンド数は `rounds_reached(rounds, round, decided)`（`Decided` は `round`、ほかは `round - 1`）で、部屋側と端末側が共有する（`history.len()` は使わない。第7回レビュー）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る。`Idle` で `Host` に変えたときも選曲者をホストにする（第6回レビュー）。`Idle` でも元の選曲者を覚えて返す（下の行。第7回レビュー）|
+| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドを進め、選曲者を、その試行を提案した席（`Agg.attempt_picker`）の次の席にする（`Turn::plan`。第8回レビュー）。`Void` は保つ |
+| `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は、どちらも `release.rs` の `Turn::plan` を通るので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、`Idle` で `Host` へ変えたときの選曲者も同じく覚える。勝敗が決まった時点の方式を `Agg.decided_pick` に覚え、それが `Host` 以外で、`advance` のときに `Host` になっていれば、`Turn::next_in_rotation`（その試行を提案した席の次の席）を覚える（同じ画面のうちに戻せば覚えない）。次の提案・確定の前に `Host` 以外へ戻したら返す。`retry_picker` は `(席, membership_id)` で持ち、戻すときに席の入室が同じであることを確かめる。席の人が去るとき（`forget_seat`。`Left` とホスト復帰時の両方がここを通る）と `restart_match()` で消し、`Down` では残す。第7回レビュー）。終えたラウンド数は `rounds_reached(rounds, round, decided)`（`Decided` は `round`、ほかは `round - 1`）で、部屋側と端末側が共有する（`history.len()` は使わない。第7回レビュー）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る。`Idle` で `Host` に変えたときも選曲者をホストにする（第6回レビュー）。`Idle` でも元の選曲者を覚えて返す（下の行。第7回レビュー）|
 | どれでも | `owes` を持つ席の `Aborted`（同じ試行） | 変わらない | `owes` を消す |
 
 - `Aborting` に入るとき、`waiting` は全 player（ホスト席を含む）。`notice` に理由を入れる。`Aborting` を抜けるまで次の提案は受けない。`owes` を持つ席がいる間の提案は `peer_unconfirmed` で断る（現行どおり）。
@@ -401,6 +401,7 @@ pub enum AttemptBody {
 - `PlayStart` に `branch_hash` を足す（第7節）。`ErrorCode` に `branch_mismatch` と `options_mismatch` を足す。
 - **中継の更新**: 第4回レビューで `Welcome` の `SeatInfo.outages` を `lapsed_conn` に置き換えた。中継はこの変更と同時に更新する。`outages` しか送らない古い中継では `lapsed_conn` が `None` になり、ホストの不在中に15秒以上切れた席は棄権に数えられない（読み取りは失敗しない）。
 - 第5回レビューの対応で、`Participant { seat, membership_id }`（`#[serde(default)]` で `membership_id` は無ければ 0）と、3か所の `participants`（`AttemptView`＝提案・確認の間は空で書き出さない、`RoundRecord`、`SettledRecord`。どれも `#[serde(default)]`）を足す。`Settled` は `record.participants` で運ぶ。`players` は「いまの player」、`participants` は「開始時」。
+- 第8回レビューの対応で、`AttemptView.picker: Option<Seat>`（試行を提案した席。`#[serde(default)]`、`None` は書き出さない）を足す。`Decided` のあとの順番の起点は、退室でホストに替わる `RoomState.picker` からは分からず、端末は `State` だけから次の選曲者を計算するため。無ければ `RoomState.picker` を起点にする。
 - 規則の型: `RuleOptions.constant` は `Option<ConstantRule>`、`enum ConstantRule { Off }`（第5回レビューの対応）。JSON は `{"fixed": false}` のまま、`{"fixed": true}` は読めない。ON 固定は値として作れない。
 - `PROTOCOL` は 2 に上げる（第4回レビューで `RoundRecord.attempt_id` と `RoomState.last_settled` を、第5回レビューで `participants` と `Welcome.membership_id` を足したが、2は未配布なので進めない）。`SyncDone` を送らない古いホストでは、新しいメンバーの `Sync` が必ず `timeout` と切断で終わるため、`Hello` の不一致で断る（互換は持たない。`ActionResult.attempt_id` が無い場合の補完もしない）。
 
@@ -747,7 +748,7 @@ pub struct ArenaSnapshot {
 | 両者が切断し、どちらも15秒未満で復帰 | それぞれ `Down`、`Up` | 通常どおり。先に切れた順、先に戻った順に関係しない（席の表を `Welcome` で置き換えるので、接続中の席に期限が残らない） |
 | 中継が配送を保証できなくなった席 | その席を切断。`Down`、`Up` | 上の切断と同じ。復帰後の `Sync` の応答で再同期する |
 | ホストの切断中にメンバーが15秒以上切断して、先に復帰 | `Down`、`Up`（ホストは見ていない） | ホストの復帰の `Welcome` の `lapsed_conn` で、メンバーを `End::Lapsed`（棄権）にする（第4.1節の 2c）。両者なら無効（ホストの `Lapsed` とメンバーの `Lapsed`） |
-| ホストの切断中に席の入室者が替わった（メンバーのアプリ再起動） | ホストは `Left`・`Joined` を見ない。`Welcome` の `membership_id` が替わる | 旧席は `Left`（演奏中なら棄権）、新しい席は何も引き継がない（要求の記録、`owes`、勝ち数、選曲権、未受領の `Settled`）。旧席が選曲者ならホストに移る |
+| ホストの切断中に席の入室者が替わった（メンバーのアプリ再起動） | ホストは `Left`・`Joined` を見ない。`Welcome` の `membership_id` が替わる | 旧席は `Left`（演奏中なら棄権）、新しい席は何も引き継がない（要求の記録、`owes`、勝ち数、選曲権、未受領の `Settled`）。旧席が選曲権の持ち主（`Agg.picker`）ならホストに移る。試行を提案した席（`Agg.attempt_picker`）は変えないので、その試行が `Decided` になったあとの順番は旧席の番号から進める |
 | メンバーのアプリ再起動 | `Left`、`Joined`（新しい `conn`） | 演奏中なら `End::Left`（棄権）。席の記録を作り直す。新しいアプリは `Join` で入り直す。古い席が空くまで（最大30秒）は入り直せない（第12節の2で受け入れる） |
 | ホストのアプリ再起動 | `Down`、30秒で `Closed { HostLost }` | ホストはトークンを失うので戻れない。未確定の試行は無効。新しいアプリは別の部屋を作る |
 | ホストの明示的な退室 | `Closed { HostLeft }` | すぐ閉室。未確定の試行は無効 |
@@ -887,6 +888,20 @@ pub struct ArenaSnapshot {
 | 3 | `i3_`: 101引き分けのあとの上限101・102、無制限への切り替えで履歴が100件になること、境界 |
 | 4 | `i4_`: 2件目の結果、結果のあとの中断、中断のあとの終わりと結果は、送らず再送にも使わない（3席目の表示にもランプを出さない）。範囲外のあとの訂正は通る |
 | 往復 | `i5_`: `Idle` での往復、`Decided` の結果画面から `Idle` をまたぐ往復で元の選曲者に返す。退室・新しいマッチ・受理した提案で忘れる |
+
+### 10.4g 第8回レビューの回帰テスト
+
+| 場所 | テスト名の接頭辞・テスト名と内容 |
+| --- | --- |
+| `tests/review8.rs` | `j1_`: ゲストが選んだラウンドのあとは、ゲストの入れ替わり（結果画面、`Idle`、演奏中の結果の前後、31秒の切断後、ホストの切断中、入室IDを送らない中継）、同じゲストの `Resume`、空席のいずれでもホストが選ぶ |
+| `tests/review8.rs` | `j2_`: ホスト固定の往復で、`Host` を挟まないときと同じ選曲者になる |
+| `tests/review8.rs` | `j3_`: `Void` と未消費の選曲権、提案し直した席が起点になること、新しいマッチの初回（変えない動作の確認） |
+| `tests/review8.rs` | `j4_`: 3席の `Rotate`（空席、引き継ぎ、先頭への折り返し、切断中の席、ホスト固定の往復、ホストの切断中の自動進行） |
+| `tests/review8.rs` | `j5_`: 相談中の現状の動作（ホストが選んだラウンドのあとの入れ替わりの時点、進行の時点で切断中の席）を固定する |
+| `src/session/release.rs` | `the_plan_of_a_turn`、`seats_in_the_rotation` |
+| `src/session/tests.rs` | `the_room_and_a_device_plan_the_same_round`、`a_state_without_the_attempts_picker_goes_by_the_rooms_picker` |
+| `bmz-arena-proto/tests/messages.rs` | `the_attempt_names_the_seat_that_picked_it` |
+| `tests/restart.rs` | `q1_a_seat_taken_over_while_the_host_was_cut_is_a_leave_and_a_join` の期待値を変えた（ゲストが選んだ第2ラウンドのあとは、ホストが第3ラウンドを選ぶ） |
 
 ### 10.5 第2段階での扱い
 

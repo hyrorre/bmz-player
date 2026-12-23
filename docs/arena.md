@@ -50,7 +50,9 @@
 
 `Finished` での提案は、受理できるときだけラウンドを進めます。次の選曲者、ラウンド番号、予約中の規則を仮に計算して、相手の状態（`PeerBusy`）や規則（`RulesViolation`）などの検査を済ませてから進行を確定します。断ったときは `Finished` のまま、直前の集計（勝ち数、履歴、`session_id`）を保ちます。`NextRound` と、全員が SELECT に戻ったときの自動進行は、これまでどおりラウンドを進めます。
 
-`Void` の試行では、ラウンド番号と選曲者を保ちます（同じ人がもう一度選びます）。**ホストが `Finished`（`Void`）の間に `pick` を `Host` へ変えたとき**だけは、そのときにホストを選曲者にします。ラウンドは消費せず、`NextRound`、自動進行、`Finished` からの直接の提案のどれでも、次の提案からホストが選曲し、ゲストは `NotPicker` です（`allowed.propose` も同じ答えです）。`Alternate`・`Rotate` へ変えても選曲者は動かしませんが、`Idle` か `Void` の結果画面で `Host` へ変えたときの元の選曲者は覚えておき、次の提案の前に `Host` 以外へ戻したときはその人に返します（`Decided` の結果画面で `Host` にし、部屋が `Idle` へ進んでから戻したときは、交互なら次に選ぶはずだった人に返します。勝敗が決まった時点で `Host` だった部屋では、ホストのままです）。ラウンドは消費しません。`Decided` の同じ結果画面の中だけの往復では、何も変わりません。返すのは、同じマッチで、その人が同じ入室（`membership_id`）のまま在室し、次の提案がまだ受理されていない間だけです。同じ人の切断（`Down`）と `Resume` では維持し、退室（30秒を超える切断、ホストの切断中の退室や入れ替わりを含む）と新しいマッチでは忘れます。同じ席に入った別の端末には渡しません。入室IDを送らない中継では、退室の通知（またはホスト復帰時にその席が無いこと）でだけ別の端末と区別します。ホストの切断中の入れ替わりは区別できません。`rounds` を、すでに終えたラウンド数以下へ下げたときは上限が効きます。終えたラウンド数は、`Finished`（`Decided`）では `round`、`Idle` と `Finished`（`Void`）では `round - 1` です（`history` は無制限の部屋では直近100件なので、件数からは数えません）。`Void` の後の次の提案は新しいマッチ（ラウンド1、ホストが選曲）の提案になり、`Idle` では設定の変更でそのまま新しいマッチに入ります。`Decided` の次の選曲者は、これまでどおり変更後の `pick` で決まります。
+`Void` の試行では、ラウンド番号と選曲者を保ちます（同じ人がもう一度選びます）。**ホストが `Finished`（`Void`）の間に `pick` を `Host` へ変えたとき**だけは、そのときにホストを選曲者にします。ラウンドは消費せず、`NextRound`、自動進行、`Finished` からの直接の提案のどれでも、次の提案からホストが選曲し、ゲストは `NotPicker` です（`allowed.propose` も同じ答えです）。`Alternate`・`Rotate` へ変えても選曲者は動かしませんが、`Idle` か `Void` の結果画面で `Host` へ変えたときの元の選曲者は覚えておき、次の提案の前に `Host` 以外へ戻したときはその人に返します（`Decided` の結果画面で `Host` にし、部屋が `Idle` へ進んでから戻したときは、交互なら次に選ぶはずだった人（そのラウンドを選んだ席の次の席にいる人。次がホストなら、覚えるものは無く、ホストのままです）に返します。勝敗が決まった時点で `Host` だった部屋では、ホストのままです）。ラウンドは消費しません。`Decided` の同じ結果画面の中だけの往復では、何も変わりません。返すのは、同じマッチで、その人が同じ入室（`membership_id`）のまま在室し、次の提案がまだ受理されていない間だけです。同じ人の切断（`Down`）と `Resume` では維持し、退室（30秒を超える切断、ホストの切断中の退室や入れ替わりを含む）と新しいマッチでは忘れます。同じ席に入った別の端末には渡しません。入室IDを送らない中継では、退室の通知（またはホスト復帰時にその席が無いこと）でだけ別の端末と区別します。ホストの切断中の入れ替わりは区別できません。`rounds` を、すでに終えたラウンド数以下へ下げたときは上限が効きます。終えたラウンド数は、`Finished`（`Decided`）では `round`、`Idle` と `Finished`（`Void`）では `round - 1` です（`history` は無制限の部屋では直近100件なので、件数からは数えません）。`Void` の後の次の提案は新しいマッチ（ラウンド1、ホストが選曲）の提案になり、`Idle` では設定の変更でそのまま新しいマッチに入ります。`Decided` の次の選曲者は、変更後の `pick` で決まります。`Host` 以外なら、下の順番で決まります。
+
+**選曲の順番**: `Decided`（引き分けを含む）でラウンドを消化したら、その曲を選んだ席（`AttemptView.picker`。提案を受理したときの席）を起点に、席の番号順で一度だけ順番を進めます。次は、起点より番号が大きい最初の接続中の席で、無ければ先頭に戻ります。起点の席の人が退室していても、同じ席に別の端末が入っていても、起点は変わりません（1対1の交互選曲でゲストが選んだラウンドの次は、ゲストが入れ替わってもホストです）。`NextRound`、自動進行、`Finished` からの直接の提案のどれでも同じで、`allowed.propose` も同じ計算です。進む時点で切断中の席は飛ばします。ただし、ホストの席は飛ばしません（ホストの切断中でも、ホストが SELECT に戻れば部屋は次へ進むため）。`RoomState.picker` は、いまの選曲権の持ち主です。`Idle`、進行中の試行、`Void` の結果画面で持ち主が退室するとホストに移り、同じ入室の `Resume` では本人に残ります。`Decided` の結果画面では、そのラウンドを選んだ席（退室していればホスト）を指し、次の選曲者ではありません。
 
 メッセージは `PeerMessage::Attempt { attempt_id, body }` の封筒で送ります。
 受け取った端末は、内容を見る前に `admit` という1つの関数で照合します（送り手の席と `conn`、メッセージの種類と宛先、試行の番号と `floor`）。個々の処理は照合をしません。
@@ -112,13 +114,13 @@ SHA-256 に、`random` の個数（`u64` リトルエンディアン）、各値
 
 解除に至らなかった試行は出しません。確定通知で出し済みの試行は出し直しません。
 
-**通信の形の変更**: `RoundRecord.attempt_id` と `RoomState.last_settled` は第4回レビューの対応で足しました。第5回レビューの対応で、`Participant`、`AttemptView.participants`、`RoundRecord.participants`、`SettledRecord.participants`、`Welcome.membership_id` を足しました。`PROTOCOL` は 2 のままです（2はまだ配布していないため。すべて `#[serde(default)]` で読み、未知のフィールドは読み捨てるので、足す前の形とも読み取りは失敗しません）。
+**通信の形の変更**: `RoundRecord.attempt_id` と `RoomState.last_settled` は第4回レビューの対応で足しました。第5回レビューの対応で、`Participant`、`AttemptView.participants`、`RoundRecord.participants`、`SettledRecord.participants`、`Welcome.membership_id` を足しました。`PROTOCOL` は 2 のままです（2はまだ配布していないため。すべて `#[serde(default)]` で読み、未知のフィールドは読み捨てるので、足す前の形とも読み取りは失敗しません）。第8回レビューの対応で、`AttemptView.picker`（試行を提案した席）を足しました。`#[serde(default)]` で読み、無ければ `RoomState.picker` を起点にします。`PROTOCOL` は 2 のままです。
 
 制限: ホストが確定したものの、`State` も `Settled` もメンバーに届かないまま閉室したときは、メンバーは確定を知らないので、無効（`Disconnected`）になります（ホストだけが確定した内容を出します）。これは通信では解けません。`last_settled` は最新の1件だけです。`State` で解除を知った試行の `Settled` を受け取れないまま、次の試行まで確定して閉室した場合、`Decided` は `history` から引けますが、`Void` は引けないので無効（`Disconnected`）になります（`ReleaseStart` を出した試行も同じで、新しくできた制限ではありません）。ホストは `Settled` を `Beat` ごとに送り直すので、接続が続く限り起きません。`HostLeft`・`HostLost` 以外の理由（自分の退室、`Kicked`、`ResumeRefused`、`RelayError`）では `RoundFinished` を出しません。
 
 ### 参加者の識別
 
-席番号は、席に座る端末が替わると別の人を指します。そこで、ホストは試行の開始手順に入る（`Prepare` を決める）時点で、player の席と、その席にいた入室（`membership_id`）の対応を `participants` に記録し、以後は変えません。`AttemptView.participants`（提案・確認の間は空。`Aborting` の間も開始時のまま）、`RoundRecord.participants`、`SettledRecord.participants`、`RoundFinished.participants` に同じ値が載ります。`players` は「いまの player」で、退室や入れ替わりで減りますが、`participants` は開始時の対応で減りません。
+席番号は、席に座る端末が替わると別の人を指します。そこで、ホストは試行の開始手順に入る（`Prepare` を決める）時点で、player の席と、その席にいた入室（`membership_id`）の対応を `participants` に記録し、以後は変えません。`AttemptView.participants`（提案・確認の間は空。`Aborting` の間も開始時のまま）、`RoundRecord.participants`、`SettledRecord.participants`、`RoundFinished.participants` に同じ値が載ります。`players` は「いまの player」で、退室や入れ替わりで減りますが、`participants` は開始時の対応で減りません。`AttemptView.picker` は、その試行を提案した席です。`participants` と同じく、試行の間は変わりません。
 
 - 自分の入室は `snapshot().my_membership_id` です（中継が `Welcome.membership_id` で渡した値。`Resume` では変わりません）。
 - 「自分がその試行の参加者か」: `participants` に `(my_seat, my_membership_id)` がある。
@@ -257,5 +259,7 @@ cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条
   - `g6_`（CONSTANT の型）: `bmz-arena-proto/tests/rules.rs`、`tests/rules.rs`
 - 第6回レビューの回帰テスト（`h1_`〜`h5_`）: `tests/review6.rs`
   - `h1_`（解除の `State` の直前に切れた端末の閉室）、`h2_`（無効試合のあとのホスト固定）、`h3_`（席を引き継いだ端末に旧端末のラウンドを出さない）、`h4_`（同じ演奏の2件目の結果）、`h5_`（`Aborting` の `participants`）
+- 第7回レビューの回帰テスト（`i1_`〜`i5_`）: `tests/review7.rs`
+- 第8回レビューの回帰テスト（`j1_`〜`j5_`）: `tests/review8.rs`。`j1_`（ゲストが選んだラウンドのあとはホスト）、`j2_`（ホスト固定の往復）、`j3_`（無効試合と未消費の選曲権）、`j4_`（3席の順番）、`j5_`（現状を固定する比較）
 - `tests/fuzz.rs`: 中継の模型に、ランダムな操作と配送の異常をかけます。条件は、保証どおりの配送、保証どおり＋`Sync`、配送の打ち切り、メンバーの再起動、ホストの終了、保証の外（欠落・重複）、保証の外（順序の入れ替え）です。60秒の操作のあと、回線を戻して、待ち残りが無いこと、部屋の一致、閉室・退室していない全席で試行ごとに `RoundFinished` がちょうど1回で内容（結果と `participants` を含む）が一致すること、次のラウンドが終わること、中継が閉室したときだけ閉じることを確かめます。保証どおりの4条件では `Output::Disconnect` が0件であることも確かめます。
 - `src/session/` の単体テスト: `decide`（判定表の各行と順序に依らないこと）、`RoomState` の生成、期限の解放、`admit`。

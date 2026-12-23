@@ -213,6 +213,7 @@ impl Session {
                     rules: config.rules,
                     round: 1,
                     picker: host_seat,
+                    attempt_picker: host_seat,
                     scores,
                     draws: 0,
                     history: Vec::new(),

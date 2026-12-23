@@ -1,8 +1,9 @@
-//! Round-trip measurement and the staggered release of a synchronised start.
+//! Round-trip measurement and the staggered release of a synchronised start,
+//! and whose turn it is to pick.
 
 use std::time::{Duration, Instant};
 
-use bmz_arena_proto::Seat;
+use bmz_arena_proto::{PickMode, RoomSettings, Seat, SeatLink};
 
 /// When each player gets its release so that all of them start together: the seat with the
 /// longest one-way time first, the others after "longest - own".
@@ -30,6 +31,80 @@ pub fn release_plan(one_way: &[(Seat, Duration)]) -> ReleasePlan {
 pub(crate) fn rounds_reached(rounds: u32, round: u32, decided: bool) -> bool {
     let consumed = if decided { round } else { round.saturating_sub(1) };
     rounds > 0 && consumed >= rounds
+}
+
+/// How the attempt the room shows stands, as far as the next selection goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shown {
+    /// No attempt, or one that is not settled: a proposal made now is for the current round.
+    Open,
+    /// `Finished` with `Outcome::Decided` (a draw too): the round is consumed.
+    Decided,
+    /// `Finished` with `Outcome::Void`: the round is not consumed.
+    Void,
+}
+
+/// The round and the picker a proposal made now has.
+pub(crate) struct RoundPlan {
+    pub round: u32,
+    pub picker: Seat,
+    pub new_match: bool,
+}
+
+/// What decides whose turn it is to pick. The host fills it from its `Match`, its totals and
+/// its seat table; a device from the `RoomState` it shows. Both go by `plan`, so
+/// `allowed.propose` and the host's answer to a `Propose` agree (Review 8).
+pub(crate) struct Turn {
+    pub shown: Shown,
+    pub settings: RoomSettings,
+    pub round: u32,
+    /// `RoomState.picker`: who holds the pick now.
+    pub picker: Seat,
+    /// `AttemptView.picker`: the seat that picked the attempt shown.
+    pub attempt_picker: Option<Seat>,
+    pub host: Seat,
+    /// The seats the rotation goes through (`in_rotation`), ascending.
+    pub seats: Vec<Seat>,
+}
+
+/// Whether a seat with this link takes a turn in the rotation of the picker.
+pub(crate) fn in_rotation(link: SeatLink) -> bool {
+    matches!(link, SeatLink::Connected | SeatLink::Unconfirmed)
+}
+
+impl Turn {
+    /// The seat the rotation goes on to after the round shown: one step from the seat that
+    /// picked it, whoever sits in that seat now and whether or not it is still taken. The host
+    /// always has its turn: the room can go on (its own return to the selection) while the
+    /// host's connection is lost.
+    pub(crate) fn next_in_rotation(&self) -> Seat {
+        let from = self.attempt_picker.unwrap_or(self.picker);
+        let mut seats = self.seats.clone();
+        if let Err(at) = seats.binary_search(&self.host) {
+            seats.insert(at, self.host);
+        }
+        next_after(from, &seats).unwrap_or(self.host)
+    }
+
+    pub(crate) fn plan(&self) -> RoundPlan {
+        let same = RoundPlan { round: self.round, picker: self.picker, new_match: false };
+        if self.shown == Shown::Open {
+            return same;
+        }
+        // The round limit applies to a void round too: `rounds` can be lowered while it is shown
+        // (Review 6, N2). Without a change it is never reached by a void round.
+        if rounds_reached(self.settings.rounds, self.round, self.shown == Shown::Decided) {
+            return RoundPlan { round: 1, picker: self.host, new_match: true };
+        }
+        if self.shown == Shown::Void {
+            return same;
+        }
+        let picker = match self.settings.pick {
+            PickMode::Host => self.host,
+            PickMode::Alternate | PickMode::Rotate | PickMode::Unknown => self.next_in_rotation(),
+        };
+        RoundPlan { round: self.round.saturating_add(1), picker, new_match: false }
+    }
 }
 
 /// The seat after `prev` in seat order, wrapping around: the rotation of the picker.
@@ -97,5 +172,61 @@ impl Pings {
     /// Half the shortest measured round trip; zero when nothing was measured.
     pub fn one_way(&self, seat: Seat) -> Duration {
         self.rtt.iter().find(|(s, _)| *s == seat).map(|&(_, d)| d / 2).unwrap_or(Duration::ZERO)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(shown: Shown) -> Turn {
+        Turn {
+            shown,
+            settings: RoomSettings { pick: PickMode::Alternate, rounds: 0 },
+            round: 2,
+            picker: 1,
+            attempt_picker: Some(2),
+            host: 1,
+            seats: vec![1, 2],
+        }
+    }
+
+    fn of(t: Turn) -> (u32, Seat, bool) {
+        let plan = t.plan();
+        (plan.round, plan.picker, plan.new_match)
+    }
+
+    #[test]
+    fn the_plan_of_a_turn() {
+        assert_eq!(of(turn(Shown::Open)), (2, 1, false));
+        assert_eq!(of(turn(Shown::Void)), (2, 1, false));
+        assert_eq!(of(turn(Shown::Decided)), (3, 1, false));
+        // Without the attempt's picker the rotation goes on from the room's.
+        let t = Turn { attempt_picker: None, ..turn(Shown::Decided) };
+        assert_eq!(of(t), (3, 2, false));
+        let mut t = Turn { picker: 2, ..turn(Shown::Decided) };
+        t.settings.pick = PickMode::Host;
+        assert_eq!(of(t), (3, 1, false));
+        for shown in [Shown::Decided, Shown::Void] {
+            let mut t = Turn { picker: 2, ..turn(shown) };
+            t.settings.rounds = 1;
+            assert_eq!(of(t), (1, 1, true), "{shown:?}");
+        }
+        let t = Turn { seats: vec![], ..turn(Shown::Decided) };
+        assert_eq!(of(t), (3, 1, false));
+        // Past the last seat: back to the first.
+        let t = Turn { attempt_picker: Some(3), ..turn(Shown::Decided) };
+        assert_eq!(of(t), (3, 1, false));
+        // The seat that picked is not in the rotation.
+        let t = Turn { seats: vec![1, 3], ..turn(Shown::Decided) };
+        assert_eq!(of(t), (3, 3, false));
+    }
+
+    #[test]
+    fn seats_in_the_rotation() {
+        assert!(in_rotation(SeatLink::Connected));
+        assert!(in_rotation(SeatLink::Unconfirmed));
+        assert!(!in_rotation(SeatLink::Disconnected));
+        assert!(!in_rotation(SeatLink::Unknown));
     }
 }

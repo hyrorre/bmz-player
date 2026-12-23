@@ -16,7 +16,7 @@ use super::decide::{
     CheckedPlay, CheckedResult, End, Facts, SeatFacts, Verdict, decide, seat_results,
 };
 use super::plus;
-use super::release::{Pings, next_after, release_plan, rounds_reached};
+use super::release::{Pings, RoundPlan, Shown, Turn, in_rotation, release_plan, rounds_reached};
 use super::seats::{Presence, SeatMap, SeatSet, Seats, eligible_seats};
 use crate::api::{IdSource, Timeouts};
 use crate::clean::{JUDGES_PER_MESSAGE, clean_chart, clean_play_start, same_sha};
@@ -123,6 +123,12 @@ pub(crate) struct Agg {
     pub rules: RoomRules,
     pub round: u32,
     pub picker: Seat,
+    /// The seat whose proposal the attempt the room has now is: set when a proposal is accepted
+    /// and not changed after that, also when that seat is left or taken by another device
+    /// (`picker` goes to the host then; this does not). After a decided round the rotation goes on
+    /// from this seat, once (Review 8). It is read only while the `Match` has an attempt, and every
+    /// attempt begins with an accepted proposal, so it is never cleared.
+    pub attempt_picker: Seat,
     pub scores: Vec<Score>,
     pub draws: u32,
     pub history: Vec<RoundRecord>,
@@ -150,12 +156,6 @@ pub(crate) struct Agg {
     /// The pick mode in force when the last round was decided. If it is another one than `Host`
     /// and `Host` is in force as the room moves on, `Host` was chosen on the result.
     pub decided_pick: Option<PickMode>,
-}
-
-pub(crate) struct RoundPlan {
-    pub round: u32,
-    pub picker: Seat,
-    pub new_match: bool,
 }
 
 /// What a transition asks the session to do.
@@ -327,30 +327,31 @@ impl Cx<'_> {
         }
     }
 
-    pub fn next_round_plan(&self, m: &Match) -> RoundPlan {
-        let decided = matches!(m, Match::Finished { outcome: Outcome::Decided { .. }, .. });
-        let void = matches!(m, Match::Finished { outcome: Outcome::Void { .. }, .. });
-        if !decided && !void {
-            return RoundPlan { round: self.agg.round, picker: self.agg.picker, new_match: false };
-        }
-        // The round limit applies to a void round too: `rounds` can be lowered while it is shown
-        // (Review 6, N2). Without a change it is never reached by a void round.
-        let rounds = self.agg.settings.rounds;
-        if rounds_reached(rounds, self.agg.round, decided) {
-            return RoundPlan { round: 1, picker: self.agg.host, new_match: true };
-        }
-        if void {
-            return RoundPlan { round: self.agg.round, picker: self.agg.picker, new_match: false };
-        }
-        let picker = match self.agg.settings.pick {
-            PickMode::Host => self.agg.host,
-            PickMode::Alternate | PickMode::Rotate | PickMode::Unknown => {
-                let seats: Vec<Seat> =
-                    self.seats.iter().filter(|(_, e)| e.is_up()).map(|(s, _)| *s).collect();
-                next_after(self.agg.picker, &seats).unwrap_or(self.agg.host)
-            }
+    /// What decides whose turn it is, from the host's own state (`Turn`).
+    fn turn(&self, m: &Match) -> Turn {
+        let shown = match m {
+            Match::Finished { outcome: Outcome::Decided { .. }, .. } => Shown::Decided,
+            Match::Finished { outcome: Outcome::Void { .. }, .. } => Shown::Void,
+            _ => Shown::Open,
         };
-        RoundPlan { round: self.agg.round.saturating_add(1), picker, new_match: false }
+        Turn {
+            shown,
+            settings: self.agg.settings,
+            round: self.agg.round,
+            picker: self.agg.picker,
+            attempt_picker: m.attempt_id().map(|_| self.agg.attempt_picker),
+            host: self.agg.host,
+            seats: self
+                .seats
+                .iter()
+                .filter(|(_, e)| in_rotation(e.link()))
+                .map(|(seat, _)| *seat)
+                .collect(),
+        }
+    }
+
+    pub fn next_round_plan(&self, m: &Match) -> RoundPlan {
+        self.turn(m).plan()
     }
 
     /// The rules as they are once the room is idle again: a reservation made while the round was
@@ -426,21 +427,19 @@ impl Cx<'_> {
 
     /// Goes on to the next selection.
     fn advance(&mut self, m: &Match) -> Match {
-        let plan = self.next_round_plan(m);
+        let turn = self.turn(m);
+        let plan = turn.plan();
         if plan.new_match {
             self.restart_match();
         }
         // `Host` was chosen on the result of a decided round: the pick it takes from the next
         // player is noted, to be given back if the host switches away before the next proposal.
+        // The next player is the one the rotation goes on to from the seat that picked the round.
         let decided_pick = self.agg.decided_pick.take();
         if self.agg.settings.pick == PickMode::Host
             && decided_pick.is_some_and(|pick| pick != PickMode::Host)
         {
-            let up: Vec<Seat> =
-                self.seats.iter().filter(|(_, e)| e.is_up()).map(|(s, _)| *s).collect();
-            if let Some(next) = next_after(self.agg.picker, &up) {
-                self.note_retry_picker(next);
-            }
+            self.note_retry_picker(turn.next_in_rotation());
         }
         self.agg.round = plan.round;
         self.agg.picker = plan.picker;
@@ -817,27 +816,15 @@ impl Match {
         // selection, and nothing is changed until the proposal is accepted: a refusal leaves the
         // finished round's tally as it was (Review 4, point 3).
         let m = self;
-        let finished = matches!(m, Match::Finished { .. });
-        let (picker, round_no) = if finished {
-            let plan = cx.next_round_plan(&m);
-            if from != plan.picker {
-                return (m, Err(ErrorCode::NotPicker));
-            }
-            if round != plan.round {
-                return (m, Err(ErrorCode::StaleState));
-            }
-            let picker =
-                if cx.seats.contains_key(&plan.picker) { plan.picker } else { cx.agg.host };
-            (picker, plan.round)
-        } else if matches!(m, Match::Idle) {
-            (cx.agg.picker, cx.agg.round)
-        } else {
+        if !matches!(m, Match::Idle | Match::Finished { .. }) {
             return (m, Err(ErrorCode::WrongPhase));
-        };
-        if from != picker {
+        }
+        let finished = matches!(m, Match::Finished { .. });
+        let plan = cx.next_round_plan(&m);
+        if from != plan.picker {
             return (m, Err(ErrorCode::NotPicker));
         }
-        if round != round_no {
+        if round != plan.round {
             return (m, Err(ErrorCode::StaleState));
         }
         let Some(entry) = cx.seats.get(&from) else {
@@ -868,6 +855,9 @@ impl Match {
             let _ = cx.advance(&m);
         }
         cx.agg.retry_picker = None;
+        // From here on the attempt is this seat's (after `advance`, which reads the picker of the
+        // round that just finished).
+        cx.agg.attempt_picker = from;
         cx.agg.next_attempt = cx.agg.next_attempt.max(1);
         let id = AttemptId(cx.agg.next_attempt);
         cx.agg.next_attempt += 1;

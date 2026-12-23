@@ -148,6 +148,7 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
             _ => None,
         },
         participants: participants_of(m),
+        picker: Some(agg.attempt_picker),
     });
     // The device in a seat that was taken over has no part in the attempt.
     let views = seats

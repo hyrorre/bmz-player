@@ -232,12 +232,20 @@ fn q1_a_seat_taken_over_while_the_host_was_cut_is_a_leave_and_a_join() {
             .is_some_and(|s| s.result.is_none()),
         "nor on the host"
     );
-    // Its first request is not taken for a repeat of the old guest's request of the same number,
-    // once its `Hello` came with a `Beat`.
+    // The round was the old guest's pick and is consumed: the host picks round 3. The new
+    // guest's first request (its acceptance) is not taken for a repeat of the old guest's
+    // request of the same number, once its `Hello` came with a `Beat`.
     net.advance_secs(6);
     net.next_round().expect("next round");
-    assert_eq!(net.snapshot(HOST).room.picker, GUEST);
-    net.propose(GUEST, true).expect("the new guest's request is its own");
+    assert_eq!(net.snapshot(HOST).room.picker, HOST);
+    assert_eq!(net.snapshot(GUEST).allowed.propose, Err(bmz_arena_proto::ErrorCode::NotPicker));
+    net.propose(HOST, true).expect("the host picks round 3");
+    net.decide(GUEST).expect("the new guest's request is its own");
+    assert!(
+        matches!(net.phase(), Phase::Starting | Phase::Playing),
+        "the acceptance took effect: {:?}",
+        net.phase()
+    );
 }
 
 #[test]

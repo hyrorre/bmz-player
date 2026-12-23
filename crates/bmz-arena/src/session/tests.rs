@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, ChartInfo, Conn, ErrorCode, Outcome, PeerMessage, Phase,
-    PlayId, RoomRules, RoomSettings, Scene, Seat, SeatLink, SeatStart, SessionId, StartStage,
-    Welcome,
+    PickMode, PlayId, RoomRules, RoomSettings, Scene, Seat, SeatLink, SeatStart, SessionId,
+    StartStage, Welcome,
 };
 
+use super::actions::proposal_plan;
 use super::decide::{CheckedPlay, End, Facts, SeatFacts};
 use super::match_::{Agg, Attempt, Cx, Ev, HostReturn, Match, Proposal, Req};
 use super::release::Pings;
@@ -42,6 +43,7 @@ fn agg() -> Agg {
         rules: RoomRules::default(),
         round: 1,
         picker: HOST,
+        attempt_picker: HOST,
         scores: vec![],
         draws: 0,
         history: vec![],
@@ -788,6 +790,7 @@ fn rounds_given_after_the_host_is_lost(
         players: vec![HOST, GUEST],
         outcome: None,
         participants,
+        picker: None,
     });
     let state = PeerMessage::State(room);
     let mut out = guest.handle(
@@ -1052,4 +1055,83 @@ fn ticks_while_the_host_is_cut_are_not_kept() {
     };
     assert_eq!(facts.seats[&HOST].end, Some(End::Quit), "the host's quit is in the facts");
     assert!(facts.seats[&GUEST].end.is_none(), "the guest still plays");
+}
+
+// -------------------------------------------------------------------------------------------
+// whose turn it is: the host and a device plan the same round (Review 8)
+// -------------------------------------------------------------------------------------------
+
+fn finished(outcome: Outcome) -> Match {
+    Match::Finished {
+        attempt_id: AttemptId(1),
+        chart: chart(),
+        players: vec![HOST, GUEST],
+        participants: Vec::new(),
+        outcome,
+        results: Vec::new(),
+        away: Default::default(),
+    }
+}
+
+#[test]
+fn the_room_and_a_device_plan_the_same_round() {
+    let now = Instant::now();
+    let timeouts = Timeouts::default();
+    let decided = || finished(Outcome::Decided { winner: None, forfeits: vec![] });
+    let void = || finished(Outcome::Void { reason: reason() });
+    // The guest's seat: connected, cut, or empty.
+    let guests = [
+        Some(Presence::Up { conn: Conn(2) }),
+        Some(Presence::Down { since: now, last: Conn(2) }),
+        None,
+    ];
+    for m in [decided(), void(), Match::Idle] {
+        for picker in [HOST, GUEST] {
+            for attempt_picker in [HOST, GUEST] {
+                for pick in [PickMode::Host, PickMode::Alternate, PickMode::Rotate] {
+                    for guest in guests {
+                        let mut s = seats();
+                        match guest {
+                            Some(presence) => s.get_mut(&GUEST).unwrap().presence = presence,
+                            None => {
+                                s.remove(&GUEST);
+                            }
+                        }
+                        let mut agg = agg();
+                        agg.picker = picker;
+                        agg.attempt_picker = attempt_picker;
+                        agg.settings.pick = pick;
+                        let shown = view::room_state(&m, &agg, &s, 0);
+                        let mut ids: crate::api::IdSource = Box::new(|| 1);
+                        let cx = Cx {
+                            now,
+                            t: &timeouts,
+                            seats: &mut s,
+                            agg: &mut agg,
+                            ids: &mut ids,
+                            acts: Vec::new(),
+                        };
+                        let plan = cx.next_round_plan(&m);
+                        assert_eq!(
+                            proposal_plan(&shown),
+                            (plan.picker, plan.round),
+                            "{picker} {attempt_picker} {pick:?} {}",
+                            shown.seats.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_state_without_the_attempts_picker_goes_by_the_rooms_picker() {
+    let m = finished(Outcome::Decided { winner: None, forfeits: vec![] });
+    let mut shown = room(&m, &seats());
+    shown.attempt.as_mut().unwrap().picker = None;
+    for (picker, next) in [(GUEST, HOST), (HOST, GUEST)] {
+        shown.picker = picker;
+        assert_eq!(proposal_plan(&shown), (next, shown.round + 1));
+    }
 }

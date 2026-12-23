@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use bmz_arena_proto::{
-    AttemptBody, AttemptId, ChartInfo, ErrorCode, Outcome, PeerMessage, Phase, PickMode,
-    PlayOptions, Recipient, RoomState, Score, Seat, SeatLink,
+    AttemptBody, AttemptId, ChartInfo, ErrorCode, Outcome, PeerMessage, Phase, PlayOptions,
+    Recipient, RoomState, Score, Seat,
 };
 
 use super::match_::{Ev, HostReturn, Req};
 use super::mirror::{PKind, Pending, Then, ThenKind};
-use super::release::rounds_reached;
+use super::release::{Shown, Turn, in_rotation};
 use super::seats::{SeatEntry, SeatReq, SeatSet};
 use super::{REQUEST_LOG, ReqRecord, Session, plus};
 use crate::api::{Action, AllowedActions, PlayerStatus};
@@ -22,38 +22,31 @@ pub(crate) enum Disposition {
     Queue,
 }
 
+/// What decides whose turn it is, from the room a device shows (`Turn`).
+pub(crate) fn turn_of(room: &RoomState) -> Turn {
+    let outcome = (room.phase == Phase::Finished)
+        .then(|| room.attempt.as_ref().and_then(|a| a.outcome.as_ref()))
+        .flatten();
+    let shown = match outcome {
+        Some(Outcome::Decided { .. }) => Shown::Decided,
+        Some(Outcome::Void { .. }) => Shown::Void,
+        None => Shown::Open,
+    };
+    Turn {
+        shown,
+        settings: room.settings,
+        round: room.round,
+        picker: room.picker,
+        attempt_picker: room.attempt.as_ref().and_then(|a| a.picker),
+        host: room.host,
+        seats: room.seats.iter().filter(|v| in_rotation(v.link)).map(|v| v.seat).collect(),
+    }
+}
+
 /// The picker and round number a proposal made now has: after a decided round the next ones.
 pub(crate) fn proposal_plan(room: &RoomState) -> (Seat, u32) {
-    let decided = room.phase == Phase::Finished
-        && room
-            .attempt
-            .as_ref()
-            .is_some_and(|a| matches!(a.outcome, Some(Outcome::Decided { .. })));
-    let void = room.phase == Phase::Finished
-        && room.attempt.as_ref().is_some_and(|a| matches!(a.outcome, Some(Outcome::Void { .. })));
-    if !decided && !void {
-        return (room.picker, room.round);
-    }
-    let rounds = room.settings.rounds;
-    if rounds_reached(rounds, room.round, decided) {
-        return (room.host, 1);
-    }
-    if void {
-        return (room.picker, room.round);
-    }
-    let picker = match room.settings.pick {
-        PickMode::Host => room.host,
-        PickMode::Alternate | PickMode::Rotate | PickMode::Unknown => {
-            let seats: Vec<Seat> = room
-                .seats
-                .iter()
-                .filter(|v| v.link != SeatLink::Disconnected)
-                .map(|v| v.seat)
-                .collect();
-            super::release::next_after(room.picker, &seats).unwrap_or(room.host)
-        }
-    };
-    (picker, room.round.saturating_add(1))
+    let plan = turn_of(room).plan();
+    (plan.picker, plan.round)
 }
 
 fn status_error(status: &PlayerStatus) -> Option<ErrorCode> {
@@ -600,6 +593,9 @@ impl Session {
         if let Some(host) = self.host.as_mut() {
             host.agg.scores.retain(|s| s.seat != seat);
             host.agg.taken_over.insert(seat);
+            // Whoever holds the pick now is gone: it goes to the host. The seat that picked the
+            // attempt (`attempt_picker`) is not touched: a decided round hands the turn on from
+            // that seat, whoever sits there by then (Review 8).
             if host.agg.picker == seat {
                 host.agg.picker = self.host_seat;
             }

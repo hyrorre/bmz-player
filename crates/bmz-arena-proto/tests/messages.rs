@@ -98,6 +98,7 @@ fn state() -> RoomState {
                 },
             }),
             participants: participants(),
+            picker: Some(1),
         }),
         seats: vec![SeatView {
             seat: 1,
@@ -461,4 +462,17 @@ fn records_without_participants_read_as_empty() {
     // The same for an entry that has no `membership_id`: it is read as 0.
     let entry: Participant = serde_json::from_str(r#"{"seat":2}"#).unwrap();
     assert_eq!(entry, Participant { seat: 2, membership_id: MembershipId(0) });
+}
+
+#[test]
+fn the_attempt_names_the_seat_that_picked_it() {
+    let mut json = serde_json::to_value(state()).unwrap();
+    assert_eq!(json["attempt"]["picker"], 1);
+    assert_eq!(serde_json::from_value::<RoomState>(json.clone()).unwrap(), state());
+    json["attempt"].as_object_mut().unwrap().remove("picker");
+    let read: RoomState = serde_json::from_value(json).unwrap();
+    assert_eq!(read.attempt.as_ref().unwrap().picker, None);
+    // `None` is not written.
+    let json = serde_json::to_value(read).unwrap();
+    assert!(json["attempt"].get("picker").is_none());
 }
