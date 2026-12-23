@@ -556,11 +556,20 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
+        let (ln_policy_setting, _) = self.play_scoring_settings(options);
+        Self::planned_skin_attempt(chart, options, &self.boot.profile_config, ln_policy_setting)
+    }
+
+    fn planned_skin_attempt(
+        chart: &ChartListItem,
+        options: &PlayStartOptions,
+        profile: &ProfileConfig,
+        ln_policy_setting: LnPolicySetting,
+    ) -> bmz_render::snapshot::SkinAttemptState {
         let source_key_mode = match KeyMode::from_str_opt(&chart.mode) {
             Some(mode) => mode,
             None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
-        let (ln_policy_setting, _) = self.play_scoring_settings(options);
         let ln_policy = crate::ln_policy::course_score_ln_policy(
             ln_policy_setting,
             options.ln_mode_override,
@@ -569,9 +578,9 @@ impl WinitApp {
         let applied = options.key_options().resolve(SourceKeyMode::new(source_key_mode));
         let conversion = applied.conversion();
         let applied_double_option = applied.double_option();
-        let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
+        let gauge = options.gauge.unwrap_or(profile.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
-            ghost_display: self.boot.profile_config.play.ghost_display.min(3),
+            ghost_display: profile.play.ghost_display.min(3),
             display_rule_index: None,
             best_score_options: None,
             source_key_mode: Some(source_key_mode),
@@ -611,7 +620,7 @@ impl WinitApp {
             ),
             judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
                 crate::screens::play_session::judge_algorithm_from_config(
-                    self.boot.profile_config.judge.judge_algorithm,
+                    profile.judge.judge_algorithm,
                 ),
             )),
             ln_mode_index: Some(crate::skin_extension::effective_ln_mode_index(
@@ -2071,6 +2080,75 @@ mod first_play_score_key_tests {
     use super::*;
     use crate::ln_policy::{ChartLnProfile, LnScorePolicy};
     use crate::select_options::DoubleOptionScoreBucket;
+
+    #[test]
+    fn decide_attempt_matches_loaded_rules_for_opponents_and_converted_charts() {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        use crate::config::profile_config::SevenToNineRuleMode;
+        use crate::screens::play_session::load_prepared_play_session_for_chart;
+        use crate::screens::play_start::play_session_options_from_start;
+        use KeyMode::*;
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        for (hint, source, layout, rule) in [
+            ("beat-5k", K5, K10, K5),
+            ("beat-7k", K7, K14, K7),
+            ("keyboard-24k", K24, K48, K24),
+            ("beat-7k", K7, K9, K7),
+            ("beat-7k", K7, K9, K9),
+        ] {
+            let path = data.paths.data_dir.join(format!("{hint}-{layout:?}-{rule:?}.bmson"));
+            let bmson = serde_json::json!({
+                "version": "1.0.0",
+                "info": {"mode_hint": hint, "title": "Decide", "artist": "Test",
+                         "genre": "Test", "level": 1, "resolution": 240, "init_bpm": 120},
+                "sound_channels": [{"name": "tone.wav", "notes": [{"x": 1, "y": 240, "l": 0, "c": false}]}]
+            });
+            std::fs::write(&path, serde_json::to_vec(&bmson).unwrap()).unwrap();
+            let id = crate::storage::import::import_chart_file(
+                &mut boot.library_db,
+                &path,
+                None,
+                None,
+                100,
+            )
+            .unwrap()
+            .chart_id;
+            let chart = boot.library_db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+            let options = if layout == K9 {
+                PlayStartOptions {
+                    key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                    seven_to_nine_rule_mode: if rule == K7 {
+                        SevenToNineRuleMode::Keys7
+                    } else {
+                        SevenToNineRuleMode::Keys9
+                    },
+                    ..Default::default()
+                }
+            } else {
+                PlayStartOptions { session_mode: SessionMode::GBattle, ..Default::default() }
+            };
+            let planned = WinitApp::planned_skin_attempt(
+                &chart,
+                &options,
+                &boot.profile_config,
+                boot.profile_config.play.ln_mode_policy,
+            );
+            let loaded = load_prepared_play_session_for_chart(
+                &boot.library_db,
+                id,
+                &boot.profile_config,
+                play_session_options_from_start(&boot.app_config, options),
+            )
+            .unwrap();
+            assert_eq!(planned.source_key_mode, Some(source));
+            assert_eq!(loaded.session.chart.metadata.key_mode, layout);
+            assert_eq!(loaded.session.primary_key_mode, rule);
+            assert_eq!(planned.effective_key_mode, Some(loaded.session.primary_key_mode));
+            assert_eq!(planned.effective_key_mode, loaded.skin_attempt.effective_key_mode);
+        }
+    }
 
     #[test]
     fn double_mirror_skin_layout_matches_the_import_and_score_key_including_replays() {

@@ -180,6 +180,27 @@ mod lr2_tests {
     }
 
     #[test]
+    fn lr2_opponent_uses_primary_lane_draw_even_with_double_battle_selected() {
+        let header = "#RANDOM 3\n#IF 1\n#ENDIF\n#ENDRANDOM\n";
+        for session_mode in [SessionMode::GBattle, SessionMode::Normal] {
+            let options = PlaySessionOptions {
+                session_mode,
+                battle_opponent: (session_mode == SessionMode::Normal)
+                    .then(super::legacy_reread_tests::battle_opponent_options),
+                double_option: DoubleOption::Battle,
+                // A fixed fallback seed makes a skipped LR2 draw observable.
+                arrange_seed: Some(0),
+                ..opponent_options(ArrangeOption::Random)
+            };
+            let result = transform(header, &options);
+            assert_eq!(result.applied_arrange.bms_random_choices, [1]);
+            assert_eq!(result.applied_arrange.double_option, DoubleOption::Off);
+            assert_eq!(result.applied_arrange.lr2_seed, Some(2179));
+            assert_eq!(lr2_table(&result.chart), [5, 1, 6, 2, 7, 4, 3]);
+        }
+    }
+
+    #[test]
     fn lr2_mirror_keeps_the_branch_and_reproduces_the_reflected_lanes_with_its_seed() {
         let options = opponent_options(ArrangeOption::Random);
         let mirror = PlaySessionOptions { mirror_lr2_arrangement: true, ..options.clone() };
@@ -3231,7 +3252,7 @@ mod legacy_reread_tests {
         AutoCopy,
     }
 
-    fn battle_opponent_options() -> BattleOpponentOptions {
+    pub(super) fn battle_opponent_options() -> BattleOpponentOptions {
         BattleOpponentOptions {
             replay_player: Some(bmz_gameplay::replay::ReplayPlayer::default()),
             replay_judge_rate_percent: 100,
