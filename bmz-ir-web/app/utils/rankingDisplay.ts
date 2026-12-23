@@ -123,9 +123,15 @@ export function formatCourseArrange(
   doubleOption: IrDoubleOption = 'off',
 ) {
   const labels = options
-    .map((entry, index) =>
-      formatRankingArrange({ ...entry, double_option: doubleOption }, charts[index]?.mode ?? null),
-    )
+    .map((entry, index) => {
+      const mode = charts[index]?.mode?.toUpperCase() ?? null
+      // Keep both sides when the IR has no chart metadata yet.
+      const canBattle = !mode || ['5K', '7K', '24K'].includes(mode)
+      return formatRankingArrange(
+        canBattle ? { ...entry, double_option: doubleOption } : entry,
+        mode,
+      )
+    })
     .filter((label) => label !== '-')
   return [...new Set(labels)].join(' · ') || '-'
 }

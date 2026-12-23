@@ -456,6 +456,11 @@ impl DoubleOption {
         }
     }
 
+    /// The global assist can enable BATTLE AS, but disabling it leaves an explicit AS selection intact.
+    pub(crate) const fn apply_auto_scratch_assist(self, enabled: bool) -> Self {
+        if enabled { self.with_auto_scratch(true) } else { self }
+    }
+
     pub const fn is_battle(self) -> bool {
         matches!(self, Self::Battle | Self::BattleAutoScratch)
     }

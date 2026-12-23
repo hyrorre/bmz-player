@@ -327,8 +327,13 @@ impl SelectCourseRow {
     pub(crate) fn ir_double_option(
         &self,
         selected: crate::select_options::DoubleOption,
+        auto_scratch: bool,
     ) -> crate::select_options::DoubleOptionScoreBucket {
-        if self.has_battle_stage { selected.score_bucket() } else { Default::default() }
+        if self.has_battle_stage {
+            selected.apply_auto_scratch_assist(auto_scratch).score_bucket()
+        } else {
+            Default::default()
+        }
     }
 
     /// beatoraja `GradeBar.existsAllSongs()`: a course is playable only when

@@ -1453,10 +1453,9 @@ pub(crate) fn applied_play_key_options(
     if !double.is_battle() && conversion.applies_to(source) {
         return (conversion, DoubleOption::Off);
     }
-    let mut applied = double.normalize_for_key_mode(source);
-    if assist.auto_scratch && replay.is_none() {
-        applied = applied.with_auto_scratch(true);
-    }
+    let applied = double
+        .normalize_for_key_mode(source)
+        .apply_auto_scratch_assist(assist.auto_scratch && replay.is_none());
     (KeyModeConversionConfig::Off, applied)
 }
 

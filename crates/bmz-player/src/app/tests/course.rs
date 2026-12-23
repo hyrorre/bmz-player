@@ -829,6 +829,36 @@ fn result_entry_sound_clear_type_uses_raw_result_for_course_stage() {
 }
 
 #[test]
+fn course_ir_selection_matches_the_battle_option_applied_at_start() {
+    use crate::select_options::{DoubleOption, DoubleOptionScoreBucket as Bucket};
+
+    let mut row = select_course_row(2, 2);
+    let mut options = PlayStartOptions::default();
+    for (selected, auto_scratch, expected) in [
+        (DoubleOption::Flip, true, Bucket::Off),
+        (DoubleOption::Flip.cycle(), true, Bucket::BattleAutoScratch),
+        (DoubleOption::Battle, false, Bucket::Battle),
+        (DoubleOption::BattleAutoScratch, false, Bucket::BattleAutoScratch),
+    ] {
+        options.assist.auto_scratch = auto_scratch;
+        for (mode, eligible) in [(KeyMode::K7, true), (KeyMode::K14, false)] {
+            row.has_battle_stage = eligible;
+            let bucket = row.ir_double_option(selected, auto_scratch);
+            assert_eq!(bucket, if eligible { expected } else { Bucket::Off });
+            let (_, applied) = crate::screens::play_session::applied_play_key_options(
+                mode,
+                false,
+                options.key_mode_conversion,
+                selected,
+                &options.assist,
+                None,
+            );
+            assert_eq!(bucket, applied.score_bucket());
+        }
+    }
+}
+
+#[test]
 fn course_rows_are_playable_only_when_all_entries_resolve() {
     let rows = vec![
         SelectItem::Course(select_course_row(4, 4)),

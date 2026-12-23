@@ -142,6 +142,22 @@ test('displays two sides for DP and keeps known course options in chart order', 
   ).toBe('RANDOM / MIRROR · RANDOM')
 })
 
+test('shows both sides only for DP and battle-capable stages in a mixed course', () => {
+  for (const option of ['battle', 'battle_auto_scratch'] as const) {
+    const normal = { arrange_1p: 'normal', arrange_2p: 'normal' }
+    expect(formatCourseArrange([normal], [{ mode: null }], option)).toBe('NORMAL / NORMAL')
+    for (const mode of ['5K', '7k', '24K']) {
+      expect(
+        formatCourseArrange(
+          [normal, normal, { arrange_1p: 'mirror', arrange_2p: 'random' }],
+          [{ mode }, { mode: '9K' }, { mode: '14K' }],
+          option,
+        ),
+      ).toBe('NORMAL / NORMAL · NORMAL · MIRROR / RANDOM')
+    }
+  }
+})
+
 test('carries only valid list page and search parameters back from detail', () => {
   expect(listReturnQuery({ page: '2', q: ' ★20 ', rule: 'Dx' })).toEqual({ page: '2', q: '★20' })
   for (const page of [null, '0', '-1', '1.5', '9007199254740991', ['2', '3']]) {
