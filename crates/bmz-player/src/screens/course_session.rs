@@ -126,6 +126,15 @@ pub struct TrophyResult {
 }
 
 impl CourseResultSummary {
+    /// A course can start with a DP stage on which the selected BATTLE has no effect.
+    pub(crate) fn battle_option(&self) -> crate::select_options::DoubleOption {
+        self.entry_arranges
+            .iter()
+            .map(|stage| stage.double_option)
+            .find(|option| option.is_battle())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn freq_semitones(&self) -> Option<i8> {
         let (first, rest) = self.entry_arranges.split_first()?;
         rest.iter()
@@ -685,6 +694,20 @@ mod tests {
 
         assert!(result.trophy_results.is_empty());
         assert!(result.course_clear);
+    }
+
+    #[test]
+    fn course_battle_bucket_uses_played_stages_including_a_failed_stage() {
+        use crate::select_options::DoubleOption;
+        let mut attempt = make_partial_session(
+            3,
+            vec![
+                (make_score(100, 0), 100, ClearType::Normal),
+                (make_score(40, 0), 100, ClearType::Failed),
+            ],
+        );
+        attempt.entry_results[1].finished.applied_arrange.double_option = DoubleOption::Battle;
+        assert_eq!(attempt.into_result().battle_option(), DoubleOption::Battle);
     }
 
     #[test]

@@ -43,6 +43,7 @@ pub struct CourseRankingTarget {
     pub course_hash: String,
     pub rian_course_hash_v1: String,
     pub bms_ir_course_key: Option<String>,
+    pub double_option: DoubleOptionScoreBucket,
     pub gauge: String,
     pub ln_policy: String,
     pub rule_mode: RuleMode,
@@ -92,6 +93,7 @@ pub(crate) async fn fetch_course_ranking(
                 target.bms_ir_course_key.as_deref().unwrap_or(""),
                 &IrCourseRankingRequest {
                     gauge: target.gauge.clone(),
+                    double_option: target.double_option,
                     ln_policy: target.ln_policy.clone(),
                     limit: 20,
                 },
@@ -113,6 +115,7 @@ pub(crate) async fn fetch_course_ranking(
             &target.course_hash,
             &IrCourseRankingRequest {
                 gauge: target.gauge.clone(),
+                double_option: target.double_option,
                 ln_policy: target.ln_policy.clone(),
                 limit: 20,
             },

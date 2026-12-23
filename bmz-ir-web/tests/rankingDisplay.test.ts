@@ -129,10 +129,34 @@ test('displays two sides for DP and keeps known course options in chart order', 
   expect(formatCourseArrange([], [{ mode: '14K' }])).toBe('-')
   expect(
     formatCourseArrange(
+      [{ arrange_1p: 'random', arrange_2p: 'mirror' }],
+      [{ mode: '7K' }],
+      'battle',
+    ),
+  ).toBe('RANDOM / MIRROR')
+  expect(
+    formatCourseArrange(
       [null, randomMirror, randomMirror, randomMirror],
       [{ mode: '7K' }, { mode: '14K' }, { mode: '7K' }, { mode: '14K' }],
     ),
   ).toBe('RANDOM / MIRROR · RANDOM')
+})
+
+test('shows both sides only for DP and battle-capable stages in a mixed course', () => {
+  for (const option of ['battle', 'battle_auto_scratch'] as const) {
+    const normal = { arrange_1p: 'normal', arrange_2p: 'normal' }
+    expect(formatCourseArrange([normal], [{ mode: null }], option)).toBe('NORMAL / NORMAL')
+    expect(formatCourseArrange([null], [{ mode: '7K' }], option)).toBe('-')
+    for (const mode of ['5K', '7k', '24K']) {
+      expect(
+        formatCourseArrange(
+          [normal, normal, { arrange_1p: 'mirror', arrange_2p: 'random' }],
+          [{ mode }, { mode: '9K' }, { mode: '14K' }],
+          option,
+        ),
+      ).toBe('NORMAL / NORMAL · NORMAL · MIRROR / RANDOM')
+    }
+  }
 })
 
 test('carries only valid list page and search parameters back from detail', () => {

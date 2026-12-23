@@ -822,7 +822,9 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache::for_rule(
             &chart,
             options.replay_player.as_ref(),
-            effective_primary_key_mode(chart.metadata.key_mode, options),
+            options
+                .opponent_layout_source(&chart)
+                .unwrap_or_else(|| effective_primary_key_mode(chart.metadata.key_mode, options)),
             options.chart_rule(),
         ),
         chart,
@@ -901,16 +903,7 @@ fn load_prepared_play_chart(
         chart_id,
         &prepared_chart.chart,
         &audio,
-        (options.session_mode.is_battle() || options.battle_opponent.is_some())
-            && matches!(
-                (
-                    prepared_chart.skin_attempt.source_key_mode,
-                    prepared_chart.chart.metadata.key_mode
-                ),
-                (Some(KeyMode::K5), KeyMode::K10)
-                    | (Some(KeyMode::K7), KeyMode::K14)
-                    | (Some(KeyMode::K24), KeyMode::K48)
-            ),
+        options.opponent_layout_source(&prepared_chart.chart).is_some(),
         prepared_chart.archive_resources.is_some(),
     )?;
     let normalization_elapsed = normalization_started_at.elapsed();
@@ -1460,10 +1453,9 @@ pub(crate) fn applied_play_key_options(
     if !double.is_battle() && conversion.applies_to(source) {
         return (conversion, DoubleOption::Off);
     }
-    let mut applied = double.normalize_for_key_mode(source);
-    if assist.auto_scratch && replay.is_none() {
-        applied = applied.with_auto_scratch(true);
-    }
+    let applied = double
+        .normalize_for_key_mode(source)
+        .apply_auto_scratch_assist(assist.auto_scratch && replay.is_none());
     (KeyModeConversionConfig::Off, applied)
 }
 
@@ -1537,8 +1529,11 @@ fn transform_chart_for_play(
         options.chart_rule(),
     );
     apply_score_ln_policy_to_chart(ln_policy, &mut chart);
-    if applied_double_option == DoubleOption::BattleAutoScratch {
-        chart.metadata.source_note_counts = Some(crate::ir::payload::chart_note_counts(&chart));
+    if battle_presentation || applied_double_option.is_battle() {
+        chart.metadata.battle_source = Some(bmz_chart::model::BattleSource {
+            key_mode: source_key_mode,
+            notes: crate::ir::payload::chart_note_counts(&chart),
+        });
     }
     // The upstream replay modifiers (including EXTRA NOTE) run on the
     // original layout, before DOUBLE MIRROR, FLIP, RANDOM and 7 -> 9.
@@ -2004,6 +1999,9 @@ fn install_chart_normalization(session: &mut GameSession, audio: &mut AudioEngin
 
 impl PreloadedPlaySession {
     fn apply_loaded_chart(&self, options: &mut PlaySessionOptions) {
+        if let Some(mode) = options.opponent_layout_source(&self.chart) {
+            options.play_config_key_mode = Some(mode);
+        }
         options.score_save_disabled |= self.score_save_disabled;
         options.double_option = self.applied_arrange.double_option;
         options.assist_runtime = self.assist_runtime;

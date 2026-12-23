@@ -49,8 +49,8 @@ pub struct BmsonSource {
 #[derive(Debug, Clone)]
 pub struct ChartMetadata {
     pub kaleid: crate::kaleid::KaleidProvenance,
-    /// Counts of the original chart retained when BATTLE AS transforms it for scoring.
-    pub source_note_counts: Option<ChartNoteCounts>,
+    /// Source chart before battle expansion. `key_mode` describes the current lane layout.
+    pub battle_source: Option<BattleSource>,
     /// The first player's note count of a G-BATTLE chart whose second-player lanes copy the first
     /// player's chart (no opponent given): the count before the copy, plus what the assists changed
     /// on the first player's lanes. `None` for every other chart.
@@ -123,6 +123,13 @@ pub struct ChartMetadata {
     pub long_note_mode_defined: bool,
 }
 
+/// Original chart identity after LN policy, before adding the second side or removing scratches.
+#[derive(Debug, Clone, Copy)]
+pub struct BattleSource {
+    pub key_mode: KeyMode,
+    pub notes: ChartNoteCounts,
+}
+
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct ChartNoteCounts {
     pub total: u32,
@@ -187,7 +194,7 @@ impl Default for ChartMetadata {
     fn default() -> Self {
         Self {
             kaleid: Default::default(),
-            source_note_counts: None,
+            battle_source: None,
             battle_first_player_total: None,
             start_note_margin: TimeUs(0),
             retimed_to_constant_bpm: false,

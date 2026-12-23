@@ -157,32 +157,27 @@ pub fn build_score_submission(
 
     let mut chart_payload =
         build_ir_chart_payload_with_ln_profile(chart, context.source_ln_profile);
-    // The hash identifies the original SP chart. D-BATTLE doubles the scoring
-    // denominator, but must not register that hash as a DP chart in either IR.
-    if context.applied_double_option.is_battle()
+    // Directly constructed D-BATTLE sessions can bypass preload. Only the
+    // scored, duplicated layout permits reconstructing counts in this way.
+    if chart.metadata.battle_source.is_none()
+        && context.applied_double_option.is_battle()
         && let Some(mode) = DoubleOption::battle_source_key_mode(chart.metadata.key_mode)
     {
         chart_payload.mode = mode.as_str().to_string();
-        if let Some(source) = chart.metadata.source_note_counts {
-            chart_payload.notes = source;
-            chart_payload.features.mine = source.mine > 0;
-        } else {
-            // Plain BATTLE copies each note, LN and mine to both sides.
-            let notes = &mut chart_payload.notes;
-            for count in [
-                &mut notes.total,
-                &mut notes.ln,
-                &mut notes.cn,
-                &mut notes.hcn,
-                &mut notes.hln,
-                &mut notes.mine,
-            ] {
-                debug_assert!(*count % 2 == 0, "BATTLE chart count is not doubled: {count}");
-                *count /= 2;
-            }
+        let notes = &mut chart_payload.notes;
+        for count in [
+            &mut notes.total,
+            &mut notes.ln,
+            &mut notes.cn,
+            &mut notes.hcn,
+            &mut notes.hln,
+            &mut notes.mine,
+        ] {
+            debug_assert!(*count % 2 == 0, "BATTLE chart count is not doubled: {count}");
+            *count /= 2;
         }
         chart_payload.total =
-            Some(gauge_total_for_key_mode(mode, chart.metadata.total, chart_payload.notes.total));
+            Some(gauge_total_for_key_mode(mode, chart.metadata.total, notes.total));
     }
     chart_payload.length_ms = context.chart_length_ms;
     let key_mode = chart_payload.mode.clone();
@@ -259,9 +254,11 @@ fn build_ir_chart_payload_with_ln_profile(
     ln_profile: ChartLnProfile,
 ) -> IrChartPayload {
     let (min_bpm, max_bpm) = chart_bpm_range(chart);
-    let notes = chart_note_counts(chart);
-    let gauge_total =
-        gauge_total_for_key_mode(chart.metadata.key_mode, chart.metadata.total, notes.total);
+    let (mode, notes) = match chart.metadata.battle_source {
+        Some(source) => (source.key_mode, source.notes),
+        None => (chart.metadata.key_mode, chart_note_counts(chart)),
+    };
+    let gauge_total = gauge_total_for_key_mode(mode, chart.metadata.total, notes.total);
 
     IrChartPayload {
         kaleid: chart.metadata.kaleid.clone(),
@@ -281,7 +278,7 @@ fn build_ir_chart_payload_with_ln_profile(
         genre: chart.metadata.genre.clone(),
         artist: chart.metadata.artist.clone(),
         subartists: subartists(&chart.metadata.subartist),
-        mode: chart.metadata.key_mode.as_str().to_string(),
+        mode: mode.as_str().to_string(),
         level: parse_play_level(&chart.metadata.play_level),
         difficulty: chart.metadata.difficulty_name.clone(),
         total: Some(gauge_total),
@@ -828,7 +825,11 @@ mod tests {
                 for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
                     let mut played_chart = battle_chart.clone();
                     let expected_result_notes = if double == DoubleOption::BattleAutoScratch {
-                        played_chart.metadata.source_note_counts = Some(chart_note_counts(&source));
+                        played_chart.metadata.battle_source =
+                            Some(bmz_chart::model::BattleSource {
+                                key_mode: source_mode,
+                                notes: chart_note_counts(&source),
+                            });
                         crate::assist::move_auto_scratch_notes_to_background(
                             &mut played_chart,
                             &[lanes[0].0, lanes[0].1],

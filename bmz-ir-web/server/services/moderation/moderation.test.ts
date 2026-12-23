@@ -1870,6 +1870,91 @@ describe('rankings, courses, and aggregates', () => {
     })
   })
 
+  test('a retry cannot move a legacy course attempt to a battle best', async () => {
+    const { accessToken: token } = await createAuthTokens('alice')
+    const payload = coursePayload([CHART_A], 'legacy-course')
+    const post = (double_option?: string) =>
+      courseScoresPostHandler(
+        event({
+          method: 'POST',
+          token,
+          body: { ...payload, play_options: { ...payload.play_options, double_option } },
+        }),
+      )
+    const original = await post()
+    // After migration 0030 the old Worker can persist the history but fail its best upsert.
+    await db.delete(schema.bestCourseScores)
+    await expectHttpError(post('battle'), 409)
+    await expectHttpError(post('battle_auto_scratch'), 409)
+    expect(await db.select().from(schema.bestCourseScores)).toHaveLength(0)
+    expect(await post('off')).toMatchObject({
+      course_score_id: original.course_score_id,
+      best_updated: true,
+    })
+    expect(await db.select().from(schema.courseScores)).toHaveLength(1)
+  })
+
+  test('course bests, ranks and history isolate each double option before ranking', async () => {
+    const charts = [CHART_A, CHART_B]
+    const hash = computeCourseHash(charts, {})
+    const { accessToken: token } = await createAuthTokens('alice')
+    const submit = (id: string, key: string, ex: number, option?: string) => {
+      const payload = coursePayload(charts, key, ex)
+      return submitCourseScore(
+        { id },
+        {
+          ...payload,
+          play_options: { ...payload.play_options, double_option: option },
+        },
+      )
+    }
+    await submit('alice', 'old', 100)
+    await submit('alice', 'flip', 90, 'flip')
+    await submit('alice', 'battle', 250, 'battle')
+    await submit('alice', 'as', 350, 'battle_auto_scratch')
+    await submit('bob', 'better', 300, 'battle')
+    const bests = await db
+      .select()
+      .from(schema.bestCourseScores)
+      .where(eq(schema.bestCourseScores.playerId, 'alice'))
+    expect(Object.fromEntries(bests.map((s) => [s.doubleOption, s.exScore]))).toEqual({
+      off: 100,
+      battle: 250,
+      battle_auto_scratch: 350,
+    })
+    for (const [option, ex, rank, total, count] of [
+      ['off', 100, 1, 1, 2],
+      ['battle', 250, 2, 2, 1],
+      ['battle_auto_scratch', 350, 1, 1, 1],
+    ] as const) {
+      const query = option === 'off' ? '' : `&double_option=${option}`
+      const request = (route: string) =>
+        event({
+          path: `/api/v1/courses/${hash}/${route}?limit=1${query}`,
+          params: { hash },
+          token,
+        })
+      const ranking = await courseRankingHandler(request('ranking'))
+      expect(ranking.rule.double_option).toBe(option)
+      expect(ranking.ranking.pagination.total).toBe(total)
+      expect(ranking.ranking.self).toMatchObject({
+        rank,
+        entry: { score: { double_option: option, ex_score: ex } },
+      })
+      const history = await courseSelfScoresHandler(request('self-scores'))
+      expect(history.pagination.total).toBe(count)
+      expect(history.scores[0].double_option).toBe(option)
+    }
+    await expect(
+      courseRankingHandler(
+        event({
+          path: `/api/v1/courses/${hash}/ranking?double_option=invalid`,
+          params: { hash },
+        }),
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 })
+  })
+
   test('course rankings and self history return the client version of each score', async () => {
     const charts = [CHART_A, CHART_B]
     const bestPayload = coursePayload(charts, 'best-attempt', 300)

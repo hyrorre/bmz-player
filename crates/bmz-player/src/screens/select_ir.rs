@@ -751,6 +751,7 @@ mod tests {
     fn course_fetch_result_populates_select_skin_ranking_rows() {
         let mut select_ir = SelectIrRanking::default();
         let target = SelectCourseIrTarget {
+            double_option: Default::default(),
             library_course_id: None,
             local_course_score_id: None,
             course_hash: "ab".repeat(32),
@@ -828,6 +829,14 @@ mod tests {
         assert_eq!(snapshot.entries[0].rank, Some(1));
         assert_eq!(snapshot.entries[0].ex_score, Some(4320));
         assert_eq!(snapshot.entries[0].player_name.as_str(), "CourseTop");
+        for double_option in
+            [DoubleOptionScoreBucket::Battle, DoubleOptionScoreBucket::BattleAutoScratch]
+        {
+            let other = SelectCourseIrTarget { double_option, ..target.clone() };
+            let uncached = select_ir.course_snapshot_for(&ir_config(true), Some(&other));
+            assert_eq!(uncached.state, SkinIrState::Waiting);
+            assert!(uncached.entries.iter().all(|entry| entry.rank.is_none()));
+        }
 
         select_ir.set_skin_scroll_rate(
             None,
@@ -1503,6 +1512,7 @@ mod tests {
     async fn an_lr2_course_is_not_a_failed_ir_fetch() {
         let mut select_ir = SelectIrRanking::default();
         let target = SelectCourseIrTarget {
+            double_option: Default::default(),
             library_course_id: None,
             local_course_score_id: None,
             course_hash: "ab".repeat(32),

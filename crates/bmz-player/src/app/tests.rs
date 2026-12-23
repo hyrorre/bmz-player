@@ -323,6 +323,7 @@ pub(super) fn select_course_row(resolved_count: usize, entry_count: usize) -> Se
         entry_count,
         resolved_count,
         common_key_mode: None,
+        may_have_battle_stage: true,
         total_notes: 100,
         total_length_ms: 90_000,
         min_bpm: 128.0,

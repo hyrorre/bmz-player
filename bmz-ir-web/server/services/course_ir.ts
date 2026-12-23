@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { isUniqueConstraintError } from '../utils/db_errors'
 import { assertCanSubmit } from './moderation/enforcement'
-import { isDeviceType } from './ir/common'
+import { isDeviceType, normalizeDoubleOption } from './ir/common'
 import { assertSupportedClientVersion } from './ir/client_version'
 import { IrIdempotencyCollisionError } from './ir/idempotency'
 import { fillMissingMetadata } from './ir/metadata'
@@ -196,6 +196,7 @@ export function validateCourseScoreSubmission(value: unknown): CourseScoreSubmis
     throw new Error('play_options.device_type is invalid')
   }
   validateSeedOptions(payload.play_options)
+  normalizeDoubleOption(payload.play_options.double_option)
   return payload
 }
 
@@ -288,6 +289,7 @@ export async function submitCourseScore(
     platform: payload.client.platform,
     gauge: payload.rule.gauge,
     lnPolicy: payload.rule.ln_policy,
+    doubleOption: normalizeDoubleOption(payload.play_options.double_option),
     ruleMode: payload.rule.rule_mode,
     scoring: payload.rule.scoring,
     clearType: payload.result.clear,
@@ -437,6 +439,7 @@ async function upsertBestCourseScore(
     deviceType: payload.play_options.device_type,
     gauge: payload.rule.gauge,
     lnPolicy: payload.rule.ln_policy,
+    doubleOption: normalizeDoubleOption(payload.play_options.double_option),
     ruleMode: payload.rule.rule_mode,
     scoring: payload.rule.scoring,
     playedAt: playedAtDate(payload.result.played_at),
@@ -453,6 +456,7 @@ async function upsertBestCourseScore(
         best.courseHash,
         best.gauge,
         best.lnPolicy,
+        best.doubleOption,
         best.ruleMode,
         best.scoring,
       ],

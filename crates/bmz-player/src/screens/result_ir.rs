@@ -117,25 +117,9 @@ pub enum ResultIrTarget {
         rule_mode: RuleMode,
     },
     Course {
-        library_course_id: Option<i64>,
+        target: crate::ir::ranking::CourseRankingTarget,
         entry_kaleid: Vec<bmz_chart::kaleid::KaleidProvenance>,
-        local_score_id: i64,
-        course_hash: String,
-        rian_course_hash_v1: String,
-        bms_ir_course_key: Option<String>,
-        gauge: String,
-        ln_policy: String,
-        rule_mode: RuleMode,
     },
-}
-
-#[derive(Debug, Clone)]
-pub struct ResultIrCourseHashes {
-    pub(crate) library_course_id: Option<i64>,
-    pub entry_kaleid: Vec<bmz_chart::kaleid::KaleidProvenance>,
-    pub local: String,
-    pub rian_v1: String,
-    pub bms_ir: Option<String>,
 }
 
 impl ResultIrTarget {
@@ -150,14 +134,17 @@ impl ResultIrTarget {
 
     fn rule_mode(&self) -> RuleMode {
         match self {
-            Self::Chart { rule_mode, .. } | Self::Course { rule_mode, .. } => *rule_mode,
+            Self::Chart { rule_mode, .. } => *rule_mode,
+            Self::Course { target, .. } => target.rule_mode,
         }
     }
 
     fn submission_job(&self) -> (IrJobKind, i64) {
         match self {
             Self::Chart { local_score_id, .. } => (IrJobKind::Score, *local_score_id),
-            Self::Course { local_score_id, .. } => (IrJobKind::Course, *local_score_id),
+            Self::Course { target, .. } => {
+                (IrJobKind::Course, target.local_course_score_id.unwrap_or_default())
+            }
         }
     }
 
@@ -650,15 +637,18 @@ mod tests {
                 rule_mode: RuleMode::Lr2,
             },
             ResultIrTarget::Course {
-                library_course_id: None,
                 entry_kaleid: Vec::new(),
-                local_score_id: 1,
-                course_hash: "course".to_string(),
-                rian_course_hash_v1: "course".to_string(),
-                bms_ir_course_key: None,
-                gauge: "Class".to_string(),
-                ln_policy: "auto".to_string(),
-                rule_mode: RuleMode::Lr2,
+                target: crate::ir::ranking::CourseRankingTarget {
+                    library_course_id: None,
+                    local_course_score_id: Some(1),
+                    double_option: Default::default(),
+                    course_hash: "course".to_string(),
+                    rian_course_hash_v1: "course".to_string(),
+                    bms_ir_course_key: None,
+                    gauge: "Class".to_string(),
+                    ln_policy: "auto".to_string(),
+                    rule_mode: RuleMode::Lr2,
+                },
             },
         ];
         for target in targets {

@@ -522,6 +522,9 @@ export const courseScores = sqliteTable(
     platform: text('platform').notNull(),
     gauge: text('gauge').notNull(),
     lnPolicy: text('ln_policy').notNull(),
+    doubleOption: text('double_option', { enum: ['off', 'battle', 'battle_auto_scratch'] })
+      .notNull()
+      .default('off'),
     ruleMode: text('rule_mode', { enum: ['Beatoraja', 'Lr2Oraja', 'Dx'] })
       .notNull()
       .default('Beatoraja'),
@@ -581,6 +584,9 @@ export const bestCourseScores = sqliteTable(
     deviceType: text('device_type', { enum: IR_DEVICE_TYPES }).notNull(),
     gauge: text('gauge').notNull(),
     lnPolicy: text('ln_policy').notNull(),
+    doubleOption: text('double_option', { enum: ['off', 'battle', 'battle_auto_scratch'] })
+      .notNull()
+      .default('off'),
     ruleMode: text('rule_mode', { enum: ['Beatoraja', 'Lr2Oraja', 'Dx'] })
       .notNull()
       .default('Beatoraja'),
@@ -597,11 +603,13 @@ export const bestCourseScores = sqliteTable(
       table.courseHash,
       table.gauge,
       table.lnPolicy,
+      table.doubleOption,
       table.ruleMode,
       table.scoring,
     ),
     index('idx_best_course_scores_ranking').on(
       table.courseHash,
+      table.doubleOption,
       table.gauge,
       table.lnPolicy,
       table.ruleMode,

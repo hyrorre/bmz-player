@@ -105,11 +105,8 @@ pub fn spawn_course_result_ir_task(
     network_db_path: PathBuf,
     logs_dir: PathBuf,
     ir_config: &IrConfig,
-    local_score_id: i64,
-    hashes: ResultIrCourseHashes,
-    gauge: String,
-    ln_policy: String,
-    rule_mode: RuleMode,
+    target: crate::ir::ranking::CourseRankingTarget,
+    entry_kaleid: Vec<bmz_chart::kaleid::KaleidProvenance>,
 ) -> Option<ResultIrState> {
     spawn_result_ir_task_for_target(
         profile_root,
@@ -117,17 +114,7 @@ pub fn spawn_course_result_ir_task(
         network_db_path,
         logs_dir,
         ir_config,
-        ResultIrTarget::Course {
-            library_course_id: hashes.library_course_id,
-            entry_kaleid: hashes.entry_kaleid,
-            local_score_id,
-            course_hash: hashes.local,
-            rian_course_hash_v1: hashes.rian_v1,
-            bms_ir_course_key: hashes.bms_ir,
-            gauge,
-            ln_policy,
-            rule_mode,
-        },
+        ResultIrTarget::Course { target, entry_kaleid },
     )
 }
 
@@ -727,18 +714,7 @@ pub(super) async fn fetch_result_ranking(
             .await?;
             Ok(chart_ranking_to_result_ir_ranking(&ranking))
         }
-        ResultIrTarget::Course {
-            library_course_id,
-            entry_kaleid,
-            local_score_id,
-            course_hash,
-            rian_course_hash_v1,
-            bms_ir_course_key,
-            gauge,
-            ln_policy,
-            rule_mode,
-            ..
-        } => {
+        ResultIrTarget::Course { target, entry_kaleid } => {
             if crate::ir::bms_ir::is_bms_ir_provider(&query.provider) {
                 anyhow::ensure!(
                     !entry_kaleid.is_empty(),
@@ -764,16 +740,7 @@ pub(super) async fn fetch_result_ranking(
                 &query.profile_root,
                 &query.provider,
                 &query.base_url,
-                &crate::ir::ranking::CourseRankingTarget {
-                    library_course_id: *library_course_id,
-                    local_course_score_id: Some(*local_score_id),
-                    course_hash: course_hash.clone(),
-                    rian_course_hash_v1: rian_course_hash_v1.clone(),
-                    bms_ir_course_key: bms_ir_course_key.clone(),
-                    gauge: gauge.clone(),
-                    ln_policy: ln_policy.clone(),
-                    rule_mode: *rule_mode,
-                },
+                target,
             )
             .await?;
             Ok(course_ranking_to_result_ir_ranking(&ranking))

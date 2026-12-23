@@ -681,6 +681,10 @@ impl WinitApp {
             course_hash: row.course_hash.clone()?,
             rian_course_hash_v1: row.rian_course_hash_v1.clone()?,
             bms_ir_course_key: row.bms_ir_course_key.clone(),
+            double_option: row.ir_double_option(
+                self.select.double_option,
+                self.boot.profile_config.play.assist.auto_scratch,
+            ),
             gauge: crate::screens::play_start::course_gauge_for(self.select.gauge_option)
                 .as_str()
                 .to_string(),

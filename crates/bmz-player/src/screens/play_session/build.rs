@@ -27,19 +27,13 @@ pub(crate) fn effective_primary_key_mode(
     {
         return KeyMode::K7;
     }
-    let battle_presentation = (options.session_mode.is_battle()
-        || options.battle_opponent.is_some())
-        && matches!(
-            (play_config_key_mode(chart_key_mode, options), chart_key_mode),
-            (KeyMode::K5, KeyMode::K10)
-                | (KeyMode::K7, KeyMode::K14)
-                | (KeyMode::K24, KeyMode::K48)
-        );
-    if battle_presentation {
-        DoubleOption::battle_source_key_mode(chart_key_mode).unwrap_or(chart_key_mode)
-    } else {
-        chart_key_mode
+    if (options.session_mode.is_battle() || options.battle_opponent.is_some())
+        && let Some(source) = chart_key_mode.battle_source()
+        && play_config_key_mode(chart_key_mode, options) == source
+    {
+        return source;
     }
+    chart_key_mode
 }
 
 /// Play 入場直後 (preload 完了前) の placeholder snapshot に、
@@ -372,19 +366,13 @@ fn build_rule_session(
     let battle_opponent_chart = options.opponent_chart.clone();
     let chart_key_mode = chart.metadata.key_mode;
     let play_config_key_mode = play_config_key_mode(chart_key_mode, &options);
-    let battle_presentation = (session_mode.is_battle() || battle_opponent_options.is_some())
-        && matches!(
-            (play_config_key_mode, chart_key_mode),
-            (KeyMode::K5, KeyMode::K10)
-                | (KeyMode::K7, KeyMode::K14)
-                | (KeyMode::K24, KeyMode::K48)
-        );
+    let primary_key_mode = effective_primary_key_mode(chart_key_mode, &options);
+    let battle_presentation = chart_key_mode.battle_source() == Some(primary_key_mode);
     let mode_config = profile.play_mode_config(play_config_key_mode);
     let hs_fix = options.hs_fix;
     let seven_to_nine_7k_rule = chart_key_mode == KeyMode::K9
         && options.key_mode_conversion == KeyModeConversionConfig::SevenToNine
         && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7;
-    let primary_key_mode = effective_primary_key_mode(chart_key_mode, &options);
     let display_only_lane_mask = if battle_presentation {
         second_player_lane_mask(chart_key_mode)
     } else {
