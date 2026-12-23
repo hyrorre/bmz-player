@@ -468,6 +468,7 @@ settings-tables-url-required = URL을 입력하세요.
 settings-tables-url-duplicate = 같은 URL의 난이도표가 이미 등록되어 있습니다.
 settings-score-import-title = 점수 가져오기
 settings-score-import-device = 입력 장치
+settings-score-import-rule = 저장할 규칙
 settings-import-replace-device = 기록된 입력 장치도 선택한 종류로 변경
 score-import-rescan-required = 채보 정보가 오래되어 가져오기를 중단했습니다. 라이브러리를 다시 스캔하세요.
 settings-score-import-controller = 컨트롤러

@@ -468,6 +468,7 @@ settings-tables-url-required = URL を入力してください。
 settings-tables-url-duplicate = 同じ URL の難易度表が既に登録されています。
 settings-score-import-title = スコアインポート
 settings-score-import-device = 入力デバイス
+settings-score-import-rule = 保存先ルール
 settings-import-replace-device = 記録済みのデバイスも選択した種類に変更する
 score-import-rescan-required = 譜面情報が古いため取り込みを中止しました。ライブラリを再スキャンしてください。
 settings-score-import-controller = コントローラー

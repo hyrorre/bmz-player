@@ -25,8 +25,10 @@ use crate::select_options::{ArrangeOption, DoubleOption};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScoreImportKind {
+    /// Legacy default for an LR2 file, stored under LR2oraja.
     #[default]
     Lr2,
+    Lr2Native,
     Beatoraja,
     Lr2Oraja,
     Lr2OrajaDx,
@@ -35,15 +37,16 @@ pub enum ScoreImportKind {
 impl ScoreImportKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Lr2 => "LR2",
+            Self::Lr2 | Self::Lr2Native => "LR2",
             Self::Beatoraja => "beatoraja",
             Self::Lr2Oraja => "LR2oraja",
             Self::Lr2OrajaDx => "LR2oraja (DX Mode)",
         }
     }
 
-    const fn rule_mode_enum(self) -> RuleMode {
+    pub(crate) const fn rule_mode_enum(self) -> RuleMode {
         match self {
+            Self::Lr2Native => RuleMode::Lr2,
             Self::Beatoraja => RuleMode::Beatoraja,
             Self::Lr2 | Self::Lr2Oraja => RuleMode::Lr2Oraja,
             Self::Lr2OrajaDx => RuleMode::Dx,
@@ -51,20 +54,16 @@ impl ScoreImportKind {
     }
 
     const fn rule_mode(self) -> &'static str {
-        match self {
-            Self::Beatoraja => "Beatoraja",
-            Self::Lr2 | Self::Lr2Oraja => "Lr2Oraja",
-            Self::Lr2OrajaDx => "Dx",
-        }
+        self.rule_mode_enum().as_str()
     }
 
-    const fn uses_lr2_schema(self) -> bool {
-        matches!(self, Self::Lr2)
+    pub(crate) const fn uses_lr2_schema(self) -> bool {
+        matches!(self, Self::Lr2 | Self::Lr2Native)
     }
 
     const fn source_kind(self) -> ScoreSourceKind {
         match self {
-            Self::Lr2 => ScoreSourceKind::Lr2,
+            Self::Lr2 | Self::Lr2Native => ScoreSourceKind::Lr2,
             Self::Beatoraja => ScoreSourceKind::Beatoraja,
             Self::Lr2Oraja => ScoreSourceKind::Lr2Oraja,
             Self::Lr2OrajaDx => ScoreSourceKind::Lr2OrajaDx,

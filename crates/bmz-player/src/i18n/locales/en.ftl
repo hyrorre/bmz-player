@@ -468,6 +468,7 @@ settings-tables-url-required = Enter a URL.
 settings-tables-url-duplicate = A difficulty table with the same URL is already registered.
 settings-score-import-title = Import Scores
 settings-score-import-device = Input device
+settings-score-import-rule = Destination rule
 settings-import-replace-device = Use this device even for existing records and files with device information
 score-import-rescan-required = Rescan the library before importing scores. No data was imported.
 settings-score-import-controller = Controller

@@ -469,6 +469,7 @@ settings-tables-url-required = 請輸入 URL。
 settings-tables-url-duplicate = 已登錄相同 URL 的難度表。
 settings-score-import-title = 匯入成績
 settings-score-import-device = 輸入裝置
+settings-score-import-rule = 儲存規則
 settings-import-replace-device = 將已記錄的輸入裝置也變更為所選類型
 score-import-rescan-required = 譜面資訊已過時，已停止匯入。請重新掃描曲庫。
 settings-score-import-controller = 控制器

@@ -65,11 +65,12 @@ pub(super) fn build_score_import_section(
                     form.path = file.to_string_lossy().into_owned();
                 }
                 let mut kind = form.kind;
+                let lr2 = if kind.uses_lr2_schema() { kind } else { ScoreImportKind::Lr2 };
                 egui::ComboBox::from_id_salt("score_import_kind")
                     .selected_text(kind.label())
                     .show_ui(ui, |ui| {
                         for option in [
-                            ScoreImportKind::Lr2,
+                            lr2,
                             ScoreImportKind::Beatoraja,
                             ScoreImportKind::Lr2Oraja,
                             ScoreImportKind::Lr2OrajaDx,
@@ -79,8 +80,11 @@ pub(super) fn build_score_import_section(
                     });
                 form.set_kind(kind);
             });
+            if form.kind.uses_lr2_schema() {
+                lr2_rule_picker(ui, &mut form.kind, text);
+            }
             import_device_picker(ui, &mut form.device_type, text);
-            if form.kind != ScoreImportKind::Lr2 {
+            if !form.kind.uses_lr2_schema() {
                 ui.checkbox(
                     &mut form.replace_device_kind,
                     tr!(text, "settings-import-replace-device"),
@@ -91,6 +95,15 @@ pub(super) fn build_score_import_section(
             }
             form.feedback.show(ui);
         });
+}
+
+fn lr2_rule_picker(ui: &mut egui::Ui, kind: &mut ScoreImportKind, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "settings-score-import-rule"));
+        for target in [ScoreImportKind::Lr2Native, ScoreImportKind::Lr2] {
+            ui.radio_value(kind, target, target.rule_mode_enum().display_name());
+        }
+    });
 }
 
 pub(super) fn build_replay_import_section(
@@ -208,6 +221,19 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 },
             ]);
+        }
+    }
+
+    #[test]
+    fn lr2_targets_use_the_same_source_schema() {
+        let text = Localizer::new(AppLocale::En);
+        let mut form = ScoreImportForm { path: "lr2.db".into(), ..Default::default() };
+        assert_eq!(form.kind.rule_mode_enum(), RuleMode::Lr2Oraja);
+        for target in [RuleMode::Lr2, RuleMode::Lr2Oraja] {
+            click_label(target.display_name(), |ui| lr2_rule_picker(ui, &mut form.kind, text));
+            let kind = form.take_request().unwrap().kind;
+            assert!(kind.uses_lr2_schema());
+            assert_eq!(kind.rule_mode_enum(), target);
         }
     }
 

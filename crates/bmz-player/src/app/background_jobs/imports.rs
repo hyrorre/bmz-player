@@ -2,7 +2,11 @@ use super::*;
 
 impl WinitApp {
     pub(in crate::app) fn import_external_scores(&mut self, request: ScoreImportRequest) {
-        let label = request.kind.label();
+        let label = if request.kind.uses_lr2_schema() {
+            format!("LR2 → {}", request.kind.rule_mode_enum().display_name())
+        } else {
+            request.kind.label().to_owned()
+        };
         let path = request.path.display().to_string();
         match import_profile_data(
             &request,
@@ -40,7 +44,7 @@ impl WinitApp {
             }
             Err(error) => {
                 let mut args = FluentArgs::new();
-                args.set("label", label);
+                args.set("label", label.as_str());
                 args.set("error", error.to_string());
                 let text = Localizer::new(self.boot.profile_config.ui.locale());
                 let message = if error.is::<crate::storage::score_import::RescanRequired>() {

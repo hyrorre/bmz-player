@@ -27,7 +27,7 @@ LR2 的成绩会与 BMZ Player 已读取的谱面进行比对后导入，
    | beatoraja | `player/<玩家名>/score.db` |
    | LR2oraja | 与 beatoraja 相同位置的 `score.db` |
 
-2. 在右侧栏中选择原软件的类型。
+2. 在右侧栏中选择原软件的类型。若选择 LR2，请在“保存规则”中选择 LR2 或 LR2oraja（默认）。
 3. 在“输入设备”中选择使用的设备。对于 beatoraja 系列，此选择适用于没有设备信息的新记录。仅在需要批量更改已记录的设备时勾选下方的选项。
 4. 按“导入”。
 
@@ -51,7 +51,8 @@ BMZ Player 会按规则（判定和血条的机制）分别保存成绩。
 | 原软件 | 保存的规则 |
 | --- | --- |
 | beatoraja | beatoraja |
-| LR2、LR2oraja | LR2oraja |
+| LR2 | LR2 或 LR2oraja |
+| LR2oraja | LR2oraja |
 | LR2oraja（DX Mode） | DX |
 
 选曲画面中看不到成绩时，请确认 设置 → **游玩** 的“规则”是否为导入时的规则。

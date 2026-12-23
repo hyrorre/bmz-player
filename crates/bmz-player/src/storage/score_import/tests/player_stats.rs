@@ -75,6 +75,35 @@ fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot()
 }
 
 #[test]
+fn lr2_destinations_keep_independent_counts_and_share_one_player_total() {
+    for first in [ScoreImportKind::Lr2Native, ScoreImportKind::Lr2] {
+        let (mut library, mut db, sha, md5) = open_test_databases();
+        let source = Connection::open_in_memory().unwrap();
+        create_lr2_source(&source, &md5);
+        source.execute_batch("CREATE TABLE player AS SELECT 20 playcount, 10 clear, 10 fail, 60 playtime, 99 maxcombo, 100 perfect, 20 great, 1 good, 2 bad, 3 poor;").unwrap();
+        let second = if first == ScoreImportKind::Lr2 {
+            ScoreImportKind::Lr2Native
+        } else {
+            ScoreImportKind::Lr2
+        };
+        for (kind, plays) in [(first, 5), (second, 8)] {
+            source.execute("UPDATE score SET playcount=?1", [plays]).unwrap();
+            for expected in [1, 0] {
+                let report = import_lr2_scores(&source, kind, &mut library, &mut db, 42).unwrap();
+                assert_eq!(report.imported, expected);
+            }
+        }
+        assert_eq!(db.player_stats().unwrap().play_count, 20);
+        for (kind, plays) in [(first, 5), (second, 8)] {
+            let key =
+                ScoreKey::new(sha, LnScorePolicy::ForceLn).with_rule_mode(kind.rule_mode_enum());
+            let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+            assert_eq!((best.play_count, best.clear_count), (plays, 1));
+        }
+    }
+}
+
+#[test]
 fn invalid_chart_counts_preserve_the_score_and_last_valid_snapshot() {
     for kind in [ScoreImportKind::Lr2, ScoreImportKind::Beatoraja] {
         let (mut library, mut db, sha, md5) = open_test_databases();

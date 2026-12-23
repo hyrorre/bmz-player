@@ -27,7 +27,7 @@ Open Settings → **Data import** → **Import Scores**.
    | beatoraja | `player/<player name>/score.db` |
    | LR2oraja | `score.db` in the same place as beatoraja |
 
-2. In the list next to it, choose which software the file came from.
+2. In the list next to it, choose which software the file came from. For LR2 files, choose LR2 or LR2oraja (the default) under **Destination rule**.
 3. In **Input device**, choose the device you used. For beatoraja and its variants, this choice applies to new records with no known device. Check the box below only if you also want to replace previously recorded devices.
 4. Press **Import**.
 
@@ -51,7 +51,8 @@ Imported scores are saved under the rule that matches the original software:
 | Software | Saved under |
 | --- | --- |
 | beatoraja | beatoraja |
-| LR2, LR2oraja | LR2oraja |
+| LR2 | LR2 or LR2oraja |
+| LR2oraja | LR2oraja |
 | LR2oraja (DX Mode) | DX |
 
 If the scores do not appear on the song select screen, check that **Rule** in Settings → **Gameplay** matches the rule you imported into.
