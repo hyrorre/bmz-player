@@ -167,6 +167,23 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
 }
 
 #[test]
+fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
+    let mut chart = chart();
+    chart.metadata.key_mode = KeyMode::K48;
+    let cache = PlayRenderSnapshotCache::from_chart(&chart);
+    let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
+    apply_prepared_chart_to_render_snapshot(
+        &mut snapshot,
+        &chart,
+        &cache,
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+        true,
+    );
+    assert_eq!(snapshot.key_mode, KeyMode::K48);
+    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K24));
+}
+
+#[test]
 fn refresh_play_skin_visuals_with_input_elapsed_tracks_short_pre_ready_keybeam() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session =

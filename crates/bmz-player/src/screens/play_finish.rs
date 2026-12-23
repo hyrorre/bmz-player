@@ -316,6 +316,7 @@ pub struct FinishSessionSnapshot {
     skin_attempt: bmz_render::snapshot::SkinAttemptState,
     result: PlayResult,
     result_lane_key_mode: KeyMode,
+    has_display_only_opponent: bool,
     auto_scratch_lanes: [bool; LANE_COUNT],
     primary_key_mode: KeyMode,
     replay_events: Vec<ReplayEvent>,
@@ -363,6 +364,7 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         graphs: &[ResultGraphCollector],
     ) -> Self {
+        let has_display_only_opponent = session.display_only_lane_mask.iter().any(|&masked| masked);
         let source_key_mode = applied_arrange.source_key_mode.unwrap_or_else(|| {
             match applied_arrange.key_mode_conversion {
                 KeyModeConversionConfig::SpToDp => session
@@ -515,7 +517,8 @@ impl FinishSessionSnapshot {
             result: play_result_from_session(session),
             // Battle presentation only scores the SP side of a DP-shaped chart.
             // 7K-to-9K can keep 7K rules on nine physical lanes.
-            result_lane_key_mode: if session.display_only_lane_mask.iter().any(|&masked| masked) {
+            has_display_only_opponent,
+            result_lane_key_mode: if has_display_only_opponent {
                 session.primary_key_mode
             } else {
                 session.chart.metadata.key_mode
@@ -721,6 +724,14 @@ fn finish_session_snapshot_result(
         practice_mode,
         finish_mode,
     } = request;
+    // Skin and same-layout retry can show a duplicate of the player's arrangement
+    // on 2P. Only independent scoring sides belong in history, replays and IR.
+    let mut recorded_arrange = applied_arrange.clone();
+    if snapshot.has_display_only_opponent {
+        recorded_arrange.arrange_2p = crate::select_options::ArrangeOption::Normal;
+        recorded_arrange.seed_2p = None;
+        recorded_arrange.s_random_scheme_2p = None;
+    }
     // The history row, previous best and manual replay slots must all use
     // the rule that actually judged this attempt.
     let score_key = score_key.with_rule_mode(snapshot.rule_mode);
@@ -767,6 +778,7 @@ fn finish_session_snapshot_result(
                 device_type: InputDeviceKind::Keyboard,
             }
         } else {
+            let applied_arrange = &recorded_arrange;
             let arrange = applied_arrange.arrange;
             let arrange_seed = applied_arrange.seed;
             let random_seed = applied_arrange.packed_beatoraja_seed(snapshot.primary_key_mode);
@@ -873,7 +885,7 @@ fn finish_session_snapshot_result(
                 stored: &stored,
                 played_at,
                 score_key,
-                applied_arrange,
+                applied_arrange: &recorded_arrange,
                 source_ln_profile,
                 finish_mode,
                 chart_length_ms,
@@ -924,7 +936,7 @@ fn finish_session_snapshot_result(
         course_max_combo: snapshot.course_max_combo,
         replay_playback,
         arrange: applied_arrange.arrange,
-        applied_arrange: applied_arrange.clone(),
+        applied_arrange: recorded_arrange,
         ln_policy: score_key.ln_policy,
         double_option: score_key.double_option,
         rule_mode: score_key.rule_mode,

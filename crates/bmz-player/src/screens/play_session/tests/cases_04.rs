@@ -1541,6 +1541,32 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
 }
 
 #[test]
+fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() {
+    let (path, db, id) = register_temp_bms("#TITLE Loading\n#BPM 120\n#00019:01\n");
+    for with_opponent in [false, true] {
+        let options = PlaySessionOptions {
+            session_mode: SessionMode::GBattle,
+            battle_opponent: with_opponent.then(|| replay_opponent(ReplayPlayer::default())),
+            ..Default::default()
+        };
+        let prepared = prepare_play_chart(&db, id, &options, false).unwrap();
+        let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
+        crate::screens::play_snapshot::apply_prepared_chart_to_render_snapshot(
+            &mut snapshot,
+            &prepared.chart,
+            &prepared.render_snapshot_cache,
+            prepared.score_key.rule_mode,
+            true,
+        );
+        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        assert_eq!(snapshot.key_mode, KeyMode::K14);
+        assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+        assert_eq!(snapshot.total_notes, 1);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
     use crate::config::profile_config::{IrProviderConfig, IrSendPolicyConfig};
     use crate::screens::play_finish::store_session_result;
@@ -1559,6 +1585,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             IrProviderConfig::bms_ir(),
             IrProviderConfig::rian_ir(),
         ];
+        profile.replay.auto_save = true;
         for provider in &mut profile.ir.providers {
             provider.enabled = true;
             provider.provider_key = provider.provider.clone();
@@ -1571,6 +1598,8 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             profile,
             PlaySessionOptions {
                 session_mode: SessionMode::GBattle,
+                arrange: ArrangeOption::Random,
+                arrange_seed: Some(321),
                 battle_opponent: with_opponent.then(|| replay_opponent(ReplayPlayer::default())),
                 ..Default::default()
             },
@@ -1582,7 +1611,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
         prepared.session.state = bmz_gameplay::session::PlayState::Finished;
         prepared.session.score.judges.fast_pgreat = 1;
         prepared.session.score.past_notes = 1;
-        store_session_result(
+        let stored = store_session_result(
             &mut boot.score_db,
             &mut boot.network_db,
             &boot.profile_paths,
@@ -1595,6 +1624,13 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             false,
         )
         .unwrap();
+        let replay = crate::storage::replay::load_replay(
+            &boot.profile_paths.root_dir.join(&stored.replay_path),
+        )
+        .unwrap();
+        assert_eq!(replay.arrange_seed, Some(321));
+        assert_eq!(replay.arrange_seed_2p, None);
+        assert_eq!(replay.arrange_2p_option(), ArrangeOption::Normal);
         let jobs = boot.network_db.pending_ir_score_jobs(100, 10).unwrap();
         assert_eq!(jobs.len(), 3);
         for job in jobs {
@@ -1604,6 +1640,10 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
             assert_eq!(payload.rule.key_mode, source.as_str());
             assert_eq!(payload.rule.play_mode, "single");
             assert_eq!(payload.play_options["double_option"], "off");
+            assert_eq!(payload.play_options["arrange_1p"], "random");
+            assert_eq!(payload.play_options["arrange_2p"], "normal");
+            assert_eq!(payload.play_options["seed"], "321");
+            assert_eq!(payload.play_options["random_seed"], "321");
             assert_eq!(payload.chart.notes.ln, 1);
             assert_eq!(payload.chart.notes.mine, 1);
             assert_eq!(payload.chart.notes.total, 1);

@@ -340,6 +340,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 - `play_options.double_option`はランキングを分ける単位で、`off` / `battle` / `battle_auto_scratch`のどれかです（`flip`は`off`として扱います）。実際に適用したDPオプションは`applied_double_option`（`off` / `flip` / `battle` / `battle_auto_scratch`）に入れ、個別のスコアの履歴に残します。
 - D-BATTLE / BATTLE ASの`chart.mode`・`rule.key_mode`は元譜面の5K / 7K / 24Kです。`chart.notes`の種別別件数と既定TOTALは、LNポリシーを適用した元のレーン構成から求めます。自動演奏する皿やホイールも含みます。`result.notes`は実際の採点対象数です。BATTLE ASでは自動演奏した両側のスクラッチまたはホイールを除き、一括送信でも記録時の採点対象数を送ります（[スコア保存](score-persistence.md#auto-scratchの採点)）。
 - G-BATTLEでも`chart.mode`と`rule.key_mode`は元の5K / 7K / 24K、`rule.play_mode`は`single`、`double_option`は`off`です。対戦相手の有無にかかわらず、表示用の2Pレーンをノーツ内訳や既定TOTALに含めません。元から10K / 14K / 48Kの譜面はDPのままです。
+- SPのG-BATTLEでは2Pに自分の配置を複製しても、保存・送信するseedは1P分だけです。表示用の2P配置は記録せず、`arrange_2p`は`normal`を送ります。
 - BMZでプレイしたBATTLE ASのスコアには、`play_options.auto_scratch_scoring = "unscored"`を付けます。自動演奏したスクラッチを採点から外したことを示します。サーバーは、この印が無い`battle_auto_scratch`のスコアのうち、`source_kind`が`local`または省略されたものを旧採点として扱います。`accepted = false`（`rejection_reason = "battle_auto_scratch_legacy_scoring"`）で保存し、bestとランキングに含めません。応答も`accepted: false`です。旧クライアントは`accepted`を見ないため、jobは完了し、再送しません。beatorajaなどの取り込み記録は印が無くても受理します。
 - D1 migration 0021は、0020の旧採点判定で除外された取り込み記録を復元し、受理済みのBATTLE ASからbestを指標ごとに再構築します。復元した記録は元のスコアIDを維持し、同じidempotency keyで再送した場合も受理済みとして返ります。
 - BMZ IRの本人スコア取得APIは、印付きの記録に`auto_scratch_scoring`を返します。`download-scores`は、この印を返さない旧サーバーから受け取ったBMZプレイ由来のBATTLE ASを取り込み対象から外します。

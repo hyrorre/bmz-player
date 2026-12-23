@@ -52,11 +52,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     snapshot.skin_attempt.has_bga = Some(chart.metadata.has_bga);
     snapshot.skin_attempt.has_random_sequence = Some(chart.metadata.has_bms_random);
     let primary_key_mode = if battle {
-        match chart.metadata.key_mode {
-            KeyMode::K10 => KeyMode::K5,
-            KeyMode::K14 => KeyMode::K7,
-            key_mode => key_mode,
-        }
+        chart.metadata.key_mode.battle_source().unwrap_or(chart.metadata.key_mode)
     } else {
         chart.metadata.key_mode
     };

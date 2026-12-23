@@ -764,9 +764,14 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         None
     };
     let chart_parse_elapsed = chart_parse_started_at.elapsed();
+    // Resolve before publishing the prepared attempt. An opponent supplied separately
+    // is joined below, while a battle without a target already has both sides.
+    let primary_key_mode = options
+        .opponent_layout_source(&imported.chart)
+        .unwrap_or_else(|| effective_primary_key_mode(imported.chart.metadata.key_mode, options));
     let skin_attempt = bmz_render::snapshot::SkinAttemptState {
         source_key_mode: Some(imported.source_key_mode),
-        effective_key_mode: Some(imported.chart.metadata.key_mode),
+        effective_key_mode: Some(primary_key_mode),
         seven_to_six: imported.applied_arrange.seven_to_six(),
         seven_to_eight: imported.applied_arrange.seven_to_eight(),
         key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
@@ -822,9 +827,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         render_snapshot_cache: crate::screens::play_snapshot::PlayRenderSnapshotCache::for_rule(
             &chart,
             options.replay_player.as_ref(),
-            options
-                .opponent_layout_source(&chart)
-                .unwrap_or_else(|| effective_primary_key_mode(chart.metadata.key_mode, options)),
+            primary_key_mode,
             options.chart_rule(),
         ),
         chart,
