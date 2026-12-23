@@ -1268,7 +1268,7 @@ impl WinitApp {
         if pending.lane_actions.is_empty() {
             return;
         }
-        self.boot.profile_config.activate_play_mode(pending.play_config_key_mode);
+        self.boot.profile_config.activate_play_mode(pending.key_modes.input().raw());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
@@ -1297,7 +1297,7 @@ impl WinitApp {
             return false;
         };
         let session = &active_play.running.session;
-        self.boot.profile_config.activate_play_mode(session.play_config_key_mode);
+        self.boot.profile_config.activate_play_mode(session.key_modes().input().raw());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(session.hispeed),
@@ -1312,9 +1312,9 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active| active.running.session.play_config_key_mode)
+            .map(|active| active.running.session.key_modes().input().raw())
             .or_else(|| {
-                self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode)
+                self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input().raw())
             })
             .or_else(|| {
                 if self.select.select_option_panel == 2 && self.detail_options_enabled() {

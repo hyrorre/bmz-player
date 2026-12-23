@@ -1,6 +1,6 @@
 use bmz_audio::clock::AudioClock;
 use bmz_chart::model::PlayableChart;
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::PlayKeyModes;
 use bmz_gameplay::judge::model::JudgementEvent;
 use bmz_gameplay::session::*;
 use std::sync::Arc;
@@ -10,8 +10,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct PlaySessionObservation {
     pub chart: Arc<PlayableChart>,
-    pub play_config_key_mode: KeyMode,
-    pub primary_key_mode: KeyMode,
     pub scored_total_notes: u32,
     pub assist: AssistRuntime,
     pub audio_clock: AudioClock,
@@ -54,11 +52,13 @@ pub struct BattleObservation {
 }
 
 impl PlaySessionObservation {
+    pub fn key_modes(&self) -> PlayKeyModes {
+        self.chart.metadata.key_modes
+    }
+
     pub fn from_session(session: &GameSession) -> Self {
         Self {
             chart: session.chart.clone(),
-            play_config_key_mode: session.play_config_key_mode,
-            primary_key_mode: session.primary_key_mode,
             scored_total_notes: session.scored_total_notes,
             assist: session.assist,
             audio_clock: session.audio_clock.clone(),

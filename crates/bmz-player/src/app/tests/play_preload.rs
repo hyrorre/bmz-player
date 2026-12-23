@@ -375,8 +375,16 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
         verified_chart_bytes: None,
     };
     let load = |generation, source| {
-        let options =
-            play_preload_session_options(&boot.app_config, profile, KeyMode::K7, start.clone());
+        let options = play_preload_session_options(
+            &boot.app_config,
+            profile,
+            start
+                .key_options()
+                .resolve(bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7))
+                .modes()
+                .input(),
+            start.clone(),
+        );
         let pending = PendingPlayPreload::spawn(
             generation,
             chart_id,
@@ -407,7 +415,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
         );
         let session = prepared.session;
         assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K14);
-        assert_eq!(session.play_config_key_mode, KeyMode::K7);
+        assert_eq!(session.key_modes().input().raw(), KeyMode::K7);
         assert_eq!(session.target_green_number, 273);
         assert!(session.lanecover_enabled);
         assert!((session.lane_cover - 0.08).abs() < f32::EPSILON);

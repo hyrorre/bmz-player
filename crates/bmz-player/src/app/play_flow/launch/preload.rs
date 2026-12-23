@@ -632,18 +632,20 @@ impl WinitApp {
         }
     }
 
+    pub(super) fn planned_key_modes_for_chart(
+        &self,
+        chart_id: i64,
+        options: &PlayStartOptions,
+    ) -> bmz_core::key_mode::PlayKeyModes {
+        options.key_options().resolve(SourceKeyMode::new(self.key_mode_for_chart(chart_id))).modes()
+    }
+
     pub(super) fn play_skin_key_mode_for_chart(
         &self,
         chart_id: i64,
         options: &PlayStartOptions,
     ) -> KeyMode {
-        play_skin_key_mode_for_options(
-            self.key_mode_for_chart(chart_id),
-            options.double_option,
-            options.session_mode,
-            options.key_mode_conversion,
-            options.battle_target.is_some(),
-        )
+        self.planned_key_modes_for_chart(chart_id, options).input().raw()
     }
 
     /// Playスキンをロードする時点で、実プレイと同じScoreKeyの保存済み
@@ -2144,8 +2146,8 @@ mod first_play_score_key_tests {
             .unwrap();
             assert_eq!(planned.source_key_mode, Some(source));
             assert_eq!(loaded.session.chart.layout_key_mode().raw(), layout);
-            assert_eq!(loaded.session.primary_key_mode, rule);
-            assert_eq!(planned.effective_key_mode, Some(loaded.session.primary_key_mode));
+            assert_eq!(loaded.session.key_modes().rule().raw(), rule);
+            assert_eq!(planned.effective_key_mode, Some(loaded.session.key_modes().rule().raw()));
             assert_eq!(planned.effective_key_mode, loaded.skin_attempt.effective_key_mode);
         }
     }

@@ -318,9 +318,14 @@ fn assert_pending_matches_session(
     hs_fix: HsFixOption,
     timing: PreparedTiming,
 ) -> PendingComparison {
+    let mut chart = bpm_change_chart(play_config_key_mode);
+    if chart_key_mode != play_config_key_mode {
+        crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    }
+    assert_eq!(chart.layout_key_mode().raw(), chart_key_mode);
     assert_pending_chart_matches_session(
         profile,
-        bpm_change_chart(chart_key_mode),
+        chart,
         play_config_key_mode,
         hs_fix,
         timing,
@@ -340,15 +345,18 @@ fn assert_pending_chart_matches_session(
 ) -> PendingComparison {
     let chart_key_mode = chart.layout_key_mode().raw();
     let label = format!("{hs_fix:?} {timing:?} {chart_key_mode:?}/{play_config_key_mode:?}");
+    let modes = chart.metadata.key_modes;
+    assert_eq!(modes.input().raw(), play_config_key_mode);
     let mut start_options = PlayStartOptions { hs_fix, ..Default::default() };
+    if modes.has_display_only_opponent() {
+        start_options.session_mode = SessionMode::GBattle;
+    }
     crate::screens::play_start::apply_freq_option(&mut start_options, profile.play.freq_semitones);
     let app_config = AppConfig::default();
-    // preloadと同じく、実sessionには設定対象キーモードを明示して渡す。
-    let mut session_options = crate::screens::play_start::play_session_options_from_start(
+    let session_options = crate::screens::play_start::play_session_options_from_start(
         &app_config,
         start_options.clone(),
     );
-    session_options.play_config_key_mode = Some(play_config_key_mode);
 
     let mut snapshot = bmz_render::snapshot::RenderSnapshot {
         time: playstart,
@@ -361,7 +369,7 @@ fn assert_pending_chart_matches_session(
     crate::screens::play_session::apply_placeholder_session_visuals(
         &mut snapshot,
         profile,
-        play_config_key_mode,
+        modes,
         &session_options,
     );
     let cache = crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&chart);
@@ -371,7 +379,7 @@ fn assert_pending_chart_matches_session(
             &chart,
             &cache,
             profile.play.rule_mode,
-            false,
+            modes.has_display_only_opponent(),
         );
     }
     let mut pending = PendingPlayStart::from_snapshot(
@@ -379,8 +387,7 @@ fn assert_pending_chart_matches_session(
         start_options,
         &snapshot,
         profile,
-        play_config_key_mode,
-        play_config_key_mode,
+        modes,
         Default::default(),
     );
     let placeholder_base = pending.lane.hispeed_change_base;
@@ -418,7 +425,7 @@ fn assert_pending_chart_matches_session(
                 &chart,
                 &cache,
                 profile.play.rule_mode,
-                false,
+                modes.has_display_only_opponent(),
             );
             pending.rebase_lane_to_prepared_chart(
                 &chart,
@@ -432,8 +439,7 @@ fn assert_pending_chart_matches_session(
                 pending.options.clone(),
                 &snapshot,
                 profile,
-                play_config_key_mode,
-                play_config_key_mode,
+                modes,
                 Default::default(),
             );
             without_actions.rebase_lane_to_prepared_chart(
@@ -781,10 +787,55 @@ fn pending_lr2_main_bpm_uses_chart_main_bpm_for_display_scale() {
     }
 }
 
-/// G-BATTLEでは譜面が14K / 10Kに展開されても、設定は元の7K / 5Kを使う。
 #[test]
-fn pending_uses_play_config_key_mode_for_expanded_battle_charts() {
-    for (single, double) in [(KeyMode::K7, KeyMode::K14), (KeyMode::K5, KeyMode::K10)] {
+fn pending_rebinds_when_a_native_dp_plan_resolves_to_an_opponent_layout() {
+    use bmz_core::key_mode::PlayKeyModes;
+    use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
+
+    let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
+    profile.play.hs_fix = crate::config::profile_config::HsFixConfig::StartBpm;
+    profile.activate_play_mode(KeyMode::K14);
+    profile.play.hs_fix = crate::config::profile_config::HsFixConfig::Off;
+    let mut chart = bpm_change_chart(KeyMode::K7);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    let planned = PlayKeyModes::from_import(KeyMode::K14);
+    let actual = chart.metadata.key_modes;
+    assert_eq!(planned.layout(), actual.layout());
+    let mut pending = PendingPlayStart::from_snapshot(
+        1,
+        PlayStartOptions { session_mode: SessionMode::GBattle, ..Default::default() },
+        &RenderSnapshot::default(),
+        &profile,
+        planned,
+        Default::default(),
+    );
+    let control = PhysicalControl::KeyboardKey("M".into());
+    let dp_lane = pending.visual_input.binding.resolve(DeviceId(1), &control).unwrap();
+    pending.visual_input.lane_keyon_started_at[dp_lane.index()] = Some(TimeUs(10));
+    pending.lane_actions.push(PlayLaneAction::Hispeed(HispeedChange::Up));
+    assert!(pending.resolve_key_modes(planned, &profile, Default::default()).is_none());
+    assert_eq!(pending.visual_input.lane_keyon_started_at[dp_lane.index()], Some(TimeUs(10)));
+
+    profile.activate_play_mode(KeyMode::K7);
+    let input = pending.resolve_key_modes(actual, &profile, Default::default()).unwrap();
+    assert_eq!(input.key_mode, KeyMode::K7);
+    assert_eq!(pending.key_modes, actual);
+    assert_eq!(pending.options.hs_fix, HsFixOption::StartBpm);
+    assert_eq!(pending.lane_actions.len(), 1);
+    assert_eq!(input.binding.resolve(DeviceId(1), &control), None);
+    assert_eq!(pending.visual_input.binding.resolve(DeviceId(1), &control), None);
+    assert_eq!(pending.visual_input.lane_keyon_started_at[dp_lane.index()], None);
+    let native = PlayKeyModes::from_import(KeyMode::K7);
+    assert!(pending.resolve_key_modes(native, &profile, Default::default()).is_none());
+    assert_eq!(pending.key_modes, native);
+}
+
+/// G-BATTLEでは表示用のレーンが増えても、設定は元譜面のものを使う。
+#[test]
+fn pending_uses_the_input_mode_for_expanded_battle_charts() {
+    for (single, double) in
+        [(KeyMode::K7, KeyMode::K14), (KeyMode::K5, KeyMode::K10), (KeyMode::K24, KeyMode::K48)]
+    {
         for change_type in HispeedChangeTypeConfig::ORDER {
             let mut profile = ratio_profile(BaseHispeedConfig::Classic, 1.0, 1.0);
             profile.lane.hispeed_change_type = change_type;

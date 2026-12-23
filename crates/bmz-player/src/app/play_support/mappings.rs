@@ -72,16 +72,6 @@ pub(in crate::app) fn play_skin_key_mode_for_options(
     .raw()
 }
 
-pub(in crate::app) fn uses_battle_presentation(
-    source_key_mode: KeyMode,
-    rendered_key_mode: KeyMode,
-    session_mode: SessionMode,
-    has_battle_target: bool,
-) -> bool {
-    (session_mode.is_battle() || has_battle_target)
-        && source_key_mode.battle_mode() == Some(rendered_key_mode)
-}
-
 pub(in crate::app) fn effective_play_key_mode(
     chart_key_mode: KeyMode,
     key_mode_conversion: KeyModeConversionConfig,

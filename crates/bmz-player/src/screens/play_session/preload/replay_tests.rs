@@ -111,7 +111,7 @@ fn recorded_modifiers_survive_course_loading_and_retry_before_mirror_and_key_con
         let options = options_for(replay);
         assert!(options.score_save_disabled);
         let session = play(options);
-        assert_eq!(session.primary_key_mode, expected_mode);
+        assert_eq!(session.key_modes().rule().raw(), expected_mode);
         let mut lanes = session
             .chart
             .long_notes
@@ -284,7 +284,7 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );
     let session = play(options);
-    assert_eq!(session.primary_key_mode, KeyMode::K9);
+    assert_eq!(session.key_modes().rule().raw(), KeyMode::K9);
     assert!(session.replay_lane_projection.is_none());
     assert_eq!(session.chart.lane_notes[Lane::Key2.index()].len(), 1);
     assert_eq!(session.chart.lane_notes[Lane::Key9.index()].len(), 1);
@@ -313,7 +313,7 @@ fn double_mirror_auto_moves_original_scratches_before_random_ex() {
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );
     let session = play(options);
-    assert_eq!(session.primary_key_mode, KeyMode::K14);
+    assert_eq!(session.key_modes().rule().raw(), KeyMode::K14);
     assert_eq!(session.chart.bgm_events.len(), 2);
     assert!(!session.auto_scratch_lanes[Lane::Scratch.index()]);
     assert_eq!(session.chart.lane_notes[Lane::Scratch.index()].len(), 1);

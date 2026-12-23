@@ -283,7 +283,7 @@ fn format_time_ms(ms: u32) -> String {
 }
 
 fn dx_rule_label(rules: PracticeRuleContext) -> &'static str {
-    if rules.key_mode == bmz_core::lane::KeyMode::K9 { "POP (DX)" } else { "IIDX (DX)" }
+    if rules.key_mode.raw() == bmz_core::lane::KeyMode::K9 { "POP (DX)" } else { "IIDX (DX)" }
 }
 
 fn practice_gauges() -> [PracticeGaugeType; 9] {
@@ -494,7 +494,10 @@ mod tests {
             (RuleMode::Lr2Oraja, KeyMode::K9, 1, Some(GaugeProperty::Pms), GaugeProperty::Lr2),
             (RuleMode::Beatoraja, KeyMode::K7, 2, None, GaugeProperty::SevenKeys),
         ] {
-            let rules = PracticeRuleContext { rule_mode, key_mode };
+            let rules = PracticeRuleContext {
+                rule_mode,
+                key_mode: bmz_core::key_mode::PlayKeyModes::from_import(key_mode).rule(),
+            };
             let ctx = egui::Context::default();
             let mut property = PracticeProperty {
                 format_version: version,
@@ -588,7 +591,8 @@ mod tests {
         let ctx = egui::Context::default();
         let rules = PracticeRuleContext {
             rule_mode: bmz_gameplay::rule::RuleMode::Dx,
-            key_mode: bmz_core::lane::KeyMode::K9,
+            key_mode: bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K9)
+                .rule(),
         };
         let mut property = PracticeProperty {
             start_gauge: 120,

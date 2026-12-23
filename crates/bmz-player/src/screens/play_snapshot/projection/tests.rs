@@ -529,6 +529,12 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
         chart.long_notes.push(long);
     }
     chart.long_notes.sort_by_key(|long| long.start_time);
+    let mut battle = chart.clone();
+    battle.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    battle.lane_notes[Lane::Scratch2.index()].clear();
+    battle.long_notes.retain(|long| long.lane != Lane::Scratch2);
+    crate::screens::play_session::apply_double_option(&mut battle, DoubleOption::BattleAutoScratch);
+    let battle = Arc::new(battle);
     let chart = Arc::new(chart);
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
     profile.play.show_hidden_notes = true;
@@ -561,7 +567,9 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
         ),
     ] {
         profile.play.hide_auto_scratch_notes = hide_notes;
-        let mut session = build_game_session(chart.clone(), &profile, options);
+        let source =
+            if options.double_option == DoubleOption::BattleAutoScratch { &battle } else { &chart };
+        let mut session = build_game_session(Arc::clone(source), &profile, options);
         let now = TimeUs(0);
         session.hispeed = 1.0;
         session.audio_clock.pause_at(now);

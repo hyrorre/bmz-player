@@ -286,8 +286,7 @@ fn visual_offset_change_during_play_load_keeps_play_preload() {
         Default::default(),
         &RenderSnapshot::default(),
         &app.boot.profile_config,
-        KeyMode::K7,
-        KeyMode::K7,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         Default::default(),
     ));
     let generation = app.play.play_preload_generation;

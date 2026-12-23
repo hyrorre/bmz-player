@@ -10,12 +10,7 @@ fn summary(s: &GameSession) -> ResultSummary {
         &play_result_from_session(s),
         &StoredPlayResult::default(),
         &s.chart,
-        bmz_gameplay::session::skin_judge_percent(
-            &s.chart,
-            s.replay_player.as_ref(),
-            s.primary_key_mode,
-            s.rule_mode,
-        ),
+        bmz_gameplay::session::skin_judge_percent(&s.chart, s.replay_player.as_ref(), s.rule_mode),
     )
 }
 

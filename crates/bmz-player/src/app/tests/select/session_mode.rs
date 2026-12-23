@@ -338,7 +338,9 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             app.play.pending_decide = None;
             app.invalidate_play_preload();
 
-            assert_eq!(app.activate_play_start_key_mode(chart_id, &mut options), expected);
+            let input_mode = app.planned_key_modes_for_chart(chart_id, &options).input();
+            assert_eq!(input_mode.raw(), expected);
+            app.activate_play_start_key_mode(input_mode, &mut options);
             assert_slot(&app, expected, &context);
             assert_eq!(options.hs_fix, app.select.hs_fix_option, "{context}");
         }

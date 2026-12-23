@@ -69,8 +69,7 @@ fn new_loading_app(event_loop: &EventLoop<AppUserEvent>) -> LoadingApp {
         PlayStartOptions::default(),
         &snapshot,
         &app.boot.profile_config,
-        KeyMode::K7,
-        KeyMode::K7,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         Default::default(),
     ));
     app.play.play_option_input =

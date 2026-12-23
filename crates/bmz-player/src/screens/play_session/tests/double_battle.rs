@@ -85,15 +85,20 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 ..Default::default()
             };
             let mut placeholder = bmz_render::snapshot::RenderSnapshot::default();
-            apply_placeholder_session_visuals(&mut placeholder, &profile, dp, &options);
+            apply_placeholder_session_visuals(
+                &mut placeholder,
+                &profile,
+                source.metadata.key_modes,
+                &options,
+            );
             let mut session = build_game_session_with_input_backend(
                 Arc::new(source),
                 &profile,
                 options,
                 Box::new(backend.clone()),
             );
-            assert_eq!(session.play_config_key_mode, dp);
-            assert_eq!(session.primary_key_mode, dp);
+            assert_eq!(session.key_modes().input().raw(), dp);
+            assert_eq!(session.key_modes().rule().raw(), dp);
             assert_eq!(session.hispeed, 4.5);
             assert_eq!(session.target_green_number, 220);
             assert_eq!(session.offsets.visual_offset_us, -12_000);

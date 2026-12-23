@@ -189,8 +189,11 @@ impl WinitApp {
     // Play can already be visible while audio is still loading.
     fn obs_play_key_mode(&self) -> Option<KeyMode> {
         crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
-            self.play.active_play.as_ref().map(|play| play.running.session.play_config_key_mode),
-            self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode),
+            self.play
+                .active_play
+                .as_ref()
+                .map(|play| play.running.session.key_modes().input().raw()),
+            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input().raw()),
         )
     }
 

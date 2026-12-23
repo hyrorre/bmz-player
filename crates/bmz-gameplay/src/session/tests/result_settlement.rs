@@ -74,7 +74,7 @@ fn dx_human_session(chart: PlayableChart, input_offset_us: i64) -> (GameSession,
     let mut session = session_with_autoplay(chart);
     let windows = dx_judge_windows();
     session.rule_mode = RuleMode::Dx;
-    session.primary_key_mode = KeyMode::K7;
+
     session.base_judge_windows = windows;
     session.base_judge_window = windows.note;
     session.judge = JudgeEngine::new_with_window_set(windows, RuleMode::Dx)
@@ -642,7 +642,7 @@ fn manual_failure_adds_unprocessed_notes_after_non_consuming_bad_and_retry() {
         chart.end_time = TimeUs(3_000_000);
         let (mut session, _) = dx_human_session(chart, 0);
         session.rule_mode = rule;
-        session.primary_key_mode = KeyMode::K9;
+
         session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K9, rule);
         session.judge = JudgeEngine::new_with_window_set_algorithm_and_keymode(
             session.base_judge_windows,
@@ -1535,7 +1535,6 @@ pub(super) fn independent_replay(
         conditional: Default::default(),
         judge: rival.judge,
         chart: rival.chart,
-        key_mode: rival.primary_key_mode,
         scored_total_notes: rival.scored_total_notes,
         base_judge_windows: rival.base_judge_windows,
         rule_mode: rival.rule_mode,

@@ -206,7 +206,6 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         Some(bmz_gameplay::session::skin_judge_percent(
             &session.chart,
             session.replay_player.as_ref(),
-            session.primary_key_mode,
             session.rule_mode,
         ))
     };
@@ -290,7 +289,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         operating_time_ms: 0,
         skin_input: Default::default(),
         skin_attempt: bmz_render::snapshot::SkinAttemptState {
-            effective_key_mode: Some(session.primary_key_mode),
+            effective_key_mode: Some(session.key_modes().rule().raw()),
             hsfix_index: usize::try_from(session.hsfix_index).ok(),
             gauge_auto_shift_index: Some(crate::skin_extension::gauge_auto_shift_index(
                 session.gauge.auto_shift_mode,
@@ -440,7 +439,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         judge_timing_auto_adjust: session.input_offset_auto_adjust_enabled,
         main_bpm: session.chart.metadata.initial_bpm,
         hsfix_index: session.hsfix_index,
-        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.play_config_key_mode),
+        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.key_modes().input().raw()),
         adjusted_cover_progress,
         adjusted_rate,
         adjusted_rate_adot: adjusted_rate.map(|rate| (rate * 100.0).floor() as i32),

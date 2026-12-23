@@ -553,12 +553,7 @@ fn lr2_rank_of_a_dynamic_conditional_chart_matches_play_through_the_library() {
         .unwrap()
         .chart;
         apply_from_bytes(&mut chart, &path, &bytes, &source, None).unwrap();
-        let played = bmz_gameplay::session::skin_judge_percent(
-            &chart,
-            None,
-            chart.layout_key_mode().raw(),
-            RuleMode::Lr2,
-        );
+        let played = bmz_gameplay::session::skin_judge_percent(&chart, None, RuleMode::Lr2);
         assert_eq!(played, row.judge_percent(RuleMode::Lr2), "{name}");
     }
 }

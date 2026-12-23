@@ -204,13 +204,13 @@ impl WinitApp {
                 && self.gamepad.as_ref().is_some_and(|pad| !pad.gamepad_ready(deadline)))
             .then_some(deadline)
         };
-        let key_mode = self.play_skin_key_mode_for_chart(chart_id, &options);
+        let input_mode = self.planned_key_modes_for_chart(chart_id, &options).input();
         let scoring = self.play_scoring_settings(&options);
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(
             &self.play_session_app_config(),
             profile,
-            key_mode,
+            input_mode,
             options,
         );
         (options.ln_policy_setting, options.rule_mode) = scoring;
@@ -258,12 +258,9 @@ impl WinitApp {
 pub(super) fn play_preload_session_options(
     app_config: &AppConfig,
     profile: &ProfileConfig,
-    key_mode: KeyMode,
+    mode: bmz_core::key_mode::InputKeyMode,
     mut options: PlayStartOptions,
 ) -> PlaySessionOptions {
-    // G-BATTLE's prepared chart can include a second side while play settings use the source mode.
-    options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(key_mode).hs_fix);
-    let mut session_options = play_session_options_from_start(app_config, options);
-    session_options.play_config_key_mode = Some(key_mode);
-    session_options
+    options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(mode.raw()).hs_fix);
+    play_session_options_from_start(app_config, options)
 }

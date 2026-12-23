@@ -207,7 +207,7 @@ fn run_attempt(
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
     let skin_key_mode = if prepared.mode.is_battle() {
-        prepared.play.session.play_config_key_mode
+        prepared.play.session.key_modes().input().raw()
     } else {
         prepared.play.session.chart.layout_key_mode().raw()
     };

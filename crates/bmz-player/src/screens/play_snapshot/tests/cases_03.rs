@@ -411,7 +411,7 @@ fn battle_ghost_shares_play_and_result_scores_without_inventing_timing_or_miss_b
     }
     opponent.total_notes = 5;
     let mut primary = opponent.clone();
-    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
+    crate::screens::play_session::expand_opponent_for_test(&mut primary);
     primary.bga_events.push(BgaEvent {
         tick: ChartTick(0),
         time: TimeUs(0),
@@ -424,7 +424,6 @@ fn battle_ghost_shares_play_and_result_scores_without_inventing_timing_or_miss_b
         Arc::new(primary),
         &ProfileConfig::new_default("default", "Default", 1),
         PlaySessionOptions {
-            play_config_key_mode: Some(KeyMode::K7),
             session_mode: SessionMode::GBattle,
             battle_opponent: Some(BattleOpponentOptions {
                 ghost: Some(Arc::from(judges)),
@@ -486,7 +485,11 @@ fn ghost_miss_fall_uses_the_display_placement_after_judgement_history_expires() 
     opponent.total_notes = 2;
     opponent.end_time = TimeUs(4_000_000);
     let mut primary = opponent.clone();
-    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
+    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::try_new(
+        opponent.source_key_mode(),
+        bmz_core::key_mode::KeyTransformation::OpponentBattle,
+    )
+    .unwrap();
     // The first ghost note is a hit on key 1, moved to key 2 on the player's chart.
     primary.lane_notes[Lane::Key1.index()][0].id = NoteId(2);
     primary.lane_notes[Lane::Key2.index()][0].id = NoteId(1);
@@ -496,7 +499,6 @@ fn ghost_miss_fall_uses_the_display_placement_after_judgement_history_expires() 
         Arc::new(primary),
         &ProfileConfig::new_default("default", "Default", 1),
         PlaySessionOptions {
-            play_config_key_mode: Some(KeyMode::K7),
             session_mode: SessionMode::GBattle,
             battle_opponent: Some(BattleOpponentOptions {
                 ghost: Some(Arc::from([Judge::Great, Judge::EmptyPoor, Judge::Bad])),

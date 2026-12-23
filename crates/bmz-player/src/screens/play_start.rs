@@ -481,7 +481,6 @@ pub fn play_session_options_from_start(
             && !start_options.autoplay
             && start_options.battle_target.is_none()
             && start_options.replay_player.is_none(),
-        play_config_key_mode: None,
         session_mode: start_options.session_mode,
         autoplay: start_options.autoplay,
         key_mode_conversion: start_options.key_mode_conversion,

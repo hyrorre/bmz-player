@@ -716,7 +716,6 @@ fn beatoraja_closing_host(press_us: i64, updates: &[i64]) -> GameSession {
         ghost: None,
         conditional: super::super::conditional::ConditionalRuntime::from_player(Some(&player)),
         chart: Arc::clone(&host.chart),
-        key_mode: KeyMode::K7,
         scored_total_notes: host.scored_total_notes,
         judge: JudgeEngine::new_with_window_set(windows, RuleMode::Beatoraja)
             .with_chart_index(Arc::clone(&host.chart)),

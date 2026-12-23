@@ -335,24 +335,23 @@ impl WinitApp {
                 Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
         }
         if let Some(prepared) = &prepared_chart {
-            let battle_presentation = uses_battle_presentation(
-                self.key_mode_for_chart(chart_id),
-                prepared.chart.layout_key_mode().raw(),
-                options.session_mode,
-                options.battle_target.is_some(),
-            );
             apply_prepared_chart_to_render_snapshot(
                 &mut snapshot,
                 &prepared.chart,
                 &prepared.render_snapshot_cache,
                 prepared.score_key.rule_mode,
-                battle_presentation,
+                prepared.chart.metadata.key_modes.has_display_only_opponent(),
             );
             snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         }
         // preload 完了で install_active_play がフル snapshot に置き換えるまでの間、
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
-        let key_mode = self.activate_play_start_key_mode(chart_id, &mut options);
+        let key_modes = prepared_chart.as_ref().map_or_else(
+            || self.planned_key_modes_for_chart(chart_id, &options),
+            |prepared| prepared.chart.metadata.key_modes,
+        );
+        let key_mode = key_modes.input().raw();
+        self.activate_play_start_key_mode(key_modes.input(), &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
         if let Some(chart) = self.skin_attempt_chart(chart_id) {
@@ -363,7 +362,6 @@ impl WinitApp {
         }
         let mut session_options =
             play_session_options_from_start(&self.play_session_app_config(), options.clone());
-        session_options.play_config_key_mode = Some(key_mode);
         // ノーツ入力は preload したセッションの割り当てで動くので、E1〜E4 や補助操作も
         // 同じ割り当てに揃える。
         if let Some(slots) = self.play_preload_gamepad_slots(chart_id) {
@@ -383,24 +381,18 @@ impl WinitApp {
         crate::screens::play_session::apply_placeholder_session_visuals(
             &mut snapshot,
             &self.boot.profile_config,
-            key_mode,
+            key_modes,
             &session_options,
         );
         // placeholder 初期値の算出には上で反映した正確な TOTAL / BPM を使い、
         // その後に chart 依存の派生値を実セッションと同じ値へ揃える。
         if let Some(prepared) = &prepared_chart {
-            let battle_presentation = uses_battle_presentation(
-                self.key_mode_for_chart(chart_id),
-                prepared.chart.layout_key_mode().raw(),
-                session_options.session_mode,
-                session_options.battle_opponent.is_some(),
-            );
             apply_prepared_chart_to_render_snapshot(
                 &mut snapshot,
                 &prepared.chart,
                 &prepared.render_snapshot_cache,
                 prepared.score_key.rule_mode,
-                battle_presentation,
+                prepared.chart.metadata.key_modes.has_display_only_opponent(),
             );
             snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         }
@@ -414,8 +406,7 @@ impl WinitApp {
             options,
             &snapshot,
             &self.boot.profile_config,
-            key_mode,
-            key_mode,
+            key_modes,
             session_options.gamepad_slots,
         );
         if let Some(prepared) = &prepared_chart {
@@ -447,19 +438,17 @@ impl WinitApp {
         self.play.last_started_chart_id = Some(chart_id);
     }
 
-    /// Play 開始時に使う profile slot を有効にして返す。
+    /// Play 開始時に使う profile slot を有効にする。
     /// D-BATTLE は 10K/14K の slot、G-BATTLE は元譜面の slot を使う。
     pub(super) fn activate_play_start_key_mode(
         &mut self,
-        chart_id: i64,
+        mode: bmz_core::key_mode::InputKeyMode,
         options: &mut PlayStartOptions,
-    ) -> KeyMode {
-        let key_mode = self.play_skin_key_mode_for_chart(chart_id, options);
-        self.boot.profile_config.activate_play_mode(key_mode);
+    ) {
+        self.boot.profile_config.activate_play_mode(mode.raw());
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         options.hs_fix = self.select.hs_fix_option;
-        key_mode
     }
 
     /// FAST/SLOW 表示モード (Auto / ThresholdMs) を snapshot へ適用する。

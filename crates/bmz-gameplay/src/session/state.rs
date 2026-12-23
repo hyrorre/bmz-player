@@ -259,12 +259,6 @@ pub struct GameSession {
     /// Result can preserve the mode even when a battle target is attached.
     pub session_mode_index: u8,
     pub chart: Arc<PlayableChart>,
-    /// Source chart mode used to select per-key player presentation settings.
-    /// BATTLE can expand the rendered chart to K10/K14 while this remains K5/K7.
-    pub play_config_key_mode: KeyMode,
-    /// 判定窓・スコア・ゲージ規則に使う元譜面側のキーモード。
-    /// battle 表示では `chart.layout_key_mode().raw()` が K10/K14 でも K5/K7 を保持する。
-    pub primary_key_mode: KeyMode,
     /// LN policy / course override 適用後の譜面で実際にスコア対象となるノート数。
     /// Tap と LongStart に加えて、CN / HCN の LongEnd を数える。
     pub scored_total_notes: u32,
@@ -466,6 +460,11 @@ impl RuleComparison {
 }
 
 impl GameSession {
+    /// Read the resolved modes from the same chart the judge is advancing.
+    pub fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
+        self.chart.metadata.key_modes
+    }
+
     /// Inclusive replay cutoff when the user ends play. Input compensation can
     /// leave scoring behind the audio clock even at an explicit completion.
     pub fn replay_stop_scored_through(&self) -> Option<TimeUs> {
@@ -536,7 +535,6 @@ impl GameSession {
 pub struct BattleOpponentSession {
     pub conditional: super::conditional::ConditionalRuntime,
     pub chart: Arc<PlayableChart>,
-    pub key_mode: KeyMode,
     pub scored_total_notes: u32,
     pub judge: JudgeEngine,
     pub base_judge_windows: JudgeWindows,

@@ -103,7 +103,7 @@ struct Rules {
     rates: crate::judge::window::JudgeWindowRates,
     algorithm: crate::judge::model::JudgeAlgorithm,
     rule_mode: RuleMode,
-    key_mode: KeyMode,
+    key_modes: bmz_core::key_mode::PlayKeyModes,
     judge_rate: u16,
     gauge: GaugeState,
     course_combo: (bool, u32, u32),
@@ -120,7 +120,7 @@ impl Rules {
             rates: session.judge.core.window_rates,
             algorithm: session.judge.core.algorithm,
             rule_mode: session.rule_mode,
-            key_mode: session.primary_key_mode,
+            key_modes: session.key_modes(),
             judge_rate: session.replay_judge_rate_percent,
             gauge: session.gauge.clone(),
             course_combo: (

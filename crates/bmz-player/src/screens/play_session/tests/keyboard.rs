@@ -251,6 +251,13 @@ fn keyboard_battle_duplicates_wheels_and_keeps_the_opponent_out_of_primary_scori
         &profile,
         PlaySessionOptions { double_option: DoubleOption::BattleAutoScratch, ..Default::default() },
     );
+    // An unapplied AS request cannot change the scoring of a prepared D-BATTLE.
+    assert_eq!(session.scored_total_notes, 52);
+    assert!(!session.auto_scratch_lanes.iter().any(|&lane| lane));
+
+    let mut source = all_lanes(KeyMode::K24, false);
+    apply_double_option(&mut source, DoubleOption::BattleAutoScratch);
+    let session = build_game_session(Arc::new(source), &profile, PlaySessionOptions::default());
     assert_eq!(session.scored_total_notes, 48);
     for &lane in KeyMode::K48.active_lanes() {
         assert_eq!(session.auto_scratch_lanes[lane.index()], lane.is_wheel());

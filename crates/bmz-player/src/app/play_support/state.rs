@@ -527,7 +527,7 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
         gameplay.set_hispeed_transition_ms(profile.lane.hispeed_transition_ms);
         let profile = profile.clone();
         let accepted = gameplay.edit(move |session| {
-            let key_mode = session.play_config_key_mode;
+            let key_mode = session.key_modes().input().raw();
             session.audio_mix = crate::config::play::audio_mix_from_profile(&profile)
                 .with_chart_normalization_gain(session.audio_mix.chart_normalization_gain);
             let offsets =

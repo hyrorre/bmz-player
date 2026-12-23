@@ -342,7 +342,6 @@ fn play_options(
             "--battle for video export requires a 5K, 7K or 24K chart"
         );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
-        play_options.play_config_key_mode = Some(source.raw());
     }
     play_options.read_archive_assets = true;
     play_options.bms_random_seed = Some(seed);
@@ -675,7 +674,10 @@ mod tests {
         assert_eq!(expanded.layout_key_mode(), dp.layout_key_mode());
         let play = play_options(&options, &profile, &expanded, None, 1).unwrap();
         assert_eq!(play.session_mode, crate::select_options::SessionMode::AutoplayBattle);
-        assert_eq!(play.play_config_key_mode, Some(expanded.source_key_mode().raw()));
+        assert_eq!(
+            play.key_options().resolve(expanded.source_key_mode()).modes().input().raw(),
+            expanded.source_key_mode().raw()
+        );
         assert!(play_options(&options, &profile, &dp, None, 1).is_err());
     }
 

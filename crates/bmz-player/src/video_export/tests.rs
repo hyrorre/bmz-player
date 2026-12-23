@@ -602,7 +602,7 @@ fn battle_export_keeps_the_sp_skin_slot_and_displays_autoplay_on_both_sides() {
     let session = &prepared.play.session;
     assert_eq!(prepared.mode, crate::select_options::SessionMode::AutoplayBattle);
     assert!(matches!(
-        (session.play_config_key_mode, session.chart.layout_key_mode().raw()),
+        (session.key_modes().input().raw(), session.chart.layout_key_mode().raw()),
         (bmz_core::lane::KeyMode::K5, bmz_core::lane::KeyMode::K10)
             | (bmz_core::lane::KeyMode::K7, bmz_core::lane::KeyMode::K14)
     ));
@@ -1526,7 +1526,7 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     let mut simulation = fixture.simulation();
     simulation.advance_to(5 * 48_000, |_| Ok(())).unwrap();
     let session = &simulation.prepared.play.session;
-    assert_eq!(session.primary_key_mode, bmz_core::lane::KeyMode::K9);
+    assert_eq!(session.key_modes().rule().raw(), bmz_core::lane::KeyMode::K9);
     assert!(session.replay_lane_projection.is_none());
     assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Score);
     assert_eq!(session.judge.core.window_set.note.pgreat_us, 30_000);

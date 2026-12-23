@@ -41,11 +41,11 @@ impl WinitApp {
                 let input = &self.boot.profile_config.input;
                 visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
                     input,
-                    visual.key_mode,
+                    start.key_modes.input().raw(),
                     slots,
                 );
                 self.play.play_option_input = Some(PlayOptionInput::new(
-                    visual.key_mode,
+                    start.key_modes.input().raw(),
                     visual.binding.clone(),
                     input,
                     slots,
@@ -81,6 +81,10 @@ impl WinitApp {
                             Ok(mut prepared) => {
                                 // The translator is built only when this session opens.
                                 prepared.session_options.gamepad_slots = slots;
+                                let input = prepared.preloaded.chart.metadata.key_modes.input();
+                                prepared.session_options.hs_fix = hs_fix_option_from_profile(
+                                    self.boot.profile_config.play_mode_config(input.raw()).hs_fix,
+                                );
                                 if let Some(diagnostic) =
                                     prepared.preloaded.chart.metadata.kaleid.diagnostics.first()
                                 {
@@ -285,26 +289,26 @@ impl WinitApp {
 
         // Playのスキンが譜面より後に確定した場合も、READYと同じ時刻で表示する。
         let playstart = self.play_skin_playstart_offset();
-        let lane_now =
-            TimeUs(playstart.0.saturating_add(self.boot.profile_config.judge.visual_offset_us));
-        let pending_options = self
-            .play
-            .pending_play_start
-            .as_ref()
-            .filter(|pending| {
-                pending.chart_id == chart_id && pending.prepared_lane_time != Some(lane_now)
-            })
-            .map(|pending| pending.options.clone());
-        let Some(options) = pending_options else {
+        let Some(pending) =
+            self.play.pending_play_start.as_ref().filter(|p| p.chart_id == chart_id)
+        else {
             return;
         };
-        let battle_presentation = uses_battle_presentation(
-            self.key_mode_for_chart(chart_id),
-            prepared.chart.layout_key_mode().raw(),
-            options.session_mode,
-            options.battle_target.is_some(),
-        );
+        let modes = prepared.chart.metadata.key_modes;
+        let mode_changed = pending.key_modes != modes;
+        let input_changed = pending.key_modes.input() != modes.input();
+        let offset = self.boot.profile_config.judge.visual_offset_us;
+        let lane_now = TimeUs(playstart.0.saturating_add(offset));
+        if !mode_changed && pending.prepared_lane_time == Some(lane_now) {
+            return;
+        }
+        let mut options = pending.options.clone();
         let app_config = self.play_session_app_config();
+        let gamepad_slots = self.play_preload_gamepad_slots(chart_id).unwrap_or_default();
+        if input_changed {
+            self.activate_play_start_key_mode(modes.input(), &mut options);
+        }
+        let battle_presentation = modes.has_display_only_opponent();
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let hashes = ChartTableHashes::from(&prepared.chart.identity);
         self.refresh_play_difficulty_tables(hashes);
@@ -313,6 +317,15 @@ impl WinitApp {
             return;
         };
         snapshot.time = playstart;
+        if mode_changed {
+            let session_options = play_session_options_from_start(&app_config, options.clone());
+            crate::screens::play_session::apply_placeholder_session_visuals(
+                snapshot,
+                &self.boot.profile_config,
+                modes,
+                &session_options,
+            );
+        }
         apply_prepared_chart_to_render_snapshot(
             snapshot,
             &prepared.chart,
@@ -332,6 +345,11 @@ impl WinitApp {
         if let Some(pending) =
             self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)
         {
+            if let Some(input) =
+                pending.resolve_key_modes(modes, &self.boot.profile_config, gamepad_slots)
+            {
+                self.play.play_option_input = Some(input);
+            }
             pending.rebase_lane_to_prepared_chart(
                 &prepared.chart,
                 snapshot,
@@ -347,6 +365,9 @@ impl WinitApp {
             bpm_graph_segments = snapshot.bpm_graph_segments.len(),
             "published prepared chart to play skin before media completion"
         );
+        if input_changed {
+            self.sync_play_control_holds_from_pressed_controls();
+        }
     }
 
     fn abort_failed_play_preload(&mut self, chart_id: i64, generation: u64, error: &str) -> bool {

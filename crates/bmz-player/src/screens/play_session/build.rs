@@ -3,37 +3,18 @@ use bmz_core::time::ChartTick;
 use bmz_gameplay::gauge::GaugeRules;
 
 fn gauge_rules(
-    key_mode: KeyMode,
+    mode: bmz_core::key_mode::RuleKeyMode,
     rule_mode: RuleMode,
     property: Option<GaugeProperty>,
     replay: Option<&ReplayPlayer>,
 ) -> GaugeRules {
+    let key_mode = mode.raw();
     GaugeRules {
         key_mode,
         rule_mode,
         property: GaugeProperty::for_rule_mode(key_mode, rule_mode, property),
         legacy_beatoraja_gauge: replay.is_some_and(|player| player.legacy_beatoraja_gauge),
     }
-}
-
-/// Rule/gauge key mode after chart conversion and battle presentation.
-pub(crate) fn effective_primary_key_mode(
-    chart_key_mode: KeyMode,
-    options: &PlaySessionOptions,
-) -> KeyMode {
-    if chart_key_mode == KeyMode::K9
-        && options.key_mode_conversion == KeyModeConversionConfig::SevenToNine
-        && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7
-    {
-        return KeyMode::K7;
-    }
-    if (options.session_mode.is_battle() || options.battle_opponent.is_some())
-        && let Some(source) = chart_key_mode.battle_source()
-        && play_config_key_mode(chart_key_mode, options) == source
-    {
-        return source;
-    }
-    chart_key_mode
 }
 
 /// Play 入場直後 (preload 完了前) の placeholder snapshot に、
@@ -44,19 +25,11 @@ pub(crate) fn effective_primary_key_mode(
 pub fn apply_placeholder_session_visuals(
     snapshot: &mut bmz_render::snapshot::RenderSnapshot,
     profile: &ProfileConfig,
-    key_mode: KeyMode,
+    modes: PlayKeyModes,
     options: &PlaySessionOptions,
 ) {
-    let play_config_key_mode = play_config_key_mode(key_mode, options);
-    let rule_key_mode = if key_mode == KeyMode::K9
-        && options.key_mode_conversion == KeyModeConversionConfig::SevenToNine
-        && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7
-    {
-        KeyMode::K7
-    } else {
-        key_mode
-    };
-    let mode_config = profile.play_mode_config(play_config_key_mode);
+    let input_mode = modes.input();
+    let mode_config = profile.play_mode_config(input_mode.raw());
     let hs_fix = options.hs_fix;
     let gauge_type =
         options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
@@ -82,7 +55,7 @@ pub fn apply_placeholder_session_visuals(
         gauge_total,
         snapshot.total_notes,
         gauge_rules(
-            rule_key_mode,
+            modes.rule(),
             rule_mode,
             options.gauge_property,
             options.replay_player.as_ref(),
@@ -155,18 +128,15 @@ pub fn apply_placeholder_session_visuals(
     snapshot.hidden_cover =
         if speed_locked { 0.0 } else { hidden_cover_from_mode_config(&mode_config) };
 
-    snapshot.key_mode = key_mode;
+    snapshot.key_mode = modes.layout().raw();
     // session 構築時と同じく基準 BPM = initial_bpm (decide snapshot の now_bpm)。
     snapshot.main_bpm = snapshot.now_bpm;
     snapshot.playback_rate_percent = Some(options.playback_rate_percent);
     snapshot.fs_threshold_ms =
-        bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, play_config_key_mode);
-    snapshot.judge_timing_offset_ms = (play_offsets_from_profile_for_mode(
-        profile,
-        play_config_key_mode,
-    )
-    .visual_offset_us
-        / 1_000) as i32;
+        bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, input_mode.raw());
+    snapshot.judge_timing_offset_ms =
+        (play_offsets_from_profile_for_mode(profile, input_mode.raw()).visual_offset_us / 1_000)
+            as i32;
     snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
     let replay_playback = options.replay_player.is_some();
     snapshot.practice_mode = options.session_mode.is_practice();
@@ -237,7 +207,7 @@ pub fn apply_placeholder_session_visuals(
     // プロファイルのスキンオフセット (位置調整)。スクラッチ回転角は session が
     // 必要なので install 後の refresh に任せる。
     let mut offsets = bmz_render::skin_offset::SkinOffsetValues::default();
-    for offset in skin_offsets_from_profile(profile, key_mode, options.session_mode) {
+    for offset in skin_offsets_from_profile(profile, input_mode.raw(), options.session_mode) {
         offsets.set(
             offset.id,
             bmz_render::skin_offset::SkinOffsetValue {
@@ -364,17 +334,19 @@ fn build_rule_session(
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
-    let chart_key_mode = chart.layout_key_mode().raw();
-    let play_config_key_mode = play_config_key_mode(chart_key_mode, &options);
-    let primary_key_mode = effective_primary_key_mode(chart_key_mode, &options);
-    let battle_presentation = chart_key_mode.battle_source() == Some(primary_key_mode);
-    let mode_config = profile.play_mode_config(play_config_key_mode);
+    let modes = chart.metadata.key_modes;
+    let layout = modes.layout();
+    let input_mode = modes.input();
+    let rule_key_mode = modes.rule();
+    let battle_presentation = modes.has_display_only_opponent();
+    let mode_config = profile.play_mode_config(input_mode.raw());
     let hs_fix = options.hs_fix;
-    let seven_to_nine_7k_rule = chart_key_mode == KeyMode::K9
-        && options.key_mode_conversion == KeyModeConversionConfig::SevenToNine
-        && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7;
+    let seven_to_nine_7k_rule = matches!(
+        modes.transformation(),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true }
+    );
     let display_only_lane_mask = if battle_presentation {
-        second_player_lane_mask(chart_key_mode)
+        second_player_lane_mask(layout.raw())
     } else {
         [false; LANE_COUNT]
     };
@@ -427,8 +399,10 @@ fn build_rule_session(
     let auto_scratch = !matches!(
         options.beatoraja_replay_layout,
         Some(BeatorajaReplayLayout::DoubleMirror { .. })
-    ) && (options.double_option == DoubleOption::BattleAutoScratch
-        || (profile.cli_auto_scratch() && !is_replay)
+    ) && (matches!(
+        modes.transformation(),
+        KeyTransformation::DoubleBattle { auto_scratch: true }
+    ) || (profile.cli_auto_scratch() && !is_replay)
         || (options.assist.auto_scratch && !is_replay));
     let autoplay = if autoplay_enabled {
         Some(AutoplayController::default())
@@ -441,11 +415,11 @@ fn build_rule_session(
             .filter(|lane| display_only_lane_mask[lane.index()])
             .collect::<Vec<_>>();
         if auto_scratch {
-            lanes.extend_from_slice(chart_key_mode.auto_scratch_lanes(battle_presentation));
+            lanes.extend_from_slice(layout.raw().auto_scratch_lanes(battle_presentation));
         }
         Some(AutoplayController::for_lanes(&lanes))
     } else if auto_scratch {
-        Some(AutoplayController::for_lanes(chart_key_mode.auto_scratch_lanes(battle_presentation)))
+        Some(AutoplayController::for_lanes(layout.raw().auto_scratch_lanes(battle_presentation)))
     } else {
         None
     };
@@ -454,7 +428,7 @@ fn build_rule_session(
     let mut chart = chart;
     let mut auto_scratch_lanes = [false; LANE_COUNT];
     if auto_scratch {
-        let lanes = chart_key_mode.auto_scratch_lanes(battle_presentation);
+        let lanes = layout.raw().auto_scratch_lanes(battle_presentation);
         for lane in lanes {
             auto_scratch_lanes[lane.index()] = true;
         }
@@ -505,7 +479,7 @@ fn build_rule_session(
             DefaultInputTranslator {
                 binding: lane_binding_for_chart_with_slots(
                     &profile.input,
-                    play_config_key_mode,
+                    input_mode.raw(),
                     options.gamepad_slots,
                 ),
             }
@@ -542,7 +516,7 @@ fn build_rule_session(
     );
 
     let base_judge_windows = replay_judge_windows_for_keymode_and_rule_mode(
-        primary_key_mode,
+        rule_key_mode.raw(),
         rule_mode,
         replay_player.as_ref().map(|player| player.dx_pop_judge_revision).unwrap_or_default(),
     );
@@ -563,7 +537,7 @@ fn build_rule_session(
     // 単曲時はチャートのキーモードから GaugeProperty を導出、コース時は
     // `apply_course_constraints` が CourseGaugeConstraint から決めた値を使う。
     let primary_gauge_rules =
-        gauge_rules(primary_key_mode, rule_mode, options.gauge_property, replay_player.as_ref());
+        gauge_rules(rule_key_mode, rule_mode, options.gauge_property, replay_player.as_ref());
     let mut gauge = GaugeState::for_play(
         gauge_type,
         gauge_auto_shift,
@@ -595,7 +569,7 @@ fn build_rule_session(
         }
     });
     let opponent_score =
-        battle_presentation.then(|| ScoreState::for_rule_mode(primary_key_mode, rule_mode));
+        battle_presentation.then(|| ScoreState::for_rule_mode(rule_key_mode.raw(), rule_mode));
     let battle_opponent =
         battle_opponent_options.zip(battle_opponent_chart).map(|(mut opponent, chart)| {
             if let Some(player) = &mut opponent.replay_player {
@@ -606,7 +580,7 @@ fn build_rule_session(
                 .as_ref()
                 .and_then(|player| player.judge_algorithm)
                 .unwrap_or(profile_judge_algorithm);
-            let key_mode = chart.layout_key_mode().raw();
+            let key_mode = chart.metadata.key_modes.rule().raw();
             let scored_total_notes = scored_note_count(&chart);
             let base_judge_windows = replay_judge_windows_for_keymode_and_rule_mode(
                 key_mode,
@@ -671,7 +645,6 @@ fn build_rule_session(
                                     &chart,
                                     opponent.replay_player.as_ref(),
                                     TimeUs(0),
-                                    key_mode,
                                     rule_mode,
                                 ),
                                 rule_mode,
@@ -689,7 +662,7 @@ fn build_rule_session(
                 },
                 gauge: {
                     let rules = gauge_rules(
-                        key_mode,
+                        chart.metadata.key_modes.rule(),
                         rule_mode,
                         options.gauge_property,
                         opponent.replay_player.as_ref(),
@@ -715,7 +688,6 @@ fn build_rule_session(
                     gauge
                 },
                 chart,
-                key_mode,
                 scored_total_notes,
                 base_judge_windows,
                 rule_mode,
@@ -745,21 +717,15 @@ fn build_rule_session(
         scale_judge_windows_for_playback_rate(
             window_rates.for_rank(
                 base_judge_windows,
-                judge_percent_for_play(
-                    &chart,
-                    replay_player.as_ref(),
-                    TimeUs(0),
-                    primary_key_mode,
-                    rule_mode,
-                ),
+                judge_percent_for_play(&chart, replay_player.as_ref(), TimeUs(0), rule_mode),
                 rule_mode,
-                primary_key_mode,
+                rule_key_mode.raw(),
             ),
             options.playback_rate_percent,
         ),
         rule_mode,
         judge_algorithm,
-        primary_key_mode,
+        rule_key_mode.raw(),
     )
     .with_shared_chart_index(chart_index);
     judge.core.window_rates = window_rates;
@@ -783,13 +749,11 @@ fn build_rule_session(
         rule_mode,
         audio_clock,
         chart,
-        play_config_key_mode,
-        primary_key_mode,
         scored_total_notes,
         assist,
         timing_map,
         input_system,
-        score: ScoreState::for_rule_mode(primary_key_mode, rule_mode),
+        score: ScoreState::for_rule_mode(rule_key_mode.raw(), rule_mode),
         opponent: bmz_gameplay::session::OpponentRuntime {
             score: opponent_score,
             gauge: opponent_gauge,
@@ -829,7 +793,7 @@ fn build_rule_session(
         full_combo_started_at: None,
         bgm_scheduler: BgmScheduler::default(),
         auto_keysound_scheduler: AutoKeysoundScheduler::default(),
-        offsets: play_offsets_from_profile_for_mode(profile, play_config_key_mode),
+        offsets: play_offsets_from_profile_for_mode(profile, input_mode.raw()),
         audio_mix: audio_mix_from_profile(profile),
         hispeed,
         // 表示上のHS値は他のフィールドが揃ってから求める。
@@ -858,7 +822,7 @@ fn build_rule_session(
         hidden_enabled: hidden_enabled_from_mode_config(&mode_config),
         hispeed_auto_adjust: mode_config.hispeed_auto_adjust,
         hidden_cover: if speed_locked { 0.0 } else { hidden_cover_from_mode_config(&mode_config) },
-        skin_offsets: skin_offsets_from_profile(profile, play_config_key_mode, session_mode),
+        skin_offsets: skin_offsets_from_profile(profile, input_mode.raw(), session_mode),
         bga_enabled: bga_enabled_from_profile(profile, autoplay_enabled, is_replay),
         poor_bga_duration_us: poor_bga_duration_us_from_profile(profile),
         hide_misslayer_on_good: profile.play.hide_misslayer_on_good,
@@ -1006,8 +970,7 @@ pub fn initial_session_hispeed(
     options: &PlaySessionOptions,
     lane_now: TimeUs,
 ) -> InitialSessionHispeed {
-    let play_config_key_mode = play_config_key_mode(chart.layout_key_mode().raw(), options);
-    let mode_config = profile.play_mode_config(play_config_key_mode);
+    let mode_config = profile.play_mode_config(chart.metadata.key_modes.input().raw());
     let timing_map = bmz_chart::timing::TimingMap::from_chart_timing_events(
         chart.metadata.initial_bpm,
         &chart.timing_events,
@@ -1078,21 +1041,6 @@ pub(super) fn hsfix_index_from_option(option: HsFixOption) -> i32 {
         HsFixOption::MainBpm => 3,
         HsFixOption::MinBpm => 4,
     }
-}
-
-pub(super) fn play_config_key_mode(
-    chart_key_mode: KeyMode,
-    options: &PlaySessionOptions,
-) -> KeyMode {
-    // D-BATTLE plays both sides, using the DP bindings and presentation settings.
-    // G-BATTLE's display-only opponent keeps the explicit source-mode override.
-    if options.double_option.is_battle()
-        && !options.session_mode.is_battle()
-        && options.battle_opponent.is_none()
-    {
-        return DoubleOption::battle_key_mode(chart_key_mode);
-    }
-    options.play_config_key_mode.unwrap_or(chart_key_mode)
 }
 
 pub(super) const fn base_hispeed_mode(base: BaseHispeedConfig) -> HispeedMode {

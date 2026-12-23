@@ -77,7 +77,7 @@ pub(super) fn legacy_session(chart: PlayableChart) -> GameSession {
     let mut session = session_with_autoplay(chart);
     let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
     session.rule_mode = RuleMode::Lr2;
-    session.primary_key_mode = KeyMode::K7;
+
     session.base_judge_windows = windows;
     session.base_judge_window = windows.note;
     session.judge = JudgeEngine::new_with_window_set(windows, RuleMode::Lr2)
@@ -1135,7 +1135,6 @@ pub(super) fn legacy_battle_host_with(
     session.opponent.independent = Some(BattleOpponentSession {
         conditional: Default::default(),
         chart: Arc::clone(&session.chart),
-        key_mode: KeyMode::K7,
         scored_total_notes: session.scored_total_notes,
         judge: JudgeEngine::new_with_window_set(windows, RuleMode::Lr2)
             .with_chart_index(Arc::clone(&session.chart)),

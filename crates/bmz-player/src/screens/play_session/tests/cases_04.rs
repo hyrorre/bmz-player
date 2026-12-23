@@ -461,14 +461,11 @@ fn nonpositive_defexrank_results_are_revalidated_for_beatoraja_play() {
         ),
         0
     );
-    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
-    assert_eq!(
-        judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, RuleMode::Lr2Oraja),
-        100
-    );
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), rule), 100);
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), RuleMode::Lr2Oraja), 100);
     // Java int multiplication can overflow before division.
     source.metadata.judge_rank_spec.as_mut().unwrap().value = 30_000_000;
-    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, rule), 100);
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), rule), 100);
 }
 
 #[test]
@@ -488,9 +485,8 @@ fn old_replays_keep_the_pre_revision_seven_header_precedence() {
         None,
         vec![],
     );
-    let percent = |replay| {
-        judge_percent_for_play(&source, Some(&replay), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja)
-    };
+    let percent =
+        |replay| judge_percent_for_play(&source, Some(&replay), TimeUs(0), RuleMode::Beatoraja);
     assert_eq!(percent(file.player()), 100);
     file.judge_revision = 6;
     assert_eq!(percent(file.player()), 82);
@@ -502,14 +498,8 @@ fn old_replays_keep_the_pre_revision_seven_header_precedence() {
         Some(JudgeRankSpec { kind: JudgeRankKind::DefExRank, value: 110 });
     file.input_excludes_start_margin = false;
     let old = file.player();
-    assert_eq!(
-        judge_percent_for_play(&source, Some(&old), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
-        75
-    );
-    assert_eq!(
-        judge_percent_for_play(&source, None, TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
-        82
-    );
+    assert_eq!(judge_percent_for_play(&source, Some(&old), TimeUs(0), RuleMode::Beatoraja), 75);
+    assert_eq!(judge_percent_for_play(&source, None, TimeUs(0), RuleMode::Beatoraja), 82);
 }
 
 #[test]
@@ -535,12 +525,12 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
         (KeyMode::K7, RuleMode::Lr2Oraja, [25, 50, 75, 100, 75]),
         (KeyMode::K7, RuleMode::Dx, [100; 5]),
     ] {
+        source.metadata.key_modes = PlayKeyModes::from_import(key_mode);
         for (value, expected) in (0..=4).zip(expected) {
             source.metadata.judge_rank_spec =
                 Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
             source.metadata.legacy_judge_rank_spec = source.metadata.judge_rank_spec;
-            let percent =
-                |replay| judge_percent_for_play(&source, replay, TimeUs(0), key_mode, rule);
+            let percent = |replay| judge_percent_for_play(&source, replay, TimeUs(0), rule);
             assert_eq!(percent(None), expected);
             assert_eq!(percent(Some(&new)), expected);
             assert_eq!(percent(Some(&imported)), expected);
@@ -564,10 +554,7 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
     assert_eq!(build(None), build(Some(new)));
     assert_ne!(build(None), build(Some(old.clone())));
     source.metadata.source_format = ChartSourceFormat::Bms;
-    assert_eq!(
-        judge_percent_for_play(&source, Some(&old), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
-        125
-    );
+    assert_eq!(judge_percent_for_play(&source, Some(&old), TimeUs(0), RuleMode::Beatoraja), 125);
 }
 
 fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
@@ -988,7 +975,6 @@ fn build_practice_session_preserves_preloaded_hsfix_and_rule_mode() {
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     });
     let options = PlaySessionOptions {
-        play_config_key_mode: Some(KeyMode::K7),
         session_mode: SessionMode::Practice,
         hs_fix: HsFixOption::MaxBpm,
         rule_mode: RuleMode::Lr2Oraja,
@@ -1053,7 +1039,7 @@ fn practice_autosave_preserves_rule_dependent_gauges_across_rule_changes() {
             save_practice_property(&paths, hash, &saved).unwrap();
             for mode in modes {
                 profile.play.rule_mode = mode;
-                let rules = PracticeRuleContext { rule_mode: mode, key_mode };
+                let rules = PracticeRuleContext::for_chart(mode, &source);
                 let loaded = load_practice_property(
                     &paths,
                     hash,
@@ -1106,7 +1092,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
             120,
         ),
         (
-            KeyMode::K9,
+            KeyMode::K7,
             KeyModeConversionConfig::SevenToNine,
             SevenToNineRuleMode::Keys7,
             KeyMode::K7,
@@ -1114,7 +1100,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
             100,
         ),
         (
-            KeyMode::K9,
+            KeyMode::K7,
             KeyModeConversionConfig::SevenToNine,
             SevenToNineRuleMode::Keys9,
             KeyMode::K9,
@@ -1133,8 +1119,17 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
             rule_mode: RuleMode::Dx,
             ..Default::default()
         };
-        let rules =
-            PracticeRuleContext::for_play_session(profile.play.rule_mode, key_mode, &options);
+        if conversion == KeyModeConversionConfig::SevenToNine {
+            assert!(seven_to_nine::convert(
+                &mut source,
+                Default::default(),
+                Default::default(),
+                seven_to_nine::ScratchTiming::Native(125),
+                conversion_rule,
+            ));
+            assert_eq!(source.layout_key_mode().raw(), KeyMode::K9);
+        }
+        let rules = PracticeRuleContext::for_chart(profile.play.rule_mode, &source);
         let mut property = PracticeProperty {
             start_gauge: 120,
             gauge_category: Some(GaugeProperty::FiveKeys),
@@ -1142,7 +1137,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
             total: Some(10.0),
             ..Default::default()
         };
-        assert_eq!(rules.key_mode, expected_mode);
+        assert_eq!(rules.key_mode.raw(), expected_mode);
         assert_eq!(rules.gauge_bounds(&property).initial, initial);
         assert_eq!(rules.gauge_bounds(&property).max, max);
         clamp_practice_property(&mut property, &source, rules);
@@ -1155,7 +1150,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
             options.clone(),
             Box::new(NullInputBackend),
         );
-        assert_eq!(prepared.session.primary_key_mode, rules.key_mode);
+        assert_eq!(prepared.session.key_modes().rule(), rules.key_mode);
         assert_eq!(prepared.session.gauge.current().value, max as f32);
         assert_eq!(prepared.session.gauge.current().definition.max, max as f32);
         assert_eq!(
@@ -1440,15 +1435,11 @@ fn expanded_g_battle_uses_the_source_key_mode_binding() {
         bounce_policy: Default::default(),
     });
     let mut expanded_chart = chart();
-    expanded_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
+    expand_opponent_for_test(&mut expanded_chart);
     let mut session = build_game_session_with_input_backend(
         Arc::new(expanded_chart),
         &profile,
-        PlaySessionOptions {
-            play_config_key_mode: Some(KeyMode::K7),
-            session_mode: SessionMode::GBattle,
-            ..PlaySessionOptions::default()
-        },
+        PlaySessionOptions { session_mode: SessionMode::GBattle, ..PlaySessionOptions::default() },
         Box::new(backend),
     );
     let ctx = InputTimingContext {
@@ -1541,6 +1532,73 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
 }
 
 #[test]
+fn direct_load_and_preload_share_the_applied_modes_and_scoring_lanes() {
+    let (path, db, id) = register_temp_bms("#TITLE Direct\n#BPM 120\n#00019:01\n");
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    for (options, rule, input, layout, total, display_only) in [
+        (
+            PlaySessionOptions { session_mode: SessionMode::GBattle, ..Default::default() },
+            KeyMode::K7,
+            KeyMode::K7,
+            KeyMode::K14,
+            1,
+            true,
+        ),
+        (
+            PlaySessionOptions {
+                battle_opponent: Some(replay_opponent(ReplayPlayer::default())),
+                ..Default::default()
+            },
+            KeyMode::K7,
+            KeyMode::K7,
+            KeyMode::K14,
+            1,
+            true,
+        ),
+        (
+            PlaySessionOptions { double_option: DoubleOption::Battle, ..Default::default() },
+            KeyMode::K14,
+            KeyMode::K14,
+            KeyMode::K14,
+            2,
+            false,
+        ),
+        (
+            PlaySessionOptions {
+                key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
+                ..Default::default()
+            },
+            KeyMode::K7,
+            KeyMode::K9,
+            KeyMode::K9,
+            1,
+            false,
+        ),
+    ] {
+        let direct = load_game_session_for_chart(&db, id, &profile, options.clone()).unwrap();
+        let prepared = load_prepared_play_session_for_chart(&db, id, &profile, options).unwrap();
+        for session in [&direct, &prepared.session] {
+            let modes = session.key_modes();
+            assert_eq!(modes.source().raw(), KeyMode::K7);
+            assert_eq!(
+                (modes.rule().raw(), modes.input().raw(), modes.layout().raw()),
+                (rule, input, layout)
+            );
+            assert_eq!(session.scored_total_notes, total);
+            assert_eq!(session.display_only_lane_mask[Lane::Key14.index()], display_only);
+            assert_eq!(session.replay_lane_projection.is_some(), input == KeyMode::K9);
+        }
+        assert_eq!(direct.key_modes(), prepared.session.key_modes());
+        assert_eq!(
+            direct.opponent.independent.is_some(),
+            prepared.session.opponent.independent.is_some()
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() {
     let (path, db, id) = register_temp_bms("#TITLE Loading\n#BPM 120\n#00019:01\n");
     for with_opponent in [false, true] {
@@ -1615,7 +1673,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
         .unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(prepared.session.chart.layout_key_mode().raw(), display);
-        assert_eq!(prepared.session.primary_key_mode, source);
+        assert_eq!(prepared.session.key_modes().rule().raw(), source);
         prepared.session.state = bmz_gameplay::session::PlayState::Finished;
         prepared.session.score.judges.fast_pgreat = 1;
         prepared.session.score.past_notes = 1;
@@ -2810,7 +2868,12 @@ fn placeholder_session_visuals_scale_lr2_hsfix_hispeed() {
         ..Default::default()
     };
 
-    apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+    apply_placeholder_session_visuals(
+        &mut snapshot,
+        &profile,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        &options,
+    );
 
     assert_eq!(snapshot.hispeed_mode_index, 0);
     assert!((snapshot.hispeed - 1.5).abs() < 0.000_01, "hispeed={}", snapshot.hispeed);
@@ -2841,7 +2904,12 @@ fn build_game_session_keeps_classic_hispeed_unscaled_with_hsfix() {
         max_bpm: 300.0,
         ..Default::default()
     };
-    apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+    apply_placeholder_session_visuals(
+        &mut snapshot,
+        &profile,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        &options,
+    );
     assert_eq!(snapshot.hispeed, 3.0);
     assert_eq!(snapshot.hispeed_config_index, 1);
 }

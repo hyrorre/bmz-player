@@ -966,7 +966,6 @@ fn seven_to_nine_7k_rule_enqueues_ir_as_source_7k() {
         Default::default(),
         125,
     ));
-    session.primary_key_mode = bmz_core::lane::KeyMode::K7;
     let applied = AppliedArrange {
         key_mode_conversion: KeyModeConversionConfig::SevenToNine,
         seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
@@ -2319,9 +2318,7 @@ fn battle_result_keeps_the_opponent_final_score_for_lr2_2p() {
 fn battle_result_keeps_the_primary_key_mode_for_skin_state() {
     for session_mode_index in [0, 4] {
         let mut session = session();
-        Arc::make_mut(&mut session.chart).metadata.key_modes =
-            bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14);
-        session.primary_key_mode = bmz_core::lane::KeyMode::K7;
+        crate::screens::play_session::expand_opponent_for_test(Arc::make_mut(&mut session.chart));
         session.session_mode_index = session_mode_index;
 
         let snapshot = FinishSessionSnapshot::from_session(
@@ -2331,7 +2328,7 @@ fn battle_result_keeps_the_primary_key_mode_for_skin_state() {
         );
 
         assert_eq!(snapshot.chart.layout_key_mode().raw(), bmz_core::lane::KeyMode::K14);
-        assert_eq!(snapshot.primary_key_mode, bmz_core::lane::KeyMode::K7);
+        assert_eq!(snapshot.key_modes().rule().raw(), bmz_core::lane::KeyMode::K7);
         assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(bmz_core::lane::KeyMode::K7));
         assert_eq!(snapshot.skin_attempt.session_mode_index, Some(usize::from(session_mode_index)));
     }
@@ -2346,7 +2343,6 @@ fn seven_to_nine_7k_rule_keeps_source_mode_for_result_and_ir() {
         Default::default(),
         125,
     ));
-    session.primary_key_mode = bmz_core::lane::KeyMode::K7;
     let applied = AppliedArrange {
         key_mode_conversion: KeyModeConversionConfig::SevenToNine,
         seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
@@ -2356,7 +2352,7 @@ fn seven_to_nine_7k_rule_keeps_source_mode_for_result_and_ir() {
     let snapshot =
         FinishSessionSnapshot::from_session(&session, ChartLnProfile::default(), &applied);
 
-    assert_eq!(snapshot.primary_key_mode, bmz_core::lane::KeyMode::K7);
+    assert_eq!(snapshot.key_modes().rule().raw(), bmz_core::lane::KeyMode::K7);
     assert!(Arc::ptr_eq(&snapshot.chart, &session.chart));
     assert_eq!(snapshot.chart.source_key_mode().raw(), KeyMode::K7);
     assert_eq!(snapshot.chart.layout_key_mode().raw(), KeyMode::K9);
@@ -2380,8 +2376,6 @@ pub(crate) fn session() -> GameSession {
         conditional: Default::default(),
         session_mode_index: 0,
         chart: Arc::clone(&chart),
-        play_config_key_mode: chart.layout_key_mode().raw(),
-        primary_key_mode: chart.layout_key_mode().raw(),
         scored_total_notes: bmz_gameplay::score::scored_note_count(&chart),
         assist: Default::default(),
         timing_map: Arc::new(timing_map),
@@ -2744,7 +2738,6 @@ fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers()
             crate::screens::play_session::apply_double_option(chart, double);
             assert_eq!(chart.layout_key_mode().raw(), dp);
             assert_eq!(chart.total_notes, 2);
-            s.primary_key_mode = dp;
             s.scored_total_notes = 2;
             s.score.judges.fast_pgreat = 1;
             s.score.judges.slow_great = 1;

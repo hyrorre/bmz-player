@@ -324,8 +324,7 @@ fn course_retirement_and_retry_preserve_results_and_cancel_pending_launches() {
                     PlayStartOptions::default(),
                     &snapshot,
                     &app.boot.profile_config,
-                    KeyMode::K7,
-                    KeyMode::K7,
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                     Default::default(),
                 ));
                 app.play.last_play_snapshot = Some(snapshot);

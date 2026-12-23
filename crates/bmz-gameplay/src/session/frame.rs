@@ -8,14 +8,13 @@ pub fn sync_judge_windows(session: &mut GameSession, now: TimeUs) {
         &session.chart,
         session.replay_player.as_ref(),
         now,
-        session.primary_key_mode,
         session.rule_mode,
     );
     session.judge.set_ranked_window_set(
         session.base_judge_windows,
         percent,
         session.rule_mode,
-        session.primary_key_mode,
+        session.key_modes().rule().raw(),
         rate,
     );
 }
@@ -25,17 +24,16 @@ pub fn sync_judge_windows(session: &mut GameSession, now: TimeUs) {
 pub fn skin_judge_percent(
     chart: &PlayableChart,
     replay: Option<&ReplayPlayer>,
-    key_mode: KeyMode,
     rule: RuleMode,
 ) -> i32 {
     if rule == RuleMode::Dx {
         return crate::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             chart.metadata.judge_rank_spec,
-            key_mode,
+            chart.metadata.key_modes.rule().raw(),
             rule,
         );
     }
-    judge_percent_for_play(chart, replay, TimeUs(0), key_mode, rule)
+    judge_percent_for_play(chart, replay, TimeUs(0), rule)
 }
 
 /// Use the recording's interpretation for both initial and runtime windows,
@@ -44,7 +42,6 @@ pub fn judge_percent_for_play(
     chart: &PlayableChart,
     replay: Option<&ReplayPlayer>,
     now: TimeUs,
-    key_mode: KeyMode,
     rule: RuleMode,
 ) -> i32 {
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind};
@@ -60,8 +57,13 @@ pub fn judge_percent_for_play(
     {
         spec.kind = JudgeRankKind::BmsonJudgeRank;
     }
-    let percent =
-        judge_percent_at_time_for_keymode(rank, &chart.judge_rank_events, now, key_mode, rule);
+    let percent = judge_percent_at_time_for_keymode(
+        rank,
+        &chart.judge_rank_events,
+        now,
+        chart.metadata.key_modes.rule().raw(),
+        rule,
+    );
     if legacy { percent } else { crate::judge::window::loaded_judge_percent(percent, rule) }
 }
 use super::judgement::{
@@ -1310,14 +1312,13 @@ pub(super) fn sync_opponent_judge_windows(
         &opponent.chart,
         opponent.replay_player.as_ref(),
         now,
-        opponent.key_mode,
         opponent.rule_mode,
     );
     opponent.judge.set_ranked_window_set(
         opponent.base_judge_windows,
         percent,
         opponent.rule_mode,
-        opponent.key_mode,
+        opponent.chart.metadata.key_modes.rule().raw(),
         rate,
     );
 }

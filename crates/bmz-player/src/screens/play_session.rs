@@ -135,11 +135,6 @@ pub struct PlaySessionOptions {
     /// Preload workers read archive chart assets into memory. Other callers import only the
     /// chart, so the window thread never decodes an archive.
     pub read_archive_assets: bool,
-    /// Profile slot for per-key presentation settings and bindings; `None` uses
-    /// the played chart mode. G-BATTLE passes the source 5K/7K mode while the
-    /// chart is expanded to 10K/14K. D-BATTLE ignores this override and always
-    /// uses the 10K/14K slot, because the player plays both sides.
-    pub play_config_key_mode: Option<KeyMode>,
     /// The authoritative launch mode. Practice-specific runtime state is
     /// derived from this value instead of being configured independently.
     pub session_mode: SessionMode,
@@ -510,7 +505,6 @@ impl Default for PlaySessionOptions {
         Self {
             compare_rules: false,
             read_archive_assets: false,
-            play_config_key_mode: None,
             session_mode: SessionMode::Normal,
             autoplay: false,
             key_mode_conversion: KeyModeConversionConfig::Off,
@@ -605,14 +599,20 @@ pub(crate) use arrange_mirror::{CopiedArrangement, mirror_copied_arrangement};
 pub(crate) use arrange_pipeline::apply_double_option;
 pub(crate) use arrange_pipeline::preview_arrange_pattern;
 pub(crate) use arrange_pipeline::second_player_lane_mask;
+#[cfg(test)]
+pub(crate) fn expand_opponent_for_test(chart: &mut PlayableChart) {
+    arrange_pipeline::apply_battle_double_option(chart, KeyTransformation::OpponentBattle);
+    assert!(chart.metadata.key_modes.has_display_only_opponent());
+}
+
 pub use arrange_pipeline::{apply_arrange, apply_arrange_pair, generate_arrange_seed};
 pub use build::{
     InitialSessionHispeed, apply_placeholder_session_visuals, build_game_session,
     build_game_session_with_input_backend, initial_session_hispeed,
 };
 pub(crate) use build::{
-    beatoraja_chart_last_time, build_game_session_reusing_chart_index, effective_primary_key_mode,
-    judge_algorithm_from_config, main_bpm_for_chart,
+    beatoraja_chart_last_time, build_game_session_reusing_chart_index, judge_algorithm_from_config,
+    main_bpm_for_chart,
 };
 pub use preload::{
     ScoredChartMetrics, build_audio_engine_for_chart, build_practice_prepared_from_preloaded,

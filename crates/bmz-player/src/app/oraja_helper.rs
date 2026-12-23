@@ -336,7 +336,11 @@ impl WinitApp {
             &chart.identity.file_sha256,
             &chart.identity.file_md5,
         );
-        add_options(&mut payload, &active.running.applied_arrange, session.primary_key_mode);
+        add_options(
+            &mut payload,
+            &active.running.applied_arrange,
+            session.key_modes().rule().raw(),
+        );
         self.integrations.oraja_helper.send(payload);
     }
 
@@ -375,7 +379,11 @@ impl WinitApp {
             &chart.identity.file_sha256,
             &chart.identity.file_md5,
         );
-        add_options(&mut payload, &active.running.applied_arrange, session.primary_key_mode);
+        add_options(
+            &mut payload,
+            &active.running.applied_arrange,
+            session.key_modes().rule().raw(),
+        );
         add_result(&mut payload, result);
         payload["playedNotes"] = json!(result.score.past_notes);
         payload["totalNotes"] = json!(result.total_notes);

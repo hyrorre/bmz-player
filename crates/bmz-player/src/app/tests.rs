@@ -16,11 +16,7 @@ fn discord_reports_the_players_controls_for_battle_and_converted_charts() {
     for (layout, options, expected) in [
         (
             KeyMode::K14,
-            PlaySessionOptions {
-                session_mode: SessionMode::GBattle,
-                play_config_key_mode: Some(KeyMode::K7),
-                ..Default::default()
-            },
+            PlaySessionOptions { session_mode: SessionMode::GBattle, ..Default::default() },
             "7Keys",
         ),
         (
@@ -39,7 +35,11 @@ fn discord_reports_the_players_controls_for_battle_and_converted_charts() {
         ),
     ] {
         let mut chart = app_test_chart();
-        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(layout);
+        chart.metadata.key_modes = options
+            .key_options()
+            .resolve(bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7))
+            .modes();
+        assert_eq!(chart.layout_key_mode().raw(), layout);
         let session = build_game_session(std::sync::Arc::new(chart), &profile, options);
         assert_eq!(
             discord_key_mode_label(&PlaySessionObservation::from_session(&session)),

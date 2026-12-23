@@ -917,8 +917,8 @@ impl WinitApp {
             self.play
                 .active_play
                 .as_ref()
-                .map(|active| active.running.session.play_config_key_mode),
-            self.play.pending_play_start.as_ref().map(|pending| pending.play_config_key_mode),
+                .map(|active| active.running.session.key_modes().input().raw()),
+            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input().raw()),
         );
         if let Some(key_mode) = runtime_mode {
             self.boot.profile_config.activate_play_mode(key_mode);

@@ -404,8 +404,7 @@ fn play_in_progress_resolves_input_with_the_play_start_slots() {
         Default::default(),
         &RenderSnapshot::default(),
         &app.boot.profile_config,
-        KeyMode::K14,
-        KeyMode::K14,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
         start_slots,
     ));
     app.play.play_option_input = Some(PlayOptionInput::new(
