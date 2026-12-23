@@ -598,7 +598,7 @@ impl WinitApp {
                 focused: true,
                 last_cursor_action_at: now,
                 last_cursor_position: None,
-                cursor_visible: true,
+                cursor_visible: None,
             },
             course_editor_cache: course_editor::CourseEditorDataCache::default(),
             meta_animations: Default::default(),

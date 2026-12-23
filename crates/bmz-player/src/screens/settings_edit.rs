@@ -307,6 +307,25 @@ mod tests {
     }
 
     #[test]
+    fn mouse_cursor_mode_cycles_and_can_be_cancelled() {
+        use crate::config::profile_config::MouseCursorMode;
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        let edit = SettingsEditSession::capture(&profile, SettingsEntryId::MouseCursorMode);
+        for expected in [
+            MouseCursorMode::HideDuringPlay,
+            MouseCursorMode::AlwaysShow,
+            MouseCursorMode::AutoHide,
+        ] {
+            assert!(adjust_settings_draft(&mut profile, &edit, 1));
+            assert_eq!(profile.ui.mouse_cursor_mode, expected);
+        }
+        assert!(adjust_settings_draft(&mut profile, &edit, -1));
+        assert_eq!(profile.ui.mouse_cursor_mode, MouseCursorMode::AlwaysShow);
+        edit.restore(&mut profile);
+        assert_eq!(profile.ui.mouse_cursor_mode, MouseCursorMode::AutoHide);
+    }
+
+    #[test]
     fn random_select_settings_toggle_independently_and_cancel() {
         let mut profile = ProfileConfig::new_default("default", "Default", 0);
         let entries = [

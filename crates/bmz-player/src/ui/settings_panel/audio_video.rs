@@ -353,6 +353,13 @@ pub(super) fn build_audio_video_settings_sections(
                 profile.ui.show_fps = *show_fps;
                 *save_profile = true;
             }
+            if crate::ui::widgets::mouse_cursor_mode_editor(
+                ui,
+                &mut profile.ui.mouse_cursor_mode,
+                text,
+            ) {
+                *save_profile = true;
+            }
             ui.add(
                 egui::Slider::new(&mut config.video.frame_limit_in_background, 1..=120)
                     .text(tr!(text, "settings-video-background-fps")),

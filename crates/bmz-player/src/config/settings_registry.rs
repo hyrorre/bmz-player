@@ -10,10 +10,10 @@ use super::profile_config::{
     GaugeAutoShiftConfig, GaugeTypeConfig, HISPEED_CHANGE_RATIO_MAX, HISPEED_CHANGE_RATIO_MIN,
     HISPEED_CHANGE_RATIO_UNIT, HISPEED_STEP_MAX, HISPEED_TRANSITION_MS_MAX,
     HispeedChangeTypeConfig, HispeedConfigPreset, HispeedDirectionConfig, HsFixConfig,
-    JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig, PLAY_EXIT_HOLD_MAX_MS,
-    PLAY_EXIT_HOLD_MIN_MS, ProfileConfig, RELEASE_BOUNCE_MS_MAX, RandomOptionConfig,
-    ReplaySlotRule, SRandomCorrectionConfig, SelectInputModeConfig, SevenToNinePattern,
-    SevenToNineRuleMode, SevenToNineType, SongPreviewMode, TargetOptionConfig,
+    JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig, MouseCursorMode,
+    PLAY_EXIT_HOLD_MAX_MS, PLAY_EXIT_HOLD_MIN_MS, ProfileConfig, RELEASE_BOUNCE_MS_MAX,
+    RandomOptionConfig, ReplaySlotRule, SRandomCorrectionConfig, SelectInputModeConfig,
+    SevenToNinePattern, SevenToNineRuleMode, SevenToNineType, SongPreviewMode, TargetOptionConfig,
     normalize_classic_hispeed_step, normalize_floating_hispeed_step,
     normalize_hispeed_change_ratio,
 };
@@ -240,7 +240,7 @@ impl SettingsEntryId {
         Self::ReplaySlot4Rule,
     ];
 
-    pub const UI_ENTRIES: &'static [Self] = &[Self::Language, Self::ShowFps];
+    pub const UI_ENTRIES: &'static [Self] = &[Self::Language, Self::ShowFps, Self::MouseCursorMode];
 
     pub fn is_play_setting(self) -> bool {
         Self::PLAY_ENTRIES.contains(&self)
@@ -389,6 +389,7 @@ impl SettingsEntryId {
             Self::ReplaySlot4Rule => "REPLAY 4",
             Self::Language => "LANGUAGE",
             Self::ShowFps => "SHOW FPS",
+            Self::MouseCursorMode => "MOUSE CURSOR",
         }
     }
 
@@ -544,6 +545,7 @@ impl SettingsEntryId {
             | Self::ReplaySlot4Rule => "settings-entry-description-replay-slot-rule",
             Self::Language => "settings-entry-description-language",
             Self::ShowFps => "settings-entry-description-show-fps",
+            Self::MouseCursorMode => "settings-entry-description-mouse-cursor-mode",
         }
     }
 }

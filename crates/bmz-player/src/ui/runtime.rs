@@ -35,6 +35,8 @@ impl EguiLayer {
         Self {
             ctx,
             state,
+            last_cursor_icon: None,
+            cursor_icon_changed: false,
             text_focus: false,
             #[cfg(windows)]
             deferred_editor: Vec::new(),
@@ -337,6 +339,17 @@ impl EguiLayer {
         self.menu_or_modal_open() || self.ctx.egui_wants_pointer_input()
     }
 
+    pub(crate) fn take_cursor_icon_changed(&mut self) -> bool {
+        std::mem::take(&mut self.cursor_icon_changed)
+    }
+
+    fn handle_platform_output(&mut self, window: &Window, output: egui::PlatformOutput) {
+        let icon = output.cursor_icon;
+        self.cursor_icon_changed |= self.last_cursor_icon != Some(icon);
+        self.last_cursor_icon = Some(icon);
+        self.state.handle_platform_output(window, output);
+    }
+
     pub fn course_editor_visible(&self) -> bool {
         self.visible && SettingsNavigation::load(&self.ctx).page == SettingsPage::CourseEditor
     }
@@ -476,7 +489,7 @@ impl EguiLayer {
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
         self.text_focus = full_output.platform_output.ime.is_some();
-        self.state.handle_platform_output(window, full_output.platform_output);
+        self.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let mut textures_delta = full_output.textures_delta;
         self.resend_lost_textures(&mut textures_delta);
@@ -854,7 +867,7 @@ impl EguiLayer {
         settings.resolve_autosave(&self.ctx, !self.visible);
         library.refresh_select |= std::mem::take(&mut self.merge_folders.batch_changed);
         self.text_focus = full_output.platform_output.ime.is_some();
-        self.state.handle_platform_output(window, full_output.platform_output);
+        self.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let mut textures_delta = full_output.textures_delta;
         self.resend_lost_textures(&mut textures_delta);

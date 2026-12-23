@@ -1567,4 +1567,17 @@ define_settings! {
         },
         format: |profile| format_bool_on_off(profile.ui.show_fps),
     }
+    MouseCursorMode(MouseCursorMode) {
+        value: [field ui.mouse_cursor_mode],
+        adjust: |profile, delta| {
+            let mode = &mut profile.ui.mouse_cursor_mode;
+            *mode = cycle_in_slice(&MouseCursorMode::ORDER, *mode, delta > 0);
+            true
+        },
+        format: |profile| match profile.ui.mouse_cursor_mode {
+            MouseCursorMode::AlwaysShow => "ALWAYS SHOW".to_owned(),
+            MouseCursorMode::AutoHide => "AUTO HIDE".to_owned(),
+            MouseCursorMode::HideDuringPlay => "HIDE DURING PLAY".to_owned(),
+        },
+    }
 }

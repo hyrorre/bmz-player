@@ -543,6 +543,8 @@ pub struct EguiLayer {
     pub(super) raw_keys: std::collections::HashSet<egui::Key>,
     pub(super) ctx: egui::Context,
     pub(super) state: egui_winit::State,
+    pub(super) last_cursor_icon: Option<egui::CursorIcon>,
+    pub(super) cursor_icon_changed: bool,
     /// egui の未指定テキストで最優先する地域別 CJK coverage。
     pub(super) font_coverage: bmz_render::FontCoverage,
     /// OS フォントに依存しない CJK fallback の検索先。

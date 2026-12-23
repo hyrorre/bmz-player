@@ -1000,6 +1000,7 @@ impl ProfileConfig {
                 theme: "default".to_string(),
                 scale_percent: 100,
                 show_fps: false,
+                mouse_cursor_mode: MouseCursorMode::default(),
                 confirm_on_exit: false,
             },
             audio_mix: AudioMixConfig {

@@ -1,6 +1,27 @@
 //! Small building blocks shared by the tool pages of the BMZ menu: grouped
 //! sections, status pills, aligned table cells and the action bar buttons.
 
+pub(super) fn mouse_cursor_mode_editor(
+    ui: &mut egui::Ui,
+    mode: &mut crate::config::profile_config::MouseCursorMode,
+    text: crate::i18n::Localizer,
+) -> bool {
+    use crate::config::profile_config::MouseCursorMode;
+    let before = *mode;
+    ui.horizontal_wrapped(|ui| {
+        let label = text.text("settings-mouse-cursor");
+        egui::ComboBox::new("mouse_cursor_mode", &label)
+            .selected_text(text.text(mode.label_key()))
+            .show_ui(ui, |ui| {
+                for choice in MouseCursorMode::ORDER {
+                    ui.selectable_value(mode, choice, text.text(choice.label_key()));
+                }
+            });
+        super::setting_help(ui, text, &label, "settings-entry-description-mouse-cursor-mode");
+    });
+    before != *mode
+}
+
 /// A group box for one section of a page.
 pub(super) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::group(ui.style())

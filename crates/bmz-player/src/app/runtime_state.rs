@@ -464,7 +464,7 @@ pub(super) struct UiRuntimeState {
     /// 直近のウィンドウ内マウスカーソル位置。skin の hover / hit-test に使う。
     pub(super) last_cursor_position: Option<PhysicalPosition<f64>>,
     /// 現在マウスカーソルが表示されているか。
-    pub(super) cursor_visible: bool,
+    pub(super) cursor_visible: Option<bool>,
 }
 
 #[derive(Clone)]

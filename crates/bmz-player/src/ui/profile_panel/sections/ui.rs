@@ -42,6 +42,11 @@ pub(in crate::ui::profile_panel) fn build_profile_ui_section(
             if ui.checkbox(show_fps, tr!(text, "settings-show-fps")).changed() {
                 profile.ui.show_fps = *show_fps;
             }
+            crate::ui::widgets::mouse_cursor_mode_editor(
+                ui,
+                &mut profile.ui.mouse_cursor_mode,
+                text,
+            );
         });
     section.text = text;
 }

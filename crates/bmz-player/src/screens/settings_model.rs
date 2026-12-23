@@ -1139,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_ui_lists_language_and_fps() {
+    fn settings_ui_lists_language_fps_and_mouse_cursor() {
         let items = load_settings_items(CONFIG_UI_PATH);
         assert_eq!(items.len(), SettingsEntryId::UI_ENTRIES.len() + 1);
         assert!(items.iter().any(|item| matches!(
@@ -1149,6 +1149,10 @@ mod tests {
         assert!(items.iter().any(|item| matches!(
             item,
             SelectItem::Config(row) if row.entry_id == SettingsEntryId::ShowFps
+        )));
+        assert!(items.iter().any(|item| matches!(
+            item,
+            SelectItem::Config(row) if row.entry_id == SettingsEntryId::MouseCursorMode
         )));
     }
 

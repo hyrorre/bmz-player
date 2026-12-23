@@ -1,4 +1,41 @@
 use super::*;
+use crate::config::profile_config::MouseCursorMode;
+
+#[derive(Clone, Copy)]
+struct CursorPolicy {
+    active: bool,
+    focused: bool,
+    system_only: bool,
+}
+
+impl CursorPolicy {
+    fn new(
+        mode: MouseCursorMode,
+        scene: AppSceneKind,
+        idle: Duration,
+        focused: bool,
+        system_only: bool,
+    ) -> Self {
+        let active = match mode {
+            MouseCursorMode::AlwaysShow => true,
+            MouseCursorMode::HideDuringPlay
+                if matches!(scene, AppSceneKind::Decide | AppSceneKind::Play) && !system_only =>
+            {
+                false
+            }
+            _ => idle < Duration::from_secs(2),
+        };
+        Self { active, focused, system_only }
+    }
+
+    fn skin_hidden(self) -> bool {
+        !self.focused || !self.active || self.system_only
+    }
+
+    fn system_visible(self, skin_drawn: bool) -> bool {
+        !self.focused || (self.active && (self.system_only || !skin_drawn))
+    }
+}
 
 pub(super) fn clear_window_cursor_state(
     position: &mut Option<PhysicalPosition<f64>>,
@@ -24,28 +61,75 @@ fn file_drop_requires_idle_select() {
     assert!(!select_drop_scene(Select, false, false, true));
 }
 
+#[test]
+fn mouse_cursor_mode_visibility_policy() {
+    use AppSceneKind::*;
+    use MouseCursorMode::*;
+    for mode in MouseCursorMode::ORDER {
+        for scene in [Select, Decide, Play, Result] {
+            for idle in [Duration::ZERO, Duration::from_millis(1999), Duration::from_secs(2)] {
+                for system_only in [false, true] {
+                    for focused in [false, true] {
+                        let policy = CursorPolicy::new(mode, scene, idle, focused, system_only);
+                        let active = mode == AlwaysShow
+                            || (idle < Duration::from_secs(2)
+                                && (mode != HideDuringPlay
+                                    || !matches!(scene, Decide | Play)
+                                    || system_only));
+                        assert_eq!(policy.skin_hidden(), !focused || !active || system_only);
+                        assert_eq!(policy.system_visible(false), !focused || active);
+                        assert_eq!(
+                            policy.system_visible(true),
+                            !focused || (active && system_only)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl WinitApp {
+    fn cursor_policy(&self) -> CursorPolicy {
+        let practice_overlay = self
+            .play
+            .practice_session
+            .as_ref()
+            .is_some_and(|practice| practice.phase == PracticePhase::Config);
+        let system_only =
+            self.ui.egui.as_ref().is_some_and(|egui| practice_overlay || egui.uses_system_cursor());
+        CursorPolicy::new(
+            self.boot.profile_config.ui.mouse_cursor_mode,
+            self.current_scene_kind(),
+            self.ui.last_cursor_action_at.elapsed(),
+            self.ui.focused,
+            system_only,
+        )
+    }
+
     pub(super) fn skin_cursor_hidden(&self) -> bool {
-        !self.ui.focused
-            || self.ui.last_cursor_action_at.elapsed() >= Duration::from_secs(2)
-            || self.ui.egui.as_ref().is_some_and(|egui| egui.uses_system_cursor())
+        self.cursor_policy().skin_hidden()
     }
 
     fn update_system_cursor(&mut self) {
-        let active = self.ui.last_cursor_action_at.elapsed() < Duration::from_secs(2);
-        let drawn = active
+        let policy = self.cursor_policy();
+        let drawn = !policy.skin_hidden()
             && self.ui.last_cursor_position.is_some()
             && match self.current_scene_kind() {
                 AppSceneKind::Select => self.renderer.select_skin_cursor_drawn(),
                 AppSceneKind::Result => self.renderer.result_skin_cursor_drawn(),
                 _ => false,
             };
-        let visible = !self.ui.focused || (active && !drawn);
-        if visible != self.ui.cursor_visible {
+        let visible = policy.system_visible(drawn);
+        // egui-winit can independently change window visibility when its cursor icon changes.
+        // Reassert the game policy after that change, even if our desired value stayed the same.
+        let egui_changed =
+            self.ui.egui.as_mut().is_some_and(|egui| egui.take_cursor_icon_changed());
+        if self.ui.cursor_visible != Some(visible) || egui_changed {
             if let Some(window) = &self.window {
                 window.set_cursor_visible(visible);
             }
-            self.ui.cursor_visible = visible;
+            self.ui.cursor_visible = Some(visible);
         }
     }
 }
@@ -273,6 +357,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.route_mouse_wheel(delta);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                if self.ui.last_cursor_position.is_none() {
+                    self.ui.cursor_visible = None;
+                }
                 self.ui.last_cursor_position = Some(position);
                 self.input.skin_pointer_position = Some(position);
                 self.ui.last_cursor_action_at = Instant::now();

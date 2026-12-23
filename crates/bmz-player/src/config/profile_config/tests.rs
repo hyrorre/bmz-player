@@ -721,6 +721,23 @@ fn ui_language_keeps_string_storage_with_canonical_locale_code() {
 }
 
 #[test]
+fn mouse_cursor_mode_defaults_and_roundtrips() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 0);
+    assert_eq!(profile.ui.mouse_cursor_mode, MouseCursorMode::AutoHide);
+    let mut old = toml::Value::try_from(&profile).unwrap();
+    old["ui"].as_table_mut().unwrap().remove("mouse_cursor_mode");
+    let old: ProfileConfig = old.try_into().unwrap();
+    assert!(profile.persisted_eq(&old));
+    for mode in MouseCursorMode::ORDER {
+        profile.ui.mouse_cursor_mode = mode;
+        let decoded: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(decoded.ui.mouse_cursor_mode, mode);
+        assert!(profile.persisted_eq(&decoded));
+        assert_eq!(profile.persisted_eq(&old), mode == MouseCursorMode::AutoHide);
+    }
+}
+
+#[test]
 fn ui_language_defaults_to_os_and_preserves_unsupported_value_fallback() {
     let missing: UiConfig = toml::from_str(
         r#"
