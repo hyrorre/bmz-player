@@ -5,8 +5,14 @@ fn default_missed_note_image(
     lift: f32,
     mark_processed_note: bool,
 ) -> Option<(Rect, Color)> {
-    let mut snapshot =
-        RenderSnapshot { key_mode: KeyMode::K9, lift, mark_processed_note, ..Default::default() };
+    let mut snapshot = RenderSnapshot {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9),
+        ),
+        lift,
+        mark_processed_note,
+        ..Default::default()
+    };
     snapshot.visible_notes[Lane::Key1.index()].push(VisibleNote {
         lane: Lane::Key1,
         time: TimeUs(0),

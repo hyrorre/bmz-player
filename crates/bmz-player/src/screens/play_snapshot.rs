@@ -58,7 +58,7 @@ pub use build::{
     build_render_snapshot_with_target_and_bga_frames_cached, update_render_snapshot_play_options,
 };
 pub(crate) use build::{
-    build_render_state_with_target_and_bga_frames_cached, update_adjusted_cover,
+    build_render_state_with_target_and_bga_frames_cached, player_note_count, update_adjusted_cover,
 };
 pub use cache::{PlayRenderSnapshotCache, PlaySkinChartFacts};
 pub use display::apply_fast_slow_display_filter;

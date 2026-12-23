@@ -102,7 +102,7 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
                     select_rival_name: Some("Alice"),
                     player_stats: &PlayerStatsSnapshot::default(),
                     display: Default::default(),
-                    conversion_buttons: SelectConversionButtons {
+                    conversion_buttons: bmz_render::snapshot::SkinConversionButtons {
                         index: 1,
                         pattern: 5,
                         ..Default::default()
@@ -135,10 +135,16 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
     let hyper = RenderSnapshot {
         note_display_duration_ms: 472,
         skin_attempt: bmz_render::snapshot::SkinAttemptState {
-            source_key_mode: Some(KeyMode::K7),
-            key_mode_convert_index: 2,
-            double_mirror_auto_scratch: true,
-            seven_to_nine_type: 2,
+            keys: bmz_render::snapshot::SkinKeyState::Planned(bmz_render::snapshot::SkinPlayKeys {
+                seven_to_nine_type: 2,
+                ..bmz_render::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
+                        bmz_core::key_mode::KeyTransformation::DoubleBattle { auto_scratch: true },
+                    )
+                    .unwrap(),
+                )
+            }),
             ..Default::default()
         },
         ..decide_snapshot("HYPER", "12", "★12")

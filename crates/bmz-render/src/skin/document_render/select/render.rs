@@ -502,9 +502,15 @@ macro_rules! skin_document_render_select_render_methods {
             });
             let mut skin_attempt = snapshot.skin_attempt;
             if let Some(row) = selected_chart {
-                skin_attempt.source_key_mode = skin_attempt.source_key_mode.or(row.chart_key_mode);
-                skin_attempt.effective_key_mode =
-                    skin_attempt.effective_key_mode.or(row.chart_key_mode);
+                if skin_attempt.keys == crate::snapshot::SkinKeyState::Unknown {
+                    skin_attempt.keys = crate::snapshot::SkinKeyState::Select {
+                        planned: row
+                            .chart_key_mode
+                            .map(bmz_core::key_mode::PlayKeyModes::from_import),
+                        buttons: Default::default(),
+                        double_option_index: select_double_option_index(&snapshot.double_option),
+                    };
+                }
                 skin_attempt.source_ln_profile_bits =
                     skin_attempt.source_ln_profile_bits.or(row.source_ln_profile_bits);
                 skin_attempt.has_bga = skin_attempt.has_bga.or(Some(row.has_bga));

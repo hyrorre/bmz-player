@@ -194,12 +194,21 @@ fn select_conversion_keeps_source_mode_for_random_mix_and_attempt_identity() {
         assert!(conversion.applies_to(source));
         assert_eq!(effective_play_key_mode(source, conversion), expected);
         assert_eq!(
-            crate::skin_extension::select_effective_key_mode(
-                source,
+            crate::skin_extension::select_keys(
+                Some(
+                    crate::play_key_modes::PlayKeyOptions::for_profile(
+                        SessionMode::Normal,
+                        false,
+                        DoubleOption::Off,
+                        conversion
+                    )
+                    .resolve(bmz_core::key_mode::SourceKeyMode::new(source))
+                ),
                 DoubleOption::Off,
-                SessionMode::Normal,
-                conversion,
-            ),
+                Default::default(),
+            )
+            .effective_key_mode()
+            .unwrap(),
             expected
         );
     }

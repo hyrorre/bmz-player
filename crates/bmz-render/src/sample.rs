@@ -161,7 +161,8 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
         ..Default::default()
     };
 
-    for (index, lane) in snapshot.key_mode.active_lanes().iter().copied().enumerate() {
+    for (index, lane) in snapshot.layout_key_mode().raw().active_lanes().iter().copied().enumerate()
+    {
         snapshot.visible_notes[lane.index()].push(VisibleNote {
             lane,
             time: TimeUs(12_500_000 + index as i64 * 80_000),

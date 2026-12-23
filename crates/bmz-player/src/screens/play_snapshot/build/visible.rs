@@ -84,7 +84,7 @@ fn populate_visible_notes(
     // 9KEYS は既定 skin も見逃しノーツを落とす。それ以外は skin の DST_NOTE2 がある場合だけ残す。
     let reflected = scroll.reflection_tick.is_some();
     let keep_missed_notes =
-        !reflected && (snapshot.key_mode == KeyMode::K9 || session.missed_note_fall);
+        !reflected && (snapshot.layout_key_mode().raw() == KeyMode::K9 || session.missed_note_fall);
     let note_lower_time = (!reflected && !keep_missed_notes).then_some(lane_render_now);
     let missed = keep_missed_notes.then(|| {
         cache.missed_notes.frame(lane_render_now, session.judge.window_set.note.empty_poor_slow_us)

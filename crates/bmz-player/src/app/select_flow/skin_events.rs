@@ -320,8 +320,8 @@ impl WinitApp {
         self.play_system_sound(crate::system_sound::SoundType::OptionChange);
     }
 
-    pub(super) fn select_conversion_buttons(&self) -> SelectConversionButtons {
-        SelectConversionButtons::new(&self.boot.profile_config, self.select.double_option)
+    pub(super) fn select_conversion_buttons(&self) -> bmz_render::snapshot::SkinConversionButtons {
+        conversion_buttons_for_profile(&self.boot.profile_config, self.select.double_option)
     }
 
     fn cycle_key_mode_convert(&mut self, arg: i32) {

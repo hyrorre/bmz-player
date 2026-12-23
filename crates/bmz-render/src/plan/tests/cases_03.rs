@@ -433,7 +433,9 @@ fn pms_missed_note_plan(dst2: Option<i32>) -> DrawPlan {
         }],
     );
     let mut snapshot = RenderSnapshot {
-        key_mode: KeyMode::K9,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9),
+        ),
         mark_processed_note: true,
         ..RenderSnapshot::default()
     };

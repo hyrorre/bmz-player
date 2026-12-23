@@ -334,7 +334,9 @@ fn destination_clip_wraps_the_whole_playfield_and_preserves_line_child_bypass() 
     let runtime = Arc::new(ClipLuaRuntime::default());
     context.set_lua_draw_runtime(Some(runtime.clone()));
     let mut snapshot = RenderSnapshot {
-        key_mode: KeyMode::K7,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         title: "Test".into(),
         practice_preview: true,
         show_ln_tail_cap: true,

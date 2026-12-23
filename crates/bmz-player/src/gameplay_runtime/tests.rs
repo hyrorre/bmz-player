@@ -430,7 +430,10 @@ fn runtime_publishes_play_options_and_mode_from_the_first_frame() {
     use bmz_gameplay::rule::RuleMode;
     use bmz_render::snapshot::{SkinAttemptState, SkinBestScoreOptions};
 
-    let session = prepared(SharedInputBackend::default());
+    let mut native_dp = chart();
+    Arc::make_mut(&mut native_dp).metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
+    let session = prepared_with_chart(SharedInputBackend::default(), native_dp);
     let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
     let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
     let pattern = vec![0, 3, 1, 4, 2, 7, 5, 6];
@@ -442,17 +445,14 @@ fn runtime_publishes_play_options_and_mode_from_the_first_frame() {
             arrange_2p: 1,
             double_option: 1,
         }),
-        source_key_mode: Some(KeyMode::K14),
-        effective_key_mode: Some(KeyMode::K14),
-        seven_to_six: false,
-        seven_to_eight: false,
-        seven_to_nine_pattern: 2,
-        seven_to_nine_type: 1,
-        key_mode_convert_index: 0,
-        double_mirror_auto_scratch: true,
+        keys: bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
+            modes: session.key_modes(),
+            flip: true,
+            seven_to_nine_pattern: 2,
+            seven_to_nine_type: 1,
+        }),
         source_ln_profile_bits: Some(0b11),
         session_mode_index: Some(1),
-        double_option_index: Some(1),
         hsfix_index: Some(3),
         gauge_auto_shift_index: Some(1),
         bottom_shiftable_gauge_index: Some(2),

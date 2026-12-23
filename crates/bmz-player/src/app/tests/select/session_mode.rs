@@ -24,12 +24,12 @@ pub(super) fn assert_battle_session_mode_snapshots(app: &mut WinitApp) {
     }
     app.set_session_mode(SessionMode::Normal);
     app.select.double_option = DoubleOption::Battle;
-    assert_eq!(app.select_snapshot().skin_attempt.effective_key_mode, Some(KeyMode::K14));
+    assert_eq!(app.select_snapshot().skin_attempt.keys.effective_key_mode(), Some(KeyMode::K14));
     assert_eq!(app.selected_arrange_option_lane(Lane::Key8), Lane::Key8);
     app.open_select_ir_battle();
     let snapshot = app.select_snapshot();
     assert_eq!(snapshot.skin_attempt.session_mode_index, Some(0));
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.assist, "G-BATTLE");
     assert_eq!(app.selected_arrange_option_lane(Lane::Key8), Lane::Key1);
     app.execute_select_skin_event(SKIN_EVENT_SELECT_SESSION_MODE, -1);
@@ -322,10 +322,10 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             let request = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
             let attempt = snapshot.skin_attempt;
             for (button, value) in [
-                (355, i32::from(attempt.key_mode_convert_index)),
-                (356, i32::from(attempt.double_mirror_auto_scratch)),
-                (360, i32::from(attempt.seven_to_nine_pattern)),
-                (361, i32::from(attempt.seven_to_nine_type)),
+                (355, i32::from(attempt.keys.buttons().index)),
+                (356, i32::from(attempt.keys.buttons().auto_scratch)),
+                (360, i32::from(attempt.keys.buttons().pattern)),
+                (361, i32::from(attempt.keys.buttons().scratch_type)),
             ] {
                 assert_eq!(request.runtime_state.event_index_values[&button], value, "{context}");
             }
@@ -346,4 +346,26 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         }
     }
     app.set_session_mode(SessionMode::Normal);
+    app.select.double_option = DoubleOption::Battle;
+    let mut mixed = select_course_row(2, 2);
+    mixed.common_key_mode = None;
+    let mut unresolved = select_chart_row(7);
+    unresolved.chart = None;
+    for item in [
+        SelectItem::Course(mixed),
+        SelectItem::Chart(unresolved),
+        chart_row_with_mode(8, "unknown"),
+        chart_row_with_mode(9, "14K"),
+    ] {
+        app.select.select_items = vec![item];
+        app.select.selected_index = 0;
+        let keys = app.select_snapshot().skin_attempt.keys;
+        let source = app
+            .selected_chart_row()
+            .and_then(|row| row.chart.as_ref())
+            .and_then(|chart| KeyMode::from_str_opt(&chart.mode));
+        assert_eq!(keys.source_key_mode(), source);
+        assert_eq!(keys.effective_key_mode(), source);
+        assert_eq!(keys.buttons().index, 2, "button 355 still shows the saved setting");
+    }
 }

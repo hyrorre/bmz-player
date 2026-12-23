@@ -153,21 +153,23 @@ impl WinitApp {
             Some(SelectItem::Chart(row)) => row.chart.as_ref().map(|chart| chart.ln_profile),
             _ => None,
         };
-        let source_key_mode = self.selected_source_key_mode();
+        // The editing slot can fall back to a filter, but a folder or an unresolved
+        // row has no chart identity to expose through ref 19180.
+        let planned = match selected {
+            Some(SelectItem::Chart(row)) if !in_settings_stack(&self.select.folder_stack) => {
+                row.chart.as_ref().and_then(|chart| KeyMode::from_str_opt(&chart.mode)).map(
+                    |mode| {
+                        self.selected_key_options()
+                            .resolve(bmz_core::key_mode::SourceKeyMode::new(mode))
+                    },
+                )
+            }
+            _ => None,
+        };
         let selected_chart_id = match selected {
             Some(SelectItem::Chart(row)) => row.chart.as_ref().map(|chart| chart.chart_id),
             _ => None,
         };
-        let conversion = source_key_mode
-            .filter(|mode| self.selected_key_mode_conversion().applies_to(*mode))
-            .map(|_| self.selected_key_mode_conversion())
-            .unwrap_or(KeyModeConversionConfig::Off);
-        let applied_double_option = if conversion == KeyModeConversionConfig::Off {
-            self.select.double_option
-        } else {
-            DoubleOption::Off
-        };
-        let buttons = self.select_conversion_buttons();
         let skin_attempt = bmz_render::snapshot::SkinAttemptState {
             ghost_display: self.boot.profile_config.play.ghost_display.min(3),
             display_rule_index: None,
@@ -177,30 +179,17 @@ impl WinitApp {
                 }
                 _ => None,
             },
-            source_key_mode,
-            effective_key_mode: source_key_mode.map(|mode| {
-                crate::skin_extension::select_effective_key_mode(
-                    mode,
-                    applied_double_option,
-                    session_mode,
-                    conversion,
-                )
-            }),
-            seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
-            seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
-            key_mode_convert_index: buttons.index,
-            double_mirror_auto_scratch: buttons.auto_scratch,
-            seven_to_nine_pattern: buttons.pattern,
-            seven_to_nine_type: buttons.scratch_type,
+            keys: crate::skin_extension::select_keys(
+                planned,
+                self.select.double_option,
+                self.select_conversion_buttons(),
+            ),
             source_ln_profile_bits: source_ln_profile
                 .map(crate::skin_extension::source_ln_profile_bits),
             // 1970 reports the selected setting. Keep the effective GBattle mode
             // above for key mode, assist and legacy LR2 compatibility.
             session_mode_index: Some(crate::skin_extension::session_mode_index(
                 self.select.session_mode,
-            )),
-            double_option_index: Some(crate::skin_extension::double_option_index(
-                applied_double_option,
             )),
             hsfix_index: mode_config.as_ref().map(|config| {
                 crate::skin_extension::hsfix_index(hs_fix_option_from_profile(config.hs_fix))

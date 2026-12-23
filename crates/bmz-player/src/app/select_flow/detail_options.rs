@@ -920,8 +920,10 @@ mod tests {
                 (SessionMode::Normal, DoubleOption::BattleAutoScratch, false),
                 (SessionMode::Normal, DoubleOption::Off, true),
             ] {
-                let normalized =
-                    key_mode_conversion_for_session(conversion, session, double, target);
+                let normalized = crate::play_key_modes::PlayKeyOptions::for_profile(
+                    session, target, double, conversion,
+                )
+                .available_conversion();
                 let mode = detail_edit_mode(Some(KeyMode::K7), normalized);
                 assert_eq!(mode, KeyMode::K7);
                 assert_eq!(mode, effective_play_key_mode(KeyMode::K7, normalized));
@@ -943,12 +945,13 @@ mod tests {
                 assert_eq!(loaded.play_mode_config(converted_mode), original);
             }
             assert_eq!(
-                key_mode_conversion_for_session(
-                    conversion,
+                crate::play_key_modes::PlayKeyOptions::for_profile(
                     SessionMode::Normal,
+                    false,
                     DoubleOption::Off,
-                    false
-                ),
+                    conversion
+                )
+                .available_conversion(),
                 conversion
             );
         }

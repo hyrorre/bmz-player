@@ -24,7 +24,7 @@ use bmz_gameplay::session::{
     AssistLevel, AssistRuntime, GameSession, PlayState, ResultJudgementDetail,
 };
 
-use crate::config::profile_config::{IrConfig, KeyModeConversionConfig, ReplayConfig};
+use crate::config::profile_config::{IrConfig, ReplayConfig};
 use crate::ir::payload::{IrSubmissionContext, build_score_submission};
 use crate::ln_policy::ChartLnProfile;
 use crate::paths::ProfilePaths;
@@ -367,7 +367,6 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         graphs: &[ResultGraphCollector],
     ) -> Self {
-        let source_key_mode = session.chart.source_key_mode().raw();
         let session_mode_index = usize::from(session.session_mode_index);
         let chart = Arc::clone(&session.chart);
         // End the presentation at the recorded audio time, even if scoring lagged behind it.
@@ -441,31 +440,11 @@ impl FinishSessionSnapshot {
                 ghost_display: 0,
                 display_rule_index: None,
                 best_score_options: None,
-                source_key_mode: Some(source_key_mode),
-                effective_key_mode: Some(session.key_modes().rule().raw()),
-                seven_to_six: applied_arrange.seven_to_six(),
-                seven_to_eight: applied_arrange.seven_to_eight(),
-                key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
-                    applied_arrange.key_mode_conversion,
-                    applied_arrange.double_option,
-                ),
-                double_mirror_auto_scratch: applied_arrange.double_option
-                    == crate::select_options::DoubleOption::BattleAutoScratch,
-                seven_to_nine_pattern: if applied_arrange.key_mode_conversion
-                    == KeyModeConversionConfig::SevenToNine
-                {
-                    applied_arrange.seven_to_nine_pattern.value()
-                } else {
-                    0
-                },
-                seven_to_nine_type: applied_arrange.seven_to_nine_type.value(),
+                keys: applied_arrange.skin_keys(session.key_modes()),
                 source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
                     source_ln_profile,
                 )),
                 session_mode_index: Some(session_mode_index),
-                double_option_index: Some(crate::skin_extension::double_option_index(
-                    applied_arrange.double_option,
-                )),
                 hsfix_index: usize::try_from(session.hsfix_index).ok(),
                 gauge_auto_shift_index: Some(crate::skin_extension::gauge_auto_shift_index(
                     session.gauge.auto_shift_mode,

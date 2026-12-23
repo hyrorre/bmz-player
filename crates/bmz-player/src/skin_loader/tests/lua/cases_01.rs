@@ -817,7 +817,9 @@ fn antique_play_skin_shows_random_lane_pattern_before_ready_when_available() {
         ..crate::screens::play_session::AppliedArrange::default()
     };
     let mut pre_ready = bmz_render::snapshot::RenderSnapshot {
-        key_mode: KeyMode::K7,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         ready_elapsed_time: None,
         ..Default::default()
     };

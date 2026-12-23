@@ -38,7 +38,9 @@ fn play(
     events: &[SkinRuntimeEvent],
 ) -> Vec<String> {
     let snapshot = bmz_render::snapshot::RenderSnapshot {
-        key_mode: KeyMode::K14,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
         time: TimeUs(now),
         // An older chart snapshot at the next redraw must not move past timers.
         play_elapsed_time: TimeUs(5_000_000 + now + if now == 40_000 { 2_785 } else { 0 }),
@@ -125,7 +127,9 @@ fn key_log_total_reads_the_current_profile_at_ready_and_during_play() {
             counts.total[1][26] = u64::MAX;
             counts.total[1][0] = 11;
             let snapshot = bmz_render::snapshot::RenderSnapshot {
-                key_mode: KeyMode::K7,
+                skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
                 time: TimeUs(now),
                 play_elapsed_time: TimeUs(5_000_000 + now),
                 resources_loaded: true,

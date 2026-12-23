@@ -190,7 +190,7 @@ pub(in crate::skin) fn test_skin_op(
         }
         SKIN_OPTION_BMZ_LN_SCORE_POLICY_AVAILABLE => state.ln_score_policy_index.is_some(),
         SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE..=SKIN_OPTION_BMZ_SOURCE_KEY_MODE_LAST => {
-            state.skin_attempt.source_key_mode.is_some_and(|mode| {
+            state.skin_attempt.keys.source_key_mode().is_some_and(|mode| {
                 key_mode_option_matches(
                     SKIN_OPTION_BMZ_KEY_MODE_BASE + (op - SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE),
                     mode,
@@ -198,13 +198,13 @@ pub(in crate::skin) fn test_skin_op(
             })
         }
         SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K => {
-            state.skin_attempt.source_key_mode == Some(KeyMode::K24)
+            state.skin_attempt.keys.source_key_mode() == Some(KeyMode::K24)
         }
         SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K => {
-            state.skin_attempt.source_key_mode == Some(KeyMode::K48)
+            state.skin_attempt.keys.source_key_mode() == Some(KeyMode::K48)
         }
-        SKIN_OPTION_BMZ_SEVEN_TO_SIX => state.skin_attempt.seven_to_six,
-        SKIN_OPTION_BMZ_SEVEN_TO_EIGHT => state.skin_attempt.seven_to_eight,
+        SKIN_OPTION_BMZ_SEVEN_TO_SIX => state.skin_attempt.keys.seven_to_six(),
+        SKIN_OPTION_BMZ_SEVEN_TO_EIGHT => state.skin_attempt.keys.seven_to_eight(),
         SKIN_OPTION_BMZ_SOURCE_LN_UNDEFINED => state
             .skin_attempt
             .source_ln_profile_bits

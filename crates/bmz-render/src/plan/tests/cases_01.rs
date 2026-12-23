@@ -2,7 +2,12 @@ use super::*;
 
 #[test]
 fn first_axis_tick_preserves_default_digital_phase() {
-    let mut snapshot = RenderSnapshot { key_mode: KeyMode::K7, ..Default::default() };
+    let mut snapshot = RenderSnapshot {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
+        ..Default::default()
+    };
     let skin = SkinContext::default();
     let angle = |s: &RenderSnapshot| {
         play::build_play_skin_state(s, &skin, 300).skin_offsets.get(1).unwrap().r
@@ -31,7 +36,9 @@ fn scratchangle_axis_replaces_only_synthetic_holds() {
         let doc: SkinDocument = serde_json::from_str(json).unwrap();
         let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
         let snapshot = RenderSnapshot {
-            key_mode: KeyMode::K14,
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+            ),
             analog_rotation: [(90., 180.), (-90., 180.)],
             scratch_motion: Some((
                 TimeUs(duration),
@@ -83,7 +90,9 @@ fn scratchangle_merges_each_side_and_preserves_input_history() {
             serde_json::from_str(&format!(r#"{{"type":1,"scratchangle":{settings}}}"#)).unwrap();
         let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
         let mut snapshot = RenderSnapshot {
-            key_mode: KeyMode::K14,
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+            ),
             time: TimeUs(-1_000_000),
             scratch_motion: Some((
                 TimeUs(1_200_000),
@@ -144,7 +153,9 @@ fn kaleid_battle_numbers_and_scratch_speeds_use_independent_sides() {
     .unwrap();
     let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
     let mut snapshot = RenderSnapshot {
-        key_mode: bmz_core::lane::KeyMode::K14,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14),
+        ),
         time: TimeUs(-1_000_000),
         play_elapsed_time: TimeUs(1_000_000),
         opponent: Some(crate::snapshot::OpponentRenderSnapshot {

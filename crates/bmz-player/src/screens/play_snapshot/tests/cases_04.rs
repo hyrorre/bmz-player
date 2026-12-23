@@ -72,12 +72,12 @@ fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
     );
     assert_eq!(loading.judge_rank, Some(75));
     assert_eq!(loading.fs_threshold_ms, 20);
-    assert_eq!(loading.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(loading.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
 
     let session = build_game_session(Arc::new(chart), &profile, options);
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
     assert_eq!(session.key_modes().rule().raw(), KeyMode::K7);
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.judge_rank, Some(75));
     assert_eq!(snapshot.fs_threshold_ms, 20);
 }

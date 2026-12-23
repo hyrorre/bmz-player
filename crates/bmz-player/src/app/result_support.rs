@@ -775,7 +775,6 @@ pub(super) fn apply_chart_hashes_lua_load_state(
 pub(super) fn lua_runtime_state_for_play(
     options: &PlayStartOptions,
     profile_autoplay: bool,
-    key_mode: KeyMode,
     previous_best_ex_score: Option<u32>,
     player_name: &str,
     skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -789,7 +788,7 @@ pub(super) fn lua_runtime_state_for_play(
         && !autoplay
         && !replay_playback
         && !options.score_save_disabled;
-    let mut option_values = BTreeMap::from([
+    let option_values = BTreeMap::from([
         (32, !autoplay),
         (33, autoplay),
         (60, !score_save_enabled),
@@ -803,11 +802,10 @@ pub(super) fn lua_runtime_state_for_play(
     // 初回判定optionは実際の保存履歴から独立して保持する。
     let previous_best_ex_score =
         if practice_mode { 0 } else { previous_best_ex_score.unwrap_or(0) };
-    let mut number_values = BTreeMap::from([
+    let number_values = BTreeMap::from([
         (150, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
         (170, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
     ]);
-    extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode);
     let mut runtime_state = bmz_skin::LuaLoadRuntimeState {
         number_values,
         text_values: BTreeMap::from([
@@ -862,32 +860,7 @@ pub(super) fn apply_skin_attempt_lua_load_state(
         );
     }
 
-    if let Some(mode) = attempt.effective_key_mode {
-        extend_bmz_key_mode_lua_state(
-            &mut runtime_state.number_values,
-            &mut runtime_state.option_values,
-            mode,
-        );
-    }
-    if let Some(mode) = attempt.source_key_mode {
-        let value = bmz_key_mode_number(mode);
-        runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
-        runtime_state.event_index_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
-        runtime_state.option_values.extend([
-            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K, mode == KeyMode::K24),
-            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K, mode == KeyMode::K48),
-        ]);
-        for option in SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE..=SKIN_OPTION_BMZ_SOURCE_KEY_MODE_LAST {
-            let effective_option =
-                SKIN_OPTION_BMZ_KEY_MODE_BASE + option - SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE;
-            runtime_state
-                .option_values
-                .insert(option, bmz_key_mode_option_matches(effective_option, mode));
-        }
-    }
-    runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_SIX, attempt.seven_to_six);
-    runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_EIGHT, attempt.seven_to_eight);
-    apply_attempt_conversion_buttons(runtime_state, attempt);
+    apply_attempt_key_lua_load_state(runtime_state, attempt);
 
     if let Some(bits) = attempt.source_ln_profile_bits {
         runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_LN_PROFILE, i32::from(bits));
@@ -913,7 +886,6 @@ pub(super) fn apply_skin_attempt_lua_load_state(
 
     for (ref_id, value) in [
         (SKIN_REF_BMZ_SELECT_SESSION_MODE, attempt.session_mode_index),
-        (54, attempt.double_option_index),
         (55, attempt.hsfix_index),
         (78, attempt.gauge_auto_shift_index),
         (308, attempt.ln_mode_index),
@@ -935,16 +907,51 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     }
 }
 
-pub(super) fn apply_attempt_conversion_buttons(
+/// Decide shares the attempt's key refs without inheriting Play-only options.
+pub(super) fn apply_attempt_key_lua_load_state(
     runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
     attempt: bmz_render::snapshot::SkinAttemptState,
 ) {
-    runtime_state.event_index_values.insert(355, i32::from(attempt.key_mode_convert_index));
-    runtime_state.event_index_values.insert(356, i32::from(attempt.double_mirror_auto_scratch));
-    for (ref_id, value) in [
-        (360, i32::from(attempt.seven_to_nine_pattern)),
-        (361, i32::from(attempt.seven_to_nine_type)),
-    ] {
+    use bmz_render::skin::*;
+    if let Some(mode) = attempt.keys.effective_key_mode() {
+        runtime_state.event_index_values.insert(SKIN_REF_BMZ_KEY_MODE, bmz_key_mode_number(mode));
+        extend_bmz_key_mode_lua_state(
+            &mut runtime_state.number_values,
+            &mut runtime_state.option_values,
+            mode,
+        );
+    }
+    if let Some(mode) = attempt.keys.source_key_mode() {
+        let value = bmz_key_mode_number(mode);
+        runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
+        runtime_state.event_index_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
+        runtime_state.option_values.extend([
+            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K, mode == KeyMode::K24),
+            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K, mode == KeyMode::K48),
+        ]);
+        for option in SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE..=SKIN_OPTION_BMZ_SOURCE_KEY_MODE_LAST {
+            let effective_option =
+                SKIN_OPTION_BMZ_KEY_MODE_BASE + option - SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE;
+            runtime_state
+                .option_values
+                .insert(option, bmz_key_mode_option_matches(effective_option, mode));
+        }
+    }
+    runtime_state.option_values.insert(SKIN_OPTION_BMZ_SEVEN_TO_SIX, attempt.keys.seven_to_six());
+    runtime_state
+        .option_values
+        .insert(SKIN_OPTION_BMZ_SEVEN_TO_EIGHT, attempt.keys.seven_to_eight());
+
+    if let Some(index) = attempt.keys.double_option_index() {
+        runtime_state.event_index_values.insert(54, index as i32);
+        runtime_state.number_values.insert(54, index as i32);
+    }
+    let buttons = attempt.keys.buttons();
+    runtime_state.event_index_values.insert(355, i32::from(buttons.index));
+    runtime_state.event_index_values.insert(356, i32::from(buttons.auto_scratch));
+    for (ref_id, value) in
+        [(360, i32::from(buttons.pattern)), (361, i32::from(buttons.scratch_type))]
+    {
         runtime_state.number_values.insert(ref_id, value);
         runtime_state.event_index_values.insert(ref_id, value);
     }

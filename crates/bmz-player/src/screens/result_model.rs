@@ -190,7 +190,9 @@ impl ResultSummary {
             chart_sha256: Some(chart.identity.file_sha256),
             last_played_at: None,
             skin_attempt: bmz_render::snapshot::SkinAttemptState {
-                effective_key_mode: Some(metadata.key_modes.rule().raw()),
+                keys: bmz_render::snapshot::SkinKeyState::Resolved(
+                    bmz_render::snapshot::SkinPlayKeys::new(metadata.key_modes),
+                ),
                 ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
                     metadata.long_note_mode,
                 )),

@@ -79,23 +79,6 @@ pub(in crate::app) fn effective_play_key_mode(
     key_mode_conversion.effective_key_mode(chart_key_mode)
 }
 
-/// Battle modes already double the chart, so a requested key-mode conversion
-/// is turned off for them.
-pub(in crate::app) fn key_mode_conversion_for_session(
-    conversion: KeyModeConversionConfig,
-    session: SessionMode,
-    double: DoubleOption,
-    has_battle_target: bool,
-) -> KeyModeConversionConfig {
-    crate::play_key_modes::PlayKeyOptions::for_profile(
-        session,
-        has_battle_target,
-        double,
-        conversion,
-    )
-    .available_conversion()
-}
-
 pub(in crate::app) fn skin_reload_request_includes_key_mode(
     request: SkinReloadRequest,
     key_mode: KeyMode,

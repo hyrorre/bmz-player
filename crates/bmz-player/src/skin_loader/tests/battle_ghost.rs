@@ -102,7 +102,7 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
         let now = TimeUs(notes[index].time.0 + 10_000);
         let mut snapshot = build_render_snapshot(&session, now, &session.recent_judgements, None);
         snapshot.ready_elapsed_time = Some(now);
-        snapshot.skin_attempt.source_key_mode = Some(mode);
+        assert_eq!(snapshot.skin_attempt.keys.source_key_mode(), Some(mode));
         assert_eq!(snapshot.ex_score, 0);
         assert_eq!(snapshot.opponent.as_ref().unwrap().ex_score, ex, "{keys}K {name}");
         frames.push((name, snapshot, sprite));

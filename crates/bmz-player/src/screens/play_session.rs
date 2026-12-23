@@ -313,6 +313,15 @@ pub struct AppliedArrange {
 }
 
 impl AppliedArrange {
+    pub(crate) fn skin_keys(&self, modes: PlayKeyModes) -> bmz_render::snapshot::SkinKeyState {
+        bmz_render::snapshot::SkinKeyState::Resolved(bmz_render::snapshot::SkinPlayKeys {
+            modes,
+            flip: self.double_option == DoubleOption::Flip,
+            seven_to_nine_pattern: self.seven_to_nine_pattern.value(),
+            seven_to_nine_type: self.seven_to_nine_type.value(),
+        })
+    }
+
     pub const fn key_mode_converted(&self) -> bool {
         !matches!(self.key_mode_conversion, KeyModeConversionConfig::Off)
     }

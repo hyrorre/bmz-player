@@ -2,9 +2,13 @@ use std::sync::Arc;
 
 use bmz_chart::model::LongNoteMode;
 use bmz_core::judge::{Judge, TimingSide};
-use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
+use bmz_core::key_mode::{LayoutKeyMode, PlayKeyModes};
+use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::session::SkinRuntimeEvent;
+
+mod key_modes;
+pub use key_modes::{SkinConversionButtons, SkinKeyState, SkinPlayKeys};
 
 pub use crate::chart_graph::BpmGraphSegment;
 use crate::skin_offset::SkinOffsetValues;
@@ -123,26 +127,12 @@ pub struct SkinAttemptState {
     /// Select: selected saved best; Decide/Play: entry best; Result: pre-save best.
     /// None means no linked history, independently of score provenance.
     pub best_score_options: Option<SkinBestScoreOptions>,
-    /// BATTLE / キーモード変換前の譜面キーモード。
-    pub source_key_mode: Option<KeyMode>,
-    /// skinが描画する変換後のキーモード。Selectでは開始予定値。
-    pub effective_key_mode: Option<KeyMode>,
-    pub seven_to_six: bool,
-    pub seven_to_eight: bool,
-    /// Button 355. Select reports the setting, other scenes the applied conversion.
-    pub key_mode_convert_index: u8,
-    /// Button 356 is separate from the general AUTO SCRATCH assist.
-    pub double_mirror_auto_scratch: bool,
-    /// beatoraja ref 360互換。7K TO 9K無効時は0、有効時は1..=6。
-    pub seven_to_nine_pattern: u8,
-    /// beatoraja ref 361互換。0=FIXED, 1=NO MASHING, 2=ALTERNATION。
-    pub seven_to_nine_type: u8,
+    pub keys: SkinKeyState,
     /// [`SKIN_SOURCE_LN_UNDEFINED_BIT`] などのbit mask。Noneは譜面未確定。
     pub source_ln_profile_bits: Option<u8>,
     /// 0=NORMAL, 1=PRACTICE, 2=AUTOPLAY, 3=AUTO BATTLE, 4=G-BATTLE。
     pub session_mode_index: Option<usize>,
     pub ghost_display: u8,
-    pub double_option_index: Option<usize>,
     pub hsfix_index: Option<usize>,
     pub gauge_auto_shift_index: Option<usize>,
     pub bottom_shiftable_gauge_index: Option<usize>,
@@ -155,21 +145,25 @@ pub struct SkinAttemptState {
 }
 
 impl SkinAttemptState {
+    /// Chart-only snapshot before arrangement details are attached.
+    pub fn resolved(modes: PlayKeyModes) -> Self {
+        Self { keys: SkinKeyState::Resolved(SkinPlayKeys::new(modes)), ..Default::default() }
+    }
+
     /// 譜面preloadで確定した値を反映し、まだ取得できないprofile由来値は保持する。
     pub fn merge_known(&mut self, newer: Self) {
         // Keep our score baseline: chart preload / same-arrange retry caches can
         // carry an absent or older best, unrelated to this attempt's entry best.
-        self.source_key_mode = newer.source_key_mode.or(self.source_key_mode);
-        self.effective_key_mode = newer.effective_key_mode.or(self.effective_key_mode);
-        self.seven_to_six = newer.seven_to_six;
-        self.seven_to_eight = newer.seven_to_eight;
-        self.key_mode_convert_index = newer.key_mode_convert_index;
-        self.double_mirror_auto_scratch = newer.double_mirror_auto_scratch;
-        self.seven_to_nine_pattern = newer.seven_to_nine_pattern;
-        self.seven_to_nine_type = newer.seven_to_nine_type;
+        if matches!(self.keys, SkinKeyState::Resolved(_))
+            && !matches!(newer.keys, SkinKeyState::Resolved(_))
+        {
+            return;
+        }
+        if newer.keys != SkinKeyState::Unknown {
+            self.keys = newer.keys;
+        }
         self.source_ln_profile_bits = newer.source_ln_profile_bits.or(self.source_ln_profile_bits);
         self.session_mode_index = newer.session_mode_index.or(self.session_mode_index);
-        self.double_option_index = newer.double_option_index.or(self.double_option_index);
         self.hsfix_index = newer.hsfix_index.or(self.hsfix_index);
         self.gauge_auto_shift_index = newer.gauge_auto_shift_index.or(self.gauge_auto_shift_index);
         self.bottom_shiftable_gauge_index =
@@ -658,7 +652,6 @@ pub struct RenderSnapshot {
     pub table_text_secondary: String,
     /// beatoraja `TEXT_TABLE3` (1003): 表内レベル + 表名。
     pub table_text_fallback: String,
-    pub key_mode: KeyMode,
     pub visible_notes: LaneArray<Vec<VisibleNote>>,
     /// Mine ノーツ。スコア対象外で、専用のスプライト（赤系）で描く。
     pub visible_mines: LaneArray<Vec<VisibleMine>>,
@@ -738,6 +731,17 @@ pub struct RenderSnapshot {
     /// true なら、プレイスキンが譜面テキストを表示しないとき `chart_text` を左上の
     /// 汎用メッセージ欄へ出す。判定は同じフレームのスキン評価後に行う。
     pub chart_text_overlay: bool,
+}
+
+impl RenderSnapshot {
+    /// A chartless placeholder needs a lane board, but has no source identity.
+    pub fn layout_key_mode(&self) -> LayoutKeyMode {
+        self.skin_attempt
+            .keys
+            .modes()
+            .unwrap_or_else(|| PlayKeyModes::from_import(Default::default()))
+            .layout()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

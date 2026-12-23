@@ -362,8 +362,11 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
         chart_sha256: None,
         last_played_at: None,
         skin_attempt: bmz_render::snapshot::SkinAttemptState {
-            source_key_mode: Some(KeyMode::K7),
-            effective_key_mode: Some(KeyMode::K7),
+            keys: bmz_render::snapshot::SkinKeyState::Resolved(
+                bmz_render::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
+            ),
             source_ln_profile_bits: Some(bmz_render::snapshot::SKIN_SOURCE_LN_DEFINED_CN_BIT),
             session_mode_index: Some(0),
             ln_mode_index: Some(1),

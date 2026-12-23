@@ -340,31 +340,19 @@ impl WinitApp {
         // Pre-import placeholder only: resolve the same AUTO fallback / FORCE
         // priority as preload and account for Battle here. The running session
         // replaces this with a count derived from the imported source chart.
-        let chart_metadata = chart_metadata.or_else(|| {
-            self.boot
-                .library_db
-                .list_charts_by_ids(&[chart_id])
-                .ok()
-                .and_then(|mut charts| charts.pop())
-        });
+        let chart_metadata = chart_metadata.or_else(|| self.play_skin_chart(chart_id));
         self.apply_pending_chart_scoring(&mut snapshot, chart_metadata.as_ref(), &options);
         // Begin chart/audio work before waiting for the Decide skin or loading
         // presentation images. The options and source copy are fixed above.
         let preparation_started_at = Instant::now();
         self.start_play_preload_with_bytes(chart_id, options.clone(), verified_chart_bytes);
-        let play_skin_key_mode = chart_metadata
-            .as_ref()
-            .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            .map(|key_mode| {
-                play_skin_key_mode_for_options(
-                    key_mode,
-                    options.double_option,
-                    options.session_mode,
-                    options.key_mode_conversion,
-                    options.battle_target.is_some(),
-                )
-            })
-            .unwrap_or_else(|| self.play_skin_key_mode_for_chart(chart_id, &options));
+        // Play can decode behind Decide. Only Play entry waits for its own skin.
+        (snapshot.skin_attempt, snapshot.best_ex_score) =
+            self.queue_play_skin_for_chart(chart_id, &options, chart_metadata.as_ref(), None);
+        let play_skin_key_mode = snapshot.skin_attempt.keys.modes().map_or_else(
+            || self.play_skin_key_mode_for_chart(chart_id, &options),
+            |modes| modes.input().raw(),
+        );
         snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(
             &self.boot.profile_config.play_mode_config(play_skin_key_mode),
         );
@@ -381,33 +369,7 @@ impl WinitApp {
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)
             || options.replay_player.is_some()
             || options.key_mode_conversion != KeyModeConversionConfig::Off;
-        let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
-        snapshot.skin_attempt = skin_attempt;
         self.reload_decide_skin_for_chart(&snapshot, needs_chart_rank);
-        // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
-        // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
-        let mut play_skin_runtime_state = lua_runtime_state_for_play(
-            &options,
-            self.boot.profile_config.play.auto_play,
-            play_skin_key_mode,
-            chart_metadata
-                .as_ref()
-                .and_then(|chart| self.play_skin_previous_best_ex_score_for_chart(chart, &options)),
-            &self.boot.profile_config.display_name,
-            skin_attempt,
-        );
-        self.apply_lr2_play_best_clear_load_state(
-            chart_id,
-            &options,
-            play_skin_key_mode,
-            &mut play_skin_runtime_state,
-        );
-        self.apply_play_chart_lua_load_state(chart_id, &options, &mut play_skin_runtime_state);
-        self.spawn_play_skin_decode_for(
-            play_skin_key_mode,
-            options.session_mode,
-            play_skin_runtime_state,
-        );
         // All workers now run while STAGEFILE/BACKBMP are prepared. Keep the
         // initial Play snapshot stable while the Decide skin finishes asynchronously.
         if let Some(chart) = &chart_metadata {
@@ -514,25 +476,72 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn skin_attempt_for_chart(
-        &self,
+    /// One request feeds the slot, Lua properties and score lookup. Replacing a
+    /// planned request keeps its preload generation, but changes the signature
+    /// whenever the resolved chart needs a different skin or different refs.
+    pub(super) fn queue_play_skin_for_chart(
+        &mut self,
         chart_id: i64,
         options: &PlayStartOptions,
-    ) -> bmz_render::snapshot::SkinAttemptState {
-        let Some(chart) = self.skin_attempt_chart(chart_id) else {
-            return bmz_render::snapshot::SkinAttemptState::default();
+        metadata: Option<&ChartListItem>,
+        prepared: Option<&PreparedPlayChart>,
+    ) -> (bmz_render::snapshot::SkinAttemptState, Option<u32>) {
+        let fallback = metadata.is_none().then(|| self.skin_attempt_chart(chart_id)).flatten();
+        let chart = metadata.or(fallback.as_ref());
+        let mut attempt =
+            chart.map(|row| self.skin_attempt_from_options(row, options)).unwrap_or_default();
+        let score_key = if let Some(prepared) = prepared {
+            attempt.merge_known(prepared.skin_attempt);
+            Some(prepared.score_key)
+        } else {
+            chart.map(|row| self.play_skin_score_key_for_chart(row, options))
         };
-        let mut attempt = self.skin_attempt_from_options(&chart, options);
-        if attempt.source_key_mode.is_some() {
-            attempt.best_score_options = self
-                .boot
-                .score_db
-                .best_scores_for_charts(&[self.play_skin_score_key_for_chart(&chart, options)])
-                .ok()
-                .and_then(|scores| scores.into_iter().next())
-                .and_then(|best| best.play_options);
+        let input = attempt.keys.modes().map_or_else(
+            || self.play_skin_key_mode_for_chart(chart_id, options),
+            |modes| modes.input().raw(),
+        );
+        let profile = &self.boot.profile_config;
+        let hs_fix = hs_fix_option_from_profile(profile.play_mode_config(input).hs_fix);
+        attempt.hsfix_index = Some(crate::skin_extension::hsfix_index(hs_fix));
+        let best = self.play_entry_best(score_key);
+        attempt.best_score_options = best.as_ref().and_then(|best| best.play_options);
+        let best_ex_score = best.as_ref().map(|best| best.ex_score);
+        let mut runtime = lua_runtime_state_for_play(
+            options,
+            profile.play.auto_play,
+            best_ex_score,
+            &profile.display_name,
+            attempt,
+        );
+        let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);
+        if crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
+            let clear = best.as_ref().and_then(|best| ClearType::from_label(&best.clear_type));
+            apply_lr2_best_clear_load_options(&mut runtime, clear);
         }
-        attempt
+        self.apply_play_chart_lua_load_state(chart_id, options, &mut runtime);
+        if let Some(prepared) = prepared {
+            apply_chart_hashes_lua_load_state(
+                &mut runtime,
+                Some(prepared.chart.identity.file_md5),
+                Some(prepared.chart.identity.file_sha256),
+            );
+        }
+        self.spawn_play_skin_decode_for(input, options.session_mode, runtime);
+        (attempt, best_ex_score)
+    }
+
+    pub(super) fn play_entry_best(
+        &self,
+        score_key: Option<ScoreKey>,
+    ) -> Option<crate::storage::score_db::BestScoreSummary> {
+        let key = score_key?;
+        match self.boot.score_db.best_scores_for_charts(&[key]) {
+            Ok(mut rows) => rows.pop(),
+            Err(error) => {
+                tracing::warn!(%error, "failed to load best score for play skin");
+                None
+            }
+        }
     }
 
     pub(super) fn skin_attempt_chart(&self, chart_id: i64) -> Option<ChartListItem> {
@@ -576,36 +585,22 @@ impl WinitApp {
             chart.ln_profile,
         );
         let applied = options.key_options().resolve(SourceKeyMode::new(source_key_mode));
-        let conversion = applied.conversion();
-        let applied_double_option = applied.double_option();
         let gauge = options.gauge.unwrap_or(profile.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             ghost_display: profile.play.ghost_display.min(3),
             display_rule_index: None,
             best_score_options: None,
-            source_key_mode: Some(source_key_mode),
-            effective_key_mode: Some(applied.modes().rule().raw()),
-            seven_to_six: conversion == KeyModeConversionConfig::SevenToSix,
-            seven_to_eight: conversion == KeyModeConversionConfig::SevenToEight,
-            key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
-                conversion,
-                applied_double_option,
-            ),
-            double_mirror_auto_scratch: applied_double_option == DoubleOption::BattleAutoScratch,
-            seven_to_nine_pattern: if conversion == KeyModeConversionConfig::SevenToNine {
-                options.seven_to_nine_pattern.value()
-            } else {
-                0
-            },
-            seven_to_nine_type: options.seven_to_nine_type.value(),
+            keys: bmz_render::snapshot::SkinKeyState::Planned(bmz_render::snapshot::SkinPlayKeys {
+                modes: applied.modes(),
+                flip: applied.double_option() == DoubleOption::Flip,
+                seven_to_nine_pattern: options.seven_to_nine_pattern.value(),
+                seven_to_nine_type: options.seven_to_nine_type.value(),
+            }),
             source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
                 chart.ln_profile,
             )),
             session_mode_index: Some(crate::skin_extension::session_mode_index(
                 options.session_mode,
-            )),
-            double_option_index: Some(crate::skin_extension::double_option_index(
-                applied_double_option,
             )),
             hsfix_index: Some(crate::skin_extension::hsfix_index(options.hs_fix)),
             gauge_auto_shift_index: Some(crate::skin_extension::gauge_auto_shift_index(
@@ -646,49 +641,6 @@ impl WinitApp {
         options: &PlayStartOptions,
     ) -> KeyMode {
         self.planned_key_modes_for_chart(chart_id, options).input().raw()
-    }
-
-    /// Playスキンをロードする時点で、実プレイと同じScoreKeyの保存済み
-    /// ベストEXスコアを取得する。EX=0の保存レコードも`Some(0)`として扱い、
-    /// 「未プレイ」と区別する。
-    pub(super) fn play_skin_previous_best_ex_score(
-        &self,
-        chart_id: i64,
-        options: &PlayStartOptions,
-    ) -> Option<u32> {
-        let chart = self.play_skin_chart(chart_id)?;
-        self.play_skin_previous_best_ex_score_for_chart(&chart, options)
-    }
-
-    pub(super) fn apply_lr2_play_best_clear_load_state(
-        &self,
-        chart_id: i64,
-        options: &PlayStartOptions,
-        key_mode: KeyMode,
-        runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
-    ) {
-        let selection = play_skin_selection_for_session(
-            &self.boot.profile_config.skin,
-            key_mode,
-            options.session_mode,
-        );
-        if !crate::skin_loader::is_lr2_skin_path(Path::new(selection.path)) {
-            return;
-        }
-        let clear = self.play_skin_chart(chart_id).and_then(|chart| {
-            let key = self.play_skin_score_key_for_chart(&chart, options);
-            match self.boot.score_db.best_scores_for_charts(&[key]) {
-                Ok(scores) => scores
-                    .into_iter()
-                    .next()
-                    .and_then(|best| ClearType::from_label(&best.clear_type)),
-                Err(error) => {
-                    tracing::warn!(chart_id, %error, "failed to load best clear for LR2 play skin");
-                    None
-                }
-            }
-        });
-        apply_lr2_best_clear_load_options(runtime_state, clear);
     }
 
     /// Decide and direct Play entry use the same recorded settings until the
@@ -2144,11 +2096,17 @@ mod first_play_score_key_tests {
                 play_session_options_from_start(&boot.app_config, options),
             )
             .unwrap();
-            assert_eq!(planned.source_key_mode, Some(source));
+            assert_eq!(planned.keys.source_key_mode(), Some(source));
             assert_eq!(loaded.session.chart.layout_key_mode().raw(), layout);
             assert_eq!(loaded.session.key_modes().rule().raw(), rule);
-            assert_eq!(planned.effective_key_mode, Some(loaded.session.key_modes().rule().raw()));
-            assert_eq!(planned.effective_key_mode, loaded.skin_attempt.effective_key_mode);
+            assert_eq!(
+                planned.keys.effective_key_mode(),
+                Some(loaded.session.key_modes().rule().raw())
+            );
+            assert_eq!(
+                planned.keys.effective_key_mode(),
+                loaded.skin_attempt.keys.effective_key_mode()
+            );
         }
     }
 
@@ -2196,8 +2154,8 @@ mod first_play_score_key_tests {
                         prepare_play_chart(&boot.library_db, id, &session, false).unwrap();
                     assert_eq!(prepared.chart.layout_key_mode().raw(), KeyMode::K14);
                     assert_eq!(prepared.applied_arrange.double_option, expected);
-                    assert_eq!(prepared.skin_attempt.key_mode_convert_index, 2);
-                    assert_eq!(prepared.skin_attempt.double_mirror_auto_scratch, expected_auto);
+                    assert_eq!(prepared.skin_attempt.keys.buttons().index, 2);
+                    assert_eq!(prepared.skin_attempt.keys.buttons().auto_scratch, expected_auto);
                     assert_eq!(prepared.score_key.double_option, expected.score_bucket());
                     assert_eq!(key.double_option, prepared.score_key.double_option);
                 }

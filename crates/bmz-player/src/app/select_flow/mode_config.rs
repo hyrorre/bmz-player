@@ -54,45 +54,36 @@ impl WinitApp {
         )
     }
 
+    pub(super) fn selected_key_options(&self) -> crate::play_key_modes::PlayKeyOptions {
+        crate::play_key_modes::PlayKeyOptions::new(
+            self.select.session_mode,
+            self.select.ir_battle.active,
+            self.select.double_option,
+            self.boot.profile_config.play.key_mode_conversion,
+            self.boot.profile_config.play.seven_to_nine_rule_mode,
+        )
+    }
+
     /// The profile slot used for editing and starting the selected chart.
     pub(super) fn selected_play_config_key_mode(&self) -> Option<KeyMode> {
-        self.selected_source_key_mode().map(|mode| {
-            play_skin_key_mode_for_options(
-                mode,
-                self.select.double_option,
-                self.select.session_mode,
-                self.selected_key_mode_conversion(),
-                self.select.ir_battle.active,
-            )
+        self.selected_source_key_mode().map(|source| {
+            self.selected_key_options()
+                .resolve(bmz_core::key_mode::SourceKeyMode::new(source))
+                .modes()
+                .input()
+                .raw()
         })
     }
 
     /// Both controllers edit the player's arrangement in SP. Keep the physical
     /// side for DP and D-BATTLE; a battle session's ghost is not a second player.
     pub(super) fn selected_arrange_option_lane(&self, lane: Lane) -> Lane {
-        let session_mode = if self.select.ir_battle.active {
-            SessionMode::GBattle
-        } else {
-            self.select.session_mode
-        };
-        let mode = self.selected_source_key_mode().map(|source| {
-            crate::skin_extension::select_effective_key_mode(
-                source,
-                self.select.double_option,
-                session_mode,
-                self.selected_key_mode_conversion(),
-            )
-        });
+        let mode = self.selected_play_config_key_mode();
         select_arrange_option_lane(self.boot.profile_config.input.select_input_mode, mode, lane)
     }
 
     pub(super) fn selected_key_mode_conversion(&self) -> KeyModeConversionConfig {
-        key_mode_conversion_for_session(
-            self.boot.profile_config.play.key_mode_conversion,
-            self.select.session_mode,
-            self.select.double_option,
-            self.select.ir_battle.active,
-        )
+        self.selected_key_options().available_conversion()
     }
 
     pub(super) fn sync_selected_play_mode(&mut self) {

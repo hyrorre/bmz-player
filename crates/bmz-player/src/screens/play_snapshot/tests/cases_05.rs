@@ -157,8 +157,8 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
         bmz_gameplay::rule::RuleMode::Beatoraja,
     );
 
-    assert_eq!(snapshot.key_mode, KeyMode::K14);
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+    assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K14);
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
     assert_eq!(snapshot.total_notes, 1);
 }
 
@@ -175,8 +175,8 @@ fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
         &cache,
         bmz_gameplay::rule::RuleMode::Beatoraja,
     );
-    assert_eq!(snapshot.key_mode, KeyMode::K48);
-    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K24));
+    assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K48);
+    assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K24));
 }
 
 #[test]

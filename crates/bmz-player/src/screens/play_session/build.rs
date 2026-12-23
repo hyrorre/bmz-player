@@ -128,7 +128,7 @@ pub fn apply_placeholder_session_visuals(
     snapshot.hidden_cover =
         if speed_locked { 0.0 } else { hidden_cover_from_mode_config(&mode_config) };
 
-    snapshot.key_mode = modes.layout().raw();
+    // 入力の仮設定から譜面の鍵数は推定しない。呼び出し側で選曲行または実譜面から設定する。
     // session 構築時と同じく基準 BPM = initial_bpm (decide snapshot の now_bpm)。
     snapshot.main_bpm = snapshot.now_bpm;
     snapshot.playback_rate_percent = Some(options.playback_rate_percent);

@@ -1624,8 +1624,8 @@ fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() 
         assert_eq!(prepared.chart.layout_key_mode().raw(), KeyMode::K14);
         assert!(prepared.chart.metadata.key_modes.has_display_only_opponent());
         assert_eq!(prepared.chart.metadata.source_note_counts.unwrap().total, 1);
-        assert_eq!(snapshot.key_mode, KeyMode::K14);
-        assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+        assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K14);
+        assert_eq!(snapshot.skin_attempt.keys.effective_key_mode(), Some(KeyMode::K7));
         assert_eq!(snapshot.total_notes, 1);
     }
     std::fs::remove_file(path).unwrap();

@@ -354,9 +354,9 @@ pub(super) fn effective_skin_key_mode(state: &SkinDrawState) -> Option<KeyMode> 
         {
             return None;
         }
-        return state.skin_attempt.effective_key_mode.or(state.select_chart_key_mode);
+        return state.skin_attempt.keys.effective_key_mode().or(state.select_chart_key_mode);
     }
-    if let Some(key_mode) = state.skin_attempt.effective_key_mode {
+    if let Some(key_mode) = state.skin_attempt.keys.effective_key_mode() {
         return Some(key_mode);
     }
     Some(state.key_mode)

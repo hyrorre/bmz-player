@@ -20,6 +20,7 @@ use bmz_gameplay::session::{
 use rusqlite::Connection;
 
 use super::*;
+use crate::config::profile_config::KeyModeConversionConfig;
 use crate::config::profile_config::{SevenToNinePattern, SevenToNineRuleMode, SevenToNineType};
 
 #[test]
@@ -2329,7 +2330,10 @@ fn battle_result_keeps_the_primary_key_mode_for_skin_state() {
 
         assert_eq!(snapshot.chart.layout_key_mode().raw(), bmz_core::lane::KeyMode::K14);
         assert_eq!(snapshot.key_modes().rule().raw(), bmz_core::lane::KeyMode::K7);
-        assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(bmz_core::lane::KeyMode::K7));
+        assert_eq!(
+            snapshot.skin_attempt.keys.effective_key_mode(),
+            Some(bmz_core::lane::KeyMode::K7)
+        );
         assert_eq!(snapshot.skin_attempt.session_mode_index, Some(usize::from(session_mode_index)));
     }
 }

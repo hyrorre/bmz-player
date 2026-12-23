@@ -772,8 +772,15 @@ fn skin_button_indices_do_not_replace_numeric_refs() {
     };
     state.judge_counts.pgreat = 42;
     state.judge_counts.good = 6;
-    state.skin_attempt.key_mode_convert_index = 2;
-    state.skin_attempt.double_mirror_auto_scratch = true;
+    state.skin_attempt.keys = crate::snapshot::SkinKeyState::Select {
+        planned: None,
+        buttons: crate::snapshot::SkinConversionButtons {
+            index: 2,
+            auto_scratch: true,
+            ..Default::default()
+        },
+        double_option_index: 3,
+    };
     for (button, expected) in [(80, 1), (82, 1), (355, 2), (356, 1)] {
         assert_eq!(skin_state_event_index(button, &state), expected);
         assert_eq!(skin_state_event_index(LR2_BUTTON_BASE + button, &state), expected);

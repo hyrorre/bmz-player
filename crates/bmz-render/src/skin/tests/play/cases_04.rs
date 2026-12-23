@@ -397,6 +397,30 @@ fn timing_judge_areas_follow_beatoraja_mode_windows() {
 }
 
 #[test]
+fn timing_graph_uses_the_seven_key_rules_on_a_converted_nine_key_board() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    let modes = PlayKeyModes::try_new(
+        SourceKeyMode::new(KeyMode::K7),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    for rule_mode_index in [0, 1, 2, 3] {
+        let seven = SkinDrawState {
+            key_mode: KeyMode::K7,
+            rule_mode_index,
+            judge_rank: Some(75),
+            ..Default::default()
+        };
+        let converted = SkinDrawState {
+            key_mode: KeyMode::K9,
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(modes),
+            ..seven.clone()
+        };
+        assert_eq!(timing_judge_areas(&converted), timing_judge_areas(&seven));
+    }
+}
+
+#[test]
 fn timing_judge_areas_apply_pms_rank_rule() {
     let areas = beatoraja_timing_judge_areas(&SkinDrawState {
         key_mode: KeyMode::K9,

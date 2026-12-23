@@ -305,7 +305,9 @@ fn assert_effective_antique_bpm_preview(type_label: &str, layout: Option<&str>) 
             play_elapsed_time: TimeUs(15_000_000),
             ready_elapsed_time: Some(TimeUs(12_000_000)),
             resources_loaded: true,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             bpm_change_preview: BpmChangePreviewSnapshot {
                 next: Some(UpcomingBpmChange { remaining_ms: 500, from_bpm, to_bpm }),
                 since_last_change_ms: None,
@@ -436,7 +438,9 @@ fn antique_bpm_preview_gpu_draws_colored_digits_only_inside_the_lead_window() {
                 play_elapsed_time: TimeUs(15_000_000),
                 ready_elapsed_time: Some(TimeUs(12_000_000)),
                 resources_loaded: true,
-                key_mode: KeyMode::K7,
+                skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ),
                 now_bpm: from_bpm,
                 bpm_change_preview: BpmChangePreviewSnapshot {
                     next: Some(UpcomingBpmChange { remaining_ms, from_bpm, to_bpm }),
@@ -717,7 +721,9 @@ fn check_preview_offsets(types: &[&str]) {
             play_elapsed_time: TimeUs(15_000_000),
             ready_elapsed_time: Some(TimeUs(12_000_000)),
             resources_loaded: true,
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             lift,
             skin_offsets,
             recent_judgements: vec![DisplayJudgement {

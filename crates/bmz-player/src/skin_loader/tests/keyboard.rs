@@ -198,7 +198,9 @@ fn assert_kaleid_keyboard_taps(renderer: &mut Renderer, mode: KeyMode) {
         play_elapsed_time: now,
         ready_elapsed_time: Some(now),
         resources_loaded: true,
-        key_mode: mode,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(mode),
+        ),
         ..Default::default()
     };
     let mut images = |frame: &RenderSnapshot| {
@@ -275,7 +277,9 @@ fn keyboard_render_default_and_reference_skins() {
             ready_elapsed_time: Some(now),
             duration: TimeUs(105_000_000),
             resources_loaded: true,
-            key_mode: mode,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(mode),
+            ),
             title: format!("BMZ   /   {}", mode.as_str()),
             artist: "Keyboard test".into(),
             now_bpm: 150.,
@@ -287,7 +291,13 @@ fn keyboard_render_default_and_reference_skins() {
             ..Default::default()
         };
         if ty == 18 {
-            frame.skin_attempt.source_key_mode = Some(KeyMode::K24);
+            frame.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::try_new(
+                    bmz_core::key_mode::SourceKeyMode::new(KeyMode::K24),
+                    bmz_core::key_mode::KeyTransformation::OpponentBattle,
+                )
+                .unwrap(),
+            );
             frame.opponent = Some(bmz_render::snapshot::OpponentRenderSnapshot {
                 combo: 456,
                 max_combo: 500,

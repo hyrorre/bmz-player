@@ -404,15 +404,6 @@ impl KeyMode {
         }
     }
 
-    pub const fn battle_source(self) -> Option<Self> {
-        match self {
-            Self::K10 => Some(Self::K5),
-            Self::K14 => Some(Self::K7),
-            Self::K48 => Some(Self::K24),
-            _ => None,
-        }
-    }
-
     /// Corresponding lane on the opposite DP side (also used to build battles).
     pub const fn flipped_lane(self, lane: Lane) -> Lane {
         match self {

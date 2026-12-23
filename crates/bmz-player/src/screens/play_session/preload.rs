@@ -906,31 +906,11 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
     })?;
     let chart_parse_elapsed = chart_parse_started_at.elapsed();
     let skin_attempt = bmz_render::snapshot::SkinAttemptState {
-        source_key_mode: Some(imported.chart.source_key_mode().raw()),
-        effective_key_mode: Some(imported.chart.metadata.key_modes.rule().raw()),
-        seven_to_six: imported.applied_arrange.seven_to_six(),
-        seven_to_eight: imported.applied_arrange.seven_to_eight(),
-        key_mode_convert_index: crate::skin_extension::key_mode_convert_index(
-            imported.applied_arrange.key_mode_conversion,
-            imported.applied_arrange.double_option,
-        ),
-        double_mirror_auto_scratch: imported.applied_arrange.double_option
-            == DoubleOption::BattleAutoScratch,
-        seven_to_nine_pattern: if imported.applied_arrange.key_mode_conversion
-            == KeyModeConversionConfig::SevenToNine
-        {
-            imported.applied_arrange.seven_to_nine_pattern.value()
-        } else {
-            0
-        },
-        seven_to_nine_type: imported.applied_arrange.seven_to_nine_type.value(),
+        keys: imported.applied_arrange.skin_keys(imported.chart.metadata.key_modes),
         source_ln_profile_bits: Some(crate::skin_extension::source_ln_profile_bits(
             imported.source_ln_profile,
         )),
         session_mode_index: Some(crate::skin_extension::session_mode_index(options.session_mode)),
-        double_option_index: Some(crate::skin_extension::double_option_index(
-            imported.applied_arrange.double_option,
-        )),
         hsfix_index: Some(crate::skin_extension::hsfix_index(options.hs_fix)),
         ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
             imported.chart.metadata.long_note_mode,
@@ -2017,9 +1997,7 @@ pub fn build_practice_prepared_from_preloaded(
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.session_mode_index =
         Some(crate::skin_extension::session_mode_index(SessionMode::Practice));
-    skin_attempt.effective_key_mode = Some(session.key_modes().rule().raw());
-    skin_attempt.double_option_index =
-        Some(crate::skin_extension::double_option_index(applied_arrange.double_option));
+    skin_attempt.keys = applied_arrange.skin_keys(session.key_modes());
     skin_attempt.hsfix_index = usize::try_from(session.hsfix_index).ok();
     skin_attempt.gauge_auto_shift_index =
         Some(crate::skin_extension::gauge_auto_shift_index(session.gauge.auto_shift_mode));
@@ -2159,7 +2137,7 @@ pub fn build_prepared_play_session_from_preloaded(
     );
     let mut skin_attempt = preloaded.skin_attempt;
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
-    skin_attempt.effective_key_mode = Some(session.key_modes().rule().raw());
+    skin_attempt.keys = applied_arrange.skin_keys(session.key_modes());
     skin_attempt.hsfix_index = usize::try_from(session.hsfix_index).ok();
     skin_attempt.gauge_auto_shift_index =
         Some(crate::skin_extension::gauge_auto_shift_index(session.gauge.auto_shift_mode));
@@ -4134,7 +4112,7 @@ mod legacy_reread_tests {
             None,
         );
         let state = bmz_render::skin::SkinDrawState {
-            key_mode: snapshot.key_mode,
+            key_mode: snapshot.layout_key_mode().raw(),
             rule_mode_index: crate::skin_extension::rule_mode_index(session.rule_mode),
             max_combo: snapshot.max_combo,
             total_notes: snapshot.total_notes,

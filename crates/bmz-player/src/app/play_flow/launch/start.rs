@@ -7,28 +7,8 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) {
-        let play_skin_key_mode = self.play_skin_key_mode_for_chart(chart_id, options);
-        let skin_attempt = self.skin_attempt_for_chart(chart_id, options);
-        let mut play_skin_runtime_state = lua_runtime_state_for_play(
-            options,
-            self.boot.profile_config.play.auto_play,
-            play_skin_key_mode,
-            self.play_skin_previous_best_ex_score(chart_id, options),
-            &self.boot.profile_config.display_name,
-            skin_attempt,
-        );
-        self.apply_lr2_play_best_clear_load_state(
-            chart_id,
-            options,
-            play_skin_key_mode,
-            &mut play_skin_runtime_state,
-        );
-        self.apply_play_chart_lua_load_state(chart_id, options, &mut play_skin_runtime_state);
-        self.spawn_play_skin_decode_for(
-            play_skin_key_mode,
-            options.session_mode,
-            play_skin_runtime_state,
-        );
+        let prepared = self.play_preload_prepared_chart(chart_id);
+        self.queue_play_skin_for_chart(chart_id, options, None, prepared.as_ref());
         self.request_scene_skin(SkinKind::Play);
     }
 
@@ -277,9 +257,9 @@ impl WinitApp {
         );
         // active sessionのinstall前からref 150とFIRST_PLAYを正しいScoreKeyで
         // 評価できるよう、選曲行の集約値を今回のプレイ条件の値で置き換える。
-        let previous_best = score_key
-            .and_then(|key| self.boot.score_db.best_scores_for_charts(&[key]).ok())
-            .and_then(|mut rows| rows.pop());
+        let prepared_chart = self.play_preload_prepared_chart(chart_id);
+        let score_key = prepared_chart.as_ref().map(|prepared| prepared.score_key).or(score_key);
+        let previous_best = self.play_entry_best(score_key);
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
         snapshot.skin_attempt.best_score_options = previous_best.and_then(|best| best.play_options);
         snapshot.best_ex_score = previous_best_ex_score;
@@ -327,20 +307,22 @@ impl WinitApp {
         snapshot.stagefile_background = self.play.play_stagefile_loaded;
         snapshot.stagefile_image_size = self.play.play_stagefile_size;
         snapshot.backbmp_background = self.play.play_backbmp_loaded;
-        let prepared_chart = self.play_preload_prepared_chart(chart_id);
         // preload 完了で install_active_play がフル snapshot に置き換えるまでの間、
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
-        let key_modes = prepared_chart.as_ref().map_or_else(
-            || self.planned_key_modes_for_chart(chart_id, &options),
-            |prepared| prepared.chart.metadata.key_modes,
-        );
+        let key_modes = prepared_chart
+            .as_ref()
+            .map(|prepared| prepared.chart.metadata.key_modes)
+            .or_else(|| snapshot.skin_attempt.keys.modes())
+            .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
         let key_mode = key_modes.input().raw();
         self.activate_play_start_key_mode(key_modes.input(), &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
-        if let Some(chart) = self.skin_attempt_chart(chart_id) {
+        if snapshot.skin_attempt.keys.modes().is_none()
+            && let Some(chart) = self.skin_attempt_chart(chart_id)
+        {
             let entry_skin_attempt = self.skin_attempt_from_options(&chart, &options);
-            if entry_skin_attempt.source_key_mode.is_some() {
+            if entry_skin_attempt.keys.source_key_mode().is_some() {
                 snapshot.skin_attempt.merge_known(entry_skin_attempt);
             }
         }
@@ -352,6 +334,10 @@ impl WinitApp {
             session_options.gamepad_slots = slots;
         }
         if let Some(prepared) = &prepared_chart {
+            if !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys) {
+                self.queue_play_skin_for_chart(chart_id, &options, None, Some(prepared));
+                self.wait_for_requested_skin(SkinKind::Play);
+            }
             Self::apply_prepared_play_visuals(
                 &mut snapshot,
                 prepared,

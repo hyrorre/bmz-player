@@ -58,7 +58,9 @@ fn lr2_notes_offset_resizes_the_shared_lane_and_keeps_ln_caps_joined() {
             assert!((body.y + body.height - head.y).abs() < 0.0001);
         }
         let mut snapshot = RenderSnapshot {
-            key_mode: KeyMode::K7,
+            skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            ),
             show_hidden_notes: true,
             skin_offsets: state.skin_offsets,
             ..Default::default()

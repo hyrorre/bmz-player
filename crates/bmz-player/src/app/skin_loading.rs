@@ -392,8 +392,8 @@ pub(super) fn frontend_skin_load(
         let no_chart = RenderSnapshot::default();
         let chart = frontend_chart.unwrap_or(&no_chart);
         // Startup and Select-side reloads have no play attempt yet.
-        if chart.skin_attempt.source_key_mode.is_some() {
-            apply_attempt_conversion_buttons(&mut runtime_state, chart.skin_attempt);
+        if chart.skin_attempt.keys.source_key_mode().is_some() {
+            apply_attempt_key_lua_load_state(&mut runtime_state, chart.skin_attempt);
         }
         apply_decide_chart_lua_load_state(&mut runtime_state, chart);
     }
@@ -439,28 +439,21 @@ pub(super) fn spawn_frontend_skin_decode(
 
 /// Select exposes the saved conversion even if the current row is a folder
 /// or its chart cannot use the conversion. Play and Result use the attempt.
-#[derive(Clone, Copy, Default)]
-pub(super) struct SelectConversionButtons {
-    pub(super) index: u8,
-    pub(super) auto_scratch: bool,
-    pub(super) pattern: u8,
-    pub(super) scratch_type: u8,
-}
-
-impl SelectConversionButtons {
-    pub(super) fn new(profile: &ProfileConfig, double: DoubleOption) -> Self {
-        let play = &profile.play;
-        let index = crate::skin_extension::key_mode_convert_index(play.key_mode_conversion, double);
-        Self {
-            index,
-            auto_scratch: match double {
-                DoubleOption::Battle => false,
-                DoubleOption::BattleAutoScratch => true,
-                _ => play.double_mirror_auto_scratch,
-            },
-            pattern: if index == 1 { play.seven_to_nine_pattern.value() } else { 0 },
-            scratch_type: play.seven_to_nine_type.value(),
-        }
+pub(super) fn conversion_buttons_for_profile(
+    profile: &ProfileConfig,
+    double: DoubleOption,
+) -> bmz_render::snapshot::SkinConversionButtons {
+    let play = &profile.play;
+    let index = crate::skin_extension::key_mode_convert_index(play.key_mode_conversion, double);
+    bmz_render::snapshot::SkinConversionButtons {
+        index,
+        auto_scratch: match double {
+            DoubleOption::Battle => false,
+            DoubleOption::BattleAutoScratch => true,
+            _ => play.double_mirror_auto_scratch,
+        },
+        pattern: if index == 1 { play.seven_to_nine_pattern.value() } else { 0 },
+        scratch_type: play.seven_to_nine_type.value(),
     }
 }
 
@@ -473,7 +466,7 @@ pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) select_rival_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
     pub(super) display: bmz_render::snapshot::SkinDisplayOptions,
-    pub(super) conversion_buttons: SelectConversionButtons,
+    pub(super) conversion_buttons: bmz_render::snapshot::SkinConversionButtons,
 }
 
 impl<'a> FrontendLuaLoadInputs<'a> {
@@ -489,7 +482,7 @@ impl<'a> FrontendLuaLoadInputs<'a> {
             ir_name: result_ir_skin_name(&profile.ir),
             select_rival_name: crate::screens::select_ir::configured_rival_name(profile),
             display: skin_display_events::skin_display_options(&app_config.video),
-            conversion_buttons: SelectConversionButtons::new(profile, double),
+            conversion_buttons: conversion_buttons_for_profile(profile, double),
             player_stats,
         }
     }
@@ -501,7 +494,7 @@ impl<'a> FrontendLuaLoadInputs<'a> {
     ) -> Self {
         Self {
             select_rival_name: select.select_ir.active_rival_display_name(),
-            conversion_buttons: SelectConversionButtons::new(profile, select.double_option),
+            conversion_buttons: conversion_buttons_for_profile(profile, select.double_option),
             ..Self::from_profile(profile, &select.player_stats, app_config)
         }
     }

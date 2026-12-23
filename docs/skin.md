@@ -4064,7 +4064,7 @@ select snapshotへ予定配置を設定します。
 | ref / option | kind | meaning |
 | ---: | --- | --- |
 | 1903 | number / event_index | key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`, `24`, `48`) |
-| 1904 | number | Scratchを含む実レーン数 |
+| 1904 | number | `1903`のモードに対応するScratchを含むレーン数 |
 | 1905..1912 | option | 順に4K / 5K / 6K / 7K / 8K / 9K / 10K / 14K完全一致 |
 | 1913 | option | Scratchなし (4K / 6K / 8K / 9K) |
 | 1914 | option | single play (5K / 7K / 24K) |
@@ -4073,9 +4073,23 @@ select snapshotへ予定配置を設定します。
 | 20500 / 20501 | option | BMZ拡張の24K / 48Kの実効モード |
 | 20502 / 20503 | option | BMZ拡張の24K / 48Kの元譜面モード |
 
-`1903..1915`は、Selectでは現在の設定を適用した場合、Decide / Play / Resultでは実際に
-開始した試行の**実効key mode**を返します。SelectのSessionMode `AUTO BATTLE` / `G-BATTLE`
-は5K/7K/24Kのまま維持し、7K→6K変換と通常のDP OPTION `BATTLE`だけを反映します。
+選曲中の曲行では、`1903..1915`は現在の設定で使う操作モードを表します。
+Decide・Play・Resultでは試行の判定モードを表します。譜面の読み込みまでは予定値を使い、
+読み込み後に元譜面、実効モード、変換ボタンをまとめて確定します。
+スキンの選択には操作モードを使い、ノーツは相手側も含む配置で描きます。
+
+| 元譜面と設定 | `19180` | Selectの`1903` | Decide以降の`1903` / `1904` | 描画する配置 |
+| --- | ---: | ---: | ---: | ---: |
+| 7K 通常 | 7 | 7 | 7 / 8 | 7K |
+| 7K G-BATTLE・AUTO BATTLE | 7 | 7 | 7 / 8 | 14K |
+| 7K D-BATTLE・BATTLE AS・SP TO DP | 7 | 14 | 14 / 16 | 14K |
+| 元から14K（相手ありを含む） | 14 | 14 | 14 / 16 | 14K |
+| 7K→9K、7K判定 | 7 | 9 | 7 / 8 | 9K |
+| 7K→9K、9K判定 | 7 | 9 | 9 / 9 | 9K |
+
+5Kと24Kでも、対戦相手の表示専用レーンを追加するときは自分のキー数を維持します。
+判定表示を左右に分けるために、相手の有無や描画レーン数から元譜面を推測することはありません。
+選曲時のボタン`355`と`356`は設定値を示すため、選択行で適用できない場合も操作できます。
 
 ### BMZ Select Key Filter Index
 
@@ -4163,7 +4177,7 @@ destinationの条件式では`draw: "number(19250)==10"`のように参照でき
 
 | ref / option | kind | meaning |
 | ---: | --- | --- |
-| 19180 | number / event_index / imageset ref | 変換前key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`) |
+| 19180 | number / event_index / imageset ref | 変換前key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`, `24`, `48`) |
 | 19181..19188 | option | 変換前key modeです。順に4K / 5K / 6K / 7K / 8K / 9K / 10K / 14K |
 | 19189 | option | 7K→6K変換をこの試行へ適用した |
 | 19190 | number / event_index / imageset ref | 変換前LN profile bitmask (`0..15`) |

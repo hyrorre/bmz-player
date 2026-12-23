@@ -37,7 +37,9 @@ fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
         let mut state = select_state(filter);
         state.select_row_kind = SelectRowKind::Song;
         state.select_chart_key_mode = Some(KeyMode::K24);
-        state.skin_attempt.source_key_mode = Some(KeyMode::K24);
+        state.skin_attempt = crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K24),
+        );
         for op in 2500..=2507 {
             assert_eq!(
                 test_skin_ops(&[op], &[], &state),
@@ -46,7 +48,16 @@ fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
             );
         }
         assert!(test_skin_ops(&[1160, -1161, 20500, -20501, 20502, -20503], &[], &state));
-        state.skin_attempt.effective_key_mode = Some(KeyMode::K48);
+        state.skin_attempt.keys =
+            crate::snapshot::SkinKeyState::Resolved(crate::snapshot::SkinPlayKeys {
+                ..crate::snapshot::SkinPlayKeys::new(
+                    bmz_core::key_mode::PlayKeyModes::try_new(
+                        bmz_core::key_mode::SourceKeyMode::new(KeyMode::K24),
+                        bmz_core::key_mode::KeyTransformation::DoubleBattle { auto_scratch: false },
+                    )
+                    .unwrap(),
+                )
+            });
         assert!(test_skin_ops(&[-1160, 1161, -20500, 20501, 20502, -20503], &[], &state));
         state.select_screen = false;
         assert!(test_skin_ops(&[1161, 20501, 20502, -20503], &[], &state));

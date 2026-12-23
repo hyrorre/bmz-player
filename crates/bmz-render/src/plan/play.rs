@@ -63,14 +63,7 @@ fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usi
     // Battle presentation keeps both players even when a normal SP skin is used.
     // Reserve the opponent's region independently of the skin's visible judges.
     // Ordinary DP may intentionally share one region and keeps the skin's layout.
-    if snapshot.opponent.is_some()
-        && matches!(
-            (snapshot.skin_attempt.source_key_mode, snapshot.key_mode),
-            (None | Some(KeyMode::K5), KeyMode::K10)
-                | (None | Some(KeyMode::K7), KeyMode::K14)
-                | (None | Some(KeyMode::K24), KeyMode::K48)
-        )
-    {
+    if snapshot.skin_attempt.keys.modes().is_some_and(|modes| modes.has_display_only_opponent()) {
         2
     } else {
         skin.document().map(|document| document.judge_region_count()).unwrap_or(1)
@@ -89,7 +82,7 @@ pub(super) fn plan_play(
     if !has_document {
         push_fallback_bga_background(&mut commands, snapshot);
     }
-    let key_mode = snapshot.key_mode;
+    let key_mode = snapshot.layout_key_mode().raw();
     let active_lanes = key_mode.active_lanes();
     let active_lane_count = active_lanes.len();
     let board = Rect { x: 0.18, y: 0.05, width: 0.64, height: 0.9 };

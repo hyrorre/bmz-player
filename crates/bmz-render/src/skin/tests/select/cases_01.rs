@@ -589,7 +589,11 @@ fn select_key_mode_op_160_requires_song_row_key_mode() {
         select_is_folder: true,
         select_chart_key_mode: Some(KeyMode::K7),
         skin_attempt: SkinAttemptState {
-            effective_key_mode: Some(KeyMode::K7),
+            keys: crate::snapshot::SkinKeyState::Select {
+                planned: Some(bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7)),
+                buttons: Default::default(),
+                double_option_index: 0,
+            },
             ..Default::default()
         },
         ..SkinDrawState::default()
@@ -604,7 +608,11 @@ fn select_key_mode_op_160_requires_song_row_key_mode() {
         select_screen: true,
         select_row_kind: SelectRowKind::Course,
         skin_attempt: SkinAttemptState {
-            effective_key_mode: Some(KeyMode::K7),
+            keys: crate::snapshot::SkinKeyState::Select {
+                planned: Some(bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7)),
+                buttons: Default::default(),
+                double_option_index: 0,
+            },
             ..Default::default()
         },
         ..SkinDrawState::default()
