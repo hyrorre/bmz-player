@@ -71,6 +71,7 @@ impl WinitApp {
         self.poll_bulk_download_plan();
         self.poll_pending_song_scan();
         self.poll_pending_replay_import();
+        self.poll_import_deletion();
         self.poll_ir_manual();
         self.poll_pending_update_check();
         self.poll_pending_update_download();

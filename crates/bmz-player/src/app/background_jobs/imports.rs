@@ -1,7 +1,98 @@
 use super::*;
+use crate::storage::score_db::delete_imports::ImportDeletion;
+use crate::ui::ImportDeleteRequest;
+
+pub(in crate::app) struct PendingImportDeletion {
+    finished: mpsc::Receiver<Result<DeletionResult>>,
+}
+
+enum DeletionResult {
+    Preview(Box<ImportDeletion>),
+    Deleted(Option<String>),
+}
 
 impl WinitApp {
+    pub(in crate::app) fn start_import_deletion(&mut self, request: ImportDeleteRequest) {
+        if self.jobs.import_deletion.is_some() || self.jobs.profile_change.is_some() {
+            return;
+        }
+        let paths = self.boot.profile_paths.clone();
+        let (tx, finished) = mpsc::channel();
+        let spawn = thread::Builder::new().name("delete-imported-scores".into()).spawn(move || {
+            let result = (|| match request {
+                ImportDeleteRequest::Preview(rule) => {
+                    let db = ScoreDatabase::open(&paths.score_db)?;
+                    Ok(DeletionResult::Preview(Box::new(ImportDeletion::preview(db, rule)?)))
+                }
+                ImportDeleteRequest::Confirm(plan) => {
+                    let mut network =
+                        crate::storage::network_db::NetworkDatabase::open(&paths.network_db)?;
+                    Ok(DeletionResult::Deleted(plan.execute(&mut network)?))
+                }
+            })();
+            let _ = tx.send(result);
+        });
+        if let Err(error) = spawn {
+            tracing::error!(%error, "failed to start import cleanup");
+        }
+        self.jobs.import_deletion = Some(Box::new(PendingImportDeletion { finished }));
+        if let Some(ui) = self.ui.egui.as_mut() {
+            ui.set_import_deletion(true, None, String::new(), false);
+        }
+    }
+
+    pub(in crate::app) fn poll_import_deletion(&mut self) {
+        let Some(job) = &self.jobs.import_deletion else { return };
+        let result = match job.finished.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(error) => Err(error.into()),
+            Ok(result) => result,
+        };
+        self.jobs.import_deletion = None;
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let (preview, message, error) = match result {
+            Ok(DeletionResult::Preview(plan)) if plan.is_empty() => {
+                (None, text.text("import-delete-empty"), false)
+            }
+            Ok(DeletionResult::Preview(plan)) => (Some(plan), String::new(), false),
+            Ok(DeletionResult::Deleted(warning)) => {
+                self.refresh_imported_scores(true);
+                if let Some(error) = warning {
+                    tracing::warn!(%error, "deferred cancellation of deleted import jobs");
+                    (None, text.text("toast-delete-score-ir-sync-warning"), true)
+                } else {
+                    (None, text.text("import-delete-done"), false)
+                }
+            }
+            Err(error) => {
+                tracing::error!(error=%format_error_chain(&error), "import cleanup failed");
+                (None, text.text("import-delete-failed"), true)
+            }
+        };
+        if let Some(ui) = self.ui.egui.as_mut() {
+            ui.set_import_deletion(false, preview, message, error);
+        }
+    }
+
+    fn refresh_imported_scores(&mut self, refresh_keys: bool) {
+        if refresh_keys
+            && let Some(profile) = &mut self.play.key_press_profile
+            && let Err(error) = profile.refresh_imported(&self.boot.score_db)
+        {
+            tracing::warn!(%error, "failed to refresh imported key press totals");
+        }
+        self.refresh_player_stats_snapshot();
+        self.invalidate_select_folder_summaries();
+        self.select.details.get_mut().invalidate();
+        self.select.replay_slot_cache.replace(None);
+        *self.select.lr2_select_cache.get_mut() = Default::default();
+        self.reload_select_items();
+    }
+
     pub(in crate::app) fn import_external_scores(&mut self, request: ScoreImportRequest) {
+        if self.jobs.import_deletion.is_some() {
+            return;
+        }
         let label = if request.kind.uses_lr2_schema() {
             format!("LR2 → {}", request.kind.rule_mode_enum().display_name())
         } else {
@@ -16,17 +107,9 @@ impl WinitApp {
             now_unix_seconds(),
         ) {
             Ok(report) => {
-                if report.player_stats_imported
-                    && let Some(profile) = &mut self.play.key_press_profile
-                    && let Err(error) = profile.refresh_imported(&self.boot.score_db)
-                {
-                    tracing::warn!(%error, "failed to refresh imported key press totals");
-                }
+                self.refresh_imported_scores(report.player_stats_imported);
                 let summary = report.summary();
                 tracing::info!(kind = label, path, summary, "external scores imported");
-                self.refresh_player_stats_snapshot();
-                self.invalidate_select_folder_summaries();
-                self.reload_select_items();
                 if let Some(egui) = self.ui.egui.as_mut() {
                     let mut args = FluentArgs::new();
                     args.set("label", label);

@@ -159,9 +159,15 @@ impl EguiLibraryActions {
 
 #[derive(Default)]
 pub struct EguiImportActions {
+    pub(crate) delete: Option<ImportDeleteRequest>,
     pub score: Option<ScoreImportRequest>,
     pub replay: Option<ImportBeatorajaReplaysRequest>,
     pub cancel_replay: bool,
+}
+
+pub(crate) enum ImportDeleteRequest {
+    Preview(Option<RuleMode>),
+    Confirm(Box<crate::storage::score_db::delete_imports::ImportDeletion>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

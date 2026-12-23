@@ -58,6 +58,12 @@ Imported scores are saved under the rule that matches the original software:
 If the scores do not appear on the song select screen, check that **Rule** in Settings → **Gameplay** matches the rule you imported into.
 See [Play options](05-play-options.md) for details about rules.
 
+### Delete imported scores
+
+Choose **All** or the rule you saved the scores under. Select **Delete imported scores…** and check the number of chart scores, course scores and best updates before confirming.
+
+**All** also removes imported totals, daily statistics and key counts. Your BMZ Player plays, replays, favorites and original files are kept. Deletion cannot be undone.
+
 ## 3. Import replays (beatoraja)
 
 You can also import beatoraja replays.

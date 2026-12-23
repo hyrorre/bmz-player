@@ -1051,6 +1051,9 @@ impl WinitApp {
         if let Some(mode) = library.rescan {
             self.load_songs_and_reload(mode == SongRescan::All);
         }
+        if let Some(request) = library.imports.delete {
+            self.start_import_deletion(request);
+        }
         if let Some(request) = library.imports.score {
             self.import_external_scores(request);
         }

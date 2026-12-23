@@ -493,10 +493,13 @@ pub(super) fn preserve_cleanup_aggregates(conn: &Connection, ids: &[i64]) -> Res
     conn.execute_batch(
         "CREATE TEMP TABLE cleanup_stats AS SELECT * FROM player_stats;
          CREATE TEMP TABLE cleanup_removed AS SELECT * FROM score_history WHERE 0;
+         CREATE UNIQUE INDEX cleanup_ids ON cleanup_removed(id);
+         CREATE INDEX cleanup_keys ON cleanup_removed(chart_sha256,ln_policy,double_option);
          CREATE TEMP TABLE cleanup_history AS
             SELECT chart_sha256, ln_policy, double_option, rule_mode, clear_type, COUNT(*) AS plays,
                    SUM(normal_best_eligible) AS eligible_plays
-            FROM score_history GROUP BY chart_sha256, ln_policy, double_option, rule_mode, clear_type;",
+            FROM score_history GROUP BY chart_sha256, ln_policy, double_option, rule_mode, clear_type;
+         CREATE INDEX cleanup_history_keys ON cleanup_history(chart_sha256,ln_policy,double_option);",
     )?;
     for ids in ids.chunks(500) {
         let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(",");
@@ -511,7 +514,8 @@ pub(super) fn preserve_cleanup_aggregates(conn: &Connection, ids: &[i64]) -> Res
              WHERE h.chart_sha256 = o.chart_sha256 AND h.ln_policy = o.ln_policy
              AND h.double_option = o.double_option
              AND CASE h.rule_mode WHEN 'Lr2Oraja' THEN 'Lr2Oraja' WHEN 'Dx' THEN 'Dx'
-                 WHEN 'Lr2' THEN 'Lr2' ELSE 'Beatoraja' END = o.rule_mode);",
+                 WHEN 'Lr2' THEN 'Lr2' ELSE 'Beatoraja' END = o.rule_mode);
+         CREATE INDEX cleanup_best_keys ON cleanup_best(chart_sha256,ln_policy,double_option,rule_mode);",
     )?;
     Ok(())
 }

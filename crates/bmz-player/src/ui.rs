@@ -123,6 +123,7 @@ mod delete_score_dialog;
 mod download_task_list;
 mod downloads;
 mod fonts;
+pub(crate) use frame::ImportDeleteRequest;
 mod frame;
 mod ir_manual_ui;
 mod ir_state;

@@ -11,6 +11,8 @@ use rusqlite::params;
 use super::*;
 #[path = "tests/beatoraja_courses.rs"]
 mod beatoraja_courses;
+#[path = "tests/delete_imports.rs"]
+mod delete_imports;
 #[path = "tests/external_details.rs"]
 mod external_details;
 #[path = "tests/keypress.rs"]

@@ -480,21 +480,29 @@ impl ScoreDatabase {
             return Ok(0);
         }
         let tx = self.conn.transaction()?;
-        preserve_cleanup_aggregates(&tx, history_ids)?;
-        let affected = if has_counts(&tx, "chart")? {
+        let removed_history = Self::purge_history_in_transaction(&tx, history_ids)?;
+        tx.commit()?;
+        Ok(removed_history)
+    }
+
+    pub(super) fn purge_history_in_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        history_ids: &[i64],
+    ) -> Result<u32> {
+        preserve_cleanup_aggregates(tx, history_ids)?;
+        let affected = if has_counts(tx, "chart")? {
             tx.prepare("SELECT DISTINCT chart_sha256 FROM cleanup_removed")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
-        let removed_history = delete_score_history_ids(&tx, history_ids)?;
-        rebuild_score_aggregates(&tx)?;
-        restore_cleanup_aggregates(&tx)?;
+        let removed_history = delete_score_history_ids(tx, history_ids)?;
+        rebuild_score_aggregates(tx)?;
+        restore_cleanup_aggregates(tx)?;
         for hash in affected {
-            refresh_chart_counts(&tx, &hash)?;
+            refresh_chart_counts(tx, &hash)?;
         }
-        tx.commit()?;
         Ok(removed_history)
     }
 

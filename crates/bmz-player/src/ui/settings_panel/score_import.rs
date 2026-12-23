@@ -44,7 +44,7 @@ fn import_device_picker(ui: &mut egui::Ui, device: &mut InputDeviceKind, text: L
 pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
     form: &mut ScoreImportForm,
-    request: &mut Option<ScoreImportRequest>,
+    imports: &mut EguiImportActions,
     text: Localizer,
 ) {
     SettingsSection::new(SettingsPage::Import, tr!(text, "settings-score-import-title"))
@@ -90,11 +90,104 @@ pub(super) fn build_score_import_section(
                     tr!(text, "settings-import-replace-device"),
                 );
             }
-            if ui.button(tr!(text, "settings-score-import-button")).clicked() {
-                *request = form.take_request();
+            if ui
+                .add_enabled(
+                    !form.deletion.busy,
+                    egui::Button::new(tr!(text, "settings-score-import-button")),
+                )
+                .clicked()
+            {
+                imports.score = form.take_request();
             }
             form.feedback.show(ui);
+            ui.separator();
+            imports.delete = delete_imports(ui, &mut form.deletion, text);
         });
+}
+
+fn deletion_rule_picker(ui: &mut egui::Ui, rule: &mut Option<RuleMode>, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "import-delete-rule"));
+        ui.radio_value(rule, None, tr!(text, "import-delete-all"));
+        for target in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            ui.radio_value(rule, Some(target), target.display_name());
+        }
+    });
+}
+
+fn delete_imports(
+    ui: &mut egui::Ui,
+    form: &mut ImportDeleteForm,
+    text: Localizer,
+) -> Option<ImportDeleteRequest> {
+    ui.strong(tr!(text, "import-delete-title"));
+    ui.label(tr!(text, "import-delete-help"));
+    if form.busy {
+        ui.spinner();
+        return None;
+    }
+    let previous = form.rule;
+    deletion_rule_picker(ui, &mut form.rule, text);
+    if previous != form.rule {
+        form.feedback = Default::default();
+        form.preview = None;
+    }
+    let label = tr!(text, "import-delete-open");
+    if ui.add(widgets::danger_button(ui, &label)).clicked() {
+        return Some(ImportDeleteRequest::Preview(form.rule));
+    }
+    form.feedback.show(ui);
+    let preview = form.preview.as_ref()?;
+    let mut confirm = false;
+    let mut cancel = false;
+    let dialog = egui::Modal::new(egui::Id::new("delete_imported_scores"));
+    let modal = dialog.show(ui.ctx(), |ui| {
+        ui.set_min_width(380.);
+        ui.set_max_width(500.);
+        ui.heading(tr!(text, "import-delete-title"));
+        ui.label(tr!(text, "import-delete-help"));
+        ui.horizontal(|ui| {
+            ui.strong(tr!(text, "import-delete-rule"));
+            let rule = preview
+                .rule
+                .map_or_else(|| text.text("import-delete-all"), |r| r.display_name().to_owned());
+            ui.label(rule);
+        });
+        egui::Grid::new("import_delete_sources").show(ui, |ui| {
+            let sources = ["LR2", "beatoraja", "LR2oraja", "LR2oraja (DX Mode)"];
+            for (label, count) in sources.into_iter().zip(preview.sources) {
+                if count > 0 {
+                    ui.label(label);
+                    ui.label(count.to_string());
+                    ui.end_row();
+                }
+            }
+        });
+        let (songs, courses) = preview.counts();
+        ui.label(tr!(
+            text, "import-delete-counts",
+            "songs" => songs.to_string(),
+            "courses" => courses.to_string(),
+            "updates" => preview.updates.to_string()
+        ));
+        if preview.stats {
+            ui.label(tr!(text, "import-delete-stats"));
+        } else if preview.rule.is_some() {
+            ui.label(tr!(text, "import-delete-keep-stats"));
+        }
+        ui.label(tr!(text, "delete-score-irreversible-note"));
+        ui.horizontal(|ui| {
+            cancel = ui.button(tr!(text, "common-cancel")).clicked();
+            let delete = tr!(text, "delete-score-confirm-delete");
+            confirm = ui.add(widgets::danger_button(ui, &delete)).clicked();
+        });
+    });
+    if cancel || modal.should_close() {
+        form.preview = None;
+    } else if confirm {
+        return form.preview.take().map(ImportDeleteRequest::Confirm);
+    }
+    None
 }
 
 fn lr2_rule_picker(ui: &mut egui::Ui, kind: &mut ScoreImportKind, text: Localizer) {
@@ -201,6 +294,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frame =
             |events| ctx.run_ui(egui::RawInput { events, ..Default::default() }, &mut draw);
+        frame(vec![]);
+        frame(vec![]);
         let pos = frame(vec![])
             .shapes
             .iter()
@@ -222,6 +317,44 @@ mod tests {
                 },
             ]);
         }
+    }
+
+    #[test]
+    fn deletion_modal_requires_explicit_confirmation() {
+        use crate::storage::score_db::{ScoreDatabase, delete_imports::ImportDeletion};
+        let text = Localizer::new(AppLocale::En);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        crate::storage::migration::migrate_score_db(&path).unwrap();
+        let db = ScoreDatabase::open(&path).unwrap();
+        db.conn().execute("INSERT INTO imported_key_press_counts VALUES(1,1,1,5)", []).unwrap();
+        for (key, expected) in [("common-cancel", false), ("delete-score-confirm-delete", true)] {
+            let plan = ImportDeletion::preview(ScoreDatabase::open(&path).unwrap(), None).unwrap();
+            let mut form = ImportDeleteForm { preview: Some(Box::new(plan)), ..Default::default() };
+            let mut confirmed = false;
+            click_label(&text.text(key), |ui| {
+                confirmed |= matches!(
+                    delete_imports(ui, &mut form, text),
+                    Some(ImportDeleteRequest::Confirm(_))
+                );
+            });
+            assert!(form.preview.is_none());
+            assert_eq!(confirmed, expected);
+        }
+    }
+
+    #[test]
+    fn deletion_picker_includes_lr2_and_all_rules() {
+        let text = Localizer::new(AppLocale::En);
+        let mut rule = None;
+        for target in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            click_label(target.display_name(), |ui| deletion_rule_picker(ui, &mut rule, text));
+            assert_eq!(rule, Some(target));
+        }
+        click_label(&text.text("import-delete-all"), |ui| {
+            deletion_rule_picker(ui, &mut rule, text)
+        });
+        assert_eq!(rule, None);
     }
 
     #[test]
