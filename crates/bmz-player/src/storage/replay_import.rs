@@ -1320,6 +1320,15 @@ mod tests {
         assert!(report.issues[0].message.contains("chartModifiers"));
         assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
         assert_eq!(fs::read(&saved).unwrap(), bytes);
+
+        let day = player.join("replaylog/2026-12/07");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("20261207_120000.brd"), gzip(value.to_string().as_bytes())).unwrap();
+        let history = ImportBeatorajaReplaysRequest::new(&day);
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &history).unwrap();
+        assert_eq!(report.unsupported, 1);
+        assert!(report.issues[0].message.contains("chartModifiers"));
+        assert!(!history_directory(&paths.replay_dir).exists());
     }
 
     #[test]

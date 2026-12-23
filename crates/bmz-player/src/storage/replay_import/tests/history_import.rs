@@ -39,6 +39,28 @@ fn history_names_keep_calendar_and_collision_suffixes_distinct_from_slots() {
 }
 
 #[test]
+fn rejected_history_conversion_does_not_create_date_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = profile_paths(tmp.path());
+    let (library, mut scores) = databases();
+    let source = day(&tmp.path().join("player")).join("20261207_120000.brd");
+    let mut invalid = replay_value();
+    invalid["randomoption"] = json!(99);
+    fs::write(&source, gzip(invalid.to_string().as_bytes())).unwrap();
+    let request = ImportBeatorajaReplaysRequest::new(&source);
+    let root = history_directory(&paths.replay_dir);
+    for directory in [&root, &root.join("2026-12"), &root.join("2026-12/07")] {
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!((report.unsupported, report.imported), (1, 0), "{report:?}");
+        assert!(!directory.exists());
+        fs::create_dir(directory).unwrap();
+    }
+    fs::write(&source, replay_bytes()).unwrap();
+    let report = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+    assert_eq!(report.history_imported, 1);
+}
+
+#[test]
 fn replaylog_restores_cn_and_custom_judge_before_modifying_the_chart() {
     use crate::config::app_config::AppConfig;
     use crate::ln_policy::LnScorePolicy;
