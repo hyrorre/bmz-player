@@ -622,10 +622,15 @@ fn lane_is_blank_at(chart: &PlayableChart, lane: Lane, time: TimeUs) -> bool {
             .any(|pair| pair.lane == lane && pair.start_time <= time && time < pair.end_time)
 }
 
-// Conditional charts reuse the same ID for a source position across branches.
-// Reserve a separate range for its battle copy, and leave the upper half for
-// EXTRA NOTE, which can still add notes after the display lanes were built.
-const CONDITIONAL_COPY_BASE: u32 = 1 << 30;
+// Conditional branches can add original notes after an assist has already
+// produced notes on an earlier branch. Keep these ranges disjoint regardless
+// of whether the assist runs before or after the two sides are joined.
+//   [0, 2^29)     imported positions
+//   [2^29, 2^30)  pre-copy assists, including D-BATTLE EXTRA NOTE
+//   [2^30, 2^31)  copies of both ranges above
+//   [2^31, ...)   additions after expansion
+const CONDITIONAL_ASSIST_BASE: u32 = 1 << 29;
+const CONDITIONAL_COPY_BASE: u32 = 2 * CONDITIONAL_ASSIST_BASE;
 
 fn changes_branches(chart: &PlayableChart) -> bool {
     chart.metadata.conditional.is_some() || chart.metadata.conditional_revision != 0
@@ -659,11 +664,17 @@ pub(crate) fn next_note_id(chart: &PlayableChart) -> NoteId {
 
 fn last_reserved_note_id(chart: &PlayableChart) -> u32 {
     let highest = highest_note_id(chart);
-    if changes_branches(chart) && chart.metadata.key_modes.has_display_only_opponent() {
-        highest.max(2 * CONDITIONAL_COPY_BASE - 1)
-    } else {
-        highest
+    if !changes_branches(chart) {
+        return highest;
     }
+    use bmz_core::key_mode::KeyTransformation;
+    let first_available = match chart.metadata.key_modes.transformation() {
+        KeyTransformation::OpponentBattle | KeyTransformation::DoubleBattle { .. } => {
+            2 * CONDITIONAL_COPY_BASE
+        }
+        _ => CONDITIONAL_ASSIST_BASE,
+    };
+    highest.max(first_available - 1)
 }
 
 /// The largest ID of a note of the chart or a key of its LR2 times.

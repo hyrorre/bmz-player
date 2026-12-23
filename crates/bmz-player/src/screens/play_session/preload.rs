@@ -12,13 +12,22 @@ mod conditional_tests {
 
     #[test]
     fn conditional_battle_keeps_both_sides_and_scoring_when_the_branch_changes() {
+        check_battle_branch(0);
+    }
+
+    #[test]
+    fn conditional_battle_extra_notes_cannot_claim_future_source_or_copy_ids() {
+        check_battle_branch(16);
+    }
+
+    fn check_battle_branch(extra_note_depth: u8) {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let mut boot = data.boot();
         let path = data.paths.data_dir.join("battle.bmc");
         std::fs::write(
             &path,
             concat!(
-                "#BPM 120\n#WAV01 a.wav\n#00019:01\n",
+                "#BPM 120\n#WAV01 a.wav\n#00019:01\n#00001:00010000\n",
                 "#CONDITIONAL 1\n#WHEN AUTO==1\n#00311:0101\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n"
             ),
         )
@@ -41,6 +50,7 @@ mod conditional_tests {
                     autoplay: true,
                     session_mode: mode,
                     double_option: double,
+                    assist: AssistOptionConfig { extra_note_depth, ..Default::default() },
                     battle_opponent: target
                         .then(super::legacy_reread_tests::battle_opponent_options),
                     ..Default::default()
@@ -51,6 +61,19 @@ mod conditional_tests {
             let initial = session.chart.metadata.key_modes;
             let original_copy = session.chart.notes_for_lane(Lane::Key14)[0].id;
             let next_extra_note = crate::assist::next_note_id(&session.chart);
+            let sides = if double.is_battle() { 2 } else { 1 };
+            let added = u32::from(extra_note_depth > 0);
+            let before_branch = |chart: &PlayableChart| {
+                chart
+                    .lane_notes
+                    .iter()
+                    .flatten()
+                    .filter(|n| n.time > TimeUs(1_000_000) && n.time < TimeUs(3_000_000))
+                    .map(|n| n.id)
+                    .collect::<Vec<_>>()
+            };
+            let extras = before_branch(&session.chart);
+            assert_eq!(extras.len(), (sides * added) as usize, "{mode:?} {double:?}");
             assert_eq!(initial.has_display_only_opponent(), !double.is_battle());
             assert_eq!(initial.source().raw(), KeyMode::K7);
             assert_eq!(initial.layout().raw(), KeyMode::K14);
@@ -66,14 +89,26 @@ mod conditional_tests {
             );
             assert_eq!(session.chart.metadata.key_modes, initial, "{mode:?}");
             assert_eq!(session.chart.metadata.source_note_counts.unwrap().total, 3);
-            assert_eq!(session.scored_total_notes, if double.is_battle() { 6 } else { 3 });
+            assert_eq!(before_branch(&session.chart), extras, "{mode:?} {double:?}");
+            assert_eq!(
+                session.scored_total_notes,
+                sides * (3 + added),
+                "{mode:?} {double:?} depth={extra_note_depth}"
+            );
             let shown = if mode == SessionMode::Normal && target { 1 } else { 2 };
-            if initial.has_display_only_opponent() {
-                // An EXTRA NOTE created before the branch cannot claim a future copy's ID.
-                assert!(session.chart.lane_notes.iter().flatten().all(|n| n.id < next_extra_note));
-            }
+            // Adding notes after either battle expansion must not reuse a future copy's ID.
+            assert!(session.chart.lane_notes.iter().flatten().all(|n| n.id < next_extra_note));
             assert_eq!(session.chart.notes_for_lane(Lane::Key14)[0].id, original_copy);
-            assert_eq!(session.chart.notes_for_lane(Lane::Key8).len(), shown, "{mode:?}");
+            assert_eq!(
+                session
+                    .chart
+                    .notes_for_lane(Lane::Key8)
+                    .iter()
+                    .filter(|note| note.time >= TimeUs(3_000_000))
+                    .count(),
+                shown,
+                "{mode:?}"
+            );
             assert!(note_ids_are_unique(&session.chart));
         }
     }
