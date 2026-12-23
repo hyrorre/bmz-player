@@ -325,7 +325,7 @@ LR2ルールでは、S-RANDOMとS-RANDOM-EXを、OpenLR2の配置と同じにし
 - SPでも、OpenLR2は2P側のRANDOMの置換表を引きます（`ParseBmsFile`は、5鍵・7鍵でも1P側、2P側の順に引きます）。2P側のオプションがRANDOMなら、その分の乱数を引いた後でS-RANDOMの配置を始めます。置換表は使わず、捨てます。SPで2P側がRANDOM-EXのときは、再現しないため、OpenLR2の配置を使わず、BMZのS-RANDOMで配置します（`openlr2_v1`は記録しません）。OpenLR2は2P側の置換表を7回（5鍵は5回）引いて配置しますが、BMZはこの引き方を再現しません。
 - SPと判定された譜面にも、2P側のノーツが残ることがあります（`#RANDOM`の枝の中の2P側の行など。キーモードの判定は[OpenLR2の読み込みの手順](#openlr2の読み込みの手順)の規則どおりです）。OpenLR2の配置のループはキーモードを見ないので、2P側がS-RANDOM / S-RANDOM-EXなら、残った2P側のノーツでも乱数を引いて置きます。BMZも、1P側をOpenLR2の配置で置くときは、同じ順で引いて置きます。2P側のS-RANDOM-EXは、遊ぶ1P側の置き方を変えないので、アシストにしません。
 - リプレイには、SPで2P側がRANDOM / S-RANDOM / S-RANDOM-EXのとき、2P側のオプションを記録します。2P側のノーツが無い譜面でも記録します。以前のリプレイは、2P側がNORMALまたはRANDOMとして残っていて、従来どおりに再生されます。
-- 1P側がS-RANDOM / S-RANDOM-EXでないSPでは、2P側のS-RANDOMを再現しません。2P側のMIRROR / RANDOMは、残った2P側のノーツを動かしません。どちらも1P側の配置には影響しない、既知の差です（[#318](https://github.com/hyrorre/bmz-player/issues/318)）。
+- 1P側がS-RANDOM / S-RANDOM-EXでないSPでは、2P側のS-RANDOMを再現しません。2P側のMIRROR / RANDOMは、残った2P側のノーツを動かしません。どちらも1P側の配置には影響しない、既知の差です（[#318](https://github.com/hyrorre/bmz-player/issues/318)）。BMZの2P側のH-RANDOMにはLR2の同じ配置が無いので、SPではNORMALと同じに扱い、乱数を引きません。OpenLR2は、2P側がS-RANDOMより後の配置（SCATTERなど）なら残った2P側のノーツで乱数を引くため、その設定とは1P側の配置も一致しません。
 
 次の場合は、OpenLR2の配置を使わず、BMZのS-RANDOMで配置します（プロファイルの「S-RANDOM補正」に従います）。リプレイには、OpenLR2の配置を表す`openlr2_v1`を記録しません。
 
@@ -631,7 +631,7 @@ LR2ルールは、対象と条件を決めてOpenLR2と比較し、その範囲�
 | `#RANDOM` / `#IF`の引数 | OpenLR2は、`#RANDOM`と`#IF`を前方一致で見つけ、引数をCの`atol`で読む。`#RANDOM 2 x`、`#RANDOM 1.0`、`#RANDOM2`、`#IF1`、`#IFEND`のような行で、選ぶ分岐と乱数の消費がOpenLR2と違う。分岐の解決は全ルール共通の読み込みが行い、LR2だけを変えると、選曲画面の譜面情報やほかのルールと分岐が食い違うため、合わせていない |
 | 先頭がカンマの行 | OpenLR2は、行頭のカンマを外してから読む（`,#00111:01`はデータ行になる）。BMZはこの行を読まない。全ルール共通の読み込みの動作で、合わせていない |
 | D-BATTLE / BATTLE AS | OpenLR2のDBATTLEは、通常ノート・不可視ノート・LNを読み込みの途中で2P側へ複製し、その後で重複を除く。地雷は複製しない。BMZは、読み込みの後の1P側の譜面をそのまま複製する。2P側の地雷の有無、地雷と競合した通常ノートの有無、総ノーツ数がOpenLR2と違うことがある。OpenLR2はDBATTLEでランプだけを保存し、スコアの保存とIRの送信をしない。比較の対象外 |
-| SPと判定された譜面に残る2P側のノーツ | OpenLR2は、2P側のオプション（MIRROR / RANDOM / S-RANDOM）で2P側のノーツも動かす。BMZは、1P側と2P側がどちらもS-RANDOM / S-RANDOM-EXのときだけ同じ配置にし、ほかは動かさない。1P側の配置は同じ（[#318](https://github.com/hyrorre/bmz-player/issues/318)） |
+| SPと判定された譜面に残る2P側のノーツ | OpenLR2は、2P側のオプション（MIRROR / RANDOM / S-RANDOM）で2P側のノーツも動かす。BMZは、1P側と2P側がどちらもS-RANDOM / S-RANDOM-EXのときだけ同じ配置にし、ほかは動かさない。1P側の配置は、LR2に無い2P側のH-RANDOMを除いて同じ（[#318](https://github.com/hyrorre/bmz-player/issues/318)） |
 | G-BATTLEの終了 | OpenLR2のゴーストバトルは、両者が閉店するまで続く。BMZは、主セッションの閉店で終わる |
 | 練習モードの範囲外のノート | 練習モードは、範囲外のノートと地雷を不可視ノートに変える。変えたノートは、空きスロットの規則で不可視ノートとして働く。OpenLR2に練習モードはなく、比較の対象外 |
 | 開始前の入力の表示 | キービームとキー音が、0msのポーリングまで遅れる。遅れは入力オフセットの大きさまで |

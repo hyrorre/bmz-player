@@ -1968,7 +1968,8 @@ fn transform_chart_for_play(
     }
     // OpenLR2 draws for the 2P side of a single play too: the RANDOM table before its loop, and
     // S-RANDOM for each 2P object the chart keeps. A replay needs the option to place the same
-    // 1P lanes. No other 2P option of a single play draws, and none is recorded for it.
+    // 1P lanes. H-RANDOM has no counterpart in LR2: it counts as NORMAL there, draws nothing and
+    // is not recorded, like the 2P options that take no draws.
     let single_second_draws = placed_sides[0]
         && !source_key_mode.is_double()
         && (options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p));

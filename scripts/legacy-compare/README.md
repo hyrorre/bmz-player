@@ -59,7 +59,7 @@ python scripts/legacy-compare/compare.py --profile lightning_23k --md5 751738dea
 
 - SP 5K/7K・DP 10K/14K、NORMAL/MIRROR/RANDOM（randFixを含む）、標準LNと標準LNのスクラッチに対応します。RANDOMは記録seedとLR2乱数実装で復元し、正解判定からの配置推測はしません。DPはop 210/211を合わせて比較します。
 - 地雷は、BMZ LR2のレーン内処理で再計算し、OpenLR2が`ApplyJudgeMine`で記録した被弾（op 214/215、値はダメージ）と回数・ダメージを比較します。被弾数が違えば`mismatch`です。`mine_hit_ms_deltas`に各被弾の時刻差、`bmz_mine_hit_list`・`reference_mine_hit_list`・`chart_mines`に全件を出します。押しっぱなしの判定には、リプレイの押下・解放から求めた保持状態を使います。計測ログ（`--poll-trace`）では保持状態を照合できないため、地雷入り譜面は除外します。
-- S-RANDOMとS-RANDOM-EXは、譜面の読み込みでOpenLR2の配置を再現します（記録した`seed`、op 103 / 153、op 106 / 156を使います）。SPでもop 153 / 156のS-RANDOMを使い、譜面に残った2P側のオブジェクトを置きます。SPの2P RANDOM + `randSC`とS-RANDOMの併用、SPでop 153が4以上かつ2P側のノーツがある譜面は除外します。配置を終えられない譜面（OpenLR2が止まらない譜面）は`would_not_terminate`として除外します。DPフリップの併用、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。
+- S-RANDOMとS-RANDOM-EXは、譜面の読み込みでOpenLR2の配置を再現します（記録した`seed`、op 103 / 153、op 106 / 156を使います）。SPでもop 153 / 156のS-RANDOMを使い、譜面に残った2P側のオブジェクトを置きます。SPの2P RANDOM + `randSC`とS-RANDOMの併用、SPでop 153が4以上かつ2P側のノーツがある譜面は除外します。SPの2P側のMIRRORとRANDOMでは、残った2P側のノーツを動かしません（1P側の配置は同じです）。配置を終えられない譜面（OpenLR2が止まらない譜面）は`would_not_terminate`として除外します。DPフリップの併用、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。
 - OpenLR2を新しく起動して採点するツールではありません。記録したOpenLR2の実行バージョンはリプレイだけでは確定できません。
 - BMZの実際のimportとLR2 JudgeEngineを使いますが、GameSession全体、HAZARD等のゲージによる途中終了、スコア保存処理は再現しません。
 - LR2専用のBMS時刻を使い、1ms周期でレーンごとに入力・見逃しを処理します。元のOpenLR2の全ポーリング時刻は保存されていません。また、記録は時計41、実際の判定は時計142で行われるため、記録の入力時刻をそのまま実際の判定引数とはみなせません。結果の完全一致を確認するには以下の計測経路を使います。

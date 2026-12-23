@@ -21,6 +21,7 @@
 - **DPの`RIVALCHART MIRROR`で、保存リプレイの再生と同一配置リトライの配置が変わる**。コピーしたパターンをseedに直せず、固定配置の側を反転しないまま両側のseedを消していた。`seeds_for_lane_pattern`はノートごとに置く側を恒等として扱う。直せない固定配置（R-RANDOMなど）は、コピーしたseedがパターンを再現すると確かめてseedを使う。旧方式のseedでノートごとに置く側があるときは、新しい方式のseedに直さない。OpenLR2が置いた側があるプレイは`pattern_is_partial`にする。
 - **SPの譜面に残った2P側のノーツで、両側S-RANDOMの後続の1P配置がLR2と違う**。SPの2P側を配置の対象から外していた。1P側がS-RANDOMのときは、2P側のS-RANDOMも配置ループに指定し、SPの2Pオプション（S-RANDOM / S-RANDOM-EX）をリプレイに記録する。1P側がS-RANDOMでないSPは、1P側に影響しないので対象にしない（#318の既知の差）。
 - **比較ツールで、2P側だけがS-RANDOMのSPリプレイを比較できない**。配置の要求をどちらかの側のS-RANDOMに揃え、結果の判定も配置を要求したかで決める。再現しないSPの2Pオプション（RANDOM + `randSC`とS-RANDOM、op 153が4以上で2P側のノーツあり）はエラーにする。
+- **残した差**。SPで2P側がH-RANDOMのときは、LR2に同じ配置が無いのでNORMALと同じに扱う。比較ツールは、SPの2P MIRROR / RANDOMで残った2P側のノーツを動かさない（1P側の配置は同じ）。
 
 ## S-RANDOM補正
 
