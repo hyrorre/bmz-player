@@ -259,6 +259,11 @@ impl WinitApp {
         // 評価できるよう、選曲行の集約値を今回のプレイ条件の値で置き換える。
         let prepared_chart = self.play_preload_prepared_chart(chart_id);
         let score_key = prepared_chart.as_ref().map(|prepared| prepared.score_key).or(score_key);
+        // Select previews the operation slot and exposes raw settings. A direct
+        // launch must rebuild the attempt from its own options, even on the same slot.
+        if matches!(snapshot.skin_attempt.keys, bmz_render::snapshot::SkinKeyState::Select { .. }) {
+            snapshot.skin_attempt = Default::default();
+        }
         let previous_best = self.play_entry_best(score_key);
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
         snapshot.skin_attempt.best_score_options = previous_best.and_then(|best| best.play_options);
@@ -418,6 +423,8 @@ impl WinitApp {
             snapshot.main_bpm = prepared.chart.metadata.initial_bpm;
         }
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        // The worker may have started with a different slot. Keep the HS-FIX
+        // already applied to the actual input profile (also on late arrival).
         snapshot.skin_attempt.hsfix_index = usize::try_from(snapshot.hsfix_index).ok();
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
     }

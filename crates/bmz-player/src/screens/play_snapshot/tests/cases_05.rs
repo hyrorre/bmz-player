@@ -144,6 +144,45 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
 }
 
 #[test]
+fn prepared_chart_keeps_arrangement_details_only_for_the_same_modes() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_render::snapshot::{RenderSnapshot, SkinKeyState, SkinPlayKeys};
+
+    let nine = PlayKeyModes::try_new(
+        SourceKeyMode::new(KeyMode::K7),
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    for keys in [
+        SkinPlayKeys { flip: true, ..SkinPlayKeys::new(PlayKeyModes::from_import(KeyMode::K14)) },
+        SkinPlayKeys { seven_to_nine_pattern: 3, seven_to_nine_type: 2, ..SkinPlayKeys::new(nine) },
+    ] {
+        let mut chart = chart();
+        let mut snapshot = RenderSnapshot::default();
+        let apply = |snapshot: &mut RenderSnapshot, chart: &PlayableChart| {
+            apply_prepared_chart_to_render_snapshot(
+                snapshot,
+                chart,
+                &PlayRenderSnapshotCache::from_chart(chart),
+                bmz_gameplay::rule::RuleMode::Beatoraja,
+            );
+        };
+        chart.metadata.key_modes = keys.modes;
+        for initial in [SkinKeyState::Planned(keys), SkinKeyState::Resolved(keys)] {
+            snapshot.skin_attempt.keys = initial;
+            apply(&mut snapshot, &chart);
+            assert_eq!(snapshot.skin_attempt.keys, SkinKeyState::Resolved(keys));
+        }
+        chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
+        apply(&mut snapshot, &chart);
+        assert_eq!(
+            snapshot.skin_attempt.keys,
+            SkinKeyState::Resolved(SkinPlayKeys::new(chart.metadata.key_modes))
+        );
+    }
+}
+
+#[test]
 fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
     let mut chart = chart();
     crate::screens::play_session::expand_opponent_for_test(&mut chart);

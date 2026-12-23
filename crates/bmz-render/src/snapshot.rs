@@ -154,13 +154,13 @@ impl SkinAttemptState {
     pub fn merge_known(&mut self, newer: Self) {
         // Keep our score baseline: chart preload / same-arrange retry caches can
         // carry an absent or older best, unrelated to this attempt's entry best.
-        if matches!(self.keys, SkinKeyState::Resolved(_))
-            && !matches!(newer.keys, SkinKeyState::Resolved(_))
-        {
-            return;
-        }
-        if newer.keys != SkinKeyState::Unknown {
-            self.keys = newer.keys;
+        use SkinKeyState::{Planned, Resolved, Select, Unknown};
+        match (self.keys, newer.keys) {
+            // Keyless updates can still contain current profile or chart facts.
+            (_, Unknown) => {}
+            // Older phases carry other stale values too (e.g. the slot's HS-FIX).
+            (Resolved(_), Select { .. } | Planned(_)) | (Planned(_), Select { .. }) => return,
+            (_, keys) => self.keys = keys,
         }
         self.source_ln_profile_bits = newer.source_ln_profile_bits.or(self.source_ln_profile_bits);
         self.session_mode_index = newer.session_mode_index.or(self.session_mode_index);

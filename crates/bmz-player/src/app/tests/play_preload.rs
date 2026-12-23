@@ -462,6 +462,8 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
         );
         let signature = app.skin.last_play_skin_signature.as_ref().unwrap();
         assert_eq!(signature.0, KeyMode::K7);
+        assert_eq!(signature.5.number_values[&55], snapshot.hsfix_index);
+        assert_eq!(signature.5.event_index_values[&55], snapshot.hsfix_index);
         assert_eq!(signature.5.number_values[&19180], 7);
         assert_eq!(signature.5.event_index_values[&1903], 7);
         assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K14);
@@ -483,33 +485,7 @@ fn decide_replaces_stale_key_modes_once_and_reuses_the_resolved_play_skin() {
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = ProfileTestDir::new();
-    let mut boot = data.boot();
-    boot.app_config.input.gamepad_enabled = false;
-    let mut register = |name: &str, notes: &str| {
-        let path = data.paths.data_dir.join(name);
-        std::fs::write(&path, format!("#TITLE {name}\n#BPM 168\n#00119:01\n{notes}")).unwrap();
-        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
-            .unwrap()
-            .chart_id
-    };
-    let sp = register("real-sp.bms", "");
-    let dp = register("real-dp.bms", "#00129:01\n");
-    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
-    let mut app = WinitApp::new(
-        boot,
-        AppOptions { viewer_play: true, ..Default::default() },
-        Instant::now(),
-        None,
-        None,
-        Arc::new(AtomicBool::new(false)),
-        event_loop.create_proxy(),
-        LogBuffer::default(),
-        maintenance_tx,
-        None,
-    )
-    .unwrap();
-    app.viewer_mode = false;
-    app.viewer_waiting = false;
+    let (mut app, sp, dp) = key_mode_test_app(&data, &event_loop);
     for (id, hint, session_mode, double_option, input, total, changed) in [
         (sp, "14K", SessionMode::GBattle, DoubleOption::Off, K7, 1, true),
         (dp, "7K", SessionMode::GBattle, DoubleOption::Off, K14, 2, true),
@@ -574,6 +550,113 @@ fn decide_replaces_stale_key_modes_once_and_reuses_the_resolved_play_skin() {
         app.play.pending_play_start = None;
         app.invalidate_play_preload();
     }
+}
+
+#[cfg(target_os = "windows")]
+fn key_mode_test_app(
+    data: &ProfileTestDir,
+    event_loop: &EventLoop<AppUserEvent>,
+) -> (Box<WinitApp>, i64, i64) {
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let mut register = |name: &str, notes: &str| {
+        let path = data.paths.data_dir.join(name);
+        std::fs::write(&path, format!("#TITLE {name}\n#BPM 168\n#00119:01\n{notes}")).unwrap();
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+            .unwrap()
+            .chart_id
+    };
+    let sp = register("real-sp.bms", "");
+    let dp = register("real-dp.bms", "#00129:01\n");
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    (app, sp, dp)
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn seven_to_nine_selection_decide_and_direct_play_use_their_own_key_refs() {
+    use crate::config::profile_config::{SevenToNinePattern, SevenToNineRuleMode, SevenToNineType};
+    use bmz_render::snapshot::SkinKeyState;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let (mut app, id, _) = key_mode_test_app(&data, &event_loop);
+    let play = &mut app.boot.profile_config.play;
+    play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    play.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys7;
+    play.seven_to_nine_pattern = SevenToNinePattern::Sc2Key3To9;
+    play.seven_to_nine_type = SevenToNineType::Alternation;
+    app.select.select_items = vec![chart_row_with_mode(id as usize, "7K")];
+    app.select.selected_index = 0;
+    app.select.session_mode = SessionMode::Normal;
+    app.select.double_option = DoubleOption::Off;
+    app.sync_selected_play_mode();
+    let selected = app.select_snapshot().skin_attempt;
+    assert!(matches!(selected.keys, SkinKeyState::Select { .. }));
+    assert_eq!(selected.keys.source_key_mode(), Some(KeyMode::K7));
+    assert_eq!(selected.keys.effective_key_mode(), Some(KeyMode::K9));
+    let options = app.play_start_options();
+    app.begin_decide_for_chart_with_snapshot(
+        id,
+        options.clone(),
+        RenderSnapshot::default(),
+        None,
+        None,
+        DecideLaunch::Play,
+    );
+    let planned = app.play.pending_decide.as_ref().unwrap().snapshot.skin_attempt.keys;
+    assert!(matches!(planned, SkinKeyState::Planned(_)));
+    assert_eq!(planned.effective_key_mode(), Some(KeyMode::K7));
+    app.play.pending_play_preload.as_ref().unwrap().skin_chart_state.wait().unwrap();
+    app.publish_prepared_play_chart();
+    let decide = app.play.pending_decide.take().unwrap();
+    let resolved = decide.snapshot.skin_attempt.keys;
+    assert!(matches!(resolved, SkinKeyState::Resolved(_)));
+    assert!(planned.matches_play(resolved));
+    let signature = app.skin.last_play_skin_signature.as_ref().unwrap();
+    assert_eq!(signature.0, KeyMode::K9);
+    let request = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
+    for runtime in [&request.runtime_state, &signature.5] {
+        for (id, value) in [(1903, 7), (1904, 8), (19180, 7), (360, 3), (361, 2)] {
+            assert_eq!(runtime.number_values[&id], value);
+        }
+        assert_eq!(runtime.event_index_values[&355], 1);
+    }
+    app.enter_play_scene(id, options.clone(), decide.snapshot);
+    let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(snapshot.skin_attempt.keys, resolved);
+    assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K9);
+    assert_eq!(app.boot.profile_config.active_play_mode, KeyMode::K9);
+
+    // Direct entry cannot reuse Select's 9K preview as the play rule.
+    app.play.pending_play_start = None;
+    app.invalidate_play_preload();
+    app.enter_play_scene(
+        id,
+        options,
+        RenderSnapshot { skin_attempt: selected, ..Default::default() },
+    );
+    let direct = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(direct.skin_attempt.keys, planned);
+    assert_eq!(direct.layout_key_mode().raw(), KeyMode::K9);
 }
 
 #[test]

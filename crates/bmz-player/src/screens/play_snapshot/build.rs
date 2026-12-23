@@ -54,9 +54,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
         Some(crate::skin_extension::long_note_mode_index(chart.metadata.long_note_mode));
     snapshot.skin_attempt.has_bga = Some(chart.metadata.has_bga);
     snapshot.skin_attempt.has_random_sequence = Some(chart.metadata.has_bms_random);
-    snapshot.skin_attempt.keys = bmz_render::snapshot::SkinKeyState::Resolved(
-        bmz_render::snapshot::SkinPlayKeys::new(modes),
-    );
+    snapshot.skin_attempt.keys = snapshot.skin_attempt.keys.resolve_chart(modes);
     snapshot.fs_threshold_ms = rm_skin_fs_threshold_ms(snapshot.judge_rank, modes.input());
     snapshot.judge_graph_density = Arc::clone(&cache.judge_graph_density);
     snapshot.play_note_graphs.clone_from(&cache.play_note_graphs);

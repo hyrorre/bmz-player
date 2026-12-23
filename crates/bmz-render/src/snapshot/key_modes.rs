@@ -51,6 +51,15 @@ impl SkinKeyState {
         }
     }
 
+    /// The chart establishes the modes but does not encode FLIP or scratch
+    /// placement. Preserve those details only for the matching play attempt.
+    pub fn resolve_chart(self, modes: PlayKeyModes) -> Self {
+        Self::Resolved(match self {
+            Self::Planned(keys) | Self::Resolved(keys) if keys.modes == modes => keys,
+            _ => SkinPlayKeys::new(modes),
+        })
+    }
+
     /// Only key-related load properties matter for reusing a planned skin.
     pub fn matches_play(self, other: Self) -> bool {
         self.modes() == other.modes()
