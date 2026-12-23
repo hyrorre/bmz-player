@@ -156,14 +156,19 @@ fn second_side_notes(chart: &PlayableChart) -> impl Iterator<Item = &bmz_chart::
     chart.lane_notes.iter().flatten().filter(|note| KeyMode::K14.is_second_player(note.lane))
 }
 
+fn first_side_notes(chart: &PlayableChart) -> impl Iterator<Item = &bmz_chart::model::NoteEvent> {
+    chart.lane_notes.iter().flatten().filter(|note| !KeyMode::K14.is_second_player(note.lane))
+}
+
 fn second_side_ids(chart: &PlayableChart) -> Vec<(Lane, NoteKind, TimeUs, NoteId)> {
     second_side_notes(chart).map(|note| (note.lane, note.kind, note.time, note.id)).collect()
 }
 
-/// Checks that every second side note is the copy of one note of its source lane, and returns the
-/// source ID of every copy ID.
+/// Checks that the second side has exactly one copy of every first side note, on its lane, and
+/// returns the source ID of every copy ID.
 fn assert_copies(chart: &PlayableChart, context: &str) -> HashMap<NoteId, NoteId> {
     assert_unique_ids(chart, context);
+    let mut uncopied: HashSet<NoteId> = first_side_notes(chart).map(|note| note.id).collect();
     let mut sources = HashMap::new();
     for copy in second_side_notes(chart) {
         let mut matching = chart.lane_notes[source_lane(copy.lane).index()]
@@ -171,8 +176,10 @@ fn assert_copies(chart: &PlayableChart, context: &str) -> HashMap<NoteId, NoteId
             .filter(|note| (note.kind, note.time) == (copy.kind, copy.time));
         let source = matching.next().unwrap_or_else(|| panic!("{context}: no source of {copy:?}"));
         assert!(matching.next().is_none(), "{context}: several sources of {copy:?}");
+        assert!(uncopied.remove(&source.id), "{context}: several copies of {source:?}");
         sources.insert(copy.id, source.id);
     }
+    assert!(uncopied.is_empty(), "{context}: no copy of {uncopied:?}");
     sources
 }
 
