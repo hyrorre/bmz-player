@@ -6,6 +6,59 @@ fn number(conn: &Connection, sql: &str) -> i64 {
 }
 
 #[test]
+fn lr2_reports_the_missing_score_table_before_reading_hashes() {
+    let (mut library, mut scores, _, _) = open_test_databases();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ScoreImportRequest {
+        path: dir.path().join("scorelog.db"),
+        kind: ScoreImportKind::Lr2,
+        device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
+    };
+    Connection::open(&request.path)
+        .unwrap()
+        .execute_batch("CREATE TABLE scorelog(sha256)")
+        .unwrap();
+    let before = number(scores.conn(), "SELECT total_changes()");
+    let err = import_scores(&request, &mut library, &mut scores, 200).unwrap_err();
+    assert_eq!(err.to_string(), "score database must contain score table");
+    assert_eq!(number(scores.conn(), "SELECT total_changes()"), before);
+}
+
+#[test]
+fn only_possible_course_modes_require_current_stage_metadata() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let stage = bmz_core::course::CourseEntry {
+        title_hint: String::new(),
+        sha256: Some(hash_to_hex(&sha)),
+        md5: None,
+        chart_id: None,
+    };
+    beatoraja_courses::register(&mut library, "grade", &[stage], &["grade_mirror", "gauge_lr2"]);
+    library.conn().execute("UPDATE charts SET import_version=0", []).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ScoreImportRequest {
+        path: dir.path().join("score.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
+    };
+    let source = Connection::open(&request.path).unwrap();
+    for mode in [20000, 10020, 10003] {
+        create_beatoraja_source(&source, &sha, 123, mode);
+    }
+    let report = import_scores(&request, &mut library, &mut scores, 200).unwrap();
+    assert_eq!((report.skipped, report.failed, report.imported), (3, 0, 0), "{report:?}");
+    // An undefined LN could make mode 10001 valid after a rescan.
+    for mode in [10001, 10010] {
+        source.execute("DELETE FROM score", []).unwrap();
+        create_beatoraja_source(&source, &sha, 123, mode);
+        let err = import_scores(&request, &mut library, &mut scores, 200).unwrap_err();
+        assert!(err.is::<RescanRequired>(), "{err:#}");
+    }
+}
+
+#[test]
 fn beatoraja_preserves_legacy_devices_and_uses_per_play_evidence() {
     let (mut library, mut scores, sha, _) = open_test_databases();
     let root = tempfile::tempdir().unwrap();

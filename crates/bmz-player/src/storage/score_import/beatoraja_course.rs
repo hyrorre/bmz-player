@@ -21,11 +21,29 @@ impl BeatorajaCourseIndex {
         Ok(Self { courses })
     }
 
-    pub(super) fn stages(&self, key: &str) -> &[[u8; 32]] {
-        self.courses
+    fn candidates(
+        &self,
+        key: &str,
+        mode: i64,
+    ) -> Result<&[(StoredCourse, IrCourseIdentity)], String> {
+        let courses = self
+            .courses
             .get(&key.to_ascii_lowercase())
-            .and_then(|items| items.first())
-            .map_or(&[], |(_, identity)| identity.chart_sha256s.as_slice())
+            .ok_or_else(|| "no course with this chart sequence".to_owned())?;
+        // The LN declaration may itself be stale. Skip metadata checks only
+        // when neither possible LN profile can match any registered course.
+        if !courses.iter().any(|(course, _)| {
+            let constraints = &course.definition.constraints;
+            matches_mode(constraints, mode, false) || matches_mode(constraints, mode, true)
+        }) {
+            return Err(format!("no course matches mode {mode}"));
+        }
+        Ok(courses)
+    }
+
+    pub(super) fn stages(&self, key: &str, mode: i64) -> Option<&[[u8; 32]]> {
+        let (_, identity) = self.candidates(key, mode).ok()?.first()?;
+        Some(&identity.chart_sha256s)
     }
 
     pub(super) fn resolve<'a>(
@@ -36,20 +54,22 @@ impl BeatorajaCourseIndex {
         chart_cache: &mut HashMap<[u8; 32], ChartSource>,
         report: &mut ScoreImportReport,
     ) -> Result<Option<(&'a StoredCourse, &'a IrCourseIdentity, LnScorePolicy, u64)>> {
-        let key = sha.to_ascii_lowercase();
-        let Some(candidates) = self.courses.get(&key) else {
-            report.skipped += 1;
-            report.issue(ScoreImportIssueKind::MissingChart, "no course with this chart sequence");
-            return Ok(None);
+        let candidates = match self.candidates(sha, mode) {
+            Ok(candidates) => candidates,
+            Err(reason) => {
+                report.skipped += 1;
+                report.issue(ScoreImportIssueKind::MissingChart, reason);
+                return Ok(None);
+            }
         };
         // All candidates have the same stages, including their LN declarations.
         let mut stages = Vec::with_capacity(candidates[0].1.chart_sha256s.len());
-        for &sha in &candidates[0].1.chart_sha256s {
-            match import_chart_metadata(library, sha, chart_cache) {
+        for &stage_sha in &candidates[0].1.chart_sha256s {
+            match import_chart_metadata(library, stage_sha, chart_cache) {
                 Ok(chart) => stages.push(chart),
                 Err(error) => {
                     report.failed += 1;
-                    report.issue(ScoreImportIssueKind::Metadata, format!("{key}: {error:#}"));
+                    report.issue(ScoreImportIssueKind::Metadata, format!("{sha}: {error:#}"));
                     return Ok(None);
                 }
             }

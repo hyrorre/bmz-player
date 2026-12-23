@@ -49,6 +49,9 @@ impl Check {
     }
 
     pub fn lr2(&mut self, source: &Connection, library: &LibraryDatabase) -> Result<()> {
+        if !table_exists(source, "score")? {
+            return Ok(());
+        }
         let mut stmt = source.prepare("SELECT DISTINCT hash, op_best FROM score")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -121,19 +124,23 @@ impl Check {
             let date = row.get(2).ok().and_then(normalize_imported_played_at);
             let notes = row.get::<_, u32>(3).ok();
             if is_course_hash(&key, 64) || (key.len() == 64 && mode >= 10) {
-                if !evidence_only && table != "scoredatalog" {
-                    let courses = match &self.courses {
-                        Some(index) => index,
-                        None => self.courses.insert(BeatorajaCourseIndex::load(library)?),
-                    };
-                    for &hash in courses.stages(&key) {
+                if table == "scoredatalog" {
+                    continue;
+                }
+                let courses = match &self.courses {
+                    Some(index) => index,
+                    None if evidence_only => continue,
+                    None => self.courses.insert(BeatorajaCourseIndex::load(library)?),
+                };
+                let Some(stages) = courses.stages(&key, mode) else { continue };
+                if !evidence_only {
+                    for &hash in stages {
                         Self::chart(&mut self.charts, library, hash)?;
                     }
                 }
                 if table == "score"
-                    && let Some(courses) = &self.courses
                     && let (Some(date), Some(notes)) = (date, notes)
-                    && courses.stages(&key).iter().all(|hash| self.charts.contains_key(hash))
+                    && stages.iter().all(|hash| self.charts.contains_key(hash))
                     && let Some((_, _, _, expected)) = courses.resolve(
                         &key,
                         mode,
