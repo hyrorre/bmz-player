@@ -513,6 +513,13 @@ struct SourceScoreHistoryMatch {
     device_type: InputDeviceKind,
     source_min_bp: Option<u32>,
     is_aggregate: bool,
+    played_at: i64,
+}
+
+pub(super) enum DeviceCorrection<'a> {
+    Preserve,
+    RecordedPlay { previous_id: i64, matched: &'a mut std::collections::HashSet<i64> },
+    Replace,
 }
 
 enum SourceScoreHistoryLookup {

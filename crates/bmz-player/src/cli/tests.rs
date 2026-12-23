@@ -574,7 +574,9 @@ fn help_text_lists_supported_options() {
     for flag in ["--codec", "--encoder", "--bitrate", "--metadata"] {
         assert!(help.contains(flag), "export help is missing {flag}");
     }
-    assert!(help.contains("replay import <PATH> [--overwrite] [--controller | --midi]"));
+    assert!(
+        help.contains("replay import <PATH> [--overwrite] [--keyboard | --controller | --midi]")
+    );
     assert!(help.contains("table add"));
     assert!(help.contains("table list"));
     assert!(help.contains("table fetch"));
@@ -888,22 +890,34 @@ fn parse_command_routes_course_subcommands() {
 
 #[test]
 fn parse_command_routes_replay_import() {
+    assert!(matches!(
+        parse_command(["replay", "import", "/player"]).unwrap(),
+        Command::Replay(ReplayCommand::Import { device: None, .. })
+    ));
+    assert!(matches!(
+        parse_command(["replay", "import", "/player", "--keyboard"]).unwrap(),
+        Command::Replay(ReplayCommand::Import {
+            device: Some(bmz_core::input::InputDeviceKind::Keyboard),
+            ..
+        })
+    ));
     assert_eq!(
         parse_command(["replay", "import", "/player", "--overwrite", "--controller"]).unwrap(),
         Command::Replay(ReplayCommand::Import {
             path: "/player".to_string(),
             overwrite: true,
-            device: bmz_core::input::InputDeviceKind::Controller,
+            device: Some(bmz_core::input::InputDeviceKind::Controller),
         })
     );
     assert!(matches!(
         parse_command(["replay", "import", "/player", "--midi"]).unwrap(),
         Command::Replay(ReplayCommand::Import {
-            device: bmz_core::input::InputDeviceKind::Midi,
+            device: Some(bmz_core::input::InputDeviceKind::Midi),
             ..
         })
     ));
     assert!(parse_command(["replay", "import", "/player", "--midi", "--controller"]).is_err());
+    assert!(parse_command(["replay", "import", "/player", "--keyboard", "--controller"]).is_err());
     assert!(parse_command(["replay", "import", "/player", "--unknown"]).is_err());
     assert!(parse_command(["replay", "import", "/player", "/other"]).is_err());
 }

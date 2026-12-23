@@ -45,6 +45,12 @@ struct BeatorajaReplayData {
     keylog: Vec<LegacyKeyInput>,
     #[serde(default)]
     keyinput: Option<String>,
+    #[serde(default, rename = "keyboardEventKeys")]
+    keyboard_keys: Option<Vec<i32>>,
+    #[serde(default, rename = "controllerEventKeys")]
+    controller_keys: Option<Vec<i32>>,
+    #[serde(default, rename = "mouseScratchEventKeys")]
+    mouse_scratch_keys: Option<Vec<i32>>,
     #[serde(default)]
     gauge: i64,
     #[serde(default)]
@@ -97,6 +103,31 @@ struct BeatorajaReplayData {
 }
 
 impl BeatorajaReplayData {
+    // ReplayData.validate limits each assignment list to 256 entries and
+    // ignores keys outside 0..256. Mouse scratch uses the keyboard processor.
+    fn input_devices(&self) -> Result<[Option<InputDeviceKind>; 256]> {
+        const KEYBOARD: u8 = 1;
+        const CONTROLLER: u8 = 2;
+        let mut devices = [0; 256];
+        for (keys, mask) in [
+            (&self.keyboard_keys, KEYBOARD),
+            (&self.mouse_scratch_keys, KEYBOARD),
+            (&self.controller_keys, CONTROLLER),
+        ] {
+            let keys = keys.as_deref().unwrap_or_default();
+            anyhow::ensure!(keys.len() <= 256, "too many beatoraja replay device keys");
+            for index in keys.iter().filter_map(|&v| u8::try_from(v).ok()) {
+                devices[usize::from(index)] |= mask;
+            }
+        }
+        Ok(devices.map(|mask| match mask {
+            KEYBOARD => Some(InputDeviceKind::Keyboard),
+            CONTROLLER => Some(InputDeviceKind::Controller),
+            // No assignment or a key shared by both devices.
+            _ => None,
+        }))
+    }
+
     fn validate_scoring_rule(&self) -> Result<()> {
         // BMSPlayer records the effective rule even if the requested rule
         // fell back to beatoraja. A different effective rule cannot be
@@ -273,6 +304,7 @@ struct DecodedKeyInput {
     time_us: i64,
     keycode: usize,
     pressed: bool,
+    device: Option<InputDeviceKind>,
 }
 
 pub fn load_beatoraja_replay(path: &Path) -> Result<BeatorajaReplay> {
@@ -346,16 +378,24 @@ fn decode_replay_data(data: BeatorajaReplayData) -> Result<BeatorajaReplay> {
         bail!("legacy beatoraja PatternModifyLog replays are not supported");
     }
     data.validate_scoring_rule()?;
-    let key_inputs = match data.keyinput.as_deref() {
+    let devices = data.input_devices()?;
+    let mut key_inputs = match data.keyinput.as_deref() {
         Some(encoded) if !encoded.is_empty() => decode_packed_key_input(encoded)?,
         _ => decode_legacy_key_input(&data.keylog)?,
     };
     validate_key_input_order(&key_inputs)?;
+    for input in &mut key_inputs {
+        input.device = devices.get(input.keycode).copied().flatten();
+    }
 
     Ok(BeatorajaReplay { data, key_inputs })
 }
 
 impl BeatorajaReplay {
+    pub(super) fn has_recorded_devices(&self) -> bool {
+        self.key_inputs.iter().any(|input| input.device.is_some())
+    }
+
     pub fn chart_sha256(&self) -> Result<[u8; 32]> {
         super::common::hex_to_hash::<32>(&self.data.sha256)
             .map_err(anyhow::Error::from)
@@ -418,7 +458,7 @@ impl BeatorajaReplay {
         }
     }
 
-    fn playback_layout(
+    pub(super) fn playback_layout(
         &self,
         conversion: BeatorajaReplayConversion,
     ) -> Result<(DoubleOption, Option<RecordedSevenToNine>)> {
@@ -471,6 +511,15 @@ impl BeatorajaReplay {
     }
 
     pub fn to_replay_file(&self, conversion: BeatorajaReplayConversion) -> Result<ReplayFile> {
+        self.convert_with_devices(conversion, false, None)
+    }
+
+    pub(super) fn convert_with_devices(
+        &self,
+        conversion: BeatorajaReplayConversion,
+        replace_device: bool,
+        previous_history: Option<&ReplayFile>,
+    ) -> Result<ReplayFile> {
         let chart_sha256 = self.chart_sha256()?;
         let (double_option, seven_to_nine) = self.playback_layout(conversion)?;
         let modifiers = self.data.chart_modifiers.filter(RecordedChartModifiers::active);
@@ -497,12 +546,24 @@ impl BeatorajaReplay {
             None
         };
         let gauge_type = beatoraja_gauge_type(self.data.gauge)?;
-        let events = self
-            .key_inputs
-            .iter()
-            .map(|input| replay_event(*input, event_key_mode, conversion.device_kind))
-            .filter_map(Result::transpose)
-            .collect::<Result<Vec<_>>>()?;
+        let mut events = Vec::with_capacity(self.key_inputs.len());
+        for &input in &self.key_inputs {
+            let Some(mut event) = replay_event(input, event_key_mode, conversion.device_kind)?
+            else {
+                continue;
+            };
+            if !replace_device {
+                let previous =
+                    previous_history.and_then(|file| file.events.get(events.len())).filter(|old| {
+                        old.time == event.time && old.lane == event.lane && old.kind == event.kind
+                    });
+                event.device_kind = input
+                    .device
+                    .or_else(|| previous.map(|old| old.device_kind))
+                    .unwrap_or(conversion.device_kind);
+            }
+            events.push(event);
+        }
         let lane_shuffle_pattern = replay_lane_shuffle_pattern(
             arrange_mode,
             arrange,
@@ -595,6 +656,7 @@ fn decode_packed_key_input(encoded: &str) -> Result<Vec<DecodedKeyInput>> {
             time_us,
             keycode: usize::from(signed_keycode.unsigned_abs() - 1),
             pressed: signed_keycode > 0,
+            device: None,
         });
     }
     Ok(inputs)
@@ -616,6 +678,7 @@ fn decode_legacy_key_input(inputs: &[LegacyKeyInput]) -> Result<Vec<DecodedKeyIn
                 keycode: usize::try_from(input.keycode)
                     .context("beatoraja keycode does not fit usize")?,
                 pressed: input.pressed,
+                device: None,
             })
         })
         .collect()
@@ -1002,6 +1065,29 @@ mod tests {
         assert_eq!(convert(Some(json!({ "gaugeAutoShift": 5 }))), None);
         // Replays from before upstream 0def25a have no scoring settings.
         assert_eq!(convert(None), None);
+    }
+
+    #[test]
+    fn device_assignments_use_raw_keycodes_and_fall_back_for_shared_or_unknown_keys() {
+        use InputDeviceKind::{Controller, Keyboard, Midi};
+        let mut value = base_json();
+        value["keyinput"] =
+            json!(packed_keyinput(&[(1, 1), (-1, 2), (2, 3), (8, 4), (3, 5), (4, 6)]));
+        value["keyboardEventKeys"] = json!([-1, 0, 2, 256]);
+        value["controllerEventKeys"] = json!([1, 2, 2]);
+        value["mouseScratchEventKeys"] = json!([7]);
+        let replay = decode_json(value.clone());
+        let mut config = conversion(KeyMode::K7);
+        config.device_kind = Midi;
+        let converted = replay.to_replay_file(config).unwrap();
+        assert_eq!(
+            converted.events.iter().map(|e| e.device_kind).collect::<Vec<_>>(),
+            [Keyboard, Keyboard, Controller, Keyboard, Midi, Midi]
+        );
+        let forced = replay.convert_with_devices(config, true, None).unwrap();
+        assert!(forced.events.iter().all(|e| e.device_kind == Midi));
+        value["controllerEventKeys"] = json!(vec![1; 257]);
+        assert!(decode_beatoraja_replay(gzip(value.to_string().as_bytes()).as_slice()).is_err());
     }
 
     #[test]

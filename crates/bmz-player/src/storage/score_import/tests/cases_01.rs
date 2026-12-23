@@ -82,6 +82,8 @@ fn lr2_import_skips_unsupported_op_best_arrangements() {
         assert_eq!(report.skipped, 1, "op_best={op_best}");
         assert_eq!(report.imported, 0, "op_best={op_best}");
         assert_eq!(report.failed, 0, "op_best={op_best}");
+        library_db.conn().execute("UPDATE charts SET import_version=0", []).unwrap();
+        preflight::Check::default().lr2(&source, &library_db).unwrap();
     }
 }
 
@@ -100,7 +102,7 @@ fn beatoraja_import_preserves_fast_slow_counts_and_current_schema_fields() {
         &library_db,
         &mut score_db,
         1_700_000_000,
-        InputDeviceKind::Controller,
+        ImportDevice::Fallback(InputDeviceKind::Controller),
     )
     .unwrap();
 
@@ -240,7 +242,7 @@ fn beatoraja_reimport_corrects_device_type_without_adding_history() {
         &library_db,
         &mut score_db,
         1_700_000_000,
-        InputDeviceKind::Keyboard,
+        ImportDevice::Fallback(InputDeviceKind::Keyboard),
     )
     .unwrap();
     assert_eq!(first.imported, 1);
@@ -251,7 +253,7 @@ fn beatoraja_reimport_corrects_device_type_without_adding_history() {
         &library_db,
         &mut score_db,
         1_700_000_000,
-        InputDeviceKind::Controller,
+        ImportDevice::Replace(InputDeviceKind::Controller),
     )
     .unwrap();
     assert_eq!(corrected.imported, 0);

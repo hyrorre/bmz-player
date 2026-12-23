@@ -12,6 +12,12 @@ pub(crate) fn local_datetime(seconds: i64) -> DateTime {
     try_local_datetime(seconds).unwrap_or_else(|| utc_datetime(seconds))
 }
 
+/// A calendar key keeps DST changes out of the day-boundary calculation.
+pub(crate) fn local_date(seconds: i64) -> i64 {
+    let date = local_datetime(seconds);
+    date.year * 10_000 + i64::from(date.month * 100 + date.day)
+}
+
 #[cfg(unix)]
 fn try_local_datetime(seconds: i64) -> Option<DateTime> {
     let raw_time = libc::time_t::try_from(seconds).ok()?;

@@ -13,6 +13,8 @@ use super::*;
 mod beatoraja_courses;
 #[path = "tests/external_details.rs"]
 mod external_details;
+#[path = "tests/keypress.rs"]
+mod keypress_import;
 #[path = "tests/player_stats.rs"]
 mod player_stats;
 #[path = "tests/regressions.rs"]

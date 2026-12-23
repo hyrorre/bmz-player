@@ -169,6 +169,26 @@ pub(super) struct HistoryFiles {
 }
 
 impl HistoryFiles {
+    fn target(
+        &mut self,
+        day: &Path,
+        stamp: &str,
+        digest: &str,
+        chart: &ChartListItem,
+    ) -> Result<(PathBuf, Option<u64>)> {
+        // MoveFileExW needs an extended-length path for long replay names.
+        #[cfg(windows)]
+        let day = &day.canonicalize()?;
+        let path = self.destination(day, stamp, digest, chart)?;
+        let previous_len = match fs::symlink_metadata(&path) {
+            Ok(info) if info.is_file() && !is_link_or_reparse_point(&info) => Some(info.len()),
+            Ok(_) => bail!("refusing non-file replaylog destination"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok((path, previous_len))
+    }
+
     fn destination(
         &mut self,
         day: &Path,
@@ -242,34 +262,46 @@ impl<'a> HistoryName<'a> {
         files: &mut HistoryFiles,
         chart: &ChartListItem,
         digest: &str,
-        replay: &ReplayFile,
+        convert: impl FnOnce(Option<&Path>) -> Result<ReplayFile>,
     ) -> Result<ImportOneOutcome> {
         let root = history_directory(&paths.replay_dir);
         let month = root.join(&self.month);
         let day = month.join(self.day);
         checked_metadata(&paths.replay_dir)?;
-        for directory in [&root, &month, &day] {
-            if let Err(error) = fs::create_dir(directory)
-                && error.kind() != std::io::ErrorKind::AlreadyExists
-            {
-                return Err(error.into());
+        let directories = [&root, &month, &day];
+        let mut existing_day = true;
+        for directory in directories {
+            match fs::symlink_metadata(directory) {
+                Ok(info) if info.is_dir() && !is_link_or_reparse_point(&info) => {}
+                Ok(_) => bail!("invalid replaylog destination"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    existing_day = false;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
             }
-            ensure!(checked_metadata(directory)?.is_dir(), "invalid replaylog destination");
         }
-        // tempfile's MoveFileExW call needs an extended-length path when the
-        // profile, timestamp, title and source digest together exceed MAX_PATH.
-        #[cfg(windows)]
-        let day = day.canonicalize()?;
-        // The source digest separates recordings from different players and
-        // backups. Conversion settings must not change this identity.
-        let path = files.destination(&day, self.stamp, digest, chart)?;
-        let previous_len = match fs::symlink_metadata(&path) {
-            Ok(info) if info.is_file() && !is_link_or_reparse_point(&info) => Some(info.len()),
-            Ok(_) => bail!("refusing non-file replaylog destination"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+        let (path, previous_len, replay) = if existing_day {
+            let (path, len) = files.target(&day, self.stamp, digest, chart)?;
+            let replay = convert(len.map(|_| path.as_path()))?;
+            (path, len, replay)
+        } else {
+            // With no prior recording to inherit devices from, validate before
+            // creating any directories for this date.
+            let replay = convert(None)?;
+            for directory in directories {
+                if let Err(error) = fs::create_dir(directory)
+                    && error.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(error.into());
+                }
+                ensure!(checked_metadata(directory)?.is_dir(), "invalid replaylog destination");
+            }
+            let (path, len) = files.target(&day, self.stamp, digest, chart)?;
+            ensure!(len.is_none(), "replaylog destination appeared during conversion");
+            (path, len, replay)
         };
-        if !save_imported_history_if_changed(&path, replay, previous_len)
+        if !save_imported_history_if_changed(&path, &replay, previous_len)
             .with_context(|| format!("failed to save imported history: {}", path.display()))?
         {
             return Ok(ImportOneOutcome::Unchanged);

@@ -15,6 +15,8 @@ impl LibrarySettingsState {
     /// 入力中のパスやデバイスは維持し、前のプロファイルの処理結果だけを消す。
     pub(super) fn clear_import_feedback(&mut self) {
         self.score.feedback = ImportFeedback::default();
+        self.score.replace_device_kind = false;
+        self.replay.replace_device_kind = false;
         self.replay.feedback = ImportFeedback::default();
         self.replay.progress = None;
     }
@@ -25,6 +27,7 @@ pub(super) struct ScoreImportForm {
     path: String,
     kind: ScoreImportKind,
     device_type: InputDeviceKind,
+    replace_device_kind: bool,
     pub(super) feedback: ImportFeedback,
 }
 
@@ -32,6 +35,7 @@ pub(super) struct ScoreImportForm {
 pub(super) struct ReplayImportForm {
     path: String,
     device_type: InputDeviceKind,
+    replace_device_kind: bool,
     overwrite: bool,
     pub(super) feedback: ImportFeedback,
     pub(super) progress: Option<ReplayImportProgress>,
@@ -306,6 +310,7 @@ mod library_state_tests {
                     path: "score.db".into(),
                     kind: ScoreImportKind::default(),
                     device_type: InputDeviceKind::Keyboard,
+                    replace_device_kind: false,
                 }),
                 replay: Some(ImportBeatorajaReplaysRequest::new("replay")),
                 cancel_replay: true,

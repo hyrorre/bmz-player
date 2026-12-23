@@ -55,7 +55,10 @@ struct ReplayImportDefaults {
 pub struct ImportBeatorajaReplaysRequest {
     pub source: PathBuf,
     pub overwrite_protected_slots: bool,
+    /// Fallback for unassigned or ambiguous keys in new recordings.
     pub device_kind: InputDeviceKind,
+    /// Apply device_kind to every event, including previously imported files.
+    pub replace_device_kind: bool,
 }
 
 impl ImportBeatorajaReplaysRequest {
@@ -64,6 +67,7 @@ impl ImportBeatorajaReplaysRequest {
             source: source.into(),
             overwrite_protected_slots: false,
             device_kind: InputDeviceKind::Keyboard,
+            replace_device_kind: false,
         }
     }
 }
@@ -321,57 +325,72 @@ pub fn write_replay_import_details(
     Ok(path)
 }
 
+fn obsolete_slots(
+    db: &ScoreDatabase,
+    key: ScoreKey,
+    slot: u8,
+    source_path: &str,
+    digest: &str,
+) -> Result<Vec<ReplaySlotRecord>> {
+    // Older importers ignored keyModeConvert and could save a DOUBLE MIRROR
+    // recording under Off, or honor a stale legacy doubleoption. Move only
+    // exact matches of that import, never a different recording or BMZ slot.
+    let mut obsolete = Vec::new();
+    for bucket in [
+        DoubleOptionScoreBucket::Off,
+        DoubleOptionScoreBucket::Battle,
+        DoubleOptionScoreBucket::BattleAutoScratch,
+    ] {
+        if bucket == key.double_option {
+            continue;
+        }
+        let key = ScoreKey { double_option: bucket, ..key };
+        if let Some(old) = db.replay_slot(key, slot)?
+            && old.source_kind == ScoreSourceKind::Beatoraja
+            && old.source_path == source_path
+            && (old.source_fingerprint == digest
+                || matches!(
+                    old.source_fingerprint.split(':').next(),
+                    Some("beatoraja-replay-v1" | "beatoraja-replay-v2" | REPLAY_IMPORT_CONVERSION)
+                ))
+            && old.source_fingerprint.rsplit(':').next() == Some(digest)
+        {
+            let file_name = replay_slot_file_name(
+                key.chart_sha256,
+                key.ln_policy,
+                bucket,
+                key.rule_mode,
+                old.slot,
+            );
+            let current = format!("replay/{file_name}");
+            if old.replay_path == current
+                || old.replay_path == current.replace(".bmzreplay", ".toml")
+            {
+                obsolete.push(old);
+            }
+        }
+    }
+    Ok(obsolete)
+}
+
 fn flush_slots(
     db: &mut ScoreDatabase,
     paths: &ProfilePaths,
     records: &mut Vec<ReplaySlotRecord>,
     legacy_paths: &mut Vec<String>,
 ) -> Result<()> {
-    // Older importers ignored keyModeConvert and could save a DOUBLE MIRROR
-    // recording under Off, or honor a stale legacy doubleoption. Move only
-    // exact matches of that import, never a different recording or BMZ slot.
     let mut obsolete = Vec::new();
     for record in records.iter().filter(|row| {
         row.source_fingerprint.split(':').take(2).any(|part| part == KEY_MODE_IMPORT_CONVERSION)
     }) {
-        for bucket in [
-            DoubleOptionScoreBucket::Off,
-            DoubleOptionScoreBucket::Battle,
-            DoubleOptionScoreBucket::BattleAutoScratch,
-        ] {
-            if bucket == record.double_option {
-                continue;
-            }
-            let key = ScoreKey::with_options(
-                record.chart_sha256,
-                record.ln_policy,
-                bucket,
-                record.rule_mode,
-            );
-            if let Some(old) = db.replay_slot(key, record.slot)?
-                && old.source_kind == ScoreSourceKind::Beatoraja
-                && old.source_path == record.source_path
-                && matches!(
-                    old.source_fingerprint.split(':').next(),
-                    Some("beatoraja-replay-v1" | "beatoraja-replay-v2" | REPLAY_IMPORT_CONVERSION)
-                )
-                && old.source_fingerprint.rsplit(':').next()
-                    == record.source_fingerprint.rsplit(':').next()
-            {
-                let file_name = replay_slot_file_name(
-                    key.chart_sha256,
-                    key.ln_policy,
-                    bucket,
-                    key.rule_mode,
-                    old.slot,
-                );
-                let current = format!("replay/{file_name}");
-                if old.replay_path == current
-                    || old.replay_path == current.replace(".bmzreplay", ".toml")
-                {
-                    obsolete.push(old);
-                }
-            }
+        let key = ScoreKey::with_options(
+            record.chart_sha256,
+            record.ln_policy,
+            record.double_option,
+            record.rule_mode,
+        );
+        if let Some((_, digest)) = record.source_fingerprint.rsplit_once(':') {
+            obsolete.extend(obsolete_slots(db, key, record.slot, &record.source_path, digest)?);
         }
     }
     db.replace_replay_slots(records, &obsolete)?;
@@ -393,6 +412,46 @@ fn remove_superseded_replay(db: &ScoreDatabase, paths: &ProfilePaths, path: &str
     }
 }
 
+/// Slot names are reused across plays. Carry a prior device over only when
+/// the actual source bytes match, independent of converter revisions.
+fn import_device<'a>(
+    request: &ImportBeatorajaReplaysRequest,
+    paths: &ProfilePaths,
+    digest: &str,
+    previous: Option<&str>,
+    mut files: impl Iterator<Item = (&'a str, [u8; 32])>,
+) -> InputDeviceKind {
+    let fallback = request.device_kind;
+    let Some(fingerprint) = previous else { return fallback };
+    let mut parts = fingerprint.rsplit(':');
+    if request.replace_device_kind || parts.next() != Some(digest) {
+        return fallback;
+    }
+    // revision[:options]:device:threshold:sha256
+    if let Some(device) = parts.nth(1) {
+        return match device {
+            "keyboard" => InputDeviceKind::Keyboard,
+            "controller" => InputDeviceKind::Controller,
+            "midi" => InputDeviceKind::Midi,
+            _ => fallback,
+        };
+    }
+    // Older versions stored only the BRD digest, optionally with a revision.
+    // All stages used the same device. A partial course may have lost its
+    // first file, so look for the first readable stage with an input event.
+    let Ok(root) = paths.replay_dir.canonicalize() else { return fallback };
+    files
+        .find_map(|(path, hash)| {
+            let path = paths.root_dir.join(path).canonicalize().ok()?;
+            if !path.starts_with(&root) {
+                return None;
+            }
+            let file = super::replay::load_replay_for_chart(&path, hash).ok()?;
+            Some(file.events.first()?.device_kind)
+        })
+        .unwrap_or(fallback)
+}
+
 fn import_one(
     library_db: &LibraryDatabase,
     score_db: &mut ScoreDatabase,
@@ -404,9 +463,7 @@ fn import_one(
     history_files: &mut history::HistoryFiles,
 ) -> Result<ImportOneOutcome> {
     let history = history::HistoryName::from_path(source_path)?;
-    let (document, source_fingerprint) =
-        load_beatoraja_replay_document_with_fingerprint(source_path)?;
-    let history = history.map(|name| (name, source_fingerprint.as_str()));
+    let (document, digest) = load_beatoraja_replay_document_with_fingerprint(source_path)?;
     let stages = match &document {
         BeatorajaReplayDocument::Single(replay) => std::slice::from_ref(replay.as_ref()),
         BeatorajaReplayDocument::Course(stages) => stages.as_slice(),
@@ -431,12 +488,10 @@ fn import_one(
     if revision.is_empty() {
         revision.push(REPLAY_IMPORT_CONVERSION.to_owned());
     }
-    let source_fingerprint = format!(
-        "{}:{}:{}:{source_fingerprint}",
-        revision.join(":"),
-        request.device_kind.as_str(),
-        defaults.h_random_threshold_ms,
-    );
+    if !request.replace_device_kind && stages.iter().any(BeatorajaReplay::has_recorded_devices) {
+        revision.push("event-devices-v1".to_owned());
+    }
+    let revision = revision.join(":");
     let replay = match document {
         BeatorajaReplayDocument::Single(replay) => *replay,
         BeatorajaReplayDocument::Course(_) if history.is_some() => {
@@ -449,7 +504,8 @@ fn import_one(
                 profile_paths,
                 request,
                 source_path,
-                source_fingerprint,
+                &revision,
+                &digest,
                 defaults,
                 course_targets,
                 stages,
@@ -479,27 +535,63 @@ fn import_one(
         .with_context(|| format!("unsupported library key mode: {}", chart.mode))?;
     let ln_setting = replay_ln_setting(&replay)?;
     let ln_policy = score_ln_policy(ln_setting, chart.ln_profile);
-    let converted = replay.to_replay_file(BeatorajaReplayConversion {
+    let mut conversion = BeatorajaReplayConversion {
         key_mode,
         ln_policy,
         judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
         device_kind: request.device_kind,
         h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
         seven_to_nine_type: defaults.seven_to_nine_type,
-    })?;
-    validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
-    if let Some((name, digest)) = history {
-        return name.save(profile_paths, history_files, chart, digest, &converted);
+    };
+    if let Some(name) = history {
+        return name.save(profile_paths, history_files, chart, &digest, |existing| {
+            let previous = existing
+                .filter(|_| !request.replace_device_kind)
+                .and_then(|path| super::replay::load_replay_for_chart(path, chart_sha256).ok());
+            let converted = replay.convert_with_devices(
+                conversion,
+                request.replace_device_kind,
+                previous.as_ref(),
+            )?;
+            validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
+            Ok(converted)
+        });
     }
     let slot = replay_slot_from_path(source_path)?;
     let rule_mode = RuleMode::Beatoraja;
     let key = ScoreKey::with_options(
         chart_sha256,
         ln_policy,
-        converted.double_option_bucket(),
+        replay.playback_layout(conversion)?.0.score_bucket(),
         rule_mode,
     );
     let previous = score_db.replay_slot(key, slot)?;
+    let existing = previous.as_ref().filter(|row| {
+        row.source_kind == ScoreSourceKind::Beatoraja
+            && row.source_fingerprint.rsplit(':').next() == Some(digest.as_str())
+    });
+    let source_path_text = source_path.to_string_lossy().into_owned();
+    let relocated =
+        if existing.is_none() && replay.has_key_mode_settings() && !request.replace_device_kind {
+            obsolete_slots(score_db, key, slot, &source_path_text, &digest)?.into_iter().next()
+        } else {
+            None
+        };
+    let prior = existing.or(relocated.as_ref());
+    conversion.device_kind = import_device(
+        request,
+        profile_paths,
+        &digest,
+        prior.map(|row| row.source_fingerprint.as_str()),
+        prior.into_iter().map(|row| (row.replay_path.as_str(), chart_sha256)),
+    );
+    let source_fingerprint = format!(
+        "{revision}:{}:{}:{digest}",
+        conversion.device_kind.as_str(),
+        defaults.h_random_threshold_ms
+    );
+    let converted = replay.convert_with_devices(conversion, request.replace_device_kind, None)?;
+    validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
     if let Some(previous) = previous.as_ref()
         && previous.source_kind != ScoreSourceKind::Beatoraja
         && !request.overwrite_protected_slots
@@ -520,7 +612,6 @@ fn import_one(
     );
     let destination = profile_paths.replay_dir.join(&file_name);
     let replay_path = format!("replay/{file_name}");
-    let source_path_text = source_path.to_string_lossy().into_owned();
     if let Some(previous) = previous.as_ref()
         && previous.source_kind == ScoreSourceKind::Beatoraja
         && previous.source_fingerprint == source_fingerprint
@@ -583,7 +674,8 @@ fn import_course_replay(
     profile_paths: &ProfilePaths,
     request: &ImportBeatorajaReplaysRequest,
     source_path: &Path,
-    source_fingerprint: String,
+    revision: &str,
+    digest: &str,
     defaults: ReplayImportDefaults,
     course_targets: &[CourseReplayTarget],
     stages: Vec<BeatorajaReplay>,
@@ -696,12 +788,22 @@ fn import_course_replay(
             previous.source_kind,
         )));
     }
-    let old_replays = match previous.as_ref() {
-        Some(row) if row.replay_only && row.source_kind == ScoreSourceKind::Beatoraja.as_str() => {
-            score_db.list_course_replays(row.course_score_id)?
-        }
-        _ => Vec::new(),
+    let prior = previous
+        .as_ref()
+        .filter(|row| row.replay_only && row.source_kind == ScoreSourceKind::Beatoraja.as_str());
+    let old_replays = match prior {
+        Some(row) => score_db.list_course_replays(row.course_score_id)?,
+        None => Vec::new(),
     };
+    let device_kind = import_device(
+        request,
+        profile_paths,
+        digest,
+        prior.map(|row| row.source_fingerprint.as_str()),
+        old_replays.iter().map(|replay| (replay.replay_path.as_str(), replay.chart_sha256)),
+    );
+    let source_fingerprint =
+        format!("{revision}:{}:{}:{digest}", device_kind.as_str(), defaults.h_random_threshold_ms);
     if let Some(previous) = previous.as_ref()
         && previous.source_fingerprint == source_fingerprint
         && !old_replays.is_empty()
@@ -728,14 +830,18 @@ fn import_course_replay(
         let key_mode = KeyMode::from_str_opt(&chart.mode)
             .with_context(|| format!("unsupported library key mode: {}", chart.mode))?;
         let converted = stage
-            .to_replay_file(BeatorajaReplayConversion {
-                key_mode,
-                ln_policy,
-                judge_constraint: target.definition.constraints.judge,
-                device_kind: request.device_kind,
-                h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
-                seven_to_nine_type: defaults.seven_to_nine_type,
-            })
+            .convert_with_devices(
+                BeatorajaReplayConversion {
+                    key_mode,
+                    ln_policy,
+                    judge_constraint: target.definition.constraints.judge,
+                    device_kind,
+                    h_random_threshold_ms: Some(defaults.h_random_threshold_ms),
+                    seven_to_nine_type: defaults.seven_to_nine_type,
+                },
+                request.replace_device_kind,
+                None,
+            )
             .with_context(|| format!("cannot convert course replay stage {}", position + 1))?;
         validate_replay_chart(
             library_db,
@@ -1214,6 +1320,15 @@ mod tests {
         assert!(report.issues[0].message.contains("chartModifiers"));
         assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
         assert_eq!(fs::read(&saved).unwrap(), bytes);
+
+        let day = player.join("replaylog/2026-12/07");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("20261207_120000.brd"), gzip(value.to_string().as_bytes())).unwrap();
+        let history = ImportBeatorajaReplaysRequest::new(&day);
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &history).unwrap();
+        assert_eq!(report.unsupported, 1);
+        assert!(report.issues[0].message.contains("chartModifiers"));
+        assert!(!history_directory(&paths.replay_dir).exists());
     }
 
     #[test]
@@ -1337,6 +1452,46 @@ mod tests {
     }
 
     #[test]
+    fn device_fallback_survives_legacy_fingerprints_but_does_not_leak_into_new_plays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join(format!("{}.brd", "02".repeat(32)));
+        fs::write(&source, replay_bytes()).unwrap();
+        let paths = profile_paths(tmp.path());
+        let (library, mut scores) = databases();
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let import = |scores: &mut ScoreDatabase, request: &ImportBeatorajaReplaysRequest| {
+            import_beatoraja_replays(&library, scores, &paths, request).unwrap()
+        };
+        let mut request = ImportBeatorajaReplaysRequest::new(&source);
+        request.device_kind = InputDeviceKind::Controller;
+        assert_eq!(import(&mut scores, &request).imported, 1);
+        let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let device = || load_replay(&path).unwrap().events[0].device_kind;
+        slot.source_fingerprint = slot.source_fingerprint.rsplit(':').next().unwrap().to_owned();
+        scores.upsert_replay_slot(&slot).unwrap();
+        request.device_kind = InputDeviceKind::Keyboard;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert_eq!(device(), InputDeviceKind::Controller);
+        assert_eq!(import(&mut scores, &request).unchanged, 1);
+
+        let mut value = replay_value();
+        value["date"] = json!(1_700_000_222);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert_eq!(device(), InputDeviceKind::Keyboard);
+        value["controllerEventKeys"] = json!([0]);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        request.replace_device_kind = true;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert_eq!(device(), InputDeviceKind::Keyboard);
+        request.replace_device_kind = false;
+        assert_eq!(import(&mut scores, &request).replaced, 1);
+        assert_eq!(device(), InputDeviceKind::Controller);
+        assert_eq!(import(&mut scores, &request).unchanged, 1);
+    }
+
+    #[test]
     fn imports_replay_with_nullable_metrics_and_provenance() {
         let root = temp_root("success");
         let player = root.join("player");
@@ -1404,6 +1559,7 @@ mod tests {
 
         let mut request = ImportBeatorajaReplaysRequest::new(&player);
         request.device_kind = InputDeviceKind::Controller;
+        request.replace_device_kind = true;
         let mut reimport =
             || import_beatoraja_replays(&library_db, &mut score_db, &paths, &request).unwrap();
         assert_eq!(reimport().replaced, 1);
@@ -1620,6 +1776,38 @@ mod tests {
     }
 
     #[test]
+    fn reimport_carries_device_from_a_digest_only_double_mirror_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(format!("{}.brd", "02".repeat(32)));
+        fs::write(&source, replay_bytes()).unwrap();
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let mut request = ImportBeatorajaReplaysRequest::new(&source);
+        request.device_kind = InputDeviceKind::Controller;
+        import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        let off = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let mut old = scores.replay_slot(off, 0).unwrap().unwrap();
+
+        // Before keyModeConvert was supported this exact BRD landed in Off.
+        let mut value = replay_value();
+        value["keyModeConvert"] = json!(2);
+        fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
+        old.source_fingerprint =
+            load_beatoraja_replay_document_with_fingerprint(&source).unwrap().1;
+        scores.upsert_replay_slot(&old).unwrap();
+
+        let automatic = ImportBeatorajaReplaysRequest::new(&source);
+        let report = import_beatoraja_replays(&library, &mut scores, &paths, &automatic).unwrap();
+        assert_eq!(report.imported, 1);
+        assert!(scores.replay_slot(off, 0).unwrap().is_none());
+        assert!(!paths.root_dir.join(old.replay_path).exists());
+        let double = ScoreKey { double_option: DoubleOptionScoreBucket::Battle, ..off };
+        let current = scores.replay_slot(double, 0).unwrap().unwrap();
+        let replay = load_replay(&paths.root_dir.join(current.replay_path)).unwrap();
+        assert_eq!(replay.events[0].device_kind, InputDeviceKind::Controller);
+    }
+
+    #[test]
     fn reimport_relocates_only_an_exact_obsolete_import_after_a_successful_conversion() {
         let root = tempfile::tempdir().unwrap();
         let player = root.path().join("player");
@@ -1643,7 +1831,7 @@ mod tests {
         value["keyModeConvert"] = json!(2);
         fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
         let (_, hash) = load_beatoraja_replay_document_with_fingerprint(&source).unwrap();
-        old.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:keyboard:125:{hash}");
+        old.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:midi:125:{hash}");
         scores.upsert_replay_slot(&old).unwrap();
         let local = ReplaySlotRecord {
             double_option: double.double_option,
@@ -1663,12 +1851,14 @@ mod tests {
         let current = scores.replay_slot(double, 0).unwrap().unwrap();
         let double_path = paths.root_dir.join(current.replay_path);
         assert_eq!(load_replay(&double_path).unwrap().double_option_bucket(), double.double_option);
+        assert_eq!(load_replay(&double_path).unwrap().events[0].device_kind, InputDeviceKind::Midi);
 
         // Same source name with different contents, and BMZ's own slot, stay.
         fs::write(&off_path, &old_bytes).unwrap();
         old.source_fingerprint.push('0');
         scores.upsert_replay_slot(&old).unwrap();
         request.device_kind = InputDeviceKind::Controller;
+        request.replace_device_kind = true;
         assert_eq!(import(&mut scores, &request).replaced, 1);
         assert!(scores.replay_slot(off, 0).unwrap().is_some());
         old.source_fingerprint.pop();
@@ -1996,6 +2186,7 @@ mod tests {
         assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
         second.as_object_mut().unwrap().remove("chartModifiers");
         second["requestedPrimaryScoringRuleId"] = json!("pulsus");
+        second["controllerEventKeys"] = json!([0]);
         second["scoringSettings"] = json!({});
         second["config"] = json!({"judgetype": "Lowest"});
         assert_eq!(replace(&second).replaced, 1);
@@ -2022,12 +2213,15 @@ mod tests {
         assert_eq!(stage(0).judge_window_rates.unwrap().keys, [100, 125, 0]);
         assert_eq!(stage(0).judge_window_rates.unwrap().long_note_margin, 50);
         assert_eq!(stage(1).judge_algorithm, Some(JudgeAlgorithm::Lowest));
+        assert_eq!(stage(0).events[0].device_kind, InputDeviceKind::Keyboard);
+        assert_eq!(stage(1).events[0].device_kind, InputDeviceKind::Controller);
         assert_eq!(stage(1).judge_window_rates.unwrap().scratch, [100, 100, 0]);
         assert!(stage(1).player().recorded_beatoraja_rule);
 
         let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);
         request.device_kind = InputDeviceKind::Controller;
+        request.replace_device_kind = true;
         let report =
             import_beatoraja_replays(&library_db, &mut score_db, &paths, &request).unwrap();
         assert_eq!((report.course_imported, report.replaced), (1, 1));
@@ -2038,6 +2232,51 @@ mod tests {
                 .unchanged,
             1
         );
+
+        // Legacy courses had one device across all stages and no device in
+        // the fingerprint. A lost or broken first stage must not reset it.
+        second.as_object_mut().unwrap().remove("controllerEventKeys");
+        fs::write(&source, gzip(json!([first, second]).to_string().as_bytes())).unwrap();
+        let digest = load_beatoraja_replay_document_with_fingerprint(&source).unwrap().1;
+        let automatic = ImportBeatorajaReplaysRequest::new(&player);
+        let stages_for = |scores: &ScoreDatabase| {
+            let row = scores
+                .course_replay_slot_source(
+                    &identity.course_hash,
+                    crate::ln_policy::LnScorePolicy::ForceLn,
+                    RuleMode::Beatoraja,
+                    0,
+                )
+                .unwrap()
+                .unwrap();
+            (row.course_score_id, scores.list_course_replays(row.course_score_id).unwrap())
+        };
+        import_beatoraja_replays(&library_db, &mut score_db, &paths, &request).unwrap();
+        for prefix in ["", "beatoraja-replay-v1:"] {
+            let (id, stages) = stages_for(&score_db);
+            score_db
+                .conn()
+                .execute(
+                    "UPDATE course_scores SET replay_source_fingerprint = ?1 WHERE id = ?2",
+                    rusqlite::params![format!("{prefix}{digest}"), id],
+                )
+                .unwrap();
+            let first_path = paths.root_dir.join(&stages[0].replay_path);
+            if prefix.is_empty() {
+                fs::remove_file(first_path).unwrap();
+            } else {
+                fs::write(first_path, b"damaged").unwrap();
+            }
+            let restored =
+                import_beatoraja_replays(&library_db, &mut score_db, &paths, &automatic).unwrap();
+            assert_eq!((restored.course_imported, restored.replaced), (1, 1));
+            let (_, stages) = stages_for(&score_db);
+            assert_eq!(stages.len(), 2);
+            for stage in stages {
+                let replay = load_replay(&paths.root_dir.join(stage.replay_path)).unwrap();
+                assert_eq!(replay.events[0].device_kind, InputDeviceKind::Controller);
+            }
+        }
 
         fs::remove_dir_all(root).unwrap();
     }

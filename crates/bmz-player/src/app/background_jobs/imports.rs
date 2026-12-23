@@ -12,6 +12,12 @@ impl WinitApp {
             now_unix_seconds(),
         ) {
             Ok(report) => {
+                if report.player_stats_imported
+                    && let Some(profile) = &mut self.play.key_press_profile
+                    && let Err(error) = profile.refresh_imported(&self.boot.score_db)
+                {
+                    tracing::warn!(%error, "failed to refresh imported key press totals");
+                }
                 let summary = report.summary();
                 tracing::info!(kind = label, path, summary, "external scores imported");
                 self.refresh_player_stats_snapshot();
@@ -36,8 +42,12 @@ impl WinitApp {
                 let mut args = FluentArgs::new();
                 args.set("label", label);
                 args.set("error", error.to_string());
-                let message = Localizer::new(self.boot.profile_config.ui.locale())
-                    .format("score-import-failed", &args);
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                let message = if error.is::<crate::storage::score_import::RescanRequired>() {
+                    text.text("score-import-rescan-required").to_string()
+                } else {
+                    text.format("score-import-failed", &args)
+                };
                 tracing::error!(kind = label, path, error = %format_error_chain(&error), "external score import failed");
                 if let Some(egui) = self.ui.egui.as_mut() {
                     egui.set_score_import_status(message, true);

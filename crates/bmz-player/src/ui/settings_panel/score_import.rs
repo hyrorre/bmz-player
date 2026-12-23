@@ -9,20 +9,38 @@ impl ImportFeedback {
     }
 }
 
+impl ScoreImportForm {
+    fn set_kind(&mut self, kind: ScoreImportKind) {
+        if self.kind != kind {
+            self.kind = kind;
+            self.replace_device_kind = false;
+        }
+    }
+
+    fn take_request(&mut self) -> Option<ScoreImportRequest> {
+        let path = self.path.trim();
+        (!path.is_empty()).then(|| ScoreImportRequest {
+            path: PathBuf::from(path),
+            kind: self.kind,
+            device_type: self.device_type,
+            replace_device_kind: std::mem::take(&mut self.replace_device_kind),
+        })
+    }
+}
+
 pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
     form: &mut ScoreImportForm,
     request: &mut Option<ScoreImportRequest>,
     text: Localizer,
 ) {
-    let ScoreImportForm { path, kind, device_type, feedback } = form;
     SettingsSection::new(SettingsPage::Import, tr!(text, "settings-score-import-title"))
         .scope(tr!(text, "settings-scope-profile"))
         .id_salt("settings_score_import")
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("DB");
-                ui.add(egui::TextEdit::singleline(path).desired_width(260.0).hint_text(
+                ui.add(egui::TextEdit::singleline(&mut form.path).desired_width(260.0).hint_text(
                     "score.db / scoredatalog.db / scorelog.db / songreview.db / songdata.db / LR2",
                 ));
             });
@@ -31,34 +49,25 @@ pub(super) fn build_score_import_section(
                     && let Some(file) =
                         rfd::FileDialog::new().add_filter("SQLite DB", &["db"]).pick_file()
                 {
-                    *path = file.to_string_lossy().into_owned();
+                    form.path = file.to_string_lossy().into_owned();
                 }
+                let mut kind = form.kind;
                 egui::ComboBox::from_id_salt("score_import_kind")
                     .selected_text(kind.label())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            kind,
+                        for option in [
                             ScoreImportKind::Lr2,
-                            ScoreImportKind::Lr2.label(),
-                        );
-                        ui.selectable_value(
-                            kind,
                             ScoreImportKind::Beatoraja,
-                            ScoreImportKind::Beatoraja.label(),
-                        );
-                        ui.selectable_value(
-                            kind,
                             ScoreImportKind::Lr2Oraja,
-                            ScoreImportKind::Lr2Oraja.label(),
-                        );
-                        ui.selectable_value(
-                            kind,
                             ScoreImportKind::Lr2OrajaDx,
-                            ScoreImportKind::Lr2OrajaDx.label(),
-                        );
+                        ] {
+                            ui.selectable_value(&mut kind, option, option.label());
+                        }
                     });
+                form.set_kind(kind);
             });
             ui.horizontal(|ui| {
+                let device_type = &mut form.device_type;
                 ui.label(tr!(text, "settings-score-import-device"));
                 ui.selectable_value(
                     device_type,
@@ -72,19 +81,16 @@ pub(super) fn build_score_import_section(
                 );
                 ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
-            if ui.button(tr!(text, "settings-score-import-button")).clicked() {
-                let trimmed = path.trim();
-                if trimmed.is_empty() {
-                    *request = None;
-                } else {
-                    *request = Some(ScoreImportRequest {
-                        path: PathBuf::from(trimmed),
-                        kind: *kind,
-                        device_type: *device_type,
-                    });
-                }
+            if form.kind != ScoreImportKind::Lr2 {
+                ui.checkbox(
+                    &mut form.replace_device_kind,
+                    tr!(text, "settings-import-replace-device"),
+                );
             }
-            feedback.show(ui);
+            if ui.button(tr!(text, "settings-score-import-button")).clicked() {
+                *request = form.take_request();
+            }
+            form.feedback.show(ui);
         });
 }
 
@@ -96,7 +102,8 @@ pub(super) fn build_replay_import_section(
     profile_root: &Path,
     text: Localizer,
 ) {
-    let ReplayImportForm { path, device_type, overwrite, progress, feedback } = form;
+    let ReplayImportForm { path, device_type, replace_device_kind, overwrite, progress, feedback } =
+        form;
     SettingsSection::new(SettingsPage::Import, "beatoraja Replay Import (.brd)")
         .scope(tr!(text, "settings-scope-profile"))
         .subpage(1)
@@ -130,6 +137,7 @@ pub(super) fn build_replay_import_section(
                 ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
                 ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
+            ui.checkbox(replace_device_kind, tr!(text, "settings-import-replace-device"));
             ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
             if ui
                 .add_enabled(
@@ -145,6 +153,7 @@ pub(super) fn build_replay_import_section(
                     let mut next = ImportBeatorajaReplaysRequest::new(trimmed);
                     next.overwrite_protected_slots = *overwrite;
                     next.device_kind = *device_type;
+                    next.replace_device_kind = std::mem::take(replace_device_kind);
                     *request = Some(next);
                 }
             }
@@ -174,4 +183,33 @@ pub(super) fn build_replay_import_section(
             }
             feedback.show(ui);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_replacement_is_scoped_to_one_request_and_import_kind() {
+        let mut form = ScoreImportForm {
+            kind: ScoreImportKind::Beatoraja,
+            device_type: InputDeviceKind::Controller,
+            replace_device_kind: true,
+            ..Default::default()
+        };
+        form.set_kind(ScoreImportKind::Beatoraja);
+        assert!(form.take_request().is_none());
+        assert!(form.replace_device_kind);
+        form.set_kind(ScoreImportKind::Lr2);
+        assert!(!form.replace_device_kind);
+        form.set_kind(ScoreImportKind::Beatoraja);
+        form.path = " missing.db ".into();
+        assert!(!form.take_request().unwrap().replace_device_kind);
+        form.replace_device_kind = true;
+        let request = form.take_request().unwrap();
+        assert!(request.replace_device_kind);
+        assert_eq!(request.device_type, InputDeviceKind::Controller);
+        assert_eq!(request.path, PathBuf::from("missing.db"));
+        assert!(!form.take_request().unwrap().replace_device_kind);
+    }
 }

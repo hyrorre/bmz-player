@@ -1470,4 +1470,16 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              ) WITHOUT ROWID;",
         ],
     },
+    Migration {
+        version: 52,
+        statements: &[
+            "CREATE TABLE imported_key_press_counts (
+                local_date INTEGER NOT NULL,
+                side INTEGER NOT NULL CHECK(side BETWEEN 0 AND 1),
+                skin_offset INTEGER NOT NULL CHECK(skin_offset BETWEEN 0 AND 26),
+                presses INTEGER NOT NULL CHECK(typeof(presses) = 'integer' AND presses >= 0),
+                PRIMARY KEY (side, skin_offset, local_date)
+             ) WITHOUT ROWID;",
+        ],
+    },
 ];

@@ -121,8 +121,9 @@ Commands:
   course history <ID> [--limit N]                Show recent attempts (default limit 10)
   course attempt <SCORE_ID>                      Show per-chart breakdown of an attempt
 
-  replay import <PATH> [--overwrite] [--controller | --midi]
+  replay import <PATH> [--overwrite] [--keyboard | --controller | --midi]
                                                  Import beatoraja .brd files (directory or file)
+                                                 A device flag overrides recorded and existing devices
 
   profile list                                   List profiles under data/profiles
   profile current                                Show the active profile id
