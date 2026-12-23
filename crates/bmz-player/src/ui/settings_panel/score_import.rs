@@ -28,6 +28,19 @@ impl ScoreImportForm {
     }
 }
 
+fn import_device_picker(ui: &mut egui::Ui, device: &mut InputDeviceKind, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "settings-score-import-device"));
+        ui.radio_value(device, InputDeviceKind::Keyboard, tr!(text, "settings-input-keyboard"));
+        ui.radio_value(
+            device,
+            InputDeviceKind::Controller,
+            tr!(text, "settings-score-import-controller"),
+        );
+        ui.radio_value(device, InputDeviceKind::Midi, "MIDI");
+    });
+}
+
 pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
     form: &mut ScoreImportForm,
@@ -66,21 +79,7 @@ pub(super) fn build_score_import_section(
                     });
                 form.set_kind(kind);
             });
-            ui.horizontal(|ui| {
-                let device_type = &mut form.device_type;
-                ui.label(tr!(text, "settings-score-import-device"));
-                ui.selectable_value(
-                    device_type,
-                    InputDeviceKind::Keyboard,
-                    tr!(text, "settings-input-keyboard"),
-                );
-                ui.selectable_value(
-                    device_type,
-                    InputDeviceKind::Controller,
-                    tr!(text, "settings-score-import-controller"),
-                );
-                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
-            });
+            import_device_picker(ui, &mut form.device_type, text);
             if form.kind != ScoreImportKind::Lr2 {
                 ui.checkbox(
                     &mut form.replace_device_kind,
@@ -131,12 +130,7 @@ pub(super) fn build_replay_import_section(
                     *path = file.to_string_lossy().into_owned();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(tr!(text, "settings-score-import-device"));
-                ui.selectable_value(device_type, InputDeviceKind::Keyboard, "Keyboard");
-                ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
-                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
-            });
+            import_device_picker(ui, device_type, text);
             ui.checkbox(replace_device_kind, tr!(text, "settings-import-replace-device"));
             ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
             if ui
@@ -188,6 +182,48 @@ pub(super) fn build_replay_import_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::AppLocale;
+
+    fn click_label(label: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        let ctx = egui::Context::default();
+        let mut frame =
+            |events| ctx.run_ui(egui::RawInput { events, ..Default::default() }, &mut draw);
+        let pos = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(s) if s.galley.job.text == label => {
+                    Some(s.pos + egui::vec2(2., 2.))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing label {label}"));
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+
+    #[test]
+    fn radio_selection_is_used_for_the_next_import() {
+        let text = Localizer::new(AppLocale::En);
+        let mut form = ScoreImportForm { path: "score.db".into(), ..Default::default() };
+        for (label, expected) in [
+            (text.text("settings-score-import-controller"), InputDeviceKind::Controller),
+            ("MIDI".into(), InputDeviceKind::Midi),
+            (text.text("settings-input-keyboard"), InputDeviceKind::Keyboard),
+        ] {
+            click_label(&label, |ui| import_device_picker(ui, &mut form.device_type, text));
+            assert_eq!(form.take_request().unwrap().device_type, expected);
+        }
+    }
 
     #[test]
     fn device_replacement_is_scoped_to_one_request_and_import_kind() {
