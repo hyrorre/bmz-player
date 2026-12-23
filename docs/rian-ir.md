@@ -405,7 +405,7 @@ course送信にも単曲と同じclient/rule/LN/arrangeの送信可否判定を�
 
 - courseが完走または途中FAILEDで終端Resultに到達したattemptを送ります。
 - course全体を単一のForce LN modeで表現できる場合だけ送ります。
-- Battle / Battle ASを使用したattemptは送りません。
+- プレイ済みの曲で一度でもD-BATTLE / BATTLE ASを適用した回は送りません。送信対象の段位・コースでは従来どおり`double_option=off`です。
 - 初期版は誤った曲metadataを登録しないため`tracks=[]`とします。BMZの既存course
   queueはstage SHA-256を保持するが、曲名・artist・levelまでは保持しないためです。
   正確なstage metadata送信はqueue拡張後の後続課題とします。

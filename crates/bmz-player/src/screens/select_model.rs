@@ -292,6 +292,7 @@ pub struct SelectCourseRow {
     /// Common key mode when every resolved entry uses the same mode. Mixed or
     /// unresolved courses intentionally expose no editable play-mode config.
     pub common_key_mode: Option<KeyMode>,
+    pub has_battle_stage: bool,
     /// Total number of entries in the course.
     pub entry_count: usize,
     /// Number of entries with an active file registration in the local library.
@@ -323,6 +324,13 @@ pub struct SelectCourseRow {
 }
 
 impl SelectCourseRow {
+    pub(crate) fn ir_double_option(
+        &self,
+        selected: crate::select_options::DoubleOption,
+    ) -> crate::select_options::DoubleOptionScoreBucket {
+        if self.has_battle_stage { selected.score_bucket() } else { Default::default() }
+    }
+
     /// beatoraja `GradeBar.existsAllSongs()`: a course is playable only when
     /// every declared entry resolves to a local song.
     pub fn exists_all_songs(&self) -> bool {

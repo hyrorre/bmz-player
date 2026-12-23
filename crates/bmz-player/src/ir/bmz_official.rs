@@ -109,6 +109,7 @@ pub struct IrRankingRequest {
 
 #[derive(Debug, Clone)]
 pub struct IrCourseRankingRequest {
+    pub double_option: DoubleOptionScoreBucket,
     pub gauge: String,
     pub ln_policy: String,
     pub limit: u32,
@@ -674,6 +675,7 @@ impl BmzOfficialIrClient {
         let mut url = self.base_url.join(&format!("/api/v1/courses/{course_hash}/ranking"))?;
         url.query_pairs_mut()
             .append_pair("gauge", &request.gauge)
+            .append_pair("double_option", request.double_option.ir_value())
             .append_pair("ln_policy", &request.ln_policy)
             .append_pair("limit", &request.limit.to_string());
         Ok(url)
@@ -978,6 +980,7 @@ mod tests {
             .course_ranking_url(
                 &"ab".repeat(32),
                 &IrCourseRankingRequest {
+                    double_option: DoubleOptionScoreBucket::Battle,
                     gauge: "Class".to_string(),
                     ln_policy: "AutoLn".to_string(),
                     limit: 20,
@@ -988,7 +991,7 @@ mod tests {
         assert_eq!(
             url.as_str(),
             format!(
-                "https://ir.example.test/api/v1/courses/{}/ranking?gauge=Class&ln_policy=AutoLn&limit=20",
+                "https://ir.example.test/api/v1/courses/{}/ranking?gauge=Class&double_option=battle&ln_policy=AutoLn&limit=20",
                 "ab".repeat(32)
             )
         );

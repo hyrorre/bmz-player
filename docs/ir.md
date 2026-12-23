@@ -722,7 +722,10 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - コースのidentityは`course_hash`です。プレイ順の譜面のSHA-256の配列と制約から`{"charts": [...], "constraints": {...}}`を作り、evidenceと同じ規則でcanonical JSONにしたもののSHA-256です。タイトルや出典URLは含めません。サーバーは受け取った定義から再計算し、一致しない場合は拒否します。
 - 初回のコーススコア送信で共有のコース情報を登録します。以降の送信は`NULL`や空文字の項目を補い、保存済みのタイトル・種別・出典URLを保持します。
 - ローカルの`courses.course_key`とは独立に計算します。BMS-IR向けには、LR2互換の長い`course_key`を`course.course_key`として一緒に送ります。BMS-IRから取得した表はサーバーが提供したkeyをそのまま使い、それ以外は標準のDan headerと譜面順のMD5から作ります。rianIR用のhashとは別です。
-- score identityは`course_hash + gauge + ln_policy + rule_mode + scoring`です。段位（class系の制約）ではゲージが制約で決まりますが、通常のコースではユーザーが選ぶため、gaugeを含めます。`ln_policy`は、コース内の全譜面のLN情報とコースのLN制約から、単曲と同じ規則で正規化します。
+- BMZ IRのscore identityは`course_hash + gauge + ln_policy + double_option + rule_mode + scoring`です。段位（class系の制約）ではゲージが制約で決まりますが、通常のコースではユーザーが選ぶため、gaugeを含めます。`ln_policy`は、コース内の全譜面のLN情報とコースのLN制約から、単曲と同じ規則で正規化します。
+- BMZ IRとBMS-IRには段位・コースの`play_options.double_option`を送ります。途中FAILEDを含むプレイ済みの各曲から、最初に適用したD-BATTLE（`battle`）またはBATTLE AS（`battle_auto_scratch`）を採用します。どの曲にも適用しなかった場合はFLIPを含めて`off`です。コース定義のハッシュは変わりません。
+- BMZ IRのランキングと本人履歴（`self-scores`）は`double_option`で区分を指定します。省略時は`off`です。順位・参加人数・自分の順位も区分ごとに集計します。WebのDOUBLEで切り替えられます。選曲時はBATTLE対応譜面を含む場合に選択中の区分、Course Resultでは実際にプレイした区分を使います。
+- [移行0030](../server/db/migrations/sqlite/0030_course_double_option.sql)は既存の履歴とベストをIDごと保持し、すべて`off`に移します。旧データからBATTLEを特定できないためです。区分を送らない旧クライアントの投稿も`off`で受け付けます。ローカルの`score.db`に変更はありません。
 - bestは、EXスコア、クリア、BP（小さいほうが良い）、最大コンボの順で比べます。比較と更新を同じSQLで行います。
 - 同じプレイヤー・同じ`idempotency_key`の重複投稿には、既存の`course_score_id`を返します。bestの書き込みが完了していなければ再試行し、実際に更新した場合だけ`best_updated=true`を返します。
 - `GET /api/v1/courses/{course_hash}/ranking`はglobalだけで、`gauge` / `ln_policy` / `rule_mode`（それぞれ`ALL`で全体）で絞り込めます。`limit`（1〜200、既定100）と`offset`（0〜100000、既定0）でページを指定します。同点の順位はページをまたいでも同じです。認証付きの取得では、表示範囲外でも`ranking.self`に自分の順位を返します。`ranking.pagination.total`は条件に合う全プレイヤー数です。BMZ Playerは、ログイン済みならコースランキングも認証付きで取得し、Course Resultの自分の順位と参加人数に使います。
@@ -760,7 +763,7 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
     ],
     "played_at": 1780569296
   },
-  "play_options": { "device_type": "keyboard", "option": "random", "seed": "123456789", "entry_randomizations": [] },
+  "play_options": { "device_type": "keyboard", "option": "random", "double_option": "off", "seed": "123456789", "entry_randomizations": [] },
   "evidence": { "schema": "bmz-course-score-evidence-v1", "canonical_hash": "...", "client_signature": "...", "public_key_id": "..." },
   "idempotency_key": "..."
 }
@@ -1249,6 +1252,8 @@ Worker設定が必要な`cf:types`はbuild後に実行します。
 2. `bun run build` はSQLファイル名の一覧を `.output/server/ir-migrations.json` に記録します。`bun run deploy:check` は一覧と作業ツリー、ルートと生成済み設定のD1 binding `DB` のIDを照合し、本番の `d1_migrations` に全SQLファイル名があることを読み取り専用で確認します。一覧がない場合や異なる場合は再ビルドします。NuxtHubが生成した設定の `_hub_migrations` はこの手順の履歴には使いません。
 3. 不足時は配備を止め、対象DB、バックアップと適用内容を確認し、承認後に `bun run db:migrate:remote` を実行します。migration用のコマンドではルートの `wrangler.jsonc` を明示します。特に `0026_deleted_score_tombstones.sql` はスコア送信・削除に必要です。
 4. `bun run deploy` は配備直前にも同じ確認を行います。照合不能・未適用時は失敗し、migrationの自動適用は行いません。Wranglerのdeployを直接呼ぶとこの確認を通りません。
+
+段位・コースの移行0030はベスト更新の一意インデックスを変更します。新Workerを先にビルドし、移行直後に配備します。移行後は旧Workerの更新SQLがこのインデックスに一致せず、コース送信が失敗することがあります。同じ送信キーで再試行すると、保存済みの履歴を使ってベストを更新できます。復旧時も0030に対応するWorkerを使います。
 
 ### DB / blob
 

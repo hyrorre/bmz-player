@@ -1237,13 +1237,14 @@ mod tests {
         assert_eq!(options["random_seed"], "6481");
         assert_eq!(options["seed_scheme"], "beatoraja_24bit_v1");
 
-        client
-            .submit_course_score(&serde_json::json!({"course_hash": course_hash}), "123", "token")
-            .await
-            .unwrap();
-        assert!(
-            requests.recv().unwrap().starts_with("POST /api/bmz-player/v1/course-score HTTP/1.1")
-        );
+        let course = serde_json::json!({
+            "course_hash": course_hash,
+            "play_options": {"double_option": "battle"},
+        });
+        client.submit_course_score(&course, "123", "token").await.unwrap();
+        let request = requests.recv().unwrap();
+        assert!(request.starts_with("POST /api/bmz-player/v1/course-score HTTP/1.1"));
+        assert_eq!(request_json(&request)["course_score"], course);
 
         let ranking_request = IrRankingRequest {
             scope: super::super::types::IrRankingScope::Global,
@@ -1267,6 +1268,7 @@ mod tests {
         assert_eq!(request_json(&ranking_http)["chart_sha256"], chart_hash);
 
         let course_request = IrCourseRankingRequest {
+            double_option: Default::default(),
             gauge: "Class".to_string(),
             ln_policy: "ForceLn".to_string(),
             limit: 20,

@@ -616,53 +616,22 @@ impl WinitApp {
         }
         // 無効設定や未解決 identity でも、この Result 滞在中の判定は一度にする。
         self.result.finished_course_ir_attempted = true;
-        let Some((
-            course_hash,
-            rian_course_hash_v1,
-            bms_ir_course_key,
-            gauge,
-            ln_policy,
-            rule_mode,
-        )) = self.course_result_ir_target()
-        else {
+        let Some(course) = self.result.finished_course.as_ref() else {
             return;
         };
-        let score_id = self
-            .result
-            .finished_course
-            .as_ref()
-            .and_then(|course| course.course_score_id)
-            .unwrap_or_default();
+        let Some(target) = self.course_result_ir_target(course) else {
+            return;
+        };
         self.result.result_ir = crate::screens::result_ir::spawn_course_result_ir_task(
             self.boot.profile_paths.root_dir.clone(),
             self.boot.profile_paths.score_db.clone(),
             self.boot.profile_paths.network_db.clone(),
             self.boot.app_paths.logs_dir.clone(),
             &self.boot.profile_config.ir,
-            score_id,
-            crate::screens::result_ir::ResultIrCourseHashes {
-                library_course_id: self
-                    .result
-                    .finished_course
-                    .as_ref()
-                    .map(|course| course.course_id),
-                entry_kaleid: self
-                    .result
-                    .finished_course
-                    .as_ref()
-                    .map(|course| self.course_kaleid_provenance(course))
-                    .unwrap_or_default(),
-                local: course_hash,
-                rian_v1: rian_course_hash_v1,
-                bms_ir: bms_ir_course_key,
-            },
-            gauge,
-            ln_policy,
-            rule_mode,
+            target,
+            self.course_kaleid_provenance(course),
         );
-        if let (Some(state), Some(course)) =
-            (self.result.result_ir.as_mut(), self.result.finished_course.as_ref())
-        {
+        if let Some(state) = self.result.result_ir.as_mut() {
             state.apply_local_submission_outcome(None, &course.ir_ineligible);
         }
     }
@@ -880,9 +849,10 @@ impl WinitApp {
         let ir_config = self.boot.profile_config.ir.clone();
         if let Some(course) = selected_course {
             let context = format!(
-                "course:{}:{}:{}:{}:{}",
+                "course:{}:{}:{}:{}:{}:{}",
                 course.course_hash,
                 course.rian_course_hash_v1,
+                course.double_option.ir_value(),
                 course.gauge,
                 course.ln_policy,
                 course.rule_mode.as_str()

@@ -2,6 +2,7 @@
 import type {
   IrArrangeOptions,
   IrChartLnProfile,
+  IrDoubleOption,
   IrRanking,
   LnScorePolicy,
 } from '../../../shared/types/ir'
@@ -34,6 +35,7 @@ interface CourseRankingEntry {
   player: { id: string; display_name: string }
   score: ScoreClient & {
     course_score_id: string
+    double_option: IrDoubleOption
     clear: string
     course_clear: boolean
     ex_score: number
@@ -67,6 +69,7 @@ interface CourseRanking {
 interface CourseSelfScoresResult {
   scores: (ScoreClient & {
     course_score_id: string
+    double_option: IrDoubleOption
     clear: string
     course_clear: boolean
     ex_score: number
@@ -112,6 +115,7 @@ const lnPolicies = computed(() =>
 const {
   lnPolicy,
   ruleMode,
+  setRankingFilter,
   ruleQuery,
   rankingQuery,
   page,
@@ -120,12 +124,24 @@ const {
   pageLocation,
   correctOutOfRangePage,
 } = useRankingQuery(lnPolicies)
+const doubleOptions: Array<{ label: string; value: IrDoubleOption }> = [
+  { label: 'OFF', value: 'off' },
+  { label: 'D-BATTLE', value: 'battle' },
+  { label: 'BATTLE AS', value: 'battle_auto_scratch' },
+]
+const doubleOption = computed<IrDoubleOption>({
+  get: () => doubleOptions.find((item) => item.value === route.query.double_option)?.value ?? 'off',
+  set: (value) => {
+    void setRankingFilter('double_option', value === 'off' ? undefined : value)
+  },
+})
+const courseQuery = computed(() => ({ ...ruleQuery.value, double_option: doubleOption.value }))
 const {
   data: ranking,
   pending: rankingPending,
   error: rankingError,
 } = await useFetch<CourseRanking>(() => `/api/v1/courses/${courseHash.value}/ranking`, {
-  query: rankingQuery,
+  query: computed(() => ({ ...rankingQuery.value, double_option: doubleOption.value })),
 })
 await correctOutOfRangePage(() => ranking.value?.ranking.pagination)
 
@@ -146,7 +162,7 @@ const {
   openHistory,
 } = useSelfScoreHistory<CourseSelfScoresResult>(
   () => `/api/v1/courses/${courseHash.value}/self-scores`,
-  () => ruleQuery.value,
+  () => courseQuery.value,
 )
 
 function chartTitle(chart: CourseDetail['course']['charts'][number]): string {
@@ -164,8 +180,15 @@ function chartMeta(chart: CourseDetail['course']['charts'][number]): string {
     .join(' / ')
 }
 
-function scoreOption(score: { arrange_options: (IrArrangeOptions | null)[] }) {
-  return formatCourseArrange(score.arrange_options, detail.value?.course.charts ?? [])
+function scoreOption(score: {
+  arrange_options: (IrArrangeOptions | null)[]
+  double_option: IrDoubleOption
+}) {
+  return formatCourseArrange(
+    score.arrange_options,
+    detail.value?.course.charts ?? [],
+    score.double_option,
+  )
 }
 
 const detailErrorDescription = computed(() =>
@@ -230,6 +253,9 @@ useSeoMeta({ title: () => detail.value?.course.title || t('course.title') })
           </UFormField>
           <UFormField label="RULE" orientation="horizontal">
             <USelect v-model="ruleMode" :items="ruleModeItems" class="w-32" />
+          </UFormField>
+          <UFormField label="DOUBLE" orientation="horizontal">
+            <USelect v-model="doubleOption" :items="doubleOptions" class="w-36" />
           </UFormField>
         </div>
 

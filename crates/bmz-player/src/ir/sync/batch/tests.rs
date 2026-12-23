@@ -946,6 +946,7 @@ async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_prov
         let error = fetch_ranking(&query, IrRankingScope::Global).await.unwrap_err();
         assert!(error.is::<crate::ir::folder_privacy::FolderIrDisabled>(), "{provider}: {error:#}");
         let target = CourseRankingTarget {
+            double_option: Default::default(),
             library_course_id: None,
             local_course_score_id: Some(course_score_id),
             course_hash: "course".into(),

@@ -120,9 +120,12 @@ export function formatRankingArrange(
 export function formatCourseArrange(
   options: (IrArrangeOptions | null)[],
   charts: { mode: string | null }[],
+  doubleOption: IrDoubleOption = 'off',
 ) {
   const labels = options
-    .map((entry, index) => formatRankingArrange(entry, charts[index]?.mode ?? null))
+    .map((entry, index) =>
+      formatRankingArrange({ ...entry, double_option: doubleOption }, charts[index]?.mode ?? null),
+    )
     .filter((label) => label !== '-')
   return [...new Set(labels)].join(' · ') || '-'
 }

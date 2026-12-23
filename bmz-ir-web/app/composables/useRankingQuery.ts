@@ -14,7 +14,10 @@ export function useRankingQuery(
     queryKey,
   })
 
-  function setRankingFilter(key: 'ln_policy' | 'rule_mode' | 'scope', value?: string) {
+  function setRankingFilter(
+    key: 'ln_policy' | 'rule_mode' | 'scope' | 'double_option',
+    value?: string,
+  ) {
     return navigateTo({
       path: route.path,
       query: { ...route.query, [key]: value, [queryKey]: undefined },

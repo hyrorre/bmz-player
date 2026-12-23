@@ -129,6 +129,13 @@ test('displays two sides for DP and keeps known course options in chart order', 
   expect(formatCourseArrange([], [{ mode: '14K' }])).toBe('-')
   expect(
     formatCourseArrange(
+      [{ arrange_1p: 'random', arrange_2p: 'mirror' }],
+      [{ mode: '7K' }],
+      'battle',
+    ),
+  ).toBe('RANDOM / MIRROR')
+  expect(
+    formatCourseArrange(
       [null, randomMirror, randomMirror, randomMirror],
       [{ mode: '7K' }, { mode: '14K' }, { mode: '7K' }, { mode: '14K' }],
     ),

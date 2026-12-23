@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { getQuery } from 'h3'
 import { db, schema } from 'hub:db'
-import { courseComboBreaks } from '../../../../services/course_ranking'
+import { courseComboBreaks, courseDoubleOption } from '../../../../services/course_ranking'
 import { asRuleMode, normalizeGaugeName, requireHex } from '../../../../services/ir'
 import { parseListPagination } from '../../../../services/ir/common'
 import { requireIrUser } from '../../../../utils/auth'
@@ -15,6 +15,7 @@ export default defineEventHandler(async (event) => {
 
   const user = await requireIrUser(event)
   const query = getQuery(event)
+  const doubleOption = courseDoubleOption(query.double_option)
   const gauge =
     typeof query.gauge === 'string' && query.gauge && query.gauge !== 'ALL'
       ? normalizeGaugeName(query.gauge)
@@ -31,6 +32,7 @@ export default defineEventHandler(async (event) => {
   const conditions = [
     eq(schema.courseScores.playerId, user.id),
     eq(schema.courseScores.courseHash, courseHash),
+    eq(schema.courseScores.doubleOption, doubleOption),
     eq(schema.courseScores.accepted, true),
     eq(schema.courseScores.scoring, 'bms_ex_score_v1'),
   ]
@@ -63,6 +65,7 @@ export default defineEventHandler(async (event) => {
         judges: schema.courseScores.judges,
         gauge: schema.courseScores.gauge,
         ln_policy: schema.courseScores.lnPolicy,
+        double_option: schema.courseScores.doubleOption,
         rule_mode: schema.courseScores.ruleMode,
         arrange_options: schema.courseScores.arrangeOptions,
         device_type: schema.courseScores.deviceType,
@@ -80,7 +83,13 @@ export default defineEventHandler(async (event) => {
 
   return {
     course: { course_hash: courseHash },
-    rule: { gauge, ln_policy: lnPolicy, rule_mode: ruleMode, scoring: 'bms_ex_score_v1' },
+    rule: {
+      gauge,
+      ln_policy: lnPolicy,
+      double_option: doubleOption,
+      rule_mode: ruleMode,
+      scoring: 'bms_ex_score_v1',
+    },
     scores: rows.map(({ judges, ...row }) => ({
       ...row,
       cb: courseComboBreaks(row.bp, judges),

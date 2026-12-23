@@ -82,25 +82,22 @@ impl WinitApp {
 
     pub(super) fn course_result_ir_target(
         &self,
-    ) -> Option<(String, String, Option<String>, String, String, bmz_gameplay::rule::RuleMode)>
-    {
-        let course = self.result.finished_course.as_ref()?;
+        course: &crate::screens::course_session::CourseResultSummary,
+    ) -> Option<crate::ir::ranking::CourseRankingTarget> {
         if course.folder_ir_disabled {
             return None;
         }
-        let course_hash = self.result.finished_course_hash.clone()?;
-        let rian_course_hash_v1 = self.result.finished_course_rian_hash_v1.clone()?;
-        let bms_ir_course_key = self.result.finished_course_bms_ir_key.clone();
-        let gauge = course.final_gauge_type.as_str().to_string();
-        let ln_policy = course.ln_policy.as_str().to_string();
-        Some((
-            course_hash,
-            rian_course_hash_v1,
-            bms_ir_course_key,
-            gauge,
-            ln_policy,
-            course.rule_mode,
-        ))
+        Some(crate::ir::ranking::CourseRankingTarget {
+            library_course_id: Some(course.course_id),
+            local_course_score_id: course.course_score_id,
+            course_hash: self.result.finished_course_hash.clone()?,
+            rian_course_hash_v1: self.result.finished_course_rian_hash_v1.clone()?,
+            bms_ir_course_key: self.result.finished_course_bms_ir_key.clone(),
+            double_option: course.battle_option().score_bucket(),
+            gauge: course.final_gauge_type.as_str().to_string(),
+            ln_policy: course.ln_policy.as_str().to_string(),
+            rule_mode: course.rule_mode,
+        })
     }
 
     pub(super) fn start_result_ir_for_finished_play(&mut self, finished: &FinishedPlaySession) {
@@ -181,7 +178,7 @@ impl WinitApp {
             match course_provider_block_reason(
                 provider,
                 self.boot.profile_config.play.ln_mode_policy,
-                self.select.double_option,
+                course_result.battle_option(),
                 rule_mode,
             ) {
                 Some(reason) => record_ineligible(provider, reason.to_string()),
@@ -401,6 +398,7 @@ mod tests {
                 Some("rianIR does not accept BATTLE / BATTLE AS scores")
             );
             assert_eq!(check(&bmz, double, RuleMode::Beatoraja), None);
+            assert_eq!(check(&bms, double, RuleMode::Beatoraja), None);
         }
         assert_eq!(
             check(&bms, DoubleOption::Off, RuleMode::Dx),

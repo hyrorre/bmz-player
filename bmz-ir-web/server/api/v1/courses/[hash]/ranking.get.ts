@@ -8,6 +8,7 @@ import { isPublicCourse, publicPlayerCondition } from '../../../../services/mode
 import { resolveIrUser } from '../../../../utils/auth'
 import {
   courseComboBreaks,
+  courseDoubleOption,
   fetchCourseRankingPage,
   type RankedCourseRow,
 } from '../../../../services/course_ranking'
@@ -25,6 +26,7 @@ export default defineEventHandler(async (event) => {
   const user = await resolveIrUser(event)
 
   const query = getQuery(event)
+  const doubleOption = courseDoubleOption(query.double_option)
   const gauge =
     typeof query.gauge === 'string' && query.gauge && query.gauge !== 'ALL'
       ? normalizeGaugeName(query.gauge)
@@ -41,6 +43,7 @@ export default defineEventHandler(async (event) => {
   const offset = clampInteger(query.offset, 0, 0, IR_RANKING_MAX_OFFSET)
   const conditions = [
     eq(schema.courseScores.courseHash, courseHash),
+    eq(schema.courseScores.doubleOption, doubleOption),
     eq(schema.courseScores.accepted, true),
     eq(schema.courseScores.scoring, 'bms_ex_score_v1'),
     // 順位付けの前に除外し、順位と total に BAN 済みプレイヤーを混ぜない。
@@ -99,6 +102,7 @@ export default defineEventHandler(async (event) => {
         cb: courseComboBreaks(row.bp, detail?.judges),
         device_type: row.device_type,
         ln_policy: row.ln_policy,
+        double_option: doubleOption,
         rule_mode: row.rule_mode,
         arrange_options: detail?.arrange_options ?? [],
         played_at: row.played_at,
@@ -115,7 +119,13 @@ export default defineEventHandler(async (event) => {
 
   return {
     course: { course_hash: courseHash },
-    rule: { gauge, ln_policy: lnPolicy, rule_mode: ruleMode, scoring: 'bms_ex_score_v1' },
+    rule: {
+      gauge,
+      ln_policy: lnPolicy,
+      double_option: doubleOption,
+      rule_mode: ruleMode,
+      scoring: 'bms_ex_score_v1',
+    },
     ranking: {
       scope: 'global',
       sort: 'ex_score_desc',

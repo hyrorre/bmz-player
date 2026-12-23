@@ -1,5 +1,14 @@
 import { and, sql, type SQL } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
+import { normalizeDoubleOption } from './ir/common'
+
+export function courseDoubleOption(value: unknown) {
+  try {
+    return normalizeDoubleOption(value)
+  } catch {
+    throw createError({ statusCode: 400, statusMessage: 'double_option is invalid' })
+  }
+}
 
 /** Course BP includes empty POORs and unplayed notes. CB excludes only empty POORs. */
 export function courseComboBreaks(bp: number, judges?: Record<string, unknown>) {
