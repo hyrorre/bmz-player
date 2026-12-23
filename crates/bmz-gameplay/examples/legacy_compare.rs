@@ -206,7 +206,10 @@ fn compare(req: &Request) -> Result<Value> {
             PlacementOutcome::WouldNotTerminate => {
                 return Ok(json!({"status":"would_not_terminate"}));
             }
-            PlacementOutcome::NotPlaced => bail!("S-RANDOM cannot be placed on this chart"),
+            PlacementOutcome::NotPlaced => ensure!(
+                prepared.as_ref().is_none_or(|p| p.placement.is_none()),
+                "S-RANDOM cannot be placed on this chart"
+            ),
             PlacementOutcome::Placed => {}
         }
     } else {
@@ -226,6 +229,18 @@ fn compare(req: &Request) -> Result<Value> {
         KeyMode::K14 => (7, 2),
         mode => bail!("unsupported key mode {mode:?}"),
     };
+    // OpenLR2 draws for the 2P notes a single play keeps with any arrangement from S-RANDOM up;
+    // the ones this runner does not know cannot be read as NORMAL then.
+    let arrange_2p = optional(153);
+    ensure!(
+        sides == 2
+            || (0..=3).contains(&arrange_2p)
+            || chart.lane_notes.iter().flatten().all(|note| {
+                note.kind == NoteKind::Invisible
+                    || !(Lane::Key8.index()..=Lane::Scratch2.index()).contains(&note.lane.index())
+            }),
+        "unsupported 2P arrangement {arrange_2p} on a single-play chart with 2P notes"
+    );
     ensure!(chart.judge_rank_events.is_empty(), "dynamic judge rank is unsupported");
     ensure!(
         chart.metadata.conditional.is_none() && chart.metadata.free_zones.is_empty(),
@@ -669,6 +684,133 @@ mod tests {
             let actual = std::fs::read_to_string(&out_path).unwrap();
             assert_eq!(judged(&actual), judged(&expected), "{name}");
         }
+    }
+
+    /// The analysis of a replay without inputs whose header has these options.
+    fn analyze(
+        chart_path: &Path,
+        arrange: i64,
+        arrange_2p: i64,
+        randsc_2p: i64,
+        seed: i64,
+    ) -> Result<Value> {
+        let imported = import_chart_with_assets(
+            chart_path,
+            BmsRandomSource::Lr2Seed(seed as u32),
+            AssetLookup::Declared,
+        )?;
+        let md5 = imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
+        let mut bytes = Vec::new();
+        for (op, val) in [
+            (105_u8, 0_i64),
+            (106, 0),
+            (107, 0),
+            (201, 0),
+            (202, 0),
+            (204, 0),
+            (205, 0),
+            (206, 0),
+            (90, 0),
+            (103, arrange),
+            (200, seed),
+            (153, arrange_2p),
+            (155, 0),
+            (156, randsc_2p),
+            (157, 0),
+        ] {
+            bytes.extend_from_slice(&0_i32.to_le_bytes());
+            bytes.extend_from_slice(&[op, 0, 0, 0]);
+            bytes.extend_from_slice(&(val as i32).to_le_bytes());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let replay_path = dir.path().join("header.lr2rep");
+        std::fs::write(&replay_path, bytes).unwrap();
+        compare(&Request {
+            chart_path: chart_path.to_string_lossy().into_owned(),
+            replay_path: replay_path.to_string_lossy().into_owned(),
+            md5,
+            analysis_only: true,
+            ..Default::default()
+        })
+    }
+
+    fn case_chart(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/legacy-compare/cases")
+            .join(name)
+            .join("chart.bms")
+    }
+
+    /// `(lane, time)` of the analyzed notes, in time order.
+    fn analyzed_notes(result: &Value) -> Vec<(u64, i64)> {
+        let mut notes: Vec<_> = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["lane"].as_u64().unwrap(), n["time_us"].as_i64().unwrap()))
+            .collect();
+        notes.sort_by_key(|&(_, time)| time);
+        notes
+    }
+
+    #[test]
+    fn a_single_play_replay_with_a_second_side_s_random_is_compared() {
+        let chart = case_chart("srandom_7k_seed7");
+        let results: Vec<_> = [(0, 0), (3, 0), (3, 1)]
+            .into_iter()
+            .map(|(arrange_2p, randsc_2p)| {
+                let result = analyze(&chart, 0, arrange_2p, randsc_2p, 7).unwrap();
+                assert_eq!(result["status"], "analysis_input");
+                assert_eq!(result["notes"].as_array().unwrap().len(), 9);
+                result["notes"].clone()
+            })
+            .collect();
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0], results[2]);
+    }
+
+    /// A 2P note under a `#RANDOM` branch stays in the chart OpenLR2 plays as 7 keys.
+    const SECOND_SIDE_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 2\n#00121:01\n\
+        #ENDIF\n#ENDRANDOM\n#00219:01\n#00311:01\n";
+
+    #[test]
+    fn a_single_play_replay_draws_for_the_second_side_notes_it_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("second.bms");
+        std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
+        let lane = |lane: Lane| lane.index() as u64;
+        for (arrange, arrange_2p, expected) in [
+            (3, 3, [Lane::Key14, Lane::Key1, Lane::Key1]),
+            (3, 0, [Lane::Key8, Lane::Key7, Lane::Key1]),
+            (0, 3, [Lane::Key14, Lane::Key7, Lane::Key1]),
+            (0, 0, [Lane::Key8, Lane::Key7, Lane::Key1]),
+        ] {
+            let result = analyze(&path, arrange, arrange_2p, 0, 1).unwrap();
+            assert_eq!(result["status"], "analysis_input");
+            assert_eq!(
+                analyzed_notes(&result),
+                [
+                    (lane(expected[0]), 2_000_000),
+                    (lane(expected[1]), 4_000_000),
+                    (lane(expected[2]), 6_000_000)
+                ],
+                "{arrange} / {arrange_2p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_play_second_side_option_that_is_not_reproduced_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("second.bms");
+        std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
+        // A 2P RANDOM with `randSC` takes another number of draws before S-RANDOM.
+        assert!(analyze(&path, 3, 2, 1, 1).is_err());
+        // OpenLR2 draws for the 2P notes of an arrangement this runner does not know.
+        assert!(analyze(&path, 0, 4, 0, 1).is_err());
+        let result = analyze(&case_chart("srandom_7k_seed7"), 0, 4, 0, 1).unwrap();
+        assert_eq!(result["status"], "analysis_input");
+        assert_eq!(result["notes"].as_array().unwrap().len(), 9);
     }
 
     #[test]

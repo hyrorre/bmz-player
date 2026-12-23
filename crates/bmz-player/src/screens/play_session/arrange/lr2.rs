@@ -68,8 +68,8 @@ pub(super) struct Lr2ArrangePlan {
     pub placement: Lr2Placement,
 }
 
-/// The sides of `arrange` / `arrange_2p` whose lanes OpenLR2 places: single play has the 1P side
-/// only (its 2P table is drawn all the same, see [`lr2_arrange_plan`]).
+/// The sides of `arrange` / `arrange_2p` that decide whether OpenLR2's placement is used: single
+/// play has the 1P side only (its 2P option takes draws all the same, see [`lr2_arrange_plan`]).
 fn lr2_side_options(
     key_mode: KeyMode,
     arrange: ArrangeOption,
@@ -106,10 +106,11 @@ pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
 /// chart's `#RANDOM`. `None` when no side is S-RANDOM, when the key mode has no OpenLR2
 /// S-RANDOM here (9 keys and the others), or when a side uses an option OpenLR2 does not have.
 ///
-/// A single-play chart places its 1P side only, but OpenLR2 draws the RANDOM table of the 2P
-/// side of a single play too (`ParseBmsFile` runs the table loop over both players for 5 and 7
-/// keys) and drops it, so a 2P RANDOM moves the draws the S-RANDOM loop then takes. A 2P
-/// RANDOM-EX has no such reproduction here and gives `None`.
+/// A single-play chart asks for the placement by its 1P side only, but the 2P option still takes
+/// draws. OpenLR2 draws the RANDOM table of the 2P side of a single play too (`ParseBmsFile` runs
+/// the table loop over both players for 5 and 7 keys) and drops it. Its note loop does not look at
+/// the key mode either: with a 2P S-RANDOM / S-RANDOM-EX it draws for each 2P object the chart
+/// keeps, and places it. A 2P RANDOM-EX has no such reproduction here and gives `None`.
 pub(super) fn lr2_arrange_plan(
     mut rng: Lr2Mt19937,
     key_mode: KeyMode,
@@ -145,12 +146,15 @@ pub(super) fn lr2_arrange_plan(
     let side_is = |index: usize, wanted: fn(ArrangeOption) -> bool| {
         sides.get(index).is_some_and(|&(_, arrange)| wanted(arrange))
     };
+    let second = |wanted: fn(ArrangeOption) -> bool| {
+        if key_mode.is_double() { side_is(1, wanted) } else { wanted(arrange_2p) }
+    };
     let placement = Lr2Placement {
         rng,
-        s_random: [side_is(0, is_lr2_s_random), side_is(1, is_lr2_s_random)],
+        s_random: [side_is(0, is_lr2_s_random), second(is_lr2_s_random)],
         scratch: [
             side_is(0, |a| a == ArrangeOption::SRandomEx),
-            side_is(1, |a| a == ArrangeOption::SRandomEx),
+            second(|a| a == ArrangeOption::SRandomEx),
         ],
         dp_flip: false,
     };

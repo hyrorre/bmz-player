@@ -16,10 +16,16 @@
 - **相手の譜面があるG-BATTLEでBATTLEを指定すると、自分側がBMZの配置になる**。BATTLEは譜面に効かないので、対象外の判定でも無視する（`takes_battle_option`）。
 - **`openlr2_v1`の相手をLR2以外のルールで読むと、相手のレーンが違うまま始まる**。相手の譜面は`Lr2PlacementMode::Recorded`で読み、再現できなければエラーにする。通常の操作では、リプレイスロット、MYBEST、IRランキングがルールごとなので、到達するのはプレイ後にルールを変えてリトライする場合などに限られる（コードを読んで確認。GUIでは未確認）。
 
+## 3回目のレビュー
+
+- **DPの`RIVALCHART MIRROR`で、保存リプレイの再生と同一配置リトライの配置が変わる**。コピーしたパターンをseedに直せず、固定配置の側を反転しないまま両側のseedを消していた。`seeds_for_lane_pattern`はノートごとに置く側を恒等として扱う。直せない固定配置（R-RANDOMなど）は、コピーしたseedがパターンを再現すると確かめてseedを使う。旧方式のseedでノートごとに置く側があるときは、新しい方式のseedに直さない。OpenLR2が置いた側があるプレイは`pattern_is_partial`にする。
+- **SPの譜面に残った2P側のノーツで、両側S-RANDOMの後続の1P配置がLR2と違う**。SPの2P側を配置の対象から外していた。1P側がS-RANDOMのときは、2P側のS-RANDOMも配置ループに指定し、SPの2Pオプション（S-RANDOM / S-RANDOM-EX）をリプレイに記録する。1P側がS-RANDOMでないSPは、1P側に影響しないので対象にしない（#318の既知の差）。
+- **比較ツールで、2P側だけがS-RANDOMのSPリプレイを比較できない**。配置の要求をどちらかの側のS-RANDOMに揃え、結果の判定も配置を要求したかで決める。再現しないSPの2Pオプション（RANDOM + `randSC`とS-RANDOM、op 153が4以上で2P側のノーツあり）はエラーにする。
+
 ## S-RANDOM補正
 
 OFF / 40MS / LM 120HZのどれでも、新しいプレイはOpenLR2の配置を使う。将来変える場合は`new_play_takes_lr2_placement`を変える。DPで片側がRANDOM、もう片側がS-RANDOMのときは、この選択でRANDOM側の配置も変わる。
 
 ## テスト
 
-`lr2_placement_tests`、`openlr2_battle_placement_tests`、`video_export::prepare::tests`、`play_start::tests`に追加した。挙動を直した点は、修正を外すと（2回目は修正前に）追加したテストが失敗することを確認した。
+`lr2_placement_tests`、`openlr2_battle_placement_tests`、`video_export::prepare::tests`、`play_start::tests`に追加した。3回目は、`arrange_mirror`、`openlr2_placement`、`legacy_compare`のテストと、共有ケース`srandom_7k_p2_notes_both`（期待する判定はOpenLR2のオラクルの出力）も足した。挙動を直した点は、修正を外すと（2回目は修正前に）追加したテストが失敗することを確認した。

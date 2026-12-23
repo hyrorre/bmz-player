@@ -2924,6 +2924,345 @@ mod openlr2_battle_placement_tests {
             lanes(prepared.opponent_chart.as_ref().expect("the opponent's chart")),
             opponent_lanes
         );
+
+        // The saved replay and a same-arrange retry play the same lanes.
+        assert!(prepared.applied_arrange.seed.is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let replay = saved_replay(dir.path(), &prepared);
+        let mut played_back = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut played_back, &replay).unwrap();
+        let mut retry = PlayStartOptions::default();
+        crate::screens::play_start::apply_arrange_override(&mut retry, &prepared.applied_arrange);
+        for start in [played_back, retry] {
+            let mut again = play_session_options_from_start(&AppConfig::default(), start);
+            again.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+            let again = prepare_play_chart(&library, chart_id, &again, false).unwrap();
+            assert_eq!(lanes(&again.chart), player_side(&prepared.chart));
+        }
+    }
+
+    /// A 2P note under a `#RANDOM` branch stays in the chart LR2 plays as 7 keys.
+    const SECOND_SIDE_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 2\n#00121:01\n\
+        #ENDIF\n#ENDRANDOM\n#00219:01\n#00311:01\n";
+
+    /// Both sides S-RANDOM on a single play with a 2P note: the record keeps the 2P option, and
+    /// the replay, the G-BATTLE opponent and the retry draw for that note again.
+    #[test]
+    fn a_single_play_replay_with_an_s_random_second_side_can_be_the_opponent() {
+        let (dir, mut library, _) = library();
+        let path = dir.path().join("second.bms");
+        std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
+        let chart_id =
+            crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
+        let row = library.list_charts_by_ids(&[chart_id]).unwrap().pop().unwrap();
+        let listed = KeyMode::from_str_opt(&row.mode).unwrap();
+        let fresh = PlaySessionOptions {
+            rule_mode: bmz_gameplay::rule::RuleMode::Lr2,
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::SRandom,
+            lr2_placement: Lr2PlacementMode::Auto,
+            bms_random_seed: Some(1),
+            ..Default::default()
+        };
+        let played = prepare_play_chart(&library, chart_id, &fresh, false).unwrap();
+        let replay = saved_replay(dir.path(), &played);
+        assert_eq!(replay.arrange_2p_option(), ArrangeOption::SRandom);
+        assert!(replay.s_random_scheme_2p.is_empty());
+
+        let (arrangement, opponent) = replay_opponent(replay.clone());
+        let mut options = g_battle_in(&arrangement, ChartReplicationModeConfig::RivalChart, listed);
+        options.battle_opponent = opponent;
+        let battle = prepare_play_chart(&library, chart_id, &options, false).unwrap();
+        let opponent_chart = battle.opponent_chart.as_ref().expect("the opponent's chart");
+        assert_eq!(lanes(opponent_chart), lanes(&played.chart));
+        assert!(lanes(opponent_chart).contains(&(1, bmz_core::time::TimeUs(4_000_000))));
+        assert_eq!(player_side(&battle.chart), player_side(&played.chart));
+
+        let mut played_back = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut played_back, &replay).unwrap();
+        let mut retry = PlayStartOptions::default();
+        crate::screens::play_start::apply_arrange_override(&mut retry, &played.applied_arrange);
+        for start in [played_back, retry] {
+            let mut again = play_session_options_from_start(&AppConfig::default(), start);
+            again.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+            let again = prepare_play_chart(&library, chart_id, &again, false).unwrap();
+            assert_eq!(lanes(&again.chart), lanes(&played.chart));
+        }
+    }
+
+    /// [`TEXT`] with the same notes on the 2P side: a 14-key chart.
+    const DP_BATTLE_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00313:01\n\
+        #00414:01\n#00515:01\n#00618:01\n#00719:01\n#00811:0101\n#00912:0101\n\
+        #01013:01010101\n#01116:01010101\n#01215:0101\n#00121:01\n#00222:01\n#00323:01\n\
+        #00424:01\n#00525:01\n#00628:01\n#00729:01\n#00821:0101\n#00922:0101\n\
+        #01023:01010101\n#01126:01010101\n#01225:0101\n";
+
+    /// The notes of one side of a double-play chart (0: 1P, 1: 2P).
+    fn side_lanes(
+        notes: &[(usize, bmz_core::time::TimeUs)],
+        side: usize,
+    ) -> Vec<(usize, bmz_core::time::TimeUs)> {
+        notes
+            .iter()
+            .copied()
+            .filter(|&(lane, _)| usize::from((8..=15).contains(&lane)) == side)
+            .collect()
+    }
+
+    /// `notes` of a 14-key chart with the keys of each side mirrored; the scratches stay.
+    fn mirrored_keys(
+        notes: &[(usize, bmz_core::time::TimeUs)],
+    ) -> Vec<(usize, bmz_core::time::TimeUs)> {
+        let mut mirrored: Vec<_> = notes
+            .iter()
+            .map(|&(lane, time)| match lane {
+                1..=7 => (8 - lane, time),
+                8..=14 => (22 - lane, time),
+                _ => (lane, time),
+            })
+            .collect();
+        mirrored.sort();
+        mirrored
+    }
+
+    fn sorted(
+        mut notes: Vec<(usize, bmz_core::time::TimeUs)>,
+    ) -> Vec<(usize, bmz_core::time::TimeUs)> {
+        notes.sort();
+        notes
+    }
+
+    fn per_note(arrange: ArrangeOption) -> bool {
+        matches!(
+            arrange,
+            ArrangeOption::SRandom | ArrangeOption::SRandomEx | ArrangeOption::HRandom
+        )
+    }
+
+    /// A DP G-BATTLE that copies a fresh LR2 play, and what it was copied from.
+    struct DoubleCopy {
+        dir: tempfile::TempDir,
+        library: LibraryDatabase,
+        chart_id: i64,
+        opponent: crate::screens::play_session::PreparedPlayChart,
+        played: crate::screens::play_session::PreparedPlayChart,
+    }
+
+    fn double_copy(
+        first: ArrangeOption,
+        second: ArrangeOption,
+        double_option: DoubleOption,
+        mode: ChartReplicationModeConfig,
+    ) -> DoubleCopy {
+        let (dir, mut library, _) = library();
+        let path = dir.path().join("double.bms");
+        std::fs::write(&path, DP_BATTLE_TEXT).unwrap();
+        let chart_id =
+            crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
+        let fresh = PlaySessionOptions {
+            rule_mode: bmz_gameplay::rule::RuleMode::Lr2,
+            arrange: first,
+            arrange_2p: second,
+            double_option,
+            arrange_seed: Some(5),
+            arrange_seed_2p: Some(6),
+            lr2_placement: Lr2PlacementMode::Auto,
+            bms_random_seed: Some(1234),
+            ..Default::default()
+        };
+        let opponent = prepare_play_chart(&library, chart_id, &fresh, false).unwrap();
+        assert_eq!(opponent.chart.layout_key_mode().raw(), KeyMode::K14);
+        let (arrangement, battle_opponent) = replay_opponent(saved_replay(dir.path(), &opponent));
+        let mut options = g_battle_in(&arrangement, mode, KeyMode::K14);
+        options.battle_opponent = battle_opponent;
+        let played = prepare_play_chart(&library, chart_id, &options, false).unwrap();
+        DoubleCopy { dir, library, chart_id, opponent, played }
+    }
+
+    impl DoubleCopy {
+        /// The saved replay and a same-arrange retry of the copy play the same lanes, from the
+        /// seeds of both sides.
+        fn check_reproducible(&self, label: &str) {
+            let applied = &self.played.applied_arrange;
+            assert!(
+                applied.seed.is_some() && applied.seed_2p.is_some(),
+                "{label}: seeds {:?} {:?}",
+                applied.seed,
+                applied.seed_2p
+            );
+            let replay = saved_replay(self.dir.path(), &self.played);
+            let mut start = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+            self.check_same_lanes(start, label, "replay");
+            let mut start = PlayStartOptions::default();
+            crate::screens::play_start::apply_arrange_override(&mut start, applied);
+            self.check_same_lanes(start, label, "retry");
+        }
+
+        fn check_same_lanes(&self, start: PlayStartOptions, label: &str, what: &str) {
+            let mut options = play_session_options_from_start(&AppConfig::default(), start);
+            options.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+            let again = prepare_play_chart(&self.library, self.chart_id, &options, false).unwrap();
+            for side in 0..2 {
+                assert_eq!(
+                    side_lanes(&lanes(&again.chart), side),
+                    side_lanes(&lanes(&self.played.chart), side),
+                    "{label}: {what}, {side}P side (0 based)"
+                );
+            }
+        }
+
+        fn check_opponent_chart(&self, label: &str) {
+            if let Some(chart) = &self.played.opponent_chart {
+                assert_eq!(lanes(chart), lanes(&self.opponent.chart), "{label}");
+            }
+        }
+    }
+
+    /// RIVALCHART MIRROR of a DP play: the fixed sides are mirrored, the per-note sides are
+    /// BMZ's, and both can be played again.
+    fn check_mirrored_copy(first: ArrangeOption, second: ArrangeOption) {
+        let label = format!("{first:?} / {second:?}");
+        let copy = double_copy(
+            first,
+            second,
+            DoubleOption::Off,
+            ChartReplicationModeConfig::RivalChartMirror,
+        );
+        let applied = &copy.played.applied_arrange;
+        let schemes = [
+            applied.s_random_scheme,
+            applied.s_random_scheme_2p.unwrap_or(applied.s_random_scheme),
+        ];
+        for (side, (source, copied)) in
+            [(first, applied.arrange), (second, applied.arrange_2p)].into_iter().enumerate()
+        {
+            let own = sorted(side_lanes(&lanes(&copy.played.chart), side));
+            let theirs = side_lanes(&lanes(&copy.opponent.chart), side);
+            if per_note(source) {
+                assert_eq!(copied, source, "{label}");
+                if source != ArrangeOption::HRandom {
+                    assert_ne!(schemes[side], SRandomScheme::OpenLr2V1, "{label}");
+                }
+            } else {
+                assert_eq!(own, mirrored_keys(&theirs), "{label}: side {side}");
+                let expected = match source {
+                    ArrangeOption::Normal => ArrangeOption::Mirror,
+                    ArrangeOption::Mirror => ArrangeOption::Normal,
+                    other => other,
+                };
+                assert_eq!(copied, expected, "{label}");
+            }
+        }
+        copy.check_reproducible(&label);
+        copy.check_opponent_chart(&label);
+    }
+
+    #[test]
+    fn a_mirrored_copy_mirrors_the_random_side_beside_an_s_random_side() {
+        check_mirrored_copy(ArrangeOption::SRandom, ArrangeOption::Random);
+    }
+
+    #[test]
+    fn a_mirrored_copy_mirrors_the_random_side_with_the_sides_swapped() {
+        check_mirrored_copy(ArrangeOption::Random, ArrangeOption::SRandom);
+    }
+
+    #[test]
+    fn a_mirrored_copy_mirrors_a_mirror_side_beside_an_s_random_side() {
+        check_mirrored_copy(ArrangeOption::SRandom, ArrangeOption::Mirror);
+        check_mirrored_copy(ArrangeOption::Mirror, ArrangeOption::SRandom);
+    }
+
+    #[test]
+    fn a_mirrored_copy_mirrors_a_normal_side_beside_an_s_random_side() {
+        check_mirrored_copy(ArrangeOption::SRandom, ArrangeOption::Normal);
+        check_mirrored_copy(ArrangeOption::Normal, ArrangeOption::SRandom);
+    }
+
+    #[test]
+    fn a_mirrored_copy_keeps_both_s_random_sides_reproducible() {
+        check_mirrored_copy(ArrangeOption::SRandom, ArrangeOption::SRandom);
+    }
+
+    #[test]
+    fn a_mirrored_copy_with_s_random_ex_is_reproducible() {
+        check_mirrored_copy(ArrangeOption::SRandomEx, ArrangeOption::Random);
+        check_mirrored_copy(ArrangeOption::Random, ArrangeOption::SRandomEx);
+    }
+
+    #[test]
+    fn a_rival_chart_copy_of_an_s_random_and_random_play_keeps_its_seeds() {
+        let copy = double_copy(
+            ArrangeOption::SRandom,
+            ArrangeOption::Random,
+            DoubleOption::Off,
+            ChartReplicationModeConfig::RivalChart,
+        );
+        let applied = &copy.played.applied_arrange;
+        assert_eq!(applied.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(lanes(&copy.played.chart), lanes(&copy.opponent.chart));
+        assert_eq!((applied.seed, applied.seed_2p), (Some(5), Some(1035)));
+        copy.check_reproducible("RIVALCHART");
+    }
+
+    /// A per-note side OpenLR2 does not place (H-RANDOM) beside a RANDOM side.
+    #[test]
+    fn a_copy_of_a_bmz_placed_per_note_side_keeps_its_seeds() {
+        for (first, second) in [
+            (ArrangeOption::HRandom, ArrangeOption::Random),
+            (ArrangeOption::Random, ArrangeOption::HRandom),
+        ] {
+            check_copy_and_mirrored_copy(first, second);
+        }
+    }
+
+    /// An S-RANDOM side beside a fixed option OpenLR2 does not have.
+    #[test]
+    fn a_copy_beside_a_bmz_only_fixed_option_keeps_its_seeds() {
+        for (first, second) in [
+            (ArrangeOption::SRandom, ArrangeOption::RRandom),
+            (ArrangeOption::RRandom, ArrangeOption::SRandom),
+        ] {
+            check_copy_and_mirrored_copy(first, second);
+        }
+    }
+
+    /// Both copies of a play BMZ placed: RIVALCHART is the same chart, RIVALCHART MIRROR mirrors
+    /// the fixed side and keeps the per-note one, and both can be played again.
+    fn check_copy_and_mirrored_copy(first: ArrangeOption, second: ArrangeOption) {
+        for mode in
+            [ChartReplicationModeConfig::RivalChart, ChartReplicationModeConfig::RivalChartMirror]
+        {
+            let label = format!("{first:?} / {second:?} {mode:?}");
+            let copy = double_copy(first, second, DoubleOption::Off, mode);
+            for (side, source) in [first, second].into_iter().enumerate() {
+                let own = sorted(side_lanes(&lanes(&copy.played.chart), side));
+                let theirs = sorted(side_lanes(&lanes(&copy.opponent.chart), side));
+                if mode == ChartReplicationModeConfig::RivalChart || per_note(source) {
+                    assert_eq!(own, theirs, "{label}: side {side}");
+                } else {
+                    assert_eq!(own, mirrored_keys(&theirs), "{label}: side {side}");
+                }
+            }
+            copy.check_reproducible(&label);
+            copy.check_opponent_chart(&label);
+        }
+    }
+
+    #[test]
+    fn a_mirrored_copy_with_the_dp_flip_is_reproducible() {
+        let copy = double_copy(
+            ArrangeOption::SRandom,
+            ArrangeOption::Random,
+            DoubleOption::Flip,
+            ChartReplicationModeConfig::RivalChartMirror,
+        );
+        copy.check_reproducible("FLIP");
     }
 
     /// An opponent without an LR2 seed (an IR seed or ghost) is arranged from its own seed, not

@@ -171,7 +171,8 @@ fn mirror_side(
 }
 
 /// Finds independent beatoraja seeds that reproduce the entire recorded lane pattern.
-/// NORMAL and MIRROR need no seed to reproduce their lanes.
+/// NORMAL and MIRROR need no seed to reproduce their lanes. A per-note side is the identity
+/// in a pattern and returns no seed: the caller's seed stays its seed.
 pub(super) fn seeds_for_lane_pattern(
     key_mode: KeyMode,
     arrange_1p: ArrangeOption,
@@ -182,7 +183,10 @@ pub(super) fn seeds_for_lane_pattern(
         return None;
     }
     let target = checked_lane_pattern(key_mode, pattern)?;
-    let reproduce = |side, arrange| {
+    let reproduce = |side, arrange: ArrangeOption| {
+        if arrange.is_per_note() {
+            return Some((None, (0..LANE_COUNT).collect::<Vec<usize>>()));
+        }
         let seed = match arrange {
             ArrangeOption::Normal | ArrangeOption::Mirror => None,
             ArrangeOption::Random => {
@@ -202,6 +206,48 @@ pub(super) fn seeds_for_lane_pattern(
         None
     };
     (reproduced == target).then_some((seed, seed_2p))
+}
+
+/// Whether the copied seeds give the recorded lane pattern by themselves, so that the pattern
+/// is not needed. A per-note side is the identity in the pattern.
+pub(super) fn seeds_reproduce_lane_pattern(
+    key_mode: KeyMode,
+    arrange_1p: ArrangeOption,
+    arrange_2p: ArrangeOption,
+    seed: Option<i64>,
+    seed_2p: Option<i64>,
+    legacy_seed: bool,
+    pattern: &[u8],
+) -> bool {
+    if key_mode.is_keyboard() {
+        return false;
+    }
+    let Some(target) = checked_lane_pattern(key_mode, pattern) else {
+        return false;
+    };
+    // Legacy BMZ seeds derive the 2P seed from the 1P seed.
+    let seed_2p =
+        if legacy_seed { seed.map(|seed| seed.wrapping_add(0x9e37_79b9)) } else { seed_2p };
+    let reproduce = |side, arrange: ArrangeOption, seed: Option<i64>| {
+        if arrange.is_per_note() {
+            return Some((0..LANE_COUNT).collect::<Vec<usize>>());
+        }
+        let seed = match arrange {
+            ArrangeOption::Normal | ArrangeOption::Mirror => None,
+            _ => Some(seed?),
+        };
+        fixed_side_permutation(key_mode, side, arrange, seed, legacy_seed)
+    };
+    let Some(mut reproduced) = reproduce(ArrangeSide::P1, arrange_1p, seed) else {
+        return false;
+    };
+    if key_mode.is_double() {
+        let Some(perm) = reproduce(ArrangeSide::P2, arrange_2p, seed_2p) else {
+            return false;
+        };
+        merge_lane_permutation(&mut reproduced, &perm);
+    }
+    reproduced == target
 }
 
 /// The first beatoraja seed (from 0) for which `arrange` puts this side's lanes as in
@@ -239,4 +285,97 @@ fn find_seed(
         let mut rng = ArrangeRng::new(seed, false);
         groups.iter().all(|group| shuffle_lane_group_matches(&mut rng, group, &shuffled))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pattern of a play whose `side` is RANDOM with `seed` and whose other side is left.
+    fn one_random_side(side: ArrangeSide, seed: i64) -> Vec<u8> {
+        let perm =
+            fixed_side_permutation(KeyMode::K14, side, ArrangeOption::Random, Some(seed), false)
+                .unwrap();
+        stored_pattern(KeyMode::K14, &perm)
+    }
+
+    #[test]
+    fn a_per_note_side_is_the_identity_of_a_lane_pattern() {
+        for (per_note, first) in [
+            (ArrangeOption::SRandom, true),
+            (ArrangeOption::HRandom, true),
+            (ArrangeOption::SRandom, false),
+        ] {
+            let (side, arrange_1p, arrange_2p) = if first {
+                (ArrangeSide::P2, per_note, ArrangeOption::Random)
+            } else {
+                (ArrangeSide::P1, ArrangeOption::Random, per_note)
+            };
+            let pattern = one_random_side(side, 6);
+            let (seed, seed_2p) =
+                seeds_for_lane_pattern(KeyMode::K14, arrange_1p, arrange_2p, &pattern)
+                    .expect("seeds");
+            let (random, other) = if first { (seed_2p, seed) } else { (seed, seed_2p) };
+            assert_eq!(other, None);
+            assert_eq!(one_random_side(side, random.unwrap()), pattern);
+        }
+    }
+
+    #[test]
+    fn a_lane_pattern_that_moves_a_per_note_side_has_no_seeds() {
+        let mut combined = fixed_side_permutation(
+            KeyMode::K14,
+            ArrangeSide::P1,
+            ArrangeOption::Random,
+            Some(5),
+            false,
+        )
+        .unwrap();
+        let second = fixed_side_permutation(
+            KeyMode::K14,
+            ArrangeSide::P2,
+            ArrangeOption::Random,
+            Some(6),
+            false,
+        )
+        .unwrap();
+        merge_lane_permutation(&mut combined, &second);
+        let pattern = stored_pattern(KeyMode::K14, &combined);
+        assert_eq!(
+            seeds_for_lane_pattern(
+                KeyMode::K14,
+                ArrangeOption::SRandom,
+                ArrangeOption::Random,
+                &pattern
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn copied_seeds_that_give_the_lane_pattern_replace_it() {
+        let perm = fixed_side_permutation(
+            KeyMode::K14,
+            ArrangeSide::P2,
+            ArrangeOption::RRandom,
+            Some(7),
+            false,
+        )
+        .unwrap();
+        let pattern = stored_pattern(KeyMode::K14, &perm);
+        let reproduce = |key_mode, seed_2p| {
+            seeds_reproduce_lane_pattern(
+                key_mode,
+                ArrangeOption::SRandom,
+                ArrangeOption::RRandom,
+                Some(5),
+                Some(seed_2p),
+                false,
+                &pattern,
+            )
+        };
+        assert!(reproduce(KeyMode::K14, 7));
+        assert!(!reproduce(KeyMode::K14, 8));
+        assert!(!reproduce(KeyMode::K24, 7));
+    }
 }

@@ -93,14 +93,14 @@ CustomIR向けの送信値を実装するときは、`lr2_score.rs`を土台に�
 | 区分 | 対象 |
 |---|---|
 | 鍵数 | 5鍵・7鍵・10鍵・14鍵（SP/DP） |
-| 配置 | 正規、MIRROR、RANDOM（固定キーを含む）、S-RANDOM（SPとDP。片側のみ、両側、RANDOMとの組み合わせ）、S-RANDOM-EX（皿の配置を含む。`randSC`） |
+| 配置 | 正規、MIRROR、RANDOM（固定キーを含む）、S-RANDOM（SPとDP。片側のみ、両側、RANDOMとの組み合わせ）、S-RANDOM-EX（皿の配置を含む。`randSC`）。SPは、1P側がS-RANDOMのときの2P側のS-RANDOM（残った2P側のノーツの乱数消費）も含む |
 | ゲージ | GROOVE、HARD、DEATH、EASY |
 | 譜面 | BMS / BME / BML。LNチャンネル、`#LNOBJ`、地雷、不可視ノート、`#RANDOM`、拡張BPM、STOP、小節長 |
 | プレイ | 単曲 |
 
 次は検証の対象外です。
 
-- RANDOMとS-RANDOM以外の配置（SPIRAL、H-RANDOMなど）、RANDOM-EX、DPフリップ（S-RANDOMとの併用は譜面の読み込みだけ比較）、アシスト、バトル、再生速度の変更
+- RANDOMとS-RANDOM以外の配置（SPIRAL、H-RANDOMなど）、RANDOM-EX、SPの2P側のRANDOM + `randSC`、DPフリップ（S-RANDOMとの併用は譜面の読み込みだけ比較）、アシスト、バトル、再生速度の変更
 - OpenLR2が配置を終えられない譜面（S-RANDOMで置けるレーンが無くなる譜面）。OpenLR2は乱数の引き直しを続けて終わらないため、BMZはその譜面を検出して、OpenLR2の配置を使いません。比較ツールは、オラクルが時間内に終わらない譜面とBMZの検出が1対1で対応することを確かめます
 - P-ATTACK / G-ATTACKゲージでのプレイ（BMZにゲージがありません。送信値に入る両ゲージの値は、ほかのゲージでのプレイで一致しています）
 - コース、GAS、マニアックオプション

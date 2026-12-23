@@ -46,7 +46,8 @@ pub struct Prepared {
 
 pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Result<Prepared> {
     let (keys, sides) = key_layout(key_mode)?;
-    // The 2P side of a single-play chart has no notes: only a RANDOM there matters, as a draw.
+    // On a single-play chart the 2P side counts for the draw of its RANDOM table and for the
+    // S-RANDOM draws of the 2P objects the chart keeps.
     let mut options = *options;
     if sides == 1 && !(NORMAL..=SRANDOM).contains(&options.arrange[1]) {
         options.arrange[1] = NORMAL;
@@ -65,6 +66,16 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
             options.arrange[side]
         );
     }
+    // OpenLR2 draws the 2P table of a single play with `randSC` one time more than
+    // `shuffle_key_table(keys)` does, which would move the later S-RANDOM draws.
+    ensure!(
+        !(sides == 1
+            && options.arrange[1] == RANDOM
+            && options.randsc[1] != 0
+            && options.arrange.contains(&SRANDOM)),
+        "unsupported 2P randSC {} with RANDOM on a single-play chart",
+        options.randsc[1]
+    );
     ensure!(options.fixed_key <= keys, "invalid fixed key {}", options.fixed_key);
     ensure!(!options.dp_flip || sides == 2, "the DP flip needs a double chart");
     let mut table: Vec<usize> = (0..16).collect();
@@ -88,7 +99,8 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
             }
         }
     }
-    let s_random = [options.arrange[0] == SRANDOM, options.arrange[1] == SRANDOM && sides == 2];
+    // OpenLR2's note loop does not look at the key mode.
+    let s_random = [options.arrange[0] == SRANDOM, options.arrange[1] == SRANDOM];
     let placement = (s_random[0] || s_random[1] || options.dp_flip).then(|| Lr2Placement {
         rng,
         s_random,
@@ -114,5 +126,36 @@ pub fn apply_table(chart: &mut PlayableChart, table: &[usize]) {
     chart.lane_notes = lanes;
     for pair in &mut chart.long_notes {
         pair.lane = Lane::ALL[table[pair.lane.index()]];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared(arrange: [i64; 2], randsc: [i64; 2]) -> Result<Prepared> {
+        let options = Options { arrange, randsc, ..Default::default() };
+        prepare(Lr2Mt19937::new(1), KeyMode::K7, &options)
+    }
+
+    #[test]
+    fn a_single_play_asks_for_the_placement_of_either_side() {
+        for (arrange, expected) in [
+            ([0, 3], Some([false, true])),
+            ([3, 3], Some([true, true])),
+            ([3, 0], Some([true, false])),
+            ([0, 0], None),
+        ] {
+            let placement = prepared(arrange, [0, 0]).unwrap().placement;
+            assert_eq!(placement.map(|p| p.s_random), expected, "{arrange:?}");
+        }
+        let placement = prepared([3, 3], [0, 1]).unwrap().placement.unwrap();
+        assert_eq!(placement.scratch, [false, true]);
+    }
+
+    #[test]
+    fn a_single_play_second_side_random_with_rand_sc_is_refused_beside_s_random() {
+        assert!(prepared([3, 2], [0, 1]).is_err());
+        assert!(prepared([0, 2], [0, 1]).is_ok());
     }
 }

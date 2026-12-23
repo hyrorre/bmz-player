@@ -380,6 +380,39 @@ mod tests {
         assert_eq!(run(&objects, KeyMode::K10, &mut placement), [Some(11), Some(14), Some(13)]);
     }
 
+    /// The loop does not look at the key mode: a 2P object a single play keeps takes a draw.
+    #[test]
+    fn a_second_side_object_of_a_single_play_takes_a_draw() {
+        let objects = [note(11, 1000.0), note(1, 2000.0)];
+        let mut reference = Lr2Mt19937::new(2179);
+        let (a, b) = (reference.get_rand(6) as usize, reference.get_rand(6) as usize);
+        let mut placement = s_random(2179, [true, true], [false; 2]);
+        assert_eq!(run(&objects, KeyMode::K7, &mut placement), [Some(11 + a), Some(1 + b)]);
+        let mut placement = s_random(2179, [true, false], [false; 2]);
+        assert_eq!(run(&objects, KeyMode::K7, &mut placement), [Some(11), Some(1 + a)]);
+    }
+
+    #[test]
+    fn a_second_side_scratch_of_a_single_play_is_drawn_only_with_rand_sc() {
+        let objects = [note(10, 1000.0), note(1, 2000.0)];
+        let mut placement = s_random(2179, [true, true], [false; 2]);
+        let a = Lr2Mt19937::new(2179).get_rand(6) as usize;
+        assert_eq!(run(&objects, KeyMode::K7, &mut placement), [Some(10), Some(1 + a)]);
+        let mut reference = Lr2Mt19937::new(2179);
+        let (scratch, key) = (reference.get_rand(7) as usize, reference.get_rand(6) as usize);
+        let mut placement = s_random(2179, [true, true], [false, true]);
+        assert_eq!(run(&objects, KeyMode::K7, &mut placement), [Some(10 + scratch), Some(1 + key)]);
+    }
+
+    #[test]
+    fn a_five_key_second_side_object_takes_a_draw() {
+        let objects = [note(11, 1000.0), note(1, 2000.0)];
+        let mut reference = Lr2Mt19937::new(2179);
+        let (a, b) = (reference.get_rand(4) as usize, reference.get_rand(4) as usize);
+        let mut placement = s_random(2179, [true, true], [false; 2]);
+        assert_eq!(run(&objects, KeyMode::K5, &mut placement), [Some(11 + a), Some(1 + b)]);
+    }
+
     #[test]
     fn t7_both_sides_draw_from_one_sequence_in_object_order() {
         let objects = [note(1, 1000.0), note(11, 2000.0), note(1, 3000.0), note(11, 4000.0)];

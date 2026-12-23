@@ -248,10 +248,14 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     let has_arrangement_pattern =
         replay.lane_shuffle_pattern.as_ref().is_some_and(|pattern| !pattern.is_empty());
     // OpenLR2's S-RANDOM placement comes from the LR2 seed alone, without a side seed. A single
-    // play records a 2P RANDOM beside it only for the draws its table takes before the placement.
+    // play records a 2P RANDOM or S-RANDOM beside it only for the draws it takes.
     let [placed_1p, placed_2p] = openlr2_placed_sides(replay);
-    let drawn_only_2p =
-        !key_mode.is_double() && placed_1p && replay.arrange_2p_option() == ArrangeOption::Random;
+    let drawn_only_2p = !key_mode.is_double()
+        && placed_1p
+        && matches!(
+            replay.arrange_2p_option(),
+            ArrangeOption::Random | ArrangeOption::SRandom | ArrangeOption::SRandomEx
+        );
     let missing_1p_arrangement =
         !matches!(replay.arrange_option(), ArrangeOption::Normal | ArrangeOption::Mirror)
             && replay.arrange_seed.is_none()
@@ -1163,6 +1167,43 @@ mod tests {
         );
         assert_eq!(SeedScheme::from_ir_value(None, SeedScheme::Unknown), SeedScheme::Unknown);
         assert_eq!(SeedScheme::from_ir_value(Some(""), SeedScheme::Unknown), SeedScheme::Unknown);
+    }
+
+    /// OpenLR2's placement draws the 2P S-RANDOM of a single play from the LR2 seed, so the
+    /// record needs no 2P arrangement seed.
+    #[test]
+    fn a_single_play_replay_with_an_s_random_second_side_needs_no_second_seed() {
+        for second in [ArrangeOption::SRandom, ArrangeOption::SRandomEx] {
+            for (lr2_seed, scheme_2p, accepted) in [
+                (Some(1), None, true),
+                (Some(1), Some(SRandomScheme::NoThresholdV1), true),
+                (None, None, false),
+            ] {
+                let mut replay = ReplayFile::new(
+                    [1; 32],
+                    1,
+                    None,
+                    ArrangeOption::SRandom,
+                    None,
+                    None,
+                    Vec::new(),
+                )
+                .with_s_random_schemes(SRandomScheme::OpenLr2V1, scheme_2p);
+                replay.arrange_2p = second.to_persistent_str().to_string();
+                replay.lr2_seed = lr2_seed;
+                replay.ready_holds = vec![bmz_core::replay::ReplayReadyHold {
+                    lane: bmz_core::lane::Lane::Key1,
+                    started_at: TimeUs(-100_000),
+                    alternate_scratch: false,
+                    scratch_direction: None,
+                }];
+                assert_eq!(
+                    normalize_battle_replay_for_key_mode(&mut replay, SourceKeyMode::K7).is_ok(),
+                    accepted,
+                    "{second:?} {lr2_seed:?} {scheme_2p:?}"
+                );
+            }
+        }
     }
 
     #[test]
