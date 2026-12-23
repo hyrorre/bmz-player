@@ -538,6 +538,10 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
             assert_eq!(percent(Some(&old)), legacy);
         }
     }
+    source.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
+    source.metadata.judge_rank_spec =
+        Some(JudgeRankSpec { value: 4, kind: JudgeRankKind::BmsRank });
+    source.metadata.legacy_judge_rank_spec = source.metadata.judge_rank_spec;
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Beatoraja;
     let build = |replay_player| {
@@ -1614,7 +1618,6 @@ fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() 
             &prepared.chart,
             &prepared.render_snapshot_cache,
             prepared.score_key.rule_mode,
-            true,
         );
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         assert_eq!(prepared.chart.source_key_mode().raw(), KeyMode::K7);
@@ -2577,7 +2580,6 @@ fn preload_reports_prepared_chart_before_audio_progress() {
         &reported_chart.chart,
         &reported_chart.render_snapshot_cache,
         reported_chart.score_key.rule_mode,
-        false,
     );
     assert_eq!(snapshot.total_notes, 1);
     assert!(!snapshot.judge_graph_density.is_empty());

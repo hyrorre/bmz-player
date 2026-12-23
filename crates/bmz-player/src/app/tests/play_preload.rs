@@ -341,6 +341,125 @@ fn course_result_speed_retry_retires_output_before_preload() {
     assert_eq!(retry.preloaded.audio.chart_audio_settings(), (Speed, 200));
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
+    use crate::config::profile_config::DEFAULT_LANE_COVER_AMOUNT;
+    use bmz_core::course::CourseSpeedConstraint::{Free, NoSpeed};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    for (early, speed_constraint, cli) in
+        [(false, Free, false), (true, Free, false), (false, NoSpeed, false), (false, Free, true)]
+    {
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.app_config.input.gamepad_enabled = false;
+        let path = data.paths.data_dir.join("seven.bms");
+        std::fs::write(&path, "#TITLE Real 7K\n#BPM 168\n#RANK 2\n#00119:01\n").unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
+        let profile = &mut boot.profile_config;
+        profile.normalize_play_mode_configs();
+        profile.activate_play_mode(KeyMode::K7);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        profile.play.lane_effect = LaneEffectConfig::Sudden;
+        profile.lane.sudden = 0;
+        profile.play.hs_fix = HsFixConfig::StartBpm;
+        profile.judge.visual_offset_us = 12_000;
+        profile.activate_play_mode(KeyMode::K14);
+        profile.play.hs_fix = HsFixConfig::Off;
+        profile.judge.visual_offset_us = 0;
+        let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+        let mut app = WinitApp::new(
+            boot,
+            AppOptions { viewer_play: true, ..Default::default() },
+            Instant::now(),
+            None,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            event_loop.create_proxy(),
+            LogBuffer::default(),
+            maintenance_tx,
+            None,
+        )
+        .unwrap();
+        app.viewer_mode = false;
+        app.viewer_waiting = false;
+        // The stale library row and the true G-BATTLE chart both look like 14K.
+        app.select.select_items = vec![chart_row_with_mode(id as usize, "14K")];
+        app.select.selected_index = 0;
+        if cli {
+            app.boot.profile_config.set_cli_play(crate::cli::PlayOverrides {
+                values: [("green-number".into(), serde_json::json!(280))].into(),
+                ..Default::default()
+            });
+        }
+        let start = PlayStartOptions {
+            session_mode: SessionMode::GBattle,
+            speed_constraint,
+            ..Default::default()
+        };
+        let enter = |app: &mut WinitApp| {
+            app.enter_play_scene(
+                id,
+                start.clone(),
+                RenderSnapshot {
+                    judge_rank: Some(100),
+                    now_bpm: 120.0,
+                    total_notes: 8,
+                    ..Default::default()
+                },
+            );
+        };
+        if !early {
+            enter(&mut app);
+            assert_eq!(
+                app.play.pending_play_start.as_ref().unwrap().key_modes.input().raw(),
+                KeyMode::K14
+            );
+        }
+        app.start_play_preload(id, start.clone());
+        // Keep the session buffered so no CPAL device or real window is needed.
+        app.skin.scene_entry_waits.insert(SkinKind::Decide);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.play.pending_play_preload.is_some() {
+            assert!(Instant::now() < deadline);
+            app.poll_play_preload();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if early {
+            enter(&mut app);
+        }
+        let buffered = app.play.preloaded_play_session.as_ref().unwrap();
+        let pending = app.play.pending_play_start.as_ref().unwrap();
+        let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+        assert!(preloaded_matches_start(buffered, id, &pending.options), "early={early}");
+        assert_eq!(pending.key_modes, buffered.preloaded.chart.metadata.key_modes);
+        assert_eq!(buffered.preloaded.skin_attempt.hsfix_index, snapshot.skin_attempt.hsfix_index);
+        assert_eq!(pending.key_modes.input().raw(), KeyMode::K7);
+        assert_eq!(app.boot.profile_config.active_play_mode, KeyMode::K7);
+        assert_eq!(app.play.play_option_input.as_ref().unwrap().key_mode, KeyMode::K7);
+        let cover = if cli || speed_constraint == NoSpeed { 0 } else { DEFAULT_LANE_COVER_AMOUNT };
+        assert_eq!(app.boot.profile_config.lane.sudden, cover);
+        assert_eq!(pending.prepared_lane_time, Some(TimeUs(snapshot.time.0 + 12_000)));
+        assert_eq!(pending.options.hs_fix, HsFixOption::StartBpm);
+        assert_eq!(
+            snapshot.skin_attempt.hsfix_index,
+            Some(crate::skin_extension::hsfix_index(HsFixOption::StartBpm))
+        );
+        assert_eq!(snapshot.key_mode, KeyMode::K14);
+        assert_eq!(snapshot.total_notes, 1);
+        assert_eq!(snapshot.judge_rank, Some(75));
+        assert_eq!(snapshot.fs_threshold_ms, 15);
+        assert_eq!(snapshot.now_bpm, 168.0);
+    }
+}
+
 #[test]
 fn g_battle_retry_keeps_source_mode_lane_settings() {
     let data = ProfileTestDir::new();

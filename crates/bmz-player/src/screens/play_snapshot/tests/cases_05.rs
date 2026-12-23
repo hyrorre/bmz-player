@@ -123,7 +123,6 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
         &chart,
         &cache,
         bmz_gameplay::rule::RuleMode::Lr2Oraja,
-        false,
     );
 
     assert_eq!(snapshot.title, "Prepared title");
@@ -147,9 +146,7 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
 #[test]
 fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
     let mut chart = chart();
-    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
-    chart.lane_notes[Lane::Key8.index()].push(tap_note(2, Lane::Key8, 0, 1_000_000));
-    chart.total_notes = 1;
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
     let cache = PlayRenderSnapshotCache::from_chart(&chart);
     let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
 
@@ -158,7 +155,6 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
         &chart,
         &cache,
         bmz_gameplay::rule::RuleMode::Beatoraja,
-        true,
     );
 
     assert_eq!(snapshot.key_mode, KeyMode::K14);
@@ -169,7 +165,8 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
 #[test]
 fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
     let mut chart = chart();
-    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K48);
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K24);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
     let cache = PlayRenderSnapshotCache::from_chart(&chart);
     let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
     apply_prepared_chart_to_render_snapshot(
@@ -177,7 +174,6 @@ fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
         &chart,
         &cache,
         bmz_gameplay::rule::RuleMode::Beatoraja,
-        true,
     );
     assert_eq!(snapshot.key_mode, KeyMode::K48);
     assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K24));

@@ -328,22 +328,6 @@ impl WinitApp {
         snapshot.stagefile_image_size = self.play.play_stagefile_size;
         snapshot.backbmp_background = self.play.play_backbmp_loaded;
         let prepared_chart = self.play_preload_prepared_chart(chart_id);
-        if let Some(prepared) = &prepared_chart {
-            snapshot.rule_mode_index =
-                crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
-            snapshot.ln_score_policy_index =
-                Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
-        }
-        if let Some(prepared) = &prepared_chart {
-            apply_prepared_chart_to_render_snapshot(
-                &mut snapshot,
-                &prepared.chart,
-                &prepared.render_snapshot_cache,
-                prepared.score_key.rule_mode,
-                prepared.chart.metadata.key_modes.has_display_only_opponent(),
-            );
-            snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        }
         // preload 完了で install_active_play がフル snapshot に置き換えるまでの間、
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
         let key_modes = prepared_chart.as_ref().map_or_else(
@@ -367,39 +351,20 @@ impl WinitApp {
         if let Some(slots) = self.play_preload_gamepad_slots(chart_id) {
             session_options.gamepad_slots = slots;
         }
-        // CLIの一時上書き中とコースのNoSpeed制約中は、profileの量を書き換えない。
-        if self.boot.profile_config.cli_play.is_none()
-            && session_options.speed_constraint != bmz_core::course::CourseSpeedConstraint::NoSpeed
-            && self.boot.profile_config.fill_zero_lane_cover_amounts()
-        {
-            self.boot.profile_config.sync_active_play_mode();
-            tracing::info!(
-                key_mode = ?key_mode,
-                "filled zero lane cover amounts for play start"
-            );
-        }
-        crate::screens::play_session::apply_placeholder_session_visuals(
-            &mut snapshot,
-            &self.boot.profile_config,
-            key_modes,
-            &session_options,
-        );
-        // placeholder 初期値の算出には上で反映した正確な TOTAL / BPM を使い、
-        // その後に chart 依存の派生値を実セッションと同じ値へ揃える。
         if let Some(prepared) = &prepared_chart {
-            apply_prepared_chart_to_render_snapshot(
+            Self::apply_prepared_play_visuals(
                 &mut snapshot,
-                &prepared.chart,
-                &prepared.render_snapshot_cache,
-                prepared.score_key.rule_mode,
-                prepared.chart.metadata.key_modes.has_display_only_opponent(),
+                prepared,
+                &self.boot.profile_config,
+                Some(&session_options),
             );
-            snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        }
-        // 譜面変換はWAVロードより先に完了する。preload workerが先行公開した
-        // 実配置を使い、Play入場直後のロード画面からRANDOM refを表示する。
-        if let Some(prepared) = &prepared_chart {
-            apply_play_arrange_to_snapshot(&mut snapshot, &prepared.applied_arrange);
+        } else {
+            crate::screens::play_session::apply_placeholder_session_visuals(
+                &mut snapshot,
+                &self.boot.profile_config,
+                key_modes,
+                &session_options,
+            );
         }
         let mut pending_play_start = PendingPlayStart::from_snapshot(
             chart_id,
@@ -438,9 +403,41 @@ impl WinitApp {
         self.play.last_started_chart_id = Some(chart_id);
     }
 
-    /// Play 開始時に使う profile slot を有効にする。
+    /// 譜面が入場前後のどちらで確定しても、正確なノーツ数・BPM・判定ランクで
+    /// 初期表示を組み立てる。同じモードの再公開ではロード中の操作を維持する。
+    pub(super) fn apply_prepared_play_visuals(
+        snapshot: &mut RenderSnapshot,
+        prepared: &PreparedPlayChart,
+        profile: &ProfileConfig,
+        initialize: Option<&crate::screens::play_session::PlaySessionOptions>,
+    ) {
+        snapshot.rule_mode_index =
+            crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
+        snapshot.ln_score_policy_index =
+            Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
+        apply_prepared_chart_to_render_snapshot(
+            snapshot,
+            &prepared.chart,
+            &prepared.render_snapshot_cache,
+            prepared.score_key.rule_mode,
+        );
+        if let Some(options) = initialize {
+            crate::screens::play_session::apply_placeholder_session_visuals(
+                snapshot,
+                profile,
+                prepared.chart.metadata.key_modes,
+                options,
+            );
+            // placeholder は譜面未着時に現在 BPM を使う。実譜面では開始時の変速と区別する。
+            snapshot.main_bpm = prepared.chart.metadata.initial_bpm;
+        }
+        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        snapshot.skin_attempt.hsfix_index = usize::try_from(snapshot.hsfix_index).ok();
+        apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
+    }
+
     /// D-BATTLE は 10K/14K の slot、G-BATTLE は元譜面の slot を使う。
-    pub(super) fn activate_play_start_key_mode(
+    pub(super) fn activate_play_profile(
         &mut self,
         mode: bmz_core::key_mode::InputKeyMode,
         options: &mut PlayStartOptions,
@@ -449,6 +446,23 @@ impl WinitApp {
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         options.hs_fix = self.select.hs_fix_option;
+    }
+
+    /// 新規開始時だけ量を補完する。Practice 設定への復帰では直前の調整値を保持する。
+    pub(super) fn activate_play_start_key_mode(
+        &mut self,
+        mode: bmz_core::key_mode::InputKeyMode,
+        options: &mut PlayStartOptions,
+    ) {
+        self.activate_play_profile(mode, options);
+        // CLIの一時上書き中とコースのNoSpeed制約中は、profileの量を書き換えない。
+        if self.boot.profile_config.cli_play.is_none()
+            && options.speed_constraint != bmz_core::course::CourseSpeedConstraint::NoSpeed
+            && self.boot.profile_config.fill_zero_lane_cover_amounts()
+        {
+            self.boot.profile_config.sync_active_play_mode();
+            tracing::info!(key_mode = ?mode, "filled zero lane cover amounts for play start");
+        }
     }
 
     /// FAST/SLOW 表示モード (Auto / ThresholdMs) を snapshot へ適用する。

@@ -85,6 +85,10 @@ impl WinitApp {
                                 prepared.session_options.hs_fix = hs_fix_option_from_profile(
                                     self.boot.profile_config.play_mode_config(input.raw()).hs_fix,
                                 );
+                                prepared.preloaded.skin_attempt.hsfix_index =
+                                    Some(crate::skin_extension::hsfix_index(
+                                        prepared.session_options.hs_fix,
+                                    ));
                                 if let Some(diagnostic) =
                                     prepared.preloaded.chart.metadata.kaleid.diagnostics.first()
                                 {
@@ -308,7 +312,6 @@ impl WinitApp {
         if input_changed {
             self.activate_play_start_key_mode(modes.input(), &mut options);
         }
-        let battle_presentation = modes.has_display_only_opponent();
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let hashes = ChartTableHashes::from(&prepared.chart.identity);
         self.refresh_play_difficulty_tables(hashes);
@@ -317,25 +320,15 @@ impl WinitApp {
             return;
         };
         snapshot.time = playstart;
-        if mode_changed {
-            let session_options = play_session_options_from_start(&app_config, options.clone());
-            crate::screens::play_session::apply_placeholder_session_visuals(
-                snapshot,
-                &self.boot.profile_config,
-                modes,
-                &session_options,
-            );
-        }
-        apply_prepared_chart_to_render_snapshot(
+        let initialize =
+            mode_changed.then(|| play_session_options_from_start(&app_config, options.clone()));
+        Self::apply_prepared_play_visuals(
             snapshot,
-            &prepared.chart,
-            &prepared.render_snapshot_cache,
-            prepared.score_key.rule_mode,
-            battle_presentation,
+            &prepared,
+            &self.boot.profile_config,
+            initialize.as_ref(),
         );
         snapshot.difficulty_tables = difficulty_tables;
-        snapshot.skin_attempt.merge_known(prepared.skin_attempt);
-        apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
         ResolvedTarget::apply_to_loading_snapshot(
             options.resolved_target.as_ref(),
             options.target,

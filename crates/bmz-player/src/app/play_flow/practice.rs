@@ -988,7 +988,7 @@ impl WinitApp {
                 |preloaded| preloaded.preloaded.chart.metadata.key_modes,
             );
         let key_mode = key_modes.input().raw();
-        self.activate_play_start_key_mode(key_modes.input(), &mut preload_options);
+        self.activate_play_profile(key_modes.input(), &mut preload_options);
         let session_options = play_session_options_from_start(
             &self.play_session_app_config(),
             preload_options.clone(),

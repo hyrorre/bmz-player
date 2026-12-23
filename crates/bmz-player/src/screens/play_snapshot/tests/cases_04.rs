@@ -55,9 +55,29 @@ fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
         seven_to_nine_rule_mode: SevenToNineRuleMode::Keys7,
         ..Default::default()
     };
+    let mut loading =
+        bmz_render::snapshot::RenderSnapshot { judge_rank: Some(75), ..Default::default() };
+    crate::screens::play_session::apply_placeholder_session_visuals(
+        &mut loading,
+        &profile,
+        chart.metadata.key_modes,
+        &options,
+    );
+    assert_eq!(loading.fs_threshold_ms, 20);
+    apply_prepared_chart_to_render_snapshot(
+        &mut loading,
+        &chart,
+        &PlayRenderSnapshotCache::from_chart(&chart),
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+    );
+    assert_eq!(loading.judge_rank, Some(75));
+    assert_eq!(loading.fs_threshold_ms, 20);
+    assert_eq!(loading.skin_attempt.effective_key_mode, Some(KeyMode::K7));
+
     let session = build_game_session(Arc::new(chart), &profile, options);
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
     assert_eq!(session.key_modes().rule().raw(), KeyMode::K7);
+    assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
     assert_eq!(snapshot.judge_rank, Some(75));
     assert_eq!(snapshot.fs_threshold_ms, 20);
 }

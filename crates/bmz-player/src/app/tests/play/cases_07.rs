@@ -379,7 +379,6 @@ fn assert_pending_chart_matches_session(
             &chart,
             &cache,
             profile.play.rule_mode,
-            modes.has_display_only_opponent(),
         );
     }
     let mut pending = PendingPlayStart::from_snapshot(
@@ -425,7 +424,6 @@ fn assert_pending_chart_matches_session(
                 &chart,
                 &cache,
                 profile.play.rule_mode,
-                modes.has_display_only_opponent(),
             );
             pending.rebase_lane_to_prepared_chart(
                 &chart,

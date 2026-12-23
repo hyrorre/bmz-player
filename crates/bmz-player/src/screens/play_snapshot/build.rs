@@ -14,9 +14,9 @@ pub fn apply_prepared_chart_to_render_snapshot(
     chart: &PlayableChart,
     cache: &PlayRenderSnapshotCache,
     rule_mode: bmz_gameplay::rule::RuleMode,
-    battle: bool,
 ) {
-    let total_notes = if battle {
+    let modes = chart.metadata.key_modes;
+    let total_notes = if modes.has_display_only_opponent() {
         bmz_gameplay::score::scored_note_count_excluding_lanes(
             chart,
             &crate::screens::play_session::second_player_lane_mask(chart.layout_key_mode().raw()),
@@ -51,13 +51,8 @@ pub fn apply_prepared_chart_to_render_snapshot(
         Some(crate::skin_extension::long_note_mode_index(chart.metadata.long_note_mode));
     snapshot.skin_attempt.has_bga = Some(chart.metadata.has_bga);
     snapshot.skin_attempt.has_random_sequence = Some(chart.metadata.has_bms_random);
-    let primary_key_mode = if battle {
-        chart.layout_key_mode().raw().battle_source().unwrap_or(chart.layout_key_mode().raw())
-    } else {
-        chart.layout_key_mode().raw()
-    };
-    snapshot.skin_attempt.effective_key_mode = Some(primary_key_mode);
-    snapshot.fs_threshold_ms = rm_skin_fs_threshold_ms(snapshot.judge_rank, primary_key_mode);
+    snapshot.skin_attempt.effective_key_mode = Some(modes.rule().raw());
+    snapshot.fs_threshold_ms = rm_skin_fs_threshold_ms(snapshot.judge_rank, modes.input());
     snapshot.judge_graph_density = Arc::clone(&cache.judge_graph_density);
     snapshot.play_note_graphs.clone_from(&cache.play_note_graphs);
     snapshot.bpm_graph_segments = Arc::clone(&cache.bpm_graph_segments);
@@ -439,7 +434,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         judge_timing_auto_adjust: session.input_offset_auto_adjust_enabled,
         main_bpm: session.chart.metadata.initial_bpm,
         hsfix_index: session.hsfix_index,
-        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.key_modes().input().raw()),
+        fs_threshold_ms: rm_skin_fs_threshold_ms(judge_rank, session.key_modes().input()),
         adjusted_cover_progress,
         adjusted_rate,
         adjusted_rate_adot: adjusted_rate.map(|rate| (rate * 100.0).floor() as i32),

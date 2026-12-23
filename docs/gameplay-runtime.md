@@ -55,7 +55,8 @@ G-BATTLEで自分の配置を複製した場合の`battle_first_player_total`に
 直接ロードとプリロードは同じ譜面変換処理を通ります。
 `GameSession::key_modes()`と`PlaySessionObservation::key_modes()`は保持する譜面を参照します。
 Viewerのシーク、リトライ、Practice、Resultでも、配置のキー数から元譜面を推定しません。
-例えば7K判定で9Kへ変換した譜面は、9Kの入力割り当てと7Kの判定を使い、
+例えば7K判定で9Kへ変換した譜面は、9Kの入力割り当てを使います。
+判定ランクは7K基準、FAST/SLOWの表示閾値は9Kスキン基準です。
 リプレイのキー入力を7Kと9Kの間で変換します。元から9Kの譜面ではこの変換を行いません。
 
 ## 入力と描画の分離
