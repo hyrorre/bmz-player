@@ -475,6 +475,12 @@ impl PreloadedPlaySession {
 }
 
 impl PlaySessionOptions {
+    /// The opponent occupies display lanes only. D-BATTLE uses both sides for scoring.
+    fn opponent_layout_source(&self, chart: &PlayableChart) -> Option<KeyMode> {
+        let source = chart.metadata.battle_source?;
+        (self.session_mode.is_battle() || self.battle_opponent.is_some()).then_some(source.key_mode)
+    }
+
     fn playback_rule(&self, selected: RuleMode) -> RuleMode {
         BeatorajaReplayLayout::playback_rule(
             self.beatoraja_replay_layout,

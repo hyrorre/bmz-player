@@ -1541,6 +1541,78 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
 }
 
 #[test]
+fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
+    use crate::config::profile_config::{IrProviderConfig, IrSendPolicyConfig};
+    use crate::screens::play_finish::store_session_result;
+
+    for (channel, source, display, with_opponent) in
+        [("11", KeyMode::K5, KeyMode::K10, false), ("19", KeyMode::K7, KeyMode::K14, true)]
+    {
+        let (path, db, id) = register_temp_bms(&format!(
+            "#TITLE G Battle IR\n#BPM 120\n#LNOBJ ZZ\n#000{channel}:01ZZ\n#001D2:01\n"
+        ));
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let profile = &mut boot.profile_config;
+        profile.ir.providers = vec![
+            IrProviderConfig::bmz_ir(),
+            IrProviderConfig::bms_ir(),
+            IrProviderConfig::rian_ir(),
+        ];
+        for provider in &mut profile.ir.providers {
+            provider.enabled = true;
+            provider.provider_key = provider.provider.clone();
+            provider.account_id = "test".into();
+            provider.send_policy = IrSendPolicyConfig::Always;
+        }
+        let mut prepared = load_prepared_play_session_for_chart(
+            &db,
+            id,
+            profile,
+            PlaySessionOptions {
+                session_mode: SessionMode::GBattle,
+                battle_opponent: with_opponent.then(|| replay_opponent(ReplayPlayer::default())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(prepared.session.chart.metadata.key_mode, display);
+        assert_eq!(prepared.session.primary_key_mode, source);
+        prepared.session.state = bmz_gameplay::session::PlayState::Finished;
+        prepared.session.score.judges.fast_pgreat = 1;
+        prepared.session.score.past_notes = 1;
+        store_session_result(
+            &mut boot.score_db,
+            &mut boot.network_db,
+            &boot.profile_paths,
+            &profile.replay,
+            &profile.ir,
+            &prepared.session,
+            100,
+            &prepared.applied_arrange,
+            prepared.score_key,
+            false,
+        )
+        .unwrap();
+        let jobs = boot.network_db.pending_ir_score_jobs(100, 10).unwrap();
+        assert_eq!(jobs.len(), 3);
+        for job in jobs {
+            let payload: crate::ir::types::IrScoreSubmission =
+                serde_json::from_str(&job.payload_json).unwrap();
+            assert_eq!(payload.chart.mode, source.as_str(), "{}", job.provider);
+            assert_eq!(payload.rule.key_mode, source.as_str());
+            assert_eq!(payload.rule.play_mode, "single");
+            assert_eq!(payload.play_options["double_option"], "off");
+            assert_eq!(payload.chart.notes.ln, 1);
+            assert_eq!(payload.chart.notes.mine, 1);
+            assert_eq!(payload.chart.notes.total, 1);
+            assert_eq!(payload.result.notes, 1);
+        }
+    }
+}
+
+#[test]
 fn g_battle_presents_the_primary_final_arrangement_on_both_sides() {
     let path = write_temp_bms(
         "\
@@ -1921,7 +1993,7 @@ fn load_transformed_chart_marks_auto_scratch_and_removes_it_from_scoring() {
         assert_eq!(scratch_kinds(&battle.chart, lane), [NoteKind::DummyTap]);
     }
     assert_eq!(scored_note_count(&battle.chart), 2);
-    assert_eq!(battle.chart.metadata.source_note_counts.unwrap().total, 2);
+    assert_eq!(battle.chart.metadata.battle_source.unwrap().notes.total, 2);
     std::fs::remove_file(path).unwrap();
 
     let (path, library_db, chart_id) =

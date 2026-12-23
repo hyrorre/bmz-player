@@ -9,6 +9,18 @@ skin、egui、surface acquire / submit / presentを担当します。
 （`OpponentRuntime`）に保持します。表示用の値は`display_state`から取得し、独立した
 対戦相手がある場合はその状態を優先します。各方式の判定と時計の進め方は維持します。
 
+対戦時のキーモードは用途ごとに区別します。譜面の読み込み時にLN設定を反映し、
+レーンの複製や自動皿の除外を行う前に、元のキーモードとノーツ内訳を
+`ChartMetadata::battle_source`へ保存します。IRの譜面情報はこの値を使います。
+
+| 7Kをプレイした場合 | 元譜面 | 判定・操作設定（`primary_key_mode`） | レーン配置（`chart.metadata.key_mode`） |
+|---|---|---|---|
+| 通常 | 7K | 7K | 7K |
+| G-BATTLE | 7K | 7K | 14K（2Pは表示専用） |
+| D-BATTLE / BATTLE AS | 7K | 14K | 14K（両側を採点） |
+
+5K→10K、24K→48Kも同じ関係です。元からDPの譜面では`battle_source`は空です。
+
 ```text
 以前: window/event loop
   入力取得 → advance / 判定 / 発音 → snapshot → render / present [100ms 停止]

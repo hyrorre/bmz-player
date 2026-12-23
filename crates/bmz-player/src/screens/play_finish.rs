@@ -363,32 +363,28 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         graphs: &[ResultGraphCollector],
     ) -> Self {
-        let source_key_mode = match applied_arrange.key_mode_conversion {
-            KeyModeConversionConfig::SpToDp => session
-                .chart
-                .metadata
-                .key_mode
-                .battle_source()
-                .unwrap_or(session.chart.metadata.key_mode),
-            KeyModeConversionConfig::SevenToNine
-            | KeyModeConversionConfig::SevenToSix
-            | KeyModeConversionConfig::SevenToEight => KeyMode::K7,
-            KeyModeConversionConfig::Off
-                if matches!(
-                    applied_arrange.double_option,
-                    crate::select_options::DoubleOption::Battle
-                        | crate::select_options::DoubleOption::BattleAutoScratch
-                ) =>
-            {
-                session
+        let source_key_mode = applied_arrange.source_key_mode.unwrap_or_else(|| {
+            match applied_arrange.key_mode_conversion {
+                KeyModeConversionConfig::SpToDp => session
                     .chart
                     .metadata
                     .key_mode
                     .battle_source()
-                    .unwrap_or(session.chart.metadata.key_mode)
+                    .unwrap_or(session.chart.metadata.key_mode),
+                KeyModeConversionConfig::SevenToNine
+                | KeyModeConversionConfig::SevenToSix
+                | KeyModeConversionConfig::SevenToEight => KeyMode::K7,
+                KeyModeConversionConfig::Off if applied_arrange.double_option.is_battle() => {
+                    session
+                        .chart
+                        .metadata
+                        .key_mode
+                        .battle_source()
+                        .unwrap_or(session.chart.metadata.key_mode)
+                }
+                KeyModeConversionConfig::Off => session.primary_key_mode,
             }
-            KeyModeConversionConfig::Off => session.primary_key_mode,
-        };
+        });
         let session_mode_index = usize::from(session.session_mode_index);
         let chart = if applied_arrange.key_mode_conversion == KeyModeConversionConfig::SevenToNine
             && matches!(

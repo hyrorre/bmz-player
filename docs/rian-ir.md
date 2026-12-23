@@ -208,6 +208,9 @@ Battle / Battle ASはレーン・ノーツ数とランキング条件を変え�
 通常スコア区分で安全に表現できないためです。`Off`と`Flip`はrianIRの通常
 DP契約で扱います。
 
+G-BATTLEは通常の区分で送ります。単曲の`play_mode`には元譜面の
+`beat-5k` / `beat-7k` / `keyboard-24k`を使います。
+
 ### KaleidBeat拡張の送信
 
 KaleidBeat拡張は、ED-rianの実装と添付されたrianIRサーバーソースの契約に合わせます。

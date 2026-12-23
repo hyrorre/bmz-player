@@ -164,7 +164,7 @@ fn isolate_hln_sounds(chart: &mut PlayableChart, starts: &LongNoteStarts) {
 pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata {
     ChartMetadata {
         kaleid: input.kaleid.clone(),
-        source_note_counts: None,
+        battle_source: None,
         battle_first_player_total: None,
         start_note_margin: TimeUs(0),
         retimed_to_constant_bpm: false,
