@@ -1,8 +1,9 @@
 //! Key-related skin values travel together. Only Select exposes raw settings.
 //! Once the chart exists a planned value can no longer replace its actual modes.
 
-use bmz_core::key_mode::SourceKeyMode;
-use bmz_core::key_mode::{KeyTransformation, LayoutKeyMode, PlayKeyModes, RuleKeyMode};
+use bmz_core::key_mode::{
+    InputKeyMode, KeyTransformation, LayoutKeyMode, PlayKeyModes, RuleKeyMode, SourceKeyMode,
+};
 use bmz_core::lane::KeyMode;
 
 /// The four conversion buttons (355, 356, 360, 361).
@@ -56,6 +57,14 @@ impl SkinKeyState {
     /// fallback must not supply a source identity to Select, scores or IR.
     pub fn layout_key_mode(self) -> LayoutKeyMode {
         self.modes().map_or(LayoutKeyMode::K7, PlayKeyModes::layout)
+    }
+
+    pub fn input_key_mode(self) -> InputKeyMode {
+        self.modes().map_or(InputKeyMode::K7, PlayKeyModes::input)
+    }
+
+    pub fn arrangement_layout(self) -> LayoutKeyMode {
+        self.modes().map_or(LayoutKeyMode::K7, PlayKeyModes::arrangement_layout)
     }
 
     pub fn rule_key_mode(self) -> RuleKeyMode {

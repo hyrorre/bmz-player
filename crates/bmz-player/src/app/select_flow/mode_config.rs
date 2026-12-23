@@ -1,21 +1,39 @@
 use super::*;
 use crate::config::profile_config::SelectInputModeConfig;
+use crate::play_key_modes::PlayKeyOptions;
 use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
-pub(in crate::app) fn select_item_play_mode(
+pub(in crate::app) fn select_item_source_mode(
     item: Option<&SelectItem>,
     filter: SelectModeFilter,
 ) -> Option<SourceKeyMode> {
     match item {
-        Some(SelectItem::Chart(row)) => row
-            .chart
-            .as_ref()
-            .and_then(|chart| chart.source_key_mode())
-            .or_else(|| filter.key_mode().map(SourceKeyMode::new))
-            .or(Some(SourceKeyMode::K7)),
+        Some(SelectItem::Chart(row)) => {
+            row.chart.as_ref().and_then(|chart| chart.source_key_mode())
+        }
         Some(SelectItem::Course(row)) => row.common_key_mode.map(SourceKeyMode::new),
-        _ => filter.key_mode().map(SourceKeyMode::new).or(Some(SourceKeyMode::K7)),
+        _ => filter.key_mode().map(SourceKeyMode::new),
     }
+}
+
+pub(in crate::app) fn edit_mode_for_source(
+    source: Option<SourceKeyMode>,
+    options: PlayKeyOptions,
+) -> InputKeyMode {
+    // An unknown chart or an unfiltered folder has an editing slot, not a 7K chart.
+    source.map_or(InputKeyMode::K7, |source| options.resolve(source).modes().input())
+}
+
+pub(in crate::app) fn select_item_play_mode(
+    item: Option<&SelectItem>,
+    filter: SelectModeFilter,
+    options: PlayKeyOptions,
+) -> Option<InputKeyMode> {
+    let source = select_item_source_mode(item, filter);
+    if source.is_none() && matches!(item, Some(SelectItem::Course(_))) {
+        return None;
+    }
+    Some(edit_mode_for_source(source, options))
 }
 
 pub(in crate::app) fn play_config_key_mode_for_runtime(
@@ -49,14 +67,14 @@ pub(in crate::app) fn select_arrange_option_lane(
 impl WinitApp {
     /// The source chart mode, before conversion (library queries and skin attempt identity).
     pub(super) fn selected_source_key_mode(&self) -> Option<SourceKeyMode> {
-        select_item_play_mode(
+        select_item_source_mode(
             self.select.select_items.get(self.select.selected_index),
             self.select.select_mode_filter,
         )
     }
 
-    pub(super) fn selected_key_options(&self) -> crate::play_key_modes::PlayKeyOptions {
-        crate::play_key_modes::PlayKeyOptions::new(
+    pub(super) fn selected_key_options(&self) -> PlayKeyOptions {
+        PlayKeyOptions::new(
             self.select.session_mode,
             self.select.ir_battle.active,
             self.select.double_option,
@@ -67,8 +85,11 @@ impl WinitApp {
 
     /// The profile slot used for editing and starting the selected chart.
     pub(super) fn selected_play_config_key_mode(&self) -> Option<InputKeyMode> {
-        self.selected_source_key_mode()
-            .map(|source| self.selected_key_options().resolve(source).modes().input())
+        select_item_play_mode(
+            self.select.select_items.get(self.select.selected_index),
+            self.select.select_mode_filter,
+            self.selected_key_options(),
+        )
     }
 
     /// Both controllers edit the player's arrangement in SP. Keep the physical
@@ -100,7 +121,7 @@ impl WinitApp {
     /// Every mutating entry point uses this guard so it cannot accidentally
     /// overwrite the mode that happened to be active before the course row.
     pub(super) fn begin_selected_play_mode_edit(&mut self) -> bool {
-        if self.selected_source_key_mode().is_none() {
+        if self.selected_play_config_key_mode().is_none() {
             return false;
         }
         self.sync_selected_play_mode();

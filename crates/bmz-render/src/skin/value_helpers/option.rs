@@ -128,11 +128,11 @@ pub(crate) fn random_lane_refs(
 
 pub(crate) fn fixed_random_lane_refs(
     pattern: &[u8],
-    key_mode: KeyMode,
+    arrangement_layout: LayoutKeyMode,
     arrange: &str,
     arrange_2p: &str,
 ) -> [u8; SKIN_RANDOM_LANE_REF_COUNT] {
-    let mut refs = random_lane_refs(pattern, key_mode);
+    let mut refs = random_lane_refs(pattern, arrangement_layout.raw());
     let arrange_index = select_arrange_index(arrange);
     let arrange_2p_index = select_arrange_index(arrange_2p);
     for (slot, value) in refs.iter_mut().enumerate() {

@@ -1074,6 +1074,49 @@ fn result_skin_state_maps_favorites_as_two_state_indices() {
 }
 
 #[test]
+fn play_and_result_resolve_random_refs_at_the_time_the_lanes_are_shuffled() {
+    use bmz_core::key_mode::{KeyTransformation, SourceKeyMode};
+    use bmz_core::lane::{LEGACY_LANE_COUNT, Lane};
+
+    // RANDOM-EX swaps scratch and key 1. 7→9 runs afterwards, so key 1
+    // still refers to scratch (8), not key 9. Padded entries are not lanes.
+    let mut pattern: Vec<u8> = (0..LEGACY_LANE_COUNT as u8).collect();
+    pattern.swap(Lane::Scratch.index(), Lane::Key1.index());
+    for (change, p2) in [
+        (KeyTransformation::SevenToNine { keep_seven_key_rules: true }, 0),
+        (KeyTransformation::SevenToNine { keep_seven_key_rules: false }, 0),
+        (KeyTransformation::OpponentBattle, 0),
+        (KeyTransformation::DoubleBattle { auto_scratch: false }, 1),
+        (KeyTransformation::SpToDp, 1),
+    ] {
+        let modes = bmz_core::key_mode::PlayKeyModes::try_new(SourceKeyMode::K7, change).unwrap();
+        let play = RenderSnapshot {
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(modes),
+            arrange: "RANDOM-EX".into(),
+            arrange_2p: "RANDOM".into(),
+            lane_shuffle_pattern: pattern.clone(),
+            ..Default::default()
+        };
+        let AppSceneSnapshot::Result(mut result) = crate::sample::sample_result_scene() else {
+            unreachable!()
+        };
+        result.skin_attempt = play.skin_attempt;
+        result.arrange.clone_from(&play.arrange);
+        result.arrange_2p.clone_from(&play.arrange_2p);
+        result.lane_shuffle_pattern.clone_from(&play.lane_shuffle_pattern);
+        let playing = play::build_play_skin_state(&play, &SkinContext::default(), 0);
+        let finished = build_result_skin_draw_state(&result, 0);
+        for refs in [playing.random_lane_refs, finished.random_lane_refs] {
+            assert_eq!(
+                [refs[0], refs[7], refs[8], refs[9], refs[10]],
+                [8, 0, 0, 1, p2],
+                "{change:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn result_skin_state_maps_random_lane_pattern() {
     let AppSceneSnapshot::Result(mut snapshot) = crate::sample::sample_result_scene() else {
         panic!("sample result scene");

@@ -55,7 +55,7 @@ pub(super) fn load_initial_skin_textures(
                 frontend.ir_name,
                 false,
                 false,
-                bmz_core::key_mode::RuleKeyMode::K7,
+                bmz_render::snapshot::SkinKeyState::Unknown,
                 BTreeMap::new(),
                 [None; bmz_core::lane::LANE_COUNT],
                 frontend.player_name,

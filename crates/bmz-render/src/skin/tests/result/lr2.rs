@@ -441,6 +441,41 @@ fn lr2_options_follow_lr2_definitions() {
 }
 
 #[test]
+fn lr2_selected_best_uses_the_saved_chart_even_when_the_next_play_will_not_save() {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+
+    for change in [
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+        KeyTransformation::SevenToNine { keep_seven_key_rules: false },
+        KeyTransformation::SevenToSix,
+        KeyTransformation::SevenToEight,
+        KeyTransformation::OpponentBattle,
+    ] {
+        let planned = PlayKeyModes::try_new(SourceKeyMode::K7, change).unwrap();
+        let state = SkinDrawState {
+            select_screen: true,
+            select_row_kind: SelectRowKind::Song,
+            select_in_library: true,
+            select_chart_key_mode: Some(SourceKeyMode::K7),
+            select_total_notes: 1,
+            select_ex_score: Some(2),
+            judge_counts: crate::snapshot::DisplayJudgeCounts { pgreat: 1, ..Default::default() },
+            skin_attempt: SkinAttemptState {
+                keys: crate::snapshot::SkinKeyState::Select {
+                    planned: Some(planned),
+                    buttons: Default::default(),
+                    double_option_index: 0,
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(skin_state_number(LR2_NUMBER_BASE + 70, &state), Some(200_000), "{change:?}");
+        assert_eq!(lr2_level_bar_limit(&state), 12);
+    }
+}
+
+#[test]
 fn lr2_select_numbers_follow_lr2_definitions() {
     let mut state = SkinDrawState {
         select_screen: true,

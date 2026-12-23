@@ -1,6 +1,6 @@
 //! OrajaHelperClient-compatible JSON Lines. All pipe I/O belongs to the worker.
 use super::*;
-use bmz_core::key_mode::RuleKeyMode;
+use bmz_core::key_mode::LayoutKeyMode;
 use bmz_gameplay::{result::PlayResult, score::JudgeCounts};
 use serde_json::{Value, json};
 
@@ -176,7 +176,7 @@ fn option(option: crate::select_options::ArrangeOption) -> (&'static str, Option
 
 /// BMZ patterns list the source lane for each destination (scratch=0, P2 key1=8).
 /// The helper expects source key numbers, with scratches last and excluded when fixed.
-fn placement(arrange: &AppliedArrange, mode: RuleKeyMode, side: usize) -> String {
+fn placement(arrange: &AppliedArrange, mode: LayoutKeyMode, side: usize) -> String {
     let option = if side == 0 { arrange.arrange } else { arrange.arrange_2p };
     if matches!(
         option,
@@ -199,19 +199,18 @@ fn placement(arrange: &AppliedArrange, mode: RuleKeyMode, side: usize) -> String
         return String::new();
     }
     let keys = match mode {
-        RuleKeyMode::K5 | RuleKeyMode::K10 => 5,
-        RuleKeyMode::K7 | RuleKeyMode::K14 => 7,
-        RuleKeyMode::K4 => 4,
-        RuleKeyMode::K6 => 6,
-        RuleKeyMode::K8 => 8,
-        RuleKeyMode::K9 => 9,
-        RuleKeyMode::K24 | RuleKeyMode::K48 => {
+        LayoutKeyMode::K5 | LayoutKeyMode::K10 => 5,
+        LayoutKeyMode::K7 | LayoutKeyMode::K14 => 7,
+        LayoutKeyMode::K4 => 4,
+        LayoutKeyMode::K6 => 6,
+        LayoutKeyMode::K8 => 8,
+        LayoutKeyMode::K9 => 9,
+        LayoutKeyMode::K24 | LayoutKeyMode::K48 => {
             let Some(pattern) = &arrange.pattern else { return String::new() };
             return mode
-                .raw()
                 .active_lanes()
                 .iter()
-                .filter(|&&lane| usize::from(mode.raw().is_second_player(lane)) == side)
+                .filter(|&&lane| usize::from(mode.is_second_player(lane)) == side)
                 .filter_map(|&lane| {
                     let source = usize::from(*pattern.get(lane.index())?);
                     if lane.is_wheel() && source == lane.index() {
@@ -234,12 +233,15 @@ fn placement(arrange: &AppliedArrange, mode: RuleKeyMode, side: usize) -> String
     let key_number = |lane| match lane {
         0 => keys + 1,
         15 => 2 * (keys + 1),
-        8..=14 if matches!(mode, RuleKeyMode::K10 | RuleKeyMode::K14) => lane - 8 + keys + 2,
+        8..=14 if matches!(mode, LayoutKeyMode::K10 | LayoutKeyMode::K14) => lane - 8 + keys + 2,
         _ => lane,
     };
     let mut result: String =
         (start..start + keys).map(|lane| key_number(source(lane)).to_string()).collect();
-    if matches!(mode, RuleKeyMode::K5 | RuleKeyMode::K7 | RuleKeyMode::K10 | RuleKeyMode::K14) {
+    if matches!(
+        mode,
+        LayoutKeyMode::K5 | LayoutKeyMode::K7 | LayoutKeyMode::K10 | LayoutKeyMode::K14
+    ) {
         let scratch = if side == 0 { 0 } else { 15 };
         if source(scratch) != scratch {
             result.push_str(&key_number(source(scratch)).to_string());
@@ -248,7 +250,7 @@ fn placement(arrange: &AppliedArrange, mode: RuleKeyMode, side: usize) -> String
     result
 }
 
-fn add_options(payload: &mut Value, arrange: &AppliedArrange, mode: RuleKeyMode) {
+fn add_options(payload: &mut Value, arrange: &AppliedArrange, mode: LayoutKeyMode) {
     let (name, id) = option(arrange.arrange);
     payload["option"] = json!(name);
     payload["optionId"] = json!(id);
@@ -338,7 +340,11 @@ impl WinitApp {
             &chart.identity.file_sha256,
             &chart.identity.file_md5,
         );
-        add_options(&mut payload, &active.running.applied_arrange, session.key_modes().rule());
+        add_options(
+            &mut payload,
+            &active.running.applied_arrange,
+            session.key_modes().arrangement_layout(),
+        );
         self.integrations.oraja_helper.send(payload);
     }
 
@@ -377,7 +383,11 @@ impl WinitApp {
             &chart.identity.file_sha256,
             &chart.identity.file_md5,
         );
-        add_options(&mut payload, &active.running.applied_arrange, session.key_modes().rule());
+        add_options(
+            &mut payload,
+            &active.running.applied_arrange,
+            session.key_modes().arrangement_layout(),
+        );
         add_result(&mut payload, result);
         payload["playedNotes"] = json!(result.score.past_notes);
         payload["totalNotes"] = json!(result.total_notes);
@@ -447,7 +457,7 @@ pub(crate) fn helper_result_payload(
             "artist": format!("{} {}", s.artist, s.subartist).trim(),
             "sha256": s.chart_sha256.map(|hash| crate::storage::common::hash_to_hex(&hash)).unwrap_or_default(),
             "md5": s.chart_md5.map(|hash| crate::storage::common::hash_to_hex(&hash)).unwrap_or_default()});
-    add_options(&mut payload, &finished.applied_arrange, s.rule_key_mode());
+    add_options(&mut payload, &finished.applied_arrange, s.skin_attempt.keys.arrangement_layout());
     add_result(&mut payload, &finished.result);
     payload["clearLamp"] = json!(s.clear_type.as_str());
     payload["clearLampId"] = json!(s.clear_type as u8);
@@ -575,31 +585,55 @@ mod tests {
     }
 
     #[test]
+    fn helper_placement_keeps_the_seven_key_pattern_in_both_nine_key_rules() {
+        use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+
+        let mut pattern: Vec<u8> = (0..16).collect();
+        pattern.swap(0, 1);
+        let arrange = AppliedArrange {
+            arrange: ArrangeOption::RandomEx,
+            pattern: Some(pattern),
+            ..Default::default()
+        };
+        for keep_seven_key_rules in [true, false] {
+            let modes = PlayKeyModes::try_new(
+                SourceKeyMode::K7,
+                KeyTransformation::SevenToNine { keep_seven_key_rules },
+            )
+            .unwrap();
+            let mut payload = json!({});
+            add_options(&mut payload, &arrange, modes.arrangement_layout());
+            assert_eq!(payload["randomPlacement"], "82345671");
+            assert!(payload.get("option2P").is_none());
+        }
+    }
+
+    #[test]
     fn helper_placements_use_beatoraja_source_numbers() {
         let mut arrange = AppliedArrange::default();
-        assert_eq!(placement(&arrange, RuleKeyMode::K7, 0), "");
-        assert_eq!(placement(&arrange, RuleKeyMode::K14, 1), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K7, 0), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K14, 1), "");
         let mut pattern: Vec<u8> = (0..16).collect();
         pattern[1..8].reverse();
         arrange.pattern = Some(pattern.clone());
         arrange.arrange = ArrangeOption::Mirror;
-        assert_eq!(placement(&arrange, RuleKeyMode::K7, 0), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K7, 0), "");
         arrange.arrange = ArrangeOption::Random;
-        assert_eq!(placement(&arrange, RuleKeyMode::K7, 0), "7654321");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K7, 0), "7654321");
         arrange.arrange_2p = ArrangeOption::Mirror;
-        assert_eq!(placement(&arrange, RuleKeyMode::K14, 1), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K14, 1), "");
         arrange.arrange_2p = ArrangeOption::Random;
-        assert_eq!(placement(&arrange, RuleKeyMode::K14, 1), "9101112131415");
-        assert_eq!(placement(&arrange, RuleKeyMode::K10, 1), "7891011");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K14, 1), "9101112131415");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K10, 1), "7891011");
         pattern.swap(0, 7);
         arrange.pattern = Some(pattern);
-        assert_eq!(placement(&arrange, RuleKeyMode::K7, 0), "76543281");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K7, 0), "76543281");
         arrange.arrange_2p = ArrangeOption::SRandom;
         arrange.pattern_is_partial = true;
-        assert_eq!(placement(&arrange, RuleKeyMode::K14, 1), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K14, 1), "");
         arrange.arrange = ArrangeOption::SRandom;
         arrange.pattern = None;
-        assert_eq!(placement(&arrange, RuleKeyMode::K7, 0), "");
+        assert_eq!(placement(&arrange, LayoutKeyMode::K7, 0), "");
     }
 
     #[test]

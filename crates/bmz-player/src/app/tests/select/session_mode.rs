@@ -370,5 +370,19 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         assert_eq!(keys.source_key_mode(), source);
         assert_eq!(keys.effective_key_mode(), source.map(|mode| mode.raw()));
         assert_eq!(keys.buttons().index, 2, "button 355 still shows the saved setting");
+        let expected = match app.select.select_items.first() {
+            Some(SelectItem::Course(_)) => None,
+            _ if source.is_some() => Some(InputKeyMode::K14),
+            _ => Some(InputKeyMode::K7),
+        };
+        assert_eq!(app.selected_play_config_key_mode(), expected);
+        assert_eq!(app.detail_options_mode(), expected.unwrap_or(InputKeyMode::K7));
+        for panel in [0, 2, 0] {
+            app.select.select_option_panel = panel;
+            app.sync_selected_play_mode();
+            if let Some(mode) = expected {
+                assert_slot(&app, mode, "opening the detail panel does not switch slots");
+            }
+        }
     }
 }

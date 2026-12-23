@@ -110,19 +110,20 @@ impl WinitApp {
         let arrange_option = arrange_option_from_profile(boot.profile_config.play.random);
         let arrange_option_2p = arrange_option_from_profile(boot.profile_config.play.random2);
         let double_option = double_option_from_profile(boot.profile_config.play.double_option);
-        if !viewer_mode
-            && let Some(source) = crate::app::select_flow_mode_config::select_item_play_mode(
-                select_items.first(),
-                select_mode_filter,
-            )
-        {
+        if !viewer_mode {
             let options = crate::play_key_modes::PlayKeyOptions::for_profile(
                 session_mode,
                 false,
                 double_option,
                 boot.profile_config.play.key_mode_conversion,
             );
-            boot.profile_config.activate_play_mode(options.resolve(source).modes().input());
+            if let Some(mode) = crate::app::select_flow_mode_config::select_item_play_mode(
+                select_items.first(),
+                select_mode_filter,
+                options,
+            ) {
+                boot.profile_config.activate_play_mode(mode);
+            }
         }
         let hs_fix_option = hs_fix_option_from_profile(boot.profile_config.play.hs_fix);
         let target_option = target_option_from_profile(boot.profile_config.play.target);
@@ -252,7 +253,7 @@ impl WinitApp {
                         None,
                         false,
                         false,
-                        bmz_core::key_mode::RuleKeyMode::K7,
+                        bmz_render::snapshot::SkinKeyState::Unknown,
                         BTreeMap::new(),
                         [None; bmz_core::lane::LANE_COUNT],
                         &boot.profile_config.display_name,

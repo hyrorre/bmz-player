@@ -366,8 +366,7 @@ impl WinitApp {
                 self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
             }
         };
-        let key_mode =
-            summary.map_or(bmz_core::key_mode::RuleKeyMode::K7, |summary| summary.rule_key_mode());
+        let keys = summary.map(|summary| summary.skin_attempt.keys).unwrap_or_default();
         let autoplay = self.current_result_autoplay();
         let number_values = summary
             .map(|summary| result_lua_runtime_number_values_for_summary(summary, autoplay))
@@ -377,7 +376,7 @@ impl WinitApp {
             ir_name,
             self.result_score_save_enabled_for_slot(slot),
             autoplay,
-            key_mode,
+            keys,
             number_values,
             self.result_lane_scores_for_slot(slot),
             &self.boot.profile_config.display_name,

@@ -63,14 +63,15 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
         // EQ and FX settings do not exist in BMZ.
         66 => Some(i64::from(state.freq_semitones)),
         50..=56 | 60..=65 => None,
-        // My best score and rate of the selected song.
+        // My best uses the selected row's stored counts. A planned 7→6/8
+        // or 7→9 with nine-key rules cannot replace this saved score.
         70 | 73 if !select_score_metadata_available(state) => None,
         70 => Some(lr2_point_score(
             counts.pgreat,
             counts.great,
             counts.good,
             state.select_total_notes,
-            selected_rule_key_mode(state),
+            selected_chart_rule_key_mode(state),
         )),
         73 => {
             let max = i64::from(state.select_total_notes) * 2;
@@ -147,7 +148,7 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
     }
 }
 
-fn selected_rule_key_mode(state: &SkinDrawState) -> RuleKeyMode {
+fn selected_chart_rule_key_mode(state: &SkinDrawState) -> RuleKeyMode {
     state.select_chart_key_mode.map_or_else(
         || state.rule_key_mode(),
         |mode| bmz_core::key_mode::PlayKeyModes::native(mode).rule(),
@@ -157,7 +158,7 @@ fn selected_rule_key_mode(state: &SkinDrawState) -> RuleKeyMode {
 /// LR2's level bar limit per key mode (`levelbarflash_5/7/9` defaults): levels above
 /// it flash, and the bar graphs reach full length at it.
 pub(in crate::skin) fn lr2_level_bar_limit(state: &SkinDrawState) -> i64 {
-    match selected_rule_key_mode(state) {
+    match selected_chart_rule_key_mode(state) {
         RuleKeyMode::K5 | RuleKeyMode::K10 => 9,
         RuleKeyMode::K9 => 42,
         _ => 12,

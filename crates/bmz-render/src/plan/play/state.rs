@@ -154,7 +154,7 @@ pub(in crate::plan) fn build_play_skin_state(
         select_extended_arrange_2p_index: crate::skin::extended_arrange_index(&snapshot.arrange_2p),
         random_lane_refs: crate::skin::fixed_random_lane_refs(
             &snapshot.lane_shuffle_pattern,
-            snapshot.layout_key_mode().raw(),
+            snapshot.skin_attempt.keys.arrangement_layout(),
             &snapshot.arrange,
             &snapshot.arrange_2p,
         ),

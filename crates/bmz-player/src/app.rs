@@ -1130,7 +1130,7 @@ pub(crate) fn offline_result_state(
         None,
         false,
         view.autoplay,
-        summary.rule_key_mode(),
+        summary.skin_attempt.keys,
         result_lua_runtime_number_values_for_summary(summary, view.autoplay),
         view.lane_scores,
         &profile.display_name,

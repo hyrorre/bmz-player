@@ -1,5 +1,5 @@
 use super::*;
-use bmz_core::key_mode::RuleKeyMode;
+use bmz_render::snapshot::SkinKeyState;
 
 /// Zero is the pending initial selection until the first IR task check.
 pub(super) fn resolved_result_panel(
@@ -577,7 +577,7 @@ pub(super) fn lua_runtime_state_for_result(
     ir_name: Option<&str>,
     score_save_enabled: bool,
     autoplay: bool,
-    key_mode: RuleKeyMode,
+    keys: SkinKeyState,
     mut number_values: BTreeMap<i32, i32>,
     lane_scores: [Option<bmz_render::scene::ResultLaneScore>; LANE_COUNT],
     player_name: &str,
@@ -602,16 +602,21 @@ pub(super) fn lua_runtime_state_for_result(
     // Entry into the actual Result overrides these with the recorded outcome.
     option_values.insert(90, true);
     option_values.insert(91, false);
+    let rule = keys.rule_key_mode().raw();
     for option in 160..=164 {
-        option_values.insert(option, result_key_mode_option_matches(option, key_mode.raw()));
+        option_values.insert(option, result_key_mode_option_matches(option, rule));
     }
-    extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode.raw());
+    extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, rule);
     let mut text_values = BTreeMap::from([
         (2, player_name.to_string()),
         (1020, ir_name.unwrap_or_default().to_string()),
     ]);
     let count = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-    for (lane, score) in Lane::ALL.into_iter().zip(lane_scores).take(key_mode.raw().pattern_len()) {
+    // Keep missing lane IDs at the Lua sentinel. The input board determines
+    // the table size even if the skin's key-mode options describe other rules.
+    for (lane, score) in
+        Lane::ALL.into_iter().zip(lane_scores).take(keys.input_key_mode().pattern_len())
+    {
         let rank = SkinLaneValue::Rank.id(lane);
         number_values.extend([
             (SkinLaneValue::Notes.id(lane), score.map_or(i32::MIN, |s| count(s.notes))),

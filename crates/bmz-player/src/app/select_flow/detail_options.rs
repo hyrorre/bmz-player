@@ -1,6 +1,6 @@
 use super::*;
 use crate::select_detail_options::{CATALOG, DetailContext, DetailEffects, DetailOptionDef};
-use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+use bmz_core::key_mode::InputKeyMode;
 use bmz_render::scene::detail_options::{
     DETAIL_OPTIONS_CLOSE_MS, DetailOptionsClosingSnapshot, DetailOptionsSnapshot, DetailValueKind,
     detail_options_viewport,
@@ -290,14 +290,7 @@ impl WinitApp {
     }
 
     pub(super) fn detail_options_mode(&self) -> InputKeyMode {
-        let source = match self.select.select_items.get(self.select.selected_index) {
-            Some(SelectItem::Chart(row)) => {
-                row.chart.as_ref().and_then(|chart| chart.source_key_mode())
-            }
-            Some(SelectItem::Course(row)) => row.common_key_mode.map(SourceKeyMode::new),
-            _ => self.select.select_mode_filter.key_mode().map(SourceKeyMode::new),
-        };
-        detail_edit_mode(source, self.selected_key_options())
+        self.selected_play_config_key_mode().unwrap_or(InputKeyMode::K7)
     }
 
     fn detail_options_nine_key(&self) -> bool {
@@ -626,14 +619,6 @@ impl WinitApp {
     }
 }
 
-fn detail_edit_mode(
-    source: Option<SourceKeyMode>,
-    options: crate::play_key_modes::PlayKeyOptions,
-) -> InputKeyMode {
-    // The fallback is an editing slot. Never convert it as a real chart.
-    source.map_or(InputKeyMode::K7, |source| options.resolve(source).modes().input())
-}
-
 /// 詳細パネルの操作。E1〜E4 は対象外。
 ///
 /// - 9K: レーンの割り当てを、同じ入力に割り当てた選曲の矢印操作より優先する。
@@ -709,7 +694,9 @@ pub(super) fn lr2_freq_slider_save_due(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::select_flow_mode_config::edit_mode_for_source;
     use crate::input::gamepad::GamepadSlotMap;
+    use bmz_core::key_mode::SourceKeyMode;
 
     #[test]
     fn reordered_detail_input_preserves_selected_id_and_moves_in_display_order() {
@@ -926,14 +913,14 @@ mod tests {
                     session, target, double, conversion,
                 );
                 assert_eq!(options.available_conversion(), Conversion::Off);
-                let mode = detail_edit_mode(Some(SourceKeyMode::K7), options);
+                let mode = edit_mode_for_source(Some(SourceKeyMode::K7), options);
                 assert_eq!(
                     mode,
                     if double.is_battle() { InputKeyMode::K14 } else { InputKeyMode::K7 }
                 );
                 assert_eq!(mode, options.resolve(SourceKeyMode::K7).modes().input());
                 let mut profile = ProfileConfig::new_default("test", "Test", 0);
-                let converted_mode = detail_edit_mode(
+                let converted_mode = edit_mode_for_source(
                     Some(SourceKeyMode::K7),
                     crate::play_key_modes::PlayKeyOptions::for_profile(
                         SessionMode::Normal,
@@ -984,9 +971,9 @@ mod tests {
             DoubleOption::Off,
             KeyModeConversionConfig::SevenToNine,
         );
-        assert_eq!(detail_edit_mode(Some(SourceKeyMode::K7), options), InputKeyMode::K9);
-        assert_eq!(detail_edit_mode(Some(SourceKeyMode::K14), options), InputKeyMode::K14);
-        let target = detail_edit_mode(None, options);
+        assert_eq!(edit_mode_for_source(Some(SourceKeyMode::K7), options), InputKeyMode::K9);
+        assert_eq!(edit_mode_for_source(Some(SourceKeyMode::K14), options), InputKeyMode::K14);
+        let target = edit_mode_for_source(None, options);
         assert_eq!(target, InputKeyMode::K7);
         let battle = crate::play_key_modes::PlayKeyOptions::for_profile(
             SessionMode::Normal,
@@ -994,7 +981,7 @@ mod tests {
             DoubleOption::Battle,
             KeyModeConversionConfig::Off,
         );
-        assert_eq!(detail_edit_mode(None, battle), InputKeyMode::K7);
+        assert_eq!(edit_mode_for_source(None, battle), InputKeyMode::K7);
         let mut p = ProfileConfig::new_default("test", "Test", 0);
         p.activate_play_mode(InputKeyMode::K9);
         let original = toml::to_string(&p.lane).unwrap();

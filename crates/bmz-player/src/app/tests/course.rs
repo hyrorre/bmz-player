@@ -396,7 +396,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
         None,
         true,
         false,
-        bmz_core::key_mode::RuleKeyMode::K7,
+        bmz_render::snapshot::SkinKeyState::Unknown,
         number_values,
         [None; bmz_core::lane::LANE_COUNT],
         "Player",

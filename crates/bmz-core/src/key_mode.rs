@@ -98,6 +98,11 @@ impl InputKeyMode {
         self.0.flipped_lane(lane)
     }
 
+    /// Size of a lane-indexed table, including unused legacy lane IDs.
+    pub const fn pattern_len(self) -> usize {
+        self.0.pattern_len()
+    }
+
     pub fn play_map_key(self) -> &'static str {
         self.0.play_map_key()
     }
@@ -218,6 +223,21 @@ impl PlayKeyModes {
                 RuleKeyMode(self.source.raw())
             }
             _ => RuleKeyMode(self.input().raw()),
+        }
+    }
+
+    /// Lane indices used by the fixed RANDOM pattern. The player's lanes are
+    /// shuffled before a display-only copy or 7→9, and after the other conversions.
+    pub const fn arrangement_layout(self) -> LayoutKeyMode {
+        match self.transformation {
+            KeyTransformation::OpponentBattle | KeyTransformation::SevenToNine { .. } => {
+                LayoutKeyMode(self.source.raw())
+            }
+            KeyTransformation::Native
+            | KeyTransformation::DoubleBattle { .. }
+            | KeyTransformation::SpToDp
+            | KeyTransformation::SevenToSix
+            | KeyTransformation::SevenToEight => self.layout(),
         }
     }
 

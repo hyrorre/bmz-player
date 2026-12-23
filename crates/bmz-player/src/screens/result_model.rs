@@ -5,7 +5,6 @@ use std::time::Duration;
 use bmz_chart::model::{LongNoteMode, PlayableChart};
 use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::ids::NoteId;
-use bmz_core::key_mode::RuleKeyMode;
 use bmz_gameplay::gauge::gauge_total_for_key_mode;
 use bmz_gameplay::result::PlayResult;
 use bmz_gameplay::score::JudgeCounts;
@@ -159,10 +158,6 @@ impl ResultFastSlowJudgeCounts {
 }
 
 impl ResultSummary {
-    pub fn rule_key_mode(&self) -> RuleKeyMode {
-        self.skin_attempt.keys.rule_key_mode()
-    }
-
     /// Returns whether the values exposed to the Result skin changed.
     pub(crate) fn apply_effective_target(
         &mut self,
