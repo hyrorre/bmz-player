@@ -80,7 +80,7 @@ fn course_hcn_constraint_suppresses_empty_poor_for_an_undefined_long_note() {
 #[test]
 fn battle_presentation_uses_opponent_arrangement_on_2p_lanes() {
     let mut primary = chart();
-    primary.metadata.key_mode = KeyMode::K7;
+    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     primary.lane_notes[Lane::Key1.index()].push(NoteEvent {
         id: NoteId(1),
         lane: Lane::Key1,
@@ -101,7 +101,7 @@ fn battle_presentation_uses_opponent_arrangement_on_2p_lanes() {
 
     apply_battle_opponent_chart(&mut primary, &opponent);
 
-    assert_eq!(primary.metadata.key_mode, KeyMode::K14);
+    assert_eq!(primary.layout_key_mode().raw(), KeyMode::K14);
     assert_eq!(primary.total_notes, 1);
     assert!(primary.lane_notes[Lane::Key8.index()].is_empty());
     assert_eq!(primary.lane_notes[Lane::Key9.index()].len(), 1);
@@ -113,7 +113,7 @@ fn build_game_session_applies_dx_9key_pop_rules() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Dx;
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
 
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
@@ -151,7 +151,7 @@ fn dx_9key_replay_judgements_apply_current_pop_damage() {
         (None, Judge::Poor, 24.024),
     ] {
         let mut chart = chart();
-        chart.metadata.key_mode = KeyMode::K9;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
         chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         let mut session = build_game_session(
             Arc::new(chart),
@@ -194,7 +194,7 @@ fn legacy_dx_pop_replay_uses_its_original_bands_and_margin() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Dx;
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     let session = build_game_session(
         Arc::new(chart),
         &profile,
@@ -214,9 +214,9 @@ fn legacy_dx_pop_replay_uses_its_original_bands_and_margin() {
 fn build_game_session_sets_empty_poor_combo_policy_from_keymode() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart_k5 = chart();
-    chart_k5.metadata.key_mode = KeyMode::K5;
+    chart_k5.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5);
     let mut chart_k7 = chart();
-    chart_k7.metadata.key_mode = KeyMode::K7;
+    chart_k7.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
 
     let session_k5 =
         build_game_session(Arc::new(chart_k5), &profile, PlaySessionOptions::default());
@@ -341,7 +341,7 @@ fn f_random_groups_split_even_key_modes_into_halves() {
 #[test]
 fn f_random_keeps_7k_center_lane_in_place() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key4.index()].push(note(1, Lane::Key4, 1_000_000));
 
     let applied = apply_arrange(&mut chart, ArrangeOption::FRandom, Some(42), None);
@@ -369,7 +369,7 @@ fn scratch_required_arrange_falls_back_to_normal_without_scratch_lane() {
             [ArrangeOption::AllScratch, ArrangeOption::RandomEx, ArrangeOption::SRandomEx]
         {
             let mut chart = chart();
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
             let before = lanes_for_notes(&chart);
 
@@ -387,7 +387,7 @@ fn scratch_required_arrange_falls_back_to_normal_without_scratch_lane() {
 fn scratch_required_arrange_ignores_replay_pattern_without_scratch_lane() {
     for key_mode in [KeyMode::K4, KeyMode::K6, KeyMode::K8, KeyMode::K9] {
         let mut chart = chart();
-        chart.metadata.key_mode = key_mode;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
         chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         let before = lanes_for_notes(&chart);
 
@@ -409,7 +409,7 @@ fn note_arrange_keeps_no_scratch_modes_inside_active_lanes() {
     for key_mode in [KeyMode::K4, KeyMode::K6, KeyMode::K8, KeyMode::K9] {
         for arrange in [ArrangeOption::SRandom, ArrangeOption::Spiral, ArrangeOption::HRandom] {
             let mut chart = chart();
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             for (index, &lane) in key_mode.active_lanes().iter().enumerate() {
                 chart.lane_notes[lane.index()].push(note(
                     (index + 1) as u32,
@@ -438,7 +438,7 @@ fn note_arrange_keeps_no_scratch_modes_inside_active_lanes() {
 /// the 100ms value older BMZ releases used without a recorded threshold.
 fn h_random_chord_stream() -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let mut id = 0;
     for step in 0..40 {
         let time = 1_000_000 + step * 110_000;
@@ -514,7 +514,7 @@ fn h_random_without_recorded_threshold_keeps_the_legacy_100ms_guard() {
 /// Single notes every 10ms on Key1, so every lane could repeat within 40ms.
 fn s_random_single_note_stream() -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     for step in 0..60 {
         chart.lane_notes[Lane::Key1.index()].push(note(
             step + 1,
@@ -564,7 +564,7 @@ fn s_random_lr2_scheme_has_no_interval_correction() {
 fn s_random_lr2_scheme_still_keeps_simultaneous_notes_and_held_lns_apart() {
     for seed in 0..32 {
         let mut chart = chart();
-        chart.metadata.key_mode = KeyMode::K7;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         let mut start = note(1, Lane::Key1, 1_000_000);
         start.kind = NoteKind::LongStart;
         let mut end = note(2, Lane::Key1, 1_500_000);

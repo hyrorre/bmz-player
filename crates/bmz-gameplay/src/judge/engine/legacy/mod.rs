@@ -110,7 +110,7 @@ impl LegacyJudge {
         self.free_slots = [LegacyFreeSlots::default(); LANE_COUNT];
         self.passed_potions.clear();
         self.consumed_mines.clear();
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().raw().active_lanes() {
             self.potion_cursor[lane.index()] = chart.first_note_index_at_or_after(lane, start_time);
         }
     }
@@ -403,7 +403,7 @@ impl JudgeEngine {
         at: TimeUs,
     ) {
         if let RuleJudge::Legacy(legacy) = &mut self.rule {
-            for &lane in chart.metadata.key_mode.active_lanes() {
+            for &lane in chart.layout_key_mode().raw().active_lanes() {
                 legacy.potion_cursor[lane.index()] = cursors[lane.index()]
                     .min(chart.notes_for_lane(lane).partition_point(|n| n.time < at));
             }
@@ -416,7 +416,7 @@ impl JudgeEngine {
     /// otherwise).
     pub fn restore_legacy_cursors(&mut self, chart: &PlayableChart) -> bool {
         let RuleJudge::Legacy(legacy) = &mut self.rule else { return false };
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().raw().active_lanes() {
             let notes = chart.notes_for_lane(lane);
             legacy.potion_cursor[lane.index()] = notes
                 .iter()

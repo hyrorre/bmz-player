@@ -201,7 +201,7 @@ fn near_mines_follow_the_model_lane_order_across_a_held_dp_scratch() {
         "#00156:01000001\n#00129:01\n#00101:00010000\n",
         RecordedChartModifiers { mine_mode: 3, ..Default::default() },
     );
-    assert_eq!(chart.metadata.key_mode, KeyMode::K14);
+    assert_eq!(chart.layout_key_mode().raw(), KeyMode::K14);
     let mines_at = |t| {
         chart
             .lane_notes
@@ -499,7 +499,7 @@ fn bmson_popn_five_key_mines_stay_within_the_source_layout() {
     let settings = RecordedChartModifiers { mine_mode: 4, ..Default::default() };
     for (mode, width) in [("popn-5k", 5), ("popn-9k", 9)] {
         let chart = apply(bmson(mode, channels.clone(), json!({"lines":[]})), settings);
-        assert_eq!(chart.metadata.key_mode, KeyMode::K9);
+        assert_eq!(chart.layout_key_mode().raw(), KeyMode::K9);
         // The inserted row and the shifted origin both receive mines.
         for t in [0, 500_000, 1_000_000] {
             let row = chart
@@ -588,7 +588,7 @@ fn chart_scoring_plan_matches_beatoraja_090_after_every_pass() {
 #00411:06
 ",
     );
-    assert_eq!(source.metadata.key_mode, KeyMode::K7);
+    assert_eq!(source.layout_key_mode().raw(), KeyMode::K7);
     for stage in 0..=4 {
         let settings = RecordedChartModifiers {
             seed: 123456789,

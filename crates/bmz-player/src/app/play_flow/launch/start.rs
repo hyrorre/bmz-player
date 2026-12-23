@@ -337,7 +337,7 @@ impl WinitApp {
         if let Some(prepared) = &prepared_chart {
             let battle_presentation = uses_battle_presentation(
                 self.key_mode_for_chart(chart_id),
-                prepared.chart.metadata.key_mode,
+                prepared.chart.layout_key_mode().raw(),
                 options.session_mode,
                 options.battle_target.is_some(),
             );
@@ -391,7 +391,7 @@ impl WinitApp {
         if let Some(prepared) = &prepared_chart {
             let battle_presentation = uses_battle_presentation(
                 self.key_mode_for_chart(chart_id),
-                prepared.chart.metadata.key_mode,
+                prepared.chart.layout_key_mode().raw(),
                 session_options.session_mode,
                 session_options.battle_opponent.is_some(),
             );

@@ -2143,7 +2143,7 @@ mod first_play_score_key_tests {
             )
             .unwrap();
             assert_eq!(planned.source_key_mode, Some(source));
-            assert_eq!(loaded.session.chart.metadata.key_mode, layout);
+            assert_eq!(loaded.session.chart.layout_key_mode().raw(), layout);
             assert_eq!(loaded.session.primary_key_mode, rule);
             assert_eq!(planned.effective_key_mode, Some(loaded.session.primary_key_mode));
             assert_eq!(planned.effective_key_mode, loaded.skin_attempt.effective_key_mode);
@@ -2192,7 +2192,7 @@ mod first_play_score_key_tests {
                     let session = play_session_options_from_start(&boot.app_config, options);
                     let prepared =
                         prepare_play_chart(&boot.library_db, id, &session, false).unwrap();
-                    assert_eq!(prepared.chart.metadata.key_mode, KeyMode::K14);
+                    assert_eq!(prepared.chart.layout_key_mode().raw(), KeyMode::K14);
                     assert_eq!(prepared.applied_arrange.double_option, expected);
                     assert_eq!(prepared.skin_attempt.key_mode_convert_index, 2);
                     assert_eq!(prepared.skin_attempt.double_mirror_auto_scratch, expected_auto);

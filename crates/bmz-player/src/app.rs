@@ -1071,7 +1071,7 @@ pub(crate) fn offline_skin_load_state(
     let mut runtime = lua_runtime_state_for_play(
         &options,
         false,
-        play.session.chart.metadata.key_mode,
+        play.session.chart.layout_key_mode().raw(),
         best,
         &profile.display_name,
         play.skin_attempt,

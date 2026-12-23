@@ -1,4 +1,4 @@
-use bmz_chart::model::{LongNoteMode, PlayableChart};
+use bmz_chart::model::{ChartNoteCounts, LongNoteMode, NoteKind, PlayableChart};
 use bmz_core::clear::ClearType;
 use bmz_core::judge::{Judge, TimingSide};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
@@ -6,6 +6,31 @@ use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use crate::gauge::GaugeState;
 use crate::judge::model::JudgementEvent;
 use crate::rule::RuleMode;
+
+/// Note breakdown on the current chart, including the selected LN policy.
+/// Capture this before an assist or a layout transformation changes the notes.
+pub fn chart_note_counts(chart: &PlayableChart) -> ChartNoteCounts {
+    let mut notes = ChartNoteCounts {
+        total: chart.total_notes,
+        mine: chart.lane_notes.iter().flatten().filter(|note| note.kind == NoteKind::Mine).count()
+            as u32,
+        ..Default::default()
+    };
+    for (pair, dummy) in chart.long_notes.iter().zip(chart.dummy_long_flags()) {
+        if dummy || chart.is_free_zone_inner(pair.start_note_id) {
+            continue;
+        }
+        if long_end_is_scored(pair.mode.unwrap_or(chart.metadata.long_note_mode)) {
+            notes.total = notes.total.saturating_add(1);
+        }
+        notes.ln += 1;
+        notes.cn += u32::from(pair.mode == Some(LongNoteMode::Cn));
+        notes.hcn += u32::from(pair.mode == Some(LongNoteMode::Hcn));
+        notes.hln +=
+            u32::from(pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln);
+    }
+    notes
+}
 
 /// Returns the number of judgement events that contribute to score for an
 /// already-resolved chart.
@@ -31,8 +56,8 @@ pub fn scored_note_count_excluding_lanes(
         // Count the included resolved notes directly only when lanes are
         // actually excluded.
         chart
-            .metadata
-            .key_mode
+            .layout_key_mode()
+            .raw()
             .active_lanes()
             .iter()
             .copied()
@@ -75,8 +100,10 @@ pub fn scored_head_count_excluding_lanes(
 
 /// Score denominator by physical lane in an already-resolved chart.
 pub fn scored_notes_by_lane(chart: &PlayableChart) -> [u32; LANE_COUNT] {
-    let mut counts =
-        chart.metadata.key_mode.map_active_lanes(|i| scored_heads_in_lane(chart, Lane::ALL[i]));
+    let mut counts = chart
+        .layout_key_mode()
+        .raw()
+        .map_active_lanes(|i| scored_heads_in_lane(chart, Lane::ALL[i]));
     for lane in scored_long_end_lanes(chart) {
         counts[lane.index()] = counts[lane.index()].saturating_add(1);
     }
@@ -91,10 +118,14 @@ fn scored_heads_in_lane(chart: &PlayableChart, lane: Lane) -> u32 {
         .count() as u32
 }
 
+fn long_end_is_scored(mode: LongNoteMode) -> bool {
+    matches!(mode, LongNoteMode::Cn | LongNoteMode::Hcn)
+}
+
 fn scored_long_end_lanes(chart: &PlayableChart) -> impl Iterator<Item = Lane> + '_ {
     chart.long_notes.iter().filter_map(|pair| {
         let mode = pair.mode.unwrap_or(chart.metadata.long_note_mode);
-        (matches!(mode, LongNoteMode::Cn | LongNoteMode::Hcn)
+        (long_end_is_scored(mode)
             && !chart.is_dummy_long(pair)
             && !chart.is_free_zone_inner(pair.start_note_id))
         .then_some(pair.lane)

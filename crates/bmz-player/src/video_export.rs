@@ -209,7 +209,7 @@ fn run_attempt(
     let skin_key_mode = if prepared.mode.is_battle() {
         prepared.play.session.play_config_key_mode
     } else {
-        prepared.play.session.chart.metadata.key_mode
+        prepared.play.session.chart.layout_key_mode().raw()
     };
     let selection = crate::skin_loader::play_skin_selection_for_session(
         &prepared.profile.skin,

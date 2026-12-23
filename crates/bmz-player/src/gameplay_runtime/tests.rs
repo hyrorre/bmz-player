@@ -78,7 +78,7 @@ fn chart() -> Arc<PlayableChart> {
         identity: bmz_chart::hash::compute_chart_identity(b"runtime-stall-seed-12345"),
         metadata: ChartMetadata {
             initial_bpm: 120.0,
-            key_mode: KeyMode::K7,
+            key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
             total: Some(160.0),
             ..Default::default()
         },
@@ -816,7 +816,8 @@ fn renderer_turntables_follow_scene_time_through_ready_and_chart_start() {
     for key_mode in [KeyMode::K7, KeyMode::K14] {
         for rate in [50, 100, 200] {
             let mut session = prepared(SharedInputBackend::default());
-            Arc::make_mut(&mut session.chart).metadata.key_mode = key_mode;
+            Arc::make_mut(&mut session.chart).metadata.key_modes =
+                bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             session.audio_clock.chart_zero_time_us = -1_000_000;
             session.audio_clock.set_playback_rate_percent(rate);
             session.lane_scratch_angle_delta_ms[Lane::Scratch.index()] = 120;

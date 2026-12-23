@@ -463,7 +463,7 @@ fn keyboard_gauge_progression_follows_each_rules_total_and_penalties() {
     use bmz_chart::model::ChartMetadata;
     for mode in [KeyMode::K24, KeyMode::K48] {
         let mut metadata = ChartMetadata {
-            key_mode: mode,
+            key_modes: bmz_core::key_mode::PlayKeyModes::from_import(mode),
             bmson_total_percent: Some(100.0),
             ..Default::default()
         };

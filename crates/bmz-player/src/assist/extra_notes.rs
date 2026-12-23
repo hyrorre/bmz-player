@@ -241,23 +241,23 @@ pub(super) fn add_extra_notes(
     }
     // The ID the caller took as `apply_extra_note_assist`'s first one: after every note and every
     // OpenLR2 time of the chart.
-    let Some(first_id) = super::highest_note_id(chart).checked_add(1) else {
+    let Some(first_id) = super::last_reserved_note_id(chart).checked_add(1) else {
         return false;
     };
     let lanes: Vec<_> = chart
-        .metadata
-        .key_mode
+        .layout_key_mode()
+        .raw()
         .active_lanes()
         .iter()
         .copied()
-        .filter(|lane| !primary_only || !chart.metadata.key_mode.is_second_player(*lane))
+        .filter(|lane| !primary_only || !chart.layout_key_mode().raw().is_second_player(*lane))
         .collect();
     let eligible: Vec<_> =
         lanes.iter().copied().filter(|&lane| scratch || !is_scratch(lane)).collect();
     if eligible.is_empty() {
         return false;
     }
-    let mode = chart.metadata.key_mode;
+    let mode = chart.layout_key_mode().raw();
     let side = |lane: Lane| usize::from(mode.is_second_player(lane));
     let tempo = Tempo::new(chart);
     let mut indices: [LaneIndex; LANE_COUNT] =

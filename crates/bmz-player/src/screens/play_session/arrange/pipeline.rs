@@ -1,5 +1,5 @@
 use super::*;
-use crate::assist::next_note_id;
+use crate::assist::battle_copy_ids;
 
 /// Compute only a fixed permutation; never draw a missing seed or import a chart.
 pub(crate) fn preview_arrange_pattern(
@@ -118,7 +118,7 @@ pub(super) fn apply_arrange_internal(
     s_random_scheme: SRandomScheme,
     h_random_threshold_ms: Option<u32>,
 ) -> AppliedArrange {
-    let key_mode = chart.metadata.key_mode;
+    let key_mode = chart.layout_key_mode().raw();
     let used_seed = seed.unwrap_or_else(generate_arrange_seed);
     if arrange_requires_scratch(arrange) && !key_mode_has_scratch(key_mode) {
         return normal_applied_arrange(
@@ -375,7 +375,7 @@ pub fn apply_arrange_pair(
     pattern: Option<&[u8]>,
 ) -> AppliedArrange {
     let used_seed = seed.unwrap_or_else(generate_arrange_seed);
-    let key_mode = chart.metadata.key_mode;
+    let key_mode = chart.layout_key_mode().raw();
     if !key_mode.is_double() {
         return apply_arrange_internal(
             chart,
@@ -456,21 +456,26 @@ pub fn apply_arrange_pair(
     }
 }
 
-pub(super) fn apply_double_option(chart: &mut PlayableChart, double_option: DoubleOption) {
+pub(crate) fn apply_double_option(chart: &mut PlayableChart, double_option: DoubleOption) {
     match double_option {
         DoubleOption::Off => return,
         DoubleOption::Flip => {
-            if !chart.metadata.key_mode.is_double() {
+            if !chart.layout_key_mode().raw().is_double() {
                 return;
             }
         }
         DoubleOption::Battle | DoubleOption::BattleAutoScratch => {
-            apply_battle_double_option(chart);
+            apply_battle_double_option(
+                chart,
+                KeyTransformation::DoubleBattle {
+                    auto_scratch: double_option == DoubleOption::BattleAutoScratch,
+                },
+            );
             return;
         }
     }
 
-    let perm = Lane::ALL.map(|lane| chart.metadata.key_mode.flipped_lane(lane).index());
+    let perm = Lane::ALL.map(|lane| chart.layout_key_mode().raw().flipped_lane(lane).index());
     apply_lane_permutation(chart, &perm);
 }
 
@@ -478,12 +483,22 @@ fn battle_pairs(source: KeyMode, target: KeyMode) -> impl Iterator<Item = (Lane,
     source.active_lanes().iter().map(move |&lane| (lane, target.flipped_lane(lane)))
 }
 
-pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
-    let source = chart.metadata.key_mode;
-    let Some(next_mode) = source.battle_mode() else {
+pub(super) fn apply_battle_double_option(
+    chart: &mut PlayableChart,
+    transformation: KeyTransformation,
+) {
+    if !matches!(
+        transformation,
+        KeyTransformation::OpponentBattle | KeyTransformation::DoubleBattle { .. }
+    ) {
+        return;
+    }
+    let Some(modes) = prepare_key_transformation(chart, transformation) else {
         return;
     };
-    let mut next_note_id = next_note_id(chart);
+    let source = modes.source().raw();
+    let next_mode = modes.layout().raw();
+    let mut copy_id = battle_copy_ids(chart, None);
     let mut cloned_ids = std::collections::HashMap::new();
     for (source, dest) in battle_pairs(source, next_mode) {
         let source_index = source.index();
@@ -492,8 +507,7 @@ pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
             .iter()
             .cloned()
             .map(|mut note| {
-                let new_id = next_note_id;
-                next_note_id.0 = next_note_id.0.saturating_add(1);
+                let new_id = copy_id(note.id);
                 cloned_ids.insert(note.id, new_id);
                 note.id = new_id;
                 note.lane = dest;
@@ -538,29 +552,29 @@ pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
         .collect();
     chart.metadata.free_zones.extend(zones);
     chart.total_notes = chart.total_notes.saturating_mul(2);
-    chart.metadata.key_mode = next_mode;
+    chart.metadata.key_modes = modes;
 }
 
 /// Build the 2P presentation lanes from an independently arranged opponent.
 /// The primary chart remains the score source; the opponent chart is judged by
 /// `BattleOpponentSession` and these cloned notes are display-only.
 pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &PlayableChart) {
-    let source = chart.metadata.key_mode;
-    let Some(next_mode) = source.battle_mode() else {
-        return;
-    };
-    if opponent.metadata.key_mode != source {
+    if opponent.layout_key_mode() != chart.layout_key_mode() {
         return;
     }
-    let mut next_id = next_note_id(chart);
+    let Some(modes) = prepare_key_transformation(chart, KeyTransformation::OpponentBattle) else {
+        return;
+    };
+    let source = modes.source().raw();
+    let next_mode = modes.layout().raw();
+    let mut copy_id = battle_copy_ids(chart, Some(opponent));
     let mut cloned_ids = std::collections::HashMap::new();
     for (source, destination) in battle_pairs(source, next_mode) {
         let notes = opponent.lane_notes[source.index()]
             .iter()
             .cloned()
             .map(|mut note| {
-                let cloned_id = next_id;
-                next_id.0 = next_id.0.saturating_add(1);
+                let cloned_id = copy_id(note.id);
                 cloned_ids.insert(note.id, cloned_id);
                 note.id = cloned_id;
                 note.lane = destination;
@@ -603,7 +617,7 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
     // Opponent notes are display-only. Keep the semantic TOTAL NOTES owned by
     // the primary chart so preload/skin/result paths cannot observe a doubled
     // value from the 14-lane presentation container.
-    chart.metadata.key_mode = next_mode;
+    chart.metadata.key_modes = modes;
 }
 
 /// Gives each copy (`copies`: source note ID to the copy's ID) the OpenLR2 time of its source.

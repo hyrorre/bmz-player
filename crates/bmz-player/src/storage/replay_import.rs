@@ -1046,7 +1046,7 @@ fn validate_replay_chart(
     if chart.has_bms_random {
         // Key codes were interpreted using the library layout. A different
         // branch can turn the same code from a key into a scratch direction.
-        if KeyMode::from_str_opt(&chart.mode) != Some(imported.chart.metadata.key_mode) {
+        if KeyMode::from_str_opt(&chart.mode) != Some(imported.chart.source_key_mode().raw()) {
             bail!("recorded branch and library chart disagree on key mode");
         }
         // A normalized score key can force LN when the scan saw no LN.
@@ -1216,7 +1216,7 @@ mod tests {
             identity: compute_chart_identity(b"beatoraja replay import test"),
             metadata: ChartMetadata {
                 title: "Import Target".to_string(),
-                key_mode: KeyMode::K7,
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
                 ..Default::default()
             },
@@ -1351,7 +1351,7 @@ mod tests {
         )
         .unwrap();
         assert!(imported.chart.metadata.has_bms_random);
-        assert_eq!(imported.chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(imported.chart.source_key_mode().raw(), KeyMode::K5);
         assert!(imported.chart.long_notes.is_empty());
         library
             .upsert_chart_import(&ChartImportRecord {

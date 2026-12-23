@@ -189,7 +189,7 @@ fn extra_notes_dp_battle_duplicates_the_completed_sp_chart_including_hazards_and
                 ..Default::default()
             };
             let sp = load_transformed_chart_for_play(&library, id, &options).unwrap();
-            assert_eq!(sp.chart.metadata.key_mode, mode);
+            assert_eq!(sp.chart.layout_key_mode().raw(), mode);
             assert!(sp.extra_note_start_id.is_some());
             for double_option in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
                 let battle = load_transformed_chart_for_play(

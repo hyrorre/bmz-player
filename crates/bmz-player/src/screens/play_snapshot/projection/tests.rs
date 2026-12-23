@@ -507,7 +507,7 @@ fn auto_scratch_visibility_matches_live_projection_and_direct_snapshots() {
     use crate::select_options::DoubleOption;
 
     let mut chart = mixed_chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     for (lane, id_offset) in [(Lane::Scratch, 10), (Lane::Scratch2, 20)] {
         for source in [Lane::Key3, Lane::Key1, Lane::Key2] {
             let mut notes = chart.notes_for_lane(source).to_vec();
@@ -697,7 +697,7 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
         for fade in [-100, 0, 100] {
             for constant in [false, true] {
                 let mut chart = mixed_chart();
-                chart.metadata.key_mode = key_mode;
+                chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
                 chart.timing_events = vec![
                     TimingEvent {
                         tick: ChartTick(1152),

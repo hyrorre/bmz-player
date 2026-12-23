@@ -430,7 +430,7 @@ impl LegacyPolling for GameSession {
         &mut self.conditional
     }
     fn legacy_key_mode(&self) -> KeyMode {
-        self.chart.metadata.key_mode
+        self.chart.layout_key_mode().raw()
     }
     fn next_legacy_evaluation(&self) -> Option<TimeUs> {
         super::conditional::next_evaluation_for(&self.chart, &self.conditional)
@@ -616,7 +616,7 @@ impl LegacyPolling for LegacyOpponent<'_> {
         &mut self.opponent.conditional
     }
     fn legacy_key_mode(&self) -> KeyMode {
-        self.opponent.chart.metadata.key_mode
+        self.opponent.chart.layout_key_mode().raw()
     }
     fn next_legacy_evaluation(&self) -> Option<TimeUs> {
         super::conditional::next_evaluation_for(&self.opponent.chart, &self.opponent.conditional)

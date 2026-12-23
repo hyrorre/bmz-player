@@ -252,7 +252,7 @@ fn hln_independent_battle_autoplay_matches_primary() {
         replay_judge_rate_percent: 100,
         conditional: Default::default(),
         chart: Arc::clone(&chart),
-        key_mode: chart.metadata.key_mode,
+        key_mode: chart.layout_key_mode().raw(),
         scored_total_notes: 1,
         judge: JudgeEngine::new(session.base_judge_window),
         base_judge_windows: session.base_judge_windows,

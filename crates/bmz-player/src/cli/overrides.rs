@@ -282,7 +282,7 @@ pub(crate) fn print_effective_with_profile(
             0,
             Some(&paths.library_db),
         )?;
-        profile.activate_play_mode(imported.chart.metadata.key_mode);
+        profile.activate_play_mode(imported.chart.source_key_mode().raw());
     }
     profile.set_cli_play(play.clone());
     window.apply(&mut app)?;

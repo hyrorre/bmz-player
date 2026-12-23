@@ -406,7 +406,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
             Box::new(bmz_gameplay::input::backend::NullInputBackend),
         );
         let session = prepared.session;
-        assert_eq!(session.chart.metadata.key_mode, KeyMode::K14);
+        assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K14);
         assert_eq!(session.play_config_key_mode, KeyMode::K7);
         assert_eq!(session.target_green_number, 273);
         assert!(session.lanecover_enabled);

@@ -289,7 +289,8 @@ fn s1_chart(display: bool, total_notes: u32) -> PlayableChart {
     let mut chart = super::legacy::taps_chart(&times.map(|time| (Lane::Key1, time)));
     if display {
         // A battle screen's chart is the double mode, so its second side's lanes are active.
-        chart.metadata.key_mode = bmz_core::lane::KeyMode::K14;
+        chart.metadata.key_modes =
+            bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14);
         for (index, time) in times.into_iter().enumerate() {
             push_note(&mut chart, Lane::Key8, NoteKind::Tap, time, 5 + index as u32, None);
         }

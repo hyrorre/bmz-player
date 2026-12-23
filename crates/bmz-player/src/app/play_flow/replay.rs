@@ -299,7 +299,7 @@ impl WinitApp {
             }
         };
         let sha = chart.identity.file_sha256;
-        let key_mode = chart.metadata.key_mode;
+        let key_mode = chart.layout_key_mode().raw();
         let key = crate::storage::score_db::ScoreKey::with_options(
             sha,
             crate::ln_policy::score_ln_policy_for_chart(

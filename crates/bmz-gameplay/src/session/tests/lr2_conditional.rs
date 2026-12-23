@@ -50,7 +50,7 @@ pub(super) fn lr2_chart(body: &str) -> PlayableChart {
     .chart;
     bmz_chart::import::openlr2::apply_from_bytes(&mut chart, path, text.as_bytes(), &source, None)
         .unwrap();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -1897,7 +1897,7 @@ fn h3_auto_on_a_dropped_branch_wrapped_in_a_switch_matches_the_static_chart() {
             assert_eq!(auto_inputs_of(fixed, seed), 3);
             assert_eq!(auto_inputs_of(&variant, seed), 3, "seed {seed} {variant:?}");
             let chart = lr2_reread_of(variant.as_bytes(), seed);
-            assert_eq!(chart.metadata.key_mode, KeyMode::K7, "seed {seed} {variant:?}");
+            assert_eq!(chart.layout_key_mode().raw(), KeyMode::K7, "seed {seed} {variant:?}");
             assert_eq!(chart.total_notes, 3, "seed {seed} {variant:?}");
         }
     }

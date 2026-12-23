@@ -156,7 +156,8 @@ fn key_press_totals_follow_keyon_sides_wheels_and_only_human_edges() {
             vec![(0, 25), (1, 24), (1, 26)],
         ),
     ] {
-        Arc::make_mut(&mut session.chart).metadata.key_mode = mode;
+        Arc::make_mut(&mut session.chart).metadata.key_modes =
+            bmz_core::key_mode::PlayKeyModes::from_import(mode);
         let mut counter = profile.begin();
         counter.advance(&session, &frame_with_inputs(&session, &entries), Instant::now());
         for (side, offset) in indices {
@@ -164,7 +165,8 @@ fn key_press_totals_follow_keyon_sides_wheels_and_only_human_edges() {
         }
         assert_eq!(counter.snapshot.total, expected);
     }
-    Arc::make_mut(&mut session.chart).metadata.key_mode = KeyMode::K14;
+    Arc::make_mut(&mut session.chart).metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     session.autoplay = Some(bmz_gameplay::autoplay::AutoplayController::for_lanes(&[Scratch]));
     session.display_only_lane_mask[Key8.index()] = true;
     let frame = frame_with_inputs(

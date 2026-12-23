@@ -483,11 +483,6 @@ impl DoubleOption {
         }
     }
 
-    /// Source chart mode of a BATTLE-doubled 10K/14K/48K chart.
-    pub const fn battle_source_key_mode(doubled: KeyMode) -> Option<KeyMode> {
-        doubled.battle_source()
-    }
-
     pub fn score_bucket(self) -> DoubleOptionScoreBucket {
         match self {
             Self::Off | Self::Flip => DoubleOptionScoreBucket::Off,

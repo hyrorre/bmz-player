@@ -322,7 +322,7 @@ pub(super) fn bms_base_body() -> String {
 
 pub(super) fn imported_k7(body: &str) -> PlayableChart {
     let mut chart = imported(body);
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 

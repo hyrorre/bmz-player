@@ -26,7 +26,7 @@ fn imported(mut value: serde_json::Value) -> ReplayFile {
     decode_beatoraja_replay(encoded.finish().unwrap().as_slice())
         .unwrap()
         .to_replay_file(BeatorajaReplayConversion {
-            key_mode: chart.metadata.key_mode,
+            key_mode: chart.layout_key_mode().raw(),
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
             judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Keyboard,
@@ -278,7 +278,8 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
         Some(BeatorajaReplayLayout::SevenToNine { threshold_ms: 84, modifiers: None })
     );
     let mut wrong_chart = chart();
-    wrong_chart.chart.metadata.key_mode = KeyMode::K9;
+    wrong_chart.chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     assert!(
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );
@@ -306,7 +307,8 @@ fn double_mirror_auto_moves_original_scratches_before_random_ex() {
     let options = options_for(replay);
     assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
     let mut wrong_chart = chart();
-    wrong_chart.chart.metadata.key_mode = KeyMode::K14;
+    wrong_chart.chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     assert!(
         transform_chart_import_with_source(wrong_chart, LegacySource::NotLegacy, &options).is_err()
     );

@@ -511,7 +511,7 @@ fn sha_only_course_keeps_canonical_identity_without_bms_ir_key() {
 
     let mut dp = chart("Resolved DP chart");
     dp.identity.file_sha256 = [0xab; 32];
-    dp.metadata.key_mode = KeyMode::K14;
+    dp.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     library_db.upsert_chart_import(&record_for_chart("/songs/dp.bms", &dp)).unwrap();
     library_db.repair_course_entry_chart_links_for_course(row.course_id).unwrap();
     let resolved = course_row(&library_db);

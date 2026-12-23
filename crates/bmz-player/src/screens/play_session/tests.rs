@@ -215,7 +215,7 @@ fn note(id: u32, lane: Lane, time_us: i64) -> NoteEvent {
 
 fn chart_with_two_notes_same_lane() -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     chart.lane_notes[Lane::Key1.index()].push(note(2, Lane::Key1, 1_020_000));
     chart

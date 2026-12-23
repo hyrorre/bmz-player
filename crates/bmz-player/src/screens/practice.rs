@@ -342,7 +342,7 @@ pub fn load_practice_property(
 }
 
 fn practice_judgerank_percent(chart: &PlayableChart, rule_mode: RuleMode) -> i32 {
-    bmz_gameplay::session::skin_judge_percent(chart, None, chart.metadata.key_mode, rule_mode)
+    bmz_gameplay::session::skin_judge_percent(chart, None, chart.layout_key_mode().raw(), rule_mode)
 }
 
 fn migrate_legacy_practice_property(
@@ -724,7 +724,7 @@ mod tests {
                 let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
                 let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
                 let mut chart = empty_chart(120_000);
-                chart.metadata.key_mode = key_mode;
+                chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
                 let path = practice_property_path(&paths, &chart.identity.file_sha256);
                 let rules = PracticeRuleContext { rule_mode, key_mode };
                 let cli = PracticeCliOverrides { start_time_ms: Some(5000), end_time_ms };
@@ -866,7 +866,7 @@ mod tests {
                 125,
             ),
         ] {
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             chart.metadata.judge_rank_spec = Some(spec);
             assert_eq!(practice_judgerank_percent(&chart, RuleMode::Beatoraja), expected);
         }
@@ -911,7 +911,7 @@ mod tests {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
         let mut chart = empty_chart(120_000);
-        chart.metadata.key_mode = KeyMode::K9;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
         let hash = &chart.identity.file_sha256;
         let lr2 = PracticeRuleContext { rule_mode: RuleMode::Lr2Oraja, key_mode: KeyMode::K9 };
         let bea = PracticeRuleContext { rule_mode: RuleMode::Beatoraja, ..lr2 };
@@ -1108,7 +1108,7 @@ mod tests {
             (RuleMode::Beatoraja, KeyMode::K7, GaugeTypeConfig::Hard, 20),
             (RuleMode::Lr2Oraja, KeyMode::K9, GaugeTypeConfig::Normal, 20),
         ] {
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             let rules = PracticeRuleContext { rule_mode, key_mode };
             let property = load_practice_property(
                 &paths,

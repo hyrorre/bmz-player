@@ -153,7 +153,7 @@ fn g_battle_keeps_primary_input_offset_auto_adjust_enabled() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.judge.visual_offset_auto_adjust = true;
     let mut battle_chart = chart();
-    battle_chart.metadata.key_mode = KeyMode::K7;
+    battle_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let opponent_chart = Arc::new(battle_chart.clone());
     let session = build_game_session(
         Arc::new(battle_chart),
@@ -234,11 +234,11 @@ fn g_battle_ghost_restarts_on_the_new_layout_and_rejects_wrong_note_counts() {
         );
         options.play_config_key_mode = Some(KeyMode::K7);
         let mut opponent = chart();
-        opponent.metadata.key_mode = KeyMode::K7;
+        opponent.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         opponent.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         options.opponent_chart = Some(Arc::new(opponent));
         let mut primary = chart();
-        primary.metadata.key_mode = KeyMode::K14;
+        primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
         primary.lane_notes[lane.index()].push(note(1, lane, 1_000_000));
         primary.lane_notes[displayed.index()].push(note(2, displayed, 1_000_000));
         let primary = Arc::new(primary);
@@ -277,14 +277,14 @@ fn battle_target_uses_battle_presentation_while_preserving_session_mode() {
 fn assert_battle_target_session_mode(mode: SessionMode, index: u8) {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut primary = chart();
-    primary.metadata.key_mode = KeyMode::K14;
+    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     primary.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     primary.lane_notes[Lane::Key8.index()].push(note(2, Lane::Key8, 1_000_000));
     // The cloned opponent note is presentation-only, so the chart semantic
     // total remains owned by the one primary note.
     primary.total_notes = 1;
     let mut opponent = chart();
-    opponent.metadata.key_mode = KeyMode::K7;
+    opponent.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let session = build_game_session(
         Arc::new(primary),
         &profile,
@@ -333,7 +333,7 @@ fn seven_to_nine_7k_rule_uses_7k_judgement_and_projects_7k_replay() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.show_replay_inputs = true;
     let mut converted = chart();
-    converted.metadata.key_mode = KeyMode::K9;
+    converted.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     converted.lane_notes[Lane::Key9.index()].push(note(1, Lane::Key9, 1_000_000));
     converted.total_notes = 1;
     let replay = bmz_core::replay::ReplayEvent {
@@ -385,7 +385,7 @@ fn session_uses_source_mode_presentation_settings_for_battle_layout() {
     profile.sync_active_play_mode();
 
     let mut battle_chart = chart();
-    battle_chart.metadata.key_mode = KeyMode::K14;
+    battle_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(
         Arc::new(battle_chart),
         &profile,
@@ -405,7 +405,7 @@ fn session_uses_source_mode_presentation_settings_for_battle_layout() {
 fn autoplay_battle_keeps_genuine_double_chart_lanes_scored() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut double_chart = chart();
-    double_chart.metadata.key_mode = KeyMode::K10;
+    double_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K10);
     double_chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     double_chart.lane_notes[Lane::Key8.index()].push(note(2, Lane::Key8, 1_000_000));
     double_chart.total_notes = 2;
@@ -431,7 +431,7 @@ fn autoplay_battle_keeps_genuine_double_chart_lanes_scored() {
 fn autoplay_battle_marks_only_expanded_single_play_lanes_as_display_only() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut expanded_chart = chart();
-    expanded_chart.metadata.key_mode = KeyMode::K10;
+    expanded_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K10);
     expanded_chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     expanded_chart.lane_notes[Lane::Key8.index()].push(note(2, Lane::Key8, 1_000_000));
     expanded_chart.total_notes = 2;
@@ -456,7 +456,7 @@ fn autoplay_battle_marks_only_expanded_single_play_lanes_as_display_only() {
 fn g_battle_off_autoplays_only_the_expanded_opponent_lanes() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut expanded_chart = chart();
-    expanded_chart.metadata.key_mode = KeyMode::K14;
+    expanded_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(
         Arc::new(expanded_chart),
         &profile,
@@ -732,9 +732,9 @@ fn placeholder_session_visuals_match_session_bga_expand() {
 fn build_game_session_picks_gauge_property_from_chart_keymode() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart_k5 = chart();
-    chart_k5.metadata.key_mode = KeyMode::K5;
+    chart_k5.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5);
     let mut chart_k7 = chart();
-    chart_k7.metadata.key_mode = KeyMode::K7;
+    chart_k7.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
 
     let session_k5 =
         build_game_session(Arc::new(chart_k5), &profile, PlaySessionOptions::default());

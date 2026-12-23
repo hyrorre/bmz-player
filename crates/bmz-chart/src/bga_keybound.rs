@@ -177,7 +177,10 @@ mod tests {
 
         PlayableChart {
             identity: ChartIdentity { file_md5: [0; 16], file_sha256: [0; 32] },
-            metadata: ChartMetadata { key_mode: KeyMode::K7, ..ChartMetadata::default() },
+            metadata: ChartMetadata {
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+                ..ChartMetadata::default()
+            },
             lane_notes: std::array::from_fn(|_| Vec::new()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),

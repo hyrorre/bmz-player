@@ -365,40 +365,9 @@ impl FinishSessionSnapshot {
         graphs: &[ResultGraphCollector],
     ) -> Self {
         let has_display_only_opponent = session.display_only_lane_mask.iter().any(|&masked| masked);
-        let source_key_mode = applied_arrange.source_key_mode.unwrap_or_else(|| {
-            match applied_arrange.key_mode_conversion {
-                KeyModeConversionConfig::SpToDp => session
-                    .chart
-                    .metadata
-                    .key_mode
-                    .battle_source()
-                    .unwrap_or(session.chart.metadata.key_mode),
-                KeyModeConversionConfig::SevenToNine
-                | KeyModeConversionConfig::SevenToSix
-                | KeyModeConversionConfig::SevenToEight => KeyMode::K7,
-                KeyModeConversionConfig::Off if applied_arrange.double_option.is_battle() => {
-                    session
-                        .chart
-                        .metadata
-                        .key_mode
-                        .battle_source()
-                        .unwrap_or(session.chart.metadata.key_mode)
-                }
-                KeyModeConversionConfig::Off => session.primary_key_mode,
-            }
-        });
+        let source_key_mode = session.chart.source_key_mode().raw();
         let session_mode_index = usize::from(session.session_mode_index);
-        let chart = if applied_arrange.key_mode_conversion == KeyModeConversionConfig::SevenToNine
-            && matches!(
-                applied_arrange.seven_to_nine_rule_mode,
-                crate::config::profile_config::SevenToNineRuleMode::Keys7
-            ) {
-            let mut source_rule_chart = (*session.chart).clone();
-            source_rule_chart.metadata.key_mode = KeyMode::K7;
-            Arc::new(source_rule_chart)
-        } else {
-            Arc::clone(&session.chart)
-        };
+        let chart = Arc::clone(&session.chart);
         // End the presentation at the recorded audio time, even if scoring lagged behind it.
         let recorded_stop = session.finished_early || session.manually_stopped;
         let settled_time = session.result_settled_at();
@@ -458,7 +427,7 @@ impl FinishSessionSnapshot {
                             &other.chart,
                             &result,
                             applied_arrange,
-                            other.chart.metadata.key_mode,
+                            other.chart.layout_key_mode().raw(),
                             &other.auto_scratch_lanes,
                         ),
                         interrupted: comparison.interrupted,
@@ -521,7 +490,7 @@ impl FinishSessionSnapshot {
             result_lane_key_mode: if has_display_only_opponent {
                 session.primary_key_mode
             } else {
-                session.chart.metadata.key_mode
+                session.chart.layout_key_mode().raw()
             },
             auto_scratch_lanes: session.auto_scratch_lanes,
             primary_key_mode: session.primary_key_mode,

@@ -70,7 +70,7 @@ pub(super) fn load_practice_defaults(
     }
     let rules = crate::screens::practice::PracticeRuleContext {
         rule_mode,
-        key_mode: import.chart.metadata.key_mode,
+        key_mode: import.chart.layout_key_mode().raw(),
     };
     let property = load_practice_property(
         profile_paths,
@@ -88,7 +88,7 @@ pub(super) fn load_practice_defaults(
     let graph = crate::screens::result_model::ResultGraphCollector::default()
         .snapshot_for_result_parts(&import.chart, &Default::default(), None);
     let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
-    let is_double = import.chart.metadata.key_mode.is_double();
+    let is_double = import.chart.layout_key_mode().raw().is_double();
     Ok(PracticeChartDefaults {
         property,
         rules,
@@ -588,7 +588,7 @@ impl WinitApp {
             }
             crate::screens::play_start::normalize_battle_replay_for_key_mode(
                 replay,
-                chart.metadata.key_mode,
+                chart.layout_key_mode().raw(),
             )?;
         }
         Ok(())
@@ -786,7 +786,7 @@ impl WinitApp {
             if let Some(preloaded) = &self.play.preloaded_play_session {
                 practice.rules = crate::screens::practice::PracticeRuleContext::for_play_session(
                     self.boot.profile_config.play.rule_mode,
-                    preloaded.preloaded.chart.metadata.key_mode,
+                    preloaded.preloaded.chart.layout_key_mode().raw(),
                     &preloaded.session_options,
                 );
                 clamp_practice_property(
@@ -1040,7 +1040,7 @@ impl WinitApp {
         {
             practice.rules = crate::screens::practice::PracticeRuleContext::for_play_session(
                 self.boot.profile_config.play.rule_mode,
-                preloaded.preloaded.chart.metadata.key_mode,
+                preloaded.preloaded.chart.layout_key_mode().raw(),
                 &preloaded.session_options,
             );
         }

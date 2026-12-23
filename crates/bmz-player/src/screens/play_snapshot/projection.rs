@@ -209,7 +209,7 @@ impl PlayfieldProjection {
         self.skin_timers.apply(snapshot);
         set_scratch_angle_offsets(
             &mut snapshot.skin_offsets,
-            self.chart.metadata.key_mode,
+            self.chart.layout_key_mode().raw(),
             play_elapsed_time,
             &self.lane_scratch_angle_delta_ms,
         );
@@ -329,7 +329,7 @@ impl PlayfieldProjection {
             position,
         );
         if let Some(opponent) = &self.opponent {
-            let mode = self.chart.metadata.key_mode;
+            let mode = self.chart.layout_key_mode().raw();
             for lane in mode.active_lanes().iter().filter(|&&lane| mode.is_second_player(lane)) {
                 snapshot.visible_notes[lane.index()].clear();
                 snapshot.visible_mines[lane.index()].clear();
@@ -420,7 +420,11 @@ impl PlayfieldView<'_> {
         if !self.player_two {
             return lane;
         }
-        self.chart.metadata.key_mode.battle_mode().map_or(lane, |mode| mode.flipped_lane(lane))
+        self.chart
+            .layout_key_mode()
+            .raw()
+            .battle_mode()
+            .map_or(lane, |mode| mode.flipped_lane(lane))
     }
 }
 

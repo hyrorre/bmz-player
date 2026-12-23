@@ -48,7 +48,7 @@ fn tap_chart(time: TimeUs) -> PlayableChart {
     let mut chart = chart_with_keysound();
     chart.lane_notes[Lane::Key1.index()][0].time = time;
     chart.end_time = time;
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart
 }
 
@@ -633,7 +633,7 @@ fn manual_failure_adds_unprocessed_notes_after_non_consuming_bad_and_retry() {
 
     for rule in [RuleMode::Beatoraja, RuleMode::Dx] {
         let mut chart = tap_chart(TimeUs(1_000_000));
-        chart.metadata.key_mode = KeyMode::K9;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
         let notes = &mut chart.lane_notes[Lane::Key1.index()];
         for (id, time) in [(22, 2_000_000), (23, 3_000_000)] {
             notes.push(NoteEvent { id: NoteId(id), time: TimeUs(time), ..notes[0].clone() });
@@ -890,7 +890,7 @@ fn post_settlement_scratch_ignores_both_edges_of_an_unheld_direction() {
     for projected in [false, true] {
         let mut chart = tap_chart(TimeUs(1_000_000));
         if projected {
-            chart.metadata.key_mode = KeyMode::K9;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
         }
         let (mut s, _) = dx_human_session(chart, 0);
         let lane = if projected { Lane::Key8 } else { Lane::Scratch };
@@ -933,7 +933,7 @@ fn post_settlement_scratch_ignores_both_edges_of_an_unheld_direction() {
 #[test]
 fn replay_cleanup_respects_live_lanes_and_projected_scratch_releases() {
     let mut chart = tap_chart(TimeUs(1_000_000));
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let (mut s, _) = dx_human_session(chart, 0);
     let mut mask = [false; LANE_COUNT];
     mask[Lane::Scratch2.index()] = true;
@@ -950,7 +950,7 @@ fn replay_cleanup_respects_live_lanes_and_projected_scratch_releases() {
     assert!(!s.lane_key_hold[Lane::Scratch2.index()].is_held());
 
     let mut chart = tap_chart(TimeUs(1_000_000));
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     let (mut s, _) = dx_human_session(chart, 0);
     s.replay_lane_projection = Some(ReplayLaneProjection {
         record_to_source: [None; LANE_COUNT],

@@ -313,14 +313,14 @@ fn d14_the_key_mode_of_a_dropped_program_is_the_key_mode_of_the_import() {
     for bytes in [text.clone(), format!("\u{feff}{text}")] {
         let (imported, reread) = import_and_reread(bytes.as_bytes());
         assert!(imported.metadata.conditional.is_none());
-        assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode);
+        assert_eq!(reread.source_key_mode().raw(), imported.source_key_mode().raw());
         assert_eq!(shape(&reread), shape(&imported));
         assert_eq!(key(&reread, 2), 1);
     }
     // The 2P channel in the DEFAULT branch still makes the double mode, in both.
     let default_2p = text.replace("#00112:01", "#00121:01");
     let (imported, reread) = import_and_reread(default_2p.as_bytes());
-    assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode);
+    assert_eq!(reread.source_key_mode().raw(), imported.source_key_mode().raw());
 }
 
 /// Repro 1 of the review of #335: one block spans `#IF` branches. `#IF 1` is the branch the key
@@ -372,12 +372,12 @@ fn assert_reread_matches_static(dropped: &str, fixed: &str, mode: bmz_core::lane
             let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
             let (_, fixed) = import_and_reread_seed(fixed_text.as_bytes(), seed);
             assert!(imported.metadata.conditional.is_none(), "{what}");
-            assert_eq!(reread.metadata.key_mode, mode, "{what}");
-            assert_eq!(imported.metadata.key_mode, mode, "{what}");
-            assert_eq!(fixed.metadata.key_mode, mode, "{what}");
+            assert_eq!(reread.source_key_mode().raw(), mode, "{what}");
+            assert_eq!(imported.source_key_mode().raw(), mode, "{what}");
+            assert_eq!(fixed.source_key_mode().raw(), mode, "{what}");
             assert_eq!(
-                reread.metadata.key_mode.active_lanes(),
-                fixed.metadata.key_mode.active_lanes(),
+                reread.source_key_mode().raw().active_lanes(),
+                fixed.source_key_mode().raw().active_lanes(),
                 "{what}"
             );
             assert_eq!(shape(&reread), shape(&fixed), "{what}");
@@ -415,7 +415,7 @@ fn d17_a_2p_channel_in_the_default_of_the_if_1_branch_is_read() {
     );
     for seed in [0, 1] {
         let (_, reread) = import_and_reread_seed(text.as_bytes(), seed);
-        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K14, "seed {seed}");
+        assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K14, "seed {seed}");
     }
     let text = PER_BRANCH.replacen(
         "#00212:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM",
@@ -424,7 +424,7 @@ fn d17_a_2p_channel_in_the_default_of_the_if_1_branch_is_read() {
     );
     for seed in [0, 1] {
         let (_, reread) = import_and_reread_seed(text.as_bytes(), seed);
-        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
     }
 }
 
@@ -436,23 +436,24 @@ fn assert_key_mode_like_import(text: &str) -> Vec<bmz_core::lane::KeyMode> {
         for (label, text) in variants(text) {
             let what = format!("seed {seed} {label}");
             let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
-            assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode, "{what}");
+            assert_eq!(reread.source_key_mode().raw(), imported.source_key_mode().raw(), "{what}");
             assert_eq!(
-                reread.metadata.key_mode.active_lanes(),
-                imported.metadata.key_mode.active_lanes(),
+                reread.source_key_mode().raw().active_lanes(),
+                imported.source_key_mode().raw().active_lanes(),
                 "{what}"
             );
             for chart in [&imported, &reread] {
                 for (index, notes) in chart.lane_notes.iter().enumerate() {
                     let lane = bmz_core::lane::Lane::ALL.get(index).copied();
-                    let enabled = lane
-                        .is_some_and(|lane| chart.metadata.key_mode.active_lanes().contains(&lane));
+                    let enabled = lane.is_some_and(|lane| {
+                        chart.source_key_mode().raw().active_lanes().contains(&lane)
+                    });
                     assert!(notes.is_empty() || enabled, "{what}: lane {index} has notes");
                 }
             }
             assert_eq!(shape(&reread), shape(&imported), "{what}");
             if label == "crlf=false bom=false" {
-                modes.push(reread.metadata.key_mode);
+                modes.push(reread.source_key_mode().raw());
             }
         }
     }
@@ -546,7 +547,7 @@ fn d24_the_pieces_of_a_long_line_are_scanned_like_lines() {
         [(when, bmz_core::lane::KeyMode::K5), (default, bmz_core::lane::KeyMode::K10)]
     {
         let (_, reread) = import_and_reread_seed(text.as_bytes(), 1);
-        assert_eq!(reread.metadata.key_mode, mode);
+        assert_eq!(reread.source_key_mode().raw(), mode);
     }
 }
 
@@ -559,7 +560,7 @@ fn d25_a_piece_that_starts_an_if_skips_the_following_lines() {
         "{PREFIX}#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#DEFAULT\n#ENDCONDITIONAL\n{long}#00121:01\n"
     );
     let (_, reread) = import_and_reread_seed(text.as_bytes(), 1);
-    assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K5);
+    assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K5);
 }
 
 /// D26 (B-a): a CP932 chart whose directive lines are indented by a full-width space (`0x81 0x40`).
@@ -578,11 +579,11 @@ fn d26_a_full_width_indent_before_a_directive_is_read_as_the_import_reads_it() {
             let what = format!("indent {indent:?} seed {seed}");
             let (imported, reread) = import_and_reread_seed(&bytes, seed);
             assert!(imported.metadata.conditional.is_none(), "{what}");
-            assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K5, "{what}");
-            assert_eq!(reread.metadata.key_mode, imported.metadata.key_mode, "{what}");
+            assert_eq!(imported.source_key_mode().raw(), bmz_core::lane::KeyMode::K5, "{what}");
+            assert_eq!(reread.source_key_mode().raw(), imported.source_key_mode().raw(), "{what}");
             assert_eq!(
-                reread.metadata.key_mode.active_lanes(),
-                imported.metadata.key_mode.active_lanes(),
+                reread.source_key_mode().raw().active_lanes(),
+                imported.source_key_mode().raw().active_lanes(),
                 "{what}"
             );
             assert_eq!(shape(&reread), shape(&imported), "{what}");
@@ -613,13 +614,14 @@ fn d27_two_unselected_runs_do_not_share_a_state_whatever_lies_between_them() {
             for chart in [&imported, &reread] {
                 for (index, notes) in chart.lane_notes.iter().enumerate() {
                     let lane = bmz_core::lane::Lane::ALL.get(index).copied();
-                    let enabled = lane
-                        .is_some_and(|lane| chart.metadata.key_mode.active_lanes().contains(&lane));
+                    let enabled = lane.is_some_and(|lane| {
+                        chart.source_key_mode().raw().active_lanes().contains(&lane)
+                    });
                     assert!(notes.is_empty() || enabled, "seed {seed} {mid:?}: lane {index}");
                 }
             }
             assert_eq!(shape(&reread), shape(&imported), "seed {seed} {mid:?}");
-            modes.push(reread.metadata.key_mode);
+            modes.push(reread.source_key_mode().raw());
         }
         assert!(modes.windows(2).all(|pair| pair[0] == pair[1]), "seed {seed}: {modes:?}");
         // Seed 0 selects the `#IF 1` branch with the block, which the import drops with it.
@@ -629,7 +631,7 @@ fn d27_two_unselected_runs_do_not_share_a_state_whatever_lies_between_them() {
         // A real dropped program between the runs: still the same as the import in lanes and notes.
         let (imported, reread) = import_and_reread_seed(chart(real_program).as_bytes(), seed);
         assert_eq!(shape(&reread), shape(&imported), "seed {seed} program");
-        let lanes = reread.metadata.key_mode.active_lanes();
+        let lanes = reread.source_key_mode().raw().active_lanes();
         for (index, notes) in reread.lane_notes.iter().enumerate() {
             let lane = bmz_core::lane::Lane::ALL.get(index).copied();
             assert!(notes.is_empty() || lane.is_some_and(|lane| lanes.contains(&lane)));
@@ -652,7 +654,7 @@ fn d28_a_bom_hides_only_the_first_piece_of_a_long_first_line() {
             // The scan reads the second piece; the import (which is not the scan) does not.
             let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
             assert!(text == &plain || imported.metadata.conditional.is_none(), "seed {seed}");
-            assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+            assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
         }
     }
 }
@@ -679,7 +681,7 @@ fn d29_an_elsewhen_does_not_reset_the_state_of_the_key_mode_scan() {
     for seed in [0, 1] {
         let (imported, _) = import_and_reread_seed(text.as_bytes(), seed);
         assert!(imported.metadata.conditional.is_none(), "seed {seed}");
-        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(imported.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
     }
     let modes = assert_key_mode_like_import(&text);
     assert_eq!(modes, [bmz_core::lane::KeyMode::K7; 2]);
@@ -720,9 +722,9 @@ fn d31_a_bom_hidden_first_line_with_a_full_width_indent_is_read_as_the_import_re
     for seed in [0, 1] {
         let (imported, reread) = import_and_reread_seed(&bytes, seed);
         assert!(imported.metadata.conditional.is_none(), "seed {seed}");
-        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(imported.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
         assert_eq!(imported.total_notes, 2, "seed {seed}");
-        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
         assert_eq!(reread.total_notes, 2, "seed {seed}");
         assert_eq!(shape(&reread), shape(&imported), "seed {seed}");
         assert_eq!(reread.metadata.lr2_rank, imported.metadata.lr2_rank, "seed {seed}");
@@ -752,8 +754,8 @@ fn d32_a_switch_around_a_dropped_branch_note_keeps_the_state_of_the_key_mode_sca
     for seed in [0, 1] {
         let (imported, reread) = import_and_reread_seed(text.as_bytes(), seed);
         assert!(imported.metadata.conditional.is_none(), "seed {seed}");
-        assert_eq!(imported.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
-        assert_eq!(reread.metadata.key_mode, bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(imported.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
+        assert_eq!(reread.source_key_mode().raw(), bmz_core::lane::KeyMode::K7, "seed {seed}");
         assert_eq!(reread.total_notes, 3, "seed {seed}");
         assert_eq!(imported.total_notes, 3, "seed {seed}");
     }

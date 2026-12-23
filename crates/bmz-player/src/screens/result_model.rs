@@ -190,7 +190,7 @@ impl ResultSummary {
             chart_sha256: Some(chart.identity.file_sha256),
             last_played_at: None,
             skin_attempt: bmz_render::snapshot::SkinAttemptState {
-                effective_key_mode: Some(metadata.key_mode),
+                effective_key_mode: Some(metadata.key_modes.rule().raw()),
                 ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
                     metadata.long_note_mode,
                 )),
@@ -216,13 +216,13 @@ impl ResultSummary {
             max_bpm: initial_bpm,
             main_bpm: initial_bpm,
             total_gauge: gauge_total_for_key_mode(
-                metadata.key_mode,
+                metadata.key_modes.rule().raw(),
                 metadata.total,
                 result.total_notes,
             ) as f32,
             judge_rank: Some(judge_percent),
             note_judge_window: None,
-            key_mode: metadata.key_mode,
+            key_mode: metadata.key_modes.rule().raw(),
             has_long_notes: !chart.long_notes.is_empty(),
             long_note_mode: metadata.long_note_mode,
             judge_counts: ResultJudgeCounts::from_judge_counts(&result.score.judges),

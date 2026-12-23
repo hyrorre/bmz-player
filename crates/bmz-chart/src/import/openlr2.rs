@@ -89,12 +89,13 @@ pub fn apply_from_bytes(
     let text = bms_rs_adapter::blank_extension_lines(&resolved);
     apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
     if rebuild_lanes {
-        chart.metadata.key_mode = match (&scan_source, &decoded) {
+        let source_mode = match (&scan_source, &decoded) {
             (Some(source), Some(text)) => {
                 lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text))
             }
             _ => lr2_scan_key_mode(bytes),
         };
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(source_mode);
     }
     Ok(())
 }
@@ -315,7 +316,7 @@ pub(crate) fn apply_conditional(
     let mut ids = openlr2_objects::KeyedIds::new(&lr2.note_ids, lr2.first_extra_id);
     let (loaded, bgm_keys) = apply(chart, source, &text, lr2.pms, lr2.rebuild_lanes, &mut ids)?;
     if let Some(key_mode) = lr2.key_mode {
-        chart.metadata.key_mode = key_mode;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     }
     // A block is evaluated where the text puts its position. A block at position 0 is evaluated
     // at 0, whether or not the origin shift moves the measures after it.
@@ -817,7 +818,7 @@ mod tests {
             ("#BPM 120\n#00111:01\n#00121:01\n#00159:00\n", KeyMode::K14),
             ("#BPM 120\n#00111:01\n#00128:00\n", KeyMode::K14),
         ] {
-            assert_eq!(load(text).metadata.key_mode, mode, "{text}");
+            assert_eq!(load(text).source_key_mode().raw(), mode, "{text}");
         }
     }
 
@@ -1260,8 +1261,8 @@ mod tests {
     #[test]
     fn s7_2_utf8_bom_line_does_not_count_for_the_key_mode() {
         let chart = load_bytes(&with_utf8_bom("#00121:01\n#BPM 120\n#00111:01\n"));
-        assert_eq!(chart.metadata.key_mode, lr2_scan_key_mode(b"#BPM 120\n#00111:01\n"));
-        assert_eq!(chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(chart.source_key_mode().raw(), lr2_scan_key_mode(b"#BPM 120\n#00111:01\n"));
+        assert_eq!(chart.source_key_mode().raw(), KeyMode::K5);
         assert!(chart.lane_notes[Lane::Key1.index() + 8..].iter().all(|notes| notes.is_empty()));
     }
 
@@ -1954,7 +1955,7 @@ mod tests {
         assert_eq!(format!("{:?}", extended.bgm_events), format!("{:?}", base.bgm_events));
         assert_eq!(format!("{:?}", extended.bga_events), format!("{:?}", base.bga_events));
         assert_eq!(format!("{:?}", extended.timing_events), format!("{:?}", base.timing_events));
-        assert_eq!(extended.metadata.key_mode, base.metadata.key_mode);
+        assert_eq!(extended.source_key_mode().raw(), base.source_key_mode().raw());
         assert_eq!(extended.total_notes, base.total_notes);
         let added: Vec<NoteKind> = extended
             .lane_notes
@@ -2040,7 +2041,7 @@ mod tests {
             "legacy.bms",
             "#BPM 120\n#8K\n#WAV01 a.wav\n#00111:01\n#00131:01\n#002F1:01\n#003H1:01\n#00118:00\n",
         );
-        assert_eq!(chart.metadata.key_mode, KeyMode::K7);
+        assert_eq!(chart.source_key_mode().raw(), KeyMode::K7);
         let kinds: Vec<(Lane, NoteKind)> = chart
             .lane_notes
             .iter()

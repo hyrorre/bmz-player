@@ -9,7 +9,7 @@ use bmz_gameplay::session::advance_session_frame;
 
 fn all_lanes(mode: KeyMode, simultaneous: bool) -> PlayableChart {
     let mut chart = chart();
-    chart.metadata.key_mode = mode;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
     for (column, &lane) in mode.active_lanes().iter().enumerate() {
         let at = 2_000_000 + if simultaneous { 0 } else { column as i64 * 180_000 };
         chart.lane_notes[lane.index()].push(note(column as u32 + 1, lane, at));
@@ -233,7 +233,7 @@ fn replay_uses_the_complete_legacy_layout_and_does_not_pack_a_partial_dp_seed() 
 fn keyboard_battle_duplicates_wheels_and_keeps_the_opponent_out_of_primary_scoring() {
     let mut source = all_lanes(KeyMode::K24, false);
     apply_double_option(&mut source, DoubleOption::Battle);
-    assert_eq!(source.metadata.key_mode, KeyMode::K48);
+    assert_eq!(source.layout_key_mode().raw(), KeyMode::K48);
     assert_eq!(source.total_notes, 52);
     let p2 = second_player_lane_mask(KeyMode::K48);
     assert_eq!(bmz_gameplay::score::scored_note_count_excluding_lanes(&source, &p2), 26);

@@ -43,9 +43,9 @@ pub fn apply_seven_to_six(
     legacy_seed: bool,
     jack_threshold_ms: u32,
 ) -> bool {
-    if chart.metadata.key_mode != KeyMode::K7 {
+    let Some(modes) = prepare_key_transformation(chart, KeyTransformation::SevenToSix) else {
         return false;
-    }
+    };
     let jack_guard_us = u64::from(jack_threshold_ms).saturating_mul(1_000);
 
     let mut destination_notes: [Vec<NoteEvent>; LANE_COUNT] = std::array::from_fn(|_| Vec::new());
@@ -135,7 +135,7 @@ pub fn apply_seven_to_six(
     chart.bgm_events.sort_by_key(|event| (event.time, event.tick, event.sound));
     chart.lane_notes = destination_notes;
     chart.long_notes = destination_long_notes;
-    chart.metadata.key_mode = KeyMode::K6;
+    chart.metadata.key_modes = modes;
     chart.total_notes = chart
         .lane_notes
         .iter()
@@ -287,7 +287,7 @@ mod tests {
         PlayableChart {
             identity: compute_chart_identity(b"seven-to-six"),
             metadata: ChartMetadata {
-                key_mode: KeyMode::K7,
+                key_modes: PlayKeyModes::from_import(KeyMode::K7),
                 total: Some(180.0),
                 ..Default::default()
             },
@@ -344,7 +344,7 @@ mod tests {
 
         assert!(apply_seven_to_six(&mut chart, 42, false, DEFAULT_H_RANDOM_THRESHOLD_MS));
 
-        assert_eq!(chart.metadata.key_mode, KeyMode::K6);
+        assert_eq!(chart.layout_key_mode().raw(), KeyMode::K6);
         assert_eq!(chart.metadata.total, Some(180.0));
         assert!(chart.lane_notes[Lane::Key1.index()].iter().any(|note| note.id == NoteId(1)));
         assert!(chart.lane_notes[Lane::Key4.index()].iter().any(|note| note.id == NoteId(2)));
@@ -449,7 +449,7 @@ mod tests {
             apply_seven_to_six(&mut chart, 1, false, DEFAULT_H_RANDOM_THRESHOLD_MS);
             let applied = apply_arrange(&mut chart, arrange, Some(2), None);
             assert_eq!(applied.arrange, arrange);
-            assert_eq!(chart.metadata.key_mode, KeyMode::K6);
+            assert_eq!(chart.layout_key_mode().raw(), KeyMode::K6);
         }
         assert_eq!(
             normalize_arrange_for_scratchless_conversion(ArrangeOption::SRandomEx),

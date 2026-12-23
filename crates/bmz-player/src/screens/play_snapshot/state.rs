@@ -21,7 +21,7 @@ pub(super) fn skin_offsets_from_session(
     }
     set_scratch_angle_offsets(
         &mut values,
-        session.chart.metadata.key_mode,
+        session.chart.layout_key_mode().raw(),
         skin_visual_time(chart_time, play_elapsed),
         &session.lane_scratch_angle_delta_ms,
     );

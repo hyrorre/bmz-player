@@ -155,7 +155,7 @@ fn compare(req: &Request) -> Result<Value> {
         None,
     )?;
     let chart = &mut imported.chart;
-    let (keys, sides) = match chart.metadata.key_mode {
+    let (keys, sides) = match chart.layout_key_mode().raw() {
         KeyMode::K5 => (5, 1),
         KeyMode::K7 => (7, 1),
         KeyMode::K10 => (5, 2),
@@ -243,15 +243,16 @@ fn compare(req: &Request) -> Result<Value> {
     ensure!(inputs.iter().all(|r| r.ms >= 0), "negative input timestamp");
     let percent = judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
         chart.metadata.judge_rank_spec,
-        chart.metadata.key_mode,
+        chart.layout_key_mode().raw(),
         RuleMode::Lr2,
     );
-    let base = judge_windows_for_keymode_and_rule_mode(chart.metadata.key_mode, RuleMode::Lr2);
+    let base =
+        judge_windows_for_keymode_and_rule_mode(chart.layout_key_mode().raw(), RuleMode::Lr2);
     let windows = judge_windows_for_rule_mode_and_keymode(
         base,
         percent,
         RuleMode::Lr2,
-        chart.metadata.key_mode,
+        chart.layout_key_mode().raw(),
     );
     if req.analysis_only {
         let notes: Vec<_> = chart.lane_notes.iter().flatten()

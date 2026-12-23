@@ -38,7 +38,7 @@ fn battle_preview_fixed_patterns_match_the_actual_arrangement_for_each_mode_and_
                     arrangement.arrange_seed_2p = Some(9876);
                     arrangement.legacy_arrange_seed = legacy;
                     let mut source = chart();
-                    source.metadata.key_mode = mode;
+                    source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
                     for (i, notes) in source.lane_notes.iter_mut().enumerate() {
                         notes.push(NoteEvent {
                             id: NoteId(i as u32),
@@ -121,7 +121,7 @@ fn battle_preview_draws_lr2_random_lanes_from_a_fresh_sequence() {
     assert_eq!(pattern[Lane::Scratch.index()], 0);
     // Applying the pattern moves the notes the same way.
     let mut source = chart();
-    source.metadata.key_mode = KeyMode::K7;
+    source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     for (i, notes) in source.lane_notes.iter_mut().enumerate() {
         notes.push(NoteEvent {
             id: NoteId(i as u32),

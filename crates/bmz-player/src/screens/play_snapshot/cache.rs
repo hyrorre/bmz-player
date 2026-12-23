@@ -87,7 +87,7 @@ impl PlayRenderSnapshotCache {
         Self::for_rule(
             chart,
             None,
-            chart.metadata.key_mode,
+            chart.layout_key_mode().raw(),
             bmz_gameplay::rule::RuleMode::Beatoraja,
         )
     }

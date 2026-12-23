@@ -18,6 +18,7 @@ use bmz_chart::model::{
 use bmz_chart::start_margin::apply_start_note_margin;
 use bmz_core::clear::GaugeType;
 use bmz_core::ids::NoteId;
+use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::autoplay::AutoplayController;
@@ -474,13 +475,23 @@ impl PreloadedPlaySession {
     }
 }
 
-impl PlaySessionOptions {
-    /// The opponent occupies display lanes only. D-BATTLE uses both sides for scoring.
-    fn opponent_layout_source(&self, chart: &PlayableChart) -> Option<KeyMode> {
-        let source = chart.metadata.battle_source?;
-        (self.session_mode.is_battle() || self.battle_opponent.is_some()).then_some(source.key_mode)
+/// Only an imported layout may be converted. Preserve counts for direct chart
+/// conversions too, even when there was no preload to capture them before assists.
+fn prepare_key_transformation(
+    chart: &mut PlayableChart,
+    transformation: KeyTransformation,
+) -> Option<PlayKeyModes> {
+    if chart.metadata.key_modes.transformation() != KeyTransformation::Native {
+        return None;
     }
+    let modes = PlayKeyModes::try_new(chart.source_key_mode(), transformation)?;
+    if chart.metadata.source_note_counts.is_none() {
+        chart.metadata.source_note_counts = Some(bmz_gameplay::score::chart_note_counts(chart));
+    }
+    Some(modes)
+}
 
+impl PlaySessionOptions {
     fn playback_rule(&self, selected: RuleMode) -> RuleMode {
         BeatorajaReplayLayout::playback_rule(
             self.beatoraja_replay_layout,
@@ -590,6 +601,8 @@ mod seven_to_six;
 mod sp_to_dp;
 
 pub(crate) use arrange_mirror::{CopiedArrangement, mirror_copied_arrangement};
+#[cfg(test)]
+pub(crate) use arrange_pipeline::apply_double_option;
 pub(crate) use arrange_pipeline::preview_arrange_pattern;
 pub(crate) use arrange_pipeline::second_player_lane_mask;
 pub use arrange_pipeline::{apply_arrange, apply_arrange_pair, generate_arrange_seed};

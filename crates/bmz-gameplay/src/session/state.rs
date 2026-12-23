@@ -263,7 +263,7 @@ pub struct GameSession {
     /// BATTLE can expand the rendered chart to K10/K14 while this remains K5/K7.
     pub play_config_key_mode: KeyMode,
     /// 判定窓・スコア・ゲージ規則に使う元譜面側のキーモード。
-    /// battle 表示では `chart.metadata.key_mode` が K10/K14 でも K5/K7 を保持する。
+    /// battle 表示では `chart.layout_key_mode().raw()` が K10/K14 でも K5/K7 を保持する。
     pub primary_key_mode: KeyMode,
     /// LN policy / course override 適用後の譜面で実際にスコア対象となるノート数。
     /// Tap と LongStart に加えて、CN / HCN の LongEnd を数える。
@@ -857,7 +857,7 @@ impl AutoKeysoundScheduler {
     /// Skip notes before the seek position while keeping notes exactly on the boundary.
     pub fn starting_at(chart: &PlayableChart, start_time: TimeUs) -> Self {
         let mut scheduler = Self { not_before: Some(start_time), ..Self::default() };
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().raw().active_lanes() {
             scheduler.next_note_index[lane.index()] =
                 chart.first_note_index_at_or_after(lane, start_time);
         }
@@ -897,7 +897,7 @@ impl AutoKeysoundScheduler {
         audio: &mut dyn AudioScheduler,
         play_end: &PlayEndSignal,
     ) {
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in chart.layout_key_mode().raw().active_lanes() {
             let lane_index = lane.index();
             if display_only_lane_mask[lane_index] {
                 continue;

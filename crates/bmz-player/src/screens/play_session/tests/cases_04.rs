@@ -415,7 +415,7 @@ fn build_freq_replay_keeps_recorded_windows_after_viewing_speed_changes() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     for rate in [25, 100, 200, 300] {
         let mut source = chart();
-        source.metadata.key_mode = KeyMode::K7;
+        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         source.total_notes = 1;
         let mut session = build_game_session(
@@ -644,7 +644,7 @@ fn beatoraja_damage_follows_each_replay_even_with_auto_shift_and_carry() {
     };
     let source = |key_mode| {
         let mut source = chart();
-        source.metadata.key_mode = key_mode;
+        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
         source.metadata.total = Some(128.0);
         source.total_notes = 1000;
         Arc::new(source)
@@ -694,7 +694,7 @@ fn dx_pop_replays_use_the_recorded_judge_revision() {
     profile.play.rule_mode = RuleMode::Dx;
     let build = |key_mode, revision| {
         let mut source = chart();
-        source.metadata.key_mode = key_mode;
+        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
         let mut replay =
             ReplayFile::new([0; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
         replay.judge_revision = revision;
@@ -1043,7 +1043,7 @@ fn practice_autosave_preserves_rule_dependent_gauges_across_rule_changes() {
             (2, None, KeyMode::K9, Lr2Oraja),
             (2, Some(GaugeProperty::Pms), KeyMode::K7, Dx),
         ] {
-            source.metadata.key_mode = key_mode;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             let saved = PracticeProperty {
                 format_version: version,
                 gauge_category: category,
@@ -1123,7 +1123,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
         ),
     ] {
         let mut source = chart();
-        source.metadata.key_mode = key_mode;
+        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
         source.end_time = TimeUs(2_000_000);
         source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         let options = PlaySessionOptions {
@@ -1191,7 +1191,7 @@ fn practice_dx_start_keeps_pop_gauge_above_one_hundred_during_gas() {
     for mode in [GaugeAutoShiftMode::Off, GaugeAutoShiftMode::BestClear] {
         for gauge in PracticeGaugeType::VALUES {
             let mut source = chart();
-            source.metadata.key_mode = KeyMode::K9;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
             let property = PracticeProperty { gauge, start_gauge: 120, ..Default::default() };
             let prepared = build_practice_prepared_from_preloaded(
                 preloaded_play_session(source),
@@ -1440,7 +1440,7 @@ fn expanded_g_battle_uses_the_source_key_mode_binding() {
         bounce_policy: Default::default(),
     });
     let mut expanded_chart = chart();
-    expanded_chart.metadata.key_mode = KeyMode::K14;
+    expanded_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let mut session = build_game_session_with_input_backend(
         Arc::new(expanded_chart),
         &profile,
@@ -1507,7 +1507,7 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
 ",
     );
     let imported = import_bms_chart(&path, None, true).unwrap();
-    assert_eq!(imported.chart.metadata.key_mode, KeyMode::K7);
+    assert_eq!(imported.chart.layout_key_mode().raw(), KeyMode::K7);
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
     run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
@@ -1530,10 +1530,10 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
 
     let preloaded = preload_play_session_for_chart(&library_db, chart_id, options).unwrap();
 
-    assert_eq!(preloaded.chart.metadata.key_mode, KeyMode::K14);
+    assert_eq!(preloaded.chart.layout_key_mode().raw(), KeyMode::K14);
     assert_eq!(preloaded.chart.total_notes, imported.chart.total_notes);
     assert_eq!(
-        preloaded.opponent_chart.as_ref().map(|chart| chart.metadata.key_mode),
+        preloaded.opponent_chart.as_ref().map(|chart| chart.layout_key_mode().raw()),
         Some(KeyMode::K7)
     );
 
@@ -1559,6 +1559,10 @@ fn g_battle_loading_keeps_the_primary_mode_after_merging_the_prepared_attempt() 
             true,
         );
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        assert_eq!(prepared.chart.source_key_mode().raw(), KeyMode::K7);
+        assert_eq!(prepared.chart.layout_key_mode().raw(), KeyMode::K14);
+        assert!(prepared.chart.metadata.key_modes.has_display_only_opponent());
+        assert_eq!(prepared.chart.metadata.source_note_counts.unwrap().total, 1);
         assert_eq!(snapshot.key_mode, KeyMode::K14);
         assert_eq!(snapshot.skin_attempt.effective_key_mode, Some(KeyMode::K7));
         assert_eq!(snapshot.total_notes, 1);
@@ -1610,7 +1614,7 @@ fn g_battle_queues_the_primary_chart_for_all_ir_providers() {
         )
         .unwrap();
         std::fs::remove_file(path).unwrap();
-        assert_eq!(prepared.session.chart.metadata.key_mode, display);
+        assert_eq!(prepared.session.chart.layout_key_mode().raw(), display);
         assert_eq!(prepared.session.primary_key_mode, source);
         prepared.session.state = bmz_gameplay::session::PlayState::Finished;
         prepared.session.score.judges.fast_pgreat = 1;
@@ -1714,7 +1718,7 @@ fn g_battle_presents_the_primary_final_arrangement_on_both_sides() {
 
     let preloaded = preload_play_session_for_chart(&library_db, chart_id, options).unwrap();
 
-    assert_eq!(preloaded.chart.metadata.key_mode, KeyMode::K14);
+    assert_eq!(preloaded.chart.layout_key_mode().raw(), KeyMode::K14);
     assert_eq!(preloaded.applied_arrange.arrange_2p, ArrangeOption::Mirror);
     assert_eq!(preloaded.chart.lane_notes[Lane::Key7.index()].len(), 1);
     assert_eq!(preloaded.chart.lane_notes[Lane::Key14.index()].len(), 1);
@@ -1805,7 +1809,7 @@ fn g_battle_seed_target_from_a_d_battle_row_places_the_opponent_with_its_p1_seed
 ",
     );
     let imported = import_bms_chart(&path, None, true).unwrap();
-    assert_eq!(imported.chart.metadata.key_mode, KeyMode::K7);
+    assert_eq!(imported.chart.layout_key_mode().raw(), KeyMode::K7);
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
     run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
@@ -1869,7 +1873,7 @@ fn g_battle_seed_target_from_a_d_battle_row_places_the_opponent_with_its_p1_seed
     let preloaded = preload_play_session_for_chart(&library_db, chart_id, options).unwrap();
 
     let opponent = preloaded.opponent_chart.as_ref().expect("opponent chart");
-    assert_eq!(opponent.metadata.key_mode, KeyMode::K7);
+    assert_eq!(opponent.layout_key_mode().raw(), KeyMode::K7);
     assert_eq!(key_times(opponent), key_times(&rival.chart));
 
     std::fs::remove_file(path).unwrap();
@@ -2061,7 +2065,7 @@ fn load_transformed_chart_marks_auto_scratch_and_removes_it_from_scoring() {
         assert_eq!(scratch_kinds(&battle.chart, lane), [NoteKind::DummyTap]);
     }
     assert_eq!(scored_note_count(&battle.chart), 2);
-    assert_eq!(battle.chart.metadata.battle_source.unwrap().notes.total, 2);
+    assert_eq!(battle.chart.metadata.source_note_counts.unwrap().total, 2);
     std::fs::remove_file(path).unwrap();
 
     let (path, library_db, chart_id) =
@@ -2244,8 +2248,8 @@ fn load_transformed_chart_applies_only_compatible_key_mode_conversions() {
     );
     let seven_key = import_bms_chart(&seven_key_path, None, true).unwrap();
     let five_key = import_bms_chart(&five_key_path, None, true).unwrap();
-    assert_eq!(seven_key.chart.metadata.key_mode, KeyMode::K7);
-    assert_eq!(five_key.chart.metadata.key_mode, KeyMode::K5);
+    assert_eq!(seven_key.chart.layout_key_mode().raw(), KeyMode::K7);
+    assert_eq!(five_key.chart.layout_key_mode().raw(), KeyMode::K5);
 
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
@@ -2276,11 +2280,19 @@ fn load_transformed_chart_applies_only_compatible_key_mode_conversions() {
         (KeyModeConversionConfig::SpToDp, KeyMode::K14),
         (KeyModeConversionConfig::SevenToNine, KeyMode::K9),
         (KeyModeConversionConfig::SevenToSix, KeyMode::K6),
+        (KeyModeConversionConfig::SevenToEight, KeyMode::K8),
     ] {
         let options = PlaySessionOptions { key_mode_conversion: conversion, ..Default::default() };
         let transformed =
             load_transformed_chart_for_play(&library_db, seven_key_id, &options).unwrap();
-        assert_eq!(transformed.chart.metadata.key_mode, target);
+        assert_eq!(transformed.chart.source_key_mode(), seven_key.chart.source_key_mode());
+        assert_eq!(transformed.chart.layout_key_mode().raw(), target);
+        assert_eq!(transformed.chart.metadata.key_modes.input().raw(), target);
+        assert_eq!(
+            transformed.chart.metadata.key_modes.rule().raw(),
+            if target == KeyMode::K9 { KeyMode::K7 } else { target }
+        );
+        assert_eq!(transformed.chart.metadata.source_note_counts.unwrap().total, 7);
         assert_eq!(transformed.applied_arrange.key_mode_conversion, conversion);
         assert_eq!(
             transformed.score_save_disabled,
@@ -2295,7 +2307,9 @@ fn load_transformed_chart_applies_only_compatible_key_mode_conversions() {
     };
     let transformed =
         load_transformed_chart_for_play(&library_db, seven_key_id, &nine_key_rules).unwrap();
-    assert_eq!(transformed.chart.metadata.key_mode, KeyMode::K9);
+    assert_eq!(transformed.chart.source_key_mode().raw(), KeyMode::K7);
+    assert_eq!(transformed.chart.layout_key_mode().raw(), KeyMode::K9);
+    assert_eq!(transformed.chart.metadata.key_modes.rule().raw(), KeyMode::K9);
     assert!(transformed.score_save_disabled);
 
     let incompatible = PlaySessionOptions {
@@ -2304,7 +2318,9 @@ fn load_transformed_chart_applies_only_compatible_key_mode_conversions() {
     };
     let transformed =
         load_transformed_chart_for_play(&library_db, five_key_id, &incompatible).unwrap();
-    assert_eq!(transformed.chart.metadata.key_mode, KeyMode::K5);
+    assert_eq!(transformed.chart.layout_key_mode().raw(), KeyMode::K5);
+    assert_eq!(transformed.chart.metadata.key_modes, five_key.chart.metadata.key_modes);
+    assert!(transformed.chart.metadata.source_note_counts.is_none());
     assert_eq!(transformed.applied_arrange.key_mode_conversion, KeyModeConversionConfig::Off);
     assert!(!transformed.score_save_disabled);
 
@@ -2352,7 +2368,7 @@ fn load_game_session_counts_cn_ends_from_source_chart() {
         )
         .unwrap();
     let source_chart = load_source_chart_for_chart(&library_db, chart_id, None).unwrap();
-    assert_eq!(source_chart.metadata.key_mode, KeyMode::K5);
+    assert_eq!(source_chart.layout_key_mode().raw(), KeyMode::K5);
     assert_eq!(source_chart.identity.file_sha256, imported.chart.identity.file_sha256);
     assert_eq!(
         scored_note_count_for_chart(&library_db, chart_id, &PlaySessionOptions::default()).unwrap(),
@@ -2671,14 +2687,12 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
             // Mirrored lanes use the same IDs and would now retrigger. Give the
             // display-only opponent its own layer to make exclusion observable.
             let mut layered = (*loaded.chart).clone();
+            let layout = layered.layout_key_mode();
             let opponent = layered
                 .lane_notes
                 .iter_mut()
                 .flatten()
-                .find(|note| {
-                    layered.metadata.key_mode.is_second_player(note.lane)
-                        && note.kind == NoteKind::Tap
-                })
+                .find(|note| layout.raw().is_second_player(note.lane) && note.kind == NoteKind::Tap)
                 .unwrap();
             opponent.layered_sounds.push(SoundId(1));
             let raw = analyze_chart_loudness(&layered, &loaded.audio.samples, 48_000).unwrap();

@@ -89,7 +89,7 @@ fn populate_visible_notes(
     let missed = keep_missed_notes.then(|| {
         cache.missed_notes.frame(lane_render_now, session.judge.window_set.note.empty_poor_slow_us)
     });
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
+    for &lane in session.chart.layout_key_mode().raw().active_lanes() {
         if scratch_notes_hidden(snapshot, session, lane) {
             continue;
         }

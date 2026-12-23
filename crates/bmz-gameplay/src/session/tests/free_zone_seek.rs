@@ -23,7 +23,7 @@ fn import(text: &str) -> PlayableChart {
 /// LR2 reads again with OpenLR2's clock.
 fn load_for_rule(text: &str, key_mode: KeyMode, rule: RuleMode) -> PlayableChart {
     let mut chart = super::legacy_auto::load_chart_for(text, rule);
-    chart.metadata.key_mode = key_mode;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     chart
 }
 
@@ -50,13 +50,13 @@ fn import_in(text: &str, key_mode: KeyMode) -> PlayableChart {
         None,
     )
     .unwrap();
-    imported.chart.metadata.key_mode = key_mode;
+    imported.chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     imported.chart
 }
 
 /// An AUTOPLAY session of `chart` under `rule`.
 fn rule_session(chart: PlayableChart, rule: RuleMode) -> GameSession {
-    let key_mode = chart.metadata.key_mode;
+    let key_mode = chart.layout_key_mode().raw();
     let mut session = session_with_autoplay(chart);
     let windows = judge_windows_for_keymode_and_rule_mode(key_mode, rule);
     session.rule_mode = rule;

@@ -157,7 +157,7 @@ fn offline_decode(
                 play,
                 profile,
                 None,
-                play.session.chart.metadata.key_mode,
+                play.session.chart.layout_key_mode().raw(),
                 SessionMode::Autoplay,
             )
         },

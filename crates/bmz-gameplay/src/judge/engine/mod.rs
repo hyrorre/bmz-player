@@ -503,7 +503,7 @@ impl JudgeEngine {
 
         let lanes = lane_filter
             .as_ref()
-            .map_or(chart.metadata.key_mode.active_lanes(), std::slice::from_ref);
+            .map_or(chart.layout_key_mode().raw().active_lanes(), std::slice::from_ref);
         for &lane in lanes {
             let judge_time = lane_judge_time(lane);
             self.settle_missed_notes_in_lane(
@@ -726,7 +726,7 @@ impl JudgeEngine {
                 .free_zones
                 .iter()
                 .all(|z| self.core.judged_notes.contains_key(&z.note_id))
-            && chart.metadata.key_mode.active_lanes().iter().copied().all(|lane| {
+            && chart.layout_key_mode().raw().active_lanes().iter().copied().all(|lane| {
                 let state = &self.core.lanes[lane.index()];
                 state.active_long.is_none()
                     && next_unjudged_press_reference_note(

@@ -19,7 +19,7 @@ fn press(lane: Lane, time: i64) -> ReplayEvent {
 #[test]
 fn replay_input_preview_does_not_consume_the_replay_or_mark_holds_and_releases() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     chart.total_notes = 4;
     chart.end_time = TimeUs(1_050_000);
     for (id, lane, time) in [

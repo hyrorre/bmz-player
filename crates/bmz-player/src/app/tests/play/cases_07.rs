@@ -269,7 +269,7 @@ fn fixed_change_type_still_rounds_saved_classic_hispeed_to_quarter_steps() {
 fn bpm_change_chart(key_mode: KeyMode) -> bmz_chart::model::PlayableChart {
     use bmz_chart::model::{NoteEvent, NoteKind};
     let mut chart = app_test_chart();
-    chart.metadata.key_mode = key_mode;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     chart.metadata.initial_bpm = 150.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
@@ -338,7 +338,7 @@ fn assert_pending_chart_matches_session(
     actions: &[PlayLaneAction],
     playstart: TimeUs,
 ) -> PendingComparison {
-    let chart_key_mode = chart.metadata.key_mode;
+    let chart_key_mode = chart.layout_key_mode().raw();
     let label = format!("{hs_fix:?} {timing:?} {chart_key_mode:?}/{play_config_key_mode:?}");
     let mut start_options = PlayStartOptions { hs_fix, ..Default::default() };
     crate::screens::play_start::apply_freq_option(&mut start_options, profile.play.freq_semitones);

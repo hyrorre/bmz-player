@@ -123,7 +123,7 @@ pub(super) fn finalize_playable_chart(
         draft.metadata.total = Some(bmson_total_on_bms_scale(
             draft.metadata.total,
             beatoraja_total_notes,
-            draft.metadata.key_mode,
+            draft.metadata.key_modes.source().raw(),
         ));
     }
     draft.end_time = compute_end_time(&draft);

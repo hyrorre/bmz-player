@@ -405,13 +405,13 @@ fn battle_ghost_shares_play_and_result_scores_without_inventing_timing_or_miss_b
     use crate::config::profile_config::FastSlowDisplayScope;
 
     let mut opponent = chart();
-    opponent.metadata.key_mode = KeyMode::K7;
+    opponent.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     for (id, lane) in [(2, Lane::Key2), (3, Lane::Key3), (4, Lane::Key4), (5, Lane::Key5)] {
         opponent.lane_notes[lane.index()].push(tap_note(id, lane, 1920, 1_000_000));
     }
     opponent.total_notes = 5;
     let mut primary = opponent.clone();
-    primary.metadata.key_mode = KeyMode::K14;
+    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     primary.bga_events.push(BgaEvent {
         tick: ChartTick(0),
         time: TimeUs(0),
@@ -486,7 +486,7 @@ fn ghost_miss_fall_uses_the_display_placement_after_judgement_history_expires() 
     opponent.total_notes = 2;
     opponent.end_time = TimeUs(4_000_000);
     let mut primary = opponent.clone();
-    primary.metadata.key_mode = KeyMode::K14;
+    primary.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     // The first ghost note is a hit on key 1, moved to key 2 on the player's chart.
     primary.lane_notes[Lane::Key1.index()][0].id = NoteId(2);
     primary.lane_notes[Lane::Key2.index()][0].id = NoteId(1);

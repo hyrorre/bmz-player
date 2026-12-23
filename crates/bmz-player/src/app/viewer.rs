@@ -1311,7 +1311,7 @@ mod tests {
             [(KeyMode::K5, KeyMode::K10), (KeyMode::K7, KeyMode::K14)]
         {
             let mut chart = crate::app::tests::app_test_chart();
-            chart.metadata.key_mode = expanded_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(expanded_mode);
             for (index, lane) in [Lane::Key1, Lane::Key8].into_iter().enumerate() {
                 for (note_index, time) in [1_000_000, 2_000_000].into_iter().enumerate() {
                     chart.lane_notes[lane.index()].push(NoteEvent {
@@ -1432,7 +1432,7 @@ mod tests {
             })
             .collect();
         chart.long_notes.extend(pairs);
-        chart.metadata.key_mode = KeyMode::K14;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
         let chart = Arc::new(chart);
         let mut profile = ProfileConfig::new_default("test", "Test", 1);
         profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
@@ -1739,7 +1739,7 @@ mod tests {
         use bmz_gameplay::{replay::ReplayPlayer, session::ReplaySeekCache};
 
         let mut chart = crate::app::tests::app_test_chart();
-        chart.metadata.key_mode = KeyMode::K7;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         chart.end_time = TimeUs(600_000_000);
         let mut events = Vec::new();
         let mut note_id = 0;

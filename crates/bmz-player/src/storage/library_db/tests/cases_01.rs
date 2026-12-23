@@ -556,7 +556,7 @@ fn lr2_rank_of_a_dynamic_conditional_chart_matches_play_through_the_library() {
         let played = bmz_gameplay::session::skin_judge_percent(
             &chart,
             None,
-            chart.metadata.key_mode,
+            chart.layout_key_mode().raw(),
             RuleMode::Lr2,
         );
         assert_eq!(played, row.judge_percent(RuleMode::Lr2), "{name}");

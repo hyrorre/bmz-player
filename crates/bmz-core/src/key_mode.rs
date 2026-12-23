@@ -77,6 +77,11 @@ pub struct PlayKeyModes {
 }
 
 impl PlayKeyModes {
+    /// Import boundary. Runtime conversions must retain this source.
+    pub const fn from_import(mode: KeyMode) -> Self {
+        Self::native(SourceKeyMode::new(mode))
+    }
+
     pub const fn native(source: SourceKeyMode) -> Self {
         Self { source, transformation: KeyTransformation::Native }
     }

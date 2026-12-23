@@ -39,7 +39,7 @@ fn discord_reports_the_players_controls_for_battle_and_converted_charts() {
         ),
     ] {
         let mut chart = app_test_chart();
-        chart.metadata.key_mode = layout;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(layout);
         let session = build_game_session(std::sync::Arc::new(chart), &profile, options);
         assert_eq!(
             discord_key_mode_label(&PlaySessionObservation::from_session(&session)),

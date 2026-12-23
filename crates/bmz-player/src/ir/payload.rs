@@ -1,8 +1,8 @@
-use bmz_chart::model::{LongNoteMode, NoteKind, PlayableChart, TimingEventKind};
+use bmz_chart::model::{LongNoteMode, PlayableChart, TimingEventKind};
 use bmz_core::input::InputDeviceKind;
 use bmz_gameplay::gauge::gauge_total_for_key_mode;
 use bmz_gameplay::result::PlayResult;
-use bmz_gameplay::score::scored_note_count;
+use bmz_gameplay::score::chart_note_counts;
 
 use crate::ln_policy::{ChartLnProfile, LnScorePolicy, played_ln_mode};
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
@@ -10,9 +10,9 @@ use crate::storage::common::hash_to_hex;
 use crate::storage::score_db::encode_beatoraja_ghost;
 
 use super::types::{
-    IrChartBpm, IrChartFeatures, IrChartLnProfile, IrChartNotes, IrChartPayload, IrChartUrls,
-    IrClientInfo, IrEffectiveLnMode, IrJudgePayload, IrJudgeSidePayload, IrResultPayload,
-    IrRulePayload, IrScoreSubmission,
+    IrChartBpm, IrChartFeatures, IrChartLnProfile, IrChartPayload, IrChartUrls, IrClientInfo,
+    IrEffectiveLnMode, IrJudgePayload, IrJudgeSidePayload, IrResultPayload, IrRulePayload,
+    IrScoreSubmission,
 };
 
 /// Generate once before enqueue; retries must use the persisted payload.
@@ -157,28 +157,6 @@ pub fn build_score_submission(
 
     let mut chart_payload =
         build_ir_chart_payload_with_ln_profile(chart, context.source_ln_profile);
-    // Directly constructed D-BATTLE sessions can bypass preload. Only the
-    // scored, duplicated layout permits reconstructing counts in this way.
-    if chart.metadata.battle_source.is_none()
-        && context.applied_double_option.is_battle()
-        && let Some(mode) = DoubleOption::battle_source_key_mode(chart.metadata.key_mode)
-    {
-        chart_payload.mode = mode.as_str().to_string();
-        let notes = &mut chart_payload.notes;
-        for count in [
-            &mut notes.total,
-            &mut notes.ln,
-            &mut notes.cn,
-            &mut notes.hcn,
-            &mut notes.hln,
-            &mut notes.mine,
-        ] {
-            debug_assert!(*count % 2 == 0, "BATTLE chart count is not doubled: {count}");
-            *count /= 2;
-        }
-        chart_payload.total =
-            Some(gauge_total_for_key_mode(mode, chart.metadata.total, notes.total));
-    }
     chart_payload.length_ms = context.chart_length_ms;
     let key_mode = chart_payload.mode.clone();
     let clear = if context.course_stage {
@@ -254,10 +232,8 @@ fn build_ir_chart_payload_with_ln_profile(
     ln_profile: ChartLnProfile,
 ) -> IrChartPayload {
     let (min_bpm, max_bpm) = chart_bpm_range(chart);
-    let (mode, notes) = match chart.metadata.battle_source {
-        Some(source) => (source.key_mode, source.notes),
-        None => (chart.metadata.key_mode, chart_note_counts(chart)),
-    };
+    let mode = chart.source_key_mode().raw();
+    let notes = chart.metadata.source_note_counts.unwrap_or_else(|| chart_note_counts(chart));
     let gauge_total = gauge_total_for_key_mode(mode, chart.metadata.total, notes.total);
 
     IrChartPayload {
@@ -304,26 +280,6 @@ fn build_ir_chart_payload_with_ln_profile(
         urls: chart_registry_urls(chart),
         headers: Default::default(),
     }
-}
-
-pub(crate) fn chart_note_counts(chart: &PlayableChart) -> IrChartNotes {
-    let mut notes = IrChartNotes {
-        total: scored_note_count(chart),
-        mine: chart.lane_notes.iter().flatten().filter(|note| note.kind == NoteKind::Mine).count()
-            as u32,
-        ..Default::default()
-    };
-    for pair in &chart.long_notes {
-        if chart.is_dummy_long(pair) || chart.is_free_zone_inner(pair.start_note_id) {
-            continue;
-        }
-        notes.ln += 1;
-        notes.cn += u32::from(pair.mode == Some(LongNoteMode::Cn));
-        notes.hcn += u32::from(pair.mode == Some(LongNoteMode::Hcn));
-        notes.hln +=
-            u32::from(pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln);
-    }
-    notes
 }
 
 fn chart_registry_urls(chart: &PlayableChart) -> Option<IrChartUrls> {
@@ -395,12 +351,16 @@ fn arrange_option_ir(arrange: ArrangeOption) -> &'static str {
 mod tests {
     use std::collections::BTreeMap;
 
-    use bmz_chart::model::{ChartMetadata, PlayableChart};
+    use crate::ir::types::IrChartNotes;
+    use crate::screens::play_session::apply_double_option;
+    use bmz_chart::model::{ChartMetadata, NoteKind, PlayableChart};
     use bmz_core::chart::ChartIdentity;
     use bmz_core::clear::{ClearType, GaugeType};
+    use bmz_core::key_mode::PlayKeyModes;
     use bmz_core::lane::KeyMode;
     use bmz_gameplay::result::PlayResult;
     use bmz_gameplay::score::ScoreState;
+    use bmz_gameplay::score::scored_note_count;
 
     use crate::select_options::ArrangeOption;
 
@@ -418,7 +378,7 @@ mod tests {
             identity: ChartIdentity { file_md5: [1; 16], file_sha256: [2; 32] },
             metadata: ChartMetadata {
                 title: "Title".to_string(),
-                key_mode: KeyMode::K7,
+                key_modes: PlayKeyModes::from_import(KeyMode::K7),
                 ..ChartMetadata::default()
             },
             lane_notes: std::array::from_fn(|_| Default::default()),
@@ -583,29 +543,30 @@ mod tests {
             payload.play_options.get("bms_switch_choices"),
             Some(&serde_json::json!([2_000_000_000_000_u64]))
         );
-        for (dp, sp) in [(KeyMode::K10, "5K"), (KeyMode::K14, "7K")] {
-            let mut battle_chart = chart.clone();
-            battle_chart.metadata.key_mode = dp;
-            battle_chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
-            battle_chart.metadata.kaleid = bmz_chart::kaleid::KaleidProvenance::imported();
-            battle_chart.total_notes = 2;
-            battle_chart.metadata.total = None;
-            for (index, lane) in
-                [bmz_core::lane::Lane::Key1, bmz_core::lane::Lane::Key8].into_iter().enumerate()
-            {
-                battle_chart.lane_notes[lane.index()].push(bmz_chart::model::NoteEvent {
-                    id: bmz_core::ids::NoteId(index as u32),
-                    lane,
-                    tick: bmz_core::time::ChartTick(0),
-                    sub_tick: 0,
-                    time: bmz_core::time::TimeUs(0),
-                    kind: NoteKind::Tap,
-                    sound: None,
-                    layered_sounds: Vec::new(),
-                    damage: None,
-                });
-            }
+        for (single, dp) in [(KeyMode::K5, KeyMode::K10), (KeyMode::K7, KeyMode::K14)] {
+            let sp = single.as_str();
+            let mut source = chart.clone();
+            source.metadata.key_modes = PlayKeyModes::from_import(single);
+            source.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+            source.metadata.kaleid = bmz_chart::kaleid::KaleidProvenance::imported();
+            source.total_notes = 1;
+            source.metadata.total = None;
+            let lane = bmz_core::lane::Lane::Key1;
+            source.lane_notes[lane.index()].push(bmz_chart::model::NoteEvent {
+                id: bmz_core::ids::NoteId(0),
+                lane,
+                tick: bmz_core::time::ChartTick(0),
+                sub_tick: 0,
+                time: bmz_core::time::TimeUs(0),
+                kind: NoteKind::Tap,
+                sound: None,
+                layered_sounds: Vec::new(),
+                damage: None,
+            });
             for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
+                let mut battle_chart = source.clone();
+                apply_double_option(&mut battle_chart, double);
+                assert_eq!(battle_chart.layout_key_mode().raw(), dp);
                 let battle = build_score_submission(
                     &battle_chart,
                     &PlayResult { total_notes: 2, ..result.clone() },
@@ -687,7 +648,7 @@ mod tests {
                 identity: ChartIdentity { file_md5: [1; 16], file_sha256: [2; 32] },
                 metadata: ChartMetadata {
                     title: "Title".to_string(),
-                    key_mode,
+                    key_modes: PlayKeyModes::from_import(key_mode),
                     total,
                     source_format: bmz_chart::model::ChartSourceFormat::Bms,
                     kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
@@ -823,13 +784,11 @@ mod tests {
                 assert_eq!(direct.chart.notes.total, 14);
                 assert_eq!(scored_note_count(&battle_chart), 14);
                 for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
-                    let mut played_chart = battle_chart.clone();
+                    let mut played_chart = source.clone();
+                    apply_double_option(&mut played_chart, double);
+                    assert_eq!(played_chart.source_key_mode().raw(), source_mode);
+                    assert_eq!(played_chart.layout_key_mode().raw(), doubled_mode);
                     let expected_result_notes = if double == DoubleOption::BattleAutoScratch {
-                        played_chart.metadata.battle_source =
-                            Some(bmz_chart::model::BattleSource {
-                                key_mode: source_mode,
-                                notes: chart_note_counts(&source),
-                            });
                         crate::assist::move_auto_scratch_notes_to_background(
                             &mut played_chart,
                             &[lanes[0].0, lanes[0].1],
@@ -877,7 +836,7 @@ mod tests {
                     ("TITLE".to_string(), "Song".to_string()),
                     ("URL".to_string(), "http://example.com/bms".to_string()),
                 ]),
-                key_mode: KeyMode::K7,
+                key_modes: PlayKeyModes::from_import(KeyMode::K7),
                 ..ChartMetadata::default()
             },
             lane_notes: std::array::from_fn(|_| Default::default()),

@@ -17,7 +17,7 @@ fn timing_judge_window_tracks_runtime_rules_and_playback_speed() {
             let mut profile = ProfileConfig::new_default("default", "Default", 1);
             profile.play.rule_mode = rule;
             let mut chart = chart();
-            chart.metadata.key_mode = mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
             chart.metadata.judge_rank = Some(rank);
             chart.metadata.judge_rank_spec = Some(JudgeRankSpec { value: rank, kind });
             chart.judge_rank_events.push(JudgeRankEvent {
@@ -147,7 +147,7 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
 #[test]
 fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     chart.lane_notes[Lane::Key8.index()].push(tap_note(2, Lane::Key8, 0, 1_000_000));
     chart.total_notes = 1;
     let cache = PlayRenderSnapshotCache::from_chart(&chart);
@@ -169,7 +169,7 @@ fn prepared_battle_chart_keeps_7k_as_the_skin_key_mode() {
 #[test]
 fn prepared_keyboard_battle_keeps_24k_as_the_skin_key_mode() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K48;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K48);
     let cache = PlayRenderSnapshotCache::from_chart(&chart);
     let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
     apply_prepared_chart_to_render_snapshot(

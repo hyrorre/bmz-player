@@ -42,21 +42,22 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
     )?;
     let chart = &imported.chart;
     let mut out = BufWriter::new(File::create(out_path).context("dump output")?);
-    writeln!(out, "H,keymode,{:?}", chart.metadata.key_mode)?;
+    writeln!(out, "H,keymode,{:?}", chart.layout_key_mode().raw())?;
     writeln!(out, "H,totalnotes,{}", chart.total_notes)?;
     let total = gauge_total_for_play(&chart.metadata, chart.total_notes, RuleMode::Lr2);
     writeln!(out, "H,total,{total}")?;
     let percent = judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
         chart.metadata.judge_rank_spec,
-        chart.metadata.key_mode,
+        chart.layout_key_mode().raw(),
         RuleMode::Lr2,
     );
-    let base = judge_windows_for_keymode_and_rule_mode(chart.metadata.key_mode, RuleMode::Lr2);
+    let base =
+        judge_windows_for_keymode_and_rule_mode(chart.layout_key_mode().raw(), RuleMode::Lr2);
     let w = judge_windows_for_rule_mode_and_keymode(
         base,
         percent,
         RuleMode::Lr2,
-        chart.metadata.key_mode,
+        chart.layout_key_mode().raw(),
     )
     .note;
     // OpenLR2 judgetime[5..1]: PGREAT, GREAT, GOOD, BAD, EMPTY POOR (ms).

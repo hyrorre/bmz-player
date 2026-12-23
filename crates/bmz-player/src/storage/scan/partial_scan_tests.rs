@@ -466,7 +466,7 @@ fn keyboard_files_and_unchanged_archives_reimport_only_after_failure_invalidatio
                 imported.identity.file_sha256,
                 bmz_chart::hash::compute_chart_identity(data.as_bytes()).file_sha256
             );
-            assert_eq!(imported.metadata.key_mode, mode);
+            assert_eq!(imported.source_key_mode().raw(), mode);
             assert_eq!(imported.notes_for_lane(*mode.active_lanes().last().unwrap()).len(), 1);
             assert_consistent(&db);
         }

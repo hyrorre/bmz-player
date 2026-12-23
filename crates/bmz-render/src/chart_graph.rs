@@ -300,7 +300,7 @@ mod tests {
             identity: ChartIdentity { file_md5: [0; 16], file_sha256: [0; 32] },
             metadata: ChartMetadata {
                 initial_bpm: 120.0,
-                key_mode: KeyMode::K7,
+                key_modes: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 ..ChartMetadata::default()
             },
             lane_notes: std::array::from_fn(|_| Vec::new()),

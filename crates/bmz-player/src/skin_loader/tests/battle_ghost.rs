@@ -35,7 +35,10 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
     };
     let opponent = Arc::new(chart(false));
     let primary = Arc::new(chart(true));
-    assert_eq!((opponent.metadata.key_mode, primary.metadata.key_mode), (mode, expanded));
+    assert_eq!(
+        (opponent.layout_key_mode().raw(), primary.layout_key_mode().raw()),
+        (mode, expanded)
+    );
     let notes = &opponent.lane_notes[Lane::Key1.index()];
     let seed = BattleOpponentOptions {
         ghost: None,

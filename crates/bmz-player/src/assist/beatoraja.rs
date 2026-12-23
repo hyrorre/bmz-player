@@ -81,7 +81,7 @@ impl RecordedChartModifiers {
 
     pub(crate) fn validate_chart(self, chart: &PlayableChart) -> Result<()> {
         self.validate()?;
-        self.validate_source_mode(chart.metadata.key_mode)?;
+        self.validate_source_mode(chart.source_key_mode().raw())?;
         Self::validate_chart_features(
             chart.metadata.has_conditional(),
             !chart.metadata.free_zones.is_empty(),
@@ -132,15 +132,18 @@ impl RecordedChartModifiers {
             }
         }
         let before = scored_head_count(chart);
-        let mut lanes = chart.metadata.key_mode.active_lanes().to_vec();
+        let mut lanes = chart.layout_key_mode().raw().active_lanes().to_vec();
         if chart.metadata.bmson_source.as_ref().is_some_and(|source| source.popn_5k) {
             // The PMS input and skin layout is 9K, but the model still visits five lanes.
             lanes.truncate(5);
         }
         // The model visits the scratch after the keys on each side.
         if lanes.first() == Some(&Lane::Scratch) {
-            let per_side =
-                if chart.metadata.key_mode.is_double() { lanes.len() / 2 } else { lanes.len() };
+            let per_side = if chart.layout_key_mode().raw().is_double() {
+                lanes.len() / 2
+            } else {
+                lanes.len()
+            };
             lanes[..per_side].rotate_left(1);
         }
         // Modifier passes retain the original time lines, even if an LN end,

@@ -364,7 +364,7 @@ fn build_rule_session(
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
-    let chart_key_mode = chart.metadata.key_mode;
+    let chart_key_mode = chart.layout_key_mode().raw();
     let play_config_key_mode = play_config_key_mode(chart_key_mode, &options);
     let primary_key_mode = effective_primary_key_mode(chart_key_mode, &options);
     let battle_presentation = chart_key_mode.battle_source() == Some(primary_key_mode);
@@ -606,7 +606,7 @@ fn build_rule_session(
                 .as_ref()
                 .and_then(|player| player.judge_algorithm)
                 .unwrap_or(profile_judge_algorithm);
-            let key_mode = chart.metadata.key_mode;
+            let key_mode = chart.layout_key_mode().raw();
             let scored_total_notes = scored_note_count(&chart);
             let base_judge_windows = replay_judge_windows_for_keymode_and_rule_mode(
                 key_mode,
@@ -1006,7 +1006,7 @@ pub fn initial_session_hispeed(
     options: &PlaySessionOptions,
     lane_now: TimeUs,
 ) -> InitialSessionHispeed {
-    let play_config_key_mode = play_config_key_mode(chart.metadata.key_mode, options);
+    let play_config_key_mode = play_config_key_mode(chart.layout_key_mode().raw(), options);
     let mode_config = profile.play_mode_config(play_config_key_mode);
     let timing_map = bmz_chart::timing::TimingMap::from_chart_timing_events(
         chart.metadata.initial_bpm,

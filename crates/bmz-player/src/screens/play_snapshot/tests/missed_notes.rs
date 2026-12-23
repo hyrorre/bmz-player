@@ -118,7 +118,7 @@ fn missed_note_snapshot_prunes_history_with_retention_and_practice_rates() {
     for key_mode in [KeyMode::K7, KeyMode::K9] {
         for rate in [50, 100, 200] {
             let mut chart = chart();
-            chart.metadata.key_mode = key_mode;
+            chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
             chart.lane_notes[Lane::Key1.index()] =
                 vec![tap_note(1, Lane::Key1, 0, 0), tap_note(2, Lane::Key1, 1920, 1_000_000)];
             let mut profile = ProfileConfig::new_default("default", "Default", 1);

@@ -34,7 +34,7 @@ fn random_trainer_seed_only_overrides_fresh_7k_random() {
 #[test]
 fn random_trainer_compatible_seed_applies_requested_7k_order() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let seed = crate::random_trainer::seed_for_lane_order([2, 1, 4, 3, 6, 5, 7])
         .expect("known lane order must resolve");
 
@@ -57,7 +57,7 @@ fn apply_arrange_random_moves_notes_between_lanes() {
     use bmz_core::time::ChartTick;
 
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
         id: NoteId(1),
         lane: Lane::Key1,
@@ -96,7 +96,7 @@ fn rotate_random_uses_non_identity_lane_rotation() {
 #[test]
 fn random_ex_includes_scratch_lane() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Scratch.index()].push(note(1, Lane::Scratch, 1_000_000));
 
     let applied = apply_arrange(&mut chart, ArrangeOption::RandomEx, Some(1), None);
@@ -112,7 +112,7 @@ fn random_ex_includes_scratch_lane() {
 #[test]
 fn random2_arranges_only_dp_second_player_lanes() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     chart.lane_notes[Lane::Key8.index()].push(note(2, Lane::Key8, 1_000_000));
 
@@ -145,7 +145,7 @@ fn random2_arranges_only_dp_second_player_lanes() {
 #[test]
 fn recorded_sp_pattern_does_not_gain_a_second_player_seed() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     let pattern: Vec<u8> = (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect();
 
     let applied = apply_arrange_pair(
@@ -169,7 +169,7 @@ fn recorded_sp_pattern_does_not_gain_a_second_player_seed() {
 #[test]
 fn double_option_flip_swaps_dp_player_lanes() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     chart.lane_notes[Lane::Scratch.index()].push(note(1, Lane::Scratch, 1_000_000));
     chart.lane_notes[Lane::Key1.index()].push(note(2, Lane::Key1, 1_000_000));
     chart.lane_notes[Lane::Scratch2.index()].push(note(3, Lane::Scratch2, 1_000_000));
@@ -202,14 +202,14 @@ fn double_option_flip_swaps_dp_player_lanes() {
 #[test]
 fn double_option_battle_duplicates_sp_lanes_as_dp() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.total_notes = 2;
     chart.lane_notes[Lane::Scratch.index()].push(note(1, Lane::Scratch, 1_000_000));
     chart.lane_notes[Lane::Key1.index()].push(note(2, Lane::Key1, 1_010_000));
 
     apply_double_option(&mut chart, DoubleOption::Battle);
 
-    assert_eq!(chart.metadata.key_mode, KeyMode::K14);
+    assert_eq!(chart.layout_key_mode().raw(), KeyMode::K14);
     assert_eq!(chart.total_notes, 4);
     assert!(
         chart.lane_notes[Lane::Scratch.index()]
@@ -251,7 +251,7 @@ fn s_random_keeps_long_note_end_on_start_lane() {
     use bmz_core::time::ChartTick;
 
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K7;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
     chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
         kind: NoteKind::LongStart,
         tick: ChartTick(0),
@@ -303,7 +303,7 @@ fn s_random_keeps_long_note_end_on_start_lane() {
 fn legacy_s_random_and_non_target_arranges_match_pre_lm_head_goldens() {
     let make_chart = || {
         let mut chart = chart();
-        chart.metadata.key_mode = KeyMode::K7;
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
         for (id, lane, time) in [
             (1, Lane::Key1, 1_000_000),
             (2, Lane::Key1, 1_020_000),

@@ -224,7 +224,7 @@ fn keyboard_wheel_long_notes_release_like_keys_without_a_reverse_press() {
                 let mut chart =
                     chart_with_lane_long_start(lane, TimeUs(1_000_000), TimeUs(2_000_000));
                 chart.lane_notes[Lane::Key1.index()].clear();
-                chart.metadata.key_mode = mode;
+                chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
                 chart.metadata.long_note_mode = ln;
                 for (early, expected) in [
                     (25_000, Judge::PGreat),
@@ -275,10 +275,10 @@ fn omitted_rank_on_imported_bms_and_bmson_uses_each_formats_default() {
             chart.metadata.judge_rank_spec,
             &chart.judge_rank_events,
             TimeUs(0),
-            chart.metadata.key_mode,
+            chart.layout_key_mode().raw(),
             rule,
         );
-        let mut judge = engine(rule, chart.metadata.key_mode, rank, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, chart.layout_key_mode().raw(), rank, JudgeAlgorithm::Combo);
         let at = chart.notes_for_lane(Lane::Key1)[0].time;
         assert_eq!(
             judge.process_input(&chart, press_at(TimeUs(at.0 + 18_000))).events[0].judge,

@@ -211,7 +211,7 @@ pub(super) fn load_inputs_with_profile(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    profile.activate_play_mode(imported.chart.metadata.key_mode);
+    profile.activate_play_mode(imported.chart.source_key_mode().raw());
     profile.set_cli_play(options.play_overrides.clone());
     let scores = profile_paths
         .score_db
@@ -240,7 +240,7 @@ pub(super) fn load_inputs_with_profile(
             ),
             crate::app::offline_play_options(&profile)
                 .double_option
-                .normalize_for_key_mode(imported.chart.metadata.key_mode)
+                .normalize_for_key_mode(imported.chart.source_key_mode().raw())
                 .score_bucket(),
             profile.play.rule_mode,
         );
@@ -337,11 +337,11 @@ fn play_options(
     let mut play_options = crate::app::offline_play_options(profile);
     if options.battle {
         ensure!(
-            chart.metadata.key_mode.battle_mode().is_some(),
+            chart.layout_key_mode().raw().battle_mode().is_some(),
             "--battle for video export requires a 5K, 7K or 24K chart"
         );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
-        play_options.play_config_key_mode = Some(chart.metadata.key_mode);
+        play_options.play_config_key_mode = Some(chart.layout_key_mode().raw());
     }
     play_options.read_archive_assets = true;
     play_options.bms_random_seed = Some(seed);
@@ -594,7 +594,7 @@ impl DirectInputs {
                 encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
             );
         }
-        profile.active_play_mode = imported.chart.metadata.key_mode;
+        profile.active_play_mode = imported.chart.source_key_mode().raw();
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
         let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;

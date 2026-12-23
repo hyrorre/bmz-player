@@ -626,7 +626,7 @@ fn build_render_snapshot_culls_past_and_far_future_notes() {
 #[test]
 fn build_render_snapshot_keeps_k9_missed_tap_on_judge_line_then_falls() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     chart.lane_notes[Lane::Key1.index()] = vec![tap_note(1, Lane::Key1, 0, 0)];
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
@@ -662,7 +662,7 @@ fn build_render_snapshot_keeps_k7_missed_tap_only_for_dst2_skins() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
-    assert_eq!(session.chart.metadata.key_mode, KeyMode::K7);
+    assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K7);
     let delay_us = session.judge.core.window_set.note.empty_poor_slow_us;
     assert!(delay_us > 100_000);
 
@@ -683,7 +683,7 @@ fn build_render_snapshot_keeps_k7_missed_tap_only_for_dst2_skins() {
 #[test]
 fn build_render_snapshot_leaves_k9_hit_notes_to_the_skin() {
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;

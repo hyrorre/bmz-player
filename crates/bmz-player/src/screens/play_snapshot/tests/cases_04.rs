@@ -40,7 +40,7 @@ fn seven_to_nine_uses_the_skin_mode_for_fast_slow_and_the_rule_for_rank() {
     use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K9;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
     chart.metadata.judge_rank_spec = Some(bmz_chart::model::JudgeRankSpec {
         value: 2,
         kind: bmz_chart::model::JudgeRankKind::BmsRank,
@@ -245,7 +245,7 @@ fn scratch_angle_offsets_advance_in_the_same_direction_for_both_players() {
 fn build_render_snapshot_sets_matching_14k_turntable_offsets() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
     let snapshot = build_render_snapshot(&session, TimeUs(6_000_000), &[], None);
@@ -258,7 +258,7 @@ fn build_render_snapshot_sets_matching_14k_turntable_offsets() {
 fn scratch_offsets_render_with_beatoraja_rotation_after_skin_conversion() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.metadata.key_mode = KeyMode::K14;
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14);
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     let document: SkinDocument = serde_json::from_str(
         r#"

@@ -72,7 +72,7 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 }
             };
             let mut source = chart();
-            source.metadata.key_mode = sp;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(sp);
             source.total_notes = 1;
             source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
             apply_double_option(&mut source, double);
@@ -145,7 +145,7 @@ fn double_battle_as_replay_leaves_both_scratches_unscored_on_the_replay_clock() 
     for sp in [KeyMode::K5, KeyMode::K7] {
         for viewing_rate in [25, 100, 300] {
             let mut source = chart();
-            source.metadata.key_mode = sp;
+            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(sp);
             source.total_notes = 2;
             source.end_time = TimeUs(1_500_000);
             source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));

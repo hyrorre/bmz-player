@@ -72,14 +72,18 @@ pub fn gauge_total_for_play(
     }
     if let Some(percent) = metadata.bmson_total_percent {
         let base = if rule_mode == RuleMode::Beatoraja {
-            bmz_chart::model::beatoraja_default_total(metadata.key_mode, total_notes)
+            bmz_chart::model::beatoraja_default_total(metadata.key_modes.rule().raw(), total_notes)
         } else {
             gauge_total_for_chart_and_rule_mode(None, total_notes, rule_mode)
         };
         return if percent > 0.0 { base * (percent / 100.0) } else { base };
     }
     if rule_mode == RuleMode::Beatoraja {
-        return gauge_total_for_key_mode(metadata.key_mode, metadata.total, total_notes);
+        return gauge_total_for_key_mode(
+            metadata.key_modes.rule().raw(),
+            metadata.total,
+            total_notes,
+        );
     }
     gauge_total_for_chart_and_rule_mode(metadata.total, total_notes, rule_mode)
 }
