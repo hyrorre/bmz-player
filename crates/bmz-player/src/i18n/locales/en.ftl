@@ -872,7 +872,6 @@ skin-refresh-list = Refresh skin list
 skin-load-error = The selected skin could not be loaded, so the previous skin is still shown. Your selection and options are kept.
 skin-load-error-options = If a skin option causes this, changing it below reloads the skin.
 skin-retry = Retry loading
-skin-legacy-lua-keycodes = Use beatoraja 0.8.9 key codes for Lua skins
 skin-loaded-options-description = Configurable items declared by loaded skins:
 skin-no-settings = This skin has no settings.
 skin-options = Options

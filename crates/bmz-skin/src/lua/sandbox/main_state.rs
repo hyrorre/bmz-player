@@ -44,25 +44,12 @@ pub(super) fn lua_input_index(value: &Value, max: u8) -> Option<u8> {
 
 /// beatoraja `key_pressed` / `key_just_pressed`: whole numbers 0..=255, including numeric
 /// strings, are libGDX keycodes. Other strings are key names.
-pub(super) fn lua_key_pressed(value: &Value, legacy: bool, pressed: impl Fn(i32) -> bool) -> bool {
-    let numeric = lua_input_index(value, 255);
-    let code = numeric.map(i32::from).or_else(|| match value {
-        Value::String(name) => {
-            let name = name.to_string_lossy();
-            // MAX_KEYCODE was added after the old table, where 255 meant F12.
-            if legacy && name.eq_ignore_ascii_case("MAX_KEYCODE") {
-                return None;
-            }
-            crate::lua_keys::lua_input_keycode(&name)
-        }
+pub(super) fn lua_key_pressed(value: &Value, pressed: impl FnOnce(i32) -> bool) -> bool {
+    let code = lua_input_index(value, 255).map(i32::from).or_else(|| match value {
+        Value::String(name) => crate::lua_keys::lua_input_keycode(&name.to_string_lossy()),
         _ => None,
     });
-    let Some(code) = code else { return false };
-    if legacy {
-        crate::lua_keys::legacy_key_pressed(code, numeric.is_some(), pressed)
-    } else {
-        pressed(code)
-    }
+    code.is_some_and(pressed)
 }
 
 pub(super) fn lua_runtime_stub_number(ref_id: i32) -> i32 {

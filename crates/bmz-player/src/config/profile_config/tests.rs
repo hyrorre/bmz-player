@@ -1,19 +1,18 @@
 use super::*;
 
 #[test]
-fn legacy_lua_keycodes_are_opt_in_and_persisted_per_profile() {
-    let modern = ProfileConfig::new_default("default", "Player", 0);
-    let mut config = toml::Value::try_from(&modern).unwrap();
-    config["skin"].as_table_mut().unwrap().remove("legacy_lua_keycodes");
-    let mut profile: ProfileConfig = config.try_into().unwrap();
-    assert!(!profile.skin.legacy_lua_keycodes);
-    assert!(modern.persisted_eq(&profile));
-    profile.skin.legacy_lua_keycodes = true;
-    assert!(!modern.persisted_eq(&profile));
-    let saved = toml::to_string(&profile).unwrap();
-    let restored: ProfileConfig = toml::from_str(&saved).unwrap();
-    assert!(restored.skin.legacy_lua_keycodes);
-    assert!(profile.persisted_eq(&restored));
+fn obsolete_lua_keycode_setting_is_ignored_and_dropped_on_save() {
+    let profile = ProfileConfig::new_default("default", "Player", 0);
+    for enabled in [false, true] {
+        let mut config = toml::Value::try_from(&profile).unwrap();
+        config["skin"]
+            .as_table_mut()
+            .unwrap()
+            .insert("legacy_lua_keycodes".into(), toml::Value::Boolean(enabled));
+        let restored: ProfileConfig = config.try_into().unwrap();
+        assert!(profile.persisted_eq(&restored));
+        assert!(!toml::to_string(&restored).unwrap().contains("legacy_lua_keycodes"));
+    }
 }
 
 #[test]

@@ -1,7 +1,6 @@
 //! Keyboard state for beatoraja's `main_state.key_pressed` and `key_just_pressed`.
 //!
 //! Physical holds and edges always use libGDX 1.14.2 (beatoraja 0.9.0).
-//! The legacy profile option translates queries, never the stored state.
 
 /// Number of `u64` words in [`LuaKeyboardState`]; keycodes are `0..256`.
 pub const LUA_KEYBOARD_WORDS: usize = 4;
@@ -307,7 +306,7 @@ pub fn gdx_keycode_from_name(name: &str) -> Option<i32> {
     GDX_KEY_NAMES.iter().find(|(_, key)| *key == name).map(|(code, _)| *code)
 }
 
-/// Post-0.8.9 Lua skins also accept case-insensitive display names and Input.Keys fields.
+/// Lua skins also accept case-insensitive display names and Input.Keys fields.
 pub(crate) fn lua_input_keycode(name: &str) -> Option<i32> {
     const FIELD_ALIASES: &[(&str, i32)] = &[
         ("NUM_0", 7),
@@ -426,28 +425,6 @@ pub(crate) fn lua_input_keycode(name: &str) -> Option<i32> {
         })
 }
 
-/// Query a held key or a press edge using the 0.8.9 desktop mapping. Display
-/// names have already resolved to their modern codes, unlike numeric arguments.
-pub(crate) fn legacy_key_pressed(code: i32, numeric: bool, pressed: impl Fn(i32) -> bool) -> bool {
-    match code {
-        131 if numeric => pressed(111),         // Escape
-        132 if numeric => pressed(123),         // End
-        133 if numeric => pressed(124),         // Insert
-        244..=255 => pressed(code - 244 + 131), // F1..F12
-        111 | 123 | 124 | 134..=142 if numeric => false,
-        // LWJGL2 combined the keypad operators and Enter with regular keys.
-        17 => pressed(17) || pressed(155),
-        56 => pressed(56) || pressed(158),
-        66 => pressed(66) || pressed(160),
-        69 => pressed(69) || pressed(156),
-        76 => pressed(76) || pressed(154),
-        81 => pressed(81) || pressed(157),
-        // Super, lock keys, Print, Pause, keypad operators and F13..F24.
-        63 | 115 | 116 | 120 | 121 | 143 | 154..=163 | 183..=194 | 240 | 241 => false,
-        _ => pressed(code),
-    }
-}
-
 /// The libGDX keycode for a BMZ keyboard control name, if the key exists there.
 pub fn gdx_keycode_for_bmz_key(name: &str) -> Option<i32> {
     BMZ_KEY_TO_GDX.iter().find(|(key, _)| *key == name).map(|(_, code)| *code)
@@ -501,32 +478,26 @@ mod tests {
     }
 
     #[test]
-    fn legacy_queries_match_only_the_intended_physical_keys() {
-        for (key, modern, legacy) in [
-            ("Escape", 111, 131),
-            ("End", 123, 132),
-            ("Insert", 124, 133),
-            ("F1", 131, 244),
-            ("F2", 132, 245),
-            ("F3", 133, 246),
-            ("F12", 142, 255),
-            ("NumpadEnter", 160, 66),
-            ("NumpadDivide", 154, 76),
-            ("NumpadMultiply", 155, 17),
-            ("NumpadSubtract", 156, 69),
-            ("NumpadAdd", 157, 81),
-            ("NumpadDecimal", 158, 56),
+    fn keyboard_queries_match_only_the_intended_physical_keys() {
+        for (key, expected) in [
+            ("Escape", 111),
+            ("End", 123),
+            ("Insert", 124),
+            ("F1", 131),
+            ("F2", 132),
+            ("F3", 133),
+            ("F12", 142),
+            ("NumpadEnter", 160),
+            ("NumpadDivide", 154),
+            ("NumpadMultiply", 155),
+            ("NumpadSubtract", 156),
+            ("NumpadAdd", 157),
+            ("NumpadDecimal", 158),
         ] {
-            assert_eq!(gdx_keycode_for_bmz_key(key), Some(modern));
+            assert_eq!(gdx_keycode_for_bmz_key(key), Some(expected));
             let state = lua_keyboard_state([key]);
             for code in 0..=255 {
-                let held = |id| lua_keyboard_pressed(&state, id);
-                assert_eq!(held(code), code == modern, "{key}: modern {code}");
-                assert_eq!(
-                    legacy_key_pressed(code, true, held),
-                    code == legacy,
-                    "{key}: old {code}"
-                );
+                assert_eq!(lua_keyboard_pressed(&state, code), code == expected, "{key}: {code}");
             }
         }
         for (key, field, code) in [
@@ -542,7 +513,6 @@ mod tests {
         ] {
             assert_eq!(gdx_keycode_for_bmz_key(key), Some(code));
             assert_eq!(lua_input_keycode(field), Some(code));
-            assert!(!legacy_key_pressed(code, false, |id| id == code));
         }
     }
 

@@ -869,7 +869,6 @@ skin-refresh-list = スキン一覧を更新
 skin-load-error = 選んだスキンを読み込めませんでした。前のスキンを表示したままにしています。選んだスキンとオプションは保存されています。
 skin-load-error-options = スキンのオプションが原因の場合は、下で変更すると読み込み直します。
 skin-retry = 読み込みを再試行
-skin-legacy-lua-keycodes = Lua のキーコードを beatoraja 0.8.9 に合わせる
 skin-loaded-options-description = 読み込み済みスキンが宣言する設定可能項目:
 skin-no-settings = このスキンには設定項目がありません。
 skin-options = オプション

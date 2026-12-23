@@ -225,7 +225,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
 }
 
 #[test]
-fn lua_keycodes_follow_profile_changes_for_held_keys_and_press_edges() {
+fn lua_keycodes_match_beatoraja_090_for_held_keys_and_press_edges() {
     for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
         let mut loaded = load(
             r#"
@@ -255,24 +255,22 @@ fn lua_keycodes_follow_profile_changes_for_held_keys_and_press_edges() {
             },
             ..Default::default()
         };
-        let modern = "111,Escape,66,160,NUMPAD_ENTER,Num Enter,NUM_LOCK/131,f1,160,NUMPAD_ENTER,Num Enter,F13";
-        for (legacy, expected) in
-            [(false, modern), (true, "131,Escape,66/244,f1,66"), (false, modern)]
-        {
-            state.input.legacy_keycodes = legacy;
-            runtime.begin_frame();
-            assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some(expected));
-        }
+        runtime.begin_frame();
+        assert_eq!(
+            runtime.evaluate_text(text, &state).as_deref(),
+            Some(
+                "111,Escape,66,160,NUMPAD_ENTER,Num Enter,NUM_LOCK/131,f1,160,NUMPAD_ENTER,Num Enter,F13"
+            )
+        );
         state.keys = crate::lua_keyboard_state(["NumpadEnter"]);
         state.input.keyboard_presses = [0; 4];
-        state.input.legacy_keycodes = true;
         runtime.begin_frame();
-        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("66/"));
+        assert_eq!(
+            runtime.evaluate_text(text, &state).as_deref(),
+            Some("160,NUMPAD_ENTER,Num Enter/")
+        );
         state.keys = crate::lua_keyboard_state(["F12"]);
         state.input.keyboard_presses[3] = (1 << (240 % 64)) | (1 << (241 % 64));
-        runtime.begin_frame();
-        assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("F12,255/"));
-        state.input.legacy_keycodes = false;
         runtime.begin_frame();
         assert_eq!(runtime.evaluate_text(text, &state).as_deref(), Some("F12,142/WORLD_1,WORLD_2"));
         assert_eq!(runtime.failure_log_count(), 0);
@@ -308,7 +306,6 @@ fn input_accessors_are_live_non_consuming_and_keep_e_buttons_independent() {
         let draw = callback(runtime, "$.destination[1].draw");
         let mut state = TestLuaMainState {
             input: crate::SkinLuaInput {
-                legacy_keycodes: false,
                 e_buttons: [true, false, true, false],
                 keyboard_presses: crate::lua_keyboard_state(["ArrowLeft"]),
                 assigned_inputs: (1 << 17) | (1 << 51),

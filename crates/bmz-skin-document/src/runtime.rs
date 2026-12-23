@@ -9,8 +9,6 @@ use bmz_core::judge::Judge;
 /// Input visible to Lua callbacks during one skin frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SkinLuaInput {
-    /// Resolve Lua keyboard queries with the beatoraja 0.8.9 table.
-    pub legacy_keycodes: bool,
     pub keyboard_presses: [u64; 4],
     /// Up to 52 assigned buttons (48 keys and two wheel directions per side).
     pub assigned_inputs: u64,

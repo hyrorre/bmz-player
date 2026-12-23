@@ -960,11 +960,9 @@ impl LuaRuntimeStateScope {
                         21 => Value::Integer(state.number(150)),
                         22 => Value::Integer(state.number(121)),
                         23 => Value::Number(state.gauge()),
-                        24 => Value::Boolean(lua_key_pressed(
-                            &argument,
-                            input.legacy_keycodes,
-                            |code| state.key_pressed(code),
-                        )),
+                        24 => Value::Boolean(lua_key_pressed(&argument, |code| {
+                            state.key_pressed(code)
+                        })),
                         25 => {
                             // beatoraja runs custom events only; others are a no-op.
                             self.events.execute(
@@ -1068,11 +1066,9 @@ impl LuaRuntimeStateScope {
                             }
                             Value::Table(tables)
                         }
-                        36 => Value::Boolean(lua_key_pressed(
-                            &argument,
-                            input.legacy_keycodes,
-                            |code| crate::lua_keyboard_pressed(&input.keyboard_presses, code),
-                        )),
+                        36 => Value::Boolean(lua_key_pressed(&argument, |code| {
+                            crate::lua_keyboard_pressed(&input.keyboard_presses, code)
+                        })),
                         37 => Value::Boolean(
                             lua_input_index(&argument, 63)
                                 .is_some_and(|index| input.assigned_inputs & (1 << index) != 0),

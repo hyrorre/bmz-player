@@ -547,18 +547,11 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         app.dispatch_keyboard(&key, false, false, false, None);
         assert!(app.input.keyboard_key_held("LShift"));
         assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 59));
-        for legacy in [true, false] {
-            app.boot.profile_config.skin.legacy_lua_keycodes = legacy;
-            let AppSceneSnapshot::Select(frame) = app.scene_snapshot() else {
-                panic!("expected Select");
-            };
-            assert_eq!(frame.skin_input.lua_input.legacy_keycodes, legacy);
-            assert!(bmz_skin::lua_keyboard_pressed(&frame.skin_input.keyboard, 59));
-            assert!(bmz_skin::lua_keyboard_pressed(
-                &frame.skin_input.lua_input.keyboard_presses,
-                59
-            ));
-        }
+        let AppSceneSnapshot::Select(frame) = app.scene_snapshot() else {
+            panic!("expected Select");
+        };
+        assert!(bmz_skin::lua_keyboard_pressed(&frame.skin_input.keyboard, 59));
+        assert!(bmz_skin::lua_keyboard_pressed(&frame.skin_input.lua_input.keyboard_presses, 59));
         app.input.clear_skin_press_edges();
         key.repeat = true;
         app.dispatch_keyboard(&key, false, false, false, None);

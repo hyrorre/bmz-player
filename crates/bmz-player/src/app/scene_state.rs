@@ -408,8 +408,6 @@ impl WinitApp {
                 );
                 assigned.add_held_lua_input(&mut skin_input.lua_input);
             }
-            skin_input.lua_input.legacy_keycodes =
-                self.boot.profile_config.skin.legacy_lua_keycodes;
             skin_input.lua_input.keyboard_presses = self.input.skin_keyboard_presses;
             skin_input.lua_input.mouse_buttons = self.input.skin_mouse_buttons;
             skin_input.lua_input.mouse_presses = self.input.skin_mouse_presses;
