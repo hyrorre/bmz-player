@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::RuleKeyMode;
 
 #[test]
 fn freq_recorded_inputs_reproduce_score_and_gauge_for_player_and_opponent() {
@@ -6,7 +7,7 @@ fn freq_recorded_inputs_reproduce_score_and_gauge_for_player_and_opponent() {
         let mut session = session_with_autoplay(chart_with_keysound());
         session.autoplay = None;
         session.base_judge_windows = crate::judge::window::judge_windows_for_keymode_and_rule_mode(
-            bmz_core::lane::KeyMode::K7,
+            RuleKeyMode::K7,
             RuleMode::Beatoraja,
         );
         session

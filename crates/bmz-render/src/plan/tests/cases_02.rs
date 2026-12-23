@@ -259,7 +259,7 @@ fn result_plan_renders_gaugegraph_from_result_graph_data() {
         total_gauge: 0.0,
         judge_rank: None,
         note_judge_window: None,
-        key_mode: bmz_core::lane::KeyMode::default(),
+
         has_long_notes: false,
         ln_mode_index: 0,
         rule_mode_index: 0,
@@ -436,7 +436,7 @@ fn result_plan_renders_timing_distribution_from_result_graph_data() {
         total_gauge: 0.0,
         judge_rank: None,
         note_judge_window: None,
-        key_mode: bmz_core::lane::KeyMode::default(),
+
         has_long_notes: false,
         ln_mode_index: 0,
         rule_mode_index: 0,
@@ -783,15 +783,31 @@ fn play_skin_document_moves_bar_lines_in_same_direction_as_notes() {
         source_size: crate::skin::SkinImageSize { width: 1.0, height: 1.0 },
     };
     let skin = SkinContext::from_manifest_and_document(manifest, document, [source_texture]);
-    let note_height = skin.document_note_height(Lane::Key1, KeyMode::K7).unwrap();
+    let note_height =
+        skin.document_note_height(Lane::Key1, bmz_core::key_mode::LayoutKeyMode::K7).unwrap();
     let state = crate::skin::SkinDrawState::default();
-    let early_note =
-        skin.note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.5, note_height, &state).unwrap();
-    let later_note =
-        skin.note_rect_for_progress(Lane::Key1, KeyMode::K7, 0.25, note_height, &state).unwrap();
+    let early_note = skin
+        .note_rect_for_progress(
+            Lane::Key1,
+            bmz_core::key_mode::LayoutKeyMode::K7,
+            0.5,
+            note_height,
+            &state,
+        )
+        .unwrap();
+    let later_note = skin
+        .note_rect_for_progress(
+            Lane::Key1,
+            bmz_core::key_mode::LayoutKeyMode::K7,
+            0.25,
+            note_height,
+            &state,
+        )
+        .unwrap();
 
     let bar_y = |progress| {
-        let items = skin.document_bar_line_items(progress, KeyMode::K7, &state);
+        let items =
+            skin.document_bar_line_items(progress, bmz_core::key_mode::LayoutKeyMode::K7, &state);
         let Some(SkinRenderItem::Image { rect, .. }) = items.first() else { panic!() };
         rect.y
     };

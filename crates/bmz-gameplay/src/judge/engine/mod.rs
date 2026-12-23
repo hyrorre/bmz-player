@@ -4,7 +4,8 @@ use bmz_chart::model::{LongNoteMode, NoteEvent, NoteKind, PlayableChart};
 use bmz_core::ids::NoteId;
 use bmz_core::input::{InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::judge::{Judge, TimingSide};
-use bmz_core::lane::{KeyMode, LANE_COUNT, LEGACY_LANE_COUNT, Lane};
+use bmz_core::key_mode::RuleKeyMode;
+use bmz_core::lane::{LANE_COUNT, LEGACY_LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 
 use super::model::{
@@ -115,7 +116,7 @@ impl JudgeEngine {
             window_set,
             rule_mode,
             algorithm,
-            KeyMode::K7,
+            RuleKeyMode::K7,
         )
     }
 
@@ -123,7 +124,7 @@ impl JudgeEngine {
         window_set: JudgeWindows,
         rule_mode: RuleMode,
         algorithm: JudgeAlgorithm,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
     ) -> Self {
         Self {
             core: JudgeCore::new(
@@ -141,7 +142,7 @@ impl JudgeEngine {
         base: JudgeWindows,
         percent: i32,
         rule_mode: RuleMode,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
         playback_rate_percent: u16,
     ) {
         self.core.set_ranked_window_set(base, percent, rule_mode, key_mode, playback_rate_percent);
@@ -503,7 +504,7 @@ impl JudgeEngine {
 
         let lanes = lane_filter
             .as_ref()
-            .map_or(chart.layout_key_mode().raw().active_lanes(), std::slice::from_ref);
+            .map_or(chart.layout_key_mode().active_lanes(), std::slice::from_ref);
         for &lane in lanes {
             let judge_time = lane_judge_time(lane);
             self.settle_missed_notes_in_lane(
@@ -726,7 +727,7 @@ impl JudgeEngine {
                 .free_zones
                 .iter()
                 .all(|z| self.core.judged_notes.contains_key(&z.note_id))
-            && chart.layout_key_mode().raw().active_lanes().iter().copied().all(|lane| {
+            && chart.layout_key_mode().active_lanes().iter().copied().all(|lane| {
                 let state = &self.core.lanes[lane.index()];
                 state.active_long.is_none()
                     && next_unjudged_press_reference_note(

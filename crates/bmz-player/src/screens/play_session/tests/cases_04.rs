@@ -147,8 +147,11 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
     loaded.events.insert(0, bmz_core::replay::ReplayEvent { lane: Lane::Key8, ..events[0] });
     let position = loaded.kaleid.as_mut().unwrap().evaluations[0].score_position.as_mut().unwrap();
     position.input_count += 1;
-    crate::screens::play_start::normalize_battle_replay_for_key_mode(&mut loaded, KeyMode::K7)
-        .unwrap();
+    crate::screens::play_start::normalize_battle_replay_for_key_mode(
+        &mut loaded,
+        SourceKeyMode::K7,
+    )
+    .unwrap();
     assert_eq!(loaded.events, events);
     assert_eq!(
         loaded.kaleid.unwrap().evaluations[0].score_position,
@@ -415,7 +418,7 @@ fn build_freq_replay_keeps_recorded_windows_after_viewing_speed_changes() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     for rate in [25, 100, 200, 300] {
         let mut source = chart();
-        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+        source.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
         source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         source.total_notes = 1;
         let mut session = build_game_session(
@@ -635,7 +638,7 @@ fn beatoraja_damage_follows_each_replay_even_with_auto_shift_and_carry() {
     };
     let source = |key_mode| {
         let mut source = chart();
-        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+        source.metadata.key_modes = PlayKeyModes::from_import(key_mode);
         source.metadata.total = Some(128.0);
         source.total_notes = 1000;
         Arc::new(source)
@@ -685,7 +688,7 @@ fn dx_pop_replays_use_the_recorded_judge_revision() {
     profile.play.rule_mode = RuleMode::Dx;
     let build = |key_mode, revision| {
         let mut source = chart();
-        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+        source.metadata.key_modes = PlayKeyModes::from_import(key_mode);
         let mut replay =
             ReplayFile::new([0; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
         replay.judge_revision = revision;
@@ -1033,7 +1036,7 @@ fn practice_autosave_preserves_rule_dependent_gauges_across_rule_changes() {
             (2, None, KeyMode::K9, Lr2Oraja),
             (2, Some(GaugeProperty::Pms), KeyMode::K7, Dx),
         ] {
-            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+            source.metadata.key_modes = PlayKeyModes::from_import(key_mode);
             let saved = PracticeProperty {
                 format_version: version,
                 gauge_category: category,
@@ -1113,7 +1116,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
         ),
     ] {
         let mut source = chart();
-        source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+        source.metadata.key_modes = PlayKeyModes::from_import(key_mode);
         source.end_time = TimeUs(2_000_000);
         source.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         let options = PlaySessionOptions {
@@ -1159,7 +1162,7 @@ fn practice_dx_preloaded_gauges_match_effective_rules_and_keep_fixed_scoring() {
         assert_eq!(prepared.session.gauge.current().definition.max, max as f32);
         assert_eq!(
             prepared.session.base_judge_windows,
-            judge_windows_for_keymode_and_rule_mode(expected_mode, RuleMode::Dx)
+            judge_windows_for_keymode_and_rule_mode(rules.key_mode, RuleMode::Dx)
         );
 
         property.judgerank = 400;
@@ -1190,7 +1193,7 @@ fn practice_dx_start_keeps_pop_gauge_above_one_hundred_during_gas() {
     for mode in [GaugeAutoShiftMode::Off, GaugeAutoShiftMode::BestClear] {
         for gauge in PracticeGaugeType::VALUES {
             let mut source = chart();
-            source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K9);
+            source.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K9);
             let property = PracticeProperty { gauge, start_gauge: 120, ..Default::default() };
             let prepared = build_practice_prepared_from_preloaded(
                 preloaded_play_session(source),
@@ -2752,7 +2755,7 @@ fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
                 .lane_notes
                 .iter_mut()
                 .flatten()
-                .find(|note| layout.raw().is_second_player(note.lane) && note.kind == NoteKind::Tap)
+                .find(|note| layout.is_second_player(note.lane) && note.kind == NoteKind::Tap)
                 .unwrap();
             opponent.layered_sounds.push(SoundId(1));
             let raw = analyze_chart_loudness(&layered, &loaded.audio.samples, 48_000).unwrap();
@@ -2873,7 +2876,7 @@ fn placeholder_session_visuals_scale_lr2_hsfix_hispeed() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -2909,7 +2912,7 @@ fn build_game_session_keeps_classic_hispeed_unscaled_with_hsfix() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
     assert_eq!(snapshot.hispeed, 3.0);

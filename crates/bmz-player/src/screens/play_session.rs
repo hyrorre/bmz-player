@@ -19,6 +19,7 @@ use bmz_chart::start_margin::apply_start_note_margin;
 use bmz_core::clear::GaugeType;
 use bmz_core::ids::NoteId;
 use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+use bmz_core::key_mode::{RuleKeyMode, SourceKeyMode};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::autoplay::AutoplayController;
@@ -277,7 +278,7 @@ pub struct BattleOpponentOptions {
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
     /// Runtime provenance only; this is not added to existing replay formats.
-    pub source_key_mode: Option<KeyMode>,
+    pub source_key_mode: Option<SourceKeyMode>,
     pub arrange: ArrangeOption,
     pub arrange_2p: ArrangeOption,
     pub double_option: DoubleOption,
@@ -348,7 +349,7 @@ impl AppliedArrange {
         // Never turn an incomplete DP seed into an SP seed in course history or IR.
         if self.legacy_seed
             || (self.seed_2p.is_none()
-                && (self.source_key_mode.is_some_and(KeyMode::is_double)
+                && (self.source_key_mode.is_some_and(SourceKeyMode::is_double)
                     || self.double_option.is_battle()))
         {
             return None;
@@ -363,7 +364,7 @@ impl AppliedArrange {
         i64::try_from(seeds.pack()).ok()
     }
 
-    pub fn packed_beatoraja_seed(&self, key_mode: KeyMode) -> Option<i64> {
+    pub fn packed_beatoraja_seed(&self, key_mode: RuleKeyMode) -> Option<i64> {
         if self.legacy_seed {
             return None;
         }

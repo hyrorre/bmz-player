@@ -572,7 +572,7 @@ fn select_key_mode_op_160_requires_song_row_key_mode() {
         select_screen: true,
         select_row_kind: SelectRowKind::Song,
         select_in_library: true,
-        select_chart_key_mode: Some(KeyMode::K7),
+        select_chart_key_mode: Some(SourceKeyMode::K7),
         ..SkinDrawState::default()
     };
     assert!(test_skin_op(160, &[], &song_7k));
@@ -587,7 +587,7 @@ fn select_key_mode_op_160_requires_song_row_key_mode() {
         select_screen: true,
         select_row_kind: SelectRowKind::TableFolder,
         select_is_folder: true,
-        select_chart_key_mode: Some(KeyMode::K7),
+        select_chart_key_mode: Some(SourceKeyMode::K7),
         skin_attempt: SkinAttemptState {
             keys: crate::snapshot::SkinKeyState::Select {
                 planned: Some(bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7)),

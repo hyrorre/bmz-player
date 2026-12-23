@@ -429,7 +429,9 @@ fn wmii_fhd_lr2skin_dp_renders_judge_detail_panel_when_available() {
     let state = bmz_render::skin::SkinDrawState {
         elapsed_ms: 2_000,
         play_timer_ms: Some(2_000),
-        key_mode: bmz_core::lane::KeyMode::K14,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14),
+        ),
         ..Default::default()
     };
 

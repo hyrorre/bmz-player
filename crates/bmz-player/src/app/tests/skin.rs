@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 #[cfg(target_os = "windows")]
 #[test]
@@ -43,7 +44,7 @@ fn qwilight_offset_settings_update_installed_play_without_queuing_decodes() {
     let path_label = path.to_string_lossy().to_string();
     app.boot.profile_config.skin.play7 = path_label.clone();
     app.skin.last_play_skin_signature = Some(play_skin_signature(
-        KeyMode::K7,
+        InputKeyMode::K7,
         SessionMode::Normal,
         &path_label,
         &Default::default(),
@@ -213,7 +214,7 @@ fn qwilight_saved_adjustments_reload_and_move_layout_for_each_key_mode() {
     let adjusted = state_for(7, &saved.play7_offsets);
     let signature = |state| {
         play_skin_signature(
-            KeyMode::K7,
+            InputKeyMode::K7,
             SessionMode::Normal,
             &saved.play7,
             &BTreeMap::new(),
@@ -724,7 +725,7 @@ fn play_skin_signature_changes_for_each_preload_generation() {
     let files = BTreeMap::new();
     let runtime_state = bmz_skin::LuaLoadRuntimeState::default();
     let first = play_skin_signature(
-        KeyMode::K7,
+        InputKeyMode::K7,
         SessionMode::Normal,
         "play.luaskin",
         &options,
@@ -733,7 +734,7 @@ fn play_skin_signature_changes_for_each_preload_generation() {
         10,
     );
     let same_entry = play_skin_signature(
-        KeyMode::K7,
+        InputKeyMode::K7,
         SessionMode::Normal,
         "play.luaskin",
         &options,
@@ -742,7 +743,7 @@ fn play_skin_signature_changes_for_each_preload_generation() {
         10,
     );
     let next_entry = play_skin_signature(
-        KeyMode::K7,
+        InputKeyMode::K7,
         SessionMode::Normal,
         "play.luaskin",
         &options,
@@ -1181,7 +1182,7 @@ fn lr2_play_skin_candidates_prefer_the_played_key_mode_and_skip_lua() {
         ..Default::default()
     };
     assert_eq!(
-        lr2_play_skin_candidates(&catalog, KeyMode::K14),
+        lr2_play_skin_candidates(&catalog, InputKeyMode::K14),
         [
             "data:skins/A/dp.lr2skin",
             "data:skins/A/a7.lr2skin",
@@ -1189,7 +1190,7 @@ fn lr2_play_skin_candidates_prefer_the_played_key_mode_and_skip_lua() {
             "data:skins/A/battle.lr2skin"
         ]
     );
-    assert_eq!(lr2_play_skin_candidates(&catalog, KeyMode::K7)[0], "data:skins/A/a7.lr2skin");
+    assert_eq!(lr2_play_skin_candidates(&catalog, InputKeyMode::K7)[0], "data:skins/A/a7.lr2skin");
 }
 
 #[test]

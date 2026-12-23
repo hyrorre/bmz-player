@@ -1,6 +1,7 @@
 //! 設定フォルダの操作と、プレー中の 1P / 2P 割り当て (WinitApp を作るテスト)。
 
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 fn two_controller_app(
     event_loop: &EventLoop<AppUserEvent>,
@@ -407,10 +408,10 @@ fn play_in_progress_resolves_input_with_the_play_start_slots() {
         start_slots,
     ));
     app.play.play_option_input = Some(PlayOptionInput::new(
-        KeyMode::K14,
+        InputKeyMode::K14,
         crate::config::play::lane_binding_for_chart_with_slots(
             &app.boot.profile_config.input,
-            KeyMode::K14,
+            InputKeyMode::K14,
             start_slots,
         ),
         &app.boot.profile_config.input,

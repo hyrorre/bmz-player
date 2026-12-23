@@ -146,6 +146,14 @@ fn chart_with_mine(time: TimeUs, damage: f64) -> PlayableChart {
     chart
 }
 
+fn with_opponent_layout(mut chart: PlayableChart) -> PlayableChart {
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+
+    chart.metadata.key_modes =
+        PlayKeyModes::try_new(chart.source_key_mode(), KeyTransformation::OpponentBattle).unwrap();
+    chart
+}
+
 fn session_with_autoplay(chart: PlayableChart) -> GameSession {
     session_with_autoplay_chart(Arc::new(chart))
 }

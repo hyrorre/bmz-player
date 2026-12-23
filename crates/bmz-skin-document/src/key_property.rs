@@ -1,7 +1,8 @@
 //! Per-key IDs from beatoraja SkinPropertyMapper. Timer and judge IDs are
 //! separate namespaces (e.g. 1510 is both 2P KEYON 10 and 1P JUDGE 10).
 
-use bmz_core::lane::{KeyMode, Lane};
+use bmz_core::key_mode::LayoutKeyMode;
+use bmz_core::lane::Lane;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkinKeyProperty {
@@ -48,7 +49,7 @@ impl SkinKeyProperty {
         Some(if key < 10 { normal + side * 10 + key } else { extended + side * 100 + key - 10 })
     }
 
-    pub fn lane(self, id: i32, mode: KeyMode) -> Option<Lane> {
+    pub fn lane(self, id: i32, mode: LayoutKeyMode) -> Option<Lane> {
         let (side, key) = self.side_key(id)?;
         if mode.is_keyboard() {
             if key == 0 {
@@ -94,7 +95,7 @@ mod tests {
             (HcnDamage, 270, 2000),
             (Judge, 500, 1500),
         ] {
-            for (index, &lane) in KeyMode::K48.active_lanes().iter().enumerate() {
+            for (index, &lane) in LayoutKeyMode::K48.active_lanes().iter().enumerate() {
                 let side = index as i32 / 26;
                 let key = index as i32 % 26 + 1;
                 let id =
@@ -102,11 +103,11 @@ mod tests {
                 if property != Judge {
                     assert_eq!(SkinKeyProperty::for_timer(id), Some(property));
                 }
-                assert_eq!(property.lane(id, KeyMode::K48), Some(lane));
-                assert_eq!(property.lane(id, KeyMode::K24), (side == 0).then_some(lane));
+                assert_eq!(property.lane(id, LayoutKeyMode::K48), Some(lane));
+                assert_eq!(property.lane(id, LayoutKeyMode::K24), (side == 0).then_some(lane));
                 let judge = property.remap(id, Judge).unwrap();
                 assert_eq!(Judge.remap(judge, property), Some(id));
-                assert_eq!(Judge.lane(judge, KeyMode::K48), Some(lane));
+                assert_eq!(Judge.lane(judge, LayoutKeyMode::K48), Some(lane));
             }
             for id in [
                 normal,
@@ -118,11 +119,11 @@ mod tests {
                 i32::MIN,
                 i32::MAX,
             ] {
-                assert_eq!(property.lane(id, KeyMode::K48), None);
+                assert_eq!(property.lane(id, LayoutKeyMode::K48), None);
             }
-            assert_eq!(property.lane(extended + 10, KeyMode::K14), None);
-            assert_eq!(property.lane(normal, KeyMode::K7), Some(Lane::Scratch));
-            assert_eq!(property.lane(normal + 10, KeyMode::K14), Some(Lane::Scratch2));
+            assert_eq!(property.lane(extended + 10, LayoutKeyMode::K14), None);
+            assert_eq!(property.lane(normal, LayoutKeyMode::K7), Some(Lane::Scratch));
+            assert_eq!(property.lane(normal + 10, LayoutKeyMode::K14), Some(Lane::Scratch2));
         }
     }
 }

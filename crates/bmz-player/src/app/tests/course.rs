@@ -106,7 +106,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
             total_gauge: 260.0,
             judge_rank: Some(75),
             note_judge_window: None,
-            key_mode: KeyMode::K7,
+
             has_long_notes: false,
             long_note_mode: bmz_chart::model::LongNoteMode::Ln,
             judge_counts: crate::screens::result_model::ResultJudgeCounts {
@@ -396,7 +396,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
         None,
         true,
         false,
-        KeyMode::K7,
+        bmz_core::key_mode::RuleKeyMode::K7,
         number_values,
         [None; bmz_core::lane::LANE_COUNT],
         "Player",

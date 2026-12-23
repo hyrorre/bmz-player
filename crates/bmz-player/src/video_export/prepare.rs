@@ -211,7 +211,7 @@ pub(super) fn load_inputs_with_profile(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    profile.activate_play_mode(imported.chart.source_key_mode().raw());
+    profile.activate_play_mode(imported.chart.metadata.key_modes.input());
     profile.set_cli_play(options.play_overrides.clone());
     let scores = profile_paths
         .score_db
@@ -240,7 +240,7 @@ pub(super) fn load_inputs_with_profile(
             ),
             crate::app::offline_play_options(&profile)
                 .double_option
-                .normalize_for_key_mode(imported.chart.source_key_mode().raw())
+                .normalize_for_key_mode(imported.chart.source_key_mode())
                 .score_bucket(),
             profile.play.rule_mode,
         );
@@ -338,7 +338,7 @@ fn play_options(
     if options.battle {
         let source = chart.source_key_mode();
         ensure!(
-            source.raw().battle_mode().is_some(),
+            source.supports_battle(),
             "--battle for video export requires a 5K, 7K or 24K chart"
         );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
@@ -594,7 +594,7 @@ impl DirectInputs {
                 encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
             );
         }
-        profile.active_play_mode = imported.chart.source_key_mode().raw();
+        profile.active_play_mode = imported.chart.metadata.key_modes.input();
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
         let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;

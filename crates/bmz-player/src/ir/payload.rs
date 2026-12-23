@@ -1,6 +1,7 @@
 use bmz_chart::model::{LongNoteMode, PlayableChart, TimingEventKind};
 use bmz_core::input::InputDeviceKind;
-use bmz_gameplay::gauge::gauge_total_for_key_mode;
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_gameplay::gauge::gauge_total_for_source;
 use bmz_gameplay::result::PlayResult;
 use bmz_gameplay::score::chart_note_counts;
 
@@ -158,6 +159,7 @@ pub fn build_score_submission(
     let mut chart_payload =
         build_ir_chart_payload_with_ln_profile(chart, context.source_ln_profile);
     chart_payload.length_ms = context.chart_length_ms;
+    let play_mode = chart_payload.play_mode();
     let key_mode = chart_payload.mode.clone();
     let clear = if context.course_stage {
         crate::storage::play_result::course_stage_clear_type(result.clear_type)
@@ -173,7 +175,7 @@ pub fn build_score_submission(
         },
         chart: chart_payload,
         rule: IrRulePayload {
-            play_mode: play_mode_payload(&key_mode),
+            play_mode,
             key_mode,
             gauge: context.gauge_option,
             ln_policy: context.ln_policy,
@@ -232,9 +234,9 @@ fn build_ir_chart_payload_with_ln_profile(
     ln_profile: ChartLnProfile,
 ) -> IrChartPayload {
     let (min_bpm, max_bpm) = chart_bpm_range(chart);
-    let mode = chart.source_key_mode().raw();
+    let mode = chart.source_key_mode();
     let notes = chart.metadata.source_note_counts.unwrap_or_else(|| chart_note_counts(chart));
-    let gauge_total = gauge_total_for_key_mode(mode, chart.metadata.total, notes.total);
+    let gauge_total = gauge_total_for_source(mode, chart.metadata.total, notes.total);
 
     IrChartPayload {
         kaleid: chart.metadata.kaleid.clone(),
@@ -318,12 +320,17 @@ fn effective_ln_mode_payload(mode: LongNoteMode) -> IrEffectiveLnMode {
     }
 }
 
-fn play_mode_payload(value: &str) -> String {
-    match value {
-        "10K" | "14K" | "48K" => "double",
-        _ => "single",
+impl IrChartPayload {
+    /// Immediate and backfilled rules describe the source, even in D-BATTLE.
+    /// Keep unknown legacy mode strings intact and use the old single fallback.
+    pub(super) fn play_mode(&self) -> String {
+        if SourceKeyMode::from_str_opt(&self.mode).is_some_and(SourceKeyMode::is_double) {
+            "double"
+        } else {
+            "single"
+        }
+        .to_string()
     }
-    .to_string()
 }
 
 fn subartists(value: &str) -> Vec<String> {

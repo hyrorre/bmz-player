@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use bmz_core::input::{InputKind, ScratchDirection};
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
@@ -75,7 +76,7 @@ fn two_tap_chart(first: TimeUs, second: TimeUs) -> PlayableChart {
 
 pub(super) fn legacy_session(chart: PlayableChart) -> GameSession {
     let mut session = session_with_autoplay(chart);
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     session.rule_mode = RuleMode::Lr2;
 
     session.base_judge_windows = windows;

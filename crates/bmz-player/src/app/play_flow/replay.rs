@@ -1,5 +1,6 @@
 use super::*;
 use crate::storage::replay::{ReplayFile, ReplayTomlTooLarge};
+use bmz_core::key_mode::SourceKeyMode;
 
 pub(super) struct DroppedReplay {
     pub(super) rx: Receiver<Result<ReplayFile>>,
@@ -140,7 +141,7 @@ impl WinitApp {
 
     pub(super) fn selected_replay_key(&self) -> Option<ScoreKey> {
         let chart = self.selected_chart_row()?.chart.as_ref()?;
-        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         Some(ScoreKey::with_options(
             chart.sha256,
             crate::ln_policy::score_ln_policy(
@@ -299,7 +300,7 @@ impl WinitApp {
             }
         };
         let sha = chart.identity.file_sha256;
-        let key_mode = chart.layout_key_mode().raw();
+        let key_mode = chart.source_key_mode();
         let key = crate::storage::score_db::ScoreKey::with_options(
             sha,
             crate::ln_policy::score_ln_policy_for_chart(

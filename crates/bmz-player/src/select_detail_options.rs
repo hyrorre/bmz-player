@@ -1,5 +1,5 @@
 //! E2 catalog and registry adapter. No input or rendering code owns settings.
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::InputKeyMode;
 use bmz_render::scene::detail_options::{DetailOptionChoice, DetailOptionRow, DetailValueKind};
 
 use crate::config::play::{FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN};
@@ -11,7 +11,7 @@ use crate::i18n::Localizer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailContext {
-    pub mode: Option<KeyMode>,
+    pub mode: Option<InputKeyMode>,
     pub gas: GaugeAutoShiftConfig,
     pub practice: bool,
     pub course: bool,
@@ -232,7 +232,7 @@ impl DetailOptionDef {
         }
     }
 
-    pub fn adjust(self, p: &mut ProfileConfig, mode: Option<KeyMode>, direction: i32) -> bool {
+    pub fn adjust(self, p: &mut ProfileConfig, mode: Option<InputKeyMode>, direction: i32) -> bool {
         if direction == 0 || (self.mode_scoped && mode.is_none()) {
             return false;
         }
@@ -246,7 +246,7 @@ impl DetailOptionDef {
 
     /// Sets a numeric row to `value`, clamped to its range, through the same registry
     /// mutation as stepping. Choice rows are not changed.
-    pub fn set_number(self, p: &mut ProfileConfig, mode: Option<KeyMode>, value: i64) -> bool {
+    pub fn set_number(self, p: &mut ProfileConfig, mode: Option<InputKeyMode>, value: i64) -> bool {
         let DetailValueKind::Number { min, max, .. } = self.kind else {
             return false;
         };
@@ -259,7 +259,12 @@ impl DetailOptionDef {
         self.set_value(p, value.clamp(min, max), 1)
     }
 
-    pub fn select_choice(self, p: &mut ProfileConfig, mode: Option<KeyMode>, index: usize) -> bool {
+    pub fn select_choice(
+        self,
+        p: &mut ProfileConfig,
+        mode: Option<InputKeyMode>,
+        index: usize,
+    ) -> bool {
         if index >= self.choices as usize
             || matches!(self.kind, DetailValueKind::Number { .. })
             || (self.mode_scoped && mode.is_none())
@@ -514,12 +519,12 @@ mod tests {
             assert_eq!(DetailOptionDef::for_setting(item.setting).unwrap().id, item.id);
             let mut p = profile();
             let before = item.value(&p);
-            assert!(item.adjust(&mut p, Some(KeyMode::K7), 1), "{}", item.key);
+            assert!(item.adjust(&mut p, Some(InputKeyMode::K7), 1), "{}", item.key);
             assert_ne!(item.value(&p), before);
-            assert!(item.adjust(&mut p, Some(KeyMode::K7), -1));
+            assert!(item.adjust(&mut p, Some(InputKeyMode::K7), -1));
             assert_eq!(item.value(&p), before);
             for _ in 0..item.choices {
-                assert!(item.adjust(&mut p, Some(KeyMode::K7), 1));
+                assert!(item.adjust(&mut p, Some(InputKeyMode::K7), 1));
             }
             assert_eq!(item.value(&p), before);
         }
@@ -529,7 +534,7 @@ mod tests {
     fn lr2_locks_judge_algorithm_row_but_shows_stored_value() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
-            mode: Some(KeyMode::K7),
+            mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
             course: false,
@@ -545,14 +550,14 @@ mod tests {
         assert_eq!(row.value_index, 1);
         assert_eq!(row.value_label, "DURATION");
         assert!(!row.reason.is_empty());
-        assert!(!item.adjust(&mut p, Some(KeyMode::K7), 1));
-        assert!(!item.select_choice(&mut p, Some(KeyMode::K7), 2));
+        assert!(!item.adjust(&mut p, Some(InputKeyMode::K7), 1));
+        assert!(!item.select_choice(&mut p, Some(InputKeyMode::K7), 2));
         assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
 
         p.play.rule_mode = RuleMode::Lr2Oraja;
         let row = item.row(&p, context, &text);
         assert!(row.editable && row.effective);
-        assert!(item.select_choice(&mut p, Some(KeyMode::K7), 2));
+        assert!(item.select_choice(&mut p, Some(InputKeyMode::K7), 2));
         assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
     }
 
@@ -560,7 +565,7 @@ mod tests {
     fn availability_signature_tracks_primary_rule_for_row_cache() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
-            mode: Some(KeyMode::K7),
+            mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
             course: false,
@@ -606,8 +611,8 @@ mod tests {
             let item = DetailOptionDef::for_setting(setting).unwrap();
             let DetailValueKind::Number { min, max, .. } = item.kind else { panic!("numeric") };
             let mut p = profile();
-            let original = p.play_mode_config(KeyMode::K7);
-            p.activate_play_mode(KeyMode::K14);
+            let original = p.play_mode_config(InputKeyMode::K7);
+            p.activate_play_mode(InputKeyMode::K14);
             for bound in [min, max] {
                 if setting == SettingsEntryId::TargetGreenNumber {
                     p.lane.target_green_number = bound as u32;
@@ -616,13 +621,13 @@ mod tests {
                 }
                 p.sync_active_play_mode();
                 let direction = if bound == min { -1 } else { 1 };
-                assert!(!item.adjust(&mut p, Some(KeyMode::K14), direction));
-                assert!(item.adjust(&mut p, Some(KeyMode::K14), -direction));
+                assert!(!item.adjust(&mut p, Some(InputKeyMode::K14), direction));
+                assert!(item.adjust(&mut p, Some(InputKeyMode::K14), -direction));
                 assert_eq!(item.value(&p), bound - i64::from(direction));
-                assert_eq!(p.play_mode_config(KeyMode::K7), original);
+                assert_eq!(p.play_mode_config(InputKeyMode::K7), original);
                 let saved = toml::to_string(&p).unwrap();
                 let mut restored: ProfileConfig = toml::from_str(&saved).unwrap();
-                restored.activate_play_mode(KeyMode::K14);
+                restored.activate_play_mode(InputKeyMode::K14);
                 assert_eq!(item.value(&restored), item.value(&p));
             }
         }
@@ -631,8 +636,8 @@ mod tests {
     #[test]
     fn lane_cover_combines_toggles_and_preserves_amounts_and_other_modes() {
         let mut p = profile();
-        let k7 = p.play_mode_config(KeyMode::K7);
-        p.activate_play_mode(KeyMode::K14);
+        let k7 = p.play_mode_config(InputKeyMode::K7);
+        p.activate_play_mode(InputKeyMode::K14);
         p.play.lane_effect = LaneEffectConfig::Off;
         p.lane.sudden = 300;
         p.lane.hidden = 0;
@@ -640,7 +645,7 @@ mod tests {
         p.lane.lift_enabled = false;
         let item = def(LANE_COVER_ID);
         let context = DetailContext {
-            mode: Some(KeyMode::K14),
+            mode: Some(InputKeyMode::K14),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
             course: false,
@@ -651,7 +656,7 @@ mod tests {
         assert_eq!(labels, LANE_COVER_CHOICES);
         // Choice index is the bit set 1 = SUDDEN+, 2 = HIDDEN+, 4 = LIFT.
         for index in [1, 2, 3, 4, 5, 6, 7, 0] {
-            assert!(item.select_choice(&mut p, Some(KeyMode::K14), index));
+            assert!(item.select_choice(&mut p, Some(InputKeyMode::K14), index));
             assert_eq!(p.play.lane_effect.sudden_enabled(), index & 1 != 0);
             assert_eq!(p.play.lane_effect.hidden_enabled(), index & 2 != 0);
             assert_eq!(p.lane.lift_enabled, index & 4 != 0);
@@ -661,28 +666,31 @@ mod tests {
                 (index as i64, LANE_COVER_CHOICES[index])
             );
         }
-        assert!(!item.select_choice(&mut p, Some(KeyMode::K14), 0));
+        assert!(!item.select_choice(&mut p, Some(InputKeyMode::K14), 0));
         // Stepping cycles through all eight combinations in order.
         for (direction, expected) in
             [(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 0), (-1, 7)]
         {
-            assert!(item.adjust(&mut p, Some(KeyMode::K14), direction));
+            assert!(item.adjust(&mut p, Some(InputKeyMode::K14), direction));
             assert_eq!(item.value(&p), expected);
         }
         assert!(
             item.row(&p, context, &text).auxiliary.contains("SUDDEN+ 300 / HIDDEN+ 0 / LIFT 120")
         );
         assert_eq!((p.lane.sudden, p.lane.hidden, p.lane.lift), (300, 0, 120));
-        assert_eq!(p.play_mode_config(KeyMode::K7), k7);
+        assert_eq!(p.play_mode_config(InputKeyMode::K7), k7);
         let saved = toml::to_string(&p).unwrap();
         let loaded: ProfileConfig = toml::from_str(&saved).unwrap();
-        assert_eq!(loaded.play_mode_config(KeyMode::K14), p.play_mode_config(KeyMode::K14));
+        assert_eq!(
+            loaded.play_mode_config(InputKeyMode::K14),
+            p.play_mode_config(InputKeyMode::K14)
+        );
     }
 
     #[test]
     fn unresolved_mode_locks_only_mode_settings() {
         let mut p = profile();
-        let before = p.play_mode_config(KeyMode::K7);
+        let before = p.play_mode_config(InputKeyMode::K7);
         let text = Localizer::new(AppLocale::Ja);
         for item in CATALOG.iter().filter(|item| item.mode_scoped) {
             assert!(!item.adjust(&mut p, None, 1));
@@ -700,10 +708,10 @@ mod tests {
             assert!(!row.reason.is_empty());
             assert_eq!(row.value, -1);
         }
-        assert_eq!(p.play_mode_config(KeyMode::K7), before);
+        assert_eq!(p.play_mode_config(InputKeyMode::K7), before);
         assert!(def(201).adjust(&mut p, None, 1));
         let loaded: ProfileConfig = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
-        assert_eq!(loaded.play_mode_config(KeyMode::K7), before);
+        assert_eq!(loaded.play_mode_config(InputKeyMode::K7), before);
         assert_eq!(loaded.play.bottom_shiftable_gauge, BottomShiftableGaugeConfig::Easy);
     }
 
@@ -741,7 +749,7 @@ mod tests {
         assert_eq!(p.play.assist.long_note_mode, AssistLongNoteMode::Remove);
         DetailOptionDef::for_setting(SettingsEntryId::Constant).unwrap().adjust(
             &mut p,
-            Some(KeyMode::K7),
+            Some(InputKeyMode::K7),
             1,
         );
         assert!(p.lane.constant_enabled);
@@ -774,11 +782,14 @@ mod tests {
         for item in CATALOG {
             let mut panel = profile();
             let mut settings = panel.clone();
-            item.adjust(&mut panel, Some(KeyMode::K7), 1);
+            item.adjust(&mut panel, Some(InputKeyMode::K7), 1);
             adjust_settings_value(&mut settings, item.setting, 1);
             settings.sync_active_play_mode();
             assert_eq!(item.value(&panel), item.value(&settings), "{}", item.key);
-            assert_eq!(panel.play_mode_config(KeyMode::K7), settings.play_mode_config(KeyMode::K7));
+            assert_eq!(
+                panel.play_mode_config(InputKeyMode::K7),
+                settings.play_mode_config(InputKeyMode::K7)
+            );
         }
     }
 
@@ -786,7 +797,7 @@ mod tests {
     fn detail_choice_labels_and_direct_selection_match_current_values() {
         let text = Localizer::new(AppLocale::Ja);
         let context = DetailContext {
-            mode: Some(KeyMode::K7),
+            mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
             course: false,
@@ -838,7 +849,7 @@ mod tests {
     fn positive_visual_offset_shows_its_sign() {
         let mut p = profile();
         let context = DetailContext {
-            mode: Some(KeyMode::K7),
+            mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
             course: false,
@@ -859,7 +870,7 @@ mod tests {
         assert_eq!(item.effects, DetailEffects::Assist);
         assert_eq!(item.kind, DetailValueKind::Number { min: -12, max: 12, step: 1 });
         let mut p = profile();
-        let k7 = p.play_mode_config(KeyMode::K7);
+        let k7 = p.play_mode_config(InputKeyMode::K7);
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
             mode: None,
@@ -884,7 +895,7 @@ mod tests {
             assert!(!item.adjust(&mut p, None, direction));
             assert_eq!(item.row(&p, context, &text).value_label, label);
         }
-        assert_eq!(p.play_mode_config(KeyMode::K7), k7);
+        assert_eq!(p.play_mode_config(InputKeyMode::K7), k7);
         let loaded: ProfileConfig = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         assert_eq!(item.value(&loaded), 12);
     }
@@ -918,7 +929,7 @@ mod tests {
         let row = def(201).row(
             &p,
             DetailContext {
-                mode: Some(KeyMode::K7),
+                mode: Some(InputKeyMode::K7),
                 gas: GaugeAutoShiftConfig::BestClear,
                 practice: false,
                 course: true,

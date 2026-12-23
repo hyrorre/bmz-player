@@ -415,7 +415,7 @@ fn destination_clip_wraps_the_whole_playfield_and_preserves_line_child_bypass() 
     );
     assert!(
         context
-            .document_bar_line_items(0.5, KeyMode::K7, &SkinDrawState::default())
+            .document_bar_line_items(0.5, LayoutKeyMode::K7, &SkinDrawState::default())
             .iter()
             .all(|item| !matches!(item, SkinRenderItem::PushClip { .. }))
     );

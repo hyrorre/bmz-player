@@ -986,16 +986,11 @@ pub(crate) fn result_video_export_profile(
     let mut snapshot = profile.clone();
     snapshot.clear_cli_play();
     let applied = &play.applied_arrange;
-    if let Some(source) = applied.source_key_mode {
-        // The worker reads HS-FIX from the source slot, but lane speed comes from
-        // the played slot. Use the actual conversion, even with 7K rules on 9K.
-        let played = play_skin_key_mode_for_options(
-            source,
-            applied.double_option,
-            SessionMode::Normal,
-            applied.key_mode_conversion,
-            false,
-        );
+    if let Some(modes) = play.summary.skin_attempt.keys.modes() {
+        // The worker reads HS-FIX from the native slot. Copy it from the
+        // actual input slot, including 7K rules played on the 9K board.
+        let source = bmz_core::key_mode::PlayKeyModes::native(modes.source()).input();
+        let played = modes.input();
         if played != source {
             let hs_fix = snapshot.play_mode_config(played).hs_fix;
             snapshot.activate_play_mode(source);
@@ -1054,7 +1049,6 @@ pub(crate) fn offline_skin_load_state(
     play: &crate::screens::play_session::PreparedPlaySession,
     profile: &crate::config::profile_config::ProfileConfig,
     best: Option<u32>,
-    skin_key_mode: KeyMode,
     mode: SessionMode,
 ) -> bmz_skin::LuaLoadRuntimeState {
     let replay = play.session.replay_player.clone();
@@ -1079,8 +1073,11 @@ pub(crate) fn offline_skin_load_state(
         Some(play.session.chart.identity.file_md5),
         Some(play.session.chart.identity.file_sha256),
     );
-    let selection =
-        crate::skin_loader::play_skin_selection_for_session(&profile.skin, skin_key_mode, mode);
+    let selection = crate::skin_loader::play_skin_selection_for_session(
+        &profile.skin,
+        play.session.key_modes().input(),
+        mode,
+    );
     lua_runtime_state_with_skin_settings(runtime, selection.offsets, selection.numeric)
 }
 
@@ -1133,7 +1130,7 @@ pub(crate) fn offline_result_state(
         None,
         false,
         view.autoplay,
-        summary.key_mode,
+        summary.rule_key_mode(),
         result_lua_runtime_number_values_for_summary(summary, view.autoplay),
         view.lane_scores,
         &profile.display_name,

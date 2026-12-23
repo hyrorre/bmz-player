@@ -8,7 +8,7 @@ pub(crate) fn player_note_count(chart: &PlayableChart) -> u32 {
     if chart.metadata.key_modes.has_display_only_opponent() {
         bmz_gameplay::score::scored_note_count_excluding_lanes(
             chart,
-            &crate::screens::play_session::second_player_lane_mask(chart.layout_key_mode().raw()),
+            &crate::screens::play_session::second_player_lane_mask(chart.layout_key_mode()),
         )
     } else {
         scored_note_count(chart)
@@ -453,7 +453,6 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         auto_note_lanes: session
             .chart
             .layout_key_mode()
-            .raw()
             .map_active_lanes(|index| {
                 !session.display_only_lane_mask[index]
                     && (session.auto_scratch_lanes[index]
@@ -578,7 +577,6 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         hcn_active_ms: session
             .chart
             .layout_key_mode()
-            .raw()
             .map_active_lanes(|lane_index| {
                 session.lane_hcn_timer[lane_index].filter(|t| t.inclease).map(|t| {
                     ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64)
@@ -589,7 +587,6 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         hcn_damage_ms: session
             .chart
             .layout_key_mode()
-            .raw()
             .map_active_lanes(|lane_index| {
                 session.lane_hcn_timer[lane_index].filter(|t| !t.inclease).map(|t| {
                     ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64)
@@ -601,7 +598,6 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         hold_ms: session
             .chart
             .layout_key_mode()
-            .raw()
             .map_active_lanes(|lane_index| {
                 session.judge.core.representative_long(bmz_core::lane::Lane::ALL[lane_index]).map(
                     |active| {

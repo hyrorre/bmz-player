@@ -87,7 +87,9 @@ fn peaceful_play_native_key_log_respects_the_configured_column_when_available() 
             context.begin_frame();
             let _ = DrawPlan::from_scene_with_skin(&scene, &context, &mut runtime_timers);
             let mut state = SkinDrawState {
-                key_mode: mode,
+                skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(mode),
+                ),
                 play_screen: true,
                 play_timer_ms: Some(100),
                 elapsed_ms: 5100,

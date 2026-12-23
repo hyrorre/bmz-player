@@ -261,6 +261,6 @@ pub(super) fn play_preload_session_options(
     mode: bmz_core::key_mode::InputKeyMode,
     mut options: PlayStartOptions,
 ) -> PlaySessionOptions {
-    options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(mode.raw()).hs_fix);
+    options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(mode).hs_fix);
     play_session_options_from_start(app_config, options)
 }

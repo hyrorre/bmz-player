@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use bmz_chart::import::error::ImportWarning;
 use bmz_chart::model::{LongNoteMode, LongNoteStarts, NoteKind, PlayableChart, TimingEventKind};
+use bmz_core::key_mode::RuleKeyMode;
+use bmz_core::key_mode::{PlayKeyModes, SourceKeyMode};
 use bmz_core::lane::Lane;
-use bmz_gameplay::gauge::gauge_total_for_key_mode;
+use bmz_gameplay::gauge::gauge_total_for_source;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -126,9 +128,22 @@ pub struct ChartListItem {
 }
 
 impl ChartListItem {
+    /// Unconverted chart identity. Older rows may have no usable mode hint.
+    pub(crate) fn source_key_mode(&self) -> Option<SourceKeyMode> {
+        SourceKeyMode::from_str_opt(&self.mode)
+    }
+
     pub(crate) fn judge_percent(&self, rule: bmz_gameplay::rule::RuleMode) -> i32 {
+        let mode = PlayKeyModes::native(self.source_key_mode().unwrap_or(SourceKeyMode::K7)).rule();
+        self.judge_percent_for_key_mode(mode, rule)
+    }
+
+    pub(crate) fn judge_percent_for_key_mode(
+        &self,
+        mode: RuleKeyMode,
+        rule: bmz_gameplay::rule::RuleMode,
+    ) -> i32 {
         use bmz_chart::model::{JudgeRankKind, JudgeRankSpec};
-        let mode = bmz_core::lane::KeyMode::from_str_opt(&self.mode).unwrap_or_default();
         let spec = if rule == bmz_gameplay::rule::RuleMode::Lr2
             && let Some(value) = self.lr2_rank
         {

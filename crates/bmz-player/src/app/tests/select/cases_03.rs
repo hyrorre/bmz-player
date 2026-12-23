@@ -2,6 +2,7 @@ use super::*;
 use crate::app::select_flow_mode_config::{
     play_config_key_mode_for_runtime, select_item_play_mode,
 };
+use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
 #[test]
 fn take_analog_scroll_steps_keeps_remainder() {
@@ -162,12 +163,12 @@ fn select_skin_cover_events_toggle_sudden_and_hidden_independently() {
 
 #[test]
 fn select_play_mode_uses_chart_mode_and_filter_fallback() {
-    assert_eq!(select_item_play_mode(None, SelectModeFilter::All), Some(KeyMode::K7));
-    assert_eq!(select_item_play_mode(None, SelectModeFilter::K14), Some(KeyMode::K14));
+    assert_eq!(select_item_play_mode(None, SelectModeFilter::All), Some(SourceKeyMode::K7));
+    assert_eq!(select_item_play_mode(None, SelectModeFilter::K14), Some(SourceKeyMode::K14));
 
     let chart = chart_row_with_mode(1, "5K");
-    assert_eq!(select_item_play_mode(Some(&chart), SelectModeFilter::All), Some(KeyMode::K5));
-    assert_eq!(select_item_play_mode(Some(&chart), SelectModeFilter::K14), Some(KeyMode::K5));
+    assert_eq!(select_item_play_mode(Some(&chart), SelectModeFilter::All), Some(SourceKeyMode::K5));
+    assert_eq!(select_item_play_mode(Some(&chart), SelectModeFilter::K14), Some(SourceKeyMode::K5));
 }
 
 #[test]
@@ -182,7 +183,7 @@ fn select_conversion_keeps_source_mode_for_random_mix_and_attempt_identity() {
         (Conversion::SevenToSix, KeyMode::K6),
     ] {
         let source = select_item_play_mode(Some(&item), SelectModeFilter::All).unwrap();
-        assert_eq!(source, KeyMode::K7);
+        assert_eq!(source, SourceKeyMode::K7);
         let mix = crate::app::select_random_mix::build_random_mix_definition(
             std::slice::from_ref(chart),
             crate::config::profile_config::RandomMixConfig { bpm_range: 0, ..Default::default() },
@@ -192,7 +193,14 @@ fn select_conversion_keeps_source_mode_for_random_mix_and_attempt_identity() {
         .expect("conversion must not exclude the selected source mode from RANDOM MIX");
         assert_eq!(mix.entries[0].chart_id, Some(chart.chart_id));
         assert!(conversion.applies_to(source));
-        assert_eq!(effective_play_key_mode(source, conversion), expected);
+        assert_eq!(
+            conversion
+                .resolve(source, crate::config::profile_config::SevenToNineRuleMode::Keys7)
+                .unwrap()
+                .input()
+                .raw(),
+            expected
+        );
         assert_eq!(
             crate::skin_extension::select_keys(
                 Some(
@@ -202,7 +210,7 @@ fn select_conversion_keeps_source_mode_for_random_mix_and_attempt_identity() {
                         DoubleOption::Off,
                         conversion
                     )
-                    .resolve(bmz_core::key_mode::SourceKeyMode::new(source))
+                    .resolve(source)
                 ),
                 DoubleOption::Off,
                 Default::default(),
@@ -219,7 +227,10 @@ fn select_play_mode_requires_a_common_resolved_course_mode() {
     let mut same_mode = select_course_row(2, 2);
     same_mode.common_key_mode = Some(KeyMode::K14);
     let same_mode = SelectItem::Course(same_mode);
-    assert_eq!(select_item_play_mode(Some(&same_mode), SelectModeFilter::All), Some(KeyMode::K14));
+    assert_eq!(
+        select_item_play_mode(Some(&same_mode), SelectModeFilter::All),
+        Some(SourceKeyMode::K14)
+    );
 
     let mixed = SelectItem::Course(select_course_row(2, 2));
     assert_eq!(select_item_play_mode(Some(&mixed), SelectModeFilter::K7), None);
@@ -228,25 +239,28 @@ fn select_play_mode_requires_a_common_resolved_course_mode() {
 #[test]
 fn visual_offset_runtime_mode_prefers_active_then_pending_play_mode() {
     assert_eq!(
-        play_config_key_mode_for_runtime(Some(KeyMode::K9), Some(KeyMode::K7)),
-        Some(KeyMode::K9)
+        play_config_key_mode_for_runtime(Some(InputKeyMode::K9), Some(InputKeyMode::K7)),
+        Some(InputKeyMode::K9)
     );
-    assert_eq!(play_config_key_mode_for_runtime(None, Some(KeyMode::K10)), Some(KeyMode::K10));
+    assert_eq!(
+        play_config_key_mode_for_runtime(None, Some(InputKeyMode::K10)),
+        Some(InputKeyMode::K10)
+    );
     assert_eq!(play_config_key_mode_for_runtime(None, None), None);
 }
 
 #[test]
 fn visual_offset_runtime_mode_updates_only_actual_mode_and_roundtrips() {
     let mut profile = ProfileConfig::new_default("default", "Default", 0);
-    profile.activate_play_mode(KeyMode::K7);
+    profile.activate_play_mode(InputKeyMode::K7);
     profile.judge.visual_offset_us = 1_000;
     profile.sync_active_play_mode();
-    profile.activate_play_mode(KeyMode::K9);
+    profile.activate_play_mode(InputKeyMode::K9);
     profile.judge.visual_offset_us = 2_000;
     profile.sync_active_play_mode();
 
     let runtime_mode =
-        play_config_key_mode_for_runtime(Some(KeyMode::K9), Some(KeyMode::K7)).unwrap();
+        play_config_key_mode_for_runtime(Some(InputKeyMode::K9), Some(InputKeyMode::K7)).unwrap();
     profile.activate_play_mode(runtime_mode);
     assert!(crate::config::settings_registry::adjust_settings_value(
         &mut profile,
@@ -257,8 +271,8 @@ fn visual_offset_runtime_mode_updates_only_actual_mode_and_roundtrips() {
 
     let mut restored: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
     restored.normalize_play_mode_configs();
-    assert_eq!(restored.play_mode_config(KeyMode::K7).visual_offset_us, 1_000);
-    assert_eq!(restored.play_mode_config(KeyMode::K9).visual_offset_us, 3_000);
+    assert_eq!(restored.play_mode_config(InputKeyMode::K7).visual_offset_us, 1_000);
+    assert_eq!(restored.play_mode_config(InputKeyMode::K9).visual_offset_us, 3_000);
 }
 
 #[cfg(target_os = "windows")]
@@ -287,7 +301,7 @@ fn visual_offset_change_during_play_load_keeps_play_preload() {
     )
     .unwrap();
     app.viewer_mode = false;
-    app.boot.profile_config.activate_play_mode(KeyMode::K7);
+    app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
     app.boot.profile_config.judge.visual_offset_us = 0;
     app.boot.profile_config.sync_active_play_mode();
     app.play.pending_play_start = Some(PendingPlayStart::from_snapshot(
@@ -305,7 +319,7 @@ fn visual_offset_change_during_play_load_keeps_play_preload() {
 
     assert_eq!(app.play.play_preload_generation, generation);
     assert!(app.play.pending_play_start.is_some());
-    assert_eq!(app.boot.profile_config.play_mode_config(KeyMode::K7).visual_offset_us, 1_000);
+    assert_eq!(app.boot.profile_config.play_mode_config(InputKeyMode::K7).visual_offset_us, 1_000);
 }
 
 #[test]

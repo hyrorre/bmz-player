@@ -17,7 +17,7 @@ pub struct ScratchMotion {
 impl ScratchMotion {
     pub fn advance(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         elapsed_us: i64,
         keyon: &[Option<TimeUs>; LANE_COUNT],
         held: &[LaneKeyHold; LANE_COUNT],
@@ -35,7 +35,7 @@ impl ScratchMotion {
 
     pub(super) fn advance_with_legacy_ms(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         elapsed_us: i64,
         legacy_ms: i64,
         keyon: &[Option<TimeUs>; LANE_COUNT],
@@ -855,7 +855,7 @@ impl AutoKeysoundScheduler {
     /// Skip notes before the seek position while keeping notes exactly on the boundary.
     pub fn starting_at(chart: &PlayableChart, start_time: TimeUs) -> Self {
         let mut scheduler = Self { not_before: Some(start_time), ..Self::default() };
-        for &lane in chart.layout_key_mode().raw().active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             scheduler.next_note_index[lane.index()] =
                 chart.first_note_index_at_or_after(lane, start_time);
         }
@@ -895,7 +895,7 @@ impl AutoKeysoundScheduler {
         audio: &mut dyn AudioScheduler,
         play_end: &PlayEndSignal,
     ) {
-        for &lane in chart.layout_key_mode().raw().active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             let lane_index = lane.index();
             if display_only_lane_mask[lane_index] {
                 continue;

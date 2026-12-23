@@ -46,14 +46,23 @@ fn lr2_notes_offset_resizes_the_shared_lane_and_keeps_ln_caps_joined() {
         let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
         for (lane, x) in [(Lane::Key1, 103.0), (Lane::Key2, 123.0)] {
             let cap = |progress| {
-                skin.note_rect_for_progress(lane, KeyMode::K7, progress, 10.0 / h, &state).unwrap()
+                skin.note_rect_for_progress(
+                    lane,
+                    bmz_core::key_mode::LayoutKeyMode::K7,
+                    progress,
+                    10.0 / h,
+                    &state,
+                )
+                .unwrap()
             };
             let head = cap(0.0);
             assert!((head.x * w - x).abs() < 0.001, "{center:?} {head:?}");
             assert!((head.y * h - y).abs() < 0.001, "{center:?} {head:?}");
             assert!((head.height * h - 18.0).abs() < 0.001);
             let tail = cap(0.5);
-            let body = skin.note_body_rect(lane, KeyMode::K7, 0.0, 0.5, &state).unwrap();
+            let body = skin
+                .note_body_rect(lane, bmz_core::key_mode::LayoutKeyMode::K7, 0.0, 0.5, &state)
+                .unwrap();
             assert!((body.y - (tail.y + tail.height)).abs() < 0.0001);
             assert!((body.y + body.height - head.y).abs() < 0.0001);
         }

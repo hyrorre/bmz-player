@@ -194,7 +194,7 @@ pub fn apply_sp_to_dp(chart: &mut PlayableChart) -> bool {
         .filter(|note| matches!(note.kind, NoteKind::Tap | NoteKind::LongStart))
         .count() as u32;
     tracing::info!(
-        mode = modes.layout().raw().as_str(),
+        mode = modes.layout().as_str(),
         total_notes = chart.total_notes,
         "converted SP chart to DP"
     );

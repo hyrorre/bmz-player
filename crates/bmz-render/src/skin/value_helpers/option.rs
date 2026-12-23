@@ -54,7 +54,7 @@ pub(crate) fn select_battle_lane_refs(
     battle: &crate::scene::SelectBattleSnapshot,
 ) -> [u8; SKIN_RANDOM_LANE_REF_COUNT] {
     let mut pattern = battle.lane_shuffle_pattern.clone();
-    if matches!(battle.key_mode, KeyMode::K10 | KeyMode::K14) {
+    if matches!(battle.key_mode.raw(), KeyMode::K10 | KeyMode::K14) {
         // The DP option label carries FLIP; key tiles show numbers within each
         // source side, including patterns that moved that side across the screen.
         for (destination, source) in pattern.iter_mut().enumerate() {
@@ -73,7 +73,7 @@ pub(crate) fn select_battle_lane_refs(
             }
         }
     }
-    random_lane_refs(&pattern, battle.key_mode)
+    random_lane_refs(&pattern, battle.key_mode.raw())
 }
 
 pub(crate) fn random_lane_refs(

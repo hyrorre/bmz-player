@@ -346,7 +346,7 @@ fn select_draw_state_exposes_planned_random_lane_pattern() {
         rows: vec![SelectRowSnapshot {
             index: 0,
             kind: SelectRowKind::Song,
-            chart_key_mode: Some(KeyMode::K7),
+            chart_key_mode: Some(SourceKeyMode::K7),
             ..SelectRowSnapshot::default()
         }],
         ..SelectSnapshot::default()

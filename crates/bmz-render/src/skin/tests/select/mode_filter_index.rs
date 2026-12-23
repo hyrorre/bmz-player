@@ -107,7 +107,7 @@ fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
     {
         let mut state = select_state(filter);
         state.select_row_kind = SelectRowKind::Song;
-        state.select_chart_key_mode = Some(KeyMode::K24);
+        state.select_chart_key_mode = Some(SourceKeyMode::K24);
         use crate::snapshot::{SkinKeyState, SkinPlayKeys};
         use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
         state.skin_attempt.keys = SkinKeyState::Select {
@@ -273,7 +273,7 @@ fn bmz_ref_19250_is_independent_of_chart_key_mode() {
     {
         let state = SkinDrawState {
             select_row_kind: SelectRowKind::Song,
-            select_chart_key_mode: Some(chart),
+            select_chart_key_mode: Some(SourceKeyMode::new(chart)),
             ..select_state(filter)
         };
         let id = SKIN_REF_BMZ_SELECT_MODE_INDEX;

@@ -305,12 +305,22 @@ fn lane_cover_changing_op_is_true_while_lane_cover_is_visible() {
 
 #[test]
 fn play_key_mode_ops_use_play_key_mode() {
-    let play_14k = SkinDrawState { key_mode: KeyMode::K14, ..SkinDrawState::default() };
+    let play_14k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
+        ..SkinDrawState::default()
+    };
 
     assert!(test_skin_op(162, &[], &play_14k));
     assert!(!test_skin_op(160, &[], &play_14k));
 
-    let play_6k = SkinDrawState { key_mode: KeyMode::K6, ..SkinDrawState::default() };
+    let play_6k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K6),
+        ),
+        ..SkinDrawState::default()
+    };
     assert!(test_skin_op(SKIN_OPTION_BMZ_KEY_MODE_BASE + 2, &[], &play_6k));
     assert!(test_skin_op(SKIN_OPTION_BMZ_NO_SCRATCH, &[], &play_6k));
     assert_eq!(skin_state_number(SKIN_REF_BMZ_KEY_MODE, &play_6k), Some(6));
@@ -357,12 +367,9 @@ fn attempt_key_refs_and_buttons_are_replaced_as_one_unit() {
         attempt.merge_known(actual);
         attempt.merge_known(plan);
         assert_eq!(attempt, actual);
-        let state = SkinDrawState {
-            skin_attempt: attempt,
-            key_mode: layout,
-            play_screen: true,
-            ..Default::default()
-        };
+        let state =
+            SkinDrawState { skin_attempt: attempt, play_screen: true, ..Default::default() };
+        assert_eq!(state.layout_key_mode().raw(), layout);
         for (id, value) in [(19180, source), (1903, effective)] {
             assert_eq!(skin_state_number(id, &state), Some(skin_key_mode_number_i64(value)));
             assert_eq!(skin_state_event_index(id, &state), skin_key_mode_number(value));

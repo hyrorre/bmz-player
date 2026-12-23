@@ -20,7 +20,7 @@ pub(super) fn plan_decide(
             system_message_visible: !snapshot.overlay.system_message.is_empty(),
             operating_time_ms: snapshot.operating_time_ms,
             ready_timer_ms: Some(play_elapsed_ms),
-            key_mode: snapshot.layout_key_mode().raw(),
+
             skin_attempt: snapshot.skin_attempt,
             chart_has_long_notes: snapshot.has_long_notes,
             rule_mode_index: snapshot.rule_mode_index,

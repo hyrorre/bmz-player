@@ -598,7 +598,10 @@ fn skin_lane_height_uses_document_note_area_for_lane_cover_offsets() {
     let manifest: SkinManifest = SkinManifest::default();
     let skin = SkinContext::from_manifest_and_document(manifest, document, []);
 
-    assert!(approx_eq(skin_lane_height_px(&skin, KeyMode::K7, 1080.0), 723.0));
+    assert!(approx_eq(
+        skin_lane_height_px(&skin, bmz_core::key_mode::LayoutKeyMode::K7, 1080.0),
+        723.0
+    ));
 }
 
 #[test]

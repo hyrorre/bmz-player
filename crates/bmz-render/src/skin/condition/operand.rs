@@ -66,13 +66,13 @@ pub(in crate::skin) fn eval_skin_draw_atom_operand(
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_hold") {
         return SkinKeyProperty::KeyOn
-            .lane(timer_id, state.key_mode)
+            .lane(timer_id, state.layout_key_mode())
             .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_hold_active[lane]) as f32);
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_fade") {
         return SkinKeyProperty::KeyOff
-            .lane(timer_id, state.key_mode)
+            .lane(timer_id, state.layout_key_mode())
             .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_fade_active[lane]) as f32);
     }
@@ -198,9 +198,11 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         SKIN_REF_BMZ_SELECT_SESSION_MODE => {
             state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index) as i32
         }
-        SKIN_REF_BMZ_SOURCE_KEY_MODE => {
-            state.skin_attempt.keys.source_key_mode().map_or(0, skin_key_mode_number)
-        }
+        SKIN_REF_BMZ_SOURCE_KEY_MODE => state
+            .skin_attempt
+            .keys
+            .source_key_mode()
+            .map_or(0, |mode| skin_key_mode_number(mode.raw())),
         SKIN_REF_BMZ_SOURCE_LN_PROFILE => {
             i32::from(state.skin_attempt.source_ln_profile_bits.unwrap_or_default())
         }
@@ -227,7 +229,7 @@ pub(in crate::skin) fn skin_state_lane_judge_event_index(
     event_id: i32,
     state: &SkinDrawState,
 ) -> Option<i32> {
-    let lane = SkinKeyProperty::Judge.lane(event_id, state.key_mode)?;
+    let lane = SkinKeyProperty::Judge.lane(event_id, state.layout_key_mode())?;
     Some(match state.lane_judge[lane.index()] {
         None => 0,
         Some(0) => 1,

@@ -14,7 +14,7 @@ pub fn sync_judge_windows(session: &mut GameSession, now: TimeUs) {
         session.base_judge_windows,
         percent,
         session.rule_mode,
-        session.key_modes().rule().raw(),
+        session.key_modes().rule(),
         rate,
     );
 }
@@ -29,7 +29,7 @@ pub fn skin_judge_percent(
     if rule == RuleMode::Dx {
         return crate::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             chart.metadata.judge_rank_spec,
-            chart.metadata.key_modes.rule().raw(),
+            chart.metadata.key_modes.rule(),
             rule,
         );
     }
@@ -61,7 +61,7 @@ pub fn judge_percent_for_play(
         rank,
         &chart.judge_rank_events,
         now,
-        chart.metadata.key_modes.rule().raw(),
+        chart.metadata.key_modes.rule(),
         rule,
     );
     if legacy { percent } else { crate::judge::window::loaded_judge_percent(percent, rule) }
@@ -467,7 +467,7 @@ fn score_primary_at(
                 && input.source == InputSource::Replay
                 && input.kind == InputKind::Press
                 && !session.display_only_lane_mask[input.lane.index()]
-                && session.chart.layout_key_mode().raw().active_lanes().contains(&input.lane)
+                && session.chart.layout_key_mode().active_lanes().contains(&input.lane)
             {
                 presses.push(crate::replay::ReplayPress {
                     lane: input.lane,
@@ -613,7 +613,7 @@ pub(super) fn prepare_viewer_seek_inner(
     apply_viewer_pgreat_prefix(session, start_time);
     if let Some(autoplay) = &mut session.autoplay {
         autoplay.skip_before(&session.chart, start_time);
-        for &lane in session.chart.layout_key_mode().raw().active_lanes() {
+        for &lane in session.chart.layout_key_mode().active_lanes() {
             if autoplay.is_lane_enabled(lane)
                 && session.judge.core.representative_long(lane).is_some()
             {
@@ -665,7 +665,7 @@ pub(super) fn prepare_viewer_seek_inner(
         opponent.conditional.processed_time = Some(before);
         if let Some(autoplay) = &mut opponent.autoplay {
             autoplay.skip_before(&opponent.chart, start_time);
-            for &lane in opponent.chart.layout_key_mode().raw().active_lanes() {
+            for &lane in opponent.chart.layout_key_mode().active_lanes() {
                 if autoplay.is_lane_enabled(lane)
                     && opponent.judge.core.representative_long(lane).is_some()
                 {
@@ -916,7 +916,7 @@ fn chart_prefix_events(
         }
     }
     // Display-only battle lanes can be present on an SP source chart.
-    for &lane in &Lane::ALL[..chart.layout_key_mode().raw().pattern_len()] {
+    for &lane in &Lane::ALL[..chart.layout_key_mode().pattern_len()] {
         if !includes_lane(lane) {
             continue;
         }
@@ -1083,10 +1083,10 @@ pub(super) fn next_battle_opponent_time(
     }
     let next_tick = TimeUs(previous.0.div_euclid(1_000).saturating_add(1).saturating_mul(1_000));
     let pending = opponent.judge.hln_body_visuals().next().is_some()
-        || opponent.lane_hcn_timer[..opponent.chart.layout_key_mode().raw().pattern_len()]
+        || opponent.lane_hcn_timer[..opponent.chart.layout_key_mode().pattern_len()]
             .iter()
             .any(Option::is_some)
-        || opponent.chart.layout_key_mode().raw().active_lanes().iter().any(|lane| {
+        || opponent.chart.layout_key_mode().active_lanes().iter().any(|lane| {
             let state = &opponent.judge.core.lanes[lane.index()];
             state.active_long.is_some()
                 || opponent.chart.notes_for_lane(*lane)[state.next_note_index..]
@@ -1210,12 +1210,11 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
 pub(super) fn battle_display_lane(
     judgement: &JudgementEvent,
     primary: Option<(&JudgeEngine, &PlayableChart)>,
-    key_mode: KeyMode,
+    display_mode: LayoutKeyMode,
 ) -> Lane {
     let source = primary
         .and_then(|(judge, chart)| judge.note_by_id(chart, judgement.note_id?))
         .map_or(judgement.lane, |note| note.lane);
-    let display_mode = if key_mode.is_keyboard() { KeyMode::K48 } else { KeyMode::K14 };
     if display_mode.is_second_player(source) { source } else { display_mode.flipped_lane(source) }
 }
 
@@ -1235,7 +1234,7 @@ fn publish_battle_judgements(
         display.judgement.lane = battle_display_lane(
             &display.judgement,
             display_uses_primary_arrangement.then_some((&session.judge, &session.chart)),
-            session.chart.layout_key_mode().raw(),
+            session.chart.layout_key_mode(),
         );
         display.judgement.affects_score = false;
         let lane = display.judgement.lane.index();
@@ -1318,7 +1317,7 @@ pub(super) fn sync_opponent_judge_windows(
         opponent.base_judge_windows,
         percent,
         opponent.rule_mode,
-        opponent.chart.metadata.key_modes.rule().raw(),
+        opponent.chart.metadata.key_modes.rule(),
         rate,
     );
 }
@@ -1435,7 +1434,7 @@ fn battle_opponent_misses(opponent: &mut BattleOpponentSession, at: TimeUs) -> J
 fn battle_opponent_passes(opponent: &mut BattleOpponentSession, at: TimeUs) -> JudgeOutcome {
     let mut held = opponent.lane_keyon_started_at;
     if let Some(autoplay) = &opponent.autoplay {
-        for &lane in opponent.chart.layout_key_mode().raw().active_lanes() {
+        for &lane in opponent.chart.layout_key_mode().active_lanes() {
             if autoplay.is_lane_enabled(lane) {
                 held[lane.index()] = None;
             }

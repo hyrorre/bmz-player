@@ -2,7 +2,7 @@
 //! to the LR2 processed-note count, both in full playback and after a viewer seek.
 use bmz_chart::model::LongNoteMode;
 use bmz_core::clear::GaugeType;
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::time::TimeUs;
 
 use super::legacy::{advance_at, judge_counts};
@@ -21,7 +21,7 @@ fn chart_of(mode: LongNoteMode, zone: bool) -> PlayableChart {
 }
 
 fn lr2_session(chart: PlayableChart) -> GameSession {
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     let mut session = session_with_autoplay(chart);
     session.rule_mode = RuleMode::Lr2;
 

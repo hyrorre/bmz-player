@@ -536,7 +536,7 @@ impl ResolvedSkinClip {
 pub(super) fn lr2_note_destination(
     document: &SkinDocument,
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
 ) -> Option<&SkinDestinationDef> {
     document.note.as_ref()?.lr2_dst.get(skin_note_index(document, lane, key_mode))?.as_ref()
 }
@@ -544,7 +544,7 @@ pub(super) fn lr2_note_destination(
 pub(super) fn lr2_note_frame(
     document: &SkinDocument,
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     options: &[i32],
     state: &SkinDrawState,
 ) -> Option<ResolvedSkinFrame> {
@@ -563,7 +563,7 @@ pub(super) fn lr2_note_frame(
 pub(super) fn note_lane_area_for_state(
     document: &SkinDocument,
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     options: &[i32],
     state: &SkinDrawState,
 ) -> Option<Rect> {
@@ -575,7 +575,7 @@ pub(super) fn note_lane_area_for_state(
 pub(super) fn note_lane_area_for_frame(
     document: &SkinDocument,
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     options: &[i32],
     frame: Option<ResolvedSkinFrame>,
 ) -> Option<Rect> {
@@ -585,7 +585,7 @@ pub(super) fn note_lane_area_for_frame(
 fn resolve_note_lane_area(
     document: &SkinDocument,
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     options: &[i32],
     resolve_frame: impl FnOnce() -> Option<ResolvedSkinFrame>,
 ) -> Option<Rect> {

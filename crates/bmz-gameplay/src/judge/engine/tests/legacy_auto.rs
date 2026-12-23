@@ -7,7 +7,8 @@ use bmz_core::input::{InputDeviceKind, InputSource};
 use super::*;
 
 fn legacy_engine() -> JudgeEngine {
-    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let window =
+        crate::judge::window::note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
     engine.set_legacy_inline_mines(true);
     engine

@@ -1,4 +1,4 @@
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::SourceKeyMode;
 
 /// 比較対象として採用した表示名と EX SCORE。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -465,21 +465,13 @@ impl DoubleOption {
         matches!(self, Self::Battle | Self::BattleAutoScratch)
     }
 
-    pub const fn normalize_for_key_mode(self, key_mode: KeyMode) -> Self {
+    pub const fn normalize_for_key_mode(self, key_mode: SourceKeyMode) -> Self {
         match self {
             Self::Off => Self::Off,
             Self::Flip if key_mode.is_double() => Self::Flip,
             Self::Flip => Self::Off,
-            Self::Battle | Self::BattleAutoScratch if key_mode.battle_mode().is_some() => self,
+            Self::Battle | Self::BattleAutoScratch if key_mode.supports_battle() => self,
             Self::Battle | Self::BattleAutoScratch => Self::Off,
-        }
-    }
-
-    /// Key mode that BATTLE plays a 5K/7K/24K chart in. Other modes are not doubled.
-    pub const fn battle_key_mode(source: KeyMode) -> KeyMode {
-        match source.battle_mode() {
-            Some(mode) => mode,
-            None => source,
         }
     }
 
@@ -639,14 +631,23 @@ mod tests {
 
     #[test]
     fn double_option_normalizes_for_supported_key_modes() {
-        assert_eq!(DoubleOption::Flip.normalize_for_key_mode(KeyMode::K7), DoubleOption::Off);
-        assert_eq!(DoubleOption::Flip.normalize_for_key_mode(KeyMode::K14), DoubleOption::Flip);
-        assert_eq!(DoubleOption::Battle.normalize_for_key_mode(KeyMode::K7), DoubleOption::Battle);
+        assert_eq!(DoubleOption::Flip.normalize_for_key_mode(SourceKeyMode::K7), DoubleOption::Off);
         assert_eq!(
-            DoubleOption::BattleAutoScratch.normalize_for_key_mode(KeyMode::K5),
+            DoubleOption::Flip.normalize_for_key_mode(SourceKeyMode::K14),
+            DoubleOption::Flip
+        );
+        assert_eq!(
+            DoubleOption::Battle.normalize_for_key_mode(SourceKeyMode::K7),
+            DoubleOption::Battle
+        );
+        assert_eq!(
+            DoubleOption::BattleAutoScratch.normalize_for_key_mode(SourceKeyMode::K5),
             DoubleOption::BattleAutoScratch
         );
-        assert_eq!(DoubleOption::Battle.normalize_for_key_mode(KeyMode::K14), DoubleOption::Off);
+        assert_eq!(
+            DoubleOption::Battle.normalize_for_key_mode(SourceKeyMode::K14),
+            DoubleOption::Off
+        );
     }
 
     #[test]

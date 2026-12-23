@@ -319,8 +319,8 @@ impl WinitApp {
             .map(|prepared| prepared.chart.metadata.key_modes)
             .or_else(|| snapshot.skin_attempt.keys.modes())
             .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
-        let key_mode = key_modes.input().raw();
-        self.activate_play_start_key_mode(key_modes.input(), &mut options);
+        let key_mode = key_modes.input();
+        self.activate_play_start_key_mode(key_mode, &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
         if snapshot.skin_attempt.keys.modes().is_none()
@@ -435,7 +435,7 @@ impl WinitApp {
         mode: bmz_core::key_mode::InputKeyMode,
         options: &mut PlayStartOptions,
     ) {
-        self.boot.profile_config.activate_play_mode(mode.raw());
+        self.boot.profile_config.activate_play_mode(mode);
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         options.hs_fix = self.select.hs_fix_option;

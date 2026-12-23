@@ -90,7 +90,7 @@ impl RuleQueue {
         &mut self,
         config: &ObsConfig,
         events: &[ObsTrigger],
-        play_key_mode: Option<KeyMode>,
+        play_key_mode: Option<InputKeyMode>,
         visual_only: bool,
     ) {
         for trigger in events {
@@ -101,7 +101,9 @@ impl RuleQueue {
             }
             for rule in config.rules.iter().flatten().take(512).filter(|r| r.trigger == *trigger) {
                 if rule.has_unsupported_key_mode()
-                    || rule.key_mode.is_some_and(|mode| Some(mode) != play_key_mode)
+                    || rule
+                        .key_mode
+                        .is_some_and(|mode| Some(mode) != play_key_mode.map(InputKeyMode::raw))
                 {
                     continue;
                 }

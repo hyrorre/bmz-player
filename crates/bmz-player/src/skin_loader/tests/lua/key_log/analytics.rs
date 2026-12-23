@@ -154,10 +154,10 @@ fn key_log_density_restores_nested_play_and_ignores_stale_frames() {
             ..Default::default()
         }
     };
-    let mut log = Arc::new(SkinKeyLog::new(KeyMode::K7));
+    let mut log = Arc::new(SkinKeyLog::new(bmz_core::key_mode::LayoutKeyMode::K7));
     let older = frame(&mut log, 1_000_735);
     let outer = frame(&mut log, 1_000_735);
-    let mut other = Arc::new(SkinKeyLog::new(KeyMode::K7));
+    let mut other = Arc::new(SkinKeyLog::new(bmz_core::key_mode::LayoutKeyMode::K7));
     let _ = frame(&mut other, 2_000_890);
     let _ = frame(&mut other, 2_000_890);
     let inner = frame(&mut other, 2_000_890);

@@ -1,7 +1,8 @@
 //! Key-related skin values travel together. Only Select exposes raw settings.
 //! Once the chart exists a planned value can no longer replace its actual modes.
 
-use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_core::key_mode::{KeyTransformation, LayoutKeyMode, PlayKeyModes, RuleKeyMode};
 use bmz_core::lane::KeyMode;
 
 /// The four conversion buttons (355, 356, 360, 361).
@@ -51,6 +52,16 @@ impl SkinKeyState {
         }
     }
 
+    /// Chartless placeholders use the legacy 7K board and windows. This
+    /// fallback must not supply a source identity to Select, scores or IR.
+    pub fn layout_key_mode(self) -> LayoutKeyMode {
+        self.modes().map_or(LayoutKeyMode::K7, PlayKeyModes::layout)
+    }
+
+    pub fn rule_key_mode(self) -> RuleKeyMode {
+        self.modes().map_or(RuleKeyMode::K7, PlayKeyModes::rule)
+    }
+
     /// The chart establishes the modes but does not encode FLIP or scratch
     /// placement. Preserve those details only for the matching play attempt.
     pub fn resolve_chart(self, modes: PlayKeyModes) -> Self {
@@ -67,8 +78,8 @@ impl SkinKeyState {
             && self.double_option_index() == other.double_option_index()
     }
 
-    pub fn source_key_mode(self) -> Option<KeyMode> {
-        self.modes().map(|modes| modes.source().raw())
+    pub fn source_key_mode(self) -> Option<SourceKeyMode> {
+        self.modes().map(PlayKeyModes::source)
     }
 
     /// Select previews the profile slot. Attempt refs describe the actual rules.
@@ -119,9 +130,7 @@ impl SkinKeyState {
             Self::Planned(keys) | Self::Resolved(keys) => Some(match keys.modes.transformation() {
                 KeyTransformation::DoubleBattle { auto_scratch: false } => 2,
                 KeyTransformation::DoubleBattle { auto_scratch: true } => 3,
-                KeyTransformation::Native if keys.flip && keys.modes.source().raw().is_double() => {
-                    1
-                }
+                KeyTransformation::Native if keys.flip && keys.modes.source().is_double() => 1,
                 _ => 0,
             }),
         }

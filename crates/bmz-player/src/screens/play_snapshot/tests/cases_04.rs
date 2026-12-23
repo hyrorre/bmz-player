@@ -322,7 +322,7 @@ fn scratch_offsets_render_with_beatoraja_rotation_after_skin_conversion() {
     {
         let snapshot = build_render_snapshot(&session, visual_time, &[], None);
         let state = SkinDrawState {
-            key_mode: KeyMode::K14,
+            skin_attempt: snapshot.skin_attempt,
             skin_offsets: snapshot.skin_offsets,
             ..SkinDrawState::default()
         };

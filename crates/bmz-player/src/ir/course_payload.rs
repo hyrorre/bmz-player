@@ -287,7 +287,6 @@ fn course_result_clear_type(result: &CourseResultSummary) -> bmz_core::clear::Cl
 mod tests {
     use bmz_core::clear::{ClearType, GaugeType};
     use bmz_core::course::CourseKind;
-    use bmz_core::lane::KeyMode;
 
     use crate::ln_policy::LnScorePolicy;
     use crate::screens::result_model::{
@@ -755,7 +754,7 @@ mod tests {
             total_gauge: 0.0,
             judge_rank: None,
             note_judge_window: None,
-            key_mode: KeyMode::K7,
+
             has_long_notes: false,
             long_note_mode: bmz_chart::model::LongNoteMode::Ln,
             judge_counts: ResultJudgeCounts::default(),

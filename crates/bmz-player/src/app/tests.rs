@@ -98,6 +98,7 @@ fn select_keys_9k() -> SceneInputResolver {
 }
 
 fn play_option_input_for(input: &ProfileInputConfig, key_mode: KeyMode) -> PlayOptionInput {
+    let key_mode = bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input();
     PlayOptionInput::new(
         key_mode,
         crate::config::play::lane_binding_for_chart(input, key_mode),

@@ -130,7 +130,7 @@ fn hispeed_transition_defaults_for_old_profiles_and_preserves_zero() {
         let mut decoded: ProfileConfig =
             toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
         decoded.normalize_play_mode_configs();
-        decoded.activate_play_mode(KeyMode::K9);
+        decoded.activate_play_mode(bmz_core::key_mode::InputKeyMode::K9);
         assert_eq!(decoded.lane.hispeed_transition_ms, duration);
     }
     profile.lane.hispeed_transition_ms = u32::MAX;

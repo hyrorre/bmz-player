@@ -1188,7 +1188,7 @@ mod tests {
         tracker.sync_before(&app, &profile);
         app.input.gamepad_slot_runtime_device_ids = [Some(42), None];
         app.downloads.legacy_save_dir = "legacy".into();
-        profile.active_play_mode = KeyMode::K14;
+        profile.active_play_mode = bmz_core::key_mode::InputKeyMode::K14;
         profile.input.analog_scratch_timeout_ms = 999;
         profile.skin.legacy_offsets.push(SkinOffsetConfig::default());
         profile.ui.language = "ja-JP".into();

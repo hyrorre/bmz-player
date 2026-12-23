@@ -5,6 +5,7 @@
 use bmz_chart::model::LongNoteMode;
 use bmz_core::clear::GaugeType;
 use bmz_core::input::InputKind;
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 
 use super::legacy::{judge_counts, legacy_session, taps_chart};
@@ -56,7 +57,7 @@ fn session_7to9(chart: PlayableChart, alternating: bool, hp: f32, rule: RuleMode
     let mut session = legacy_session(chart);
     if rule != RuleMode::Lr2 {
         let windows =
-            crate::judge::window::judge_windows_for_keymode_and_rule_mode(KeyMode::K9, rule);
+            crate::judge::window::judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K9, rule);
         session.rule_mode = rule;
         session.base_judge_windows = windows;
         session.base_judge_window = windows.note;
@@ -70,7 +71,7 @@ fn session_7to9(chart: PlayableChart, alternating: bool, hp: f32, rule: RuleMode
         GaugeType::Hard,
         160.0,
         total_notes,
-        GaugeProperty::for_rule_mode(KeyMode::K9, rule, None),
+        GaugeProperty::for_rule_mode(RuleKeyMode::K9, rule, None),
         rule,
     );
     session.gauge.set_initial_value(hp);

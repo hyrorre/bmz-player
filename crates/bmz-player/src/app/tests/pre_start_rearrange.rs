@@ -60,7 +60,7 @@ fn new_loading_app(event_loop: &EventLoop<AppUserEvent>) -> LoadingApp {
     app.viewer_mode = false;
     app.viewer_waiting = false;
     app.integrations.last_scene_kind = Some(AppSceneKind::Play);
-    app.boot.profile_config.activate_play_mode(KeyMode::K7);
+    app.boot.profile_config.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
     app.boot.profile_config.sync_active_play_mode();
     let snapshot = RenderSnapshot::default();
     app.play.last_started_chart_id = Some(chart_id);

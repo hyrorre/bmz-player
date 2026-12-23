@@ -126,13 +126,20 @@ fn wmii_next_rank_draw_predicates_use_forward_rank_boundaries() {
 fn result_key_mode_ops_use_result_key_mode() {
     let result_5k = SkinDrawState {
         result_failed: Some(false),
-        key_mode: KeyMode::K5,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5),
+        ),
         ..SkinDrawState::default()
     };
     assert!(test_skin_op(161, &[], &result_5k));
     assert!(!test_skin_op(160, &[], &result_5k));
 
-    let result_14k = SkinDrawState { key_mode: KeyMode::K14, ..result_5k };
+    let result_14k = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
+        ..result_5k
+    };
     assert!(test_skin_op(162, &[], &result_14k));
     assert!(test_skin_op(SKIN_OPTION_BMZ_KEY_MODE_LAST, &[], &result_14k));
     assert!(test_skin_op(SKIN_OPTION_BMZ_DOUBLE_PLAY, &[], &result_14k));

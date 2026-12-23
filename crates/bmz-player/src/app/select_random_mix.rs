@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 
 const RANDOM_MIX_COURSE_KEY: &str = "random-mix";
 
@@ -17,7 +18,7 @@ impl WinitApp {
         };
         let active_song_roots = enabled_root_paths(&self.boot.app_config);
         charts.retain(|chart| chart_is_in_active_song_roots(chart, Some(&active_song_roots)));
-        let key_mode = self.selected_source_key_mode().unwrap_or(KeyMode::K7);
+        let key_mode = self.selected_source_key_mode().unwrap_or(SourceKeyMode::K7);
         let seed = crate::random_option_seed::fresh_bms_random_seed();
         let config = self.boot.profile_config.select.random_mix;
         let Some(definition) = build_random_mix_definition(&charts, config, key_mode, seed) else {
@@ -82,7 +83,7 @@ fn random_mix_settings_entry(event_id: i32) -> Option<SettingsEntryId> {
 pub(super) fn build_random_mix_definition(
     charts: &[ChartListItem],
     config: crate::config::profile_config::RandomMixConfig,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     seed: u64,
 ) -> Option<bmz_core::course::CourseDefinition> {
     let mut rng = RandomMixRng::new(seed);
@@ -190,7 +191,7 @@ fn random_mix_bpm_matches(chart: &ChartListItem, min: u32, max: u32) -> bool {
 
 fn random_mix_candidate_matches(
     chart: &ChartListItem,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     min_level: u32,
     max_level: u32,
     min_bpm: u32,
@@ -204,7 +205,7 @@ fn random_mix_candidate_matches(
 fn random_mix_target_chart<'a>(
     charts: &'a [ChartListItem],
     default: &'a ChartListItem,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
     min_level: u32,
     max_level: u32,
     min_bpm: u32,
@@ -329,7 +330,8 @@ mod tests {
             ..Default::default()
         };
 
-        let definition = build_random_mix_definition(&charts, config, KeyMode::K7, 7).unwrap();
+        let definition =
+            build_random_mix_definition(&charts, config, SourceKeyMode::K7, 7).unwrap();
 
         assert_eq!(definition.entries.len(), 2);
         let ids =
@@ -352,7 +354,8 @@ mod tests {
             ..Default::default()
         };
 
-        let definition = build_random_mix_definition(&charts, config, KeyMode::K7, 11).unwrap();
+        let definition =
+            build_random_mix_definition(&charts, config, SourceKeyMode::K7, 11).unwrap();
         let ids =
             definition.entries.iter().map(|entry| entry.chart_id.unwrap()).collect::<HashSet<_>>();
 
@@ -372,7 +375,8 @@ mod tests {
             ..Default::default()
         };
 
-        let definition = build_random_mix_definition(&charts, config, KeyMode::K7, 3).unwrap();
+        let definition =
+            build_random_mix_definition(&charts, config, SourceKeyMode::K7, 3).unwrap();
 
         assert!((2..=4).contains(&definition.entries.len()));
     }
@@ -384,7 +388,7 @@ mod tests {
         let definition = build_random_mix_definition(
             &charts,
             crate::config::profile_config::RandomMixConfig::default(),
-            KeyMode::K7,
+            SourceKeyMode::K7,
             3,
         )
         .unwrap();
@@ -406,7 +410,8 @@ mod tests {
             ..Default::default()
         };
 
-        let definition = build_random_mix_definition(&charts, config, KeyMode::K7, 7).unwrap();
+        let definition =
+            build_random_mix_definition(&charts, config, SourceKeyMode::K7, 7).unwrap();
         let ids =
             definition.entries.iter().map(|entry| entry.chart_id.unwrap()).collect::<HashSet<_>>();
 

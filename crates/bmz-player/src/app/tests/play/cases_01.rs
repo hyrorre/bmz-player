@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::{InputKeyMode, LayoutKeyMode};
 
 #[test]
 fn smoke_play_frame_counter_only_exits_at_the_requested_count() {
@@ -48,7 +49,7 @@ fn active_play_visual_offset_sync_preserves_auto_adjusted_value() {
 }
 
 fn adjust_visual_offset_ms_for_test(profile: &mut ProfileConfig, key_mode: KeyMode, delta: i32) {
-    profile.activate_play_mode(key_mode);
+    profile.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input());
     assert!(crate::config::settings_registry::adjust_settings_value(
         profile,
         crate::config::settings_registry::SettingsEntryId::VisualOffsetMs,
@@ -65,7 +66,7 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
     adjust_visual_offset_ms_for_test(&mut profile, KeyMode::K14, 8);
     sync_play_realtime_profile_settings(
         None,
-        Some(KeyMode::K14),
+        Some(InputKeyMode::K14),
         &mut last_play_snapshot,
         &profile,
     );
@@ -77,7 +78,7 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
         profile.judge.visual_offset_auto_adjust = !profile.judge.visual_offset_auto_adjust;
         sync_play_realtime_profile_settings(
             None,
-            Some(KeyMode::K14),
+            Some(InputKeyMode::K14),
             &mut last_play_snapshot,
             &profile,
         );
@@ -212,7 +213,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
     let mut visual = PendingPlayVisualInput::new(binding, false);
@@ -227,7 +228,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     let mut snapshot = RenderSnapshot::default();
     crate::screens::play_snapshot::refresh_pending_play_input_visuals(
         &mut snapshot,
-        KeyMode::K7,
+        bmz_core::key_mode::LayoutKeyMode::K7,
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
@@ -247,7 +248,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
     visual.apply_event(&release, TimeUs(160_000));
     crate::screens::play_snapshot::refresh_pending_play_input_visuals(
         &mut snapshot,
-        KeyMode::K7,
+        LayoutKeyMode::K7,
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
@@ -263,7 +264,7 @@ fn pending_play_input_state_hands_off_without_resetting_keybeam_timer() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
     let mut visual = PendingPlayVisualInput::new(binding, false);
@@ -348,7 +349,7 @@ fn pending_play_input_suppresses_human_keybeam_for_full_autoplay() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let binding = crate::config::play::lane_binding_for_chart_with_slots(
         &profile.input,
-        KeyMode::K7,
+        InputKeyMode::K7,
         Default::default(),
     );
     let mut visual = PendingPlayVisualInput::new(binding, true);

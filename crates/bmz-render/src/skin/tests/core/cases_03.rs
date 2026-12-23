@@ -111,7 +111,9 @@ fn result_operating_time_refs_follow_application_time() {
 #[test]
 fn skin_state_number_maps_beatoraja_point_score() {
     let state = SkinDrawState {
-        key_mode: KeyMode::K7,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         max_combo: 45,
         total_notes: 100,
         judge_counts: DisplayJudgeCounts {
@@ -126,7 +128,12 @@ fn skin_state_number_maps_beatoraja_point_score() {
     };
     assert_eq!(skin_state_number(100, &state), Some(89_500));
 
-    let five_key = SkinDrawState { key_mode: KeyMode::K5, ..state };
+    let five_key = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5),
+        ),
+        ..state
+    };
     assert_eq!(skin_state_number(100, &five_key), Some(55_000));
 }
 
@@ -134,7 +141,9 @@ const O12_RULES: [(usize, &str); 4] = [(0, "Beatoraja"), (1, "LR2oraja"), (2, "D
 
 fn o12_state(rule: usize, key_mode: KeyMode, pgreat: u32, great: u32) -> SkinDrawState {
     SkinDrawState {
-        key_mode,
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+        ),
         rule_mode_index: rule,
         max_combo: 1,
         total_notes: 1,
@@ -191,7 +200,9 @@ fn o12_2_the_lr2_skin_number_follows_the_rule() {
         (KeyMode::K9, 100_000),
     ] {
         let state = SkinDrawState {
-            key_mode,
+            skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+            ),
             rule_mode_index: 3,
             lr2_opponent: Some(crate::snapshot::OpponentRenderSnapshot {
                 total_notes: 1,

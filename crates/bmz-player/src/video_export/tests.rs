@@ -675,7 +675,6 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
             &prepared.play,
             &prepared.profile,
             prepared.best,
-            prepared.play.session.chart.layout_key_mode().raw(),
             prepared.mode,
         );
         assert_eq!(load.text_values[&1], name, "{target:?}");

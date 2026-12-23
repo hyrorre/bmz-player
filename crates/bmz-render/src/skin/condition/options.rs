@@ -193,15 +193,15 @@ pub(in crate::skin) fn test_skin_op(
             state.skin_attempt.keys.source_key_mode().is_some_and(|mode| {
                 key_mode_option_matches(
                     SKIN_OPTION_BMZ_KEY_MODE_BASE + (op - SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE),
-                    mode,
+                    mode.raw(),
                 )
             })
         }
         SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K => {
-            state.skin_attempt.keys.source_key_mode() == Some(KeyMode::K24)
+            state.skin_attempt.keys.source_key_mode() == Some(SourceKeyMode::K24)
         }
         SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K => {
-            state.skin_attempt.keys.source_key_mode() == Some(KeyMode::K48)
+            state.skin_attempt.keys.source_key_mode() == Some(SourceKeyMode::K48)
         }
         SKIN_OPTION_BMZ_SEVEN_TO_SIX => state.skin_attempt.keys.seven_to_six(),
         SKIN_OPTION_BMZ_SEVEN_TO_EIGHT => state.skin_attempt.keys.seven_to_eight(),

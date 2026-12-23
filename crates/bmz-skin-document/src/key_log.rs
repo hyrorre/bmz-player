@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bmz_core::input::{InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::judge::{Judge, TimingSide};
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::LayoutKeyMode;
 
 pub const KEY_LOG_SLOTS: usize = 16;
 const HISTORY: usize = 4096;
@@ -30,7 +30,7 @@ pub struct SkinKeyLogFrame {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinKeyLog {
-    mode: KeyMode,
+    mode: LayoutKeyMode,
     lanes: Vec<SkinKeyLogLane>,
     history: VecDeque<KeyLogPress>,
     total: u64,
@@ -111,7 +111,16 @@ impl SkinKeyLogLane {
 }
 
 impl SkinKeyLog {
-    pub fn new(mode: KeyMode) -> Self {
+    /// The key log includes visible opponent lanes.
+    ///
+    /// ```compile_fail,E0308
+    /// use bmz_core::key_mode::PlayKeyModes;
+    /// use bmz_skin_document::SkinKeyLog;
+    /// fn key_log(modes: PlayKeyModes) -> SkinKeyLog {
+    ///     SkinKeyLog::new(modes.source())
+    /// }
+    /// ```
+    pub fn new(mode: LayoutKeyMode) -> Self {
         let lanes = mode
             .active_lanes()
             .iter()
@@ -126,7 +135,7 @@ impl SkinKeyLog {
         Self { mode, lanes, history: VecDeque::new(), total: 0, session: Arc::new(()) }
     }
 
-    pub fn mode(&self) -> KeyMode {
+    pub fn mode(&self) -> LayoutKeyMode {
         self.mode
     }
 
@@ -197,18 +206,17 @@ mod tests {
 
     #[test]
     fn key_log_addresses_every_key_by_player_and_keyon_offset() {
-        use KeyMode::*;
         for (mode, players, first, last) in [
-            (K4, 1, 1, 4),
-            (K5, 1, 0, 5),
-            (K6, 1, 1, 6),
-            (K7, 1, 0, 7),
-            (K8, 1, 1, 8),
-            (K9, 1, 1, 9),
-            (K10, 2, 0, 5),
-            (K14, 2, 0, 7),
-            (K24, 1, 1, 26),
-            (K48, 2, 1, 26),
+            (LayoutKeyMode::K4, 1, 1, 4),
+            (LayoutKeyMode::K5, 1, 0, 5),
+            (LayoutKeyMode::K6, 1, 1, 6),
+            (LayoutKeyMode::K7, 1, 0, 7),
+            (LayoutKeyMode::K8, 1, 1, 8),
+            (LayoutKeyMode::K9, 1, 1, 9),
+            (LayoutKeyMode::K10, 2, 0, 5),
+            (LayoutKeyMode::K14, 2, 0, 7),
+            (LayoutKeyMode::K24, 1, 1, 26),
+            (LayoutKeyMode::K48, 2, 1, 26),
         ] {
             let mut log = SkinKeyLog::new(mode);
             for &lane in mode.active_lanes() {
@@ -231,7 +239,7 @@ mod tests {
 
     #[test]
     fn key_log_wraps_slots_and_history_without_losing_lane_totals() {
-        let mut log = SkinKeyLog::new(KeyMode::K7);
+        let mut log = SkinKeyLog::new(LayoutKeyMode::K7);
         log.record(press(Lane::Key8, 0), None);
         for time in 0..=HISTORY {
             let input = press(Lane::Key1, time as i64 * 7_001);
@@ -252,7 +260,7 @@ mod tests {
 
     #[test]
     fn key_log_auto_press_has_no_synthetic_release_timer() {
-        let mut log = SkinKeyLog::new(KeyMode::K7);
+        let mut log = SkinKeyLog::new(LayoutKeyMode::K7);
         let input = InputEvent { source: InputSource::Auto, ..press(Lane::Key1, 10) };
         log.record(input, Some((Judge::PGreat, TimingSide::Fast)));
         log.record(InputEvent { kind: InputKind::Release, time: TimeUs(40), ..input }, None);
@@ -263,7 +271,7 @@ mod tests {
     #[test]
     fn key_log_matches_only_the_latest_scratch_press_and_first_release() {
         use ScratchDirection::{Down, Up};
-        let mut log = SkinKeyLog::new(KeyMode::K10);
+        let mut log = SkinKeyLog::new(LayoutKeyMode::K10);
         for (time, kind, direction) in [
             (10, InputKind::Press, Up),
             (20, InputKind::Press, Down),
@@ -287,7 +295,7 @@ mod tests {
     #[test]
     fn key_log_judgement_codes_keep_empty_poor_and_unjudged_separate() {
         use Judge::*;
-        let mut log = SkinKeyLog::new(KeyMode::K7);
+        let mut log = SkinKeyLog::new(LayoutKeyMode::K7);
         let input = press(Lane::Key1, 12_000);
         log.record(input, None);
         for judge in [PGreat, Great, Good, Bad, Poor, EmptyPoor] {

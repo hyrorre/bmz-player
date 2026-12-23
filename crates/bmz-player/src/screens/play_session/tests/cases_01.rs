@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 #[test]
 fn cli_overrides_reach_game_session_and_auto_scratch() {
@@ -148,39 +149,114 @@ fn build_game_session_uses_visual_offset_auto_adjust_from_profile() {
     assert!(session.input_offset_auto_adjust.is_some());
 }
 
+fn auto_opponent() -> BattleOpponentOptions {
+    BattleOpponentOptions {
+        ghost: None,
+        replay_player: None,
+        replay_judge_rate_percent: 100,
+        gauge: None,
+        arrange: ArrangeOption::Normal,
+        arrange_2p: ArrangeOption::Normal,
+        double_option: DoubleOption::Off,
+        arrange_seed: None,
+        arrange_seed_2p: None,
+        legacy_arrange_seed: false,
+        packed_seed: None,
+        lr2_seed: None,
+        bms_random_choices: None,
+        bms_switch_choices: None,
+        arrange_pattern: None,
+        s_random_scheme: SRandomScheme::default(),
+        s_random_scheme_2p: None,
+        h_random_threshold_ms: None,
+        conditional_keeps_bmz_clock: false,
+    }
+}
+
+fn native_opponent_session(mode: KeyMode, primary: Lane, session_mode: SessionMode) -> GameSession {
+    let mut player = chart();
+    player.metadata.key_modes = PlayKeyModes::from_import(mode);
+    player.end_time = TimeUs(2_000_000);
+    let mut opponent = player.clone();
+    player.lane_notes[primary.index()].push(note(1, primary, 1_000_000));
+    opponent.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
+    build_game_session(
+        Arc::new(player),
+        &ProfileConfig::new_default("default", "Default", 1),
+        PlaySessionOptions {
+            session_mode,
+            battle_opponent: Some(auto_opponent()),
+            opponent_chart: Some(Arc::new(opponent)),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn non_expanded_opponent_does_not_publish_into_the_players_judgement() {
+    for mode in [
+        KeyMode::K4,
+        KeyMode::K6,
+        KeyMode::K8,
+        KeyMode::K9,
+        KeyMode::K10,
+        KeyMode::K14,
+        KeyMode::K48,
+    ] {
+        for session_mode in [SessionMode::GBattle, SessionMode::AutoplayBattle] {
+            let mut session = native_opponent_session(mode, Lane::Key2, session_mode);
+            session.audio_clock.pause_at(TimeUs(1_000_000));
+            bmz_gameplay::session::advance_session_frame(
+                &mut session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            let rival = session.opponent.independent.as_ref().unwrap();
+            assert_eq!(rival.score.past_notes, 1, "{mode:?}");
+            assert!(
+                session.recent_judgements.iter().all(|judge| judge.lane == Lane::Key2),
+                "{mode:?} {session_mode:?}"
+            );
+            assert_eq!(
+                session.recent_judgements.len(),
+                usize::from(session_mode.primary_autoplay())
+            );
+            assert!(!rival.publish_display_judgements);
+        }
+    }
+}
+
+#[test]
+fn non_expanded_opponent_keeps_both_sides_of_the_players_native_dp_field() {
+    use crate::screens::play_snapshot::{
+        PlayRenderSnapshotCache, PlayfieldProjection, build_render_snapshot,
+    };
+    let now = TimeUs(980_000);
+    for session_mode in [SessionMode::Normal, SessionMode::AutoplayBattle] {
+        let session = native_opponent_session(KeyMode::K14, Lane::Key14, session_mode);
+        let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+        let mut snapshot = build_render_snapshot(&session, now, &[], None);
+        assert_eq!(snapshot.visible_notes[Lane::Key14.index()].len(), 1);
+        let [projection, ..] = PlayfieldProjection::pool(&session, &cache);
+        projection.project(&mut snapshot, now, &mut Default::default());
+        assert_eq!(snapshot.visible_notes[Lane::Key14.index()].len(), 1, "{session_mode:?}");
+        assert!(snapshot.visible_notes[Lane::Key1.index()].is_empty());
+    }
+}
+
 #[test]
 fn g_battle_keeps_primary_input_offset_auto_adjust_enabled() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.judge.visual_offset_auto_adjust = true;
     let mut battle_chart = chart();
-    battle_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    battle_chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
     let opponent_chart = Arc::new(battle_chart.clone());
+    expand_opponent_for_test(&mut battle_chart);
     let session = build_game_session(
         Arc::new(battle_chart),
         &profile,
         PlaySessionOptions {
             session_mode: SessionMode::GBattle,
-            battle_opponent: Some(BattleOpponentOptions {
-                ghost: None,
-                replay_player: None,
-                replay_judge_rate_percent: 100,
-                gauge: None,
-                arrange: ArrangeOption::Normal,
-                arrange_2p: ArrangeOption::Normal,
-                double_option: DoubleOption::Off,
-                arrange_seed: None,
-                arrange_seed_2p: None,
-                legacy_arrange_seed: false,
-                packed_seed: None,
-                lr2_seed: None,
-                bms_random_choices: None,
-                bms_switch_choices: None,
-                arrange_pattern: None,
-                s_random_scheme: SRandomScheme::default(),
-                s_random_scheme_2p: None,
-                h_random_threshold_ms: None,
-                conditional_keeps_bmz_clock: false,
-            }),
+            battle_opponent: Some(auto_opponent()),
             opponent_chart: Some(opponent_chart),
             ..PlaySessionOptions::default()
         },
@@ -233,7 +309,7 @@ fn g_battle_ghost_restarts_on_the_new_layout_and_rejects_wrong_note_counts() {
             },
         );
         let mut opponent = chart();
-        opponent.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+        opponent.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
         opponent.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
         options.opponent_chart = Some(Arc::new(opponent));
         let mut primary = chart();
@@ -287,32 +363,15 @@ fn assert_battle_target_session_mode(mode: SessionMode, index: u8) {
     // total remains owned by the one primary note.
     primary.total_notes = 1;
     let mut opponent = chart();
-    opponent.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    opponent.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
     let session = build_game_session(
         Arc::new(primary),
         &profile,
         PlaySessionOptions {
             session_mode: mode,
             battle_opponent: Some(BattleOpponentOptions {
-                ghost: None,
                 replay_player: Some(ReplayPlayer::default()),
-                replay_judge_rate_percent: 100,
-                gauge: None,
-                arrange: ArrangeOption::Normal,
-                arrange_2p: ArrangeOption::Normal,
-                double_option: DoubleOption::Off,
-                arrange_seed: None,
-                arrange_seed_2p: None,
-                legacy_arrange_seed: false,
-                packed_seed: None,
-                lr2_seed: None,
-                bms_random_choices: None,
-                bms_switch_choices: None,
-                arrange_pattern: None,
-                s_random_scheme: SRandomScheme::default(),
-                s_random_scheme_2p: None,
-                h_random_threshold_ms: None,
-                conditional_keeps_bmz_clock: false,
+                ..auto_opponent()
             }),
             opponent_chart: Some(Arc::new(opponent)),
             ..PlaySessionOptions::default()
@@ -396,7 +455,7 @@ fn requested_conversion_does_not_reinterpret_native_nine_key_charts() {
     assert_eq!(
         session.base_judge_windows,
         bmz_gameplay::judge::window::judge_windows_for_keymode_and_rule_mode(
-            KeyMode::K9,
+            RuleKeyMode::K9,
             session.rule_mode
         )
     );
@@ -410,7 +469,7 @@ fn session_uses_source_mode_presentation_settings_for_battle_layout() {
     profile.lane.target_green_number = 285;
     profile.judge.visual_offset_us = 6_000;
     profile.sync_active_play_mode();
-    profile.activate_play_mode(KeyMode::K14);
+    profile.activate_play_mode(InputKeyMode::K14);
     profile.lane.hispeed = 4.5;
     profile.lane.target_green_number = 220;
     profile.judge.visual_offset_us = -12_000;
@@ -431,7 +490,7 @@ fn session_uses_source_mode_presentation_settings_for_battle_layout() {
 fn autoplay_battle_keeps_genuine_double_chart_lanes_scored() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut double_chart = chart();
-    double_chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K10);
+    double_chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K10);
     double_chart.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
     double_chart.lane_notes[Lane::Key8.index()].push(note(2, Lane::Key8, 1_000_000));
     double_chart.total_notes = 2;
@@ -533,7 +592,7 @@ fn placeholder_session_visuals_use_visual_offset_for_skin_judge_timing() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -556,7 +615,7 @@ fn placeholder_session_visuals_preserve_preloaded_meta_images() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -580,7 +639,7 @@ fn placeholder_session_visuals_initialize_floating_hispeed_for_ready_display() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -601,7 +660,7 @@ fn placeholder_session_visuals_use_hsfix_to_select_hispeed_mode() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -631,7 +690,7 @@ fn placeholder_session_visuals_apply_no_speed_constraint() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
 
@@ -665,7 +724,7 @@ fn placeholder_session_visuals_match_session_bga_modes() {
         apply_placeholder_session_visuals(
             &mut snapshot,
             &profile,
-            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            PlayKeyModes::from_import(KeyMode::K7),
             &options,
         );
         let session = build_game_session(Arc::new(chart()), &profile, options);
@@ -727,7 +786,7 @@ fn placeholder_session_visuals_expose_score_save_and_play_modes() {
         apply_placeholder_session_visuals(
             &mut snapshot,
             &profile,
-            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            PlayKeyModes::from_import(KeyMode::K7),
             &options,
         );
         assert_eq!(snapshot.score_save_enabled, save);
@@ -739,11 +798,8 @@ fn placeholder_session_visuals_expose_score_save_and_play_modes() {
     apply_placeholder_session_visuals(
         &mut battle_snapshot,
         &profile,
-        PlayKeyModes::try_new(
-            bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7),
-            KeyTransformation::OpponentBattle,
-        )
-        .unwrap(),
+        PlayKeyModes::try_new(SourceKeyMode::new(KeyMode::K7), KeyTransformation::OpponentBattle)
+            .unwrap(),
         &PlaySessionOptions { session_mode: SessionMode::GBattle, ..PlaySessionOptions::default() },
     );
     assert!(!battle_snapshot.replay_playback);
@@ -762,7 +818,7 @@ fn practice_session_disables_legacy_profile_autoplay() {
     apply_placeholder_session_visuals(
         &mut snapshot,
         &profile,
-        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        PlayKeyModes::from_import(KeyMode::K7),
         &options,
     );
     let session = build_game_session(Arc::new(chart()), &profile, options);
@@ -787,7 +843,7 @@ fn placeholder_session_visuals_match_session_bga_expand() {
         apply_placeholder_session_visuals(
             &mut snapshot,
             &profile,
-            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+            PlayKeyModes::from_import(KeyMode::K7),
             &options,
         );
         let session = build_game_session(Arc::new(chart()), &profile, options);
@@ -801,9 +857,9 @@ fn placeholder_session_visuals_match_session_bga_expand() {
 fn build_game_session_picks_gauge_property_from_chart_keymode() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart_k5 = chart();
-    chart_k5.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5);
+    chart_k5.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K5);
     let mut chart_k7 = chart();
-    chart_k7.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    chart_k7.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
 
     let session_k5 =
         build_game_session(Arc::new(chart_k5), &profile, PlaySessionOptions::default());

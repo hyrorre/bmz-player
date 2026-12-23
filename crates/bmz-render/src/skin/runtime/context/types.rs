@@ -198,7 +198,7 @@ pub struct JudgeRegionState {
 /// レーンから判定領域 index へ (beatoraja `JudgeManager.updateMicro` 同式)。
 /// beatoraja はキーモード内のレーン番号を `レーン数 / 領域数` で割る。
 /// 9KEYS の3領域は KEY1-3 / KEY4-6 / KEY7-9 になる。
-pub fn lane_judge_region(lane: Lane, key_mode: KeyMode, region_count: usize) -> usize {
+pub fn lane_judge_region(lane: Lane, key_mode: LayoutKeyMode, region_count: usize) -> usize {
     if region_count == 0 {
         return 0;
     }
@@ -211,7 +211,7 @@ pub fn lane_judge_region(lane: Lane, key_mode: KeyMode, region_count: usize) -> 
 pub fn build_judge_region_state(
     recent_judgements: &[crate::snapshot::DisplayJudgement],
     render_now_us: i64,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     region_count: usize,
 ) -> JudgeRegionState {
     let mut judge_ms = [None; MAX_JUDGE_REGIONS];
@@ -638,7 +638,7 @@ pub(in crate::skin) struct ResultRectBatchCacheKey {
     pub(in crate::skin) destination_index: usize,
     pub(in crate::skin) kind: ResultRectBatchKind,
     pub(in crate::skin) frame: ResolvedSkinFrame,
-    pub(in crate::skin) key_mode: KeyMode,
+    pub(in crate::skin) key_mode: RuleKeyMode,
     pub(in crate::skin) judge_rank: Option<i32>,
     pub(in crate::skin) visible_len: usize,
     pub(in crate::skin) data_hash: u64,

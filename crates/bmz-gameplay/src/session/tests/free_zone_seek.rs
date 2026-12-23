@@ -56,7 +56,7 @@ fn import_in(text: &str, key_mode: KeyMode) -> PlayableChart {
 
 /// An AUTOPLAY session of `chart` under `rule`.
 fn rule_session(chart: PlayableChart, rule: RuleMode) -> GameSession {
-    let key_mode = chart.metadata.key_modes.rule().raw();
+    let key_mode = chart.metadata.key_modes.rule();
     let mut session = session_with_autoplay(chart);
     let windows = judge_windows_for_keymode_and_rule_mode(key_mode, rule);
     session.rule_mode = rule;

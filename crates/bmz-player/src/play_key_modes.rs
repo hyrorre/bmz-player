@@ -52,7 +52,7 @@ impl PlayKeyOptions {
     }
 
     pub(crate) const fn resolve(self, source: SourceKeyMode) -> ResolvedKeyOptions {
-        let double = self.double.normalize_for_key_mode(source.raw());
+        let double = self.double.normalize_for_key_mode(source);
         let requested = if self.opponent {
             PlayKeyModes::try_new(source, KeyTransformation::OpponentBattle)
         } else if double.is_battle() {

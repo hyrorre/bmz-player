@@ -41,11 +41,11 @@ impl WinitApp {
                 let input = &self.boot.profile_config.input;
                 visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
                     input,
-                    start.key_modes.input().raw(),
+                    start.key_modes.input(),
                     slots,
                 );
                 self.play.play_option_input = Some(PlayOptionInput::new(
-                    start.key_modes.input().raw(),
+                    start.key_modes.input(),
                     visual.binding.clone(),
                     input,
                     slots,
@@ -83,7 +83,7 @@ impl WinitApp {
                                 prepared.session_options.gamepad_slots = slots;
                                 let input = prepared.preloaded.chart.metadata.key_modes.input();
                                 prepared.session_options.hs_fix = hs_fix_option_from_profile(
-                                    self.boot.profile_config.play_mode_config(input.raw()).hs_fix,
+                                    self.boot.profile_config.play_mode_config(input).hs_fix,
                                 );
                                 prepared.preloaded.skin_attempt.hsfix_index =
                                     Some(crate::skin_extension::hsfix_index(
@@ -393,7 +393,7 @@ impl WinitApp {
         snapshot.ln_score_policy_index =
             Some(crate::skin_extension::ln_score_policy_index(prepared.score_key.ln_policy));
         let input = prepared.chart.metadata.key_modes.input();
-        let config = self.boot.profile_config.play_mode_config(input.raw());
+        let config = self.boot.profile_config.play_mode_config(input);
         snapshot.skin_attempt.hsfix_index =
             Some(crate::skin_extension::hsfix_index(hs_fix_option_from_profile(config.hs_fix)));
         snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(&config);

@@ -70,7 +70,7 @@ fn battle_preview_fixed_patterns_match_the_actual_arrangement_for_each_mode_and_
                         .map(|notes| notes[0].id.0 as u8)
                         .collect();
                     assert_eq!(
-                        preview_arrange_pattern(mode, &arrangement),
+                        preview_arrange_pattern(SourceKeyMode::new(mode), &arrangement),
                         Some(expected),
                         "{mode:?} {arrange:?} legacy={legacy} {double:?}"
                     );
@@ -116,7 +116,7 @@ fn battle_preview_draws_lr2_random_lanes_from_a_fresh_sequence() {
         [Lane::Key8, Lane::Key9, Lane::Key10, Lane::Key11, Lane::Key12, Lane::Key13, Lane::Key14];
 
     let arrangement = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Normal, 2179);
-    let pattern = preview_arrange_pattern(KeyMode::K7, &arrangement).unwrap();
+    let pattern = preview_arrange_pattern(SourceKeyMode::K7, &arrangement).unwrap();
     assert_lr2_keys(&pattern, &p1_keys, &[1, 5, 2, 6, 3, 7, 4]);
     assert_eq!(pattern[Lane::Scratch.index()], 0);
     // Applying the pattern moves the notes the same way.
@@ -140,30 +140,30 @@ fn battle_preview_draws_lr2_random_lanes_from_a_fresh_sequence() {
     assert_eq!(source.lane_notes[Lane::Key7.index()][0].id, NoteId(Lane::Key6.index() as u32));
 
     let identity = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Normal, 391);
-    let pattern = preview_arrange_pattern(KeyMode::K7, &identity).unwrap();
+    let pattern = preview_arrange_pattern(SourceKeyMode::K7, &identity).unwrap();
     assert_eq!(pattern, (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect::<Vec<_>>());
 
     // DP: 1P draws first and 2P continues the same sequence.
     let double = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Random, 2179);
-    let pattern = preview_arrange_pattern(KeyMode::K14, &double).unwrap();
+    let pattern = preview_arrange_pattern(SourceKeyMode::K14, &double).unwrap();
     assert_lr2_keys(&pattern, &p1_keys, &[1, 5, 2, 6, 3, 7, 4]);
     assert_lr2_keys(&pattern, &p2_keys, &[4, 6, 5, 2, 1, 7, 3]);
     // A 2P side that does not draw leaves the 1P lanes as they were.
     let one_side = lr2_arrangement(ArrangeOption::Mirror, ArrangeOption::Random, 2179);
-    let pattern = preview_arrange_pattern(KeyMode::K14, &one_side).unwrap();
+    let pattern = preview_arrange_pattern(SourceKeyMode::K14, &one_side).unwrap();
     assert_lr2_keys(&pattern, &p1_keys, &[7, 6, 5, 4, 3, 2, 1]);
     assert_lr2_keys(&pattern, &p2_keys, &[1, 5, 2, 6, 3, 7, 4]);
 
     let five = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Normal, 2179);
-    let pattern = preview_arrange_pattern(KeyMode::K5, &five).unwrap();
+    let pattern = preview_arrange_pattern(SourceKeyMode::K5, &five).unwrap();
     assert_lr2_keys(&pattern, &p1_keys[..5], &[1, 4, 2, 5, 3]);
 
     // Out-of-range LR2 seeds and per-note options are not drawn as fixed keys.
     let out_of_range = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Normal, 0x7fff);
     assert_eq!(out_of_range.lr2_seed, None);
-    assert!(preview_arrange_pattern(KeyMode::K7, &out_of_range).is_none());
+    assert!(preview_arrange_pattern(SourceKeyMode::K7, &out_of_range).is_none());
     let s_random = lr2_arrangement(ArrangeOption::SRandom, ArrangeOption::Normal, 2179);
-    assert!(preview_arrange_pattern(KeyMode::K7, &s_random).is_none());
+    assert!(preview_arrange_pattern(SourceKeyMode::K7, &s_random).is_none());
 }
 
 #[test]
@@ -179,20 +179,20 @@ fn battle_preview_draws_the_p1_seed_of_a_d_battle_row_on_an_sp_chart() {
         .arrangement()
     };
     let expected =
-        preview_arrange_pattern(KeyMode::K7, &seed_row(DoubleOption::Off, 0x123456)).unwrap();
+        preview_arrange_pattern(SourceKeyMode::K7, &seed_row(DoubleOption::Off, 0x123456)).unwrap();
     assert_ne!(expected, (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect::<Vec<_>>());
 
     // D-BATTLE packs both sides like DP even though the row's chart is 7K.
     for double_option in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
         assert_eq!(
-            preview_arrange_pattern(KeyMode::K7, &seed_row(double_option, 0x654321_123456)),
+            preview_arrange_pattern(SourceKeyMode::K7, &seed_row(double_option, 0x654321_123456)),
             Some(expected.clone()),
             "{double_option:?}"
         );
     }
     // Other rows keep the SP format, where a value above 24 bits is invalid.
     assert!(
-        preview_arrange_pattern(KeyMode::K7, &seed_row(DoubleOption::Off, 0x654321_123456))
+        preview_arrange_pattern(SourceKeyMode::K7, &seed_row(DoubleOption::Off, 0x654321_123456))
             .is_none()
     );
 }
@@ -209,12 +209,12 @@ fn battle_preview_never_draws_a_missing_seed_or_a_note_randomization_as_fixed_ke
         }
         .arrangement();
         assert_eq!(
-            preview_arrange_pattern(KeyMode::K7, &arrangement).is_some(),
+            preview_arrange_pattern(SourceKeyMode::K7, &arrangement).is_some(),
             matches!(arrange, ArrangeOption::Normal | ArrangeOption::Mirror)
         );
         arrangement.packed_seed = Some(0);
         assert_eq!(
-            preview_arrange_pattern(KeyMode::K7, &arrangement).is_some(),
+            preview_arrange_pattern(SourceKeyMode::K7, &arrangement).is_some(),
             matches!(
                 arrange,
                 ArrangeOption::Normal
@@ -227,6 +227,6 @@ fn battle_preview_never_draws_a_missing_seed_or_a_note_randomization_as_fixed_ke
             )
         );
         arrangement.arrange_pattern = Some(vec![0; 16]);
-        assert!(preview_arrange_pattern(KeyMode::K7, &arrangement).is_none());
+        assert!(preview_arrange_pattern(SourceKeyMode::K7, &arrangement).is_none());
     }
 }

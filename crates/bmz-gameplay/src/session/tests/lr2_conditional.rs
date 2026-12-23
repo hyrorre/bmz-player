@@ -5,6 +5,7 @@ use bmz_chart::import::{AssetLookup, BmsRandomSource};
 use bmz_chart::model::{LongNoteMode, NoteKind};
 use bmz_core::clear::GaugeType;
 use bmz_core::input::InputKind;
+use bmz_core::key_mode::RuleKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::time::TimeUs;
 
@@ -1259,7 +1260,7 @@ fn auto_session_for_rule(chart: PlayableChart, total: u32, rule: RuleMode) -> Ga
     let mut session = auto_session(chart, total);
     if rule != RuleMode::Lr2 {
         let windows =
-            crate::judge::window::judge_windows_for_keymode_and_rule_mode(KeyMode::K7, rule);
+            crate::judge::window::judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, rule);
         session.rule_mode = rule;
         session.base_judge_windows = windows;
         session.base_judge_window = windows.note;

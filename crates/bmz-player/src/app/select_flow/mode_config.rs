@@ -1,26 +1,27 @@
 use super::*;
 use crate::config::profile_config::SelectInputModeConfig;
+use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
 pub(in crate::app) fn select_item_play_mode(
     item: Option<&SelectItem>,
     filter: SelectModeFilter,
-) -> Option<KeyMode> {
+) -> Option<SourceKeyMode> {
     match item {
         Some(SelectItem::Chart(row)) => row
             .chart
             .as_ref()
-            .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            .or_else(|| filter.key_mode())
-            .or(Some(KeyMode::K7)),
-        Some(SelectItem::Course(row)) => row.common_key_mode,
-        _ => filter.key_mode().or(Some(KeyMode::K7)),
+            .and_then(|chart| chart.source_key_mode())
+            .or_else(|| filter.key_mode().map(SourceKeyMode::new))
+            .or(Some(SourceKeyMode::K7)),
+        Some(SelectItem::Course(row)) => row.common_key_mode.map(SourceKeyMode::new),
+        _ => filter.key_mode().map(SourceKeyMode::new).or(Some(SourceKeyMode::K7)),
     }
 }
 
 pub(in crate::app) fn play_config_key_mode_for_runtime(
-    active_play: Option<KeyMode>,
-    pending_play: Option<KeyMode>,
-) -> Option<KeyMode> {
+    active_play: Option<InputKeyMode>,
+    pending_play: Option<InputKeyMode>,
+) -> Option<InputKeyMode> {
     active_play.or(pending_play)
 }
 
@@ -28,7 +29,7 @@ pub(in crate::app) fn play_config_key_mode_for_runtime(
 /// `play_mode` describes the chart after conversion and battle options.
 pub(in crate::app) fn select_arrange_option_lane(
     input_mode: SelectInputModeConfig,
-    play_mode: Option<KeyMode>,
+    play_mode: Option<InputKeyMode>,
     lane: Lane,
 ) -> Lane {
     if input_mode == SelectInputModeConfig::Key9 {
@@ -47,7 +48,7 @@ pub(in crate::app) fn select_arrange_option_lane(
 
 impl WinitApp {
     /// The source chart mode, before conversion (library queries and skin attempt identity).
-    pub(super) fn selected_source_key_mode(&self) -> Option<KeyMode> {
+    pub(super) fn selected_source_key_mode(&self) -> Option<SourceKeyMode> {
         select_item_play_mode(
             self.select.select_items.get(self.select.selected_index),
             self.select.select_mode_filter,
@@ -65,14 +66,9 @@ impl WinitApp {
     }
 
     /// The profile slot used for editing and starting the selected chart.
-    pub(super) fn selected_play_config_key_mode(&self) -> Option<KeyMode> {
-        self.selected_source_key_mode().map(|source| {
-            self.selected_key_options()
-                .resolve(bmz_core::key_mode::SourceKeyMode::new(source))
-                .modes()
-                .input()
-                .raw()
-        })
+    pub(super) fn selected_play_config_key_mode(&self) -> Option<InputKeyMode> {
+        self.selected_source_key_mode()
+            .map(|source| self.selected_key_options().resolve(source).modes().input())
     }
 
     /// Both controllers edit the player's arrangement in SP. Keep the physical
@@ -80,10 +76,6 @@ impl WinitApp {
     pub(super) fn selected_arrange_option_lane(&self, lane: Lane) -> Lane {
         let mode = self.selected_play_config_key_mode();
         select_arrange_option_lane(self.boot.profile_config.input.select_input_mode, mode, lane)
-    }
-
-    pub(super) fn selected_key_mode_conversion(&self) -> KeyModeConversionConfig {
-        self.selected_key_options().available_conversion()
     }
 
     pub(super) fn sync_selected_play_mode(&mut self) {

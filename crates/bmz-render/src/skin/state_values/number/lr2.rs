@@ -70,7 +70,7 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
             counts.great,
             counts.good,
             state.select_total_notes,
-            state.select_chart_key_mode.unwrap_or(state.key_mode),
+            selected_rule_key_mode(state),
         )),
         73 => {
             let max = i64::from(state.select_total_notes) * 2;
@@ -147,12 +147,19 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
     }
 }
 
+fn selected_rule_key_mode(state: &SkinDrawState) -> RuleKeyMode {
+    state.select_chart_key_mode.map_or_else(
+        || state.rule_key_mode(),
+        |mode| bmz_core::key_mode::PlayKeyModes::native(mode).rule(),
+    )
+}
+
 /// LR2's level bar limit per key mode (`levelbarflash_5/7/9` defaults): levels above
 /// it flash, and the bar graphs reach full length at it.
 pub(in crate::skin) fn lr2_level_bar_limit(state: &SkinDrawState) -> i64 {
-    match state.select_chart_key_mode.unwrap_or(state.key_mode) {
-        KeyMode::K5 | KeyMode::K10 => 9,
-        KeyMode::K9 => 42,
+    match selected_rule_key_mode(state) {
+        RuleKeyMode::K5 | RuleKeyMode::K10 => 9,
+        RuleKeyMode::K9 => 42,
         _ => 12,
     }
 }
@@ -232,18 +239,24 @@ fn lr2_play_point_score(
     if state.rule_mode_index == crate::snapshot::LR2_RULE_MODE_INDEX {
         return i64::from(lr2_rule_point_score(state, pgreat, great, good, total_notes));
     }
-    lr2_point_score(pgreat, great, good, total_notes, state.key_mode)
+    lr2_point_score(pgreat, great, good, total_notes, state.rule_key_mode())
 }
 
 /// LR2's score: (PG*4 + GR*2 + GD) * 50000 / notes, halved in 10-point steps
 /// outside 7/14 keys.
-fn lr2_point_score(pgreat: u32, great: u32, good: u32, total_notes: u32, key_mode: KeyMode) -> i64 {
+fn lr2_point_score(
+    pgreat: u32,
+    great: u32,
+    good: u32,
+    total_notes: u32,
+    key_mode: RuleKeyMode,
+) -> i64 {
     if total_notes == 0 {
         return 0;
     }
     let points = (i64::from(pgreat) * 4 + i64::from(great) * 2 + i64::from(good)) * 50_000
         / i64::from(total_notes);
-    if matches!(key_mode, KeyMode::K7 | KeyMode::K14) { points } else { points / 20 * 10 }
+    if matches!(key_mode, RuleKeyMode::K7 | RuleKeyMode::K14) { points } else { points / 20 * 10 }
 }
 
 /// LR2 shows the gauge in steps of 2%.

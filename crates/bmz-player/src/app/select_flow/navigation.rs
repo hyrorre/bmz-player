@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 
 pub(super) fn choose_random_chart_id(chart_ids: &[i64]) -> Option<i64> {
     crate::random_index::random_index(chart_ids.len())
@@ -1179,8 +1180,8 @@ impl WinitApp {
         let key_mode = row
             .chart
             .as_ref()
-            .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            .unwrap_or_default();
+            .and_then(|chart| chart.source_key_mode())
+            .unwrap_or(SourceKeyMode::K7);
         let ln_policy = crate::ln_policy::score_ln_policy(
             self.boot.profile_config.play.ln_mode_policy,
             ln_profile,

@@ -15,7 +15,7 @@ enum NotePart {
 /// each frame so skin/source, option, LIFT and user-offset changes take effect.
 pub(crate) struct PreparedNoteLayout<'a> {
     skin: &'a SkinContext,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     tap_sprites: [OnceCell<Option<NoteSprite>>; LANE_COUNT],
     processed_sprites: [OnceCell<Option<NoteSprite>>; LANE_COUNT],
     areas: [Option<Rect>; LANE_COUNT],
@@ -34,7 +34,7 @@ pub(crate) struct PreparedNoteLayout<'a> {
 impl SkinContext {
     pub(crate) fn prepare_note_layout<'a>(
         &'a self,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         state: &'a SkinDrawState,
     ) -> PreparedNoteLayout<'a> {
         let mut layout = PreparedNoteLayout {

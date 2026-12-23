@@ -284,7 +284,7 @@ pub(super) fn write_chart(
         genre => chart.metadata.genre.as_str(),
         difficulty_name => chart.metadata.difficulty_name.as_str(),
         play_level => chart.metadata.play_level.as_str(),
-        mode => chart.metadata.source_key_mode.raw().as_str(),
+        mode => chart.metadata.source_key_mode.as_str(),
         total_notes => chart.total_notes,
         initial_bpm => chart.metadata.initial_bpm,
         min_bpm => stats.min_bpm,
@@ -300,8 +300,8 @@ pub(super) fn write_chart(
         banner_file => chart.metadata.banner_file.as_str(),
         backbmp_file => chart.metadata.backbmp_file.as_str(),
         judge_rank => chart.metadata.judge_rank,
-        gauge_total => gauge_total_for_key_mode(
-            chart.metadata.source_key_mode.raw(),
+        gauge_total => gauge_total_for_source(
+            chart.metadata.source_key_mode,
             chart.metadata.total,
             stats.ln_counts.canonical_total_notes(chart.total_notes),
         ),

@@ -519,7 +519,7 @@ pub(super) fn lua_main_state_text_values(
         .iter()
         .copied()
         .zip(draw_state.result_lane_scores.iter())
-        .take(draw_state.key_mode.pattern_len())
+        .take(draw_state.layout_key_mode().pattern_len())
     {
         if score.is_some() {
             refs.push(SkinLaneValue::Rank.id(lane));

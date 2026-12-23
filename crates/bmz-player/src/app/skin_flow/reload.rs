@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 impl WinitApp {
     fn current_play_preload(&self) -> Option<&PendingPlayPreload> {
@@ -335,7 +336,7 @@ impl WinitApp {
 
     pub(super) fn apply_active_play_skin_options_fast_path(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         options: &BTreeMap<String, String>,
     ) -> bool {
         let Some((enabled_options, property_ops)) =
@@ -361,7 +362,7 @@ impl WinitApp {
 
     pub(super) fn play_skin_options_need_full_reload(
         &self,
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         trimmed_path: &str,
     ) -> bool {
         let path = if trimmed_path.is_empty() {
@@ -398,7 +399,7 @@ impl WinitApp {
     /// 直前と同じ mode かつ path/options/files が同じなら何もしない。
     pub(super) fn spawn_play_skin_decode_for(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         session_mode: SessionMode,
         mut runtime_state: bmz_skin::LuaLoadRuntimeState,
     ) {

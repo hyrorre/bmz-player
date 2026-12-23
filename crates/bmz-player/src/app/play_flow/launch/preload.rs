@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
 use crate::storage::replay::BeatorajaReplayLayout;
+use bmz_core::key_mode::InputKeyMode;
 use bmz_core::key_mode::SourceKeyMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +235,7 @@ impl WinitApp {
         else {
             return;
         };
-        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         let replication = self.boot.profile_config.rival.chart_replication_mode;
 
         // KEY4 G-BATTLE target is an explicit per-play choice and must win over
@@ -351,7 +352,7 @@ impl WinitApp {
             self.queue_play_skin_for_chart(chart_id, &options, chart_metadata.as_ref(), None);
         let play_skin_key_mode = snapshot.skin_attempt.keys.modes().map_or_else(
             || self.play_skin_key_mode_for_chart(chart_id, &options),
-            |modes| modes.input().raw(),
+            |modes| modes.input(),
         );
         snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(
             &self.boot.profile_config.play_mode_config(play_skin_key_mode),
@@ -448,7 +449,7 @@ impl WinitApp {
     /// select_items に持っている `ChartListItem.mode` から KeyMode を引く。
     /// コース行から開始した譜面など select_items に Chart 行が無い場合は DB を参照し、
     /// 未知 / 見つからない場合だけデフォルトの 7K を返す。
-    pub(super) fn key_mode_for_chart(&self, chart_id: i64) -> KeyMode {
+    pub(super) fn key_mode_for_chart(&self, chart_id: i64) -> SourceKeyMode {
         if self.select_viewer.is_none()
             && let Some(key_mode) = self
                 .select
@@ -456,7 +457,7 @@ impl WinitApp {
                 .iter()
                 .find_map(|item| match item {
                     SelectItem::Chart(row) => row.chart.as_ref().and_then(|chart| {
-                        (chart.chart_id == chart_id).then(|| KeyMode::from_str_opt(&chart.mode))
+                        (chart.chart_id == chart_id).then(|| chart.source_key_mode())
                     }),
                     _ => None,
                 })
@@ -465,13 +466,12 @@ impl WinitApp {
             return key_mode;
         }
         match self.play_library().list_charts_by_ids(&[chart_id]) {
-            Ok(mut charts) => charts
-                .pop()
-                .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-                .unwrap_or_default(),
+            Ok(mut charts) => {
+                charts.pop().and_then(|chart| chart.source_key_mode()).unwrap_or(SourceKeyMode::K7)
+            }
             Err(error) => {
                 tracing::warn!(chart_id, %error, "failed to load chart key_mode for play skin");
-                KeyMode::default()
+                SourceKeyMode::K7
             }
         }
     }
@@ -498,7 +498,7 @@ impl WinitApp {
         };
         let input = attempt.keys.modes().map_or_else(
             || self.play_skin_key_mode_for_chart(chart_id, options),
-            |modes| modes.input().raw(),
+            |modes| modes.input(),
         );
         let profile = &self.boot.profile_config;
         let hs_fix = hs_fix_option_from_profile(profile.play_mode_config(input).hs_fix);
@@ -575,7 +575,7 @@ impl WinitApp {
         profile: &ProfileConfig,
         ln_policy_setting: LnPolicySetting,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let source_key_mode = match KeyMode::from_str_opt(&chart.mode) {
+        let source_key_mode = match chart.source_key_mode() {
             Some(mode) => mode,
             None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
@@ -584,7 +584,7 @@ impl WinitApp {
             options.ln_mode_override,
             chart.ln_profile,
         );
-        let applied = options.key_options().resolve(SourceKeyMode::new(source_key_mode));
+        let applied = options.key_options().resolve(source_key_mode);
         let gauge = options.gauge.unwrap_or(profile.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             ghost_display: profile.play.ghost_display.min(3),
@@ -632,15 +632,15 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) -> bmz_core::key_mode::PlayKeyModes {
-        options.key_options().resolve(SourceKeyMode::new(self.key_mode_for_chart(chart_id))).modes()
+        options.key_options().resolve(self.key_mode_for_chart(chart_id)).modes()
     }
 
     pub(super) fn play_skin_key_mode_for_chart(
         &self,
         chart_id: i64,
         options: &PlayStartOptions,
-    ) -> KeyMode {
-        self.planned_key_modes_for_chart(chart_id, options).input().raw()
+    ) -> InputKeyMode {
+        self.planned_key_modes_for_chart(chart_id, options).input()
     }
 
     /// Decide and direct Play entry use the same recorded settings until the
@@ -657,11 +657,7 @@ impl WinitApp {
         snapshot.ln_score_policy_index =
             key.map(|key| crate::skin_extension::ln_score_policy_index(key.ln_policy));
         if let (Some(chart), Some(key)) = (chart, key) {
-            let source = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
-            snapshot.total_notes = chart
-                .scored_total_notes(key.ln_policy)
-                .saturating_mul(decide_total_notes_multiplier(source, options));
-            snapshot.judge_rank = Some(chart.judge_percent(rule));
+            apply_planned_chart_metrics(snapshot, chart, options, key);
         }
         snapshot.judge_rank = snapshot
             .judge_rank
@@ -716,7 +712,7 @@ impl WinitApp {
         options: &PlayStartOptions,
     ) -> ScoreKey {
         let (ln_policy_setting, rule_mode) = self.play_scoring_settings(options);
-        let source_key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        let source_key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         play_skin_score_key(
             chart.sha256,
             chart.ln_profile,
@@ -922,13 +918,12 @@ impl WinitApp {
 fn play_skin_score_key(
     chart_sha256: [u8; 32],
     ln_profile: crate::ln_policy::ChartLnProfile,
-    source_key_mode: KeyMode,
+    source_key_mode: SourceKeyMode,
     options: &PlayStartOptions,
     ln_policy_setting: LnPolicySetting,
     rule_mode: RuleMode,
 ) -> ScoreKey {
-    let double_option =
-        options.key_options().resolve(SourceKeyMode::new(source_key_mode)).double_option();
+    let double_option = options.key_options().resolve(source_key_mode).double_option();
     let ln_policy = crate::ln_policy::course_score_ln_policy(
         ln_policy_setting,
         options.ln_mode_override,
@@ -937,8 +932,18 @@ fn play_skin_score_key(
     ScoreKey::with_options(chart_sha256, ln_policy, double_option.score_bucket(), rule_mode)
 }
 
-fn decide_total_notes_multiplier(source_key_mode: KeyMode, options: &PlayStartOptions) -> u32 {
-    options.key_options().resolve(SourceKeyMode::new(source_key_mode)).note_multiplier()
+fn apply_planned_chart_metrics(
+    snapshot: &mut RenderSnapshot,
+    chart: &ChartListItem,
+    options: &PlayStartOptions,
+    score_key: ScoreKey,
+) {
+    let source = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+    let applied = options.key_options().resolve(source);
+    snapshot.total_notes =
+        chart.scored_total_notes(score_key.ln_policy).saturating_mul(applied.note_multiplier());
+    snapshot.judge_rank =
+        Some(chart.judge_percent_for_key_mode(applied.modes().rule(), score_key.rule_mode));
 }
 
 pub(in crate::app) fn rival_arrange_options(
@@ -964,7 +969,7 @@ fn apply_rival_score_replication(
     options: &mut PlayStartOptions,
     score: &crate::storage::network_db::IrRivalScoreRecord,
     replication: crate::config::profile_config::ChartReplicationModeConfig,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
 ) {
     use crate::config::profile_config::ChartReplicationModeConfig;
 
@@ -1017,7 +1022,7 @@ fn apply_battle_target_replication(
     options: &mut PlayStartOptions,
     arrangement: &crate::screens::play_start::BattleTargetArrangement,
     replication: crate::config::profile_config::ChartReplicationModeConfig,
-    key_mode: KeyMode,
+    key_mode: SourceKeyMode,
 ) {
     use crate::config::profile_config::ChartReplicationModeConfig;
 
@@ -1090,7 +1095,11 @@ fn apply_battle_target_replication(
 /// RIVALCHART MIRROR: mirror the copied chart left to right on each side and keep it as
 /// an ordinary option and seed. Without the rival's seed or lanes only NORMAL and MIRROR,
 /// which need none, are swapped.
-fn mirror_replicated_chart(options: &mut PlayStartOptions, key_mode: KeyMode, copied_chart: bool) {
+fn mirror_replicated_chart(
+    options: &mut PlayStartOptions,
+    key_mode: SourceKeyMode,
+    copied_chart: bool,
+) {
     let copied = crate::screens::play_session::CopiedArrangement {
         arrange: options.arrange,
         arrange_2p: options.arrange_2p,
@@ -1100,7 +1109,8 @@ fn mirror_replicated_chart(options: &mut PlayStartOptions, key_mode: KeyMode, co
         legacy_seed: copied_chart && options.legacy_arrange_seed,
         pattern: options.arrange_pattern.as_deref().filter(|_| copied_chart),
     };
-    let Some(mirrored) = crate::screens::play_session::mirror_copied_arrangement(key_mode, &copied)
+    let Some(mirrored) =
+        crate::screens::play_session::mirror_copied_arrangement(key_mode.raw(), &copied)
     else {
         return;
     };
@@ -1338,12 +1348,15 @@ mod rival_replication_tests {
             ..Default::default()
         };
 
-        assert_eq!(decide_total_notes_multiplier(KeyMode::K7, &options), 1);
+        let multiplier = |start: &PlayStartOptions| {
+            start.key_options().resolve(SourceKeyMode::K7).note_multiplier()
+        };
+        assert_eq!(multiplier(&options), 1);
         assert_eq!(
-            decide_total_notes_multiplier(
-                KeyMode::K7,
-                &PlayStartOptions { double_option: DoubleOption::Battle, ..Default::default() }
-            ),
+            multiplier(&PlayStartOptions {
+                double_option: DoubleOption::Battle,
+                ..Default::default()
+            }),
             2
         );
     }
@@ -1368,7 +1381,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalOption,
-            KeyMode::K14,
+            SourceKeyMode::K14,
         );
 
         assert_eq!(options.arrange, ArrangeOption::Random);
@@ -1397,7 +1410,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
 
         assert_eq!(options.arrange, ArrangeOption::Random);
@@ -1416,7 +1429,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K14,
+            SourceKeyMode::K14,
         );
 
         assert_eq!(options.arrange_seed, Some(0x123456));
@@ -1446,7 +1459,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
 
         assert_eq!(options.arrange, ArrangeOption::SRandom);
@@ -1549,7 +1562,7 @@ mod rival_replication_tests {
                 ChartReplicationModeConfig::RivalChartMirror,
             ] {
                 let mut start = start.clone();
-                apply_battle_target_replication(&mut start, &arrangement, mode, KeyMode::K48);
+                apply_battle_target_replication(&mut start, &arrangement, mode, SourceKeyMode::K48);
                 let options = play_session_options_from_start(&Default::default(), start);
                 let prepared = prepare_play_chart(library, chart_id, &options, false).unwrap();
                 assert_eq!(prepared.applied_arrange.seed_2p, Some(67890), "{mode:?}");
@@ -1626,7 +1639,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K14,
+            SourceKeyMode::K14,
         );
 
         assert_eq!(options.arrange, ArrangeOption::Random);
@@ -1647,7 +1660,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
 
         assert_eq!(options.arrange, ArrangeOption::Random);
@@ -1666,7 +1679,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.arrange, ArrangeOption::Random);
         assert_eq!(options.lr2_seed, Some(2179));
@@ -1677,7 +1690,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalOption,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.lr2_seed, None);
         assert_eq!(options.arrange_seed, Some(77));
@@ -1688,7 +1701,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChartMirror,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.lr2_seed, Some(2179));
         assert!(options.mirror_lr2_arrangement);
@@ -1759,7 +1772,7 @@ mod rival_replication_tests {
                 read_archive_assets: true,
                 ..Default::default()
             };
-            apply_battle_target_replication(&mut start, &arrangement, mode, KeyMode::K14);
+            apply_battle_target_replication(&mut start, &arrangement, mode, SourceKeyMode::K14);
             let first = preload(start);
             assert!(first.archive_resources.is_some());
             assert_eq!(first.applied_arrange.seed, Some(expected_seed));
@@ -1775,7 +1788,7 @@ mod rival_replication_tests {
                 ..Default::default()
             };
             apply_arrange_override(&mut retry, &first.applied_arrange);
-            apply_battle_target_replication(&mut retry, &arrangement, mode, KeyMode::K14);
+            apply_battle_target_replication(&mut retry, &arrangement, mode, SourceKeyMode::K14);
             assert!(!retry.mirror_lr2_arrangement);
             assert_eq!(retry.lr2_seed, lr2_seed);
             assert!(retry.arrange_pattern.is_none());
@@ -1818,7 +1831,7 @@ mod rival_replication_tests {
                 &mut options,
                 arrangement,
                 ChartReplicationModeConfig::RivalChart,
-                KeyMode::K7,
+                SourceKeyMode::K7,
             );
             options
         };
@@ -1870,7 +1883,7 @@ mod rival_replication_tests {
                 &mut options,
                 score,
                 ChartReplicationModeConfig::RivalChart,
-                KeyMode::K7,
+                SourceKeyMode::K7,
             );
             options
         };
@@ -1909,7 +1922,7 @@ mod rival_replication_tests {
             &mut options,
             &IrRivalScoreRecord { double_option: "flip".to_string(), ..rival_score(0, "random") },
             ChartReplicationModeConfig::RivalChart,
-            KeyMode::K14,
+            SourceKeyMode::K14,
         );
         assert_eq!(options.double_option, DoubleOption::Flip);
     }
@@ -1927,7 +1940,7 @@ mod rival_replication_tests {
             &mut options,
             &battle_arrangement(),
             ChartReplicationModeConfig::None,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
 
         assert_eq!(options.arrange, ArrangeOption::Mirror);
@@ -1942,7 +1955,8 @@ mod rival_replication_tests {
         arrangement.arrange_2p = ArrangeOption::Normal;
         arrangement.double_option = DoubleOption::Off;
         arrangement.arrange_seed = seed;
-        crate::screens::play_session::preview_arrange_pattern(KeyMode::K7, &arrangement).unwrap()
+        crate::screens::play_session::preview_arrange_pattern(SourceKeyMode::K7, &arrangement)
+            .unwrap()
     }
 
     /// 7K keys 1..7 sit on lanes 1..7 and swap ends; the scratch stays.
@@ -1961,7 +1975,7 @@ mod rival_replication_tests {
             &mut options,
             &score,
             ChartReplicationModeConfig::RivalChartMirror,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.arrange, ArrangeOption::Random);
         assert!(!options.legacy_arrange_seed);
@@ -1981,7 +1995,7 @@ mod rival_replication_tests {
             &mut options,
             &arrangement,
             ChartReplicationModeConfig::RivalChartMirror,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.arrange, ArrangeOption::MFRandom);
         assert_eq!(options.arrange_pattern, None);
@@ -2001,7 +2015,7 @@ mod rival_replication_tests {
             (&mut mirrored, ChartReplicationModeConfig::RivalChartMirror),
             (&mut copied, ChartReplicationModeConfig::RivalChart),
         ] {
-            apply_rival_score_replication(options, &score, replication, KeyMode::K7);
+            apply_rival_score_replication(options, &score, replication, SourceKeyMode::K7);
         }
         assert_eq!(mirrored.arrange, ArrangeOption::SRandom);
         assert_eq!(mirrored.arrange_seed, Some(42));
@@ -2014,7 +2028,7 @@ mod rival_replication_tests {
             &mut options,
             &score,
             ChartReplicationModeConfig::RivalChartMirror,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!((options.arrange, options.arrange_seed), (ArrangeOption::Random, Some(9)));
         let mut options = PlayStartOptions::default();
@@ -2023,7 +2037,7 @@ mod rival_replication_tests {
             &mut options,
             &score,
             ChartReplicationModeConfig::RivalChartMirror,
-            KeyMode::K7,
+            SourceKeyMode::K7,
         );
         assert_eq!(options.arrange, ArrangeOption::Mirror);
     }
@@ -2093,10 +2107,17 @@ mod first_play_score_key_tests {
                 &boot.library_db,
                 id,
                 &boot.profile_config,
-                play_session_options_from_start(&boot.app_config, options),
+                play_session_options_from_start(&boot.app_config, options.clone()),
             )
             .unwrap();
-            assert_eq!(planned.keys.source_key_mode(), Some(source));
+            let mut pending = RenderSnapshot::default();
+            apply_planned_chart_metrics(&mut pending, &chart, &options, loaded.score_key);
+            assert_eq!(pending.judge_rank, loaded.render_snapshot_cache.skin_chart.judge_rank);
+            assert_eq!(
+                pending.total_notes,
+                crate::screens::play_snapshot::player_note_count(&loaded.session.chart)
+            );
+            assert_eq!(planned.keys.source_key_mode(), Some(SourceKeyMode::new(source)));
             assert_eq!(loaded.session.chart.layout_key_mode().raw(), layout);
             assert_eq!(loaded.session.key_modes().rule().raw(), rule);
             assert_eq!(
@@ -2138,13 +2159,13 @@ mod first_play_score_key_tests {
                     };
                     let expected_auto = mirror_auto || (auto_scratch && !replay);
                     let expected = DoubleOption::Battle.with_auto_scratch(expected_auto);
-                    let applied = options.key_options().resolve(SourceKeyMode::new(KeyMode::K7));
+                    let applied = options.key_options().resolve(SourceKeyMode::K7);
                     assert_eq!(applied.conversion(), KeyModeConversionConfig::Off);
                     assert_eq!(applied.double_option(), expected);
                     let key = play_skin_score_key(
                         [0; 32],
                         ChartLnProfile::default(),
-                        KeyMode::K7,
+                        SourceKeyMode::K7,
                         &options,
                         LnPolicySetting::AutoLn,
                         RuleMode::Beatoraja,
@@ -2170,7 +2191,7 @@ mod first_play_score_key_tests {
         let battle_key = play_skin_score_key(
             [7; 32],
             ChartLnProfile { has_undefined_ln: true, ..ChartLnProfile::default() },
-            KeyMode::K7,
+            SourceKeyMode::K7,
             &options,
             LnPolicySetting::ForceCn,
             RuleMode::Dx,
@@ -2183,7 +2204,7 @@ mod first_play_score_key_tests {
         let assisted_key = play_skin_score_key(
             [7; 32],
             ChartLnProfile::default(),
-            KeyMode::K7,
+            SourceKeyMode::K7,
             &PlayStartOptions {
                 assist: crate::config::profile_config::AssistOptionConfig {
                     auto_scratch: true,
@@ -2199,7 +2220,7 @@ mod first_play_score_key_tests {
         let presentation_key = play_skin_score_key(
             [7; 32],
             ChartLnProfile::default(),
-            KeyMode::K7,
+            SourceKeyMode::K7,
             &PlayStartOptions {
                 session_mode: SessionMode::AutoplayBattle,
                 double_option: DoubleOption::Battle,
@@ -2237,7 +2258,8 @@ mod first_play_score_key_tests {
 
         let new_bytes = b"#TITLE After\n#BPM 150\n#00011:0101\n";
         let new_sha256 = bmz_chart::hash::compute_chart_identity(new_bytes).file_sha256;
-        let mut score_state = ScoreState::for_rule_mode(KeyMode::K7, RuleMode::Beatoraja);
+        let mut score_state =
+            ScoreState::for_rule_mode(bmz_core::key_mode::RuleKeyMode::K7, RuleMode::Beatoraja);
         score_state.judges.fast_pgreat = 2;
         score_state.past_notes = 2;
         score_state.max_combo = 2;

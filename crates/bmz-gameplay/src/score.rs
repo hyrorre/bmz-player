@@ -1,7 +1,8 @@
 use bmz_chart::model::{ChartNoteCounts, LongNoteMode, NoteKind, PlayableChart};
 use bmz_core::clear::ClearType;
 use bmz_core::judge::{Judge, TimingSide};
-use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
+use bmz_core::key_mode::RuleKeyMode;
+use bmz_core::lane::{LANE_COUNT, Lane};
 
 use crate::gauge::GaugeState;
 use crate::judge::model::JudgementEvent;
@@ -57,7 +58,6 @@ pub fn scored_note_count_excluding_lanes(
         // actually excluded.
         chart
             .layout_key_mode()
-            .raw()
             .active_lanes()
             .iter()
             .copied()
@@ -100,10 +100,8 @@ pub fn scored_head_count_excluding_lanes(
 
 /// Score denominator by physical lane in an already-resolved chart.
 pub fn scored_notes_by_lane(chart: &PlayableChart) -> [u32; LANE_COUNT] {
-    let mut counts = chart
-        .layout_key_mode()
-        .raw()
-        .map_active_lanes(|i| scored_heads_in_lane(chart, Lane::ALL[i]));
+    let mut counts =
+        chart.layout_key_mode().map_active_lanes(|i| scored_heads_in_lane(chart, Lane::ALL[i]));
     for lane in scored_long_end_lanes(chart) {
         counts[lane.index()] = counts[lane.index()].saturating_add(1);
     }
@@ -169,7 +167,16 @@ pub struct LaneScore {
 }
 
 impl ScoreState {
-    pub fn for_rule_mode(key_mode: KeyMode, rule_mode: RuleMode) -> Self {
+    /// A 9K board can still score with 7K rules.
+    ///
+    /// ```compile_fail,E0308
+    /// use bmz_core::key_mode::PlayKeyModes;
+    /// use bmz_gameplay::{rule::RuleMode, score::ScoreState};
+    /// fn new_score(modes: PlayKeyModes) -> ScoreState {
+    ///     ScoreState::for_rule_mode(modes.input(), RuleMode::Beatoraja)
+    /// }
+    /// ```
+    pub fn for_rule_mode(key_mode: RuleKeyMode, rule_mode: RuleMode) -> Self {
         Self {
             empty_poor_breaks_combo: empty_poor_breaks_combo_for_rule_mode(key_mode, rule_mode),
             lane_scores: Some(Box::new([LaneScore::default(); LANE_COUNT])),
@@ -285,10 +292,12 @@ impl ScoreState {
     }
 }
 
-pub fn empty_poor_breaks_combo_for_rule_mode(key_mode: KeyMode, rule_mode: RuleMode) -> bool {
+pub fn empty_poor_breaks_combo_for_rule_mode(key_mode: RuleKeyMode, rule_mode: RuleMode) -> bool {
     match rule_mode {
-        RuleMode::Beatoraja => matches!(key_mode, KeyMode::K5 | KeyMode::K10 | KeyMode::K9),
-        RuleMode::Dx => key_mode == KeyMode::K9,
+        RuleMode::Beatoraja => {
+            matches!(key_mode, RuleKeyMode::K5 | RuleKeyMode::K10 | RuleKeyMode::K9)
+        }
+        RuleMode::Dx => key_mode == RuleKeyMode::K9,
         RuleMode::Lr2Oraja | RuleMode::Lr2 => false,
     }
 }
@@ -376,7 +385,8 @@ pub fn lr2_point_score(pgreat: u32, great: u32, good: u32, total_notes: u32) -> 
 mod tests {
     use bmz_core::ids::NoteId;
     use bmz_core::judge::{Judge, TimingSide};
-    use bmz_core::lane::{KeyMode, Lane};
+    use bmz_core::key_mode::RuleKeyMode;
+    use bmz_core::lane::Lane;
     use bmz_core::time::TimeUs;
 
     use super::*;
@@ -445,7 +455,7 @@ mod tests {
 
     #[test]
     fn fivekey_empty_poor_breaks_combo() {
-        let mut score = ScoreState::for_rule_mode(KeyMode::K5, RuleMode::Beatoraja);
+        let mut score = ScoreState::for_rule_mode(RuleKeyMode::K5, RuleMode::Beatoraja);
 
         score.apply(&event(Judge::PGreat, TimingSide::Slow, Some(NoteId(1))));
         score.apply(&event(Judge::EmptyPoor, TimingSide::Slow, None));
@@ -455,13 +465,13 @@ mod tests {
 
     #[test]
     fn beatoraja_empty_poor_combo_policy_matches_keymode() {
-        assert!(empty_poor_breaks_combo_for_rule_mode(KeyMode::K5, RuleMode::Beatoraja));
-        assert!(empty_poor_breaks_combo_for_rule_mode(KeyMode::K10, RuleMode::Beatoraja));
-        assert!(empty_poor_breaks_combo_for_rule_mode(KeyMode::K9, RuleMode::Beatoraja));
-        assert!(!empty_poor_breaks_combo_for_rule_mode(KeyMode::K7, RuleMode::Beatoraja));
-        assert!(!empty_poor_breaks_combo_for_rule_mode(KeyMode::K6, RuleMode::Beatoraja));
-        assert!(!empty_poor_breaks_combo_for_rule_mode(KeyMode::K5, RuleMode::Lr2Oraja));
-        assert!(empty_poor_breaks_combo_for_rule_mode(KeyMode::K9, RuleMode::Dx));
-        assert!(!empty_poor_breaks_combo_for_rule_mode(KeyMode::K7, RuleMode::Dx));
+        assert!(empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K5, RuleMode::Beatoraja));
+        assert!(empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K10, RuleMode::Beatoraja));
+        assert!(empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K9, RuleMode::Beatoraja));
+        assert!(!empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K7, RuleMode::Beatoraja));
+        assert!(!empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K6, RuleMode::Beatoraja));
+        assert!(!empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K5, RuleMode::Lr2Oraja));
+        assert!(empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K9, RuleMode::Dx));
+        assert!(!empty_poor_breaks_combo_for_rule_mode(RuleKeyMode::K7, RuleMode::Dx));
     }
 }

@@ -1,6 +1,7 @@
 use bmz_chart::model::PlayableChart;
 use bmz_core::clear::ClearType;
-use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
+use bmz_core::key_mode::InputKeyMode;
+use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_gameplay::result::PlayResult;
 use bmz_gameplay::score::scored_notes_by_lane;
 use bmz_render::scene::ResultLaneScore;
@@ -24,7 +25,7 @@ pub struct ResultLaneStats {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResultLaneDetails {
-    pub key_mode: KeyMode,
+    pub key_mode: InputKeyMode,
     pub arrange: [ArrangeOption; 2],
     pub lanes: [ResultLaneStats; LANE_COUNT],
 }
@@ -43,9 +44,9 @@ impl ResultLaneDetails {
         chart: &PlayableChart,
         result: &PlayResult,
         arrange: &AppliedArrange,
-        key_mode: KeyMode,
         auto_scratch_lanes: &[bool; LANE_COUNT],
     ) -> Self {
+        let key_mode = chart.metadata.key_modes.input();
         let counts = scored_notes_by_lane(chart);
         let projection = (arrange.key_mode_conversion == KeyModeConversionConfig::SevenToNine)
             .then(|| {
@@ -70,7 +71,7 @@ impl ResultLaneDetails {
                 let source = match &projection {
                     Some(projection) => projection[index]
                         .map_or(ResultLaneSource::Unknown, |lane| {
-                            lane_source(arrange, lane, KeyMode::K7)
+                            lane_source(arrange, lane, InputKeyMode::K7)
                         }),
                     None => lane_source(arrange, lane, key_mode),
                 };
@@ -88,7 +89,7 @@ impl ResultLaneDetails {
     }
 }
 
-fn lane_source(applied: &AppliedArrange, lane: Lane, key_mode: KeyMode) -> ResultLaneSource {
+fn lane_source(applied: &AppliedArrange, lane: Lane, key_mode: InputKeyMode) -> ResultLaneSource {
     let is_double = key_mode.is_double();
     let arrange =
         if key_mode.is_second_player(lane) { applied.arrange_2p } else { applied.arrange };
@@ -142,12 +143,12 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            lane_source(&applied, Lane::Key1, KeyMode::K14),
+            lane_source(&applied, Lane::Key1, InputKeyMode::K14),
             ResultLaneSource::Fixed(Lane::Key11)
         );
-        assert_eq!(lane_source(&applied, Lane::Key8, KeyMode::K14), ResultLaneSource::PerNote);
+        assert_eq!(lane_source(&applied, Lane::Key8, InputKeyMode::K14), ResultLaneSource::PerNote);
         assert_eq!(
-            lane_source(&applied, Lane::Scratch2, KeyMode::K14),
+            lane_source(&applied, Lane::Scratch2, InputKeyMode::K14),
             ResultLaneSource::Fixed(Lane::Scratch)
         );
     }

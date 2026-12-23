@@ -25,7 +25,7 @@ fn unjudged_scratch_edge_counts_only_a_scoring_hln_deadline() {
             });
         }
         let window =
-            crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+            crate::judge::window::note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
         let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
         let edge = press_lane_at(Lane::Scratch, TimeUs(200_800));
         let missed = engine.process_unjudged_hold_edge(&chart, edge);
@@ -278,7 +278,7 @@ fn hln_bad_consumes_head_even_in_9k() {
         JudgeWindows::uniform(windows()),
         RuleMode::Beatoraja,
         JudgeAlgorithm::Combo,
-        KeyMode::K9,
+        RuleKeyMode::K9,
     );
     let first = engine.process_input(&chart, press_at(TimeUs(-100_000)));
     assert!(!first.events[0].affects_score);
@@ -343,7 +343,8 @@ fn hln_body_and_score_do_not_depend_on_frame_partition() {
 /// HLN early, whichever direction started it.
 #[test]
 fn o13_lr2_hln_follows_a_release_the_poll_does_not_judge() {
-    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let window =
+        crate::judge::window::note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     for start in [ScratchDirection::Up, ScratchDirection::Down] {
         let other = match start {
             ScratchDirection::Up => ScratchDirection::Down,

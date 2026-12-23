@@ -1,4 +1,5 @@
 use bmz_core::clear::GaugeType;
+use bmz_core::key_mode::InputKeyMode;
 use bmz_core::lane::{KeyMode, Lane};
 use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::input::binding::LaneBinding;
@@ -160,7 +161,7 @@ pub fn play_offsets_from_profile(profile: &ProfileConfig) -> PlayOffsets {
 
 pub fn play_offsets_from_profile_for_mode(
     profile: &ProfileConfig,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
 ) -> PlayOffsets {
     PlayOffsets {
         input_offset_us: profile.judge.input_offset_us,
@@ -269,16 +270,16 @@ pub fn lane_binding_from_profile_input(input: &ProfileInputConfig) -> LaneBindin
         .unwrap_or_else(|_| LaneBinding { entries: Vec::new() })
 }
 
-pub fn lane_binding_for_chart(input: &ProfileInputConfig, key_mode: KeyMode) -> LaneBinding {
+pub fn lane_binding_for_chart(input: &ProfileInputConfig, key_mode: InputKeyMode) -> LaneBinding {
     lane_binding_for_chart_with_slots(input, key_mode, GamepadSlotMap::default())
 }
 
 pub fn lane_binding_for_chart_with_slots(
     input: &ProfileInputConfig,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
     slots: GamepadSlotMap,
 ) -> LaneBinding {
-    lane_binding_for_key_mode_with_slots(input, key_mode, slots)
+    lane_binding_for_key_mode_with_slots(input, key_mode.raw(), slots)
         .unwrap_or_else(|_| LaneBinding { entries: Vec::new() })
 }
 

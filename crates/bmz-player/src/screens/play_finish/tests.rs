@@ -2761,7 +2761,7 @@ fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers()
                 s.rule_mode,
             );
             let arrange = AppliedArrange {
-                source_key_mode: Some(sp),
+                source_key_mode: Some(s.chart.source_key_mode()),
                 double_option: double,
                 ..Default::default()
             };

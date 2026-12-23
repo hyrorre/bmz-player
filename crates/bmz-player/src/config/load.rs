@@ -94,6 +94,7 @@ mod tests {
     use crate::config::app_config::{
         DifficultyTableSource, GamepadBackendKind, InputBackendKind, PathEntry,
     };
+    use bmz_core::key_mode::InputKeyMode;
 
     #[test]
     fn invalid_preferred_roots_do_not_prevent_loading_the_config() {
@@ -672,8 +673,6 @@ mod tests {
 
     #[test]
     fn parse_profile_config_migrates_legacy_lane_values_to_all_key_modes() {
-        use bmz_core::lane::KeyMode;
-
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
         profile.play_mode.clear();
         profile.lane.target_green_number = 267;
@@ -682,36 +681,34 @@ mod tests {
         let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
 
         for key_mode in crate::config::profile_config::PLAY_MODE_CONFIG_MODES {
-            let config = loaded.play_mode_config(key_mode);
+            let config = loaded
+                .play_mode_config(bmz_core::key_mode::PlayKeyModes::from_import(key_mode).input());
             assert_eq!(config.target_green_number, 267, "{}", key_mode.as_str());
             assert_eq!(config.visual_offset_us, -9_000, "{}", key_mode.as_str());
         }
-        assert_eq!(loaded.active_play_mode, KeyMode::K7);
+        assert_eq!(loaded.active_play_mode, InputKeyMode::K7);
     }
 
     #[test]
     fn parse_profile_config_preserves_distinct_key_mode_values() {
-        use bmz_core::lane::KeyMode;
-
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
         profile.normalize_play_mode_configs();
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         profile.lane.target_green_number = 225;
         profile.judge.visual_offset_us = 13_000;
         profile.sync_active_play_mode();
 
         let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
 
-        assert_eq!(loaded.play_mode_config(KeyMode::K7).target_green_number, 300);
-        assert_eq!(loaded.play_mode_config(KeyMode::K7).visual_offset_us, 0);
-        assert_eq!(loaded.play_mode_config(KeyMode::K14).target_green_number, 225);
-        assert_eq!(loaded.play_mode_config(KeyMode::K14).visual_offset_us, 13_000);
+        assert_eq!(loaded.play_mode_config(InputKeyMode::K7).target_green_number, 300);
+        assert_eq!(loaded.play_mode_config(InputKeyMode::K7).visual_offset_us, 0);
+        assert_eq!(loaded.play_mode_config(InputKeyMode::K14).target_green_number, 225);
+        assert_eq!(loaded.play_mode_config(InputKeyMode::K14).visual_offset_us, 13_000);
     }
 
     #[test]
     fn parse_profile_config_disables_legacy_enabled_zero_lift() {
         use crate::config::profile_config::DEFAULT_LANE_COVER_AMOUNT;
-        use bmz_core::lane::KeyMode;
 
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
         // 移行前のprofileは version 1。
@@ -721,19 +718,19 @@ mod tests {
         profile.lane.lift_enabled = true;
         profile.lane.lift = 0;
         profile.sync_active_play_mode();
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         profile.lane.lift_enabled = true;
         profile.lane.lift = 200;
         profile.sync_active_play_mode();
 
         let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
 
-        let k7 = loaded.play_mode_config(KeyMode::K7);
+        let k7 = loaded.play_mode_config(InputKeyMode::K7);
         assert!(!k7.lift_enabled);
         assert_eq!(k7.lift, DEFAULT_LANE_COVER_AMOUNT);
         assert!(!loaded.lane.lift_enabled);
         // 量を設定済みのLIFTは変更しない。
-        let k14 = loaded.play_mode_config(KeyMode::K14);
+        let k14 = loaded.play_mode_config(InputKeyMode::K14);
         assert!(k14.lift_enabled);
         assert_eq!(k14.lift, 200);
 
@@ -742,15 +739,13 @@ mod tests {
         enabled.lane.lift_enabled = true;
         enabled.sync_active_play_mode();
         let reloaded = parse_profile_config(&toml::to_string(&enabled).unwrap()).unwrap();
-        assert!(reloaded.play_mode_config(KeyMode::K7).lift_enabled);
-        assert_eq!(reloaded.play_mode_config(KeyMode::K7).lift, DEFAULT_LANE_COVER_AMOUNT);
+        assert!(reloaded.play_mode_config(InputKeyMode::K7).lift_enabled);
+        assert_eq!(reloaded.play_mode_config(InputKeyMode::K7).lift, DEFAULT_LANE_COVER_AMOUNT);
         assert_eq!(loaded.version, crate::config::profile_config::PROFILE_CONFIG_VERSION);
     }
 
     #[test]
     fn parse_profile_config_keeps_enabled_lift_lowered_to_zero_after_migration() {
-        use bmz_core::lane::KeyMode;
-
         // 移行済みのprofileで、プレイ中の調整によりLIFTを0まで下げて保存した状態。
         let mut profile = ProfileConfig::new_default("default", "Default", 1);
         profile.normalize_play_mode_configs();
@@ -760,7 +755,7 @@ mod tests {
 
         let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
 
-        let k7 = loaded.play_mode_config(KeyMode::K7);
+        let k7 = loaded.play_mode_config(InputKeyMode::K7);
         assert!(k7.lift_enabled);
         assert_eq!(k7.lift, 0);
     }

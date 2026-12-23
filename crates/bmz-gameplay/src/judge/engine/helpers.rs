@@ -130,10 +130,10 @@ pub(super) fn in_bad_range(delta_us: i64, windows: JudgeWindow) -> bool {
 }
 
 pub(super) fn bad_judge_vanish_for_keymode_and_rule_mode(
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     rule_mode: RuleMode,
 ) -> bool {
-    !(matches!(rule_mode, RuleMode::Beatoraja | RuleMode::Dx) && key_mode == KeyMode::K9)
+    !(matches!(rule_mode, RuleMode::Beatoraja | RuleMode::Dx) && key_mode == RuleKeyMode::K9)
 }
 
 pub(super) fn side_from_delta(delta_us: i64) -> TimingSide {

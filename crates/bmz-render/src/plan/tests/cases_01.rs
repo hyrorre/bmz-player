@@ -274,7 +274,7 @@ fn play_snapshot_exports_result_timing_numbers_without_a_visualizer() {
 #[test]
 fn play_skin_state_carries_frozen_rule_and_ln_score_policy() {
     let window = bmz_gameplay::judge::window::judge_windows_for_keymode_and_rule_mode(
-        bmz_core::lane::KeyMode::K9,
+        bmz_core::key_mode::RuleKeyMode::K9,
         bmz_gameplay::rule::RuleMode::Dx,
     )
     .note;
@@ -686,7 +686,7 @@ fn result_plan_uses_skin_document_for_result_and_course_result_types() {
             total_gauge: 0.0,
             judge_rank: None,
             note_judge_window: None,
-            key_mode: bmz_core::lane::KeyMode::default(),
+
             has_long_notes: false,
             ln_mode_index: 0,
             rule_mode_index: 0,
@@ -942,7 +942,7 @@ fn result_plan_supplies_result_judge_graph_data_to_skin_document() {
         total_gauge: 0.0,
         judge_rank: None,
         note_judge_window: None,
-        key_mode: bmz_core::lane::KeyMode::default(),
+
         has_long_notes: false,
         ln_mode_index: 0,
         rule_mode_index: 0,

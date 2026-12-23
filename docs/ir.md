@@ -338,6 +338,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 - `device_type`はスコアを記録した主な入力デバイスです。判定のルールは[判定・EXスコア・クリアランプ](#判定exスコアクリアランプ)を参照してください。ランキングを分ける条件ではなく、表示・検索・検証の補助に使います。
 - `rule.ln_policy`は、プロファイルの設定と譜面のLN情報からBMZが正規化した値で、ランキング・best・集計の単位に使います。`rule.effective_ln_mode`は実際に降らせたLNの種別を示す補助情報です。`chart.ln_profile`はサーバーが譜面情報を補完・検証するための参考情報で、bestを分ける単位にはしません。
 - `play_options.double_option`はランキングを分ける単位で、`off` / `battle` / `battle_auto_scratch`のどれかです（`flip`は`off`として扱います）。実際に適用したDPオプションは`applied_double_option`（`off` / `flip` / `battle` / `battle_auto_scratch`）に入れ、個別のスコアの履歴に残します。
+- 単曲の即時送信と一括送信では、元譜面の`chart.mode`を`rule.key_mode`にも使います。`rule.play_mode`は元から10K / 14K / 48Kなら`double`、それ以外は`single`です。
 - D-BATTLE / BATTLE ASの`chart.mode`・`rule.key_mode`は元譜面の5K / 7K / 24Kです。`chart.notes`の種別別件数と既定TOTALは、LNポリシーを適用した元のレーン構成から求めます。自動演奏する皿やホイールも含みます。`result.notes`は実際の採点対象数です。BATTLE ASでは自動演奏した両側のスクラッチまたはホイールを除き、一括送信でも記録時の採点対象数を送ります（[スコア保存](score-persistence.md#auto-scratchの採点)）。
 - G-BATTLEでも`chart.mode`と`rule.key_mode`は元の5K / 7K / 24K、`rule.play_mode`は`single`、`double_option`は`off`です。対戦相手の有無にかかわらず、表示用の2Pレーンをノーツ内訳や既定TOTALに含めません。元から10K / 14K / 48Kの譜面はDPのままです。
 - SPのG-BATTLEでは2Pに自分の配置を複製しても、保存・送信するseedは1P分だけです。表示用の2P配置は記録せず、`arrange_2p`は`normal`を送ります。

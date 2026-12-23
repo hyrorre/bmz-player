@@ -504,9 +504,7 @@ macro_rules! skin_document_render_select_render_methods {
             if let Some(row) = selected_chart {
                 if skin_attempt.keys == crate::snapshot::SkinKeyState::Unknown {
                     skin_attempt.keys = crate::snapshot::SkinKeyState::Select {
-                        planned: row
-                            .chart_key_mode
-                            .map(bmz_core::key_mode::PlayKeyModes::from_import),
+                        planned: row.chart_key_mode.map(bmz_core::key_mode::PlayKeyModes::native),
                         buttons: Default::default(),
                         double_option_index: select_double_option_index(&snapshot.double_option),
                     };
@@ -758,7 +756,7 @@ macro_rules! skin_document_render_select_render_methods {
                 random_lane_refs: selected_row
                     .and_then(|row| row.chart_key_mode)
                     .map_or([0; SKIN_RANDOM_LANE_REF_COUNT], |key_mode| {
-                        random_lane_refs(&snapshot.lane_shuffle_pattern, key_mode)
+                        random_lane_refs(&snapshot.lane_shuffle_pattern, key_mode.raw())
                     }),
                 mouse_x: mouse_position.map(|position| position.0),
                 skin_cursor_hidden: snapshot.skin_cursor_hidden,

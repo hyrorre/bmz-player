@@ -1,6 +1,7 @@
 use super::*;
 use crate::screens::select_model::{VirtualFolderCatalog, search_folder_name};
 use crate::screens::settings_model::{CONFIG_ROOT_PATH, settings_folder_name_for_locale};
+use bmz_core::key_mode::SourceKeyMode;
 
 /// The select list shown while browsing an IR ranking for G-BATTLE.
 const IR_BATTLE_FOLDER: &str = "IR RANKING / G-BATTLE";
@@ -32,8 +33,8 @@ impl WinitApp {
                     let key_mode = row
                         .chart
                         .as_ref()
-                        .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-                        .unwrap_or_default();
+                        .and_then(|chart| chart.source_key_mode())
+                        .unwrap_or(SourceKeyMode::K7);
                     self.select.select_ir.rival_snapshot_for(
                         ScoreKey::with_options(
                             sha256,
@@ -156,14 +157,11 @@ impl WinitApp {
         // The editing slot can fall back to a filter, but a folder or an unresolved
         // row has no chart identity to expose through ref 19180.
         let planned = match selected {
-            Some(SelectItem::Chart(row)) if !in_settings_stack(&self.select.folder_stack) => {
-                row.chart.as_ref().and_then(|chart| KeyMode::from_str_opt(&chart.mode)).map(
-                    |mode| {
-                        self.selected_key_options()
-                            .resolve(bmz_core::key_mode::SourceKeyMode::new(mode))
-                    },
-                )
-            }
+            Some(SelectItem::Chart(row)) if !in_settings_stack(&self.select.folder_stack) => row
+                .chart
+                .as_ref()
+                .and_then(|chart| chart.source_key_mode())
+                .map(|mode| self.selected_key_options().resolve(mode)),
             _ => None,
         };
         let selected_chart_id = match selected {

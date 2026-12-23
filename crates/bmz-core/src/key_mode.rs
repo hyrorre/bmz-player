@@ -1,7 +1,7 @@
 //! A play has one source and one applied transformation. Keep lane geometry
 //! separate from the profile, scoring rules and chart identity it serves.
 
-use crate::lane::KeyMode;
+use crate::lane::{KeyMode, LANE_COUNT, Lane};
 
 macro_rules! key_mode {
     ($(#[$attr:meta])* $name:ident) => {
@@ -11,6 +11,31 @@ macro_rules! key_mode {
         pub struct $name(KeyMode);
 
         impl $name {
+            // Named values for matches and fixed defaults, never an implicit
+            // conversion from a different role or a runtime KeyMode.
+            pub const K4: Self = Self(KeyMode::K4);
+            pub const K5: Self = Self(KeyMode::K5);
+            pub const K6: Self = Self(KeyMode::K6);
+            pub const K7: Self = Self(KeyMode::K7);
+            pub const K8: Self = Self(KeyMode::K8);
+            pub const K9: Self = Self(KeyMode::K9);
+            pub const K10: Self = Self(KeyMode::K10);
+            pub const K14: Self = Self(KeyMode::K14);
+            pub const K24: Self = Self(KeyMode::K24);
+            pub const K48: Self = Self(KeyMode::K48);
+
+            pub const fn is_double(self) -> bool {
+                self.0.is_double()
+            }
+
+            pub const fn is_keyboard(self) -> bool {
+                self.0.is_keyboard()
+            }
+
+            pub fn as_str(self) -> &'static str {
+                self.0.as_str()
+            }
+
             /// For enum matches, lane tables and existing external formats.
             pub const fn raw(self) -> KeyMode {
                 self.0
@@ -39,6 +64,79 @@ key_mode!(
 impl SourceKeyMode {
     pub const fn new(mode: KeyMode) -> Self {
         Self(mode)
+    }
+
+    pub fn from_str_opt(value: &str) -> Option<Self> {
+        KeyMode::from_str_opt(value).map(Self)
+    }
+
+    pub const fn supports_battle(self) -> bool {
+        self.0.battle_mode().is_some()
+    }
+}
+
+impl Default for InputKeyMode {
+    fn default() -> Self {
+        Self::K7
+    }
+}
+
+impl InputKeyMode {
+    pub fn active_lanes(self) -> &'static [Lane] {
+        self.0.active_lanes()
+    }
+
+    pub const fn is_second_player(self, lane: Lane) -> bool {
+        self.0.is_second_player(lane)
+    }
+
+    pub const fn side_key(self, lane: Lane) -> usize {
+        self.0.side_key(lane)
+    }
+
+    pub const fn flipped_lane(self, lane: Lane) -> Lane {
+        self.0.flipped_lane(lane)
+    }
+
+    pub fn play_map_key(self) -> &'static str {
+        self.0.play_map_key()
+    }
+}
+
+impl LayoutKeyMode {
+    pub fn lane_count(self) -> usize {
+        self.0.lane_count()
+    }
+
+    pub fn active_lanes(self) -> &'static [Lane] {
+        self.0.active_lanes()
+    }
+
+    pub fn map_active_lanes<T: Copy + Default>(
+        self,
+        value: impl FnMut(usize) -> T,
+    ) -> [T; LANE_COUNT] {
+        self.0.map_active_lanes(value)
+    }
+
+    pub const fn is_second_player(self, lane: Lane) -> bool {
+        self.0.is_second_player(lane)
+    }
+
+    pub const fn side_key(self, lane: Lane) -> usize {
+        self.0.side_key(lane)
+    }
+
+    pub const fn flipped_lane(self, lane: Lane) -> Lane {
+        self.0.flipped_lane(lane)
+    }
+
+    pub const fn legacy_extra_lanes(self) -> &'static [Lane] {
+        self.0.legacy_extra_lanes()
+    }
+
+    pub const fn pattern_len(self) -> usize {
+        self.0.pattern_len()
     }
 }
 
@@ -121,6 +219,11 @@ impl PlayKeyModes {
             }
             _ => RuleKeyMode(self.input().raw()),
         }
+    }
+
+    /// Display-only lanes do not inherit the player's scratch assist.
+    pub const fn auto_scratch_lanes(self) -> &'static [Lane] {
+        self.layout().raw().auto_scratch_lanes(self.has_display_only_opponent())
     }
 
     pub const fn has_display_only_opponent(self) -> bool {

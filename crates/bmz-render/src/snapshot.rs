@@ -736,11 +736,7 @@ pub struct RenderSnapshot {
 impl RenderSnapshot {
     /// A chartless placeholder needs a lane board, but has no source identity.
     pub fn layout_key_mode(&self) -> LayoutKeyMode {
-        self.skin_attempt
-            .keys
-            .modes()
-            .unwrap_or_else(|| PlayKeyModes::from_import(Default::default()))
-            .layout()
+        self.skin_attempt.keys.layout_key_mode()
     }
 }
 

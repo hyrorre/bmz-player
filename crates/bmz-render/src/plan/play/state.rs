@@ -11,7 +11,7 @@ fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffse
     let (elapsed, motion) =
         snapshot.scratch_motion.unwrap_or((snapshot.play_elapsed_time, Default::default()));
     for (side, lane) in [Lane::Scratch, Lane::Scratch2].into_iter().enumerate() {
-        if !snapshot.layout_key_mode().raw().active_lanes().contains(&lane) {
+        if !snapshot.layout_key_mode().active_lanes().contains(&lane) {
             continue;
         }
         let mut rotation = rates.for_player(side == 1);
@@ -98,14 +98,14 @@ pub(in crate::plan) fn build_play_skin_state(
     let judge_region_state = crate::skin::build_judge_region_state(
         &snapshot.recent_judgements,
         snapshot.time.0,
-        snapshot.layout_key_mode().raw(),
+        snapshot.layout_key_mode(),
         judge_region_count,
     );
     let ready_timer_ms = snapshot
         .ready_elapsed_time
         .map(|time| (time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32);
     let skin_canvas_h = skin.document().map_or(720, |document| document.h) as f32;
-    let skin_lane_h = skin_lane_height_px(skin, snapshot.layout_key_mode().raw(), skin_canvas_h);
+    let skin_lane_h = skin_lane_height_px(skin, snapshot.layout_key_mode(), skin_canvas_h);
 
     crate::skin::SkinDrawState {
         screen_size: snapshot.screen_size,
@@ -125,7 +125,7 @@ pub(in crate::plan) fn build_play_skin_state(
             .then_some((snapshot.time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32),
         rhythm_timer_ms: snapshot.rhythm_timer_elapsed_ms,
         quarter_note_elapsed_ms: snapshot.quarter_note_elapsed_ms,
-        key_mode: snapshot.layout_key_mode().raw(),
+
         skin_attempt: snapshot.skin_attempt,
         chart_has_long_notes: snapshot.has_long_notes,
         rule_mode_index: snapshot.rule_mode_index,

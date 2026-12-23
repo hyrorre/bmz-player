@@ -177,7 +177,7 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
         .extend(chart_with_mine(TimeUs(100_000), 8.0).lane_notes[Lane::Key1.index()].clone());
     let opponent_chart = Arc::new(opponent_chart);
     let window = JudgeWindow::symmetric(16_000, 40_000, 80_000, 120_000, 500_000, 200_000);
-    let mut session = session_with_autoplay(chart_with_keysound());
+    let mut session = session_with_autoplay(with_opponent_layout(chart_with_keysound()));
     session.autoplay = None;
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     session.opponent.independent = Some(BattleOpponentSession {

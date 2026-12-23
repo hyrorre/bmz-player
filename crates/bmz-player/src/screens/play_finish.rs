@@ -402,7 +402,6 @@ impl FinishSessionSnapshot {
                         ),
                     );
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
-                    summary.key_mode = other.key_modes().rule().raw();
                     summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
                         &other.chart.metadata,
                         session.conditional.reference_total.unwrap_or(result.total_notes),
@@ -427,7 +426,6 @@ impl FinishSessionSnapshot {
                             &other.chart,
                             &result,
                             applied_arrange,
-                            other.key_modes().input().raw(),
                             &other.auto_scratch_lanes,
                         ),
                         interrupted: comparison.interrupted,
@@ -622,7 +620,6 @@ impl FinishSessionSnapshot {
             snapshot.rule_mode,
         ) as f32;
         summary.skin_attempt = snapshot.skin_attempt;
-        summary.key_mode = snapshot.key_modes().rule().raw();
         summary.note_judge_window = Some(snapshot.note_judge_window);
         summary.arrange = applied_arrange.arrange.as_str().to_string();
         summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
@@ -632,13 +629,7 @@ impl FinishSessionSnapshot {
     }
 
     pub(crate) fn lane_details(&self, applied_arrange: &AppliedArrange) -> ResultLaneDetails {
-        ResultLaneDetails::new(
-            &self.chart,
-            &self.result,
-            applied_arrange,
-            self.key_modes().input().raw(),
-            &self.auto_scratch_lanes,
-        )
+        ResultLaneDetails::new(&self.chart, &self.result, applied_arrange, &self.auto_scratch_lanes)
     }
 }
 
@@ -719,8 +710,7 @@ fn finish_session_snapshot_result(
         } else {
             let arrange = recorded_arrange.arrange;
             let arrange_seed = recorded_arrange.seed;
-            let random_seed =
-                recorded_arrange.packed_beatoraja_seed(snapshot.key_modes().rule().raw());
+            let random_seed = recorded_arrange.packed_beatoraja_seed(snapshot.key_modes().rule());
             let arrange_pattern = recorded_arrange.pattern.clone();
             store_play_result(
                 score_db,
@@ -994,8 +984,8 @@ fn enqueue_ir_jobs(
             },
             double_option: score_key.double_option,
             applied_double_option: applied_arrange.double_option,
-            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule().raw()),
-            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule().raw()),
+            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
             seed_scheme: if applied_arrange.legacy_seed {
                 crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
             } else {

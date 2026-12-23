@@ -2,7 +2,12 @@ use super::*;
 
 #[test]
 fn keyboard_result_refs_include_high_keys_and_all_four_wheel_lanes_in_lua() {
-    let mut state = SkinDrawState { key_mode: KeyMode::K48, ..Default::default() };
+    let mut state = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K48),
+        ),
+        ..Default::default()
+    };
     for &lane in KeyMode::K48.active_lanes() {
         let n = lane.index() as u32 + 1;
         state.result_lane_scores[lane.index()] = Some(crate::scene::ResultLaneScore {

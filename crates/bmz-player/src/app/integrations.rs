@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 #[cfg(all(test, target_os = "windows"))]
 thread_local! {
@@ -30,9 +31,9 @@ pub(super) fn clear_obs_notice_log() {
 /// Compare displayed plays, not requests: an import can fail or be superseded
 /// before a frame is drawn. A seek or reload of the same layout is not a new play.
 fn replace_obs_viewer_play(
-    previous: &mut Option<(PathBuf, KeyMode)>,
+    previous: &mut Option<(PathBuf, InputKeyMode)>,
     path: &Path,
-    mode: KeyMode,
+    mode: InputKeyMode,
 ) -> bool {
     if previous.as_ref().is_some_and(|(old, old_mode)| old == path && *old_mode == mode) {
         return false;
@@ -45,12 +46,12 @@ fn obs_viewer_replacement_distinguishes_chart_and_mode_from_seek_or_install() {
     let mut last = None;
     let sp = Path::new("sp.bms");
     let dp = Path::new("dp.bms");
-    assert!(!replace_obs_viewer_play(&mut last, sp, KeyMode::K7));
-    assert!(!replace_obs_viewer_play(&mut last, sp, KeyMode::K7));
-    assert!(replace_obs_viewer_play(&mut last, dp, KeyMode::K14));
-    assert!(!replace_obs_viewer_play(&mut last, dp, KeyMode::K14));
-    assert!(replace_obs_viewer_play(&mut last, sp, KeyMode::K14));
-    assert!(replace_obs_viewer_play(&mut last, sp, KeyMode::K7));
+    assert!(!replace_obs_viewer_play(&mut last, sp, InputKeyMode::K7));
+    assert!(!replace_obs_viewer_play(&mut last, sp, InputKeyMode::K7));
+    assert!(replace_obs_viewer_play(&mut last, dp, InputKeyMode::K14));
+    assert!(!replace_obs_viewer_play(&mut last, dp, InputKeyMode::K14));
+    assert!(replace_obs_viewer_play(&mut last, sp, InputKeyMode::K14));
+    assert!(replace_obs_viewer_play(&mut last, sp, InputKeyMode::K7));
 }
 
 impl WinitApp {
@@ -187,13 +188,10 @@ impl WinitApp {
     }
 
     // Play can already be visible while audio is still loading.
-    fn obs_play_key_mode(&self) -> Option<KeyMode> {
+    fn obs_play_key_mode(&self) -> Option<InputKeyMode> {
         crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
-            self.play
-                .active_play
-                .as_ref()
-                .map(|play| play.running.session.key_modes().input().raw()),
-            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input().raw()),
+            self.play.active_play.as_ref().map(|play| play.running.session.key_modes().input()),
+            self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input()),
         )
     }
 

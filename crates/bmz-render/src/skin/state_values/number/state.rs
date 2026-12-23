@@ -53,7 +53,7 @@ pub(in crate::skin) fn skin_number_with_window(
             SkinLaneValue::ExRate => None,
         };
     }
-    if state.key_mode.is_keyboard() && SkinKeyProperty::Judge.contains(ref_id) {
+    if state.layout_key_mode().is_keyboard() && SkinKeyProperty::Judge.contains(ref_id) {
         return skin_state_lane_judge_event_index(ref_id, state).map(i64::from);
     }
     if let Some(value) =
@@ -326,7 +326,7 @@ pub(in crate::skin) fn skin_number_with_window(
             .select_battle
             .as_ref()
             .filter(|_| state.select_screen)
-            .map(|battle| i64::from(skin_key_mode_number(battle.key_mode))),
+            .map(|battle| i64::from(skin_key_mode_number(battle.key_mode.raw()))),
         SKIN_REF_BMZ_SELECT_BATTLE_LANE_BASE..=SKIN_REF_BMZ_SELECT_BATTLE_LANE_LAST => {
             Some(if state.select_screen && state.select_battle.is_some() {
                 i64::from(
@@ -420,9 +420,11 @@ pub(in crate::skin) fn skin_number_with_window(
         SKIN_REF_BMZ_ACTIVE_LANE_COUNT => {
             effective_skin_key_mode(state).map(|mode| mode.lane_count() as i64)
         }
-        SKIN_REF_BMZ_SOURCE_KEY_MODE => {
-            state.skin_attempt.keys.source_key_mode().map(skin_key_mode_number_i64)
-        }
+        SKIN_REF_BMZ_SOURCE_KEY_MODE => state
+            .skin_attempt
+            .keys
+            .source_key_mode()
+            .map(|mode| skin_key_mode_number_i64(mode.raw())),
         SKIN_REF_BMZ_SOURCE_LN_PROFILE => state.skin_attempt.source_ln_profile_bits.map(i64::from),
         312 => {
             if state.select_screen && !duration_refs_available(state) {

@@ -246,7 +246,7 @@ fn battle_ghost_draws_judgements_and_hit_bombs_without_timing_or_miss_bombs() {
         runtime.ingest_judge_lane_state(
             &snapshot.recent_judgements,
             &snapshot.battle_ghost_lanes,
-            snapshot.layout_key_mode().raw(),
+            snapshot.layout_key_mode(),
             2,
             40_000,
         );

@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 // HS変更方式 Ratio: プレイ開始時のHS × 比率でE1+鍵盤の変更量を決める。
 
@@ -792,7 +793,7 @@ fn pending_rebinds_when_a_native_dp_plan_resolves_to_an_opponent_layout() {
 
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
     profile.play.hs_fix = crate::config::profile_config::HsFixConfig::StartBpm;
-    profile.activate_play_mode(KeyMode::K14);
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K14);
     profile.play.hs_fix = crate::config::profile_config::HsFixConfig::Off;
     let mut chart = bpm_change_chart(KeyMode::K7);
     crate::screens::play_session::expand_opponent_for_test(&mut chart);
@@ -814,9 +815,9 @@ fn pending_rebinds_when_a_native_dp_plan_resolves_to_an_opponent_layout() {
     assert!(pending.resolve_key_modes(planned, &profile, Default::default()).is_none());
     assert_eq!(pending.visual_input.lane_keyon_started_at[dp_lane.index()], Some(TimeUs(10)));
 
-    profile.activate_play_mode(KeyMode::K7);
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
     let input = pending.resolve_key_modes(actual, &profile, Default::default()).unwrap();
-    assert_eq!(input.key_mode, KeyMode::K7);
+    assert_eq!(input.key_mode, InputKeyMode::K7);
     assert_eq!(pending.key_modes, actual);
     assert_eq!(pending.options.hs_fix, HsFixOption::StartBpm);
     assert_eq!(pending.lane_actions.len(), 1);
@@ -831,9 +832,11 @@ fn pending_rebinds_when_a_native_dp_plan_resolves_to_an_opponent_layout() {
 /// G-BATTLEでは表示用のレーンが増えても、設定は元譜面のものを使う。
 #[test]
 fn pending_uses_the_input_mode_for_expanded_battle_charts() {
-    for (single, double) in
-        [(KeyMode::K7, KeyMode::K14), (KeyMode::K5, KeyMode::K10), (KeyMode::K24, KeyMode::K48)]
-    {
+    for (single, double) in [
+        (InputKeyMode::K7, InputKeyMode::K14),
+        (InputKeyMode::K5, InputKeyMode::K10),
+        (InputKeyMode::K24, InputKeyMode::K48),
+    ] {
         for change_type in HispeedChangeTypeConfig::ORDER {
             let mut profile = ratio_profile(BaseHispeedConfig::Classic, 1.0, 1.0);
             profile.lane.hispeed_change_type = change_type;
@@ -848,8 +851,8 @@ fn pending_uses_the_input_mode_for_expanded_battle_charts() {
             for timing in TIMINGS {
                 let result = assert_pending_matches_session(
                     &profile,
-                    double,
-                    single,
+                    double.raw(),
+                    single.raw(),
                     HsFixOption::Off,
                     timing,
                 );

@@ -293,13 +293,13 @@ impl WinitApp {
         if let Some(input) = input {
             pending.visual_input.drain_pending(&input, visual_now);
         }
-        pending.visual_input.advance(pending.key_modes.input(), visual_now);
+        pending.visual_input.advance(pending.key_modes.layout(), visual_now);
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;
         };
         crate::screens::play_snapshot::refresh_pending_play_input_visuals(
             snapshot,
-            pending.key_modes.input().raw(),
+            pending.key_modes.layout(),
             pending.visual_input.lane_keyon_started_at,
             pending.visual_input.lane_keyoff_started_at,
             pending.visual_input.lane_scratch_angle_delta_ms,

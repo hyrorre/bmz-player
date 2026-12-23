@@ -4,6 +4,8 @@ use crate::bootstrap::profile_tests::ProfileTestDir;
 use crate::screens::play_session::{
     PlaySessionOptions, build_prepared_play_session_from_preloaded,
 };
+use bmz_core::key_mode::InputKeyMode;
+use bmz_core::key_mode::SourceKeyMode;
 
 #[test]
 fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
@@ -369,13 +371,13 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
                 .chart_id;
         let profile = &mut boot.profile_config;
         profile.normalize_play_mode_configs();
-        profile.activate_play_mode(KeyMode::K7);
+        profile.activate_play_mode(InputKeyMode::K7);
         profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
         profile.play.lane_effect = LaneEffectConfig::Sudden;
         profile.lane.sudden = 0;
         profile.play.hs_fix = HsFixConfig::StartBpm;
         profile.judge.visual_offset_us = 12_000;
-        profile.activate_play_mode(KeyMode::K14);
+        profile.activate_play_mode(InputKeyMode::K14);
         profile.play.hs_fix = HsFixConfig::Off;
         profile.judge.visual_offset_us = 0;
         let (maintenance_tx, _) = tokio::sync::watch::channel(false);
@@ -425,7 +427,10 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
             enter(&mut app);
             let pending = app.play.pending_play_start.as_ref().unwrap();
             let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
-            assert_eq!(snapshot.skin_attempt.keys.source_key_mode(), KeyMode::from_str_opt(hint));
+            assert_eq!(
+                snapshot.skin_attempt.keys.source_key_mode(),
+                SourceKeyMode::from_str_opt(hint)
+            );
             assert_eq!(
                 pending.key_modes.input().raw(),
                 if hint == "14K" { KeyMode::K14 } else { KeyMode::K7 }
@@ -450,8 +455,8 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
         assert_eq!(pending.key_modes, buffered.preloaded.chart.metadata.key_modes);
         assert_eq!(buffered.preloaded.skin_attempt.hsfix_index, snapshot.skin_attempt.hsfix_index);
         assert_eq!(pending.key_modes.input().raw(), KeyMode::K7);
-        assert_eq!(app.boot.profile_config.active_play_mode, KeyMode::K7);
-        assert_eq!(app.play.play_option_input.as_ref().unwrap().key_mode, KeyMode::K7);
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K7);
+        assert_eq!(app.play.play_option_input.as_ref().unwrap().key_mode, InputKeyMode::K7);
         let cover = if cli || speed_constraint == NoSpeed { 0 } else { DEFAULT_LANE_COVER_AMOUNT };
         assert_eq!(app.boot.profile_config.lane.sudden, cover);
         assert_eq!(pending.prepared_lane_time, Some(TimeUs(snapshot.time.0 + 12_000)));
@@ -461,7 +466,7 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
             Some(crate::skin_extension::hsfix_index(HsFixOption::StartBpm))
         );
         let signature = app.skin.last_play_skin_signature.as_ref().unwrap();
-        assert_eq!(signature.0, KeyMode::K7);
+        assert_eq!(signature.0, InputKeyMode::K7);
         assert_eq!(signature.5.number_values[&55], snapshot.hsfix_index);
         assert_eq!(signature.5.event_index_values[&55], snapshot.hsfix_index);
         assert_eq!(signature.5.number_values[&19180], 7);
@@ -515,7 +520,7 @@ fn decide_replaces_stale_key_modes_once_and_reuses_the_resolved_play_skin() {
         };
         let before = generation(&app);
         let planned = app.play.pending_decide.as_ref().unwrap().snapshot.skin_attempt.keys;
-        assert_eq!(planned.source_key_mode(), KeyMode::from_str_opt(hint));
+        assert_eq!(planned.source_key_mode(), SourceKeyMode::from_str_opt(hint));
         app.play.pending_play_preload.as_ref().unwrap().skin_chart_state.wait().unwrap();
         app.publish_prepared_play_chart();
         let after = generation(&app);
@@ -525,11 +530,14 @@ fn decide_replaces_stale_key_modes_once_and_reuses_the_resolved_play_skin() {
         let keys = snapshot.skin_attempt.keys;
         assert!(matches!(keys, SkinKeyState::Resolved(_)));
         assert_eq!(snapshot.total_notes, total);
-        assert_eq!(keys.source_key_mode(), Some(if id == sp { K7 } else { K14 }));
+        assert_eq!(
+            keys.source_key_mode(),
+            Some(if id == sp { SourceKeyMode::K7 } else { SourceKeyMode::K14 })
+        );
         assert_eq!(keys.effective_key_mode(), Some(input));
         assert_eq!(snapshot.layout_key_mode().raw(), K14);
         let signature = app.skin.last_play_skin_signature.as_ref().unwrap();
-        assert_eq!(signature.0, input);
+        assert_eq!(signature.0.raw(), input);
         let decide = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
         for runtime in [&signature.5, &decide.runtime_state] {
             assert_eq!(runtime.number_values[&19180], if id == sp { 7 } else { 14 });
@@ -601,6 +609,7 @@ fn seven_to_nine_selection_decide_and_direct_play_use_their_own_key_refs() {
     let (mut app, id, _) = key_mode_test_app(&data, &event_loop);
     let play = &mut app.boot.profile_config.play;
     play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    play.rule_mode = RuleMode::Beatoraja;
     play.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys7;
     play.seven_to_nine_pattern = SevenToNinePattern::Sc2Key3To9;
     play.seven_to_nine_type = SevenToNineType::Alternation;
@@ -611,9 +620,18 @@ fn seven_to_nine_selection_decide_and_direct_play_use_their_own_key_refs() {
     app.sync_selected_play_mode();
     let selected = app.select_snapshot().skin_attempt;
     assert!(matches!(selected.keys, SkinKeyState::Select { .. }));
-    assert_eq!(selected.keys.source_key_mode(), Some(KeyMode::K7));
+    assert_eq!(selected.keys.source_key_mode(), Some(SourceKeyMode::K7));
     assert_eq!(selected.keys.effective_key_mode(), Some(KeyMode::K9));
     let options = app.play_start_options();
+    let chart = app.play_skin_chart(id).unwrap();
+    for (interpretation, percent) in
+        [(SevenToNineRuleMode::Keys7, 75), (SevenToNineRuleMode::Keys9, 70)]
+    {
+        let start = PlayStartOptions { seven_to_nine_rule_mode: interpretation, ..options.clone() };
+        let mut pending = RenderSnapshot::default();
+        app.apply_pending_chart_scoring(&mut pending, Some(&chart), &start);
+        assert_eq!(pending.judge_rank, Some(percent), "{interpretation:?}");
+    }
     app.begin_decide_for_chart_with_snapshot(
         id,
         options.clone(),
@@ -632,7 +650,7 @@ fn seven_to_nine_selection_decide_and_direct_play_use_their_own_key_refs() {
     assert!(matches!(resolved, SkinKeyState::Resolved(_)));
     assert!(planned.matches_play(resolved));
     let signature = app.skin.last_play_skin_signature.as_ref().unwrap();
-    assert_eq!(signature.0, KeyMode::K9);
+    assert_eq!(signature.0, InputKeyMode::K9);
     let request = app.skin.skin_pipeline.screen_request(SkinKind::Decide).unwrap();
     for runtime in [&request.runtime_state, &signature.5] {
         for (id, value) in [(1903, 7), (1904, 8), (19180, 7), (360, 3), (361, 2)] {
@@ -644,7 +662,7 @@ fn seven_to_nine_selection_decide_and_direct_play_use_their_own_key_refs() {
     let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
     assert_eq!(snapshot.skin_attempt.keys, resolved);
     assert_eq!(snapshot.layout_key_mode().raw(), KeyMode::K9);
-    assert_eq!(app.boot.profile_config.active_play_mode, KeyMode::K9);
+    assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K9);
 
     // Direct entry cannot reuse Select's 9K preview as the play rule.
     app.play.pending_play_start = None;
@@ -678,7 +696,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     profile.lane.lift_enabled = true;
     profile.lane.lift = 500;
     profile.lane.target_green_number = 273;
-    profile.activate_play_mode(KeyMode::K14);
+    profile.activate_play_mode(InputKeyMode::K14);
     profile.play.lane_effect = LaneEffectConfig::Off;
     profile.play.hs_fix = HsFixConfig::Off;
     profile.lane.sudden = 0;
@@ -696,11 +714,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
         let options = play_preload_session_options(
             &boot.app_config,
             profile,
-            start
-                .key_options()
-                .resolve(bmz_core::key_mode::SourceKeyMode::new(KeyMode::K7))
-                .modes()
-                .input(),
+            start.key_options().resolve(SourceKeyMode::K7).modes().input(),
             start.clone(),
         );
         let pending = PendingPlayPreload::spawn(
@@ -715,7 +729,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
         pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap()
     };
     let initial = load(1, import());
-    assert_eq!(initial.preloaded.skin_attempt.keys.source_key_mode(), Some(KeyMode::K7));
+    assert_eq!(initial.preloaded.skin_attempt.keys.source_key_mode(), Some(SourceKeyMode::K7));
     let cached = PlayPreloadSource::Cached {
         chart: Box::new(initial.preloaded.prepared_chart()),
         normalization_gain: initial.preloaded.chart_normalization_gain,

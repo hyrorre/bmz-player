@@ -219,6 +219,7 @@ fn session_mode_skin_clicks_update_profile_like_keyboard_without_starting_play()
 #[test]
 #[ignore = "creates a Winit event loop; run alone with --ignored"]
 fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
+    use bmz_core::key_mode::InputKeyMode;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
     let event_loop =
@@ -243,17 +244,17 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
     app.viewer_mode = false;
     // Distinct HS-FIX and duration values show which slot each step uses.
     let slots = [
-        (KeyMode::K5, HsFixConfig::StartBpm, 450),
-        (KeyMode::K7, HsFixConfig::MinBpm, 472),
-        (KeyMode::K10, HsFixConfig::MaxBpm, 417),
-        (KeyMode::K14, HsFixConfig::MainBpm, 400),
+        (InputKeyMode::K5, HsFixConfig::StartBpm, 450),
+        (InputKeyMode::K7, HsFixConfig::MinBpm, 472),
+        (InputKeyMode::K10, HsFixConfig::MaxBpm, 417),
+        (InputKeyMode::K14, HsFixConfig::MainBpm, 400),
     ];
     for (mode, hs_fix, duration_ms) in slots {
         app.boot.profile_config.activate_play_mode(mode);
         app.boot.profile_config.play.hs_fix = hs_fix;
         app.boot.profile_config.lane.target_green_number =
             crate::config::play::green_number_from_duration_ms(duration_ms);
-        if mode == KeyMode::K7 {
+        if mode == InputKeyMode::K7 {
             app.boot.profile_config.play.lane_effect = LaneEffectConfig::HiddenSudden;
             let lane = &mut app.boot.profile_config.lane;
             lane.floating_policy = FloatingPolicyConfig::Locked;
@@ -264,8 +265,9 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         }
         app.boot.profile_config.sync_active_play_mode();
     }
-    let slot_settings = |mode: KeyMode| slots.iter().find(|(slot, _, _)| *slot == mode).unwrap();
-    let assert_slot = |app: &WinitApp, mode: KeyMode, context: &str| {
+    let slot_settings =
+        |mode: InputKeyMode| slots.iter().find(|(slot, _, _)| *slot == mode).unwrap();
+    let assert_slot = |app: &WinitApp, mode: InputKeyMode, context: &str| {
         assert_eq!(app.boot.profile_config.active_play_mode, mode, "{context}");
         assert_eq!(app.boot.profile_config.play.hs_fix, slot_settings(mode).1, "{context}");
         assert_eq!(app.select.hs_fix_option, hs_fix_option_from_profile(slot_settings(mode).1));
@@ -280,7 +282,8 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         assert_eq!(app.select_snapshot().note_display_duration_ms, Some(expected));
     }
 
-    for (index, source, doubled) in [(0, KeyMode::K7, KeyMode::K14), (1, KeyMode::K5, KeyMode::K10)]
+    for (index, source, doubled) in
+        [(0, InputKeyMode::K7, InputKeyMode::K14), (1, InputKeyMode::K5, InputKeyMode::K10)]
     {
         let chart_id = index as i64 + 1;
         app.select.selected_index = index;
@@ -339,7 +342,7 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
             app.invalidate_play_preload();
 
             let input_mode = app.planned_key_modes_for_chart(chart_id, &options).input();
-            assert_eq!(input_mode.raw(), expected);
+            assert_eq!(input_mode, expected);
             app.activate_play_start_key_mode(input_mode, &mut options);
             assert_slot(&app, expected, &context);
             assert_eq!(options.hs_fix, app.select.hs_fix_option, "{context}");
@@ -363,9 +366,9 @@ fn d_battle_select_preload_and_start_activate_the_dp_profile_slot() {
         let source = app
             .selected_chart_row()
             .and_then(|row| row.chart.as_ref())
-            .and_then(|chart| KeyMode::from_str_opt(&chart.mode));
+            .and_then(|chart| chart.source_key_mode());
         assert_eq!(keys.source_key_mode(), source);
-        assert_eq!(keys.effective_key_mode(), source);
+        assert_eq!(keys.effective_key_mode(), source.map(|mode| mode.raw()));
         assert_eq!(keys.buttons().index, 2, "button 355 still shows the saved setting");
     }
 }

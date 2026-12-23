@@ -222,7 +222,7 @@ fn update_battle_opponent_hcn_in(
     }
     opponent.lane_hcn_timer = next;
     if only.is_none() {
-        opponent.last_hcn_gauge_at = next[..opponent.chart.layout_key_mode().raw().pattern_len()]
+        opponent.last_hcn_gauge_at = next[..opponent.chart.layout_key_mode().pattern_len()]
             .iter()
             .any(Option::is_some)
             .then_some(now);
@@ -243,9 +243,7 @@ fn hcn_ticks(
 ) -> impl Iterator<Item = HoldGaugeEvent> + use<> {
     use std::cmp::Reverse;
     let mut next = std::collections::BinaryHeap::new();
-    for (lane, timer) in
-        timers[..chart.layout_key_mode().raw().pattern_len()].iter_mut().enumerate()
-    {
+    for (lane, timer) in timers[..chart.layout_key_mode().pattern_len()].iter_mut().enumerate() {
         let Some(timer) = timer else { continue };
         let Some(previous) = starts[lane].filter(|&start| start < now) else { continue };
         // HLN is integrated by its own body. Its lane timer is a display projection.
@@ -392,7 +390,7 @@ fn note_legacy_integrated(
 /// 始端を見逃しても途中から押し直せば回復する。
 pub fn apply_hcn_gauge(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
     let mut events = Vec::new();
-    if session.lane_hcn_timer[..session.chart.layout_key_mode().raw().pattern_len()]
+    if session.lane_hcn_timer[..session.chart.layout_key_mode().pattern_len()]
         .iter()
         .all(Option::is_none)
     {

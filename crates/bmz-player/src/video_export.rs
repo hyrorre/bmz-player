@@ -206,11 +206,7 @@ fn run_attempt(
     let skin_started = Instant::now();
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
-    let skin_key_mode = if prepared.mode.is_battle() {
-        prepared.play.session.key_modes().input().raw()
-    } else {
-        prepared.play.session.chart.layout_key_mode().raw()
-    };
+    let skin_key_mode = prepared.play.session.key_modes().input();
     let selection = crate::skin_loader::play_skin_selection_for_session(
         &prepared.profile.skin,
         skin_key_mode,
@@ -225,7 +221,6 @@ fn run_attempt(
         &prepared.play,
         &prepared.profile,
         prepared.best,
-        skin_key_mode,
         prepared.mode,
     );
     runtime_state.screen_size = renderer.render_target_size();

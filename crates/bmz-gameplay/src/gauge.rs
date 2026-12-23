@@ -1,6 +1,6 @@
 use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::judge::Judge;
-use bmz_core::lane::KeyMode;
+use bmz_core::key_mode::RuleKeyMode;
 
 use crate::rule::RuleMode;
 
@@ -32,13 +32,17 @@ pub enum GaugeProperty {
 
 impl GaugeProperty {
     /// Resolves a course override or the selected rule's default property.
-    pub fn for_rule_mode(key_mode: KeyMode, rule_mode: RuleMode, explicit: Option<Self>) -> Self {
+    pub fn for_rule_mode(
+        key_mode: RuleKeyMode,
+        rule_mode: RuleMode,
+        explicit: Option<Self>,
+    ) -> Self {
         explicit.unwrap_or_else(|| {
             if rule_mode == RuleMode::Lr2Oraja { Self::Lr2 } else { Self::from_keymode(key_mode) }
         })
     }
 
-    /// チャートの `KeyMode` から beatoraja 既定の `GaugeProperty` を決める。
+    /// チャートの `RuleKeyMode` から beatoraja 既定の `GaugeProperty` を決める。
     /// `BMSPlayerRule.Beatoraja_5/7/9` 準拠：
     /// - K5 / K10 → FiveKeys (BEAT_5K / BEAT_10K)
     /// - K7 / K14 → SevenKeys (BEAT_7K / BEAT_14K)
@@ -46,12 +50,16 @@ impl GaugeProperty {
     /// - K4 / K6 / K8 は beatoraja に対応モードがないため、`Beatoraja_Other`
     ///   と同じ SevenKeys にフォールバック（Qwilight 系の派生キーモード）。
     /// - K24 / K48 → Keyboard
-    pub fn from_keymode(key_mode: KeyMode) -> Self {
+    pub fn from_keymode(key_mode: RuleKeyMode) -> Self {
         match key_mode {
-            KeyMode::K5 | KeyMode::K10 => Self::FiveKeys,
-            KeyMode::K9 => Self::Pms,
-            KeyMode::K24 | KeyMode::K48 => Self::Keyboard,
-            KeyMode::K4 | KeyMode::K6 | KeyMode::K7 | KeyMode::K8 | KeyMode::K14 => Self::SevenKeys,
+            RuleKeyMode::K5 | RuleKeyMode::K10 => Self::FiveKeys,
+            RuleKeyMode::K9 => Self::Pms,
+            RuleKeyMode::K24 | RuleKeyMode::K48 => Self::Keyboard,
+            RuleKeyMode::K4
+            | RuleKeyMode::K6
+            | RuleKeyMode::K7
+            | RuleKeyMode::K8
+            | RuleKeyMode::K14 => Self::SevenKeys,
         }
     }
 }
@@ -149,7 +157,7 @@ pub struct GaugeCarryValue {
 pub struct GaugeRules {
     pub property: GaugeProperty,
     pub rule_mode: RuleMode,
-    pub key_mode: KeyMode,
+    pub key_mode: RuleKeyMode,
     pub legacy_beatoraja_gauge: bool,
 }
 
@@ -198,7 +206,7 @@ impl GaugeState {
             total_notes,
             property,
             rule_mode,
-            KeyMode::K7,
+            RuleKeyMode::K7,
         )
     }
 
@@ -208,7 +216,7 @@ impl GaugeState {
         total_notes: u32,
         property: GaugeProperty,
         rule_mode: RuleMode,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
     ) -> Self {
         Self::new_with_auto_shift_property_and_rule_mode_and_keymode(
             selected,
@@ -277,7 +285,7 @@ impl GaugeState {
             total_notes,
             property,
             rule_mode,
-            KeyMode::K7,
+            RuleKeyMode::K7,
         )
     }
 
@@ -288,7 +296,7 @@ impl GaugeState {
         total_notes: u32,
         property: GaugeProperty,
         rule_mode: RuleMode,
-        key_mode: KeyMode,
+        key_mode: RuleKeyMode,
     ) -> Self {
         Self::for_play(
             selected,

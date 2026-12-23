@@ -74,7 +74,7 @@ fn mz_battle_info_switches_all_three_bodies_and_keeps_player_options_separate() 
         rows: vec![SelectRowSnapshot {
             kind: SelectRowKind::Song,
             in_library: true,
-            chart_key_mode: Some(KeyMode::K7),
+            chart_key_mode: Some(bmz_core::key_mode::SourceKeyMode::K7),
             ..Default::default()
         }],
         ..Default::default()
@@ -121,7 +121,7 @@ fn mz_battle_info_switches_all_three_bodies_and_keeps_player_options_separate() 
     pattern[1..8].copy_from_slice(&[2, 5, 3, 7, 1, 4, 6]);
     snapshot.battle = Some(Arc::new(SelectBattleSnapshot {
         name: "実データの相手".into(),
-        key_mode: KeyMode::K7,
+        key_mode: bmz_core::key_mode::SourceKeyMode::K7,
         arrange: Some("RANDOM".into()),
         lane_shuffle_pattern: pattern,
         ..Default::default()
@@ -181,7 +181,7 @@ fn mz_battle_info_colors_keys_by_the_parity_of_their_original_lane() {
         let snapshot = SelectSnapshot {
             time: TimeUs(3_000_000),
             battle: Some(Arc::new(SelectBattleSnapshot {
-                key_mode,
+                key_mode: bmz_core::key_mode::SourceKeyMode::new(key_mode),
                 arrange: Some("RANDOM".into()),
                 lane_shuffle_pattern: pattern,
                 ..Default::default()

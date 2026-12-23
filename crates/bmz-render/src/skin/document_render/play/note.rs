@@ -3,7 +3,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_image_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Option<SkinRenderItem> {
@@ -15,7 +15,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_processed_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Option<SkinRenderItem> {
@@ -68,7 +68,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_ln_start_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             mode: LongNoteMode,
             sources: &HashMap<String, SkinDocumentTexture>,
@@ -85,7 +85,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_ln_end_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             mode: LongNoteMode,
             sources: &HashMap<String, SkinDocumentTexture>,
@@ -219,7 +219,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_long_body_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             mode: LongNoteMode,
             state: LongBodyState,
@@ -242,7 +242,7 @@ macro_rules! skin_document_render_play_note_methods {
         fn note_mine_render_item(
             &self,
             lane: Lane,
-            key_mode: KeyMode,
+            key_mode: LayoutKeyMode,
             rect: Rect,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Option<SkinRenderItem> {
@@ -251,7 +251,7 @@ macro_rules! skin_document_render_play_note_methods {
             self.note_part_render_item(image_id, rect, 0, sources)
         }
 
-        fn note_height_for_lane(&self, lane: Lane, key_mode: KeyMode) -> Option<f32> {
+        fn note_height_for_lane(&self, lane: Lane, key_mode: LayoutKeyMode) -> Option<f32> {
             let note = self.note.as_ref()?;
             let index = skin_note_index(self, lane, key_mode);
             if let Some(size) = note.size.get(index).copied().filter(|size| *size > 0) {

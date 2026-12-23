@@ -1,15 +1,30 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 
 /// Opponent data for the open G-BATTLE list. Missing metadata stays unknown.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectBattleSnapshot {
     pub name: String,
-    pub key_mode: KeyMode,
+    pub key_mode: SourceKeyMode,
     pub arrange: Option<String>,
     pub arrange_2p: Option<String>,
     pub double_option: Option<String>,
     pub lane_shuffle_pattern: Vec<u8>,
     pub loading: bool,
+}
+
+impl Default for SelectBattleSnapshot {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            key_mode: SourceKeyMode::K7,
+            arrange: None,
+            arrange_2p: None,
+            double_option: None,
+            lane_shuffle_pattern: Vec::new(),
+            loading: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -529,7 +544,7 @@ pub struct SelectRowSnapshot {
     /// beatoraja OPTION_GRADEBAR_* (1002..1017) for course rows.
     pub course_constraints: CourseConstraintFlags,
     /// 曲行のみ。beatoraja OPTION_MODE_* (160..164, 1160..1161) 用。
-    pub chart_key_mode: Option<bmz_core::lane::KeyMode>,
+    pub chart_key_mode: Option<SourceKeyMode>,
     /// Selected song row only: BEGINNER..INSANE of the charts in the same folder,
     /// for LR2's level bar. None when not loaded.
     pub same_folder_difficulties: Option<[SelectSameFolderDifficulty; 5]>,

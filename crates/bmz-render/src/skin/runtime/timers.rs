@@ -118,7 +118,7 @@ struct KeyLoggerClassification {
 /// レーン順を使う。
 fn keylogger_column(
     lane: Lane,
-    key_mode: KeyMode,
+    key_mode: LayoutKeyMode,
     skin_lanes: &[SkinKeyloggerLaneDef],
 ) -> Option<usize> {
     if skin_lanes.is_empty() {
@@ -345,7 +345,7 @@ impl DynamicTimerRuntime {
         self.key_logger = KeyLoggerRuntime::default();
     }
 
-    pub(crate) fn enable_lua_key_log(&mut self, mode: KeyMode, now_us: i64) {
+    pub(crate) fn enable_lua_key_log(&mut self, mode: LayoutKeyMode, now_us: i64) {
         let frame = self.key_logger.lua_log.get_or_insert_with(|| SkinKeyLogFrame {
             log: Arc::new(SkinKeyLog::new(mode)),
             now_us,
@@ -357,7 +357,7 @@ impl DynamicTimerRuntime {
         &mut self,
         document: Option<&SkinDocument>,
         events: &[SkinRuntimeEvent],
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         now_us: i64,
     ) {
         self.key_logger.ingest(
@@ -373,7 +373,7 @@ impl DynamicTimerRuntime {
         &mut self,
         judgements: &[crate::snapshot::DisplayJudgement],
         ghost_lanes: &crate::snapshot::LaneArray<bool>,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         region_count: usize,
         now_us: i64,
     ) {
@@ -382,7 +382,7 @@ impl DynamicTimerRuntime {
     }
 
     fn advance_keybeam(&mut self, state: &mut SkinDrawState) {
-        for lane in 0..state.key_mode.pattern_len() {
+        for lane in 0..state.layout_key_mode().pattern_len() {
             if keybeam_timer_changed(
                 state.keyon_ms[lane],
                 state.keyon_started_us[lane],
@@ -439,7 +439,7 @@ impl JudgeLaneRuntime {
         &mut self,
         judgements: &[crate::snapshot::DisplayJudgement],
         ghost_lanes: &crate::snapshot::LaneArray<bool>,
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         region_count: usize,
         now_us: i64,
     ) {
@@ -513,7 +513,7 @@ impl KeyLoggerRuntime {
     pub(in crate::skin) fn ingest(
         &mut self,
         events: &[SkinRuntimeEvent],
-        key_mode: KeyMode,
+        key_mode: LayoutKeyMode,
         skin_lanes: &[SkinKeyloggerLaneDef],
         now_us: i64,
         chattering_threshold_us: i64,

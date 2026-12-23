@@ -55,7 +55,9 @@ table.insert(skin.destination, {id='base',dst={{x=0,y=80,w=100,h=12}}})
             ("NORMAL", "NORMAL", vec![]),
         ] {
             let AppSceneSnapshot::Result(result) = &mut scene else { unreachable!() };
-            result.key_mode = bmz_core::lane::KeyMode::K14;
+            result.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+                bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K14),
+            );
             result.arrange = left.into();
             result.arrange_2p = right.into();
             let plan = DrawPlan::from_scene_with_skin(&scene, &skin, &mut timers);
@@ -249,7 +251,9 @@ fn mz_select_result_uses_runtime_decisions_and_draws_note_graphs() {
         elapsed_ms: 500,
         result_failed: Some(false),
         total_notes: 100,
-        key_mode: KeyMode::K7,
+        skin_attempt: bmz_render::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        ),
         ..bmz_render::skin::SkinDrawState::default()
     };
     let items = context.static_document_items_for_result_state_and_text(
@@ -510,7 +514,7 @@ fn ecfn_play14_judge1_combo_is_right_of_judge_with_score_graph_when_available() 
 
     let region = bmz_render::skin::lane_judge_region(
         Lane::Key8,
-        bmz_core::lane::KeyMode::K14,
+        bmz_core::key_mode::LayoutKeyMode::K14,
         decoded.document.judge_region_count(),
     );
     assert_eq!(region, 1);

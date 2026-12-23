@@ -5,6 +5,8 @@ use crate::ui::{
     EguiChartTools, EguiDeviceStatus, EguiLibraryActions, EguiLibraryInput, EguiOutput,
     EguiResultInput, EguiSelectInput, EguiSettingsInput, SkinConfigAction, SongRescan,
 };
+use bmz_core::key_mode::InputKeyMode;
+use bmz_core::key_mode::SourceKeyMode;
 use bmz_render::renderer::WgpuPresentMode;
 
 mod render;
@@ -872,7 +874,7 @@ impl WinitApp {
                     self.selected_chart_ir_sha256(),
                     row.score_md5(),
                     row.chart.as_ref().map(|chart| chart.ln_profile).unwrap_or_default(),
-                    row.chart.as_ref().and_then(|chart| KeyMode::from_str_opt(&chart.mode)),
+                    row.chart.as_ref().and_then(|chart| chart.source_key_mode()),
                 ),
                 _ => (None, None, crate::ln_policy::ChartLnProfile::default(), None),
             };
@@ -881,7 +883,7 @@ impl WinitApp {
         let double_option = self
             .select
             .double_option
-            .normalize_for_key_mode(key_mode.unwrap_or_default())
+            .normalize_for_key_mode(key_mode.unwrap_or(SourceKeyMode::K7))
             .score_bucket();
         let rule_mode = self.boot.profile_config.play.rule_mode;
         let context =
@@ -1268,7 +1270,7 @@ impl WinitApp {
         if pending.lane_actions.is_empty() {
             return;
         }
-        self.boot.profile_config.activate_play_mode(pending.key_modes.input().raw());
+        self.boot.profile_config.activate_play_mode(pending.key_modes.input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
@@ -1297,7 +1299,7 @@ impl WinitApp {
             return false;
         };
         let session = &active_play.running.session;
-        self.boot.profile_config.activate_play_mode(session.key_modes().input().raw());
+        self.boot.profile_config.activate_play_mode(session.key_modes().input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(session.hispeed),
@@ -1312,9 +1314,9 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active| active.running.session.key_modes().input().raw())
+            .map(|active| active.running.session.key_modes().input())
             .or_else(|| {
-                self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input().raw())
+                self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input())
             })
             .or_else(|| {
                 if self.select.select_option_panel == 2 && self.detail_options_enabled() {
@@ -1323,13 +1325,13 @@ impl WinitApp {
                     self.selected_play_config_key_mode()
                 }
             })
-            .unwrap_or(KeyMode::K7);
+            .unwrap_or(InputKeyMode::K7);
         self.save_play_options_for_mode(key_mode, hispeed, reason);
     }
 
     pub(super) fn save_play_options_for_mode(
         &mut self,
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         hispeed: Option<f32>,
         reason: &'static str,
     ) {

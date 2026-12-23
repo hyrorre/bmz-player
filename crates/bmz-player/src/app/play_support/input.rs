@@ -34,7 +34,7 @@ pub(in crate::app) fn play_option_control_for_input(
     }
 
     let resolved = resolved?;
-    if play_input.key_mode == KeyMode::K9 {
+    if play_input.key_mode == InputKeyMode::K9 {
         let direction = match resolved.lane {
             Lane::Key8 => Some(1),
             Lane::Key9 => Some(-1),
@@ -48,7 +48,7 @@ pub(in crate::app) fn play_option_control_for_input(
     }
     if let Some(direction) = crate::config::play_input::hispeed_direction_for_lane(
         profile_input,
-        play_input.key_mode,
+        play_input.key_mode.raw(),
         resolved.lane,
     ) {
         if e1_held {
@@ -273,3 +273,4 @@ pub(in crate::app) fn adjust_hispeed_in_display_units(
     crate::config::play::classic_effective_hispeed(display, classic_hsfix_scale)
 }
 use super::*;
+use bmz_core::key_mode::InputKeyMode;

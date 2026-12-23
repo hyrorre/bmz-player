@@ -60,11 +60,11 @@ fn key_log_forward_seek_restarts_sequences_but_keeps_scene_timers() {
     let ingest = |runtime: &mut DynamicTimerRuntime, sequence, lane, now| {
         let mut state =
             SkinDrawState { play_timer_ms: Some((now / 1000) as i32), ..Default::default() };
-        runtime.enable_lua_key_log(KeyMode::K7, now + 1_000_000);
+        runtime.enable_lua_key_log(LayoutKeyMode::K7, now + 1_000_000);
         runtime.ingest_skin_events(
             None,
             &[scored_press(sequence, lane, now, Judge::Great, TimingSide::Fast)],
-            KeyMode::K7,
+            LayoutKeyMode::K7,
             now,
         );
         runtime.advance(&document, &mut state, 1000 + (now / 1000) as i32);
@@ -92,8 +92,8 @@ fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
     let judgement =
         keylogger_judgement(11, Lane::Key1, Judge::Great, TimingSide::Fast, 500_000, true);
     let mut runtime = KeyLoggerRuntime::default();
-    runtime.ingest(&[input.clone(), judgement.clone()], KeyMode::K9, &[], 500_000, 50_000);
-    runtime.ingest(&[input, judgement], KeyMode::K9, &[], 500_000, 50_000);
+    runtime.ingest(&[input.clone(), judgement.clone()], LayoutKeyMode::K9, &[], 500_000, 50_000);
+    runtime.ingest(&[input, judgement], LayoutKeyMode::K9, &[], 500_000, 50_000);
     let mut state = SkinDrawState::default();
     runtime.write_state(&mut state);
 
@@ -115,24 +115,24 @@ fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
             < f32::EPSILON
     );
 
-    runtime.ingest(&[], KeyMode::K9, &[], 1_499_999, 50_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 1_499_999, 50_000);
     runtime.write_state(&mut state);
     assert_eq!(state.keylogger_nps, 0);
 
-    runtime.ingest(&[], KeyMode::K9, &[], 1_500_000, 50_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 1_500_000, 50_000);
     runtime.write_state(&mut state);
     assert_eq!(state.keylogger_nps, 1);
 
     // 1秒窓の内容は毎フレーム変わっても、表示は次の1秒更新まで保持する。
-    runtime.ingest(&[], KeyMode::K9, &[], 2_000_001, 50_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 2_000_001, 50_000);
     runtime.write_state(&mut state);
     assert_eq!(state.keylogger_nps, 1);
-    runtime.ingest(&[], KeyMode::K9, &[], 2_500_000, 50_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 2_500_000, 50_000);
     runtime.write_state(&mut state);
     assert_eq!(state.keylogger_nps, 0);
 
     let next_session_input = keylogger_input(0, Lane::Key2, InputKind::Press, 0);
-    runtime.ingest(&[next_session_input], KeyMode::K9, &[], 0, 50_000);
+    runtime.ingest(&[next_session_input], LayoutKeyMode::K9, &[], 0, 50_000);
     runtime.write_state(&mut state);
 
     assert_eq!(state.keylogger_nps, 0);
@@ -151,13 +151,13 @@ fn keylogger_event_timer_uses_chart_time_not_play_scene_elapsed_time() {
     runtime.ingest_skin_events(
         Some(&document),
         &[keylogger_input(1, Lane::Key1, InputKind::Press, 500_000)],
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         500_000,
     );
     runtime.advance(&document, &mut state, 3_500);
     assert_eq!(state.keylogger.event_ms(0, 0), Some(0));
 
-    runtime.ingest_skin_events(Some(&document), &[], KeyMode::K9, 800_000);
+    runtime.ingest_skin_events(Some(&document), &[], LayoutKeyMode::K9, 800_000);
     runtime.advance(&document, &mut state, 3_800);
     assert_eq!(state.keylogger.event_ms(0, 0), Some(300));
 }
@@ -169,20 +169,20 @@ fn keylogger_snapshots_preserve_the_last_wheel_and_previous_frame() {
     let lane = Lane::WheelDown2;
     runtime.ingest(
         &[keylogger_input(1, lane, InputKind::Press, 1_000)],
-        KeyMode::K48,
+        LayoutKeyMode::K48,
         &[],
         4_000,
         50_000,
     );
     runtime.write_state(&mut state);
     let first = state.keylogger.clone();
-    runtime.ingest(&[], KeyMode::K48, &[], 7_000, 50_000);
+    runtime.ingest(&[], LayoutKeyMode::K48, &[], 7_000, 50_000);
     runtime.write_state(&mut state);
     assert!(std::sync::Arc::ptr_eq(&state.keylogger.events, &first.events));
     assert_eq!(state.keylogger.event_ms(51, 0), Some(6));
     runtime.ingest(
         &[keylogger_input(2, lane, InputKind::Press, 12_000)],
-        KeyMode::K48,
+        LayoutKeyMode::K48,
         &[],
         14_000,
         50_000,
@@ -211,7 +211,7 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
             keylogger_input(3, Lane::Scratch, InputKind::Press, 2_000),
             keylogger_input(4, Lane::Key7, InputKind::Press, 3_000),
         ],
-        KeyMode::K7,
+        LayoutKeyMode::K7,
         &skin_lanes,
         3_000,
         50_000,
@@ -230,7 +230,7 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
     let mut fallback = KeyLoggerRuntime::default();
     fallback.ingest(
         &[keylogger_input(1, Lane::Key1, InputKind::Press, 1_000)],
-        KeyMode::K7,
+        LayoutKeyMode::K7,
         &[],
         1_000,
         50_000,
@@ -259,7 +259,7 @@ fn keylogger_count_graph_counts_once_per_press_and_ignores_non_press_judgements(
         keylogger_judgement(12, Lane::Key2, Judge::EmptyPoor, TimingSide::Slow, 5_000, true),
     ];
     let mut runtime = KeyLoggerRuntime::default();
-    runtime.ingest(&events, KeyMode::K9, &[], 5_000, 50_000);
+    runtime.ingest(&events, LayoutKeyMode::K9, &[], 5_000, 50_000);
     let mut state = SkinDrawState::default();
     runtime.write_state(&mut state);
 
@@ -299,7 +299,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
             keylogger_input(1, Lane::Key1, InputKind::Press, 100_000),
             keylogger_input(2, Lane::Key1, InputKind::Press, 109_999),
         ],
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         &[],
         109_999,
         10_000,
@@ -312,7 +312,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
     // 通常間隔の次押下では、発火中の警告を途中解除しない。
     runtime.ingest(
         &[keylogger_input(3, Lane::Key1, InputKind::Press, 200_000)],
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         &[],
         200_000,
         10_000,
@@ -323,7 +323,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
     // 再び短時間で押すと2秒タイマーを再始動する。
     runtime.ingest(
         &[keylogger_input(4, Lane::Key1, InputKind::Press, 205_000)],
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         &[],
         205_000,
         10_000,
@@ -335,10 +335,10 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
     .unwrap();
     assert_eq!(destination_timer_elapsed_ms(&destination, &state), Some(0));
 
-    runtime.ingest(&[], KeyMode::K9, &[], 2_205_000, 10_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 2_205_000, 10_000);
     runtime.write_state(&mut state);
     assert_eq!(destination_timer_elapsed_ms(&destination, &state), Some(2_000));
-    runtime.ingest(&[], KeyMode::K9, &[], 2_205_001, 10_000);
+    runtime.ingest(&[], LayoutKeyMode::K9, &[], 2_205_001, 10_000);
     runtime.write_state(&mut state);
     assert_eq!(destination_timer_elapsed_ms(&destination, &state), None);
 
@@ -348,7 +348,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
             keylogger_input(1, Lane::Key1, InputKind::Press, 100_000),
             keylogger_input(2, Lane::Key1, InputKind::Press, 110_000),
         ],
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         &[],
         110_000,
         10_000,
@@ -498,7 +498,13 @@ fn skin_document_applies_declared_14k_turntable_offsets_with_beatoraja_rotation(
     let mut skin_offsets = SkinOffsetValues::default();
     skin_offsets.set(1, crate::skin_offset::SkinOffsetValue { r: 30, ..Default::default() });
     skin_offsets.set(2, crate::skin_offset::SkinOffsetValue { r: 70, ..Default::default() });
-    let state = SkinDrawState { key_mode: KeyMode::K14, skin_offsets, ..SkinDrawState::default() };
+    let state = SkinDrawState {
+        skin_attempt: crate::snapshot::SkinAttemptState::resolved(
+            bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K14),
+        ),
+        skin_offsets,
+        ..SkinDrawState::default()
+    };
 
     let angles = document
         .static_image_render_items(&mock_source("src", 10.0, 10.0), &state)

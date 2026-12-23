@@ -270,7 +270,7 @@ impl JudgeEngine {
         if !passing {
             return;
         }
-        for &lane in chart.layout_key_mode().raw().active_lanes() {
+        for &lane in chart.layout_key_mode().active_lanes() {
             let notes = chart.notes_for_lane(lane);
             if notes.is_empty() {
                 continue;

@@ -892,7 +892,7 @@ fn debug_boot_result_summary_has_stat_graph_data() {
     let summary = &finished.summary;
 
     assert_eq!(summary.title, "Debug Result Boot [ANOTHER]");
-    assert_eq!(summary.key_mode, KeyMode::K7);
+    assert_eq!(summary.rule_key_mode(), bmz_core::key_mode::RuleKeyMode::K7);
     assert!(summary.ex_score > 0);
     assert!(!summary.graph.gauge_points.is_empty());
     assert!(!summary.graph.judge_graph_buckets.is_empty());
@@ -982,7 +982,7 @@ fn result_lua_load_selects_lane_assets_from_the_finished_score() {
             None,
             true,
             false,
-            KeyMode::K7,
+            bmz_core::key_mode::RuleKeyMode::K7,
             BTreeMap::new(),
             lanes,
             "Player",
@@ -1099,7 +1099,7 @@ fn result_lua_next_rank_matches_rendering_before_skin_load() {
             None,
             true,
             false,
-            summary.key_mode,
+            summary.rule_key_mode(),
             values,
             [None; bmz_core::lane::LANE_COUNT],
             "test",
@@ -1272,7 +1272,7 @@ fn result_lr2_red_belt_selects_rank_assets_when_available() {
         None,
         true,
         false,
-        KeyMode::K7,
+        bmz_core::key_mode::RuleKeyMode::K7,
         BTreeMap::new(),
         [None; bmz_core::lane::LANE_COUNT],
         "test",
@@ -1318,7 +1318,7 @@ fn result_load_state_selects_normal_lr2_bga_layout_includes() {
             None,
             true,
             false,
-            key_mode,
+            bmz_core::key_mode::PlayKeyModes::from_import(key_mode).rule(),
             BTreeMap::new(),
             [None; bmz_core::lane::LANE_COUNT],
             "test",
@@ -1326,7 +1326,9 @@ fn result_load_state_selects_normal_lr2_bga_layout_includes() {
         for finished in [false, true] {
             if finished {
                 let mut summary = debug_boot_result_summary();
-                summary.key_mode = key_mode;
+                summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(
+                    bmz_core::key_mode::PlayKeyModes::from_import(key_mode),
+                );
                 apply_result_summary_lua_load_state(&mut runtime, &summary, "", "", "");
             }
             let loaded = bmz_skin::load_lr2_csv_skin_with_runtime_state(
@@ -1359,7 +1361,7 @@ fn result_lr2_3r_loads_with_app_state_when_available() {
         None,
         true,
         false,
-        KeyMode::K7,
+        bmz_core::key_mode::RuleKeyMode::K7,
         BTreeMap::new(),
         [None; bmz_core::lane::LANE_COUNT],
         "test",
@@ -1397,7 +1399,7 @@ fn result_lua_runtime_state_exposes_scene_options() {
         Some("BMZ IR"),
         true,
         true,
-        KeyMode::K7,
+        bmz_core::key_mode::RuleKeyMode::K7,
         BTreeMap::new(),
         [None; bmz_core::lane::LANE_COUNT],
         "Player",
@@ -1419,7 +1421,7 @@ fn result_lua_runtime_state_exposes_scene_options() {
         None,
         false,
         false,
-        KeyMode::K5,
+        bmz_core::key_mode::RuleKeyMode::K5,
         BTreeMap::new(),
         [None; bmz_core::lane::LANE_COUNT],
         "Player",

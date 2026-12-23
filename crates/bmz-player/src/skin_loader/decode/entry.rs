@@ -17,7 +17,7 @@ pub fn apply_default_skin(renderer: &mut Renderer) -> Result<()> {
 
 pub fn apply_default_skin_from_paths(renderer: &mut Renderer, app_paths: &AppPaths) -> Result<()> {
     let manifest = load_default_skin_into_renderer_from_paths(renderer, app_paths)?;
-    let skin_path = default_play_skin_document_path_from_paths(app_paths, KeyMode::K7);
+    let skin_path = default_play_skin_document_path_from_paths(app_paths, InputKeyMode::K7);
     let context = SkinPathContext::new(&skin_path, app_paths.skin_library_roots())?;
     let decoded = decode_configured_play_skin(&context)?;
     install_decoded_skin(renderer, decoded, manifest)

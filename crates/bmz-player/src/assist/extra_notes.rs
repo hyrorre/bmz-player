@@ -246,11 +246,10 @@ pub(super) fn add_extra_notes(
     };
     let lanes: Vec<_> = chart
         .layout_key_mode()
-        .raw()
         .active_lanes()
         .iter()
         .copied()
-        .filter(|lane| !primary_only || !chart.layout_key_mode().raw().is_second_player(*lane))
+        .filter(|lane| !primary_only || !chart.layout_key_mode().is_second_player(*lane))
         .collect();
     let eligible: Vec<_> =
         lanes.iter().copied().filter(|&lane| scratch || !is_scratch(lane)).collect();

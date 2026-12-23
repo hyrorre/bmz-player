@@ -43,7 +43,7 @@ fn battle_info_dp_flip_tiles_keep_the_source_sides_key_numbers() {
     pattern[1] = 14;
     pattern[8] = 7;
     let battle = Arc::new(crate::scene::SelectBattleSnapshot {
-        key_mode: KeyMode::K14,
+        key_mode: bmz_core::key_mode::SourceKeyMode::K14,
         double_option: Some("FLIP".into()),
         lane_shuffle_pattern: pattern,
         ..Default::default()

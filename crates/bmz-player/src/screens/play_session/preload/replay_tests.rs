@@ -26,7 +26,7 @@ fn imported(mut value: serde_json::Value) -> ReplayFile {
     decode_beatoraja_replay(encoded.finish().unwrap().as_slice())
         .unwrap()
         .to_replay_file(BeatorajaReplayConversion {
-            key_mode: chart.layout_key_mode().raw(),
+            key_mode: chart.source_key_mode(),
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
             judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Keyboard,
@@ -106,7 +106,13 @@ fn recorded_modifiers_survive_course_loading_and_retry_before_mirror_and_key_con
             ]
         }));
         let before = replay.events.clone();
-        assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+        assert!(
+            normalize_battle_replay_for_key_mode(
+                &mut replay,
+                bmz_core::key_mode::SourceKeyMode::K7
+            )
+            .is_err()
+        );
         assert_eq!(before, replay.events);
         let options = options_for(replay);
         assert!(options.score_save_disabled);
@@ -267,7 +273,10 @@ fn seven_to_nine_arranges_before_conversion_and_judges_recorded_pms_buttons() {
         ]
     }));
     let before = replay.events.clone();
-    assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
+    assert!(
+        normalize_battle_replay_for_key_mode(&mut replay, bmz_core::key_mode::SourceKeyMode::K7)
+            .is_err()
+    );
     assert_eq!(replay.events, before);
     let options = options_for(replay);
     assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);

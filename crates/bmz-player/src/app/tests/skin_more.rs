@@ -1310,115 +1310,122 @@ fn loaded_skin_reset_preserves_non_skin_profile_settings() {
 
 #[test]
 fn play_skin_key_mode_uses_battle_double_mode() {
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    let play_skin_key_mode_for_options = |source, double, session, conversion, target| {
+        crate::play_key_modes::PlayKeyOptions::for_profile(session, target, double, conversion)
+            .resolve(source)
+            .modes()
+            .input()
+    };
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::SevenToNine,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::BattleAutoScratch,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K5,
+            SourceKeyMode::K5,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K10
+        InputKeyMode::K10
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Flip,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K14,
+            SourceKeyMode::K14,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K14
+        InputKeyMode::K14
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Off,
             SessionMode::AutoplayBattle,
             KeyModeConversionConfig::Off,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::AutoplayBattle,
             KeyModeConversionConfig::SevenToSix,
             false,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Battle,
             SessionMode::Normal,
             KeyModeConversionConfig::Off,
             true,
         ),
-        KeyMode::K7
+        InputKeyMode::K7
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K7,
+            SourceKeyMode::K7,
             DoubleOption::Off,
             SessionMode::Normal,
             KeyModeConversionConfig::SevenToNine,
             false,
         ),
-        KeyMode::K9
+        InputKeyMode::K9
     );
     assert_eq!(
         play_skin_key_mode_for_options(
-            KeyMode::K5,
+            SourceKeyMode::K5,
             DoubleOption::Off,
             SessionMode::Normal,
             KeyModeConversionConfig::SpToDp,
             false,
         ),
-        KeyMode::K10
+        InputKeyMode::K10
     );
 }
 #[test]

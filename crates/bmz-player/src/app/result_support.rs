@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::RuleKeyMode;
 
 /// Zero is the pending initial selection until the first IR task check.
 pub(super) fn resolved_result_panel(
@@ -576,7 +577,7 @@ pub(super) fn lua_runtime_state_for_result(
     ir_name: Option<&str>,
     score_save_enabled: bool,
     autoplay: bool,
-    key_mode: KeyMode,
+    key_mode: RuleKeyMode,
     mut number_values: BTreeMap<i32, i32>,
     lane_scores: [Option<bmz_render::scene::ResultLaneScore>; LANE_COUNT],
     player_name: &str,
@@ -602,15 +603,15 @@ pub(super) fn lua_runtime_state_for_result(
     option_values.insert(90, true);
     option_values.insert(91, false);
     for option in 160..=164 {
-        option_values.insert(option, result_key_mode_option_matches(option, key_mode));
+        option_values.insert(option, result_key_mode_option_matches(option, key_mode.raw()));
     }
-    extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode);
+    extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode.raw());
     let mut text_values = BTreeMap::from([
         (2, player_name.to_string()),
         (1020, ir_name.unwrap_or_default().to_string()),
     ]);
     let count = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-    for (lane, score) in Lane::ALL.into_iter().zip(lane_scores).take(key_mode.pattern_len()) {
+    for (lane, score) in Lane::ALL.into_iter().zip(lane_scores).take(key_mode.raw().pattern_len()) {
         let rank = SkinLaneValue::Rank.id(lane);
         number_values.extend([
             (SkinLaneValue::Notes.id(lane), score.map_or(i32::MIN, |s| count(s.notes))),
@@ -921,7 +922,8 @@ pub(super) fn apply_attempt_key_lua_load_state(
             mode,
         );
     }
-    if let Some(mode) = attempt.keys.source_key_mode() {
+    if let Some(source) = attempt.keys.source_key_mode() {
+        let mode = source.raw();
         let value = bmz_key_mode_number(mode);
         runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
         runtime_state.event_index_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);

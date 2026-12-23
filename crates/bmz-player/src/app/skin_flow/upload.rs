@@ -204,11 +204,11 @@ impl WinitApp {
                 self.result.finished_play.as_ref().map(|finished| &finished.summary)
             }
         }?;
-        let candidates: Vec<PathBuf> =
-            lr2_play_skin_candidates(self.skin.skin_catalog.get(), summary.key_mode)
-                .into_iter()
-                .filter_map(|path| self.boot.app_paths.resolve_path_ref(path).ok())
-                .collect();
+        let slot = summary.skin_attempt.keys.modes().map(|m| m.input()).unwrap_or_default();
+        let candidates: Vec<PathBuf> = lr2_play_skin_candidates(self.skin.skin_catalog.get(), slot)
+            .into_iter()
+            .filter_map(|path| self.boot.app_paths.resolve_path_ref(path).ok())
+            .collect();
         let (played_skin, played_lr2) = match &assets.play_skin {
             Some((path, lr2)) => (Some(path.as_path()), *lr2),
             None => (None, false),
@@ -366,7 +366,8 @@ impl WinitApp {
                 self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
             }
         };
-        let key_mode = summary.map(|summary| summary.key_mode).unwrap_or_default();
+        let key_mode =
+            summary.map_or(bmz_core::key_mode::RuleKeyMode::K7, |summary| summary.rule_key_mode());
         let autoplay = self.current_result_autoplay();
         let number_values = summary
             .map(|summary| result_lua_runtime_number_values_for_summary(summary, autoplay))

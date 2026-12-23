@@ -12,11 +12,11 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
         for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
             let mut profile = ProfileConfig::new_default("default", "Default", 1);
             profile.normalize_play_mode_configs();
-            profile.activate_play_mode(sp);
+            profile.activate_play_mode(PlayKeyModes::from_import(sp).input());
             profile.lane.hispeed = 2.75;
             profile.lane.target_green_number = 285;
             profile.sync_active_play_mode();
-            profile.activate_play_mode(dp);
+            profile.activate_play_mode(PlayKeyModes::from_import(dp).input());
             profile.lane.hispeed = 4.5;
             profile.lane.target_green_number = 220;
             profile.play.lane_effect = LaneEffectConfig::Sudden;

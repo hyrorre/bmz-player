@@ -33,7 +33,8 @@ fn hcn_empty_poor_uses_the_effective_kind_lane_and_half_open_judge_time() {
                 tap.time = TimeUs(1_350_000);
                 chart.lane_notes[lane.index()].insert(0, tap);
             }
-            let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+            let mut judge =
+                engine(RuleMode::Beatoraja, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
             judge.process_input(&chart, press_at(TimeUs(950_000)));
             judge.process_input(&chart, release_at(TimeUs(960_000)));
             assert!(judge.core.lanes[Lane::Key1.index()].active_long.is_none());
@@ -64,7 +65,7 @@ fn hcn_missed_head_allows_regrab_without_recording_empty_poor_history_in_nine_ke
         let mut tap = chart_with_tap(TimeUs(2_100_000)).lane_notes[Lane::Key1.index()][0].clone();
         tap.id = NoteId(3);
         chart.lane_notes[Lane::Key1.index()].push(tap);
-        let mut judge = engine(rule, KeyMode::K9, 100, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
         let missed = judge.process_misses(&chart, TimeUs(1_190_000));
         assert_eq!(missed.events.len(), 2);
         assert!(
@@ -89,7 +90,7 @@ fn hcn_suppression_does_not_reselect_a_farther_bad() {
         tap.id = NoteId(index as u32 + 3);
         chart.lane_notes[Lane::Key1.index()].insert(index + 1, tap);
     }
-    let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 75, JudgeAlgorithm::Duration);
+    let mut judge = engine(RuleMode::Beatoraja, RuleKeyMode::K7, 75, JudgeAlgorithm::Duration);
     judge.process_input(&chart, press_at(TimeUs(1_000_000)));
     let release = judge.process_input(&chart, release_at(TimeUs(1_200_000)));
     assert_eq!(release.events[0].judge, Judge::Poor);
@@ -108,7 +109,7 @@ fn hcn_regrab_still_judges_normal_notes_and_multi_bad() {
         for (window_band, expected) in
             [(0, Judge::PGreat), (1, Judge::Great), (2, Judge::Good), (3, Judge::Bad)]
         {
-            let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
+            let mut judge = engine(rule, RuleKeyMode::K7, 75, JudgeAlgorithm::Combo);
             let mut chart = chart.clone();
             let [pg, gr, gd] = judge.core.windows.bands(true);
             let delta = [pg, gr, gd, gd + 1][window_band];
@@ -137,7 +138,7 @@ fn hcn_regrab_still_judges_normal_notes_and_multi_bad() {
     }
 }
 
-fn engine(rule: RuleMode, mode: KeyMode, rank: i32, algorithm: JudgeAlgorithm) -> JudgeEngine {
+fn engine(rule: RuleMode, mode: RuleKeyMode, rank: i32, algorithm: JudgeAlgorithm) -> JudgeEngine {
     let base = judge_windows_for_keymode_and_rule_mode(mode, rule);
     let windows = judge_windows_for_rule_mode_and_keymode(base, rank, rule, mode);
     JudgeEngine::new_with_window_set_algorithm_and_keymode(windows, rule, algorithm, mode)
@@ -146,7 +147,8 @@ fn engine(rule: RuleMode, mode: KeyMode, rank: i32, algorithm: JudgeAlgorithm) -
 #[test]
 fn keyboard_keys_and_each_wheel_use_the_reference_judge_boundaries() {
     use Judge::{Bad, Good, Great, PGreat};
-    for mode in [KeyMode::K24, KeyMode::K48] {
+    for source in [bmz_core::lane::KeyMode::K24, bmz_core::lane::KeyMode::K48] {
+        let mode = bmz_core::key_mode::PlayKeyModes::from_import(source);
         for (rule, bands, bad, miss, end_fast, end_slow) in [
             (
                 RuleMode::Beatoraja,
@@ -173,8 +175,8 @@ fn keyboard_keys_and_each_wheel_use_the_reference_judge_boundaries() {
                 [116_666; 3],
             ),
         ] {
-            let e = engine(rule, mode, 100, JudgeAlgorithm::Combo);
-            for &lane in mode.active_lanes() {
+            let e = engine(rule, mode.rule(), 100, JudgeAlgorithm::Combo);
+            for &lane in mode.layout().active_lanes() {
                 assert!(!e.core.scratch_lane_mask[lane.index()]);
                 let press = e.core.window_set.press_window(lane);
                 assert_eq!([press.empty_poor_fast_us, press.empty_poor_slow_us], miss);
@@ -218,13 +220,14 @@ fn keyboard_keys_and_each_wheel_use_the_reference_judge_boundaries() {
 
 #[test]
 fn keyboard_wheel_long_notes_release_like_keys_without_a_reverse_press() {
-    for mode in [KeyMode::K24, KeyMode::K48] {
-        for &lane in mode.active_lanes().iter().filter(|lane| lane.is_wheel()) {
+    for source in [bmz_core::lane::KeyMode::K24, bmz_core::lane::KeyMode::K48] {
+        let mode = bmz_core::key_mode::PlayKeyModes::from_import(source);
+        for &lane in mode.layout().active_lanes().iter().filter(|lane| lane.is_wheel()) {
             for ln in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
                 let mut chart =
                     chart_with_lane_long_start(lane, TimeUs(1_000_000), TimeUs(2_000_000));
                 chart.lane_notes[Lane::Key1.index()].clear();
-                chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(mode);
+                chart.metadata.key_modes = mode;
                 chart.metadata.long_note_mode = ln;
                 for (early, expected) in [
                     (25_000, Judge::PGreat),
@@ -232,7 +235,8 @@ fn keyboard_wheel_long_notes_release_like_keys_without_a_reverse_press() {
                     (75_001, Judge::Good),
                     (140_001, Judge::Bad),
                 ] {
-                    let mut e = engine(RuleMode::Beatoraja, mode, 100, JudgeAlgorithm::Combo);
+                    let mut e =
+                        engine(RuleMode::Beatoraja, mode.rule(), 100, JudgeAlgorithm::Combo);
                     e.process_input(&chart, press_lane_at(lane, TimeUs(1_000_000)));
                     let mut out =
                         e.process_input(&chart, release_lane_at(lane, TimeUs(2_000_000 - early)));
@@ -275,10 +279,10 @@ fn omitted_rank_on_imported_bms_and_bmson_uses_each_formats_default() {
             chart.metadata.judge_rank_spec,
             &chart.judge_rank_events,
             TimeUs(0),
-            chart.layout_key_mode().raw(),
+            chart.metadata.key_modes.rule(),
             rule,
         );
-        let mut judge = engine(rule, chart.layout_key_mode().raw(), rank, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, chart.metadata.key_modes.rule(), rank, JudgeAlgorithm::Combo);
         let at = chart.notes_for_lane(Lane::Key1)[0].time;
         assert_eq!(
             judge.process_input(&chart, press_at(TimeUs(at.0 + 18_000))).events[0].judge,
@@ -301,7 +305,7 @@ fn asymmetric_custom_good_window_controls_actual_press_judgements() {
         (210_000, Some(Judge::Good)),
         (210_001, None),
     ] {
-        let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, RuleKeyMode::K7, 75, JudgeAlgorithm::Combo);
         let rates = JudgeWindowRates { keys: [100, 100, 200], ..Default::default() };
         judge.set_window_set(rates.apply(judge.core.window_set));
         let event = judge.process_input(&chart, press_at(TimeUs(1_000_000 + offset)));
@@ -311,7 +315,7 @@ fn asymmetric_custom_good_window_controls_actual_press_judgements() {
 
 #[test]
 fn dx_no_good_keeps_both_close_pgreats() {
-    let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Dx, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
     let rates = JudgeWindowRates { keys: [100, 100, 0], ..Default::default() };
     judge.set_window_set(rates.apply(judge.core.window_set));
     let chart = chart_with_two_taps(TimeUs(990_000), TimeUs(1_000_000));
@@ -352,7 +356,7 @@ fn bms_rank_source_controls_out_of_range_fallback() {
                     chart.metadata.judge_rank_spec,
                     &chart.judge_rank_events,
                     TimeUs(0),
-                    KeyMode::K7,
+                    RuleKeyMode::K7,
                     rule,
                 ),
                 percent,
@@ -366,8 +370,8 @@ fn bms_rank_source_controls_out_of_range_fallback() {
 fn nine_key_ln_bad_counts_without_advancing_ghost_then_ln_can_be_recovered() {
     for rule in [RuleMode::Beatoraja, RuleMode::Dx] {
         let chart = chart_with_long_start(TimeUs(1_000_000), TimeUs(2_000_000));
-        let mut judge = engine(rule, KeyMode::K9, 100, JudgeAlgorithm::Combo);
-        let mut score = ScoreState::for_rule_mode(KeyMode::K9, rule);
+        let mut judge = engine(rule, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
+        let mut score = ScoreState::for_rule_mode(RuleKeyMode::K9, rule);
         let bad = judge.process_input(&chart, press_at(TimeUs(850_000)));
         assert_eq!(bad.events[0].judge, Judge::Bad);
         assert!(!judge.core.judged_notes.contains_key(&NoteId(1)));
@@ -391,8 +395,8 @@ fn nine_key_ln_bad_counts_without_advancing_ghost_then_ln_can_be_recovered() {
 fn miss_once_remembers_empty_poor_but_consumes_the_later_miss() {
     for rule in [RuleMode::Beatoraja, RuleMode::Dx] {
         let chart = chart_with_tap(TimeUs(1_000_000));
-        let mut judge = engine(rule, KeyMode::K9, 100, JudgeAlgorithm::Combo);
-        let mut score = ScoreState::for_rule_mode(KeyMode::K9, rule);
+        let mut judge = engine(rule, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
+        let mut score = ScoreState::for_rule_mode(RuleKeyMode::K9, rule);
         let first = judge.process_input(&chart, press_at(TimeUs(700_000)));
         assert_eq!(first.events[0].judge, Judge::EmptyPoor);
         score.apply(&first.events[0]);
@@ -404,7 +408,7 @@ fn miss_once_remembers_empty_poor_but_consumes_the_later_miss() {
         assert_eq!(score.ghost, [4]);
         assert!(judge.is_exhausted(&chart));
 
-        let mut judge = engine(rule, KeyMode::K9, 100, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
         judge.process_input(&chart, press_at(TimeUs(1_000_000)));
         assert!(judge.process_input(&chart, press_at(TimeUs(1_010_000))).events.is_empty());
     }
@@ -418,7 +422,7 @@ fn duration_can_prefer_an_empty_poor_to_a_farther_bad() {
         (JudgeAlgorithm::Combo, Judge::Bad, 1),
         (JudgeAlgorithm::Lowest, Judge::Bad, 1),
     ] {
-        let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 75, algorithm);
+        let mut judge = engine(RuleMode::Beatoraja, RuleKeyMode::K7, 75, algorithm);
         let mut score = ScoreState::default();
         let first = judge.process_input(&chart, press_at(TimeUs(1_200_000)));
         assert_eq!(first.events[0].judge, first_judge);
@@ -440,7 +444,7 @@ fn early_scan_limit_is_exclusive_without_changing_internal_band_boundaries() {
     for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
         for lane in [Lane::Key1, Lane::Scratch] {
             let chart = chart_with_lane_tap(lane, TimeUs(2_000_000));
-            let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
+            let mut judge = engine(rule, RuleKeyMode::K7, 75, JudgeAlgorithm::Combo);
             let (_, limit) = judge.core.window_set.press_scan_limits();
             for (offset, count) in [(-1, 0), (0, 0), (1, 1)] {
                 let time = TimeUs(2_000_000 - limit + offset);
@@ -467,7 +471,7 @@ fn ln_chart_with_following_tap() -> PlayableChart {
 #[test]
 fn beatoraja_ln_good_release_waits_for_the_tail_and_regrab_restores_the_start() {
     let chart = ln_chart_with_following_tap();
-    let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Beatoraja, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
     judge.process_input(&chart, press_at(TimeUs(1_010_000)));
     let release = judge.process_input(&chart, release_at(TimeUs(1_850_000)));
     assert!(release.events.is_empty() && release.consumed_input);
@@ -483,7 +487,7 @@ fn beatoraja_ln_good_release_waits_for_the_tail_and_regrab_restores_the_start() 
 #[test]
 fn beatoraja_ln_good_release_without_regrab_scores_the_release_at_the_tail() {
     let chart = ln_chart_with_following_tap();
-    let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Beatoraja, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
     judge.process_input(&chart, press_at(TimeUs(1_000_000)));
     assert!(judge.process_input(&chart, release_at(TimeUs(1_850_000))).events.is_empty());
     assert!(judge.process_misses(&chart, TimeUs(2_000_000)).events.is_empty());
@@ -500,7 +504,7 @@ fn beatoraja_ln_late_start_and_lr2oraja_early_release_settle_immediately() {
         (RuleMode::Dx, 1_000_000, 1_900_000),
     ] {
         let chart = ln_chart_with_following_tap();
-        let mut judge = engine(rule, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
         judge.process_input(&chart, press_at(TimeUs(press)));
         let outcome = judge.process_input(&chart, release_at(TimeUs(release)));
         assert_eq!(outcome.events.len(), 1, "{rule:?}");
@@ -529,7 +533,7 @@ fn dx_multi_bad_finishes_a_short_hln_once_at_the_input_time() {
     notes.push(tap);
     chart.total_notes = 3;
 
-    let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Dx, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
     let at = TimeUs(1_000_500);
     let hit = judge.process_input_at(&chart, press_at(at), TimeUs(1_000_000), false);
     let grades: Vec<_> = hit
@@ -555,7 +559,7 @@ fn dx_multi_bad_finishes_a_short_hln_once_at_the_input_time() {
 #[test]
 fn dx_multi_bad_leaves_an_unfinished_hln_untouched() {
     let chart = dx_hln_after_tap();
-    let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Dx, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
     let press = judge.process_input(&chart, press_at(TimeUs(1_170_000)));
     assert_eq!(press.events.len(), 1);
     assert_eq!((press.events[0].note_id, press.events[0].judge), (Some(NoteId(3)), Judge::Bad));
@@ -577,7 +581,7 @@ fn lr2oraja_and_dx_drop_a_late_bad_on_hln_heads() {
     for rule in [RuleMode::Lr2Oraja, RuleMode::Dx] {
         let mut chart = chart_with_long_start(TimeUs(1_000_000), TimeUs(3_000_000));
         chart.long_notes[0].mode = Some(LongNoteMode::Hln);
-        let mut judge = engine(rule, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+        let mut judge = engine(rule, RuleKeyMode::K7, 100, JudgeAlgorithm::Combo);
         let good = judge.core.window_set.note.good_us;
         let late = judge.process_input(&chart, press_at(TimeUs(1_000_000 + good + 1)));
         assert!(late.events.iter().all(|event| event.judge != Judge::Bad), "{rule:?}");
@@ -589,7 +593,7 @@ fn lr2oraja_and_dx_drop_a_late_bad_on_hln_heads() {
 fn dx_pop_multi_bad_scores_an_attempted_note_again() {
     let mut chart = chart_with_two_taps(TimeUs(1_000_000), TimeUs(1_300_000));
     chart.total_notes = 2;
-    let mut judge = engine(RuleMode::Dx, KeyMode::K9, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Dx, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
     let bad = judge.core.window_set.note.bad_slow_us;
     let good = judge.core.window_set.note.good_us;
     let first_delta = (good + bad) / 2;
@@ -612,7 +616,7 @@ fn dx_pop_multi_bad_scores_an_attempted_note_again() {
 #[test]
 fn beatoraja_pop_ln_settles_pending_bad_when_tail_passes_before_release_deadline() {
     let chart = chart_with_long_start(TimeUs(1_000_000), TimeUs(2_000_000));
-    let mut judge = engine(RuleMode::Beatoraja, KeyMode::K9, 70, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Beatoraja, RuleKeyMode::K9, 70, JudgeAlgorithm::Combo);
     judge.process_input(&chart, press_at(TimeUs(1_000_000)));
     assert!(judge.process_input(&chart, release_at(TimeUs(1_830_000))).events.is_empty());
     assert!(judge.process_misses(&chart, TimeUs(2_000_000)).events.is_empty());
@@ -625,7 +629,7 @@ fn beatoraja_pop_ln_settles_pending_bad_when_tail_passes_before_release_deadline
 #[test]
 fn dx_pop_empty_poor_also_scores_the_preceding_non_vanishing_bad() {
     let chart = chart_with_two_taps(TimeUs(1_000_000), TimeUs(1_500_000));
-    let mut judge = engine(RuleMode::Dx, KeyMode::K9, 100, JudgeAlgorithm::Combo);
+    let mut judge = engine(RuleMode::Dx, RuleKeyMode::K9, 100, JudgeAlgorithm::Combo);
     let first = judge.process_input(&chart, press_at(TimeUs(850_000)));
     assert_eq!(first.events[0].judge, Judge::Bad);
     judge.process_input(&chart, release_at(TimeUs(900_000)));
@@ -638,7 +642,7 @@ fn dx_pop_empty_poor_also_scores_the_preceding_non_vanishing_bad() {
 
 #[test]
 fn five_key_bss_applies_custom_rates_before_nesting_the_end_windows() {
-    for mode in [KeyMode::K5, KeyMode::K10] {
+    for mode in [RuleKeyMode::K5, RuleKeyMode::K10] {
         let rule = RuleMode::Beatoraja;
         let base = judge_windows_for_keymode_and_rule_mode(mode, rule);
         let rates = JudgeWindowRates {

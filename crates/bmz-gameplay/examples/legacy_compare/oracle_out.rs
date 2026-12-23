@@ -61,12 +61,12 @@ impl OracleOut {
             chart.total_notes,
             GaugeProperty::Lr2,
             RuleMode::Lr2,
-            chart.layout_key_mode().raw(),
+            chart.metadata.key_modes.rule(),
         );
         let mut this = Self {
             out: BufWriter::new(File::create(path)?),
             gauge,
-            score: ScoreState::for_rule_mode(chart.layout_key_mode().raw(), RuleMode::Lr2),
+            score: ScoreState::for_rule_mode(chart.metadata.key_modes.rule(), RuleMode::Lr2),
             mines: 0,
             dirty: false,
             submission: Lr2ScoreRecorder::new(chart, openlr2_gauge as usize, total),

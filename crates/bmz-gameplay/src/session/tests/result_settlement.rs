@@ -13,6 +13,7 @@ use crate::input::backend::{
 };
 use crate::input::binding::{BindingEntry, LaneBinding};
 use crate::judge::window::dx_judge_windows;
+use bmz_core::key_mode::RuleKeyMode;
 
 /// テストから後で入力を足せる backend。時刻は取得した更新の譜面時刻になる。
 #[derive(Clone, Default)]
@@ -132,15 +133,15 @@ fn hcn_regrab_session(rule: RuleMode, with_next_tap: bool) -> (GameSession, Shar
     }
     let (mut session, backend) = dx_human_session(chart, 0);
     session.rule_mode = rule;
-    session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, rule);
+    session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, rule);
     session.judge = JudgeEngine::new_with_window_set(session.base_judge_windows, rule)
         .with_chart_index(Arc::clone(&session.chart));
-    session.score = ScoreState::for_rule_mode(KeyMode::K7, rule);
+    session.score = ScoreState::for_rule_mode(RuleKeyMode::K7, rule);
     session.gauge = GaugeState::new_with_property_and_rule_mode(
         GaugeType::Class,
         260.0,
         session.scored_total_notes,
-        GaugeProperty::for_rule_mode(KeyMode::K7, rule, None),
+        GaugeProperty::for_rule_mode(RuleKeyMode::K7, rule, None),
         rule,
     );
     session.gauge.set_initial_value(75.0);
@@ -535,7 +536,7 @@ fn duration_replay_batch_settles_earlier_miss_before_the_next_hit() {
         let (mut session, _) = dx_human_session(chart.clone(), 0);
         session.rule_mode = RuleMode::Beatoraja;
         session.base_judge_windows =
-            crate::judge::window::beatoraja_judge_windows_for_keymode(KeyMode::K7);
+            crate::judge::window::beatoraja_judge_windows_for_keymode(RuleKeyMode::K7);
         session.judge = JudgeEngine::new_with_window_set_and_algorithm(
             session.base_judge_windows,
             session.rule_mode,
@@ -581,7 +582,8 @@ fn orphan_charge_end_counts_before_clear_without_failed_bp_compensation() {
             chart.total_notes = 2;
             let (mut session, _) = dx_human_session(chart, 0);
             session.rule_mode = rule;
-            session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, rule);
+            session.base_judge_windows =
+                judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, rule);
             session.judge = JudgeEngine::new_with_window_set(session.base_judge_windows, rule);
             let gauge_type =
                 if rule == RuleMode::Lr2Oraja { GaugeType::ExClass } else { GaugeType::Hard };
@@ -589,7 +591,7 @@ fn orphan_charge_end_counts_before_clear_without_failed_bp_compensation() {
                 gauge_type,
                 260.0,
                 3,
-                GaugeProperty::for_rule_mode(KeyMode::K7, rule, None),
+                GaugeProperty::for_rule_mode(RuleKeyMode::K7, rule, None),
                 rule,
             );
             let mut audio = TestAudio::default();
@@ -643,14 +645,14 @@ fn manual_failure_adds_unprocessed_notes_after_non_consuming_bad_and_retry() {
         let (mut session, _) = dx_human_session(chart, 0);
         session.rule_mode = rule;
 
-        session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K9, rule);
+        session.base_judge_windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K9, rule);
         session.judge = JudgeEngine::new_with_window_set_algorithm_and_keymode(
             session.base_judge_windows,
             rule,
             Default::default(),
-            KeyMode::K9,
+            RuleKeyMode::K9,
         );
-        session.score = ScoreState::for_rule_mode(KeyMode::K9, rule);
+        session.score = ScoreState::for_rule_mode(RuleKeyMode::K9, rule);
         let initial = session.gauge.current().value;
         let bad_damage = session.gauge.current().definition.values[3];
         process_session_input(&mut session, human_press(TimeUs(850_000)));

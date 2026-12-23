@@ -16,25 +16,25 @@ fn build_judge_region_state_tracks_signed_timing_per_region() {
     };
     // 1P 側 FAST 3ms、2P 側 SLOW 7ms。
     let judgements = [judgement(Lane::Key1, -3_000, false), judgement(Lane::Key8, 7_000, false)];
-    let state = build_judge_region_state(&judgements, 2_000, KeyMode::K14, 2);
+    let state = build_judge_region_state(&judgements, 2_000, LayoutKeyMode::K14, 2);
     assert_eq!(state.judge_timing_ms[0], Some(-3));
     assert_eq!(state.judge_timing_ms[1], Some(7));
     assert_eq!(state.judge_timing_ms[2], None);
 
     // 閾値フィルタで抑制された判定は ±ms を領域ごと隠す。
     let suppressed = [judgement(Lane::Key1, -3_000, true)];
-    let state = build_judge_region_state(&suppressed, 2_000, KeyMode::K14, 2);
+    let state = build_judge_region_state(&suppressed, 2_000, LayoutKeyMode::K14, 2);
     assert_eq!(state.judge_timing_ms[0], None);
 }
 
 #[test]
 fn lane_judge_region_maps_14k_sides() {
-    assert_eq!(lane_judge_region(Lane::Scratch, KeyMode::K14, 2), 0);
-    assert_eq!(lane_judge_region(Lane::Key7, KeyMode::K14, 2), 0);
-    assert_eq!(lane_judge_region(Lane::Key8, KeyMode::K14, 2), 1);
-    assert_eq!(lane_judge_region(Lane::Scratch2, KeyMode::K14, 2), 1);
-    assert_eq!(lane_judge_region(Lane::Scratch, KeyMode::K10, 2), 0);
-    assert_eq!(lane_judge_region(Lane::Key8, KeyMode::K10, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Scratch, LayoutKeyMode::K14, 2), 0);
+    assert_eq!(lane_judge_region(Lane::Key7, LayoutKeyMode::K14, 2), 0);
+    assert_eq!(lane_judge_region(Lane::Key8, LayoutKeyMode::K14, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Scratch2, LayoutKeyMode::K14, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Scratch, LayoutKeyMode::K10, 2), 0);
+    assert_eq!(lane_judge_region(Lane::Key8, LayoutKeyMode::K10, 2), 1);
 }
 
 #[test]
@@ -51,14 +51,14 @@ fn lane_judge_region_splits_9k_into_three_regions() {
         Lane::Key8,
         Lane::Key9,
     ]
-    .map(|lane| lane_judge_region(lane, KeyMode::K9, 3));
+    .map(|lane| lane_judge_region(lane, LayoutKeyMode::K9, 3));
     assert_eq!(regions, [0, 0, 0, 1, 1, 1, 2, 2, 2]);
     // 1領域は全レーン共通。2領域では 9 / 2 = 4 レーンずつで、余った KEY9 は右へ寄せる。
-    assert_eq!(lane_judge_region(Lane::Key9, KeyMode::K9, 1), 0);
-    assert_eq!(lane_judge_region(Lane::Key4, KeyMode::K9, 2), 0);
-    assert_eq!(lane_judge_region(Lane::Key5, KeyMode::K9, 2), 1);
-    assert_eq!(lane_judge_region(Lane::Key9, KeyMode::K9, 2), 1);
-    assert_eq!(lane_judge_region(Lane::Scratch, KeyMode::K7, 1), 0);
+    assert_eq!(lane_judge_region(Lane::Key9, LayoutKeyMode::K9, 1), 0);
+    assert_eq!(lane_judge_region(Lane::Key4, LayoutKeyMode::K9, 2), 0);
+    assert_eq!(lane_judge_region(Lane::Key5, LayoutKeyMode::K9, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Key9, LayoutKeyMode::K9, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Scratch, LayoutKeyMode::K7, 1), 0);
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn judge_runtime_lights_the_right_9k_region_timer() {
             timing_ms_suppressed: false,
         }],
         &Default::default(),
-        KeyMode::K9,
+        LayoutKeyMode::K9,
         3,
         11_000,
     );
@@ -114,7 +114,7 @@ fn judge_runtime_keeps_each_dp_combo_after_recent_history_expires() {
     runtime.ingest_judge_lane_state(
         &[judgement(Lane::Key1, 5, 1_000), judgement(Lane::Key8, 6, 2_000)],
         &Default::default(),
-        KeyMode::K14,
+        LayoutKeyMode::K14,
         2,
         3_000,
     );
@@ -126,7 +126,7 @@ fn judge_runtime_keeps_each_dp_combo_after_recent_history_expires() {
     runtime.ingest_judge_lane_state(
         &[break_judgement],
         &Default::default(),
-        KeyMode::K14,
+        LayoutKeyMode::K14,
         2,
         5_000,
     );
@@ -135,7 +135,7 @@ fn judge_runtime_keeps_each_dp_combo_after_recent_history_expires() {
 
     // session 側の recent_judgements (800ms) が空になっても、SkinJudge の
     // destination timer が終わるまで左右の最新値を保持する。
-    runtime.ingest_judge_lane_state(&[], &Default::default(), KeyMode::K14, 2, 1_000_000);
+    runtime.ingest_judge_lane_state(&[], &Default::default(), LayoutKeyMode::K14, 2, 1_000_000);
     runtime.advance(&document, &mut state, 1_000);
     assert_eq!(&state.judge_combo[..2], &[5, 0]);
     assert_eq!(state.judge_ms[0], Some(999));
@@ -571,8 +571,8 @@ fn fast_slow_detail_negation_draw_and_lr2_else_follow_the_same_hit() {
                 timing_ms_suppressed: false,
             };
             let hits = std::slice::from_ref(&hit);
-            let region = build_judge_region_state(hits, now, KeyMode::K7, 1);
-            runtime.ingest_judge_lane_state(hits, &Default::default(), KeyMode::K7, 1, now);
+            let region = build_judge_region_state(hits, now, LayoutKeyMode::K7, 1);
+            runtime.ingest_judge_lane_state(hits, &Default::default(), LayoutKeyMode::K7, 1, now);
             let mut state =
                 SkinDrawState { fast_slow_threshold_enabled: true, ..Default::default() };
             runtime.advance(&doc, &mut state, 1);

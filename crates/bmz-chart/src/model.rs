@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use bmz_core::chart::ChartIdentity;
 use bmz_core::ids::{NoteId, SoundId};
-use bmz_core::key_mode::{LayoutKeyMode, PlayKeyModes, SourceKeyMode};
+use bmz_core::key_mode::{LayoutKeyMode, PlayKeyModes, RuleKeyMode, SourceKeyMode};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::{ChartTick, TimeUs};
 
@@ -239,7 +239,7 @@ impl Default for ChartMetadata {
 
 /// beatoraja default #TOTAL for the resolved number of scored notes.
 /// BMSON percentages are relative to this value, including counted CN/HCN ends.
-pub fn beatoraja_default_total(mode: KeyMode, total_notes: u32) -> f64 {
+pub fn beatoraja_default_total(mode: RuleKeyMode, total_notes: u32) -> f64 {
     let n = f64::from(total_notes);
     if mode.is_keyboard() {
         300.0_f64.max(7.605 * (n + 100.0) / (0.01 * n + 6.5))

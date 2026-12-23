@@ -48,16 +48,16 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
     writeln!(out, "H,total,{total}")?;
     let percent = judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
         chart.metadata.judge_rank_spec,
-        chart.layout_key_mode().raw(),
+        chart.metadata.key_modes.rule(),
         RuleMode::Lr2,
     );
     let base =
-        judge_windows_for_keymode_and_rule_mode(chart.layout_key_mode().raw(), RuleMode::Lr2);
+        judge_windows_for_keymode_and_rule_mode(chart.metadata.key_modes.rule(), RuleMode::Lr2);
     let w = judge_windows_for_rule_mode_and_keymode(
         base,
         percent,
         RuleMode::Lr2,
-        chart.layout_key_mode().raw(),
+        chart.metadata.key_modes.rule(),
     )
     .note;
     // OpenLR2 judgetime[5..1]: PGREAT, GREAT, GOOD, BAD, EMPTY POOR (ms).

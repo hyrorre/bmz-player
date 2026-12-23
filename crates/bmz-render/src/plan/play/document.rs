@@ -22,7 +22,7 @@ pub(super) fn push_document_playfield(
     for rect in clips.into_iter().flatten() {
         append_document_item(commands, skin, skin_state, SkinRenderItem::PushClip { rect });
     }
-    let notes = skin.prepare_note_layout(snapshot.layout_key_mode().raw(), skin_state);
+    let notes = skin.prepare_note_layout(snapshot.layout_key_mode(), skin_state);
     for zone in &snapshot.visible_free_zones {
         if let Some(rect) = notes.body_rect(zone.lane, zone.head_y, zone.tail_y) {
             append_document_item(
@@ -42,7 +42,7 @@ pub(super) fn push_document_playfield(
             commands,
             skin,
             skin_state,
-            snapshot.layout_key_mode().raw(),
+            snapshot.layout_key_mode(),
             layout.board,
             snapshot.lift,
             bar,
@@ -54,7 +54,7 @@ pub(super) fn push_document_playfield(
         skin,
         skin_state,
         snapshot,
-        snapshot.layout_key_mode().raw(),
+        snapshot.layout_key_mode(),
         layout.board,
         snapshot.lift,
         &snapshot.skin_offsets,
@@ -170,7 +170,7 @@ fn push_document_lane(
                 let Some(mut rect) = document_note_rect(notes, lane, note, note_height) else {
                     continue;
                 };
-                if snapshot.layout_key_mode().raw() == KeyMode::K9
+                if snapshot.layout_key_mode() == bmz_core::key_mode::LayoutKeyMode::K9
                     && note.kind != NoteVisualKind::Invisible
                 {
                     apply_note_expansion(&mut rect, skin.document_note_expansion_scale(skin_state));

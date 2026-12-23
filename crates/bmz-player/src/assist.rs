@@ -445,7 +445,7 @@ fn add_long_notes(
         .iter()
         .flat_map(|zone| zone.inner_notes.iter().copied())
         .collect();
-    for &lane in chart.layout_key_mode().raw().active_lanes() {
+    for &lane in chart.layout_key_mode().active_lanes() {
         let lane_index = lane.index();
         let occupied: BTreeSet<TimeUs> =
             chart.lane_notes[lane_index].iter().map(|note| note.time).collect();
@@ -540,7 +540,7 @@ fn remove_mines(chart: &mut PlayableChart) -> bool {
 
 fn add_mines(chart: &mut PlayableChart, mode: AssistMineMode, rng: &mut JavaRandom) {
     let timeline = chart_timeline(chart);
-    let active_lanes = chart.layout_key_mode().raw().active_lanes();
+    let active_lanes = chart.layout_key_mode().active_lanes();
     let mut next_id = next_note_id(chart);
     for &(time, (tick, sub_tick)) in &timeline {
         let blank: Vec<bool> =

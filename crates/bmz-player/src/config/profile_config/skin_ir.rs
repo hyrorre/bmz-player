@@ -984,7 +984,7 @@ impl ProfileConfig {
                 constant_fade_ms: default_constant_fade_ms(),
             },
             play_mode: BTreeMap::new(),
-            active_play_mode: KeyMode::K7,
+            active_play_mode: bmz_core::key_mode::InputKeyMode::K7,
             disk_revision: Default::default(),
             cli_play: None,
             input: crate::config::play_input::default_profile_input(),

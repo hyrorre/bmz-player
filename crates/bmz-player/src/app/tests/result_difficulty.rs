@@ -8,7 +8,7 @@ fn difficulty_runtime(summary: &ResultSummary) -> bmz_skin::LuaLoadRuntimeState 
         None,
         true,
         false,
-        summary.key_mode,
+        summary.rule_key_mode(),
         result_lua_runtime_number_values_for_summary(summary, false),
         [None; bmz_core::lane::LANE_COUNT],
         "test",

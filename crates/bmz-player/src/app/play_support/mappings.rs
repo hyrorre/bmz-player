@@ -52,48 +52,21 @@ pub(in crate::app) fn double_config_from_option(double_option: DoubleOption) -> 
     }
 }
 
-/// Session battle uses the source profile slot; D-BATTLE uses the DP slot.
-pub(in crate::app) fn play_skin_key_mode_for_options(
-    chart_key_mode: KeyMode,
-    double_option: DoubleOption,
-    session_mode: SessionMode,
-    key_mode_conversion: KeyModeConversionConfig,
-    has_battle_target: bool,
-) -> KeyMode {
-    crate::play_key_modes::PlayKeyOptions::for_profile(
-        session_mode,
-        has_battle_target,
-        double_option,
-        key_mode_conversion,
-    )
-    .resolve(bmz_core::key_mode::SourceKeyMode::new(chart_key_mode))
-    .modes()
-    .input()
-    .raw()
-}
-
-pub(in crate::app) fn effective_play_key_mode(
-    chart_key_mode: KeyMode,
-    key_mode_conversion: KeyModeConversionConfig,
-) -> KeyMode {
-    key_mode_conversion.effective_key_mode(chart_key_mode)
-}
-
 pub(in crate::app) fn skin_reload_request_includes_key_mode(
     request: SkinReloadRequest,
-    key_mode: KeyMode,
+    key_mode: InputKeyMode,
 ) -> bool {
     match key_mode {
-        KeyMode::K4 => request.play4,
-        KeyMode::K5 => request.play5,
-        KeyMode::K6 => request.play6,
-        KeyMode::K7 => request.play7,
-        KeyMode::K8 => request.play8,
-        KeyMode::K9 => request.play9,
-        KeyMode::K10 => request.play10,
-        KeyMode::K14 => request.play14,
-        KeyMode::K24 => request.play24,
-        KeyMode::K48 => request.play48,
+        InputKeyMode::K4 => request.play4,
+        InputKeyMode::K5 => request.play5,
+        InputKeyMode::K6 => request.play6,
+        InputKeyMode::K7 => request.play7,
+        InputKeyMode::K8 => request.play8,
+        InputKeyMode::K9 => request.play9,
+        InputKeyMode::K10 => request.play10,
+        InputKeyMode::K14 => request.play14,
+        InputKeyMode::K24 => request.play24,
+        InputKeyMode::K48 => request.play48,
     }
 }
 
@@ -155,3 +128,4 @@ pub(in crate::app) fn target_config_from_option(target: TargetOption) -> TargetO
     }
 }
 use super::*;
+use bmz_core::key_mode::InputKeyMode;

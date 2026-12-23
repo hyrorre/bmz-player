@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::InputKeyMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResultSkinSlot {
@@ -153,7 +154,7 @@ impl PendingPlayStart {
         if previous.input() == modes.input() {
             return None;
         }
-        let mode = modes.input().raw();
+        let mode = modes.input();
         self.options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(mode).hs_fix);
         let binding = crate::config::play::lane_binding_for_chart_with_slots(
             &profile.input,
@@ -181,7 +182,7 @@ impl PendingPlayStart {
             app_config,
             self.options.clone(),
         );
-        let mode_config = profile.play_mode_config(self.key_modes.input().raw());
+        let mode_config = profile.play_mode_config(self.key_modes.input());
         let lane_now = TimeUs(snapshot.time.0.saturating_add(mode_config.visual_offset_us));
         let initial = crate::screens::play_session::initial_session_hispeed(
             chart,
@@ -226,7 +227,7 @@ impl PendingPlayStart {
         } else {
             bmz_audio::clock::clamp_playback_rate_percent(options.playback_rate_percent)
         };
-        let key_mode = key_modes.input().raw();
+        let key_mode = key_modes.input();
         let binding = crate::config::play::lane_binding_for_chart_with_slots(
             &profile.input,
             key_mode,
@@ -543,7 +544,7 @@ fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) 
 #[derive(Debug, Clone)]
 pub(super) struct PlayOptionInput {
     pub(super) analog_rotation: [(f64, f64); 2],
-    pub(super) key_mode: KeyMode,
+    pub(super) key_mode: InputKeyMode,
     pub(super) binding: LaneBinding,
     pub(super) scratch_binding: LaneBinding,
     actions: super::input_resolve::ActionTable,
@@ -552,7 +553,7 @@ pub(super) struct PlayOptionInput {
 
 impl PlayOptionInput {
     pub(super) fn new(
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         binding: LaneBinding,
         profile_input: &ProfileInputConfig,
         gamepad_slots: crate::input::gamepad::GamepadSlotMap,
@@ -560,7 +561,7 @@ impl PlayOptionInput {
         let scratch_binding =
             crate::config::play_input::lane_binding_for_play_option_scratch_with_slots(
                 profile_input,
-                key_mode,
+                key_mode.raw(),
                 gamepad_slots,
             )
             .unwrap_or_else(|_| LaneBinding { entries: Vec::new() });
@@ -578,7 +579,7 @@ impl PlayOptionInput {
     /// テスト用: binding を直接与える。E1〜E4 は既定 profile の設定を使う。
     #[cfg(test)]
     pub(super) fn from_bindings_for_test(
-        key_mode: KeyMode,
+        key_mode: InputKeyMode,
         binding: LaneBinding,
         scratch_binding: LaneBinding,
     ) -> Self {
@@ -713,12 +714,12 @@ impl PendingPlayVisualInput {
         }
     }
 
-    pub(super) fn advance(&mut self, mode: bmz_core::key_mode::InputKeyMode, visual_now: TimeUs) {
+    pub(super) fn advance(&mut self, mode: bmz_core::key_mode::LayoutKeyMode, visual_now: TimeUs) {
         let Some(last_render_at) = self.scratch_angle_last_render_at.replace(visual_now) else {
             return;
         };
         self.scratch_motion.advance(
-            mode.raw(),
+            mode,
             visual_now.0.saturating_sub(last_render_at.0),
             &self.lane_keyon_started_at,
             &self.held_keys,

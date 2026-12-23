@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::lane::KeyMode;
 use serde_json::{Value, json};
 
 fn fixture(bms: &str) -> PlayableChart {

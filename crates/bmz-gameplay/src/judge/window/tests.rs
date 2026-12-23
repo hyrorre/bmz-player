@@ -49,7 +49,7 @@ fn maps_bms_rank_levels_to_percent() {
 #[test]
 fn omitted_bms_rank_uses_the_normal_default_for_the_key_mode() {
     assert_eq!(judge_rank_to_percent_optional(None), 75);
-    for (key_mode, rank) in [(KeyMode::K7, 75), (KeyMode::K9, 70)] {
+    for (key_mode, rank) in [(RuleKeyMode::K7, 75), (RuleKeyMode::K9, 70)] {
         assert_eq!(
             judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
                 None,
@@ -63,13 +63,13 @@ fn omitted_bms_rank_uses_the_normal_default_for_the_key_mode() {
 
 #[test]
 fn beatoraja_pms_rank_levels_follow_pms_table() {
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(0, KeyMode::K9), 33);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(1, KeyMode::K9), 50);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(2, KeyMode::K9), 70);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(3, KeyMode::K9), 100);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(4, KeyMode::K9), 133);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(120, KeyMode::K9), 70);
-    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(-1, KeyMode::K9), 70);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(0, RuleKeyMode::K9), 33);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(1, RuleKeyMode::K9), 50);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(2, RuleKeyMode::K9), 70);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(3, RuleKeyMode::K9), 100);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(4, RuleKeyMode::K9), 133);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(120, RuleKeyMode::K9), 70);
+    assert_eq!(beatoraja_judge_rank_to_percent_for_keymode(-1, RuleKeyMode::K9), 70);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn beatoraja_rank_specs_follow_validate_rules() {
     assert_eq!(
         judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             Some(rank_spec(100, JudgeRankKind::DefExRank)),
-            KeyMode::K7,
+            RuleKeyMode::K7,
             RuleMode::Beatoraja,
         ),
         75
@@ -85,7 +85,7 @@ fn beatoraja_rank_specs_follow_validate_rules() {
     assert_eq!(
         judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             Some(rank_spec(100, JudgeRankKind::DefExRank)),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         70
@@ -93,7 +93,7 @@ fn beatoraja_rank_specs_follow_validate_rules() {
     assert_eq!(
         judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             Some(rank_spec(125, JudgeRankKind::DefExRank)),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         87
@@ -101,7 +101,7 @@ fn beatoraja_rank_specs_follow_validate_rules() {
     assert_eq!(
         judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             Some(rank_spec(120, JudgeRankKind::BmsonJudgeRank)),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         120
@@ -109,7 +109,7 @@ fn beatoraja_rank_specs_follow_validate_rules() {
     assert_eq!(
         judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
             Some(rank_spec(0, JudgeRankKind::BmsonJudgeRank)),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         100
@@ -189,8 +189,9 @@ fn very_hard_rank_halves_pgreat_window() {
 
 #[test]
 fn beatoraja_pms_scaling_keeps_fixed_pgreat_and_bad() {
-    let base = beatoraja_note_judge_window_for_keymode(KeyMode::K9);
-    let window = judge_window_for_rule_mode_and_keymode(base, 70, RuleMode::Beatoraja, KeyMode::K9);
+    let base = beatoraja_note_judge_window_for_keymode(RuleKeyMode::K9);
+    let window =
+        judge_window_for_rule_mode_and_keymode(base, 70, RuleMode::Beatoraja, RuleKeyMode::K9);
 
     assert_eq!(window.pgreat_us, 20_000);
     assert_eq!(window.great_us, 35_000);
@@ -203,8 +204,9 @@ fn beatoraja_pms_scaling_keeps_fixed_pgreat_and_bad() {
 
 #[test]
 fn beatoraja_pms_very_hard_clamps_great_to_fixed_pgreat() {
-    let base = beatoraja_note_judge_window_for_keymode(KeyMode::K9);
-    let window = judge_window_for_rule_mode_and_keymode(base, 33, RuleMode::Beatoraja, KeyMode::K9);
+    let base = beatoraja_note_judge_window_for_keymode(RuleKeyMode::K9);
+    let window =
+        judge_window_for_rule_mode_and_keymode(base, 33, RuleMode::Beatoraja, RuleKeyMode::K9);
 
     assert_eq!(window.pgreat_us, 20_000);
     assert_eq!(window.great_us, 20_000);
@@ -214,9 +216,9 @@ fn beatoraja_pms_very_hard_clamps_great_to_fixed_pgreat() {
 
 #[test]
 fn beatoraja_normal_rule_keeps_judge_windows_monotonic() {
-    let base = beatoraja_long_scratch_end_judge_window_for_keymode(KeyMode::K5);
+    let base = beatoraja_long_scratch_end_judge_window_for_keymode(RuleKeyMode::K5);
     let window =
-        judge_window_for_rule_mode_and_keymode(base, 100, RuleMode::Beatoraja, KeyMode::K5);
+        judge_window_for_rule_mode_and_keymode(base, 100, RuleMode::Beatoraja, RuleKeyMode::K5);
 
     assert_eq!(window.pgreat_us, 130_000);
     assert_eq!(window.great_us, 160_000);
@@ -226,7 +228,7 @@ fn beatoraja_normal_rule_keeps_judge_windows_monotonic() {
 
 #[test]
 fn beatoraja_7k_note_window_uses_asymmetric_bad_and_empty_poor() {
-    let window = beatoraja_note_judge_window_for_keymode(KeyMode::K7);
+    let window = beatoraja_note_judge_window_for_keymode(RuleKeyMode::K7);
     assert_eq!(window.pgreat_us, 20_000);
     assert_eq!(window.great_us, 60_000);
     assert_eq!(window.good_us, 150_000);
@@ -238,15 +240,15 @@ fn beatoraja_7k_note_window_uses_asymmetric_bad_and_empty_poor() {
 
 #[test]
 fn beatoraja_other_keymodes_use_7k_empty_poor_window() {
-    let seven = beatoraja_note_judge_window_for_keymode(KeyMode::K7);
-    assert_eq!(beatoraja_note_judge_window_for_keymode(KeyMode::K4), seven);
-    assert_eq!(beatoraja_note_judge_window_for_keymode(KeyMode::K6), seven);
-    assert_eq!(beatoraja_note_judge_window_for_keymode(KeyMode::K8), seven);
+    let seven = beatoraja_note_judge_window_for_keymode(RuleKeyMode::K7);
+    assert_eq!(beatoraja_note_judge_window_for_keymode(RuleKeyMode::K4), seven);
+    assert_eq!(beatoraja_note_judge_window_for_keymode(RuleKeyMode::K6), seven);
+    assert_eq!(beatoraja_note_judge_window_for_keymode(RuleKeyMode::K8), seven);
 }
 
 #[test]
 fn beatoraja_7k_scratch_window_uses_scratch_table() {
-    let window = beatoraja_scratch_judge_window_for_keymode(KeyMode::K7);
+    let window = beatoraja_scratch_judge_window_for_keymode(RuleKeyMode::K7);
 
     assert_eq!(window.pgreat_us, 30_000);
     assert_eq!(window.great_us, 70_000);
@@ -259,14 +261,14 @@ fn beatoraja_7k_scratch_window_uses_scratch_table() {
 
 #[test]
 fn beatoraja_long_note_end_windows_use_long_tables() {
-    let five = beatoraja_long_note_end_judge_window_for_keymode(KeyMode::K5);
+    let five = beatoraja_long_note_end_judge_window_for_keymode(RuleKeyMode::K5);
     assert_eq!(five.pgreat_us, 120_000);
     assert_eq!(five.great_us, 150_000);
     assert_eq!(five.good_us, 200_000);
     assert_eq!(five.bad_fast_us, 250_000);
     assert_eq!(five.bad_slow_us, 250_000);
 
-    let seven_scratch = beatoraja_long_scratch_end_judge_window_for_keymode(KeyMode::K7);
+    let seven_scratch = beatoraja_long_scratch_end_judge_window_for_keymode(RuleKeyMode::K7);
     assert_eq!(seven_scratch.pgreat_us, 130_000);
     assert_eq!(seven_scratch.great_us, 170_000);
     assert_eq!(seven_scratch.good_us, 210_000);
@@ -320,7 +322,7 @@ fn dx_mode_uses_iidx_window_without_rank_scaling() {
 
 #[test]
 fn dx_mode_uses_iidx_long_note_end_window() {
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Dx);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Dx);
 
     assert_eq!(windows.note.pgreat_us, 16_666);
     assert_eq!(windows.note.great_us, 33_333);
@@ -339,7 +341,7 @@ fn dx_mode_uses_iidx_long_note_end_window() {
 
 #[test]
 fn dx_9key_uses_fixed_pop_windows_and_release_margin() {
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K9, RuleMode::Dx);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K9, RuleMode::Dx);
 
     assert_eq!(windows.note.pgreat_us, 25_000);
     assert_eq!(windows.note.great_us, 50_000);
@@ -364,8 +366,12 @@ fn dx_9key_uses_fixed_pop_windows_and_release_margin() {
 
     // 参照側 JudgePropertyPopLongNoteEndTest と同じく #RANK によらず固定。
     for percent in [25, 50, 75, 125] {
-        let scaled =
-            judge_windows_for_rule_mode_and_keymode(windows, percent, RuleMode::Dx, KeyMode::K9);
+        let scaled = judge_windows_for_rule_mode_and_keymode(
+            windows,
+            percent,
+            RuleMode::Dx,
+            RuleKeyMode::K9,
+        );
         assert_eq!(scaled, windows);
     }
 }
@@ -374,15 +380,18 @@ fn dx_9key_uses_fixed_pop_windows_and_release_margin() {
 fn dx_5key_keeps_iidx_windows() {
     // beatoraja 5K (K5) は POP 判定の対象外。PMS 5K は取り込み時に K9 になる。
     assert_eq!(
-        judge_windows_for_keymode_and_rule_mode(KeyMode::K5, RuleMode::Dx),
+        judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K5, RuleMode::Dx),
         dx_judge_windows()
     );
-    assert_eq!(note_judge_window_for_rule_mode(KeyMode::K5, RuleMode::Dx), dx_note_judge_window());
+    assert_eq!(
+        note_judge_window_for_rule_mode(RuleKeyMode::K5, RuleMode::Dx),
+        dx_note_judge_window()
+    );
 }
 
 #[test]
 fn beatoraja_9key_uses_pms_release_margin() {
-    let windows = judge_windows_for_keymode_and_rule_mode(KeyMode::K9, RuleMode::Beatoraja);
+    let windows = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K9, RuleMode::Beatoraja);
     assert_eq!(windows.long_note_release_margin_us, 200_000);
     assert_eq!(windows.long_scratch_release_margin_us, 0);
 }
@@ -427,7 +436,7 @@ fn beatoraja_pms_percent_at_time_uses_pms_header_and_ignores_events() {
             header,
             &events,
             TimeUs(0),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         70
@@ -437,7 +446,7 @@ fn beatoraja_pms_percent_at_time_uses_pms_header_and_ignores_events() {
             header,
             &events,
             TimeUs(1_500),
-            KeyMode::K9,
+            RuleKeyMode::K9,
             RuleMode::Beatoraja,
         ),
         70
@@ -458,18 +467,18 @@ fn lr2oraja_ignores_exrank_events() {
 
 #[test]
 fn legacy_rank_keeps_expanded_key_judge_widths() {
-    let base = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let base = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     // EXPAND JUDGE KEY 200%: 18/40/100ms -> 36/80/200ms (GOOD is capped by BAD).
     let rates = JudgeWindowRates { keys: [200, 200, 200], ..Default::default() };
 
-    let rank2 = rates.for_rank(base, 75, RuleMode::Lr2, KeyMode::K7);
+    let rank2 = rates.for_rank(base, 75, RuleMode::Lr2, RuleKeyMode::K7);
     assert_eq!(
         (rank2.note.pgreat_us, rank2.note.great_us, rank2.note.good_us),
         (36_000, 80_000, 200_000)
     );
 
     // #RANK 3 also scales the rank table itself: 21/60/120ms -> 42/120/200ms.
-    let rank3 = rates.for_rank(base, 100, RuleMode::Lr2, KeyMode::K7);
+    let rank3 = rates.for_rank(base, 100, RuleMode::Lr2, RuleKeyMode::K7);
     assert_eq!(
         (rank3.note.pgreat_us, rank3.note.great_us, rank3.note.good_us),
         (42_000, 120_000, 200_000)
@@ -481,10 +490,10 @@ fn legacy_rank_keeps_expanded_key_judge_widths() {
 
 #[test]
 fn legacy_expand_good_rate_scales_after_the_rank_table() {
-    let base = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let base = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     // #RANK 0 GOOD 300%: 40ms -> 120ms. The rate must apply after rank conversion.
     let rates = JudgeWindowRates { keys: [100, 100, 300], ..Default::default() };
-    let window = rates.for_rank(base, 25, RuleMode::Lr2, KeyMode::K7);
+    let window = rates.for_rank(base, 25, RuleMode::Lr2, RuleKeyMode::K7);
     assert_eq!(window.note.good_us, 120_000);
     assert_eq!(window.note.great_us, 24_000);
     assert_eq!(window.note.pgreat_us, 8_000);
@@ -492,19 +501,19 @@ fn legacy_expand_good_rate_scales_after_the_rank_table() {
 
 #[test]
 fn legacy_rank_keeps_course_no_good_and_no_great_constraints() {
-    let base = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let base = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
 
     // NO GOOD collapses the GOOD band onto GREAT (`good == great`), which makes
     // `classify_normal_delta` unable to return GOOD.
     let no_good = JudgeWindowRates { keys: [100, 100, 0], ..Default::default() };
-    let window = no_good.for_rank(base, 100, RuleMode::Lr2, KeyMode::K7);
+    let window = no_good.for_rank(base, 100, RuleMode::Lr2, RuleKeyMode::K7);
     assert_eq!(window.note.pgreat_us, 21_000);
     assert_eq!(window.note.great_us, 60_000);
     assert_eq!(window.note.good_us, 60_000);
 
     // NO GREAT collapses GREAT and GOOD onto PGREAT.
     let no_great = JudgeWindowRates { keys: [100, 0, 0], ..Default::default() };
-    let window = no_great.for_rank(base, 25, RuleMode::Lr2, KeyMode::K7);
+    let window = no_great.for_rank(base, 25, RuleMode::Lr2, RuleKeyMode::K7);
     assert_eq!(window.note.pgreat_us, 8_000);
     assert_eq!(window.note.great_us, 8_000);
     assert_eq!(window.note.good_us, 8_000);
@@ -512,7 +521,7 @@ fn legacy_rank_keeps_course_no_good_and_no_great_constraints() {
 
 #[test]
 fn legacy_rank_without_customization_uses_the_rank_table() {
-    let base = judge_windows_for_keymode_and_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let base = judge_windows_for_keymode_and_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
     for (percent, expected) in [
         (25, (8_000, 24_000, 40_000)),
         (50, (15_000, 30_000, 60_000)),

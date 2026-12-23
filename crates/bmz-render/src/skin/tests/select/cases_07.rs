@@ -135,7 +135,7 @@ fn hln_parts_fall_back_independently_to_hcn_then_ln() {
         let item = doc
             .note_long_body_render_item(
                 Lane::Key1,
-                KeyMode::K7,
+                LayoutKeyMode::K7,
                 Rect { x: 0.0, y: 0.0, width: 0.1, height: 0.1 },
                 LongNoteMode::Hln,
                 state,
@@ -196,7 +196,7 @@ fn skin_document_selects_hcn_body_by_state() {
         let item = document
             .note_long_body_render_item(
                 Lane::Scratch,
-                KeyMode::K7,
+                LayoutKeyMode::K7,
                 rect,
                 LongNoteMode::Hcn,
                 state,

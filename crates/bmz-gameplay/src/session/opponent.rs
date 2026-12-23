@@ -24,7 +24,7 @@ impl GameSession {
         let Some(ghost) = &mut opponent.ghost else { return };
         let primary =
             opponent.display_uses_primary_arrangement.then_some((&self.judge, self.chart.as_ref()));
-        let key_mode = self.chart.layout_key_mode().raw();
+        let key_mode = self.chart.layout_key_mode();
         let judges = ghost.judges.iter().copied().filter(|&judge| judge != Judge::EmptyPoor);
         let misses = ghost.notes.iter().zip(judges).filter_map(|(event, judge)| {
             if !matches!(judge, Judge::Bad | Judge::Poor) {

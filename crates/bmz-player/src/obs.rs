@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use bmz_core::key_mode::InputKeyMode;
+#[cfg(test)]
 use bmz_core::lane::KeyMode;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
@@ -161,7 +163,7 @@ impl ObsController {
         self.scene_with_mode(key, None);
     }
 
-    pub(crate) fn scene_with_mode(&self, key: ObsEventKey, key_mode: Option<KeyMode>) {
+    pub(crate) fn scene_with_mode(&self, key: ObsEventKey, key_mode: Option<InputKeyMode>) {
         let _ = self.tx.send(ObsCommand::ApplyEvent(key, key_mode));
     }
 
@@ -169,7 +171,7 @@ impl ObsController {
         self.scene(ObsEventKey::PlayEnded);
     }
 
-    pub(crate) fn replace_play(&self, mode: KeyMode) {
+    pub(crate) fn replace_play(&self, mode: InputKeyMode) {
         let _ = self.tx.send(ObsCommand::ReplacePlay(mode));
     }
 
@@ -205,8 +207,8 @@ impl Drop for ObsController {
 
 #[derive(Debug)]
 enum ObsCommand {
-    ApplyEvent(ObsEventKey, Option<KeyMode>),
-    ReplacePlay(KeyMode),
+    ApplyEvent(ObsEventKey, Option<InputKeyMode>),
+    ReplacePlay(InputKeyMode),
     RetryScene { key: ObsEventKey, retry_count: u8, generation: u64 },
     RetryPlay,
     RetryPlayStart { generation: u64 },

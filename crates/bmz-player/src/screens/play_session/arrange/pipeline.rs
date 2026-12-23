@@ -3,10 +3,11 @@ use crate::assist::battle_copy_ids;
 
 /// Compute only a fixed permutation; never draw a missing seed or import a chart.
 pub(crate) fn preview_arrange_pattern(
-    key_mode: KeyMode,
+    source: SourceKeyMode,
     arrangement: &crate::screens::play_start::BattleTargetArrangement,
 ) -> Option<Vec<u8>> {
-    let is_double = key_mode.is_double();
+    let key_mode = source.raw();
+    let is_double = source.is_double();
     let mut pattern = if let Some(pattern) = &arrangement.arrange_pattern {
         checked_lane_pattern(key_mode, pattern)?
     } else if let Some(pattern) = arrangement.lr2_seed.and_then(|seed| {
@@ -460,7 +461,7 @@ pub(crate) fn apply_double_option(chart: &mut PlayableChart, double_option: Doub
     match double_option {
         DoubleOption::Off => return,
         DoubleOption::Flip => {
-            if !chart.layout_key_mode().raw().is_double() {
+            if !chart.layout_key_mode().is_double() {
                 return;
             }
         }
@@ -475,12 +476,13 @@ pub(crate) fn apply_double_option(chart: &mut PlayableChart, double_option: Doub
         }
     }
 
-    let perm = Lane::ALL.map(|lane| chart.layout_key_mode().raw().flipped_lane(lane).index());
+    let perm = Lane::ALL.map(|lane| chart.layout_key_mode().flipped_lane(lane).index());
     apply_lane_permutation(chart, &perm);
 }
 
-fn battle_pairs(source: KeyMode, target: KeyMode) -> impl Iterator<Item = (Lane, Lane)> {
-    source.active_lanes().iter().map(move |&lane| (lane, target.flipped_lane(lane)))
+fn battle_pairs(modes: PlayKeyModes) -> impl Iterator<Item = (Lane, Lane)> {
+    let target = modes.layout();
+    modes.source().raw().active_lanes().iter().map(move |&lane| (lane, target.flipped_lane(lane)))
 }
 
 pub(super) fn apply_battle_double_option(
@@ -496,11 +498,9 @@ pub(super) fn apply_battle_double_option(
     let Some(modes) = prepare_key_transformation(chart, transformation) else {
         return;
     };
-    let source = modes.source().raw();
-    let next_mode = modes.layout().raw();
     let mut copy_id = battle_copy_ids(chart, None);
     let mut cloned_ids = std::collections::HashMap::new();
-    for (source, dest) in battle_pairs(source, next_mode) {
+    for (source, dest) in battle_pairs(modes) {
         let source_index = source.index();
         let dest_index = dest.index();
         let clones: Vec<NoteEvent> = chart.lane_notes[source_index]
@@ -519,7 +519,7 @@ pub(super) fn apply_battle_double_option(
     // A copy is judged at its source's OpenLR2 time.
     copy_legacy_note_times(chart, None, &cloned_ids);
 
-    let source_to_dest: std::collections::HashMap<_, _> = battle_pairs(source, next_mode).collect();
+    let source_to_dest: std::collections::HashMap<_, _> = battle_pairs(modes).collect();
     let mut cloned_long_notes = Vec::new();
     for pair in &chart.long_notes {
         let Some(&dest) = source_to_dest.get(&pair.lane) else {
@@ -565,11 +565,9 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
     let Some(modes) = prepare_key_transformation(chart, KeyTransformation::OpponentBattle) else {
         return;
     };
-    let source = modes.source().raw();
-    let next_mode = modes.layout().raw();
     let mut copy_id = battle_copy_ids(chart, Some(opponent));
     let mut cloned_ids = std::collections::HashMap::new();
-    for (source, destination) in battle_pairs(source, next_mode) {
+    for (source, destination) in battle_pairs(modes) {
         let notes = opponent.lane_notes[source.index()]
             .iter()
             .cloned()
@@ -584,8 +582,7 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
         chart.lane_notes[destination.index()] = notes;
     }
     copy_legacy_note_times(chart, Some(opponent), &cloned_ids);
-    let source_to_destination: std::collections::HashMap<_, _> =
-        battle_pairs(source, next_mode).collect();
+    let source_to_destination: std::collections::HashMap<_, _> = battle_pairs(modes).collect();
     for pair in &opponent.long_notes {
         let Some(&destination) = source_to_destination.get(&pair.lane) else {
             continue;
@@ -601,7 +598,6 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
         cloned.end_note_id = end_note_id;
         chart.long_notes.push(cloned);
     }
-    // Opponent notes are display-only. Keep the semantic TOTAL NOTES owned by
     for zone in &opponent.metadata.free_zones {
         if let (Some(&lane), Some(&note_id)) =
             (source_to_destination.get(&zone.lane), cloned_ids.get(&zone.note_id))
@@ -639,7 +635,9 @@ fn copy_legacy_note_times(
     std::sync::Arc::make_mut(table).extend(copied);
 }
 
-pub(crate) fn second_player_lane_mask(mode: KeyMode) -> [bool; LANE_COUNT] {
+pub(crate) fn second_player_lane_mask(
+    mode: bmz_core::key_mode::LayoutKeyMode,
+) -> [bool; LANE_COUNT] {
     Lane::ALL.map(|lane| mode.is_second_player(lane))
 }
 

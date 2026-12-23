@@ -82,7 +82,7 @@ pub(super) fn plan_play(
     if !has_document {
         push_fallback_bga_background(&mut commands, snapshot);
     }
-    let key_mode = snapshot.layout_key_mode().raw();
+    let key_mode = snapshot.layout_key_mode();
     let active_lanes = key_mode.active_lanes();
     let active_lane_count = active_lanes.len();
     let board = Rect { x: 0.18, y: 0.05, width: 0.64, height: 0.9 };

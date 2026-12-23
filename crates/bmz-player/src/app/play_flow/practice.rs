@@ -88,7 +88,7 @@ pub(super) fn load_practice_defaults(
     let graph = crate::screens::result_model::ResultGraphCollector::default()
         .snapshot_for_result_parts(&import.chart, &Default::default(), None);
     let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
-    let is_double = import.chart.layout_key_mode().raw().is_double();
+    let is_double = import.chart.layout_key_mode().is_double();
     Ok(PracticeChartDefaults {
         property,
         rules,
@@ -161,7 +161,7 @@ mod tests {
                 value,
                 kind: bmz_chart::model::JudgeRankKind::BmsRank,
             }),
-            KeyMode::K7,
+            bmz_core::key_mode::RuleKeyMode::K7,
             bmz_gameplay::rule::RuleMode::Lr2,
         )
     }
@@ -588,7 +588,7 @@ impl WinitApp {
             }
             crate::screens::play_start::normalize_battle_replay_for_key_mode(
                 replay,
-                chart.layout_key_mode().raw(),
+                chart.source_key_mode(),
             )?;
         }
         Ok(())
@@ -987,8 +987,8 @@ impl WinitApp {
                 || self.planned_key_modes_for_chart(chart_id, &preload_options),
                 |preloaded| preloaded.preloaded.chart.metadata.key_modes,
             );
-        let key_mode = key_modes.input().raw();
-        self.activate_play_profile(key_modes.input(), &mut preload_options);
+        let key_mode = key_modes.input();
+        self.activate_play_profile(key_mode, &mut preload_options);
         let session_options = play_session_options_from_start(
             &self.play_session_app_config(),
             preload_options.clone(),

@@ -115,7 +115,6 @@ fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
         &chart,
         &result,
         &Default::default(),
-        KeyMode::K7,
         &Lane::ALL.map(|lane| lane == Lane::Scratch),
     );
     let key = details.lanes[Lane::Key2.index()].score;
