@@ -32,6 +32,7 @@ mod database_history;
 mod database_import;
 mod database_key_presses;
 mod database_query;
+pub(crate) mod delete_imports;
 pub(crate) use database_query::BestBattleGhost;
 mod database_replay;
 pub(super) use database_replay::CourseStageReplay;

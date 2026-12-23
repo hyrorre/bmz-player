@@ -3,10 +3,10 @@ use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
 
-// v51 and v52 only add local and imported key press totals. Keep v50 rivals usable,
+// v51–53 add key counters and import cleanup state. Keep v50 rivals usable,
 // but require the latest schema again for any subsequent, unreviewed migration.
 const REQUIRED_RIVAL_DB_VERSION: i32 = match SCORE_DB_VERSION {
-    51 | 52 => 50,
+    51..=53 => 50,
     latest => latest,
 };
 
@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn rivals_remain_readable_without_local_or_imported_key_press_tables() {
-        for version in [50, 51] {
+        for version in [50, 51, 52] {
             check_read_only_rival(version);
         }
     }

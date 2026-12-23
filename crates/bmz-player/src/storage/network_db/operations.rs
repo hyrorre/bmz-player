@@ -1609,9 +1609,20 @@ impl NetworkDatabase {
         account_id: &str,
         remote_score_id: &str,
     ) -> Result<Option<i64>> {
+        Ok(self
+            .submission_for_remote_score(provider, account_id, remote_score_id)?
+            .map(|(id, _)| id))
+    }
+
+    pub(crate) fn submission_for_remote_score(
+        &self,
+        provider: &str,
+        account_id: &str,
+        remote_score_id: &str,
+    ) -> Result<Option<(i64, String)>> {
         self.conn
             .query_row(
-                "SELECT local_score_id
+                "SELECT local_score_id,submission_key
                  FROM ir_score_success_ledger
                  WHERE provider = ?1
                    AND account_id = ?2
@@ -1620,7 +1631,7 @@ impl NetworkDatabase {
                  ORDER BY submitted_at DESC
                  LIMIT 1",
                 params![provider, account_id, remote_score_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(Into::into)

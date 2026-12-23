@@ -223,7 +223,7 @@ replay slotは同じchart SHA256 / slot番号を複数policyで使うため、�
 
 | 種別 | ソースDB | 照合キー | 保存`rule_mode` | `ln_policy` |
 | --- | --- | --- | --- | --- |
-| LR2 | LR2 `score` | MD5 | `Lr2Oraja` | 常に`ForceLn` |
+| LR2 | LR2 `score` | MD5 | `Lr2` または `Lr2Oraja`（初期値） | 常に`ForceLn` |
 | beatoraja | `score` / `scoredatalog` | SHA256 | `Beatoraja` | `score.mode` + 正規化 |
 | LR2oraja | beatoraja形式 | SHA256 | `Lr2Oraja` | 同上 |
 | LR2oraja (DX) | beatoraja形式 | SHA256 | `Dx` | 同上 |

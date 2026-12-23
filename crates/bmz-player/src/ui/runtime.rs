@@ -146,6 +146,19 @@ impl EguiLayer {
         self.show_fps = show_fps;
     }
 
+    pub(crate) fn set_import_deletion(
+        &mut self,
+        busy: bool,
+        preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
+        message: String,
+        error: bool,
+    ) {
+        let form = &mut self.library_settings.score.deletion;
+        form.busy = busy;
+        form.preview = preview;
+        form.feedback = ImportFeedback { message, error };
+    }
+
     pub fn set_score_import_status(&mut self, status: String, error: bool) {
         self.library_settings.score.feedback = ImportFeedback { message: status, error };
     }

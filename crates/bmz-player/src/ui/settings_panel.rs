@@ -16,6 +16,7 @@ impl LibrarySettingsState {
     pub(super) fn clear_import_feedback(&mut self) {
         self.score.feedback = ImportFeedback::default();
         self.score.replace_device_kind = false;
+        self.score.deletion = Default::default();
         self.replay.replace_device_kind = false;
         self.replay.feedback = ImportFeedback::default();
         self.replay.progress = None;
@@ -24,10 +25,19 @@ impl LibrarySettingsState {
 
 #[derive(Default)]
 pub(super) struct ScoreImportForm {
+    pub(super) deletion: ImportDeleteForm,
     path: String,
     kind: ScoreImportKind,
     device_type: InputDeviceKind,
     replace_device_kind: bool,
+    pub(super) feedback: ImportFeedback,
+}
+
+#[derive(Default)]
+pub(super) struct ImportDeleteForm {
+    rule: Option<RuleMode>,
+    pub(super) preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
+    pub(super) busy: bool,
     pub(super) feedback: ImportFeedback,
 }
 
@@ -306,6 +316,7 @@ mod library_state_tests {
                 label: "merge".into(),
             }],
             imports: EguiImportActions {
+                delete: None,
                 score: Some(ScoreImportRequest {
                     path: "score.db".into(),
                     kind: ScoreImportKind::default(),

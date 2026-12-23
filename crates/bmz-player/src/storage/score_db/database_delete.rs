@@ -103,20 +103,33 @@ fn execute_local_chart_score_deletion_inner(
     after_phase1: impl FnOnce(),
     before_phase2_commit: impl FnOnce(),
 ) -> Result<LocalChartScoreDeletionOutcome> {
+    with_ir_deletion(
+        score_db,
+        network_db,
+        |db| Ok(db.preview_chart_score_deletion(scope)?.normal_history_ids),
+        |db| {
+            after_phase1();
+            db.delete_chart_scores_with_before_commit(scope, before_phase2_commit)
+        },
+    )
+}
+
+pub(super) fn with_ir_deletion(
+    score_db: &mut ScoreDatabase,
+    network_db: &mut NetworkDatabase,
+    preview: impl FnOnce(&ScoreDatabase) -> Result<Vec<i64>>,
+    delete: impl FnOnce(&mut ScoreDatabase) -> Result<ChartScoreDeleteResult>,
+) -> Result<LocalChartScoreDeletionOutcome> {
     let _delete_lock = match score_db.file_path() {
         Some(path) => Some(LocalScoreDeleteLockGuard::lock_blocking(&path)?),
         None => None,
     };
 
-    let preview = score_db.preview_chart_score_deletion(scope)?;
-    let prepared_ids = preview.normal_history_ids;
+    let prepared_ids = preview(score_db)?;
     if !prepared_ids.is_empty() {
         network_db.prepare_delete_local_scores(&prepared_ids)?;
     }
-    after_phase1();
-
-    let result = match score_db.delete_chart_scores_with_before_commit(scope, before_phase2_commit)
-    {
+    let result = match delete(score_db) {
         Ok(result) => result,
         Err(error) => {
             if !prepared_ids.is_empty() {
@@ -556,6 +569,33 @@ impl ScoreDatabase {
         let mut replay_candidates = HashSet::new();
         let mut deleted_history_ids = Vec::new();
 
+        let bucket = match scope {
+            ChartScoreDeleteScope::CurrentBucket(key) => Some(key),
+            ChartScoreDeleteScope::AllBuckets { .. } => None,
+        };
+        let filter = "chart_sha256=?1 AND (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))";
+        let key = params![
+            sha_hex,
+            bucket.map(|k| k.ln_policy.as_str()),
+            bucket.map(|k| k.double_option.as_str()),
+            bucket.map(|k| k.rule_mode.as_str())
+        ];
+        tx.execute(&format!("DELETE FROM assisted_best WHERE {filter}"), key)?;
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO hidden_course_stages
+            SELECT id FROM score_history WHERE {filter} AND course_score_id IS NOT NULL"
+            ),
+            key,
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE retained_player_max SET max_combo=MAX(max_combo, COALESCE((
+            SELECT MAX(max_combo) FROM score_history WHERE {filter} AND source_kind='Local'
+                AND course_score_id IS NULL AND normal_best_eligible=1),0))"
+            ),
+            key,
+        )?;
         let (deleted_best_buckets, deleted_replay_slots, deleted_unrecorded_plays) = match scope {
             ChartScoreDeleteScope::CurrentBucket(key) => {
                 let ln = key.ln_policy.as_str();
@@ -631,6 +671,7 @@ impl ScoreDatabase {
                        AND rule_mode = ?4",
                     params![sha_hex, ln, dbl, rule],
                 )? as u32;
+                super::remember_import_keys(&tx, &deleted_history_ids)?;
                 tx.execute(
                     "DELETE FROM score_history
                      WHERE chart_sha256 = ?1
@@ -706,6 +747,7 @@ impl ScoreDatabase {
                     "DELETE FROM score_unrecorded_plays WHERE chart_sha256 = ?1",
                     params![sha_hex],
                 )? as u32;
+                super::remember_import_keys(&tx, &deleted_history_ids)?;
                 tx.execute(
                     "DELETE FROM score_history
                      WHERE chart_sha256 = ?1 AND course_score_id IS NULL",
@@ -721,6 +763,7 @@ impl ScoreDatabase {
             }
         };
 
+        super::refresh_player_max(&tx)?;
         let mut unreferenced_replay_paths = Vec::new();
         for path in replay_candidates {
             if !replay_path_is_referenced(&tx, &path)? {

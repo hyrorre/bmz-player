@@ -197,6 +197,7 @@ impl WinitApp {
             && self.select.settings_edit.is_none()
             && self.select.key_config_edit.is_none()
             && self.jobs.pending_replay_import.is_none()
+            && self.jobs.import_deletion.is_none()
             // 手動IR操作は旧profileのDB・認証情報を使う。実行中は切り替えない。
             && !self.jobs.ir_manual.is_busy()
             && self.jobs.updates.pending_handoff.is_none()

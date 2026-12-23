@@ -168,6 +168,9 @@ impl ScoreDatabase {
             ScoreInsertMode::Full => {}
         }
         insert_score_history_ir_identity(tx, history_id)?;
+        if record.source_kind != ScoreSourceKind::Local && mode == ScoreInsertMode::Full {
+            restore_import_key(tx, history_id)?;
+        }
         if let Some(evidence) = evidence {
             tx.execute(
                 "INSERT INTO score_kaleid_plays(score_history_id, evidence_json) VALUES (?1, ?2)",
@@ -366,27 +369,7 @@ impl ScoreDatabase {
             // or counters. Retaining the evidence on history makes deletion and
             // cleanup recompute from surviving contributions, even after a later
             // source DB reports a worse value or no value at all.
-            tx.execute(
-                "UPDATE score_best SET bp = CASE WHEN ?6 THEN (
-                    SELECT MIN(CASE WHEN h.source_min_bp IS NULL THEN h.bp
-                        WHEN h.source_kind = 'Lr2' THEN h.source_min_bp
-                        ELSE MIN(h.bp, h.source_min_bp) END)
-                    FROM score_history AS h
-                    WHERE h.chart_sha256 = ?2 AND h.ln_policy = ?3
-                      AND h.double_option = ?4 AND h.rule_mode = ?5
-                      AND h.normal_best_eligible = 1
-                ) ELSE MIN(bp, ?1) END
-                 WHERE chart_sha256 = ?2 AND ln_policy = ?3
-                   AND double_option = ?4 AND rule_mode = ?5",
-                params![
-                    source_min_bp,
-                    hash_to_hex(&record.chart_sha256),
-                    record.ln_policy.as_str(),
-                    record.double_option.as_str(),
-                    record_rule_mode(record).as_str(),
-                    record.source_kind == ScoreSourceKind::Lr2,
-                ],
-            )?;
+            refresh_best_bp(tx, existing.history_id)?;
             corrected = true;
         }
         if device_changed {
@@ -480,21 +463,30 @@ impl ScoreDatabase {
             return Ok(0);
         }
         let tx = self.conn.transaction()?;
-        preserve_cleanup_aggregates(&tx, history_ids)?;
-        let affected = if has_counts(&tx, "chart")? {
+        let removed_history = Self::purge_history_in_transaction(&tx, history_ids)?;
+        tx.commit()?;
+        Ok(removed_history)
+    }
+
+    pub(super) fn purge_history_in_transaction(
+        tx: &rusqlite::Transaction<'_>,
+        history_ids: &[i64],
+    ) -> Result<u32> {
+        remember_import_keys(tx, history_ids)?;
+        preserve_cleanup_aggregates(tx, history_ids)?;
+        let affected = if has_counts(tx, "chart")? {
             tx.prepare("SELECT DISTINCT chart_sha256 FROM cleanup_removed")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
-        let removed_history = delete_score_history_ids(&tx, history_ids)?;
-        rebuild_score_aggregates(&tx)?;
-        restore_cleanup_aggregates(&tx)?;
+        let removed_history = delete_score_history_ids(tx, history_ids)?;
+        rebuild_score_aggregates(tx)?;
+        restore_cleanup_aggregates(tx)?;
         for hash in affected {
-            refresh_chart_counts(&tx, &hash)?;
+            refresh_chart_counts(tx, &hash)?;
         }
-        tx.commit()?;
         Ok(removed_history)
     }
 
@@ -531,6 +523,13 @@ impl ScoreDatabase {
     ) -> Result<bool> {
         let tx = self.conn.transaction()?;
         let inserted = insert_score_history_source(&tx, score_history_id, source, true)?;
+        if inserted > 0 && source.key.source == "bmz_ir" {
+            tx.execute(
+                "INSERT OR IGNORE INTO surviving_ghost SELECT best_score_history_id,ghost
+                FROM score_best WHERE best_score_history_id=?1 AND ghost<>''",
+                [score_history_id],
+            )?;
+        }
         if inserted > 0 && has_counts(&tx, "chart")? {
             let hash: String = tx.query_row(
                 "SELECT chart_sha256 FROM score_history WHERE id = ?1",
@@ -547,6 +546,15 @@ impl ScoreDatabase {
         &mut self,
         record: &ScoreRecord,
         source: &ScoreHistorySourceRecord,
+    ) -> Result<ScoreSourceInsertOutcome> {
+        self.insert_downloaded_score(record, source, None)
+    }
+
+    pub(crate) fn insert_downloaded_score(
+        &mut self,
+        record: &ScoreRecord,
+        source: &ScoreHistorySourceRecord,
+        key: Option<&str>,
     ) -> Result<ScoreSourceInsertOutcome> {
         if let Some(history_id) = self.score_history_id_for_source(&source.key)? {
             return Ok(ScoreSourceInsertOutcome::Duplicate { history_id });
@@ -566,6 +574,13 @@ impl ScoreDatabase {
         insert_score_history(&tx, record, previous_best.as_ref())?;
         let history_id = tx.last_insert_rowid();
         insert_score_history_ir_identity(&tx, history_id)?;
+        if let Some(key) = key
+            && record.source_kind != ScoreSourceKind::Local
+        {
+            tx.execute("UPDATE OR IGNORE score_history_ir_identity SET idempotency_key=?1
+                WHERE score_history_id=?2 AND EXISTS (SELECT 1 FROM imported_ir_keys WHERE idempotency_key=?1)",
+                params![key,history_id])?;
+        }
         upsert_score_best(&tx, record, history_id)?;
         update_player_stats(&tx, record)?;
         insert_score_history_source(&tx, history_id, source, false)?;

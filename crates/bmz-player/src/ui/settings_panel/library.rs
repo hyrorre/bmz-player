@@ -420,7 +420,7 @@ pub(super) fn build_library_settings_sections(
 
     // スキャンと表取得はパスをまたいで蓄積する。インポート要求は最後のパスで置き換える。
     let mut imports = EguiImportActions::default();
-    build_score_import_section(ui, &mut state.score, &mut imports.score, text);
+    build_score_import_section(ui, &mut state.score, &mut imports, text);
     build_replay_import_section(
         ui,
         &mut state.replay,

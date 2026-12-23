@@ -322,6 +322,7 @@ pub(super) struct AppJobs {
     pub(super) table_fetch: TableFetchRuntime,
     pub(super) song_scan: SongScanRuntime,
     pub(super) pending_replay_import: Option<PendingReplayImport>,
+    pub(super) import_deletion: Option<Box<background_jobs::PendingImportDeletion>>,
     pub(super) dropped_replay: Option<super::play_flow_replay::DroppedReplay>,
     pub(super) chart_downloads: crate::song_download::ChartDownloadManager,
     pub(super) bulk_download: crate::song_download::BulkDownloadPreview,

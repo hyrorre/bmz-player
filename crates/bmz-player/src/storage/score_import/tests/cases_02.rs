@@ -251,6 +251,20 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
     )
     .unwrap();
     assert_eq!((improved.imported, improved.skipped, improved.failed), (2, 0, 0));
+    source.execute("UPDATE score SET playcount=6", []).unwrap();
+    let native =
+        import_lr2_scores(&source, ScoreImportKind::Lr2Native, &mut library_db, &mut score_db, 42)
+            .unwrap();
+    assert_eq!(native.imported, 2);
+    let hash: String = score_db
+        .conn()
+        .query_row("SELECT course_hash FROM course_scores LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    for (rule, expected) in [(RuleMode::Lr2, (6, 3)), (RuleMode::Lr2Oraja, (2, 1))] {
+        let best =
+            score_db.best_course_score(&hash, LnScorePolicy::ForceLn, rule).unwrap().unwrap();
+        assert_eq!((best.play_count, best.clear_count), expected);
+    }
 }
 
 #[test]

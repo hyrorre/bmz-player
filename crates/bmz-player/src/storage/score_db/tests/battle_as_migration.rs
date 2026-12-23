@@ -189,6 +189,21 @@ fn battle_as_migration_rebuilds_bests_from_beatoraja_history() {
 }
 
 #[test]
+fn import_cleanup_preserves_max_combo_from_legacy_battle_as() {
+    let mut db = database_before_battle_as_migration();
+    let mut legacy = battle_as_record(100, ClearType::Hard, 1);
+    legacy.score.max_combo = 10;
+    db.insert_score(&legacy).unwrap();
+    let mut external = record(200, ClearType::Hard);
+    external.source_kind = ScoreSourceKind::Beatoraja;
+    external.score.max_combo = 100;
+    let id = db.insert_score(&external).unwrap();
+    run_score_migrations(&mut db.conn).unwrap();
+    db.purge_score_history_ids_and_rebuild(&[id]).unwrap();
+    assert_eq!(db.player_stats().unwrap().max_combo, 10);
+}
+
+#[test]
 fn deleting_excluded_battle_as_duplicates_preserves_new_play_counts() {
     let mut db = database_before_battle_as_migration();
     let legacy = battle_as_record(100, ClearType::Hard, 1);

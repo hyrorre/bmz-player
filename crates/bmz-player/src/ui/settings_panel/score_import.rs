@@ -28,10 +28,23 @@ impl ScoreImportForm {
     }
 }
 
+fn import_device_picker(ui: &mut egui::Ui, device: &mut InputDeviceKind, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "settings-score-import-device"));
+        ui.radio_value(device, InputDeviceKind::Keyboard, tr!(text, "settings-input-keyboard"));
+        ui.radio_value(
+            device,
+            InputDeviceKind::Controller,
+            tr!(text, "settings-score-import-controller"),
+        );
+        ui.radio_value(device, InputDeviceKind::Midi, "MIDI");
+    });
+}
+
 pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
     form: &mut ScoreImportForm,
-    request: &mut Option<ScoreImportRequest>,
+    imports: &mut EguiImportActions,
     text: Localizer,
 ) {
     SettingsSection::new(SettingsPage::Import, tr!(text, "settings-score-import-title"))
@@ -52,11 +65,12 @@ pub(super) fn build_score_import_section(
                     form.path = file.to_string_lossy().into_owned();
                 }
                 let mut kind = form.kind;
+                let lr2 = if kind.uses_lr2_schema() { kind } else { ScoreImportKind::Lr2 };
                 egui::ComboBox::from_id_salt("score_import_kind")
                     .selected_text(kind.label())
                     .show_ui(ui, |ui| {
                         for option in [
-                            ScoreImportKind::Lr2,
+                            lr2,
                             ScoreImportKind::Beatoraja,
                             ScoreImportKind::Lr2Oraja,
                             ScoreImportKind::Lr2OrajaDx,
@@ -66,32 +80,123 @@ pub(super) fn build_score_import_section(
                     });
                 form.set_kind(kind);
             });
-            ui.horizontal(|ui| {
-                let device_type = &mut form.device_type;
-                ui.label(tr!(text, "settings-score-import-device"));
-                ui.selectable_value(
-                    device_type,
-                    InputDeviceKind::Keyboard,
-                    tr!(text, "settings-input-keyboard"),
-                );
-                ui.selectable_value(
-                    device_type,
-                    InputDeviceKind::Controller,
-                    tr!(text, "settings-score-import-controller"),
-                );
-                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
-            });
-            if form.kind != ScoreImportKind::Lr2 {
+            if form.kind.uses_lr2_schema() {
+                lr2_rule_picker(ui, &mut form.kind, text);
+            }
+            import_device_picker(ui, &mut form.device_type, text);
+            if !form.kind.uses_lr2_schema() {
                 ui.checkbox(
                     &mut form.replace_device_kind,
                     tr!(text, "settings-import-replace-device"),
                 );
             }
-            if ui.button(tr!(text, "settings-score-import-button")).clicked() {
-                *request = form.take_request();
+            if ui
+                .add_enabled(
+                    !form.deletion.busy,
+                    egui::Button::new(tr!(text, "settings-score-import-button")),
+                )
+                .clicked()
+            {
+                imports.score = form.take_request();
             }
             form.feedback.show(ui);
+            ui.separator();
+            imports.delete = delete_imports(ui, &mut form.deletion, text);
         });
+}
+
+fn deletion_rule_picker(ui: &mut egui::Ui, rule: &mut Option<RuleMode>, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "import-delete-rule"));
+        ui.radio_value(rule, None, tr!(text, "import-delete-all"));
+        for target in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            ui.radio_value(rule, Some(target), target.display_name());
+        }
+    });
+}
+
+fn delete_imports(
+    ui: &mut egui::Ui,
+    form: &mut ImportDeleteForm,
+    text: Localizer,
+) -> Option<ImportDeleteRequest> {
+    ui.strong(tr!(text, "import-delete-title"));
+    ui.label(tr!(text, "import-delete-help"));
+    if form.busy {
+        ui.spinner();
+        return None;
+    }
+    let previous = form.rule;
+    deletion_rule_picker(ui, &mut form.rule, text);
+    if previous != form.rule {
+        form.feedback = Default::default();
+        form.preview = None;
+    }
+    let label = tr!(text, "import-delete-open");
+    if ui.add(widgets::danger_button(ui, &label)).clicked() {
+        return Some(ImportDeleteRequest::Preview(form.rule));
+    }
+    form.feedback.show(ui);
+    let preview = form.preview.as_ref()?;
+    let mut confirm = false;
+    let mut cancel = false;
+    let dialog = egui::Modal::new(egui::Id::new("delete_imported_scores"));
+    let modal = dialog.show(ui.ctx(), |ui| {
+        ui.set_min_width(380.);
+        ui.set_max_width(500.);
+        ui.heading(tr!(text, "import-delete-title"));
+        ui.label(tr!(text, "import-delete-help"));
+        ui.horizontal(|ui| {
+            ui.strong(tr!(text, "import-delete-rule"));
+            let rule = preview
+                .rule
+                .map_or_else(|| text.text("import-delete-all"), |r| r.display_name().to_owned());
+            ui.label(rule);
+        });
+        egui::Grid::new("import_delete_sources").show(ui, |ui| {
+            let sources = ["LR2", "beatoraja", "LR2oraja", "LR2oraja (DX Mode)"];
+            for (label, count) in sources.into_iter().zip(preview.sources) {
+                if count > 0 {
+                    ui.label(label);
+                    ui.label(count.to_string());
+                    ui.end_row();
+                }
+            }
+        });
+        let (songs, courses) = preview.counts();
+        ui.label(tr!(
+            text, "import-delete-counts",
+            "songs" => songs.to_string(),
+            "courses" => courses.to_string(),
+            "updates" => preview.updates.to_string()
+        ));
+        if preview.stats {
+            ui.label(tr!(text, "import-delete-stats"));
+        } else if preview.rule.is_some() {
+            ui.label(tr!(text, "import-delete-keep-stats"));
+        }
+        ui.label(tr!(text, "delete-score-irreversible-note"));
+        ui.horizontal(|ui| {
+            cancel = ui.button(tr!(text, "common-cancel")).clicked();
+            let delete = tr!(text, "delete-score-confirm-delete");
+            confirm = ui.add(widgets::danger_button(ui, &delete)).clicked();
+        });
+    });
+    if cancel || modal.should_close() {
+        form.preview = None;
+    } else if confirm {
+        return form.preview.take().map(ImportDeleteRequest::Confirm);
+    }
+    None
+}
+
+fn lr2_rule_picker(ui: &mut egui::Ui, kind: &mut ScoreImportKind, text: Localizer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr!(text, "settings-score-import-rule"));
+        for target in [ScoreImportKind::Lr2Native, ScoreImportKind::Lr2] {
+            ui.radio_value(kind, target, target.rule_mode_enum().display_name());
+        }
+    });
 }
 
 pub(super) fn build_replay_import_section(
@@ -131,12 +236,7 @@ pub(super) fn build_replay_import_section(
                     *path = file.to_string_lossy().into_owned();
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(tr!(text, "settings-score-import-device"));
-                ui.selectable_value(device_type, InputDeviceKind::Keyboard, "Keyboard");
-                ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
-                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
-            });
+            import_device_picker(ui, device_type, text);
             ui.checkbox(replace_device_kind, tr!(text, "settings-import-replace-device"));
             ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
             if ui
@@ -188,6 +288,101 @@ pub(super) fn build_replay_import_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::AppLocale;
+
+    fn click_label(label: &str, mut draw: impl FnMut(&mut egui::Ui)) {
+        let ctx = egui::Context::default();
+        let mut frame =
+            |events| ctx.run_ui(egui::RawInput { events, ..Default::default() }, &mut draw);
+        frame(vec![]);
+        frame(vec![]);
+        let pos = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(s) if s.galley.job.text == label => {
+                    Some(s.pos + egui::vec2(2., 2.))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing label {label}"));
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+
+    #[test]
+    fn deletion_modal_requires_explicit_confirmation() {
+        use crate::storage::score_db::{ScoreDatabase, delete_imports::ImportDeletion};
+        let text = Localizer::new(AppLocale::En);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        crate::storage::migration::migrate_score_db(&path).unwrap();
+        let db = ScoreDatabase::open(&path).unwrap();
+        db.conn().execute("INSERT INTO imported_key_press_counts VALUES(1,1,1,5)", []).unwrap();
+        for (key, expected) in [("common-cancel", false), ("delete-score-confirm-delete", true)] {
+            let plan = ImportDeletion::preview(ScoreDatabase::open(&path).unwrap(), None).unwrap();
+            let mut form = ImportDeleteForm { preview: Some(Box::new(plan)), ..Default::default() };
+            let mut confirmed = false;
+            click_label(&text.text(key), |ui| {
+                confirmed |= matches!(
+                    delete_imports(ui, &mut form, text),
+                    Some(ImportDeleteRequest::Confirm(_))
+                );
+            });
+            assert!(form.preview.is_none());
+            assert_eq!(confirmed, expected);
+        }
+    }
+
+    #[test]
+    fn deletion_picker_includes_lr2_and_all_rules() {
+        let text = Localizer::new(AppLocale::En);
+        let mut rule = None;
+        for target in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            click_label(target.display_name(), |ui| deletion_rule_picker(ui, &mut rule, text));
+            assert_eq!(rule, Some(target));
+        }
+        click_label(&text.text("import-delete-all"), |ui| {
+            deletion_rule_picker(ui, &mut rule, text)
+        });
+        assert_eq!(rule, None);
+    }
+
+    #[test]
+    fn lr2_targets_use_the_same_source_schema() {
+        let text = Localizer::new(AppLocale::En);
+        let mut form = ScoreImportForm { path: "lr2.db".into(), ..Default::default() };
+        assert_eq!(form.kind.rule_mode_enum(), RuleMode::Lr2Oraja);
+        for target in [RuleMode::Lr2, RuleMode::Lr2Oraja] {
+            click_label(target.display_name(), |ui| lr2_rule_picker(ui, &mut form.kind, text));
+            let kind = form.take_request().unwrap().kind;
+            assert!(kind.uses_lr2_schema());
+            assert_eq!(kind.rule_mode_enum(), target);
+        }
+    }
+
+    #[test]
+    fn radio_selection_is_used_for_the_next_import() {
+        let text = Localizer::new(AppLocale::En);
+        let mut form = ScoreImportForm { path: "score.db".into(), ..Default::default() };
+        for (label, expected) in [
+            (text.text("settings-score-import-controller"), InputDeviceKind::Controller),
+            ("MIDI".into(), InputDeviceKind::Midi),
+            (text.text("settings-input-keyboard"), InputDeviceKind::Keyboard),
+        ] {
+            click_label(&label, |ui| import_device_picker(ui, &mut form.device_type, text));
+            assert_eq!(form.take_request().unwrap().device_type, expected);
+        }
+    }
 
     #[test]
     fn device_replacement_is_scoped_to_one_request_and_import_kind() {

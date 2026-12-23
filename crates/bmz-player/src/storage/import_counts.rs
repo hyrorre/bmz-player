@@ -166,6 +166,15 @@ impl ImportCounts<'_> {
     ) -> Result<bool> {
         let (target_kind, history_id) = target;
         let [ln_policy, rule_mode, double_option] = bucket;
+        // Legacy LR2 -> LR2oraja counters use the raw MD5 sequence. Namespace
+        // only the new destination so the two snapshots can coexist in v43+.
+        let native_key;
+        let source_key = if source == ScoreSourceKind::Lr2 && rule_mode == "Lr2" {
+            native_key = format!("lr2:{}", self.key);
+            &native_key
+        } else {
+            self.key
+        };
         let date = if target_kind == "course" { 0 } else { self.date };
         Ok(conn.execute(
             "INSERT INTO imported_play_counts(target_kind,target_hash,source_kind,source_key,source_mode,
@@ -178,7 +187,7 @@ impl ImportCounts<'_> {
              WHERE (ln_policy,rule_mode,double_option,play_count,clear_count,played_at) <> (?6,?7,?8,?9,?10,?11)
                 OR COALESCE(chart_history_id,course_score_id) <> ?12",
             params![
-                target_kind, hash, source.as_str(), self.key, self.mode, ln_policy, rule_mode,
+                target_kind, hash, source.as_str(), source_key, self.mode, ln_policy, rule_mode,
                 double_option, self.plays, self.clears, date, history_id
             ],
         )? != 0)
