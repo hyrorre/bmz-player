@@ -147,14 +147,22 @@ impl ScoreDatabase {
 
     pub fn player_stats(&self) -> Result<PlayerStats> {
         // Read the counters and both sides of the replacement in one SQLite
-        // snapshot. Without imported totals the history scan is skipped.
+        // snapshot. Without LR2 player totals, two destination copies of the
+        // same LR2 result still contribute only one play.
         let lr2 = if crate::storage::migration::table_exists(&self.conn, "imported_lr2_player")? {
             " UNION ALL SELECT plays,clears,seconds,maxcombo,perfect,0,great,0,good,0,bad,0,poor,0,0,0,0,'lr2' FROM imported_lr2_player"
         } else {
             ""
         };
+        let duplicates = if lr2.is_empty() {
+            ""
+        } else {
+            " UNION ALL SELECT 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,'duplicates'
+              WHERE NOT EXISTS (SELECT 1 FROM imported_lr2_player)
+                AND EXISTS (SELECT 1 FROM score_history WHERE source_kind='Lr2' AND rule_mode='Lr2')"
+        };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "WITH baselines AS (SELECT {PLAYER_STATS_COLUMNS}, 'raja' AS family FROM imported_player_stats WHERE id=1 {lr2}),
+            "WITH baselines AS (SELECT {PLAYER_STATS_COLUMNS}, 'raja' AS family FROM imported_player_stats WHERE id=1 {lr2} {duplicates}),
              families(source_kind,family) AS (VALUES ('Beatoraja','raja'),('Lr2Oraja','raja'),('Lr2OrajaDx','raja'),('Lr2','lr2'))
              SELECT {PLAYER_STATS_COLUMNS}, 0 AS part FROM player_stats WHERE id = 1
              UNION ALL
@@ -173,10 +181,25 @@ impl ScoreDatabase {
                     COALESCE(SUM(fast_poor), 0), COALESCE(SUM(slow_poor), 0),
                     COALESCE(SUM(fast_empty_poor), 0), COALESCE(SUM(slow_empty_poor), 0),
                     0, 2
-             FROM score_history
-             WHERE EXISTS (SELECT 1 FROM baselines)
-               AND source_kind IN (SELECT source_kind FROM families JOIN baselines USING (family))
-               AND normal_best_eligible = 1
+             FROM score_history h
+             WHERE h.normal_best_eligible=1 AND EXISTS (SELECT 1 FROM baselines)
+               AND (source_kind IN (SELECT source_kind FROM families JOIN baselines USING (family))
+                 OR (h.source_kind='Lr2' AND h.rule_mode='Lr2'
+                     AND EXISTS (SELECT 1 FROM baselines WHERE family='duplicates')
+                     AND EXISTS (SELECT 1 FROM score_history r
+                       WHERE r.source_kind='Lr2' AND r.rule_mode='Lr2Oraja' AND r.normal_best_eligible=1
+                         AND r.chart_sha256=h.chart_sha256 AND r.ln_policy=h.ln_policy
+                         -- LR2 does not store a gauge percentage or a separate gauge
+                         -- option. IR may represent both differently on download.
+                         AND r.random_seed IS h.random_seed
+                         AND (r.double_option,r.clear_type,r.gauge_type,r.total_notes,r.ex_score,r.bp,r.cb,r.max_combo,
+                              r.fast_pgreat,r.slow_pgreat,r.fast_great,r.slow_great,r.fast_good,r.slow_good,
+                              r.fast_bad,r.slow_bad,r.fast_poor,r.slow_poor,r.fast_empty_poor,r.slow_empty_poor,
+                              r.arrange,r.arrange_2p,r.applied_double_option,r.assist_mask,r.autoplay,r.seed_scheme)
+                           = (h.double_option,h.clear_type,h.gauge_type,h.total_notes,h.ex_score,h.bp,h.cb,h.max_combo,
+                              h.fast_pgreat,h.slow_pgreat,h.fast_great,h.slow_great,h.fast_good,h.slow_good,
+                              h.fast_bad,h.slow_bad,h.fast_poor,h.slow_poor,h.fast_empty_poor,h.slow_empty_poor,
+                              h.arrange,h.arrange_2p,h.applied_double_option,h.assist_mask,h.autoplay,h.seed_scheme))))
              HAVING EXISTS (SELECT 1 FROM baselines)
              ORDER BY part"
         ))?;

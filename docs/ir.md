@@ -401,6 +401,7 @@ KaleidBeat拡張を使った譜面と、拡張に部分対応した結果も、�
 - 新しいプレイのkeyは、queueへ入れる前に`bmz-score-v2-<UUID v4>`を一度だけ生成し、payloadに保存します。HTTPのretryでは保存済みのkeyを使います。ローカルのscore IDは、keyの一意性には使いません。
 - 通常のリザルトの送信では、既存スコアの再送や既存jobの再enqueueはしません。
 - local backfillのkeyは、`score_history`ごとに永続化したUUIDを使います。score DBのmigrationで既存の履歴にkeyを割り当て、新しい履歴は保存のtransaction内で生成します。同じ履歴を再実行したり、DBを開き直したりしてもkeyは変わりません。別のプロファイルで同じhistory IDになっても、keyは衝突しません。プロファイルのDBを複製した後に、それぞれで別の履歴を追加した場合も、新しいkeyを生成します。
+- 外部スコアを削除してから同じプロファイルへ取り込み直すと、元の送信キーを引き継ぎます。旧履歴 ID で同じ送信先・アカウントへ送信済みの場合、通常の一括送信と再送のどちらでも新しい履歴 ID からは送信しません。[外部スコアのキー保存](score-persistence.md#ir送信条件)
 - dry-runはkeyを割り当てません。既存のqueueからの再送では、保存済みのpayloadとkeyをそのまま使います。
 - 同じプレイヤー・同じ`idempotency_key`で、保存済みのプレイ内容と一致する投稿には、既存の`score_id`を返し、履歴とbestは変えません。譜面のSHA-256、ルール、成績、判定の内訳、プレイオプション、リプレイ情報などが異なる場合は409 Conflictを返します。retryごとに変わり得るevidence、client version、譜面の表示用metadataは比較しません。旧形式のkeyも受け付けますが、衝突時は同じく409を返します。
 

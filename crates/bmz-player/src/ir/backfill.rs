@@ -196,7 +196,13 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 report.skipped_autoplay += 1;
                 continue;
             }
-            if has_score_from_target_ir_source(score_db, &target, row.id)? {
+            if has_score_from_target_ir_source(score_db, &target, row.id)?
+                // A restored import has a new local id. Never reconstruct a resend
+                // against the successful submission belonging to its deleted id.
+                || (row.source_kind != ScoreSourceKind::Local && network_db.local_score_id_for_submission_key(
+                    &target.provider_key,&target.account_id,&row.idempotency_key
+                )?.is_some_and(|old|old!=row.id))
+            {
                 report.skipped_already_submitted += 1;
                 continue;
             }

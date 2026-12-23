@@ -569,6 +569,33 @@ impl ScoreDatabase {
         let mut replay_candidates = HashSet::new();
         let mut deleted_history_ids = Vec::new();
 
+        let bucket = match scope {
+            ChartScoreDeleteScope::CurrentBucket(key) => Some(key),
+            ChartScoreDeleteScope::AllBuckets { .. } => None,
+        };
+        let filter = "chart_sha256=?1 AND (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))";
+        let key = params![
+            sha_hex,
+            bucket.map(|k| k.ln_policy.as_str()),
+            bucket.map(|k| k.double_option.as_str()),
+            bucket.map(|k| k.rule_mode.as_str())
+        ];
+        tx.execute(&format!("DELETE FROM assisted_best WHERE {filter}"), key)?;
+        tx.execute(
+            &format!(
+                "INSERT OR IGNORE INTO hidden_course_stages
+            SELECT id FROM score_history WHERE {filter} AND course_score_id IS NOT NULL"
+            ),
+            key,
+        )?;
+        tx.execute(
+            &format!(
+                "UPDATE retained_player_max SET max_combo=MAX(max_combo, COALESCE((
+            SELECT MAX(max_combo) FROM score_history WHERE {filter} AND source_kind='Local'
+                AND course_score_id IS NULL AND normal_best_eligible=1),0))"
+            ),
+            key,
+        )?;
         let (deleted_best_buckets, deleted_replay_slots, deleted_unrecorded_plays) = match scope {
             ChartScoreDeleteScope::CurrentBucket(key) => {
                 let ln = key.ln_policy.as_str();
@@ -644,6 +671,7 @@ impl ScoreDatabase {
                        AND rule_mode = ?4",
                     params![sha_hex, ln, dbl, rule],
                 )? as u32;
+                super::remember_import_keys(&tx, &deleted_history_ids)?;
                 tx.execute(
                     "DELETE FROM score_history
                      WHERE chart_sha256 = ?1
@@ -719,6 +747,7 @@ impl ScoreDatabase {
                     "DELETE FROM score_unrecorded_plays WHERE chart_sha256 = ?1",
                     params![sha_hex],
                 )? as u32;
+                super::remember_import_keys(&tx, &deleted_history_ids)?;
                 tx.execute(
                     "DELETE FROM score_history
                      WHERE chart_sha256 = ?1 AND course_score_id IS NULL",
@@ -734,6 +763,7 @@ impl ScoreDatabase {
             }
         };
 
+        super::refresh_player_max(&tx)?;
         let mut unreferenced_replay_paths = Vec::new();
         for path in replay_candidates {
             if !replay_path_is_referenced(&tx, &path)? {

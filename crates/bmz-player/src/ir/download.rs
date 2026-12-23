@@ -272,9 +272,23 @@ fn import_ir_score_entry(
         return Ok(());
     }
 
-    if let Some(local_score_id) =
-        uploaded_local_score_id(score_db, network_db, provider_key, account_id, entry)?
+    let submission =
+        network_db.submission_for_remote_score(provider_key, account_id, &entry.score_id)?;
+    let key = submission
+        .as_ref()
+        .map(|(_, key)| key.as_str())
+        .filter(|k| !k.is_empty())
+        .or(entry.idempotency_key.as_deref());
+    let mut known = None;
+    if let Some((id, _)) = submission.as_ref()
+        && score_history_exists(score_db, *id)?
     {
+        known = Some(*id);
+    } else if let Some(key) = key.filter(|k| !k.is_empty()) {
+        known =
+            uploaded_local_score_id(score_db, network_db, provider_key, account_id, entry, key)?;
+    }
+    if let Some(local_score_id) = known {
         let linked = dry_run || score_db.attach_score_history_source(local_score_id, &source)?;
         if linked {
             report.linked_existing += 1;
@@ -290,7 +304,7 @@ fn import_ir_score_entry(
         return Ok(());
     }
 
-    match score_db.insert_score_with_source(&record, &source)? {
+    match score_db.insert_downloaded_score(&record, &source, key)? {
         ScoreSourceInsertOutcome::Inserted { .. } => report.imported += 1,
         ScoreSourceInsertOutcome::Duplicate { .. } => report.skipped_existing += 1,
     }
@@ -484,16 +498,8 @@ fn uploaded_local_score_id(
     provider_key: &str,
     account_id: &str,
     entry: &IrOwnScoreHistoryEntry,
+    key: &str,
 ) -> Result<Option<i64>> {
-    if let Some(local_score_id) =
-        network_db.local_score_id_for_remote_score(provider_key, account_id, &entry.score_id)?
-        && score_history_exists(score_db, local_score_id)?
-    {
-        return Ok(Some(local_score_id));
-    }
-    let Some(key) = entry.idempotency_key.as_deref().filter(|key| !key.is_empty()) else {
-        return Ok(None);
-    };
     let candidates = [
         network_db.local_score_id_for_submission_key(provider_key, account_id, key)?,
         score_db.score_history_id_for_ir_idempotency_key(key)?,

@@ -2,7 +2,10 @@ use super::*;
 use crate::storage::{
     migration::{migrate_network_db, migrate_score_db},
     network_db::NetworkDatabase,
-    score_db::{ScoreHistorySourceKey, ScoreHistorySourceRecord, delete_imports::ImportDeletion},
+    score_db::{
+        ChartScoreDeleteScope, ScoreHistorySourceKey, ScoreHistorySourceRecord, ScoreInsertMode,
+        delete_imports::ImportDeletion,
+    },
 };
 
 fn profile() -> (tempfile::TempDir, ScoreDatabase, NetworkDatabase) {
@@ -20,6 +23,394 @@ fn number(db: &ScoreDatabase, sql: &str) -> i64 {
 
 fn preview(db: &ScoreDatabase, rule: Option<RuleMode>) -> ImportDeletion {
     ImportDeletion::preview(ScoreDatabase::open(&db.file_path().unwrap()).unwrap(), rule).unwrap()
+}
+
+fn failed(sha: [u8; 32]) -> ScoreRecord {
+    imported_score_record(
+        sha,
+        10,
+        ClearType::Failed,
+        128,
+        ScoreState {
+            judges: JudgeCounts { fast_pgreat: 5, ..Default::default() },
+            max_combo: 5,
+            ghost: vec![1; 128],
+            ..Default::default()
+        },
+        None,
+        "Lr2",
+        LnScorePolicy::ForceLn,
+    )
+}
+
+#[test]
+fn v53_infers_assists_from_counts_without_copying_recorded_lamps() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::storage::common::configure_connection(&conn).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 53);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    let mut db = ScoreDatabase::from_connection(conn);
+    let mut local = failed([1; 32]);
+    local.clear_type = ClearType::Easy;
+    local.rule_mode.clear();
+    let id = db.insert_score(&local).unwrap();
+    local.clear_type = ClearType::Failed;
+    db.update_score_clear_only(&local).unwrap();
+    local.chart_sha256 = [2; 32];
+    local.clear_type = ClearType::LightAssistEasy;
+    db.update_score_clear_only(&local).unwrap();
+    db.conn().execute("DELETE FROM score_unrecorded_plays", []).unwrap();
+    crate::storage::migration::run_score_migrations(db.conn_mut()).unwrap();
+    db.purge_score_history_ids_and_rebuild(&[id]).unwrap();
+    assert_eq!(
+        number(&db, "SELECT COUNT(*) FROM score_best WHERE clear_type='Failed' AND clear_count=0"),
+        1
+    );
+    assert_eq!(
+        number(&db, "SELECT COUNT(*) FROM assisted_best WHERE clear_type='LightAssistEasy'"),
+        1
+    );
+}
+
+#[test]
+fn assisted_metadata_and_legacy_rule_ghost_follow_their_own_bests() {
+    let (_dir, mut db, mut network) = profile();
+    let mut local = failed([1; 32]);
+    local.rule_mode.clear();
+    db.insert_score(&local).unwrap();
+    local.rule_mode = "Beatoraja".into();
+    local.score.ghost = vec![2; 128];
+    db.insert_score(&local).unwrap();
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM surviving_ghost"), 1);
+    let mut other = failed([2; 32]);
+    db.update_score_clear_only(&other).unwrap();
+    for record in [&local, &other] {
+        let mut imported = record.clone();
+        imported.source_kind = ScoreSourceKind::Lr2;
+        imported.clear_type = ClearType::Hard;
+        imported.score.judges.fast_pgreat = 20;
+        db.insert_score(&imported).unwrap();
+    }
+    other.clear_type = ClearType::AssistEasy;
+    other.played_at = 321;
+    other.device_type = InputDeviceKind::Controller;
+    db.update_score_clear_only(&other).unwrap();
+    preview(&db, None).execute(&mut network).unwrap();
+    let key = ScoreKey::new(local.chart_sha256, LnScorePolicy::ForceLn);
+    assert_eq!(db.best_ghost(key, 128).unwrap(), Some(vec![1; 128]));
+    assert_eq!(
+        number(
+            &db,
+            "SELECT COUNT(*) FROM score_best WHERE clear_type='AssistEasy' AND played_at=321 AND device_type='controller'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn v53_migrates_a_masked_assist_and_a_deleted_course_stage() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::storage::common::configure_connection(&conn).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 53);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    let mut db = ScoreDatabase::from_connection(conn);
+    let mut local = failed([1; 32]);
+    db.insert_score(&local).unwrap();
+    local.clear_type = ClearType::LightAssistEasy;
+    db.update_score_clear_only(&local).unwrap();
+    let mut ext = local.clone();
+    ext.source_kind = ScoreSourceKind::Lr2;
+    ext.clear_type = ClearType::Hard;
+    let masked = db.insert_score(&ext).unwrap();
+
+    db.conn().execute_batch("INSERT INTO course_scores (course_hash,title,ex_score,max_ex_score,clear_type,gauge_type,
+        gauge_value,max_combo,bp,course_failed,course_clear,trophies_json,played_at)
+        VALUES ('local','Course',500,600,'Normal','Normal',80.0,100,10,0,1,'[]',900)").unwrap();
+    local.chart_sha256 = [2; 32];
+    local.clear_type = ClearType::FullCombo;
+    let stage = db.insert_score_with_mode(&local, ScoreInsertMode::CourseStage).unwrap();
+    db.conn().execute("UPDATE score_history SET course_score_id=1 WHERE id=?1", [stage]).unwrap();
+    db.conn()
+        .execute("DELETE FROM score_best WHERE chart_sha256=?1", [hash_to_hex(&local.chart_sha256)])
+        .unwrap();
+    local.clear_type = ClearType::LightAssistEasy;
+    db.update_score_clear_only(&local).unwrap();
+    db.update_score_clear_only(&local).unwrap();
+    ext.clear_type = ClearType::FullCombo;
+    ext.chart_sha256 = local.chart_sha256;
+    let hidden = db.insert_score(&ext).unwrap();
+    crate::storage::migration::run_score_migrations(db.conn_mut()).unwrap();
+    db.purge_score_history_ids_and_rebuild(&[masked, hidden]).unwrap();
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_best"), 2);
+    assert_eq!(
+        number(
+            &db,
+            "SELECT COUNT(*) FROM score_best WHERE clear_type='LightAssistEasy' AND play_count=2 AND clear_count=2 AND ex_score=0"
+        ),
+        1
+    );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT COUNT(*) FROM score_best WHERE clear_type='LightAssistEasy' AND play_count=2 AND clear_count=1"
+        ),
+        1
+    );
+}
+
+#[test]
+fn downloaded_copy_before_file_reimport_reuses_the_same_history() {
+    let (_dir, mut db, mut network) = profile();
+    let (library, _, sha, _) = open_test_databases();
+    let source = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&source, &sha, 100, 0);
+    import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 42).unwrap();
+    let old = number(&db, "SELECT id FROM score_history");
+    let key = db.ir_submission_idempotency_key_for_history(old).unwrap();
+    preview(&db, None).execute(&mut network).unwrap();
+    let mut remote = imported_score_record(
+        sha,
+        100,
+        beatoraja_clear_type(7),
+        128,
+        ScoreState {
+            judges: JudgeCounts {
+                fast_pgreat: 100,
+                slow_pgreat: 10,
+                fast_great: 5,
+                slow_great: 3,
+                fast_good: 2,
+                slow_good: 1,
+                fast_bad: 2,
+                slow_bad: 1,
+                fast_poor: 3,
+                slow_poor: 1,
+                fast_empty_poor: 3,
+                slow_empty_poor: 1,
+            },
+            max_combo: 80,
+            ..Default::default()
+        },
+        Some(456),
+        "Beatoraja",
+        LnScorePolicy::ForceLn,
+    );
+    remote.seed_scheme = crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string();
+    remote.source_kind = ScoreSourceKind::Beatoraja;
+    remote.gauge_value = None;
+    remote.gauge_option = "HARD".to_string();
+    db.insert_downloaded_score(
+        &remote,
+        &ScoreHistorySourceRecord {
+            key: ScoreHistorySourceKey {
+                source: "bmz_ir".into(),
+                provider: "test".into(),
+                account_id: "1".into(),
+                remote_score_id: "2".into(),
+            },
+            verification: String::new(),
+            server_received_at: 0,
+            imported_at: 42,
+        },
+        Some(&key),
+    )
+    .unwrap();
+    let result =
+        import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 43)
+            .unwrap();
+    assert_eq!((result.imported, result.corrected), (0, 1));
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_history"), 1);
+    assert_eq!(preview(&db, None).counts(), (1, 0));
+}
+
+#[test]
+fn v53_corrects_lr2_empty_poors_before_removing_imports() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::storage::common::configure_connection(&conn).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 53);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    let mut db = ScoreDatabase::from_connection(conn);
+    let mut local = failed([1; 32]);
+    local.score.judges.fast_empty_poor = 5;
+    local.double_option = DoubleOptionScoreBucket::BattleAutoScratch;
+    db.insert_score(&local).unwrap();
+    db.conn().execute("UPDATE score_history SET normal_best_eligible=0", []).unwrap();
+    let mut external = failed([2; 32]);
+    external.source_kind = ScoreSourceKind::Lr2;
+    external.score.judges.fast_empty_poor = 3;
+    let id = db.insert_score(&external).unwrap();
+    db.conn().execute("UPDATE player_stats SET fast_poor=3,fast_empty_poor=5", []).unwrap();
+    crate::storage::migration::run_score_migrations(db.conn_mut()).unwrap();
+    db.purge_score_history_ids_and_rebuild(&[id]).unwrap();
+    let stats = db.player_stats().unwrap();
+    assert_eq!((stats.play_count, stats.fast_poor, stats.fast_empty_poor), (1, 0, 5));
+}
+
+#[test]
+fn assisted_lamps_ghost_and_combo_survive_in_either_order() {
+    for local_first in [true, false] {
+        let (_dir, mut db, mut network) = profile();
+        let (mut library, _, sha, md5) = open_test_databases();
+        let source = Connection::open_in_memory().unwrap();
+        create_lr2_source(&source, &md5);
+        let key = ScoreKey::new(sha, LnScorePolicy::ForceLn).with_rule_mode(RuleMode::Lr2);
+        let mut local = failed(sha);
+        for local_step in [local_first, !local_first] {
+            if local_step {
+                db.insert_score(&local).unwrap();
+                local.clear_type = ClearType::AssistEasy;
+                local.score.max_combo = 7;
+                local.gauge_value = None;
+                db.update_score_clear_only(&local).unwrap();
+            } else {
+                import_lr2_scores(&source, ScoreImportKind::Lr2Native, &mut library, &mut db, 42)
+                    .unwrap();
+            }
+        }
+        assert_eq!(db.best_ghost(key, 128).unwrap(), None);
+        preview(&db, None).execute(&mut network).unwrap();
+        let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+        assert_eq!(
+            (best.clear_type.as_str(), best.ex_score, best.play_count, best.clear_count),
+            ("AssistEasy", 10, 2, 1)
+        );
+        assert_eq!(db.best_ghost(key, 128).unwrap(), Some(vec![1; 128]));
+        let stats = db.player_stats().unwrap();
+        assert_eq!(
+            (stats.play_count, stats.clear_count, stats.max_combo, stats.fast_pgreat),
+            (2, 1, 7, 10)
+        );
+
+        db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(key)).unwrap();
+        db.update_score_clear_only(&failed(sha)).unwrap();
+        import_lr2_scores(&source, ScoreImportKind::Lr2Native, &mut library, &mut db, 43).unwrap();
+        preview(&db, Some(RuleMode::Lr2)).execute(&mut network).unwrap();
+        let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+        assert_eq!((best.clear_type.as_str(), best.play_count, best.clear_count), ("Failed", 1, 0));
+        assert_eq!(db.player_stats().unwrap().max_combo, 7);
+    }
+}
+
+#[test]
+fn repeated_chart_deletion_and_rule_cleanup_do_not_inflate_totals() {
+    for with_totals in [false, true] {
+        let (_dir, mut db, mut network) = profile();
+        let (mut library, _, sha, md5) = open_test_databases();
+        let source = Connection::open_in_memory().unwrap();
+        create_lr2_source(&source, &md5);
+        if with_totals {
+            source.execute_batch("CREATE TABLE player AS SELECT 20 playcount,10 clear,10 fail,60 playtime,99 maxcombo,100 perfect,20 great,1 good,2 bad,3 poor;").unwrap();
+        }
+        let key = ScoreKey::new(sha, LnScorePolicy::ForceLn).with_rule_mode(RuleMode::Lr2);
+        db.insert_score(&failed(sha)).unwrap();
+        let mut previous = None;
+        for cycle in 0..3 {
+            for kind in [ScoreImportKind::Lr2Native, ScoreImportKind::Lr2] {
+                import_lr2_scores(&source, kind, &mut library, &mut db, 42 + cycle).unwrap();
+                let stats = db.player_stats().unwrap();
+                assert_eq!(stats.play_count, if with_totals { 21 } else { 2 });
+                if let Some(ref prev) = previous {
+                    assert_eq!(&stats, prev);
+                }
+                previous = Some(stats);
+            }
+            if cycle == 1 {
+                // Downloaded LR2 records lack the synthesized file gauge value.
+                db.conn().execute("UPDATE score_history SET gauge_value=NULL, gauge_option=gauge_type WHERE rule_mode='Lr2Oraja'",[]).unwrap();
+                assert_eq!(&db.player_stats().unwrap(), previous.as_ref().unwrap());
+            }
+            preview(&db, Some(RuleMode::Lr2Oraja)).execute(&mut network).unwrap();
+            assert_eq!(db.player_stats().unwrap(), previous.take().unwrap());
+            db.delete_chart_scores(if cycle == 0 {
+                ChartScoreDeleteScope::CurrentBucket(key)
+            } else {
+                ChartScoreDeleteScope::AllBuckets { chart_sha256: sha }
+            })
+            .unwrap();
+            let stats = db.player_stats().unwrap();
+            assert_eq!(
+                (stats.play_count, stats.fast_pgreat),
+                if with_totals { (21, 105) } else { (1, 5) }
+            );
+        }
+    }
+}
+
+#[test]
+fn hidden_course_stage_does_not_reappear_after_cleanup() {
+    let (_dir, mut db, mut network) = profile();
+    let (mut library, _, sha, md5) = open_test_databases();
+    let mut local = failed(sha);
+    local.clear_type = ClearType::FullCombo;
+    let id = db.insert_score_with_mode(&local, ScoreInsertMode::CourseStage).unwrap();
+    db.conn().execute_batch("INSERT INTO course_scores (course_hash,title,ex_score,max_ex_score,clear_type,gauge_type,
+        gauge_value,max_combo,bp,course_failed,course_clear,trophies_json,played_at)
+        VALUES ('local','Course',500,600,'Normal','Normal',80.0,100,10,0,1,'[]',900)").unwrap();
+    db.conn().execute("UPDATE score_history SET course_score_id=1 WHERE id=?1", [id]).unwrap();
+    db.delete_chart_scores(ChartScoreDeleteScope::AllBuckets { chart_sha256: sha }).unwrap();
+    let source = Connection::open_in_memory().unwrap();
+    create_lr2_source(&source, &md5);
+    import_lr2_scores(&source, ScoreImportKind::Lr2Native, &mut library, &mut db, 42).unwrap();
+    preview(&db, None).execute(&mut network).unwrap();
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_best"), 0);
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_history WHERE course_score_id=1"), 1);
+    assert_eq!(db.player_stats().unwrap().play_count, 1);
+}
+
+#[test]
+fn shared_ir_history_loses_only_the_file_snapshot() {
+    let (_dir, mut db, mut network) = profile();
+    let (library, _, sha, _) = open_test_databases();
+    let source = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&source, &sha, 100, 0);
+    source
+        .execute_batch(
+            "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 55;
+        ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 15",
+        )
+        .unwrap();
+    let key = ScoreKey::new(sha, LnScorePolicy::ForceLn);
+    for rule in [Some(RuleMode::Beatoraja), None] {
+        import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 42)
+            .unwrap();
+        let id = number(&db, "SELECT id FROM score_history");
+        db.attach_score_history_source(
+            id,
+            &ScoreHistorySourceRecord {
+                key: ScoreHistorySourceKey {
+                    source: "bmz_ir".into(),
+                    provider: "test".into(),
+                    account_id: "1".into(),
+                    remote_score_id: "2".into(),
+                },
+                verification: String::new(),
+                server_received_at: 0,
+                imported_at: 42,
+            },
+        )
+        .unwrap();
+        let counts = |db: &ScoreDatabase| {
+            let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+            (best.play_count, best.clear_count)
+        };
+        assert_eq!(counts(&db), (55, 15));
+        assert_eq!(number(&db, "SELECT bp FROM score_best"), 2);
+        let plan = preview(&db, rule);
+        assert_eq!(plan.counts(), (1, 0));
+        plan.execute(&mut network).unwrap();
+        assert_eq!(counts(&db), (1, 1));
+        assert_eq!(
+            number(&db, "SELECT bp FROM score_best"),
+            number(&db, "SELECT bp FROM score_history")
+        );
+        assert_eq!(number(&db, "SELECT COUNT(source_min_bp) FROM score_history"), 0);
+        assert_eq!(
+            number(&db, "SELECT COUNT(*) FROM score_history_sources WHERE source='bmz_ir'"),
+            1
+        );
+        assert!(!network.is_local_score_deleted(id).unwrap());
+        assert!(preview(&db, rule).is_empty());
+    }
 }
 
 #[test]

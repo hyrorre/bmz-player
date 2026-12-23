@@ -645,6 +645,94 @@ fn downloaded_scores_are_skipped_only_for_their_source_account_even_with_resend(
 }
 
 #[test]
+fn reimport_uses_the_uploaded_key_and_links_the_download_to_the_new_id() {
+    let mut scores = test_score_db();
+    let mut network = test_network_db();
+    let chart_sha256 = [77; 32];
+    let mut entry = imported_score_entry(chart_sha256);
+    let mut record = crate::ir::download::score_record_from_ir_entry(&entry).unwrap();
+    let old = scores.insert_score(&record).unwrap();
+    let key = scores.ir_submission_idempotency_key_for_history(old).unwrap();
+    let job_id = network
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: "bmz".into(),
+            account_id: "account-a".into(),
+            kind: IrJobKind::Score,
+            local_score_id: old,
+            chart_sha256,
+            ln_policy: LnScorePolicy::ForceLn,
+            payload_json: serde_json::json!({"idempotency_key":key}).to_string(),
+            now: 10,
+        })
+        .unwrap();
+    network
+        .complete_ir_score_job(
+            &NewIrScoreSubmission {
+                job_id,
+                provider: "bmz".into(),
+                account_id: "account-a".into(),
+                kind: IrJobKind::Score,
+                local_score_id: old,
+                remote_score_id: entry.score_id.clone(),
+                status: "succeeded".into(),
+                submitted_at: 11,
+                log_path: String::new(),
+                error: String::new(),
+            },
+            None,
+            "{}",
+        )
+        .unwrap();
+    scores.purge_score_history_ids_and_rebuild(&[old]).unwrap();
+    record.played_at += 1;
+    let new = scores.insert_score(&record).unwrap();
+    assert_ne!(old, new);
+    assert_eq!(scores.ir_submission_idempotency_key_for_history(new).unwrap(), key);
+    let mut provider = IrProviderConfig::bmz_ir();
+    provider.provider_key = "bmz".into();
+    provider.account_id = "account-a".into();
+    provider.enabled = true;
+    let config = IrConfig {
+        primary_provider: "bmz".into(),
+        providers: vec![provider],
+        ..Default::default()
+    };
+    for resend in [false, true] {
+        let report = enqueue_local_score_jobs(
+            Path::new("."),
+            &config,
+            &scores,
+            &test_library_db(),
+            &mut network,
+            &IrLocalUploadOptions {
+                provider: Some("bmz".into()),
+                dry_run: true,
+                resend,
+                ..Default::default()
+            },
+            20,
+        )
+        .unwrap();
+        assert_eq!(report.skipped_already_submitted, 1);
+    }
+    assert_eq!(network.local_score_id_for_submission_key("bmz", "account-b", &key).unwrap(), None);
+    entry.idempotency_key = Some(key);
+    let mut downloaded = crate::ir::download::IrScoreDownloadReport::default();
+    import_ir_score_entries(
+        &mut scores,
+        &network,
+        "bmz",
+        "account-a",
+        &[entry],
+        false,
+        30,
+        &mut downloaded,
+    )
+    .unwrap();
+    assert_eq!((downloaded.linked_existing, downloaded.imported), (1, 0));
+}
+
+#[test]
 fn successful_snapshot_resend_does_not_need_current_chart_or_options() {
     let mut score_db = test_score_db();
     let chart_sha256 = [77; 32];

@@ -87,57 +87,86 @@ fn source_score_history_candidates(
          id ASC
          LIMIT CASE WHEN ?34 THEN 2 ELSE 1 END",
     )?;
-    statement
+    let values = params![
+        record.source_kind.as_str(),
+        hash_to_hex(&record.chart_sha256),
+        record.ln_policy.as_str(),
+        record.double_option.as_str(),
+        record.clear_type.as_str(),
+        gauge_type_str(record.gauge_type),
+        record.gauge_value,
+        record.total_notes,
+        record.score.ex_score(),
+        score_record_bp(record),
+        score_record_cb(record),
+        record.score.max_combo,
+        judges.fast_pgreat,
+        judges.slow_pgreat,
+        judges.fast_great,
+        judges.slow_great,
+        judges.fast_good,
+        judges.slow_good,
+        judges.fast_bad,
+        judges.slow_bad,
+        judges.fast_poor,
+        judges.slow_poor,
+        judges.fast_empty_poor,
+        judges.slow_empty_poor,
+        record.random_seed,
+        record.arrange.as_str(),
+        record.arrange_2p.as_str(),
+        record.gauge_option.as_str(),
+        record.rule_mode.as_str(),
+        record.assist_mask,
+        record.autoplay,
+        record.applied_double_option.to_persistent_str(),
+        record.seed_scheme.as_str(),
+        ignore_options,
+        aggregate,
+    ];
+    let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<_> {
+        Ok(SourceScoreHistoryMatch {
+            history_id: row.get(0)?,
+            device_type: device_type_from_row(row, 1)?,
+            source_min_bp: row.get(2)?,
+            is_aggregate: row.get(3)?,
+            played_at: row.get(4)?,
+        })
+    };
+    let matches = statement.query_map(values, read)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !matches.is_empty()
+        || ignore_options
+        || !crate::storage::migration::table_exists(conn, "imported_ir_keys")?
+        || !conn.prepare_cached("SELECT 1 FROM imported_ir_keys LIMIT 1")?.exists([])?
+    {
+        return Ok(matches);
+    }
+    // If IR was downloaded first, its gauge value and options may differ.
+    // Use the same 33 identity fields, in order, as import_fingerprint.
+    use sha2::{Digest, Sha256};
+    let digest: [u8; 32] = conn
+        .prepare_cached(
+            "SELECT json_array(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        )?
+        .query_row(&values[..33], |r| Ok(Sha256::digest(r.get_ref(0)?.as_bytes()?).into()))?;
+    let mut restored=conn.prepare_cached(
+        "SELECT h.id,h.device_type,h.source_min_bp,
+          EXISTS(SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='score_db_aggregate'),h.played_at
+         FROM imported_ir_keys k JOIN score_history_ir_identity i USING(idempotency_key)
+         JOIN score_history h ON h.id=i.score_history_id
+         WHERE k.fingerprint=?1 AND h.chart_sha256=?2 AND h.source_kind=?3 AND h.rule_mode=?4
+         AND EXISTS(SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')")?;
+    Ok(restored
         .query_map(
             params![
-                record.source_kind.as_str(),
+                digest,
                 hash_to_hex(&record.chart_sha256),
-                record.ln_policy.as_str(),
-                record.double_option.as_str(),
-                record.clear_type.as_str(),
-                gauge_type_str(record.gauge_type),
-                record.gauge_value,
-                record.total_notes,
-                record.score.ex_score(),
-                score_record_bp(record),
-                score_record_cb(record),
-                record.score.max_combo,
-                judges.fast_pgreat,
-                judges.slow_pgreat,
-                judges.fast_great,
-                judges.slow_great,
-                judges.fast_good,
-                judges.slow_good,
-                judges.fast_bad,
-                judges.slow_bad,
-                judges.fast_poor,
-                judges.slow_poor,
-                judges.fast_empty_poor,
-                judges.slow_empty_poor,
-                record.random_seed,
-                record.arrange.as_str(),
-                record.arrange_2p.as_str(),
-                record.gauge_option.as_str(),
-                record.rule_mode.as_str(),
-                record.assist_mask,
-                record.autoplay,
-                record.applied_double_option.to_persistent_str(),
-                record.seed_scheme.as_str(),
-                ignore_options,
-                aggregate,
+                record.source_kind.as_str(),
+                record.rule_mode
             ],
-            |row| {
-                Ok(SourceScoreHistoryMatch {
-                    history_id: row.get(0)?,
-                    device_type: device_type_from_row(row, 1)?,
-                    source_min_bp: row.get(2)?,
-                    is_aggregate: row.get(3)?,
-                    played_at: row.get(4)?,
-                })
-            },
+            read,
         )?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(Into::into)
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub(super) fn mark_score_history_aggregate(conn: &Connection, history_id: i64) -> Result<bool> {
@@ -241,7 +270,7 @@ const SCORE_KEY: &str = "h.chart_sha256 = score_best.chart_sha256
     END = score_best.rule_mode
     AND h.normal_best_eligible = 1";
 
-fn clear_rank(column: &str) -> String {
+pub(super) fn clear_rank(column: &str) -> String {
     format!(
         "CASE {column}
         WHEN 'NoPlay' THEN 0
@@ -260,17 +289,41 @@ fn clear_rank(column: &str) -> String {
     )
 }
 
+const BEST_BP: &str = "MIN(CASE WHEN h.source_min_bp IS NULL THEN h.bp
+    WHEN h.source_kind = 'Lr2' THEN h.source_min_bp ELSE MIN(h.bp,h.source_min_bp) END)";
+
+pub(super) fn refresh_best_bp(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE score_best SET bp=(
+        SELECT {BEST_BP} FROM score_history AS h WHERE {SCORE_KEY}
+          AND h.id NOT IN (SELECT history_id FROM hidden_course_stages))
+        WHERE (chart_sha256,ln_policy,double_option,rule_mode) = (
+            SELECT chart_sha256,ln_policy,double_option,
+                CASE WHEN rule_mode IN ('Lr2','Lr2Oraja','Dx') THEN rule_mode ELSE 'Beatoraja' END
+            FROM score_history WHERE id=?1 AND normal_best_eligible=1)"
+        ),
+        [id],
+    )?;
+    Ok(())
+}
+
 fn rebuild_chart_score_aggregates(conn: &Connection, affected: &str) -> Result<()> {
+    let key = if crate::storage::migration::table_exists(conn, "hidden_course_stages")? {
+        format!("{SCORE_KEY} AND h.id NOT IN (SELECT history_id FROM hidden_course_stages)")
+    } else {
+        SCORE_KEY.to_owned() // v41 migration
+    };
     let clear_rank = clear_rank("h.clear_type");
     let score_source = format!(
         "SELECT h.id FROM score_history AS h
-         WHERE {SCORE_KEY}
+         WHERE {key}
          ORDER BY h.ex_score DESC, h.bp ASC, h.cb ASC, h.max_combo DESC, h.id ASC
          LIMIT 1"
     );
     let clear_source = format!(
         "SELECT h.id FROM score_history AS h
-         WHERE {SCORE_KEY}
+         WHERE {key}
          ORDER BY {clear_rank} DESC, h.id ASC
          LIMIT 1"
     );
@@ -286,14 +339,13 @@ fn rebuild_chart_score_aggregates(conn: &Connection, affected: &str) -> Result<(
               WHERE h.id = ({clear_source}))"
         )
     };
-    let aggregate = |expression: &str| {
-        format!("(SELECT {expression} FROM score_history AS h WHERE {SCORE_KEY})")
-    };
+    let aggregate =
+        |expression: &str| format!("(SELECT {expression} FROM score_history AS h WHERE {key})");
 
     conn.execute(
         &format!(
             "DELETE FROM score_best
-             WHERE {affected} AND NOT EXISTS (SELECT 1 FROM score_history AS h WHERE {SCORE_KEY})"
+             WHERE {affected} AND NOT EXISTS (SELECT 1 FROM score_history AS h WHERE {key})"
         ),
         [],
     )?;
@@ -333,11 +385,7 @@ fn rebuild_chart_score_aggregates(conn: &Connection, affected: &str) -> Result<(
             gauge_type = clear_value("gauge_type"),
             gauge_value = clear_value("gauge_value"),
             ex_score = score_value("ex_score"),
-            bp = aggregate(
-                "MIN(CASE WHEN h.source_min_bp IS NULL THEN h.bp
-                WHEN h.source_kind = 'Lr2' THEN h.source_min_bp
-                ELSE MIN(h.bp, h.source_min_bp) END)"
-            ),
+            bp = aggregate(BEST_BP),
             cb = aggregate(
                 "MIN(CASE WHEN h.normal_best_eligible = 1
                     AND h.source_kind IN ('Lr2', 'Beatoraja', 'Lr2Oraja', 'Lr2OrajaDx')
@@ -370,44 +418,18 @@ fn rebuild_chart_score_aggregates(conn: &Connection, affected: &str) -> Result<(
 }
 
 pub(super) fn rebuild_score_aggregates(conn: &Connection) -> Result<()> {
-    // score_history は playtime_seconds を保持していないため、既存値を保全する。
-    let preserved_playtime_seconds: u64 = conn
-        .query_row("SELECT playtime_seconds FROM player_stats WHERE id = 1", [], |row| row.get(0))
-        .optional()?
-        .unwrap_or(0);
     rebuild_chart_score_aggregates(
         conn,
         &format!("EXISTS (SELECT 1 FROM cleanup_removed AS h WHERE {SCORE_KEY})"),
-    )?;
-    conn.execute("DELETE FROM player_stats", [])?;
+    )
+}
+
+pub(super) fn refresh_player_max(conn: &Connection) -> Result<()> {
     conn.execute(
-        "INSERT INTO player_stats (
-            id, play_count, clear_count, playtime_seconds, max_combo,
-            fast_pgreat, slow_pgreat, fast_great, slow_great,
-            fast_good, slow_good, fast_bad, slow_bad,
-            fast_poor, slow_poor, fast_empty_poor, slow_empty_poor, updated_at
-         )
-         SELECT
-            1,
-            COUNT(*),
-            COALESCE(SUM(CASE WHEN clear_type NOT IN ('NoPlay', 'Failed') THEN 1 ELSE 0 END), 0),
-            ?1,
-            COALESCE(MAX(max_combo), 0),
-            COALESCE(SUM(fast_pgreat), 0),
-            COALESCE(SUM(slow_pgreat), 0),
-            COALESCE(SUM(fast_great), 0),
-            COALESCE(SUM(slow_great), 0),
-            COALESCE(SUM(fast_good), 0),
-            COALESCE(SUM(slow_good), 0),
-            COALESCE(SUM(fast_bad), 0),
-            COALESCE(SUM(slow_bad), 0),
-            COALESCE(SUM(fast_poor), 0),
-            COALESCE(SUM(slow_poor), 0),
-            COALESCE(SUM(fast_empty_poor), 0),
-            COALESCE(SUM(slow_empty_poor), 0),
-            COALESCE(MAX(played_at), 0)
-         FROM score_history",
-        params![preserved_playtime_seconds],
+        "UPDATE player_stats SET max_combo=MAX(
+        COALESCE((SELECT max_combo FROM retained_player_max WHERE id=1),0),
+        COALESCE((SELECT MAX(max_combo) FROM score_history WHERE normal_best_eligible=1),0))",
+        [],
     )?;
     Ok(())
 }
@@ -491,14 +513,14 @@ pub(crate) fn migrate_battle_as_bests(conn: &Connection, previous_v40: bool) -> 
 // Temporary tables live inside the caller's transaction, including on failure.
 pub(super) fn preserve_cleanup_aggregates(conn: &Connection, ids: &[i64]) -> Result<()> {
     conn.execute_batch(
-        "CREATE TEMP TABLE cleanup_stats AS SELECT * FROM player_stats;
-         CREATE TEMP TABLE cleanup_removed AS SELECT * FROM score_history WHERE 0;
+        "CREATE TEMP TABLE cleanup_removed AS SELECT * FROM score_history WHERE 0;
          CREATE UNIQUE INDEX cleanup_ids ON cleanup_removed(id);
          CREATE INDEX cleanup_keys ON cleanup_removed(chart_sha256,ln_policy,double_option);
          CREATE TEMP TABLE cleanup_history AS
             SELECT chart_sha256, ln_policy, double_option, rule_mode, clear_type, COUNT(*) AS plays,
                    SUM(normal_best_eligible) AS eligible_plays
-            FROM score_history GROUP BY chart_sha256, ln_policy, double_option, rule_mode, clear_type;
+            FROM score_history WHERE id NOT IN (SELECT history_id FROM hidden_course_stages)
+            GROUP BY chart_sha256, ln_policy, double_option, rule_mode, clear_type;
          CREATE INDEX cleanup_history_keys ON cleanup_history(chart_sha256,ln_policy,double_option);",
     )?;
     for ids in ids.chunks(500) {
@@ -561,7 +583,8 @@ pub(super) fn restore_cleanup_aggregates(conn: &Connection) -> Result<()> {
     let reset =
         numeric_columns.iter().map(|column| format!("{column} = 0")).collect::<Vec<_>>().join(",");
     conn.execute(
-        &format!("UPDATE score_best SET {reset}, best_score_history_id = NULL, replay_path = '', ghost = ''
+        &format!("UPDATE score_best SET {reset}, best_score_history_id = NULL, replay_path = '', ghost = '',
+            clear_type='Failed', gauge_type='Normal', gauge_value=0
             WHERE best_score_history_id IN (SELECT id FROM cleanup_removed)"),
         [],
     )?;
@@ -579,22 +602,24 @@ pub(super) fn restore_cleanup_aggregates(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
-    // A lamp with no history provenance cannot be reconstructed. Preserve it
-    // when it belongs to unrecorded plays; ordinary history lamps still rebuild.
-    for column in ["clear_type", "gauge_type", "gauge_value"] {
-        conn.execute(
-            &format!("UPDATE score_best SET {column} = (SELECT o.{column} FROM cleanup_best o WHERE {BEST_MATCH})
-                WHERE EXISTS (SELECT 1 FROM cleanup_best o WHERE {BEST_MATCH} AND {affected} AND {unrecorded}
-                    AND NOT EXISTS (SELECT 1 FROM cleanup_history h WHERE {MATCH}
-                        AND h.clear_type = o.clear_type AND h.eligible_plays > 0))"),
-            [],
-        )?;
-    }
-    // Profile counters include assisted plays too. Subtraction preserves those
-    // contributions, unlike replacing the counters with sums of remaining rows.
-    conn.execute_batch(
-        "DELETE FROM player_stats; INSERT INTO player_stats SELECT * FROM cleanup_stats;",
-    )?;
+    let assisted = clear_rank("a.clear_type");
+    let rebuilt = clear_rank("score_best.clear_type");
+    conn.execute_batch(&format!(
+        "UPDATE score_best SET clear_type=a.clear_type, gauge_type=a.gauge_type, gauge_value=a.gauge_value,
+            played_at=CASE WHEN best_score_history_id IS NULL THEN a.played_at ELSE score_best.played_at END,
+            device_type=CASE WHEN best_score_history_id IS NULL THEN a.device_type ELSE score_best.device_type END
+         FROM assisted_best a
+         WHERE (a.chart_sha256,a.ln_policy,a.double_option,a.rule_mode) =
+            (score_best.chart_sha256,score_best.ln_policy,score_best.double_option,score_best.rule_mode)
+           AND EXISTS (SELECT 1 FROM cleanup_best o WHERE {BEST_MATCH} AND {affected})
+           AND (best_score_history_id IS NULL OR {assisted}>{rebuilt});
+         UPDATE score_best SET ghost=g.ghost FROM surviving_ghost g
+         WHERE best_score_history_id=g.history_id AND score_best.ghost=''
+           AND EXISTS (SELECT 1 FROM cleanup_best o WHERE {BEST_MATCH} AND {affected});"
+    ))?;
+    // The external contribution is removed by the v53 delete trigger. Only
+    // explicit legacy cleanup also subtracts Local rows. Ordinary chart deletion
+    // deliberately keeps BMZ lifetime counters.
     for column in [
         "play_count",
         "clear_count",
@@ -619,14 +644,11 @@ pub(super) fn restore_cleanup_aggregates(conn: &Connection) -> Result<()> {
             }
             _ => format!("SUM({column})"),
         };
-        conn.execute(&format!("UPDATE player_stats SET {column} = MAX(0, {column} - (SELECT COALESCE({removed}, 0) FROM cleanup_removed))"), [])?;
+        conn.execute(&format!("UPDATE player_stats SET {column} = MAX(0, {column} - (SELECT COALESCE({removed}, 0) FROM cleanup_removed WHERE source_kind='Local'))"), [])?;
     }
-    // Without unrecorded plays, maxima can be recomputed exactly. Otherwise keep
-    // the existing maximum: older schemas did not retain its assisted provenance.
+    refresh_player_max(conn)?;
     conn.execute_batch(
-        "UPDATE player_stats SET max_combo = (SELECT COALESCE(MAX(max_combo), 0) FROM score_history)
-         WHERE (SELECT play_count FROM cleanup_stats) = (SELECT COALESCE(SUM(plays), 0) FROM cleanup_history);
-         DROP TABLE cleanup_best; DROP TABLE cleanup_stats;
+        "DROP TABLE cleanup_best;
          DROP TABLE cleanup_removed; DROP TABLE cleanup_history;",
     )?;
     Ok(())

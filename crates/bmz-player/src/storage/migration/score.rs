@@ -1309,6 +1309,12 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
                AND cb = fast_bad + slow_bad + fast_poor + slow_poor
                AND NOT EXISTS (SELECT 1 FROM score_history_sources AS s
                    WHERE s.score_history_id = h.id AND s.source != 'score_db_aggregate');",
+            // Transfer the same proven count before the evidence is discarded.
+            "WITH repair AS (SELECT MIN(p.fast_poor, SUM(r.empty_poor)) AS n
+                FROM imported_note_repairs r JOIN score_history h ON r.id=h.id
+                CROSS JOIN player_stats p WHERE h.normal_best_eligible=1)
+             UPDATE player_stats SET fast_poor=fast_poor-n,fast_empty_poor=fast_empty_poor+n
+             FROM repair WHERE n>0;",
             "UPDATE score_history SET bp = bp + r.remaining,
                  cb = cb + r.remaining - r.empty_poor,
                  fast_poor = fast_poor - r.empty_poor,
@@ -1482,4 +1488,5 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              ) WITHOUT ROWID;",
         ],
     },
+    Migration { version: 53, statements: &[include_str!("import_cleanup.sql")] },
 ];

@@ -63,7 +63,13 @@ fn score_migration_assigns_idempotency_keys_to_existing_histories() {
 
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE imported_key_press_counts;
+        "DROP TRIGGER remove_import_contribution;
+         DROP TABLE assisted_best;
+         DROP TABLE hidden_course_stages;
+         DROP TABLE surviving_ghost;
+         DROP TABLE retained_player_max;
+         DROP TABLE imported_ir_keys;
+         DROP TABLE imported_key_press_counts;
          DROP TABLE key_press_counts;
          DROP TABLE imported_player_stats;
          DROP TABLE score_kaleid_plays;

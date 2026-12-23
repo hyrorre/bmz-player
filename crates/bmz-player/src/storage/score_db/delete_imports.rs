@@ -9,6 +9,17 @@ const HISTORY: &str = "SELECT id,source_kind FROM score_history h
       AND (?1 IS NULL OR rule_mode=?1) AND course_score_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id=h.id)
       AND NOT EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')";
+// A single row may represent both an IR download and a file import.
+// Remove only the imported metadata and re-evaluate the Select counters.
+const SHARED: &str = "SELECT id,source_kind FROM score_history h
+    WHERE source_kind IN ('Lr2','Beatoraja','Lr2Oraja','Lr2OrajaDx')
+      AND (?1 IS NULL OR rule_mode=?1) AND course_score_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id=h.id)
+      AND EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')
+      AND (h.source_min_bp IS NOT NULL OR EXISTS (SELECT 1 FROM imported_play_counts WHERE chart_history_id=h.id)
+        OR EXISTS (SELECT 1 FROM imported_chart_modes WHERE history_id=h.id)
+        OR EXISTS (SELECT 1 FROM imported_chart_details WHERE history_id=h.id)
+        OR EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='score_db_aggregate'))";
 const COURSES: &str = "SELECT c.id,a.source_kind FROM imported_course_aggregates a
     JOIN course_scores c ON c.id=a.course_score_id
     WHERE c.replay_only=0 AND (?1 IS NULL OR c.rule_mode=?1)";
@@ -20,6 +31,7 @@ pub(crate) struct ImportDeletion {
     version: i64,
     history: Vec<i64>,
     courses: Vec<i64>,
+    shared: Vec<i64>,
     pub rule: Option<RuleMode>,
     pub sources: [usize; 4],
     pub updates: usize,
@@ -55,6 +67,7 @@ impl ImportDeletion {
         };
         let history = collect(HISTORY)?;
         let courses = collect(COURSES)?;
+        let shared = collect(SHARED)?;
         let updates = tx.query_row(
             "SELECT COUNT(*) FROM imported_best_updates WHERE ?1 IS NULL OR rule_mode=?1",
             filter,
@@ -65,11 +78,11 @@ impl ImportDeletion {
               UNION ALL SELECT 1 FROM imported_daily_stats UNION ALL SELECT 1 FROM imported_key_press_counts)",
             [], |r| r.get::<_, bool>(0))?;
         tx.commit()?;
-        Ok(Self { db, version, history, courses, rule, sources, updates, stats })
+        Ok(Self { db, version, history, courses, shared, rule, sources, updates, stats })
     }
 
     pub fn counts(&self) -> (usize, usize) {
-        (self.history.len(), self.courses.len())
+        (self.history.len() + self.shared.len(), self.courses.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -90,6 +103,29 @@ impl ImportDeletion {
                     data_version(&tx)? == self.version,
                     "score database changed since preview"
                 );
+                let mut refresh = HashSet::new();
+                for id in self.shared {
+                    let hash: String = tx.query_row(
+                        "SELECT chart_sha256 FROM score_history WHERE id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    refresh.insert(hash);
+                    if tx.execute("UPDATE score_history SET source_min_bp=NULL WHERE id=?1 AND source_min_bp IS NOT NULL",[id])? > 0 {
+                        refresh_best_bp(&tx,id)?;
+                    }
+                    for sql in [
+                        "DELETE FROM imported_play_counts WHERE chart_history_id=?1",
+                        "DELETE FROM imported_chart_modes WHERE history_id=?1",
+                        "DELETE FROM imported_chart_details WHERE history_id=?1",
+                        "DELETE FROM score_history_sources WHERE score_history_id=?1 AND source='score_db_aggregate'",
+                    ] {
+                        tx.prepare_cached(sql)?.execute([id])?;
+                    }
+                }
+                for hash in refresh {
+                    crate::storage::import_counts::refresh_chart_counts(&tx, &hash)?;
+                }
                 if !ids.is_empty() {
                     ScoreDatabase::purge_history_in_transaction(&tx, &ids)?;
                     let mut outbox = tx.prepare_cached(
