@@ -842,7 +842,7 @@ fn course_ir_selection_matches_the_battle_option_applied_at_start() {
     ] {
         options.assist.auto_scratch = auto_scratch;
         for (mode, eligible) in [(KeyMode::K7, true), (KeyMode::K14, false)] {
-            row.has_battle_stage = eligible;
+            row.may_have_battle_stage = eligible;
             let bucket = row.ir_double_option(selected, auto_scratch);
             assert_eq!(bucket, if eligible { expected } else { Bucket::Off });
             let (_, applied) = crate::screens::play_session::applied_play_key_options(

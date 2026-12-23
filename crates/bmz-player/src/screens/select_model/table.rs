@@ -388,9 +388,10 @@ pub(super) fn build_select_course_row(
         kind: stored.definition.kind,
         constraints: stored.definition.constraints,
         common_key_mode,
-        has_battle_stage: charts.iter().any(|chart| {
-            KeyMode::from_str_opt(&chart.mode).and_then(KeyMode::battle_mode).is_some()
-        }),
+        may_have_battle_stage: !metadata_complete
+            || charts.iter().any(|chart| {
+                KeyMode::from_str_opt(&chart.mode).is_none_or(|mode| mode.battle_mode().is_some())
+            }),
         entry_count,
         resolved_count,
         total_notes,

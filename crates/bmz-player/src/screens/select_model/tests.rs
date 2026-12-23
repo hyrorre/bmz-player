@@ -464,7 +464,9 @@ fn course_identity_preserves_bms_ir_table_course_key() {
 
 #[test]
 fn sha_only_course_keeps_canonical_identity_without_bms_ir_key() {
-    let (mut library_db, _score_db) = open_in_memory_dbs();
+    use crate::select_options::{DoubleOption, DoubleOptionScoreBucket as Bucket};
+
+    let (mut library_db, score_db) = open_in_memory_dbs();
     let definition = bmz_core::course::CourseDefinition {
         key: "sha-only".to_string(),
         title: "SHA-only Course".to_string(),
@@ -487,6 +489,34 @@ fn sha_only_course_keeps_canonical_identity_without_bms_ir_key() {
 
     assert_eq!(identity.definition.charts, vec!["ab".repeat(32)]);
     assert_eq!(identity.bms_ir_course_key, None);
+
+    let course_row = |library: &LibraryDatabase| {
+        let items = load_select_items_for_courses(
+            library,
+            &score_db,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+        )
+        .unwrap();
+        let SelectItem::Course(row) = items.into_iter().next().unwrap() else {
+            panic!("expected course row");
+        };
+        row
+    };
+    let row = course_row(&library_db);
+    assert_eq!(row.resolved_count, 0);
+    assert_eq!(row.course_hash, Some(identity.course_hash));
+    assert_eq!(row.ir_double_option(DoubleOption::Battle, false), Bucket::Battle);
+    assert_eq!(row.ir_double_option(DoubleOption::Battle, true), Bucket::BattleAutoScratch);
+
+    let mut dp = chart("Resolved DP chart");
+    dp.identity.file_sha256 = [0xab; 32];
+    dp.metadata.key_mode = KeyMode::K14;
+    library_db.upsert_chart_import(&record_for_chart("/songs/dp.bms", &dp)).unwrap();
+    library_db.repair_course_entry_chart_links_for_course(row.course_id).unwrap();
+    let resolved = course_row(&library_db);
+    assert_eq!(resolved.common_key_mode, Some(KeyMode::K14));
+    assert_eq!(resolved.ir_double_option(DoubleOption::Battle, true), Bucket::Off);
 }
 
 fn difficulty_table_for_md5(

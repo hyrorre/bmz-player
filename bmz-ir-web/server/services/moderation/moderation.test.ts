@@ -1870,6 +1870,30 @@ describe('rankings, courses, and aggregates', () => {
     })
   })
 
+  test('a retry cannot move a legacy course attempt to a battle best', async () => {
+    const { accessToken: token } = await createAuthTokens('alice')
+    const payload = coursePayload([CHART_A], 'legacy-course')
+    const post = (double_option?: string) =>
+      courseScoresPostHandler(
+        event({
+          method: 'POST',
+          token,
+          body: { ...payload, play_options: { ...payload.play_options, double_option } },
+        }),
+      )
+    const original = await post()
+    // After migration 0030 the old Worker can persist the history but fail its best upsert.
+    await db.delete(schema.bestCourseScores)
+    await expectHttpError(post('battle'), 409)
+    await expectHttpError(post('battle_auto_scratch'), 409)
+    expect(await db.select().from(schema.bestCourseScores)).toHaveLength(0)
+    expect(await post('off')).toMatchObject({
+      course_score_id: original.course_score_id,
+      best_updated: true,
+    })
+    expect(await db.select().from(schema.courseScores)).toHaveLength(1)
+  })
+
   test('course bests, ranks and history isolate each double option before ranking', async () => {
     const charts = [CHART_A, CHART_B]
     const hash = computeCourseHash(charts, {})
@@ -1898,7 +1922,6 @@ describe('rankings, courses, and aggregates', () => {
       battle: 250,
       battle_auto_scratch: 350,
     })
-    await expect(submit('alice', 'old', 100, 'battle')).rejects.toThrow()
     for (const [option, ex, rank, total, count] of [
       ['off', 100, 1, 1, 2],
       ['battle', 250, 2, 2, 1],

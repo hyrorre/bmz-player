@@ -146,6 +146,7 @@ test('shows both sides only for DP and battle-capable stages in a mixed course',
   for (const option of ['battle', 'battle_auto_scratch'] as const) {
     const normal = { arrange_1p: 'normal', arrange_2p: 'normal' }
     expect(formatCourseArrange([normal], [{ mode: null }], option)).toBe('NORMAL / NORMAL')
+    expect(formatCourseArrange([null], [{ mode: '7K' }], option)).toBe('-')
     for (const mode of ['5K', '7k', '24K']) {
       expect(
         formatCourseArrange(
