@@ -215,6 +215,7 @@ fn profile_totals_replace_old_import_counts_and_keep_bmz_plays() {
         path: temp.to_path_buf(),
         kind: ScoreImportKind::Beatoraja,
         device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
     };
     let mut local = imported_score_record(
         sha256,

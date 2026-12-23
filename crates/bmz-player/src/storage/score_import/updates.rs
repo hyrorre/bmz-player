@@ -6,6 +6,7 @@ pub(super) fn import(
     kind: ScoreImportKind,
     library: &LibraryDatabase,
     scores: &mut ScoreDatabase,
+    rejected: &preflight::RejectedPlays,
 ) -> Result<ScoreImportReport> {
     let optional =
         optional_columns(source, "scorelog", &["oldavgjudge", "avgjudge", "scoring_rule"])?;
@@ -35,6 +36,14 @@ pub(super) fn import(
                 let date =
                     normalize_imported_played_at(row.get(2)?).context("invalid scorelog date")?;
                 anyhow::ensure!(mode >= 0, "invalid scorelog mode");
+                if rejected.contains(&(sha.clone(), mode, date)) {
+                    report.skipped += 1;
+                    report.issue(
+                        ScoreImportIssueKind::NoteCountMismatch,
+                        format!("{sha} mode={mode} date={date}"),
+                    );
+                    return Ok(());
+                }
                 let (target, hash, ln) =
                     if is_course_hash(&sha, 64) || (sha.len() == 64 && mode >= 10) {
                         let index = match &courses {

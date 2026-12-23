@@ -41,7 +41,8 @@ fn source_score_history_candidates(
         "SELECT id, device_type, source_min_bp,
                 EXISTS (SELECT 1 FROM score_history_sources AS origin
                         WHERE origin.score_history_id = score_history.id
-                          AND origin.source = 'score_db_aggregate') AS is_aggregate
+                          AND origin.source = 'score_db_aggregate') AS is_aggregate,
+                played_at
          FROM score_history
          WHERE source_kind = ?1
            AND chart_sha256 = ?2
@@ -131,6 +132,7 @@ fn source_score_history_candidates(
                     device_type: device_type_from_row(row, 1)?,
                     source_min_bp: row.get(2)?,
                     is_aggregate: row.get(3)?,
+                    played_at: row.get(4)?,
                 })
             },
         )?

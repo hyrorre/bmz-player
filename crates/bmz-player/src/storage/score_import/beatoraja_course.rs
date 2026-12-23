@@ -21,6 +21,13 @@ impl BeatorajaCourseIndex {
         Ok(Self { courses })
     }
 
+    pub(super) fn stages(&self, key: &str) -> &[[u8; 32]] {
+        self.courses
+            .get(&key.to_ascii_lowercase())
+            .and_then(|items| items.first())
+            .map_or(&[], |(_, identity)| identity.chart_sha256s.as_slice())
+    }
+
     pub(super) fn resolve<'a>(
         &'a self,
         sha: &str,

@@ -61,8 +61,15 @@ fn import(
         import_lr2_scores_with_device_type(source, kind, library, db, 1_700_000_100, device)
             .unwrap()
     } else {
-        import_beatoraja_scores_with_device_type(source, kind, library, db, 1_700_000_100, device)
-            .unwrap()
+        import_beatoraja_scores_with_device_type(
+            source,
+            kind,
+            library,
+            db,
+            1_700_000_100,
+            ImportDevice::Replace(device),
+        )
+        .unwrap()
     }
 }
 

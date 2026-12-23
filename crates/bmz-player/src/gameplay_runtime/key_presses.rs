@@ -10,16 +10,11 @@ use bmz_core::input::{InputKind, InputSource};
 use bmz_gameplay::session::{GameSession, PlayState, SessionFrame, SkinRuntimeEventKind};
 use bmz_render::snapshot::{KeyPressCounts, KeyPressTotals};
 
+use crate::datetime::local_date;
 use crate::storage::score_db::ScoreDatabase;
 
 fn unix_seconds() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
-}
-
-// A calendar key keeps DST changes out of the day-boundary calculation.
-fn local_date(seconds: i64) -> i64 {
-    let date = crate::datetime::local_datetime(seconds);
-    date.year * 10_000 + i64::from(date.month * 100 + date.day)
 }
 
 struct DailyDelta {
@@ -81,6 +76,8 @@ impl ProfileTotals {
 /// preceding worker retires, so share live counts instead of reloading SQLite.
 pub(crate) struct KeyPressProfile {
     totals: Arc<Mutex<ProfileTotals>>,
+    imported_date: i64,
+    imported: Box<KeyPressTotals>,
     tx: Option<mpsc::Sender<Box<DailyDelta>>>,
     writer: Option<JoinHandle<()>>,
 }
@@ -88,9 +85,9 @@ pub(crate) struct KeyPressProfile {
 impl KeyPressProfile {
     pub(crate) fn load(db: &ScoreDatabase) -> Self {
         let date = local_date(unix_seconds());
-        let counts = db.key_press_totals(date).unwrap_or_else(|error| {
+        let (counts, imported) = db.key_press_breakdown(date).unwrap_or_else(|error| {
             tracing::warn!(%error, "failed to load key press totals");
-            KeyPressTotals::default()
+            Default::default()
         });
         let writer = db.file_path().and_then(|path| {
             let (tx, rx) = mpsc::channel::<Box<DailyDelta>>();
@@ -109,6 +106,8 @@ impl KeyPressProfile {
         });
         let (tx, writer) = writer.unzip();
         Self {
+            imported_date: date,
+            imported: Box::new(imported),
             totals: Arc::new(Mutex::new(ProfileTotals {
                 date,
                 counts: Arc::new(counts),
@@ -117,6 +116,30 @@ impl KeyPressProfile {
             tx,
             writer,
         }
+    }
+
+    /// A retiring worker may still have unsaved local presses. Replace just
+    /// the external contribution without restarting or waiting for the writer.
+    pub(crate) fn refresh_imported(&mut self, db: &ScoreDatabase) -> anyhow::Result<()> {
+        let date = local_date(unix_seconds());
+        let (_, imported) = db.key_press_breakdown(date)?;
+        let mut totals = self.totals.lock().unwrap();
+        let old = Arc::make_mut(totals.at(self.imported_date));
+        for (n, previous) in
+            old.today.iter_mut().flatten().zip(self.imported.today.iter().flatten())
+        {
+            *n -= previous;
+        }
+        let current = Arc::make_mut(totals.at(date));
+        for (side, lanes) in current.total.iter_mut().enumerate() {
+            for (offset, count) in lanes.iter_mut().enumerate() {
+                *count = *count - self.imported.total[side][offset] + imported.total[side][offset];
+                current.today[side][offset] += imported.today[side][offset];
+            }
+        }
+        *self.imported = imported;
+        self.imported_date = date;
+        Ok(())
     }
 
     pub(super) fn begin(&self) -> PlayKeyPressCounter {
@@ -273,6 +296,31 @@ mod tests {
             Ok(())
         });
         assert_eq!(calls, [(1, 3), (2, 7), (1, 8), (1, 8)]);
+    }
+
+    #[test]
+    fn refreshing_imported_presses_preserves_live_deltas() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        crate::storage::migration::migrate_score_db(&path).unwrap();
+        let db = ScoreDatabase::open(&path).unwrap();
+        let day = local_date(unix_seconds());
+        db.conn()
+            .execute("INSERT INTO imported_key_press_counts VALUES (?1,0,1,8)", [day])
+            .unwrap();
+        let mut profile = KeyPressProfile::load(&db);
+        let mut retiring = profile.begin();
+        retiring.record(day, [(0, 1)].into_iter());
+        assert_eq!(retiring.snapshot.total[0][1], 9);
+        db.conn().execute("UPDATE imported_key_press_counts SET presses=2", []).unwrap();
+        profile.refresh_imported(&db).unwrap();
+        profile.refresh_imported(&db).unwrap();
+        let current = profile.begin();
+        assert_eq!(current.snapshot.total[0][1], 3);
+        assert_eq!(current.snapshot.today[0][1], if current.date == day { 3 } else { 0 });
+        drop((retiring, current));
+        profile.finish();
+        assert_eq!(db.key_press_totals(day).unwrap().today[0][1], 3);
     }
 
     #[test]

@@ -3,10 +3,10 @@ use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
 
-// v51 only adds manual key press totals. Keep read-only v50 rivals usable,
+// v51 and v52 only add local and imported key press totals. Keep v50 rivals usable,
 // but require the latest schema again for any subsequent, unreviewed migration.
 const REQUIRED_RIVAL_DB_VERSION: i32 = match SCORE_DB_VERSION {
-    51 => 50,
+    51 | 52 => 50,
     latest => latest,
 };
 
@@ -372,11 +372,17 @@ mod tests {
     }
 
     #[test]
-    fn v50_rivals_remain_readable_without_the_key_press_table() {
+    fn rivals_remain_readable_without_local_or_imported_key_press_tables() {
+        for version in [50, 51] {
+            check_read_only_rival(version);
+        }
+    }
+
+    fn check_read_only_rival(version: i32) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("score.db");
         let mut db = ScoreDatabase::open(&path).unwrap();
-        let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 51);
+        let before = SCORE_MIGRATIONS.partition_point(|m| m.version <= version);
         run_migrations(db.conn_mut(), &SCORE_MIGRATIONS[..before]).unwrap();
         db.insert_score(&record(
             LnScorePolicy::AutoLn,

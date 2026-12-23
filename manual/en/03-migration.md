@@ -28,10 +28,12 @@ Open Settings → **Data import** → **Import Scores**.
    | LR2oraja | `score.db` in the same place as beatoraja |
 
 2. In the list next to it, choose which software the file came from.
-3. In **Input device**, choose whether those scores were played on a keyboard or a controller.
+3. In **Input device**, choose the device you used. For beatoraja and its variants, this choice applies to new records with no known device. Check the box below only if you also want to replace previously recorded devices.
 4. Press **Import**.
 
 The number of imported scores and the number that could not be imported are shown.
+If BMZ reports outdated chart data, rescan your library in **Settings → Library** and wait for the scan to finish before importing again.
+Key presses from beatoraja 0.9.0 are added to your BMZ totals. Importing the same data again does not count them twice.
 
 BMZ Player adds the play and clear counts for each chart and course in your LR2 or beatoraja score database to your BMZ plays. Import the same database again to refresh those counts without counting them twice.
 

@@ -15,7 +15,7 @@ pub(super) fn build_score_import_section(
     request: &mut Option<ScoreImportRequest>,
     text: Localizer,
 ) {
-    let ScoreImportForm { path, kind, device_type, feedback } = form;
+    let ScoreImportForm { path, kind, device_type, replace_device_kind, feedback } = form;
     SettingsSection::new(SettingsPage::Import, tr!(text, "settings-score-import-title"))
         .scope(tr!(text, "settings-scope-profile"))
         .id_salt("settings_score_import")
@@ -72,6 +72,9 @@ pub(super) fn build_score_import_section(
                 );
                 ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
+            if *kind != ScoreImportKind::Lr2 {
+                ui.checkbox(replace_device_kind, tr!(text, "settings-import-replace-device"));
+            }
             if ui.button(tr!(text, "settings-score-import-button")).clicked() {
                 let trimmed = path.trim();
                 if trimmed.is_empty() {
@@ -81,6 +84,7 @@ pub(super) fn build_score_import_section(
                         path: PathBuf::from(trimmed),
                         kind: *kind,
                         device_type: *device_type,
+                        replace_device_kind: std::mem::take(replace_device_kind),
                     });
                 }
             }
@@ -96,7 +100,8 @@ pub(super) fn build_replay_import_section(
     profile_root: &Path,
     text: Localizer,
 ) {
-    let ReplayImportForm { path, device_type, overwrite, progress, feedback } = form;
+    let ReplayImportForm { path, device_type, replace_device_kind, overwrite, progress, feedback } =
+        form;
     SettingsSection::new(SettingsPage::Import, "beatoraja Replay Import (.brd)")
         .scope(tr!(text, "settings-scope-profile"))
         .subpage(1)
@@ -130,6 +135,7 @@ pub(super) fn build_replay_import_section(
                 ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
                 ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
+            ui.checkbox(replace_device_kind, tr!(text, "settings-import-replace-device"));
             ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
             if ui
                 .add_enabled(
@@ -145,6 +151,7 @@ pub(super) fn build_replay_import_section(
                     let mut next = ImportBeatorajaReplaysRequest::new(trimmed);
                     next.overwrite_protected_slots = *overwrite;
                     next.device_kind = *device_type;
+                    next.replace_device_kind = std::mem::take(replace_device_kind);
                     *request = Some(next);
                 }
             }

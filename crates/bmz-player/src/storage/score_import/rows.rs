@@ -70,6 +70,7 @@ impl Lr2ScoreRow {
 #[derive(Debug)]
 pub(super) struct BeatorajaScoreRow {
     pub(super) scoring_rule: Option<String>,
+    pub(super) device_type: Option<InputDeviceKind>,
     pub(super) counts: Option<(u32, u32)>,
     pub(super) sha256: String,
     pub(super) mode: i64,
@@ -125,6 +126,14 @@ pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow
         avg_us: valid_avg(row.get(24)?),
         trophy: row.get(25)?,
         scoring_rule: row.get(26)?,
+        // ScoreDataLogDatabaseAccessor writes BMSPlayerInputDevice.Type.name().
+        // Unknown or malformed optional values carry no device evidence.
+        device_type: match row.get_ref(27)?.as_str().ok() {
+            Some("KEYBOARD") => Some(InputDeviceKind::Keyboard),
+            Some("BM_CONTROLLER") => Some(InputDeviceKind::Controller),
+            Some("MIDI") => Some(InputDeviceKind::Midi),
+            _ => None,
+        },
     })
 }
 

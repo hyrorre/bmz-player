@@ -250,12 +250,14 @@ impl ScoreDatabase {
         record: &ScoreRecord,
         aggregate: bool,
         counts: ChartImportCounts<'_>,
+        device_correction: DeviceCorrection<'_>,
     ) -> Result<ImportedScoreReconciliation> {
         if aggregate {
             ensure_beatoraja_aggregate_source(record)?;
         }
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let outcome = Self::reconcile_score_rows(&tx, record, aggregate, counts)?;
+        let outcome =
+            Self::reconcile_score_rows(&tx, record, aggregate, counts, device_correction)?;
         if outcome == ImportedScoreReconciliation::Ambiguous {
             return Ok(outcome);
         }
@@ -274,8 +276,13 @@ impl ScoreDatabase {
         aggregate: bool,
     ) -> Result<ImportedScoreReconciliation> {
         let tx = self.conn.transaction()?;
-        let outcome =
-            Self::reconcile_score_rows(&tx, record, aggregate, ChartImportCounts::default())?;
+        let outcome = Self::reconcile_score_rows(
+            &tx,
+            record,
+            aggregate,
+            ChartImportCounts::default(),
+            DeviceCorrection::Replace,
+        )?;
         if aggregate && outcome == ImportedScoreReconciliation::Corrected {
             refresh_source_counts(&tx, record)?;
         }
@@ -288,6 +295,7 @@ impl ScoreDatabase {
         record: &ScoreRecord,
         aggregate: bool,
         counts: ChartImportCounts<'_>,
+        device_correction: DeviceCorrection<'_>,
     ) -> Result<ImportedScoreReconciliation> {
         if record.source_kind == ScoreSourceKind::Local {
             return Ok(ImportedScoreReconciliation::Missing);
@@ -309,8 +317,22 @@ impl ScoreDatabase {
             existing
         };
         let origin_added = aggregate && mark_score_history_aggregate(tx, existing.history_id)?;
+        // The aggregate date advances even when its best was set earlier.
+        // Before storing the first exact play match for a new aggregate, let
+        // that play identify its device. Later ties must not relabel it.
+        let allow_device_change = match device_correction {
+            DeviceCorrection::Preserve => false,
+            DeviceCorrection::RecordedPlay { previous_id, matched } => {
+                let first_match = existing.is_aggregate
+                    && existing.history_id > previous_id
+                    && matched.insert(existing.history_id);
+                (counts.log_date == Some(existing.played_at) && existing.played_at > 0)
+                    || first_match
+            }
+            DeviceCorrection::Replace => true,
+        };
+        let device_changed = allow_device_change && existing.device_type != record.device_type;
         let counts_changed = counts.store(tx, record, existing.history_id)?;
-        let device_changed = existing.device_type != record.device_type;
         let source_min_bp = score_record_source_min_bp(record)
             .filter(|&next| existing.source_min_bp.is_none_or(|current| next < current));
         let ghost_needs_backfill = !record.score.ghost.is_empty()

@@ -5,24 +5,44 @@ use rusqlite::TransactionBehavior;
 use super::ScoreDatabase;
 
 impl ScoreDatabase {
-    /// Read both scopes from one SQLite snapshot, even when another client is playing.
+    #[cfg(test)]
     pub(crate) fn key_press_totals(&self, local_date: i64) -> Result<KeyPressTotals> {
+        Ok(self.key_press_breakdown(local_date)?.0)
+    }
+
+    /// Read combined and imported totals from one snapshot. Sum the two
+    /// sources separately so that their combined u64 total need not fit i64.
+    pub(crate) fn key_press_breakdown(
+        &self,
+        local_date: i64,
+    ) -> Result<(KeyPressTotals, KeyPressTotals)> {
         let mut totals = KeyPressTotals::default();
+        let mut imported = KeyPressTotals::default();
         let mut stmt = self.conn.prepare(
             "SELECT side, skin_offset, SUM(presses),
-                    SUM(CASE WHEN local_date = ?1 THEN presses ELSE 0 END)
-             FROM key_press_counts GROUP BY side, skin_offset",
+                    SUM(CASE WHEN local_date = ?1 THEN presses ELSE 0 END), 0
+             FROM key_press_counts GROUP BY side, skin_offset
+             UNION ALL
+             SELECT side, skin_offset, SUM(presses),
+                    SUM(CASE WHEN local_date = ?1 THEN presses ELSE 0 END), 1
+             FROM imported_key_press_counts GROUP BY side, skin_offset",
         )?;
         let mut rows = stmt.query([local_date])?;
         while let Some(row) = rows.next()? {
             let side: usize = row.get(0)?;
             let offset: usize = row.get(1)?;
             if side < totals.total.len() && offset < totals.total[side].len() {
-                totals.total[side][offset] = row.get(2)?;
-                totals.today[side][offset] = row.get(3)?;
+                let total: u64 = row.get(2)?;
+                let today: u64 = row.get(3)?;
+                totals.total[side][offset] += total;
+                totals.today[side][offset] += today;
+                if row.get::<_, bool>(4)? {
+                    imported.total[side][offset] = total;
+                    imported.today[side][offset] = today;
+                }
             }
         }
-        Ok(totals)
+        Ok((totals, imported))
     }
 
     /// Persist the delta, never a replacement computed from a possibly old snapshot.

@@ -6,6 +6,78 @@ fn number(conn: &Connection, sql: &str) -> i64 {
 }
 
 #[test]
+fn beatoraja_preserves_legacy_devices_and_uses_per_play_evidence() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let root = tempfile::tempdir().unwrap();
+    let mut request = ScoreImportRequest {
+        path: root.path().join("score.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Controller,
+        replace_device_kind: false,
+    };
+    let best = Connection::open(&request.path).unwrap();
+    create_beatoraja_source(&best, &sha, 100, 0);
+    import_scores(&request, &mut library, &mut scores, 300).unwrap();
+    let log = Connection::open(root.path().join("scoredatalog.db")).unwrap();
+    for date in 100..=106 {
+        create_beatoraja_source(&log, &sha, date, 0);
+    }
+    // The old aggregate and the first log row share a history id. The last
+    // row has identical judgments at another time and must not relabel it.
+    log.execute_batch(
+        "ALTER TABLE score RENAME TO scoredatalog;
+         ALTER TABLE scoredatalog ADD COLUMN device_type;
+         UPDATE scoredatalog SET combo=combo-(date-100) WHERE date BETWEEN 101 AND 105;
+         UPDATE scoredatalog SET device_type=CASE date
+           WHEN 101 THEN 'KEYBOARD' WHEN 102 THEN 'BM_CONTROLLER' WHEN 103 THEN 'MIDI'
+           WHEN 104 THEN 'UNKNOWN' WHEN 105 THEN 123 WHEN 106 THEN 'MIDI' END;",
+    )
+    .unwrap();
+    let devices = |scores: &ScoreDatabase| {
+        let mut stmt = scores
+            .conn()
+            .prepare("SELECT device_type FROM score_history ORDER BY played_at")
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let best_device = |scores: &ScoreDatabase| {
+        scores
+            .conn()
+            .query_row("SELECT device_type FROM score_best", [], |r| r.get::<_, String>(0))
+            .unwrap()
+    };
+    request.device_type = InputDeviceKind::Keyboard;
+    let first = import_scores(&request, &mut library, &mut scores, 301).unwrap();
+    assert_eq!((first.imported, first.corrected, first.failed), (5, 0, 0));
+    assert_eq!(
+        devices(&scores),
+        ["controller", "keyboard", "controller", "midi", "keyboard", "keyboard"]
+    );
+    assert_eq!(best_device(&scores), "controller");
+
+    log.execute("UPDATE scoredatalog SET device_type='MIDI' WHERE date=100", []).unwrap();
+    let corrected = import_scores(&request, &mut library, &mut scores, 302).unwrap();
+    assert_eq!((corrected.imported, corrected.corrected), (0, 1));
+    assert_eq!(best_device(&scores), "midi");
+    request.device_type = InputDeviceKind::Controller;
+    let repeat = import_scores(&request, &mut library, &mut scores, 303).unwrap();
+    assert_eq!((repeat.imported, repeat.corrected, repeat.failed), (0, 0, 0));
+    assert_eq!(
+        devices(&scores),
+        ["midi", "keyboard", "controller", "midi", "keyboard", "keyboard"]
+    );
+
+    request.replace_device_kind = true;
+    let replaced = import_scores(&request, &mut library, &mut scores, 304).unwrap();
+    assert_eq!((replaced.imported, replaced.corrected), (0, 5));
+    assert_eq!(devices(&scores), ["controller"; 6]);
+    assert_eq!(best_device(&scores), "controller");
+}
+
+#[test]
 fn keeps_alternate_rule_databases_out_of_standard_scores_even_when_renamed() {
     let (mut library, mut scores, sha, _) = open_test_databases();
     let root = tempfile::tempdir().unwrap();
@@ -13,6 +85,7 @@ fn keeps_alternate_rule_databases_out_of_standard_scores_even_when_renamed() {
         path: root.path().join("backup.db"),
         kind: ScoreImportKind::Beatoraja,
         device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
     };
     let backup = Connection::open(&request.path).unwrap();
     create_beatoraja_source(&backup, &sha, 100, 0);
@@ -51,6 +124,201 @@ fn keeps_alternate_rule_databases_out_of_standard_scores_even_when_renamed() {
 }
 
 #[test]
+fn stale_sibling_stops_import_before_any_writes_but_unrelated_charts_do_not() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let mut obsolete = chart();
+    obsolete.identity = compute_chart_identity(b"stale");
+    library
+        .upsert_chart_import(&ChartImportRecord {
+            root_id: None,
+            file_path: Path::new("/songs/stale.bms"),
+            file_size: 10,
+            modified_at: 1,
+            scanned_at: 1,
+            chart: &obsolete,
+        })
+        .unwrap();
+    library
+        .conn()
+        .execute(
+            "UPDATE charts SET import_version=0 WHERE sha256=?1",
+            [hash_to_hex(&obsolete.identity.file_sha256)],
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ScoreImportRequest {
+        path: dir.path().join("score.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
+    };
+    let best = Connection::open(&request.path).unwrap();
+    create_beatoraja_source(&best, &sha, 100, 0);
+    best.execute_batch("CREATE TABLE keypress(date,side,skin_offset,[count]); INSERT INTO keypress VALUES (1797951600,0,1,123);").unwrap();
+    let log = Connection::open(dir.path().join("scoredatalog.db")).unwrap();
+    create_beatoraja_source(&log, &obsolete.identity.file_sha256, 101, 0);
+    log.execute_batch("ALTER TABLE score RENAME TO scoredatalog; ALTER TABLE scoredatalog ADD COLUMN scoring_rule TEXT").unwrap();
+    let err = import_scores(&request, &mut library, &mut scores, 200).unwrap_err();
+    assert!(err.is::<RescanRequired>());
+    assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM score_history"), 0);
+    assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM imported_key_press_counts"), 0);
+    log.execute_batch("UPDATE scoredatalog SET scoring_rule='Pulsus'").unwrap();
+    create_beatoraja_source_with_sha256(
+        &best,
+        &format!("{}{}", hash_to_hex(&sha), hash_to_hex(&obsolete.identity.file_sha256)),
+        100,
+        10000,
+    );
+    let report = import_scores(&request, &mut library, &mut scores, 200).unwrap();
+    assert_eq!(report.imported, 1);
+    assert!(report.player_stats_imported);
+}
+
+#[test]
+fn mismatched_play_does_not_leak_an_update_or_hide_another_play() {
+    for selected in ["score.db", "scorelog.db"] {
+        let (mut library, mut scores, sha, _) = open_test_databases();
+        let dir = tempfile::tempdir().unwrap();
+        let request = ScoreImportRequest {
+            path: dir.path().join(selected),
+            kind: ScoreImportKind::Beatoraja,
+            device_type: InputDeviceKind::Keyboard,
+            replace_device_kind: false,
+        };
+        let best = Connection::open(dir.path().join("score.db")).unwrap();
+        create_beatoraja_source(&best, &sha, 123, 0);
+        let stage = bmz_core::course::CourseEntry {
+            title_hint: String::new(),
+            sha256: Some(hash_to_hex(&sha)),
+            md5: None,
+            chart_id: None,
+        };
+        beatoraja_courses::register(
+            &mut library,
+            "grade",
+            &[stage],
+            &["grade_mirror", "gauge_lr2"],
+        );
+        create_beatoraja_source(&best, &sha, 123, 10000);
+        best.execute_batch("UPDATE score SET notes=256").unwrap();
+        let log = Connection::open(dir.path().join("scoredatalog.db")).unwrap();
+        create_beatoraja_source(&log, &sha, 456, 0);
+        log.execute_batch(
+            "ALTER TABLE score RENAME TO scoredatalog; UPDATE scoredatalog SET notes=256",
+        )
+        .unwrap();
+        let updates = Connection::open(dir.path().join("scorelog.db")).unwrap();
+        updates.execute_batch("CREATE TABLE scorelog(sha256,mode,date,oldclear,clear,oldscore,score,oldcombo,combo,oldminbp,minbp)").unwrap();
+        for (mode, date) in [(0, 123), (0, 456), (1, 123), (0, 789), (10000, 123)] {
+            updates
+                .execute(
+                    "INSERT INTO scorelog VALUES(?1,?2,?3,0,1,0,0,0,0,0,0)",
+                    params![hash_to_hex(&sha).to_uppercase(), mode, date],
+                )
+                .unwrap();
+        }
+        let report = import_scores(&request, &mut library, &mut scores, 200).unwrap();
+        assert_eq!(report.imported, 2, "{report:?}");
+        assert_eq!(report.skipped, 3);
+        assert_eq!(
+            number(
+                scores.conn(),
+                "SELECT COUNT(*) FROM imported_best_updates WHERE target_kind='course'"
+            ),
+            0
+        );
+        assert_eq!(
+            number(
+                scores.conn(),
+                "SELECT COUNT(*) FROM imported_best_updates WHERE source_mode=0 AND played_at IN (123,456)"
+            ),
+            0
+        );
+        assert_eq!(number(scores.conn(), "SELECT COUNT(*) FROM score_best"), 0);
+        // The aggregate can retain a prior converted best's note count even
+        // though the latest actual play was on the original chart.
+        log.execute_batch("UPDATE scoredatalog SET notes=128, date=123").unwrap();
+        import_scores(&request, &mut library, &mut scores, 201).unwrap();
+        assert_eq!(
+            number(
+                scores.conn(),
+                "SELECT COUNT(*) FROM imported_best_updates WHERE source_mode=0 AND played_at=123"
+            ),
+            1
+        );
+        // Two attempts sharing a second make the corresponding update ambiguous.
+        updates
+            .execute("INSERT INTO scorelog VALUES(?1,0,987,0,1,0,0,0,0,0,0)", [hash_to_hex(&sha)])
+            .unwrap();
+        log.execute_batch(
+            "UPDATE scoredatalog SET date=987, notes=256;
+             INSERT INTO scoredatalog SELECT * FROM scoredatalog;
+             UPDATE scoredatalog SET notes=128 WHERE rowid=2;",
+        )
+        .unwrap();
+        import_scores(&request, &mut library, &mut scores, 202).unwrap();
+        assert_eq!(
+            number(
+                scores.conn(),
+                "SELECT COUNT(*) FROM imported_best_updates WHERE source_mode=0 AND played_at=987"
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn latest_aggregate_date_does_not_hide_the_device_of_an_earlier_best() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ScoreImportRequest {
+        path: dir.path().join("score.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
+    };
+    create_beatoraja_source(&Connection::open(&request.path).unwrap(), &sha, 300, 0);
+    let log = Connection::open(dir.path().join("scoredatalog.db")).unwrap();
+    for date in [100, 200, 300] {
+        create_beatoraja_source(&log, &sha, date, 0);
+    }
+    log.execute_batch("ALTER TABLE score RENAME TO scoredatalog;
+        ALTER TABLE scoredatalog ADD COLUMN device_type TEXT;
+        UPDATE scoredatalog SET device_type=CASE date WHEN 100 THEN 'BM_CONTROLLER' ELSE 'KEYBOARD' END;
+        UPDATE scoredatalog SET combo=50, epg=epg-10, egr=egr+10 WHERE date=300;").unwrap();
+    for now in [400, 401] {
+        let report = import_scores(&request, &mut library, &mut scores, now).unwrap();
+        assert_eq!(
+            number(scores.conn(), "SELECT COUNT(*) FROM score_best WHERE device_type='controller'"),
+            1
+        );
+        if now == 401 {
+            assert_eq!(report.corrected, 0);
+        }
+    }
+}
+
+#[test]
+fn unrelated_sibling_schema_does_not_abort_the_selected_import() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ScoreImportRequest {
+        path: dir.path().join("score.db"),
+        kind: ScoreImportKind::Beatoraja,
+        device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
+    };
+    create_beatoraja_source(&Connection::open(&request.path).unwrap(), &sha, 300, 0);
+    Connection::open(dir.path().join("scoredatalog.db"))
+        .unwrap()
+        .execute_batch("CREATE TABLE scoredatalog(hash)")
+        .unwrap();
+    let report = import_scores(&request, &mut library, &mut scores, 400).unwrap();
+    assert_eq!((report.imported, report.failed), (1, 1));
+    assert_eq!(report.issues[0].kind, ScoreImportIssueKind::ReadFailure);
+}
+
+#[test]
 fn mixed_scoring_rule_history_skips_nonstandard_and_unknown_rows_in_sibling_logs() {
     let (mut library, mut scores, sha, _) = open_test_databases();
     let root = tempfile::tempdir().unwrap();
@@ -86,6 +354,7 @@ fn mixed_scoring_rule_history_skips_nonstandard_and_unknown_rows_in_sibling_logs
         path,
         kind: ScoreImportKind::Beatoraja,
         device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
     };
     let report = import_scores(&request, &mut library, &mut scores, 300).unwrap();
     assert_eq!(
@@ -130,6 +399,7 @@ fn discovers_old_and_new_favorites_and_preserves_profile_overrides() {
         path: score_path,
         kind: ScoreImportKind::Beatoraja,
         device_type: InputDeviceKind::Keyboard,
+        replace_device_kind: false,
     };
     let mut import = |collection: &CollectionDatabase| {
         import_profile_data(&request, &mut library, &mut scores, collection, 123).unwrap()
@@ -192,8 +462,16 @@ fn imports_best_updates_with_old_values_without_creating_plays() {
     for mode in [0, 10010] {
         log.execute("INSERT INTO scorelog VALUES(?1,?2,1700000000,2,5,10,12,3,4,2147483647,2,2147483647,7800)",params![hash_to_hex(&sha),mode]).unwrap();
     }
-    let mut import =
-        || updates::import(&log, ScoreImportKind::Beatoraja, &library, &mut scores).unwrap();
+    let mut import = || {
+        updates::import(
+            &log,
+            ScoreImportKind::Beatoraja,
+            &library,
+            &mut scores,
+            &Default::default(),
+        )
+        .unwrap()
+    };
     assert_eq!(import().imported, 2);
     assert_eq!(import().skipped, 2);
     assert_eq!(
