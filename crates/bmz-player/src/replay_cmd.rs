@@ -37,7 +37,7 @@ fn import_replays(
     profile_id: Option<&str>,
     path: &str,
     overwrite: bool,
-    device: InputDeviceKind,
+    device: Option<InputDeviceKind>,
 ) -> Result<()> {
     app_paths.ensure_dirs()?;
     let app_config = if app_paths.config_toml.exists() {
@@ -59,7 +59,10 @@ fn import_replays(
     let mut score_db = ScoreDatabase::open(&profile_paths.score_db)?;
     let mut request = ImportBeatorajaReplaysRequest::new(path);
     request.overwrite_protected_slots = overwrite;
-    request.device_kind = device;
+    if let Some(device) = device {
+        request.device_kind = device;
+        request.replace_device_kind = true;
+    }
     let mut report =
         import_beatoraja_replays(&library_db, &mut score_db, &profile_paths, &request)?;
     if !report.issues.is_empty() {

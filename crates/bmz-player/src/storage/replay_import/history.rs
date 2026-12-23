@@ -242,7 +242,7 @@ impl<'a> HistoryName<'a> {
         files: &mut HistoryFiles,
         chart: &ChartListItem,
         digest: &str,
-        replay: &ReplayFile,
+        convert: impl FnOnce(Option<&Path>) -> Result<ReplayFile>,
     ) -> Result<ImportOneOutcome> {
         let root = history_directory(&paths.replay_dir);
         let month = root.join(&self.month);
@@ -269,7 +269,8 @@ impl<'a> HistoryName<'a> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        if !save_imported_history_if_changed(&path, replay, previous_len)
+        let replay = convert(previous_len.map(|_| path.as_path()))?;
+        if !save_imported_history_if_changed(&path, &replay, previous_len)
             .with_context(|| format!("failed to save imported history: {}", path.display()))?
         {
             return Ok(ImportOneOutcome::Unchanged);

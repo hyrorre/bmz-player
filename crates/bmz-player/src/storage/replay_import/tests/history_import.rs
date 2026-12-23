@@ -133,12 +133,14 @@ fn player_import_keeps_log_suffixes_out_of_slots_and_plays_the_converted_inputs(
     let mut request = ImportBeatorajaReplaysRequest::new(dir.join("20261207_133100_1.brd"));
     request.overwrite_protected_slots = true;
     request.device_kind = InputDeviceKind::Controller;
+    request.replace_device_kind = true;
     let updated = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
     assert_eq!((updated.history_imported, updated.replaced), (1, 1));
     assert_eq!(outputs(&paths), files);
     let file = files.iter().find(|f| f.to_string_lossy().contains("133100_1 ")).unwrap();
     let replay = load_replay(file).unwrap();
     assert_eq!(replay.events[0].device_kind, InputDeviceKind::Controller);
+    assert_eq!(import(&mut scores, &dir).unchanged, 3);
     assert_eq!(replay.h_random_threshold_ms, Some(150));
     assert_eq!(changes(&scores), before, "history must not modify score.db");
     assert_eq!(scores.replay_slots_for_chart(key).unwrap(), slots);
