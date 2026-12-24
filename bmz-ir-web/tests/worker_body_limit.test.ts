@@ -1,7 +1,8 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
-import { createApp, eventHandler, readBody, toNodeListener } from 'h3'
+import { createApp, eventHandler, getHeader, readBody, toNodeListener } from 'h3'
 import { fetchNodeRequestHandler, type NodeRequestHandler } from 'node-mock-http'
 import requestBodyMiddleware from '../server/middleware/00.request-body'
+import { assertSameOriginForCookieMutation } from '../server/utils/csrf'
 import { MAX_REPLAY_BYTES } from '../shared/constants/ir'
 import { MAX_REQUEST_BODY_BYTES } from '../shared/utils/request_body_limit'
 
@@ -58,8 +59,8 @@ test('GET and HEAD enforce the stream limit even without a declared length', asy
   }
 })
 
-test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
-  const app = createApp({
+function nitroApp() {
+  return createApp({
     onRequest(event) {
       const req = event.node.req
       if (
@@ -71,9 +72,13 @@ test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', asy
         throw new Error('missing Nitro platform')
       event.context._platform = req.__unenv__._platform
     },
-  })
-    .use(requestBodyMiddleware)
-    .use(eventHandler(async (event) => (await readBody(event)) ?? { empty: true }))
+  }).use(requestBodyMiddleware)
+}
+
+test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
+  const app = nitroApp().use(
+    eventHandler(async (event) => (await readBody(event)) ?? { empty: true }),
+  )
   // node-mock-http supplies the subset of Node's request/response used by H3.
   const handler = toNodeListener(app) as unknown as NodeRequestHandler
   for (const [path, payload] of [
@@ -99,6 +104,50 @@ test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', asy
     )
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(payload ?? { empty: true })
+  }
+})
+
+test('the Worker preserves the public HTTPS origin and cookie across Nitro body handling', async () => {
+  const app = nitroApp().use(
+    eventHandler(async (event) => {
+      assertSameOriginForCookieMutation(event)
+      return { cookie: getHeader(event, 'cookie'), body: await readBody(event) }
+    }),
+  )
+  const handler = toNodeListener(app) as unknown as NodeRequestHandler
+  const origin = 'https://ir.example.invalid'
+  const payload = { scope: 'all_buckets' }
+  const cookie = 'bmz-session=fixture'
+  for (const [method, evidence, expected] of [
+    ['POST', { origin }, 200],
+    ['DELETE', { referer: origin + '/scores' }, 200],
+    ['PUT', { 'sec-fetch-site': 'same-origin' }, 200],
+    ['PUT', { origin: 'http://ir.example.invalid' }, 403],
+    ['POST', { origin: origin + ':8443' }, 403],
+    ['DELETE', { origin, 'sec-fetch-site': 'same-site' }, 403],
+    ['DELETE', {}, 403],
+  ] as const) {
+    // Reproduce Nitro's Cloudflare module options, including URL.protocol's colon.
+    fetchHandler.mockImplementationOnce(async (request) => {
+      const url = new URL(request.url)
+      return fetchNodeRequestHandler(handler, url.pathname, {
+        host: url.hostname,
+        protocol: url.protocol,
+        method: request.method,
+        headers: request.headers,
+        body: method === 'DELETE' ? undefined : Buffer.from(await request.arrayBuffer()),
+        context: { _platform: { cloudflare: { request, url } } },
+      })
+    })
+    const response = await run(
+      new Request(origin + '/api/v1/charts/abc/self-scores', {
+        method,
+        headers: { 'content-type': 'application/json', cookie, ...evidence },
+        body: JSON.stringify(payload),
+      }),
+    )
+    expect(response.status).toBe(expected)
+    if (expected === 200) expect(await response.json()).toEqual({ cookie, body: payload })
   }
 })
 

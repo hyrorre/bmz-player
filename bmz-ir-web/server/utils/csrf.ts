@@ -8,7 +8,11 @@ export function assertSameOriginForCookieMutation(event: H3Event): void {
     throw createError({ statusCode: 403, statusMessage: 'Cross-site request blocked' })
   }
 
-  const requestOrigin = getRequestURL(event).origin
+  // Nitro's Node adapter can lose the HTTPS scheme or port. The Worker request
+  // retains the public URL even when no forwarded headers are present.
+  const platform = event.context.cloudflare ?? event.context._platform?.cloudflare
+  const url = platform?.request?.url
+  const requestOrigin = url ? new URL(url).origin : getRequestURL(event).origin
   const origin = getHeader(event, 'origin')?.trim()
   if (origin) {
     if (origin !== requestOrigin) {
