@@ -25,6 +25,28 @@ impl StereoPeakLimiter {
         }
     }
 
+    /// A split chart still has a single linked normalization envelope.
+    pub(crate) fn process_buses(
+        &mut self,
+        master: &mut [f32],
+        buses: &mut crate::buses::Buses,
+        rate: u32,
+    ) {
+        let decay = Self::decay(rate);
+        for ((m, k), b) in master
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(buses.key.as_chunks_mut::<2>().0)
+            .zip(buses.bgm.as_chunks_mut::<2>().0)
+        {
+            let gain = self.gain((m[0] + k[0] + b[0]).abs().max((m[1] + k[1] + b[1]).abs()), decay);
+            for s in m.iter_mut().chain(k).chain(b) {
+                *s *= gain;
+            }
+        }
+    }
+
     pub(crate) fn process_mono(&mut self, output: &mut [f32], rate: u32) {
         let decay = Self::decay(rate);
         for value in output {

@@ -59,7 +59,7 @@ where
     let channels = config.channels as usize;
     // 最短周期の最初の callback で割り当てやゼロ初期化を発生させない。4096 frames
     // あれば設定 UI の最大 fixed buffer と 384 kHz / 約 10 ms までを覆える。
-    let mut buffers = OutputRenderBuffers::new();
+    let mut buffers = OutputRenderBuffers::new(config.sample_rate);
     let sample_rate = config.sample_rate;
     let mut playback_timeline = OutputPlaybackTimeline::default();
     let mut frame_clock = OutputFrameClock::default();

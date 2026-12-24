@@ -304,6 +304,7 @@ fn schedule_preview_sounds(
         let volume =
             chart_channel_volume_factor(chart_volume_at_time(&chart.bgm_volume_events, event.time));
         ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             sound_id: event.sound,
@@ -339,6 +340,7 @@ fn schedule_preview_sounds(
                 ));
                 note.sounds().map(move |sound_id| {
                     ScheduledSound {
+                        bus: bmz_core::audio_mixer::Bus::Master,
                         immediate: false,
                         start_time: None,
                         sound_id,

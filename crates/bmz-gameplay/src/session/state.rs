@@ -742,6 +742,7 @@ impl BgmScheduler {
             );
             audio.schedule(
                 ScheduledSound {
+                    bus: bmz_core::audio_mixer::Bus::Bgm,
                     immediate: !clock.schedule_ahead,
                     start_time: clock
                         .schedule_ahead
@@ -790,6 +791,7 @@ impl BgmSeekEvent {
         );
         let mut sound =
             ScheduledSound::one_shot(0, event.sound, volume, 0.0).with_chart_slice(chart);
+        sound.bus = bmz_core::audio_mixer::Bus::Bgm;
         sound.restart_policy = RestartPolicy::StopSameSound;
         Self { time: event.time, sound }
     }
@@ -929,6 +931,7 @@ impl AutoKeysoundScheduler {
                     }
                     audio.schedule(
                         ScheduledSound {
+                            bus: bmz_core::audio_mixer::Bus::Key,
                             immediate: !clock.schedule_ahead,
                             start_time: clock
                                 .schedule_ahead

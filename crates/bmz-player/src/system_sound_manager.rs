@@ -160,7 +160,22 @@ impl GameplaySoundOutput {
         if let Some(&id) = self.ids.get(&kind) {
             let volume = f32::from_bits(self.volume.load(std::sync::atomic::Ordering::Relaxed));
             self.engine.set_master_gain(1.0);
-            self.engine.play_now(id, volume, false);
+            if matches!(
+                kind,
+                SoundType::GuideSePGreat
+                    | SoundType::GuideSeGreat
+                    | SoundType::GuideSeGood
+                    | SoundType::GuideSeBad
+                    | SoundType::GuideSePoor
+                    | SoundType::GuideSeMiss
+            ) {
+                let mut sound =
+                    bmz_audio::queue::ScheduledSound::immediate(id, volume.clamp(0., 1.), 0.);
+                sound.bus = bmz_core::audio_mixer::Bus::Key;
+                self.engine.schedule_sound(sound);
+            } else {
+                self.engine.play_now(id, volume, false);
+            }
         }
     }
 }

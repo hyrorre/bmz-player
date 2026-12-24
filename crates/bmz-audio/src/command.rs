@@ -699,6 +699,16 @@ impl CommandedAudioEngine {
         output: &mut [f32],
         buffer_time: Option<crate::clock::OutputBufferTime>,
     ) -> bool {
+        self.render_routed(output_start_frame, output, buffer_time, None)
+    }
+
+    pub(crate) fn render_routed(
+        &mut self,
+        output_start_frame: u64,
+        output: &mut [f32],
+        buffer_time: Option<crate::clock::OutputBufferTime>,
+        buses: Option<&mut crate::buses::Buses>,
+    ) -> bool {
         let engine = Arc::clone(&self.engine);
         let mut engine = match engine.try_lock() {
             Ok(engine) => engine,
@@ -716,7 +726,7 @@ impl CommandedAudioEngine {
         self.apply_pending_commands(&mut engine, output_start_frame, output.len() as u64 / 2);
         self.apply_playback_stop(&mut engine);
         engine.set_chart_limiter_enabled(self.inner.chart_limiter_enabled.load(Ordering::Relaxed));
-        engine.render_stereo_at(output_start_frame, output, buffer_time);
+        engine.render_routed(output_start_frame, output, buffer_time, buses);
         self.inner.output_sample_rate.store(engine.output_sample_rate(), Ordering::Relaxed);
         self.inner.idle.store(engine.is_idle(), Ordering::Relaxed);
         true

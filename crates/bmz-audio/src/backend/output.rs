@@ -11,7 +11,12 @@ mod telemetry;
 pub use telemetry::OutputTimingSummary;
 
 pub type SharedAudioEngine = Arc<Mutex<AudioEngine>>;
-pub(super) type SharedOutputCommands = Arc<Mutex<VecDeque<CpalOutputCommand>>>;
+pub(super) type SharedOutputCommands = Arc<Mutex<OutputCommands>>;
+#[derive(Default)]
+pub(super) struct OutputCommands {
+    pub(super) queue: VecDeque<CpalOutputCommand>,
+    pub(super) mixer: Option<(u32, bmz_core::audio_mixer::MixerSettings)>,
+}
 pub(super) type RetiredOutputSources = Arc<Mutex<Vec<RenderAudioSource>>>;
 pub(super) const OUTPUT_COMMAND_QUEUE_CAPACITY: usize = 256;
 pub(super) const OUTPUT_SCRATCH_INITIAL_FRAMES: usize = 4096;
@@ -201,11 +206,11 @@ pub(super) fn push_output_command(
         tracing::warn!("failed to lock cpal output command queue");
         return false;
     };
-    if queue.len() >= OUTPUT_COMMAND_QUEUE_CAPACITY {
+    if queue.queue.len() >= OUTPUT_COMMAND_QUEUE_CAPACITY {
         tracing::warn!("cpal output command queue is full; dropping source command");
         return false;
     }
-    queue.push_back(command);
+    queue.queue.push_back(command);
     true
 }
 
@@ -239,7 +244,7 @@ impl NativeOutputRenderer {
             retired_sources,
             current_frame,
             diagnostics,
-            buffers: OutputRenderBuffers::new(),
+            buffers: OutputRenderBuffers::new(384_000),
             frame_clock: OutputFrameClock::default(),
         }
     }
@@ -325,6 +330,7 @@ pub(super) struct OutputRenderSources<'a> {
 }
 
 pub(super) struct OutputRenderBuffers {
+    effects: crate::effects::OutputEffects,
     pub(super) mix: Vec<f32>,
     pub(super) source_scratch: Vec<f32>,
     pub(super) render_sources: Vec<RenderAudioSource>,
@@ -332,8 +338,12 @@ pub(super) struct OutputRenderBuffers {
 }
 
 impl OutputRenderBuffers {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(max_rate: u32) -> Self {
         Self {
+            effects: crate::effects::OutputEffects::new(
+                max_rate,
+                OUTPUT_SCRATCH_INITIAL_FRAMES * 2,
+            ),
             mix: vec![0.0; OUTPUT_SCRATCH_INITIAL_FRAMES * 2],
             source_scratch: vec![0.0; OUTPUT_SCRATCH_INITIAL_FRAMES * 2],
             render_sources: Vec::with_capacity(OUTPUT_SOURCE_INITIAL_CAPACITY),
@@ -359,10 +369,7 @@ pub(super) fn render_output<T: OutputSample>(
         frames,
         sources.output_commands,
         sources.retired_sources,
-        &mut buffers.mix,
-        &mut buffers.source_scratch,
-        &mut buffers.render_sources,
-        &mut buffers.source_command_scratch,
+        buffers,
         diagnostics,
     );
 
@@ -380,12 +387,16 @@ pub(super) fn mix_sources_stereo(
     frames: usize,
     output_commands: &SharedOutputCommands,
     retired_sources: &RetiredOutputSources,
-    mix: &mut Vec<f32>,
-    source_scratch: &mut Vec<f32>,
-    render_sources: &mut Vec<RenderAudioSource>,
-    source_command_scratch: &mut Vec<CpalOutputCommand>,
+    buffers: &mut OutputRenderBuffers,
     diagnostics: &CpalOutputDiagnosticsCounters,
 ) {
+    let OutputRenderBuffers {
+        mix,
+        source_scratch,
+        render_sources,
+        source_command_scratch,
+        effects,
+    } = buffers;
     let (output_start_frame, buffer_time) = position;
     mix.resize(frames * 2, 0.0);
     mix.fill(0.0);
@@ -395,25 +406,34 @@ pub(super) fn mix_sources_stereo(
         retired_sources,
         render_sources,
         source_command_scratch,
+        effects,
         diagnostics,
     );
 
+    let split = effects.begin(mix.len());
     source_scratch.resize(frames * 2, 0.0);
     let mut missed_engine_lock = false;
     for source in render_sources.iter_mut().filter(|source| source.active) {
+        let buses = split.then(|| {
+            effects.source.clear(mix.len());
+            &mut effects.source
+        });
         let rendered = match &mut source.engine {
             RenderAudioEngine::Legacy(engine) => match engine.try_lock() {
                 Ok(mut engine) => {
-                    engine.render_stereo_at(output_start_frame, source_scratch, buffer_time);
+                    engine.render_routed(output_start_frame, source_scratch, buffer_time, buses);
                     true
                 }
                 Err(_) => false,
             },
             RenderAudioEngine::Commanded(engine) => {
-                engine.render_stereo_at(output_start_frame, source_scratch, buffer_time)
+                engine.render_routed(output_start_frame, source_scratch, buffer_time, buses)
             }
         };
         if rendered {
+            if split {
+                effects.total.add(&effects.source);
+            }
             for (dst, src) in mix.iter_mut().zip(source_scratch.iter()) {
                 *dst += *src;
             }
@@ -422,6 +442,7 @@ pub(super) fn mix_sources_stereo(
             diagnostics.record_engine_lock_miss(source.kind);
         }
     }
+    effects.process(mix, split);
     if missed_engine_lock {
         diagnostics.engine_lock_miss_callback_count.fetch_add(1, Ordering::Relaxed);
     }
@@ -432,13 +453,18 @@ pub(super) fn drain_output_commands(
     retired_sources: &RetiredOutputSources,
     render_sources: &mut Vec<RenderAudioSource>,
     scratch: &mut Vec<CpalOutputCommand>,
+    effects: &mut crate::effects::OutputEffects,
     diagnostics: &CpalOutputDiagnosticsCounters,
 ) {
     scratch.clear();
     match output_commands.try_lock() {
         Ok(mut commands) => {
-            scratch.reserve(commands.len());
-            while let Some(command) = commands.pop_front() {
+            if let Some((rate, settings)) = commands.mixer.take() {
+                effects.rate = rate;
+                effects.settings = settings;
+            }
+            scratch.reserve(commands.queue.len());
+            while let Some(command) = commands.queue.pop_front() {
                 scratch.push(command);
             }
         }
@@ -1139,11 +1165,14 @@ mod tests {
         engine.schedule(sound);
         let frame = Arc::new(AtomicU64::new(100_000));
         let diagnostics = Arc::new(CpalOutputDiagnosticsCounters::default());
-        let commands = Arc::new(Mutex::new(VecDeque::from([CpalOutputCommand::AddLegacySource {
-            id: 1,
-            kind: CpalOutputSourceKind::Play,
-            engine: Arc::new(Mutex::new(engine)),
-        }])));
+        let commands = Arc::new(Mutex::new(OutputCommands {
+            mixer: None,
+            queue: VecDeque::from([CpalOutputCommand::AddLegacySource {
+                id: 1,
+                kind: CpalOutputSourceKind::Play,
+                engine: Arc::new(Mutex::new(engine)),
+            }]),
+        }));
         let mut renderer = NativeOutputRenderer::new(
             0,
             commands,
@@ -1182,11 +1211,14 @@ mod tests {
         let mut sound = ScheduledSound::one_shot(0, SoundId(1), 1.0, 0.0);
         sound.start_time = Some(start + Duration::from_millis(25));
         engine.schedule(sound);
-        let commands = Arc::new(Mutex::new(VecDeque::from([CpalOutputCommand::AddLegacySource {
-            id: 1,
-            kind: CpalOutputSourceKind::Play,
-            engine: Arc::new(Mutex::new(engine)),
-        }])));
+        let commands = Arc::new(Mutex::new(OutputCommands {
+            mixer: None,
+            queue: VecDeque::from([CpalOutputCommand::AddLegacySource {
+                id: 1,
+                kind: CpalOutputSourceKind::Play,
+                engine: Arc::new(Mutex::new(engine)),
+            }]),
+        }));
         let mut renderer = NativeOutputRenderer::new(
             0,
             commands,

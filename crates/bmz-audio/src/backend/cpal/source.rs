@@ -130,6 +130,14 @@ impl CpalSharedOutput {
         self.inner.source_reaper.wake();
     }
 
+    /// Coalesce UI edits independently of the bounded audio source queue.
+    pub fn set_mixer(&self, mut settings: bmz_core::audio_mixer::MixerSettings) {
+        settings.normalize();
+        if let Ok(mut commands) = self.inner.output_commands.lock() {
+            commands.mixer = Some((self.sample_rate(), settings));
+        }
+    }
+
     pub fn add_source(&self, engine: SharedAudioEngine) -> CpalOutputSource {
         self.add_source_with_kind(engine, CpalOutputSourceKind::Other)
     }
