@@ -163,9 +163,10 @@ pub fn play_offsets_from_profile_for_mode(
     profile: &ProfileConfig,
     key_mode: InputKeyMode,
 ) -> PlayOffsets {
+    let mode = profile.play_mode_config(key_mode);
     PlayOffsets {
-        input_offset_us: profile.judge.input_offset_us,
-        visual_offset_us: profile.play_mode_config(key_mode).visual_offset_us,
+        input_offset_us: mode.judge_settings(&profile.judge).input_offset_us,
+        visual_offset_us: mode.visual_offset_us,
     }
 }
 

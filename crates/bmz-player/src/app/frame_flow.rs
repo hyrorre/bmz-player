@@ -225,6 +225,13 @@ impl WinitApp {
                 }
             }
             self.sync_selected_play_mode();
+            if let Some(egui) = &self.ui.egui {
+                egui.observe_play_mode(
+                    &self.boot.profile_config.id,
+                    self.selected_source_key_mode().map(SourceKeyMode::raw),
+                    self.select.select_mode_filter.key_mode(),
+                );
+            }
         }
         let scene = egui_scene_name(scene_kind);
         let is_result = scene_kind == AppSceneKind::Result;

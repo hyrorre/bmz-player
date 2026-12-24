@@ -728,8 +728,12 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_visual_offset_auto_adjust(&mut self) {
+        if !self.begin_judge_timing_edit() {
+            return;
+        }
         self.boot.profile_config.judge.visual_offset_auto_adjust =
             !self.boot.profile_config.judge.visual_offset_auto_adjust;
+        self.boot.profile_config.sync_active_play_mode();
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.sync_realtime_profile_settings();
         tracing::info!(
@@ -916,14 +920,21 @@ impl WinitApp {
         true
     }
 
-    pub(super) fn adjust_visual_offset_ms(&mut self, delta_ms: i32) -> bool {
+    fn begin_judge_timing_edit(&mut self) -> bool {
         let runtime_mode = crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
             self.play.active_play.as_ref().map(|active| active.running.session.key_modes().input()),
             self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input()),
         );
         if let Some(key_mode) = runtime_mode {
             self.boot.profile_config.activate_input_mode(key_mode);
-        } else if !self.begin_selected_play_mode_edit() {
+            true
+        } else {
+            self.begin_selected_play_mode_edit()
+        }
+    }
+
+    pub(super) fn adjust_visual_offset_ms(&mut self, delta_ms: i32) -> bool {
+        if !self.begin_judge_timing_edit() {
             return false;
         }
         let changed = crate::config::settings_registry::adjust_settings_value(

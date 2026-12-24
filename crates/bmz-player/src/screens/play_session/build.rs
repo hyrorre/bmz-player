@@ -141,7 +141,8 @@ pub fn apply_placeholder_session_visuals(
         bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, input_mode);
     snapshot.judge_timing_offset_ms =
         (play_offsets_from_profile_for_mode(profile, input_mode).visual_offset_us / 1_000) as i32;
-    snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+    snapshot.judge_timing_auto_adjust =
+        mode_config.judge_settings(&profile.judge).visual_offset_auto_adjust;
     let replay_playback = options.replay_player.is_some();
     snapshot.practice_mode = options.session_mode.is_practice();
     snapshot.autoplay = !replay_playback
@@ -444,7 +445,8 @@ fn build_rule_session(
                 Some(Arc::new(move |chart| apply_auto_scratch_with_audio_keys(chart, lanes)));
         }
     }
-    let input_offset_auto_adjust_enabled = profile.judge.visual_offset_auto_adjust;
+    let input_offset_auto_adjust_enabled =
+        mode_config.judge_settings(&profile.judge).visual_offset_auto_adjust;
     let input_offset_auto_adjust =
         if input_offset_auto_adjust_enabled && !autoplay_enabled && !is_full_replay {
             Some(InputOffsetAutoAdjustState::default())

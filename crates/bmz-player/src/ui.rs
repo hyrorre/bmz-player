@@ -97,6 +97,7 @@ mod auxiliary_window;
 #[path = "ui/course_editor.rs"]
 mod course_editor;
 mod course_form;
+mod play_mode_tab;
 mod profile_panel;
 mod select_course_builder;
 mod settings_navigation;
@@ -111,6 +112,7 @@ use auxiliary_result_ir::*;
 use auxiliary_update::*;
 use auxiliary_window::*;
 use course_editor::*;
+use play_mode_tab::PlayModeTab;
 use profile_panel::*;
 use select_course_builder::*;
 use settings_navigation::*;

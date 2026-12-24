@@ -539,7 +539,10 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
             let offsets_changed = offsets.input_offset_us != session.offsets.input_offset_us
                 || offsets.visual_offset_us != session.offsets.visual_offset_us;
             session.offsets = offsets;
-            session.input_offset_auto_adjust_enabled = profile.judge.visual_offset_auto_adjust;
+            session.input_offset_auto_adjust_enabled = profile
+                .play_mode_config(key_mode)
+                .judge_settings(&profile.judge)
+                .visual_offset_auto_adjust;
             session.guide_se_enabled = profile.play.guide_se;
             session.show_hidden_notes = profile.play.show_hidden_notes;
             let auto_adjust_available = session.replay_player.is_none()
@@ -573,12 +576,11 @@ pub(in crate::app) fn apply_profile_judge_timing_to_snapshot(
     profile: &ProfileConfig,
     play_config_key_mode: InputKeyMode,
 ) {
-    let visual_offset_us =
-        crate::config::play::play_offsets_from_profile_for_mode(profile, play_config_key_mode)
-            .visual_offset_us;
+    let mode = profile.play_mode_config(play_config_key_mode);
     snapshot.judge_timing_offset_ms =
-        (visual_offset_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-    snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+        (mode.visual_offset_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    snapshot.judge_timing_auto_adjust =
+        mode.judge_settings(&profile.judge).visual_offset_auto_adjust;
 }
 
 pub(in crate::app) fn update_play_exit_hold_started_at(

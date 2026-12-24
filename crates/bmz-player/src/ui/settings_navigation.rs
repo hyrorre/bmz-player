@@ -17,9 +17,7 @@ impl EguiLayer {
 }
 
 pub(super) fn open_menu_window(ctx: &egui::Context, visible: &mut bool) {
-    ctx.data_mut(|data| {
-        data.remove::<(String, bmz_core::lane::KeyMode)>(egui::Id::new("play_edit_mode"))
-    });
+    PlayModeTab::reset(ctx);
     *visible = true;
     let id = menu_collapse_id();
     if let Some(mut collapse) = egui::collapsing_header::CollapsingState::load(ctx, id) {

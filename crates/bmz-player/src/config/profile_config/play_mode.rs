@@ -224,6 +224,9 @@ impl ProfileConfig {
             if config.adjustments.is_none() {
                 config.adjustments = legacy.adjustments;
             }
+            if config.judge.is_none() {
+                config.judge = legacy.judge;
+            }
             normalize_play_mode_config(config);
         }
         for key_mode in PLAY_MODE_CONFIG_MODES {
@@ -246,6 +249,7 @@ impl ProfileConfig {
 
     fn editable_play_mode_config(&self) -> PlayModeConfig {
         PlayModeConfig {
+            judge: Some((&self.judge).into()),
             adjustments: Some(ModeAdjustments {
                 classic_hispeed_step: self.lane.classic_hispeed_step,
                 floating_hispeed_step: self.lane.floating_hispeed_step,
@@ -275,6 +279,12 @@ impl ProfileConfig {
     }
 
     fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
+        if let Some(judge) = config.judge {
+            self.judge.input_offset_us = judge.input_offset_us;
+            self.judge.visual_offset_auto_adjust = judge.visual_offset_auto_adjust;
+            self.judge.fast_slow_display_scope = judge.fast_slow_display_scope;
+            self.judge.fast_slow_display_threshold_ms = judge.fast_slow_display_threshold_ms;
+        }
         if let Some(steps) = config.adjustments {
             self.lane.classic_hispeed_step = steps.classic_hispeed_step;
             self.lane.floating_hispeed_step = steps.floating_hispeed_step;
@@ -365,6 +375,47 @@ impl ProfileConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn judge_settings_migrate_existing_modes_and_follow_the_input_layout() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.judge.input_offset_us = -3_000;
+        profile.judge.visual_offset_auto_adjust = true;
+        profile.judge.fast_slow_display_scope = FastSlowDisplayScope::ThresholdMs;
+        profile.judge.fast_slow_display_threshold_ms = 17;
+        profile
+            .play_mode
+            .insert("9k".into(), PlayModeConfig { visual_offset_us: 8_000, ..Default::default() });
+        let legacy = ModeJudgeConfig::from(&profile.judge);
+        let mut profile: ProfileConfig =
+            toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+        profile.normalize_play_mode_configs();
+        for mode in PLAY_MODE_CONFIG_MODES {
+            assert_eq!(profile.play_mode[mode.play_map_key()].judge, Some(legacy));
+        }
+        profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
+        assert_eq!(profile.judge.visual_offset_us, 8_000);
+        profile.judge.input_offset_us = 4_000;
+        profile.judge.visual_offset_auto_adjust = false;
+        profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
+        profile.judge.fast_slow_display_threshold_ms = 5;
+        profile.copy_mode_field(|p| &mut p.judge.fast_slow_display_threshold_ms);
+        assert_eq!(profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(profile.active_play_mode, InputKeyMode::K9);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        crate::config::save::save_profile_config(&path, &profile).unwrap();
+        let mut saved = crate::config::load::load_profile_config(&path).unwrap();
+        assert_eq!(
+            ModeJudgeConfig::from(&saved.judge),
+            ModeJudgeConfig { fast_slow_display_threshold_ms: 5, ..legacy }
+        );
+        let offsets =
+            crate::config::play::play_offsets_from_profile_for_mode(&saved, InputKeyMode::K9);
+        assert_eq!((offsets.input_offset_us, offsets.visual_offset_us), (4_000, 8_000));
+        saved.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
+        assert_eq!(saved.judge, profile.judge);
+    }
 
     #[test]
     fn migrate_existing_slots_copy_one_setting_and_round_trip_converted_modes() {

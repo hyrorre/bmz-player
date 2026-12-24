@@ -1245,12 +1245,35 @@ pub struct ModeAdjustments {
     pub lane_cover_wheel_step: u32,
 }
 
+/// Timing and feedback follow the input layout, independently of the scoring algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeJudgeConfig {
+    pub input_offset_us: i64,
+    pub visual_offset_auto_adjust: bool,
+    pub fast_slow_display_scope: FastSlowDisplayScope,
+    pub fast_slow_display_threshold_ms: u32,
+}
+
+impl From<&JudgeConfig> for ModeJudgeConfig {
+    fn from(judge: &JudgeConfig) -> Self {
+        Self {
+            input_offset_us: judge.input_offset_us,
+            visual_offset_auto_adjust: judge.visual_offset_auto_adjust,
+            fast_slow_display_scope: judge.fast_slow_display_scope,
+            fast_slow_display_threshold_ms: judge.fast_slow_display_threshold_ms,
+        }
+    }
+}
+
 /// Presentation and controls follow the actual input layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayModeConfig {
     /// Older profiles already have lane settings but no per-mode steps.
     #[serde(default)]
     pub adjustments: Option<ModeAdjustments>,
+    /// Missing in profiles that only stored visual_offset_us per mode.
+    #[serde(default)]
+    pub judge: Option<ModeJudgeConfig>,
     #[serde(default = "default_mode_hispeed", rename = "classic_hispeed", alias = "hispeed")]
     pub hispeed: f32,
     #[serde(default = "default_base_hispeed")]
@@ -1291,6 +1314,7 @@ impl Default for PlayModeConfig {
     fn default() -> Self {
         Self {
             adjustments: None,
+            judge: None,
             hispeed: default_mode_hispeed(),
             base_hispeed: default_base_hispeed(),
             floating_policy: default_floating_policy(),
@@ -1311,6 +1335,10 @@ impl Default for PlayModeConfig {
 }
 
 impl PlayModeConfig {
+    pub fn judge_settings(&self, legacy: &JudgeConfig) -> ModeJudgeConfig {
+        self.judge.unwrap_or_else(|| legacy.into())
+    }
+
     pub const fn hispeed_config(&self) -> HispeedConfigPreset {
         HispeedConfigPreset::from_parts(self.base_hispeed, self.floating_policy)
     }
@@ -1740,6 +1768,7 @@ impl PlayModeConfig {
     fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
             adjustments,
+            judge,
             hispeed,
             base_hispeed,
             floating_policy,
@@ -1771,6 +1800,7 @@ impl PlayModeConfig {
             && *constant_enabled == other.constant_enabled
             && *constant_fade_ms == other.constant_fade_ms
             && *adjustments == other.adjustments
+            && *judge == other.judge
             && *visual_offset_us == other.visual_offset_us
     }
 }

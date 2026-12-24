@@ -2,7 +2,6 @@ use super::*;
 use crate::config::profile_config::{
     LANE_COVER_HOLD_DELAY_MS_MAX, LANE_COVER_HOLD_STEP_MAX, LANE_COVER_HOLD_STEP_MIN,
     LANE_COVER_STEP_MAX, LANE_COVER_STEP_MIN, LANE_COVER_WHEEL_STEP_MAX, LANE_COVER_WHEEL_STEP_MIN,
-    PLAY_MODE_CONFIG_MODES,
 };
 use bmz_core::key_mode::PlayKeyModes;
 
@@ -60,21 +59,9 @@ fn mode_editor(
     let copy = unrestricted.then_some(text);
     let source = profile.active_source_mode;
     let input = profile.active_play_mode;
-    let id = egui::Id::new("play_edit_mode");
     let mut mode = source.raw();
     if unrestricted {
-        if let Some((owner, last)) =
-            ui.data_mut(|data| data.get_temp::<(String, bmz_core::lane::KeyMode)>(id))
-            && owner == profile.id
-        {
-            mode = last;
-        }
-        ui.horizontal_wrapped(|ui| {
-            for key in PLAY_MODE_CONFIG_MODES {
-                ui.selectable_value(&mut mode, key, key.play_map_key().to_ascii_uppercase());
-            }
-        });
-        ui.data_mut(|data| data.insert_temp(id, (profile.id.clone(), mode)));
+        mode = PlayModeTab::show(ui, &profile.id, mode);
         profile.activate_play_mode(PlayKeyModes::from_import(mode).input());
     }
     ui.push_id(mode, |ui| {
@@ -219,19 +206,9 @@ fn mode_editor(
                 },
             );
         });
-        mode_row(
-            ui,
-            profile,
-            copy,
-            |p| &mut p.judge.visual_offset_us,
-            |ui, profile| {
-                ui.horizontal_wrapped(|ui| {
-                    let label = tr!(text, "profile-judge-visual-offset");
-                    offset_ms_slider(ui, &mut profile.judge.visual_offset_us, &label);
-                    setting_help(ui, text, &label, "settings-entry-description-visual-offset");
-                });
-            },
-        );
+        ui.separator();
+        ui.strong(tr!(text, "profile-judge-title"));
+        judge_settings(ui, profile, text, copy);
         ui.separator();
         ui.strong(tr!(text, "profile-display-title"));
         ui.add_enabled_ui(unrestricted, |ui| {
@@ -268,6 +245,81 @@ fn mode_editor(
         });
     });
     profile.activate_chart_modes(source, input);
+}
+
+fn judge_settings(
+    ui: &mut egui::Ui,
+    profile: &mut ProfileConfig,
+    text: Localizer,
+    copy: Option<Localizer>,
+) {
+    mode_row(
+        ui,
+        profile,
+        copy,
+        |p| &mut p.judge.input_offset_us,
+        |ui, profile| {
+            let label = tr!(text, "profile-judge-input-offset");
+            offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
+            setting_help(ui, text, &label, "settings-entry-description-input-offset");
+        },
+    );
+    mode_row(
+        ui,
+        profile,
+        copy,
+        |p| &mut p.judge.visual_offset_us,
+        |ui, profile| {
+            let label = tr!(text, "profile-judge-visual-offset");
+            offset_ms_slider(ui, &mut profile.judge.visual_offset_us, &label);
+            setting_help(ui, text, &label, "settings-entry-description-visual-offset");
+        },
+    );
+    mode_row(
+        ui,
+        profile,
+        copy,
+        |p| &mut p.judge.visual_offset_auto_adjust,
+        |ui, profile| {
+            ui.checkbox(
+                &mut profile.judge.visual_offset_auto_adjust,
+                tr!(text, "profile-judge-auto-adjust"),
+            );
+        },
+    );
+    mode_row(
+        ui,
+        profile,
+        copy,
+        |p| &mut p.judge.fast_slow_display_scope,
+        |ui, profile| {
+            let label = tr!(text, "profile-fast-slow-mode");
+            let scope = &mut profile.judge.fast_slow_display_scope;
+            egui::ComboBox::new("profile_fast_slow_scope", &label)
+                .selected_text(fast_slow_scope_label(text, *scope))
+                .show_ui(ui, |ui| {
+                    for value in [FastSlowDisplayScope::Auto, FastSlowDisplayScope::ThresholdMs] {
+                        ui.selectable_value(scope, value, fast_slow_scope_label(text, value));
+                    }
+                });
+            setting_help(ui, text, &label, "profile-fast-slow-mode-help");
+        },
+    );
+    if profile.judge.fast_slow_display_scope == FastSlowDisplayScope::ThresholdMs {
+        mode_row(
+            ui,
+            profile,
+            copy,
+            |p| &mut p.judge.fast_slow_display_threshold_ms,
+            |ui, profile| {
+                ui.add(
+                    egui::Slider::new(&mut profile.judge.fast_slow_display_threshold_ms, 0..=50)
+                        .text(tr!(text, "profile-fast-slow-threshold")),
+                );
+            },
+        );
+        ui.label(tr!(text, "profile-fast-slow-threshold-help"));
+    }
 }
 
 fn lane_settings(
@@ -656,6 +708,7 @@ mod tests {
         profile.play.target = TargetOptionConfig::Max;
         profile.activate_play_mode(InputKeyMode::K7);
         let frame = |p: &mut ProfileConfig, events| {
+            PlayModeTab::observe(&ctx, &p.id, Some(p.active_source_mode.raw()), None);
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -696,24 +749,26 @@ mod tests {
                 );
             }
         };
-        let editing = || {
-            ctx.data_mut(|data| {
-                data.get_temp::<(String, bmz_core::lane::KeyMode)>(egui::Id::new("play_edit_mode"))
-                    .unwrap()
-                    .1
-            })
-        };
+        let editing = || PlayModeTab::selected(&ctx);
         frame(&mut profile, vec![]);
-        assert_eq!(editing(), bmz_core::lane::KeyMode::K7);
+        assert_eq!(editing(), KeyMode::K7);
         click(&mut profile, "9K");
         assert_eq!(profile.active_source_mode, SourceKeyMode::K7);
+        frame(&mut profile, vec![]);
+        assert_eq!(editing(), KeyMode::K9);
         profile.activate_play_mode(InputKeyMode::K14);
         frame(&mut profile, vec![]);
-        assert_eq!(editing(), bmz_core::lane::KeyMode::K9);
+        assert_eq!(editing(), KeyMode::K14);
+        click(&mut profile, "9K");
         crate::ui::settings_navigation::open_menu_window(&ctx, &mut false);
         frame(&mut profile, vec![]);
-        assert_eq!(editing(), bmz_core::lane::KeyMode::K14);
+        assert_eq!(editing(), KeyMode::K14);
         click(&mut profile, "9K");
+        click(&mut profile, &text.text("profile-judge-auto-adjust"));
+        assert!(!profile.judge.visual_offset_auto_adjust);
+        assert!(
+            profile.play_mode_config(InputKeyMode::K9).judge.unwrap().visual_offset_auto_adjust
+        );
         assert_eq!(profile.play.rule_mode, RuleMode::Beatoraja);
         click(&mut profile, &text.text("profile-mode-copy"));
         assert_eq!(profile.play.rule_mode, RuleMode::Beatoraja);

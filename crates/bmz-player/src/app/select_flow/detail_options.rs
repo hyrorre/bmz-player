@@ -33,6 +33,7 @@ struct DetailOptionsCacheKey {
     locale: crate::i18n::AppLocale,
     amounts: [u32; 3],
     active_mode: InputKeyMode,
+    source_mode: bmz_core::key_mode::SourceKeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
     /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
@@ -585,6 +586,7 @@ impl WinitApp {
             locale: p.ui.locale(),
             amounts: [p.lane.sudden, p.lane.hidden, p.lane.lift],
             active_mode: p.active_play_mode,
+            source_mode: p.active_source_mode,
             nine_key: self.detail_options_nine_key(),
             availability: crate::select_detail_options::availability_signature(p),
             geometry: self
@@ -608,11 +610,10 @@ impl WinitApp {
         let items: Arc<[_]> = order.iter().map(|item| item.row(p, context, &text)).collect();
         let cursor = self.select.detail_options.cursor;
         let selected = &items[cursor];
-        let scope_label = if selected.scope == 0 {
-            text.text("detail-options-scope-global")
-        } else {
-            mode.map(|m| m.as_str().to_string())
-                .unwrap_or_else(|| text.text("detail-options-scope-unknown"))
+        let scope_label = match selected.scope {
+            0 => text.text("detail-options-scope-global"),
+            -1 => text.text("detail-options-scope-unknown"),
+            keys => format!("{keys}K"),
         };
         let snapshot = Arc::new(DetailOptionsSnapshot {
             cursor,
@@ -1375,6 +1376,8 @@ mod tests {
         app.cycle_select_bottom_shiftable_gauge(1);
         app.cycle_select_judge_algorithm(1);
         app.apply_target_option_cycle(TargetCycle::Next);
+        app.toggle_visual_offset_auto_adjust();
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
         let edited = app.current_select_play_options();
         assert_ne!(edited.gauge_auto_shift, original.gauge_auto_shift);
         assert_ne!(edited.bottom_shiftable_gauge, original.bottom_shiftable_gauge);
@@ -1387,6 +1390,13 @@ mod tests {
         assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K9);
         assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Beatoraja);
         assert_eq!(app.boot.profile_config.judge.judge_algorithm, judge);
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
+        app.select.select_mode_filter = SelectModeFilter::K14;
+        app.sync_selected_play_mode();
+        assert!(!app.boot.profile_config.judge.visual_offset_auto_adjust);
+        app.select.select_mode_filter = SelectModeFilter::K7;
+        app.sync_selected_play_mode();
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
         assert_eq!(app.select.target_option, original.target);
         assert_eq!(app.select.gauge_auto_shift_option, original.gauge_auto_shift);
         assert_eq!(app.select.bottom_shiftable_gauge_option, original.bottom_shiftable_gauge);

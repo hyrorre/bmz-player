@@ -23,6 +23,7 @@ pub struct DetailOptionDef {
     pub key: &'static str,
     pub category: i64,
     pub setting: SettingsEntryId,
+    /// Requires the resolved input layout. Scoring options use the active source directly.
     pub mode_scoped: bool,
     pub kind: DetailValueKind,
     pub choices: i64,
@@ -96,7 +97,7 @@ const LANE_COVER_CHOICES: [&str; 8] =
 /// Display order. Category IDs are stable: LANE and HI-SPEED share 1 and 3 is retired.
 /// The separate SUDDEN+ / HIDDEN+ / LIFT items (101..103) are retired in favour of 104.
 pub const CATALOG: &[DetailOptionDef] = &[
-    item(701, "judge-auto", 7, SettingsEntryId::VisualOffsetAutoAdjust, false, 0),
+    item(701, "judge-auto", 7, SettingsEntryId::VisualOffsetAutoAdjust, true, 0),
     number(702, "visual-offset", 7, SettingsEntryId::VisualOffsetMs, true, -500, 500),
     item(703, "judge-algorithm", 7, SettingsEntryId::JudgeAlgorithm, false, 3),
     item(LANE_COVER_ID, "lane-cover", 1, SettingsEntryId::SuddenEnabled, true, 8),
@@ -445,7 +446,15 @@ impl DetailOptionDef {
         DetailOptionRow {
             item_id: self.id,
             category_id: self.category,
-            scope: if self.mode_scoped {
+            scope: if matches!(
+                self.setting,
+                SettingsEntryId::JudgeAlgorithm
+                    | SettingsEntryId::BottomShiftableGauge
+                    | SettingsEntryId::GaugeAutoShift
+                    | SettingsEntryId::LnModePolicy
+            ) {
+                p.active_source_mode.as_str().trim_end_matches('K').parse().unwrap_or(-1)
+            } else if self.mode_scoped {
                 mode.map(|m| m.as_str().trim_end_matches('K').parse().unwrap_or(-1)).unwrap_or(-1)
             } else {
                 0
@@ -685,6 +694,35 @@ mod tests {
             loaded.play_mode_config(InputKeyMode::K14),
             p.play_mode_config(InputKeyMode::K14)
         );
+    }
+
+    #[test]
+    fn converted_chart_shows_source_for_scoring_and_input_for_timing() {
+        let mut p = profile();
+        p.activate_input_mode(InputKeyMode::K9);
+        let context = DetailContext {
+            mode: Some(InputKeyMode::K9),
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        let text = Localizer::new(AppLocale::En);
+        for (id, scope) in [(701, 9), (702, 9), (703, 7), (201, 7), (202, 7), (401, 7), (601, 0)] {
+            assert_eq!(def(id).row(&p, context, &text).scope, scope);
+        }
+    }
+
+    #[test]
+    fn auto_adjust_uses_the_requested_input_mode() {
+        let mut p = profile();
+        let item = def(701);
+        assert!(!item.adjust(&mut p, None, 1));
+        assert!(item.adjust(&mut p, Some(InputKeyMode::K9), 1));
+        assert_eq!(item.value(&p), 1);
+        p.activate_input_mode(InputKeyMode::K7);
+        assert_eq!(item.value(&p), 0);
+        p.activate_input_mode(InputKeyMode::K9);
+        assert_eq!(item.value(&p), 1);
     }
 
     #[test]
