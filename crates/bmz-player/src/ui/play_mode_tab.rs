@@ -1,3 +1,4 @@
+use super::play_mode_copy::ModeCopy;
 use super::*;
 use crate::config::profile_config::PLAY_MODE_CONFIG_MODES;
 
@@ -8,6 +9,7 @@ pub(super) struct PlayModeTab {
     last_source: Option<KeyMode>,
     filter: Option<KeyMode>,
     pending: Option<KeyMode>,
+    copy: Option<ModeCopy>,
 }
 
 impl EguiLayer {
@@ -39,6 +41,7 @@ impl PlayModeTab {
             last_source: source.or(filter),
             filter,
             pending: None,
+            copy: None,
         }
     }
 
@@ -66,12 +69,22 @@ impl PlayModeTab {
         });
     }
 
-    pub(super) fn show(ui: &mut egui::Ui, profile: &str, fallback: KeyMode) -> KeyMode {
+    pub(super) fn copying(ctx: &egui::Context) -> bool {
+        ctx.data(|data| data.get_temp::<Self>(Self::id()).is_some_and(|tab| tab.copy.is_some()))
+    }
+
+    pub(super) fn show(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) -> KeyMode {
         let mut tab = ui
             .data(|data| data.get_temp::<Self>(Self::id()))
-            .filter(|tab| tab.profile == profile)
-            .unwrap_or_else(|| Self::new(profile, Some(fallback), None));
+            .filter(|tab| tab.profile == profile.id)
+            .unwrap_or_else(|| {
+                Self::new(&profile.id, Some(profile.active_source_mode.raw()), None)
+            });
+        if profile.cli_play.is_some() {
+            tab.copy = None;
+        }
         if let Some(next) = tab.pending
+            && tab.copy.is_none()
             && !editing(ui.ctx())
         {
             tab.selected = next;
@@ -83,7 +96,18 @@ impl PlayModeTab {
                     tab.pending = None;
                 }
             }
+            if profile.cli_play.is_none() {
+                ui.add_space(8.0);
+                if ui.button(tr!(text, "profile-mode-copy")).clicked() {
+                    tab.copy = Some(ModeCopy::new(tab.selected));
+                }
+            }
         });
+        if let Some(copy) = &mut tab.copy
+            && !copy.show(ui.ctx(), profile, text)
+        {
+            tab.copy = None;
+        }
         let selected = tab.selected;
         ui.data_mut(|data| data.insert_temp(Self::id(), tab));
         selected
@@ -115,8 +139,9 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = |profile, source, filter| {
             PlayModeTab::observe(&ctx, profile, source, filter);
+            let mut config = ProfileConfig::new_default(profile, "Test", 1);
             let _ = ctx.run_ui(Default::default(), |ui| {
-                PlayModeTab::show(ui, profile, K7);
+                PlayModeTab::show(ui, &mut config, Localizer::new(AppLocale::En));
             });
             PlayModeTab::selected(&ctx)
         };
@@ -137,11 +162,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut original = 0;
         let mut other = 0;
+        let mut profile = ProfileConfig::new_default("a", "Test", 1);
         let mut frame = |mode, events| {
             PlayModeTab::observe(&ctx, "a", Some(mode), None);
             let mut rect = egui::Rect::NOTHING;
             let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                let selected = PlayModeTab::show(ui, "a", K7);
+                let selected = PlayModeTab::show(ui, &mut profile, Localizer::new(AppLocale::En));
                 let value = if selected == K7 { &mut original } else { &mut other };
                 rect = ui.add(egui::Slider::new(value, 0..=100).show_value(false)).rect;
             });

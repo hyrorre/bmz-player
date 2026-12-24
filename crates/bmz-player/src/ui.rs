@@ -97,6 +97,7 @@ mod auxiliary_window;
 #[path = "ui/course_editor.rs"]
 mod course_editor;
 mod course_form;
+mod play_mode_copy;
 mod play_mode_tab;
 mod profile_panel;
 mod select_course_builder;

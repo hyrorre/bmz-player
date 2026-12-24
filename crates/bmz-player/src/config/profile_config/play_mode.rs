@@ -185,26 +185,30 @@ impl ProfileConfig {
         }
     }
 
-    /// Explicit one-time copy. Each destination keeps its other fields, including
-    /// the current source and input mirrors when editing a converted chart.
-    pub(crate) fn copy_mode_field<T: Clone>(&mut self, field: fn(&mut Self) -> &mut T) {
-        let value = field(self).clone();
-        self.apply_to_all_modes(|profile| field(profile).clone_from(&value));
-    }
-
-    pub(crate) fn apply_to_all_modes(&mut self, apply: impl Fn(&mut Self)) {
+    /// Copy from a stable snapshot even if the live chart uses different source and input slots.
+    pub(crate) fn copy_mode_settings(
+        &mut self,
+        from: KeyMode,
+        targets: impl IntoIterator<Item = KeyMode>,
+        apply: impl Fn(&Self, &mut Self),
+    ) {
+        if self.cli_play.is_some() {
+            return;
+        }
         let source = self.active_source_mode;
         let input = self.active_play_mode;
-        let cli = self.clear_cli_play();
-        for mode in PLAY_MODE_CONFIG_MODES {
-            self.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(mode).input());
-            apply(self);
+        let mut template = self.clone();
+        template.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(from).input());
+        for mode in targets {
+            if mode != from {
+                self.activate_play_mode(
+                    bmz_core::key_mode::PlayKeyModes::from_import(mode).input(),
+                );
+                apply(&template, self);
+            }
         }
         self.sync_active_play_mode();
         self.activate_chart_modes(source, input);
-        if let Some(cli) = cli {
-            self.set_cli_play(cli);
-        }
     }
 
     /// Copies the editable legacy-compatible fields into the persistent map.
@@ -438,13 +442,17 @@ mod tests {
         p.activate_play_mode(InputKeyMode::K9);
         p.play.rule_mode = RuleMode::Dx;
         p.play.additional_rules = vec![RuleMode::Lr2Oraja];
-        p.copy_mode_field(|p| &mut p.play.additional_rules);
+        p.copy_mode_settings(p.active_source_mode.raw(), PLAY_MODE_CONFIG_MODES, |src, dst| {
+            dst.play.additional_rules.clone_from(&src.play.additional_rules)
+        });
         assert_eq!(p.play.rule_mode, RuleMode::Dx);
         p.activate_play_mode(InputKeyMode::K7);
         assert_eq!(p.play.rule_mode, RuleMode::Beatoraja);
         assert_eq!(p.play.additional_rules, [RuleMode::Lr2Oraja]);
         p.play.additional_rules.push(RuleMode::Dx);
-        p.copy_mode_field(|p| &mut p.play.additional_rules);
+        p.copy_mode_settings(p.active_source_mode.raw(), PLAY_MODE_CONFIG_MODES, |src, dst| {
+            dst.play.additional_rules.clone_from(&src.play.additional_rules)
+        });
         p.activate_play_mode(InputKeyMode::K14);
         assert_eq!(p.play.rule_mode, RuleMode::Lr2);
         assert_eq!(p.play.additional_rules, [RuleMode::Lr2Oraja, RuleMode::Dx]);
@@ -477,7 +485,13 @@ mod tests {
         profile.judge.visual_offset_auto_adjust = false;
         profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
         profile.judge.fast_slow_display_threshold_ms = 5;
-        profile.copy_mode_field(|p| &mut p.judge.fast_slow_display_threshold_ms);
+        profile.copy_mode_settings(
+            profile.active_play_mode.raw(),
+            PLAY_MODE_CONFIG_MODES,
+            |src, dst| {
+                dst.judge.fast_slow_display_threshold_ms = src.judge.fast_slow_display_threshold_ms
+            },
+        );
         assert_eq!(profile.active_source_mode, SourceKeyMode::K7);
         assert_eq!(profile.active_play_mode, InputKeyMode::K9);
         let dir = tempfile::tempdir().unwrap();
@@ -533,7 +547,11 @@ mod tests {
         profile.input.lane_cover_hold_delay_ms = 512;
         profile.lane.classic_hispeed_step = 0.4;
         profile.play.target = TargetOptionConfig::Max;
-        profile.copy_mode_field(|p| &mut p.play.target);
+        profile.copy_mode_settings(
+            profile.active_source_mode.raw(),
+            PLAY_MODE_CONFIG_MODES,
+            |src, dst| dst.play.target = src.play.target,
+        );
         profile.play.target = TargetOptionConfig::RankA;
         profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
         assert_eq!(profile.play.rule_mode, RuleMode::Lr2Oraja);
