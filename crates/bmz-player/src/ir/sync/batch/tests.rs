@@ -1259,6 +1259,159 @@ async fn an_item_too_large_for_a_batch_uses_the_single_api() {
     assert_eq!(harness.remote_for("single-key-2"), Some(2));
 }
 
+// Simulate a concurrent local deletion during key registration, followed by an
+// older server that only handles single submissions.
+fn fallback_after_deletion(count: i64) -> (Harness, MockIr) {
+    let path = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let db_path = Arc::clone(&path);
+    let server = MockIr::spawn_all(move |request| {
+        if request.path.starts_with("/api/v1/device-keys") {
+            if let Some(path) = db_path.lock().unwrap().take() {
+                let mut other = NetworkDatabase::open(&path).unwrap();
+                assert_eq!(other.cancel_unsent_ir_jobs_for_local_scores(&[1]).unwrap(), 1);
+            }
+            Reply::Json(404, serde_json::json!({}))
+        } else if request.is_batch() {
+            Reply::Json(404, serde_json::json!({ "statusMessage": "Page not found" }))
+        } else {
+            assert_ne!(request.keys(), ["key-1"]);
+            Reply::Json(
+                200,
+                serde_json::json!({
+                    "accepted": true, "score_id": format!("single-{}", request.keys()[0]), "best_updated": true
+                }),
+            )
+        }
+    });
+    let mut harness = Harness::new(&server.base_url);
+    *path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue_many(count);
+    (harness, server)
+}
+
+#[tokio::test]
+async fn single_fallback_keeps_the_skip_message_and_attempted_batch_spacing() {
+    let (mut harness, server) = fallback_after_deletion(3);
+    let step = harness.next_step().await;
+    assert!(step.report.messages.iter().any(|msg| msg.contains("local score deleted")));
+    assert!(!step.batch && step.unsupported);
+    assert_eq!((step.jobs, step.report.processed, step.report.submitted), (1, 1, 1));
+    assert_eq!(step.outcomes, [None]);
+    let requests = server.requests();
+    assert_eq!(requests[0].keys(), ["key-2", "key-3"]);
+    assert_eq!(requests[1].keys(), ["key-2"]);
+    assert_eq!(step.sent_scores, 2);
+    assert_eq!(
+        step.spacing(Duration::ZERO, IR_BATCH_SCORE_SPACING_MS, Duration::ZERO),
+        Duration::from_millis(2 * IR_BATCH_SCORE_SPACING_MS)
+    );
+}
+
+#[tokio::test]
+async fn single_fallback_keeps_the_last_skip_when_the_backlog_becomes_empty() {
+    let (mut harness, server) = fallback_after_deletion(1);
+    let report = sync_pending_ir_jobs_batched(
+        &mut harness.boot.network_db,
+        &harness.boot.profile_paths.score_db,
+        &harness.boot.profile_paths.root_dir,
+        &harness.data.paths.logs_dir,
+        &harness.ir_config,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.processed, 0);
+    assert!(report.messages.iter().any(|msg| msg.contains("local score deleted")));
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn single_fallback_preserves_deletion_messages_during_manual_sync() {
+    use crate::ir::manual::{IrManualSyncScope, IrSyncContext, sync_jobs};
+
+    let (mut harness, _server) = fallback_after_deletion(2);
+    let ctx = IrSyncContext {
+        score_db: &harness.boot.profile_paths.score_db,
+        profile_root: &harness.boot.profile_paths.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let result = sync_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        IrManualSyncScope::Any,
+        2,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.report.submitted, 1);
+    assert!(result.report.messages.iter().any(|msg| msg.contains("local score deleted")));
+}
+
+async fn resend_two_failed_jobs(harness: &mut Harness) -> crate::ir::manual::IrManualResendReport {
+    use crate::ir::manual::{IrSyncContext, resend_failed_jobs};
+
+    for local in 1..=2 {
+        let id = harness.job(local).id;
+        harness.boot.network_db.mark_ir_score_job_failed(id, 101, "retry", None).unwrap();
+    }
+    let ctx = IrSyncContext {
+        score_db: &harness.boot.profile_paths.score_db,
+        profile_root: &harness.boot.profile_paths.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    resend_failed_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        &harness.provider_key,
+        ACCOUNT,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn single_fallback_preserves_deletion_messages_during_manual_resend() {
+    let (mut harness, _server) = fallback_after_deletion(2);
+    let report = resend_two_failed_jobs(&mut harness).await;
+    assert_eq!((report.submitted, report.skipped_busy), (1, 1));
+    assert!(report.messages.iter().any(|msg| msg.contains("local score deleted")));
+}
+
+#[tokio::test]
+async fn single_fallback_only_resends_unfinished_jobs_after_a_partial_batch() {
+    let server = MockIr::spawn(|request| {
+        if !request.is_batch() {
+            Reply::Json(
+                200,
+                serde_json::json!({ "accepted": true, "score_id": "single-2", "best_updated": true }),
+            )
+        } else if request.keys().len() == 2 {
+            Reply::Json(413, serde_json::json!({}))
+        } else if request.keys() == ["key-1"] {
+            Reply::Json(200, all_created(request))
+        } else {
+            Reply::Json(404, serde_json::json!({ "statusMessage": "Page not found" }))
+        }
+    });
+    let mut harness = Harness::new(&server.base_url);
+    harness.enqueue_many(2);
+    let report = resend_two_failed_jobs(&mut harness).await;
+    assert_eq!((report.submitted, report.skipped_busy, report.failed), (2, 0, 0));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[..3].iter().all(Request::is_batch));
+    assert!(!requests[3].is_batch());
+    assert_eq!(requests[3].keys(), ["key-2"]);
+}
+
 #[tokio::test]
 async fn old_servers_release_jobs_and_fall_back_to_single_submissions() {
     let server = MockIr::spawn(|request| {

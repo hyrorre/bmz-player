@@ -51,14 +51,16 @@ static UNSUPPORTED_ORIGINS: LazyLock<Mutex<HashMap<String, Instant>>> =
 #[derive(Debug, Default)]
 pub struct IrBatchStep {
     pub report: IrSyncReport,
-    /// バッチ送信の対象として job を claim した。`false` は単曲送信の1手。
+    /// バッチで処理した結果かどうか。単曲APIに切り替えた後は `false`。
     pub batch: bool,
     /// 処理した job 数。0 ならまとめて送れる job が無かった（または送らずに戻した）。
     pub jobs: u32,
     /// HTTP で送った延べスコア数（再試行・413 分割での再送を含む）。次の要求までの間隔に使う。
     pub sent_scores: u32,
-    /// サーバーがバッチ API に対応していなかった。claim した job は送らずに戻した。
+    /// サーバーがバッチ API に対応していなかった。
     pub unsupported: bool,
+    /// バッチ送信の終了時に、未処理のままキューに戻した job の ID。
+    pub released_job_ids: Vec<i64>,
     /// 通信断・5xx・応答の欠落などで、保存を確認できなかった job がある。
     /// サーバー障害の疑いがあるため、一括送信はここで止める。
     pub server_failure: bool,
@@ -562,6 +564,7 @@ async fn send_claimed_batch(
         pending.into_iter().flatten().chain(singles).map(|item| item.job).collect::<Vec<_>>();
     if !unsent.is_empty() {
         network_db.release_claimed_ir_score_jobs(&unsent, now)?;
+        step.released_job_ids = unsent.iter().map(|job| job.id).collect();
     }
     Ok(())
 }
@@ -1024,9 +1027,15 @@ pub async fn sync_next_ir_jobs(
         IrSyncThrottle::none(),
     )
     .await?;
+    // The single job determines the outcome, but a previous batch attempt may
+    // have sent scores or recorded skips during the pre-send checks.
+    step.batch = false;
     step.jobs = report.processed;
-    step.outcomes = report.failures.iter().map(|failure| Some(failure.class)).collect();
-    step.report = report;
+    if report.submitted > 0 {
+        step.outcomes.push(None);
+    }
+    step.outcomes.extend(report.failures.iter().map(|failure| Some(failure.class)));
+    merge_sync_report(&mut step.report, report);
     Ok(step)
 }
 
@@ -1054,6 +1063,7 @@ pub async fn sync_pending_ir_jobs_batched(
         )
         .await?;
         if step.jobs == 0 {
+            merge_sync_report(&mut total, step.report);
             break;
         }
         remaining = remaining.saturating_sub(step.jobs);

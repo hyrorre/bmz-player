@@ -299,6 +299,7 @@ pub async fn sync_jobs_with(
                 }
                 continue;
             }
+            merge_sync_report(&mut outcome.report, step.report);
         }
         progress(IrManualProgress::JobSyncing { index: processed + 1, limit });
         let sync_result = match scope {
@@ -340,6 +341,7 @@ pub async fn sync_jobs_with(
             }
         };
         if report.processed == 0 {
+            merge_sync_report(&mut outcome.report, report);
             progress(IrManualProgress::NoQueuedJobs);
             break;
         }
