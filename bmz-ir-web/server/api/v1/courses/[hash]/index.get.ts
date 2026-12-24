@@ -1,16 +1,12 @@
 import { and, asc, count, eq, inArray, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import type { LnScorePolicy } from '../../../../../shared/types/ir'
-import { requireHex } from '../../../../services/ir'
+import { courseHashParam } from '../../../../services/course_ranking'
 import { LN_POLICIES } from '../../../../services/ir/common'
 import { isPublicCourse, publicPlayerCondition } from '../../../../services/moderation/visibility'
 
 export default defineEventHandler(async (event) => {
-  const courseHash = getRouterParam(event, 'hash')
-  if (!courseHash) {
-    throw createError({ statusCode: 400, statusMessage: 'course hash is required' })
-  }
-  requireHex(courseHash, 64, 'course hash')
+  const courseHash = courseHashParam(getRouterParam(event, 'hash'))
 
   const courses = await db
     .select()

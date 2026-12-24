@@ -1793,6 +1793,42 @@ function coursePayload(charts: string[], key: string, exScore = 100) {
 }
 
 describe('rankings, courses, and aggregates', () => {
+  for (const [route, handler] of [
+    ['', courseDetailHandler],
+    ['/ranking', courseRankingHandler],
+    ['/self-scores', courseSelfScoresHandler],
+  ] as const) {
+    test(`invalid course hash returns 400 for /courses/[hash]${route}`, async () => {
+      const { accessToken: token } = await createAuthTokens('alice')
+      const request = event({
+        path: `/api/v1/courses/invalid${route}`,
+        params: { hash: 'invalid' },
+        token,
+      })
+      await expectHttpError(handler(request), 400)
+    })
+
+    if (!route) continue
+    test(`invalid course rule returns 400 for /courses/[hash]${route}`, async () => {
+      const { accessToken: token } = await createAuthTokens('alice')
+      const payload = coursePayload([CHART_A, CHART_B], 'query-validation')
+      await submitCourseScore({ id: 'alice' }, payload)
+      const hash = payload.course.course_hash
+      const request = (rule: string) =>
+        handler(
+          event({
+            path: `/api/v1/courses/${hash}${route}?rule_mode=${rule}`,
+            params: { hash },
+            token,
+          }),
+        )
+      await expectHttpError(request('invalid'), 400)
+      await expectHttpError(request('Dx&rule_mode=Beatoraja'), 400)
+      await request('ALL')
+      await request('Beatoraja')
+    })
+  }
+
   test('list pagination normalizes fractional parameters before querying SQLite', async () => {
     const hash = computeCourseHash([CHART_A], {})
     const { accessToken: token } = await createAuthTokens('alice')
