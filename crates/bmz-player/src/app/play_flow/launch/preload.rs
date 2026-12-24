@@ -3269,7 +3269,7 @@ mod openlr2_battle_placement_tests {
             library,
             chart_id,
             &chart,
-            crate::ln_policy::LnPolicySetting::AutoLn,
+            &crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1),
             replay,
             None,
         )

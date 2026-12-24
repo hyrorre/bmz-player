@@ -33,9 +33,40 @@ impl Drop for PendingPracticeAudio {
     }
 }
 
+// Direct boot and RANDOM SELECT can enter Practice before the profile switches
+// to the chart. Keep transient Select gauge choices only for the same source.
+fn practice_start_options(
+    profile: &ProfileConfig,
+    source: SourceKeyMode,
+    selected: CurrentPlayOptions,
+    battle_target: Option<crate::screens::play_start::BattleTarget>,
+) -> (RuleMode, PlayStartOptions) {
+    let settings = profile.source_options_for(source);
+    let (gauge_auto_shift, bottom_shiftable_gauge) = if source == profile.active_source_mode {
+        (selected.gauge_auto_shift, selected.bottom_shiftable_gauge)
+    } else {
+        (settings.gauge_auto_shift, settings.bottom_shiftable_gauge)
+    };
+    let options = PlayStartOptions {
+        session_mode: SessionMode::Practice,
+        autoplay: false,
+        gauge: Some(selected.gauge),
+        gauge_auto_shift,
+        bottom_shiftable_gauge,
+        arrange: ArrangeOption::Normal,
+        s_random_scheme: crate::screens::play_session::SRandomScheme::from_correction(
+            profile.play.s_random_correction,
+        ),
+        h_random_threshold_ms: Some(crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS),
+        battle_target,
+        ..Default::default()
+    };
+    (settings.rule_mode, options)
+}
+
 /// The practice defaults of a chart. Under LR2 the play reads the chart again with OpenLR2's
 /// clock, rank and total, so the defaults (judge rank, graph, end time) come from that chart.
-pub(super) fn load_practice_defaults(
+fn load_practice_defaults(
     library_db: &crate::storage::library_db::LibraryDatabase,
     profile_paths: &crate::paths::ProfilePaths,
     rule_mode: bmz_gameplay::rule::RuleMode,
@@ -105,6 +136,78 @@ pub(super) fn load_practice_defaults(
 mod tests {
     use super::*;
     use bmz_core::freq::FreqAudioMode;
+    use bmz_core::key_mode::InputKeyMode;
+
+    #[test]
+    fn practice_options_follow_the_requested_chart_before_decide() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.activate_play_mode(InputKeyMode::K5);
+        profile.play.rule_mode = RuleMode::Dx;
+        profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
+        profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
+        profile.activate_play_mode(InputKeyMode::K7);
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        let mut selected = select_play_options_from_profile(&profile.play);
+        selected.gauge_auto_shift = GaugeAutoShiftConfig::Continue;
+        selected.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Easy;
+
+        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K5, selected, None);
+        assert_eq!(rule, RuleMode::Dx);
+        assert_eq!(options.gauge_auto_shift, GaugeAutoShiftConfig::BestClear);
+        assert_eq!(options.bottom_shiftable_gauge, BottomShiftableGaugeConfig::Normal);
+        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K7, selected, None);
+        assert_eq!(rule, RuleMode::Beatoraja);
+        assert_eq!(options.gauge_auto_shift, selected.gauge_auto_shift);
+        assert_eq!(options.bottom_shiftable_gauge, selected.bottom_shiftable_gauge);
+    }
+
+    #[test]
+    fn battle_replay_checks_the_source_chart_ln_policy_instead_of_the_cursor() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("battle.bms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00151:0101\n").unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+                .unwrap();
+        let chart = imported.chart;
+        assert_eq!(chart.source_key_mode(), SourceKeyMode::K5);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.activate_play_mode(InputKeyMode::K5);
+        profile.play.ln_mode_policy = LnPolicySetting::ForceCn;
+        profile.activate_play_mode(InputKeyMode::K7);
+        profile.play.ln_mode_policy = LnPolicySetting::ForceLn;
+        let mut replay = crate::storage::replay::ReplayFile::new(
+            chart.identity.file_sha256,
+            1,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![],
+        );
+        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+            lane: Lane::Key1,
+            started_at: TimeUs(-100_000),
+            alternate_scratch: false,
+            scratch_direction: None,
+        });
+        replay.ln_policy = "ForceCn".into();
+        let check = |replay: &mut crate::storage::replay::ReplayFile| {
+            prepare_battle_replay(
+                &boot.library_db,
+                imported.chart_id,
+                &chart,
+                &profile,
+                replay,
+                None,
+            )
+        };
+        check(&mut replay).unwrap();
+        replay.ln_policy = "ForceLn".into();
+        let error = check(&mut replay).unwrap_err();
+        assert!(error.to_string().contains("long note policy"));
+    }
 
     /// The practice defaults of `text` under `rule_mode`, from a library DB holding the chart. `saved`
     /// is a practice property already saved for the chart.
@@ -391,10 +494,12 @@ pub(super) fn prepare_battle_replay(
     library_db: &crate::storage::library_db::LibraryDatabase,
     chart_id: i64,
     chart: &bmz_chart::model::PlayableChart,
-    ln_mode_policy: crate::ln_policy::LnPolicySetting,
+    profile: &ProfileConfig,
     replay: &mut crate::storage::replay::ReplayFile,
     verified_bytes: Option<&[u8]>,
 ) -> Result<()> {
+    // The score uses the source slot even when OpenLR2 placed a different layout.
+    let ln_mode_policy = profile.source_options_for(chart.source_key_mode()).ln_mode_policy;
     let ln_policy = crate::ln_policy::score_ln_policy_for_chart(ln_mode_policy, chart);
     if replay.chart_sha256_bytes()? != chart.identity.file_sha256 {
         anyhow::bail!("battle replay chart hash does not match selected chart");
@@ -635,7 +740,7 @@ impl WinitApp {
                 &self.boot.library_db,
                 chart_id,
                 &chart,
-                self.boot.profile_config.play.ln_mode_policy,
+                &self.boot.profile_config,
                 replay,
                 verified_bytes,
             )?;
@@ -671,7 +776,17 @@ impl WinitApp {
         battle_target: Option<crate::screens::play_start::BattleTarget>,
         verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
-        let defaults = match self.load_practice_defaults_for_chart_with_bytes(
+        let (rule_mode, preload_options) = practice_start_options(
+            &self.boot.profile_config,
+            self.key_mode_for_chart(chart_id),
+            self.current_select_play_options(),
+            battle_target.clone(),
+        );
+        let defaults = match load_practice_defaults(
+            &self.boot.library_db,
+            &self.boot.profile_paths,
+            rule_mode,
+            self.select.gauge_option,
             chart_id,
             &cli,
             verified_chart_bytes.as_deref().map(Vec::as_slice),
@@ -695,7 +810,7 @@ impl WinitApp {
             is_double: defaults.is_double,
             cursor: 0,
             preview_time_ms: None,
-            battle_target: battle_target.clone(),
+            battle_target,
         };
         self.play.practice_session = None;
         self.result.finished_play = None;
@@ -703,22 +818,6 @@ impl WinitApp {
         self.result.result_exit = None;
         self.clear_active_course_state();
 
-        let preload_options = PlayStartOptions {
-            session_mode: SessionMode::Practice,
-            autoplay: false,
-            gauge: Some(self.select.gauge_option),
-            gauge_auto_shift: self.select.gauge_auto_shift_option,
-            bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
-            arrange: ArrangeOption::Normal,
-            s_random_scheme: crate::screens::play_session::SRandomScheme::from_correction(
-                self.boot.profile_config.play.s_random_correction,
-            ),
-            h_random_threshold_ms: Some(
-                crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS,
-            ),
-            battle_target,
-            ..Default::default()
-        };
         let snapshot = self.decide_snapshot_for_chart(chart_id);
         self.begin_decide_for_chart_with_snapshot_and_bytes(
             chart_id,
@@ -730,23 +829,6 @@ impl WinitApp {
             verified_chart_bytes,
         );
         tracing::info!(chart_id, "practice decide screen ready");
-    }
-
-    fn load_practice_defaults_for_chart_with_bytes(
-        &self,
-        chart_id: i64,
-        cli: &PracticeCliOverrides,
-        verified_bytes: Option<&[u8]>,
-    ) -> Result<PracticeChartDefaults> {
-        load_practice_defaults(
-            &self.boot.library_db,
-            &self.boot.profile_paths,
-            self.boot.profile_config.play.rule_mode,
-            self.select.gauge_option,
-            chart_id,
-            cli,
-            verified_bytes,
-        )
     }
 
     pub(super) fn practice_media_ready(&self) -> bool {
@@ -834,7 +916,7 @@ impl WinitApp {
             };
             if let Some(preloaded) = &self.play.preloaded_play_session {
                 practice.rules = crate::screens::practice::PracticeRuleContext::for_chart(
-                    self.boot.profile_config.play.rule_mode,
+                    preloaded.preloaded.score_key.rule_mode,
                     &preloaded.preloaded.chart,
                 );
                 clamp_practice_property(
@@ -1011,22 +1093,12 @@ impl WinitApp {
 
         let battle_target =
             self.play.practice_session.as_ref().and_then(|practice| practice.battle_target.clone());
-        let mut preload_options = PlayStartOptions {
-            session_mode: SessionMode::Practice,
-            autoplay: false,
-            gauge: Some(self.select.gauge_option),
-            gauge_auto_shift: self.select.gauge_auto_shift_option,
-            bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
-            arrange: ArrangeOption::Normal,
-            s_random_scheme: crate::screens::play_session::SRandomScheme::from_correction(
-                self.boot.profile_config.play.s_random_correction,
-            ),
-            h_random_threshold_ms: Some(
-                crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS,
-            ),
+        let (_, mut preload_options) = practice_start_options(
+            &self.boot.profile_config,
+            self.key_mode_for_chart(chart_id),
+            self.current_select_play_options(),
             battle_target,
-            ..Default::default()
-        };
+        );
         let key_modes = self
             .play
             .preloaded_play_session
@@ -1090,7 +1162,7 @@ impl WinitApp {
             && preloaded.chart_id == practice.chart_id
         {
             practice.rules = crate::screens::practice::PracticeRuleContext::for_chart(
-                self.boot.profile_config.play.rule_mode,
+                preloaded.preloaded.score_key.rule_mode,
                 &preloaded.preloaded.chart,
             );
         }

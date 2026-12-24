@@ -88,6 +88,53 @@ fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn practice_direct_and_random_start_use_the_chart_rule_before_decide() {
+    use crate::app::play_flow_launch_preload::ChartPlaySourcePolicy;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+
+    with_result_app(|mut app, id, _| {
+        assert_eq!(app.key_mode_for_chart(id), SourceKeyMode::K5);
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K5);
+        app.boot.profile_config.play.rule_mode = RuleMode::Dx;
+        app.boot.profile_config.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+        app.boot.profile_config.play.rule_mode = RuleMode::Beatoraja;
+        app.select.gauge_option = GaugeTypeConfig::Hard;
+        app.select.gauge_auto_shift_option = GaugeAutoShiftConfig::Off;
+        app.select.session_mode = SessionMode::Practice;
+        let selected = app.current_select_play_options();
+        for direct in [true, false] {
+            if direct {
+                app.enter_practice(id, PracticeCliOverrides::default());
+            } else {
+                app.start_chart_with_policy(id, ChartPlaySourcePolicy::RequireExactHash);
+            }
+            let decide = app.play.pending_decide.take().unwrap();
+            let practice = decide.launch.into_practice_session().unwrap();
+            assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K7);
+            assert_eq!(app.current_select_play_options(), selected);
+            assert_eq!(practice.rules.rule_mode, RuleMode::Dx);
+            assert_eq!(practice.property.start_gauge, 100);
+            assert_eq!(decide.options.gauge_auto_shift, GaugeAutoShiftConfig::BestClear);
+            let pending = app.play.pending_play_preload.take().unwrap();
+            let loaded = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
+            assert_eq!(loaded.preloaded.score_key.rule_mode, practice.rules.rule_mode);
+            if !direct {
+                app.play.preloaded_play_session = Some(loaded);
+                app.play.practice_session = Some(practice);
+                app.enter_play_scene(id, decide.options, decide.snapshot);
+                app.refresh_practice_preview_snapshot();
+                assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K5);
+                let preview = app.play.practice_session.as_ref().unwrap();
+                assert_eq!(preview.rules.rule_mode, RuleMode::Dx);
+                assert!(app.play.last_play_snapshot.as_ref().unwrap().practice_preview);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn lr2_preloaded_layout_never_reselects_the_primary_rule() {
     use crate::screens::play_session::build_prepared_play_session_from_preloaded;
     use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
