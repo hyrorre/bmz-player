@@ -103,6 +103,10 @@ HTTP POSTを送出する直前に、claim時のlease所有権（`status = 'sendi
 base URLは設定可能にし、既定値をrianIRのproduction URLとします。endpointの
 組み立てではbase URLの末尾slashを正規化し、HTTP timeoutを設けます。
 
+既定の接続先のキーは`rian-ir`、独自の接続先のキーは`rian-ir-`にoriginから生成した16進数32桁を続けたものです。
+どちらも単曲・コースのランキングはrianIRのAPIから取得し、Bearerトークンを送りません。
+BMZ IR専用のリプレイ送信やスコアへの追加署名は行わず、既存の該当ジョブは自動再送を停止します。
+
 login request:
 
 ```json

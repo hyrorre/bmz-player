@@ -700,6 +700,8 @@ impl ScoreDatabase {
                     params![sha_hex, ln, rule],
                 )?;
 
+                // Imported counters can cover history in a different DOUBLE bucket.
+                crate::storage::import_counts::refresh_chart_counts(&tx, &sha_hex)?;
                 (deleted_bests, deleted_slots, deleted_unrecorded)
             }
             ChartScoreDeleteScope::AllBuckets { .. } => {
@@ -1733,10 +1735,8 @@ mod tests {
                         "{stage}: target job must never be claimed during active deletion"
                     );
                     // Release unrelated job if claimed so later assertions remain deterministic.
-                    for job in claimed {
-                        assert_eq!(job.local_score_id, other_id);
-                        bg_net.release_paused_sending_ir_score_job(job.id, 10_000).unwrap();
-                    }
+                    assert!(claimed.iter().all(|job| job.local_score_id == other_id));
+                    bg_net.release_claimed_ir_score_jobs(&claimed, 10_000).unwrap();
                 })
                 .join()
                 .unwrap();

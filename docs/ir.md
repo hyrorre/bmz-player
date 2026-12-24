@@ -37,6 +37,9 @@ AUTOのfallbackをundefined部分へ適用した結果が単一種別なら`rule
 ## API一覧
 
 認証が必要なAPIは、Webのcookie sessionか、BMZ Player向けのbearer access tokenで呼び出します。
+スコア1件または譜面単位の履歴をcookie sessionで削除する場合は、同一オリジンの`Origin`、次いで`Referer`を確認します。
+両方ともない場合は`Sec-Fetch-Site: same-origin`が必要です。別サイトからの要求や送信元を確認できない要求には403を返します。
+Bearer認証での削除にはこれらのヘッダは不要です。
 
 ### 認証とアカウント
 
@@ -334,6 +337,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 各項目の扱いは次のとおりです。
 
 - `played_at`は、BMZ Playerからはunix秒で送ります。ISO文字列も受け付け、サーバーで正規化して保存します。クライアントの時計に由来する値なので、順位や監査の基準時刻にはサーバーが付ける`server_received_at`を使います。
+- 単曲・コースともに`result.played_at`の省略と`null`を許可します。日時に変換できない値は保存前に400で拒否し、一括送信では該当する項目だけを拒否します。
 - `play_count` / `clear_count`は送りません。サーバーが投稿履歴から集計します。
 - `device_type`はスコアを記録した主な入力デバイスです。判定のルールは[判定・EXスコア・クリアランプ](#判定exスコアクリアランプ)を参照してください。ランキングを分ける条件ではなく、表示・検索・検証の補助に使います。
 - `rule.ln_policy`は、プロファイルの設定と譜面のLN情報からBMZが正規化した値で、ランキング・best・集計の単位に使います。`rule.effective_ln_mode`は実際に降らせたLNの種別を示す補助情報です。`chart.ln_profile`はサーバーが譜面情報を補完・検証するための参考情報で、bestを分ける単位にはしません。
@@ -722,14 +726,17 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 
 ## コーススコア
 
+- コース詳細・ランキング・本人履歴のパスのハッシュは小文字の16進数64桁です。形式が不正な場合や、ランキング・本人履歴で無効な`rule_mode`を指定した場合は400を返します。公開対象のコースが見つからない場合、詳細とランキングは404を返します。
 - コースのidentityは`course_hash`です。プレイ順の譜面のSHA-256の配列と制約から`{"charts": [...], "constraints": {...}}`を作り、evidenceと同じ規則でcanonical JSONにしたもののSHA-256です。タイトルや出典URLは含めません。サーバーは受け取った定義から再計算し、一致しない場合は拒否します。
 - 初回のコーススコア送信で共有のコース情報を登録します。以降の送信は`NULL`や空文字の項目を補い、保存済みのタイトル・種別・出典URLを保持します。
 - ローカルの`courses.course_key`とは独立に計算します。BMS-IR向けには、LR2互換の長い`course_key`を`course.course_key`として一緒に送ります。BMS-IRから取得した表はサーバーが提供したkeyをそのまま使い、それ以外は標準のDan headerと譜面順のMD5から作ります。rianIR用のhashとは別です。
 - BMZ IRのscore identityは`course_hash + gauge + ln_policy + double_option + rule_mode + scoring`です。段位（class系の制約）ではゲージが制約で決まりますが、通常のコースではユーザーが選ぶため、gaugeを含めます。`ln_policy`は、コース内の全譜面のLN情報とコースのLN制約から、単曲と同じ規則で正規化します。
 - BMZ IRとBMS-IRには段位・コースの`play_options.double_option`を送ります。途中FAILEDを含むプレイ済みの各曲から、最初に適用したD-BATTLE（`battle`）またはBATTLE AS（`battle_auto_scratch`）を採用します。どの曲にも適用しなかった場合はFLIPを含めて`off`です。コース定義のハッシュは変わりません。
+- BMZ Playerはコースランキングの取得時に`rule_mode`を指定し、該当ルールの順位と参加人数を表示します。LR2のランキングはローカルのみです。
 - BMZ IRのランキングと本人履歴（`self-scores`）は`double_option`で区分を指定します。省略時は`off`です。順位・参加人数・自分の順位も区分ごとに集計します。WebのDOUBLEで切り替えられます。
 - 選曲画面とF11では、全曲がBATTLE非対応と分かる場合だけ通常区分に固定します。未所持の譜面などでキーモードが不明でも、コースのハッシュが分かれば選択中の区分を参照できます。AUTO SCRATCHが有効ならD-BATTLEをBATTLE ASとして扱います。Course Resultでは実際にプレイした区分を使います。
 - [移行0030](../server/db/migrations/sqlite/0030_course_double_option.sql)は既存の履歴とベストをIDごと保持し、すべて`off`に移します。旧データからBATTLEを特定できないためです。区分を送らない旧クライアントの投稿も`off`で受け付けます。ローカルの`score.db`に変更はありません。
+- `AssistEasy`ゲージで完走したコースの`result.clear`は`LightAssistEasy`です。従来の`AssistEasy`表記も受理し、同じクリア順位で扱います。途中FAILEDの場合はゲージにかかわらず`Failed`です。
 - bestは、EXスコア、クリア、BP（小さいほうが良い）、最大コンボの順で比べます。比較と更新を同じSQLで行います。
 - 同じプレイヤー・同じ`idempotency_key`の重複投稿には、既存の`course_score_id`を返します。bestの書き込みが完了していなければ再試行し、実際に更新した場合だけ`best_updated=true`を返します。
 - `GET /api/v1/courses/{course_hash}/ranking`はglobalだけで、`gauge` / `ln_policy` / `rule_mode`（それぞれ`ALL`で全体）で絞り込めます。`limit`（1〜200、既定100）と`offset`（0〜100000、既定0）でページを指定します。同点の順位はページをまたいでも同じです。認証付きの取得では、表示範囲外でも`ranking.self`に自分の順位を返します。`ranking.pagination.total`は条件に合う全プレイヤー数です。BMZ Playerは、ログイン済みならコースランキングも認証付きで取得し、Course Resultの自分の順位と参加人数に使います。
@@ -980,11 +987,14 @@ BMZ メニューの「ライブラリ → 曲フォルダ」で「IR通信を無
 - 1回の要求の待ち時間は最大60秒です。claimから180秒を過ぎたら新しい要求を始めず、送っていないjobを、試行回数と再試行の時刻を変えずにclaim前の状態（状態と更新時刻）に戻します。lease（300秒）の間に処理を終えるためです。
 - DBの更新・成功台帳の記録などに失敗して送信状態を確定できなかった場合は、送信中のまま残ったjobをclaim前の状態に戻して止めます（通常の一括送信・失敗分の一括の再送とも、次のバッチへ進みません）。サーバーに保存済みのjobも、再開時に同じkeyとpayloadで送り直すと`existing`になります。戻せなかったjobはlease（300秒）の後に再び取得します。
 - サーバーにバッチAPIがない（404 / 405）場合は、claimしたjobを送らずに戻し、そのoriginへのバッチ送信を1時間止めて単曲の送信を使います。1時間後に一度だけ確かめ直します。通信障害・5xx・429・認証エラーでは、単曲の送信へ切り替えません。
+- 単曲送信への切り替え時には、送信前に削除されたジョブの記録や分割送信で確定した結果を引き継ぎます。手動の一括再送では、未処理のジョブだけを単曲送信します。常駐workerとリザルト画面での送信間隔には、切り替え前にHTTPで送った件数も反映します。
 
-jobの状態は`pending` / `sending` / `succeeded` / `failed`です。
+jobの状態は`pending` / `sending` / `succeeded` / `failed` / `ineligible`です。
 
+- 同期の残件数には`pending`、`sending`、`failed`を数えます。キューの一覧には`ineligible`も含めます。旧バージョンの完了状態（`no_change`、`not_cleared`）はDBに残し、残件数と未完了一覧から除外します。
 - `pending` / `failed`は、`next_attempt_at`を過ぎると送信の対象になります。
 - `sending`は通常はworkerが処理中であることを示しますが、プロセスの終了などで残ることがあるため、`updated_at`から300秒（lease）を過ぎたものは再び送信の対象にします。
+- ローカルスコア削除のために送信を一時停止するときは、送信担当が取得した更新時刻と試行回数が両方とも一致する場合に限り、ジョブを戻します。別の担当が引き継いだ送信や、rianIRで結果が未確定の送信は上書きしません。
 - 再試行の間隔は、1分 → 5分 → 30分 → 2時間 → 以降24時間です。429が`Retry-After`を返した場合は、通常のbackoffより優先してその時刻まで待ちます。
 - 成功したjobはpayloadを空にし、同期の後に、30日以内または最新の500件だけを残します。未送信・失敗・送信中のjobは削除しません。
 - サーバーが制限のコード（[エラーコード](#エラーコード)）で拒否したjobは、`failed`のまま`next_attempt_at`を自動再試行が届かない時刻（`IR_JOB_NO_AUTO_RETRY_AT`、9999年末）にし、`last_error`の末尾に`[CHART_BLOCKED]`などのコードを残します。payloadとローカルのスコアは消しません。送信キューの画面では再試行の時刻を表示しません。

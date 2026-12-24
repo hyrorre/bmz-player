@@ -134,6 +134,9 @@ pub(super) async fn submit_replay_job(
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
         bail!("BMS-IR replay upload is not supported");
     }
+    if crate::ir::rian_ir::is_rian_ir_config(provider) {
+        bail!("rianIR replay upload is not supported");
+    }
     let payload: IrReplayJobPayload =
         serde_json::from_str(payload_json).context("failed to parse stored IR replay payload")?;
     let replay_path = replay_path.with_context(|| {

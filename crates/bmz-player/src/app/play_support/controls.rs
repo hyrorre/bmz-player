@@ -240,6 +240,12 @@ pub(in crate::app) fn play_e1_held_after_input(
     )
 }
 
+pub(in crate::app) fn session_uses_playback_rate_keys(
+    session: &crate::gameplay_runtime::PlaySessionObservation,
+) -> bool {
+    session.autoplay.as_ref().is_some_and(|auto| auto.is_full()) || session.replay_player.is_some()
+}
+
 #[cfg(test)]
 pub(in crate::app) fn autoplay_replay_playback_rate_from_pressed_inputs(
     pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,

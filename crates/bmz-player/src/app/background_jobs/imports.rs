@@ -12,9 +12,24 @@ enum DeletionResult {
 }
 
 impl WinitApp {
+    pub(in crate::app) fn can_delete_imports(&self) -> bool {
+        self.select_maintenance_allowed()
+            && !self.viewer_mode
+            && self.select.ir_battle.pending.is_none()
+            && self.jobs.pending_replay_import.is_none()
+    }
+
+    fn import_deletion_active(&self) -> bool {
+        self.jobs.import_deletion.is_some()
+            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
+    }
+
     pub(in crate::app) fn start_import_deletion(&mut self, request: ImportDeleteRequest) {
-        if self.jobs.import_deletion.is_some() || self.jobs.profile_change.is_some() {
+        if !self.can_delete_imports() || self.import_deletion_active() {
             return;
+        }
+        if let Some(ui) = self.ui.egui.as_mut() {
+            ui.begin_import_deletion(&request);
         }
         let paths = self.boot.profile_paths.clone();
         let (tx, finished) = mpsc::channel();
@@ -36,9 +51,6 @@ impl WinitApp {
             tracing::error!(%error, "failed to start import cleanup");
         }
         self.jobs.import_deletion = Some(Box::new(PendingImportDeletion { finished }));
-        if let Some(ui) = self.ui.egui.as_mut() {
-            ui.set_import_deletion(true, None, String::new(), false);
-        }
     }
 
     pub(in crate::app) fn poll_import_deletion(&mut self) {
@@ -69,8 +81,9 @@ impl WinitApp {
                 (None, text.text("import-delete-failed"), true)
             }
         };
+        let preview = preview.filter(|_| self.can_delete_imports());
         if let Some(ui) = self.ui.egui.as_mut() {
-            ui.set_import_deletion(false, preview, message, error);
+            ui.finish_import_deletion(preview, message, error);
         }
     }
 
@@ -90,7 +103,7 @@ impl WinitApp {
     }
 
     pub(in crate::app) fn import_external_scores(&mut self, request: ScoreImportRequest) {
-        if self.jobs.import_deletion.is_some() {
+        if self.import_deletion_active() {
             return;
         }
         let label = if request.kind.uses_lr2_schema() {
@@ -147,6 +160,9 @@ impl WinitApp {
         &mut self,
         request: ImportBeatorajaReplaysRequest,
     ) {
+        if self.import_deletion_active() {
+            return;
+        }
         if self.jobs.pending_replay_import.is_some() {
             if let Some(egui) = self.ui.egui.as_mut() {
                 egui.set_replay_import_status("replay import is already running".to_string(), true);

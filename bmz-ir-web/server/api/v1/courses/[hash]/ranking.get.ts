@@ -2,43 +2,27 @@ import { eq, sql } from 'drizzle-orm'
 import { getQuery } from 'h3'
 import { db, schema } from 'hub:db'
 import { IR_RANKING_MAX_OFFSET } from '../../../../../shared/constants/ir'
-import { asRuleMode, normalizeGaugeName, requireHex } from '../../../../services/ir'
 import { clampInteger } from '../../../../services/ir/common'
 import { isPublicCourse, publicPlayerCondition } from '../../../../services/moderation/visibility'
 import { resolveIrUser } from '../../../../utils/auth'
 import {
   courseComboBreaks,
-  courseDoubleOption,
+  courseHashParam,
+  courseScoreFilters,
   fetchCourseRankingPage,
   type RankedCourseRow,
 } from '../../../../services/course_ranking'
 
 /** コースランキング (global のみ)。EX score 降順、同点同順位。 */
 export default defineEventHandler(async (event) => {
-  const courseHash = getRouterParam(event, 'hash')
-  if (!courseHash) {
-    throw createError({ statusCode: 400, statusMessage: 'course hash is required' })
-  }
-  requireHex(courseHash, 64, 'course hash')
+  const courseHash = courseHashParam(getRouterParam(event, 'hash'))
   if (!(await isPublicCourse(courseHash))) {
     throw createError({ statusCode: 404, statusMessage: 'Course not found' })
   }
   const user = await resolveIrUser(event)
 
   const query = getQuery(event)
-  const doubleOption = courseDoubleOption(query.double_option)
-  const gauge =
-    typeof query.gauge === 'string' && query.gauge && query.gauge !== 'ALL'
-      ? normalizeGaugeName(query.gauge)
-      : null
-  const lnPolicy =
-    typeof query.ln_policy === 'string' && query.ln_policy && query.ln_policy !== 'ALL'
-      ? query.ln_policy
-      : null
-  const ruleMode =
-    typeof query.rule_mode === 'string' && query.rule_mode && query.rule_mode !== 'ALL'
-      ? asRuleMode(query.rule_mode)
-      : null
+  const { doubleOption, gauge, lnPolicy, ruleMode } = courseScoreFilters(query)
   const limit = clampInteger(query.limit, 100, 1, 200)
   const offset = clampInteger(query.offset, 0, 0, IR_RANKING_MAX_OFFSET)
   const conditions = [

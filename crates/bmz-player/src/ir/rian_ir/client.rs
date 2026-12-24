@@ -317,6 +317,24 @@ fn custom_rian_ir_uses_a_distinct_key_for_each_origin() {
     assert_eq!(key("https://IR.example.test:443/api"), key("https://ir.example.test"));
     assert_ne!(key("https://ir.example.test"), RIAN_IR_PROVIDER);
     assert_ne!(key("https://ir.example.test"), key("https://ir.example.test:8443"));
+    assert!(is_rian_ir_provider(&key("https://ir.example.test:8443")));
+}
+
+#[cfg(test)]
+#[test]
+fn custom_rian_ir_keys_require_exactly_one_origin_suffix() {
+    let suffix = "0123456789abcdef".repeat(2);
+    assert!(is_rian_ir_provider(&format!("  RIAN-IR-{suffix}  ")));
+    for other in [
+        "rian-ir-".to_string(),
+        format!("rian-ir-{}", &suffix[..31]),
+        format!("rian-ir-{}g", &suffix[..31]),
+        format!("rian-ir-{suffix}0"),
+        format!("rianir-{suffix}"),
+        format!("other-{suffix}"),
+    ] {
+        assert!(!is_rian_ir_provider(&other), "{other}");
+    }
 }
 
 pub(super) fn parse_base_url(base_url: &str) -> Result<Url> {

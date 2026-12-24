@@ -785,6 +785,7 @@ impl NetworkDatabase {
                 "UPDATE ir_score_jobs
                  SET status = ?2, updated_at = ?3
                  WHERE id = ?1 AND status = 'sending' AND updated_at = ?4
+                   AND attempt_count = ?5
                    AND NOT (
                        kind IN ('score', 'replay', 'attestation')
                        AND local_score_id IN (
@@ -792,7 +793,7 @@ impl NetworkDatabase {
                            WHERE state = 'confirmed'
                        )
                    )",
-                params![job.id, job.status, job.updated_at, claimed_at],
+                params![job.id, job.status, job.updated_at, claimed_at, job.attempt_count],
             )?;
         }
         tx.commit()?;
@@ -917,7 +918,7 @@ impl NetworkDatabase {
                AND account_id = ?2
                AND kind = ?3
                AND id NOT IN (SELECT job_id FROM ir_folder_held_jobs)
-               AND status NOT IN ('succeeded', 'ineligible')",
+               AND status IN ('pending', 'sending', 'failed')",
             params![provider, account_id, kind.as_str()],
             |row| row.get(0),
         )?;
@@ -938,7 +939,7 @@ impl NetworkDatabase {
                 created_at, updated_at, kind
              FROM ir_score_jobs
              WHERE provider = ?1 AND account_id = ?2 AND kind = ?3
-               AND status NOT IN ('succeeded', 'ineligible')",
+               AND status IN ('pending', 'sending', 'failed')",
         )?;
         let jobs =
             stmt.query_map(params![provider, account_id, kind.as_str()], ir_score_job_from_row)?;
@@ -972,7 +973,7 @@ impl NetworkDatabase {
                AND account_id = ?4
                AND kind = ?5
                AND {AVAILABLE_IR_JOBS}
-               AND status NOT IN ('succeeded', 'ineligible')"
+               AND status IN ('pending', 'sending', 'failed')"
         );
         let (claimable, leased, total): (i64, i64, i64) = self.conn.query_row(
             &sql,
@@ -2028,7 +2029,12 @@ impl NetworkDatabase {
     /// Release a claimed (`sending`) job back to `pending`/`failed` when local score deletion is
     /// paused in Phase 1 (`state = 'pending'`), preserving `attempt_count`, `next_attempt_at`,
     /// `last_error`, and `payload_json`.
-    pub fn release_paused_sending_ir_score_job(&mut self, job_id: i64, now: i64) -> Result<bool> {
+    pub(crate) fn release_paused_sending_ir_score_job(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        now: i64,
+    ) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
             "UPDATE ir_score_jobs
@@ -2036,13 +2042,15 @@ impl NetworkDatabase {
                  updated_at = ?2
              WHERE id = ?1
                AND status = 'sending'
+               AND updated_at = ?3
+               AND attempt_count = ?4
                AND kind IN ('score', 'replay', 'attestation')
                AND NOT EXISTS (
                    SELECT 1 FROM ir_deleted_local_scores d
                    WHERE d.local_score_id = ir_score_jobs.local_score_id
                      AND d.state = 'confirmed'
                )",
-            params![job_id, now],
+            params![job_id, now, lease.updated_at, lease.attempt_count],
         )?;
         tx.commit()?;
         Ok(updated > 0)
@@ -2082,7 +2090,7 @@ fn ir_score_job_filter_sql(
         values.extend(filter.kinds.iter().map(|kind| Value::Text(kind.as_str().to_string())));
     }
     if filter.statuses.is_empty() {
-        clauses.push("status != 'succeeded'".to_string());
+        clauses.push("status IN ('pending', 'sending', 'failed', 'ineligible')".to_string());
     } else {
         clauses.push(format!("status IN ({})", sql_placeholders(filter.statuses.len())));
         values

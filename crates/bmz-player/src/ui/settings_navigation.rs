@@ -8,6 +8,15 @@ fn menu_collapse_id() -> egui::Id {
 }
 
 impl EguiLayer {
+    #[cfg(all(test, windows))]
+    pub(crate) fn open_import_tab_for_test(&mut self, replay: bool) {
+        self.open_advanced_settings();
+        let mut navigation = SettingsNavigation::load(&self.ctx);
+        navigation.page = SettingsPage::Import;
+        navigation.subpages[SettingsPage::Import as usize] = usize::from(replay);
+        navigation.store(&self.ctx);
+    }
+
     pub(crate) fn video_export_visible(&self) -> bool {
         self.visible
             && SettingsNavigation::load(&self.ctx).page == SettingsPage::VideoExport
@@ -380,6 +389,10 @@ impl SettingsNavigation {
 
     fn subpage(&self) -> usize {
         self.subpages[self.page as usize]
+    }
+
+    pub(super) fn score_import_selected(&self) -> bool {
+        self.page == SettingsPage::Import && self.subpage() == 0
     }
 
     pub(super) fn accepts_key_capture(&self) -> bool {

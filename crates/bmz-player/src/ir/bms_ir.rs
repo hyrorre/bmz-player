@@ -351,7 +351,6 @@ impl BmsIrClient {
         course_hash: &str,
         course_key: &str,
         request: &IrCourseRankingRequest,
-        rule_mode: RuleMode,
         player_id: &str,
         game_token: &str,
     ) -> Result<IrCourseRankingResult> {
@@ -360,7 +359,7 @@ impl BmsIrClient {
             "course_key": course_key,
             "gauge": request.gauge,
             "ln_policy": request.ln_policy,
-            "rule_mode": rule_mode.as_str(),
+            "rule_mode": request.rule_mode.as_str(),
             "limit": request.limit,
         });
         self.post_authenticated(
@@ -1271,6 +1270,7 @@ mod tests {
             double_option: Default::default(),
             gauge: "Class".to_string(),
             ln_policy: "ForceLn".to_string(),
+            rule_mode: RuleMode::Beatoraja,
             limit: 20,
         };
         assert_eq!(
@@ -1279,7 +1279,6 @@ mod tests {
                     course_hash,
                     "efefefefefefefefefefefefefefefefcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
                     &course_request,
-                    RuleMode::Beatoraja,
                     "123",
                     "token",
                 )
@@ -1293,6 +1292,7 @@ mod tests {
         assert!(
             course_ranking_request.starts_with("POST /api/bmz-player/v1/course-ranking HTTP/1.1")
         );
+        assert_eq!(request_json(&course_ranking_request)["rule_mode"], "Beatoraja");
         assert_eq!(
             request_json(&course_ranking_request)["course_key"],
             "efefefefefefefefefefefefefefefefcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"

@@ -36,9 +36,51 @@ pub(super) struct ScoreImportForm {
 #[derive(Default)]
 pub(super) struct ImportDeleteForm {
     rule: Option<RuleMode>,
-    pub(super) preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
-    pub(super) busy: bool,
-    pub(super) feedback: ImportFeedback,
+    preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
+    pending: Option<ImportDeleteTask>,
+    feedback: ImportFeedback,
+}
+
+enum ImportDeleteTask {
+    Preview,
+    DismissedPreview,
+    Delete,
+}
+
+impl ImportDeleteForm {
+    pub(super) fn blocks_game_input(&self) -> bool {
+        self.preview.is_some() || matches!(self.pending, Some(ImportDeleteTask::Delete))
+    }
+
+    pub(super) fn begin(&mut self, request: &ImportDeleteRequest) {
+        self.preview = None;
+        self.feedback = ImportFeedback::default();
+        self.pending = Some(match request {
+            ImportDeleteRequest::Preview(_) => ImportDeleteTask::Preview,
+            ImportDeleteRequest::Confirm(_) => ImportDeleteTask::Delete,
+        });
+    }
+
+    pub(super) fn dismiss_preview(&mut self) {
+        // The plan owns the SQLite connection used to check data_version.
+        self.preview = None;
+        if matches!(self.pending, Some(ImportDeleteTask::Preview)) {
+            self.pending = Some(ImportDeleteTask::DismissedPreview);
+        }
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
+        feedback: ImportFeedback,
+    ) {
+        match self.pending.take() {
+            Some(ImportDeleteTask::Preview) => self.preview = preview,
+            Some(ImportDeleteTask::Delete) => {}
+            Some(ImportDeleteTask::DismissedPreview) | None => return,
+        }
+        self.feedback = feedback;
+    }
 }
 
 #[derive(Default)]
@@ -330,6 +372,7 @@ mod library_state_tests {
             ..Default::default()
         };
         let library = EguiLibraryInput {
+            can_delete_imports: true,
             downloads: &Default::default(),
             download_preview: &Default::default(),
             download_scope: None,

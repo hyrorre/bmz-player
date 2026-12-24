@@ -12,8 +12,12 @@ const TOKEN: &str = "mock-rian-api-token";
 const ACCEPTED: &str = "200 OK";
 
 fn setup_provider(profile_root: &Path, base_url: String) -> (IrConfig, String) {
+    setup_provider_with_key(profile_root, base_url, "rian-test")
+}
+
+fn setup_provider_with_key(profile_root: &Path, base_url: String, key: &str) -> (IrConfig, String) {
     let mut provider = IrProviderConfig::rian_ir();
-    provider.provider_key = "rian-test".into();
+    provider.provider_key = key.into();
     provider.enabled = true;
     provider.account_id = "account".into();
     provider.base_url = base_url;
@@ -65,7 +69,9 @@ fn enqueue_job(
                 "max_combo": 1, "bp": 0, "total_notes": 1 }
         })
         .to_string(),
-        _ => unreachable!(),
+        IrJobKind::Replay | IrJobKind::Attestation => {
+            json!({"remote_score_id": "remote"}).to_string()
+        }
     };
     db.enqueue_ir_score_job(&NewIrScoreJob {
         provider: provider_key.to_string(),
@@ -131,6 +137,98 @@ fn assert_submission_log_redacts_token(data: &ProfileTestDir) {
     if let Ok(contents) = std::fs::read_to_string(log_path) {
         assert!(!contents.contains(TOKEN), "submission log leaked token: {contents}");
     }
+}
+
+#[tokio::test]
+async fn custom_rian_ir_rankings_use_rian_routes_without_bearer_credentials() {
+    use crate::ir::ranking::{
+        ChartRankingQuery, CourseRankingTarget, fetch_course_ranking, fetch_ranking,
+    };
+    use bmz_gameplay::rule::RuleMode;
+
+    let data = ProfileTestDir::new();
+    let boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (_, provider) =
+        setup_provider_with_key(root, base_url.clone(), &format!("rian-ir-{}", "ab".repeat(16)));
+    let serve = async {
+        for (route, hash) in [
+            ("get_score.php?sha256=", "ab".repeat(32)),
+            ("get_course_score.php?course_sha256=", "cd".repeat(32)),
+        ] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).await.unwrap();
+            assert!(request.starts_with(&format!("GET /api/score/{route}{hash}&")), "{request}");
+            while !request.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut request).await.unwrap() > 0);
+            }
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            assert!(!request.contains(TOKEN));
+            reader
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let query = ChartRankingQuery {
+        profile_root: root.clone(),
+        local_score_id: None,
+        provider,
+        base_url,
+        chart_sha256_hex: "ab".repeat(32),
+        chart_md5_hex: None,
+        ln_policy: LnScorePolicy::AutoLn,
+        double_option: Default::default(),
+        rule_mode: RuleMode::Beatoraja,
+    };
+    let target = CourseRankingTarget {
+        library_course_id: None,
+        local_course_score_id: None,
+        course_hash: "01".repeat(32),
+        rian_course_hash_v1: "cd".repeat(32),
+        bms_ir_course_key: None,
+        double_option: Default::default(),
+        gauge: "Normal".into(),
+        ln_policy: "AutoLn".into(),
+        rule_mode: query.rule_mode,
+    };
+    let fetch = async {
+        fetch_ranking(&query, IrRankingScope::Global).await.unwrap();
+        fetch_course_ranking(root, &query.provider, &query.base_url, &target).await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(serve, fetch) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn custom_rian_ir_skips_replays_and_stops_queued_bmz_only_jobs() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let db = &mut boot.network_db;
+    let (_socket, base_url) = refused_endpoint();
+    let (config, key) =
+        setup_provider_with_key(root, base_url, &format!("rian-ir-{}", "ab".repeat(16)));
+    for kind in [IrJobKind::Replay, IrJobKind::Attestation] {
+        enqueue_job(db, &key, kind, 42);
+        let report = sync(db, &data, root, &boot.profile_paths.score_db, &config, 100).await;
+        assert_eq!((report.failed, report.submitted), (1, 0), "{:?}", report.messages);
+        let job = db.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT, "{}", job.last_error);
+        assert!(job.last_error.contains("rianIR"), "{}", job.last_error);
+    }
+    enqueue_job(db, &key, IrJobKind::Score, 43);
+    let mut score = db.ir_score_jobs_for_local_score(IrJobKind::Score, 43).unwrap().remove(0);
+    score.payload_json = "not parsed for a submit-only provider".into();
+    assert!(replay_job_for_score(&score, "remote", 101).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1131,6 +1229,38 @@ async fn rian_load_queue_settles_expired_unknown_sending_into_failed_tab() {
     assert_eq!(view.rows[0].job.attempt_count, 1);
     assert_eq!(view.rows[0].job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
     assert!(view.rows[0].job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+}
+
+#[test]
+fn paused_release_preserves_a_new_rian_in_flight_hold() {
+    use crate::storage::network_db::{ClaimedJobDeleteState, IrSendingLease};
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let db = &mut boot.network_db;
+    let id = enqueue_job(db, "rian-ir", IrJobKind::Score, 42);
+    let first = db.claim_pending_ir_score_jobs(100, 1, false).unwrap().remove(0);
+    db.prepare_delete_local_scores(&[42]).unwrap();
+    assert_eq!(
+        db.check_claimed_ir_score_job_delete_state(first.id, first.kind, 42).unwrap(),
+        ClaimedJobDeleteState::PausedPendingDelete
+    );
+    // The first worker is suspended after observing the pause. Deletion is rolled back.
+    db.abort_pending_delete_local_scores(&[42]).unwrap();
+    let second = db.claim_pending_ir_score_jobs(401, 1, false).unwrap().remove(0);
+    let lease = IrSendingLease { updated_at: 401, attempt_count: second.attempt_count };
+    assert!(db.mark_ir_score_job_rian_in_flight(id, lease, 405).unwrap());
+    assert!(
+        !db.release_paused_sending_ir_score_job(first.id, first.sending_lease(100), 410).unwrap()
+    );
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!((job.status.as_str(), job.updated_at), ("sending", 405));
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+    assert!(db.claim_pending_ir_score_jobs(706, 1, false).unwrap().is_empty());
+    let settled = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(settled.status, "failed");
+    assert!(crate::ir::rian_ir::requires_explicit_resend(&settled));
 }
 
 #[tokio::test]

@@ -1029,8 +1029,7 @@ impl WinitApp {
 
     pub(super) fn active_play_uses_playback_rate_keys(&self) -> bool {
         self.play.active_play.as_ref().is_some_and(|active_play| {
-            active_play.running.session.autoplay.is_some()
-                || active_play.running.session.replay_player.is_some()
+            session_uses_playback_rate_keys(&active_play.running.session)
         })
     }
 
@@ -1038,9 +1037,7 @@ impl WinitApp {
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };
-        if active_play.running.session.autoplay.is_none()
-            && active_play.running.session.replay_player.is_none()
-        {
+        if !session_uses_playback_rate_keys(&active_play.running.session) {
             return;
         }
         // Speed keys multiply the session's base rate for as long as they are held.

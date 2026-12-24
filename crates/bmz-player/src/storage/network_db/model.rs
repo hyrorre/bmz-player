@@ -120,6 +120,14 @@ pub struct IrScoreJobRecord {
     pub updated_at: i64,
 }
 
+impl IrScoreJobRecord {
+    /// Claim returns the pre-claim row so it can be restored. Its updated_at is
+    /// not the timestamp written by this worker.
+    pub(crate) fn sending_lease(&self, claimed_at: i64) -> IrSendingLease {
+        IrSendingLease { updated_at: claimed_at, attempt_count: self.attempt_count }
+    }
+}
+
 /// 送信キュー一覧用の軽量レコード。重い `payload_json` は含めない。
 #[derive(Debug, Clone)]
 pub struct IrScoreJobSummary {
@@ -145,7 +153,7 @@ pub struct IrScoreJobListFilter<'a> {
     pub account_id: Option<&'a str>,
     /// 空なら全kind。
     pub kinds: &'a [IrJobKind],
-    /// 空なら `succeeded` 以外（キューに残っているもの）。
+    /// 空なら現在のキューに残る状態だけ（`ineligible` を含む）。旧完了状態は含めない。
     pub statuses: &'a [IrScoreJobStatus],
     pub limit: u32,
     pub offset: u32,

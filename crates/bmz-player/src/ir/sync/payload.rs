@@ -17,6 +17,9 @@ pub(super) async fn submit_score_attestation_job(
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
         bail!("BMS-IR score attestation is not supported");
     }
+    if crate::ir::rian_ir::is_rian_ir_config(provider) {
+        bail!("rianIR score attestation is not supported");
+    }
     const ATTESTATION_PURPOSE: &str = "score_attestation";
     const ATTESTATION_SCHEMA: &str = "bmz-score-attestation-v1";
 

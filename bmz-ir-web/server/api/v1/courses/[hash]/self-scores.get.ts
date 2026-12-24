@@ -1,33 +1,20 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { getQuery } from 'h3'
 import { db, schema } from 'hub:db'
-import { courseComboBreaks, courseDoubleOption } from '../../../../services/course_ranking'
-import { asRuleMode, normalizeGaugeName, requireHex } from '../../../../services/ir'
+import {
+  courseComboBreaks,
+  courseHashParam,
+  courseScoreFilters,
+} from '../../../../services/course_ranking'
 import { parseListPagination } from '../../../../services/ir/common'
 import { requireIrUser } from '../../../../utils/auth'
 
 export default defineEventHandler(async (event) => {
-  const courseHash = getRouterParam(event, 'hash')
-  if (!courseHash) {
-    throw createError({ statusCode: 400, statusMessage: 'course hash is required' })
-  }
-  requireHex(courseHash, 64, 'course hash')
+  const courseHash = courseHashParam(getRouterParam(event, 'hash'))
 
   const user = await requireIrUser(event)
   const query = getQuery(event)
-  const doubleOption = courseDoubleOption(query.double_option)
-  const gauge =
-    typeof query.gauge === 'string' && query.gauge && query.gauge !== 'ALL'
-      ? normalizeGaugeName(query.gauge)
-      : null
-  const lnPolicy =
-    typeof query.ln_policy === 'string' && query.ln_policy && query.ln_policy !== 'ALL'
-      ? query.ln_policy
-      : null
-  const ruleMode =
-    typeof query.rule_mode === 'string' && query.rule_mode && query.rule_mode !== 'ALL'
-      ? asRuleMode(query.rule_mode)
-      : null
+  const { doubleOption, gauge, lnPolicy, ruleMode } = courseScoreFilters(query)
   const { limit, offset } = parseListPagination(query)
   const conditions = [
     eq(schema.courseScores.playerId, user.id),

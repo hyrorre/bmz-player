@@ -371,6 +371,12 @@ describe('course score validation', () => {
     )
   })
 
+  test('rejects an invalid course play time before saving', () => {
+    const payload = baseCourseSubmission()
+    payload.result.played_at = 9e12
+    expect(() => validateCourseScoreSubmission(payload)).toThrow('result.played_at')
+  })
+
   test('accepts a failed course with a partial result', () => {
     const payload = baseCourseSubmission()
     payload.result.clear = 'Failed'
@@ -411,8 +417,23 @@ describe('course score validation', () => {
     )
   })
 
+  test('accepts neither assist lamp on a failed course or a different gauge', () => {
+    for (const clear of ['LightAssistEasy', 'AssistEasy']) {
+      const payload = baseCourseSubmission()
+      payload.result.clear = clear
+      payload.rule.gauge = 'Easy'
+      expect(() => validateCourseScoreSubmission(payload)).toThrow('result.clear must be Easy')
+
+      payload.rule.gauge = 'AssistEasy'
+      payload.result.course_clear = false
+      payload.result.course_failed = true
+      expect(() => validateCourseScoreSubmission(payload)).toThrow('result.clear must be Failed')
+    }
+  })
+
   test('derives the completed course lamp from the final gauge', () => {
     const cases = [
+      ['AssistEasy', 'LightAssistEasy'],
       ['AssistEasy', 'AssistEasy'],
       ['Easy', 'Easy'],
       ['Normal', 'Normal'],

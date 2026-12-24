@@ -24,6 +24,168 @@ fn select_app(mut boot: BootstrappedApp, event_loop: &EventLoop<AppUserEvent>) -
     app
 }
 
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone"]
+fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
+    use crate::ui::ImportDeleteRequest;
+    use bmz_gameplay::input::backend::DeviceTimestamp;
+
+    fn finish_deletion_job(app: &mut WinitApp) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.jobs.import_deletion.is_some() {
+            app.poll_import_deletion();
+            assert!(Instant::now() < deadline, "import deletion timed out");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let (data, mut app, [chart, ..]) = super::autoplay_folder::folder_autoplay_app(&event_loop);
+    assert!(!app.can_delete_imports());
+    app.first_frame_startup_completed = true;
+    // The completed IR download can launch a battle without a new input event.
+    app.select.ir_battle.pending = Some(mpsc::channel().1);
+    assert!(!app.can_delete_imports());
+    app.select.ir_battle.pending = None;
+    app.boot
+        .score_db
+        .conn()
+        .execute("INSERT INTO imported_key_press_counts VALUES(1,1,1,5)", [])
+        .unwrap();
+    #[allow(deprecated)]
+    let window =
+        event_loop.create_window(Window::default_attributes().with_visible(false)).unwrap();
+    let mut ui = EguiLayer::new(&window, false, vec![], app.jobs.ir_manual.clone());
+    ui.open_import_tab_for_test(false);
+    app.window = Some(Arc::new(window));
+    app.ui.egui = Some(ui);
+    app.run_egui_frame(None);
+
+    // A preview finishing after F1 closes and reopens the menu must not reappear.
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    assert!(app.jobs.import_deletion.is_some());
+    app.ui.egui.as_mut().unwrap().toggle();
+    app.ui.egui.as_mut().unwrap().toggle();
+    finish_deletion_job(&mut app);
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+
+    let replay = || ImportBeatorajaReplaysRequest::new(data.paths.data_dir.join("missing-replay"));
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    app.spawn_beatoraja_replay_import(replay());
+    assert!(app.jobs.pending_replay_import.is_none());
+    finish_deletion_job(&mut app);
+    assert!(app.ui.egui.as_ref().unwrap().blocks_game_input(false));
+    app.run_egui_frame(None);
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+    app.spawn_beatoraja_replay_import(replay());
+    assert!(app.jobs.pending_replay_import.is_none());
+
+    app.ui.egui.as_mut().unwrap().open_import_tab_for_test(true);
+    app.run_egui_frame(None);
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+    assert!(!app.ui.egui.as_ref().unwrap().blocks_game_input(false));
+    app.spawn_beatoraja_replay_import(replay());
+    assert!(app.jobs.pending_replay_import.is_some());
+    app.ui.egui.as_mut().unwrap().open_import_tab_for_test(false);
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    assert!(app.jobs.import_deletion.is_none());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.jobs.pending_replay_import.is_some() {
+        app.poll_pending_replay_import();
+        assert!(Instant::now() < deadline, "replay import timed out");
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    finish_deletion_job(&mut app);
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+    app.ui.egui.as_mut().unwrap().open_skin_settings();
+    app.run_egui_frame(None);
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+
+    app.ui.egui.as_mut().unwrap().open_import_tab_for_test(false);
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    finish_deletion_job(&mut app);
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+    app.viewer_mode = true;
+    app.viewer_waiting = true;
+    app.play.last_play_snapshot = Some(Default::default());
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Play);
+    app.run_egui_frame(None);
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
+    let path = app.boot.profile_paths.score_db.clone();
+    let confirm = || {
+        let db = ScoreDatabase::open(&path).unwrap();
+        let plan =
+            crate::storage::score_db::delete_imports::ImportDeletion::preview(db, None).unwrap();
+        ImportDeleteRequest::Confirm(Box::new(plan))
+    };
+    let imported_rows = |app: &WinitApp| {
+        app.boot
+            .score_db
+            .conn()
+            .query_row("SELECT count(*) FROM imported_key_press_counts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    app.start_import_deletion(ImportDeleteRequest::Preview(None));
+    assert!(app.jobs.import_deletion.is_none());
+    app.start_import_deletion(confirm());
+    assert!(app.jobs.import_deletion.is_none());
+    assert_eq!(imported_rows(&app), 1);
+
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.play.last_play_snapshot = None;
+    app.play.pending_play_start = Some(PendingPlayStart::from_snapshot(
+        chart,
+        Default::default(),
+        &RenderSnapshot::default(),
+        &app.boot.profile_config,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        Default::default(),
+    ));
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Play);
+    app.start_import_deletion(confirm());
+    assert!(app.jobs.import_deletion.is_none());
+    app.play.pending_play_start = None;
+
+    // Closing F1 must not let Enter start a chart until the write has been applied.
+    let play_selected = |app: &mut WinitApp, ns| {
+        app.select.select_items = vec![SelectItem::Chart(select_chart_row(chart as usize))];
+        app.select.selected_index = 0;
+        for state in [ElementState::Pressed, ElementState::Released] {
+            app.route_keyboard_input(&Stroke {
+                physical_key: PhysicalKey::Code(KeyCode::Enter),
+                state,
+                repeat: false,
+                timestamp: DeviceTimestamp::MonotonicNs(ns),
+                text: None,
+                native: false,
+            });
+        }
+    };
+    app.run_egui_frame(None);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
+    app.start_import_deletion(confirm());
+    assert!(app.jobs.import_deletion.is_some());
+    app.ui.egui.as_mut().unwrap().toggle();
+    app.run_egui_frame(None);
+    play_selected(&mut app, 1_000_000_000);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
+    app.execute_select_skin_event(15, 0);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
+    assert!(app.ui.egui.as_ref().unwrap().blocks_game_input(false));
+    finish_deletion_job(&mut app);
+    assert_eq!(imported_rows(&app), 0);
+    assert!(!app.ui.egui.as_ref().unwrap().blocks_game_input(false));
+    wait_for_select_list(&mut app);
+    play_selected(&mut app, 2_000_000_000);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Decide);
+}
+
 fn finish_unchanged_scan(app: &mut WinitApp, roots: &[PathEntry]) {
     let (tx, finished) = mpsc::channel();
     app.jobs.song_scan.pending = Some(PendingSongScan {

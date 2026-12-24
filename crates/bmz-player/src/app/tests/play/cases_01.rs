@@ -444,6 +444,44 @@ fn speed_key_press_and_release_scale_the_chart_clock_and_speed_pcm() {
 }
 
 #[test]
+fn playback_rate_keys_require_full_autoplay_or_replay() {
+    use crate::gameplay_runtime::PlaySessionObservation;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    for (session_mode, double_option, auto_scratch, replay, expected) in [
+        (SessionMode::Normal, DoubleOption::Off, false, false, false),
+        (SessionMode::Normal, DoubleOption::Off, true, false, false),
+        (SessionMode::Normal, DoubleOption::BattleAutoScratch, false, false, false),
+        (SessionMode::GBattle, DoubleOption::Off, false, false, false),
+        (SessionMode::GBattle, DoubleOption::Off, true, false, false),
+        (SessionMode::Autoplay, DoubleOption::Off, false, false, true),
+        (SessionMode::AutoplayBattle, DoubleOption::Off, false, false, true),
+        (SessionMode::Normal, DoubleOption::Off, false, true, true),
+        (SessionMode::Normal, DoubleOption::BattleAutoScratch, false, true, true),
+    ] {
+        let mut options = PlaySessionOptions {
+            session_mode,
+            double_option,
+            replay_player: replay.then(Default::default),
+            ..Default::default()
+        };
+        options.assist.auto_scratch = auto_scratch;
+        let mut chart = app_test_chart();
+        chart.metadata.key_modes =
+            options.key_options().resolve(SourceKeyMode::new(KeyMode::K7)).modes();
+        let session = build_game_session(std::sync::Arc::new(chart), &profile, options);
+        let observation = PlaySessionObservation::from_session(&session);
+        assert_eq!(
+            session_uses_playback_rate_keys(&observation),
+            expected,
+            "{session_mode:?} {double_option:?} auto_scratch={auto_scratch} replay={replay}"
+        );
+    }
+}
+
+#[test]
 fn autoplay_replay_speed_keys_use_top_row_hold_priority() {
     let keyboard =
         |control: &str| (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey(control.to_string()));

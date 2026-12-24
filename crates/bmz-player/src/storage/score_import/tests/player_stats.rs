@@ -15,40 +15,60 @@ pub(super) fn add_player_table(conn: &Connection) {
     .unwrap();
 }
 
+fn imported_battle_snapshot_with_covered_log(logs_first: bool) -> (ScoreDatabase, [ScoreKey; 2]) {
+    let (library, mut db, sha, _) = open_test_databases();
+    let score = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&score, &sha, 1_700_000_010, 0);
+    score
+        .execute_batch(
+            "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 5;
+        ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 4;
+        UPDATE score SET option=200",
+        )
+        .unwrap();
+    let log = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&log, &sha, 1_700_000_000, 0);
+    log.execute_batch("UPDATE score SET option=100; ALTER TABLE score RENAME TO scoredatalog")
+        .unwrap();
+    let import = |source: &Connection, db: &mut ScoreDatabase| {
+        import_beatoraja_scores(source, ScoreImportKind::Beatoraja, &library, db, 42).unwrap()
+    };
+    for source in if logs_first { [&log, &score] } else { [&score, &log] } {
+        assert_eq!(import(source, &mut db).imported, 1);
+    }
+    let keys = [DoubleOptionScoreBucket::Off, DoubleOptionScoreBucket::Battle].map(|bucket| {
+        ScoreKey::with_options(sha, LnScorePolicy::ForceLn, bucket, RuleMode::Beatoraja)
+    });
+    (db, keys)
+}
+
+fn select_counts(db: &ScoreDatabase, keys: &[ScoreKey]) -> Vec<(u32, u32)> {
+    db.best_scores_for_charts(keys)
+        .unwrap()
+        .into_iter()
+        .map(|best| (best.play_count, best.clear_count))
+        .collect()
+}
+
+#[test]
+fn deleting_one_bucket_reassigns_covered_plays_to_the_remaining_snapshot() {
+    use crate::storage::score_db::ChartScoreDeleteScope;
+
+    for logs_first in [false, true] {
+        let (mut db, [off, battle]) = imported_battle_snapshot_with_covered_log(logs_first);
+        assert_eq!(select_counts(&db, &[battle]), [(4, 3)]);
+        db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(off)).unwrap();
+        assert!(db.best_scores_for_charts(&[off]).unwrap().is_empty());
+        assert_eq!(select_counts(&db, &[battle]), [(5, 4)]);
+    }
+}
+
 #[test]
 fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot() {
     for logs_first in [false, true] {
-        let (library, mut db, sha, _) = open_test_databases();
-        let score = Connection::open_in_memory().unwrap();
-        create_beatoraja_source(&score, &sha, 1_700_000_010, 0);
-        score
-            .execute_batch(
-                "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 5;
-            ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 4;
-            UPDATE score SET option=200",
-            )
-            .unwrap();
-        let log = Connection::open_in_memory().unwrap();
-        create_beatoraja_source(&log, &sha, 1_700_000_000, 0);
-        log.execute_batch("UPDATE score SET option=100; ALTER TABLE score RENAME TO scoredatalog")
-            .unwrap();
-        let import = |source: &Connection, db: &mut ScoreDatabase| {
-            import_beatoraja_scores(source, ScoreImportKind::Beatoraja, &library, db, 42).unwrap()
-        };
-        for source in if logs_first { [&log, &score] } else { [&score, &log] } {
-            assert_eq!(import(source, &mut db).imported, 1);
-        }
-        let keys = [DoubleOptionScoreBucket::Off, DoubleOptionScoreBucket::Battle].map(|bucket| {
-            ScoreKey::with_options(sha, LnScorePolicy::ForceLn, bucket, RuleMode::Beatoraja)
-        });
-        let counts = |db: &ScoreDatabase| {
-            db.best_scores_for_charts(&keys)
-                .unwrap()
-                .into_iter()
-                .map(|best| (best.play_count, best.clear_count))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(counts(&db), [(1, 1), (4, 3)]);
+        let (mut db, keys) = imported_battle_snapshot_with_covered_log(logs_first);
+        let sha = keys[0].chart_sha256;
+        assert_eq!(select_counts(&db, &keys), [(1, 1), (4, 3)]);
         assert_eq!(
             db.top_played_chart_hashes(RuleMode::Beatoraja, 1).unwrap().0,
             [hash_to_hex(&sha)]
@@ -64,13 +84,13 @@ fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot()
         let version: i32 =
             db.conn().pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version, SCORE_DB_VERSION);
-        assert_eq!(counts(&db), [(1, 1), (4, 3)]);
+        assert_eq!(select_counts(&db, &keys), [(1, 1), (4, 3)]);
         let log_id: i64 = db
             .conn()
             .query_row("SELECT id FROM score_history WHERE double_option='Off'", [], |r| r.get(0))
             .unwrap();
         db.purge_score_history_ids_and_rebuild(&[log_id]).unwrap();
-        assert_eq!(counts(&db), [(5, 4)]);
+        assert_eq!(select_counts(&db, &keys), [(5, 4)]);
     }
 }
 

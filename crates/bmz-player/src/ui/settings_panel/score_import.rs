@@ -44,6 +44,7 @@ fn import_device_picker(ui: &mut egui::Ui, device: &mut InputDeviceKind, text: L
 pub(super) fn build_score_import_section(
     ui: &mut egui::Ui,
     form: &mut ScoreImportForm,
+    can_delete_imports: bool,
     imports: &mut EguiImportActions,
     text: Localizer,
 ) {
@@ -92,7 +93,7 @@ pub(super) fn build_score_import_section(
             }
             if ui
                 .add_enabled(
-                    !form.deletion.busy,
+                    form.deletion.pending.is_none() && form.deletion.preview.is_none(),
                     egui::Button::new(tr!(text, "settings-score-import-button")),
                 )
                 .clicked()
@@ -101,7 +102,9 @@ pub(super) fn build_score_import_section(
             }
             form.feedback.show(ui);
             ui.separator();
-            imports.delete = delete_imports(ui, &mut form.deletion, text);
+            ui.add_enabled_ui(can_delete_imports, |ui| {
+                imports.delete = delete_imports(ui, &mut form.deletion, text);
+            });
         });
 }
 
@@ -122,7 +125,11 @@ fn delete_imports(
 ) -> Option<ImportDeleteRequest> {
     ui.strong(tr!(text, "import-delete-title"));
     ui.label(tr!(text, "import-delete-help"));
-    if form.busy {
+    // egui::Modal uses its own layer, so it does not inherit a disabled parent.
+    if !ui.is_enabled() {
+        form.dismiss_preview();
+    }
+    if form.pending.is_some() {
         ui.spinner();
         return None;
     }
@@ -202,6 +209,7 @@ fn lr2_rule_picker(ui: &mut egui::Ui, kind: &mut ScoreImportKind, text: Localize
 pub(super) fn build_replay_import_section(
     ui: &mut egui::Ui,
     form: &mut ReplayImportForm,
+    deleting_imports: bool,
     request: &mut Option<ImportBeatorajaReplaysRequest>,
     cancel: &mut bool,
     profile_root: &Path,
@@ -241,7 +249,7 @@ pub(super) fn build_replay_import_section(
             ui.checkbox(overwrite, tr!(text, "settings-replay-import-overwrite"));
             if ui
                 .add_enabled(
-                    progress.is_none(),
+                    progress.is_none() && !deleting_imports,
                     egui::Button::new(tr!(text, "settings-score-import-button")),
                 )
                 .clicked()
@@ -320,6 +328,48 @@ mod tests {
     }
 
     #[test]
+    fn import_deletion_drops_the_preview_in_a_disabled_panel() {
+        use crate::storage::score_db::{ScoreDatabase, delete_imports::ImportDeletion};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("score.db");
+        crate::storage::migration::migrate_score_db(&path).unwrap();
+        let db = ScoreDatabase::open(&path).unwrap();
+        db.conn().execute("INSERT INTO imported_key_press_counts VALUES(1,1,1,5)", []).unwrap();
+        let plan = ImportDeletion::preview(db, None).unwrap();
+        let mut form = ImportDeleteForm { preview: Some(Box::new(plan)), ..Default::default() };
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            ui.add_enabled_ui(false, |ui| {
+                assert!(delete_imports(ui, &mut form, text).is_none());
+            });
+        });
+        assert!(form.preview.is_none());
+    }
+
+    #[test]
+    fn import_deletion_ignores_a_late_preview_without_discarding_confirmed_results() {
+        let mut form = ImportDeleteForm::default();
+        form.begin(&ImportDeleteRequest::Preview(None));
+        assert!(!form.blocks_game_input());
+        form.dismiss_preview();
+        assert!(!form.blocks_game_input());
+        assert!(form.pending.is_some());
+        form.finish(None, ImportFeedback { message: "stale".into(), error: true });
+        assert!(form.pending.is_none());
+        assert!(form.feedback.message.is_empty());
+
+        form.pending = Some(ImportDeleteTask::Delete);
+        assert!(form.blocks_game_input());
+        form.dismiss_preview();
+        assert!(form.blocks_game_input());
+        form.finish(None, ImportFeedback { message: "deleted".into(), error: false });
+        assert!(!form.blocks_game_input());
+        assert_eq!(form.feedback.message, "deleted");
+    }
+
+    #[test]
     fn deletion_modal_requires_explicit_confirmation() {
         use crate::storage::score_db::{ScoreDatabase, delete_imports::ImportDeletion};
         let text = Localizer::new(AppLocale::En);
@@ -331,15 +381,22 @@ mod tests {
         for (key, expected) in [("common-cancel", false), ("delete-score-confirm-delete", true)] {
             let plan = ImportDeletion::preview(ScoreDatabase::open(&path).unwrap(), None).unwrap();
             let mut form = ImportDeleteForm { preview: Some(Box::new(plan)), ..Default::default() };
+            assert!(form.blocks_game_input());
             let mut confirmed = false;
             click_label(&text.text(key), |ui| {
-                confirmed |= matches!(
-                    delete_imports(ui, &mut form, text),
-                    Some(ImportDeleteRequest::Confirm(_))
-                );
+                if let Some(request @ ImportDeleteRequest::Confirm(_)) =
+                    delete_imports(ui, &mut form, text)
+                {
+                    confirmed = true;
+                    form.begin(&request);
+                }
             });
             assert!(form.preview.is_none());
             assert_eq!(confirmed, expected);
+            form.dismiss_preview();
+            assert_eq!(form.blocks_game_input(), expected);
+            form.finish(None, ImportFeedback { message: "failed".into(), error: true });
+            assert!(!form.blocks_game_input());
         }
     }
 

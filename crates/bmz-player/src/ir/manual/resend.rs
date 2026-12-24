@@ -178,7 +178,7 @@ pub async fn resend_failed_jobs(
         }
         let started = std::time::Instant::now();
         let job_ids = chunk.iter().map(|job| job.id).collect::<Vec<_>>();
-        let count = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
+        let mut count = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
         let step = match sync_ir_score_batch(
             network_db,
             ctx.score_db,
@@ -207,10 +207,17 @@ pub async fn resend_failed_jobs(
             }
         };
         if step.unsupported {
-            // バッチ API の無いサーバー。残りは従来どおり1件ずつ送る。
-            single_targets
-                .splice(0..0, chunks[chunk_index..].iter().flat_map(|chunk| chunk.iter().copied()));
-            break;
+            // 分割した要求の一部が完了済みのことがある。戻した job と未着手の
+            // チャンクだけを単曲で処理し、完了分の結果はこのバッチに計上する。
+            let released =
+                chunk.iter().copied().filter(|job| step.released_job_ids.contains(&job.id));
+            let later = chunks[chunk_index + 1..].iter().flat_map(|chunk| chunk.iter().copied());
+            single_targets.splice(0..0, released.chain(later));
+            count = count.saturating_sub(step.released_job_ids.len() as u32);
+            if count == 0 {
+                total.messages.extend(step.report.messages);
+                break;
+            }
         }
         progress(IrManualProgress::BatchSyncing {
             first: processed + 1,
@@ -235,6 +242,9 @@ pub async fn resend_failed_jobs(
         if step.should_stop() {
             // 認証・アカウント制限・429・サーバー障害。残りも同じ理由で失敗するため送らない。
             return Ok(total);
+        }
+        if step.unsupported {
+            break;
         }
     }
 
