@@ -228,7 +228,7 @@ pub fn print_effective(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
 ) -> Result<()> {
-    print_effective_with_profile(command, paths, profile_id, None, None)
+    print_effective_with_profile(command, paths, profile_id, None, None, None)
 }
 
 pub(crate) fn print_effective_with_profile(
@@ -237,6 +237,7 @@ pub(crate) fn print_effective_with_profile(
     profile_id: Option<&str>,
     profile: Option<ProfileConfig>,
     result_replay: Option<&crate::storage::replay::ReplayFile>,
+    result_modes: Option<bmz_core::key_mode::PlayKeyModes>,
 ) -> Result<()> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
@@ -282,10 +283,8 @@ pub(crate) fn print_effective_with_profile(
             0,
             Some(&paths.library_db),
         )?;
-        profile.activate_chart_modes(
-            imported.chart.metadata.key_modes.source(),
-            imported.chart.metadata.key_modes.input(),
-        );
+        let modes = result_modes.unwrap_or(imported.chart.metadata.key_modes);
+        profile.activate_chart_modes(modes.source(), modes.input());
     }
     profile.set_cli_play(play.clone());
     window.apply(&mut app)?;

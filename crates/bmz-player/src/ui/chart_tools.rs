@@ -348,7 +348,6 @@ impl VideoExportPanel {
                 )
             }
             VideoExportTarget::Result { play, chart_id, table, .. } => {
-                let snapshot = crate::app::result_video_export_profile(profile, play);
                 let source = ResultSource {
                     chart_id: chart_id.context("missing played chart")?,
                     stored: play.stored.clone(),
@@ -359,7 +358,7 @@ impl VideoExportPanel {
                     play.result.chart_sha256,
                     &play.summary.title,
                     table,
-                    Self::snapshot(snapshot)?,
+                    Self::result_snapshot(profile, play)?,
                     Some(source),
                 )
             }
@@ -393,8 +392,20 @@ impl VideoExportPanel {
         Self::snapshot(profile)
     }
 
+    pub(crate) fn result_snapshot(
+        profile: &ProfileConfig,
+        play: &FinishedPlaySession,
+    ) -> Result<QueuedExportProfile> {
+        let snapshot = crate::app::result_video_export_profile(profile, play);
+        let source = snapshot.active_source_mode;
+        let mut queued = Self::snapshot(snapshot)?;
+        queued.result_source_mode = Some(source.raw());
+        Ok(queued)
+    }
+
     fn snapshot(mut profile: ProfileConfig) -> Result<QueuedExportProfile> {
         // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
+        profile.sync_active_play_mode();
         profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
         let ir_table_source_prefix = RianTableIdentity::from_ir_config(&profile.ir)
             .map(|identity| identity.source_prefix().to_owned());
@@ -402,6 +413,7 @@ impl VideoExportPanel {
         Ok(QueuedExportProfile {
             profile_toml: toml::to_string(&profile)?,
             ir_table_source_prefix,
+            result_source_mode: None,
             result_replay: None,
         })
     }
@@ -1054,6 +1066,7 @@ mod tests {
                 use_default_directory: true,
                 profile: QueuedExportProfile {
                     result_replay: None,
+                    result_source_mode: None,
                     profile_toml: String::new(),
                     ir_table_source_prefix: None,
                 },

@@ -149,6 +149,16 @@ pub(super) fn load_inputs_with_profile(
         Some(seed) => seed,
         None => super::random_id()?.as_u128() as u64,
     };
+    load_inputs_with_seed(options, paths, profile_id, profile, seed)
+}
+
+pub(super) fn load_inputs_with_seed(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    profile: Option<queued::QueuedExportProfile>,
+    seed: u64,
+) -> Result<ExportInputs> {
     let app = if paths.config_toml.exists() {
         load_app_config(&paths.config_toml)?
     } else {
@@ -157,6 +167,7 @@ pub(super) fn load_inputs_with_profile(
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
     let mut profile = profile;
+    let result_modes = profile.as_ref().and_then(queued::QueuedExportProfile::result_modes);
     let result_replay = profile.as_mut().and_then(|snapshot| snapshot.result_replay.take());
     let (mut profile, ir_table_source_prefix) = match profile {
         Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
@@ -219,10 +230,8 @@ pub(super) fn load_inputs_with_profile(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    profile.activate_chart_modes(
-        imported.chart.metadata.key_modes.source(),
-        imported.chart.metadata.key_modes.input(),
-    );
+    let modes = result_modes.unwrap_or(imported.chart.metadata.key_modes);
+    profile.activate_chart_modes(modes.source(), modes.input());
     profile.set_cli_play(options.play_overrides.clone());
     let scores = profile_paths
         .score_db
@@ -536,6 +545,7 @@ pub(super) struct DirectInputs {
     encoding: Option<String>,
     sound_files: Vec<(PathBuf, SoundFileStamp)>,
     profile_toml: String,
+    source_mode: bmz_core::lane::KeyMode,
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
     replay: Option<ReplayFile>,
@@ -563,6 +573,7 @@ impl ExportInputs {
             sound_files: self.sound_files.clone(),
             // Use the profile's native format to preserve NaN and infinity.
             profile_toml: toml::to_string(&profile)?,
+            source_mode: profile.active_source_mode.raw(),
             best: self.best,
             ghost: self.ghost.clone(),
             replay: self.replay.clone(),
@@ -584,6 +595,7 @@ impl DirectInputs {
             encoding,
             sound_files,
             profile_toml,
+            source_mode,
             best,
             ghost,
             replay,
@@ -608,8 +620,10 @@ impl DirectInputs {
                 encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
             );
         }
-        profile.active_source_mode = imported.chart.metadata.key_modes.source();
-        profile.active_play_mode = imported.chart.metadata.key_modes.input();
+        // This mirror was serialized with the chosen native slot already active.
+        let modes = bmz_core::key_mode::PlayKeyModes::from_import(source_mode);
+        profile.active_source_mode = modes.source();
+        profile.active_play_mode = modes.input();
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
         let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;

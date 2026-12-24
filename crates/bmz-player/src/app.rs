@@ -987,16 +987,20 @@ pub(crate) fn result_video_export_profile(
     snapshot.clear_cli_play();
     let applied = &play.applied_arrange;
     if let Some(modes) = play.summary.skin_attempt.keys.modes() {
-        // The worker reads HS-FIX from the native slot. Copy it from the
-        // actual input slot, including 7K rules played on the 9K board.
-        let source = bmz_core::key_mode::PlayKeyModes::native(modes.source()).input();
-        let played = modes.input();
-        if played != source {
-            let hs_fix = snapshot.play_mode_config(played).hs_fix;
-            snapshot.activate_play_mode(source);
-            snapshot.play.hs_fix = hs_fix;
-            snapshot.sync_active_play_mode();
-        }
+        // A branch or OpenLR2's second pass may have changed the layout.
+        // Play entry keeps the source used to select the scoring settings.
+        let source = if play.rule_mode == RuleMode::Lr2
+            || !applied.bms_random_choices.is_empty()
+            || !applied.bms_switch_choices.is_empty()
+        {
+            snapshot.active_source_mode
+        } else {
+            modes.source()
+        };
+        // The worker reads HS-FIX before it applies the actual input layout.
+        let hs_fix = snapshot.play_mode_config(modes.input()).hs_fix;
+        snapshot.activate_play_mode(bmz_core::key_mode::PlayKeyModes::native(source).input());
+        snapshot.play.hs_fix = hs_fix;
     }
     snapshot.play.rule_mode = play.rule_mode;
     snapshot.play.ln_mode_policy = play.ln_policy.as_setting();
