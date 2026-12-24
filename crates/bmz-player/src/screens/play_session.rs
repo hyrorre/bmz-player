@@ -330,6 +330,9 @@ pub struct AppliedArrange {
     pub pattern: Option<Vec<u8>>,
     /// The lane pattern omits a DP side that was arranged per note.
     pub(crate) pattern_is_partial: bool,
+    /// `arrange_2p` of a single play is the 2P option OpenLR2 drew for while it placed the 1P
+    /// lanes, not an arrangement of notes on 2P: a record without it places other 1P lanes.
+    pub(crate) draws_for_2p: bool,
     /// Key-mode conversion actually applied to the source chart.
     pub key_mode_conversion: KeyModeConversionConfig,
     pub seven_to_nine_pattern: SevenToNinePattern,

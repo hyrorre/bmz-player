@@ -1974,6 +1974,7 @@ fn transform_chart_for_play(
         && !source_key_mode.is_double()
         && (options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p));
     if single_second_draws {
+        applied_arrange.draws_for_2p = true;
         applied_arrange.arrange_2p = options.arrange_2p;
         if is_lr2_s_random(options.arrange_2p) {
             applied_arrange.s_random_scheme_2p = Some(SRandomScheme::OpenLr2V1);
@@ -1994,6 +1995,10 @@ fn transform_chart_for_play(
         // Arrange the 1P chart first, then clone that resolved placement to
         // 2P. Applying arrange_2p independently made G-BATTLE's opponent fall
         // in NORMAL while the player used RANDOM/MIRROR.
+        debug_assert!(
+            !applied_arrange.draws_for_2p,
+            "OpenLR2 places no play that copies its own side (`lr2_placement_blocker`)"
+        );
         apply_battle_double_option(&mut chart, KeyTransformation::OpponentBattle);
         applied_arrange.arrange_2p = applied_arrange.arrange;
         applied_arrange.seed_2p = applied_arrange.seed;

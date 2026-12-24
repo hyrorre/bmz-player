@@ -1055,6 +1055,7 @@ mod tests {
             bms_switch_choices: vec![2_000_000_000_000],
             pattern: Some(vec![3, 1, 2, 0]),
             pattern_is_partial: false,
+            draws_for_2p: false,
             key_mode_conversion: KeyModeConversionConfig::SevenToSix,
             seven_to_nine_pattern: SevenToNinePattern::default(),
             seven_to_nine_type: SevenToNineType::default(),

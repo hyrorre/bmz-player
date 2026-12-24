@@ -2636,6 +2636,105 @@ mod openlr2_battle_placement_tests {
         }
     }
 
+    /// The own replay saved after a battle keeps the 2P option OpenLR2 drew for, as the replay of
+    /// a play without an opponent does: played back, it places the 1P lanes of the battle.
+    #[test]
+    fn the_own_replay_saved_after_a_battle_places_the_same_first_side() {
+        macro_rules! case_chart {
+            ($name:literal) => {
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../scripts/legacy-compare/cases/",
+                    $name,
+                    "/chart.bms"
+                ))
+            };
+        }
+        for (name, text, arrange_2p, seed) in [
+            ("7k random", case_chart!("srandom_7k_p2_random"), ArrangeOption::Random, 7),
+            ("7k s-random", case_chart!("srandom_7k_p2_notes_both"), ArrangeOption::SRandom, 1),
+            ("5k random", case_chart!("srandom_5k_p2_random"), ArrangeOption::Random, 7),
+        ] {
+            let (dir, mut library, _) = library();
+            let path = dir.path().join("own.bms");
+            std::fs::write(&path, text).unwrap();
+            let chart_id =
+                crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                    .unwrap()
+                    .chart_id;
+            let ordinary = PlaySessionOptions {
+                rule_mode: bmz_gameplay::rule::RuleMode::Lr2,
+                arrange: ArrangeOption::SRandom,
+                arrange_2p,
+                lr2_placement: Lr2PlacementMode::Auto,
+                bms_random_seed: Some(seed),
+                ..Default::default()
+            };
+            let first = prepare_play_chart(&library, chart_id, &ordinary, false).unwrap();
+            let (_, opponent) = replay_opponent(saved_replay(dir.path(), &first));
+
+            for session_mode in [SessionMode::GBattle, SessionMode::Normal] {
+                let case = format!("{name} {session_mode:?}");
+                let options = PlaySessionOptions {
+                    session_mode,
+                    battle_opponent: opponent.clone(),
+                    ..ordinary.clone()
+                };
+                let battle = prepare_play_chart(&library, chart_id, &options, false).unwrap();
+                assert!(battle.chart.metadata.key_modes.has_display_only_opponent(), "{case}");
+                assert_eq!(battle.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+                assert_eq!(player_side(&battle.chart), player_side(&first.chart), "{case}");
+
+                let replay = saved_replay(dir.path(), &battle);
+                assert_eq!(replay.arrange_2p_option(), arrange_2p, "{case}");
+                assert_eq!(replay.arrange_seed_2p, None, "{case}");
+                let mut start = PlayStartOptions::default();
+                crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+                let mut playback = play_session_options_from_start(&AppConfig::default(), start);
+                playback.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+                let again = prepare_play_chart(&library, chart_id, &playback, false).unwrap();
+                assert_eq!(player_side(&again.chart), player_side(&battle.chart), "{case}");
+
+                playback.arrange_2p = ArrangeOption::Normal;
+                let bare = prepare_play_chart(&library, chart_id, &playback, false).unwrap();
+                assert_ne!(
+                    player_side(&bare.chart),
+                    player_side(&battle.chart),
+                    "the 2P option decides the 1P lanes: {case}"
+                );
+            }
+        }
+    }
+
+    /// The copy of the player's own arrangement that 2P only shows is left out of the replay.
+    /// Beside an opponent there is no copy, and a 2P option that took no draws is not applied to
+    /// begin with.
+    #[test]
+    fn the_own_replay_saved_after_a_battle_leaves_the_display_side_out() {
+        let (dir, library, chart_id) = library();
+        let (_, arrangement) = opponent(&library, chart_id);
+        let with_opponent = g_battle(&arrangement, ChartReplicationModeConfig::None);
+        let alone = PlaySessionOptions { battle_opponent: None, ..with_opponent.clone() };
+        for (options, arrange, arrange_2p) in [
+            (&alone, ArrangeOption::Mirror, ArrangeOption::Normal),
+            (&alone, ArrangeOption::SRandom, ArrangeOption::Random),
+            (&with_opponent, ArrangeOption::Mirror, ArrangeOption::Random),
+            (&with_opponent, ArrangeOption::SRandom, ArrangeOption::Mirror),
+        ] {
+            let case = format!("{arrange:?} {arrange_2p:?} {}", options.battle_opponent.is_some());
+            let options = PlaySessionOptions { arrange, arrange_2p, ..options.clone() };
+            let battle = prepare_play_chart(&library, chart_id, &options, false).unwrap();
+            assert!(battle.chart.metadata.key_modes.has_display_only_opponent(), "{case}");
+            let applied =
+                if options.battle_opponent.is_none() { arrange } else { ArrangeOption::Normal };
+            assert_eq!(battle.applied_arrange.arrange_2p, applied, "{case}");
+            let replay = saved_replay(dir.path(), &battle);
+            assert_eq!(replay.arrange_2p_option(), ArrangeOption::Normal, "{case}");
+            assert_eq!(replay.arrange_seed_2p, None, "{case}");
+            assert!(replay.s_random_scheme_2p.is_empty(), "{case}");
+        }
+    }
+
     /// The replay a finished LR2 play saves, loaded back.
     fn saved_replay(
         root: &std::path::Path,
