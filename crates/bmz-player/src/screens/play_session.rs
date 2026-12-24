@@ -354,6 +354,15 @@ impl AppliedArrange {
         })
     }
 
+    /// Whether notes on 2P were arranged by `arrange_2p`. In a single play (a G-BATTLE too) the
+    /// value is not the 2P option the play was started with: that one is not applied to notes,
+    /// but still decides how 1P is placed (OpenLR2's draws, or none with a 2P RANDOM-EX).
+    pub(crate) fn arranges_second_side(&self) -> bool {
+        self.source_key_mode.is_none_or(SourceKeyMode::is_double)
+            || self.double_option.is_battle()
+            || self.key_mode_conversion == KeyModeConversionConfig::SpToDp
+    }
+
     pub const fn key_mode_converted(&self) -> bool {
         !matches!(self.key_mode_conversion, KeyModeConversionConfig::Off)
     }

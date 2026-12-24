@@ -2735,6 +2735,167 @@ mod openlr2_battle_placement_tests {
         }
     }
 
+    /// A retry with another arrangement places 1P the same way from a failed play as from the
+    /// result screen: both keep the 2P option of the selection, which a single play does not
+    /// apply to notes but which decides whether, and with which draws, OpenLR2 places 1P.
+    #[test]
+    fn both_different_arrange_retries_of_a_single_play_place_the_first_side_alike() {
+        let seven_keys = include_str!(
+            "../../../../../../scripts/legacy-compare/cases/srandom_7k_seed7/chart.bms"
+        );
+        let five_keys = include_str!(
+            "../../../../../../scripts/legacy-compare/cases/srandom_5k_p2_random/chart.bms"
+        );
+        for text in [seven_keys, five_keys] {
+            let (dir, mut library, _) = library();
+            let path = dir.path().join("retry.bms");
+            std::fs::write(&path, text).unwrap();
+            let chart_id =
+                crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                    .unwrap()
+                    .chart_id;
+            let prepare = |start: PlayStartOptions| {
+                let mut options = play_session_options_from_start(&AppConfig::default(), start);
+                options.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+                prepare_play_chart(&library, chart_id, &options, false).unwrap()
+            };
+            for (arrange_2p, scheme) in [
+                (ArrangeOption::RandomEx, SRandomScheme::Lm120HzV1),
+                (ArrangeOption::Normal, SRandomScheme::OpenLr2V1),
+                (ArrangeOption::Random, SRandomScheme::OpenLr2V1),
+                (ArrangeOption::SRandom, SRandomScheme::OpenLr2V1),
+                (ArrangeOption::HRandom, SRandomScheme::OpenLr2V1),
+            ] {
+                // What the selection gives every start, a retry's too.
+                let selected = |seed: u64| PlayStartOptions {
+                    arrange: ArrangeOption::SRandom,
+                    arrange_2p,
+                    arrange_seed: Some(seed as i64),
+                    arrange_seed_2p: Some(seed as i64 + 1),
+                    bms_random_seed: Some(seed),
+                    s_random_scheme: SRandomScheme::Lm120HzV1,
+                    lr2_placement: Lr2PlacementMode::Auto,
+                    ..PlayStartOptions::default()
+                };
+                let first = prepare(selected(7));
+                assert_eq!(first.applied_arrange.s_random_scheme, scheme, "{arrange_2p:?}");
+
+                let mut from_failed = selected(9);
+                apply_retry_arrange(
+                    &mut from_failed,
+                    &first.applied_arrange,
+                    ResultRetryMode::DifferentArrange,
+                );
+                let mut from_result = selected(9);
+                apply_result_retry_different_arrange(&mut from_result, &first.applied_arrange);
+                assert_eq!(from_failed.arrange_2p, arrange_2p);
+                assert_eq!(from_result.arrange_2p, arrange_2p);
+
+                let expected = prepare(selected(9));
+                for (route, start) in [("failed", from_failed), ("result", from_result)] {
+                    let again = prepare(start);
+                    assert_eq!(
+                        again.applied_arrange.s_random_scheme, scheme,
+                        "{route} {arrange_2p:?}"
+                    );
+                    assert_eq!(
+                        lanes(&again.chart),
+                        lanes(&expected.chart),
+                        "{route} {arrange_2p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Where 2P has notes of its own the retry keeps the option they were arranged by.
+    #[test]
+    fn a_different_arrange_retry_keeps_the_option_of_an_arranged_second_side() {
+        use crate::screens::play_session::AppliedArrange;
+        let single = AppliedArrange {
+            source_key_mode: Some(SourceKeyMode::K7),
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::Mirror,
+            ..AppliedArrange::default()
+        };
+        for (applied, expected) in [
+            (single.clone(), ArrangeOption::RandomEx),
+            (
+                AppliedArrange {
+                    source_key_mode: Some(SourceKeyMode::new(KeyMode::K14)),
+                    ..single.clone()
+                },
+                ArrangeOption::Mirror,
+            ),
+            (
+                AppliedArrange { double_option: DoubleOption::Battle, ..single.clone() },
+                ArrangeOption::Mirror,
+            ),
+            (
+                AppliedArrange {
+                    key_mode_conversion: KeyModeConversionConfig::SpToDp,
+                    ..single.clone()
+                },
+                ArrangeOption::Mirror,
+            ),
+        ] {
+            let mut options =
+                PlayStartOptions { arrange_2p: ArrangeOption::RandomEx, ..Default::default() };
+            apply_retry_arrange(&mut options, &applied, ResultRetryMode::DifferentArrange);
+            assert_eq!(options.arrange, ArrangeOption::SRandom);
+            assert_eq!(options.arrange_2p, expected, "{applied:?}");
+        }
+    }
+
+    /// The library can list other keys than LR2 reads. A selected conversion or DOUBLE option that
+    /// does nothing on the keys LR2 reads is still what the start is prepared and keyed by.
+    #[test]
+    fn a_retry_keeps_the_selected_options_that_do_not_apply_to_the_keys_played() {
+        use crate::screens::play_session::AppliedArrange;
+        let routes: [fn(&mut PlayStartOptions, &AppliedArrange); 4] = [
+            |options, applied| {
+                apply_retry_arrange(options, applied, ResultRetryMode::DifferentArrange)
+            },
+            |options, applied| apply_retry_arrange(options, applied, ResultRetryMode::SameArrange),
+            apply_result_retry_different_arrange,
+            apply_same_arrange_retry,
+        ];
+        let played = |keys| AppliedArrange {
+            source_key_mode: Some(SourceKeyMode::new(keys)),
+            arrange: ArrangeOption::SRandom,
+            ..AppliedArrange::default()
+        };
+        for (index, route) in routes.into_iter().enumerate() {
+            // Listed as 7 keys, read as 14 keys.
+            let mut options =
+                PlayStartOptions { double_option: DoubleOption::Battle, ..Default::default() };
+            route(&mut options, &played(KeyMode::K14));
+            assert_eq!(options.double_option, DoubleOption::Battle, "{index}");
+            // An option of the play that differs from the selection on its own keys is copied,
+            // but for the result screen's new arrangement, which follows the selection.
+            let mut options =
+                PlayStartOptions { double_option: DoubleOption::Battle, ..Default::default() };
+            route(&mut options, &played(KeyMode::K7));
+            let expected = if index == 2 { DoubleOption::Battle } else { DoubleOption::Off };
+            assert_eq!(options.double_option, expected, "{index}");
+        }
+        for route in routes {
+            let selected = || PlayStartOptions {
+                key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                arrange_2p: ArrangeOption::RandomEx,
+                ..Default::default()
+            };
+            // Listed as 7 keys, read as 5: the start is prepared for the conversion again.
+            let mut options = selected();
+            route(&mut options, &played(KeyMode::K5));
+            assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);
+            // Played as 7 keys without it (a replay): it stays without.
+            let mut options = selected();
+            route(&mut options, &played(KeyMode::K7));
+            assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
+        }
+    }
+
     /// The replay a finished LR2 play saves, loaded back.
     fn saved_replay(
         root: &std::path::Path,

@@ -69,7 +69,7 @@ impl WinitApp {
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
         {
-            apply_arrange_override(&mut options, applied);
+            apply_same_arrange_retry(&mut options, applied);
         }
         options
     }
@@ -80,17 +80,7 @@ impl WinitApp {
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
         {
-            if applied.beatoraja_replay_layout.is_some() {
-                apply_retry_arrange(&mut options, applied, ResultRetryMode::DifferentArrange);
-                return options;
-            }
-            options.key_mode_conversion = applied.key_mode_conversion;
-            options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
-            options.seven_to_nine_type = applied.seven_to_nine_type;
-            options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
-            options.score_save_disabled |= applied.score_persistence_disabled();
-            options.arrange = applied.arrange;
-            options.arrange_pattern = None;
+            apply_result_retry_different_arrange(&mut options, applied);
         }
         options
     }

@@ -507,18 +507,87 @@ pub(in crate::app) fn apply_retry_arrange(
     mode: ResultRetryMode,
 ) {
     if mode == ResultRetryMode::SameArrange {
-        apply_arrange_override(options, applied);
+        apply_same_arrange_retry(options, applied);
+        return;
+    }
+    copy_applied_conversion(options, applied);
+    options.beatoraja_replay_layout = applied.beatoraja_replay_layout;
+    options.score_save_disabled |= applied.score_persistence_disabled();
+    options.arrange = applied.arrange;
+    if applied.arranges_second_side() {
+        options.arrange_2p = applied.arrange_2p;
+    }
+    copy_applied_double_option(options, applied);
+    options.arrange_pattern = None;
+}
+
+/// SameArrange: the arrangement of the play, started as the selection starts it.
+pub(in crate::app) fn apply_same_arrange_retry(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+) {
+    let double_option = options.double_option;
+    let conversion = (
+        options.key_mode_conversion,
+        options.seven_to_nine_pattern,
+        options.seven_to_nine_type,
+        options.seven_to_nine_rule_mode,
+    );
+    apply_arrange_override(options, applied);
+    options.double_option = double_option;
+    (
+        options.key_mode_conversion,
+        options.seven_to_nine_pattern,
+        options.seven_to_nine_type,
+        options.seven_to_nine_rule_mode,
+    ) = conversion;
+    copy_applied_double_option(options, applied);
+    copy_applied_conversion(options, applied);
+}
+
+/// The conversion of the play. `Off` because the selected one does not apply to the keys the
+/// chart was played with keeps the selection: the library can list other keys than LR2 reads,
+/// and a fresh start prepares its options by the listed ones.
+fn copy_applied_conversion(options: &mut PlayStartOptions, applied: &AppliedArrange) {
+    if applied.beatoraja_replay_layout.is_none()
+        && !applied.key_mode_converted()
+        && applied
+            .source_key_mode
+            .is_some_and(|source| !options.key_mode_conversion.applies_to(source))
+    {
         return;
     }
     options.key_mode_conversion = applied.key_mode_conversion;
     options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
     options.seven_to_nine_type = applied.seven_to_nine_type;
     options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
-    options.beatoraja_replay_layout = applied.beatoraja_replay_layout;
+}
+
+/// The DOUBLE option of the play. A selected one that comes to the same on the keys the chart was
+/// played with is kept: the score key is worked out from the keys the library lists.
+fn copy_applied_double_option(options: &mut PlayStartOptions, applied: &AppliedArrange) {
+    let same = applied.beatoraja_replay_layout.is_none()
+        && applied.source_key_mode.is_some_and(|source| {
+            options.double_option.normalize_for_key_mode(source) == applied.double_option
+        });
+    if !same {
+        options.double_option = applied.double_option;
+    }
+}
+
+/// DifferentArrange from the result screen: the options of the selection, with the 1P option and
+/// the conversion of the finished play.
+pub(in crate::app) fn apply_result_retry_different_arrange(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+) {
+    if applied.beatoraja_replay_layout.is_some() {
+        apply_retry_arrange(options, applied, ResultRetryMode::DifferentArrange);
+        return;
+    }
+    copy_applied_conversion(options, applied);
     options.score_save_disabled |= applied.score_persistence_disabled();
     options.arrange = applied.arrange;
-    options.arrange_2p = applied.arrange_2p;
-    options.double_option = applied.double_option;
     options.arrange_pattern = None;
 }
 
