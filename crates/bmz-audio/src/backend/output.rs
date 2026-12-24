@@ -15,7 +15,7 @@ pub(super) type SharedOutputCommands = Arc<Mutex<OutputCommands>>;
 #[derive(Default)]
 pub(super) struct OutputCommands {
     pub(super) queue: VecDeque<CpalOutputCommand>,
-    pub(super) mixer: Option<(u32, bmz_core::audio_mixer::MixerSettings)>,
+    pub(super) mixer: crate::effects::MixerUpdate,
 }
 pub(super) type RetiredOutputSources = Arc<Mutex<Vec<RenderAudioSource>>>;
 pub(super) const OUTPUT_COMMAND_QUEUE_CAPACITY: usize = 256;
@@ -459,10 +459,7 @@ pub(super) fn drain_output_commands(
     scratch.clear();
     match output_commands.try_lock() {
         Ok(mut commands) => {
-            if let Some((rate, settings)) = commands.mixer.take() {
-                effects.rate = rate;
-                effects.settings = settings;
-            }
+            commands.mixer.apply(effects);
             scratch.reserve(commands.queue.len());
             while let Some(command) = commands.queue.pop_front() {
                 scratch.push(command);
@@ -1166,7 +1163,7 @@ mod tests {
         let frame = Arc::new(AtomicU64::new(100_000));
         let diagnostics = Arc::new(CpalOutputDiagnosticsCounters::default());
         let commands = Arc::new(Mutex::new(OutputCommands {
-            mixer: None,
+            mixer: Default::default(),
             queue: VecDeque::from([CpalOutputCommand::AddLegacySource {
                 id: 1,
                 kind: CpalOutputSourceKind::Play,
@@ -1212,7 +1209,7 @@ mod tests {
         sound.start_time = Some(start + Duration::from_millis(25));
         engine.schedule(sound);
         let commands = Arc::new(Mutex::new(OutputCommands {
-            mixer: None,
+            mixer: Default::default(),
             queue: VecDeque::from([CpalOutputCommand::AddLegacySource {
                 id: 1,
                 kind: CpalOutputSourceKind::Play,

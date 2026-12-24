@@ -5,6 +5,8 @@ use bmz_core::audio_mixer::{Bus, Effect, FREQUENCIES, MixerSettings, Slot};
 use std::f32::consts::TAU;
 
 mod filter;
+mod update;
+pub(crate) use update::MixerUpdate;
 #[cfg(test)]
 mod tests;
 use filter::Filter;
@@ -59,6 +61,10 @@ impl OutputEffects {
             for s in samples {
                 if !s.is_finite() {
                     *s = 0.;
+                } else {
+                    // Leave 120 dB of headroom while keeping even malformed
+                    // finite samples from overflowing a feedback path.
+                    *s = s.clamp(-1e6, 1e6);
                 }
             }
         };
@@ -99,9 +105,7 @@ impl OutputEffects {
                     }
                     band.peak(freq, rate, *gain);
                 }
-                for pair in chunk.as_chunks_mut::<2>().0 {
-                    *pair = band.run(*pair);
-                }
+                band.process(chunk);
             }
         }
         // Stereo linked, zero lookahead. Release the residual attenuation
@@ -164,6 +168,8 @@ struct Processor {
     phase: f32,
     delay: Delay,
     filter: Filter,
+    reverb: Option<Box<freeverb::Freeverb<f32>>>,
+    next_reverb: Option<Box<freeverb::Freeverb<f32>>>,
 }
 impl Processor {
     fn new(rate: u32) -> Self {
@@ -176,12 +182,21 @@ impl Processor {
             phase: 0.,
             delay: Delay::new(rate as usize + 2),
             filter: Filter::default(),
+            reverb: None,
+            next_reverb: None,
         }
     }
     fn prepare(&mut self, mut s: Slot, bypass: bool) {
         s.enabled &= !bypass;
         self.desired = s;
         if self.fade == 0. {
+            if (self.mode != Effect::Reverb || self.bus != s.target)
+                && s.active()
+                && s.effect == Effect::Reverb
+            {
+                // The old instance stays alive until a later control-thread update.
+                std::mem::swap(&mut self.reverb, &mut self.next_reverb);
+            }
             self.mode = if s.active() { s.effect } else { Effect::None };
             self.bus = s.target;
             self.params = s.params.map(|v| v as f32 * 0.01);
@@ -203,6 +218,12 @@ impl Processor {
         for block in samples.chunks_mut(64) {
             let [a, b] = self.params;
             let speed = match self.mode {
+                Effect::Reverb => {
+                    if let Some(reverb) = &mut self.reverb {
+                        reverb.set_room_size(a);
+                    }
+                    0.
+                }
                 Effect::LowPass | Effect::HighPass => {
                     self.filter.cut(self.mode, rate, a, b);
                     0.
@@ -220,7 +241,8 @@ impl Processor {
                     return;
                 }
                 for (p, t) in self.params.iter_mut().zip(target) {
-                    *p += (t - *p) * smooth;
+                    let next = *p + (t - *p) * smooth;
+                    *p = if next == *p || (t - next).abs() < 1e-6 { t } else { next };
                 }
                 let [a, b] = self.params;
                 let dry = *pair;
@@ -252,16 +274,13 @@ impl Processor {
                         std::array::from_fn(|i| dry[i] * 0.75 + echo[i] * 0.5)
                     }
                     Effect::Reverb => {
-                        // Diffuse stereo feedback network. The tap weights sum
-                        // to one, keeping the feedback loop below unity.
-                        let taps = [0.0297, 0.0371, 0.0411, 0.0437]
-                            .map(|d| self.delay.read((d * rate).round().max(1.) as usize));
-                        let tail: Frame = std::array::from_fn(|i| {
-                            0.25 * (taps[0][i] + taps[1][1 - i] + taps[2][i] + taps[3][1 - i])
-                        });
-                        self.delay
-                            .push(std::array::from_fn(|i| dry[i] + (0.4 + a * 0.56) * tail[i]));
-                        std::array::from_fn(|i| dry[i] + tail[i] * b)
+                        let Some(reverb) = &mut self.reverb else { continue };
+                        // Freeverb sums L+R internally. A tiny DC bias keeps
+                        // its private feedback lines out of subnormal arithmetic
+                        // even after long silence. Suppress it in the wet return.
+                        let (left, right) = reverb.tick((dry[0] + dry[1], 1e-24));
+                        let wet = [left, right].map(|v| if v.abs() < 1e-18 { 0. } else { v * b });
+                        [dry[0] + wet[0], dry[1] + wet[1]]
                     }
                 };
                 for i in 0..2 {

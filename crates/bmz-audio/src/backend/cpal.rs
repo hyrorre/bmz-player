@@ -364,7 +364,8 @@ mod tests {
         let mut mix = MixerSettings::default();
         mix.slots[0] =
             Slot { enabled: true, effect: Effect::Distortion, target: Bus::Key, params: [80, 100] };
-        commands.lock().unwrap().mixer = Some((48_000, mix));
+        commands.lock().unwrap().mixer =
+            crate::effects::MixerUpdate::new(48_000, MixerSettings::default(), mix);
         mix_sources_stereo((128, None), 2048, &commands, &retired, &mut buffers, &diagnostics);
         assert!(buffers.mix[4094] > 0.2);
         assert_eq!(buffers.mix[4095], 0.125);
