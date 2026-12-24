@@ -915,7 +915,6 @@ fn update_atomic_max(atomic: &AtomicU64, value: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::OutputBufferTime;
     use crate::queue::RestartPolicy;
     use crate::sample::DecodedSample;
     use std::time::{Duration, Instant};
@@ -931,7 +930,7 @@ mod tests {
         start: Instant,
         pcm: &mut [f32],
     ) {
-        let time = OutputBufferTime::for_frames(start, pcm.len() / 2, 48_000);
+        let time = crate::output_buffer_time(start, pcm.len() / 2, 48_000);
         assert!(processor.render_stereo_at(frame, pcm, Some(time)));
     }
 

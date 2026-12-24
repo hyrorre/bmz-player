@@ -24,7 +24,8 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 | [bmz-core](crates/bmz-core/src/lib.rs) | Lane、Judge、TimeUs、ChartTick、replay/input/clear等の共通型 |
 | [bmz-chart](crates/bmz-chart/src/lib.rs) | BMS/BMSONのimport・normalize・timing。`src/import/`、`src/model.rs` |
 | [bmz-gameplay](crates/bmz-gameplay/src/lib.rs) | 判定、score、gauge、session、autoplay、入力変換 |
-| [bmz-audio](crates/bmz-audio/src/lib.rs) | cpal backend、mixer、sample decode、audio clock |
+| [bmz-audio](crates/bmz-audio/src/lib.rs) | cpal backend、mixer、sample decode、audio engine |
+| [bmz-audio-contract](crates/bmz-audio-contract/src/lib.rs) | 音声時計・再生スケジュール・再生先契約。デバイス・デコード・FFmpeg依存を持たない |
 | [bmz-ffmpeg](crates/bmz-ffmpeg/src/lib.rs) | プロセス単位のFFmpeg初期化・ログレベル調整 |
 | [bmz-font](crates/bmz-font/src/lib.rs) | 同梱フォント優先・OS fallbackの解決。path/memory bytes/TTC indexを扱う |
 | [bmz-video](crates/bmz-video/src/lib.rs) | FFmpegによるBGA decodeとフレーム供給 |

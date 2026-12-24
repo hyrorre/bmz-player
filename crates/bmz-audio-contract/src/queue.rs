@@ -126,7 +126,7 @@ impl ScheduledSoundQueue {
         Self::default()
     }
 
-    pub(crate) fn reserve(&mut self, additional: usize) {
+    pub fn reserve(&mut self, additional: usize) {
         self.sounds.reserve(additional);
     }
 
@@ -163,7 +163,7 @@ impl ScheduledSoundQueue {
         self.sounds.is_empty()
     }
 
-    pub(crate) fn contains_sound(&self, id: SoundId) -> bool {
+    pub fn contains_sound(&self, id: SoundId) -> bool {
         self.sounds.iter().any(|entry| entry.sound.sound_id == id)
     }
 
@@ -173,7 +173,7 @@ impl ScheduledSoundQueue {
 
     /// Keep future deadlines in system time. Only this buffer's events become
     /// device frames, so a clock-rate error cannot accumulate over the song.
-    pub(crate) fn resolve_times(
+    pub fn resolve_times(
         &mut self,
         frame: u64,
         time: Option<OutputBufferTime>,
@@ -258,11 +258,7 @@ impl ScheduledSoundQueue {
         self.set_volume_where(|sound| sound.sound_id == id, volume);
     }
 
-    pub(crate) fn set_volume_where(
-        &mut self,
-        matches: impl Fn(&ScheduledSound) -> bool,
-        volume: f32,
-    ) {
+    pub fn set_volume_where(&mut self, matches: impl Fn(&ScheduledSound) -> bool, volume: f32) {
         for queued in &mut self.sounds {
             let sound = &mut queued.sound;
             if matches(sound) {
@@ -292,7 +288,7 @@ impl ScheduledSoundQueue {
     }
 }
 
-pub(crate) fn retime_output_frame(frame: u64, change: crate::clock::PlaybackRateChange) -> u64 {
+pub fn retime_output_frame(frame: u64, change: crate::clock::PlaybackRateChange) -> u64 {
     if frame <= change.anchor_output_frame {
         return frame;
     }
