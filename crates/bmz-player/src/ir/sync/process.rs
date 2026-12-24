@@ -185,54 +185,39 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         };
         let rian_provider = rian_job || crate::ir::rian_ir::is_rian_ir_config(provider);
         let rian_lease = rian_provider.then_some(active_lease);
-        if job.kind == IrJobKind::Score
-            && (crate::ir::bms_ir::is_bms_ir_config(provider)
-                || crate::ir::rian_ir::is_rian_ir_config(provider))
-        {
-            let eligibility = serde_json::from_str::<IrScoreSubmission>(&job.payload_json)
-                .map_err(anyhow::Error::from)
-                .and_then(|payload| ensure_score_payload_allowed(provider, &payload));
-            if let Err(error) = eligibility {
-                let message = format!("{error:#}");
-                let stored = if was_unknown_hold {
-                    crate::ir::rian_ir::preserve_unknown_outcome_error(&message)
-                } else {
-                    message.clone()
-                };
-                if mark_job_rejected(network_db, &job, rian_lease, job_now, &stored)? {
-                    report.record_failure(
-                        job.id,
-                        IrSyncFailureClass::Job,
-                        format!("job {}: {message}", job.id),
-                    );
-                } else {
-                    record_skipped_lost_lease(&job, &mut report);
-                }
-                continue;
+        // A queued BMZ-only job may predate recognition of a custom rianIR origin.
+        // Reject it before fetching credentials, negotiating an upload, or registering keys.
+        let eligibility = match job.kind {
+            IrJobKind::Replay | IrJobKind::Attestation if rian_provider => {
+                Err(anyhow::anyhow!("rianIR does not support {} jobs", job.kind.as_str()))
             }
-        }
-        if job.kind == IrJobKind::Course {
-            let eligibility = serde_json::from_str::<serde_json::Value>(&job.payload_json)
-                .map_err(anyhow::Error::from)
-                .and_then(|payload| crate::ir::kaleid::ensure_course_supported(provider, &payload));
-            if let Err(error) = eligibility {
-                let message = format!("{error:#}");
-                let stored = if was_unknown_hold {
-                    crate::ir::rian_ir::preserve_unknown_outcome_error(&message)
-                } else {
-                    message.clone()
-                };
-                if mark_job_rejected(network_db, &job, rian_lease, job_now, &stored)? {
-                    report.record_failure(
-                        job.id,
-                        IrSyncFailureClass::Job,
-                        format!("job {}: {message}", job.id),
-                    );
-                } else {
-                    record_skipped_lost_lease(&job, &mut report);
-                }
-                continue;
+            IrJobKind::Score if rian_provider || crate::ir::bms_ir::is_bms_ir_config(provider) => {
+                serde_json::from_str::<IrScoreSubmission>(&job.payload_json)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|payload| ensure_score_payload_allowed(provider, &payload))
             }
+            IrJobKind::Course => serde_json::from_str::<serde_json::Value>(&job.payload_json)
+                .map_err(anyhow::Error::from)
+                .and_then(|payload| crate::ir::kaleid::ensure_course_supported(provider, &payload)),
+            _ => Ok(()),
+        };
+        if let Err(error) = eligibility {
+            let message = format!("{error:#}");
+            let stored = if was_unknown_hold {
+                crate::ir::rian_ir::preserve_unknown_outcome_error(&message)
+            } else {
+                message.clone()
+            };
+            if mark_job_rejected(network_db, &job, rian_lease, job_now, &stored)? {
+                report.record_failure(
+                    job.id,
+                    IrSyncFailureClass::Job,
+                    format!("job {}: {message}", job.id),
+                );
+            } else {
+                record_skipped_lost_lease(&job, &mut report);
+            }
+            continue;
         }
         // Keep the checked token for this job: loading it again during submission
         // could pick up a different account after a concurrent login.
