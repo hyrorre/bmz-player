@@ -225,7 +225,7 @@ impl PendingPlayStart {
         let playback_rate_percent = if options.playback_rate_percent == 0 {
             100
         } else {
-            bmz_audio::clock::clamp_playback_rate_percent(options.playback_rate_percent)
+            bmz_audio_contract::clock::clamp_playback_rate_percent(options.playback_rate_percent)
         };
         let key_mode = key_modes.input();
         let binding = crate::config::play::lane_binding_for_chart_with_slots(

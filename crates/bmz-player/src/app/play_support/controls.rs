@@ -255,7 +255,7 @@ pub(in crate::app) fn effective_autoplay_replay_playback_rate(
 ) -> u16 {
     let factor = held_autoplay_replay_playback_rate(pressed_inputs, play_input).unwrap_or(100);
     let rate = (u32::from(base_rate) * u32::from(factor) + 50) / 100;
-    bmz_audio::clock::clamp_playback_rate_percent(u16::try_from(rate).unwrap_or(u16::MAX))
+    bmz_audio_contract::clock::clamp_playback_rate_percent(u16::try_from(rate).unwrap_or(u16::MAX))
 }
 
 /// Factor of the held speed key, or `None` to return to the session's own rate.

@@ -1,5 +1,4 @@
 use anyhow::{Result, bail};
-use bmz_audio::clock::AudioClock;
 use bmz_audio::engine::AudioEngine;
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::{
@@ -9,6 +8,7 @@ use bmz_audio::loader::{
 use bmz_audio::loudness::{
     LoudnessAnalysis, analyze_chart_loudness, play_normalization_gain_for_analysis,
 };
+use bmz_audio_contract::clock::AudioClock;
 #[cfg(test)]
 use bmz_chart::import::import_bms_chart;
 use bmz_chart::import::{BmsRandomSource, ImportResult};

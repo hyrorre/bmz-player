@@ -715,6 +715,7 @@ dependencies = [
  "arboard",
  "base64",
  "bmz-audio",
+ "bmz-audio-contract",
  "bmz-chart",
  "bmz-core",
  "bmz-gameplay",

@@ -293,7 +293,7 @@ fn late_schedule_collection_survives_source_replacement_and_aggregates_sources()
     use crate::audio::{RetiredLateSchedule, take_interval_command_diagnostics};
     use bmz_audio::command::AudioEngineHandle;
     use bmz_audio::engine::AudioEngine;
-    use bmz_audio::queue::ScheduledSound;
+    use bmz_audio_contract::queue::ScheduledSound;
     use bmz_core::ids::SoundId;
 
     fn late_by(engine: &AudioEngineHandle, frame: u64, late: u64) {

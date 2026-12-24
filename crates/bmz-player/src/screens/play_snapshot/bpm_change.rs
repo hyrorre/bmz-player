@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use super::*;
-use bmz_audio::clock::{
+use bmz_audio_contract::clock::{
     MAX_PLAYBACK_RATE_PERCENT, MIN_PLAYBACK_RATE_PERCENT, clamp_playback_rate_percent,
 };
 use bmz_render::snapshot::{BpmChangePreviewSnapshot, UpcomingBpmChange};

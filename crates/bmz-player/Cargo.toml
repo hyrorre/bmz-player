@@ -79,6 +79,7 @@ tempfile = "3"
 
 bmz-core = { path = "../bmz-core" }
 bmz-chart = { path = "../bmz-chart" }
+bmz-audio-contract = { path = "../bmz-audio-contract" }
 bmz-audio = { path = "../bmz-audio" }
 bmz-gameplay = { path = "../bmz-gameplay" }
 bmz-render = { path = "../bmz-render" }

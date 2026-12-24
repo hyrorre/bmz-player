@@ -2301,7 +2301,10 @@ fn terminal_play_applies_pending_seek_unless_explicitly_ended_or_restart_fails()
         started.running.gameplay.configure_prepared(|session| {
             let note = session.chart.lane_notes.iter().flatten().next().unwrap().time;
             session.audio_clock.pause_at(note);
-            advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+            advance_session_frame(
+                session,
+                &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
+            );
             assert_eq!(session.state, PlayState::Playing);
             session.audio_clock.running = true;
         });
@@ -2464,7 +2467,7 @@ fn requested_fade_starts_while_the_score_database_is_locked() {
         let time = session.chart.lane_notes.iter().flatten().next().unwrap().time;
         session.audio_clock.pause_at(time);
         session.autoplay = Some(Default::default());
-        advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+        advance_session_frame(session, &mut bmz_audio_contract::queue::ScheduledSoundQueue::new());
         session.autoplay = None;
         assert_eq!(session.state, PlayState::Playing);
         assert!(session.judge.is_exhausted(&session.chart));

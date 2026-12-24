@@ -3,9 +3,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bmz_audio::backend::cpal::SharedAudioEngine;
-use bmz_audio::clock::AudioClock;
 use bmz_audio::engine::AudioEngine;
-use bmz_audio::queue::{AudioScheduler, RestartPolicy, ScheduledSound, ScheduledSoundQueue};
+use bmz_audio_contract::clock::AudioClock;
+use bmz_audio_contract::queue::{
+    AudioScheduler, RestartPolicy, ScheduledSound, ScheduledSoundQueue,
+};
 use bmz_chart::hash::compute_chart_identity;
 use bmz_chart::model::{ChartMetadata, NoteEvent, NoteKind, PlayableChart, SoundEvent};
 use bmz_core::ids::{NoteId, SoundId};

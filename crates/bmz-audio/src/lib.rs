@@ -14,7 +14,7 @@ pub mod sample_cache;
 pub mod spectrum;
 mod stretch;
 
-pub use bmz_audio_contract::{clock, queue};
+use bmz_audio_contract::{clock, queue};
 
 /// Test-only counterpart of the contract's test-only `OutputBufferTime::for_frames`.
 #[cfg(test)]

@@ -10,7 +10,8 @@ fn active_lane_state_keeps_green_number_captured_when_switching_to_fhs() {
         crate::screens::play_session::PlaySessionOptions::default(),
     );
     let frame = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    session.audio_clock = bmz_audio::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
+    session.audio_clock =
+        bmz_audio_contract::clock::AudioClock::with_position(48_000, 0, 0, frame, true);
     let expected_target = current_green_number(&session, session.audio_clock.now());
     assert_ne!(expected_target, session.target_green_number);
 
