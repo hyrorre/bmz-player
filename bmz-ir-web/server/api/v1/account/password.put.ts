@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
-import { requireIrUser } from '../../../utils/auth'
+import { requireIrAuthentication } from '../../../utils/auth'
 import { readPassword, requirePassword } from '../../../utils/auth_input'
 import { revokeUserSessions } from '../../../utils/auth_tokens'
 
@@ -10,7 +10,7 @@ interface PasswordBody {
 }
 
 export default defineEventHandler(async (event) => {
-  const user = await requireIrUser(event)
+  const { user, viaCookie } = await requireIrAuthentication(event)
   const body = (await readBody(event)) as PasswordBody
   const currentPassword = readPassword(body.current_password)
   const password = requirePassword(body.password)
@@ -33,7 +33,9 @@ export default defineEventHandler(async (event) => {
     .where(eq(schema.users.id, user.id))
 
   await revokeUserSessions(user.id, 'password_changed')
-  await clearUserSession(event)
+  if (viaCookie) {
+    await clearUserSession(event)
+  }
 
   return { updated: true, logged_out: true }
 })

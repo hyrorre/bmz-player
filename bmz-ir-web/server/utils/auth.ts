@@ -55,6 +55,11 @@ export function getBearerToken(event: H3Event): string | null {
 
 /** 認証が必要なAPI用。BAN済みユーザーには ACCOUNT_BANNED の 403 を返す。 */
 export async function requireIrUser(event: H3Event): Promise<IrUser> {
+  return (await requireIrAuthentication(event)).user
+}
+
+/** Cookie の更新・破棄は、実際に Web セッションで認証した場合に限る。 */
+export async function requireIrAuthentication(event: H3Event) {
   const token = getBearerToken(event)
   const user = await resolveIrUserState(event, token)
   if (user === 'banned') {
@@ -67,5 +72,5 @@ export async function requireIrUser(event: H3Event): Promise<IrUser> {
   if (!token && !['GET', 'HEAD', 'OPTIONS'].includes(event.method)) {
     assertSameOriginForCookieMutation(event)
   }
-  return user
+  return { user, viaCookie: !token }
 }

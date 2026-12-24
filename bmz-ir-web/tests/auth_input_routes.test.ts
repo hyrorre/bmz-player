@@ -11,7 +11,10 @@ const client = createClient({ url: 'file::memory:' })
 const db = drizzle(client, { schema })
 mock.module('hub:db', () => ({ db, schema }))
 mock.module('../server/utils/auth', () => ({
-  requireIrUser: async () => ({ id: 'owner', email: 'owner@example.invalid' }),
+  requireIrAuthentication: async () => ({
+    user: { id: 'owner', email: 'owner@example.invalid' },
+    viaCookie: true,
+  }),
 }))
 mock.module('../server/utils/auth_rate_limit', () => ({ checkAuthRateLimit: async () => {} }))
 mock.module('../server/utils/auth_tokens', () => ({
@@ -26,7 +29,6 @@ Object.assign(globalThis, {
   defineEventHandler,
   hashPassword: async () => 'test-password-hash',
   setUserSession: async () => {},
-  replaceUserSession: async () => {},
 })
 const { default: register } = await import('../server/api/v1/auth/register.post')
 const { default: profile } = await import('../server/api/v1/profile.put')

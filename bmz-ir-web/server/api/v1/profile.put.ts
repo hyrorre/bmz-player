@@ -6,7 +6,7 @@ import {
   DAILY_BOUNDARY_MIN_MINUTES,
 } from '../../../shared/constants/ir'
 import { isDailyBoundaryMinutes } from '../../services/daily_report_core'
-import { requireIrUser } from '../../utils/auth'
+import { requireIrAuthentication } from '../../utils/auth'
 import { requireDisplayName } from '../../utils/auth_input'
 
 interface ProfileBody {
@@ -16,7 +16,7 @@ interface ProfileBody {
 }
 
 export default defineEventHandler(async (event) => {
-  const user = await requireIrUser(event)
+  const { user, viaCookie } = await requireIrAuthentication(event)
   const body = ((await readBody(event)) ?? {}) as ProfileBody
   const displayName = requireDisplayName(body.display_name)
   const bio = body.bio?.trim() ?? ''
@@ -46,9 +46,11 @@ export default defineEventHandler(async (event) => {
       target: schema.profiles.id,
       set: { displayName, bio, dailyBoundaryMinutes, updatedAt: new Date() },
     })
-  await replaceUserSession(event, {
-    user: { id: user.id, email: user.email, displayName },
-  })
+  if (viaCookie) {
+    await setUserSession(event, {
+      user: { id: user.id, email: user.email, displayName },
+    })
+  }
 
   return {
     player: {

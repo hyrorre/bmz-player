@@ -1,6 +1,6 @@
 import { eq, or } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
-import { requireIrUser } from '../../../utils/auth'
+import { requireIrAuthentication } from '../../../utils/auth'
 import { readPassword } from '../../../utils/auth_input'
 
 interface DeleteAccountBody {
@@ -8,7 +8,7 @@ interface DeleteAccountBody {
 }
 
 export default defineEventHandler(async (event) => {
-  const user = await requireIrUser(event)
+  const { user, viaCookie } = await requireIrAuthentication(event)
   const body = await readBody<DeleteAccountBody | null>(event)
   const currentPassword = readPassword(body?.current_password)
 
@@ -45,7 +45,9 @@ export default defineEventHandler(async (event) => {
     db.delete(schema.users).where(eq(schema.users.id, user.id)),
   ])
 
-  await clearUserSession(event)
+  if (viaCookie) {
+    await clearUserSession(event)
+  }
 
   return { deleted: true }
 })
