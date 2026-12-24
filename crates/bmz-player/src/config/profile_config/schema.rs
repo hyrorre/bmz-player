@@ -1795,6 +1795,19 @@ impl LaneViewConfig {
     }
 }
 
+impl ModeAdjustments {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        persisted_f32_eq(self.classic_hispeed_step, other.classic_hispeed_step)
+            && persisted_f32_eq(self.floating_hispeed_step, other.floating_hispeed_step)
+            && persisted_f32_eq(self.hispeed_change_ratio, other.hispeed_change_ratio)
+            && self.hispeed_change_type == other.hispeed_change_type
+            && self.lane_cover_step == other.lane_cover_step
+            && self.lane_cover_hold_delay_ms == other.lane_cover_hold_delay_ms
+            && self.lane_cover_hold_step == other.lane_cover_hold_step
+            && self.lane_cover_wheel_step == other.lane_cover_wheel_step
+    }
+}
+
 impl PlayModeConfig {
     fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
@@ -1830,7 +1843,11 @@ impl PlayModeConfig {
             && *target_green_number == other.target_green_number
             && *constant_enabled == other.constant_enabled
             && *constant_fade_ms == other.constant_fade_ms
-            && *adjustments == other.adjustments
+            && match (adjustments, &other.adjustments) {
+                (Some(a), Some(b)) => a.persisted_eq(b),
+                (None, None) => true,
+                _ => false,
+            }
             && *judge == other.judge
             && *visual_offset_us == other.visual_offset_us
     }

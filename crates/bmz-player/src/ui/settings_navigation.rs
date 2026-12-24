@@ -1244,6 +1244,11 @@ mod tests {
         assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
 
         // NaN floats remain stable across unchanged frames.
+        profile.lane.classic_hispeed_step = f32::NAN;
+        profile.normalize_play_mode_configs();
+        let steps = profile.play_mode.get_mut("9k").unwrap().adjustments.as_mut().unwrap();
+        steps.hispeed_change_ratio = f32::NAN;
+        steps.floating_hispeed_step = f32::NAN;
         profile.lane.hispeed = f32::NAN;
         profile.play.assist.scroll_rate = f64::NAN;
         tracker.sync_before(&app, &profile);
@@ -1252,5 +1257,14 @@ mod tests {
         tracker.sync_before(&app, &profile);
         assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
         assert_eq!(tracker.clone_count(), clones_after_nan_sync);
+        profile
+            .play_mode
+            .get_mut("9k")
+            .unwrap()
+            .adjustments
+            .as_mut()
+            .unwrap()
+            .hispeed_change_ratio = 0.25;
+        assert!(tracker.finish(&app, &profile).profile);
     }
 }
