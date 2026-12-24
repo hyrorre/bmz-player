@@ -37,6 +37,9 @@ AUTOのfallbackをundefined部分へ適用した結果が単一種別なら`rule
 ## API一覧
 
 認証が必要なAPIは、Webのcookie sessionか、BMZ Player向けのbearer access tokenで呼び出します。
+スコア1件または譜面単位の履歴をcookie sessionで削除する場合は、同一オリジンの`Origin`、次いで`Referer`を確認します。
+両方ともない場合は`Sec-Fetch-Site: same-origin`が必要です。別サイトからの要求や送信元を確認できない要求には403を返します。
+Bearer認証での削除にはこれらのヘッダは不要です。
 
 ### 認証とアカウント
 

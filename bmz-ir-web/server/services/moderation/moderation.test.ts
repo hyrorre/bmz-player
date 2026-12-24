@@ -117,6 +117,8 @@ const rivalScoresHandler = (await import('../../api/v1/rivals/[playerId]/scores.
   .default as Handler
 const playerDetailHandler = (await import('../../api/v1/players/[id]/index.get')).default as Handler
 const scoreDetailHandler = (await import('../../api/v1/scores/[id]/index.get')).default as Handler
+const scoreDeleteHandler = (await import('../../api/v1/scores/[id]/index.delete'))
+  .default as Handler
 const replayHandler = (await import('../../api/v1/scores/[id]/replay/index.get')).default as Handler
 const courseRankingHandler = (await import('../../api/v1/courses/[hash]/ranking.get'))
   .default as Handler
@@ -240,6 +242,51 @@ test('score 400 logs only the rejection category and normalized release', async 
     ])
   } finally {
     log.mockRestore()
+  }
+})
+
+test('score deletion requires same-origin evidence for cookie sessions only', async () => {
+  const web = await createAuthTokens('alice')
+  const session = { user: { id: 'alice' }, secure: { sessionGroupId: web.sessionGroupId } }
+  const original = (globalThis as Record<string, unknown>).getUserSession
+  Object.assign(globalThis, { getUserSession: async () => session })
+  const remove = (id: string, headers: Record<string, string>) => {
+    const request = event({ method: 'DELETE', params: { id } })
+    Object.assign(request.node.req.headers, headers)
+    return scoreDeleteHandler(request)
+  }
+  try {
+    const user = { id: 'alice' }
+    const { score_id: id } = await submitScore(user, submission({ key: 'cookie' }), [], 10)
+    const params = { sha256: CHART_A }
+    const { player_id, revision } = await chartDeleteSummaryHandler(event({ params }))
+    const body = { scope: 'all_buckets', player_id, revision }
+    await expectHttpError(chartDeleteHandler(event({ method: 'DELETE', params, body })), 403)
+    await expectHttpError(remove(id!, {}), 403)
+    await expectHttpError(remove(id!, { authorization: 'Bearer ' }), 403)
+    await expectHttpError(remove(id!, { 'sec-fetch-site': 'none' }), 403)
+    await expectHttpError(
+      remove(id!, { origin: 'http://other.example.invalid', 'sec-fetch-site': 'same-origin' }),
+      403,
+    )
+    await expectHttpError(remove(id!, { referer: 'invalid' }), 403)
+    await expectHttpError(remove(id!, { 'sec-fetch-site': 'cross-site' }), 403)
+    expect(await db.select().from(schema.scores)).toHaveLength(1)
+    await remove(id!, { origin: 'http://ir.example.invalid' })
+
+    const desktop = await createAuthTokens('alice', { clientType: 'desktop' })
+    const accepted: Record<string, string>[] = [
+      { referer: 'http://ir.example.invalid/charts' },
+      { 'sec-fetch-site': 'same-origin' },
+      { authorization: `Bearer ${desktop.accessToken}` },
+    ]
+    for (const [index, headers] of accepted.entries()) {
+      const score = await submitScore(user, submission({ key: `accepted-${index}` }), [], 10)
+      await remove(score.score_id!, headers)
+    }
+    expect(await db.select().from(schema.scores)).toHaveLength(0)
+  } finally {
+    Object.assign(globalThis, { getUserSession: original })
   }
 })
 

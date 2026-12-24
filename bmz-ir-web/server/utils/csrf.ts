@@ -1,13 +1,13 @@
 import { createError, getHeader, getRequestURL } from 'h3'
 import type { H3Event } from 'h3'
+import { getBearerToken } from './auth'
 
 /**
  * Cookie-authenticated mutating requests from browsers must originate from the same site/origin.
  * Bearer-token desktop/API requests are not subject to browser CSRF and bypass this check.
  */
 export function assertSameOriginForCookieMutation(event: H3Event): void {
-  const authorization = getHeader(event, 'authorization')?.trim()
-  if (authorization?.toLowerCase().startsWith('bearer ')) {
+  if (getBearerToken(event)) {
     return
   }
 
@@ -27,12 +27,18 @@ export function assertSameOriginForCookieMutation(event: H3Event): void {
 
   const referer = getHeader(event, 'referer')?.trim()
   if (referer) {
+    let refererOrigin: string
     try {
-      if (new URL(referer).origin !== requestOrigin) {
-        throw createError({ statusCode: 403, statusMessage: 'Cross-origin request blocked' })
-      }
+      refererOrigin = new URL(referer).origin
     } catch {
       throw createError({ statusCode: 403, statusMessage: 'Invalid referer header' })
     }
+    if (refererOrigin !== requestOrigin) {
+      throw createError({ statusCode: 403, statusMessage: 'Cross-origin request blocked' })
+    }
+    return
+  }
+  if (fetchSite !== 'same-origin') {
+    throw createError({ statusCode: 403, statusMessage: 'Missing same-origin request headers' })
   }
 }
