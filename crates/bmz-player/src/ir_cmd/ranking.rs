@@ -1,6 +1,53 @@
 use super::download::{now_unix_seconds, parse_scope, primary_provider};
 use super::jobs::{sync_cli_jobs, sync_cli_jobs_for_kind};
 use super::*;
+use crate::storage::library_db::{ChartListItem, LibraryDatabase};
+use bmz_core::key_mode::SourceKeyMode;
+use bmz_gameplay::rule::RuleMode;
+
+fn ranking_chart(
+    path: &Path,
+    profile: &ProfileConfig,
+    sha256: &str,
+) -> Result<(RuleMode, Option<ChartListItem>)> {
+    let hash = crate::storage::common::hex_to_hash::<32>(sha256)?;
+    let chart = if path.try_exists()? {
+        LibraryDatabase::open_read_only(path)?.list_charts_by_sha256(hash)?.into_iter().next()
+    } else {
+        None
+    };
+    let mode = chart.as_ref().and_then(ChartListItem::source_key_mode).unwrap_or(SourceKeyMode::K7);
+    let rule = profile.source_options_for(mode).rule_mode;
+    anyhow::ensure!(rule != RuleMode::Lr2, "LR2 rankings are local only");
+    Ok((rule, chart))
+}
+
+#[test]
+fn ranking_resolves_registered_mode_before_applying_local_only_guard() {
+    use bmz_core::key_mode::InputKeyMode;
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    let path = data.paths.data_dir.join("ranking.bms");
+    std::fs::write(&path, "#TITLE Ranking\n#BPM 120\n#00111:01\n").unwrap();
+    let chart =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, Some(1), 0)
+            .unwrap();
+    let hash = crate::storage::common::hash_to_hex(&chart.chart.identity.file_sha256);
+    let profile = &mut boot.profile_config;
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let db = &data.paths.library_db;
+    assert_eq!(ranking_chart(db, profile, &hash).unwrap().0, RuleMode::Dx);
+    assert!(ranking_chart(db, profile, &"00".repeat(32)).is_err());
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.activate_play_mode(InputKeyMode::K7);
+    assert!(ranking_chart(db, profile, &hash).is_err());
+    assert_eq!(ranking_chart(db, profile, &"00".repeat(32)).unwrap().0, RuleMode::Beatoraja);
+}
 
 pub(super) async fn ranking(
     app_paths: &AppPaths,
@@ -11,10 +58,7 @@ pub(super) async fn ranking(
     scope: &str,
     limit: u32,
 ) -> Result<()> {
-    anyhow::ensure!(
-        profile.play.rule_mode != bmz_gameplay::rule::RuleMode::Lr2,
-        "LR2 rankings are local only"
-    );
+    let (rule_mode, chart) = ranking_chart(&app_paths.library_db, profile, sha256)?;
     let provider = primary_provider(profile)?;
     let guard = crate::ir::folder_privacy::RequestPrivacy::Chart {
         local_score_id: None,
@@ -26,13 +70,7 @@ pub(super) async fn ranking(
     if crate::ir::bms_ir::is_bms_ir_config(provider)
         || crate::ir::rian_ir::is_rian_ir_config(provider)
     {
-        let hash = crate::storage::common::hex_to_hash::<32>(sha256)?;
-        let provenance = crate::storage::library_db::LibraryDatabase::open(&app_paths.library_db)?
-            .list_charts_by_sha256(hash)?
-            .into_iter()
-            .next()
-            .map(|chart| chart.kaleid)
-            .unwrap_or_default();
+        let provenance = chart.map(|chart| chart.kaleid).unwrap_or_default();
         if let Some(reason) = crate::ir::kaleid::block_reason(provider, &provenance) {
             bail!(reason);
         }
@@ -57,13 +95,13 @@ pub(super) async fn ranking(
         let result = crate::ir::rian_ir::RianIrClient::new(&provider.base_url)?
             .fetch_ranking(
                 sha256,
-                crate::ir::rian_ir::body_for_rule_mode(profile.play.rule_mode),
+                crate::ir::rian_ir::body_for_rule_mode(rule_mode),
                 scope,
                 limit,
                 credentials.as_ref().map(|credentials| credentials.account_id.as_str()),
             )
             .await?;
-        print_ranking(&result, ln_policy, profile.play.rule_mode);
+        print_ranking(&result, ln_policy, rule_mode);
         return Ok(());
     }
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
@@ -86,7 +124,7 @@ pub(super) async fn ranking(
                     scope,
                     ln_policy: ln_policy.to_string(),
                     double_option: crate::select_options::DoubleOptionScoreBucket::Off,
-                    rule_mode: profile.play.rule_mode,
+                    rule_mode,
                     limit,
                     offset: 0,
                 },
@@ -94,7 +132,7 @@ pub(super) async fn ranking(
                 &credentials.access_token,
             )
             .await?;
-        print_ranking(&result, ln_policy, profile.play.rule_mode);
+        print_ranking(&result, ln_policy, rule_mode);
         return Ok(());
     }
     let mut client = BmzOfficialIrClient::anonymous(&provider.base_url)?;
@@ -118,14 +156,14 @@ pub(super) async fn ranking(
                 scope,
                 ln_policy: ln_policy.to_string(),
                 double_option: crate::select_options::DoubleOptionScoreBucket::Off,
-                rule_mode: profile.play.rule_mode,
+                rule_mode,
                 limit,
                 offset: 0,
             },
         )
         .await?;
 
-    print_ranking(&result, ln_policy, profile.play.rule_mode);
+    print_ranking(&result, ln_policy, rule_mode);
     Ok(())
 }
 

@@ -5,10 +5,25 @@ impl SelectIrRanking {
     /// network.db の値をワーカーから受け取り、通信更新は起動中の取得条件ごとに1回だけ実行する。
     pub fn update_rival(&mut self, target: Option<SelectRivalFetchTarget>, profile_root: &Path) {
         if self.active_rival != target {
+            // A cursor move may only change the scoring rule. Keep other rules
+            // for visible rows, never another account's or provider's scores.
+            let rule_switch = self
+                .active_rival
+                .as_ref()
+                .zip(target.as_ref())
+                .is_some_and(|(a, b)| a.same_rival_other_rule(b));
+            if !rule_switch {
+                self.active_rival_scores.clear();
+            }
             self.active_rival = target.clone();
-            self.active_rival_scores.clear();
-            self.rival_disk_state =
-                if target.is_some() { RivalDiskState::Pending } else { RivalDiskState::Idle };
+            self.rival_disk_state = if target
+                .as_ref()
+                .is_some_and(|t| !self.active_rival_scores.contains_key(&t.rule_mode))
+            {
+                RivalDiskState::Pending
+            } else {
+                RivalDiskState::Idle
+            };
             self.rival_pending = target
                 .as_ref()
                 .filter(|target| {
@@ -24,6 +39,15 @@ impl SelectIrRanking {
                 self.rival_fetched_this_session.insert((&result_target).into());
             }
             if self.active_rival.as_ref() != Some(&result_target) {
+                if self
+                    .active_rival
+                    .as_ref()
+                    .is_some_and(|a| a.same_rival_other_rule(&result_target))
+                    && let Ok(scores) = result
+                {
+                    self.active_rival_scores.insert(result_target.rule_mode, scores);
+                    continue;
+                }
                 tracing::debug!(rival = %result_target.rival_id, "discarding stale rival score fetch");
                 continue;
             }
@@ -31,10 +55,11 @@ impl SelectIrRanking {
                 Ok(scores) => {
                     self.rival_pending = None;
                     self.rival_disk_state = RivalDiskState::Idle;
-                    self.active_rival_scores = scores;
+                    let count = scores.len();
+                    self.active_rival_scores.insert(result_target.rule_mode, scores);
                     tracing::info!(
                         rival = %result_target.rival_id,
-                        scores = self.active_rival_scores.len(),
+                        scores = count,
                         elapsed_ms = requested_at.elapsed().as_millis(),
                         "rival score cache updated"
                     );
@@ -77,7 +102,11 @@ impl SelectIrRanking {
             if self.rival_disk_state == RivalDiskState::Loading {
                 self.rival_disk_state = RivalDiskState::Idle;
                 match result {
-                    Ok(Ok(scores)) => self.active_rival_scores = scores,
+                    Ok(Ok(scores)) => {
+                        if let Some(target) = target {
+                            self.active_rival_scores.insert(target.rule_mode, scores);
+                        }
+                    }
                     Ok(Err(error)) => {
                         tracing::debug!(%error, "rival score disk cache is unavailable")
                     }

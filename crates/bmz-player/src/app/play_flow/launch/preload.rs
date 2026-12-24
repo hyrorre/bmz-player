@@ -267,27 +267,16 @@ impl WinitApp {
         {
             return;
         }
-        let policy = crate::ln_policy::score_ln_policy(
-            self.boot.profile_config.source_options_for(key_mode).ln_mode_policy,
-            chart.ln_profile,
-        );
+        let source = self.boot.profile_config.source_options_for(key_mode);
+        let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option = options.double_option.normalize_for_key_mode(key_mode).score_bucket();
-        if let Some(target) = self.select.select_ir.local_rival_target_for(ScoreKey::with_options(
-            chart.sha256,
-            policy,
-            double_option,
-            self.boot.profile_config.source_options_for(key_mode).rule_mode,
-        )) {
+        let key = ScoreKey::with_options(chart.sha256, policy, double_option, source.rule_mode);
+        if let Some(target) = self.select.select_ir.local_rival_target_for(key) {
             options.resolved_target = Some(target);
             return;
         }
-        let Some(score) = self
-            .select
-            .select_ir
-            .active_rival_score(chart.sha256, ln_mode, policy, double_option)
-            .cloned()
-        else {
+        let Some(score) = self.select.select_ir.active_rival_score(key, ln_mode).cloned() else {
             // beatoraja: 選択ライバルが未プレイなら通常ターゲットへ戻す。
             return;
         };

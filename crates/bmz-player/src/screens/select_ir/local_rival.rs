@@ -177,7 +177,7 @@ impl SelectIrRanking {
                 }),
             });
         }
-        self.active_rival_snapshot(key.chart_sha256, ln_mode, key.ln_policy, key.double_option)
+        self.active_rival_snapshot(key, ln_mode)
     }
 
     pub fn local_rival_target_for(&self, key: ScoreKey) -> Option<ResolvedTarget> {
@@ -191,8 +191,7 @@ impl SelectIrRanking {
         if self.local_rival.name().is_some() {
             return self.local_rival_target_for(key).map(|target| target.ex_score);
         }
-        self.active_rival_score(key.chart_sha256, ln_mode, key.ln_policy, key.double_option)
-            .map(|score| score.ex_score)
+        self.active_rival_score(key, ln_mode).map(|score| score.ex_score)
     }
 }
 

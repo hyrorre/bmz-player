@@ -649,18 +649,19 @@ impl WinitApp {
         let Some(chart) = row.chart.as_ref() else {
             return false;
         };
-        let policy = crate::ln_policy::score_ln_policy(
-            self.boot.profile_config.play.ln_mode_policy,
-            chart.ln_profile,
-        );
-        let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let source = self.boot.profile_config.source_options_for(key_mode);
+        let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
+        let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option =
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket();
         let Some(score) = self
             .select
             .select_ir
-            .active_rival_score(chart.sha256, ln_mode, policy, double_option)
+            .active_rival_score(
+                ScoreKey::with_options(chart.sha256, policy, double_option, source.rule_mode),
+                ln_mode,
+            )
             .cloned()
         else {
             let Some(rival) = configured_rival else {

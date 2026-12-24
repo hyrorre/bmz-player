@@ -89,8 +89,9 @@ fn startup_scan_refreshes_removed_root_even_when_no_charts_changed() {
 
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone"]
-fn library_rescan_applies_ir_folder_settings_before_debounced_save() {
+fn select_ranking_cache_is_invalidated_by_mode_edits_and_ir_folder_settings() {
     use crate::screens::result_ir::{ResultIrRanking, ResultIrRankingEntry};
+    use bmz_core::key_mode::InputKeyMode;
 
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
@@ -112,28 +113,44 @@ fn library_rescan_applies_ir_folder_settings_before_debounced_save() {
     let mut app = select_app(boot, &event_loop);
     app.first_frame_startup_completed = true;
     assert!(app.select_maintenance_allowed());
-    app.select.select_ir.cache_result_global_ranking(
-        &crate::storage::common::hash_to_hex(&sha),
-        &ResultIrRanking {
-            scope: crate::ir::types::IrRankingScope::Global,
-            entries: vec![ResultIrRankingEntry {
-                rank: 1,
-                player_name: "test".into(),
-                ex_score: 2,
-                clear: "Normal".into(),
-                bp: 0,
-                max_combo: 1,
-            }],
-            clear_rate: None,
-            clear_counts: None,
-            self_rank: None,
-            previous_rank: None,
-            total: Some(1),
-        },
-    );
+    let cache_ranking = |app: &mut WinitApp| {
+        app.select.select_ir.cache_result_global_ranking(
+            &crate::storage::common::hash_to_hex(&sha),
+            &ResultIrRanking {
+                scope: crate::ir::types::IrRankingScope::Global,
+                entries: vec![ResultIrRankingEntry {
+                    rank: 1,
+                    player_name: "test".into(),
+                    ex_score: 2,
+                    clear: "Normal".into(),
+                    bp: 0,
+                    max_combo: 1,
+                }],
+                clear_rate: None,
+                clear_counts: None,
+                self_rank: None,
+                previous_rank: None,
+                total: Some(1),
+            },
+        )
+    };
     let cached_target = |app: &WinitApp| {
         app.select.select_ir.resolved_target_for(&ir, Some(sha), TargetOption::IrTop, None)
     };
+    // The fixture chart is 5K. Edit its primary rule from the 7K cursor,
+    // then verify the old target is unavailable before any cursor change.
+    app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+    cache_ranking(&mut app);
+    assert!(cached_target(&app).is_some());
+    let before = SelectScoreContext::from_profile(&app.boot.profile_config);
+    app.boot.profile_config.activate_play_mode(InputKeyMode::K5);
+    app.boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+    app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+    app.sync_changed_select_score_context(before);
+    assert!(cached_target(&app).is_none());
+    wait_for_select_list(&mut app);
+
+    cache_ranking(&mut app);
     assert!(cached_target(&app).is_some());
     assert!(app.select.applied_ir_roots.is_empty());
     app.boot.app_config.songs.roots[0].disable_ir = true;

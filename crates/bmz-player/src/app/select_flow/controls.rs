@@ -571,6 +571,9 @@ impl WinitApp {
             return;
         }
 
+        // An edit to a non-selected mode leaves the cursor's IR context
+        // unchanged, but RANDOM SELECT can still start a chart from that mode.
+        self.select.select_ir.clear();
         self.select.details.get_mut().invalidate();
         *self.select.lr2_select_cache.get_mut() = Default::default();
         self.select.replay_slot_cache.replace(None);

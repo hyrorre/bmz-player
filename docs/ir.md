@@ -1127,6 +1127,7 @@ payloadと署名は次のとおりです。
 - 選曲スキンでは、`STRING_RIVAL(1)` / `NUMBER_RIVAL_SCORE(271)` / `NUMBER_RIVAL_MAXCOMBO(275)` / `NUMBER_RIVAL_MISSCOUNT(276)` / `OPTION_(NOT_)COMPARE_RIVAL(624/625)`を使えます。
 - リザルト画面には、eguiのオーバーレイも表示します。
 - `TARGET: RIVAL`（`TargetOption::Rival`）は、選曲時に選んだIRライバルのベストEXを、プレイ中のゴーストとリザルトでの差分に使います。
+- IRライバルの成績は主ルールごとに保持します。混在一覧の各行とRANDOM SELECTの抽選先には、その譜面の主ルールで取得した成績だけを使います。未取得のときはライバルの成績を表示せず、配置やシードも引き継ぎません。
 - `ir rivals`を実行すると、`profile.rival.entries`（`source=Ir`）へ同期します。
 - IRページを開く操作（既定F11）は、primary providerの`<base_url>/charts/<sha256>`、コースでは`<base_url>/courses/<course_hash>`を開きます。
 
@@ -1199,6 +1200,9 @@ bmz-player ir status                          # key: bmz-dev / connection: OK �
 # 1曲プレイすると、リザルトで送信とリプレイの自動アップロードを行う
 bmz-player ir ranking <SHA256> --ln-policy ForceLn
 ```
+
+`ir ranking` はライブラリに登録済みの譜面なら元譜面のキー数、未登録なら7Kの主ルールを使います。
+主ルールがLR2の場合はローカル専用のため、ランキングを取得しません。
 
 ## 開発環境と実装の入口
 
