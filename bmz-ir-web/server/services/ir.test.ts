@@ -411,8 +411,23 @@ describe('course score validation', () => {
     )
   })
 
+  test('accepts neither assist lamp on a failed course or a different gauge', () => {
+    for (const clear of ['LightAssistEasy', 'AssistEasy']) {
+      const payload = baseCourseSubmission()
+      payload.result.clear = clear
+      payload.rule.gauge = 'Easy'
+      expect(() => validateCourseScoreSubmission(payload)).toThrow('result.clear must be Easy')
+
+      payload.rule.gauge = 'AssistEasy'
+      payload.result.course_clear = false
+      payload.result.course_failed = true
+      expect(() => validateCourseScoreSubmission(payload)).toThrow('result.clear must be Failed')
+    }
+  })
+
   test('derives the completed course lamp from the final gauge', () => {
     const cases = [
+      ['AssistEasy', 'LightAssistEasy'],
       ['AssistEasy', 'AssistEasy'],
       ['Easy', 'Easy'],
       ['Normal', 'Normal'],

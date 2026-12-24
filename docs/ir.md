@@ -730,6 +730,7 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - BMZ IRのランキングと本人履歴（`self-scores`）は`double_option`で区分を指定します。省略時は`off`です。順位・参加人数・自分の順位も区分ごとに集計します。WebのDOUBLEで切り替えられます。
 - 選曲画面とF11では、全曲がBATTLE非対応と分かる場合だけ通常区分に固定します。未所持の譜面などでキーモードが不明でも、コースのハッシュが分かれば選択中の区分を参照できます。AUTO SCRATCHが有効ならD-BATTLEをBATTLE ASとして扱います。Course Resultでは実際にプレイした区分を使います。
 - [移行0030](../server/db/migrations/sqlite/0030_course_double_option.sql)は既存の履歴とベストをIDごと保持し、すべて`off`に移します。旧データからBATTLEを特定できないためです。区分を送らない旧クライアントの投稿も`off`で受け付けます。ローカルの`score.db`に変更はありません。
+- `AssistEasy`ゲージで完走したコースの`result.clear`は`LightAssistEasy`です。従来の`AssistEasy`表記も受理し、同じクリア順位で扱います。途中FAILEDの場合はゲージにかかわらず`Failed`です。
 - bestは、EXスコア、クリア、BP（小さいほうが良い）、最大コンボの順で比べます。比較と更新を同じSQLで行います。
 - 同じプレイヤー・同じ`idempotency_key`の重複投稿には、既存の`course_score_id`を返します。bestの書き込みが完了していなければ再試行し、実際に更新した場合だけ`best_updated=true`を返します。
 - `GET /api/v1/courses/{course_hash}/ranking`はglobalだけで、`gauge` / `ln_policy` / `rule_mode`（それぞれ`ALL`で全体）で絞り込めます。`limit`（1〜200、既定100）と`offset`（0〜100000、既定0）でページを指定します。同点の順位はページをまたいでも同じです。認証付きの取得では、表示範囲外でも`ranking.self`に自分の順位を返します。`ranking.pagination.total`は条件に合う全プレイヤー数です。BMZ Playerは、ログイン済みならコースランキングも認証付きで取得し、Course Resultの自分の順位と参加人数に使います。

@@ -186,7 +186,9 @@ export function validateCourseScoreSubmission(value: unknown): CourseScoreSubmis
     throw new Error('result.clear must be a string')
   }
   const expectedClear = courseResultClearType(payload.rule.gauge, payload.result.course_failed)
-  if (payload.result.clear !== expectedClear) {
+  const legacyAssistLamp =
+    expectedClear === 'LightAssistEasy' && payload.result.clear === 'AssistEasy'
+  if (payload.result.clear !== expectedClear && !legacyAssistLamp) {
     throw new Error(`result.clear must be ${expectedClear} for the final course state`)
   }
   if (!payload.idempotency_key || typeof payload.idempotency_key !== 'string') {
@@ -206,7 +208,7 @@ function courseResultClearType(gauge: string, courseFailed: boolean): string {
   }
   switch (gauge) {
     case 'AssistEasy':
-      return 'AssistEasy'
+      return 'LightAssistEasy'
     case 'Easy':
       return 'Easy'
     case 'Normal':
