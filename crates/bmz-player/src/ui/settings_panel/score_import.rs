@@ -352,15 +352,20 @@ mod tests {
     fn import_deletion_ignores_a_late_preview_without_discarding_confirmed_results() {
         let mut form = ImportDeleteForm::default();
         form.begin(&ImportDeleteRequest::Preview(None));
+        assert!(!form.blocks_game_input());
         form.dismiss_preview();
+        assert!(!form.blocks_game_input());
         assert!(form.pending.is_some());
         form.finish(None, ImportFeedback { message: "stale".into(), error: true });
         assert!(form.pending.is_none());
         assert!(form.feedback.message.is_empty());
 
         form.pending = Some(ImportDeleteTask::Delete);
+        assert!(form.blocks_game_input());
         form.dismiss_preview();
+        assert!(form.blocks_game_input());
         form.finish(None, ImportFeedback { message: "deleted".into(), error: false });
+        assert!(!form.blocks_game_input());
         assert_eq!(form.feedback.message, "deleted");
     }
 
@@ -376,15 +381,22 @@ mod tests {
         for (key, expected) in [("common-cancel", false), ("delete-score-confirm-delete", true)] {
             let plan = ImportDeletion::preview(ScoreDatabase::open(&path).unwrap(), None).unwrap();
             let mut form = ImportDeleteForm { preview: Some(Box::new(plan)), ..Default::default() };
+            assert!(form.blocks_game_input());
             let mut confirmed = false;
             click_label(&text.text(key), |ui| {
-                confirmed |= matches!(
-                    delete_imports(ui, &mut form, text),
-                    Some(ImportDeleteRequest::Confirm(_))
-                );
+                if let Some(request @ ImportDeleteRequest::Confirm(_)) =
+                    delete_imports(ui, &mut form, text)
+                {
+                    confirmed = true;
+                    form.begin(&request);
+                }
             });
             assert!(form.preview.is_none());
             assert_eq!(confirmed, expected);
+            form.dismiss_preview();
+            assert_eq!(form.blocks_game_input(), expected);
+            form.finish(None, ImportFeedback { message: "failed".into(), error: true });
+            assert!(!form.blocks_game_input());
         }
     }
 

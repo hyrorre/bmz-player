@@ -36,7 +36,7 @@ pub(super) struct ScoreImportForm {
 #[derive(Default)]
 pub(super) struct ImportDeleteForm {
     rule: Option<RuleMode>,
-    pub(super) preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
+    preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
     pending: Option<ImportDeleteTask>,
     feedback: ImportFeedback,
 }
@@ -48,6 +48,10 @@ enum ImportDeleteTask {
 }
 
 impl ImportDeleteForm {
+    pub(super) fn blocks_game_input(&self) -> bool {
+        self.preview.is_some() || matches!(self.pending, Some(ImportDeleteTask::Delete))
+    }
+
     pub(super) fn begin(&mut self, request: &ImportDeleteRequest) {
         self.preview = None;
         self.feedback = ImportFeedback::default();

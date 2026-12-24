@@ -28,6 +28,7 @@ fn select_app(mut boot: BootstrappedApp, event_loop: &EventLoop<AppUserEvent>) -
 #[ignore = "creates an isolated Winit event loop; run alone"]
 fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
     use crate::ui::ImportDeleteRequest;
+    use bmz_gameplay::input::backend::DeviceTimestamp;
 
     fn finish_deletion_job(app: &mut WinitApp) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -40,8 +41,13 @@ fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
 
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-    let data = ProfileTestDir::new();
-    let mut app = select_app(data.boot(), &event_loop);
+    let (data, mut app, [chart, ..]) = super::autoplay_folder::folder_autoplay_app(&event_loop);
+    assert!(!app.can_delete_imports());
+    app.first_frame_startup_completed = true;
+    // The completed IR download can launch a battle without a new input event.
+    app.select.ir_battle.pending = Some(mpsc::channel().1);
+    assert!(!app.can_delete_imports());
+    app.select.ir_battle.pending = None;
     app.boot
         .score_db
         .conn()
@@ -62,7 +68,7 @@ fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
     app.ui.egui.as_mut().unwrap().toggle();
     app.ui.egui.as_mut().unwrap().toggle();
     finish_deletion_job(&mut app);
-    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
 
     let replay = || ImportBeatorajaReplaysRequest::new(data.paths.data_dir.join("missing-replay"));
     app.start_import_deletion(ImportDeleteRequest::Preview(None));
@@ -71,13 +77,13 @@ fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
     finish_deletion_job(&mut app);
     assert!(app.ui.egui.as_ref().unwrap().blocks_game_input(false));
     app.run_egui_frame(None);
-    assert!(app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
     app.spawn_beatoraja_replay_import(replay());
     assert!(app.jobs.pending_replay_import.is_none());
 
     app.ui.egui.as_mut().unwrap().open_import_tab_for_test(true);
     app.run_egui_frame(None);
-    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
     assert!(!app.ui.egui.as_ref().unwrap().blocks_game_input(false));
     app.spawn_beatoraja_replay_import(replay());
     assert!(app.jobs.pending_replay_import.is_some());
@@ -93,21 +99,21 @@ fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
 
     app.start_import_deletion(ImportDeleteRequest::Preview(None));
     finish_deletion_job(&mut app);
-    assert!(app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
     app.ui.egui.as_mut().unwrap().open_skin_settings();
     app.run_egui_frame(None);
-    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
 
     app.ui.egui.as_mut().unwrap().open_import_tab_for_test(false);
     app.start_import_deletion(ImportDeleteRequest::Preview(None));
     finish_deletion_job(&mut app);
-    assert!(app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
     app.viewer_mode = true;
     app.viewer_waiting = true;
     app.play.last_play_snapshot = Some(Default::default());
     assert_eq!(app.current_scene_kind(), AppSceneKind::Play);
     app.run_egui_frame(None);
-    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_open());
+    assert!(!app.ui.egui.as_ref().unwrap().import_deletion_blocks_input());
     let path = app.boot.profile_paths.score_db.clone();
     let confirm = || {
         let db = ScoreDatabase::open(&path).unwrap();
@@ -130,16 +136,54 @@ fn import_deletion_obeys_the_menu_scene_and_replay_import_lifetimes() {
     assert!(app.jobs.import_deletion.is_none());
     assert_eq!(imported_rows(&app), 1);
 
-    // Once the user has confirmed in Select, closing the menu must not cancel the write.
     app.viewer_mode = false;
     app.viewer_waiting = false;
     app.play.last_play_snapshot = None;
+    app.play.pending_play_start = Some(PendingPlayStart::from_snapshot(
+        chart,
+        Default::default(),
+        &RenderSnapshot::default(),
+        &app.boot.profile_config,
+        bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
+        Default::default(),
+    ));
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Play);
+    app.start_import_deletion(confirm());
+    assert!(app.jobs.import_deletion.is_none());
+    app.play.pending_play_start = None;
+
+    // Closing F1 must not let Enter start a chart until the write has been applied.
+    let play_selected = |app: &mut WinitApp, ns| {
+        app.select.select_items = vec![SelectItem::Chart(select_chart_row(chart as usize))];
+        app.select.selected_index = 0;
+        for state in [ElementState::Pressed, ElementState::Released] {
+            app.route_keyboard_input(&Stroke {
+                physical_key: PhysicalKey::Code(KeyCode::Enter),
+                state,
+                repeat: false,
+                timestamp: DeviceTimestamp::MonotonicNs(ns),
+                text: None,
+                native: false,
+            });
+        }
+    };
     app.run_egui_frame(None);
     assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
     app.start_import_deletion(confirm());
+    assert!(app.jobs.import_deletion.is_some());
     app.ui.egui.as_mut().unwrap().toggle();
+    app.run_egui_frame(None);
+    play_selected(&mut app, 1_000_000_000);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
+    app.execute_select_skin_event(15, 0);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Select);
+    assert!(app.ui.egui.as_ref().unwrap().blocks_game_input(false));
     finish_deletion_job(&mut app);
     assert_eq!(imported_rows(&app), 0);
+    assert!(!app.ui.egui.as_ref().unwrap().blocks_game_input(false));
+    wait_for_select_list(&mut app);
+    play_selected(&mut app, 2_000_000_000);
+    assert_eq!(app.current_scene_kind(), AppSceneKind::Decide);
 }
 
 fn finish_unchanged_scan(app: &mut WinitApp, roots: &[PathEntry]) {

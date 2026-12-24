@@ -13,14 +13,15 @@ enum DeletionResult {
 
 impl WinitApp {
     pub(in crate::app) fn can_delete_imports(&self) -> bool {
-        self.current_scene_kind() == AppSceneKind::Select
-            && self.jobs.profile_change.is_none()
+        self.select_maintenance_allowed()
+            && !self.viewer_mode
+            && self.select.ir_battle.pending.is_none()
             && self.jobs.pending_replay_import.is_none()
     }
 
     fn import_deletion_active(&self) -> bool {
         self.jobs.import_deletion.is_some()
-            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_open)
+            || self.ui.egui.as_ref().is_some_and(EguiLayer::import_deletion_blocks_input)
     }
 
     pub(in crate::app) fn start_import_deletion(&mut self, request: ImportDeleteRequest) {

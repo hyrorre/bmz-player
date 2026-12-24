@@ -149,8 +149,8 @@ impl EguiLayer {
         self.show_fps = show_fps;
     }
 
-    pub(crate) fn import_deletion_open(&self) -> bool {
-        self.library_settings.score.deletion.preview.is_some()
+    pub(crate) fn import_deletion_blocks_input(&self) -> bool {
+        self.library_settings.score.deletion.blocks_game_input()
     }
 
     pub(crate) fn begin_import_deletion(&mut self, request: &ImportDeleteRequest) {
@@ -426,8 +426,10 @@ impl EguiLayer {
     }
 
     fn modal_dialog_active(&self) -> bool {
-        // A background preview may finish between the last frame and this input.
-        self.update_dialog_active || self.select_modal_dialog_active || self.import_deletion_open()
+        // A preview can arrive between frames, and a confirmed write outlives the menu.
+        self.update_dialog_active
+            || self.select_modal_dialog_active
+            || self.import_deletion_blocks_input()
     }
 
     /// egui のモーダル状態が、画面側の入力を専有するか。
