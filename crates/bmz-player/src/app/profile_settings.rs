@@ -1,11 +1,13 @@
 use super::*;
-use crate::config::profile_config::SongPreviewMode;
+use crate::config::profile_config::{AdditionalRules, PLAY_MODE_CONFIG_MODES, SongPreviewMode};
 
 /// Captured before editing or restoring a profile, independently of the UI.
 pub(super) struct ProfileSettingsSnapshot {
     locale: crate::i18n::AppLocale,
     random_select: [bool; 8],
     play: PlayDefaultsConfig,
+    scoring: SelectScoreContext,
+    additional_rules: [AdditionalRules; PLAY_MODE_CONFIG_MODES.len()],
     lane: LaneViewConfig,
     input: ProfileInputConfig,
     ir_primary: Option<(String, String, String)>,
@@ -20,6 +22,8 @@ impl ProfileSettingsSnapshot {
             locale: profile.ui.locale(),
             random_select: profile.select.random_select_flags(),
             play: profile.play.clone(),
+            scoring: SelectScoreContext::from_profile(profile),
+            additional_rules: profile.additional_rules_by_mode(),
             lane: profile.lane.clone(),
             input: profile.input.clone(),
             ir_primary: ir_primary_identity(profile),
@@ -84,13 +88,14 @@ impl WinitApp {
             select_entry,
         );
         self.set_select_play_options(next);
-        if select_entry
-            .is_some_and(|entry| entry.is_play_setting() && entry != SettingsEntryId::RuleMode)
-        {
+        if select_entry.is_some_and(|entry| {
+            entry.is_play_setting()
+                && !matches!(entry, SettingsEntryId::RuleMode | SettingsEntryId::LnModePolicy)
+        }) {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
         }
-        self.sync_changed_select_score_context(SelectScoreContext::from_play(&before.play));
+        self.sync_changed_select_score_context(before.scoring);
         if select_entry.is_none()
             && (before.play.key_mode_conversion
                 != self.boot.profile_config.play.key_mode_conversion
@@ -111,7 +116,7 @@ impl WinitApp {
             self.play.play_media_cache = None;
         } else if select_entry.is_none()
             && before.play.rule_mode == self.boot.profile_config.play.rule_mode
-            && before.play.additional_rules != self.boot.profile_config.play.additional_rules
+            && before.additional_rules != self.boot.profile_config.additional_rules_by_mode()
         {
             self.invalidate_play_preload();
         }

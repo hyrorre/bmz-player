@@ -186,7 +186,7 @@ fn build_select_items_for_stack_with_startup(
             boot.score_db,
             path,
             boot.profile_config.play.ln_mode_policy,
-            boot.profile_config.play.rule_mode,
+            boot.profile_config.score_modes(),
             Some(&active_song_roots),
         );
     }
@@ -214,7 +214,7 @@ fn build_select_items_for_stack_with_startup(
                 boot.library_db,
                 boot.score_db,
                 boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
+                boot.profile_config.score_modes(),
             )?;
             items.push(new_course_item_for_locale(boot.profile_config.ui.locale()));
             items.push(random_mix_item());
@@ -227,7 +227,7 @@ fn build_select_items_for_stack_with_startup(
                 boot.score_db,
                 course_id,
                 boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
+                boot.profile_config.score_modes(),
             )?
         }
         Some(path) if path == FAVORITE_ROOT_PATH => favorite_root_items(boot.collection_db)?,
@@ -236,7 +236,7 @@ fn build_select_items_for_stack_with_startup(
             boot.score_db,
             boot.collection_db,
             boot.profile_config.play.ln_mode_policy,
-            boot.profile_config.play.rule_mode,
+            boot.profile_config.score_modes(),
             &active_table_sources,
             Some(&active_song_roots),
             Some(&active_table_sources),
@@ -252,7 +252,7 @@ fn build_select_items_for_stack_with_startup(
                 boot.collection_db,
                 representative_sha256,
                 boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
+                boot.profile_config.score_modes(),
                 &active_table_sources,
                 Some(&active_song_roots),
                 Some(&active_table_sources),
@@ -264,7 +264,7 @@ fn build_select_items_for_stack_with_startup(
                 boot.score_db,
                 query,
                 boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
+                boot.profile_config.score_modes(),
                 &active_table_sources,
                 Some(&active_song_roots),
                 Some(&active_table_sources),
@@ -278,7 +278,7 @@ fn build_select_items_for_stack_with_startup(
                 boot.score_db,
                 folder,
                 boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
+                boot.profile_config.score_modes(),
                 &active_table_sources,
                 Some(&active_song_roots),
                 Some(&active_table_sources),
@@ -299,7 +299,7 @@ fn build_select_items_for_stack_with_startup(
                     boot.score_db,
                     source_url,
                     boot.profile_config.play.ln_mode_policy,
-                    boot.profile_config.play.rule_mode,
+                    boot.profile_config.score_modes(),
                 )?
             }
             Some(TablePath::Level { source_url, level }) => {
@@ -312,7 +312,7 @@ fn build_select_items_for_stack_with_startup(
                     source_url,
                     level,
                     boot.profile_config.play.ln_mode_policy,
-                    boot.profile_config.play.rule_mode,
+                    boot.profile_config.score_modes(),
                 )?
             }
             None => Vec::new(),
@@ -322,7 +322,7 @@ fn build_select_items_for_stack_with_startup(
             boot.score_db,
             folder,
             boot.profile_config.play.ln_mode_policy,
-            boot.profile_config.play.rule_mode,
+            boot.profile_config.score_modes(),
             &active_table_sources,
             Some(&active_song_roots),
             Some(&active_table_sources),

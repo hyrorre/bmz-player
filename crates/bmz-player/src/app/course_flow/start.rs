@@ -115,6 +115,8 @@ impl WinitApp {
             same_arrange = !arrange_overrides.is_empty(),
             "starting course"
         );
+        let source = self.course_config_mode(&definition);
+        self.activate_chart_profile(source, self.boot.profile_config.active_play_mode);
         let freq_semitones = crate::screens::play_start::course_freq_semitones(
             definition.kind,
             self.boot.profile_config.play.freq_semitones,
@@ -382,6 +384,8 @@ impl WinitApp {
             );
             return;
         }
+        let source = self.course_config_mode(&definition);
+        self.activate_chart_profile(source, self.boot.profile_config.active_play_mode);
         let first_chart_id = queued.first().map(|replay| replay.chart_id);
         let Some(first_chart_id) = first_chart_id else {
             tracing::warn!(course_id, course_score_id, "no replayable chart in course");

@@ -155,13 +155,17 @@ impl WinitApp {
         self.select.details.get_mut().invalidate();
         self.select.replay_slot_cache.replace(None);
         *self.select.lr2_select_cache.get_mut() = Default::default();
+        let source = self
+            .boot
+            .profile_config
+            .source_options_for(updated_chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
         refresh_select_chart_rows_from_db(
             &mut self.select.select_items,
             updated_chart,
             &self.boot.library_db,
             &self.boot.score_db,
-            self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            source.ln_mode_policy,
+            source.rule_mode,
         );
         self.reload_select_items();
     }
@@ -205,6 +209,16 @@ impl WinitApp {
     }
 
     pub(super) fn prepare_chart_play_options(&self, chart_id: i64, options: &mut PlayStartOptions) {
+        let source = self.key_mode_for_chart(chart_id);
+        if source != self.boot.profile_config.active_source_mode
+            && self.play.active_course.is_none()
+            && options.replay_player.is_none()
+        {
+            let settings = self.boot.profile_config.source_options_for(source);
+            options.target = target_option_from_profile(settings.target);
+            options.gauge_auto_shift = settings.gauge_auto_shift;
+            options.bottom_shiftable_gauge = settings.bottom_shiftable_gauge;
+        }
         self.normalize_key_mode_conversion_options(chart_id, options);
         self.resolve_play_target_from_cache(chart_id, options);
         self.apply_rival_play_overrides(chart_id, options);
@@ -253,27 +267,16 @@ impl WinitApp {
         {
             return;
         }
-        let policy = crate::ln_policy::score_ln_policy(
-            self.boot.profile_config.play.ln_mode_policy,
-            chart.ln_profile,
-        );
+        let source = self.boot.profile_config.source_options_for(key_mode);
+        let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option = options.double_option.normalize_for_key_mode(key_mode).score_bucket();
-        if let Some(target) = self.select.select_ir.local_rival_target_for(ScoreKey::with_options(
-            chart.sha256,
-            policy,
-            double_option,
-            self.boot.profile_config.play.rule_mode,
-        )) {
+        let key = ScoreKey::with_options(chart.sha256, policy, double_option, source.rule_mode);
+        if let Some(target) = self.select.select_ir.local_rival_target_for(key) {
             options.resolved_target = Some(target);
             return;
         }
-        let Some(score) = self
-            .select
-            .select_ir
-            .active_rival_score(chart.sha256, ln_mode, policy, double_option)
-            .cloned()
-        else {
+        let Some(score) = self.select.select_ir.active_rival_score(key, ln_mode).cloned() else {
             // beatoraja: 選択ライバルが未プレイなら通常ターゲットへ戻す。
             return;
         };
@@ -565,7 +568,8 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let (ln_policy_setting, _) = self.play_scoring_settings(options);
+        let (ln_policy_setting, _) = self
+            .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
         Self::planned_skin_attempt(chart, options, &self.boot.profile_config, ln_policy_setting)
     }
 
@@ -615,7 +619,7 @@ impl WinitApp {
             ),
             judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
                 crate::screens::play_session::judge_algorithm_from_config(
-                    profile.judge.judge_algorithm,
+                    profile.source_options_for(source_key_mode).judge_algorithm,
                 ),
             )),
             ln_mode_index: Some(crate::skin_extension::effective_ln_mode_index(
@@ -652,7 +656,10 @@ impl WinitApp {
         options: &PlayStartOptions,
     ) -> Option<ScoreKey> {
         let key = chart.map(|chart| self.play_skin_score_key_for_chart(chart, options));
-        let rule = key.map_or_else(|| self.play_scoring_settings(options).1, |key| key.rule_mode);
+        let rule = key.map_or_else(
+            || self.play_scoring_settings(options, self.boot.profile_config.active_source_mode).1,
+            |key| key.rule_mode,
+        );
         snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(rule);
         snapshot.ln_score_policy_index =
             key.map(|key| crate::skin_extension::ln_score_policy_index(key.ln_policy));
@@ -675,7 +682,13 @@ impl WinitApp {
         // The worker supplies the selected, transformed chart's facts before Lua runs.
         // Keep the signature independent of whether on_chart has arrived yet.
         apply_chart_length_lua_load_state(state, None);
-        let (_, rule) = self.play_scoring_settings(options);
+        let (_, rule) = self.play_scoring_settings(
+            options,
+            chart
+                .as_ref()
+                .and_then(|c| c.source_key_mode())
+                .unwrap_or(self.boot.profile_config.active_source_mode),
+        );
         apply_scoring_rule_lua_load_state(state, rule, None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
@@ -711,7 +724,8 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> ScoreKey {
-        let (ln_policy_setting, rule_mode) = self.play_scoring_settings(options);
+        let (ln_policy_setting, rule_mode) = self
+            .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
         let source_key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         play_skin_score_key(
             chart.sha256,
@@ -850,27 +864,27 @@ impl WinitApp {
         chart_id: i64,
         metadata: Option<(ChartListItem, Option<u32>)>,
     ) -> RenderSnapshot {
+        let source = self.boot.profile_config.source_options_for(
+            metadata
+                .as_ref()
+                .and_then(|(chart, _)| chart.source_key_mode())
+                .unwrap_or(self.boot.profile_config.active_source_mode),
+        );
         let mut snapshot = RenderSnapshot {
-            rule_mode_index: crate::skin_extension::rule_mode_index(
-                self.boot.profile_config.play.rule_mode,
-            ),
+            rule_mode_index: crate::skin_extension::rule_mode_index(source.rule_mode),
             ..RenderSnapshot::default()
         };
         let chart_hint = metadata.as_ref().map(|(chart, _)| chart);
         if let Some((chart, best_ex_score)) = &metadata {
             snapshot.ln_score_policy_index = Some(crate::skin_extension::ln_score_policy_index(
-                crate::ln_policy::score_ln_policy(
-                    self.boot.profile_config.play.ln_mode_policy,
-                    chart.ln_profile,
-                ),
+                crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile),
             ));
-            let total_notes =
-                chart.scored_total_notes_for_setting(self.boot.profile_config.play.ln_mode_policy);
+            let total_notes = chart.scored_total_notes_for_setting(source.ln_mode_policy);
             let rule = self
                 .play
                 .active_course
                 .as_ref()
-                .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
+                .map_or(source.rule_mode, |course| course.rule_mode);
             apply_chart_metadata_to_snapshot(
                 &mut snapshot,
                 chart,
@@ -3255,7 +3269,7 @@ mod openlr2_battle_placement_tests {
             library,
             chart_id,
             &chart,
-            crate::ln_policy::LnPolicySetting::AutoLn,
+            &crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1),
             replay,
             None,
         )

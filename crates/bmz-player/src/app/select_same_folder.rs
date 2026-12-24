@@ -48,7 +48,7 @@ impl Lr2SelectCache {
         scores: &ScoreDatabase,
         folder: &str,
         ln_policy: LnPolicySetting,
-        rule: RuleMode,
+        rule: impl Into<crate::config::profile_config::ScoreModes> + Copy,
     ) -> Option<[SelectSameFolderDifficulty; 5]> {
         if let Some(slots) =
             self.same_folder.get(folder).and_then(|cached| cached.cached(Instant::now()))
@@ -86,7 +86,7 @@ struct Selection {
     chart_id: Option<i64>,
     key: Option<ScoreKey>,
     ln: LnPolicySetting,
-    rule: RuleMode,
+    rule: crate::config::profile_config::ScoreModes,
 }
 
 struct Request {
@@ -240,7 +240,7 @@ impl WinitApp {
             chart_id: chart.map(|c| c.chart_id),
             key: self.selected_replay_key(),
             ln: play.ln_mode_policy,
-            rule: play.rule_mode,
+            rule: self.boot.profile_config.score_modes(),
         };
         let revision = self.select.difficulty_table_revision;
         let mut loader = self.select.details.borrow_mut();
@@ -309,7 +309,7 @@ mod tests {
                 crate::ln_policy::score_ln_policy(LnPolicySetting::AutoLn, chart.ln_profile),
             )),
             ln: LnPolicySetting::AutoLn,
-            rule: RuleMode::Beatoraja,
+            rule: RuleMode::Beatoraja.into(),
         };
         let mut loader = DetailLoader::default();
         for (current, invalidate) in [
@@ -367,7 +367,7 @@ mod tests {
             hashes: Default::default(),
             chart_id: Some(1),
             ln: LnPolicySetting::AutoLn,
-            rule: RuleMode::Beatoraja,
+            rule: RuleMode::Beatoraja.into(),
         };
         let (results, rx) = mpsc::channel();
         let mut loader = DetailLoader {

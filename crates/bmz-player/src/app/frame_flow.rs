@@ -225,6 +225,14 @@ impl WinitApp {
                 }
             }
             self.sync_selected_play_mode();
+            if let Some(egui) = &self.ui.egui {
+                egui.observe_play_mode(
+                    &self.boot.profile_config.id,
+                    self.selected_source_key_mode().map(SourceKeyMode::raw),
+                    self.select.select_mode_filter.key_mode(),
+                    self.select.list_loader.loading(),
+                );
+            }
         }
         let scene = egui_scene_name(scene_kind);
         let is_result = scene_kind == AppSceneKind::Result;
@@ -1273,7 +1281,7 @@ impl WinitApp {
         if pending.lane_actions.is_empty() {
             return;
         }
-        self.boot.profile_config.activate_play_mode(pending.key_modes.input());
+        self.boot.profile_config.activate_input_mode(pending.key_modes.input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
@@ -1302,7 +1310,7 @@ impl WinitApp {
             return false;
         };
         let session = &active_play.running.session;
-        self.boot.profile_config.activate_play_mode(session.key_modes().input());
+        self.boot.profile_config.activate_input_mode(session.key_modes().input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(session.hispeed),
@@ -1338,7 +1346,7 @@ impl WinitApp {
         hispeed: Option<f32>,
         reason: &'static str,
     ) {
-        self.boot.profile_config.activate_play_mode(key_mode);
+        self.boot.profile_config.activate_input_mode(key_mode);
         let (hispeed, lane_state) = lane_state_for_profile_save(
             active_course_speed_locked(self.play.active_course.as_ref()),
             hispeed,

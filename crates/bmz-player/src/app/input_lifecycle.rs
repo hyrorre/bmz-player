@@ -618,11 +618,15 @@ impl WinitApp {
                     );
                     return;
                 };
+                let settings = self
+                    .boot
+                    .profile_config
+                    .source_options_for(self.course_config_mode(&stored.definition));
                 let ln_policy =
                     match crate::screens::select_model::normalized_course_ln_policy_for_definition(
                         &self.boot.library_db,
                         &stored.definition,
-                        self.boot.profile_config.play.ln_mode_policy,
+                        settings.ln_mode_policy,
                     ) {
                         Ok(policy) => policy,
                         Err(error) => {
@@ -630,7 +634,7 @@ impl WinitApp {
                             return;
                         }
                     };
-                let rule_mode = self.boot.profile_config.play.rule_mode;
+                let rule_mode = settings.rule_mode;
                 match self.boot.score_db.latest_course_score_id(
                     &identity.course_hash,
                     ln_policy,
@@ -694,6 +698,11 @@ impl WinitApp {
         presentation: PlayEntryPresentation,
     ) -> bool {
         self.select.autoplay_folder = None;
+        let source = self.key_mode_for_chart(chart_id);
+        self.activate_chart_profile(
+            source,
+            self.selected_key_options().resolve(source).modes().input(),
+        );
         let mut options = if self.viewer_mode {
             self.play_start_options_with_freq(0)
         } else {

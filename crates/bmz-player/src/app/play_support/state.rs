@@ -242,17 +242,14 @@ pub(in crate::app) struct CurrentPlayOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) struct SelectScoreContext {
-    pub(in crate::app) rule_mode: RuleMode,
-    pub(in crate::app) ln_mode_policy: LnPolicySetting,
+    pub(in crate::app) modes: crate::config::profile_config::ScoreModes,
+    pub(in crate::app) fallback_ln: LnPolicySetting,
 }
 
 impl SelectScoreContext {
     pub(in crate::app) fn from_profile(profile: &ProfileConfig) -> Self {
-        Self::from_play(&profile.play)
-    }
-
-    pub(in crate::app) fn from_play(play: &PlayDefaultsConfig) -> Self {
-        Self { rule_mode: play.rule_mode, ln_mode_policy: play.ln_mode_policy }
+        let (fallback_ln, modes) = profile.score_modes_with_fallback();
+        Self { modes, fallback_ln }
     }
 }
 
@@ -371,7 +368,10 @@ pub(in crate::app) fn select_video_export_profile(
     options: CurrentPlayOptions,
 ) -> ProfileConfig {
     let mut snapshot = profile.clone();
-    snapshot.activate_play_mode(play_mode.unwrap_or(snapshot.active_play_mode));
+    snapshot.activate_chart_modes(
+        source_mode.unwrap_or(snapshot.active_source_mode),
+        play_mode.unwrap_or(snapshot.active_play_mode),
+    );
     apply_current_play_options_to_profile(&mut snapshot, None, None, options, profile.updated_at);
     snapshot.sync_active_play_mode();
     if let Some(source_mode) = source_mode.map(|mode| PlayKeyModes::native(mode).input())
@@ -535,7 +535,10 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
             let offsets_changed = offsets.input_offset_us != session.offsets.input_offset_us
                 || offsets.visual_offset_us != session.offsets.visual_offset_us;
             session.offsets = offsets;
-            session.input_offset_auto_adjust_enabled = profile.judge.visual_offset_auto_adjust;
+            session.input_offset_auto_adjust_enabled = profile
+                .play_mode_config(key_mode)
+                .judge_settings(&profile.judge)
+                .visual_offset_auto_adjust;
             session.guide_se_enabled = profile.play.guide_se;
             session.show_hidden_notes = profile.play.show_hidden_notes;
             let auto_adjust_available = session.replay_player.is_none()
@@ -569,12 +572,11 @@ pub(in crate::app) fn apply_profile_judge_timing_to_snapshot(
     profile: &ProfileConfig,
     play_config_key_mode: InputKeyMode,
 ) {
-    let visual_offset_us =
-        crate::config::play::play_offsets_from_profile_for_mode(profile, play_config_key_mode)
-            .visual_offset_us;
+    let mode = profile.play_mode_config(play_config_key_mode);
     snapshot.judge_timing_offset_ms =
-        (visual_offset_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-    snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+        (mode.visual_offset_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    snapshot.judge_timing_auto_adjust =
+        mode.judge_settings(&profile.judge).visual_offset_auto_adjust;
 }
 
 pub(in crate::app) fn update_play_exit_hold_started_at(

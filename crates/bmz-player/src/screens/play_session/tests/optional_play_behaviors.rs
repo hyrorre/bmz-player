@@ -3,6 +3,51 @@ use bmz_chart::model::{BgaEvent, BgaEventKind};
 use bmz_core::time::ChartTick;
 
 #[test]
+fn mixed_course_uses_the_stage_judge_algorithm_without_changing_the_course_rule() {
+    use crate::config::profile_config::JudgeAlgorithmConfig;
+    use bmz_core::key_mode::{InputKeyMode, PlayKeyModes, SourceKeyMode};
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.normalize_play_mode_configs();
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+    profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
+    let mut stage = chart();
+    stage.metadata.key_modes = PlayKeyModes::native(SourceKeyMode::K9);
+    let session = build_game_session(Arc::new(stage), &profile, PlaySessionOptions::default());
+    assert_eq!(session.rule_mode, RuleMode::Beatoraja);
+    assert_eq!(
+        session.judge.core.algorithm,
+        judge_algorithm_from_config(JudgeAlgorithmConfig::Lowest)
+    );
+}
+
+#[test]
+fn comparisons_follow_the_source_chart_across_key_conversion() {
+    use bmz_core::key_mode::{InputKeyMode, KeyTransformation, PlayKeyModes, SourceKeyMode};
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.normalize_play_mode_configs();
+    profile.play.additional_rules = vec![RuleMode::Beatoraja, RuleMode::Dx];
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.play.additional_rules = vec![RuleMode::Lr2Oraja];
+    let mut chart = chart();
+    chart.metadata.key_modes = PlayKeyModes::try_new(
+        SourceKeyMode::K7,
+        KeyTransformation::SevenToNine { keep_seven_key_rules: false },
+    )
+    .unwrap();
+    let session = build_game_session(
+        Arc::new(chart),
+        &profile,
+        PlaySessionOptions { compare_rules: true, ..Default::default() },
+    );
+    assert_eq!(session.comparisons.len(), 1);
+    assert_eq!(session.comparisons[0].session.rule_mode, RuleMode::Dx);
+}
+
+#[test]
 fn assist_easy_equal_damage_is_applied_to_beatoraja_comparison_only() {
     let mut profile = ProfileConfig::new_default("default", "Default", 0);
     profile.play.rule_mode = RuleMode::Lr2Oraja;

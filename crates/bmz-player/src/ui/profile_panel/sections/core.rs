@@ -101,62 +101,6 @@ pub(in crate::ui::profile_panel) fn build_profile_volume_section(
         });
 }
 
-pub(in crate::ui::profile_panel) fn build_profile_judge_section(
-    ui: &mut egui::Ui,
-    section: &mut ProfileSectionContext<'_>,
-) {
-    let profile = &mut *section.profile;
-    let text = section.text;
-    SettingsSection::new(SettingsPage::Play, tr!(text, "profile-judge-title"))
-        .scope(tr!(text, "settings-scope-profile"))
-        .id_salt("profile_judge")
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-judge-input-offset");
-                offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
-                setting_help(ui, text, &label, "settings-entry-description-input-offset");
-            });
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-judge-visual-offset");
-                offset_ms_slider(ui, &mut profile.judge.visual_offset_us, &label);
-                setting_help(ui, text, &label, "settings-entry-description-visual-offset");
-            });
-            ui.checkbox(
-                &mut profile.judge.visual_offset_auto_adjust,
-                tr!(text, "profile-judge-auto-adjust"),
-            );
-            judge_algorithm_row(ui, profile, text);
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-fast-slow-mode");
-                egui::ComboBox::new("profile_fast_slow_scope", &label)
-                    .selected_text(fast_slow_scope_label(
-                        text,
-                        profile.judge.fast_slow_display_scope,
-                    ))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut profile.judge.fast_slow_display_scope,
-                            FastSlowDisplayScope::Auto,
-                            fast_slow_scope_label(text, FastSlowDisplayScope::Auto),
-                        );
-                        ui.selectable_value(
-                            &mut profile.judge.fast_slow_display_scope,
-                            FastSlowDisplayScope::ThresholdMs,
-                            fast_slow_scope_label(text, FastSlowDisplayScope::ThresholdMs),
-                        );
-                    });
-                setting_help(ui, text, &label, "profile-fast-slow-mode-help");
-            });
-            if profile.judge.fast_slow_display_scope == FastSlowDisplayScope::ThresholdMs {
-                ui.add(
-                    egui::Slider::new(&mut profile.judge.fast_slow_display_threshold_ms, 0..=50)
-                        .text(tr!(text, "profile-fast-slow-threshold")),
-                );
-                ui.label(tr!(text, "profile-fast-slow-threshold-help"));
-            }
-        });
-}
-
 pub(in crate::ui::profile_panel) fn build_profile_input_section(
     ui: &mut egui::Ui,
     section: &mut ProfileSectionContext<'_>,
@@ -305,7 +249,7 @@ pub(in crate::ui::profile_panel) fn build_profile_system_sound_section(
 }
 
 /// 主ルールがLR2のときは使われない設定なので、値を保持したまま操作だけを止める。
-fn judge_algorithm_row(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+pub(super) fn judge_algorithm_row(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
     let availability = SettingsEntryId::JudgeAlgorithm.availability(profile);
     ui.add_enabled_ui(availability.is_available(), |ui| {
         egui::ComboBox::new("profile_judge_algorithm", tr!(text, "profile-judge-algorithm"))

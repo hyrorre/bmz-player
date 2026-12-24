@@ -190,6 +190,9 @@ fn selection_converts_only_known_sources_and_preserves_the_mixed_course_guard() 
     let mut course = select_course_row(2, 2);
     let mixed = SelectItem::Course(course.clone());
     course.common_key_mode = Some(KeyMode::K7);
+    let mut partial = course.clone();
+    partial.resolved_count = 1;
+    let partial = SelectItem::Course(partial);
     let course = SelectItem::Course(course);
     for (double, conversion, expected) in [
         (DoubleOption::Off, Conversion::SevenToNine, InputKeyMode::K9),
@@ -207,6 +210,8 @@ fn selection_converts_only_known_sources_and_preserves_the_mixed_course_guard() 
                 assert_eq!(slot(Some(item), filter), Some(InputKeyMode::K7));
             }
             assert_eq!(slot(Some(&mixed), filter), None);
+            assert_eq!(select_item_source_mode(Some(&partial), filter), Some(SourceKeyMode::K7));
+            assert_eq!(slot(Some(&partial), filter), None);
             assert_eq!(slot(Some(&chart), filter), Some(expected));
             assert_eq!(slot(Some(&course), filter), Some(expected));
         }

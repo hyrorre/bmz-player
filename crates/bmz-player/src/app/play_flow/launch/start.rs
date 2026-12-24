@@ -320,6 +320,11 @@ impl WinitApp {
             .or_else(|| snapshot.skin_attempt.keys.modes())
             .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
         let key_mode = key_modes.input();
+        if self.play.active_course.is_none() {
+            // OpenLR2 can rescan a different layout. Keep the source used to
+            // choose the preload's rule and score key, regardless of load timing.
+            self.activate_chart_profile(self.key_mode_for_chart(chart_id), key_mode);
+        }
         self.activate_play_start_key_mode(key_mode, &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
@@ -435,7 +440,7 @@ impl WinitApp {
         mode: bmz_core::key_mode::InputKeyMode,
         options: &mut PlayStartOptions,
     ) {
-        self.boot.profile_config.activate_play_mode(mode);
+        self.boot.profile_config.activate_input_mode(mode);
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         options.hs_fix = self.select.hs_fix_option;

@@ -54,14 +54,12 @@ impl WinitApp {
     fn select_battle_preview_key(&self) -> Option<PreviewKey> {
         let (chart_id, sha256, key_mode) = self.select_ir_battle_source()?;
         let chart = self.selected_chart_row()?.chart.as_ref()?;
+        let source = self.boot.profile_config.source_options_for(key_mode);
         let score = crate::storage::score_db::ScoreKey::with_options(
             sha256,
-            crate::ln_policy::score_ln_policy(
-                self.boot.profile_config.play.ln_mode_policy,
-                chart.ln_profile,
-            ),
+            crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile),
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket(),
-            self.boot.profile_config.play.rule_mode,
+            source.rule_mode,
         );
         Some(PreviewKey { chart_id, key_mode, score, cursor: self.select.ir_battle.cursor })
     }
@@ -97,20 +95,11 @@ impl WinitApp {
             SelectBattleChoice::Ranking(entry) => preview = ranking_preview(entry, key_mode),
             SelectBattleChoice::Rival { .. } => {
                 let chart = self.selected_chart_row()?.chart.as_ref()?;
-                let policy = crate::ln_policy::score_ln_policy(
-                    self.boot.profile_config.play.ln_mode_policy,
+                let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(
                     chart.ln_profile,
+                    key.score.ln_policy,
                 );
-                let ln_mode =
-                    crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
-                let double_option =
-                    self.select.double_option.normalize_for_key_mode(key_mode).score_bucket();
-                if let Some(score) = self.select.select_ir.active_rival_score(
-                    chart.sha256,
-                    ln_mode,
-                    policy,
-                    double_option,
-                ) {
+                if let Some(score) = self.select.select_ir.active_rival_score(key.score, ln_mode) {
                     let (arrange, arrange_2p, double_option) =
                         super::play_flow_launch_preload::rival_arrange_options(score);
                     let arrangement = BattleTargetPlayback::Seed {

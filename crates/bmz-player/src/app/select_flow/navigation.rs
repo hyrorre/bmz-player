@@ -801,7 +801,7 @@ impl WinitApp {
             &self.boot.score_db,
             row.course_id,
             self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            self.boot.profile_config.score_modes(),
         ) {
             Ok(items) => items,
             Err(error) => {
@@ -1183,12 +1183,12 @@ impl WinitApp {
             .and_then(|chart| chart.source_key_mode())
             .unwrap_or(SourceKeyMode::K7);
         let ln_policy = crate::ln_policy::score_ln_policy(
-            self.boot.profile_config.play.ln_mode_policy,
+            self.boot.profile_config.source_options_for(key_mode).ln_mode_policy,
             ln_profile,
         );
         let double_option =
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket();
-        let rule_mode = self.boot.profile_config.play.rule_mode;
+        let rule_mode = self.boot.profile_config.source_options_for(key_mode).rule_mode;
         let current_bucket_key =
             ScoreKey::with_options(chart_sha256, ln_policy, double_option, rule_mode);
         let current_bucket_label =

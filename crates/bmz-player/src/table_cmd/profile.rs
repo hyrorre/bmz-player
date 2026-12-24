@@ -38,14 +38,15 @@ fn profile_table_database_work() -> Result<()> {
             store_fetched_table(&mut boot.library_db, &table)?;
             let write = start.elapsed().as_secs_f64() * 1_000.0;
             let start = Instant::now();
+            let (ln, modes) = boot.profile_config.score_modes_with_fallback();
             let items =
                 crate::screens::select_model::load_select_items_in_table_level_for_rule_mode(
                     &boot.library_db,
                     &boot.score_db,
                     &table.source_url,
                     "1",
-                    boot.profile_config.play.ln_mode_policy,
-                    boot.profile_config.play.rule_mode,
+                    ln,
+                    modes,
                 )?;
             let read = start.elapsed().as_secs_f64() * 1_000.0;
             assert_eq!(items.len(), count);

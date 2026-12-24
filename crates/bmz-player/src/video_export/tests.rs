@@ -118,6 +118,7 @@ fn replay_export_uses_the_recorded_gauge_auto_shift() {
     let profile_path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
     profile.play.gauge = GaugeTypeConfig::Hard;
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
     profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
     profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
     crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
@@ -689,6 +690,7 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
         (TargetOptionConfig::RivalIndex(1), true, "NO DATA"),
     ] {
         let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+        profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
         profile.play.target = target;
         profile.rival.entries.clear();
         if has_rival {
@@ -722,6 +724,34 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
 }
 
 #[test]
+fn converted_export_keeps_source_scoring_and_uses_input_fast_slow() {
+    use crate::config::profile_config::{FastSlowDisplayScope, KeyModeConversionConfig};
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    let fixture = Fixture::new();
+    fs::write(&fixture.options.chart, "#TITLE Convert\n#BPM 120\n#WAV01 click.wav\n#00119:01\n")
+        .unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::ThresholdMs;
+    profile.judge.fast_slow_display_threshold_ms = 3;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let check = |prepared: prepare::Prepared| {
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K9);
+        assert_eq!(prepared.profile.judge.fast_slow_display_scope, FastSlowDisplayScope::Auto);
+        assert_eq!(prepared.input_judge.fast_slow_display_scope, FastSlowDisplayScope::ThresholdMs);
+        assert_eq!(prepared.input_judge.fast_slow_display_threshold_ms, 3);
+    };
+    #[cfg(windows)]
+    check(inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap());
+    check(inputs.start().unwrap());
+}
+
+#[test]
 fn export_play_snapshot_includes_arrange_and_mode_metadata() {
     use crate::config::profile_config::RandomOptionConfig;
     use bmz_gameplay::rule::RuleMode;
@@ -730,6 +760,7 @@ fn export_play_snapshot_includes_arrange_and_mode_metadata() {
     let profile_path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
     profile.play.random = RandomOptionConfig::Random;
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
     profile.play.rule_mode = RuleMode::Lr2Oraja;
     crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
 
@@ -1095,6 +1126,7 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
             profile_toml: fs::read_to_string(fixture.root.join("profiles/default/profile.toml"))
                 .unwrap(),
             ir_table_source_prefix: None,
+            result_source_mode: None,
             result_replay: Some(Box::new(
                 crate::storage::replay::load_replay(
                     &fixture.root.join("profiles/default/replay/fixture.json"),
@@ -1107,6 +1139,140 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
     serde_json::from_slice::<queued::QueuedExport>(&serde_json::to_vec(&snapshot).unwrap())
         .unwrap()
         .profile
+}
+
+#[test]
+fn result_worker_uses_original_score_slot_and_played_hs_fix() {
+    use crate::config::profile_config::{HsFixConfig, KeyModeConversionConfig};
+    use crate::ln_policy::LnScorePolicy;
+    use crate::ui::chart_tools::VideoExportPanel;
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+
+    let seven_to_nine = PlayKeyModes::try_new(
+        SourceKeyMode::K7,
+        KeyTransformation::SevenToNine { keep_seven_key_rules: true },
+    )
+    .unwrap();
+    for (source, played, rule, extra) in [
+        (SourceKeyMode::K5, PlayKeyModes::native(SourceKeyMode::K5), RuleMode::Dx, ""),
+        (SourceKeyMode::K9, PlayKeyModes::native(SourceKeyMode::K9), RuleMode::Dx, ""),
+        (SourceKeyMode::K7, seven_to_nine, RuleMode::Dx, "#00219:01\n"),
+        // Only OpenLR2's layout scan treats an empty 2P channel as DP.
+        (
+            SourceKeyMode::K7,
+            PlayKeyModes::native(SourceKeyMode::K14),
+            RuleMode::Lr2,
+            "#00219:01\n#00221:00\n",
+        ),
+    ] {
+        let mut fixture = Fixture::new();
+        if source == SourceKeyMode::K9 {
+            fixture.options.chart.set_extension("pms");
+        }
+        fs::write(
+            &fixture.options.chart,
+            format!("#TITLE Result\n#BPM 120\n#WAV01 click.wav\n#00151:0101\n{extra}"),
+        )
+        .unwrap();
+        fixture.save_replay();
+        fixture.options.replay_slot = None;
+        let mut profile = ProfileConfig::new_default("default", "Test", 1);
+        profile.play.hs_fix = HsFixConfig::StartBpm;
+        profile.activate_input_mode(played.input());
+        profile.play.hs_fix = HsFixConfig::MaxBpm;
+        let mut play = crate::app::video_export_test_play();
+        play.summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(played);
+        play.rule_mode = rule;
+        play.ln_policy = LnScorePolicy::ForceCn;
+        if played == seven_to_nine {
+            play.applied_arrange.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+        }
+        let mut queued = VideoExportPanel::result_snapshot(&profile, &play).unwrap();
+        let serialized: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
+        let slot = serialized.source_options[source.raw().play_map_key()];
+        assert_eq!(slot.rule_mode, rule);
+        assert_eq!(slot.ln_mode_policy, play.ln_policy.as_setting());
+        if source != SourceKeyMode::K7 {
+            assert_eq!(serialized.play.rule_mode, RuleMode::Beatoraja);
+        }
+        queued.result_replay = result_snapshot(&fixture).result_replay;
+        // Exercise the snapshot fallback without a recorded LN override.
+        queued.result_replay.as_mut().unwrap().ln_policy.clear();
+        let prepared = prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(queued),
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        assert_eq!(prepared.profile.active_source_mode, source);
+        assert_eq!(prepared.play.session.key_modes(), played);
+        assert_eq!(prepared.play.score_key.rule_mode, rule);
+        assert_eq!(prepared.play.score_key.ln_policy, play.ln_policy);
+        assert_eq!(prepared.profile.play.hs_fix, HsFixConfig::MaxBpm);
+        assert_eq!(prepared.play.session.hsfix_index, 2); // MAX BPM
+    }
+}
+
+#[test]
+fn result_worker_keeps_the_selected_rule_across_random_layout_changes() {
+    use crate::config::profile_config::HsFixConfig;
+    use crate::ui::chart_tools::VideoExportPanel;
+    use bmz_core::key_mode::{InputKeyMode, PlayKeyModes, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.options.chart,
+        "#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n",
+    )
+    .unwrap();
+    // JavaRandom's first draw for #RANDOM 2 is 1 with seed 4096 and 2 with seed 0.
+    let five = 4096;
+    let seven = 0;
+    for (seed, expected) in [(five, SourceKeyMode::K5), (seven, SourceKeyMode::K7)] {
+        let imported =
+            bmz_chart::import::import_chart(&fixture.options.chart, Some(seed), false).unwrap();
+        assert_eq!(imported.chart.source_key_mode(), expected);
+    }
+    fixture.options.seed = Some(seven);
+    fixture.save_replay();
+    fixture.options.replay_slot = None;
+
+    let mut profile = ProfileConfig::new_default("default", "Test", 1);
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    let mut play = crate::app::video_export_test_play();
+    let played = PlayKeyModes::native(SourceKeyMode::K7);
+    play.summary.skin_attempt = bmz_render::snapshot::SkinAttemptState::resolved(played);
+    play.rule_mode = RuleMode::Dx;
+    play.applied_arrange.bms_random_choices = vec![2];
+    let mut snapshot = VideoExportPanel::result_snapshot(&profile, &play).unwrap();
+    snapshot.result_replay = result_snapshot(&fixture).result_replay;
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    let inputs = prepare::load_inputs_with_seed(
+        &fixture.options,
+        &fixture.paths,
+        Some("default"),
+        Some(serde_json::from_slice(&bytes).unwrap()),
+        five,
+    )
+    .unwrap();
+    let check = |prepared: prepare::Prepared| {
+        assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+        assert_eq!(prepared.play.session.key_modes(), played);
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.play.score_key.rule_mode, RuleMode::Dx);
+        assert_eq!(prepared.play.session.hsfix_index, 2);
+    };
+    #[cfg(windows)]
+    check(inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap());
+    check(inputs.start().unwrap());
 }
 
 #[test]

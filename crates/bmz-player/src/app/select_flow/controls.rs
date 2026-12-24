@@ -571,6 +571,9 @@ impl WinitApp {
             return;
         }
 
+        // An edit to a non-selected mode leaves the cursor's IR context
+        // unchanged, but RANDOM SELECT can still start a chart from that mode.
+        self.select.select_ir.clear();
         self.select.details.get_mut().invalidate();
         *self.select.lr2_select_cache.get_mut() = Default::default();
         self.select.replay_slot_cache.replace(None);
@@ -581,20 +584,19 @@ impl WinitApp {
         }
         self.select.select_folder_summaries.sync_score_context(
             &mut self.select.select_items,
-            self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            after.fallback_ln,
+            after.modes,
         );
         self.reload_select_items();
         self.invalidate_play_preload();
-        if before.ln_mode_policy != after.ln_mode_policy {
-            self.play.play_media_cache = None;
-        } else if let Some(cache) = &mut self.play.play_media_cache {
-            // The prepared chart carries the old ScoreKey. Its media can be reused.
+        if let Some(cache) = &mut self.play.play_media_cache {
+            // Rule or LN edits in any slot can invalidate the prepared chart's
+            // ScoreKey. BGA assets and decoders are independent of both.
             cache.prepared_chart = None;
         }
         tracing::info!(
-            rule_mode = after.rule_mode.as_str(),
-            ln_mode = after.ln_mode_policy.display_label(),
+            modes = ?after.modes,
+            fallback_ln = after.fallback_ln.display_label(),
             "applied profile score context to select"
         );
     }
@@ -719,6 +721,8 @@ impl WinitApp {
     pub(super) fn toggle_gauge_auto_shift(&mut self) {
         self.select.gauge_auto_shift_option =
             cycle_gauge_auto_shift_option(self.select.gauge_auto_shift_option);
+        self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
+        self.finish_selected_play_mode_edit();
         tracing::info!(
             gauge_auto_shift = gauge_auto_shift_as_str(self.select.gauge_auto_shift_option),
             "gauge auto shift changed"
@@ -726,8 +730,12 @@ impl WinitApp {
     }
 
     pub(super) fn toggle_visual_offset_auto_adjust(&mut self) {
+        if !self.begin_judge_timing_edit() {
+            return;
+        }
         self.boot.profile_config.judge.visual_offset_auto_adjust =
             !self.boot.profile_config.judge.visual_offset_auto_adjust;
+        self.boot.profile_config.sync_active_play_mode();
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.sync_realtime_profile_settings();
         tracing::info!(
@@ -865,6 +873,8 @@ impl WinitApp {
             TargetCycle::Previous => self.select.target_option.cycle_prev(),
             TargetCycle::Next => self.select.target_option.cycle(),
         };
+        self.boot.profile_config.play.target = target_config_from_option(self.select.target_option);
+        self.finish_selected_play_mode_edit();
         tracing::info!(target = self.select.target_option.as_str(), "target option changed");
     }
 
@@ -912,14 +922,21 @@ impl WinitApp {
         true
     }
 
-    pub(super) fn adjust_visual_offset_ms(&mut self, delta_ms: i32) -> bool {
+    fn begin_judge_timing_edit(&mut self) -> bool {
         let runtime_mode = crate::app::select_flow_mode_config::play_config_key_mode_for_runtime(
             self.play.active_play.as_ref().map(|active| active.running.session.key_modes().input()),
             self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input()),
         );
         if let Some(key_mode) = runtime_mode {
-            self.boot.profile_config.activate_play_mode(key_mode);
-        } else if !self.begin_selected_play_mode_edit() {
+            self.boot.profile_config.activate_input_mode(key_mode);
+            true
+        } else {
+            self.begin_selected_play_mode_edit()
+        }
+    }
+
+    pub(super) fn adjust_visual_offset_ms(&mut self, delta_ms: i32) -> bool {
+        if !self.begin_judge_timing_edit() {
             return false;
         }
         let changed = crate::config::settings_registry::adjust_settings_value(

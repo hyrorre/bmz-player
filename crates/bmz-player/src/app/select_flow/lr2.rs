@@ -116,6 +116,9 @@ impl WinitApp {
             Lr2SelectButtonAction::Target => {
                 self.select.target_option =
                     cycle_lr2_value(LR2_TARGETS, self.select.target_option, direction);
+                self.boot.profile_config.play.target =
+                    target_config_from_option(self.select.target_option);
+                self.finish_selected_play_mode_edit();
                 tracing::info!(
                     target = self.select.target_option.as_str(),
                     "target option changed"

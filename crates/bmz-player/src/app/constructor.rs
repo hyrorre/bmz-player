@@ -100,13 +100,6 @@ impl WinitApp {
         } else {
             boot.profile_config.play.gauge
         };
-        let gauge_auto_shift_option =
-            if boot.profile_config.play.gauge == GaugeTypeConfig::AutoShift {
-                GaugeAutoShiftConfig::BestClear
-            } else {
-                boot.profile_config.play.gauge_auto_shift
-            };
-        let bottom_shiftable_gauge_option = boot.profile_config.play.bottom_shiftable_gauge;
         let arrange_option = arrange_option_from_profile(boot.profile_config.play.random);
         let arrange_option_2p = arrange_option_from_profile(boot.profile_config.play.random2);
         let double_option = double_option_from_profile(boot.profile_config.play.double_option);
@@ -122,9 +115,21 @@ impl WinitApp {
                 select_mode_filter,
                 options,
             ) {
-                boot.profile_config.activate_play_mode(mode);
+                let source = crate::app::select_flow_mode_config::select_item_source_mode(
+                    select_items.first(),
+                    select_mode_filter,
+                )
+                .unwrap_or(bmz_core::key_mode::SourceKeyMode::K7);
+                boot.profile_config.activate_chart_modes(source, mode);
             }
         }
+        let gauge_auto_shift_option =
+            if boot.profile_config.play.gauge == GaugeTypeConfig::AutoShift {
+                GaugeAutoShiftConfig::BestClear
+            } else {
+                boot.profile_config.play.gauge_auto_shift
+            };
+        let bottom_shiftable_gauge_option = boot.profile_config.play.bottom_shiftable_gauge;
         let hs_fix_option = hs_fix_option_from_profile(boot.profile_config.play.hs_fix);
         let target_option = target_option_from_profile(boot.profile_config.play.target);
         let select_keys = SceneInputResolver::from_profile(&boot.profile_config.input);
@@ -264,8 +269,8 @@ impl WinitApp {
         });
         phase.complete();
         let phase = StartupPhase::begin(startup_started_at, "select_folder_summary_runtime");
-        let select_folder_summary_ln_policy = boot.profile_config.play.ln_mode_policy;
-        let select_folder_summary_rule_mode = boot.profile_config.play.rule_mode;
+        let (select_folder_summary_ln_policy, select_folder_summary_rule_mode) =
+            boot.profile_config.score_modes_with_fallback();
         let select_folder_summaries = if viewer_mode {
             let summaries = SelectFolderSummaryRuntime::disabled(
                 &folder_stack,

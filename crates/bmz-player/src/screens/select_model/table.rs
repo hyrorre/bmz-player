@@ -80,7 +80,7 @@ pub fn load_select_items_for_courses(
     library_db: &LibraryDatabase,
     score_db: &ScoreDatabase,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     let courses = library_db.list_courses()?;
     Ok(courses
@@ -101,7 +101,7 @@ pub fn load_select_items_for_course_contents(
     score_db: &ScoreDatabase,
     course_id: i64,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     let Some(stored) = library_db.course_by_id(course_id)? else {
         return Ok(Vec::new());
@@ -222,7 +222,7 @@ pub(super) fn build_select_course_row(
     library_db: &LibraryDatabase,
     score_db: &ScoreDatabase,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     stored: crate::storage::library_db::StoredCourse,
 ) -> SelectItem {
     let entry_count = stored.definition.entries.len();
@@ -245,31 +245,16 @@ pub(super) fn build_select_course_row(
         .entries
         .iter()
         .all(|entry| entry.chart_id.is_some_and(|id| chart_by_id.contains_key(&id)));
+    let common_key_mode = course_source_mode(&stored.definition, &chart_by_id)
+        .map(bmz_core::key_mode::SourceKeyMode::raw);
+
+    let (ln_policy_setting, rule_mode) =
+        rule_mode.into().resolve(common_key_mode, ln_policy_setting);
     let ln_policy = normalized_course_ln_policy_for_charts(
         ln_policy_setting,
         stored.definition.constraints.ln,
         &charts,
     );
-    let common_key_mode = if entry_count > 0 && resolved_count == entry_count {
-        let modes = stored
-            .definition
-            .entries
-            .iter()
-            .map(|entry| {
-                entry
-                    .chart_id
-                    .and_then(|id| chart_by_id.get(&id).copied())
-                    .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            })
-            .collect::<Option<Vec<_>>>();
-        modes.and_then(|modes| {
-            let first = *modes.first()?;
-            modes.iter().all(|mode| *mode == first).then_some(first)
-        })
-    } else {
-        None
-    };
-
     let entry_previews: Vec<CourseEntryPreview> = stored
         .definition
         .entries
@@ -424,7 +409,7 @@ pub fn table_level_folder_items(
     score_db: &ScoreDatabase,
     source_url: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     let Some(table) =
         library_db.list_difficulty_tables()?.into_iter().find(|t| t.source_url == source_url)
@@ -487,7 +472,7 @@ pub fn load_select_items_in_table_for_rule_mode(
     score_db: &ScoreDatabase,
     source_url: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     load_select_items_in_table_filtered(
         library_db,
@@ -523,7 +508,7 @@ pub fn load_select_items_in_table_level_for_rule_mode(
     source_url: &str,
     level: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     load_select_items_in_table_filtered(
         library_db,
@@ -541,7 +526,7 @@ pub(super) fn load_select_items_in_table_filtered(
     source_url: &str,
     level_filter: Option<&str>,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     // Fetch table metadata for symbol and level ordering.
     let (table_name, symbol, level_order) = library_db
@@ -713,7 +698,7 @@ pub(super) fn entry_score_sha256(entry: &TableEntryListItem) -> Option<[u8; 32]>
 pub(super) fn entry_score_key(
     entry: &TableEntryListItem,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Option<ScoreKey> {
     if let Some(chart) = &entry.chart {
         return Some(score_key_for_chart(chart, ln_policy_setting, rule_mode));

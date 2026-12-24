@@ -141,7 +141,8 @@ pub fn apply_placeholder_session_visuals(
         bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, input_mode);
     snapshot.judge_timing_offset_ms =
         (play_offsets_from_profile_for_mode(profile, input_mode).visual_offset_us / 1_000) as i32;
-    snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+    snapshot.judge_timing_auto_adjust =
+        mode_config.judge_settings(&profile.judge).visual_offset_auto_adjust;
     let replay_playback = options.replay_player.is_some();
     snapshot.practice_mode = options.session_mode.is_practice();
     snapshot.autoplay = !replay_playback
@@ -305,23 +306,23 @@ pub(crate) fn build_game_session_reusing_chart_index(
         && options.replay_player.is_none()
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
-    if !compare || !profile.play.additional_rules.iter().any(|rule| *rule != primary) {
+    let additional = profile.additional_rules_for(chart.metadata.key_modes.source());
+    let mut comparisons = additional.iter().filter(|&rule| rule != primary).peekable();
+    if !compare || comparisons.peek().is_none() {
         return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
     }
     let mut session =
         build_rule_session(chart, profile, options.clone(), input_backend, reusable_index, primary);
-    for rule in RuleMode::ALL {
-        if rule != primary && profile.play.additional_rules.contains(&rule) {
-            let secondary = build_rule_session(
-                session.chart.clone(),
-                profile,
-                options.clone(),
-                Box::new(NullInputBackend),
-                session.judge.chart_index(),
-                rule,
-            );
-            session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
-        }
+    for rule in comparisons {
+        let secondary = build_rule_session(
+            session.chart.clone(),
+            profile,
+            options.clone(),
+            Box::new(NullInputBackend),
+            session.judge.chart_index(),
+            rule,
+        );
+        session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
     }
     session
 }
@@ -386,7 +387,9 @@ fn build_rule_session(
             player.display_presses = None;
         }
     }
-    let profile_judge_algorithm = judge_algorithm_from_config(profile.judge.judge_algorithm);
+    // Mixed courses share a scoring rule, but the judge algorithm follows each stage.
+    let profile_judge_algorithm =
+        judge_algorithm_from_config(profile.source_options_for(modes.source()).judge_algorithm);
     let judge_algorithm = replay_player
         .as_ref()
         .and_then(|player| player.judge_algorithm)
@@ -444,7 +447,8 @@ fn build_rule_session(
                 Some(Arc::new(move |chart| apply_auto_scratch_with_audio_keys(chart, lanes)));
         }
     }
-    let input_offset_auto_adjust_enabled = profile.judge.visual_offset_auto_adjust;
+    let input_offset_auto_adjust_enabled =
+        mode_config.judge_settings(&profile.judge).visual_offset_auto_adjust;
     let input_offset_auto_adjust =
         if input_offset_auto_adjust_enabled && !autoplay_enabled && !is_full_replay {
             Some(InputOffsetAutoAdjustState::default())

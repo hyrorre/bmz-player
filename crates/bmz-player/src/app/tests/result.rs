@@ -355,6 +355,7 @@ fn system_sound_normalization_poll_preserves_set_load_and_rejects_stale_results(
         course_id: 1,
         course_score_id: None,
         course_played_at: None,
+        ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
         rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
         title: "test".into(),

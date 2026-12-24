@@ -58,8 +58,10 @@ pub(in crate::ui) fn build_profile_settings_panel(
         section.text,
     );
     build_profile_volume_section(ui, &mut section);
-    build_profile_judge_section(ui, &mut section);
+    build_mode_section(ui, &mut section);
     build_profile_play_section(ui, &mut section);
+    build_profile_assist_section(ui, &mut section);
+    build_profile_play_details_section(ui, &mut section);
     build_profile_display_section(ui, &mut section);
     build_profile_select_section(ui, &mut section);
     build_profile_rival_section(ui, app_paths, &mut section);
@@ -158,13 +160,15 @@ mod tests {
     }
 
     #[test]
-    fn play_display_cover_and_hidden_notes_checkboxes_remain_editable_during_play() {
+    fn play_page_restricts_assist_and_details_but_keeps_live_display_controls_editable() {
         let ctx = egui::Context::default();
         SettingsNavigation::select(&ctx, SettingsPage::Play);
         let text = Localizer::new(AppLocale::En);
         let mut profile = ProfileConfig::new_default("test", "Test", 1);
         profile.play.lane_effect = LaneEffectConfig::Off;
         profile.play.show_hidden_notes = false;
+        profile.play.hide_auto_scratch_notes = false;
+        profile.play.guide_se = false;
         let mut app_config = AppConfig::default();
         let mut show_fps = false;
         let mut ir_login = IrLoginUiState::default();
@@ -240,6 +244,30 @@ mod tests {
                 }
                 frame(profile, vec![]);
             };
+
+        let output = frame(&mut profile, vec![]);
+        let mut labels = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(label) => Some(label.galley.job.text.as_str()),
+            _ => None,
+        });
+        for key in [
+            "profile-play-title",
+            "profile-play-gauge",
+            "profile-play-assist",
+            "profile-play-hide-auto-scratch-notes",
+            "profile-play-key-mode-conversion",
+            "profile-play-details",
+            "profile-play-bga-display",
+            "profile-play-guide-se",
+            "profile-display-title",
+        ] {
+            let expected = text.text(key);
+            assert!(labels.any(|label| label == expected), "missing or misplaced {key}");
+        }
+        click_checkbox(&mut frame, &mut profile, "profile-play-hide-auto-scratch-notes");
+        assert!(!profile.play.hide_auto_scratch_notes);
+        click_checkbox(&mut frame, &mut profile, "profile-play-guide-se");
+        assert!(!profile.play.guide_se);
 
         click_checkbox(&mut frame, &mut profile, "profile-display-sudden-enabled");
         assert_eq!(profile.play.lane_effect, LaneEffectConfig::Sudden);

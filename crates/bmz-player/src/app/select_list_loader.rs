@@ -419,7 +419,7 @@ fn load_with_cache(
                 &score_db,
                 &chart.folder_path,
                 request.profile_config.play.ln_mode_policy,
-                request.profile_config.play.rule_mode,
+                request.profile_config.score_modes(),
             );
         }
     }

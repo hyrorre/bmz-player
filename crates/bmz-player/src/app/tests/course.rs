@@ -176,6 +176,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
         course_id: 1,
         course_score_id: None,
         course_played_at: None,
+        ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
         rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
         title: "Course Title".to_string(),

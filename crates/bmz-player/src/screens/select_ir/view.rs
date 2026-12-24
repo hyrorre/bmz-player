@@ -299,30 +299,26 @@ impl SelectIrRanking {
         self.active_rival.as_ref().map(|rival| rival.display_name.as_str())
     }
 
-    pub fn active_rival_score(
-        &self,
-        chart_sha256: [u8; 32],
-        ln_mode: u8,
-        ln_policy: LnScorePolicy,
-        double_option: DoubleOptionScoreBucket,
-    ) -> Option<&IrRivalScoreRecord> {
+    pub fn active_rival_score(&self, score: ScoreKey, ln_mode: u8) -> Option<&IrRivalScoreRecord> {
         let rival = self.active_rival.as_ref()?;
+        let scores = self.active_rival_scores.get(&score.rule_mode)?;
         let key = if rival.bmz_account_id.is_some() {
-            (chart_sha256, 0, Some(BmzRivalScoreIdentity { ln_policy, double_option }))
+            (
+                score.chart_sha256,
+                0,
+                Some(BmzRivalScoreIdentity {
+                    ln_policy: score.ln_policy,
+                    double_option: score.double_option,
+                }),
+            )
         } else {
-            (chart_sha256, ln_mode, None)
+            (score.chart_sha256, ln_mode, None)
         };
-        self.active_rival_scores.get(&key)
+        scores.get(&key)
     }
 
-    pub fn active_rival_snapshot(
-        &self,
-        chart_sha256: [u8; 32],
-        ln_mode: u8,
-        ln_policy: LnScorePolicy,
-        double_option: DoubleOptionScoreBucket,
-    ) -> Option<SelectRivalSnapshot> {
-        let score = self.active_rival_score(chart_sha256, ln_mode, ln_policy, double_option)?;
+    pub fn active_rival_snapshot(&self, key: ScoreKey, ln_mode: u8) -> Option<SelectRivalSnapshot> {
+        let score = self.active_rival_score(key, ln_mode)?;
         Some(SelectRivalSnapshot {
             display_name: self.active_rival.as_ref()?.display_name.clone(),
             numeric_score_available: true,

@@ -26,7 +26,7 @@ pub fn load_select_items_in_folder_for_rule_mode(
     score_db: &ScoreDatabase,
     folder_path: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<Vec<SelectItem>> {
     load_select_items_in_folder_for_rule_mode_with_table_order(
         library_db,
@@ -43,7 +43,7 @@ pub fn load_select_items_in_folder_for_rule_mode_with_table_order(
     score_db: &ScoreDatabase,
     folder_path: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     table_source_order: &[String],
 ) -> Result<Vec<SelectItem>> {
     load_select_items_in_folder_for_rule_mode_with_filters(
@@ -63,7 +63,7 @@ pub fn load_select_items_in_folder_for_rule_mode_with_filters(
     score_db: &ScoreDatabase,
     folder_path: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     table_source_order: &[String],
     active_song_roots: Option<&[String]>,
     active_table_sources: Option<&[String]>,

@@ -68,6 +68,8 @@ pub struct CourseResultSummary {
     pub course_id: i64,
     pub course_score_id: Option<i64>,
     pub course_played_at: Option<i64>,
+    /// IR eligibility uses the setting at launch, before score-key normalization.
+    pub(crate) ln_policy_setting: LnPolicySetting,
     pub ln_policy: LnScorePolicy,
     pub rule_mode: RuleMode,
     pub title: String,
@@ -309,6 +311,7 @@ impl ActiveCourseSession {
             course_id: self.course_id,
             course_score_id: None,
             course_played_at: None,
+            ln_policy_setting: self.ln_policy_setting,
             ln_policy: self.ln_policy,
             rule_mode: self.rule_mode,
             title: self.definition.title,
@@ -600,6 +603,7 @@ mod tests {
     fn into_result_aggregates_scores() {
         let mut session =
             make_session(1, vec![(make_score(100, 0), 100), (make_score(100, 0), 100)]);
+        session.ln_policy_setting = LnPolicySetting::AutoCn;
         session.ln_policy = LnScorePolicy::ForceCn;
         session.entry_results[0].finished.course_max_combo = 100;
         session.entry_results[1].finished.course_max_combo = 200;
@@ -610,6 +614,7 @@ mod tests {
         assert_eq!(result.course_max_combo, 200);
         assert_eq!(result.judge_counts.pgreat, 200);
         assert_eq!(result.bp, 0);
+        assert_eq!(result.ln_policy_setting, LnPolicySetting::AutoCn);
         assert_eq!(result.ln_policy, LnScorePolicy::ForceCn);
         assert_eq!(result.course_ln_mode, Some(bmz_chart::model::LongNoteMode::Ln));
     }

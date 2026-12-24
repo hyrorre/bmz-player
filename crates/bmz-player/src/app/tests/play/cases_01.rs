@@ -76,6 +76,8 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
 
     for enabled in [true, false] {
         profile.judge.visual_offset_auto_adjust = !profile.judge.visual_offset_auto_adjust;
+        profile.activate_play_mode(InputKeyMode::K7);
+        profile.judge.visual_offset_auto_adjust = !enabled;
         sync_play_realtime_profile_settings(
             None,
             Some(InputKeyMode::K14),
@@ -83,6 +85,7 @@ fn pending_play_visual_offset_change_updates_load_snapshot_through_realtime_sync
             &profile,
         );
         assert_eq!(last_play_snapshot.as_ref().unwrap().judge_timing_auto_adjust, enabled);
+        profile.activate_play_mode(InputKeyMode::K14);
     }
 }
 

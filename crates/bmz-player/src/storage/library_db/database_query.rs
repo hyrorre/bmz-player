@@ -1,16 +1,19 @@
 use super::*;
+use crate::config::profile_config::ScoreModes;
 use crate::storage::score_db::ScoreKey;
-use bmz_gameplay::rule::RuleMode;
 
 const SCORE_COLUMNS: &str = "sha256, total_notes, has_undefined_ln, has_defined_ln, has_defined_cn,
                        has_defined_hcn, has_defined_hln, undefined_ln_pairs, defined_ln_pairs,
-                       defined_cn_pairs, defined_hcn_pairs, defined_hln_pairs";
+                       defined_cn_pairs, defined_hcn_pairs, defined_hln_pairs, mode";
 
 fn score_input(
     row: &rusqlite::Row<'_>,
     setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> rusqlite::Result<(ScoreKey, u32)> {
+    let (setting, rule_mode) = rule_mode
+        .into()
+        .resolve(bmz_core::lane::KeyMode::from_str_opt(row.get_ref(12)?.as_str()?), setting);
     let profile = ChartLnProfile {
         has_undefined_ln: row.get(2)?,
         has_defined_ln: row.get(3)?,
@@ -648,7 +651,7 @@ impl LibraryDatabase {
         &self,
         folder_paths: &[&str],
         setting: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Result<Vec<(ScoreKey, u32)>> {
         self.map_charts_in_folders(folder_paths, SCORE_COLUMNS, |row| {
             score_input(row, setting, rule_mode)
@@ -660,7 +663,7 @@ impl LibraryDatabase {
         source: &str,
         level: Option<&str>,
         setting: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Result<Vec<(ScoreKey, u32)>> {
         let mut sql = String::from(
             "SELECT e.md5,e.sha256 FROM difficulty_table_entries e

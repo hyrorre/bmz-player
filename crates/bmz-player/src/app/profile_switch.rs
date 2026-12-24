@@ -168,12 +168,13 @@ fn prepare_profile_action(
     let mut profile = PreparedProfile::load(paths, id)?;
     profile.config.play.session_mode = Some(SessionMode::Normal);
     profile.config.play.auto_play = false;
+    let (ln, modes) = profile.config.score_modes_with_fallback();
     let folder_summaries = SelectFolderSummaryRuntime::new(
         paths.library_db.clone(),
         profile.paths.score_db.clone(),
         &[],
-        profile.config.play.ln_mode_policy,
-        profile.config.play.rule_mode,
+        ln,
+        modes,
     )?;
     let player_stats = match profile.score_db.player_stats() {
         Ok(stats) => player_stats_snapshot_from_stats(&stats),

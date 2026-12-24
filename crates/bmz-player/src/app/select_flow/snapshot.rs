@@ -507,7 +507,9 @@ impl WinitApp {
                     (config.visual_offset_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32
                 })
                 .unwrap_or(i32::MIN),
-            judge_timing_auto_adjust: self.boot.profile_config.judge.visual_offset_auto_adjust,
+            judge_timing_auto_adjust: mode_config.as_ref().is_some_and(|mode| {
+                mode.judge_settings(&self.boot.profile_config.judge).visual_offset_auto_adjust
+            }),
             lanecover_enabled: mode_config.as_ref().is_some_and(|config| {
                 matches!(
                     config.lane_effect,

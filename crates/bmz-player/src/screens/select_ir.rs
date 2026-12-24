@@ -31,6 +31,7 @@ use crate::select_options::DoubleOptionScoreBucket;
 use crate::select_options::{ResolvedTarget, TargetOption};
 use crate::storage::common::{hash_to_hex, hex_to_hash};
 use crate::storage::network_db::{BmzRivalScoreIdentity, IrRivalScoreRecord};
+use crate::storage::score_db::ScoreKey;
 
 /// 選曲中にG-BATTLEの相手として選べるIRランキング行。
 /// 描画用snapshotとは分離し、リプレイ取得に必要な識別情報を失わない。
@@ -111,6 +112,14 @@ impl From<&SelectRivalFetchTarget> for SelectRivalFetchKey {
 }
 
 impl SelectRivalFetchTarget {
+    fn same_rival_other_rule(&self, other: &Self) -> bool {
+        self.rule_mode != other.rule_mode
+            && self.provider == other.provider
+            && self.base_url == other.base_url
+            && self.rival_id == other.rival_id
+            && self.bmz_account_id == other.bmz_account_id
+    }
+
     pub fn from_profile(profile: &ProfileConfig) -> Option<Self> {
         let provider = select_rival_provider(profile)?;
         let provider_key = crate::ir::provider_key::configured_provider_key(provider)?;
@@ -311,7 +320,7 @@ pub struct SelectIrRanking {
     course_receiver: Receiver<CourseFetchResult>,
     active_scope: SelectIrRankingScope,
     active_rival: Option<SelectRivalFetchTarget>,
-    active_rival_scores: RivalScores,
+    active_rival_scores: HashMap<RuleMode, RivalScores>,
     rival_disk_state: RivalDiskState,
     rival_disk_result: Option<Receiver<anyhow::Result<RivalScores>>>,
     rival_in_flight: Option<(SelectRivalFetchTarget, Instant)>,
@@ -1025,12 +1034,7 @@ mod tests {
         assert_eq!(first.rival_id, "1");
         assert_eq!(select_ir.active_rival_display_name(), Some("A"));
         let rival_snapshot = |select_ir: &SelectIrRanking, sha| {
-            select_ir.active_rival_snapshot(
-                sha,
-                0,
-                LnScorePolicy::ForceLn,
-                DoubleOptionScoreBucket::Off,
-            )
+            select_ir.active_rival_snapshot(ScoreKey::new(sha, LnScorePolicy::ForceLn), 0)
         };
         assert!(rival_snapshot(&select_ir, sha).is_none());
 
@@ -1063,7 +1067,7 @@ mod tests {
         assert_eq!(snapshot.ex_score, 1500);
         assert_eq!(
             select_ir
-                .active_rival_score(sha, 0, LnScorePolicy::ForceLn, DoubleOptionScoreBucket::Off)
+                .active_rival_score(ScoreKey::new(sha, LnScorePolicy::ForceLn), 0)
                 .unwrap()
                 .play_seed,
             None
@@ -1098,7 +1102,7 @@ mod tests {
         let target = rival_fetch_target("160", "beatoraja");
         let sha256 = [7u8; 32];
         select_ir.active_rival = Some(target);
-        select_ir.active_rival_scores.insert(
+        select_ir.active_rival_scores.entry(RuleMode::Beatoraja).or_default().insert(
             (sha256, 2, None),
             IrRivalScoreRecord {
                 chart_sha256: sha256,
@@ -1117,7 +1121,7 @@ mod tests {
         );
 
         let rival = select_ir
-            .active_rival_snapshot(sha256, 2, LnScorePolicy::ForceCn, DoubleOptionScoreBucket::Off)
+            .active_rival_snapshot(ScoreKey::new(sha256, LnScorePolicy::ForceCn), 2)
             .unwrap();
         assert_eq!(rival.display_name, "Rival 160");
         assert_eq!(rival.ex_score, 1500);
@@ -1152,8 +1156,8 @@ mod tests {
         ir.rival_sender.send((target.clone(), Instant::now(), Ok(scores))).unwrap();
         ir.update_rival(Some(target.clone()), temp.path());
         tx.send(Ok(RivalScores::new())).unwrap();
-        ir.update_rival(Some(target), temp.path());
-        assert_eq!(ir.active_rival_scores.len(), 1);
+        ir.update_rival(Some(target.clone()), temp.path());
+        assert_eq!(ir.active_rival_scores[&target.rule_mode].len(), 1);
     }
 
     #[test]
@@ -1181,7 +1185,11 @@ mod tests {
             let start = Instant::now();
             ir.update_rival(Some(target.clone()), temp.path());
             timings.push(start.elapsed());
-            while ir.active_rival_scores.len() != 20000 {
+            while ir
+                .active_rival_scores
+                .get(&target.rule_mode)
+                .is_none_or(|scores| scores.len() != 20000)
+            {
                 assert!(start.elapsed() < Duration::from_secs(10));
                 std::thread::yield_now();
                 ir.update_rival(Some(target.clone()), temp.path());
@@ -1246,15 +1254,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(select_ir.active_rival_display_name(), Some("Rival 42"));
+        let key = |policy, bucket| ScoreKey::with_options(sha, policy, bucket, target.rule_mode);
         for (policy, bucket, expected) in [(ln, off, 1300), (cn, off, 1400), (cn, battle, 1500)] {
-            let snapshot = select_ir.active_rival_snapshot(sha, 0, policy, bucket).unwrap();
+            let snapshot = select_ir.active_rival_snapshot(key(policy, bucket), 0).unwrap();
             assert_eq!(snapshot.ex_score, expected);
             assert_eq!(snapshot.clear_index, bmz_core::clear::ClearType::Hard as i64);
         }
-        assert!(select_ir.active_rival_score(sha, 0, ln, battle).is_none());
-        assert_eq!(select_ir.active_rival_score(sha, 0, cn, off).unwrap().play_seed, Some(42));
+        assert!(select_ir.active_rival_score(key(ln, battle), 0).is_none());
+        assert_eq!(select_ir.active_rival_score(key(cn, off), 0).unwrap().play_seed, Some(42));
+        // A mixed list and RANDOM SELECT must never borrow a score or seed
+        // from the cursor's rule. Keep both sets when the same rival switches rules.
+        let dx = key(cn, off).with_rule_mode(RuleMode::Dx);
+        assert!(select_ir.rival_snapshot_for(dx, 0).is_none());
+        assert!(select_ir.rival_ex_score_for(dx, 0).is_none());
+        assert!(select_ir.active_rival_score(dx, 0).is_none());
+        let other = SelectRivalFetchTarget {
+            rule_mode: RuleMode::Dx,
+            body: "bmz-rivals-v1:dx".into(),
+            ..target.clone()
+        };
+        let scores = index_rival_scores(&other.provider, vec![score(cn, off, 1800)]);
+        select_ir.rival_sender.send((other.clone(), Instant::now(), Ok(scores))).unwrap();
+        select_ir.update_rival(Some(other.clone()), temp.path());
+        assert_eq!(select_ir.rival_snapshot_for(dx, 0).unwrap().ex_score, 1800);
+        assert_eq!(select_ir.rival_ex_score_for(key(cn, off), 0), Some(1400));
+        // The first rule's network result arrives after moving to the DX row.
+        // Replace the disk entry without disturbing DX or waiting for another fetch.
+        let late = index_rival_scores(&target.provider, vec![score(cn, off, 1600)]);
+        select_ir.rival_sender.send((target.clone(), Instant::now(), Ok(late))).unwrap();
+        select_ir.update_rival(Some(other), temp.path());
+        assert_eq!(select_ir.rival_ex_score_for(dx, 0), Some(1800));
+        select_ir.update_rival(Some(target.clone()), temp.path());
+        assert_eq!(select_ir.rival_ex_score_for(key(cn, off), 0), Some(1600));
+        assert!(select_ir.active_rival_score(dx.with_rule_mode(RuleMode::Lr2), 0).is_none());
         select_ir.update_rival(None, temp.path());
-        assert!(select_ir.active_rival_score(sha, 0, cn, off).is_none());
+        assert!(select_ir.active_rival_score(key(cn, off), 0).is_none());
+        assert!(select_ir.active_rival_scores.is_empty());
     }
 
     #[test]

@@ -856,6 +856,11 @@ impl EguiLayer {
                     build_ir_confirm_modal(ctx, &profile_config.ir, &mut self.ir_manual, text);
                 }
                 let navigation = SettingsNavigation::load(ctx);
+                self.select_modal_dialog_active |= *visible_flag
+                    && menu_expanded
+                    && settings_editable
+                    && navigation.page == SettingsPage::Play
+                    && PlayModeTab::copying(ctx);
                 if !menu_expanded || navigation.page != SettingsPage::Ir || !settings_editable {
                     self.ir_manual.queue_hidden();
                 }

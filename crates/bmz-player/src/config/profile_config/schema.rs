@@ -25,6 +25,11 @@ pub struct ProfileConfig {
     /// Runtime-only so legacy callers can keep using the existing fields.
     #[serde(skip)]
     pub active_play_mode: InputKeyMode,
+    /// Scoring follows the original chart even when the input layout changes.
+    #[serde(default)]
+    pub source_options: BTreeMap<String, SourceOptions>,
+    #[serde(skip, default = "default_source_mode")]
+    pub active_source_mode: SourceKeyMode,
     pub input: ProfileInputConfig,
     pub rival: RivalConfig,
     pub replay: ReplayConfig,
@@ -1214,10 +1219,92 @@ pub const fn default_hispeed_transition_ms() -> u32 {
 /// HS変更時のアニメーション時間の上限。
 pub const HISPEED_TRANSITION_MS_MAX: u32 = 1000;
 
-/// Per-key-mode values corresponding to beatoraja/LR2orajaED `PlayConfig`.
-/// Global input latency and adjustment step sizes remain outside this type.
+fn default_source_mode() -> SourceKeyMode {
+    SourceKeyMode::K7
+}
+
+/// Keep source lookups allocation-free when rendering a mixed-mode song list.
+/// On disk the choices use the same list of rule names as play.additional_rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<RuleMode>", into = "Vec<RuleMode>")]
+pub struct AdditionalRules([bool; RuleMode::ALL.len()]);
+
+impl AdditionalRules {
+    pub(super) fn from_choices(rules: &[RuleMode]) -> Self {
+        Self(RuleMode::ALL.map(|rule| rules.contains(&rule)))
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = RuleMode> {
+        RuleMode::ALL.into_iter().zip(self.0).filter_map(|(rule, checked)| checked.then_some(rule))
+    }
+}
+
+impl From<Vec<RuleMode>> for AdditionalRules {
+    fn from(rules: Vec<RuleMode>) -> Self {
+        Self::from_choices(&rules)
+    }
+}
+
+impl From<AdditionalRules> for Vec<RuleMode> {
+    fn from(rules: AdditionalRules) -> Self {
+        rules.iter().collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceOptions {
+    pub rule_mode: RuleMode,
+    /// None denotes an older profile. An explicit empty list disables comparisons.
+    #[serde(default)]
+    pub additional_rules: Option<AdditionalRules>,
+    pub judge_algorithm: JudgeAlgorithmConfig,
+    pub ln_mode_policy: LnPolicySetting,
+    pub target: TargetOptionConfig,
+    pub gauge_auto_shift: GaugeAutoShiftConfig,
+    pub bottom_shiftable_gauge: BottomShiftableGaugeConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ModeAdjustments {
+    pub classic_hispeed_step: f32,
+    pub floating_hispeed_step: f32,
+    pub hispeed_change_type: HispeedChangeTypeConfig,
+    pub hispeed_change_ratio: f32,
+    pub lane_cover_step: u32,
+    pub lane_cover_hold_delay_ms: u32,
+    pub lane_cover_hold_step: u32,
+    pub lane_cover_wheel_step: u32,
+}
+
+/// Timing and feedback follow the input layout, independently of the scoring algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeJudgeConfig {
+    pub input_offset_us: i64,
+    pub visual_offset_auto_adjust: bool,
+    pub fast_slow_display_scope: FastSlowDisplayScope,
+    pub fast_slow_display_threshold_ms: u32,
+}
+
+impl From<&JudgeConfig> for ModeJudgeConfig {
+    fn from(judge: &JudgeConfig) -> Self {
+        Self {
+            input_offset_us: judge.input_offset_us,
+            visual_offset_auto_adjust: judge.visual_offset_auto_adjust,
+            fast_slow_display_scope: judge.fast_slow_display_scope,
+            fast_slow_display_threshold_ms: judge.fast_slow_display_threshold_ms,
+        }
+    }
+}
+
+/// Presentation and controls follow the actual input layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayModeConfig {
+    /// Older profiles already have lane settings but no per-mode steps.
+    #[serde(default)]
+    pub adjustments: Option<ModeAdjustments>,
+    /// Missing in profiles that only stored visual_offset_us per mode.
+    #[serde(default)]
+    pub judge: Option<ModeJudgeConfig>,
     #[serde(default = "default_mode_hispeed", rename = "classic_hispeed", alias = "hispeed")]
     pub hispeed: f32,
     #[serde(default = "default_base_hispeed")]
@@ -1257,6 +1344,8 @@ pub struct PlayModeConfig {
 impl Default for PlayModeConfig {
     fn default() -> Self {
         Self {
+            adjustments: None,
+            judge: None,
             hispeed: default_mode_hispeed(),
             base_hispeed: default_base_hispeed(),
             floating_policy: default_floating_policy(),
@@ -1277,6 +1366,10 @@ impl Default for PlayModeConfig {
 }
 
 impl PlayModeConfig {
+    pub fn judge_settings(&self, legacy: &JudgeConfig) -> ModeJudgeConfig {
+        self.judge.unwrap_or_else(|| legacy.into())
+    }
+
     pub const fn hispeed_config(&self) -> HispeedConfigPreset {
         HispeedConfigPreset::from_parts(self.base_hispeed, self.floating_policy)
     }
@@ -1482,6 +1575,8 @@ impl ProfileConfig {
             lane,
             play_mode,
             active_play_mode: _,
+            active_source_mode: _,
+            source_options,
             input,
             rival,
             replay,
@@ -1506,6 +1601,7 @@ impl ProfileConfig {
             && play.persisted_eq(&other.play)
             && *judge == other.judge
             && lane.persisted_eq(&other.lane)
+            && *source_options == other.source_options
             && play_mode_eq
             && input.persisted_eq(&other.input)
             && *rival == other.rival
@@ -1699,9 +1795,24 @@ impl LaneViewConfig {
     }
 }
 
+impl ModeAdjustments {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        persisted_f32_eq(self.classic_hispeed_step, other.classic_hispeed_step)
+            && persisted_f32_eq(self.floating_hispeed_step, other.floating_hispeed_step)
+            && persisted_f32_eq(self.hispeed_change_ratio, other.hispeed_change_ratio)
+            && self.hispeed_change_type == other.hispeed_change_type
+            && self.lane_cover_step == other.lane_cover_step
+            && self.lane_cover_hold_delay_ms == other.lane_cover_hold_delay_ms
+            && self.lane_cover_hold_step == other.lane_cover_hold_step
+            && self.lane_cover_wheel_step == other.lane_cover_wheel_step
+    }
+}
+
 impl PlayModeConfig {
     fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            adjustments,
+            judge,
             hispeed,
             base_hispeed,
             floating_policy,
@@ -1732,6 +1843,12 @@ impl PlayModeConfig {
             && *target_green_number == other.target_green_number
             && *constant_enabled == other.constant_enabled
             && *constant_fade_ms == other.constant_fade_ms
+            && match (adjustments, &other.adjustments) {
+                (Some(a), Some(b)) => a.persisted_eq(b),
+                (None, None) => true,
+                _ => false,
+            }
+            && *judge == other.judge
             && *visual_offset_us == other.visual_offset_us
     }
 }

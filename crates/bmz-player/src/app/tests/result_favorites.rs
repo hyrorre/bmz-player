@@ -247,6 +247,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         course_id: 1,
         course_score_id: None,
         course_played_at: None,
+        ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
         rule_mode: RuleMode::Beatoraja,
         title: "Course".into(),

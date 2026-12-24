@@ -33,6 +33,7 @@ struct DetailOptionsCacheKey {
     locale: crate::i18n::AppLocale,
     amounts: [u32; 3],
     active_mode: InputKeyMode,
+    source_mode: bmz_core::key_mode::SourceKeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
     /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
@@ -536,12 +537,13 @@ impl WinitApp {
         }
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.select.detail_options.dirty = true;
-        self.invalidate_play_preload();
-        if matches!(item.effects, DetailEffects::Assist | DetailEffects::ScoreContext) {
-            self.play.play_media_cache = None;
-        }
         if item.effects == DetailEffects::ScoreContext {
             self.sync_changed_select_score_context(before);
+        } else {
+            self.invalidate_play_preload();
+            if item.effects == DetailEffects::Assist {
+                self.play.play_media_cache = None;
+            }
         }
         self.play_system_sound(crate::system_sound::SoundType::OptionChange);
         true
@@ -585,6 +587,7 @@ impl WinitApp {
             locale: p.ui.locale(),
             amounts: [p.lane.sudden, p.lane.hidden, p.lane.lift],
             active_mode: p.active_play_mode,
+            source_mode: p.active_source_mode,
             nine_key: self.detail_options_nine_key(),
             availability: crate::select_detail_options::availability_signature(p),
             geometry: self
@@ -608,11 +611,10 @@ impl WinitApp {
         let items: Arc<[_]> = order.iter().map(|item| item.row(p, context, &text)).collect();
         let cursor = self.select.detail_options.cursor;
         let selected = &items[cursor];
-        let scope_label = if selected.scope == 0 {
-            text.text("detail-options-scope-global")
-        } else {
-            mode.map(|m| m.as_str().to_string())
-                .unwrap_or_else(|| text.text("detail-options-scope-unknown"))
+        let scope_label = match selected.scope {
+            0 => text.text("detail-options-scope-global"),
+            -1 => text.text("detail-options-scope-unknown"),
+            keys => format!("{keys}K"),
         };
         let snapshot = Arc::new(DetailOptionsSnapshot {
             cursor,
@@ -1354,6 +1356,61 @@ mod tests {
         let cursor = app.select.detail_options.cursor;
         app.route_mouse_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));
         assert_eq!(app.select.detail_options.cursor, cursor, "the exiting panel stays inert");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn select_mode_filter_restores_source_options_across_skin_edits_and_conversion() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        app.select.select_items.clear();
+        app.select.select_mode_filter = SelectModeFilter::K9;
+        app.sync_selected_play_mode();
+        let original = app.current_select_play_options();
+        let judge = app.boot.profile_config.judge.judge_algorithm;
+        app.boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+        app.cycle_select_gauge_auto_shift(1);
+        app.cycle_select_bottom_shiftable_gauge(1);
+        app.cycle_select_judge_algorithm(1);
+        assert_eq!(
+            app.boot.profile_config.source_options["9k"].judge_algorithm,
+            app.boot.profile_config.judge.judge_algorithm,
+        );
+        app.apply_target_option_cycle(TargetCycle::Next);
+        app.toggle_visual_offset_auto_adjust();
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
+        let edited = app.current_select_play_options();
+        assert_ne!(edited.gauge_auto_shift, original.gauge_auto_shift);
+        assert_ne!(edited.bottom_shiftable_gauge, original.bottom_shiftable_gauge);
+        assert_ne!(edited.target, original.target);
+        assert_ne!(app.boot.profile_config.judge.judge_algorithm, judge);
+        app.boot.profile_config.play.key_mode_conversion =
+            crate::config::profile_config::KeyModeConversionConfig::SevenToNine;
+        app.select.select_mode_filter = SelectModeFilter::K7;
+        app.sync_selected_play_mode();
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K9);
+        assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Beatoraja);
+        assert_eq!(app.boot.profile_config.judge.judge_algorithm, judge);
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
+        app.select.select_mode_filter = SelectModeFilter::K14;
+        app.sync_selected_play_mode();
+        assert!(!app.boot.profile_config.judge.visual_offset_auto_adjust);
+        app.select.select_mode_filter = SelectModeFilter::K7;
+        app.sync_selected_play_mode();
+        assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
+        assert_eq!(app.select.target_option, original.target);
+        assert_eq!(app.select.gauge_auto_shift_option, original.gauge_auto_shift);
+        assert_eq!(app.select.bottom_shiftable_gauge_option, original.bottom_shiftable_gauge);
+        app.select.select_mode_filter = SelectModeFilter::K9;
+        app.sync_selected_play_mode();
+        assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Dx);
+        assert_eq!(app.select.target_option, edited.target);
+        assert_eq!(app.select.gauge_auto_shift_option, edited.gauge_auto_shift);
+        assert_eq!(app.select.bottom_shiftable_gauge_option, edited.bottom_shiftable_gauge);
     }
 
     #[cfg(target_os = "windows")]

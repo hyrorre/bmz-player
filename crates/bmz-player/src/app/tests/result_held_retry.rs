@@ -88,6 +88,109 @@ fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn practice_direct_and_random_start_use_the_chart_rule_before_decide() {
+    use crate::app::play_flow_launch_preload::ChartPlaySourcePolicy;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+
+    with_result_app(|mut app, id, _| {
+        assert_eq!(app.key_mode_for_chart(id), SourceKeyMode::K5);
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K5);
+        app.boot.profile_config.play.rule_mode = RuleMode::Dx;
+        app.boot.profile_config.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+        app.boot.profile_config.play.rule_mode = RuleMode::Beatoraja;
+        app.select.gauge_option = GaugeTypeConfig::Hard;
+        app.select.gauge_auto_shift_option = GaugeAutoShiftConfig::Off;
+        app.select.session_mode = SessionMode::Practice;
+        let selected = app.current_select_play_options();
+        for direct in [true, false] {
+            if direct {
+                app.enter_practice(id, PracticeCliOverrides::default());
+            } else {
+                app.start_chart_with_policy(id, ChartPlaySourcePolicy::RequireExactHash);
+            }
+            let decide = app.play.pending_decide.take().unwrap();
+            let practice = decide.launch.into_practice_session().unwrap();
+            assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K7);
+            assert_eq!(app.current_select_play_options(), selected);
+            assert_eq!(practice.rules.rule_mode, RuleMode::Dx);
+            assert_eq!(practice.property.start_gauge, 100);
+            assert_eq!(decide.options.gauge_auto_shift, GaugeAutoShiftConfig::BestClear);
+            let pending = app.play.pending_play_preload.take().unwrap();
+            let loaded = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
+            assert_eq!(loaded.preloaded.score_key.rule_mode, practice.rules.rule_mode);
+            if !direct {
+                app.play.preloaded_play_session = Some(loaded);
+                app.play.practice_session = Some(practice);
+                app.enter_play_scene(id, decide.options, decide.snapshot);
+                app.refresh_practice_preview_snapshot();
+                assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K5);
+                let preview = app.play.practice_session.as_ref().unwrap();
+                assert_eq!(preview.rules.rule_mode, RuleMode::Dx);
+                assert!(app.play.last_play_snapshot.as_ref().unwrap().practice_preview);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn lr2_preloaded_layout_never_reselects_the_primary_rule() {
+    use crate::screens::play_session::build_prepared_play_session_from_preloaded;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    with_result_app(|mut app, _, path| {
+        let path = path.with_file_name("lr2-layout.bms");
+        // An empty channel 21 switches only OpenLR2's layout scan to 14K.
+        std::fs::write(
+            &path,
+            "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00115:01\n#00118:01\n#00119:01\n#00121:00\n",
+        )
+        .unwrap();
+        let id = crate::storage::import::import_chart_file(
+            &mut app.boot.library_db,
+            &path,
+            None,
+            Some(1),
+            0,
+        )
+        .unwrap()
+        .chart_id;
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K14);
+        app.boot.profile_config.play.rule_mode = RuleMode::Dx;
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+        app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        assert_eq!(app.key_mode_for_chart(id), SourceKeyMode::K7);
+        let options = app.play_start_options();
+        app.start_play_preload(id, options.clone());
+        // Force the fast path: the worker has published the rebuilt chart before Decide ends.
+        let loaded = app
+            .play
+            .pending_play_preload
+            .as_ref()
+            .unwrap()
+            .rx
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap()
+            .result
+            .unwrap();
+        let snapshot = app.decide_snapshot_for_chart(id);
+        app.enter_play_scene(id, options, snapshot);
+        assert_eq!(app.boot.profile_config.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K14);
+        let play = build_prepared_play_session_from_preloaded(
+            loaded.preloaded,
+            &app.boot.profile_config,
+            loaded.session_options,
+            Box::new(loaded.input),
+        );
+        assert_eq!(play.score_key.rule_mode, RuleMode::Lr2);
+        assert_eq!(play.session.rule_mode, play.score_key.rule_mode);
+        assert!(!play.score_save_disabled);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn external_replay_and_manual_retry_reimport_their_own_clock_and_ln_policy() {
     use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
     use crate::storage::replay::ReplayFile;
@@ -287,6 +390,8 @@ fn exiting_select_viewer_saves_select_settings_without_resuming_select() {
         options.arrange = ArrangeOption::Mirror;
         options.gauge = GaugeTypeConfig::Hard;
         options.target = TargetOption::IrTop;
+        options.gauge_auto_shift = GaugeAutoShiftConfig::Continue;
+        options.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
         options.hs_fix = HsFixOption::MinBpm;
         app.set_select_play_options(options);
         let previous_hispeed = app.boot.profile_config.lane.hispeed;
@@ -300,6 +405,7 @@ fn exiting_select_viewer_saves_select_settings_without_resuming_select() {
         app.audio.select_bgm_pending = false;
         app.open_dropped_file(path);
         assert!(app.viewer_mode && app.select_viewer.is_some());
+        assert_ne!(app.select.target_option, options.target);
         let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
         assert_eq!(snapshot.difficulty_tables.joined(), "sl12");
         assert_eq!(snapshot.table_text_primary, "Fixture table");
@@ -327,6 +433,8 @@ fn exiting_select_viewer_saves_select_settings_without_resuming_select() {
         assert_eq!(saved_options.arrange, options.arrange);
         assert_eq!(saved_options.gauge, options.gauge);
         assert_eq!(saved_options.target, options.target);
+        assert_eq!(saved_options.gauge_auto_shift, options.gauge_auto_shift);
+        assert_eq!(saved_options.bottom_shiftable_gauge, options.bottom_shiftable_gauge);
         assert_eq!(saved_options.hs_fix, options.hs_fix);
         assert_eq!(saved_options.session_mode, SessionMode::Normal);
         assert_eq!(saved.lane.hispeed, previous_hispeed);
@@ -405,6 +513,9 @@ fn chart_drop_viewer_is_transient_and_resumes_normal_play() {
         app.select.selected_index = 2;
         app.select.session_mode = SessionMode::Normal;
         app.select.hs_fix_option = HsFixOption::MinBpm;
+        app.select.gauge_auto_shift_option = GaugeAutoShiftConfig::Continue;
+        app.select.bottom_shiftable_gauge_option = BottomShiftableGaugeConfig::Normal;
+        let selected_options = app.current_select_play_options();
         let selected_modes = app.boot.profile_config.active_play_mode;
         let app_roots = app
             .boot
@@ -510,6 +621,7 @@ fn chart_drop_viewer_is_transient_and_resumes_normal_play() {
         assert_eq!(app.select.selected_index, 2);
         assert_eq!(app.select.session_mode, SessionMode::Normal);
         assert_eq!(app.select.hs_fix_option, HsFixOption::MinBpm);
+        assert_eq!(app.current_select_play_options(), selected_options);
         assert_eq!(app.boot.profile_config.active_play_mode, selected_modes);
         assert_eq!(
             app.boot

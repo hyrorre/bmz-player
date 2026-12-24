@@ -491,6 +491,8 @@ impl WinitApp {
     pub(super) fn cycle_select_gauge_auto_shift(&mut self, arg: i32) {
         self.select.gauge_auto_shift_option =
             cycle_gauge_auto_shift_option_with_direction(self.select.gauge_auto_shift_option, arg);
+        self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
+        self.finish_selected_play_mode_edit();
         tracing::info!(
             gauge_auto_shift = gauge_auto_shift_as_str(self.select.gauge_auto_shift_option),
             "gauge auto shift changed"
@@ -518,6 +520,7 @@ impl WinitApp {
             self.boot.profile_config.judge.judge_algorithm,
             arg,
         );
+        self.boot.profile_config.sync_active_play_mode();
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.sync_realtime_profile_settings();
         self.invalidate_play_preload();

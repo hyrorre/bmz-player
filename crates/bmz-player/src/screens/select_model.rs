@@ -1,3 +1,4 @@
+use crate::config::profile_config::ScoreModes;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::Result;
@@ -89,6 +90,18 @@ pub(crate) fn course_ln_fallback(
         CourseLnConstraint::Cn => Some(bmz_chart::model::LongNoteMode::Cn),
         CourseLnConstraint::Hcn => Some(bmz_chart::model::LongNoteMode::Hcn),
     }
+}
+
+/// Scores and partial replays need metadata for every stage, including unplayed
+/// stages outside active roots. The chart query deduplicates repeated entries.
+pub(crate) fn course_source_mode(
+    definition: &CourseDefinition,
+    chart_by_id: &HashMap<i64, &ChartListItem>,
+) -> Option<bmz_core::key_mode::SourceKeyMode> {
+    let mut modes =
+        definition.entries.iter().map(|entry| chart_by_id.get(&entry.chart_id?)?.source_key_mode());
+    let first = modes.next()??;
+    modes.all(|mode| mode == Some(first)).then_some(first)
 }
 
 pub fn normalized_course_ln_policy_for_charts(
@@ -248,7 +261,7 @@ impl SelectChartRow {
     pub(crate) fn score_key(
         &self,
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Option<ScoreKey> {
         if let Some(chart) = &self.chart {
             return Some(score_key_for_chart(chart, ln_policy, rule_mode));
@@ -289,8 +302,7 @@ pub struct SelectCourseRow {
     pub title: String,
     pub kind: CourseKind,
     pub constraints: bmz_core::course::CourseConstraints,
-    /// Common key mode when every resolved entry uses the same mode. Mixed or
-    /// unresolved courses intentionally expose no editable play-mode config.
+    /// Common source mode from complete metadata. Editing also requires active files.
     pub common_key_mode: Option<KeyMode>,
     /// A course hash can be known even if a stage's key mode is missing locally.
     pub may_have_battle_stage: bool,

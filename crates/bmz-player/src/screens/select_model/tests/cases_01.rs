@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn mixed_folder_uses_each_charts_rule_independent_of_selection() {
+    use bmz_core::key_mode::{InputKeyMode, PlayKeyModes};
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.play.rule_mode = RuleMode::Dx;
+    for (title, mode, rule) in [
+        ("Alpha", KeyMode::K7, RuleMode::Beatoraja),
+        ("Beta", KeyMode::K9, RuleMode::Dx),
+        ("Other", KeyMode::K9, RuleMode::Beatoraja),
+    ] {
+        let mut chart = chart(title);
+        chart.metadata.key_modes = PlayKeyModes::from_import(mode);
+        library
+            .upsert_chart_import(&record_for_chart(&format!("/songs/{title}.bms"), &chart))
+            .unwrap();
+        let mut score = score_for_chart(chart.identity.file_sha256);
+        score.rule_mode = rule.as_str().into();
+        scores.insert_score(&score).unwrap();
+    }
+    for active in [InputKeyMode::K9, InputKeyMode::K7] {
+        profile.activate_play_mode(active);
+        let rows = load_select_items_in_folder_for_rule_mode(
+            &library,
+            &scores,
+            "/songs",
+            profile.play.ln_mode_policy,
+            profile.score_modes(),
+        )
+        .unwrap();
+        let best = rows
+            .iter()
+            .filter_map(|item| match item {
+                SelectItem::Chart(row) if row.best_score.is_some() => Some(row.display_title()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(best, ["Alpha", "Beta"]);
+        let summary = select_folder_summary_for_rule_mode(
+            &library,
+            &scores,
+            "/songs",
+            SelectRowKind::Folder,
+            profile.play.ln_mode_policy,
+            profile.score_modes(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(summary.lamp_counts.iter().sum::<u32>(), 3);
+        assert_eq!(summary.lamp_counts[0], 1);
+    }
+}
+
+#[test]
 fn load_select_items_in_folder_attaches_best_scores_by_hash() {
     let (mut library_db, mut score_db) = open_in_memory_dbs();
     let alpha = chart("Alpha");

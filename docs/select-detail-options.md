@@ -33,17 +33,17 @@ E1 hold=通常、E2 hold=Assist、E1+E2 hold=旧詳細で、短押し固定表�
 
 |順|安定ID / 内部キー|分類|registry|値|スコープ|
 |---|---|---|---|---|---|
-|1|701 / judge-auto|JUDGE|VisualOffsetAutoAdjust|OFF / ON|profile共通|
+|1|701 / judge-auto|JUDGE|VisualOffsetAutoAdjust|OFF / ON|キーモード|
 |2|702 / visual-offset|JUDGE|VisualOffsetMs|-500..500 ms、刻み1|キーモード|
-|3|703 / judge-algorithm|JUDGE|JudgeAlgorithm|COMBO / DURATION / LOWEST|profile共通|
+|3|703 / judge-algorithm|JUDGE|JudgeAlgorithm|COMBO / DURATION / LOWEST|元譜面のキー数|
 |4|104 / lane-cover|LANE / HI-SPEED|SuddenEnabled / HiddenEnabled / LiftEnabled|OFF / SUDDEN+ / HIDDEN+ / SUD+ & HID+ / LIFT / LIFT & SUD+ / LIFT & HID+ / ALL|キーモード|
 |5|301 / hs-auto|LANE / HI-SPEED|HispeedAutoAdjust|OFF / ON|キーモード|
 |6|302 / hs-config|LANE / HI-SPEED|HispeedMode|NORMAL / CLASSIC / FLOATING / NORMAL+FLOATING / CLASSIC+FLOATING / LR2|キーモード|
 |7|303 / constant|LANE / HI-SPEED|Constant|OFF / ON|キーモード|
 |8|304 / green-number|LANE / HI-SPEED|TargetGreenNumber|1..6000、刻み1|キーモード|
-|9|201 / gas-bottom|GAUGE|BottomShiftableGauge|ASSIST EASY / EASY / NORMAL|profile共通|
-|10|202 / gas-mode|GAUGE|GaugeAutoShift|OFF / CONTINUE / HARD TO GROOVE / BEST CLEAR / SELECT TO UNDER|profile共通|
-|11|401 / ln-mode|LONG NOTE|LnModePolicy|AUTO(LN/CN/HCN) / FORCE(LN/CN/HCN)|profile共通|
+|9|201 / gas-bottom|GAUGE|BottomShiftableGauge|ASSIST EASY / EASY / NORMAL|元譜面のキー数|
+|10|202 / gas-mode|GAUGE|GaugeAutoShift|OFF / CONTINUE / HARD TO GROOVE / BEST CLEAR / SELECT TO UNDER|元譜面のキー数|
+|11|401 / ln-mode|LONG NOTE|LnModePolicy|AUTO(LN/CN/HCN) / FORCE(LN/CN/HCN)|元譜面のキー数|
 |12|601 / bga|BGA|BgaMode|ON / AUTO / OFF|profile共通|
 |13|501 / scroll-modifier|ASSIST / MODIFIER|AssistScrollMode|OFF / REMOVE|profile共通|
 |14|502 / ln-modifier|ASSIST / MODIFIER|AssistLongNoteMode|OFF / REMOVE|profile共通|

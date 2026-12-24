@@ -8,8 +8,7 @@ pub(super) struct SelectViewer {
     pub(super) library: LibraryDatabase,
     pub(super) cleanup: Arc<bootstrap::ViewerLibraryCleanup>,
     pub(super) profile: ProfileConfig,
-    session_mode: SessionMode,
-    hs_fix_option: HsFixOption,
+    options: CurrentPlayOptions,
 }
 
 struct ViewerChart {
@@ -105,8 +104,7 @@ impl WinitApp {
             library,
             cleanup,
             profile: self.boot.profile_config.clone(),
-            session_mode: self.select.session_mode,
-            hs_fix_option: self.select.hs_fix_option,
+            options: self.current_select_play_options(),
         }));
         self.viewer_mode = true;
         self.clear_scene_input();
@@ -128,8 +126,7 @@ impl WinitApp {
         self.play.last_battle_target = None;
         self.clear_play_meta_image_state();
         self.boot.profile_config = viewer.profile;
-        self.select.session_mode = viewer.session_mode;
-        self.select.hs_fix_option = viewer.hs_fix_option;
+        self.set_select_play_options(viewer.options);
         true
     }
 

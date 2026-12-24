@@ -30,7 +30,8 @@ pub(in crate::app) fn select_item_play_mode(
     options: PlayKeyOptions,
 ) -> Option<InputKeyMode> {
     let source = select_item_source_mode(item, filter);
-    if source.is_none() && matches!(item, Some(SelectItem::Course(_))) {
+    if matches!(item, Some(SelectItem::Course(row)) if source.is_none() || !row.exists_all_songs())
+    {
         return None;
     }
     Some(edit_mode_for_source(source, options))
@@ -65,6 +66,20 @@ pub(in crate::app) fn select_arrange_option_lane(
 }
 
 impl WinitApp {
+    /// Course scores have a single rule and LN policy for all stages.
+    pub(super) fn course_config_mode(
+        &self,
+        definition: &bmz_core::course::CourseDefinition,
+    ) -> SourceKeyMode {
+        let ids: Vec<_> = definition.entries.iter().filter_map(|entry| entry.chart_id).collect();
+        let Ok(charts) = self.boot.library_db.list_charts_by_ids(&ids) else {
+            return SourceKeyMode::K7;
+        };
+        let chart_by_id = charts.iter().map(|chart| (chart.chart_id, chart)).collect();
+        crate::screens::select_model::course_source_mode(definition, &chart_by_id)
+            .unwrap_or(SourceKeyMode::K7)
+    }
+
     /// The source chart mode, before conversion (library queries and skin attempt identity).
     pub(super) fn selected_source_key_mode(&self) -> Option<SourceKeyMode> {
         select_item_source_mode(
@@ -105,13 +120,23 @@ impl WinitApp {
         } else {
             self.selected_play_config_key_mode()
         };
-        let Some(key_mode) = mode else {
-            return;
-        };
-        if self.boot.profile_config.active_play_mode == key_mode {
+        let key_mode = mode.unwrap_or(self.boot.profile_config.active_play_mode);
+        let source = self.selected_source_key_mode().unwrap_or(SourceKeyMode::K7);
+        self.activate_chart_profile(source, key_mode);
+    }
+
+    pub(super) fn activate_chart_profile(&mut self, source: SourceKeyMode, key_mode: InputKeyMode) {
+        let changed_source = self.boot.profile_config.active_source_mode != source;
+        if !changed_source && self.boot.profile_config.active_play_mode == key_mode {
             return;
         }
-        self.boot.profile_config.activate_play_mode(key_mode);
+        self.boot.profile_config.activate_chart_modes(source, key_mode);
+        if changed_source {
+            let options = select_play_options_from_profile(&self.boot.profile_config.play);
+            self.select.target_option = options.target;
+            self.select.gauge_auto_shift_option = options.gauge_auto_shift;
+            self.select.bottom_shiftable_gauge_option = options.bottom_shiftable_gauge;
+        }
         self.select.hs_fix_option =
             hs_fix_option_from_profile(self.boot.profile_config.play.hs_fix);
         tracing::debug!(mode = key_mode.as_str(), "activated key-mode play settings");
