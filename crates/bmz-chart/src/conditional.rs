@@ -15,6 +15,7 @@ use crate::{
 
 use bmz_core::{
     ids::{NoteId, SoundId},
+    lane::Lane,
     time::{ChartTick, TimeUs},
 };
 
@@ -124,6 +125,51 @@ mod tests {
         assert_eq!(selected.total_notes, 3);
         assert_eq!(selected.lane_notes[1][0].id, chart.lane_notes[1][0].id);
         assert_eq!(program.evaluation_time(0, &chart), TimeUs(4_000_000));
+    }
+
+    #[test]
+    fn keyboard_branches_distinguish_simultaneous_visible_and_invisible_lanes() {
+        use crate::import::{BmsRandomSource, import_chart_bytes_with_random_source};
+
+        for (mode, x, key_x, visible, hidden) in [
+            ("keyboard-24k", 25, 17, Lane::WheelUp, Lane::Key17),
+            ("keyboard-24k-double", 34, 1, Lane::Key32, Lane::Key1),
+        ] {
+            let bmson = serde_json::json!({
+                "version": "1.0.0",
+                "info": {"title":"T", "artist":"A", "genre":"G", "level":1,
+                         "mode_hint":mode, "resolution":240, "init_bpm":120},
+                "sound_channels": [{"name":"a.wav","notes":[{"x":x,"y":240,"l":0,"c":false}]}],
+                "key_channels": [{"name":"b.wav","notes":[{"x":key_x,"y":240}]}],
+                "conditional_blocks": [{"y":960,"branches":[
+                    {"when":"SCORE>=1", "sound_channels":[
+                        {"name":"c.wav","notes":[{"x":1,"y":1200,"l":0,"c":false}]}
+                    ]},
+                    {"default":true}
+                ]}]
+            });
+            let chart = import_chart_bytes_with_random_source(
+                std::path::Path::new("keyboard.bmson"),
+                bmson.to_string().as_bytes(),
+                BmsRandomSource::Seed(None),
+                false,
+            )
+            .unwrap()
+            .chart;
+            let ids = |chart: &PlayableChart| {
+                let tap = &chart.lane_notes[visible.index()][0];
+                let key = &chart.lane_notes[hidden.index()][0];
+                assert_eq!((tap.kind, key.kind), (NoteKind::Tap, NoteKind::Invisible));
+                assert_eq!(tap.time, key.time);
+                assert_ne!(tap.id, key.id, "{mode}");
+                (tap.id, key.id)
+            };
+            let initial = ids(&chart);
+            let selected =
+                chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
+            assert_eq!(selected.total_notes, chart.total_notes + 1);
+            assert_eq!(ids(&selected), initial);
+        }
     }
 
     #[test]
@@ -280,7 +326,7 @@ pub struct ConditionalProgram {
     common: IntermediateChart,
     common_chunks: Vec<(IntermediateChart, BTreeMap<u32, f64>)>,
     source: PathBuf,
-    positions: BTreeMap<(usize, u32, u32, u32), u32>,
+    positions: BTreeMap<(NoteSlot, SourcePosition), u32>,
     voice_ids: BTreeMap<(u32, u32, usize), SoundId>,
     bga_assets: Option<Vec<BgaAssetRef>>,
     pub margin: TimeUs,
@@ -572,8 +618,8 @@ fn finish_program(
         std::iter::once(&program.common).chain(program.blocks.iter().flat_map(|b| &b.branches))
     {
         for o in &chart.objects {
-            if let Some(lane) = object_lane(o) {
-                let key = position_key(lane, o);
+            if let Some(slot) = object_slot(o) {
+                let key = (slot, position_key(o));
                 let next = program.positions.len() as u32;
                 program.positions.entry(key).or_insert(next);
             }
@@ -589,10 +635,7 @@ fn finish_program(
         )
     {
         let union_mode = bmz_core::lane::KeyMode::detect_from_lanes(
-            program
-                .positions
-                .keys()
-                .filter_map(|(lane, _, _, _)| bmz_core::lane::Lane::ALL.get(*lane % 32).copied()),
+            program.positions.keys().map(|((lane, _), _)| *lane),
         );
         if union_mode.lane_count() > program.common.metadata.key_mode.lane_count() {
             program.common.metadata.key_mode = union_mode;
@@ -663,28 +706,59 @@ fn measure_lengths(rows: &str) -> BTreeMap<u32, f64> {
         .collect()
 }
 
-fn object_lane(o: &IntermediateObject) -> Option<usize> {
+// A branch can change a tap into an LN at the same position. They share a slot,
+// while e.g. an invisible note on the same lane has its own identity.
+type NoteSlot = (Lane, SlotKind);
+type SourcePosition = (u32, u32, u32);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlotKind {
+    Visible,
+    Invisible,
+    Mine,
+    Kaleid(KaleidNoteKind),
+    FreeZone,
+}
+
+fn object_slot(o: &IntermediateObject) -> Option<NoteSlot> {
     match o.kind {
         IntermediateObjectKind::VisibleNote { lane, .. }
-        | IntermediateObjectKind::LongChannelNote { lane, .. } => Some(lane.index()),
-        IntermediateObjectKind::InvisibleNote { lane, .. } => Some(lane.index() + 32),
-        IntermediateObjectKind::MineNote { lane, .. } => Some(lane.index() + 64),
+        | IntermediateObjectKind::LongChannelNote { lane, .. } => Some((lane, SlotKind::Visible)),
+        IntermediateObjectKind::InvisibleNote { lane, .. } => Some((lane, SlotKind::Invisible)),
+        IntermediateObjectKind::MineNote { lane, .. } => Some((lane, SlotKind::Mine)),
         IntermediateObjectKind::KaleidNote { lane, kind, .. } => {
-            Some(lane.index() + 96 + kind as usize * 32)
+            Some((lane, SlotKind::Kaleid(kind)))
         }
-        IntermediateObjectKind::FreeZone { lane, .. } => Some(lane.index() + 256),
+        IntermediateObjectKind::FreeZone { lane, .. } => Some((lane, SlotKind::FreeZone)),
         _ => None,
     }
 }
 
-fn position_key(lane: usize, o: &IntermediateObject) -> (usize, u32, u32, u32) {
+fn note_slot(note: &NoteEvent) -> NoteSlot {
+    let kind = match note.kind {
+        NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd => SlotKind::Visible,
+        NoteKind::Invisible => SlotKind::Invisible,
+        NoteKind::Mine => SlotKind::Mine,
+        NoteKind::Potion => SlotKind::Kaleid(KaleidNoteKind::Potion),
+        NoteKind::DummyLongStart | NoteKind::DummyLongEnd => {
+            SlotKind::Kaleid(KaleidNoteKind::DummyLong)
+        }
+        NoteKind::DummyTap => SlotKind::Kaleid(KaleidNoteKind::DummyTap),
+        NoteKind::DummyMine => SlotKind::Kaleid(KaleidNoteKind::DummyMine),
+        NoteKind::DummyPotion => SlotKind::Kaleid(KaleidNoteKind::DummyPotion),
+        NoteKind::FreeZoneEnd => SlotKind::FreeZone,
+    };
+    (note.lane, kind)
+}
+
+fn position_key(o: &IntermediateObject) -> SourcePosition {
     let mut a = o.position_num;
     let mut b = o.position_den;
     while b != 0 {
         (a, b) = (b, a % b);
     }
     let gcd = a.max(1);
-    (lane, o.measure, o.position_num / gcd, o.position_den / gcd)
+    (o.measure, o.position_num / gcd, o.position_den / gcd)
 }
 
 impl ConditionalProgram {
@@ -720,10 +794,10 @@ impl ConditionalProgram {
         let mut sounds: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let wavs = &self.common.resources.wavs;
         let mut add = |object: &IntermediateObject, wav_key: u16| {
-            let Some(lane) = object_lane(object) else {
+            let Some(slot) = object_slot(object) else {
                 return;
             };
-            let Some(id) = self.positions.get(&position_key(lane, object)) else {
+            let Some(id) = self.positions.get(&(slot, position_key(object))) else {
                 return;
             };
             let Some(wav) = wavs.iter().find(|w| w.key == wav_key) else {
@@ -906,7 +980,7 @@ impl ConditionalProgram {
             !matches!(
                 object.kind,
                 IntermediateObjectKind::Stop { .. } | IntermediateObjectKind::BmsonStop { .. }
-            ) || stops.insert(position_key(0, object))
+            ) || stops.insert(position_key(object))
         });
         chart.objects.reverse();
         let mut tick = 0;
@@ -1044,7 +1118,7 @@ impl ConditionalProgram {
                 if let Some(sound) =
                     intermediate.resources.wavs.iter().position(|w| w.key == wav_key)
                 {
-                    let (_, measure, num, den) = position_key(0, object);
+                    let (measure, num, den) = position_key(object);
                     let keys = bgm_keys.entry((time.0, sound as u32)).or_default();
                     keys.push((measure, num, den, u64::from(wav_key), keys.len() as u32));
                 }
@@ -1063,32 +1137,20 @@ impl ConditionalProgram {
             })
             .collect();
         for object in &intermediate.objects {
-            let Some(lane) = object_lane(object) else {
+            let Some(slot) = object_slot(object) else {
                 continue;
             };
             let time = timing.tick_to_time(crate::import::normalize::object_to_tick(
                 object,
                 &intermediate.measures,
             )?);
-            if let Some(id) = self.positions.get(&position_key(lane, object)) {
-                ids.insert((lane, time.0), NoteId(*id));
+            if let Some(id) = self.positions.get(&(slot, position_key(object))) {
+                ids.insert((slot, time.0), NoteId(*id));
             }
         }
         let mut remap = BTreeMap::new();
         for notes in &mut chart.lane_notes {
             for note in notes {
-                let lane = note.lane.index()
-                    + match note.kind {
-                        NoteKind::Invisible => 32,
-                        NoteKind::Mine => 64,
-                        NoteKind::Potion => 96,
-                        NoteKind::DummyLongStart | NoteKind::DummyLongEnd => 128,
-                        NoteKind::DummyTap => 160,
-                        NoteKind::DummyMine => 192,
-                        NoteKind::DummyPotion => 224,
-                        NoteKind::FreeZoneEnd => 256,
-                        _ => 0,
-                    };
                 let source_time = if note.kind == NoteKind::FreeZoneEnd {
                     chart
                         .metadata
@@ -1099,7 +1161,7 @@ impl ConditionalProgram {
                 } else {
                     note.time.0
                 };
-                if let Some(id) = ids.get(&(lane, source_time)) {
+                if let Some(id) = ids.get(&(note_slot(note), source_time)) {
                     remap.insert(note.id.0, *id);
                     note.id = *id;
                 }
