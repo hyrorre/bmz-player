@@ -832,6 +832,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -879,6 +880,7 @@ describe('account moderation and authentication', () => {
       loginHandler(
         event({
           method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
           body: { email: 'alice@example.invalid', password: 'alice-password' },
         }),
       ),
@@ -888,7 +890,11 @@ describe('account moderation and authentication', () => {
     // 誤ったパスワードでは BAN の有無を返さない。
     await expectHttpError(
       loginHandler(
-        event({ method: 'POST', body: { email: 'alice@example.invalid', password: 'wrong' } }),
+        event({
+          method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
+          body: { email: 'alice@example.invalid', password: 'wrong' },
+        }),
       ),
       401,
     )
@@ -920,6 +926,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -942,6 +949,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -1066,6 +1074,7 @@ describe('account moderation and authentication', () => {
       loginHandler(
         event({
           method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
           body: { email: 'alice@example.invalid', password: 'alice-password' },
         }),
       ),

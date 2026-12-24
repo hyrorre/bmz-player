@@ -1,7 +1,7 @@
 import { readBody, createError } from 'h3'
 import { eq } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
-import { normalizeEmail, readPassword } from '../../../utils/auth_input'
+import { normalizeEmail, readPassword, requireSignInClientType } from '../../../utils/auth_input'
 import { checkAuthRateLimit } from '../../../utils/auth_rate_limit'
 import {
   getUserModerationStatus,
@@ -11,7 +11,7 @@ import { createAuthTokens } from '../../../utils/auth_tokens'
 import { irProviderKeyForEvent } from '../../../utils/provider_key'
 
 interface LoginBody {
-  client_type?: 'web' | 'desktop'
+  client_type?: unknown
   email?: string
   password?: string
 }
@@ -23,6 +23,7 @@ export default defineEventHandler(async (event) => {
   if (!email || !password) {
     throw createError({ statusCode: 400, statusMessage: 'email and password are required' })
   }
+  const clientType = requireSignInClientType(event, body.client_type)
   await checkAuthRateLimit(event, 'login', email)
 
   const rows = await db
@@ -45,15 +46,17 @@ export default defineEventHandler(async (event) => {
     throw moderationHttpError('ACCOUNT_BANNED')
   }
 
-  const tokens = await createAuthTokens(user.id, { clientType: body.client_type ?? 'web' })
-  await setUserSession(event, {
-    secure: { sessionGroupId: tokens.sessionGroupId },
-    user: {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName ?? '',
-    },
-  })
+  const tokens = await createAuthTokens(user.id, { clientType })
+  if (clientType === 'web') {
+    await setUserSession(event, {
+      secure: { sessionGroupId: tokens.sessionGroupId },
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.displayName ?? '',
+      },
+    })
+  }
 
   return {
     provider_key: irProviderKeyForEvent(event),

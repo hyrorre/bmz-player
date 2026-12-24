@@ -67,7 +67,7 @@ test('registration and profile updates share display-name boundaries and reject 
           name.trim().length > 0 && name.trim().length <= 64 && !/\p{Cc}/u.test(name.trim())
         const response = await fetch(`http://127.0.0.1:${port}/${route}`, {
           method: route === 'register' ? 'POST' : 'PUT',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` },
           body: JSON.stringify({
             display_name: name,
             email: `new-${sequence++}@example.invalid`,

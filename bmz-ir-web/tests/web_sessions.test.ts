@@ -49,6 +49,8 @@ const app = createApp()
   .use((await import('../server/middleware/01.session-csrf')).default)
   .use(authRoutes)
   .use('/api/v1/auth/login', (await import('../server/api/v1/auth/login.post')).default)
+  .use('/api/v1/auth/register', (await import('../server/api/v1/auth/register.post')).default)
+  .use('/api/v1/auth/refresh', (await import('../server/api/v1/auth/refresh.post')).default)
   .use('/api/v1/auth/logout', (await import('../server/api/v1/auth/logout.post')).default)
   .use('/api/v1/me', (await import('../server/api/v1/me.get')).default)
   .use('/api/v1/profile', (await import('../server/api/v1/profile.put')).default)
@@ -267,3 +269,81 @@ test('the Nuxt session DELETE checks origin before touching cookies, while GET s
   expect(accepted.status).toBe(200)
   expect(accepted.headers.get('set-cookie')).toContain('bmz-session=;')
 })
+
+for (const [action, credentials] of [
+  ['login', { email: 'bob@example.invalid', password: 'bob-password' }],
+  ['register', { email: 'eve@example.invalid', password: 'eve-password', display_name: 'Eve' }],
+] as const) {
+  const path = '/api/v1/auth/' + action
+  test(`web ${action} checks origin before issuing credentials or writing account data`, async () => {
+    for (const response of [
+      await request(path, 'POST', {}, credentials),
+      await request(path, 'POST', { origin: 'null' }, credentials),
+      await request(
+        path,
+        'POST',
+        { origin: 'https://other.invalid', authorization: 'Bearer ignored' },
+        { ...credentials, client_type: 'web' },
+      ),
+      await request(path, 'POST', { origin, 'sec-fetch-site': 'cross-site' }, credentials),
+    ]) {
+      expect(response.status).toBe(403)
+      expect(response.headers.getSetCookie()).toEqual([])
+    }
+    expect(await db.select().from(schema.authRateLimits)).toHaveLength(0)
+    expect(await db.select().from(schema.users)).toHaveLength(2)
+    expect(await db.select().from(schema.sessions)).toHaveLength(0)
+  })
+
+  test(`${action} rejects an unknown client type before issuing any credentials`, async () => {
+    for (const client_type of ['mobile', null, ['desktop']]) {
+      const response = await request(path, 'POST', { origin }, { ...credentials, client_type })
+      expect(response.status).toBe(400)
+      expect(response.headers.getSetCookie()).toEqual([])
+    }
+    expect(await db.select().from(schema.users)).toHaveLength(2)
+    expect(await db.select().from(schema.sessions)).toHaveLength(0)
+  })
+
+  for (const client of [{}, { client_type: 'web' }]) {
+    test(`same-origin ${action} creates a working web session for ${JSON.stringify(client)}`, async () => {
+      const response = await request(path, 'POST', { origin }, { ...credentials, ...client })
+      expect(response.status).toBe(200)
+      const cookie = sessionCookie(response)
+      const me = await request('/api/v1/me', 'GET', { cookie })
+      expect(await me.json()).toMatchObject({ player: { email: credentials.email } })
+    })
+  }
+
+  for (const withCookie of [false, true]) {
+    test(`desktop ${action} and refresh use only tokens (cookie present: ${withCookie})`, async () => {
+      const headers: Record<string, string> = withCookie ? { cookie: await signIn() } : {}
+      const response = await request(path, 'POST', headers, {
+        ...credentials,
+        client_type: 'desktop',
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.getSetCookie()).toEqual([])
+      const tokens = await response.json()
+      const issued = await db
+        .select({ clientType: schema.sessions.clientType })
+        .from(schema.sessions)
+      expect(issued.filter((row) => row.clientType === 'desktop')).toHaveLength(2)
+      expect(await findUserByAccessToken(tokens.access_token)).toMatchObject({
+        email: credentials.email,
+      })
+      const refreshed = await request('/api/v1/auth/refresh', 'POST', headers, {
+        refresh_token: tokens.refresh_token,
+      })
+      expect(refreshed.status).toBe(200)
+      expect(refreshed.headers.getSetCookie()).toEqual([])
+      expect(await findUserByAccessToken((await refreshed.json()).access_token)).toMatchObject({
+        email: credentials.email,
+      })
+      if (withCookie) {
+        const me = await request('/api/v1/me', 'GET', headers)
+        expect(await me.json()).toMatchObject({ player: { id: 'alice' } })
+      }
+    })
+  }
+}

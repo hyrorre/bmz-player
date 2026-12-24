@@ -1,6 +1,17 @@
-import { createError } from 'h3'
+import { createError, type H3Event } from 'h3'
+import { assertSameOriginForCookieMutation } from './csrf'
 
 export const MAX_DISPLAY_NAME_CHARS = 64
+
+// Login and registration can establish a web session even without an incoming cookie.
+export function requireSignInClientType(event: H3Event, value: unknown = 'web'): 'web' | 'desktop' {
+  if (value === 'desktop') return value
+  if (value !== 'web') {
+    throw createError({ statusCode: 400, statusMessage: 'client_type must be web or desktop' })
+  }
+  assertSameOriginForCookieMutation(event)
+  return value
+}
 
 export function normalizeEmail(value: unknown): string {
   return typeof value === 'string' ? value.trim().toLowerCase() : ''
