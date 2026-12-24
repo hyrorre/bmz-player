@@ -10,7 +10,7 @@ use bmz_arena_proto::{
 
 use super::match_::{Ev, HostReturn, Req};
 use super::mirror::{PKind, Pending, Then, ThenKind};
-use super::release::{Shown, Turn, in_rotation};
+use super::release::{Shown, Turn, rotation};
 use super::seats::{SeatEntry, SeatReq, SeatSet};
 use super::{REQUEST_LOG, ReqRecord, Session, plus};
 use crate::api::{Action, AllowedActions, PlayerStatus};
@@ -39,7 +39,7 @@ pub(crate) fn turn_of(room: &RoomState) -> Turn {
         picker: room.picker,
         attempt_picker: room.attempt.as_ref().and_then(|a| a.picker),
         host: room.host,
-        seats: room.seats.iter().filter(|v| in_rotation(v.link)).map(|v| v.seat).collect(),
+        seats: rotation(room.seats.iter().map(|v| (v.seat, v.link))),
     }
 }
 

@@ -63,13 +63,23 @@ pub(crate) struct Turn {
     /// `AttemptView.picker`: the seat that picked the attempt shown.
     pub attempt_picker: Option<Seat>,
     pub host: Seat,
-    /// The seats the rotation goes through (`in_rotation`), ascending.
+    /// The seats the rotation goes through (`rotation`), ascending.
     pub seats: Vec<Seat>,
 }
 
-/// Whether a seat with this link takes a turn in the rotation of the picker.
-pub(crate) fn in_rotation(link: SeatLink) -> bool {
-    matches!(link, SeatLink::Connected | SeatLink::Unconfirmed)
+/// The seats the rotation of the picker goes through, from every seat held in the room (a seat
+/// whose device is cut is still held until it leaves or its time runs out), in the given order.
+///
+/// Among three or more a seat that is cut is passed over, so that the others can play on. With
+/// two nobody could start without it anyway: it keeps its turn, and a short cut does not let the
+/// other one pick twice in a row (Review 9). When it is gone, the pick goes to the host.
+pub(crate) fn rotation(held: impl IntoIterator<Item = (Seat, SeatLink)>) -> Vec<Seat> {
+    let held: Vec<_> = held.into_iter().collect();
+    let duel = held.len() <= 2;
+    held.into_iter()
+        .filter(|&(_, link)| duel || matches!(link, SeatLink::Connected | SeatLink::Unconfirmed))
+        .map(|(seat, _)| seat)
+        .collect()
 }
 
 impl Turn {
@@ -224,9 +234,15 @@ mod tests {
 
     #[test]
     fn seats_in_the_rotation() {
-        assert!(in_rotation(SeatLink::Connected));
-        assert!(in_rotation(SeatLink::Unconfirmed));
-        assert!(!in_rotation(SeatLink::Disconnected));
-        assert!(!in_rotation(SeatLink::Unknown));
+        use SeatLink::{Connected, Disconnected, Unconfirmed, Unknown};
+        // Three or more: a seat that is cut is passed over.
+        assert_eq!(rotation([(1, Connected), (2, Unconfirmed), (3, Connected)]), [1, 2, 3]);
+        assert_eq!(rotation([(1, Connected), (2, Disconnected), (3, Connected)]), [1, 3]);
+        assert_eq!(rotation([(1, Connected), (2, Unknown), (3, Disconnected)]), [1]);
+        // Two: it keeps its turn.
+        for link in [Connected, Unconfirmed, Disconnected, Unknown] {
+            assert_eq!(rotation([(1, Connected), (2, link)]), [1, 2], "{link:?}");
+        }
+        assert_eq!(rotation([(1, Connected)]), [1]);
     }
 }

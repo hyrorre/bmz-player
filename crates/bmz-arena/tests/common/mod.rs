@@ -970,37 +970,42 @@ impl Net {
         self.snapshot(HOST).room.attempt.map(|a| a.attempt_id)
     }
 
-    /// The picker proposes (ready), anyone else accepts.
-    pub fn decide(&mut self, seat: Seat) -> Result<(), ErrorCode> {
-        let snapshot = self.snapshot(seat);
-        if snapshot.room.picker == seat
-            && matches!(snapshot.room.phase, Phase::Idle | Phase::Finished)
-        {
-            self.propose(seat, true)
-        } else {
-            let attempt_id =
-                snapshot.room.attempt.as_ref().map(|a| a.attempt_id).expect("an attempt");
-            let options = self.node(seat).sim.options.clone();
-            self.act(seat, Action::Ready { attempt_id, ready: true, options: Some(options) })
+    /// What the decide button sends: a proposal while the room is between two rounds, an
+    /// acceptance once something is proposed. Whether the player may is for the session to say:
+    /// on a result the next picker is not `room.picker` yet.
+    pub fn decide_action(&self, seat: Seat) -> Option<Action> {
+        let room = self.snapshot(seat).room;
+        let options = self.node(seat).sim.options.clone();
+        if matches!(room.phase, Phase::Idle | Phase::Finished) {
+            return Some(Action::Propose { chart: chart(), options, ready: true });
         }
+        let attempt_id = room.attempt?.attempt_id;
+        Some(Action::Ready { attempt_id, ready: true, options: Some(options) })
     }
 
-    /// The picker cancels, anyone else takes the acceptance back.
-    pub fn back(&mut self, seat: Seat) -> Result<(), ErrorCode> {
-        let snapshot = self.snapshot(seat);
-        let attempt_id = snapshot.room.attempt.as_ref().map(|a| a.attempt_id);
-        if snapshot.room.picker == seat {
-            self.act(seat, Action::Cancel { attempt_id })
-        } else {
-            self.act(
-                seat,
-                Action::Ready {
-                    attempt_id: attempt_id.expect("an attempt"),
-                    ready: false,
-                    options: None,
-                },
-            )
+    /// What the back button sends: a proposal is cancelled without naming an attempt (it may
+    /// still wait for its answer, with an older attempt or none on the screen); an acceptance is
+    /// taken back from the attempt it was given to. Between two rounds only a proposal can be
+    /// waiting. As with decide, whether it is allowed is for the session to say.
+    pub fn back_action(&self, seat: Seat) -> Option<Action> {
+        let room = self.snapshot(seat).room;
+        if room.picker == seat || matches!(room.phase, Phase::Idle | Phase::Finished) {
+            return Some(Action::Cancel { attempt_id: None });
         }
+        let attempt_id = room.attempt?.attempt_id;
+        Some(Action::Ready { attempt_id, ready: false, options: None })
+    }
+
+    /// Presses decide and returns the answer.
+    pub fn decide(&mut self, seat: Seat) -> Result<(), ErrorCode> {
+        let action = self.decide_action(seat).expect("something to decide");
+        self.act(seat, action)
+    }
+
+    /// Presses back and returns the answer.
+    pub fn back(&mut self, seat: Seat) -> Result<(), ErrorCode> {
+        let action = self.back_action(seat).expect("something to take back");
+        self.act(seat, action)
     }
 
     /// A full start: the picker proposes, the other accepts. Returns when both are on `Playing`

@@ -16,7 +16,7 @@ use super::decide::{
     CheckedPlay, CheckedResult, End, Facts, SeatFacts, Verdict, decide, seat_results,
 };
 use super::plus;
-use super::release::{Pings, RoundPlan, Shown, Turn, in_rotation, release_plan, rounds_reached};
+use super::release::{Pings, RoundPlan, Shown, Turn, release_plan, rotation, rounds_reached};
 use super::seats::{Presence, SeatMap, SeatSet, Seats, eligible_seats};
 use crate::api::{IdSource, Timeouts};
 use crate::clean::{JUDGES_PER_MESSAGE, clean_chart, clean_play_start, same_sha};
@@ -341,12 +341,7 @@ impl Cx<'_> {
             picker: self.agg.picker,
             attempt_picker: m.attempt_id().map(|_| self.agg.attempt_picker),
             host: self.agg.host,
-            seats: self
-                .seats
-                .iter()
-                .filter(|(_, e)| in_rotation(e.link()))
-                .map(|(seat, _)| *seat)
-                .collect(),
+            seats: rotation(self.seats.iter().map(|(seat, e)| (*seat, e.link()))),
         }
     }
 

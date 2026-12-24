@@ -642,7 +642,7 @@ fn j4_the_turn_wraps_to_the_host_when_the_last_seat_left() {
     }
 }
 
-/// The behaviour as it is: a seat that is cut as the room goes on is passed over.
+/// Among three a seat that is cut as the room goes on is passed over.
 #[test]
 fn j4_a_seat_that_is_cut_is_passed_over() {
     // (a) the seat that would be next is cut.
@@ -669,11 +669,10 @@ fn j4_host_fixed_and_back_with_three_seats() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// j5: the behaviour as it is now, under discussion with the owner. If the policy changes, these
-// expectations change with it.
+// j5: after the host's round: when the guest is replaced, and when it is cut (settled in Review 9)
 // ---------------------------------------------------------------------------------------------
 
-/// Under discussion: after the host's round a guest replaced on the result picks next.
+/// After the host's round a guest replaced on the result picks next.
 #[test]
 fn j5_after_the_hosts_round_the_seat_next_in_order_picks_whoever_sits_there() {
     for by in ROUTES {
@@ -683,7 +682,7 @@ fn j5_after_the_hosts_round_the_seat_next_in_order_picks_whoever_sits_there() {
     }
 }
 
-/// Under discussion: replaced once the room is idle, the pick goes to the host.
+/// Replaced once the room is idle, the pick goes to the host.
 #[test]
 fn j5_after_the_hosts_round_a_guest_replaced_in_idle_loses_the_pick() {
     let mut net = decided_round_of_the_host(known());
@@ -692,18 +691,19 @@ fn j5_after_the_hosts_round_a_guest_replaced_in_idle_loses_the_pick() {
     assert_picks(&mut net, HOST, 2);
 }
 
-/// Under discussion: a guest that is cut as the room goes on is passed over.
+/// With two players a guest that is cut as the room goes on keeps its turn. Among three a seat
+/// that is cut is passed over (`j4_a_seat_that_is_cut_is_passed_over`).
 #[test]
-fn j5_a_guest_cut_while_the_room_goes_on_is_passed_over() {
+fn j5_a_guest_cut_while_the_room_goes_on_keeps_the_pick() {
     let mut net = decided_round_of_the_host(known());
     net.disconnect(GUEST);
     net.next_round().expect("next round");
-    assert_eq!(net.snapshot(HOST).room.picker, HOST);
+    assert_eq!(net.snapshot(HOST).room.picker, GUEST);
     net.resume(GUEST);
-    assert_picks(&mut net, HOST, 2);
+    assert_picks(&mut net, GUEST, 2);
 }
 
-/// Under discussion: cut after the room went on, the guest keeps the pick.
+/// Cut after the room went on, the guest keeps the pick too.
 #[test]
 fn j5_a_guest_cut_after_the_room_went_on_keeps_the_pick() {
     let mut net = decided_round_of_the_host(known());

@@ -261,39 +261,21 @@ impl Run {
     }
 
     fn decide(&mut self, seat: Seat) {
-        if !self.alive(seat) {
-            return;
-        }
-        let snapshot = self.net.snapshot(seat);
-        let options = self.net.node(seat).sim.options.clone();
-        let action = if snapshot.room.picker == seat
-            && matches!(snapshot.room.phase, Phase::Idle | Phase::Finished)
+        if self.alive(seat)
+            && let Some(action) = self.net.decide_action(seat)
         {
-            Action::Propose { chart: chart(), options, ready: true }
-        } else if let Some(a) = snapshot.room.attempt.as_ref() {
-            Action::Ready { attempt_id: a.attempt_id, ready: true, options: Some(options) }
-        } else {
-            return;
-        };
-        self.net.act_nowait(seat, action);
-        self.net.settle();
+            self.net.act_nowait(seat, action);
+            self.net.settle();
+        }
     }
 
     fn back(&mut self, seat: Seat) {
-        if !self.alive(seat) {
-            return;
+        if self.alive(seat)
+            && let Some(action) = self.net.back_action(seat)
+        {
+            self.net.act_nowait(seat, action);
+            self.net.settle();
         }
-        let snapshot = self.net.snapshot(seat);
-        let attempt_id = snapshot.room.attempt.as_ref().map(|a| a.attempt_id);
-        let action = if snapshot.room.picker == seat {
-            Action::Cancel { attempt_id }
-        } else if let Some(attempt_id) = attempt_id {
-            Action::Ready { attempt_id, ready: false, options: None }
-        } else {
-            return;
-        };
-        self.net.act_nowait(seat, action);
-        self.net.settle();
     }
 
     fn run_act(&mut self, act: Act) {

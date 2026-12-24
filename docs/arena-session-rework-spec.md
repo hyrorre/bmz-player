@@ -239,7 +239,7 @@ struct SeatEntry {
 | `Aborting` | `Aborted` | `waiting` が空なら `Idle`、まだなら `Aborting` | |
 | `Aborting` | `waiting` の席の `Left` | 同上 | |
 | `Aborting` | 期限 | `Idle` | 残った席の `owes` に試行と理由を入れる |
-| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドを進め、選曲者を、その試行を提案した席（`Agg.attempt_picker`）の次の席にする（`Turn::plan`。第8回レビュー）。`Void` は保つ |
+| `Finished` | `away` が空になった、ホストの `NextRound` | `Idle` | `Decided` ならラウンドを進め、選曲者を、その試行を提案した席（`Agg.attempt_picker`）の次の席にする（`Turn::plan`。第8回レビュー）。切断中の席は、部屋にある席が3つ以上のときだけ飛ばす（`release.rs` の `rotation`。第9回レビュー）。`Void` は保つ |
 | `Finished`（`Void`） | ホストの `SetSettings`（`pick` が `Host`） | `Finished`（同じ） | `Void` の試行はラウンドと選曲者を保つが、`pick` を `Host` へ変えたときは選曲者をホストにする（ラウンドは消費しない）。部屋側の `next_round_plan` と端末側の `proposal_plan` は、どちらも `release.rs` の `Turn::plan` を通るので、`allowed.propose` と `Propose` の検査が一致する。`Alternate`・`Rotate` への変更は選曲者を動かさない（`Host` へ変えたときの元の選曲者は `Agg.retry_picker` に覚え、`Idle` で `Host` へ変えたときの選曲者も同じく覚える。勝敗が決まった時点の方式を `Agg.decided_pick` に覚え、それが `Host` 以外で、`advance` のときに `Host` になっていれば、`Turn::next_in_rotation`（その試行を提案した席の次の席）を覚える（同じ画面のうちに戻せば覚えない）。次の提案・確定の前に `Host` 以外へ戻したら返す。`retry_picker` は `(席, membership_id)` で持ち、戻すときに席の入室が同じであることを確かめる。席の人が去るとき（`forget_seat`。`Left` とホスト復帰時の両方がここを通る）と `restart_match()` で消し、`Down` では残す。第7回レビュー）。終えたラウンド数は `rounds_reached(rounds, round, decided)`（`Decided` は `round`、ほかは `round - 1`）で、部屋側と端末側が共有する（`history.len()` は使わない。第7回レビュー）。`rounds` が済んだラウンド数以下になったら、`next_round_plan`・`proposal_plan` は `Void` にも上限を適用して新しいマッチ（ラウンド1、ホスト）にし、`Idle` では設定の変更で新しいマッチに入る。`Idle` で `Host` に変えたときも選曲者をホストにする（第6回レビュー）。`Idle` でも元の選曲者を覚えて返す（下の行。第7回レビュー）|
 | どれでも | `owes` を持つ席の `Aborted`（同じ試行） | 変わらない | `owes` を消す |
 
@@ -897,11 +897,21 @@ pub struct ArenaSnapshot {
 | `tests/review8.rs` | `j2_`: ホスト固定の往復で、`Host` を挟まないときと同じ選曲者になる |
 | `tests/review8.rs` | `j3_`: `Void` と未消費の選曲権、提案し直した席が起点になること、新しいマッチの初回（変えない動作の確認） |
 | `tests/review8.rs` | `j4_`: 3席の `Rotate`（空席、引き継ぎ、先頭への折り返し、切断中の席、ホスト固定の往復、ホストの切断中の自動進行） |
-| `tests/review8.rs` | `j5_`: 相談中の現状の動作（ホストが選んだラウンドのあとの入れ替わりの時点、進行の時点で切断中の席）を固定する |
+| `tests/review8.rs` | `j5_`: ホストが選んだラウンドのあとの、入れ替わりの時点と切断の時点（切断は、第9回レビューで1対1では飛ばさないことに決めた） |
 | `src/session/release.rs` | `the_plan_of_a_turn`、`seats_in_the_rotation` |
 | `src/session/tests.rs` | `the_room_and_a_device_plan_the_same_round`、`a_state_without_the_attempts_picker_goes_by_the_rooms_picker` |
 | `bmz-arena-proto/tests/messages.rs` | `the_attempt_names_the_seat_that_picked_it` |
 | `tests/restart.rs` | `q1_a_seat_taken_over_while_the_host_was_cut_is_a_leave_and_a_join` の期待値を変えた（ゲストが選んだ第2ラウンドのあとは、ホストが第3ラウンドを選ぶ） |
+
+### 10.4h 第9回レビューの回帰テスト
+
+| 場所 | テスト名の接頭辞・テスト名と内容 |
+| --- | --- |
+| `tests/review9.rs` | `k1_`: 1対1では切断中のゲストの番を飛ばさない（結果画面と SELECT での10msの切断、切断中のホストの提案、退室・保持の期限切れ・入れ替わりでホストに移ること、ホスト固定の往復、両者の切断、席の数による違い） |
+| `tests/review9.rs` | `k2_`: テスト用の決定・取消（`Net::decide_action`、`Net::back_action`）。結果画面からの提案、応答待ちの提案の取消、提案していない側の準備OKの撤回 |
+| `src/session/release.rs` | `seats_in_the_rotation`（席の数による違いを足した） |
+
+テスト用の決定は、`Idle`・`Finished` では常に `Propose` を送り、選曲権の判定はセッションに任せる。取消は、`Idle`・`Finished` と自分が選曲者のときは `Cancel { attempt_id: None }`、それ以外（準備OKの撤回）は試行を名指しした `Ready(false)` を送る。`fuzz.rs` も同じ関数を使う。
 
 ### 10.5 第2段階での扱い
 
