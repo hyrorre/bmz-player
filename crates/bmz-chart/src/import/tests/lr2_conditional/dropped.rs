@@ -791,3 +791,51 @@ fn d33_lines_the_resolver_skips_do_not_reset_the_state_of_the_key_mode_scan() {
         assert_reread_matches_static(&text, PER_BRANCH_STATIC, bmz_core::lane::KeyMode::K7);
     }
 }
+
+/// D34: OpenLR2's S-RANDOM of a chart whose program was dropped sees the narrowed key mode, not
+/// the one of the whole file. The dropped `#WHEN` of the unselected `#IF 1` has a 7-key note; the
+/// chart in play is 5K, so its notes go on the lanes the static 5K chart gives them.
+#[test]
+fn d34_s_random_places_a_dropped_program_on_the_lanes_of_the_static_chart() {
+    let notes: String = (1..=12).map(|m| format!("#{m:03}11:01\n#{m:03}12:0001\n")).collect();
+    let fixed = format!("#BPM 120\n#WAV01 a.wav\n{notes}");
+    let dropped = format!(
+        "{fixed}#RANDOM 2\n#IF 1\n#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#02018:01\n#ENDCONDITIONAL\n\
+         #ENDIF\n#ENDRANDOM\n"
+    );
+    let path = Path::new("legacy.bms");
+    let placed = |text: &str, seed: u32| {
+        let source = BmsRandomSource::Lr2Seed(seed);
+        let mut chart = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart;
+        assert!(chart.metadata.conditional.is_none(), "seed {seed}");
+        let mut placement = crate::import::openlr2::Lr2Placement {
+            rng: crate::lr2_random::Lr2Mt19937::new(1),
+            s_random: [true, false],
+            scratch: [false; 2],
+            dp_flip: false,
+        };
+        let outcome = crate::import::openlr2::apply_from_bytes_placed(
+            &mut chart,
+            path,
+            text.as_bytes(),
+            &source,
+            None,
+            Some(&mut placement),
+        )
+        .unwrap();
+        assert_eq!(outcome, crate::import::openlr2::PlacementOutcome::Placed, "seed {seed}");
+        assert_eq!(chart.source_key_mode().raw(), bmz_core::lane::KeyMode::K5, "seed {seed}");
+        chart
+    };
+    // Seed 1 draws `#IF 2`, so the program is only in the branch the scan reads.
+    let (chart, expected) = (placed(&dropped, 1), placed(&fixed, 1));
+    assert_eq!(chart.total_notes, 24);
+    assert_eq!(shape(&chart), shape(&expected));
+}

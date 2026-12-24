@@ -563,6 +563,7 @@ impl WinitApp {
             h_random_threshold_ms: Some(
                 crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS,
             ),
+            lr2_placement: crate::screens::play_session::Lr2PlacementMode::Auto,
             ..Default::default()
         };
         options.assist.auto_scratch |= cli_auto_scratch;

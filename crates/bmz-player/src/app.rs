@@ -1041,6 +1041,8 @@ pub(crate) fn offline_play_options(
         assist: profile.play.assist,
         ln_policy_setting: profile.play.ln_mode_policy,
         rule_mode: profile.play.rule_mode,
+        // A new play, as AUTO is; an export of a replay sets `Recorded` again.
+        lr2_placement: crate::screens::play_session::Lr2PlacementMode::Auto,
         ..Default::default()
     }
 }

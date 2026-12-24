@@ -19,6 +19,22 @@ use super::{
 use crate::conditional::{BgmKey, DroppedProgramLines, LineOwner, OpenLr2Source};
 use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 
+pub use super::openlr2_placement::Lr2Placement;
+
+/// What [`apply_from_bytes_placed`] did about the S-RANDOM placement it was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlacementOutcome {
+    /// The chart has OpenLR2's NORMAL placement: none was asked for, or the chart cannot take
+    /// one (a BMZ clock, a dynamic `#CONDITIONAL`, `.pms` / `#FP/DSC`, a key mode other than
+    /// 5 / 7 / 10 / 14, or BMZ's extension notes).
+    NotPlaced,
+    /// The sides marked in `Lr2Placement::s_random` were placed as OpenLR2 places them.
+    Placed,
+    /// OpenLR2's loop would never end for this chart and seed. The chart has the NORMAL
+    /// placement and the caller chooses another arrangement.
+    WouldNotTerminate,
+}
+
 /// Re-evaluate the same source branches, without changing the import identity,
 /// sounds or random layout. All playback events share the resulting clock.
 ///
@@ -34,8 +50,21 @@ pub fn apply_from_bytes(
     random_source: &BmsRandomSource,
     encoding: Option<BmsTextEncoding>,
 ) -> Result<(), ImportError> {
+    apply_from_bytes_placed(chart, path, bytes, random_source, encoding, None).map(|_| ())
+}
+
+/// [`apply_from_bytes`] that also places the notes of the S-RANDOM sides of `placement` as
+/// OpenLR2 does. The sides that are not S-RANDOM keep the lanes they are written on.
+pub fn apply_from_bytes_placed(
+    chart: &mut PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+    placement: Option<&mut Lr2Placement>,
+) -> Result<PlacementOutcome, ImportError> {
     if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
-        return Ok(());
+        return Ok(PlacementOutcome::NotPlaced);
     }
     let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
         path,
@@ -53,8 +82,69 @@ pub fn apply_from_bytes(
     }
     if chart.metadata.conditional.as_ref().is_some_and(|program| program.uses_openlr2_clock()) {
         // Already read.
-        return Ok(());
+        return Ok(PlacementOutcome::NotPlaced);
     }
+    let (resolved, scanned_key_mode) =
+        lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?;
+    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
+    // channel layout is rebuilt with LR2's lane construction.
+    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
+    let dsc = resolved
+        .lines()
+        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
+    let rebuild_lanes = !pms && !dsc;
+    if chart.metadata.conditional.is_some() {
+        // A dynamic #CONDITIONAL is not placed as OpenLR2 places it: the caller falls back to
+        // BMZ's S-RANDOM (or fails, for a record that asks for the OpenLR2 placement).
+        apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes)?;
+        return Ok(PlacementOutcome::NotPlaced);
+    }
+    let text = bms_rs_adapter::blank_extension_lines(&resolved);
+    let placement = placement.filter(|_| {
+        rebuild_lanes
+            && super::openlr2_placement::supports_s_random(scanned_key_mode)
+            && !super::openlr2_objects::has_bmz_extension_notes(chart)
+    });
+    let (_, _, outcome) = apply(
+        chart,
+        &intermediate,
+        &text,
+        pms,
+        rebuild_lanes,
+        scanned_key_mode,
+        placement,
+        &mut SequentialIds::default(),
+    )?;
+    if rebuild_lanes {
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(scanned_key_mode);
+    }
+    Ok(outcome)
+}
+
+/// The key mode OpenLR2 plays `bytes` in: the one [`apply_from_bytes_placed`] places the notes on
+/// and leaves in the chart. A caller that prepares an [`Lr2Placement`] must use this, as OpenLR2's
+/// RANDOM tables draw from the sequence by key mode. `chart` is the chart before the re-read.
+pub fn lr2_play_key_mode(
+    chart: &PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+) -> Result<KeyMode, ImportError> {
+    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
+        return Ok(lr2_scan_key_mode(bytes));
+    }
+    Ok(lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?.1)
+}
+
+/// The text OpenLR2's steps read for `chart`, and the key mode of the play.
+fn lr2_text_and_key_mode(
+    chart: &PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+) -> Result<(String, KeyMode), ImportError> {
     // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
     // with a NUL or BOM byte instead of '#', so nothing is loaded.
     let mut resolved = if wide_text_bom(bytes) {
@@ -76,28 +166,13 @@ pub fn apply_from_bytes(
     {
         resolved = kept_text(&resolved, &flags);
     }
-    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
-    // channel layout is rebuilt with LR2's lane construction.
-    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
-    let dsc = resolved
-        .lines()
-        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
-    let rebuild_lanes = !pms && !dsc;
-    if chart.metadata.conditional.is_some() {
-        return apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes);
-    }
-    let text = bms_rs_adapter::blank_extension_lines(&resolved);
-    apply(chart, &intermediate, &text, pms, rebuild_lanes, &mut SequentialIds::default())?;
-    if rebuild_lanes {
-        let source_mode = match (&scan_source, &decoded) {
-            (Some(source), Some(text)) => {
-                lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text))
-            }
-            _ => lr2_scan_key_mode(bytes),
-        };
-        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(source_mode);
-    }
-    Ok(())
+    // The key mode OpenLR2's loop sees is the one its scan of the file gives, narrowed when the
+    // import dropped the `#CONDITIONAL` program, so the notes are placed on the lanes in play.
+    let scanned_key_mode = match (&scan_source, &decoded) {
+        (Some(source), Some(text)) => lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text)),
+        _ => lr2_scan_key_mode(bytes),
+    };
+    Ok((resolved, scanned_key_mode))
 }
 
 /// The text of a chart whose `#CONDITIONAL` program the import dropped: the lines the import keeps
@@ -314,7 +389,16 @@ pub(crate) fn apply_conditional(
         return Ok(());
     };
     let mut ids = openlr2_objects::KeyedIds::new(&lr2.note_ids, lr2.first_extra_id);
-    let (loaded, bgm_keys) = apply(chart, source, &text, lr2.pms, lr2.rebuild_lanes, &mut ids)?;
+    let (loaded, bgm_keys, _) = apply(
+        chart,
+        source,
+        &text,
+        lr2.pms,
+        lr2.rebuild_lanes,
+        lr2.key_mode.unwrap_or(KeyMode::K5),
+        None,
+        &mut ids,
+    )?;
     if let Some(key_mode) = lr2.key_mode {
         chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     }
@@ -384,7 +468,7 @@ pub fn keeps_bmz_clock(chart: &PlayableChart) -> bool {
 /// the channel numbers of any data line, whatever its objects: channels 18 / 19
 /// make 7 keys and P2 channels make a double mode. Lines inside an `#IF` other
 /// than `#IF 1` are skipped. `.pms` and `#FP/DSC` are 9 keys and not handled here.
-fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
+pub(super) fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
     let mut mode = 5;
     let mut skip = false;
     // fgets pieces; a piece of a long line that does not start with '#' is ignored.
@@ -448,9 +532,38 @@ fn apply(
     text: &str,
     pms: bool,
     rebuild_lanes: bool,
+    key_mode: KeyMode,
+    placement: Option<&mut Lr2Placement>,
     ids: &mut dyn NoteIds,
-) -> Result<(Loaded, Vec<BgmKey>), ImportError> {
+) -> Result<(Loaded, Vec<BgmKey>, PlacementOutcome), ImportError> {
     let loaded = super::openlr2_objects::load(text, source, pms);
+    // The placement is decided before the chart changes, so a loop that would not end
+    // leaves the NORMAL layout behind.
+    let requested = placement.is_some();
+    let (placed, outcome) =
+        match super::openlr2_placement::place(&loaded.objects, key_mode, placement) {
+            Ok(placed) => (
+                placed,
+                if requested { PlacementOutcome::Placed } else { PlacementOutcome::NotPlaced },
+            ),
+            Err(super::openlr2_placement::WouldNotTerminate) => (
+                super::openlr2_placement::place(&loaded.objects, key_mode, None)
+                    .expect("NORMAL placement always ends"),
+                PlacementOutcome::WouldNotTerminate,
+            ),
+        };
+    let bgm_keys = finish(chart, source, text, &loaded, rebuild_lanes.then_some(&placed), ids)?;
+    Ok((loaded, bgm_keys, outcome))
+}
+
+fn finish(
+    chart: &mut PlayableChart,
+    source: &IntermediateChart,
+    text: &str,
+    loaded: &super::openlr2_objects::Loaded,
+    placed: Option<&super::openlr2_placement::Placed>,
+    ids: &mut dyn NoteIds,
+) -> Result<Vec<BgmKey>, ImportError> {
     let origin_shift = loaded.origin_shift;
     // BMZ events are timed by tick. Measure entries define their tick; other
     // ticks take the first object in LR2's final order.
@@ -549,8 +662,8 @@ fn apply(
         );
         chart.metadata.start_note_margin = times_sub.get(&(0, 0)).copied().unwrap_or(TimeUs(0));
     }
-    if rebuild_lanes {
-        super::openlr2_objects::rebuild(chart, source, &loaded, shift_ticks, ids);
+    if let Some(placed) = placed {
+        super::openlr2_objects::rebuild(chart, source, loaded, shift_ticks, placed, ids);
     }
     chart.end_time =
         chart.lane_notes.iter().flatten().map(|n| n.time).max().unwrap_or(chart.end_time);
@@ -575,7 +688,7 @@ fn apply(
     // The LR2 loader already used this interpretation before replay revision 7.
     chart.metadata.legacy_judge_rank_spec = chart.metadata.judge_rank_spec;
     chart.judge_rank_events.clear();
-    Ok((loaded, bgm_keys))
+    Ok(bgm_keys)
 }
 
 /// The places inside their ticks of the source objects `kind` selects, by tick, in time order.
@@ -862,6 +975,64 @@ mod tests {
         let kinds: Vec<_> =
             chart.lane_notes[Lane::Key1.index()].iter().map(|note| note.kind).collect();
         assert_eq!(kinds, vec![NoteKind::LongStart, NoteKind::LongEnd]);
+    }
+
+    /// The real-time sort (`CMP_NotesByRealTiming`) returns a `double` difference as an `int`.
+    /// On x64 a difference over `INT_MAX` (the measure lines of a chart whose length reaches
+    /// 25 days, here one measure of 1.1 million 4/4 measures) becomes `INT_MIN`, not
+    /// `INT_MAX`, which changes where the sort leaves the objects at one time and so the order
+    /// in which S-RANDOM draws their lanes. Found with `[ATM] No.337 / 337_sarafuck.bms`; the
+    /// lanes are those of the OpenLR2 oracle (seed 1, 1P S-RANDOM).
+    #[test]
+    fn s_random_follows_the_sort_of_a_chart_longer_than_int_max_milliseconds() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#00102:1100000\n#00016:0001\n#00116:0000010000\n\
+                    #00013:0001\n#00053:01000100\n#00218:01\n#00211:01\n#00215:01\n\
+                    #00101:01\n#00111:01\n";
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        let mut placement = Lr2Placement {
+            rng: crate::lr2_random::Lr2Mt19937::new(1),
+            s_random: [true, false],
+            scratch: [false; 2],
+            dp_flip: false,
+        };
+        let outcome = apply_from_bytes_placed(
+            &mut imported.chart,
+            path,
+            text.as_bytes(),
+            &source,
+            None,
+            Some(&mut placement),
+        )
+        .unwrap();
+        assert_eq!(outcome, PlacementOutcome::Placed);
+        let lanes: Vec<(usize, Vec<i64>)> = imported
+            .chart
+            .lane_notes
+            .iter()
+            .enumerate()
+            .filter(|(_, notes)| !notes.is_empty())
+            .map(|(lane, notes)| (lane, notes.iter().map(|n| n.time.0 / 1000).collect()))
+            .collect();
+        let at = |lane: Lane| lane.index();
+        assert_eq!(
+            lanes,
+            [
+                (at(Lane::Scratch), vec![1_000, 880_001_999]),
+                (at(Lane::Key1), vec![1_000]),
+                (at(Lane::Key2), vec![2_200_002_000]),
+                (at(Lane::Key3), vec![2_200_002_000]),
+                (at(Lane::Key6), vec![0, 1_000, 2_000]),
+                (at(Lane::Key7), vec![2_200_002_000]),
+            ]
+        );
     }
 
     #[test]

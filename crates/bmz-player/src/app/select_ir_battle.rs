@@ -469,7 +469,7 @@ impl WinitApp {
             self.show_ir_folder_disabled();
             return;
         }
-        let Some((selected_id, selected_hash, key_mode)) = self.select_ir_battle_source() else {
+        let Some((selected_id, selected_hash, _)) = self.select_ir_battle_source() else {
             return;
         };
         if selected_id != chart_id || selected_hash != sha256 {
@@ -553,7 +553,6 @@ impl WinitApp {
                     &provider_key,
                     &score_id,
                     sha256,
-                    key_mode,
                     ln_policy,
                     &replay_dir,
                     entry,
@@ -853,7 +852,6 @@ async fn download_ir_battle_target(
     provider: &str,
     score_id: &str,
     chart_sha256: [u8; 32],
-    key_mode: SourceKeyMode,
     ln_policy: crate::ln_policy::LnScorePolicy,
     replay_dir: &Path,
     entry: crate::screens::select_ir::SelectIrBattleEntry,
@@ -868,7 +866,7 @@ async fn download_ir_battle_target(
     if metadata.status.as_deref() != Some("verified") {
         anyhow::bail!("IR replay is not verified");
     }
-    let mut replay = crate::ir::bmz_official::decode_download(&bytes, &metadata)?;
+    let replay = crate::ir::bmz_official::decode_download(&bytes, &metadata)?;
     if replay.chart_sha256_bytes()? != chart_sha256 {
         anyhow::bail!("IR replay chart hash does not match the selected chart");
     }
@@ -880,7 +878,9 @@ async fn download_ir_battle_target(
     if replay.events.len() > IR_BATTLE_REPLAY_MAX_EVENTS {
         anyhow::bail!("IR replay has an invalid event count");
     }
-    crate::screens::play_start::normalize_battle_replay_for_key_mode(&mut replay, key_mode)?;
+    // Whether the replay can be the opponent is checked when the battle is launched
+    // (`prepare_battle_replay`): an `openlr2_v1` record is judged by the key mode LR2 plays,
+    // which needs the chart file.
 
     let provider_cache = hash_to_hex(&Sha256::digest(provider.as_bytes()));
     let score_cache = hash_to_hex(&Sha256::digest(score_id.as_bytes()));

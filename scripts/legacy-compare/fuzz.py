@@ -10,6 +10,11 @@ mine hits and stray presses, with a random arrangement and gauge.
 Per case:
 1. load: the oracle (`end 0`) and the BMZ runner (`dump_path`) load the chart
    with the NORMAL arrangement; compared as in loader_vs_oracle.py.
+1b. s-random load: a case whose random arrangement has an S-RANDOM side is loaded again with it
+   (per side NORMAL / MIRROR / RANDOM / S-RANDOM, scratch randomisation `randSC`), compared lane by
+   lane in order with exact times. A chart OpenLR2 never finishes placing (the oracle gives no
+   result within `--hang-timeout`) must be reported by the runner as `would_not_terminate`, and the
+   other way round (`wont_terminate`); any other pairing is `s_random_differs`.
 2. play: the key edges are written as an .lr2rep (options in its header) and
    replayed through the oracle and the runner (`oracle_output_path`); compared
    as in oracle_vs_bmz.py with tolerance 0.
@@ -29,7 +34,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from loader_vs_oracle import bmz_view, oracle_view  # noqa: E402
+from loader_vs_oracle import OracleHang as LoaderOracleHang  # noqa: E402
+from loader_vs_oracle import bmz_view, compare_order, oracle_view  # noqa: E402
+from loader_vs_oracle import run_oracle as loader_oracle  # noqa: E402
 from loader_vs_oracle import compare as compare_load  # noqa: E402
 from oracle_vs_bmz import compare as compare_play  # noqa: E402
 from oracle_vs_bmz import parse  # noqa: E402
@@ -139,10 +146,51 @@ def gen_chart(rng: random.Random, keymode: int) -> str:
         body.append(f"#{rng.randint(0, measures - 1):03d}1{key}:00{wav()}00{wav()}")
         body.append("#ENDIF")
         body.append("#ENDRANDOM")
+    add_shapes(rng, body, lines, keymode, sides, measures, wavs)
     rng.shuffle(body)
     if rng.random() < 0.1:
         body = [b.lower() if rng.random() < 0.3 else b for b in body]
     return "\r\n".join(lines + body) + "\r\n"
+
+
+def add_shapes(rng: random.Random, body: list[str], header: list[str], keymode: int, sides: int,
+               measures: int, wavs: list[str]) -> None:
+    """Objects that put many notes at one time or very close together, which S-RANDOM's redraws and
+    its held-lane and recent-note tests have to handle."""
+    keys = KEYS[keymode]
+
+    def lane(side: int, key: str) -> str:
+        return str(side + 1) + key
+
+    if rng.random() < 0.4:  # the same position on several lanes (chords)
+        m, division = rng.randrange(measures), rng.choice([4, 8, 16, 48])
+        pattern = data(rng, division, 0.4, lambda: rng.choice(wavs))
+        for side in range(sides):
+            for key in rng.sample(keys, rng.randint(2, len(keys))):
+                body.append(f"#{m:03d}{lane(side, key)}:{pattern}")
+    if rng.random() < 0.3:  # a normal note and an LN object of one key at one position
+        m, key = rng.randrange(measures), rng.choice(keys)
+        side = rng.randrange(sides)
+        body.append(f"#{m:03d}{lane(side, key)}:{wavs[0]}00{wavs[1]}00")
+        body.append(f"#{m:03d}{side + 5}{key}:{wavs[0]}{wavs[2]}00{wavs[3]}")
+    if rng.random() < 0.3:  # notes inside a long note
+        m, key = rng.randrange(measures), rng.choice(keys)
+        side = rng.randrange(sides)
+        body.append(f"#{m:03d}{side + 5}{key}:{wavs[0]}0000000{wavs[1]}")
+        other = rng.choice(keys)
+        body.append(f"#{m:03d}{lane(side, other)}:00{wavs[2]}00{wavs[3]}00{wavs[4]}00")
+        body.append(f"#{m:03d}{lane(side, key)}:0000{wavs[5]}000000")
+    if rng.random() < 0.15:  # spacing under 1 ms
+        header.append("#BPM 999")
+        m, key = rng.randrange(measures), rng.choice(keys)
+        for side in range(sides):
+            body.append(f"#{m:03d}{lane(side, key)}:" + data(rng, 1000, 0.05, lambda: rng.choice(wavs)))
+    if rng.random() < 0.3 and keymode in (7, 14):  # the scratch with a key at one time
+        m = rng.randrange(measures)
+        pattern = data(rng, rng.choice([4, 8]), 0.5, lambda: rng.choice(wavs))
+        for side in range(sides):
+            body.append(f"#{m:03d}{lane(side, '6')}:{pattern}")
+            body.append(f"#{m:03d}{lane(side, '1')}:{pattern}")
 
 
 def lr2_scan_keymode(data: bytes) -> int:
@@ -223,9 +271,11 @@ def gen_edges(rng: random.Random, notes: list[tuple], lanes: list[int]) -> list[
     return edges
 
 
-def replay_bytes(edges, arrange: int, seed: int, gauge: int, fixed: int) -> bytes:
-    rows = [(0, op, 0) for op in (106, 107, 201, 202, 204, 205, 206, 90, 156, 157)]
-    rows += [(0, 103, arrange), (0, 153, arrange), (0, 105, fixed), (0, 155, fixed),
+def replay_bytes(edges, arrange: int, seed: int, gauge: int, fixed: int,
+                 arrange_2p: int | None = None, randsc: int = 0, randsc_2p: int = 0) -> bytes:
+    rows = [(0, op, 0) for op in (107, 201, 202, 204, 205, 206, 90, 157)]
+    rows += [(0, 103, arrange), (0, 153, arrange if arrange_2p is None else arrange_2p),
+             (0, 106, randsc), (0, 156, randsc_2p), (0, 105, fixed), (0, 155, fixed),
              (0, 200, seed), (0, 101, gauge)]
     for ms, lane, press in edges:
         rows.append((ms, lane if lane < 10 else lane + 10, press))
@@ -240,9 +290,18 @@ def finite(text: str) -> bool:
         return False
 
 
-def run_oracle(oracle: Path, text: str) -> list[str]:
-    proc = subprocess.run([str(oracle)], input=text.encode("utf-8"), capture_output=True,
-                          cwd=oracle.parent, timeout=600)
+class OracleHang(RuntimeError):
+    """The oracle gave no result in time: OpenLR2 never finishes its S-RANDOM loop."""
+
+
+def run_oracle(oracle: Path, text: str, hang_timeout: float | None = None) -> list[str]:
+    try:
+        proc = subprocess.run([str(oracle)], input=text.encode("utf-8"), capture_output=True,
+                              cwd=oracle.parent, timeout=hang_timeout or 600)
+    except subprocess.TimeoutExpired as error:
+        if hang_timeout:
+            raise OracleHang(f"no result in {hang_timeout} s") from error
+        raise
     if proc.returncode != 0:
         raise RuntimeError(f"oracle exit {proc.returncode:#x}: {proc.stderr.decode('utf-8', 'replace')[:200]}")
     return proc.stdout.decode("utf-8", "replace").splitlines()
@@ -262,6 +321,10 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--hang-timeout", type=float, default=30.0,
+                        help="seconds after which an S-RANDOM load of the oracle counts as a hang")
+    parser.add_argument("--s-random-share", type=float, default=0.5,
+                        help="share of the cases that get an S-RANDOM side")
     args = parser.parse_args()
     out = Path(args.output).resolve()
     if out.exists():
@@ -327,7 +390,75 @@ def main() -> int:
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(load, cases))
 
-    # 2. Play with a random arrangement, gauge and key edges.
+    # 1b. S-RANDOM load. The arrangement of each case is chosen here; the play uses the same one.
+    for c in cases:
+        rng = c["rng"]
+        two_sides = c["keymode"] >= 10
+        if rng.random() < args.s_random_share:
+            arrange = 3 if two_sides and rng.random() < 0.3 else rng.choice([0, 1, 2, 3, 3])
+            arrange_2p = rng.choice([0, 1, 2, 3, 3]) if two_sides else arrange
+            if 3 not in (arrange, arrange_2p if two_sides else arrange):
+                arrange = 3
+        else:
+            arrange = rng.choice([0, 1, 2])
+            arrange_2p = rng.choice([0, 1, 2]) if two_sides else arrange
+        # randSC only means something for S-RANDOM (a replay with it set otherwise is not a valid LR2 one).
+        randsc = rng.choice([0, 1]) if arrange == 3 else 0
+        randsc_2p = rng.choice([0, 1]) if two_sides and arrange_2p == 3 else 0
+        c["arrange"], c["arrange_2p"], c["randsc"], c["randsc_2p"] = arrange, arrange_2p, randsc, randsc_2p
+        c["s_random"] = arrange == 3 or (two_sides and arrange_2p == 3)
+
+    s_cases = [c for c in cases if c["status"] == "loaded" and c["s_random"]]
+    chunks = [s_cases[j::args.jobs] for j in range(args.jobs)]
+
+    def dump_s(chunk):
+        reqs = []
+        for c in chunk:
+            c["sdump"] = c["path"][:-4] + ".bmz-s-load.csv"
+            reqs.append({"chart_path": c["path"], "replay_path": "", "md5": c["md5"], "seed": c["lr2_seed"],
+                         "dump_path": c["sdump"], "arrange": c["arrange"], "arrange_2p": c["arrange_2p"],
+                         "randsc": c["randsc"], "randsc_2p": c["randsc_2p"]})
+        for c, r in zip(chunk, run_runner(runner, reqs)):
+            c["sdump_status"] = r
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(dump_s, chunks))
+
+    def load_s(c):
+        config = (c["arrange"], c["arrange_2p"], c["randsc"], c["randsc_2p"], 0)
+        try:
+            lines = loader_oracle(oracle, {"path": c["path"], "keymode": c["keymode"]}, c["lr2_seed"], config,
+                                  args.hang_timeout)
+        except LoaderOracleHang:
+            if c["sdump_status"].get("status") == "would_not_terminate":
+                c["status"] = "wont_terminate"
+            else:
+                c["status"] = "s_random_differs"
+                c["load_diffs"] = [f"the oracle hangs but BMZ says {c['sdump_status'].get('status')} "
+                                   f"{c['sdump_status'].get('reason')}"]
+            return
+        except Exception as error:  # noqa: BLE001
+            c["status"], c["reason"] = "oracle_error", str(error)
+            return
+        status = c["sdump_status"].get("status")
+        if status == "not_placed":
+            c["status"] = "not_placed"
+            return
+        if status == "would_not_terminate":
+            c["status"], c["load_diffs"] = "s_random_differs", ["BMZ says would_not_terminate but the oracle finished"]
+            return
+        if status != "dumped":
+            c["status"], c["reason"] = "bmz_error", c["sdump_status"].get("reason")
+            return
+        o, b = oracle_view(lines), bmz_view(Path(c["sdump"]))
+        diffs = compare_load(o, b) + compare_order(o, b)
+        if diffs:
+            c["status"], c["load_diffs"] = "s_random_differs", diffs[:8]
+
+    with ThreadPoolExecutor(args.jobs) as pool:
+        list(pool.map(load_s, s_cases))
+
+    # 2. Play with the chosen arrangement, gauge and key edges.
     # A chart with no notes is not played: OpenLR2 leaves its judge widths at 0,
     # so only its mines would be judged, against a width it never set.
     playable = [c for c in cases if c["status"] == "loaded" and c["notes"] and c["totalnotes"] != "0"]
@@ -336,10 +467,10 @@ def main() -> int:
         keys = 7 if c["keymode"] in (7, 14) else 5
         lanes = list(range(0, keys + 1)) + (list(range(10, 11 + keys)) if c["keymode"] >= 10 else [])
         c["gauge"] = rng.choice([0, 1, 2, 3])
-        c["arrange"] = rng.choice([0, 1, 2])
-        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if c["arrange"] == 2 else 0
+        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if 2 in (c["arrange"], c["arrange_2p"]) else 0
+        arranged = (c["arrange"], c["lr2_seed"], c["gauge"], fixed, c["arrange_2p"], c["randsc"], c["randsc_2p"])
         # Edges are generated against the arranged lanes, so ask the oracle where the notes are.
-        replay = replay_bytes([], c["arrange"], c["lr2_seed"], c["gauge"], fixed)
+        replay = replay_bytes([], *arranged)
         try:
             lines = run_oracle(oracle, oracle_input(c["path"], replay, c["keymode"]) + "end 0\n")
         except Exception as error:  # noqa: BLE001
@@ -354,7 +485,7 @@ def main() -> int:
         c["mine_only_lanes"] = sorted(k for k, v in by_lane.items() if all(v))
         edges = gen_edges(rng, notes, lanes)
         c["replay"] = c["path"][:-4] + ".lr2rep"
-        Path(c["replay"]).write_bytes(replay_bytes(edges, c["arrange"], c["lr2_seed"], c["gauge"], fixed))
+        Path(c["replay"]).write_bytes(replay_bytes(edges, *arranged))
         c["edges"] = len(edges)
     playable = [c for c in playable if "replay" in c]
     chunks = [playable[j::args.jobs] for j in range(args.jobs)]
@@ -417,13 +548,15 @@ def main() -> int:
             c["status"] = "equal_no_notes"
         counts[c["status"]] = counts.get(c["status"], 0) + 1
         row = {k: c.get(k) for k in ("id", "keymode", "md5", "lr2_seed", "status", "reason", "load_diffs",
-                                     "gauge", "arrange", "mine_only_lanes", "edges", "judgements", "closed", "play_diff")}
+                                     "gauge", "arrange", "arrange_2p", "randsc", "randsc_2p", "mine_only_lanes", "edges", "judgements", "closed", "play_diff")}
         rows.append({k: v for k, v in row.items() if v not in (None, [])})
     for c in cases:  # keep only failing cases' files
-        if c["status"] in ("equal", "equal_no_notes"):
+        if c["status"] in ("equal", "equal_no_notes", "wont_terminate", "not_placed"):
             for f in work.glob(f"{c['id']:05d}.*"):
                 f.unlink()
     summary = {"cases": len(cases), "seed": args.seed, "statuses": counts,
+               "s_random_cases": len(s_cases),
+               "s_random_loads_compared": sum(1 for c in s_cases if "sdump_status" in c),
                "judgements": sum(c.get("judgements", 0) for c in cases),
                "closed_plays": sum(bool(c.get("closed")) for c in cases),
                "mines_loaded": sum(sum(1 for n in c.get("notes", []) if n[3] > 0) for c in cases),

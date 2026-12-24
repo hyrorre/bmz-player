@@ -93,14 +93,15 @@ An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed
 | Area | Covered |
 |---|---|
 | Keys | 5, 7, 10 and 14 keys (SP/DP) |
-| Arrangement | normal, MIRROR, RANDOM (including a fixed key) |
+| Arrangement | normal, MIRROR, RANDOM (including a fixed key), S-RANDOM (SP and DP: one side, both sides, combined with RANDOM) and S-RANDOM-EX (the scratch is placed too, `randSC`) |
 | Gauges | GROOVE, HARD, DEATH, EASY |
 | Charts | BMS / BME / BML: LN channels, `#LNOBJ`, mines, invisible notes, `#RANDOM`, extended BPM, STOP, measure length |
 | Play | single songs |
 
 Not covered:
 
-- other arrangements such as S-RANDOM, scratch arrangement, assist options, battle, DP flip, playback speed
+- arrangements other than RANDOM and S-RANDOM (SPIRAL, H-RANDOM, ...), RANDOM-EX, DP flip (with S-RANDOM only the chart load is compared), assist options, battle, playback speed
+- charts where OpenLR2 cannot finish its S-RANDOM placement (no lane is left for an object): OpenLR2 keeps redrawing and never ends, so BMZ detects them and does not use OpenLR2's placement. The comparison tools check that an oracle that does not finish in time and BMZ's detection correspond one to one
 - playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
 - courses, GAS, maniac options
 - PMS (9 keys), BMSON, CN / HCN of `#LNMODE`

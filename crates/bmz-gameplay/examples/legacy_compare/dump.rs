@@ -1,8 +1,9 @@
 //! Dumps what BMZ LR2 loads from a chart, in the openlr2_oracle `H` / `N`
 //! format, so the loader can be compared with OpenLR2 on every chart.
 //!
-//! NORMAL arrangement only. Times are the integer microseconds BMZ stores
-//! (OpenLR2's double milliseconds floored to µs).
+//! The arrangement is NORMAL unless the request names one (see `arrange`). Times are the integer
+//! microseconds BMZ stores (OpenLR2's double milliseconds floored to µs); a note line also has the
+//! exact double milliseconds of its start, which the placement compares.
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -10,6 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use bmz_chart::import::openlr2::PlacementOutcome;
 use bmz_chart::{
     import::{AssetLookup, BmsRandomSource, import_chart_with_assets},
     model::{BgaEventKind, NoteKind, TimingEventKind},
@@ -24,22 +26,71 @@ use bmz_gameplay::{
     rule::RuleMode,
 };
 
+use super::arrange;
 use super::oracle_out::openlr2_lane;
 
-pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Result<()> {
+/// What the dump found: written, or OpenLR2's placement loop would not end.
+pub enum Dumped {
+    Written,
+    WouldNotTerminate,
+    /// The chart is outside what OpenLR2's placement is run on (BMZ extension notes, ...).
+    NotPlaced,
+}
+
+pub fn dump_chart(
+    chart_path: &str,
+    md5: &str,
+    seed: u32,
+    options: &arrange::Options,
+    out_path: &str,
+) -> Result<Dumped> {
     let path = Path::new(chart_path);
     let mut imported =
         import_chart_with_assets(path, BmsRandomSource::Lr2Seed(seed), AssetLookup::Declared)?;
     let actual: String =
         imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
     ensure!(actual == md5.to_ascii_lowercase(), "chart MD5 does not match");
-    bmz_chart::import::openlr2::apply_from_bytes(
-        &mut imported.chart,
-        path,
-        &std::fs::read(path)?,
-        &BmsRandomSource::Lr2Seed(seed),
-        None,
-    )?;
+    let bytes = std::fs::read(path)?;
+    let wants_arrangement =
+        options.arrange.iter().any(|&a| a != arrange::NORMAL) || options.dp_flip;
+    if wants_arrangement {
+        let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
+            &imported.chart,
+            path,
+            &bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
+        let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
+        let mut prepared = arrange::prepare(rng, key_mode, options)?;
+        let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
+            &mut imported.chart,
+            path,
+            &bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+            prepared.placement.as_mut(),
+        )?;
+        match outcome {
+            PlacementOutcome::WouldNotTerminate => return Ok(Dumped::WouldNotTerminate),
+            PlacementOutcome::NotPlaced => {
+                // A chart with BMZ's extension notes, a dynamic branch and the like: not placed.
+                if prepared.placement.is_some() {
+                    return Ok(Dumped::NotPlaced);
+                }
+            }
+            PlacementOutcome::Placed => {}
+        }
+        arrange::apply_table(&mut imported.chart, &prepared.table);
+    } else {
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut imported.chart,
+            path,
+            &bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
+    }
     let chart = &imported.chart;
     let mut out = BufWriter::new(File::create(out_path).context("dump output")?);
     writeln!(out, "H,keymode,{:?}", chart.layout_key_mode().raw())?;
@@ -96,7 +147,13 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
                 NoteKind::Mine => (-1, note.damage.unwrap_or(0.0) as i64),
                 _ => continue,
             };
-            writeln!(out, "N,{},{},{end},{mine}", openlr2_lane(lane), note.time.0)?;
+            let exact = chart.metadata.legacy_note_ms.as_ref().and_then(|ms| ms.get(&note.id));
+            match exact {
+                Some(ms) => {
+                    writeln!(out, "N,{},{},{end},{mine},{ms:?}", openlr2_lane(lane), note.time.0)?
+                }
+                None => writeln!(out, "N,{},{},{end},{mine}", openlr2_lane(lane), note.time.0)?,
+            }
         }
     }
     // Playback events by the LR2 op of their objects: BGM 1, BGA 4 / 6 / 7,
@@ -124,5 +181,5 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
         writeln!(out, "L,{index},{}", bar.time.0)?;
     }
     out.flush()?;
-    Ok(())
+    Ok(Dumped::Written)
 }

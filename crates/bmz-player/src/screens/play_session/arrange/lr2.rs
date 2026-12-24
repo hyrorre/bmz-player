@@ -1,7 +1,7 @@
 //! LR2 RANDOM: the lanes LR2 draws from its seed after the chart's `#RANDOM`.
 
 use super::*;
-use bmz_chart::lr2_random::Lr2Mt19937;
+use bmz_chart::{import::openlr2::Lr2Placement, lr2_random::Lr2Mt19937};
 
 /// The lane pattern LR2 gives `key_mode`, continuing `rng` on the 1P side and then the
 /// 2P side. Only RANDOM sides draw; MIRROR and NORMAL sides take their fixed lanes.
@@ -55,4 +55,110 @@ fn lr2_shuffle_side(rng: &mut Lr2Mt19937, key_mode: KeyMode, side: ArrangeSide) 
         }
     }
     perm
+}
+
+/// How OpenLR2 arranges a play with an S-RANDOM side: the lanes of the other sides, and the
+/// S-RANDOM loop the chart loader runs.
+pub(super) struct Lr2ArrangePlan {
+    /// The lane pattern of the sides that are not S-RANDOM (RANDOM from OpenLR2's draws, MIRROR),
+    /// as [`lr2_random_arrange_pattern`] gives it. `None` when no such side moves.
+    pub pattern: Option<Vec<u8>>,
+    /// The loader's placement. Its random sequence continues after the tables of both sides:
+    /// OpenLR2 draws the RANDOM table of 1P and of 2P before the note loop.
+    pub placement: Lr2Placement,
+}
+
+/// The sides of `arrange` / `arrange_2p` that decide whether OpenLR2's placement is used: single
+/// play has the 1P side only (its 2P option takes draws all the same, see [`lr2_arrange_plan`]).
+fn lr2_side_options(
+    key_mode: KeyMode,
+    arrange: ArrangeOption,
+    arrange_2p: ArrangeOption,
+) -> Option<Vec<(ArrangeSide, ArrangeOption)>> {
+    let sides = match key_mode {
+        KeyMode::K5 | KeyMode::K7 => vec![(ArrangeSide::P1, arrange)],
+        KeyMode::K10 | KeyMode::K14 => {
+            vec![(ArrangeSide::P1, arrange), (ArrangeSide::P2, arrange_2p)]
+        }
+        _ => return None,
+    };
+    sides
+        .iter()
+        .all(|&(_, arrange)| {
+            matches!(
+                arrange,
+                ArrangeOption::Normal
+                    | ArrangeOption::Mirror
+                    | ArrangeOption::Random
+                    | ArrangeOption::SRandom
+                    | ArrangeOption::SRandomEx
+            )
+        })
+        .then_some(sides)
+}
+
+/// Whether a side's option is the S-RANDOM OpenLR2 places by itself.
+pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
+    matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
+}
+
+/// The OpenLR2 arrangement of a play with an S-RANDOM side. `rng` is the LR2 sequence after the
+/// chart's `#RANDOM`. `None` when no side is S-RANDOM, when the key mode has no OpenLR2
+/// S-RANDOM here (9 keys and the others), or when a side uses an option OpenLR2 does not have.
+///
+/// A single-play chart asks for the placement by its 1P side only, but the 2P option still takes
+/// draws. OpenLR2 draws the RANDOM table of the 2P side of a single play too (`ParseBmsFile` runs
+/// the table loop over both players for 5 and 7 keys) and drops it. Its note loop does not look at
+/// the key mode either: with a 2P S-RANDOM / S-RANDOM-EX it draws for each 2P object the chart
+/// keeps, and places it. A 2P RANDOM-EX has no such reproduction here and gives `None`.
+pub(super) fn lr2_arrange_plan(
+    mut rng: Lr2Mt19937,
+    key_mode: KeyMode,
+    arrange: ArrangeOption,
+    arrange_2p: ArrangeOption,
+) -> Option<Lr2ArrangePlan> {
+    let sides = lr2_side_options(key_mode, arrange, arrange_2p)?;
+    if !sides.iter().any(|&(_, arrange)| is_lr2_s_random(arrange)) {
+        return None;
+    }
+    let mut pattern: Vec<usize> = (0..LANE_COUNT).collect();
+    let mut moved = false;
+    // The tables come first, 1P then 2P; S-RANDOM draws nothing here.
+    for &(side, arrange) in &sides {
+        let perm = match arrange {
+            ArrangeOption::Random => lr2_shuffle_side(&mut rng, key_mode, side),
+            ArrangeOption::Mirror => mirror_lane_permutation_for_side(key_mode, side),
+            _ => continue,
+        };
+        merge_lane_permutation(&mut pattern, &perm);
+        moved = true;
+    }
+    if !key_mode.is_double() {
+        match arrange_2p {
+            ArrangeOption::Random => {
+                let keys = if key_mode == KeyMode::K5 { 5 } else { 7 };
+                rng.shuffle_key_table(keys);
+            }
+            ArrangeOption::RandomEx => return None,
+            _ => {}
+        }
+    }
+    let side_is = |index: usize, wanted: fn(ArrangeOption) -> bool| {
+        sides.get(index).is_some_and(|&(_, arrange)| wanted(arrange))
+    };
+    let second = |wanted: fn(ArrangeOption) -> bool| {
+        if key_mode.is_double() { side_is(1, wanted) } else { wanted(arrange_2p) }
+    };
+    let placement = Lr2Placement {
+        rng,
+        s_random: [side_is(0, is_lr2_s_random), second(is_lr2_s_random)],
+        scratch: [
+            side_is(0, |a| a == ArrangeOption::SRandomEx),
+            second(|a| a == ArrangeOption::SRandomEx),
+        ],
+        dp_flip: false,
+    };
+    let pattern = moved
+        .then(|| pattern.into_iter().take(key_mode.pattern_len()).map(|lane| lane as u8).collect());
+    Some(Lr2ArrangePlan { pattern, placement })
 }

@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context as _;
 use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -860,6 +861,13 @@ fn opponent_play_options(
     opponent_options.reuse_applied_arrangement = false;
     opponent_options.s_random_scheme = opponent.s_random_scheme;
     opponent_options.s_random_scheme_2p = opponent.s_random_scheme_2p;
+    // The opponent's chart shows what the opponent played: it takes OpenLR2's placement only
+    // where the opponent's own record asks for it, from the opponent's seed, and then it must.
+    // Lanes of another placement would be silently wrong, so a play that cannot read the record
+    // (another rule than LR2) does not start.
+    opponent_options.lr2_placement = Lr2PlacementMode::Recorded;
+    // A layout chosen in this player's Random Trainer is not the opponent's RANDOM.
+    opponent_options.random_trainer_seed = None;
     opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
     opponent_options.conditional_keeps_bmz_clock = opponent.conditional_keeps_bmz_clock;
     opponent_options
@@ -877,8 +885,12 @@ fn load_session_charts(
     };
     let opponent_options =
         opponent_play_options(options, opponent, primary.import.chart.source_key_mode());
-    let opponent_chart =
-        Arc::new(transform_loaded_chart(load(&opponent_options)?, &opponent_options)?.chart);
+    let opponent_chart = Arc::new(
+        load(&opponent_options)
+            .and_then(|loaded| transform_loaded_chart(loaded, &opponent_options))
+            .context("cannot reproduce the G-BATTLE opponent's chart")?
+            .chart,
+    );
     // Supply the opponent to the same transform that materializes later branches.
     let mut with_opponent = options.clone();
     with_opponent.opponent_chart = Some(Arc::clone(&opponent_chart));
@@ -1178,6 +1190,9 @@ struct PlayChartImport {
 pub(super) struct LegacySourceKeys {
     key_mode: SourceKeyMode,
     ln_profile: ChartLnProfile,
+    /// The sides whose S-RANDOM OpenLR2's note loop placed while the chart was re-read. BMZ does
+    /// not arrange those sides again.
+    placed_sides: [bool; 2],
 }
 
 /// What `apply_legacy_source_timing` did to a chart.
@@ -1192,6 +1207,171 @@ pub(super) enum LegacySource {
     Reread(LegacySourceKeys),
 }
 
+impl LegacySource {
+    /// The sides whose S-RANDOM is already in the chart's lanes.
+    fn placed_sides(self) -> [bool; 2] {
+        match self {
+            Self::Reread(keys) => keys.placed_sides,
+            _ => [false; 2],
+        }
+    }
+}
+
+/// Why a play cannot take OpenLR2's S-RANDOM placement, or `None` when nothing stops it.
+/// The options OpenLR2 does not have, and the plays [`resolve_lr2_arrangement`] leaves to
+/// the other rules, are not placed.
+///
+/// `strict`: the play reproduces a recorded placement.
+fn lr2_placement_blocker(
+    options: &PlaySessionOptions,
+    key_mode: KeyMode,
+    strict: bool,
+) -> Option<&'static str> {
+    if options.session_mode.is_practice() {
+        return Some("practice");
+    }
+    let applied = options.key_options().resolve(SourceKeyMode::new(key_mode));
+    let battle_presentation = applied.modes().has_display_only_opponent();
+    // The BATTLE option copies the placed side to the other one, and a G-BATTLE without an
+    // opponent chart copies it the same way (a copy that would drop a 2P RANDOM draw the
+    // placement needs on replay). A G-BATTLE with an opponent chart plays the ordinary
+    // single-play chart on its own side: the opponent's side is a separate chart.
+    if applied.double_option().is_battle()
+        || (battle_presentation && options.battle_opponent.is_none())
+    {
+        return Some("battle");
+    }
+    // A battle presentation turns the key mode conversion off for the played chart.
+    // 7 to 9 keys moves the notes after they are arranged as 7 keys, so a recorded 7-key placement
+    // is reproduced first and shown on 9 keys. A new play with it is not one OpenLR2 has.
+    // The other conversions, and 9-key rules, are off for a replay.
+    let shown_on_nine_keys = strict
+        && applied.conversion() == KeyModeConversionConfig::SevenToNine
+        && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7;
+    if applied.conversion() != KeyModeConversionConfig::Off && !shown_on_nine_keys {
+        return Some("key mode conversion");
+    }
+    if options.mirror_lr2_arrangement {
+        return Some("mirrored copy");
+    }
+    // The first stage places a play without the DP flip: OpenLR2 flips inside its loop.
+    if applied.double_option() == DoubleOption::Flip {
+        return Some("DP flip");
+    }
+    None
+}
+
+/// The S-RANDOM OpenLR2 is asked to place for this play, and what the play needs of it.
+struct Lr2PlacementRequest {
+    placement: bmz_chart::import::openlr2::Lr2Placement,
+    /// The sides OpenLR2 places (the S-RANDOM sides of the chart's key mode).
+    sides: [bool; 2],
+    /// A recorded `openlr2_v1`: a chart that cannot take the placement is an error, not a
+    /// reason to arrange it another way.
+    strict: bool,
+}
+
+/// Whether this play arranges its own side anew, so that it takes OpenLR2's S-RANDOM without a
+/// record asking for it. What copies an arrangement or continues one (a replay, a same-arrange
+/// retry, a copied rival chart) does not; a G-BATTLE that only takes the opponent's options, or
+/// nothing, does. Whether the chart and options can take the placement is decided afterwards
+/// ([`lr2_placement_blocker`]).
+///
+/// The S-RANDOM correction setting (`s_random_scheme`) is not consulted: OFF, 40MS and LM 120HZ
+/// all take OpenLR2's placement. A change that keeps BMZ's S-RANDOM for some of them belongs here.
+/// In a DP play with RANDOM on one side and S-RANDOM on the other it then also changes the RANDOM
+/// side: the placement gives it LR2's lane table, while beside BMZ's S-RANDOM it is BMZ's RANDOM.
+fn new_play_takes_lr2_placement(options: &PlaySessionOptions) -> bool {
+    options.lr2_placement == Lr2PlacementMode::Auto
+        && options.replay_player.is_none()
+        && !options.reuse_applied_arrangement
+        && !options.mirror_lr2_arrangement
+        && !options.legacy_arrange_seed
+        && options.arrange_pattern.is_none()
+        && options.lr2_seed.is_none()
+        && options.random_trainer_seed.is_none()
+}
+
+/// Decides whether OpenLR2's S-RANDOM places this play, from the options and the key mode LR2 reads
+/// from the chart file.
+fn lr2_placement_request(
+    import: &ImportResult,
+    options: &PlaySessionOptions,
+    key_mode: KeyMode,
+) -> Result<Option<Lr2PlacementRequest>> {
+    let double = key_mode.is_double();
+    // The 2P option of a single play does not ask for the placement. Beside a placed 1P side it
+    // takes draws: a RANDOM table first, S-RANDOM for the 2P notes the chart keeps.
+    let side_options = [options.arrange, options.arrange_2p];
+    let side_schemes =
+        [options.s_random_scheme, options.s_random_scheme_2p.unwrap_or(options.s_random_scheme)];
+    let is_s_random =
+        [is_lr2_s_random(side_options[0]), double && is_lr2_s_random(side_options[1])];
+    if !is_s_random.contains(&true) {
+        return Ok(None);
+    }
+    let recorded: [bool; 2] = std::array::from_fn(|side| {
+        is_s_random[side] && side_schemes[side] == SRandomScheme::OpenLr2V1
+    });
+    // A copied arrangement (a battle target's) asks for the placement but may do without it.
+    let asks_recorded = recorded.contains(&true);
+    let strict = asks_recorded && options.lr2_placement != Lr2PlacementMode::Copied;
+    // A new play asks for the placement itself; anything that copies an arrangement or
+    // continues one asks by its recorded scheme only.
+    if !asks_recorded && !new_play_takes_lr2_placement(options) {
+        return Ok(None);
+    }
+    let fail = |reason: &str| -> Result<Option<Lr2PlacementRequest>> {
+        if strict {
+            bail!(
+                "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) cannot be reproduced: {reason}"
+            );
+        }
+        tracing::warn!(reason, "OpenLR2's S-RANDOM placement is not used; using BMZ's S-RANDOM");
+        Ok(None)
+    };
+    // One loop places both sides, and its draws alternate by object: a mix of OpenLR2's placement
+    // and another one on the two sides of a DP chart has no OpenLR2 equivalent.
+    if asks_recorded && (0..2).any(|side| is_s_random[side] && !recorded[side]) {
+        return fail("only one side of the chart records it");
+    }
+    if let Some(reason) = lr2_placement_blocker(options, key_mode, strict) {
+        return fail(reason);
+    }
+    let Some(rng) = import.lr2_random_state.clone() else {
+        return fail("no LR2 random seed");
+    };
+    let Some(plan) = lr2_arrange_plan(rng, key_mode, side_options[0], side_options[1]) else {
+        return fail("the key mode or option has no OpenLR2 S-RANDOM");
+    };
+    Ok(Some(Lr2PlacementRequest { placement: plan.placement, sides: is_s_random, strict }))
+}
+
+/// A copied arrangement can record `openlr2_v1` for a play OpenLR2's loop did not place (it fell
+/// back to BMZ's S-RANDOM). Such a side is arranged by BMZ and must not be recorded as OpenLR2's:
+/// a replay or a retry would ask for a placement it cannot get. `None` when nothing changes.
+fn without_unplaced_openlr2_scheme(
+    options: &PlaySessionOptions,
+    placed_sides: [bool; 2],
+) -> Option<PlaySessionOptions> {
+    let stale = |arrange: ArrangeOption, scheme: Option<SRandomScheme>, placed: bool| {
+        is_lr2_s_random(arrange) && !placed && scheme == Some(SRandomScheme::OpenLr2V1)
+    };
+    let first = stale(options.arrange, Some(options.s_random_scheme), placed_sides[0]);
+    let second = stale(options.arrange_2p, options.s_random_scheme_2p, placed_sides[1]);
+    if !first && !second {
+        return None;
+    }
+    let mut adjusted = options.clone();
+    if first {
+        adjusted.s_random_scheme = SRandomScheme::NoThresholdV1;
+    }
+    if second {
+        adjusted.s_random_scheme_2p = Some(SRandomScheme::NoThresholdV1);
+    }
+    Some(adjusted)
+}
+
 /// Re-reads the chart with OpenLR2's clock under LR2. Returns what was done, and the
 /// pre-re-read key values when the chart was re-read.
 fn apply_legacy_source_timing(
@@ -1204,23 +1384,74 @@ fn apply_legacy_source_timing(
         let keys = LegacySourceKeys {
             key_mode: import.chart.source_key_mode(),
             ln_profile: ChartLnProfile::from_chart(&import.chart),
+            placed_sides: [false; 2],
         };
         if options.conditional_keeps_bmz_clock && import.chart.metadata.conditional.is_some() {
             return Ok(LegacySource::KeepsBmzClock);
         }
         let bytes = source.locator()?.read_bytes()?;
         let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
-        bmz_chart::import::openlr2::apply_from_bytes(
+        let random_source = bms_random_source_for_chart(options);
+        // Only an S-RANDOM side asks for the placement; the key mode needs a read of the file.
+        let mut request = if is_lr2_s_random(options.arrange) || is_lr2_s_random(options.arrange_2p)
+        {
+            let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
+                &import.chart,
+                &source.path,
+                &bytes,
+                &random_source,
+                encoding,
+            )?;
+            lr2_placement_request(import, options, key_mode)?
+        } else {
+            None
+        };
+        if import.chart.metadata.conditional.is_some()
+            && request.as_ref().is_some_and(|request| request.strict)
+        {
+            bail!(
+                "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) needs a chart without dynamic branches"
+            );
+        }
+        let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
             &mut import.chart,
             &source.path,
             &bytes,
-            &bms_random_source_for_chart(options),
+            &random_source,
             encoding,
+            request.as_mut().map(|request| &mut request.placement),
         )?;
+        let mut keys = keys;
+        if let Some(request) = request {
+            use bmz_chart::import::openlr2::PlacementOutcome;
+            match outcome {
+                PlacementOutcome::Placed => keys.placed_sides = request.sides,
+                other if request.strict => bail!(
+                    "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) cannot be reproduced: {other:?}"
+                ),
+                other => tracing::warn!(
+                    ?other,
+                    "OpenLR2's S-RANDOM placement is not used; using BMZ's S-RANDOM"
+                ),
+            }
+        }
         if bmz_chart::import::openlr2::keeps_bmz_clock(&import.chart) {
             return Ok(LegacySource::KeepsBmzClock);
         }
         return Ok(LegacySource::Reread(keys));
+    }
+    // OpenLR2's placement is part of the LR2 rule's chart load: a record of it needs that rule.
+    // A copied arrangement (a battle target played under another rule) uses BMZ's own instead.
+    let recorded_side = |arrange: ArrangeOption, scheme: Option<SRandomScheme>| {
+        is_lr2_s_random(arrange) && scheme == Some(SRandomScheme::OpenLr2V1)
+    };
+    if recorded_side(options.arrange, Some(options.s_random_scheme))
+        || recorded_side(options.arrange_2p, options.s_random_scheme_2p)
+    {
+        if options.lr2_placement != Lr2PlacementMode::Copied {
+            bail!("the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) needs the LR2 rule");
+        }
+        tracing::warn!("OpenLR2's S-RANDOM placement needs the LR2 rule; using BMZ's S-RANDOM");
     }
     Ok(LegacySource::NotLegacy)
 }
@@ -1332,7 +1563,10 @@ fn transform_chart_import_with_source(
         BmsRandomSource::Lr2Seed(seed) if import.lr2_random_state.is_some() => Some(seed),
         _ => None,
     };
-    let lr2_options = resolve_lr2_arrangement(&mut import, options);
+    let placed_sides = legacy_source.placed_sides();
+    let unplaced_options = without_unplaced_openlr2_scheme(options, placed_sides);
+    let options = unplaced_options.as_ref().unwrap_or(options);
+    let lr2_options = resolve_lr2_arrangement(&mut import, options, placed_sides);
     let options = lr2_options.as_ref().unwrap_or(options);
     if import.chart.metadata.conditional.is_some()
         && let Some(replay) = &options.replay_player
@@ -1416,9 +1650,13 @@ fn transform_chart_import_with_source(
 
 /// Resolves the LR2 lanes after the chart's `#RANDOM`, then applies those lanes through the
 /// ordinary beatoraja option seeds. The LR2 seed remains available for branch resolution.
+///
+/// A side in `placed_sides` has its S-RANDOM in the chart already (OpenLR2's loop placed it). The
+/// lanes of the other side then come from the same OpenLR2 draws that preceded that loop.
 fn resolve_lr2_arrangement(
     import: &mut ImportResult,
     options: &PlaySessionOptions,
+    placed_sides: [bool; 2],
 ) -> Option<PlaySessionOptions> {
     if options.reuse_applied_arrangement {
         return None;
@@ -1439,11 +1677,15 @@ fn resolve_lr2_arrangement(
 
     let mut resolved = options.clone();
     if resolved.arrange_pattern.is_none() {
-        resolved.arrange_pattern =
-            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, options.arrange_2p);
+        resolved.arrange_pattern = if placed_sides.contains(&true) {
+            lr2_arrange_plan(rng.clone(), key_mode, options.arrange, options.arrange_2p)
+                .and_then(|plan| plan.pattern)
+        } else {
+            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, options.arrange_2p)
+        };
         let draws_lanes = options.arrange == ArrangeOption::Random
             || (key_mode.is_double() && options.arrange_2p == ArrangeOption::Random);
-        if resolved.arrange_pattern.is_none() && draws_lanes {
+        if resolved.arrange_pattern.is_none() && draws_lanes && !placed_sides.contains(&true) {
             tracing::warn!(
                 ?key_mode,
                 "cannot reproduce LR2 RANDOM lanes here; using BMZ arrangement"
@@ -1451,18 +1693,38 @@ fn resolve_lr2_arrangement(
         }
     }
     if let Some(pattern) = resolved.arrange_pattern.as_deref() {
-        let Some((seed, seed_2p)) = super::arrange_mirror::seeds_for_lane_pattern(
+        // A placed side is NORMAL as far as the pattern goes.
+        let seed_arrange = |arrange, placed| if placed { ArrangeOption::Normal } else { arrange };
+        let arrange_1p = seed_arrange(resolved.arrange, placed_sides[0]);
+        let arrange_2p = seed_arrange(resolved.arrange_2p, placed_sides[1]);
+        // Found seeds are of the current scheme, which would move a per-note side that a legacy
+        // seed placed.
+        let keeps_legacy_seed = resolved.legacy_arrange_seed
+            && (resolved.arrange.is_per_note()
+                || (key_mode.is_double() && resolved.arrange_2p.is_per_note()));
+        let found = (!keeps_legacy_seed)
+            .then(|| {
+                super::arrange_mirror::seeds_for_lane_pattern(
+                    key_mode, arrange_1p, arrange_2p, pattern,
+                )
+            })
+            .flatten();
+        if let Some((seed, seed_2p)) = found {
+            resolved.arrange_seed = seed.or(resolved.arrange_seed);
+            resolved.arrange_seed_2p = seed_2p.or(resolved.arrange_seed_2p);
+            resolved.legacy_arrange_seed = false;
+        } else if !super::arrange_mirror::seeds_reproduce_lane_pattern(
             key_mode,
-            resolved.arrange,
-            resolved.arrange_2p,
+            arrange_1p,
+            arrange_2p,
+            resolved.arrange_seed,
+            resolved.arrange_seed_2p,
+            resolved.legacy_arrange_seed,
             pattern,
-        ) else {
+        ) {
             tracing::warn!(?key_mode, "no compatible seeds for the recorded LR2 lane pattern");
             return Some(resolved);
-        };
-        resolved.arrange_seed = seed.or(resolved.arrange_seed);
-        resolved.arrange_seed_2p = seed_2p.or(resolved.arrange_seed_2p);
-        resolved.legacy_arrange_seed = false;
+        }
         resolved.random_trainer_seed = None;
         resolved.arrange_pattern = None;
     }
@@ -1602,7 +1864,11 @@ fn transform_chart_for_play(
             options.arrange_seed.unwrap_or(0),
         )
     };
-    let arrange = if seven_to_six || seven_to_eight {
+    // A side OpenLR2's loop placed is NORMAL for BMZ's arrangement.
+    let placed_sides = legacy_source.placed_sides();
+    let arrange = if placed_sides[0] {
+        ArrangeOption::Normal
+    } else if seven_to_six || seven_to_eight {
         normalize_arrange_for_scratchless_conversion(options.arrange)
     } else {
         options.arrange
@@ -1674,12 +1940,13 @@ fn transform_chart_for_play(
     let duplicate_primary_for_battle = key_mode_conversion == KeyModeConversionConfig::Off
         && battle_presentation
         && options.battle_opponent.is_none();
-    let second_arrange = if matches!(
-        key_mode_conversion,
-        KeyModeConversionConfig::SevenToNine
-            | KeyModeConversionConfig::SevenToSix
-            | KeyModeConversionConfig::SevenToEight
-    ) {
+    let second_arrange = if placed_sides[1]
+        || matches!(
+            key_mode_conversion,
+            KeyModeConversionConfig::SevenToNine
+                | KeyModeConversionConfig::SevenToSix
+                | KeyModeConversionConfig::SevenToEight
+        ) {
         ArrangeOption::Normal
     } else {
         options.arrange_2p
@@ -1697,6 +1964,41 @@ fn transform_chart_for_play(
         options.arrange_pattern.as_deref(),
     );
     applied_arrange.source_key_mode = Some(source_key_mode);
+    applied_arrange.requested_keys = Some(RequestedKeyOptions {
+        key_mode_conversion: options.key_mode_conversion,
+        seven_to_nine_pattern: options.seven_to_nine_pattern,
+        seven_to_nine_type: options.seven_to_nine_type,
+        seven_to_nine_rule_mode: options.seven_to_nine_rule_mode,
+        double_option: options.double_option,
+    });
+    // The placed sides are recorded as the S-RANDOM they are, with the scheme that tells a
+    // replay or a retry to ask OpenLR2's loop for them again.
+    if placed_sides[0] {
+        applied_arrange.arrange = options.arrange;
+        applied_arrange.s_random_scheme = SRandomScheme::OpenLr2V1;
+    }
+    if placed_sides[1] {
+        applied_arrange.arrange_2p = options.arrange_2p;
+        applied_arrange.s_random_scheme_2p = Some(SRandomScheme::OpenLr2V1);
+    }
+    // The pattern of a play with a placed side holds the other side's lanes only.
+    if placed_sides.contains(&true) && applied_arrange.pattern.is_some() {
+        applied_arrange.pattern_is_partial = true;
+    }
+    // OpenLR2 draws for the 2P side of a single play too: the RANDOM table before its loop, and
+    // S-RANDOM for each 2P object the chart keeps. A replay needs the option to place the same
+    // 1P lanes. H-RANDOM has no counterpart in LR2: it counts as NORMAL there, draws nothing and
+    // is not recorded, like the 2P options that take no draws.
+    let single_second_draws = placed_sides[0]
+        && !source_key_mode.is_double()
+        && (options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p));
+    if single_second_draws {
+        applied_arrange.draws_for_2p = true;
+        applied_arrange.arrange_2p = options.arrange_2p;
+        if is_lr2_s_random(options.arrange_2p) {
+            applied_arrange.s_random_scheme_2p = Some(SRandomScheme::OpenLr2V1);
+        }
+    }
     if let Some(taken) = kept_invisible {
         restore_invisible_notes(&mut chart, taken);
     }
@@ -1712,15 +2014,22 @@ fn transform_chart_for_play(
         // Arrange the 1P chart first, then clone that resolved placement to
         // 2P. Applying arrange_2p independently made G-BATTLE's opponent fall
         // in NORMAL while the player used RANDOM/MIRROR.
+        debug_assert!(
+            !applied_arrange.draws_for_2p,
+            "OpenLR2 places no play that copies its own side (`lr2_placement_blocker`)"
+        );
         apply_battle_double_option(&mut chart, KeyTransformation::OpponentBattle);
         applied_arrange.arrange_2p = applied_arrange.arrange;
         applied_arrange.seed_2p = applied_arrange.seed;
         applied_arrange.s_random_scheme_2p = Some(applied_arrange.s_random_scheme);
     }
+    // The 2P option of a single play does not change how the played side is placed.
+    let assist_arrange_2p =
+        if single_second_draws { ArrangeOption::Normal } else { applied_arrange.arrange_2p };
     crate::assist::merge_arrange_assist_level(
         &mut assist_runtime,
         applied_arrange.arrange,
-        applied_arrange.arrange_2p,
+        assist_arrange_2p,
     );
     if seven_to_nine {
         let timing = match options.beatoraja_replay_layout {
@@ -2223,6 +2532,670 @@ pub(super) fn load_or_compute_chart_normalization_gain(
         "computed chart volume normalization analysis"
     );
     Ok(chart_normalization_gain)
+}
+
+#[cfg(test)]
+mod lr2_placement_tests {
+    //! OpenLR2's S-RANDOM placement as the play loader asks for it: a fresh play records
+    //! `openlr2_v1`, a replay or a retry asks for the same placement again, and what OpenLR2 does
+    //! not place keeps BMZ's own S-RANDOM.
+    use super::*;
+
+    /// A 7-key chart with notes on all keys and the scratch at distinct measures, and one chord.
+    const TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00313:01\n#00414:01\n\
+        #00515:01\n#00618:01\n#00719:01\n#00811:0101\n#00912:0101\n#01013:01010101\n\
+        #01116:01010101\n#01215:0101\n";
+    const DP_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00112:01\n#00121:01\n#00122:01\n\
+        #00211:0101\n#00221:0101\n#00313:01\n#00323:01\n";
+
+    fn read(text: &str, options: &PlaySessionOptions) -> Result<TransformedPlayChart> {
+        use crate::storage::import::import_chart_file;
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("placement.bms");
+        std::fs::write(&path, text).unwrap();
+        let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
+        let (source, mut import) =
+            library.load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))?;
+        let legacy_source = apply_legacy_source_timing(&library, &source, &mut import, options)?;
+        transform_chart_import_with_source(import, legacy_source, options)
+    }
+
+    fn fresh(arrange: ArrangeOption) -> PlaySessionOptions {
+        PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            arrange,
+            lr2_placement: Lr2PlacementMode::Auto,
+            bms_random_seed: Some(1234),
+            ..Default::default()
+        }
+    }
+
+    /// `(lane, time)` of every note, in lane order.
+    fn lanes(chart: &PlayableChart) -> Vec<(usize, TimeUs)> {
+        chart
+            .lane_notes
+            .iter()
+            .enumerate()
+            .flat_map(|(lane, notes)| notes.iter().map(move |note| (lane, note.time)))
+            .collect()
+    }
+
+    fn recorded_from(applied: &AppliedArrange) -> PlaySessionOptions {
+        PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            arrange: applied.arrange,
+            arrange_2p: applied.arrange_2p,
+            s_random_scheme: applied.s_random_scheme,
+            s_random_scheme_2p: applied.s_random_scheme_2p,
+            lr2_seed: applied.lr2_seed,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_fresh_lr2_s_random_play_records_openlr2_v1_and_places_the_notes() {
+        let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        let normal = read(TEXT, &fresh(ArrangeOption::Normal)).unwrap();
+        assert_eq!(placed.applied_arrange.arrange, ArrangeOption::SRandom);
+        assert_eq!(placed.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(placed.applied_arrange.lr2_seed, Some(1234));
+        assert_eq!(placed.chart.lane_notes.iter().map(Vec::len).sum::<usize>(), 21);
+        assert_ne!(lanes(&placed.chart), lanes(&normal.chart));
+        // The scratch is not touched by S-RANDOM; the note count per time is unchanged.
+        let scratch_times = |chart: &PlayableChart| {
+            chart.lane_notes[Lane::Scratch.index()].iter().map(|note| note.time).collect::<Vec<_>>()
+        };
+        assert_eq!(scratch_times(&placed.chart), scratch_times(&normal.chart));
+    }
+
+    /// A chart whose `#CONDITIONAL` program the import dropped: the 7-key note of the unselected
+    /// `#IF 1` is in the program, so the play is 5K while the scan of the whole file says 7K. The
+    /// 2P RANDOM table drawn before the placement takes its draws by key mode, so the loader must
+    /// prepare the placement with the key mode of the play.
+    #[test]
+    fn a_dropped_program_is_prepared_with_the_key_mode_it_is_played_in() {
+        let notes: String = (1..=12).map(|m| format!("#{m:03}11:01\n#{m:03}12:0001\n")).collect();
+        let with = |branch: &str| {
+            format!("#BPM 120\n#WAV01 a.wav\n{notes}#RANDOM 2\n#IF 1\n{branch}#ENDIF\n#ENDRANDOM\n")
+        };
+        let fixed = with("");
+        let dropped = with("#CONDITIONAL 1.9\n#WHEN SCORE>=0\n#02018:01\n#ENDCONDITIONAL\n");
+        for seed in 1..40 {
+            let options = PlaySessionOptions {
+                arrange_2p: ArrangeOption::Random,
+                bms_random_seed: Some(seed),
+                ..fresh(ArrangeOption::SRandom)
+            };
+            let expected = read(&fixed, &options).unwrap();
+            let played = read(&dropped, &options).unwrap();
+            assert_eq!(played.chart.layout_key_mode().raw(), KeyMode::K5, "seed {seed}");
+            assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            assert_eq!(lanes(&played.chart), lanes(&expected.chart), "seed {seed}");
+        }
+    }
+
+    /// The S-RANDOM correction does not change a new LR2 play: OFF, 40MS and LM 120HZ all take
+    /// OpenLR2's placement.
+    #[test]
+    fn every_s_random_correction_takes_the_openlr2_placement_in_a_new_play() {
+        use crate::config::profile_config::SRandomCorrectionConfig;
+        let base = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        for correction in [
+            SRandomCorrectionConfig::Lr2,
+            SRandomCorrectionConfig::Beatoraja,
+            SRandomCorrectionConfig::Lm120Hz,
+        ] {
+            let options = PlaySessionOptions {
+                s_random_scheme: SRandomScheme::from_correction(correction),
+                ..fresh(ArrangeOption::SRandom)
+            };
+            let played = read(TEXT, &options).unwrap();
+            assert_eq!(
+                played.applied_arrange.s_random_scheme,
+                SRandomScheme::OpenLr2V1,
+                "{correction:?}"
+            );
+            assert_eq!(lanes(&played.chart), lanes(&base.chart), "{correction:?}");
+        }
+    }
+
+    /// A replay recorded with the correction OFF before OpenLR2's placement (BMZ's own
+    /// S-RANDOM without a threshold) is played with that scheme.
+    #[test]
+    fn a_replay_recorded_with_the_correction_off_keeps_its_bmz_scheme() {
+        let recorded = read(
+            TEXT,
+            &PlaySessionOptions {
+                s_random_scheme: SRandomScheme::NoThresholdV1,
+                arrange_seed: Some(7),
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..fresh(ArrangeOption::SRandom)
+            },
+        )
+        .unwrap();
+        let applied = &recorded.applied_arrange;
+        assert_eq!(applied.s_random_scheme, SRandomScheme::NoThresholdV1);
+        let mut replay = crate::storage::replay::ReplayFile::new(
+            [0; 32],
+            0,
+            None,
+            applied.arrange,
+            applied.seed,
+            applied.pattern.clone(),
+            Vec::new(),
+        )
+        .with_seed_scheme(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+        .with_s_random_schemes(applied.s_random_scheme, applied.s_random_scheme_2p);
+        replay.lr2_seed = applied.lr2_seed;
+        let mut start = crate::screens::play_start::PlayStartOptions {
+            lr2_placement: Lr2PlacementMode::Auto,
+            ..Default::default()
+        };
+        crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+        let mut options = crate::screens::play_start::play_session_options_from_start(
+            &crate::config::app_config::AppConfig::default(),
+            start,
+        );
+        options.rule_mode = RuleMode::Lr2;
+        let replayed = read(TEXT, &options).unwrap();
+        assert_eq!(replayed.applied_arrange.s_random_scheme, SRandomScheme::NoThresholdV1);
+        assert_eq!(lanes(&replayed.chart), lanes(&recorded.chart));
+        let new_play = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        assert_ne!(lanes(&replayed.chart), lanes(&new_play.chart));
+    }
+
+    #[test]
+    fn a_replay_asks_for_the_recorded_placement_and_gets_the_same_lanes() {
+        let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        let replayed = read(TEXT, &recorded_from(&placed.applied_arrange)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&placed.chart));
+        assert_eq!(replayed.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+    }
+
+    #[test]
+    fn s_random_ex_places_the_scratch_with_the_same_loop() {
+        let placed = read(TEXT, &fresh(ArrangeOption::SRandomEx)).unwrap();
+        assert_eq!(placed.applied_arrange.arrange, ArrangeOption::SRandomEx);
+        assert_eq!(placed.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let replayed = read(TEXT, &recorded_from(&placed.applied_arrange)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&placed.chart));
+    }
+
+    /// OpenLR2 draws the RANDOM table of the 2P side of a single play too, before its S-RANDOM
+    /// loop (`LR2_bmsload.cpp`, the `keymode == 7 || 14` branch for each player), so a 2P RANDOM
+    /// moves the draws the loop takes; every other 2P option draws nothing.
+    #[test]
+    fn a_single_play_random_second_side_draws_its_table_before_the_placement() {
+        let base = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        let random_2p = PlaySessionOptions {
+            arrange_2p: ArrangeOption::Random,
+            ..fresh(ArrangeOption::SRandom)
+        };
+        let drawn = read(TEXT, &random_2p).unwrap();
+        assert_ne!(lanes(&drawn.chart), lanes(&base.chart));
+        assert_eq!(drawn.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        // The replay records the 2P option, and places the same lanes from it.
+        assert_eq!(drawn.applied_arrange.arrange_2p, ArrangeOption::Random);
+        let replayed = read(TEXT, &recorded_from(&drawn.applied_arrange)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&drawn.chart));
+        // Without the 2P option a replay would place the other lanes: it is what is recorded.
+        let without = PlaySessionOptions {
+            arrange_2p: ArrangeOption::Normal,
+            ..recorded_from(&drawn.applied_arrange)
+        };
+        assert_eq!(lanes(&read(TEXT, &without).unwrap().chart), lanes(&base.chart));
+        // The other options of the 2P side draw nothing on a chart without 2P notes and are not
+        // recorded (S-RANDOM is: it draws for the 2P notes a chart keeps).
+        for other in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::RRandom] {
+            let read = read(
+                TEXT,
+                &PlaySessionOptions { arrange_2p: other, ..fresh(ArrangeOption::SRandom) },
+            )
+            .unwrap();
+            assert_eq!(lanes(&read.chart), lanes(&base.chart), "{other:?}");
+            assert_eq!(read.applied_arrange.arrange_2p, ArrangeOption::Normal, "{other:?}");
+        }
+    }
+
+    /// The shared oracle cases `srandom_{7k,5k}_p2_random` (`scripts/legacy-compare/cases`): a
+    /// single-play S-RANDOM with a RANDOM 2P side. Their `expected.csv` is OpenLR2's own output
+    /// with every lane pressed at every note, so its judgements list where each note landed. The
+    /// player's lane plan (`lr2_arrange_plan`) must put the notes on the same lanes, and the
+    /// legacy_compare example (which runs the same cases) agrees with the same file.
+    #[test]
+    fn the_player_places_the_shared_single_play_random_second_side_cases_as_openlr2_does() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/legacy-compare/cases");
+        for (name, key_mode) in
+            [("srandom_7k_p2_random", KeyMode::K7), ("srandom_5k_p2_random", KeyMode::K5)]
+        {
+            let dir = root.join(name);
+            let text = std::fs::read_to_string(dir.join("chart.bms")).unwrap();
+            let case: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join("case.json")).unwrap())
+                    .unwrap();
+            assert_eq!(case["arrange"], 3, "{name}");
+            assert_eq!(case["arrange_2p"], 2, "{name}");
+            let options = |arrange_2p| PlaySessionOptions {
+                arrange_2p,
+                bms_random_seed: Some(case["seed"].as_u64().unwrap()),
+                ..fresh(ArrangeOption::SRandom)
+            };
+            let mut expected: Vec<(usize, i64)> = std::fs::read_to_string(dir.join("expected.csv"))
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    let field: Vec<&str> = line.split(',').collect();
+                    (field[0] == "J")
+                        .then(|| (field[2].parse().unwrap(), field[1].parse().unwrap()))
+                })
+                .collect();
+            expected.sort();
+            let placed = |arrange_2p| {
+                let read = read(&text, &options(arrange_2p)).unwrap();
+                assert_eq!(read.chart.layout_key_mode().raw(), key_mode, "{name}");
+                assert_eq!(
+                    read.applied_arrange.s_random_scheme,
+                    SRandomScheme::OpenLr2V1,
+                    "{name}"
+                );
+                let mut lanes: Vec<(usize, i64)> = lanes(&read.chart)
+                    .into_iter()
+                    .map(|(lane, time)| (lane, time.0 / 1000))
+                    .collect();
+                lanes.sort();
+                lanes
+            };
+            assert_eq!(placed(ArrangeOption::Random), expected, "{name}");
+            // The 2P draw is what the case is about: without it the lanes are others.
+            assert_ne!(placed(ArrangeOption::Normal), expected, "{name}");
+        }
+    }
+
+    /// A 2P note under a `#RANDOM` branch stays in the chart LR2 plays as 7 keys.
+    const SECOND_SIDE_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 2\n#00121:01\n\
+        #ENDIF\n#ENDRANDOM\n#00219:01\n#00311:01\n";
+
+    fn both(first: ArrangeOption, second: ArrangeOption, seed: u64) -> PlaySessionOptions {
+        PlaySessionOptions { arrange_2p: second, bms_random_seed: Some(seed), ..fresh(first) }
+    }
+
+    fn placed_at(chart: &PlayableChart) -> Vec<(Lane, i64)> {
+        let mut notes: Vec<_> =
+            lanes(chart).into_iter().map(|(lane, time)| (Lane::ALL[lane], time.0)).collect();
+        notes.sort_by_key(|&(_, time)| time);
+        notes
+    }
+
+    /// The replay of `applied`, and a same-arrange retry of it, play the lanes of `chart`.
+    fn check_replay_and_retry(text: &str, played: &TransformedPlayChart) {
+        let applied = &played.applied_arrange;
+        let replayed = read(text, &recorded_from(applied)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&played.chart), "replay");
+        assert_eq!(replayed.applied_arrange.arrange_2p, applied.arrange_2p);
+        let retry =
+            PlaySessionOptions { reuse_applied_arrangement: true, ..recorded_from(applied) };
+        let retried = read(text, &retry).unwrap();
+        assert_eq!(lanes(&retried.chart), lanes(&played.chart), "retry");
+        assert_eq!(retried.applied_arrange.arrange_2p, applied.arrange_2p);
+    }
+
+    /// OpenLR2's note loop does not look at the key mode: a 2P S-RANDOM of a single play draws
+    /// for the 2P notes the chart keeps, before the later 1P notes. Seed 1 draws 6, 0, 0.
+    #[test]
+    fn a_single_play_s_random_second_side_draws_for_the_notes_it_keeps() {
+        let options = both(ArrangeOption::SRandom, ArrangeOption::SRandom, 1);
+        let played = read(SECOND_SIDE_TEXT, &options).unwrap();
+        assert_eq!(played.chart.layout_key_mode().raw(), KeyMode::K7);
+        assert_eq!(
+            placed_at(&played.chart),
+            [(Lane::Key14, 2_000_000), (Lane::Key1, 4_000_000), (Lane::Key1, 6_000_000)]
+        );
+        assert_eq!(played.applied_arrange.arrange_2p, ArrangeOption::SRandom);
+        assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let normal =
+            read(SECOND_SIDE_TEXT, &both(ArrangeOption::SRandom, ArrangeOption::Normal, 1))
+                .unwrap();
+        assert_eq!(
+            placed_at(&normal.chart),
+            [(Lane::Key8, 2_000_000), (Lane::Key7, 4_000_000), (Lane::Key1, 6_000_000)]
+        );
+    }
+
+    #[test]
+    fn a_single_play_s_random_second_side_is_replayed_and_retried_the_same() {
+        let options = both(ArrangeOption::SRandom, ArrangeOption::SRandom, 1);
+        let played = read(SECOND_SIDE_TEXT, &options).unwrap();
+        assert_eq!(placed_at(&played.chart)[1], (Lane::Key1, 4_000_000));
+        check_replay_and_retry(SECOND_SIDE_TEXT, &played);
+        // The record is needed: without the 2P option the 1P notes move.
+        let without = PlaySessionOptions {
+            arrange_2p: ArrangeOption::Normal,
+            ..recorded_from(&played.applied_arrange)
+        };
+        let without = read(SECOND_SIDE_TEXT, &without).unwrap();
+        assert_eq!(placed_at(&without.chart)[1], (Lane::Key7, 4_000_000));
+    }
+
+    /// S-RANDOM-EX on either side. A 2P S-RANDOM-EX of a single play does not change how the
+    /// played side is placed, so it is not an assist.
+    #[test]
+    fn a_single_play_s_random_ex_second_side_draws_with_the_scratch() {
+        // The 1P note of 4,000ms goes on the scratch when the 1P side is S-RANDOM-EX.
+        for (first, second, at_4000) in [
+            (ArrangeOption::SRandom, ArrangeOption::SRandomEx, Lane::Key1),
+            (ArrangeOption::SRandomEx, ArrangeOption::SRandom, Lane::Scratch),
+            (ArrangeOption::SRandomEx, ArrangeOption::SRandomEx, Lane::Scratch),
+        ] {
+            let played = read(SECOND_SIDE_TEXT, &both(first, second, 1)).unwrap();
+            assert_eq!(
+                placed_at(&played.chart),
+                [(Lane::Key14, 2_000_000), (at_4000, 4_000_000), (Lane::Key1, 6_000_000)],
+                "{first:?} {second:?}"
+            );
+            assert_eq!(played.applied_arrange.arrange_2p, second, "{first:?} {second:?}");
+            check_replay_and_retry(SECOND_SIDE_TEXT, &played);
+            let normal = read(SECOND_SIDE_TEXT, &both(first, ArrangeOption::Normal, 1)).unwrap();
+            assert_eq!(
+                played.assist_runtime.level, normal.assist_runtime.level,
+                "{first:?} {second:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_five_key_single_play_s_random_second_side_draws_for_its_notes() {
+        let text = SECOND_SIDE_TEXT.replace("#00219:01", "#00215:01");
+        let seed = (1..100)
+            .find(|&seed| {
+                let drawn = both(ArrangeOption::SRandom, ArrangeOption::SRandom, seed);
+                let normal = both(ArrangeOption::SRandom, ArrangeOption::Normal, seed);
+                let drawn = placed_at(&read(&text, &drawn).unwrap().chart);
+                let normal = placed_at(&read(&text, &normal).unwrap().chart);
+                drawn.len() == 3 && drawn[1..] != normal[1..]
+            })
+            .expect("a seed whose 1P lanes the 2P draw moves");
+        let played =
+            read(&text, &both(ArrangeOption::SRandom, ArrangeOption::SRandom, seed)).unwrap();
+        assert_eq!(played.chart.layout_key_mode().raw(), KeyMode::K5);
+        assert_eq!(played.applied_arrange.arrange_2p, ArrangeOption::SRandom);
+        assert_eq!(seed, 1);
+        assert_eq!(
+            placed_at(&played.chart),
+            [(Lane::Key12, 2_000_000), (Lane::Key1, 4_000_000), (Lane::Key1, 6_000_000)]
+        );
+        check_replay_and_retry(&text, &played);
+    }
+
+    #[test]
+    fn a_single_play_s_random_second_side_changes_nothing_without_second_side_notes() {
+        let base = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        for second in [ArrangeOption::SRandom, ArrangeOption::SRandomEx] {
+            let options =
+                PlaySessionOptions { arrange_2p: second, ..fresh(ArrangeOption::SRandom) };
+            let played = read(TEXT, &options).unwrap();
+            assert_eq!(lanes(&played.chart), lanes(&base.chart), "{second:?}");
+            assert_eq!(played.applied_arrange.arrange_2p, second);
+        }
+    }
+
+    /// Without S-RANDOM on the played side the 2P S-RANDOM is not reproduced (a known
+    /// difference: it does not change the 1P lanes).
+    #[test]
+    fn a_single_play_second_side_s_random_alone_is_not_placed() {
+        for first in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::Random] {
+            let played = read(SECOND_SIDE_TEXT, &both(first, ArrangeOption::SRandom, 1)).unwrap();
+            assert_ne!(
+                played.applied_arrange.s_random_scheme,
+                SRandomScheme::OpenLr2V1,
+                "{first:?}"
+            );
+            assert_eq!(played.applied_arrange.arrange_2p, ArrangeOption::Normal, "{first:?}");
+            assert_eq!(placed_at(&played.chart)[0], (Lane::Key8, 2_000_000), "{first:?}");
+        }
+    }
+
+    /// A side OpenLR2 placed beside a fixed side: the recorded pattern is the fixed side's only.
+    #[test]
+    fn a_placed_side_beside_a_fixed_side_records_a_partial_pattern() {
+        for (first, second) in [
+            (ArrangeOption::SRandom, ArrangeOption::Random),
+            (ArrangeOption::Random, ArrangeOption::SRandom),
+        ] {
+            let played = read(DP_TEXT, &both(first, second, 1234)).unwrap();
+            let applied = &played.applied_arrange;
+            assert!(applied.pattern.is_some(), "{first:?} {second:?}");
+            assert!(applied.pattern_is_partial, "{first:?} {second:?}");
+        }
+        let both_placed =
+            read(DP_TEXT, &both(ArrangeOption::SRandom, ArrangeOption::SRandom, 1234)).unwrap();
+        assert!(both_placed.applied_arrange.pattern.is_none());
+    }
+
+    /// A RANDOM-EX 2P side of a single play is not reproduced: BMZ's own S-RANDOM places it.
+    #[test]
+    fn a_single_play_random_ex_second_side_falls_back_to_the_bmz_s_random() {
+        let read = read(
+            TEXT,
+            &PlaySessionOptions {
+                arrange_2p: ArrangeOption::RandomEx,
+                arrange_seed: Some(7),
+                ..fresh(ArrangeOption::SRandom)
+            },
+        )
+        .unwrap();
+        assert_ne!(read.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(read.applied_arrange.arrange, ArrangeOption::SRandom);
+    }
+
+    /// The 2P side of a 5-key chart draws its table as well.
+    #[test]
+    fn a_five_key_play_random_second_side_draws_its_table_too() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#PLAYER 1\n#00111:01\n#00212:01\n#00313:01\n\
+            #00414:01\n#00515:01\n#00611:0101\n#00712:0101\n#00813:01010101\n#00914:0101\n\
+            #01015:01010101\n#01111:01\n#01212:01\n";
+        let base = read(text, &fresh(ArrangeOption::SRandom)).unwrap();
+        let drawn = read(
+            text,
+            &PlaySessionOptions {
+                arrange_2p: ArrangeOption::Random,
+                ..fresh(ArrangeOption::SRandom)
+            },
+        )
+        .unwrap();
+        assert_eq!(base.chart.layout_key_mode().raw(), KeyMode::K5);
+        assert_eq!(drawn.applied_arrange.arrange_2p, ArrangeOption::Random);
+        let replayed = read(text, &recorded_from(&drawn.applied_arrange)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&drawn.chart));
+    }
+
+    /// The arrangement seed of a copied rival (KEY7 RIVALCHART) does not decide an LR2 S-RANDOM
+    /// play: OpenLR2's placement comes from this play's LR2 seed, as the LR2 RANDOM lanes do.
+    #[test]
+    fn a_rival_chart_s_random_seed_does_not_decide_the_openlr2_placement() {
+        let own = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        for rival_seed in [1, 99, 123_456] {
+            let copied = read(
+                TEXT,
+                &PlaySessionOptions {
+                    arrange_seed: Some(rival_seed),
+                    ..fresh(ArrangeOption::SRandom)
+                },
+            )
+            .unwrap();
+            assert_eq!(lanes(&copied.chart), lanes(&own.chart), "{rival_seed}");
+            assert_eq!(copied.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        }
+    }
+
+    /// A copied arrangement (a battle target's) that asks for OpenLR2's placement where this play
+    /// cannot take it falls back to BMZ's S-RANDOM, and is not recorded as OpenLR2's.
+    #[test]
+    fn a_copied_placement_that_cannot_be_reproduced_falls_back_to_the_bmz_s_random() {
+        let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        let copied = || PlaySessionOptions {
+            lr2_placement: Lr2PlacementMode::Copied,
+            arrange_seed: Some(7),
+            ..recorded_from(&placed.applied_arrange)
+        };
+        // The same options place the chart as OpenLR2 does when nothing stops them.
+        let same = read(TEXT, &copied()).unwrap();
+        assert_eq!(lanes(&same.chart), lanes(&placed.chart));
+        assert_eq!(same.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let bmz = |options: &PlaySessionOptions| {
+            let read = read(
+                TEXT,
+                &PlaySessionOptions {
+                    lr2_placement: Lr2PlacementMode::Recorded,
+                    s_random_scheme: SRandomScheme::NoThresholdV1,
+                    ..options.clone()
+                },
+            )
+            .unwrap();
+            lanes(&read.chart)
+        };
+        for options in [
+            PlaySessionOptions { mirror_lr2_arrangement: true, ..copied() },
+            PlaySessionOptions {
+                key_mode_conversion: KeyModeConversionConfig::SevenToNine,
+                ..copied()
+            },
+            PlaySessionOptions { rule_mode: RuleMode::Beatoraja, ..copied() },
+        ] {
+            let read = read(TEXT, &options).unwrap();
+            assert_ne!(read.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            assert_eq!(read.applied_arrange.arrange, ArrangeOption::SRandom);
+            if !options.key_mode_conversion.applies_to(SourceKeyMode::K7) {
+                assert_eq!(lanes(&read.chart), bmz(&options));
+            }
+        }
+        // The same requests are errors for a recorded (not copied) arrangement.
+        assert!(
+            read(
+                TEXT,
+                &PlaySessionOptions {
+                    mirror_lr2_arrangement: true,
+                    ..recorded_from(&placed.applied_arrange)
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dp_places_both_sides_with_one_loop_and_replays_it() {
+        let options = PlaySessionOptions {
+            arrange_2p: ArrangeOption::SRandom,
+            ..fresh(ArrangeOption::SRandom)
+        };
+        let placed = read(DP_TEXT, &options).unwrap();
+        assert_eq!(placed.chart.layout_key_mode().raw(), KeyMode::K10);
+        assert_eq!(placed.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(placed.applied_arrange.s_random_scheme_2p, Some(SRandomScheme::OpenLr2V1));
+        let replayed = read(DP_TEXT, &recorded_from(&placed.applied_arrange)).unwrap();
+        assert_eq!(lanes(&replayed.chart), lanes(&placed.chart));
+    }
+
+    #[test]
+    fn out_of_scope_plays_keep_the_bmz_s_random_and_do_not_record_openlr2_v1() {
+        // DP flip (first stage), the ordinary rule, and a replay of the LM 120Hz scheme.
+        let flip = PlaySessionOptions {
+            double_option: DoubleOption::Flip,
+            arrange_2p: ArrangeOption::SRandom,
+            ..fresh(ArrangeOption::SRandom)
+        };
+        let flipped = read(DP_TEXT, &flip).unwrap();
+        assert_ne!(flipped.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let beatoraja =
+            PlaySessionOptions { rule_mode: RuleMode::Beatoraja, ..fresh(ArrangeOption::SRandom) };
+        let read_beatoraja = read(TEXT, &beatoraja).unwrap();
+        assert_ne!(read_beatoraja.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let old = PlaySessionOptions {
+            lr2_placement: Lr2PlacementMode::Recorded,
+            s_random_scheme: SRandomScheme::Lm120HzV1,
+            lr2_seed: Some(5),
+            ..fresh(ArrangeOption::SRandom)
+        };
+        let old_read = read(TEXT, &old).unwrap();
+        assert_eq!(old_read.applied_arrange.s_random_scheme, SRandomScheme::Lm120HzV1);
+    }
+
+    #[test]
+    fn a_recorded_placement_that_cannot_be_reproduced_is_an_error() {
+        let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
+        for (conversion, rule, reproduced) in [
+            // The 7-key placement is reproduced, then shown on 9 keys.
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys7, true),
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys9, false),
+            (KeyModeConversionConfig::SevenToSix, SevenToNineRuleMode::Keys7, false),
+            (KeyModeConversionConfig::SevenToEight, SevenToNineRuleMode::Keys7, false),
+            (KeyModeConversionConfig::SpToDp, SevenToNineRuleMode::Keys7, false),
+        ] {
+            let mut options = recorded_from(&placed.applied_arrange);
+            options.key_mode_conversion = conversion;
+            options.seven_to_nine_rule_mode = rule;
+            assert_eq!(read(TEXT, &options).is_ok(), reproduced, "{conversion:?} {rule:?}");
+        }
+        // Without the LR2 rule the chart is not re-read, so the placement cannot be asked for.
+        let mut other_rule = recorded_from(&placed.applied_arrange);
+        other_rule.rule_mode = RuleMode::Beatoraja;
+        assert!(read(TEXT, &other_rule).is_err());
+    }
+
+    /// A 5-key chart whose five lanes hold long notes while a tap comes: OpenLR2 finds no lane
+    /// for the tap and redraws without end, so BMZ places the chart with its own S-RANDOM.
+    #[test]
+    fn a_chart_openlr2_cannot_place_falls_back_to_the_bmz_s_random() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#PLAYER 1\n#00151:01000001\n#00152:01000001\n\
+            #00153:01000001\n#00154:01000001\n#00155:01000001\n#00111:00000100\n";
+        let own = PlaySessionOptions { arrange_seed: Some(7), ..fresh(ArrangeOption::SRandom) };
+        let result = read(text, &own).unwrap();
+        assert_ne!(result.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(result.applied_arrange.arrange, ArrangeOption::SRandom);
+        // The lanes are BMZ's own S-RANDOM of the same options, not OpenLR2's partial result.
+        let bmz =
+            read(text, &PlaySessionOptions { lr2_placement: Lr2PlacementMode::Recorded, ..own })
+                .unwrap();
+        assert_eq!(lanes(&result.chart), lanes(&bmz.chart));
+        assert_eq!(result.applied_arrange.seed, bmz.applied_arrange.seed);
+        assert_eq!(result.applied_arrange.s_random_scheme, bmz.applied_arrange.s_random_scheme);
+        // A replay that recorded the placement cannot be reproduced on it.
+        let recorded = PlaySessionOptions {
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            lr2_seed: Some(1234),
+            ..fresh(ArrangeOption::SRandom)
+        };
+        assert!(
+            read(
+                text,
+                &PlaySessionOptions { lr2_placement: Lr2PlacementMode::Recorded, ..recorded }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_preview_does_not_give_a_fixed_pattern_for_s_random() {
+        let arrangement = crate::screens::play_start::BattleTargetArrangement {
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::Normal,
+            double_option: DoubleOption::Off,
+            arrange_seed: None,
+            arrange_seed_2p: None,
+            packed_seed: None,
+            lr2_seed: Some(1234),
+            arrange_pattern: None,
+            legacy_arrange_seed: false,
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            s_random_scheme_2p: None,
+            h_random_threshold_ms: None,
+        };
+        assert!(preview_arrange_pattern(SourceKeyMode::K7, &arrangement).is_none());
+    }
 }
 
 #[cfg(test)]

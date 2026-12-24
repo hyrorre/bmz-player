@@ -507,18 +507,88 @@ pub(in crate::app) fn apply_retry_arrange(
     mode: ResultRetryMode,
 ) {
     if mode == ResultRetryMode::SameArrange {
-        apply_arrange_override(options, applied);
+        apply_same_arrange_retry(options, applied);
         return;
     }
-    options.key_mode_conversion = applied.key_mode_conversion;
-    options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
-    options.seven_to_nine_type = applied.seven_to_nine_type;
-    options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    copy_requested_conversion(options, applied);
     options.beatoraja_replay_layout = applied.beatoraja_replay_layout;
     options.score_save_disabled |= applied.score_persistence_disabled();
     options.arrange = applied.arrange;
-    options.arrange_2p = applied.arrange_2p;
-    options.double_option = applied.double_option;
+    if applied.arranges_second_side() {
+        options.arrange_2p = applied.arrange_2p;
+    }
+    copy_requested_double_option(options, applied);
+    options.arrange_pattern = None;
+}
+
+/// SameArrange: the arrangement of the play, prepared with the key options it asked for.
+pub(in crate::app) fn apply_same_arrange_retry(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+) {
+    apply_arrange_override(options, applied);
+    copy_requested_conversion(options, applied);
+    copy_requested_double_option(options, applied);
+}
+
+/// A replay plays as a normal session whatever the selection says. The selected practice or battle
+/// would come back in its same-arrange retry, where OpenLR2's recorded placement cannot be
+/// reproduced: that retry keeps the session of the play. A battle with an opponent takes it.
+pub(in crate::app) fn keep_session_of_openlr2_placement(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+    played: SessionMode,
+) {
+    use crate::screens::play_session::SRandomScheme::OpenLr2V1;
+    let placed =
+        applied.s_random_scheme == OpenLr2V1 || applied.s_random_scheme_2p == Some(OpenLr2V1);
+    let blocked = options.session_mode.is_practice()
+        || (options.session_mode.is_battle() && options.battle_target.is_none());
+    if placed && blocked {
+        options.session_mode = played;
+        options.autoplay = played.primary_autoplay();
+    }
+}
+
+/// The key options the play asked for. An imported beatoraja layout is played as it was applied.
+fn requested_keys(
+    applied: &AppliedArrange,
+) -> Option<crate::screens::play_session::RequestedKeyOptions> {
+    applied.requested_keys.filter(|_| applied.beatoraja_replay_layout.is_none())
+}
+
+fn copy_requested_conversion(options: &mut PlayStartOptions, applied: &AppliedArrange) {
+    if let Some(requested) = requested_keys(applied) {
+        options.key_mode_conversion = requested.key_mode_conversion;
+        options.seven_to_nine_pattern = requested.seven_to_nine_pattern;
+        options.seven_to_nine_type = requested.seven_to_nine_type;
+        options.seven_to_nine_rule_mode = requested.seven_to_nine_rule_mode;
+    } else {
+        options.key_mode_conversion = applied.key_mode_conversion;
+        options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
+        options.seven_to_nine_type = applied.seven_to_nine_type;
+        options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    }
+}
+
+fn copy_requested_double_option(options: &mut PlayStartOptions, applied: &AppliedArrange) {
+    options.double_option =
+        requested_keys(applied).map_or(applied.double_option, |requested| requested.double_option);
+}
+
+/// DifferentArrange from the result screen: the options of the selection, with the 1P option and
+/// the conversion of the finished play.
+pub(in crate::app) fn apply_result_retry_different_arrange(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+) {
+    if applied.beatoraja_replay_layout.is_some() {
+        apply_retry_arrange(options, applied, ResultRetryMode::DifferentArrange);
+        return;
+    }
+    copy_requested_conversion(options, applied);
+    options.score_save_disabled |= applied.score_persistence_disabled();
+    options.arrange = applied.arrange;
     options.arrange_pattern = None;
 }
 

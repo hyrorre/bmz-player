@@ -658,8 +658,10 @@ fn finish_session_snapshot_result(
     } = request;
     // Skin and same-layout retry can show a duplicate of the player's arrangement
     // on 2P. Only independent scoring sides belong in history, replays and IR.
+    // The 2P option OpenLR2 drew for belongs to the placement of 1P: it is kept, as in a play
+    // without an opponent.
     let mut recorded_arrange = applied_arrange.clone();
-    if snapshot.key_modes().has_display_only_opponent() {
+    if snapshot.key_modes().has_display_only_opponent() && !applied_arrange.draws_for_2p {
         recorded_arrange.arrange_2p = crate::select_options::ArrangeOption::Normal;
         recorded_arrange.seed_2p = None;
         recorded_arrange.s_random_scheme_2p = None;
@@ -1377,5 +1379,5 @@ fn ensure_storable_session(session: &GameSession, readiness: FinishSessionReadin
 #[cfg(test)]
 #[path = "play_finish/tests.rs"]
 mod tests;
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 pub(crate) use tests::session as fixture_finished_session;

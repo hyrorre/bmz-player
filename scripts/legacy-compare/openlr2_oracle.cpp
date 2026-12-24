@@ -11,11 +11,11 @@
 // Input (stdin, one directive per line):
 //   chart <path>            BMS file (UTF-8 path)
 //   keymode <5|7|10|14>     BMSMETA keymode
-//   random <p1> [p2]        OPTION_RANDOM_* (0 off, 1 mirror, 2 random)
+//   random <p1> [p2]        OPTION_RANDOM_* (0 off, 1 mirror, 2 random, 3 s-random)
 //   seed <n>                LR2 random seed (non-zero)
 //   gauge <0..5>            GROOVE HARD DEATH EASY P-ATTACK G-ATTACK
 //   randfix <p1> [p2]       fixed key for RANDOM (replay op 105/155)
-//   randsc <p1> [p2]        scratch randomisation (replay op 106/156)
+//   randsc <p1> [p2]        scratch randomisation (replay op 106/156; S-RANDOM moves the scratch)
 //   dpflip <0|1>            DP side flip (replay op 206)
 //   end <ms>                last poll (default: last object + 3000 ms)
 //   columns <0|1>           debug: print X lines when a column's IR counts change

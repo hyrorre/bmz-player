@@ -85,6 +85,28 @@ pub enum SRandomScheme {
     /// LR2: no interval threshold; only simultaneous notes and held long notes
     /// keep a lane busy.
     NoThresholdV1,
+    /// OpenLR2's own placement (the S-RANDOM loop of `ParseBmsFile`), run by the chart loader
+    /// from the replay's LR2 seed. The side is not arranged by BMZ: this value only records
+    /// where its lanes came from, so a replay or a retry can ask for the same placement.
+    OpenLr2V1,
+}
+
+/// Whether a play takes OpenLR2's own S-RANDOM placement under the LR2 rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lr2PlacementMode {
+    /// A fresh play: every S-RANDOM side that can be placed as OpenLR2 does is, whatever the
+    /// profile's S-RANDOM correction says. A side that cannot be keeps the correction's scheme.
+    Auto,
+    /// Only the sides whose recorded scheme is [`SRandomScheme::OpenLr2V1`] are placed;
+    /// the others keep the scheme they were recorded with. The default, so that nothing
+    /// that is not a fresh play changes.
+    #[default]
+    Recorded,
+    /// The arrangement was copied from another play (a battle target): a recorded
+    /// [`SRandomScheme::OpenLr2V1`] asks for the placement as in `Recorded`, but a play that
+    /// cannot take it (a mirrored copy, another rule, a chart OpenLR2 cannot place) falls back
+    /// to BMZ's own S-RANDOM with a warning instead of failing to start.
+    Copied,
 }
 
 #[derive(Debug)]
@@ -102,12 +124,14 @@ impl SRandomScheme {
     pub const LEGACY_40MS_V1: &'static str = "legacy_40ms_v1";
     pub const LM_120HZ_V1: &'static str = "lm_120hz_v1";
     pub const NO_THRESHOLD_V1: &'static str = "no_threshold_v1";
+    pub const OPENLR2_V1: &'static str = "openlr2_v1";
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Legacy40MsV1 => Self::LEGACY_40MS_V1,
             Self::Lm120HzV1 => Self::LM_120HZ_V1,
             Self::NoThresholdV1 => Self::NO_THRESHOLD_V1,
+            Self::OpenLr2V1 => Self::OPENLR2_V1,
         }
     }
 
@@ -125,6 +149,7 @@ impl SRandomScheme {
             Self::LEGACY_40MS_V1 => Ok(Self::Legacy40MsV1),
             Self::LM_120HZ_V1 => Ok(Self::Lm120HzV1),
             Self::NO_THRESHOLD_V1 => Ok(Self::NoThresholdV1),
+            Self::OPENLR2_V1 => Ok(Self::OpenLr2V1),
             _ => bail!(UnsupportedSRandomScheme(value.to_owned())),
         }
     }
@@ -207,6 +232,9 @@ pub struct PlaySessionOptions {
     pub lr2_seed: Option<u32>,
     /// Reflect the copied layout after resolving the LR2 branch and lane sequence.
     pub mirror_lr2_arrangement: bool,
+    /// Whether this play takes OpenLR2's S-RANDOM placement by itself (a fresh play) or only
+    /// where the recorded scheme asks for it.
+    pub lr2_placement: Lr2PlacementMode,
     /// Recorded `#RANDOM` decisions, in source order, for exact replay.
     pub bms_random_choices: Option<Vec<i32>>,
     /// Recorded `#SWITCH` decisions, in source order, for exact replay.
@@ -274,6 +302,16 @@ pub struct BattleOpponentOptions {
     pub conditional_keeps_bmz_clock: bool,
 }
 
+/// The key options a play was prepared with, whether or not they apply to the keys of its chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestedKeyOptions {
+    pub key_mode_conversion: KeyModeConversionConfig,
+    pub seven_to_nine_pattern: SevenToNinePattern,
+    pub seven_to_nine_type: SevenToNineType,
+    pub seven_to_nine_rule_mode: SevenToNineRuleMode,
+    pub double_option: DoubleOption,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
@@ -302,6 +340,13 @@ pub struct AppliedArrange {
     pub pattern: Option<Vec<u8>>,
     /// The lane pattern omits a DP side that was arranged per note.
     pub(crate) pattern_is_partial: bool,
+    /// `arrange_2p` of a single play is the 2P option OpenLR2 drew for while it placed the 1P
+    /// lanes, not an arrangement of notes on 2P: a record without it places other 1P lanes.
+    pub(crate) draws_for_2p: bool,
+    /// What the play asked for, where the fields below hold what was applied. The library can list
+    /// other keys than LR2 reads, and a start is prepared and keyed by the listed ones: a retry
+    /// asks for the same again. A replay's own start is in here, not the selection behind it.
+    pub(crate) requested_keys: Option<RequestedKeyOptions>,
     /// Key-mode conversion actually applied to the source chart.
     pub key_mode_conversion: KeyModeConversionConfig,
     pub seven_to_nine_pattern: SevenToNinePattern,
@@ -321,6 +366,15 @@ impl AppliedArrange {
             seven_to_nine_pattern: self.seven_to_nine_pattern.value(),
             seven_to_nine_type: self.seven_to_nine_type.value(),
         })
+    }
+
+    /// Whether notes on 2P were arranged by `arrange_2p`. In a single play (a G-BATTLE too) the
+    /// value is not the 2P option the play was started with: that one is not applied to notes,
+    /// but still decides how 1P is placed (OpenLR2's draws, or none with a 2P RANDOM-EX).
+    pub(crate) fn arranges_second_side(&self) -> bool {
+        self.source_key_mode.is_none_or(SourceKeyMode::is_double)
+            || self.double_option.is_battle()
+            || self.key_mode_conversion == KeyModeConversionConfig::SpToDp
     }
 
     pub const fn key_mode_converted(&self) -> bool {
@@ -553,6 +607,7 @@ impl Default for PlaySessionOptions {
             bms_random_seed: None,
             lr2_seed: None,
             mirror_lr2_arrangement: false,
+            lr2_placement: Lr2PlacementMode::Recorded,
             bms_random_choices: None,
             bms_switch_choices: None,
             arrange_pattern: None,

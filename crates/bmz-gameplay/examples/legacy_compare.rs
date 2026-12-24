@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use bmz_chart::{
-    import::{AssetLookup, BmsRandomSource, import_chart_with_assets},
+    import::{AssetLookup, BmsRandomSource, import_chart_with_assets, openlr2::PlacementOutcome},
     model::{LongNoteMode, NoteKind},
 };
 use bmz_core::{
@@ -30,6 +30,8 @@ use bmz_gameplay::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "legacy_compare/arrange.rs"]
+mod arrange;
 #[path = "legacy_compare/captured.rs"]
 mod captured;
 #[path = "legacy_compare/dump.rs"]
@@ -40,7 +42,7 @@ mod lr2_score;
 mod oracle_out;
 use captured::compare_poll_trace;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Request {
     chart_path: String,
     replay_path: String,
@@ -52,11 +54,23 @@ struct Request {
     /// Also write judgements, mines and score/gauge state in the
     /// openlr2_oracle output format, stopping when the gauge closes play.
     oracle_output_path: Option<String>,
-    /// Loader dump only (NORMAL arrangement): write `H` / `N` lines here.
+    /// Loader dump only: write `H` / `N` lines here.
     dump_path: Option<String>,
     /// LR2 random seed for a loader dump.
     #[serde(default = "default_seed")]
     seed: u32,
+    /// Placement of a loader dump, as a replay records it: OPTION_RANDOM_* of each side
+    /// (0 NORMAL, 1 MIRROR, 2 RANDOM, 3 S-RANDOM), `randSC` of each side and the DP flip.
+    #[serde(default)]
+    arrange: i64,
+    #[serde(default)]
+    arrange_2p: i64,
+    #[serde(default)]
+    randsc: i64,
+    #[serde(default)]
+    randsc_2p: i64,
+    #[serde(default)]
+    dpflip: bool,
 }
 
 fn default_seed() -> u32 {
@@ -113,8 +127,17 @@ fn input_lane(op: u8, keys: usize, sides: usize) -> Option<Lane> {
 
 fn compare(req: &Request) -> Result<Value> {
     if let Some(path) = &req.dump_path {
-        dump::dump_chart(&req.chart_path, &req.md5, req.seed, path)?;
-        return Ok(json!({"status":"dumped"}));
+        let options = arrange::Options {
+            arrange: [req.arrange, req.arrange_2p],
+            randsc: [req.randsc, req.randsc_2p],
+            fixed_key: 0,
+            dp_flip: req.dpflip,
+        };
+        return Ok(match dump::dump_chart(&req.chart_path, &req.md5, req.seed, &options, path)? {
+            dump::Dumped::Written => json!({"status":"dumped"}),
+            dump::Dumped::WouldNotTerminate => json!({"status":"would_not_terminate"}),
+            dump::Dumped::NotPlaced => json!({"status":"not_placed"}),
+        });
     }
     let replay = if let Some(path) = &req.poll_trace {
         captured::headers_from_trace(Path::new(path), &req.md5)?
@@ -131,12 +154,15 @@ fn compare(req: &Request) -> Result<Value> {
         |op| headers.get(&op).copied().with_context(|| format!("missing replay header {op}"));
     // Reject options whose interpretation is not reproduced here. Never infer a layout
     // from expected judgements: the reference must remain independent.
-    for op in [106, 107, 201, 202, 204, 205, 206] {
+    for op in [107, 201, 202, 204, 205, 206] {
         ensure!(header(op)? == 0, "unsupported replay option {op}={}", header(op)?);
     }
     ensure!(header(90)? == 0, "pitch playback is unsupported");
+    // 2P's arrangement (op 153) and `randSC` (op 156) count for a single play too: OpenLR2
+    // draws the 2P RANDOM table whatever the chart, and S-RANDOM goes on from there.
+    let optional = |op| headers.get(&op).copied().unwrap_or(0);
     let arrange = header(103)?;
-    ensure!((0..=2).contains(&arrange), "unsupported arrangement {arrange}");
+    ensure!((0..=3).contains(&arrange), "unsupported arrangement {arrange}");
     let seed = u32::try_from(header(200)?).context("negative seed")?;
     ensure!(seed <= 0x7ffe, "unsupported seed {seed}");
     let mut imported = import_chart_with_assets(
@@ -147,13 +173,54 @@ fn compare(req: &Request) -> Result<Value> {
     let actual_md5: String =
         imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
     ensure!(actual_md5 == req.md5.to_ascii_lowercase(), "chart MD5 does not match replay filename");
-    bmz_chart::import::openlr2::apply_from_bytes(
-        &mut imported.chart,
-        Path::new(&req.chart_path),
-        &std::fs::read(&req.chart_path)?,
-        &BmsRandomSource::Lr2Seed(seed),
-        None,
-    )?;
+    let chart_bytes = std::fs::read(&req.chart_path)?;
+    let fixed_key = usize::try_from(header(105)?).context("negative fixed key")?;
+    let arrange_options = arrange::Options {
+        arrange: [i64::from(arrange), i64::from(optional(153))],
+        randsc: [i64::from(header(106)?), i64::from(optional(156))],
+        fixed_key,
+        dp_flip: false,
+    };
+    let s_random = arrange_options.arrange.contains(&arrange::SRANDOM);
+    // S-RANDOM is placed by the loader, with the random sequence after the tables.
+    let mut prepared = None;
+    if s_random {
+        let scanned = bmz_chart::import::openlr2::lr2_play_key_mode(
+            &imported.chart,
+            Path::new(&req.chart_path),
+            &chart_bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
+        let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
+        prepared = Some(arrange::prepare(rng, scanned, &arrange_options)?);
+        let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
+            &mut imported.chart,
+            Path::new(&req.chart_path),
+            &chart_bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+            prepared.as_mut().and_then(|p| p.placement.as_mut()),
+        )?;
+        match outcome {
+            PlacementOutcome::WouldNotTerminate => {
+                return Ok(json!({"status":"would_not_terminate"}));
+            }
+            PlacementOutcome::NotPlaced => ensure!(
+                prepared.as_ref().is_none_or(|p| p.placement.is_none()),
+                "S-RANDOM cannot be placed on this chart"
+            ),
+            PlacementOutcome::Placed => {}
+        }
+    } else {
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut imported.chart,
+            Path::new(&req.chart_path),
+            &chart_bytes,
+            &BmsRandomSource::Lr2Seed(seed),
+            None,
+        )?;
+    }
     let chart = &mut imported.chart;
     let (keys, sides) = match chart.layout_key_mode().raw() {
         KeyMode::K5 => (5, 1),
@@ -162,6 +229,18 @@ fn compare(req: &Request) -> Result<Value> {
         KeyMode::K14 => (7, 2),
         mode => bail!("unsupported key mode {mode:?}"),
     };
+    // OpenLR2 draws for the 2P notes a single play keeps with any arrangement from S-RANDOM up;
+    // the ones this runner does not know cannot be read as NORMAL then.
+    let arrange_2p = optional(153);
+    ensure!(
+        sides == 2
+            || (0..=3).contains(&arrange_2p)
+            || chart.lane_notes.iter().flatten().all(|note| {
+                note.kind == NoteKind::Invisible
+                    || !(Lane::Key8.index()..=Lane::Scratch2.index()).contains(&note.lane.index())
+            }),
+        "unsupported 2P arrangement {arrange_2p} on a single-play chart with 2P notes"
+    );
     ensure!(chart.judge_rank_events.is_empty(), "dynamic judge rank is unsupported");
     ensure!(
         chart.metadata.conditional.is_none() && chart.metadata.free_zones.is_empty(),
@@ -186,55 +265,21 @@ fn compare(req: &Request) -> Result<Value> {
     let has_mines = chart.lane_notes.iter().flatten().any(|n| n.kind == NoteKind::Mine);
     // The poll trace records ProcNoteOnTiming arguments only, not held lanes.
     ensure!(!(has_mines && req.poll_trace.is_some()), "mines are unsupported with a poll trace");
-    let fixed_key = usize::try_from(header(105)?).context("negative fixed key")?;
     ensure!(fixed_key <= keys, "invalid fixed key {fixed_key}");
-    let mut table: Vec<usize> = (0..16).collect();
-    for side in 0..sides {
-        let side_arrange = if side == 0 { arrange } else { header(153)? };
-        ensure!((0..=2).contains(&side_arrange), "unsupported P2 arrangement {side_arrange}");
-        if side == 1 {
-            for op in [156, 157] {
-                ensure!(header(op)? == 0, "unsupported P2 option {op}");
-            }
-        }
-        // OpenLR2 compares the P2 table values (11..) with the key number, so a
-        // P2 fixed key never matches and has no effect.
-        let fixed = if side == 0 { fixed_key } else { 0 };
-        ensure!(fixed <= keys, "invalid fixed key {fixed}");
-        let mut side_table: Vec<_> = match side_arrange {
-            0 => (0..=keys).collect(),
-            1 => std::iter::once(0).chain((1..=keys).rev()).collect(),
-            _ => imported
-                .lr2_random_state
-                .as_mut()
-                .context("missing LR2 random state")?
-                .shuffle_key_table(keys),
-        };
-        if side_arrange == 2 && fixed > 0 {
-            let position = side_table.iter().position(|&key| key == fixed).unwrap();
-            side_table.swap(1, position);
-        }
-        for key in 1..=keys {
-            table[side * 7 + key] = side * 7 + side_table[key];
-        }
+    if sides == 2 {
+        ensure!(header(157)? == 0, "unsupported P2 option 157");
     }
+    // The tables are drawn in OpenLR2's order; without S-RANDOM they come from the random
+    // state after the chart's `#RANDOM`.
+    let table = match prepared {
+        Some(prepared) => prepared.table,
+        None => {
+            let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
+            arrange::prepare(rng, chart.source_key_mode().raw(), &arrange_options)?.table
+        }
+    };
     // Source chart lane -> replay input lane. Apply identically to LN pairs.
-    let mut lanes = std::array::from_fn(|_| Vec::new());
-    for notes in &chart.lane_notes {
-        for note in notes {
-            let mut note = note.clone();
-            // OpenLR2's placement moves the notes, LNs and mines; an invisible note
-            // stays on the lane it is written on.
-            if note.kind != NoteKind::Invisible {
-                note.lane = Lane::ALL[table[note.lane.index()]];
-            }
-            lanes[note.lane.index()].push(note);
-        }
-    }
-    chart.lane_notes = lanes;
-    for pair in &mut chart.long_notes {
-        pair.lane = Lane::ALL[table[pair.lane.index()]];
-    }
+    arrange::apply_table(chart, &table);
 
     let inputs: Vec<_> =
         replay.iter().filter(|r| input_lane(r.op, keys, sides).is_some()).collect();
@@ -544,6 +589,7 @@ mod tests {
                 oracle_output_path: None,
                 dump_path: None,
                 seed: 1,
+                ..Default::default()
             })
             .unwrap();
             assert_eq!(result["status"], "match");
@@ -571,9 +617,12 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(case_dir.join("case.json")).unwrap())
                     .unwrap();
             let chart_path = case_dir.join("chart.bms");
+            // Optional per case: the LR2 seed and the 2P / scratch options of the replay header.
+            let optional = |key: &str, default: i64| case[key].as_i64().unwrap_or(default);
+            let seed = optional("seed", 1);
             let imported = import_chart_with_assets(
                 &chart_path,
-                BmsRandomSource::Lr2Seed(1),
+                BmsRandomSource::Lr2Seed(seed as u32),
                 AssetLookup::Declared,
             )
             .unwrap();
@@ -581,7 +630,7 @@ mod tests {
                 imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
             let mut rows = vec![
                 (0_i64, 105_i64, 0_i64),
-                (0, 106, 0),
+                (0, 106, optional("randsc", 0)),
                 (0, 107, 0),
                 (0, 201, 0),
                 (0, 202, 0),
@@ -590,10 +639,10 @@ mod tests {
                 (0, 206, 0),
                 (0, 90, 0),
                 (0, 103, case["arrange"].as_i64().unwrap()),
-                (0, 200, 1),
-                (0, 153, 0),
+                (0, 200, seed),
+                (0, 153, optional("arrange_2p", 0)),
                 (0, 155, 0),
-                (0, 156, 0),
+                (0, 156, optional("randsc_2p", 0)),
                 (0, 157, 0),
                 (0, 101, 0),
             ];
@@ -620,7 +669,8 @@ mod tests {
                 analysis_only: false,
                 oracle_output_path: Some(out_path.to_string_lossy().into_owned()),
                 dump_path: None,
-                seed: 1,
+                seed: seed as u32,
+                ..Default::default()
             })
             .unwrap();
             assert_ne!(result["status"], "unsupported_or_error", "{name}: {result}");
@@ -634,6 +684,133 @@ mod tests {
             let actual = std::fs::read_to_string(&out_path).unwrap();
             assert_eq!(judged(&actual), judged(&expected), "{name}");
         }
+    }
+
+    /// The analysis of a replay without inputs whose header has these options.
+    fn analyze(
+        chart_path: &Path,
+        arrange: i64,
+        arrange_2p: i64,
+        randsc_2p: i64,
+        seed: i64,
+    ) -> Result<Value> {
+        let imported = import_chart_with_assets(
+            chart_path,
+            BmsRandomSource::Lr2Seed(seed as u32),
+            AssetLookup::Declared,
+        )?;
+        let md5 = imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
+        let mut bytes = Vec::new();
+        for (op, val) in [
+            (105_u8, 0_i64),
+            (106, 0),
+            (107, 0),
+            (201, 0),
+            (202, 0),
+            (204, 0),
+            (205, 0),
+            (206, 0),
+            (90, 0),
+            (103, arrange),
+            (200, seed),
+            (153, arrange_2p),
+            (155, 0),
+            (156, randsc_2p),
+            (157, 0),
+        ] {
+            bytes.extend_from_slice(&0_i32.to_le_bytes());
+            bytes.extend_from_slice(&[op, 0, 0, 0]);
+            bytes.extend_from_slice(&(val as i32).to_le_bytes());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let replay_path = dir.path().join("header.lr2rep");
+        std::fs::write(&replay_path, bytes).unwrap();
+        compare(&Request {
+            chart_path: chart_path.to_string_lossy().into_owned(),
+            replay_path: replay_path.to_string_lossy().into_owned(),
+            md5,
+            analysis_only: true,
+            ..Default::default()
+        })
+    }
+
+    fn case_chart(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/legacy-compare/cases")
+            .join(name)
+            .join("chart.bms")
+    }
+
+    /// `(lane, time)` of the analyzed notes, in time order.
+    fn analyzed_notes(result: &Value) -> Vec<(u64, i64)> {
+        let mut notes: Vec<_> = result["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n["lane"].as_u64().unwrap(), n["time_us"].as_i64().unwrap()))
+            .collect();
+        notes.sort_by_key(|&(_, time)| time);
+        notes
+    }
+
+    #[test]
+    fn a_single_play_replay_with_a_second_side_s_random_is_compared() {
+        let chart = case_chart("srandom_7k_seed7");
+        let results: Vec<_> = [(0, 0), (3, 0), (3, 1)]
+            .into_iter()
+            .map(|(arrange_2p, randsc_2p)| {
+                let result = analyze(&chart, 0, arrange_2p, randsc_2p, 7).unwrap();
+                assert_eq!(result["status"], "analysis_input");
+                assert_eq!(result["notes"].as_array().unwrap().len(), 9);
+                result["notes"].clone()
+            })
+            .collect();
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[0], results[2]);
+    }
+
+    /// A 2P note under a `#RANDOM` branch stays in the chart OpenLR2 plays as 7 keys.
+    const SECOND_SIDE_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 2\n#00121:01\n\
+        #ENDIF\n#ENDRANDOM\n#00219:01\n#00311:01\n";
+
+    #[test]
+    fn a_single_play_replay_draws_for_the_second_side_notes_it_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("second.bms");
+        std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
+        let lane = |lane: Lane| lane.index() as u64;
+        for (arrange, arrange_2p, expected) in [
+            (3, 3, [Lane::Key14, Lane::Key1, Lane::Key1]),
+            (3, 0, [Lane::Key8, Lane::Key7, Lane::Key1]),
+            (0, 3, [Lane::Key14, Lane::Key7, Lane::Key1]),
+            (0, 0, [Lane::Key8, Lane::Key7, Lane::Key1]),
+        ] {
+            let result = analyze(&path, arrange, arrange_2p, 0, 1).unwrap();
+            assert_eq!(result["status"], "analysis_input");
+            assert_eq!(
+                analyzed_notes(&result),
+                [
+                    (lane(expected[0]), 2_000_000),
+                    (lane(expected[1]), 4_000_000),
+                    (lane(expected[2]), 6_000_000)
+                ],
+                "{arrange} / {arrange_2p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_play_second_side_option_that_is_not_reproduced_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("second.bms");
+        std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
+        // A 2P RANDOM with `randSC` takes another number of draws before S-RANDOM.
+        assert!(analyze(&path, 3, 2, 1, 1).is_err());
+        // OpenLR2 draws for the 2P notes of an arrangement this runner does not know.
+        assert!(analyze(&path, 0, 4, 0, 1).is_err());
+        let result = analyze(&case_chart("srandom_7k_seed7"), 0, 4, 0, 1).unwrap();
+        assert_eq!(result["status"], "analysis_input");
+        assert_eq!(result["notes"].as_array().unwrap().len(), 9);
     }
 
     #[test]
@@ -675,6 +852,7 @@ mod tests {
             oracle_output_path: None,
             dump_path: None,
             seed: 1,
+            ..Default::default()
         };
         for (input_ms, status, ex, arrange, fixed_key, lane) in [
             (2000_i32, "match", 2, 0, 0, 1),
@@ -761,6 +939,7 @@ mod tests {
             oracle_output_path: None,
             dump_path: None,
             seed: 1,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(result["status"], "judgement_sequence_mismatch");

@@ -127,7 +127,7 @@ impl WinitApp {
             // Reapply each chart's recorded arrange after constraints so the
             // constraint clamp doesn't overwrite it (same ordering as replay).
             if let Some(arrange) = arrange_overrides.get(index) {
-                apply_arrange_override(&mut options, arrange);
+                apply_same_arrange_retry(&mut options, arrange);
             }
             entry_start_options.push(options);
         }
