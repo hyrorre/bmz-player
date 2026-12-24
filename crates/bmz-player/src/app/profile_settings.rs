@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::profile_config::SongPreviewMode;
+use crate::config::profile_config::{AdditionalRules, PLAY_MODE_CONFIG_MODES, SongPreviewMode};
 
 /// Captured before editing or restoring a profile, independently of the UI.
 pub(super) struct ProfileSettingsSnapshot {
@@ -7,6 +7,7 @@ pub(super) struct ProfileSettingsSnapshot {
     random_select: [bool; 8],
     play: PlayDefaultsConfig,
     scoring: SelectScoreContext,
+    additional_rules: [AdditionalRules; PLAY_MODE_CONFIG_MODES.len()],
     lane: LaneViewConfig,
     input: ProfileInputConfig,
     ir_primary: Option<(String, String, String)>,
@@ -22,6 +23,7 @@ impl ProfileSettingsSnapshot {
             random_select: profile.select.random_select_flags(),
             play: profile.play.clone(),
             scoring: SelectScoreContext::from_profile(profile),
+            additional_rules: profile.additional_rules_by_mode(),
             lane: profile.lane.clone(),
             input: profile.input.clone(),
             ir_primary: ir_primary_identity(profile),
@@ -113,7 +115,7 @@ impl WinitApp {
             self.play.play_media_cache = None;
         } else if select_entry.is_none()
             && before.play.rule_mode == self.boot.profile_config.play.rule_mode
-            && before.play.additional_rules != self.boot.profile_config.play.additional_rules
+            && before.additional_rules != self.boot.profile_config.additional_rules_by_mode()
         {
             self.invalidate_play_preload();
         }

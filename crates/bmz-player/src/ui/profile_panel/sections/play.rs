@@ -10,21 +10,19 @@ pub(super) fn scoring_rules(ui: &mut egui::Ui, play: &mut PlayDefaultsConfig, te
     if play.rule_mode == RuleMode::Lr2 {
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tr!(text, "profile-play-score-rules"));
-        for rule in RuleMode::ALL {
-            let primary = play.rule_mode == rule;
-            let mut checked = primary || play.additional_rules.contains(&rule);
-            let checkbox = egui::Checkbox::new(&mut checked, rule.display_name());
-            if ui.add_enabled(!primary, checkbox).changed() {
-                if checked {
-                    play.additional_rules.push(rule);
-                } else {
-                    play.additional_rules.retain(|&r| r != rule);
-                }
+    ui.label(tr!(text, "profile-play-score-rules"));
+    for rule in RuleMode::ALL {
+        let primary = play.rule_mode == rule;
+        let mut checked = primary || play.additional_rules.contains(&rule);
+        let checkbox = egui::Checkbox::new(&mut checked, rule.display_name());
+        if ui.add_enabled(!primary, checkbox).changed() {
+            if checked {
+                play.additional_rules.push(rule);
+            } else {
+                play.additional_rules.retain(|&r| r != rule);
             }
         }
-    });
+    }
 }
 
 pub(in crate::ui::profile_panel) fn build_profile_play_section(

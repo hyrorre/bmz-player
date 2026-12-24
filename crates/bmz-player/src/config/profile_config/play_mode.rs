@@ -124,9 +124,22 @@ impl ProfileConfig {
         self.editable_source_options()
     }
 
+    pub(crate) fn additional_rules_for(&self, source: SourceKeyMode) -> AdditionalRules {
+        self.source_options_for(source)
+            .additional_rules
+            .unwrap_or_else(|| AdditionalRules::from_choices(&self.play.additional_rules))
+    }
+
+    pub(crate) fn additional_rules_by_mode(
+        &self,
+    ) -> [AdditionalRules; PLAY_MODE_CONFIG_MODES.len()] {
+        PLAY_MODE_CONFIG_MODES.map(|mode| self.additional_rules_for(SourceKeyMode::new(mode)))
+    }
+
     fn editable_source_options(&self) -> SourceOptions {
         SourceOptions {
             rule_mode: self.play.rule_mode,
+            additional_rules: Some(AdditionalRules::from_choices(&self.play.additional_rules)),
             judge_algorithm: self.judge.judge_algorithm,
             ln_mode_policy: self.play.ln_mode_policy,
             target: self.play.target,
@@ -137,6 +150,10 @@ impl ProfileConfig {
 
     fn apply_source_options(&mut self, options: SourceOptions) {
         self.play.rule_mode = options.rule_mode;
+        if let Some(rules) = options.additional_rules {
+            self.play.additional_rules.clear();
+            self.play.additional_rules.extend(rules.iter());
+        }
         self.judge.judge_algorithm = options.judge_algorithm;
         self.play.ln_mode_policy = options.ln_mode_policy;
         self.play.target = options.target;
@@ -170,9 +187,9 @@ impl ProfileConfig {
 
     /// Explicit one-time copy. Each destination keeps its other fields, including
     /// the current source and input mirrors when editing a converted chart.
-    pub(crate) fn copy_mode_field<T: Copy>(&mut self, field: fn(&mut Self) -> &mut T) {
-        let value = *field(self);
-        self.apply_to_all_modes(|profile| *field(profile) = value);
+    pub(crate) fn copy_mode_field<T: Clone>(&mut self, field: fn(&mut Self) -> &mut T) {
+        let value = field(self).clone();
+        self.apply_to_all_modes(|profile| field(profile).clone_from(&value));
     }
 
     pub(crate) fn apply_to_all_modes(&mut self, apply: impl Fn(&mut Self)) {
@@ -230,9 +247,13 @@ impl ProfileConfig {
             normalize_play_mode_config(config);
         }
         for key_mode in PLAY_MODE_CONFIG_MODES {
-            self.source_options
+            let options = self
+                .source_options
                 .entry(key_mode.play_map_key().to_string())
                 .or_insert(legacy_options);
+            if options.additional_rules.is_none() {
+                options.additional_rules = legacy_options.additional_rules;
+            }
             self.play_mode
                 .entry(key_mode.play_map_key().to_string())
                 .or_insert_with(|| legacy.clone());
@@ -375,6 +396,63 @@ impl ProfileConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_rules_migrate_missing_slots_and_keep_explicit_empty_selections() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.additional_rules = vec![RuleMode::Dx];
+        profile.normalize_play_mode_configs();
+        let mut old = toml::Value::try_from(&profile).unwrap();
+        for (_, slot) in old["source_options"].as_table_mut().unwrap().iter_mut() {
+            slot.as_table_mut().unwrap().remove("additional_rules");
+        }
+        old["source_options"]["9k"]["rule_mode"] = toml::Value::String("Lr2".into());
+        let mut profile: ProfileConfig = old.try_into().unwrap();
+        profile.normalize_play_mode_configs();
+        for rules in profile.additional_rules_by_mode() {
+            assert!(rules.iter().eq([RuleMode::Dx]));
+        }
+        let before = profile.additional_rules_by_mode();
+        profile.activate_play_mode(InputKeyMode::K14);
+        profile.play.additional_rules.clear();
+        profile.activate_play_mode(InputKeyMode::K7);
+        assert_ne!(profile.additional_rules_by_mode(), before);
+        assert_eq!(profile.play.additional_rules, [RuleMode::Dx]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        crate::config::save::save_profile_config(&path, &profile).unwrap();
+        let mut saved = crate::config::load::load_profile_config(&path).unwrap();
+        saved.activate_play_mode(InputKeyMode::K14);
+        assert!(saved.play.additional_rules.is_empty());
+        saved.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(saved.play.rule_mode, RuleMode::Lr2);
+        assert_eq!(saved.play.additional_rules, [RuleMode::Dx]);
+    }
+
+    #[test]
+    fn copying_manual_choices_preserves_primary_rules_and_masked_checks() {
+        let mut p = ProfileConfig::new_default("test", "Test", 1);
+        p.normalize_play_mode_configs();
+        p.activate_play_mode(InputKeyMode::K14);
+        p.play.rule_mode = RuleMode::Lr2;
+        p.activate_play_mode(InputKeyMode::K9);
+        p.play.rule_mode = RuleMode::Dx;
+        p.play.additional_rules = vec![RuleMode::Lr2Oraja];
+        p.copy_mode_field(|p| &mut p.play.additional_rules);
+        assert_eq!(p.play.rule_mode, RuleMode::Dx);
+        p.activate_play_mode(InputKeyMode::K7);
+        assert_eq!(p.play.rule_mode, RuleMode::Beatoraja);
+        assert_eq!(p.play.additional_rules, [RuleMode::Lr2Oraja]);
+        p.play.additional_rules.push(RuleMode::Dx);
+        p.copy_mode_field(|p| &mut p.play.additional_rules);
+        p.activate_play_mode(InputKeyMode::K14);
+        assert_eq!(p.play.rule_mode, RuleMode::Lr2);
+        assert_eq!(p.play.additional_rules, [RuleMode::Lr2Oraja, RuleMode::Dx]);
+        p.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(p.play.rule_mode, RuleMode::Dx);
+        p.play.rule_mode = RuleMode::Beatoraja;
+        assert_eq!(p.play.additional_rules, [RuleMode::Lr2Oraja, RuleMode::Dx]);
+    }
 
     #[test]
     fn judge_settings_migrate_existing_modes_and_follow_the_input_layout() {

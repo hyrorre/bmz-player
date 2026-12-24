@@ -23,7 +23,7 @@ fn copy_button(
     }
 }
 
-fn mode_row<T: Copy>(
+fn mode_row<T: Clone>(
     ui: &mut egui::Ui,
     profile: &mut ProfileConfig,
     copy: Option<Localizer>,
@@ -34,6 +34,13 @@ fn mode_row<T: Copy>(
         edit(ui, profile);
         copy_button(ui, profile, copy, |p| p.copy_mode_field(field));
     });
+}
+
+fn mode_section_heading(ui: &mut egui::Ui, label: String) {
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.strong(label);
 }
 
 pub(in crate::ui::profile_panel) fn build_mode_section(
@@ -86,6 +93,15 @@ fn mode_editor(
                 },
             );
 
+            if profile.play.rule_mode != RuleMode::Lr2 {
+                mode_row(
+                    ui,
+                    profile,
+                    copy,
+                    |p| &mut p.play.additional_rules,
+                    |ui, profile| super::play::scoring_rules(ui, &mut profile.play, text),
+                );
+            }
             ui.add_enabled_ui(profile.play.rule_mode != RuleMode::Lr2, |ui| {
                 mode_row(
                     ui,
@@ -206,11 +222,9 @@ fn mode_editor(
                 },
             );
         });
-        ui.separator();
-        ui.strong(tr!(text, "profile-judge-title"));
+        mode_section_heading(ui, tr!(text, "profile-judge-title"));
         judge_settings(ui, profile, text, copy);
-        ui.separator();
-        ui.strong(tr!(text, "profile-display-title"));
+        mode_section_heading(ui, tr!(text, "profile-display-title"));
         ui.add_enabled_ui(unrestricted, |ui| {
             mode_row(
                 ui,
@@ -237,11 +251,6 @@ fn mode_editor(
         lane_settings(ui, profile, text, copy);
         ui.add_enabled_ui(unrestricted, |ui| {
             cover_steps(ui, profile, text);
-        });
-        ui.separator();
-        ui.strong(tr!(text, "profile-mode-common"));
-        ui.add_enabled_ui(unrestricted, |ui| {
-            super::play::scoring_rules(ui, &mut profile.play, text)
         });
     });
     profile.activate_chart_modes(source, input);
@@ -764,6 +773,9 @@ mod tests {
         frame(&mut profile, vec![]);
         assert_eq!(editing(), KeyMode::K14);
         click(&mut profile, "9K");
+        click(&mut profile, "LR2oraja");
+        assert!(profile.play.additional_rules.is_empty());
+        assert!(profile.additional_rules_for(SourceKeyMode::K9).iter().eq([RuleMode::Lr2Oraja]));
         click(&mut profile, &text.text("profile-judge-auto-adjust"));
         assert!(!profile.judge.visual_offset_auto_adjust);
         assert!(

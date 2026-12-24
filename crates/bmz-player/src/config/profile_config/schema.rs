@@ -1223,9 +1223,40 @@ fn default_source_mode() -> SourceKeyMode {
     SourceKeyMode::K7
 }
 
+/// Keep source lookups allocation-free when rendering a mixed-mode song list.
+/// On disk the choices use the same list of rule names as play.additional_rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<RuleMode>", into = "Vec<RuleMode>")]
+pub struct AdditionalRules([bool; RuleMode::ALL.len()]);
+
+impl AdditionalRules {
+    pub(super) fn from_choices(rules: &[RuleMode]) -> Self {
+        Self(RuleMode::ALL.map(|rule| rules.contains(&rule)))
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = RuleMode> {
+        RuleMode::ALL.into_iter().zip(self.0).filter_map(|(rule, checked)| checked.then_some(rule))
+    }
+}
+
+impl From<Vec<RuleMode>> for AdditionalRules {
+    fn from(rules: Vec<RuleMode>) -> Self {
+        Self::from_choices(&rules)
+    }
+}
+
+impl From<AdditionalRules> for Vec<RuleMode> {
+    fn from(rules: AdditionalRules) -> Self {
+        rules.iter().collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceOptions {
     pub rule_mode: RuleMode,
+    /// None denotes an older profile. An explicit empty list disables comparisons.
+    #[serde(default)]
+    pub additional_rules: Option<AdditionalRules>,
     pub judge_algorithm: JudgeAlgorithmConfig,
     pub ln_mode_policy: LnPolicySetting,
     pub target: TargetOptionConfig,

@@ -732,7 +732,6 @@ result-rule-interrupted = 比較 · 中途結束
 profile-mode-title = 依鍵數設定
 profile-mode-copy = 套用至全部
 profile-mode-confirm = 覆寫所有鍵數的此項設定
-profile-mode-common = 所有鍵數共用
 profile-mode-cover-0 = 遮罩調整幅度（↑↓）
 profile-mode-cover-1 = 長按延遲（毫秒）
 profile-mode-cover-2 = 長按調整幅度

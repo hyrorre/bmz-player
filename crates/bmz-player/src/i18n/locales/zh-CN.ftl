@@ -731,7 +731,6 @@ result-rule-interrupted = 比较 · 中途结束
 profile-mode-title = 按键数设置
 profile-mode-copy = 应用到全部
 profile-mode-confirm = 覆盖所有键数的此项设置
-profile-mode-common = 所有键数共用
 profile-mode-cover-0 = 挡板调整步长（↑↓）
 profile-mode-cover-1 = 长按延迟（毫秒）
 profile-mode-cover-2 = 长按调整步长

@@ -731,7 +731,6 @@ result-rule-interrupted = 比較・途中終了
 profile-mode-title = キー数別設定
 profile-mode-copy = 全キー数に適用
 profile-mode-confirm = この項目をすべてのキー数で上書き
-profile-mode-common = 全キー数共通
 profile-mode-cover-0 = カバーの変更幅（↑↓）
 profile-mode-cover-1 = 連続変更までの時間（ms）
 profile-mode-cover-2 = 長押しの変更幅

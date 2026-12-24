@@ -734,7 +734,6 @@ result-rule-interrupted = Comparison · interrupted
 profile-mode-title = Key mode settings
 profile-mode-copy = Apply to all
 profile-mode-confirm = Overwrite this setting for all key modes
-profile-mode-common = Shared across key modes
 profile-mode-cover-0 = Cover step (↑↓)
 profile-mode-cover-1 = Hold delay (ms)
 profile-mode-cover-2 = Hold step

@@ -731,7 +731,6 @@ result-rule-interrupted = 비교 · 중도 종료
 profile-mode-title = 키 모드별 설정
 profile-mode-copy = 전체 적용
 profile-mode-confirm = 모든 키 모드에서 이 항목 덮어쓰기
-profile-mode-common = 모든 키 모드 공통
 profile-mode-cover-0 = 커버 조정 단위 (↑↓)
 profile-mode-cover-1 = 연속 조정 대기 시간 (ms)
 profile-mode-cover-2 = 길게 누를 때 조정 단위

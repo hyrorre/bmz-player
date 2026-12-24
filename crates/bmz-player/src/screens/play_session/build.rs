@@ -306,23 +306,23 @@ pub(crate) fn build_game_session_reusing_chart_index(
         && options.replay_player.is_none()
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
-    if !compare || !profile.play.additional_rules.iter().any(|rule| *rule != primary) {
+    let additional = profile.additional_rules_for(chart.metadata.key_modes.source());
+    let mut comparisons = additional.iter().filter(|&rule| rule != primary).peekable();
+    if !compare || comparisons.peek().is_none() {
         return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
     }
     let mut session =
         build_rule_session(chart, profile, options.clone(), input_backend, reusable_index, primary);
-    for rule in RuleMode::ALL {
-        if rule != primary && profile.play.additional_rules.contains(&rule) {
-            let secondary = build_rule_session(
-                session.chart.clone(),
-                profile,
-                options.clone(),
-                Box::new(NullInputBackend),
-                session.judge.chart_index(),
-                rule,
-            );
-            session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
-        }
+    for rule in comparisons {
+        let secondary = build_rule_session(
+            session.chart.clone(),
+            profile,
+            options.clone(),
+            Box::new(NullInputBackend),
+            session.judge.chart_index(),
+            rule,
+        );
+        session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
     }
     session
 }
