@@ -25,6 +25,79 @@ fn logs(data: &ProfileTestDir) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn submission_credentials(provider: &str) -> IrStoredCredentials {
+    IrStoredCredentials {
+        provider: provider.into(),
+        origin: String::new(),
+        account_id: "account".into(),
+        display_name: String::new(),
+        access_token: "test".into(),
+        refresh_token: String::new(),
+        expires_at: None,
+    }
+}
+
+#[tokio::test]
+async fn rian_ir_rejects_replays_without_the_queue_preflight() {
+    assert_rian_rejection_before_payload_parsing(IrJobKind::Replay).await;
+}
+
+#[tokio::test]
+async fn rian_ir_rejects_attestations_without_the_queue_preflight() {
+    assert_rian_rejection_before_payload_parsing(IrJobKind::Attestation).await;
+}
+
+async fn assert_rian_rejection_before_payload_parsing(kind: IrJobKind) {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    // Identify rianIR by the protocol alone, then by the custom key alone.
+    for mut provider in [
+        IrProviderConfig { provider_key: "rian-test".into(), ..IrProviderConfig::rian_ir() },
+        IrProviderConfig {
+            provider_key: format!("rian-ir-{}", "ab".repeat(16)),
+            ..IrProviderConfig::custom()
+        },
+    ] {
+        provider.base_url.clear();
+        let job = claimed_job(&mut boot.network_db, kind, &provider.provider_key);
+        let mut lease = job.sending_lease(100);
+        let mut check = PreSendDeleteCheck::for_test(
+            &mut boot.network_db,
+            &job,
+            100,
+            std::time::Instant::now(),
+            &mut lease,
+        );
+        let credentials = submission_credentials(&job.provider);
+        // The fixture omits remote_score_id. Reject the protocol before reading the payload.
+        let error = match kind {
+            IrJobKind::Replay => submit_replay_job(
+                root,
+                &provider,
+                &job.payload_json,
+                None,
+                job.local_score_id,
+                credentials,
+                &mut check,
+            )
+            .await
+            .unwrap_err(),
+            IrJobKind::Attestation => submit_score_attestation_job(
+                root,
+                &provider,
+                &job.payload_json,
+                credentials,
+                &mut check,
+            )
+            .await
+            .unwrap_err(),
+            _ => unreachable!(),
+        };
+        assert!(error.to_string().contains("rianIR"), "{kind:?}: {error:#}");
+    }
+}
+
 #[tokio::test]
 async fn replay_jobs_retry_existing_files_without_reencoding() {
     use crate::storage::network_db::IrSendingLease;
@@ -96,15 +169,7 @@ async fn replay_jobs_retry_existing_files_without_reencoding() {
                 std::time::Instant::now(),
                 &mut lease,
             );
-            let credentials = IrStoredCredentials {
-                provider: "bmz".into(),
-                origin: String::new(),
-                account_id: "account".into(),
-                display_name: String::new(),
-                access_token: "test".into(),
-                refresh_token: String::new(),
-                expires_at: None,
-            };
+            let credentials = submission_credentials("bmz");
             let send = submit_ir_job(root, &provider, &job, Some(path), credentials, false, check);
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 tokio::join!(send, serve)
@@ -164,15 +229,7 @@ async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures()
             );
             let mut provider = IrProviderConfig::bmz_ir();
             provider.base_url = "invalid URL".into();
-            let credentials = IrStoredCredentials {
-                provider: "bmz".into(),
-                origin: String::new(),
-                account_id: "account".into(),
-                display_name: String::new(),
-                access_token: "test".into(),
-                refresh_token: String::new(),
-                expires_at: None,
-            };
+            let credentials = submission_credentials("bmz");
             let error =
                 submit_ir_job(root, &provider, &job, Some("oversized"), credentials, false, check)
                     .await
