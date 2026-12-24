@@ -34,6 +34,19 @@ function submission(): IrScoreSubmission {
 }
 
 describe('score submission consistency', () => {
+  test('validates play times without rewriting the signed result', () => {
+    for (const played_at of [undefined, null, 0, 1_700_000_000, '2023-11-14T22:13:20Z']) {
+      const payload = submission()
+      payload.result.played_at = played_at
+      expect(validateScoreSubmission(payload).result.played_at).toBe(played_at)
+    }
+    for (const played_at of ['', 'not-a-date', 9e12, -9e12, Infinity, true, []]) {
+      const payload = submission()
+      Object.assign(payload.result, { played_at })
+      expect(() => validateScoreSubmission(payload)).toThrow('result.played_at')
+    }
+  })
+
   test('accepts MIDI as an input device and rejects unknown values', () => {
     const payload = submission()
     payload.play_options.device_type = 'midi'

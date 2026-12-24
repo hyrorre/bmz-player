@@ -334,6 +334,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 各項目の扱いは次のとおりです。
 
 - `played_at`は、BMZ Playerからはunix秒で送ります。ISO文字列も受け付け、サーバーで正規化して保存します。クライアントの時計に由来する値なので、順位や監査の基準時刻にはサーバーが付ける`server_received_at`を使います。
+- 単曲・コースともに`result.played_at`の省略と`null`を許可します。日時に変換できない値は保存前に400で拒否し、一括送信では該当する項目だけを拒否します。
 - `play_count` / `clear_count`は送りません。サーバーが投稿履歴から集計します。
 - `device_type`はスコアを記録した主な入力デバイスです。判定のルールは[判定・EXスコア・クリアランプ](#判定exスコアクリアランプ)を参照してください。ランキングを分ける条件ではなく、表示・検索・検証の補助に使います。
 - `rule.ln_policy`は、プロファイルの設定と譜面のLN情報からBMZが正規化した値で、ランキング・best・集計の単位に使います。`rule.effective_ln_mode`は実際に降らせたLNの種別を示す補助情報です。`chart.ln_profile`はサーバーが譜面情報を補完・検証するための参考情報で、bestを分ける単位にはしません。

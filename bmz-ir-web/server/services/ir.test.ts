@@ -371,6 +371,12 @@ describe('course score validation', () => {
     )
   })
 
+  test('rejects an invalid course play time before saving', () => {
+    const payload = baseCourseSubmission()
+    payload.result.played_at = 9e12
+    expect(() => validateCourseScoreSubmission(payload)).toThrow('result.played_at')
+  })
+
   test('accepts a failed course with a partial result', () => {
     const payload = baseCourseSubmission()
     payload.result.clear = 'Failed'

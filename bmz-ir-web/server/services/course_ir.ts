@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { isUniqueConstraintError } from '../utils/db_errors'
 import { assertCanSubmit } from './moderation/enforcement'
-import { isDeviceType, normalizeDoubleOption } from './ir/common'
+import { isDeviceType, normalizeDoubleOption, playedAtDate } from './ir/common'
 import { assertSupportedClientVersion } from './ir/client_version'
 import { IrIdempotencyCollisionError } from './ir/idempotency'
 import { fillMissingMetadata } from './ir/metadata'
@@ -137,6 +137,7 @@ export function validateCourseScoreSubmission(value: unknown): CourseScoreSubmis
     throw new Error('rule.scoring is unsupported')
   }
   payload.rule.gauge = normalizeGaugeName(payload.rule.gauge)
+  playedAtDate(payload.result.played_at)
   for (const field of ['ex_score', 'max_ex_score', 'max_combo', 'bp', 'played_entries'] as const) {
     requireNonNegativeInteger(payload.result[field], `result.${field}`)
   }
@@ -481,14 +482,4 @@ async function upsertBestCourseScore(
     })
     .returning({ id: best.id })
   return updated.length > 0
-}
-
-function playedAtDate(value: unknown): Date | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return new Date(value * 1000)
-  }
-  if (typeof value === 'string' && value.length > 0) {
-    return new Date(value)
-  }
-  return null
 }

@@ -756,6 +756,29 @@ describe('per-score results', () => {
     expect(batch.results[6]?.score_id).toBe(batch.results[0]?.score_id)
   })
 
+  test('rejects invalid play times without losing valid scores in either write chunk', async () => {
+    const scores = Array.from({ length: BATCH_WRITE_CHUNK_SCORES + 4 }, (_, i) =>
+      submission(`time-${i}`),
+    )
+    scores[0]!.result.played_at = 'not-a-date'
+    scores[BATCH_WRITE_CHUNK_SCORES + 1]!.result.played_at = 9e12
+    const { status, body } = await postBatch(scores)
+    expect(status).toBe(200)
+    for (const [index, score] of scores.entries()) {
+      const result = body.results[index]!
+      expect(result.idempotency_key).toBe(score.idempotency_key)
+      if (index === 0 || index === BATCH_WRITE_CHUNK_SCORES + 1) {
+        expect(result.status).toBe('rejected')
+        expect(result.error?.status).toBe(400)
+        expect(result.error?.message).toContain('result.played_at')
+      } else {
+        expect(result.status).toBe('created')
+      }
+    }
+    expect(await scoreRows()).toHaveLength(scores.length - 2)
+    await expectBestsMatchHistory()
+  })
+
   test('splits writes into chunks and keeps bests ordered across them', async () => {
     const scores = Array.from({ length: BATCH_WRITE_CHUNK_SCORES * 2 }, (_, i) =>
       played(`chunk-${i}`, { ex: 100 + ((i * 37) % 50), bp: (i * 7) % 11, combo: (i * 13) % 90 }),
