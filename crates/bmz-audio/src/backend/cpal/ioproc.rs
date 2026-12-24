@@ -719,7 +719,7 @@ fn open(config: CpalOutputConfig, stream_id: u64) -> Result<CpalSharedOutput> {
     check(unsafe { mach_timebase_info(&mut timebase) })?;
     ensure!(timebase.denom != 0, "invalid host timebase");
     let current_frame = Arc::new(AtomicU64::new(0));
-    let output_commands = Arc::new(Mutex::new(VecDeque::new()));
+    let output_commands = Arc::new(Mutex::new(OutputCommands::default()));
     let retired_sources = Arc::new(Mutex::new(Vec::with_capacity(OUTPUT_COMMAND_QUEUE_CAPACITY)));
     let source_reaper = SourceReaper::new(retired_sources.clone())?;
     let diagnostics = Arc::new(CpalOutputDiagnosticsCounters::default());
@@ -931,7 +931,7 @@ mod tests {
         CallbackState {
             renderer: NativeOutputRenderer::new(
                 0,
-                Arc::new(Mutex::new(VecDeque::new())),
+                Arc::new(Mutex::new(OutputCommands::default())),
                 Arc::new(Mutex::new(Vec::with_capacity(256))),
                 Arc::new(AtomicU64::new(0)),
                 Arc::new(CpalOutputDiagnosticsCounters::default()),

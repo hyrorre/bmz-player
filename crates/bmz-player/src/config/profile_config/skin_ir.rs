@@ -1005,6 +1005,7 @@ impl ProfileConfig {
                 confirm_on_exit: false,
             },
             audio_mix: AudioMixConfig {
+                mixer: Default::default(),
                 normalize_chart_volume: true,
                 normalize_system_bgm_volume: true,
                 master_volume: 50,

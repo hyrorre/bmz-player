@@ -524,6 +524,7 @@ impl WinitApp {
             hispeed_auto_adjust: mode_config
                 .as_ref()
                 .is_some_and(|config| config.hispeed_auto_adjust),
+            mixer: self.boot.profile_config.audio_mix.mixer,
             master_volume: crate::config::play::volume_unit_to_f32(
                 self.boot.profile_config.audio_mix.master_volume,
             ),

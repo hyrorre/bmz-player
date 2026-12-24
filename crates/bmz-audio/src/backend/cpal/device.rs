@@ -53,7 +53,7 @@ impl CpalBackend {
                 .id()
                 .to_owned();
             let current_frame = Arc::new(AtomicU64::new(0));
-            let output_commands = Arc::new(Mutex::new(VecDeque::new()));
+            let output_commands = Arc::new(Mutex::new(OutputCommands::default()));
             let retired_sources =
                 Arc::new(Mutex::new(Vec::with_capacity(OUTPUT_COMMAND_QUEUE_CAPACITY)));
             let source_reaper = SourceReaper::new(retired_sources.clone())
@@ -173,7 +173,7 @@ impl CpalBackend {
         );
 
         let current_frame = Arc::new(AtomicU64::new(0));
-        let output_commands = Arc::new(Mutex::new(VecDeque::new()));
+        let output_commands = Arc::new(Mutex::new(OutputCommands::default()));
         // callback 側で source を除去すると最後の Arc になった AudioEngine の
         // SampleBank を解放し得る。音声 callback でそのような重い drop をしない
         // よう、容量を先に確保した退避先へ移し、専用workerで回収する。

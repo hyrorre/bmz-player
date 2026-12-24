@@ -1,3 +1,4 @@
+pub mod audio_mixer;
 pub mod chart;
 pub mod clear;
 pub mod course;

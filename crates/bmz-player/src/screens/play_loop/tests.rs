@@ -573,6 +573,7 @@ fn chart_with_bgm() -> PlayableChart {
 
 fn scheduled_sound(start_frame: u64, sound_id: u32) -> ScheduledSound {
     ScheduledSound {
+        bus: bmz_core::audio_mixer::Bus::Master,
         immediate: false,
         start_time: None,
         start_frame,

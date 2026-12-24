@@ -328,6 +328,16 @@ impl AudioEngine {
         output: &mut [f32],
         buffer_time: Option<crate::clock::OutputBufferTime>,
     ) {
+        self.render_routed(output_start_frame, output, buffer_time, None);
+    }
+
+    pub(crate) fn render_routed(
+        &mut self,
+        output_start_frame: u64,
+        output: &mut [f32],
+        buffer_time: Option<crate::clock::OutputBufferTime>,
+        mut buses: Option<&mut crate::buses::Buses>,
+    ) {
         output.fill(0.0);
         if self.playback_paused() {
             self.spectrum.record(output, self.output_sample_rate());
@@ -348,6 +358,7 @@ impl AudioEngine {
             output_start_frame,
             output,
             self.chart_limiter.as_mut(),
+            buses.as_deref_mut(),
         );
         if let Some((id, _)) = &self.watched_sound
             && !self.mixer.voices.iter().any(|voice| voice.sound.sound_id == *id)
@@ -355,7 +366,7 @@ impl AudioEngine {
         {
             self.watched_sound = None;
         }
-        self.spectrum.record(output, self.output_sample_rate());
+        self.spectrum.record_routed(output, self.output_sample_rate(), buses.as_deref());
     }
 
     pub fn schedule_all(&mut self, sounds: impl IntoIterator<Item = ScheduledSound>) {
@@ -485,6 +496,7 @@ mod tests {
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.5, 0.25] },
         );
         engine.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 2,
@@ -561,6 +573,7 @@ mod tests {
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0, 0.5, 0.25, 0.125] },
         );
         engine.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -578,6 +591,7 @@ mod tests {
             restart_policy: RestartPolicy::StopSameSound,
         });
         engine.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 2,
@@ -643,6 +657,7 @@ mod tests {
         engine.insert_shared_sample_region(SoundId(2), source, 2, 4);
         engine.schedule_all([
             ScheduledSound {
+                bus: bmz_core::audio_mixer::Bus::Master,
                 immediate: false,
                 start_time: None,
                 start_frame: 0,
@@ -660,6 +675,7 @@ mod tests {
                 restart_policy: RestartPolicy::Overlap,
             },
             ScheduledSound {
+                bus: bmz_core::audio_mixer::Bus::Master,
                 immediate: false,
                 start_time: None,
                 start_frame: 2,
@@ -722,6 +738,7 @@ mod tests {
 
         engine.schedule_all([
             ScheduledSound {
+                bus: bmz_core::audio_mixer::Bus::Master,
                 immediate: false,
                 start_time: None,
                 start_frame: 20,
@@ -739,6 +756,7 @@ mod tests {
                 restart_policy: RestartPolicy::Overlap,
             },
             ScheduledSound {
+                bus: bmz_core::audio_mixer::Bus::Master,
                 immediate: false,
                 start_time: None,
                 start_frame: 10,
@@ -797,6 +815,7 @@ mod tests {
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.5, 0.25] },
         );
         source.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -884,6 +903,7 @@ mod tests {
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0, 1.0] },
         );
         engine.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 2,
@@ -927,6 +947,7 @@ mod tests {
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.5] },
         );
         engine.schedule(ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,

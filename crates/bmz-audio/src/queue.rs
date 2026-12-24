@@ -11,6 +11,7 @@ pub enum RestartPolicy {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScheduledSound {
+    pub bus: bmz_core::audio_mixer::Bus,
     /// Start at the head of the next rendered buffer. Pending immediate
     /// requests have no output frame or system deadline yet.
     pub immediate: bool,
@@ -58,6 +59,7 @@ impl ScheduledSound {
     /// 既存呼び出し互換用: ループしない通常のスケジュール音。
     pub fn one_shot(start_frame: u64, sound_id: SoundId, volume: f32, pan: f32) -> Self {
         Self {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame,
@@ -367,6 +369,7 @@ mod tests {
 
     fn sound(start_frame: u64, sound_id: u32) -> ScheduledSound {
         ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame,

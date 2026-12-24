@@ -45,6 +45,10 @@ pub(in crate::ui) fn build_settings_panel(
                 save_profile: &mut settings.save_profile,
             },
         );
+        SettingsSection::new(SettingsPage::Audio, tr!(text, "mixer-title"))
+            .scope(tr!(text, "settings-scope-profile"))
+            .id_salt("profile_audio_mixer")
+            .show(ui, |ui| mixer::show(ui, &mut profile.audio_mix.mixer, text));
         build_integration_settings_sections(
             ui,
             config,

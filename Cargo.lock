@@ -489,6 +489,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "biquad"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8dee8f423f64504139bdc53d7fbe6a1cd8eff4f354be3652e7cf26385c9f1cb4"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -609,12 +618,14 @@ name = "bmz-audio"
 version = "0.5.6"
 dependencies = [
  "anyhow",
+ "biquad",
  "bmz-chart",
  "bmz-core",
  "bmz-ffmpeg",
  "bmz-song-resource",
  "cpal",
  "ffmpeg-next",
+ "freeverb",
  "mach2 0.6.0",
  "objc2-core-audio",
  "objc2-core-audio-types",
@@ -2247,6 +2258,12 @@ dependencies = [
  "libc",
  "pkg-config",
 ]
+
+[[package]]
+name = "freeverb"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc1a77d60920b1ecd5c168ad25c58a67c6bc432caa9b3292e8ee9b1aaeb7ba30"
 
 [[package]]
 name = "funty"

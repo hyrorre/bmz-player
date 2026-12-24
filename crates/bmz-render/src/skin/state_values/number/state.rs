@@ -41,6 +41,12 @@ pub(in crate::skin) fn skin_number_with_window(
     state: &SkinDrawState,
     window: Option<i32>,
 ) -> Option<i64> {
+    if state.select_screen
+        && !matches!(ref_id,54|55) // Existing DP option and HS-FIX value refs.
+        && let Some(value) = mixer::number(&state.mixer, ref_id)
+    {
+        return Some(value);
+    }
     if let Some((value, lane)) = SkinLaneValue::decode(ref_id) {
         return match value {
             SkinLaneValue::Notes => state.lane_note_counts[lane]

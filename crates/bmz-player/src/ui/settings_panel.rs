@@ -287,6 +287,7 @@ mod library;
 /// `AppConfig` を編集する本体設定パネル。
 #[path = "settings_panel/main.rs"]
 mod main;
+mod mixer;
 #[path = "settings_panel/obs.rs"]
 mod obs;
 #[path = "settings_panel/score_import.rs"]

@@ -251,6 +251,7 @@ impl WinitApp {
         runtime: &AudioRuntime,
         system_engine: Option<bmz_audio::command::AudioEngineHandle>,
     ) {
+        runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
         // A failed reopen can leave the preview and skins holding the only
         // references to the old engine. Keep using their command queue.
         let preview_engine = self.select.select_assets.preview_engine();

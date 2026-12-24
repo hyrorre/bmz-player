@@ -132,6 +132,7 @@ WMII_FHDの画像（`ref = 90`）とKaleidのLuaテキスト（`main_state.event
 | LR2の合成 | 画像・画像数字・テキストは区間ごとの合成指定を使います。加算（2 / 5）、減算（3）、乗算（4 / 11）、反転（9 / 10）に対応します。5の挙動はOpenLR2付属のDxLibで測定しました。[検証範囲](../notes/2026/2026-12-12-lr2-csv-rendering.md)・[GPUテスト](../crates/bmz-render/src/renderer/tests/cases_05.rs) |
 | LR2 Playの鍵数条件 | option 160..164は譜面の鍵数を優先します。Score Graphや`#SETOPTION`と組み合わせたincludeの分岐、画像番号、キャッシュの再利用を確認します。[回帰テスト](../crates/bmz-player/src/skin_loader/tests/lr2/scenes.rs) |
 | LR2の条件付き代入と描画順 | 同じIDへの代入を宣言順に反映し、ロード時の条件で画像番号を決めます。includeをまたぐ種類別のSRCと分岐ごとの先頭DST位置を保持します。[仕様](skin.md#lr2の条件分岐)、[変換テスト](../crates/bmz-skin/src/lr2/tests/play_compat.rs)、[描画順テスト](../crates/bmz-player/src/skin_loader/tests/lr2/select_bar_order.rs) |
+| 選曲ミキサー | LR2（WMIX HD）とbeatoraja 0.9.0（ModernChic）の数値IDによるボタン20〜29、スライダー10〜16・20〜25を音声設定と共有します。音響処理はBMZ独自です。[仕様](settings.md#オーディオミキサー)、[回帰テスト](../crates/bmz-render/src/skin/tests/select/lr2_slider.rs) |
 | LR2スライダーのalpha | `blend=0`はDSTのalphaを無視し、素材の透過を維持します。WMIX HDの選曲スクロールバーを含みます。開始時刻・ループ・つまみ位置・ドラッグを確認します。[回帰テスト](../crates/bmz-render/src/skin/tests/select/lr2_slider.rs) |
 | LR2 DST / SRC animation | 区間ごとの三次accとblend/filter/center、SRC/DSTが同じ時計の場合の画像cycle原点を保持します。数字はSRC時計で更新 |
 | LR2 PlayのSRC/DSTと分岐 | 種類別のSRC保持、既定画像の条件付き置換、ロード時の通常 / AUTO等の分岐、複合ELSEの否定を保持します。[仕様](skin.md#lr2のplay描画)、[変換テスト](../crates/bmz-skin/src/lr2/tests/play_compat.rs) |

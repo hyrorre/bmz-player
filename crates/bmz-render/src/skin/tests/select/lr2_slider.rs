@@ -19,6 +19,64 @@ fn scroll_document(lr2_style: Option<i32>) -> SkinDocument {
 }
 
 #[test]
+fn mixer_slider_hit_and_display_round_trip_for_both_skin_formats() {
+    let sources = mock_source("src", 66., 72.);
+    let settings = crate::select_settings_dest::SelectSettingsDestIndex::default();
+    for lr2 in [false, true] {
+        for id in (10..=16).chain(20..=25) {
+            let doc: SkinDocument = serde_json::from_value(serde_json::json!({
+                "type":5,"lr2":lr2,"w":1280,"h":720,
+                "slider":[{"id":"mix","src":"src","w":66,"h":72,"angle":0,"range":300,"type":id,"changeable":true}],
+                "destination":[{"id":"mix","dst":[{"x":300,"y":100,"w":66,"h":72}]}]
+            })).unwrap();
+            let mut snapshot = SelectSnapshot::default();
+            assert!(mixer::drag(&mut snapshot.mixer, id, 0.75));
+            let items = doc.select_render_items(&sources, &snapshot);
+            let [SkinRenderItem::Image { rect, .. }] = items.as_slice() else {
+                panic!("slider {id}")
+            };
+            let hit = doc
+                .select_slider_hit(
+                    &snapshot,
+                    &settings,
+                    rect.x + rect.width / 2.,
+                    // LR2 tracks the handle center. beatoraja uses the DST origin.
+                    rect.y + if lr2 { rect.height / 2. } else { rect.height },
+                )
+                .unwrap();
+            assert_eq!(hit.slider_type, id);
+            assert!(approx_eq(hit.value, 0.75), "{lr2} {id}: {hit:?}");
+            let state =
+                SkinDrawState { select_screen: true, mixer: snapshot.mixer, ..Default::default() };
+            assert_eq!(
+                skin_state_number(LR2_NUMBER_BASE + id + 40, &state),
+                Some(if id < 20 { 6 } else { 75 })
+            );
+        }
+    }
+}
+
+#[test]
+fn mixer_buttons_read_back_the_same_indices_in_lr2_and_modern_chic() {
+    let mut state = SkinDrawState { select_screen: true, ..Default::default() };
+    state.mixer.bypass = true;
+    for id in 20..=29 {
+        assert!(mixer::click(&mut state.mixer, id, -1));
+        let value = match id {
+            20..=22 => 7,
+            26..=28 => 2,
+            _ => 1,
+        };
+        assert_eq!(skin_image_index_number(id, &state), Some(i64::from(value)));
+        assert_eq!(skin_state_event_index(id, &state), value);
+        assert_eq!(skin_state_event_index(LR2_BUTTON_BASE + id, &state), value);
+        assert!(mixer::click(&mut state.mixer, id, 1));
+        assert!(state.mixer.bypass);
+        assert_eq!(skin_state_event_index(id, &state), 0);
+    }
+}
+
+#[test]
 fn lr2_scroll_slider_blend_zero_stays_visible_and_tracks_clicks_after_looping() {
     let doc = scroll_document(Some(0));
     let sources = mock_source("src", 66.0, 72.0);

@@ -39,6 +39,9 @@ pub(super) fn graph_value(graph_type: i32, state: &SkinDrawState) -> f32 {
             .map_or(0.0, |level| {
                 (level.max(0) as f32 / lr2_level_bar_limit(state) as f32).clamp(0.0, 1.0)
             }),
+        10..=16 | 20..=25 if state.select_screen => {
+            mixer::slider(&state.mixer, graph_type).unwrap_or_default()
+        }
         17 => state.select_master_volume.clamp(0.0, 1.0),
         18 => state.select_key_volume.clamp(0.0, 1.0),
         19 => state.select_bgm_volume.clamp(0.0, 1.0),
@@ -209,6 +212,7 @@ pub(super) fn skin_slider_progress_by_type(slider_type: i32, state: &SkinDrawSta
         // LR2 embedded skin settings list scroll.
         7 if state.select_screen => Some(state.lr2_skin_scroll.clamp(0.0, 1.0)),
         8 => Some(ir_ranking_scroll_progress(state)),
+        10..=16 | 20..=25 if state.select_screen => mixer::slider(&state.mixer, slider_type),
         17 => Some(state.select_master_volume.clamp(0.0, 1.0)),
         18 => Some(state.select_key_volume.clamp(0.0, 1.0)),
         19 => Some(state.select_bgm_volume.clamp(0.0, 1.0)),

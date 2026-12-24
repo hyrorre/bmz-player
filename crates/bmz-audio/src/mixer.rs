@@ -132,7 +132,7 @@ impl MixerState {
         output_start_frame: u64,
         output: &mut [f32],
     ) {
-        self.mix_stereo_with_limiter(sample_bank, output_start_frame, output, None);
+        self.mix_stereo_with_limiter(sample_bank, output_start_frame, output, None, None);
     }
 
     pub(crate) fn mix_stereo_with_limiter(
@@ -141,6 +141,7 @@ impl MixerState {
         output_start_frame: u64,
         output: &mut [f32],
         limiter: Option<&mut StereoPeakLimiter>,
+        mut buses: Option<&mut crate::buses::Buses>,
     ) {
         debug_assert_eq!(output.len() % 2, 0);
 
@@ -152,6 +153,10 @@ impl MixerState {
         let playback_rate = self.playback_rate;
 
         self.voices.retain_mut(|voice| {
+            let output = match &mut buses {
+                Some(split) => split.samples(output, voice.sound.bus),
+                None => &mut *output,
+            };
             let Some(sample) =
                 sample_bank.playback_region(voice.sound.sound_id, voice.sound.source_slice)
             else {
@@ -250,10 +255,19 @@ impl MixerState {
 
         // Result 等のフェード量がリミッターの動作で変わらないよう、先にピークを抑える。
         if let Some(limiter) = limiter {
-            limiter.process(output, output_sample_rate);
+            if let Some(split) = &mut buses {
+                limiter.process_buses(output, split, output_sample_rate);
+            } else {
+                limiter.process(output, output_sample_rate);
+            }
         }
         // マスターゲインは全 voice 合成後に一括適用する。素通し時は走査を省く。
         if self.master_gain != 1.0 {
+            if let Some(split) = buses {
+                for sample in split.key.iter_mut().chain(&mut split.bgm) {
+                    *sample *= self.master_gain;
+                }
+            }
             for sample in output.iter_mut() {
                 *sample *= self.master_gain;
             }
@@ -379,6 +393,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 10,
@@ -412,6 +427,7 @@ mod tests {
         );
         let mut mixer = MixerState { master_gain: 0.25, ..MixerState::default() };
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -445,6 +461,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -480,6 +497,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -512,6 +530,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -548,6 +567,7 @@ mod tests {
         );
         let mut mixer = MixerState::new(48_000);
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -581,6 +601,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 10,
@@ -618,6 +639,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 10,
@@ -651,6 +673,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 0,
@@ -688,6 +711,7 @@ mod tests {
         );
         let mut mixer = MixerState::default();
         mixer.push_scheduled([ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame: 100,
@@ -806,6 +830,7 @@ mod tests {
         restart_policy: RestartPolicy,
     ) -> ScheduledSound {
         ScheduledSound {
+            bus: bmz_core::audio_mixer::Bus::Master,
             immediate: false,
             start_time: None,
             start_frame,

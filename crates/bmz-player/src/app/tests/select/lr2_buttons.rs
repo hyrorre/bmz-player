@@ -37,7 +37,10 @@ fn lr2_select_buttons_cycle_lr2_values_without_opening_settings() {
     }
     // LR2 options without an identical BMZ setting are ignored instead of opening BMZ UI.
     // PITCH on/off (32) and type (33) stay unsupported; the amount is slider 26.
-    for button in [8, 18, 20, 29, 32, 33, 41, 58, 70, 71, 73, 76, 83, 90] {
+    for button in 20..=29 {
+        assert_eq!(lr2_select_button_action(button), SkinEvent(button));
+    }
+    for button in [8, 18, 32, 33, 41, 58, 70, 71, 73, 76, 83, 90] {
         assert_eq!(lr2_select_button_action(button), Unsupported, "button {button}");
     }
 }

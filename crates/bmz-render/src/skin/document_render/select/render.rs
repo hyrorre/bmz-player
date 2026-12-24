@@ -646,6 +646,7 @@ macro_rules! skin_document_render_select_render_methods {
                 total_duration_ms: duration_ms.unwrap_or(0),
                 duration_green_ms,
                 select_scroll_progress: select_scroll_progress(snapshot),
+                mixer: snapshot.mixer,
                 select_master_volume: snapshot.master_volume,
                 select_key_volume: snapshot.key_volume,
                 select_bgm_volume: snapshot.bgm_volume,

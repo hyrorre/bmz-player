@@ -18,6 +18,7 @@ pub(super) struct DetailOptionsState {
     pub dirty: bool,
     /// Last FREQ change from LR2 slider 26 that is not saved yet.
     pub freq_slider_changed_at: Option<Instant>,
+    pub mixer_changed_at: Option<Instant>,
     pub closing: Option<DetailOptionsClosingSnapshot>,
     repeat_value: Option<(InputSource, i32, Instant)>,
     scroll: SelectBarScroll,
@@ -466,11 +467,20 @@ impl WinitApp {
         changed
     }
 
-    /// Saves an LR2 slider 26 FREQ change once the drag ends or the slider has
-    /// been idle for [`LR2_FREQ_SLIDER_SAVE_IDLE`], instead of on every drag frame.
-    pub(super) fn flush_lr2_freq_slider_save(&mut self) {
+    /// Saves mixer and FREQ changes once the drag ends or the slider has
+    /// been idle for [`SKIN_SLIDER_SAVE_IDLE`], instead of on every drag frame.
+    pub(super) fn flush_select_slider_saves(&mut self) {
         let in_select = self.current_scene_kind() == AppSceneKind::Select;
-        if !lr2_freq_slider_save_due(
+        if skin_slider_save_due(
+            self.select.detail_options.mixer_changed_at,
+            matches!(self.select.slider_drag, SkinSliderDrag::Select(Some(hit)) if matches!(hit.slider_type, 10..=16 | 20..=25)),
+            in_select,
+            Instant::now(),
+        ) {
+            self.select.detail_options.mixer_changed_at = None;
+            self.queue_profile_config_save("skin mixer");
+        }
+        if !skin_slider_save_due(
             self.select.detail_options.freq_slider_changed_at,
             matches!(self.select.slider_drag, SkinSliderDrag::Select(Some(hit)) if hit.slider_type == 26),
             in_select,
@@ -673,22 +683,22 @@ fn detail_nine_key_input(lane: Lane) -> Option<DetailInput> {
 
 /// Idle time after the last LR2 slider 26 change before it is saved while the
 /// pointer is still held on the slider.
-pub(super) const LR2_FREQ_SLIDER_SAVE_IDLE: Duration = Duration::from_millis(500);
+pub(super) const SKIN_SLIDER_SAVE_IDLE: Duration = Duration::from_millis(500);
 
 /// Whether a pending LR2 slider 26 FREQ change should be saved now: the drag
 /// ended, Select was left, or the slider has been idle long enough.
-pub(super) fn lr2_freq_slider_save_due(
+pub(super) fn skin_slider_save_due(
     changed_at: Option<Instant>,
-    dragging_freq_slider: bool,
+    dragging_slider: bool,
     in_select: bool,
     now: Instant,
 ) -> bool {
     let Some(changed_at) = changed_at else {
         return false;
     };
-    !dragging_freq_slider
+    !dragging_slider
         || !in_select
-        || now.saturating_duration_since(changed_at) >= LR2_FREQ_SLIDER_SAVE_IDLE
+        || now.saturating_duration_since(changed_at) >= SKIN_SLIDER_SAVE_IDLE
 }
 
 #[cfg(test)]
@@ -749,32 +759,32 @@ mod tests {
         let t = Instant::now();
         let ms = Duration::from_millis;
         // Nothing pending: never saves.
-        assert!(!lr2_freq_slider_save_due(None, false, true, t));
-        assert!(!lr2_freq_slider_save_due(None, true, false, t + ms(1_000)));
+        assert!(!skin_slider_save_due(None, false, true, t));
+        assert!(!skin_slider_save_due(None, true, false, t + ms(1_000)));
         // Drag frames keep moving the change time, so a continuous drag waits.
         let mut changed_at = t;
         for frame in 1..=30 {
             let now = t + ms(frame * 16);
-            assert!(!lr2_freq_slider_save_due(Some(changed_at), true, true, now), "{frame}");
+            assert!(!skin_slider_save_due(Some(changed_at), true, true, now), "{frame}");
             changed_at = now;
         }
         // Releasing the pointer saves on the next update.
-        assert!(lr2_freq_slider_save_due(Some(changed_at), false, true, changed_at));
+        assert!(skin_slider_save_due(Some(changed_at), false, true, changed_at));
         // Holding the handle still saves once the idle interval passes.
-        assert!(!lr2_freq_slider_save_due(
+        assert!(!skin_slider_save_due(
             Some(changed_at),
             true,
             true,
-            changed_at + LR2_FREQ_SLIDER_SAVE_IDLE - ms(1),
+            changed_at + SKIN_SLIDER_SAVE_IDLE - ms(1),
         ));
-        assert!(lr2_freq_slider_save_due(
+        assert!(skin_slider_save_due(
             Some(changed_at),
             true,
             true,
-            changed_at + LR2_FREQ_SLIDER_SAVE_IDLE,
+            changed_at + SKIN_SLIDER_SAVE_IDLE,
         ));
         // Leaving Select during the drag saves immediately.
-        assert!(lr2_freq_slider_save_due(Some(changed_at), true, false, changed_at));
+        assert!(skin_slider_save_due(Some(changed_at), true, false, changed_at));
     }
 
     #[test]

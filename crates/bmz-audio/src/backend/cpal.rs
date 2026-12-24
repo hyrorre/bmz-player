@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -306,12 +305,7 @@ mod tests {
             engine,
         }]);
         let mut output = vec![1.0_f32; 4];
-        let mut buffers = OutputRenderBuffers {
-            mix: Vec::with_capacity(16),
-            source_scratch: Vec::new(),
-            render_sources: Vec::new(),
-            source_command_scratch: Vec::new(),
-        };
+        let mut buffers = OutputRenderBuffers::new(48000);
         let retired_sources = test_retired_sources(1);
         let diagnostics = CpalOutputDiagnosticsCounters::default();
 
@@ -334,6 +328,47 @@ mod tests {
         assert_eq!(output, vec![0.0, 0.0, 0.0, 0.0]);
         assert_eq!(buffers.mix.len(), 4);
         assert!(buffers.mix.capacity() >= 16);
+    }
+
+    #[test]
+    fn output_routes_the_same_sample_by_voice_before_applying_key_fx() {
+        use bmz_core::{
+            audio_mixer::{Bus, Effect, MixerSettings, Slot},
+            ids::SoundId,
+        };
+        let mut engine = AudioEngine::new(48_000);
+        engine.insert_sample(
+            SoundId(1),
+            crate::sample::DecodedSample {
+                channels: 1,
+                sample_rate: 48_000,
+                frames: vec![0.125; 4096],
+            },
+        );
+        engine.schedule_all([(Bus::Key, -1.), (Bus::Bgm, 1.)].map(|(bus, pan)| {
+            crate::queue::ScheduledSound {
+                bus,
+                ..crate::queue::ScheduledSound::immediate(SoundId(1), 1., pan)
+            }
+        }));
+        let commands = test_output_commands([CpalOutputCommand::AddLegacySource {
+            id: 1,
+            kind: CpalOutputSourceKind::Play,
+            engine: Arc::new(Mutex::new(engine)),
+        }]);
+        let mut buffers = OutputRenderBuffers::new(48_000);
+        let retired = test_retired_sources(1);
+        let diagnostics = CpalOutputDiagnosticsCounters::default();
+        mix_sources_stereo((0, None), 128, &commands, &retired, &mut buffers, &diagnostics);
+        assert_eq!(buffers.mix, vec![0.125; 256]);
+        let mut mix = MixerSettings::default();
+        mix.slots[0] =
+            Slot { enabled: true, effect: Effect::Distortion, target: Bus::Key, params: [80, 100] };
+        commands.lock().unwrap().mixer =
+            crate::effects::MixerUpdate::new(48_000, MixerSettings::default(), mix);
+        mix_sources_stereo((128, None), 2048, &commands, &retired, &mut buffers, &diagnostics);
+        assert!(buffers.mix[4094] > 0.2);
+        assert_eq!(buffers.mix[4095], 0.125);
     }
 
     #[test]
@@ -378,10 +413,7 @@ mod tests {
                 engine: second,
             },
         ]);
-        let mut mix = Vec::new();
-        let mut scratch = Vec::new();
-        let mut sources = Vec::new();
-        let mut commands = Vec::new();
+        let mut buffers = OutputRenderBuffers::new(48000);
         let retired_sources = test_retired_sources(2);
         let diagnostics = CpalOutputDiagnosticsCounters::default();
 
@@ -390,14 +422,11 @@ mod tests {
             1,
             &output_commands,
             &retired_sources,
-            &mut mix,
-            &mut scratch,
-            &mut sources,
-            &mut commands,
+            &mut buffers,
             &diagnostics,
         );
 
-        assert_eq!(mix, vec![0.75, 0.75]);
+        assert_eq!(buffers.mix, vec![0.75, 0.75]);
     }
 
     #[test]
@@ -409,10 +438,7 @@ mod tests {
             kind: CpalOutputSourceKind::System,
             engine: Arc::clone(&engine),
         }]);
-        let mut mix = Vec::new();
-        let mut scratch = Vec::new();
-        let mut sources = Vec::new();
-        let mut commands = Vec::new();
+        let mut buffers = OutputRenderBuffers::new(48000);
         let retired_sources = test_retired_sources(1);
         let diagnostics = CpalOutputDiagnosticsCounters::default();
 
@@ -421,10 +447,7 @@ mod tests {
             1,
             &output_commands,
             &retired_sources,
-            &mut mix,
-            &mut scratch,
-            &mut sources,
-            &mut commands,
+            &mut buffers,
             &diagnostics,
         );
 
@@ -440,10 +463,10 @@ mod tests {
     fn test_output_commands(
         commands: impl IntoIterator<Item = CpalOutputCommand>,
     ) -> SharedOutputCommands {
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let queue = Arc::new(Mutex::new(OutputCommands::default()));
         {
             let mut queue_guard = queue.lock().unwrap();
-            queue_guard.extend(commands);
+            queue_guard.queue.extend(commands);
         }
         queue
     }
@@ -521,6 +544,7 @@ mod tests {
             &retired_sources,
             &mut sources,
             &mut scratch,
+            &mut crate::effects::OutputEffects::new(48000, 0),
             &diagnostics,
         );
 
@@ -549,6 +573,7 @@ mod tests {
             &retired_sources,
             &mut sources,
             &mut scratch,
+            &mut crate::effects::OutputEffects::new(48000, 0),
             &diagnostics,
         );
 

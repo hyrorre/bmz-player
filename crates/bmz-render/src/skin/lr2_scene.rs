@@ -33,6 +33,7 @@ pub(super) fn bar_index(row: &SelectRowSnapshot) -> usize {
 pub(super) fn button_index(button: i32, state: &SkinDrawState) -> i32 {
     let optional = |value: Option<usize>| value.map_or(-1, |v| v as i32);
     match button {
+        20..=29 if state.select_screen => mixer::button(&state.mixer, button).unwrap_or_default(),
         1..=8 => i32::from(i32::from(state.select_option_panel) == button),
         40 if state.select_screen => optional(lr2_gauge_index(state.select_gauge_index)),
         40 if result_lamp_rounded_to_no_play(state) => -1,

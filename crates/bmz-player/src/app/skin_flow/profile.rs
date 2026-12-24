@@ -2,6 +2,9 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn sync_realtime_profile_settings(&mut self) {
+        if let Some(runtime) = &self.audio.audio_runtime {
+            runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
+        }
         self.sync_active_play_realtime_profile_settings();
         let mut needs_system_sound_analysis = false;
         if let Some(manager) = &self.audio.system_sound {
