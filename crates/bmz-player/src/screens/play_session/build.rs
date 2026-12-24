@@ -387,7 +387,9 @@ fn build_rule_session(
             player.display_presses = None;
         }
     }
-    let profile_judge_algorithm = judge_algorithm_from_config(profile.judge.judge_algorithm);
+    // Mixed courses share a scoring rule, but the judge algorithm follows each stage.
+    let profile_judge_algorithm =
+        judge_algorithm_from_config(profile.source_options_for(modes.source()).judge_algorithm);
     let judge_algorithm = replay_player
         .as_ref()
         .and_then(|player| player.judge_algorithm)

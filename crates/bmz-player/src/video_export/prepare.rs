@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     config::{
         load::{load_app_config, load_profile_config},
-        profile_config::ProfileConfig,
+        profile_config::{ModeJudgeConfig, ProfileConfig},
     },
     paths::ProfilePaths,
     screens::play_session::{
@@ -35,6 +35,7 @@ pub struct Prepared {
     pub play: PreparedPlaySession,
     pub difficulty_tables: DifficultyTableMemberships,
     pub profile: ProfileConfig,
+    pub(super) input_judge: ModeJudgeConfig,
     pub best: Option<u32>,
     pub ghost: Option<Vec<u8>>,
     pub replay: Option<ReplayFile>,
@@ -107,7 +108,14 @@ impl ExportInputs {
         play.session.offsets.input_offset_us = 0;
         play.session.input_offset_auto_adjust_enabled = false;
         play.session.input_offset_auto_adjust = None;
+        // Resolve FAST/SLOW once for the final layout. Keep the native profile
+        // intact for replay options and both export backends.
+        let input_judge = self
+            .profile
+            .play_mode_config(play.session.key_modes().input())
+            .judge_settings(&self.profile.judge);
         Ok(Prepared {
+            input_judge,
             result_best: self.result_best,
             table_level: self.table_level,
             play,
@@ -600,6 +608,7 @@ impl DirectInputs {
                 encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
             );
         }
+        profile.active_source_mode = imported.chart.metadata.key_modes.source();
         profile.active_play_mode = imported.chart.metadata.key_modes.input();
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;

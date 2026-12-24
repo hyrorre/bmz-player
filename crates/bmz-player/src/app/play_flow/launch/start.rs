@@ -321,7 +321,9 @@ impl WinitApp {
             .unwrap_or_else(|| self.planned_key_modes_for_chart(chart_id, &options));
         let key_mode = key_modes.input();
         if self.play.active_course.is_none() {
-            self.activate_chart_profile(key_modes.source(), key_mode);
+            // OpenLR2 can rescan a different layout. Keep the source used to
+            // choose the preload's rule and score key, regardless of load timing.
+            self.activate_chart_profile(self.key_mode_for_chart(chart_id), key_mode);
         }
         self.activate_play_start_key_mode(key_mode, &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも

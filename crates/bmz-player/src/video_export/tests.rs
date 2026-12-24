@@ -724,6 +724,34 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
 }
 
 #[test]
+fn converted_export_keeps_source_scoring_and_uses_input_fast_slow() {
+    use crate::config::profile_config::{FastSlowDisplayScope, KeyModeConversionConfig};
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    let fixture = Fixture::new();
+    fs::write(&fixture.options.chart, "#TITLE Convert\n#BPM 120\n#WAV01 click.wav\n#00119:01\n")
+        .unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::Auto;
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.judge.fast_slow_display_scope = FastSlowDisplayScope::ThresholdMs;
+    profile.judge.fast_slow_display_threshold_ms = 3;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let check = |prepared: prepare::Prepared| {
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K9);
+        assert_eq!(prepared.profile.judge.fast_slow_display_scope, FastSlowDisplayScope::Auto);
+        assert_eq!(prepared.input_judge.fast_slow_display_scope, FastSlowDisplayScope::ThresholdMs);
+        assert_eq!(prepared.input_judge.fast_slow_display_threshold_ms, 3);
+    };
+    #[cfg(windows)]
+    check(inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap());
+    check(inputs.start().unwrap());
+}
+
+#[test]
 fn export_play_snapshot_includes_arrange_and_mode_metadata() {
     use crate::config::profile_config::RandomOptionConfig;
     use bmz_gameplay::rule::RuleMode;

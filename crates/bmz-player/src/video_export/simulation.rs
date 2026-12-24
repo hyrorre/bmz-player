@@ -519,8 +519,8 @@ impl Simulation {
             .map(|start| ((scene_us - start) / 1000) as i32);
         apply_fast_slow_display_filter(
             &mut snapshot,
-            self.prepared.profile.judge.fast_slow_display_threshold_ms,
-            self.prepared.profile.judge.fast_slow_display_scope,
+            self.prepared.input_judge.fast_slow_display_threshold_ms,
+            self.prepared.input_judge.fast_slow_display_scope,
         );
         snapshot
     }
