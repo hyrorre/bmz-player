@@ -88,9 +88,10 @@ impl WinitApp {
             select_entry,
         );
         self.set_select_play_options(next);
-        if select_entry
-            .is_some_and(|entry| entry.is_play_setting() && entry != SettingsEntryId::RuleMode)
-        {
+        if select_entry.is_some_and(|entry| {
+            entry.is_play_setting()
+                && !matches!(entry, SettingsEntryId::RuleMode | SettingsEntryId::LnModePolicy)
+        }) {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
         }

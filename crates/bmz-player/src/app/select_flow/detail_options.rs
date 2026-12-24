@@ -537,12 +537,13 @@ impl WinitApp {
         }
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.select.detail_options.dirty = true;
-        self.invalidate_play_preload();
-        if matches!(item.effects, DetailEffects::Assist | DetailEffects::ScoreContext) {
-            self.play.play_media_cache = None;
-        }
         if item.effects == DetailEffects::ScoreContext {
             self.sync_changed_select_score_context(before);
+        } else {
+            self.invalidate_play_preload();
+            if item.effects == DetailEffects::Assist {
+                self.play.play_media_cache = None;
+            }
         }
         self.play_system_sound(crate::system_sound::SoundType::OptionChange);
         true

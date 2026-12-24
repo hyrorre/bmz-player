@@ -584,20 +584,19 @@ impl WinitApp {
         }
         self.select.select_folder_summaries.sync_score_context(
             &mut self.select.select_items,
-            self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.score_modes(),
+            after.fallback_ln,
+            after.modes,
         );
         self.reload_select_items();
         self.invalidate_play_preload();
-        if before.ln_mode_policy != after.ln_mode_policy {
-            self.play.play_media_cache = None;
-        } else if let Some(cache) = &mut self.play.play_media_cache {
-            // The prepared chart carries the old ScoreKey. Its media can be reused.
+        if let Some(cache) = &mut self.play.play_media_cache {
+            // Rule or LN edits in any slot can invalidate the prepared chart's
+            // ScoreKey. BGA assets and decoders are independent of both.
             cache.prepared_chart = None;
         }
         tracing::info!(
-            rule_mode = after.rule_mode.as_str(),
-            ln_mode = after.ln_mode_policy.display_label(),
+            modes = ?after.modes,
+            fallback_ln = after.fallback_ln.display_label(),
             "applied profile score context to select"
         );
     }

@@ -269,8 +269,8 @@ impl WinitApp {
         });
         phase.complete();
         let phase = StartupPhase::begin(startup_started_at, "select_folder_summary_runtime");
-        let select_folder_summary_ln_policy = boot.profile_config.play.ln_mode_policy;
-        let select_folder_summary_rule_mode = boot.profile_config.play.rule_mode;
+        let (select_folder_summary_ln_policy, select_folder_summary_rule_mode) =
+            boot.profile_config.score_modes_with_fallback();
         let select_folder_summaries = if viewer_mode {
             let summaries = SelectFolderSummaryRuntime::disabled(
                 &folder_stack,

@@ -63,6 +63,12 @@ impl ScoreModes {
 }
 
 impl ProfileConfig {
+    /// Unresolved rows use 7K even when the editable mirror follows another chart.
+    pub(crate) fn score_modes_with_fallback(&self) -> (LnPolicySetting, ScoreModes) {
+        let modes = self.score_modes();
+        (modes.resolve(None, self.play.ln_mode_policy).0, modes)
+    }
+
     pub fn score_modes(&self) -> ScoreModes {
         let modes = PLAY_MODE_CONFIG_MODES.map(|mode| {
             let options = self.source_options_for(SourceKeyMode::new(mode));

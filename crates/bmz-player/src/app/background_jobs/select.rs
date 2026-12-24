@@ -346,8 +346,7 @@ impl WinitApp {
             self.select.selected_index,
             SELECT_VISIBLE_ROWS,
         );
-        let rule_mode = self.boot.profile_config.score_modes();
-        let ln_policy = rule_mode.resolve(None, self.boot.profile_config.play.ln_mode_policy).0;
+        let (ln_policy, rule_mode) = self.boot.profile_config.score_modes_with_fallback();
         let active_song_roots = enabled_root_paths(&self.boot.app_config);
         let current_folder = self.select.folder_stack.last().filter(|_| {
             !self.select.ir_battle.active

@@ -242,18 +242,14 @@ pub(in crate::app) struct CurrentPlayOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) struct SelectScoreContext {
-    modes: crate::config::profile_config::ScoreModes,
-    pub(in crate::app) rule_mode: RuleMode,
-    pub(in crate::app) ln_mode_policy: LnPolicySetting,
+    pub(in crate::app) modes: crate::config::profile_config::ScoreModes,
+    pub(in crate::app) fallback_ln: LnPolicySetting,
 }
 
 impl SelectScoreContext {
     pub(in crate::app) fn from_profile(profile: &ProfileConfig) -> Self {
-        Self {
-            modes: profile.score_modes(),
-            rule_mode: profile.play.rule_mode,
-            ln_mode_policy: profile.play.ln_mode_policy,
-        }
+        let (fallback_ln, modes) = profile.score_modes_with_fallback();
+        Self { modes, fallback_ln }
     }
 }
 

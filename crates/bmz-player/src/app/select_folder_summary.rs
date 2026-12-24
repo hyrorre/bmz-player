@@ -527,6 +527,38 @@ mod tests {
     }
 
     #[test]
+    fn mixed_score_settings_stay_stable_across_cursor_changes_and_refresh_once_per_edit() {
+        use crate::config::profile_config::ProfileConfig;
+        use bmz_core::key_mode::InputKeyMode;
+        let mut profile = ProfileConfig::new_default("a", "Test", 1);
+        profile.normalize_play_mode_configs();
+        profile.play.ln_mode_policy = LnPolicySetting::ForceLn;
+        profile.activate_play_mode(InputKeyMode::K9);
+        profile.play.ln_mode_policy = LnPolicySetting::ForceCn;
+        profile.play.rule_mode = RuleMode::Dx;
+        let (ln, modes) = profile.score_modes_with_fallback();
+        assert_eq!(ln, LnPolicySetting::ForceLn);
+        assert_eq!(
+            modes.resolve(Some(InputKeyMode::K9.raw()), ln),
+            (LnPolicySetting::ForceCn, RuleMode::Dx)
+        );
+        let mut runtime = SelectFolderSummaryRuntime::disabled(&[], ln, modes);
+        profile.activate_play_mode(InputKeyMode::K7);
+        let (ln, modes) = profile.score_modes_with_fallback();
+        runtime.refresh(&mut [], &[], ln, modes, &[], None);
+        assert_eq!(runtime.view_generation, 0);
+
+        profile.source_options.get_mut("9k").unwrap().ln_mode_policy = LnPolicySetting::AutoLn;
+        let (ln, modes) = profile.score_modes_with_fallback();
+        runtime.sync_score_context(&mut [], ln, modes);
+        assert_eq!(runtime.view_generation, 1);
+        profile.activate_play_mode(InputKeyMode::K9);
+        let (ln, modes) = profile.score_modes_with_fallback();
+        runtime.refresh(&mut [], &[], ln, modes, &[], None);
+        assert_eq!(runtime.view_generation, 1);
+    }
+
+    #[test]
     fn open_folder_reuses_its_row_summary_and_follows_navigation_and_score_context() {
         let path = "bmz-filter:new/today";
         let ln = LnPolicySetting::AutoLn;

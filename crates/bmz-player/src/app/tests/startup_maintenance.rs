@@ -150,6 +150,42 @@ fn select_ranking_cache_is_invalidated_by_mode_edits_and_ir_folder_settings() {
     assert!(cached_target(&app).is_none());
     wait_for_select_list(&mut app);
 
+    // Both inactive and active LN edits invalidate the scored chart while
+    // keeping the same file's media reusable on retry.
+    let prepared = crate::screens::play_session::prepare_play_chart(
+        &app.boot.library_db,
+        chart_id,
+        &Default::default(),
+        false,
+    )
+    .unwrap();
+    for active in [InputKeyMode::K7, InputKeyMode::K5] {
+        app.boot.profile_config.activate_play_mode(active);
+        app.play.play_media_cache = Some(PlayMediaCache {
+            chart_id,
+            prepared_chart: Some(prepared.clone()),
+            chart_normalization_gain: 0.75,
+            bga_frames: Default::default(),
+            bga_animations: Default::default(),
+            bga_assets: Vec::new(),
+            video_bga_decoders: Default::default(),
+        });
+        let before = SelectScoreContext::from_profile(&app.boot.profile_config);
+        if active == InputKeyMode::K7 {
+            app.boot.profile_config.source_options.get_mut("5k").unwrap().ln_mode_policy =
+                crate::ln_policy::LnPolicySetting::ForceCn;
+        } else {
+            app.boot.profile_config.play.ln_mode_policy =
+                crate::ln_policy::LnPolicySetting::ForceHcn;
+        }
+        app.sync_changed_select_score_context(before);
+        let cache = app.play.play_media_cache.as_ref().unwrap();
+        assert!(cache.prepared_chart.is_none());
+        assert_eq!(cache.chart_normalization_gain, 0.75);
+        wait_for_select_list(&mut app);
+    }
+    app.boot.profile_config.activate_play_mode(InputKeyMode::K7);
+
     cache_ranking(&mut app);
     assert!(cached_target(&app).is_some());
     assert!(app.select.applied_ir_roots.is_empty());
