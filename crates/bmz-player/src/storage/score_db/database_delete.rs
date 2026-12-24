@@ -700,6 +700,8 @@ impl ScoreDatabase {
                     params![sha_hex, ln, rule],
                 )?;
 
+                // Imported counters can cover history in a different DOUBLE bucket.
+                crate::storage::import_counts::refresh_chart_counts(&tx, &sha_hex)?;
                 (deleted_bests, deleted_slots, deleted_unrecorded)
             }
             ChartScoreDeleteScope::AllBuckets { .. } => {
