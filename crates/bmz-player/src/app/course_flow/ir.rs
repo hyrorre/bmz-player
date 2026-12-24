@@ -4,7 +4,6 @@ pub(super) struct EnqueueIrCourseJobRequest<'a> {
     pub(super) course_id: i64,
     pub(super) course_score_id: i64,
     pub(super) course_result: &'a crate::screens::course_session::CourseResultSummary,
-    pub(super) rule_mode: bmz_gameplay::rule::RuleMode,
     pub(super) device_type: Option<bmz_core::input::InputDeviceKind>,
     pub(super) gauge: &'a str,
     pub(super) played_at: i64,
@@ -146,13 +145,13 @@ impl WinitApp {
             course_id,
             course_score_id,
             course_result,
-            rule_mode,
             device_type,
             gauge,
             played_at,
             arrange,
             random_seed,
         } = request;
+        let rule_mode = course_result.rule_mode;
         if rule_mode == bmz_gameplay::rule::RuleMode::Lr2 {
             return Vec::new();
         }
@@ -177,7 +176,7 @@ impl WinitApp {
         {
             match course_provider_block_reason(
                 provider,
-                self.boot.profile_config.play.ln_mode_policy,
+                course_result.ln_policy_setting,
                 course_result.battle_option(),
                 rule_mode,
             ) {
@@ -380,6 +379,21 @@ mod tests {
     use crate::config::profile_config::IrProviderConfig;
     use crate::ln_policy::LnPolicySetting;
     use crate::select_options::DoubleOption;
+
+    #[test]
+    fn course_provider_eligibility_accepts_automatic_and_forced_ln_settings() {
+        let rian = IrProviderConfig::rian_ir();
+        for setting in [LnPolicySetting::AutoHcn, LnPolicySetting::ForceCn] {
+            assert_eq!(
+                course_provider_block_reason(&rian, setting, DoubleOption::Off, RuleMode::Dx),
+                None
+            );
+            assert_eq!(
+                course_provider_block_reason(&rian, setting, DoubleOption::Battle, RuleMode::Dx),
+                Some("rianIR does not accept BATTLE / BATTLE AS scores")
+            );
+        }
+    }
 
     #[test]
     fn course_provider_block_reasons_name_the_incompatible_option() {

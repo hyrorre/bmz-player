@@ -245,25 +245,8 @@ pub(super) fn build_select_course_row(
         .entries
         .iter()
         .all(|entry| entry.chart_id.is_some_and(|id| chart_by_id.contains_key(&id)));
-    let common_key_mode = if entry_count > 0 && resolved_count == entry_count {
-        let modes = stored
-            .definition
-            .entries
-            .iter()
-            .map(|entry| {
-                entry
-                    .chart_id
-                    .and_then(|id| chart_by_id.get(&id).copied())
-                    .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
-            })
-            .collect::<Option<Vec<_>>>();
-        modes.and_then(|modes| {
-            let first = *modes.first()?;
-            modes.iter().all(|mode| *mode == first).then_some(first)
-        })
-    } else {
-        None
-    };
+    let common_key_mode = course_source_mode(&stored.definition, &chart_by_id)
+        .map(bmz_core::key_mode::SourceKeyMode::raw);
 
     let (ln_policy_setting, rule_mode) =
         rule_mode.into().resolve(common_key_mode, ln_policy_setting);

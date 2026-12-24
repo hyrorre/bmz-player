@@ -318,7 +318,6 @@ impl WinitApp {
                                     course_id,
                                     course_score_id,
                                     course_result: &course_result,
-                                    rule_mode: course_rule_mode,
                                     device_type: last_finished
                                         .as_ref()
                                         .map(|finished| finished.stored.device_type),

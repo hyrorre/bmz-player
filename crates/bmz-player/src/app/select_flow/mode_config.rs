@@ -30,7 +30,8 @@ pub(in crate::app) fn select_item_play_mode(
     options: PlayKeyOptions,
 ) -> Option<InputKeyMode> {
     let source = select_item_source_mode(item, filter);
-    if source.is_none() && matches!(item, Some(SelectItem::Course(_))) {
+    if matches!(item, Some(SelectItem::Course(row)) if source.is_none() || !row.exists_all_songs())
+    {
         return None;
     }
     Some(edit_mode_for_source(source, options))
@@ -74,14 +75,9 @@ impl WinitApp {
         let Ok(charts) = self.boot.library_db.list_charts_by_ids(&ids) else {
             return SourceKeyMode::K7;
         };
-        let first = charts.first().and_then(|c| c.source_key_mode());
-        if ids.len() == definition.entries.len()
-            && charts.iter().all(|c| c.source_key_mode() == first)
-        {
-            first.unwrap_or(SourceKeyMode::K7)
-        } else {
-            SourceKeyMode::K7
-        }
+        let chart_by_id = charts.iter().map(|chart| (chart.chart_id, chart)).collect();
+        crate::screens::select_model::course_source_mode(definition, &chart_by_id)
+            .unwrap_or(SourceKeyMode::K7)
     }
 
     /// The source chart mode, before conversion (library queries and skin attempt identity).
