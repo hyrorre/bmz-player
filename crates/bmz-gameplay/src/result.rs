@@ -546,6 +546,7 @@ mod tests {
             auto_shift: false,
             auto_shift_mode: crate::gauge::GaugeAutoShiftMode::Off,
             bottom_shiftable_gauge: GaugeType::AssistEasy,
+            assist_easy_equal_damage: false,
             gauges: vec![SingleGaugeState {
                 death_point: None,
                 definition: GaugeRuntimeDefinition {

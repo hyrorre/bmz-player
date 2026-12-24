@@ -484,6 +484,16 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 ui.checkbox(&mut profile.play.play_keysound_on_miss, &label);
                 setting_help(ui, text, &label, "settings-entry-description-play-keysound-on-miss");
             });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-assist-easy-equal-damage");
+                ui.checkbox(&mut profile.play.assist_easy_equal_damage, &label);
+                setting_help(
+                    ui,
+                    text,
+                    &label,
+                    "settings-entry-description-assist-easy-equal-damage",
+                );
+            });
             ui.add(
                 egui::Slider::new(&mut profile.play.misslayer_duration_ms, 0..=5000)
                     .text(tr!(text, "profile-play-miss-layer-duration")),

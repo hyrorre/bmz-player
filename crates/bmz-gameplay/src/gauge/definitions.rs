@@ -23,12 +23,19 @@ pub fn gauge_definitions_for_rule_mode_and_keymode(
     rule_mode: RuleMode,
     key_mode: RuleKeyMode,
 ) -> Vec<GaugeDefinition> {
-    GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_gauge: false }.definitions()
+    GaugeRules {
+        property,
+        rule_mode,
+        key_mode,
+        legacy_beatoraja_gauge: false,
+        assist_easy_equal_damage: false,
+    }
+    .definitions()
 }
 
 impl GaugeRules {
     pub(super) fn definitions(self) -> Vec<GaugeDefinition> {
-        match self.rule_mode {
+        let mut definitions = match self.rule_mode {
             RuleMode::Beatoraja if !self.legacy_beatoraja_gauge => {
                 gauge_definitions_for(self.property)
             }
@@ -44,7 +51,19 @@ impl GaugeRules {
                 dx_pop_gauge_definition_table().to_vec()
             }
             RuleMode::Dx => dx_iidx_gauge_definitions(),
+        };
+        // Keep ASSIST EASY's own border, lamp, starting value and other
+        // metadata. Only the judgment deltas follow EASY's property table.
+        if self.rule_mode == RuleMode::Beatoraja && self.assist_easy_equal_damage {
+            let easy =
+                definitions.iter().find(|def| def.gauge_type == GaugeType::Easy).unwrap().values;
+            definitions
+                .iter_mut()
+                .find(|def| def.gauge_type == GaugeType::AssistEasy)
+                .unwrap()
+                .values = easy;
         }
+        definitions
     }
 }
 

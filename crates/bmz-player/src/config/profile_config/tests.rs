@@ -255,6 +255,7 @@ fn play_defaults_uses_default_misslayer_duration_for_old_profiles() {
     assert!(!play.wait_all_notes_result);
     assert!(!play.hide_misslayer_on_good);
     assert!(!play.play_keysound_on_miss);
+    assert!(!play.assist_easy_equal_damage);
     assert_eq!(play.play_exit_hold_ms, 1000);
     assert_eq!(play.bottom_shiftable_gauge, BottomShiftableGaugeConfig::AssistEasy);
     assert!(!play.note_retention);
@@ -296,6 +297,7 @@ fn optional_play_behaviors_are_independent_and_roundtrip() {
         SettingsEntryId::WaitAllNotesResult,
         SettingsEntryId::HideMisslayerOnGood,
         SettingsEntryId::PlayKeysoundOnMiss,
+        SettingsEntryId::AssistEasyEqualDamage,
     ] {
         let mut profile = defaults.clone();
         assert_eq!(format_settings_value(&profile, entry), "OFF");
@@ -303,6 +305,8 @@ fn optional_play_behaviors_are_independent_and_roundtrip() {
         let encoded = toml::to_string(&profile).unwrap();
         let decoded: ProfileConfig = toml::from_str(&encoded).unwrap();
         assert_eq!(format_settings_value(&decoded, entry), "ON");
+        assert!(profile.persisted_eq(&decoded));
+        assert!(!defaults.persisted_eq(&decoded));
         assert_eq!(
             decoded.play.wait_all_notes_result,
             entry == SettingsEntryId::WaitAllNotesResult
@@ -314,6 +318,10 @@ fn optional_play_behaviors_are_independent_and_roundtrip() {
         assert_eq!(
             decoded.play.play_keysound_on_miss,
             entry == SettingsEntryId::PlayKeysoundOnMiss
+        );
+        assert_eq!(
+            decoded.play.assist_easy_equal_damage,
+            entry == SettingsEntryId::AssistEasyEqualDamage
         );
     }
 }

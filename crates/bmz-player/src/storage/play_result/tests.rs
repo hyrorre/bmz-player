@@ -69,6 +69,7 @@ fn store_play_result_writes_replay_and_score() {
                 mode: GaugeAutoShiftMode::BestClear,
                 bottom_shiftable_gauge: GaugeType::Easy,
             },
+            assist_easy_equal_damage: true,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: Some(evidence.clone()),
@@ -120,6 +121,9 @@ fn store_play_result_writes_replay_and_score() {
     assert_eq!(replay.double_option(), DoubleOption::Flip);
     assert_eq!(result.gauge_type, GaugeType::Normal);
     assert_eq!(replay.recorded_gauge_type(), Some(GaugeType::ExHard));
+    assert!(replay.assist_easy_equal_damage);
+    assert!(replay.player().assist_easy_equal_damage);
+    assert!(replay.supported_version());
     assert_eq!(
         replay.recorded_gauge_auto_shift(),
         Some(RecordedGaugeAutoShift {
@@ -181,6 +185,7 @@ fn store_play_result_skips_autoplay_replay_by_default() {
             gauge_option: String::new(),
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
+            assist_easy_equal_damage: false,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -243,6 +248,7 @@ fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
         gauge_option: String::new(),
         start_gauge: GaugeType::Normal,
         gauge_auto_shift: Default::default(),
+        assist_easy_equal_damage: false,
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -729,6 +735,7 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
             gauge_option: String::new(),
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
+            assist_easy_equal_damage: false,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -801,6 +808,7 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
             gauge_option: String::new(),
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
+            assist_easy_equal_damage: false,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -917,6 +925,7 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
         gauge_option: String::new(),
         start_gauge: GaugeType::Normal,
         gauge_auto_shift: Default::default(),
+        assist_easy_equal_damage: false,
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -1034,6 +1043,7 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
             gauge_option: String::new(),
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
+            assist_easy_equal_damage: false,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,

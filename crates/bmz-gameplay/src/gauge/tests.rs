@@ -1,6 +1,106 @@
 use super::*;
 
 #[test]
+fn assist_easy_equal_damage_only_changes_beatoraja_assist_easy_deltas() {
+    for (property, key_mode) in [
+        (GaugeProperty::FiveKeys, RuleKeyMode::K5),
+        (GaugeProperty::SevenKeys, RuleKeyMode::K7),
+        (GaugeProperty::Pms, RuleKeyMode::K9),
+        (GaugeProperty::Keyboard, RuleKeyMode::K24),
+        (GaugeProperty::Lr2, RuleKeyMode::K7),
+    ] {
+        for rule_mode in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            let make = |enabled| {
+                GaugeState::for_play(
+                    GaugeType::AssistEasy,
+                    GaugeAutoShiftMode::Off,
+                    160.0,
+                    1000,
+                    GaugeRules {
+                        property,
+                        rule_mode,
+                        key_mode,
+                        legacy_beatoraja_gauge: false,
+                        assist_easy_equal_damage: enabled,
+                    },
+                )
+            };
+            let base = make(false);
+            let mut expected = base.clone();
+            if rule_mode == RuleMode::Beatoraja {
+                let values = base
+                    .gauges
+                    .iter()
+                    .find(|g| g.definition.gauge_type == GaugeType::Easy)
+                    .unwrap()
+                    .definition
+                    .values;
+                expected.assist_easy_equal_damage = true;
+                let assist = expected
+                    .gauges
+                    .iter_mut()
+                    .find(|g| g.definition.gauge_type == GaugeType::AssistEasy)
+                    .unwrap();
+                assert_eq!(assist.definition.values[..3], values[..3]);
+                assert!(
+                    assist.definition.values[3..]
+                        .iter()
+                        .zip(&values[3..])
+                        .all(|(old, easy)| easy <= old)
+                );
+                assist.definition.values = values;
+            }
+            assert_eq!(make(true), expected, "{property:?} {rule_mode:?}");
+        }
+    }
+}
+
+#[test]
+fn assist_easy_equal_damage_applies_before_gas_selects_result_gauge() {
+    for mode in [GaugeAutoShiftMode::Off, GaugeAutoShiftMode::BestClear] {
+        for (enabled, expected, clears) in [(false, 61.0, true), (true, 59.5, false)] {
+            let selected = if mode == GaugeAutoShiftMode::Off {
+                GaugeType::AssistEasy
+            } else {
+                GaugeType::Hazard
+            };
+            let mut gauge = GaugeState::for_play(
+                selected,
+                mode,
+                160.0,
+                1000,
+                GaugeRules {
+                    property: GaugeProperty::SevenKeys,
+                    rule_mode: RuleMode::Beatoraja,
+                    key_mode: RuleKeyMode::K7,
+                    legacy_beatoraja_gauge: false,
+                    assist_easy_equal_damage: enabled,
+                },
+            );
+            for g in &mut gauge.gauges {
+                g.value = if g.definition.gauge_type == GaugeType::AssistEasy { 64.0 } else { 0.0 };
+            }
+            gauge.apply_judge(Judge::Poor, 1.0);
+            let assist = gauge
+                .gauges
+                .iter()
+                .find(|g| g.definition.gauge_type == GaugeType::AssistEasy)
+                .unwrap();
+            assert_eq!(assist.value, expected);
+            assert_eq!(assist.definition.border, 60.0);
+            assert_eq!(assist.is_qualified(), clears);
+            assert_eq!(gauge.result_gauge().is_qualified(), clears);
+            if clears {
+                assert_eq!(
+                    gauge.result_gauge().definition.clear_type,
+                    Some(ClearType::LightAssistEasy)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn kaleid_death_points_survive_auto_shift_and_exclude_carried_zero() {
     let mut state = GaugeState::new_auto_shift(260.0, 500);
     let point = |notes| {
@@ -115,6 +215,7 @@ fn beatoraja_recovery_rounds_after_division_and_preserves_legacy_clears() {
                 rule_mode: RuleMode::Beatoraja,
                 property: GaugeProperty::SevenKeys,
                 legacy_beatoraja_gauge,
+                assist_easy_equal_damage: false,
             },
         );
         for _ in 0..12 {
@@ -157,6 +258,7 @@ fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
                 rule_mode: RuleMode::Beatoraja,
                 property: GaugeProperty::FiveKeys,
                 legacy_beatoraja_gauge: true,
+                assist_easy_equal_damage: false,
             },
         );
         assert_eq!(legacy.current().definition.values[GaugeJudgeIndex::Bd as usize], expected);
@@ -214,6 +316,7 @@ fn beatoraja_revision_does_not_change_other_rules_or_their_course_overrides() {
                         rule_mode,
                         property,
                         legacy_beatoraja_gauge,
+                        assist_easy_equal_damage: false,
                     },
                 )
             };

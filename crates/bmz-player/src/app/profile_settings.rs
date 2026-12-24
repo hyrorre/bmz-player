@@ -103,7 +103,9 @@ impl WinitApp {
                 || before.play.s_random_correction
                     != self.boot.profile_config.play.s_random_correction
                 || before.play.freq_semitones != self.boot.profile_config.play.freq_semitones
-                || before.play.freq_audio_mode != self.boot.profile_config.play.freq_audio_mode)
+                || before.play.freq_audio_mode != self.boot.profile_config.play.freq_audio_mode
+                || before.play.assist_easy_equal_damage
+                    != self.boot.profile_config.play.assist_easy_equal_damage)
         {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;

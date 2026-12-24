@@ -54,6 +54,7 @@ pub struct StorePlayResultRequest {
     /// Gauge the play started with. The result gauge differs after auto-shift.
     pub start_gauge: GaugeType,
     pub gauge_auto_shift: RecordedGaugeAutoShift,
+    pub assist_easy_equal_damage: bool,
     pub rule_mode: String,
     pub assist_mask: u32,
     pub replay_events: Vec<ReplayEvent>,
@@ -177,6 +178,7 @@ pub fn store_play_result(
             request.h_random_threshold_ms,
         )
         .with_gauge_auto_shift(request.gauge_auto_shift)
+        .with_assist_easy_equal_damage(request.assist_easy_equal_damage)
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
         replay.lr2_seed = request.lr2_seed;

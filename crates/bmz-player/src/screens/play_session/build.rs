@@ -8,12 +8,16 @@ fn gauge_rules(
     rule_mode: RuleMode,
     property: Option<GaugeProperty>,
     replay: Option<&ReplayPlayer>,
+    assist_easy_equal_damage: bool,
 ) -> GaugeRules {
     GaugeRules {
         key_mode,
         rule_mode,
         property: GaugeProperty::for_rule_mode(key_mode, rule_mode, property),
         legacy_beatoraja_gauge: replay.is_some_and(|player| player.legacy_beatoraja_gauge),
+        // Replays (including old and imported ones) must not depend on today's profile.
+        assist_easy_equal_damage: replay
+            .map_or(assist_easy_equal_damage, |player| player.assist_easy_equal_damage),
     }
 }
 
@@ -59,6 +63,7 @@ pub fn apply_placeholder_session_visuals(
             rule_mode,
             options.gauge_property,
             options.replay_player.as_ref(),
+            profile.play.assist_easy_equal_damage,
         ),
     );
     gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
@@ -532,8 +537,13 @@ fn build_rule_session(
         bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode);
     // 単曲時はチャートのキーモードから GaugeProperty を導出、コース時は
     // `apply_course_constraints` が CourseGaugeConstraint から決めた値を使う。
-    let primary_gauge_rules =
-        gauge_rules(rule_key_mode, rule_mode, options.gauge_property, replay_player.as_ref());
+    let primary_gauge_rules = gauge_rules(
+        rule_key_mode,
+        rule_mode,
+        options.gauge_property,
+        replay_player.as_ref(),
+        profile.play.assist_easy_equal_damage,
+    );
     let mut gauge = GaugeState::for_play(
         gauge_type,
         gauge_auto_shift,
@@ -661,6 +671,7 @@ fn build_rule_session(
                         rule_mode,
                         options.gauge_property,
                         opponent.replay_player.as_ref(),
+                        profile.play.assist_easy_equal_damage,
                     );
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played

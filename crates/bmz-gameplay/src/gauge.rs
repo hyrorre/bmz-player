@@ -159,6 +159,7 @@ pub struct GaugeRules {
     pub rule_mode: RuleMode,
     pub key_mode: RuleKeyMode,
     pub legacy_beatoraja_gauge: bool,
+    pub assist_easy_equal_damage: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +169,8 @@ pub struct GaugeState {
     pub auto_shift: bool,
     pub auto_shift_mode: GaugeAutoShiftMode,
     pub bottom_shiftable_gauge: GaugeType,
+    /// Effective option for this rule, including the parallel ASSIST EASY gauge.
+    pub assist_easy_equal_damage: bool,
     pub gauges: Vec<SingleGaugeState>,
 }
 
@@ -303,7 +306,13 @@ impl GaugeState {
             mode,
             total,
             total_notes,
-            GaugeRules { property, rule_mode, key_mode, legacy_beatoraja_gauge: false },
+            GaugeRules {
+                property,
+                rule_mode,
+                key_mode,
+                legacy_beatoraja_gauge: false,
+                assist_easy_equal_damage: false,
+            },
         )
     }
 
@@ -352,6 +361,8 @@ impl GaugeState {
             auto_shift: mode != GaugeAutoShiftMode::Off,
             auto_shift_mode: mode,
             bottom_shiftable_gauge: GaugeType::AssistEasy,
+            assist_easy_equal_damage: rules.rule_mode == RuleMode::Beatoraja
+                && rules.assist_easy_equal_damage,
             gauges,
         }
     }

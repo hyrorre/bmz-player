@@ -145,6 +145,40 @@ fn replay_export_uses_the_recorded_gauge_auto_shift() {
 }
 
 #[test]
+fn replay_export_uses_recorded_assist_easy_equal_damage() {
+    use crate::config::profile_config::GaugeTypeConfig;
+    use crate::storage::replay::{load_replay, save_replay};
+    use bmz_core::{clear::GaugeType, judge::Judge};
+    let mut fixture = Fixture::new();
+    fixture.save_replay();
+    let profile_path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
+    profile.play.gauge = GaugeTypeConfig::AssistEasy;
+    let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
+    let original = load_replay(&replay_path).unwrap();
+    for enabled in [false, true] {
+        profile.play.assist_easy_equal_damage = !enabled;
+        crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
+        let replay = original
+            .clone()
+            .with_playback_metadata(
+                crate::select_options::DoubleOption::Off,
+                GaugeType::AssistEasy,
+                None,
+            )
+            .with_assist_easy_equal_damage(enabled);
+        save_replay(&replay_path, &replay).unwrap();
+        let mut prepared =
+            prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+        let gauge = &mut prepared.play.session.gauge;
+        assert_eq!(gauge.assist_easy_equal_damage, enabled);
+        gauge.set_initial_value(64.0);
+        gauge.apply_judge(Judge::Poor, 1.0);
+        assert_eq!(gauge.current().value, if enabled { 59.5 } else { 61.0 });
+    }
+}
+
+#[test]
 fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     let archive = crate::chart_asset::archive_tests::ArchiveFixture::new();
     let mut fixture = Fixture::new();

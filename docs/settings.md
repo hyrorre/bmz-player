@@ -395,6 +395,7 @@ EXTRA NOTE DEPTHは、BGMから配置できるノーツのうち曲全体で何�
 | RESULT WAIT / BGM・BGAの最終配置までリザルトを待機 | 通常の終了を、最後のノート・BGM・通常のBGAレイヤーの配置から、譜面の時刻で5秒後まで延ばします。PCMファイルの再生の完了を検出する設定ではありません |
 | MISSLAYER GOOD CLEAR / GOOD以上でミスレイヤーを解除 | PGREAT・GREAT・GOODでミスBGAをすぐ解除します。次のBAD・POORで再び表示します |
 | MISS KEYSOUND / 見逃しPOOR時にキー音を再生 | 打鍵せずに見逃した通常のノート・LNの始点と、離さずに見逃したCN / HCNの終点のキー音を、POORが確定したときに再生します |
+| ASSIST EASY = EASY DAMAGE / ASSIST EASYゲージの増減をEASYゲージと同じにする | 既定OFF。beatorajaルールでのみ有効で、ONにすると減少量がEASY相当になりクリアが難しくなります。ボーダー・クリアランプの種類・IR送信条件は変わりません。GASでASSIST EASYに移る場合にも適用されます |
 
 - RESULT WAITは、通常プレイ・Autoplay・Replay・コースに適用します。
 - プラクティスの区間の終了、Escなどの手動での終了、途中でのFAILEDでは、待機を延ばしません。ミスBGAだけの配置や、使われていない音声の定義でも延ばしません。

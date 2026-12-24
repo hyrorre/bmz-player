@@ -295,6 +295,8 @@ pub struct PlayDefaultsConfig {
     pub hide_misslayer_on_good: bool,
     #[serde(default)]
     pub play_keysound_on_miss: bool,
+    #[serde(default)]
+    pub assist_easy_equal_damage: bool,
     /// E1+E2 長押し強制終了までの時間(ms)。beatoraja 既定 1000ms。
     #[serde(default = "default_play_exit_hold_ms")]
     pub play_exit_hold_ms: u32,
@@ -1554,6 +1556,7 @@ impl PlayDefaultsConfig {
             wait_all_notes_result,
             hide_misslayer_on_good,
             play_keysound_on_miss,
+            assist_easy_equal_damage,
             play_exit_hold_ms,
             show_ln_tail_cap,
             show_hidden_notes,
@@ -1595,6 +1598,7 @@ impl PlayDefaultsConfig {
             && *wait_all_notes_result == other.wait_all_notes_result
             && *hide_misslayer_on_good == other.hide_misslayer_on_good
             && *play_keysound_on_miss == other.play_keysound_on_miss
+            && *assist_easy_equal_damage == other.assist_easy_equal_damage
             && *play_exit_hold_ms == other.play_exit_hold_ms
             && *show_ln_tail_cap == other.show_ln_tail_cap
             && *show_hidden_notes == other.show_hidden_notes

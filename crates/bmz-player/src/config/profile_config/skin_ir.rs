@@ -948,6 +948,7 @@ impl ProfileConfig {
                 wait_all_notes_result: false,
                 hide_misslayer_on_good: false,
                 play_keysound_on_miss: false,
+                assist_easy_equal_damage: false,
                 play_exit_hold_ms: default_play_exit_hold_ms(),
                 show_ln_tail_cap: false,
                 playback_seek_controls: false,

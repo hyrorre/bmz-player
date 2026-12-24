@@ -2962,6 +2962,36 @@ fn assist_easy_gauge_play_saves_numeric_score_and_enqueues_every_ir() {
 }
 
 #[test]
+fn assist_easy_equal_damage_preserves_lamp_and_ir_for_direct_and_gas_clear() {
+    use bmz_core::{clear::GaugeType, judge::Judge, key_mode::RuleKeyMode};
+    use bmz_gameplay::gauge::{GaugeAutoShiftMode, GaugeProperty, GaugeRules, GaugeState};
+    for (label, mode) in [
+        ("finish-harder-assist-easy", GaugeAutoShiftMode::Off),
+        ("finish-harder-gas-assist-easy", GaugeAutoShiftMode::BestClear),
+    ] {
+        let mut gauge = GaugeState::for_play(
+            GaugeType::AssistEasy,
+            mode,
+            160.0,
+            2,
+            GaugeRules {
+                property: GaugeProperty::SevenKeys,
+                rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+                key_mode: RuleKeyMode::K7,
+                legacy_beatoraja_gauge: false,
+                assist_easy_equal_damage: true,
+            },
+        );
+        for g in &mut gauge.gauges {
+            g.value = if g.definition.gauge_type == GaugeType::AssistEasy { 100.0 } else { 0.0 };
+        }
+        gauge.apply_judge(Judge::Poor, 1.0);
+        assert_eq!(gauge.result_gauge().value, 95.5);
+        assert_assist_easy_gauge_play_is_saved_and_submitted(label, assist_easy_session(gauge));
+    }
+}
+
+#[test]
 fn compared_rules_only_store_and_submit_the_primary_attempt() {
     use bmz_gameplay::rule::RuleMode;
     use bmz_gameplay::session::RuleComparison;

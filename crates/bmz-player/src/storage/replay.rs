@@ -25,6 +25,8 @@ pub const REPLAY_FILE_VERSION: u32 = 9;
 const SEVEN_TO_NINE_REPLAY_VERSION: u32 = 10;
 /// Readers that ignore chart modifiers would play a different set of notes.
 const CHART_MODIFIERS_REPLAY_VERSION: u32 = 11;
+/// Older clients would silently play the wrong gauge with the harder option.
+const ASSIST_EASY_DAMAGE_REPLAY_VERSION: u32 = 12;
 /// Revision 1 updated DX POP windows. Revision 2 updates scoring and passage judgement.
 /// Revision 3 applies the HCN EmptyPoor policy in the shared judge before recording history.
 /// Revision 4 applies HCN and HLN gauge changes in chart order at chart and input
@@ -89,6 +91,9 @@ pub struct ReplayFile {
     /// Lowest gauge auto-shift may move to. Absent before Replay v9.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bottom_shiftable_gauge: Option<String>,
+    /// Missing on older native and imported replays: preserve standard damage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assist_easy_equal_damage: bool,
     /// beatoraja H-RANDOM/ALL-SCR key-lane threshold. The source `.brd`
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
@@ -248,6 +253,7 @@ impl ReplayFile {
 
     pub(crate) fn supported_version(&self) -> bool {
         match self.version {
+            ASSIST_EASY_DAMAGE_REPLAY_VERSION => self.assist_easy_equal_damage,
             CHART_MODIFIERS_REPLAY_VERSION => self.beatoraja_chart_modifiers.is_some(),
             SEVEN_TO_NINE_REPLAY_VERSION => self.seven_to_nine.is_some(),
             version => version <= REPLAY_FILE_VERSION,
@@ -280,6 +286,7 @@ impl ReplayFile {
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
             legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
             legacy_beatoraja_gauge: self.judge_revision < 9,
+            assist_easy_equal_damage: self.assist_easy_equal_damage,
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,
@@ -367,6 +374,7 @@ impl ReplayFile {
             gauge_type: String::new(),
             gauge_auto_shift: None,
             bottom_shiftable_gauge: None,
+            assist_easy_equal_damage: false,
             h_random_threshold_ms: None,
             seven_to_nine: None,
             beatoraja_chart_modifiers: None,
@@ -512,6 +520,14 @@ impl ReplayFile {
     pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {
         self.gauge_auto_shift = Some(gauge_auto_shift_as_str(auto_shift.mode).to_string());
         self.bottom_shiftable_gauge = Some(auto_shift.bottom_shiftable_gauge.as_str().to_string());
+        self
+    }
+
+    pub fn with_assist_easy_equal_damage(mut self, enabled: bool) -> Self {
+        self.assist_easy_equal_damage = enabled;
+        if enabled {
+            self.version = ASSIST_EASY_DAMAGE_REPLAY_VERSION;
+        }
         self
     }
 
@@ -766,6 +782,9 @@ pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<Re
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     let replay: ReplayFile = toml::from_str(text)?;
+    if replay.assist_easy_equal_damage != (replay.version == ASSIST_EASY_DAMAGE_REPLAY_VERSION) {
+        bail!("invalid ASSIST EASY damage replay version or option");
+    }
     if let Some(settings) = replay.beatoraja_chart_modifiers {
         if replay.version != CHART_MODIFIERS_REPLAY_VERSION
             || !replay.input_excludes_start_margin
@@ -1316,6 +1335,26 @@ events = []
             assert_eq!(loaded.recorded_gauge_type(), Some(GaugeType::Hard));
             assert_eq!(loaded.recorded_gauge_auto_shift(), Some(recorded));
         }
+    }
+
+    #[test]
+    fn assist_easy_equal_damage_replay_format_requires_the_option() {
+        let file = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
+        let old = toml::to_string(&file).unwrap();
+        assert!(!old.contains("assist_easy_equal_damage"));
+        assert!(!parse_replay(&old).unwrap().player().assist_easy_equal_damage);
+        let new = file.with_assist_easy_equal_damage(true);
+        assert_eq!(new.version, ASSIST_EASY_DAMAGE_REPLAY_VERSION);
+        let encoded = toml::to_string(&new).unwrap();
+        assert!(parse_replay(&encoded).unwrap().player().assist_easy_equal_damage);
+        assert!(
+            parse_replay(
+                &encoded
+                    .replace("assist_easy_equal_damage = true", "assist_easy_equal_damage = false")
+            )
+            .is_err()
+        );
+        assert!(parse_replay(&encoded.replace("version = 12", "version = 9")).is_err());
     }
 
     #[test]

@@ -664,6 +664,14 @@ define_settings! {
         },
         format: |profile| format_bool_on_off(profile.play.play_keysound_on_miss),
     }
+    AssistEasyEqualDamage(bool) {
+        value: [field play.assist_easy_equal_damage],
+        adjust: |profile, _delta| {
+            profile.play.assist_easy_equal_damage = !profile.play.assist_easy_equal_damage;
+            true
+        },
+        format: |profile| format_bool_on_off(profile.play.assist_easy_equal_damage),
+    }
     NoteRetention(bool) {
         value: [field play.note_retention],
         adjust: |profile, _delta| {

@@ -334,6 +334,7 @@ pub struct FinishSessionSnapshot {
     /// Gauge selected for the play; `result.gauge_type` may differ after auto-shift.
     start_gauge: GaugeType,
     gauge_auto_shift: RecordedGaugeAutoShift,
+    assist_easy_equal_damage: bool,
     course_combo: u32,
     course_max_combo: u32,
     result_judgements: HashMap<NoteId, ResultJudgementDetail>,
@@ -517,6 +518,7 @@ impl FinishSessionSnapshot {
                 mode: session.gauge.auto_shift_mode,
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
+            assist_easy_equal_damage: session.gauge.assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
             result_judgements: session.result_judgements.clone(),
@@ -728,6 +730,7 @@ fn finish_session_snapshot_result(
                     gauge_option: String::new(),
                     start_gauge: snapshot.start_gauge,
                     gauge_auto_shift: snapshot.gauge_auto_shift,
+                    assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),
