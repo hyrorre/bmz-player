@@ -9,14 +9,12 @@ import {
 } from '../../../../services/ir'
 import type { SelfChartScoreDeleteScope } from '../../../../services/ir'
 import { requireIrUser } from '../../../../utils/auth'
-import { assertSameOriginForCookieMutation } from '../../../../utils/csrf'
 import { SCORE_CLEANUP_RATE_LIMIT, checkUserRateLimit } from '../../../../utils/rate_limit'
 
 const DOUBLE_OPTIONS = new Set<IrDoubleOption>(['off', 'battle', 'battle_auto_scratch'])
 
 export default defineEventHandler(async (event) => {
   const user = await requireIrUser(event)
-  assertSameOriginForCookieMutation(event)
   await checkUserRateLimit(event, 'score_cleanup', user.id, SCORE_CLEANUP_RATE_LIMIT)
 
   const sha256 = getRouterParam(event, 'sha256')?.trim()
