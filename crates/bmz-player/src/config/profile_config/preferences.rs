@@ -296,6 +296,8 @@ impl SongPreviewMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioMixConfig {
     #[serde(default)]
+    pub mixer: bmz_core::audio_mixer::MixerSettings,
+    #[serde(default)]
     pub normalize_chart_volume: bool,
     /// システム BGM (Select / Decide) の音量正規化を有効にする。
     #[serde(default = "default_normalize_system_bgm_volume")]

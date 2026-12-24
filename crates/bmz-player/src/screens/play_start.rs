@@ -572,6 +572,7 @@ pub fn start_running_play_session_for_chart_with_input_backend(
     input_backend: Box<dyn InputBackend>,
 ) -> Result<RunningPlaySession> {
     let runtime = AudioRuntime::open(&app_config.audio)?;
+    runtime.set_mixer(profile.audio_mix.mixer);
     start_running_play_session_for_chart_with_audio_runtime_and_input_backend(
         library_db,
         score_db,
@@ -720,6 +721,7 @@ pub fn start_running_play_session_for_chart_with_winit_input(
 ) -> Result<StartedInputPlaySession> {
     let input = SharedInputBackend::default();
     let runtime = AudioRuntime::open(&app_config.audio)?;
+    runtime.set_mixer(profile.audio_mix.mixer);
     let running = start_running_play_session_for_chart_with_audio_runtime_and_input_backend(
         library_db,
         score_db,

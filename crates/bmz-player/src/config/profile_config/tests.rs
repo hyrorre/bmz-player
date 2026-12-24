@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn mixer_settings_round_trip_without_temporary_bypass_and_old_profiles_stay_dry() {
+    use bmz_core::audio_mixer::{Bus, Effect, Slot};
+    let mut profile = ProfileConfig::new_default("default", "Player", 0);
+    let mut old = toml::Value::try_from(&profile).unwrap();
+    old["audio_mix"].as_table_mut().unwrap().remove("mixer");
+    let loaded: ProfileConfig = old.try_into().unwrap();
+    assert!(!loaded.audio_mix.mixer.active());
+    let m = &mut profile.audio_mix.mixer;
+    m.gains = [-12, -6, -3, 0, 3, 6, 12];
+    m.eq_enabled = true;
+    m.bypass = true;
+    m.slots[2] = Slot { effect: Effect::Reverb, target: Bus::Key, enabled: true, params: [0, 100] };
+    assert!(!profile.persisted_eq(&loaded));
+    let restored: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+    profile.audio_mix.mixer.bypass = false;
+    assert_eq!(profile.audio_mix, restored.audio_mix);
+    assert!(restored.audio_mix.mixer.active());
+}
+
+#[test]
 fn obsolete_lua_keycode_setting_is_ignored_and_dropped_on_save() {
     let profile = ProfileConfig::new_default("default", "Player", 0);
     for enabled in [false, true] {
