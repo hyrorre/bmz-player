@@ -80,6 +80,13 @@ pub(crate) async fn fetch_course_ranking(
             )
             .await;
     }
+    let request = IrCourseRankingRequest {
+        gauge: target.gauge.clone(),
+        double_option: target.double_option,
+        ln_policy: target.ln_policy.clone(),
+        rule_mode: target.rule_mode,
+        limit: 20,
+    };
     if crate::ir::bms_ir::is_bms_ir_provider(provider) {
         let credentials = ensure_fresh_credentials(profile_root, provider, base_url, now).await?;
         return crate::ir::bms_ir::BmsIrClient::new(base_url)?
@@ -91,13 +98,7 @@ pub(crate) async fn fetch_course_ranking(
             .fetch_course_ranking(
                 &target.course_hash,
                 target.bms_ir_course_key.as_deref().unwrap_or(""),
-                &IrCourseRankingRequest {
-                    gauge: target.gauge.clone(),
-                    double_option: target.double_option,
-                    ln_policy: target.ln_policy.clone(),
-                    limit: 20,
-                },
-                target.rule_mode,
+                &request,
                 &credentials.account_id,
                 &credentials.access_token,
             )
@@ -110,17 +111,7 @@ pub(crate) async fn fetch_course_ranking(
         client.set_access_token(credentials.access_token);
     }
     check()?;
-    client
-        .fetch_course_ranking(
-            &target.course_hash,
-            &IrCourseRankingRequest {
-                gauge: target.gauge.clone(),
-                double_option: target.double_option,
-                ln_policy: target.ln_policy.clone(),
-                limit: 20,
-            },
-        )
-        .await
+    client.fetch_course_ranking(&target.course_hash, &request).await
 }
 
 pub(crate) async fn fetch_ranking(
