@@ -39,13 +39,17 @@ for (const name of (await readdir(migrations)).filter((name) => name.endsWith('.
   await client.executeMultiple(await readFile(new URL(name, migrations), 'utf8'))
 }
 const { createAuthTokens, findUserByAccessToken } = await import('../server/utils/auth_tokens')
-const authRoutes = createRouter().get(
-  '/api/_auth/session',
-  (await import(new URL('api/session.get.js', runtime).href)).default,
-)
+const authRoutes = createRouter()
+  .get('/api/_auth/session', (await import(new URL('api/session.get.js', runtime).href)).default)
+  .delete(
+    '/api/_auth/session',
+    (await import(new URL('api/session.delete.js', runtime).href)).default,
+  )
 const app = createApp()
+  .use((await import('../server/middleware/01.session-csrf')).default)
   .use(authRoutes)
   .use('/api/v1/auth/login', (await import('../server/api/v1/auth/login.post')).default)
+  .use('/api/v1/auth/logout', (await import('../server/api/v1/auth/logout.post')).default)
   .use('/api/v1/me', (await import('../server/api/v1/me.get')).default)
   .use('/api/v1/profile', (await import('../server/api/v1/profile.put')).default)
   .use('/api/v1/account/email', (await import('../server/api/v1/account/email.put')).default)
@@ -179,3 +183,87 @@ for (const [path, method] of [
     expect((await request('/api/v1/me', 'GET', { cookie })).status).toBe(401)
   })
 }
+
+const logout = '/api/v1/auth/logout'
+test('a rejected web logout leaves all credentials intact, even with other tokens', async () => {
+  const cookie = await signIn()
+  const access = await createAuthTokens('bob', { clientType: 'desktop' })
+  const refresh = await createAuthTokens('bob', { clientType: 'desktop' })
+  const headers = { cookie, authorization: 'Bearer ' + access.accessToken }
+  const body = { refresh_token: refresh.refreshToken }
+  for (const response of [
+    await request(logout, 'POST', { cookie }),
+    await request(logout, 'POST', { cookie: 'bmz-session=stale' }),
+    await request(logout, 'POST', { ...headers, origin: 'https://other.invalid' }, body),
+    await request(logout, 'POST', { ...headers, origin, 'sec-fetch-site': 'cross-site' }, body),
+  ]) {
+    expect(response.status).toBe(403)
+    expect(response.headers.getSetCookie()).toEqual([])
+  }
+  expect((await request('/api/v1/me', 'GET', { cookie })).status).toBe(200)
+  expect(await findUserByAccessToken(access.accessToken)).toMatchObject({ id: 'bob' })
+  expect(await findUserByAccessToken(refresh.accessToken)).toMatchObject({ id: 'bob' })
+
+  const other = await signIn()
+  const accepted = await request(logout, 'POST', { ...headers, origin }, body)
+  expect(accepted.status).toBe(200)
+  expect(accepted.headers.get('set-cookie')).toContain('bmz-session=;')
+  expect((await request('/api/v1/me', 'GET', { cookie })).status).toBe(401)
+  expect((await request('/api/v1/me', 'GET', { cookie: other })).status).toBe(200)
+  expect(await findUserByAccessToken(access.accessToken)).toBeNull()
+  expect(await findUserByAccessToken(refresh.accessToken)).toBeNull()
+})
+
+test('H3 session headers follow the same logout policy as the web cookie', async () => {
+  const cookie = await signIn()
+  const headers = { 'x-bmz-session-session': cookie.slice('bmz-session='.length) }
+  expect((await request(logout, 'POST', headers)).status).toBe(403)
+  expect((await request('/api/v1/me', 'GET', { cookie })).status).toBe(200)
+  expect((await request(logout, 'POST', { ...headers, origin })).status).toBe(200)
+  expect((await request('/api/v1/me', 'GET', { cookie })).status).toBe(401)
+})
+
+test('token-only and anonymous logouts are idempotent and never clear or create a web cookie', async () => {
+  const access = await createAuthTokens('bob', { clientType: 'desktop' })
+  const refresh = await createAuthTokens('alice', { clientType: 'desktop' })
+  for (const response of [
+    await request(logout, 'POST', { authorization: 'Bearer ' + access.accessToken }),
+    await request(
+      logout,
+      'POST',
+      { cookie: 'ir-time-zone=UTC' },
+      { refresh_token: refresh.refreshToken },
+    ),
+    await request(logout, 'POST', { authorization: 'Bearer ' + access.accessToken }),
+    await request(logout, 'POST', {}),
+  ]) {
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ logged_out: true })
+    expect(response.headers.getSetCookie()).toEqual([])
+  }
+  expect(await findUserByAccessToken(access.accessToken)).toBeNull()
+  expect(await findUserByAccessToken(refresh.accessToken)).toBeNull()
+})
+
+test('the Nuxt session DELETE checks origin before touching cookies, while GET stays readable', async () => {
+  const cookie = await signIn()
+  const path = '/api/_auth/session'
+  for (const response of [
+    await request(path, 'DELETE', { cookie }),
+    await request('/api/%5Fauth/session', 'DELETE', { cookie }),
+    await request(path + '/?test=1', 'DELETE', {
+      cookie,
+      authorization: 'Bearer ignored',
+      origin: 'null',
+    }),
+    await request(path, 'DELETE', { origin: 'https://other.invalid' }),
+  ]) {
+    expect(response.status).toBe(403)
+    expect(response.headers.getSetCookie()).toEqual([])
+  }
+  const current = await request(path, 'GET', { cookie })
+  expect(await current.json()).toMatchObject({ user: { id: 'alice' } })
+  const accepted = await request(path, 'DELETE', { origin, cookie })
+  expect(accepted.status).toBe(200)
+  expect(accepted.headers.get('set-cookie')).toContain('bmz-session=;')
+})

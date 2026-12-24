@@ -36,7 +36,10 @@ mock.module('hub:db', () => ({ db, schema }))
 const deleteBlob = mock(async () => {})
 mock.module('hub:blob', () => ({ blob: { delete: deleteBlob, del: deleteBlob } }))
 
-const runtimeConfig = { ir: { adminUserIds: 'admin', providerKey: 'bmz-test' } }
+const runtimeConfig = {
+  ir: { adminUserIds: 'admin', providerKey: 'bmz-test' },
+  session: { name: 'bmz-session' },
+}
 Object.assign(globalThis, {
   defineEventHandler: (handler: unknown) => handler,
   getRouterParam: h3.getRouterParam,
@@ -1487,7 +1490,14 @@ describe('login, refresh, ban, and logout races', () => {
     const originalGetUserSession = (globalThis as Record<string, unknown>).getUserSession
     Object.assign(globalThis, { getUserSession: async () => session })
     try {
-      interruptBefore('insert', () => logout(undefined))
+      interruptBefore('insert', () =>
+        logoutHandler(
+          event({
+            method: 'POST',
+            headers: { cookie: 'bmz-session=web', origin: 'http://ir.example.invalid' },
+          }),
+        ),
+      )
       expect(await rotateRefreshToken(web.refreshToken, now)).toBeNull()
     } finally {
       Object.assign(globalThis, { getUserSession: originalGetUserSession })
