@@ -93,6 +93,7 @@ impl EguiLayer {
     }
 
     fn reset_menu_session_caches(&mut self) {
+        self.library_settings.score.deletion.dismiss_preview();
         self.last_menu_page = None;
         self.profile_manager.summaries.invalidate();
         self.settings_diff.clear();
@@ -148,17 +149,21 @@ impl EguiLayer {
         self.show_fps = show_fps;
     }
 
-    pub(crate) fn set_import_deletion(
+    pub(crate) fn import_deletion_open(&self) -> bool {
+        self.library_settings.score.deletion.preview.is_some()
+    }
+
+    pub(crate) fn begin_import_deletion(&mut self, request: &ImportDeleteRequest) {
+        self.library_settings.score.deletion.begin(request);
+    }
+
+    pub(crate) fn finish_import_deletion(
         &mut self,
-        busy: bool,
         preview: Option<Box<crate::storage::score_db::delete_imports::ImportDeletion>>,
         message: String,
         error: bool,
     ) {
-        let form = &mut self.library_settings.score.deletion;
-        form.busy = busy;
-        form.preview = preview;
-        form.feedback = ImportFeedback { message, error };
+        self.library_settings.score.deletion.finish(preview, ImportFeedback { message, error });
     }
 
     pub fn set_score_import_status(&mut self, status: String, error: bool) {
@@ -280,7 +285,7 @@ impl EguiLayer {
             self.visible,
             practice,
             course,
-            self.update_dialog_active || self.select_modal_dialog_active,
+            self.modal_dialog_active(),
             self.profile_manager.busy,
             self.ctx.egui_wants_keyboard_input()
                 || event.physical_key == PhysicalKey::Code(KeyCode::Tab),
@@ -388,7 +393,7 @@ impl EguiLayer {
             self.visible,
             practice_overlay,
             select_course_builder,
-            self.update_dialog_active || self.select_modal_dialog_active,
+            self.modal_dialog_active(),
             self.profile_manager.busy,
             response.consumed,
         );
@@ -420,13 +425,18 @@ impl EguiLayer {
         (consumed, paste)
     }
 
+    fn modal_dialog_active(&self) -> bool {
+        // A background preview may finish between the last frame and this input.
+        self.update_dialog_active || self.select_modal_dialog_active || self.import_deletion_open()
+    }
+
     /// egui のモーダル状態が、画面側の入力を専有するか。
     ///
     /// F1 メニューは表示中でも入力を一律には専有せず、各 window event の consumed 状態で伝播を決める。
     pub fn blocks_game_input(&self, practice_overlay: bool) -> bool {
         blocks_game_input_for_modal_state(
             practice_overlay,
-            self.update_dialog_active || self.select_modal_dialog_active,
+            self.modal_dialog_active(),
             self.profile_manager.busy,
         )
     }
@@ -628,6 +638,7 @@ impl EguiLayer {
             if !*visible_flag && info.scene != "Play" {
                 chart_tools.video_export.progress_overlay(ui.ctx(), text);
             }
+            let mut import_page_active = false;
             if *visible_flag {
                 let ctx = ui.ctx();
                 if let Some(preview) = select.course_preview {
@@ -856,6 +867,10 @@ impl EguiLayer {
                     build_ir_confirm_modal(ctx, &profile_config.ir, &mut self.ir_manual, text);
                 }
                 let navigation = SettingsNavigation::load(ctx);
+                import_page_active = menu_expanded
+                    && library_input.can_delete_imports
+                    && settings_editable
+                    && navigation.score_import_selected();
                 self.select_modal_dialog_active |= *visible_flag
                     && menu_expanded
                     && settings_editable
@@ -867,6 +882,10 @@ impl EguiLayer {
                 if !menu_expanded || !navigation.accepts_key_capture() {
                     self.key_config.listening = None;
                 }
+            }
+            if !import_page_active {
+                self.library_settings.score.deletion.dismiss_preview();
+                library.imports.delete = None;
             }
         });
         settings.resolve_autosave(&self.ctx, !self.visible);

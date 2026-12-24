@@ -36,6 +36,7 @@ pub struct EguiDeviceStatus<'a> {
 }
 
 pub struct EguiLibraryInput<'a> {
+    pub can_delete_imports: bool,
     pub downloads: &'a crate::song_download::ChartDownloadManager,
     pub download_preview: &'a crate::song_download::BulkDownloadPreview,
     pub download_scope: Option<crate::song_download::BulkDownloadScope>,

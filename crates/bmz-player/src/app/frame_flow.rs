@@ -215,6 +215,7 @@ impl WinitApp {
             return;
         };
         let scene_kind = self.current_scene_kind();
+        let can_delete_imports = self.can_delete_imports();
         if scene_kind == AppSceneKind::Select {
             if self.play.active_play.is_none() && self.play.pending_play_start.is_none() {
                 if std::mem::take(&mut self.audio.pending_audio_apply) {
@@ -352,6 +353,7 @@ impl WinitApp {
                     audio_open_error: self.audio.audio_open_error.as_deref(),
                 },
                 library: EguiLibraryInput {
+                    can_delete_imports,
                     downloads: &self.jobs.chart_downloads,
                     download_preview: &self.jobs.bulk_download,
                     download_scope,
