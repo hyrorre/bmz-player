@@ -759,6 +759,7 @@ profile-play-s-random-correction = S-RANDOM correction
 profile-play-dp-option = DP option
 profile-play-target = Target
 profile-play-assist = Assist
+profile-play-details = Details
 profile-play-bga-display = BGA display
 profile-play-autoplay = Autoplay
 profile-play-session-mode = Session mode

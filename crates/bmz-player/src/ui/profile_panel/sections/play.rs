@@ -80,28 +80,6 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                         ui.selectable_value(&mut profile.play.double_option, value, label);
                     }
                 });
-            egui::ComboBox::from_label("BGA")
-                .selected_text(bga_mode_label(profile.play.bga))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (BgaModeConfig::On, "ON"),
-                        (BgaModeConfig::Auto, "AUTO"),
-                        (BgaModeConfig::Off, "OFF"),
-                    ] {
-                        ui.selectable_value(&mut profile.play.bga, value, label);
-                    }
-                });
-            egui::ComboBox::new("profile_bga_expand", tr!(text, "profile-play-bga-display"))
-                .selected_text(bga_expand_label(profile.play.bga_expand))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (BgaExpandConfig::KeepAspect, "KEEP ASPECT"),
-                        (BgaExpandConfig::Full, "FULL"),
-                        (BgaExpandConfig::Off, "OFF"),
-                    ] {
-                        ui.selectable_value(&mut profile.play.bga_expand, value, label);
-                    }
-                });
             let mut session_mode = profile.play.session_mode.unwrap_or(if profile.play.auto_play {
                 SessionMode::Autoplay
             } else {
@@ -134,6 +112,180 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                     );
                 }
             });
+        });
+}
+
+pub(in crate::ui::profile_panel) fn build_profile_assist_section(
+    ui: &mut egui::Ui,
+    section: &mut ProfileSectionContext<'_>,
+) {
+    let profile = &mut *section.profile;
+    let unrestricted = section.unrestricted;
+    let text = section.text;
+    SettingsSection::new(SettingsPage::Play, tr!(text, "profile-play-assist"))
+        .scope(tr!(text, "settings-scope-profile"))
+        .id_salt("profile_play_assist")
+        .show(ui, |ui| {
+            if !unrestricted {
+                ui.disable();
+            }
+            ui.horizontal_wrapped(|ui| {
+                let mut auto_scratch = profile.play.assist.auto_scratch;
+                if ui.checkbox(&mut auto_scratch, "AUTO SCRATCH").changed() {
+                    profile.play.set_auto_scratch(auto_scratch);
+                }
+                setting_help(
+                    ui,
+                    text,
+                    "AUTO SCRATCH",
+                    "settings-entry-description-assist-auto-scratch",
+                );
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-hide-auto-scratch-notes");
+                ui.checkbox(&mut profile.play.hide_auto_scratch_notes, &label);
+                setting_help(
+                    ui,
+                    text,
+                    &label,
+                    "settings-entry-description-hide-auto-scratch-notes",
+                );
+            });
+            let assist = &mut profile.play.assist;
+            ui.checkbox(&mut assist.expand_judge, "EXPAND JUDGE");
+            if assist.expand_judge {
+                ui.label("JUDGE WINDOW RATE (%)");
+                for (value, label) in [
+                    (&mut assist.key_pgreat_rate, "KEY PGREAT"),
+                    (&mut assist.key_great_rate, "KEY GREAT"),
+                    (&mut assist.key_good_rate, "KEY GOOD"),
+                    (&mut assist.scratch_pgreat_rate, "SCRATCH PGREAT"),
+                    (&mut assist.scratch_great_rate, "SCRATCH GREAT"),
+                    (&mut assist.scratch_good_rate, "SCRATCH GOOD"),
+                    (&mut assist.long_note_margin_rate, "LN MARGIN"),
+                ] {
+                    ui.add(egui::Slider::new(value, 0..=400).text(label));
+                }
+            }
+            ui.checkbox(&mut assist.judge_area, "JUDGE AREA");
+            ui.checkbox(&mut assist.mark_note, "MARK NOTE");
+            ui.checkbox(&mut assist.bpm_guide, "BPM GUIDE");
+
+            egui::ComboBox::from_label("SCROLL")
+                .selected_text(match assist.scroll_mode {
+                    AssistScrollMode::Off => "OFF",
+                    AssistScrollMode::Remove => "REMOVE",
+                    AssistScrollMode::Add => "ADD",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut assist.scroll_mode, AssistScrollMode::Off, "OFF");
+                    ui.selectable_value(
+                        &mut assist.scroll_mode,
+                        AssistScrollMode::Remove,
+                        "REMOVE (CONSTANT)",
+                    );
+                    ui.selectable_value(&mut assist.scroll_mode, AssistScrollMode::Add, "ADD");
+                });
+            if assist.scroll_mode == AssistScrollMode::Add {
+                ui.add(
+                    egui::Slider::new(&mut assist.scroll_section, 1..=64).text("SCROLL SECTION"),
+                );
+                ui.add(egui::Slider::new(&mut assist.scroll_rate, 0.0..=1.0).text("SCROLL RATE"));
+            }
+
+            egui::ComboBox::from_label("LONGNOTE")
+                .selected_text(match assist.long_note_mode {
+                    AssistLongNoteMode::Off => "OFF",
+                    AssistLongNoteMode::Remove => "REMOVE",
+                    AssistLongNoteMode::AddLn => "ADD LN",
+                    AssistLongNoteMode::AddCn => "ADD CN",
+                    AssistLongNoteMode::AddHcn => "ADD HCN",
+                    AssistLongNoteMode::AddAll => "ADD ALL",
+                })
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (AssistLongNoteMode::Off, "OFF"),
+                        (AssistLongNoteMode::Remove, "REMOVE (LEGACY NOTE)"),
+                        (AssistLongNoteMode::AddLn, "ADD LN"),
+                        (AssistLongNoteMode::AddCn, "ADD CN"),
+                        (AssistLongNoteMode::AddHcn, "ADD HCN"),
+                        (AssistLongNoteMode::AddAll, "ADD ALL"),
+                    ] {
+                        ui.selectable_value(&mut assist.long_note_mode, value, label);
+                    }
+                });
+            if assist.long_note_mode != AssistLongNoteMode::Off {
+                ui.add(
+                    egui::Slider::new(&mut assist.long_note_rate, 0.0..=1.0).text("LONGNOTE RATE"),
+                );
+            }
+
+            egui::ComboBox::from_label("MINE")
+                .selected_text(match assist.mine_mode {
+                    AssistMineMode::Off => "OFF",
+                    AssistMineMode::Remove => "REMOVE",
+                    AssistMineMode::AddRandom => "ADD RANDOM",
+                    AssistMineMode::AddNear => "ADD NEAR",
+                    AssistMineMode::AddBlank => "ADD BLANK",
+                })
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (AssistMineMode::Off, "OFF"),
+                        (AssistMineMode::Remove, "REMOVE (NO MINE)"),
+                        (AssistMineMode::AddRandom, "ADD RANDOM"),
+                        (AssistMineMode::AddNear, "ADD NEAR"),
+                        (AssistMineMode::AddBlank, "ADD BLANK"),
+                    ] {
+                        ui.selectable_value(&mut assist.mine_mode, value, label);
+                    }
+                });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(&mut assist.extra_note_depth, 0..=EXTRA_NOTE_MAX_DEPTH)
+                        .text("EXTRA NOTE DEPTH"),
+                );
+                setting_help(
+                    ui,
+                    text,
+                    "EXTRA NOTE DEPTH",
+                    "settings-entry-description-assist-extra-note-depth",
+                );
+            });
+            ui.checkbox(&mut assist.extra_note_scratch, "EXTRA NOTE SCRATCH");
+            ui.add(
+                egui::Slider::new(&mut assist.extra_note_type, 0..=2)
+                    .text("EXTRA NOTE TYPE (beatoraja reserved)"),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Slider::new(
+                        &mut profile.play.freq_semitones,
+                        FREQ_SEMITONES_MIN..=FREQ_SEMITONES_MAX,
+                    )
+                    .text("FREQ")
+                    .custom_formatter(|value, _| format_freq(value as i8))
+                    .custom_parser(|text| {
+                        text.split_whitespace().next()?.parse::<i8>().ok().map(f64::from)
+                    }),
+                );
+                setting_help(ui, text, "FREQ", "settings-entry-description-freq");
+            });
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label("FREQ AUDIO")
+                    .selected_text(profile.play.freq_audio_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in bmz_core::freq::FreqAudioMode::ALL {
+                            ui.selectable_value(
+                                &mut profile.play.freq_audio_mode,
+                                mode,
+                                mode.label(),
+                            );
+                        }
+                    });
+                setting_help(ui, text, "FREQ AUDIO", "settings-entry-description-freq-audio");
+            });
+
             let previous_conversion = profile.play.key_mode_conversion;
             egui::ComboBox::new(
                 "profile_key_mode_conversion",
@@ -204,188 +356,43 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                     }
                 });
             }
-            SettingsSection::new(SettingsPage::Play, "ASSIST / MODIFIERS")
-                .scope(tr!(text, "settings-scope-profile"))
-                .id_salt("profile_play_assist")
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut auto_scratch = profile.play.assist.auto_scratch;
-                        if ui.checkbox(&mut auto_scratch, "AUTO SCRATCH").changed() {
-                            profile.play.set_auto_scratch(auto_scratch);
-                        }
-                        setting_help(
-                            ui,
-                            text,
-                            "AUTO SCRATCH",
-                            "settings-entry-description-assist-auto-scratch",
-                        );
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        let label = tr!(text, "profile-play-hide-auto-scratch-notes");
-                        ui.checkbox(&mut profile.play.hide_auto_scratch_notes, &label);
-                        setting_help(
-                            ui,
-                            text,
-                            &label,
-                            "settings-entry-description-hide-auto-scratch-notes",
-                        );
-                    });
-                    let assist = &mut profile.play.assist;
-                    ui.checkbox(&mut assist.expand_judge, "EXPAND JUDGE");
-                    ui.checkbox(&mut assist.judge_area, "JUDGE AREA");
-                    ui.checkbox(&mut assist.mark_note, "MARK NOTE");
-                    ui.checkbox(&mut assist.bpm_guide, "BPM GUIDE");
+        });
+}
 
-                    egui::ComboBox::from_label("SCROLL")
-                        .selected_text(match assist.scroll_mode {
-                            AssistScrollMode::Off => "OFF",
-                            AssistScrollMode::Remove => "REMOVE",
-                            AssistScrollMode::Add => "ADD",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut assist.scroll_mode,
-                                AssistScrollMode::Off,
-                                "OFF",
-                            );
-                            ui.selectable_value(
-                                &mut assist.scroll_mode,
-                                AssistScrollMode::Remove,
-                                "REMOVE (CONSTANT)",
-                            );
-                            ui.selectable_value(
-                                &mut assist.scroll_mode,
-                                AssistScrollMode::Add,
-                                "ADD",
-                            );
-                        });
-                    if assist.scroll_mode == AssistScrollMode::Add {
-                        ui.add(
-                            egui::Slider::new(&mut assist.scroll_section, 1..=64)
-                                .text("SCROLL SECTION"),
-                        );
-                        ui.add(
-                            egui::Slider::new(&mut assist.scroll_rate, 0.0..=1.0)
-                                .text("SCROLL RATE"),
-                        );
+pub(in crate::ui::profile_panel) fn build_profile_play_details_section(
+    ui: &mut egui::Ui,
+    section: &mut ProfileSectionContext<'_>,
+) {
+    let profile = &mut *section.profile;
+    let unrestricted = section.unrestricted;
+    let text = section.text;
+    SettingsSection::new(SettingsPage::Play, tr!(text, "profile-play-details"))
+        .scope(tr!(text, "settings-scope-profile"))
+        .id_salt("profile_play_details")
+        .show(ui, |ui| {
+            if !unrestricted {
+                ui.disable();
+            }
+            egui::ComboBox::from_label("BGA")
+                .selected_text(bga_mode_label(profile.play.bga))
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (BgaModeConfig::On, "ON"),
+                        (BgaModeConfig::Auto, "AUTO"),
+                        (BgaModeConfig::Off, "OFF"),
+                    ] {
+                        ui.selectable_value(&mut profile.play.bga, value, label);
                     }
-
-                    egui::ComboBox::from_label("LONGNOTE")
-                        .selected_text(match assist.long_note_mode {
-                            AssistLongNoteMode::Off => "OFF",
-                            AssistLongNoteMode::Remove => "REMOVE",
-                            AssistLongNoteMode::AddLn => "ADD LN",
-                            AssistLongNoteMode::AddCn => "ADD CN",
-                            AssistLongNoteMode::AddHcn => "ADD HCN",
-                            AssistLongNoteMode::AddAll => "ADD ALL",
-                        })
-                        .show_ui(ui, |ui| {
-                            for (value, label) in [
-                                (AssistLongNoteMode::Off, "OFF"),
-                                (AssistLongNoteMode::Remove, "REMOVE (LEGACY NOTE)"),
-                                (AssistLongNoteMode::AddLn, "ADD LN"),
-                                (AssistLongNoteMode::AddCn, "ADD CN"),
-                                (AssistLongNoteMode::AddHcn, "ADD HCN"),
-                                (AssistLongNoteMode::AddAll, "ADD ALL"),
-                            ] {
-                                ui.selectable_value(&mut assist.long_note_mode, value, label);
-                            }
-                        });
-                    if assist.long_note_mode != AssistLongNoteMode::Off {
-                        ui.add(
-                            egui::Slider::new(&mut assist.long_note_rate, 0.0..=1.0)
-                                .text("LONGNOTE RATE"),
-                        );
-                    }
-
-                    egui::ComboBox::from_label("MINE")
-                        .selected_text(match assist.mine_mode {
-                            AssistMineMode::Off => "OFF",
-                            AssistMineMode::Remove => "REMOVE",
-                            AssistMineMode::AddRandom => "ADD RANDOM",
-                            AssistMineMode::AddNear => "ADD NEAR",
-                            AssistMineMode::AddBlank => "ADD BLANK",
-                        })
-                        .show_ui(ui, |ui| {
-                            for (value, label) in [
-                                (AssistMineMode::Off, "OFF"),
-                                (AssistMineMode::Remove, "REMOVE (NO MINE)"),
-                                (AssistMineMode::AddRandom, "ADD RANDOM"),
-                                (AssistMineMode::AddNear, "ADD NEAR"),
-                                (AssistMineMode::AddBlank, "ADD BLANK"),
-                            ] {
-                                ui.selectable_value(&mut assist.mine_mode, value, label);
-                            }
-                        });
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::Slider::new(
-                                &mut assist.extra_note_depth,
-                                0..=EXTRA_NOTE_MAX_DEPTH,
-                            )
-                            .text("EXTRA NOTE DEPTH"),
-                        );
-                        setting_help(
-                            ui,
-                            text,
-                            "EXTRA NOTE DEPTH",
-                            "settings-entry-description-assist-extra-note-depth",
-                        );
-                    });
-                    ui.checkbox(&mut assist.extra_note_scratch, "EXTRA NOTE SCRATCH");
-                    ui.add(
-                        egui::Slider::new(&mut assist.extra_note_type, 0..=2)
-                            .text("EXTRA NOTE TYPE (beatoraja reserved)"),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::Slider::new(
-                                &mut profile.play.freq_semitones,
-                                FREQ_SEMITONES_MIN..=FREQ_SEMITONES_MAX,
-                            )
-                            .text("FREQ")
-                            .custom_formatter(|value, _| format_freq(value as i8))
-                            .custom_parser(|text| {
-                                text.split_whitespace().next()?.parse::<i8>().ok().map(f64::from)
-                            }),
-                        );
-                        setting_help(ui, text, "FREQ", "settings-entry-description-freq");
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        egui::ComboBox::from_label("FREQ AUDIO")
-                            .selected_text(profile.play.freq_audio_mode.label())
-                            .show_ui(ui, |ui| {
-                                for mode in bmz_core::freq::FreqAudioMode::ALL {
-                                    ui.selectable_value(
-                                        &mut profile.play.freq_audio_mode,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
-                            });
-                        setting_help(
-                            ui,
-                            text,
-                            "FREQ AUDIO",
-                            "settings-entry-description-freq-audio",
-                        );
-                    });
-
-                    if assist.expand_judge {
-                        ui.separator();
-                        ui.label("JUDGE WINDOW RATE (%)");
-                        for (value, label) in [
-                            (&mut assist.key_pgreat_rate, "KEY PGREAT"),
-                            (&mut assist.key_great_rate, "KEY GREAT"),
-                            (&mut assist.key_good_rate, "KEY GOOD"),
-                            (&mut assist.scratch_pgreat_rate, "SCRATCH PGREAT"),
-                            (&mut assist.scratch_great_rate, "SCRATCH GREAT"),
-                            (&mut assist.scratch_good_rate, "SCRATCH GOOD"),
-                            (&mut assist.long_note_margin_rate, "LN MARGIN"),
-                        ] {
-                            ui.add(egui::Slider::new(value, 0..=400).text(label));
-                        }
+                });
+            egui::ComboBox::new("profile_bga_expand", tr!(text, "profile-play-bga-display"))
+                .selected_text(bga_expand_label(profile.play.bga_expand))
+                .show_ui(ui, |ui| {
+                    for (value, label) in [
+                        (BgaExpandConfig::KeepAspect, "KEEP ASPECT"),
+                        (BgaExpandConfig::Full, "FULL"),
+                        (BgaExpandConfig::Off, "OFF"),
+                    ] {
+                        ui.selectable_value(&mut profile.play.bga_expand, value, label);
                     }
                 });
             ui.checkbox(&mut profile.play.note_retention, tr!(text, "profile-play-note-retention"));

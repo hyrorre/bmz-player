@@ -132,7 +132,7 @@ See [Play options](05-play-options.md) for hi-speed and the green number, and [T
 ### During autoplay or replay
 
 While you hold **1 / 2 / 3 / 4** on the number row, playback speed becomes 25% / 50% / 200% / 300%. Release the key to return to normal speed.
-Turn on **Enable seeking in autoplay and replays** at the end of the **Play** section in Settings → **Gameplay** to move the playback position with the arrow keys, Home, or the mouse wheel.
+Turn on **Enable seeking in autoplay and replays** in Settings → **Gameplay** → **Details** to move the playback position with the arrow keys, Home, or the mouse wheel.
 
 ## Result screen
 

@@ -757,6 +757,7 @@ profile-play-s-random-correction = S-RANDOM 修正
 profile-play-dp-option = DP 选项
 profile-play-target = 目标
 profile-play-assist = 辅助
+profile-play-details = 详细
 profile-play-bga-display = BGA 显示
 profile-play-autoplay = 自动游玩
 profile-play-session-mode = 会话模式

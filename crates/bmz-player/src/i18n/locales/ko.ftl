@@ -757,6 +757,7 @@ profile-play-s-random-correction = S-RANDOM 보정
 profile-play-dp-option = DP 옵션
 profile-play-target = 타깃
 profile-play-assist = 어시스트
+profile-play-details = 상세
 profile-play-bga-display = BGA 표시
 profile-play-autoplay = 오토플레이
 profile-play-session-mode = 세션 모드
