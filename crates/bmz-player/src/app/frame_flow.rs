@@ -230,6 +230,7 @@ impl WinitApp {
                     &self.boot.profile_config.id,
                     self.selected_source_key_mode().map(SourceKeyMode::raw),
                     self.select.select_mode_filter.key_mode(),
+                    self.select.list_loader.loading(),
                 );
             }
         }

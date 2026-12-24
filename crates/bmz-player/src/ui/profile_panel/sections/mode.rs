@@ -450,7 +450,7 @@ mod tests {
         profile.play.target = TargetOptionConfig::Max;
         profile.activate_play_mode(InputKeyMode::K7);
         let frame = |p: &mut ProfileConfig, events| {
-            PlayModeTab::observe(&ctx, &p.id, Some(p.active_source_mode.raw()), None);
+            PlayModeTab::observe(&ctx, &p.id, Some(p.active_source_mode.raw()), None, false);
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(

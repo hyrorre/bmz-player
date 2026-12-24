@@ -520,6 +520,7 @@ impl WinitApp {
             self.boot.profile_config.judge.judge_algorithm,
             arg,
         );
+        self.boot.profile_config.sync_active_play_mode();
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.sync_realtime_profile_settings();
         self.invalidate_play_preload();

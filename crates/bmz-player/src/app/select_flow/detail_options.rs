@@ -1376,6 +1376,10 @@ mod tests {
         app.cycle_select_gauge_auto_shift(1);
         app.cycle_select_bottom_shiftable_gauge(1);
         app.cycle_select_judge_algorithm(1);
+        assert_eq!(
+            app.boot.profile_config.source_options["9k"].judge_algorithm,
+            app.boot.profile_config.judge.judge_algorithm,
+        );
         app.apply_target_option_cycle(TargetCycle::Next);
         app.toggle_visual_offset_auto_adjust();
         assert!(app.boot.profile_config.judge.visual_offset_auto_adjust);
