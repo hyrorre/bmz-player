@@ -549,7 +549,7 @@ mod submission_tests {
     use bmz_core::{
         chart::ChartIdentity,
         input::{InputDeviceKind, InputEvent, InputKind, InputSource},
-        lane::KeyMode,
+        key_mode::RuleKeyMode,
         time::TimeUs,
     };
     use bmz_gameplay::{
@@ -654,7 +654,7 @@ mod submission_tests {
     /// Polls Key1 every millisecond in `0..=end` with the given presses
     /// (ms, pressed), feeding every event to the recorder and logging the graphs.
     fn play(chart: &PlayableChart, edges: &[(i64, bool)], end: i64) -> Lr2Score {
-        let window = note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+        let window = note_judge_window_for_rule_mode(RuleKeyMode::K7, RuleMode::Lr2);
         let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
         engine.set_legacy_inline_mines(true);
         let mut recorder = Lr2ScoreRecorder::new(chart, 0, 160.0);

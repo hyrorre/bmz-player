@@ -181,6 +181,8 @@ pub(super) fn compare_poll_trace(
 
 #[cfg(test)]
 mod tests {
+    use bmz_core::key_mode::RuleKeyMode;
+
     use super::*;
 
     /// O16-3: a normal LN pressed at 1000 ms and still held at the 2001 ms poll ends there as a
@@ -201,7 +203,7 @@ mod tests {
         let header = "kind,poll_id,judge_ms,lane,key_state,cursor_before,cursor_after,note_ms,tail_ms,active_before,active_after,judge,ex_before,ex_after,pg_ms,gr_ms,gd_ms,bad_ms,empty_poor_ms,md5,seed,key_mode,arrange,arrange_2p,fixed_key,fixed_key_2p,scratch_random,scratch_random_2p,assist,assist_2p,battle,dp_flip,pitch_on";
         let tail = "21,60,120,200,1000,testhash,1,7,0,0,0,0,0,0,0,0,0,0,0";
         let window = bmz_gameplay::judge::window::note_judge_window_for_rule_mode(
-            KeyMode::K7,
+            RuleKeyMode::K7,
             RuleMode::Lr2,
         );
         let run = |key_state: i32| {
@@ -240,7 +242,7 @@ mod tests {
         let headers = headers_from_trace(&file, "testhash").unwrap();
         assert!(headers.iter().any(|r| r.op == 200 && r.value == 1));
         let window = bmz_gameplay::judge::window::note_judge_window_for_rule_mode(
-            KeyMode::K7,
+            RuleKeyMode::K7,
             RuleMode::Lr2,
         );
         let mut judge = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
