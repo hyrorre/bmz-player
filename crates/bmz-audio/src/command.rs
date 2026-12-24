@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use bmz_audio_contract::PlaybackAudioSink;
 use bmz_core::ids::{NoteId, SoundId};
 
 use crate::engine::AudioEngine;
@@ -685,6 +686,20 @@ impl AudioEngineHandle {
 impl AudioScheduler for AudioEngineHandle {
     fn schedule(&mut self, sound: ScheduledSound) {
         self.schedule_sound(sound);
+    }
+}
+
+impl PlaybackAudioSink for AudioEngineHandle {
+    fn try_schedule_all(&self, sounds: Vec<ScheduledSound>) -> Result<(), Vec<ScheduledSound>> {
+        AudioEngineHandle::try_schedule_all(self, sounds)
+    }
+
+    fn set_note_volume(&self, id: NoteId, volume: f32) -> bool {
+        AudioEngineHandle::set_note_volume(self, id, volume)
+    }
+
+    fn stop_playback(&self) {
+        AudioEngineHandle::stop_playback(self);
     }
 }
 

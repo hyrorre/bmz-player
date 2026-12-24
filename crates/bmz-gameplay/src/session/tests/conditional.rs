@@ -1,5 +1,5 @@
 use super::*;
-use bmz_audio::queue::ScheduledSoundQueue;
+use bmz_audio_contract::queue::ScheduledSoundQueue;
 use bmz_core::replay::ReplayEvent;
 use std::io::Write;
 

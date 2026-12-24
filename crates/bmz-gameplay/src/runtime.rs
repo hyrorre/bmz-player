@@ -1,7 +1,7 @@
 //! The renderer-independent owner of one chart's mutable gameplay state.
 //! Audio callbacks consume commands only; all judgement stays on this owner.
-use bmz_audio::command::AudioEngineHandle;
-use bmz_audio::queue::{AudioScheduler, ScheduledSoundQueue};
+use bmz_audio_contract::PlaybackAudioSink;
+use bmz_audio_contract::queue::{AudioScheduler, ScheduledSoundQueue};
 use bmz_core::ids::NoteId;
 
 use crate::session::{GameSession, PlayState, SessionFrame, advance_session_frame};
@@ -103,7 +103,7 @@ impl GameplayRuntime {
         }
     }
 
-    pub fn advance(&mut self, audio: &AudioEngineHandle) -> SessionFrame {
+    pub fn advance(&mut self, audio: &impl PlaybackAudioSink) -> SessionFrame {
         self.session.apply_play_end_request(!self.session.audio_clock.running);
         if self.session.state == PlayState::Failed {
             // Manual abort may also pause the clock (Practice). Stop chart
@@ -146,7 +146,7 @@ impl GameplayRuntime {
         frame
     }
 
-    pub fn flush_audio(&mut self, audio: &AudioEngineHandle) {
+    pub fn flush_audio(&mut self, audio: &impl PlaybackAudioSink) {
         if self.session.state == PlayState::Failed {
             // Includes sounds generated before gauge failure in this advance,
             // plus sounds/HCN volume changes retained after queue saturation.
