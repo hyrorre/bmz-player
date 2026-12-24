@@ -774,34 +774,7 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        let source_key_mode = self.key_mode_for_chart(chart_id);
-        options.key_mode_conversion = key_mode_conversion_for_replay_playback(options);
-        options.key_mode_conversion = options.key_options().available_conversion();
-        if !options.key_mode_conversion.applies_to(source_key_mode) {
-            return;
-        }
-        options.score_save_disabled |=
-            options.key_mode_conversion.score_persistence_disabled(options.seven_to_nine_rule_mode);
-        if matches!(
-            options.key_mode_conversion,
-            KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
-        ) {
-            options.arrange =
-                crate::screens::play_session::normalize_arrange_for_scratchless_conversion(
-                    options.arrange,
-                );
-        }
-        if matches!(
-            options.key_mode_conversion,
-            KeyModeConversionConfig::SevenToNine
-                | KeyModeConversionConfig::SevenToSix
-                | KeyModeConversionConfig::SevenToEight
-        ) {
-            options.arrange_2p = ArrangeOption::Normal;
-        }
-        options.double_option = DoubleOption::Off;
-        options.target = TargetOption::None;
-        options.resolved_target = None;
+        normalize_key_mode_conversion(self.key_mode_for_chart(chart_id), options);
     }
 
     pub(super) fn open_prepared_winit_play_session(
@@ -1173,6 +1146,42 @@ pub(in crate::app) fn double_option_from_rian(value: &str) -> DoubleOption {
         "battle_auto_scratch" | "battle_assist" => DoubleOption::BattleAutoScratch,
         _ => DoubleOption::Off,
     }
+}
+
+/// Prepares the options of a start for the conversion that applies to `source_key_mode`, the keys
+/// the library lists.
+fn normalize_key_mode_conversion(source_key_mode: SourceKeyMode, options: &mut PlayStartOptions) {
+    options.key_mode_conversion = key_mode_conversion_for_replay_playback(options);
+    options.key_mode_conversion = options.key_options().available_conversion();
+    if !options.key_mode_conversion.applies_to(source_key_mode) {
+        return;
+    }
+    options.score_save_disabled |=
+        options.key_mode_conversion.score_persistence_disabled(options.seven_to_nine_rule_mode);
+    // A replay and a same-arrange retry carry the options their lanes came from. The listed keys
+    // are not always the ones LR2 reads, where the conversion does nothing and these still count.
+    if options.replay_player.is_none() && !options.reuse_applied_arrangement {
+        if matches!(
+            options.key_mode_conversion,
+            KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
+        ) {
+            options.arrange =
+                crate::screens::play_session::normalize_arrange_for_scratchless_conversion(
+                    options.arrange,
+                );
+        }
+        if matches!(
+            options.key_mode_conversion,
+            KeyModeConversionConfig::SevenToNine
+                | KeyModeConversionConfig::SevenToSix
+                | KeyModeConversionConfig::SevenToEight
+        ) {
+            options.arrange_2p = ArrangeOption::Normal;
+        }
+        options.double_option = DoubleOption::Off;
+    }
+    options.target = TargetOption::None;
+    options.resolved_target = None;
 }
 
 fn key_mode_conversion_for_replay_playback(options: &PlayStartOptions) -> KeyModeConversionConfig {
@@ -2372,7 +2381,7 @@ mod first_play_score_key_tests {
 #[cfg(test)]
 mod openlr2_battle_placement_tests {
     use super::*;
-    use crate::config::profile_config::ChartReplicationModeConfig;
+    use crate::config::profile_config::{ChartReplicationModeConfig, SevenToNineRuleMode};
     use crate::screens::play_session::{
         Lr2PlacementMode, PlaySessionOptions, SRandomScheme, prepare_play_chart,
     };
@@ -2847,52 +2856,277 @@ mod openlr2_battle_placement_tests {
         }
     }
 
-    /// The library can list other keys than LR2 reads. A selected conversion or DOUBLE option that
-    /// does nothing on the keys LR2 reads is still what the start is prepared and keyed by.
-    #[test]
-    fn a_retry_keeps_the_selected_options_that_do_not_apply_to_the_keys_played() {
-        use crate::screens::play_session::AppliedArrange;
-        let routes: [fn(&mut PlayStartOptions, &AppliedArrange); 4] = [
-            |options, applied| {
-                apply_retry_arrange(options, applied, ResultRetryMode::DifferentArrange)
-            },
-            |options, applied| apply_retry_arrange(options, applied, ResultRetryMode::SameArrange),
-            apply_result_retry_different_arrange,
-            apply_same_arrange_retry,
-        ];
-        let played = |keys| AppliedArrange {
-            source_key_mode: Some(SourceKeyMode::new(keys)),
+    type RetryRoute = fn(&mut PlayStartOptions, &crate::screens::play_session::AppliedArrange);
+
+    /// The same arrangement again: from a failed play, and from the result screen.
+    const SAME_ARRANGE_ROUTES: [RetryRoute; 2] = [
+        |options, applied| apply_retry_arrange(options, applied, ResultRetryMode::SameArrange),
+        apply_same_arrange_retry,
+    ];
+
+    /// Another arrangement: from a failed play, and from the result screen.
+    const DIFFERENT_ARRANGE_ROUTES: [RetryRoute; 2] = [
+        |options, applied| apply_retry_arrange(options, applied, ResultRetryMode::DifferentArrange),
+        apply_result_retry_different_arrange,
+    ];
+
+    /// The library lists it as 7 keys, LR2 reads it as 5: `18` is in an unselected branch.
+    const LISTED_AS_SEVEN_KEYS: &str = "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 2\n#00118:01\n\
+        #ENDIF\n#ENDRANDOM\n#00211:01\n#00312:01\n#00413:01\n#00514:01\n#00615:01\n";
+
+    fn imported(text: &str) -> (tempfile::TempDir, LibraryDatabase, i64, SourceKeyMode) {
+        let (dir, mut library, _) = library();
+        let path = dir.path().join("listed.bms");
+        std::fs::write(&path, text).unwrap();
+        let chart_id =
+            crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
+        let row = library.list_charts_by_ids(&[chart_id]).unwrap().pop().unwrap();
+        let listed = SourceKeyMode::new(KeyMode::from_str_opt(&row.mode).unwrap());
+        (dir, library, chart_id, listed)
+    }
+
+    /// Prepares a start as the app does, from the keys the library lists.
+    fn started(
+        library: &LibraryDatabase,
+        chart_id: i64,
+        listed: SourceKeyMode,
+        mut start: PlayStartOptions,
+    ) -> anyhow::Result<crate::screens::play_session::PreparedPlayChart> {
+        normalize_key_mode_conversion(listed, &mut start);
+        let mut options = play_session_options_from_start(&AppConfig::default(), start);
+        options.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        prepare_play_chart(library, chart_id, &options, false)
+    }
+
+    /// What the selection gives a start: 1P S-RANDOM with the given 2P option.
+    fn selected(
+        arrange_2p: ArrangeOption,
+        conversion: KeyModeConversionConfig,
+        rule: SevenToNineRuleMode,
+    ) -> PlayStartOptions {
+        PlayStartOptions {
             arrange: ArrangeOption::SRandom,
-            ..AppliedArrange::default()
-        };
-        for (index, route) in routes.into_iter().enumerate() {
-            // Listed as 7 keys, read as 14 keys.
-            let mut options =
-                PlayStartOptions { double_option: DoubleOption::Battle, ..Default::default() };
-            route(&mut options, &played(KeyMode::K14));
-            assert_eq!(options.double_option, DoubleOption::Battle, "{index}");
-            // An option of the play that differs from the selection on its own keys is copied,
-            // but for the result screen's new arrangement, which follows the selection.
-            let mut options =
-                PlayStartOptions { double_option: DoubleOption::Battle, ..Default::default() };
-            route(&mut options, &played(KeyMode::K7));
-            let expected = if index == 2 { DoubleOption::Battle } else { DoubleOption::Off };
-            assert_eq!(options.double_option, expected, "{index}");
+            arrange_2p,
+            arrange_seed: Some(5),
+            arrange_seed_2p: Some(6),
+            bms_random_seed: Some(1),
+            lr2_placement: Lr2PlacementMode::Auto,
+            key_mode_conversion: conversion,
+            seven_to_nine_rule_mode: rule,
+            ..PlayStartOptions::default()
         }
-        for route in routes {
-            let selected = || PlayStartOptions {
-                key_mode_conversion: KeyModeConversionConfig::SevenToNine,
-                arrange_2p: ArrangeOption::RandomEx,
-                ..Default::default()
+    }
+
+    /// The lane each lane of `from` went to, when every note of a lane went to the same one.
+    fn lane_map(
+        from: &bmz_chart::model::PlayableChart,
+        to: &bmz_chart::model::PlayableChart,
+        lanes: std::ops::RangeInclusive<usize>,
+    ) -> std::collections::BTreeMap<usize, usize> {
+        let mut map = std::collections::BTreeMap::new();
+        for lane in lanes {
+            for note in &from.lane_notes[lane] {
+                let now = to
+                    .lane_notes
+                    .iter()
+                    .position(|notes| notes.iter().any(|n| (n.id, n.time) == (note.id, note.time)))
+                    .expect("the note is on the converted chart");
+                assert_eq!(*map.entry(lane).or_insert(now), now, "lane {lane} was split");
+            }
+        }
+        map
+    }
+
+    /// A replay saved without a conversion keeps its 7-key placement when it is shown on 9 keys,
+    /// and so does a same-arrange retry of it.
+    #[test]
+    fn an_openlr2_replay_is_reproduced_before_seven_to_nine() {
+        let text = include_str!(
+            "../../../../../../scripts/legacy-compare/cases/srandom_7k_p2_random/chart.bms"
+        );
+        let (dir, library, chart_id, listed) = imported(text);
+        assert_eq!(listed.raw(), KeyMode::K7);
+        for arrange_2p in [ArrangeOption::Normal, ArrangeOption::Random, ArrangeOption::SRandom] {
+            let off =
+                selected(arrange_2p, KeyModeConversionConfig::Off, SevenToNineRuleMode::Keys7);
+            let played = started(&library, chart_id, listed, off).unwrap();
+            assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            let replay = saved_replay(dir.path(), &played);
+
+            let selection = || {
+                selected(
+                    ArrangeOption::RandomEx,
+                    KeyModeConversionConfig::SevenToNine,
+                    SevenToNineRuleMode::Keys7,
+                )
             };
-            // Listed as 7 keys, read as 5: the start is prepared for the conversion again.
-            let mut options = selected();
-            route(&mut options, &played(KeyMode::K5));
-            assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::SevenToNine);
-            // Played as 7 keys without it (a replay): it stays without.
-            let mut options = selected();
-            route(&mut options, &played(KeyMode::K7));
-            assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
+            let mut start = selection();
+            crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+            let shown = started(&library, chart_id, listed, start).unwrap();
+            assert_eq!(
+                shown.applied_arrange.key_mode_conversion,
+                KeyModeConversionConfig::SevenToNine
+            );
+            let map = lane_map(&played.chart, &shown.chart, 1..=7);
+            let targets: std::collections::BTreeSet<_> = map.values().collect();
+            assert_eq!(targets.len(), map.len(), "{arrange_2p:?}: {map:?}");
+            assert!(map.len() > 1);
+
+            for route in SAME_ARRANGE_ROUTES {
+                let mut retry = selection();
+                route(&mut retry, &shown.applied_arrange);
+                let again = started(&library, chart_id, listed, retry).unwrap();
+                assert_eq!(lanes(&again.chart), lanes(&shown.chart), "{arrange_2p:?}");
+                assert_eq!(again.applied_arrange, shown.applied_arrange, "{arrange_2p:?}");
+                assert!(!again.score_save_disabled);
+                // The record of the retry is a 7-key one again.
+                let saved = saved_replay(dir.path(), &again);
+                let mut plain = PlayStartOptions::default();
+                crate::screens::play_start::apply_replay(&mut plain, &saved).unwrap();
+                let plain = started(&library, chart_id, listed, plain).unwrap();
+                assert_eq!(lanes(&plain.chart), lanes(&played.chart), "{arrange_2p:?}");
+            }
+
+            // A new play with the conversion is arranged by BMZ, as before.
+            let fresh = started(&library, chart_id, listed, selection()).unwrap();
+            assert_eq!(fresh.applied_arrange.s_random_scheme, SRandomScheme::Lm120HzV1);
+        }
+    }
+
+    /// A conversion that applies to the listed keys only changes neither a replay nor what a
+    /// same-arrange retry of it plays and saves.
+    #[test]
+    fn a_replay_and_its_retry_ignore_a_conversion_the_played_keys_do_not_take() {
+        let (dir, library, chart_id, listed) = imported(LISTED_AS_SEVEN_KEYS);
+        assert_eq!(listed.raw(), KeyMode::K7);
+        let off = selected(
+            ArrangeOption::Random,
+            KeyModeConversionConfig::Off,
+            SevenToNineRuleMode::Keys7,
+        );
+        let played = started(&library, chart_id, listed, off).unwrap();
+        assert_eq!(played.chart.layout_key_mode().raw(), KeyMode::K5);
+        assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        let replay = saved_replay(dir.path(), &played);
+        for (conversion, rule) in [
+            (KeyModeConversionConfig::Off, SevenToNineRuleMode::Keys7),
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys7),
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys9),
+            (KeyModeConversionConfig::SevenToSix, SevenToNineRuleMode::Keys7),
+            (KeyModeConversionConfig::SevenToEight, SevenToNineRuleMode::Keys7),
+        ] {
+            let selection = || selected(ArrangeOption::Normal, conversion, rule);
+            let mut start = selection();
+            crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+            let shown = started(&library, chart_id, listed, start).unwrap();
+            assert_eq!(lanes(&shown.chart), lanes(&played.chart), "{conversion:?} {rule:?}");
+            for route in SAME_ARRANGE_ROUTES {
+                let mut retry = selection();
+                route(&mut retry, &shown.applied_arrange);
+                let again = started(&library, chart_id, listed, retry).unwrap();
+                assert_eq!(lanes(&again.chart), lanes(&played.chart), "{conversion:?} {rule:?}");
+                assert!(!again.score_save_disabled, "{conversion:?} {rule:?}");
+            }
+        }
+    }
+
+    /// The selected session mode does not apply to a replay. Where OpenLR2's placement cannot be
+    /// reproduced in it, the same-arrange retry of the replay stays in the replay's session.
+    #[test]
+    fn a_same_arrange_retry_of_a_replay_is_not_blocked_by_the_selected_session() {
+        let (dir, library, chart_id, listed) = imported(TEXT);
+        let selection = |session_mode: SessionMode| PlayStartOptions {
+            session_mode,
+            autoplay: session_mode.primary_autoplay(),
+            ..selected(
+                ArrangeOption::Normal,
+                KeyModeConversionConfig::Off,
+                SevenToNineRuleMode::Keys7,
+            )
+        };
+        let played = started(&library, chart_id, listed, selection(SessionMode::Normal)).unwrap();
+        let mut start = PlayStartOptions::default();
+        let replay = saved_replay(dir.path(), &played);
+        crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+        let shown = started(&library, chart_id, listed, start).unwrap();
+        for (mode, expected) in [
+            (SessionMode::Normal, SessionMode::Normal),
+            (SessionMode::Autoplay, SessionMode::Autoplay),
+            (SessionMode::Practice, SessionMode::Normal),
+            (SessionMode::GBattle, SessionMode::Normal),
+            (SessionMode::AutoplayBattle, SessionMode::Normal),
+        ] {
+            for route in SAME_ARRANGE_ROUTES {
+                let mut retry = selection(mode);
+                route(&mut retry, &shown.applied_arrange);
+                keep_session_of_openlr2_placement(
+                    &mut retry,
+                    &shown.applied_arrange,
+                    SessionMode::Normal,
+                );
+                assert_eq!(retry.session_mode, expected);
+                assert_eq!(retry.autoplay, expected.primary_autoplay());
+                let again = started(&library, chart_id, listed, retry).unwrap();
+                assert_eq!(lanes(&again.chart), lanes(&played.chart), "{mode:?}");
+            }
+        }
+        // A play BMZ arranged keeps the selected session.
+        let mut retry = selection(SessionMode::GBattle);
+        keep_session_of_openlr2_placement(
+            &mut retry,
+            &crate::screens::play_session::AppliedArrange::default(),
+            SessionMode::Normal,
+        );
+        assert_eq!(retry.session_mode, SessionMode::GBattle);
+    }
+
+    /// The retry of an ordinary play is prepared and keyed as the play was, though the conversion
+    /// or the DOUBLE option selected for it does nothing on the keys LR2 reads.
+    #[test]
+    fn a_retry_asks_for_the_key_options_of_the_play_again() {
+        let (_dir, library, chart_id, listed) = imported(LISTED_AS_SEVEN_KEYS);
+        for (conversion, rule, unsaved) in [
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys7, false),
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys9, true),
+            (KeyModeConversionConfig::SevenToSix, SevenToNineRuleMode::Keys7, true),
+        ] {
+            let selection = || selected(ArrangeOption::RandomEx, conversion, rule);
+            let first = started(&library, chart_id, listed, selection()).unwrap();
+            assert_eq!(first.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            assert_eq!(first.score_save_disabled, unsaved);
+            for route in SAME_ARRANGE_ROUTES.into_iter().chain(DIFFERENT_ARRANGE_ROUTES) {
+                let mut retry = selection();
+                route(&mut retry, &first.applied_arrange);
+                let again = started(&library, chart_id, listed, retry).unwrap();
+                assert_eq!(lanes(&again.chart), lanes(&first.chart), "{conversion:?} {rule:?}");
+                assert_eq!(again.score_save_disabled, unsaved, "{conversion:?} {rule:?}");
+            }
+        }
+
+        // Listed as 7 keys, read as 14: D-BATTLE is in the key only, and the score is not saved.
+        let (_dir, library, chart_id, listed) =
+            imported("#BPM 120\n#WAV01 a.wav\n#00111:01\n#00118:01\n#00121:00\n");
+        assert_eq!(listed.raw(), KeyMode::K7);
+        let selection = || PlayStartOptions {
+            double_option: DoubleOption::Battle,
+            ..selected(
+                ArrangeOption::Normal,
+                KeyModeConversionConfig::Off,
+                SevenToNineRuleMode::Keys7,
+            )
+        };
+        let first = started(&library, chart_id, listed, selection()).unwrap();
+        assert_eq!(first.chart.layout_key_mode().raw(), KeyMode::K14);
+        assert_eq!(first.applied_arrange.double_option, DoubleOption::Off);
+        assert!(first.score_save_disabled);
+        for route in SAME_ARRANGE_ROUTES.into_iter().chain(DIFFERENT_ARRANGE_ROUTES) {
+            let mut retry = selection();
+            route(&mut retry, &first.applied_arrange);
+            let again = started(&library, chart_id, listed, retry).unwrap();
+            assert_eq!(again.score_key, first.score_key);
+            assert!(again.score_save_disabled);
         }
     }
 

@@ -1220,7 +1220,13 @@ impl LegacySource {
 /// Why a play cannot take OpenLR2's S-RANDOM placement, or `None` when nothing stops it.
 /// The options OpenLR2 does not have, and the plays [`resolve_lr2_arrangement`] leaves to
 /// the other rules, are not placed.
-fn lr2_placement_blocker(options: &PlaySessionOptions, key_mode: KeyMode) -> Option<&'static str> {
+///
+/// `strict`: the play reproduces a recorded placement.
+fn lr2_placement_blocker(
+    options: &PlaySessionOptions,
+    key_mode: KeyMode,
+    strict: bool,
+) -> Option<&'static str> {
     if options.session_mode.is_practice() {
         return Some("practice");
     }
@@ -1236,7 +1242,13 @@ fn lr2_placement_blocker(options: &PlaySessionOptions, key_mode: KeyMode) -> Opt
         return Some("battle");
     }
     // A battle presentation turns the key mode conversion off for the played chart.
-    if applied.conversion() != KeyModeConversionConfig::Off {
+    // 7 to 9 keys moves the notes after they are arranged as 7 keys, so a recorded 7-key placement
+    // is reproduced first and shown on 9 keys. A new play with it is not one OpenLR2 has.
+    // The other conversions, and 9-key rules, are off for a replay.
+    let shown_on_nine_keys = strict
+        && applied.conversion() == KeyModeConversionConfig::SevenToNine
+        && options.seven_to_nine_rule_mode == SevenToNineRuleMode::Keys7;
+    if applied.conversion() != KeyModeConversionConfig::Off && !shown_on_nine_keys {
         return Some("key mode conversion");
     }
     if options.mirror_lr2_arrangement {
@@ -1323,7 +1335,7 @@ fn lr2_placement_request(
     if asks_recorded && (0..2).any(|side| is_s_random[side] && !recorded[side]) {
         return fail("only one side of the chart records it");
     }
-    if let Some(reason) = lr2_placement_blocker(options, key_mode) {
+    if let Some(reason) = lr2_placement_blocker(options, key_mode, strict) {
         return fail(reason);
     }
     let Some(rng) = import.lr2_random_state.clone() else {
@@ -1952,6 +1964,13 @@ fn transform_chart_for_play(
         options.arrange_pattern.as_deref(),
     );
     applied_arrange.source_key_mode = Some(source_key_mode);
+    applied_arrange.requested_keys = Some(RequestedKeyOptions {
+        key_mode_conversion: options.key_mode_conversion,
+        seven_to_nine_pattern: options.seven_to_nine_pattern,
+        seven_to_nine_type: options.seven_to_nine_type,
+        seven_to_nine_rule_mode: options.seven_to_nine_rule_mode,
+        double_option: options.double_option,
+    });
     // The placed sides are recorded as the S-RANDOM they are, with the scheme that tells a
     // replay or a retry to ask OpenLR2's loop for them again.
     if placed_sides[0] {
@@ -3108,9 +3127,19 @@ mod lr2_placement_tests {
     #[test]
     fn a_recorded_placement_that_cannot_be_reproduced_is_an_error() {
         let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
-        let mut options = recorded_from(&placed.applied_arrange);
-        options.key_mode_conversion = KeyModeConversionConfig::SevenToNine;
-        assert!(read(TEXT, &options).is_err());
+        for (conversion, rule, reproduced) in [
+            // The 7-key placement is reproduced, then shown on 9 keys.
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys7, true),
+            (KeyModeConversionConfig::SevenToNine, SevenToNineRuleMode::Keys9, false),
+            (KeyModeConversionConfig::SevenToSix, SevenToNineRuleMode::Keys7, false),
+            (KeyModeConversionConfig::SevenToEight, SevenToNineRuleMode::Keys7, false),
+            (KeyModeConversionConfig::SpToDp, SevenToNineRuleMode::Keys7, false),
+        ] {
+            let mut options = recorded_from(&placed.applied_arrange);
+            options.key_mode_conversion = conversion;
+            options.seven_to_nine_rule_mode = rule;
+            assert_eq!(read(TEXT, &options).is_ok(), reproduced, "{conversion:?} {rule:?}");
+        }
         // Without the LR2 rule the chart is not re-read, so the placement cannot be asked for.
         let mut other_rule = recorded_from(&placed.applied_arrange);
         other_rule.rule_mode = RuleMode::Beatoraja;

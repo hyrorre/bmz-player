@@ -578,6 +578,7 @@ fn finish_session_result_returns_summary() {
         pattern: Some(lane_shuffle_pattern.clone()),
         pattern_is_partial: false,
         draws_for_2p: false,
+        requested_keys: None,
         key_mode_conversion: KeyModeConversionConfig::Off,
         seven_to_nine_pattern: Default::default(),
         seven_to_nine_type: Default::default(),

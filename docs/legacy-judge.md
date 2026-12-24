@@ -331,7 +331,7 @@ LR2ルールでは、S-RANDOMとS-RANDOM-EXを、OpenLR2の配置と同じにし
 
 | 場合 | 理由 |
 |---|---|
-| D-BATTLE / BATTLE AS、相手の譜面を持たないG-BATTLE、KEY CONVERSION、練習モード、ランダムトレーナー | OpenLR2に同じ処理が無い。相手の譜面を持つG-BATTLEでは、BATTLEの指定は譜面に効かないので、対象外にしない |
+| D-BATTLE / BATTLE AS、相手の譜面を持たないG-BATTLE、KEY CONVERSION（新しいプレイ）、練習モード、ランダムトレーナー | OpenLR2に同じ処理が無い。相手の譜面を持つG-BATTLEでは、BATTLEの指定は譜面に効かないので、対象外にしない |
 | 動的`#CONDITIONAL`を含む譜面 | 時刻はOpenLR2に揃えて読み直すが、分岐の評価のたびに譜面を作り直すので、OpenLR2の配置ループは使わない |
 | PMS | LR2には9鍵の配置があるが、BMZが未対応（[#313](https://github.com/hyrorre/bmz-player/issues/313)） |
 | BMSON、24K / 48K、BMZ拡張のノート（POTION、FREE ZONE、dummy）を含む譜面 | OpenLR2に無い |
@@ -348,7 +348,7 @@ SPで2P側がRANDOM / S-RANDOM / S-RANDOM-EXだったリプレイは、2P側の�
 
 KEY7のライバルの`RIVALCHART`でS-RANDOMをコピーするときは、ライバルの配置seedを使いません。自分のLR2のseedからOpenLR2の配置を決めます。LR2ルールのRANDOMが、以前からライバルのseedを使わず自分のseedで置いていたのと同じです。
 
-リプレイと同一配置リトライは、`openlr2_v1`が記録された側を、同じseedでOpenLR2の配置として再現します。LR2ルールでない設定や、配置を再現できない譜面では、`openlr2_v1`の記録を読めずにエラーにします。`lm_120hz_v1`などの従来の記録は、従来どおり再現します。
+リプレイと同一配置リトライは、`openlr2_v1`が記録された側を、同じseedでOpenLR2の配置として再現します。7K→9K変換（7K判定）で再生するときも、記録された7Kの配置を再現してから9Kへ変換します。LR2ルールでない設定や、配置を再現できない譜面では、`openlr2_v1`の記録を読めずにエラーにします。`lm_120hz_v1`などの従来の記録は、従来どおり再現します。
 
 ## 地雷とポーション
 

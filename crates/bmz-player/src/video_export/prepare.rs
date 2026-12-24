@@ -385,13 +385,15 @@ fn play_options(
             play_options.seven_to_nine_pattern = recorded.pattern;
             play_options.seven_to_nine_type = recorded.scratch;
             play_options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
-        } else if (file.recorded_beatoraja_rule || file.input_excludes_start_margin)
+        } else if (file.recorded_beatoraja_rule
+            || file.input_excludes_start_margin
+            || crate::screens::play_start::openlr2_placed_sides(file).contains(&true))
             && play_options
                 .key_mode_conversion
                 .score_persistence_disabled(play_options.seven_to_nine_rule_mode)
         {
-            // Imported key logs use the recorded lanes. As in live playback, only
-            // allow a profile projection that can replay those original inputs.
+            // Imported key logs use the recorded lanes, and so does a placement of OpenLR2. As in
+            // live playback, only allow a profile projection that can replay those original inputs.
             play_options.key_mode_conversion =
                 crate::config::profile_config::KeyModeConversionConfig::Off;
         }
@@ -718,6 +720,61 @@ mod tests {
             play_options(&options(), &profile, &imported.chart, Some(&replay), seed).unwrap();
         assert_eq!(play.lr2_placement, Lr2PlacementMode::Recorded);
         assert_eq!(lanes(&play).1.s_random_scheme, SRandomScheme::NoThresholdV1);
+    }
+
+    /// As in live playback: the recorded inputs are 7-key ones, which only 7 to 9 keys under the
+    /// 7-key rule can show on other lanes.
+    #[test]
+    fn an_openlr2_replay_is_exported_without_the_conversions_playback_turns_off() {
+        use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+        let chart = bmz_chart::import::import_chart_bytes_with_assets(
+            std::path::Path::new("chart.bms"),
+            b"#BPM 120\n#WAV01 a.wav\n#00119:01\n",
+            bmz_chart::import::BmsRandomSource::Lr2Seed(1),
+            bmz_chart::import::AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart;
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::SRandom, Some(7), None, vec![])
+                .with_seed_scheme(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+                .with_s_random_scheme(crate::screens::play_session::SRandomScheme::OpenLr2V1);
+        replay.lr2_seed = Some(7);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        for (conversion, rule, expected) in [
+            (
+                KeyModeConversionConfig::SevenToNine,
+                SevenToNineRuleMode::Keys7,
+                KeyModeConversionConfig::SevenToNine,
+            ),
+            (
+                KeyModeConversionConfig::SevenToNine,
+                SevenToNineRuleMode::Keys9,
+                KeyModeConversionConfig::Off,
+            ),
+            (
+                KeyModeConversionConfig::SevenToSix,
+                SevenToNineRuleMode::Keys7,
+                KeyModeConversionConfig::Off,
+            ),
+            (
+                KeyModeConversionConfig::SevenToEight,
+                SevenToNineRuleMode::Keys7,
+                KeyModeConversionConfig::Off,
+            ),
+            (
+                KeyModeConversionConfig::SpToDp,
+                SevenToNineRuleMode::Keys7,
+                KeyModeConversionConfig::Off,
+            ),
+        ] {
+            profile.play.key_mode_conversion = conversion;
+            profile.play.seven_to_nine_rule_mode = rule;
+            let play = play_options(&options(), &profile, &chart, Some(&replay), 1).unwrap();
+            assert_eq!(play.key_mode_conversion, expected, "{conversion:?} {rule:?}");
+            let auto = play_options(&options(), &profile, &chart, None, 1).unwrap();
+            assert_eq!(auto.key_mode_conversion, conversion);
+        }
     }
 
     #[test]

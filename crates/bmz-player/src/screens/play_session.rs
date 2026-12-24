@@ -302,6 +302,16 @@ pub struct BattleOpponentOptions {
     pub conditional_keeps_bmz_clock: bool,
 }
 
+/// The key options a play was prepared with, whether or not they apply to the keys of its chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RequestedKeyOptions {
+    pub key_mode_conversion: KeyModeConversionConfig,
+    pub seven_to_nine_pattern: SevenToNinePattern,
+    pub seven_to_nine_type: SevenToNineType,
+    pub seven_to_nine_rule_mode: SevenToNineRuleMode,
+    pub double_option: DoubleOption,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
@@ -333,6 +343,10 @@ pub struct AppliedArrange {
     /// `arrange_2p` of a single play is the 2P option OpenLR2 drew for while it placed the 1P
     /// lanes, not an arrangement of notes on 2P: a record without it places other 1P lanes.
     pub(crate) draws_for_2p: bool,
+    /// What the play asked for, where the fields below hold what was applied. The library can list
+    /// other keys than LR2 reads, and a start is prepared and keyed by the listed ones: a retry
+    /// asks for the same again. A replay's own start is in here, not the selection behind it.
+    pub(crate) requested_keys: Option<RequestedKeyOptions>,
     /// Key-mode conversion actually applied to the source chart.
     pub key_mode_conversion: KeyModeConversionConfig,
     pub seven_to_nine_pattern: SevenToNinePattern,

@@ -1056,6 +1056,7 @@ mod tests {
             pattern: Some(vec![3, 1, 2, 0]),
             pattern_is_partial: false,
             draws_for_2p: false,
+            requested_keys: None,
             key_mode_conversion: KeyModeConversionConfig::SevenToSix,
             seven_to_nine_pattern: SevenToNinePattern::default(),
             seven_to_nine_type: SevenToNineType::default(),
