@@ -315,6 +315,7 @@ pub struct SkinDrawState {
     /// 選曲バーのスクロール位置 0.0-1.0。
     pub select_scroll_progress: f32,
     /// 選曲画面の master/key/bgm 音量 0.0-1.0。
+    pub mixer: bmz_core::audio_mixer::MixerSettings,
     pub select_master_volume: f32,
     pub select_key_volume: f32,
     pub select_bgm_volume: f32,
@@ -748,6 +749,7 @@ impl Default for SkinDrawState {
             select_bga_expanded: false,
             select_kaleid_target: 0,
             select_scroll_progress: 0.0,
+            mixer: Default::default(),
             select_master_volume: 1.0,
             select_key_volume: 1.0,
             select_bgm_volume: 1.0,

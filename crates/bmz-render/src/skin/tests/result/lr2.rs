@@ -503,7 +503,8 @@ fn lr2_select_numbers_follow_lr2_definitions() {
     assert_eq!(lr2(48, &state), Some(12));
     assert_eq!((lr2(45, &state), lr2(49, &state)), (None, None));
     // EQ4 is not BMZ's DP option index.
-    assert_eq!((lr2(54, &state), skin_state_number(54, &state)), (None, Some(1)));
+    state.mixer.gains[4] = -6;
+    assert_eq!((lr2(54, &state), skin_state_number(54, &state)), (Some(-6), Some(1)));
     assert_eq!(lr2(70, &state), Some((300 * 4 + 180 * 2 + 15) * 50_000 / 500));
     assert_eq!(lr2(73, &state), Some(78));
     // IR clear classes: FAILED / EASY (assist + easy) / CLEAR / HARD (+EX-HARD) / FULLCOMBO.
@@ -526,7 +527,7 @@ fn lr2_pitch_amount_number_and_slider_follow_profile_freq() {
         assert!((slider - progress).abs() < 1e-6, "FREQ {freq}: {slider}");
         assert_eq!(lr2_pitch_slider_semitones(slider), freq);
     }
-    // EQ / FX stay hidden whatever FREQ is.
+    // The mixer panel belongs to Select, independently of FREQ.
     let state = SkinDrawState { freq_semitones: 5, ..Default::default() };
     for id in (50..=56).chain(60..=65) {
         assert_eq!(lr2(id, &state), None, "number {id}");

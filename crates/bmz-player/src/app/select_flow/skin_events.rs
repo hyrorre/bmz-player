@@ -2,6 +2,14 @@ use super::*;
 use crate::config::profile_config::SevenToNinePattern;
 
 impl WinitApp {
+    pub(super) fn apply_skin_mixer_change(&mut self) {
+        self.boot.profile_config.updated_at = now_unix_seconds();
+        self.select.detail_options.mixer_changed_at = Some(Instant::now());
+        if let Some(runtime) = &self.audio.audio_runtime {
+            runtime.set_mixer(self.boot.profile_config.audio_mix.mixer);
+        }
+    }
+
     pub(super) fn owned_key_filter_active(&self) -> bool {
         self.renderer.select_skin_document().is_some_and(|d| d.uses_owned_key_filter())
     }
@@ -50,6 +58,14 @@ impl WinitApp {
             return;
         }
         match event_id {
+            20..=29 => {
+                bmz_render::skin::mixer::click(
+                    &mut self.boot.profile_config.audio_mix.mixer,
+                    event_id,
+                    arg,
+                );
+                self.apply_skin_mixer_change();
+            }
             1..=7 if !self.detail_options_enabled() => {
                 self.execute_lr2_select_button(event_id, arg);
             }

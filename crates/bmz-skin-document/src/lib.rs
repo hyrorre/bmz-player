@@ -17,6 +17,7 @@ pub use key_log::*;
 mod key_property;
 pub use key_property::SkinKeyProperty;
 mod load;
+pub mod mixer;
 mod property_names;
 mod property_value;
 pub use property_names::*;

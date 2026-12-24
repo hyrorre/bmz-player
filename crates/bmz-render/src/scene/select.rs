@@ -136,6 +136,7 @@ pub struct SelectSnapshot {
     pub hidden_enabled: bool,
     /// beatoraja image/index ref 342。
     pub hispeed_auto_adjust: bool,
+    pub mixer: bmz_core::audio_mixer::MixerSettings,
     pub master_volume: f32,
     pub key_volume: f32,
     pub bgm_volume: f32,
@@ -381,6 +382,7 @@ impl Default for SelectSnapshot {
             lift_enabled: true,
             hidden_enabled: false,
             hispeed_auto_adjust: false,
+            mixer: Default::default(),
             master_volume: 0.0,
             key_volume: 0.0,
             bgm_volume: 0.0,

@@ -413,6 +413,53 @@ fn lua_skin_config_get_path_applies_directory_selection_to_child_wildcard() {
 }
 
 #[test]
+fn modern_chic_090_mixer_controls_when_available() {
+    use bmz_skin_document::{DestinationListEntry, lua_act_callback_id};
+
+    let Some(root) = std::env::var_os("BMZ_MODERN_CHIC_090_DIR") else { return };
+    let path = Path::new(&root).join("musicselect.luaskin");
+    let mut loaded =
+        load_lua_skin(&path, SkinKind::Select, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    let doc = &loaded.document;
+    for id in 20..=29 {
+        assert!(doc.image.iter().any(|img| img.act == Some(id) && img.ref_id == id), "button {id}");
+    }
+    for id in (10..=16).chain(20..=25) {
+        assert!(doc.slider.iter().any(|s| s.slider_type == id && s.changeable), "slider {id}");
+    }
+    // The native volume button and the mixer destinations share a Lua closure.
+    let act = doc
+        .image
+        .iter()
+        .find(|img| img.id == "s_volumeButtonRect")
+        .and_then(|img| img.act)
+        .and_then(lua_act_callback_id)
+        .unwrap();
+    let timer = |id: &str| {
+        doc.destination
+            .iter()
+            .find_map(|entry| match entry {
+                DestinationListEntry::Single(dst) if dst.id == id => {
+                    dst.timer_expr.strip_prefix("bmz:lua_timer_callback:")?.parse::<usize>().ok()
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing timer for {id}"))
+    };
+    let rt = loaded.lua_runtime.as_mut().unwrap();
+    let state = TestLuaMainState { now_us: 1_000_000, ..Default::default() };
+    rt.begin_frame();
+    let before = rt.evaluate_timer(timer("s_eq0"), &state).is_some();
+    for visible in [!before, before] {
+        assert!(rt.execute_act(act, 1, 0, &state));
+        rt.begin_frame();
+        for id in ["s_eq0", "s_equalizerSW", "s_fx0SW"] {
+            assert_eq!(rt.evaluate_timer(timer(id), &state).is_some(), visible, "{id}");
+        }
+    }
+}
+
+#[test]
 fn modern_chic_090_custom_numbers_control_sp_and_dp_judge_lines_when_available() {
     use bmz_skin_document::{DestinationListEntry, SkinDstEntry};
 

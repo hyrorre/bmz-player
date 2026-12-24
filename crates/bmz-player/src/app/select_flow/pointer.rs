@@ -413,6 +413,15 @@ impl WinitApp {
                     hit.value,
                 );
             }
+            10..=16 | 20..=25 => {
+                if bmz_render::skin::mixer::drag(
+                    &mut self.boot.profile_config.audio_mix.mixer,
+                    hit.slider_type,
+                    hit.value,
+                ) {
+                    self.apply_skin_mixer_change();
+                }
+            }
             17 => self.set_skin_volume(bmz_render::skin::SkinVolumeChannel::System, hit.value),
             18 => self.set_skin_volume(bmz_render::skin::SkinVolumeChannel::Key, hit.value),
             19 => self.set_skin_volume(bmz_render::skin::SkinVolumeChannel::Bgm, hit.value),
@@ -691,11 +700,13 @@ mod tests {
                 "type": 5, "w": 100, "h": 100,
                 "slider": [
                     {"id": "first", "angle": 2, "range": 40, "type": 17, "changeable": true},
-                    {"id": "second", "angle": 2, "range": 20, "type": 17, "changeable": true}
+                    {"id": "second", "angle": 2, "range": 20, "type": 17, "changeable": true},
+                    {"id": "eq", "angle": 2, "range": 40, "type": 10, "changeable": true}
                 ],
                 "destination": [
                     {"id": "first", "dst": [{"x": 10, "y": 70, "w": 10, "h": 10}]},
-                    {"id": "second", "dst": [{"x": 50, "y": 50, "w": 10, "h": 10}]}
+                    {"id": "second", "dst": [{"x": 50, "y": 50, "w": 10, "h": 10}]},
+                    {"id": "eq", "dst": [{"x": 70, "y": 70, "w": 10, "h": 10}]}
                 ]
             }))
             .unwrap(),
@@ -726,6 +737,22 @@ mod tests {
         app.route_mouse_input(ElementState::Released, MouseButton::Left);
         move_cursor(&mut app, 0.15, 0.60);
         assert_eq!(volume(&app), 25, "release ends the drag");
+
+        app.execute_select_skin_event(bmz_render::skin::LR2_BUTTON_BASE + 29, 1);
+        assert!(app.boot.profile_config.audio_mix.mixer.eq_enabled);
+        app.execute_select_skin_event(20, 1);
+        assert_eq!(
+            app.boot.profile_config.audio_mix.mixer.slots[0].effect,
+            bmz_core::audio_mixer::Effect::Reverb
+        );
+        move_cursor(&mut app, 0.75, 0.40);
+        app.route_mouse_input(ElementState::Pressed, MouseButton::Left);
+        move_cursor(&mut app, 0.75, 0.60);
+        assert_eq!(app.boot.profile_config.audio_mix.mixer.gains[0], 6);
+        assert_eq!(volume(&app), 25);
+        app.route_mouse_input(ElementState::Released, MouseButton::Left);
+        app.flush_select_slider_saves();
+        assert!(app.select.detail_options.mixer_changed_at.is_none());
     }
 
     #[test]

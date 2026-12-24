@@ -59,10 +59,9 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
             }
             Some(if state.play_level != 0 { state.play_level } else { state.select_play_level })
         }
-        // LR2 `pitch_amount`: BMZ's FREQ in semitones. LR2's pitch type / on-off and the
-        // EQ and FX settings do not exist in BMZ.
+        // LR2 pitch amount is BMZ's FREQ in semitones.
         66 => Some(i64::from(state.freq_semitones)),
-        50..=56 | 60..=65 => None,
+        50..=56 | 60..=65 if state.select_screen => mixer::number(&state.mixer, id),
         // My best uses the selected row's stored counts. A planned 7→6/8
         // or 7→9 with nine-key rules cannot replace this saved score.
         70 | 73 if !select_score_metadata_available(state) => None,

@@ -560,7 +560,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         self.advance_select_analog_scroll();
                         self.advance_detail_value_repeat();
                     }
-                    self.flush_lr2_freq_slider_save();
+                    self.flush_select_slider_saves();
                 }
                 self.advance_result_ir_scroll_hold();
                 self.advance_result_ir_analog_scroll();

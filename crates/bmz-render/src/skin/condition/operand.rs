@@ -120,6 +120,7 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         return lr2_scene::button_index(event_id - LR2_BUTTON_BASE, state);
     }
     match event_id {
+        20..=29 if state.select_screen => mixer::button(&state.mixer, event_id).unwrap_or_default(),
         SKIN_REF_BMZ_BEST_SCORE_ARRANGE_1P..=SKIN_REF_BMZ_BEST_SCORE_DOUBLE_OPTION => {
             best_score_option_index(event_id, state) as i32
         }
@@ -262,6 +263,7 @@ pub(in crate::skin) fn skin_state_float_number(ref_id: i32, state: &SkinDrawStat
         // Skin configuration scroll position is not exposed by BMZ yet.
         7 => Some(0.0),
         8 => Some(ir_ranking_scroll_progress(state)),
+        10..=16 | 20..=25 if state.select_screen => mixer::slider(&state.mixer, ref_id),
         17 => Some(state.select_master_volume.clamp(0.0, 1.0)),
         18 => Some(state.select_key_volume.clamp(0.0, 1.0)),
         19 => Some(state.select_bgm_volume.clamp(0.0, 1.0)),

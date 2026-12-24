@@ -311,6 +311,7 @@ fn lr2_gauge_image_index(gauge_type: i32) -> i64 {
 /// value の `skin_state_number` (ValueType) とは ID が重なっても別解決する。
 fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
     match ref_id {
+        20..=29 if state.select_screen => mixer::button(&state.mixer, ref_id).map(i64::from),
         id if matches!(SkinLaneValue::decode(id), Some((SkinLaneValue::Rank, _))) => {
             skin_state_number(ref_id, state)
         }

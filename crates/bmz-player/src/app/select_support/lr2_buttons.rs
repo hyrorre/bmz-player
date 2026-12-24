@@ -41,7 +41,9 @@ pub(in crate::app) fn lr2_select_button_action(button: i32) -> Lr2SelectButtonAc
     match button {
         1..=7 => TogglePanel(button as u8),
         91..=96 => DifficultyTab((button - 91) as usize),
-        10 | 13..=17 | 19 | 57 | 72 | 74 | 80 | 82 | 355 | 356 | 360 | 361 => SkinEvent(button),
+        10 | 13..=17 | 19..=29 | 57 | 72 | 74 | 80 | 82 | 355 | 356 | 360 | 361 => {
+            SkinEvent(button)
+        }
         11 => KeyFilter,
         12 => Sort,
         40 => Gauge,
@@ -58,7 +60,7 @@ pub(in crate::app) fn lr2_select_button_action(button: i32) -> Lr2SelectButtonAc
         170..=185 | 386..=388 => SkinTarget(button),
         190 => SkinChange,
         220..=229 => SkinItem((button - 220) as usize),
-        // Panel 8, FX/EQ, PITCH on/off and type, 2P gauge/HS, score graph, ghost,
+        // Panel 8, PITCH on/off and type, 2P gauge/HS, score graph, ghost,
         // BGA size, default target rate, system 81/83 and favorite tag buttons have no
         // identical BMZ setting. The pitch amount (FREQ) is slider 26.
         _ => Unsupported,

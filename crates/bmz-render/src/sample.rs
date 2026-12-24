@@ -112,6 +112,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         lift_enabled: true,
         hidden_enabled: false,
         hispeed_auto_adjust: false,
+        mixer: Default::default(),
         master_volume: 1.0,
         key_volume: 1.0,
         bgm_volume: 1.0,

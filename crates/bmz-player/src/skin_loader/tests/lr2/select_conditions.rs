@@ -122,5 +122,19 @@ fn lr2_wmix_select_conditions_render_when_available() {
     }
     let document = load_installed_lr2_document(&path, SkinKind::Select);
     assert_eq!((document.w, document.h), (1280, 720));
+    for id in 20..=29 {
+        assert!(
+            document
+                .image
+                .iter()
+                .any(|img| img.act == Some(bmz_render::skin::LR2_BUTTON_BASE + id)
+                    && img.lr2_button
+                    && img.clickable == Some(true)),
+            "button {id}"
+        );
+    }
+    for id in (10..=16).chain(20..=25) {
+        assert!(document.slider.iter().any(|s| s.slider_type == id && s.changeable), "slider {id}");
+    }
     check_select_conditions(&document);
 }

@@ -528,7 +528,9 @@ option `94_000+ID`、否定は符号を維持）です。意味が一致する�
 | number | 70 / 73 | Select / Decide | 選択中の曲の自己ベストのLR2式スコア / レート（%） |
 | number | 210..219 | Select / Decide | IRのFAILED / EASY / CLEAR / HARD / FULLCOMBOの人数と率です。ASSIST系はEASY、EX-HARDはHARD、PERFECT / MAXはFULLCOMBOへ畳む |
 | number | 212 / 214 / 216 | Result / Course Result | 拡張LR2のFAST / SLOW / コンボブレイク数（Playの210 / 212 / 214と同じ扱い） |
-| number | 50..56 / 60..65 | 全画面 | EQ / FXです。BMZに設定が無いため非表示（beatorajaの54 / 55はDPオプション / HS-FIX） |
+| number | 50..56 / 60..65 | Select | LR2のEQゲイン（−12〜+12 dB）とFXパラメーター（0〜100）。beatorajaの54 / 55は従来どおりDPオプション / HS-FIX |
+| button | 20..22 / 23..25 / 26..28 / 29 | Select | FXの種類 / 有効化 / 適用先 / EQの有効化。種類の順はNONE、REVERB、DELAY、LOWPASS、HIGHPASS、FLANGER、CHORUS、DISTORTION。適用先はMASTER、KEY、BGMの順 |
+| slider | 10..16 / 20..25 | Select | EQの低域から高域（中央が0 dB）、FX 1〜3の各パラメーター2個。音声タブと設定を共有し、ドラッグの終了時、0.5秒の停止後、Selectを離れたときのいずれか早い時点で保存 |
 | number | 66 | 全画面 | LR2のピッチ量です。FREQ（半音、-12..+12、0はOFF）を表示します。Selectはプロフィールの値、Decide・Play・Resultはそのプレイで実際に使う値（段位コースの0、リプレイの記録値）です。LR2のPITCH OFF/ON・PITCH TYPEはBMZに無く、値0がOFFに当たります |
 | slider | 26 | 全画面（変更はSelect） | LR2のピッチ量です。移動範囲の始点が-12、終点が+12で、つまみの位置を最も近い半音へ丸めてFREQへ書き込みます。範囲外へは動きません。書き込みはSelectの詳細設定のFREQ行と同じ処理（プレイ準備の破棄等）を通ります。プロフィールへの保存はドラッグの終了時、つまみを止めて0.5秒後、Selectを離れたときのいずれか早い時点で行い、ドラッグ中の毎フレームには保存しません |
 | number | 290 / 291 | 全画面 | 最高 / 最低BPM（90 / 91と同じ） |
@@ -559,7 +561,7 @@ bargraph 140..145（各判定と最大コンボの割合）と147（EXスコア�
 結果は選曲一覧の再読み込み（プレイ後のスコア更新を含む）まで保持します。
 
 ライバルのIR順位（number 292 / 293）等は、
-必要な値の供給が無いため未対応です。EQ / FX、PITCH OFF/ON・PITCH TYPE、コース作成・ヘルプの埋め込み、
+必要な値の供給が無いため未対応です。PITCH OFF/ON・PITCH TYPE、コース作成・ヘルプの埋め込み、
 `README` / `MOUSECURSOR`、IRランキング一覧の`BAR_RANK`はBMZに同じ機能が無いため対応しません。
 
 ## LR2のSelect / Result
@@ -703,7 +705,7 @@ option 62..66（このまま取れる最高ランプ）は、AUTO SCRATCHをD-BA
 10..12はLR2と同じくクリック位置に関係なく次へ進めます。
 現在値がLR2の候補にないBMZ独自値（EX-HARD、R-RANDOM、START BPM等）の場合、
 次へは候補の先頭、前へは末尾へ移ります。BMZ独自値はbuttonから選ばず、BMZ設定画面で変更します。
-8のパネル、FX/EQ、PITCH OFF/ON・PITCH TYPE（ピッチ量はslider 26で変更します）、2P側のゲージ・HS、
+8のパネル、PITCH OFF/ON・PITCH TYPE（ピッチ量はslider 26で変更します）、2P側のゲージ・HS、
 SCOREGRAPH・GHOST(70/71)、BGA SIZE(73)、既定ターゲット率(76)、
 システム設定(81、83)、favorite tag(90)等、BMZに同じ意味の設定が無いbuttonは何もしません。
 LR2スキンのoption panelを使うときは、BMZ独自の画面下部オプション表示を重ねません。
@@ -796,7 +798,7 @@ Play以外のLR2スキンにもスキンオプション`BGA Size`（Normal / Ext
 3R等はこれをResultのレイアウト選択に使います。Playスキン個別の設定とは連動しません。
 `#CUSTOMOPTION_ADDITION_SETTING`で非表示にしたResultでは、Normal（30=true / 31=false）として渡します。
 
-現時点ではLR2専用のFX/EQ/音声設定パネル、組合せキーフィルター、ディレクトリソート、
+現時点では組合せキーフィルター、ディレクトリソート、
 特殊S-RANDOMの挙動、BAR_RANK装飾は未対応です。
 `README`の埋込描画と独自`MOUSECURSOR`も未対応です。文書表示はBMZの既存機能、カーソルはOSの表示を使います。
 リザルトの対戦相手の確定値・履歴、過去ベストやライバルのSCORECHART index 1/2は未対応です。
