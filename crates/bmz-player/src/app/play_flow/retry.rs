@@ -176,7 +176,8 @@ impl WinitApp {
         mut cache: PlayMediaCache,
         mode: ResultRetryMode,
     ) {
-        let (setting, rule) = self.play_scoring_settings(&options);
+        let (setting, rule) =
+            self.play_scoring_settings(&options, self.key_mode_for_chart(chart_id));
         let reusable = cache.prepared_chart.as_ref().is_some_and(|chart| {
             chart.score_key.rule_mode == rule
                 && chart.score_key.ln_policy

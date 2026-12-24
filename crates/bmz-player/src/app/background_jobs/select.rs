@@ -8,7 +8,7 @@ fn apply_saved_score_to_rows(
     lr2_cache: &mut Lr2SelectCache,
     finished: &FinishedPlaySession,
     ln_policy: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<crate::config::profile_config::ScoreModes> + Copy,
 ) -> bool {
     if !finished.score_data_changed {
         return false;
@@ -53,7 +53,7 @@ impl WinitApp {
             self.select.lr2_select_cache.get_mut(),
             finished,
             self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            self.boot.profile_config.score_modes(),
         ) {
             return;
         }
@@ -346,8 +346,8 @@ impl WinitApp {
             self.select.selected_index,
             SELECT_VISIBLE_ROWS,
         );
-        let ln_policy = self.boot.profile_config.play.ln_mode_policy;
-        let rule_mode = self.boot.profile_config.play.rule_mode;
+        let rule_mode = self.boot.profile_config.score_modes();
+        let ln_policy = rule_mode.resolve(None, self.boot.profile_config.play.ln_mode_policy).0;
         let active_song_roots = enabled_root_paths(&self.boot.app_config);
         let current_folder = self.select.folder_stack.last().filter(|_| {
             !self.select.ir_battle.active

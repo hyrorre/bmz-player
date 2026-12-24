@@ -6,6 +6,7 @@ pub(super) struct ProfileSettingsSnapshot {
     locale: crate::i18n::AppLocale,
     random_select: [bool; 8],
     play: PlayDefaultsConfig,
+    scoring: SelectScoreContext,
     lane: LaneViewConfig,
     input: ProfileInputConfig,
     ir_primary: Option<(String, String, String)>,
@@ -20,6 +21,7 @@ impl ProfileSettingsSnapshot {
             locale: profile.ui.locale(),
             random_select: profile.select.random_select_flags(),
             play: profile.play.clone(),
+            scoring: SelectScoreContext::from_profile(profile),
             lane: profile.lane.clone(),
             input: profile.input.clone(),
             ir_primary: ir_primary_identity(profile),
@@ -90,7 +92,7 @@ impl WinitApp {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
         }
-        self.sync_changed_select_score_context(SelectScoreContext::from_play(&before.play));
+        self.sync_changed_select_score_context(before.scoring);
         if select_entry.is_none()
             && (before.play.key_mode_conversion
                 != self.boot.profile_config.play.key_mode_conversion

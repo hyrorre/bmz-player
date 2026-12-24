@@ -985,6 +985,8 @@ impl ProfileConfig {
                 constant_fade_ms: default_constant_fade_ms(),
             },
             play_mode: BTreeMap::new(),
+            source_options: BTreeMap::new(),
+            active_source_mode: bmz_core::key_mode::SourceKeyMode::K7,
             active_play_mode: bmz_core::key_mode::InputKeyMode::K7,
             disk_revision: Default::default(),
             cli_play: None,

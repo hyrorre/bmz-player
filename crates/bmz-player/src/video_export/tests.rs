@@ -118,6 +118,7 @@ fn replay_export_uses_the_recorded_gauge_auto_shift() {
     let profile_path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
     profile.play.gauge = GaugeTypeConfig::Hard;
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
     profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
     profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
     crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
@@ -689,6 +690,7 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
         (TargetOptionConfig::RivalIndex(1), true, "NO DATA"),
     ] {
         let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+        profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
         profile.play.target = target;
         profile.rival.entries.clear();
         if has_rival {
@@ -730,6 +732,7 @@ fn export_play_snapshot_includes_arrange_and_mode_metadata() {
     let profile_path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
     profile.play.random = RandomOptionConfig::Random;
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
     profile.play.rule_mode = RuleMode::Lr2Oraja;
     crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
 

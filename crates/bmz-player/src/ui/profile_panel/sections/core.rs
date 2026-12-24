@@ -116,16 +116,10 @@ pub(in crate::ui::profile_panel) fn build_profile_judge_section(
                 offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
                 setting_help(ui, text, &label, "settings-entry-description-input-offset");
             });
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-judge-visual-offset");
-                offset_ms_slider(ui, &mut profile.judge.visual_offset_us, &label);
-                setting_help(ui, text, &label, "settings-entry-description-visual-offset");
-            });
             ui.checkbox(
                 &mut profile.judge.visual_offset_auto_adjust,
                 tr!(text, "profile-judge-auto-adjust"),
             );
-            judge_algorithm_row(ui, profile, text);
             ui.horizontal_wrapped(|ui| {
                 let label = tr!(text, "profile-fast-slow-mode");
                 egui::ComboBox::new("profile_fast_slow_scope", &label)
@@ -305,7 +299,7 @@ pub(in crate::ui::profile_panel) fn build_profile_system_sound_section(
 }
 
 /// 主ルールがLR2のときは使われない設定なので、値を保持したまま操作だけを止める。
-fn judge_algorithm_row(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
+pub(super) fn judge_algorithm_row(ui: &mut egui::Ui, profile: &mut ProfileConfig, text: Localizer) {
     let availability = SettingsEntryId::JudgeAlgorithm.availability(profile);
     ui.add_enabled_ui(availability.is_available(), |ui| {
         egui::ComboBox::new("profile_judge_algorithm", tr!(text, "profile-judge-algorithm"))

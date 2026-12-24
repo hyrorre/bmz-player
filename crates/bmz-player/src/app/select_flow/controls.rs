@@ -582,7 +582,7 @@ impl WinitApp {
         self.select.select_folder_summaries.sync_score_context(
             &mut self.select.select_items,
             self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            self.boot.profile_config.score_modes(),
         );
         self.reload_select_items();
         self.invalidate_play_preload();
@@ -719,6 +719,8 @@ impl WinitApp {
     pub(super) fn toggle_gauge_auto_shift(&mut self) {
         self.select.gauge_auto_shift_option =
             cycle_gauge_auto_shift_option(self.select.gauge_auto_shift_option);
+        self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
+        self.finish_selected_play_mode_edit();
         tracing::info!(
             gauge_auto_shift = gauge_auto_shift_as_str(self.select.gauge_auto_shift_option),
             "gauge auto shift changed"
@@ -865,6 +867,8 @@ impl WinitApp {
             TargetCycle::Previous => self.select.target_option.cycle_prev(),
             TargetCycle::Next => self.select.target_option.cycle(),
         };
+        self.boot.profile_config.play.target = target_config_from_option(self.select.target_option);
+        self.finish_selected_play_mode_edit();
         tracing::info!(target = self.select.target_option.as_str(), "target option changed");
     }
 
@@ -918,7 +922,7 @@ impl WinitApp {
             self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input()),
         );
         if let Some(key_mode) = runtime_mode {
-            self.boot.profile_config.activate_play_mode(key_mode);
+            self.boot.profile_config.activate_input_mode(key_mode);
         } else if !self.begin_selected_play_mode_edit() {
             return false;
         }

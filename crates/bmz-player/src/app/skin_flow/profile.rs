@@ -103,7 +103,7 @@ impl WinitApp {
         else {
             return;
         };
-        self.boot.profile_config.activate_play_mode(key_mode);
+        self.boot.profile_config.activate_input_mode(key_mode);
         sync_active_play_visual_offset_to_profile(
             &mut self.boot.profile_config,
             visual_offset_us,

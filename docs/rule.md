@@ -1,7 +1,7 @@
 # ルールモード
 
 BMZの`RuleMode`は、判定窓、判定ランク、ゲージ、コンボ、score / replay
-の保存キーを切り替えるための設定です。profileの`[play].rule_mode`に保存し、
+の保存キーを切り替えるための設定です。元譜面のキー数ごとに`[source_options.7k]`などの`rule_mode`に保存し、
 score DB / replay slotでも別条件として扱います。
 
 画面上のルール名は beatoraja / LR2oraja / DX / LR2 です。設定や保存データの値はそれぞれ `Beatoraja` / `Lr2Oraja` / `Dx` / `Lr2` です。

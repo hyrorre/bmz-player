@@ -105,7 +105,8 @@ LIFTとHIDDEN+が両方有効な場合、`E1 hold + E2`は両者の操作対象�
 
 プレイ中のE1 hold + 鍵盤とLeft / Rightで、Classic / LR2 / Floatingの倍率を変えるときの
 変更量は`hispeed_change_type`で選びます。既定値は`Fixed`で、保存していないprofileも`Fixed`として
-読み込みます。全キーモード共通の設定です。
+読み込みます。変更方式、比率、ClassicとFloatingの変更幅は操作するキー数ごとに保存します。
+同じ設定をほかのキー数にも使う場合は、[キー数別設定](settings.md#プレイ)で項目ごとにコピーできます。
 
 | 方式 | 1回の変更量 |
 | --- | --- |

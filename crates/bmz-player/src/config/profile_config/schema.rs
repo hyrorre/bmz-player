@@ -25,6 +25,11 @@ pub struct ProfileConfig {
     /// Runtime-only so legacy callers can keep using the existing fields.
     #[serde(skip)]
     pub active_play_mode: InputKeyMode,
+    /// Scoring follows the original chart even when the input layout changes.
+    #[serde(default)]
+    pub source_options: BTreeMap<String, SourceOptions>,
+    #[serde(skip, default = "default_source_mode")]
+    pub active_source_mode: SourceKeyMode,
     pub input: ProfileInputConfig,
     pub rival: RivalConfig,
     pub replay: ReplayConfig,
@@ -1214,10 +1219,38 @@ pub const fn default_hispeed_transition_ms() -> u32 {
 /// HS変更時のアニメーション時間の上限。
 pub const HISPEED_TRANSITION_MS_MAX: u32 = 1000;
 
-/// Per-key-mode values corresponding to beatoraja/LR2orajaED `PlayConfig`.
-/// Global input latency and adjustment step sizes remain outside this type.
+fn default_source_mode() -> SourceKeyMode {
+    SourceKeyMode::K7
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceOptions {
+    pub rule_mode: RuleMode,
+    pub judge_algorithm: JudgeAlgorithmConfig,
+    pub ln_mode_policy: LnPolicySetting,
+    pub target: TargetOptionConfig,
+    pub gauge_auto_shift: GaugeAutoShiftConfig,
+    pub bottom_shiftable_gauge: BottomShiftableGaugeConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ModeAdjustments {
+    pub classic_hispeed_step: f32,
+    pub floating_hispeed_step: f32,
+    pub hispeed_change_type: HispeedChangeTypeConfig,
+    pub hispeed_change_ratio: f32,
+    pub lane_cover_step: u32,
+    pub lane_cover_hold_delay_ms: u32,
+    pub lane_cover_hold_step: u32,
+    pub lane_cover_wheel_step: u32,
+}
+
+/// Presentation and controls follow the actual input layout.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayModeConfig {
+    /// Older profiles already have lane settings but no per-mode steps.
+    #[serde(default)]
+    pub adjustments: Option<ModeAdjustments>,
     #[serde(default = "default_mode_hispeed", rename = "classic_hispeed", alias = "hispeed")]
     pub hispeed: f32,
     #[serde(default = "default_base_hispeed")]
@@ -1257,6 +1290,7 @@ pub struct PlayModeConfig {
 impl Default for PlayModeConfig {
     fn default() -> Self {
         Self {
+            adjustments: None,
             hispeed: default_mode_hispeed(),
             base_hispeed: default_base_hispeed(),
             floating_policy: default_floating_policy(),
@@ -1482,6 +1516,8 @@ impl ProfileConfig {
             lane,
             play_mode,
             active_play_mode: _,
+            active_source_mode: _,
+            source_options,
             input,
             rival,
             replay,
@@ -1506,6 +1542,7 @@ impl ProfileConfig {
             && play.persisted_eq(&other.play)
             && *judge == other.judge
             && lane.persisted_eq(&other.lane)
+            && *source_options == other.source_options
             && play_mode_eq
             && input.persisted_eq(&other.input)
             && *rival == other.rival
@@ -1702,6 +1739,7 @@ impl LaneViewConfig {
 impl PlayModeConfig {
     fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            adjustments,
             hispeed,
             base_hispeed,
             floating_policy,
@@ -1732,6 +1770,7 @@ impl PlayModeConfig {
             && *target_green_number == other.target_green_number
             && *constant_enabled == other.constant_enabled
             && *constant_fade_ms == other.constant_fade_ms
+            && *adjustments == other.adjustments
             && *visual_offset_us == other.visual_offset_us
     }
 }

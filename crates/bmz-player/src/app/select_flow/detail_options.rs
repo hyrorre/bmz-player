@@ -1359,6 +1359,48 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn select_mode_filter_restores_source_options_across_skin_edits_and_conversion() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        app.select.select_items.clear();
+        app.select.select_mode_filter = SelectModeFilter::K9;
+        app.sync_selected_play_mode();
+        let original = app.current_select_play_options();
+        let judge = app.boot.profile_config.judge.judge_algorithm;
+        app.boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+        app.cycle_select_gauge_auto_shift(1);
+        app.cycle_select_bottom_shiftable_gauge(1);
+        app.cycle_select_judge_algorithm(1);
+        app.apply_target_option_cycle(TargetCycle::Next);
+        let edited = app.current_select_play_options();
+        assert_ne!(edited.gauge_auto_shift, original.gauge_auto_shift);
+        assert_ne!(edited.bottom_shiftable_gauge, original.bottom_shiftable_gauge);
+        assert_ne!(edited.target, original.target);
+        assert_ne!(app.boot.profile_config.judge.judge_algorithm, judge);
+        app.boot.profile_config.play.key_mode_conversion =
+            crate::config::profile_config::KeyModeConversionConfig::SevenToNine;
+        app.select.select_mode_filter = SelectModeFilter::K7;
+        app.sync_selected_play_mode();
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K9);
+        assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Beatoraja);
+        assert_eq!(app.boot.profile_config.judge.judge_algorithm, judge);
+        assert_eq!(app.select.target_option, original.target);
+        assert_eq!(app.select.gauge_auto_shift_option, original.gauge_auto_shift);
+        assert_eq!(app.select.bottom_shiftable_gauge_option, original.bottom_shiftable_gauge);
+        app.select.select_mode_filter = SelectModeFilter::K9;
+        app.sync_selected_play_mode();
+        assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Dx);
+        assert_eq!(app.select.target_option, edited.target);
+        assert_eq!(app.select.gauge_auto_shift_option, edited.gauge_auto_shift);
+        assert_eq!(app.select.bottom_shiftable_gauge_option, edited.bottom_shiftable_gauge);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
     fn judge_algorithm_row_follows_primary_rule_changes_after_reopen() {
         use bmz_gameplay::rule::RuleMode;
         use winit::platform::windows::EventLoopBuilderExtWindows;

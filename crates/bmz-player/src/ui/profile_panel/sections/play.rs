@@ -6,14 +6,7 @@ use crate::config::profile_config::{
     SevenToNineType,
 };
 
-fn scoring_rules(ui: &mut egui::Ui, play: &mut PlayDefaultsConfig, text: Localizer) {
-    egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
-        .selected_text(play.rule_mode.display_name())
-        .show_ui(ui, |ui| {
-            for rule in RuleMode::ALL.into_iter().chain([RuleMode::Lr2]) {
-                ui.selectable_value(&mut play.rule_mode, rule, rule.display_name());
-            }
-        });
+pub(super) fn scoring_rules(ui: &mut egui::Ui, play: &mut PlayDefaultsConfig, text: Localizer) {
     if play.rule_mode == RuleMode::Lr2 {
         return;
     }
@@ -48,18 +41,6 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             if !unrestricted {
                 ui.disable();
             }
-            scoring_rules(ui, &mut profile.play, text);
-            egui::ComboBox::new("profile_ln_mode", tr!(text, "profile-play-ln-mode"))
-                .selected_text(profile.play.ln_mode_policy.display_label())
-                .show_ui(ui, |ui| {
-                    for value in LnPolicySetting::ORDER {
-                        ui.selectable_value(
-                            &mut profile.play.ln_mode_policy,
-                            value,
-                            value.display_label(),
-                        );
-                    }
-                });
             egui::ComboBox::new("profile_gauge", tr!(text, "profile-play-gauge"))
                 .selected_text(gauge_label(profile.play.gauge))
                 .show_ui(ui, |ui| {
@@ -73,34 +54,6 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                         (GaugeTypeConfig::AutoShift, "AUTO SHIFT"),
                     ] {
                         ui.selectable_value(&mut profile.play.gauge, value, label);
-                    }
-                });
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-play-gauge-auto-shift");
-                egui::ComboBox::new("profile_gauge_auto_shift", &label)
-                    .selected_text(gauge_auto_shift_label(profile.play.gauge_auto_shift))
-                    .show_ui(ui, |ui| {
-                        for (value, label) in [
-                            (GaugeAutoShiftConfig::Off, "OFF"),
-                            (GaugeAutoShiftConfig::Continue, "CONTINUE"),
-                            (GaugeAutoShiftConfig::HardToGroove, "HARD->GROOVE"),
-                            (GaugeAutoShiftConfig::BestClear, "BEST CLEAR"),
-                            (GaugeAutoShiftConfig::SelectToUnder, "SELECT UNDER"),
-                        ] {
-                            ui.selectable_value(&mut profile.play.gauge_auto_shift, value, label);
-                        }
-                    });
-                setting_help(ui, text, &label, "settings-entry-description-gauge-auto-shift");
-            });
-            egui::ComboBox::new("profile_gas_floor", tr!(text, "profile-play-gas-floor"))
-                .selected_text(bottom_shiftable_gauge_label(profile.play.bottom_shiftable_gauge))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (BottomShiftableGaugeConfig::AssistEasy, "ASSIST EASY"),
-                        (BottomShiftableGaugeConfig::Easy, "EASY"),
-                        (BottomShiftableGaugeConfig::Normal, "NORMAL"),
-                    ] {
-                        ui.selectable_value(&mut profile.play.bottom_shiftable_gauge, value, label);
                     }
                 });
             egui::ComboBox::new("profile_random", tr!(text, "profile-play-random"))
@@ -127,40 +80,6 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                         (DoubleOptionConfig::BattleAutoScratch, "BATTLE AS"),
                     ] {
                         ui.selectable_value(&mut profile.play.double_option, value, label);
-                    }
-                });
-            egui::ComboBox::from_label("HS-FIX")
-                .selected_text(hs_fix_label(profile.play.hs_fix))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (HsFixConfig::Off, "OFF"),
-                        (HsFixConfig::StartBpm, "START BPM"),
-                        (HsFixConfig::MaxBpm, "MAX BPM"),
-                        (HsFixConfig::MainBpm, "MAIN BPM"),
-                        (HsFixConfig::MinBpm, "MIN BPM"),
-                    ] {
-                        ui.selectable_value(&mut profile.play.hs_fix, value, label);
-                    }
-                });
-            egui::ComboBox::new("profile_target", tr!(text, "profile-play-target"))
-                .selected_text(target_label(profile.play.target))
-                .show_ui(ui, |ui| {
-                    for (value, label) in [
-                        (TargetOptionConfig::None, "NONE"),
-                        (TargetOptionConfig::RankA, "RANK_A"),
-                        (TargetOptionConfig::RankAaMinus, "RANK_AA-"),
-                        (TargetOptionConfig::RankAa, "RANK_AA"),
-                        (TargetOptionConfig::RankAaaMinus, "RANK_AAA-"),
-                        (TargetOptionConfig::RankAaa, "RANK_AAA"),
-                        (TargetOptionConfig::RankMaxMinus, "RANK_MAX-"),
-                        (TargetOptionConfig::Max, "MAX"),
-                        (TargetOptionConfig::RankNext, "RANK_NEXT"),
-                        (TargetOptionConfig::IrTop, "IR_TOP"),
-                        (TargetOptionConfig::IrNext, "IR_NEXT"),
-                        (TargetOptionConfig::RivalTop, "RIVAL TOP"),
-                        (TargetOptionConfig::RivalNext, "RIVAL NEXT"),
-                    ] {
-                        ui.selectable_value(&mut profile.play.target, value, label);
                     }
                 });
             egui::ComboBox::from_label("BGA")
@@ -534,7 +453,7 @@ fn primary_checkbox_masks_but_never_changes_the_manual_choice() {
             })
         };
         frame(vec![]);
-        // The checkbox is below the combo box, which may also display DX.
+        // The active primary is checked and disabled.
         let pos = frame(vec![])
             .shapes
             .iter()
@@ -586,7 +505,7 @@ fn scoring_rules_hide_comparisons_only_for_lr2() {
                 |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == label),
             )
         };
-        assert!(visible(primary.display_name()));
+        // This group contains only comparisons, the primary selector is above it.
         assert_eq!(visible(&text.text("profile-play-score-rules")), primary != RuleMode::Lr2);
         for rule in RuleMode::ALL {
             assert_eq!(visible(rule.display_name()), primary != RuleMode::Lr2);

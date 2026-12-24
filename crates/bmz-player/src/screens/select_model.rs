@@ -1,3 +1,4 @@
+use crate::config::profile_config::ScoreModes;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use anyhow::Result;
@@ -248,7 +249,7 @@ impl SelectChartRow {
     pub(crate) fn score_key(
         &self,
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Option<ScoreKey> {
         if let Some(chart) = &self.chart {
             return Some(score_key_for_chart(chart, ln_policy, rule_mode));

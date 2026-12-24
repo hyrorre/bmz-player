@@ -130,7 +130,7 @@ impl WinitApp {
         }
         if row.score_key(
             self.boot.profile_config.play.ln_mode_policy,
-            self.boot.profile_config.play.rule_mode,
+            self.boot.profile_config.score_modes(),
         ) == Some(key)
         {
             row.replay_slots
@@ -142,14 +142,12 @@ impl WinitApp {
     pub(super) fn selected_replay_key(&self) -> Option<ScoreKey> {
         let chart = self.selected_chart_row()?.chart.as_ref()?;
         let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let settings = self.boot.profile_config.source_options_for(key_mode);
         Some(ScoreKey::with_options(
             chart.sha256,
-            crate::ln_policy::score_ln_policy(
-                self.boot.profile_config.play.ln_mode_policy,
-                chart.ln_profile,
-            ),
+            crate::ln_policy::score_ln_policy(settings.ln_mode_policy, chart.ln_profile),
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket(),
-            self.boot.profile_config.play.rule_mode,
+            settings.rule_mode,
         ))
     }
 
@@ -234,7 +232,7 @@ impl WinitApp {
                 return;
             }
         };
-        let options = match self.chart_replay_options(&replay_file) {
+        let options = match self.chart_replay_options(chart_id, &replay_file) {
             Ok(options) => options,
             Err(error) => {
                 tracing::warn!(?error, "unsupported replay arrangement");
@@ -248,7 +246,11 @@ impl WinitApp {
         }
     }
 
-    fn chart_replay_options(&self, replay: &ReplayFile) -> Result<PlayStartOptions> {
+    fn chart_replay_options(
+        &mut self,
+        chart_id: i64,
+        replay: &ReplayFile,
+    ) -> Result<PlayStartOptions> {
         let play = &self.boot.profile_config.play;
         let mut options = PlayStartOptions {
             read_archive_assets: true,
@@ -265,7 +267,17 @@ impl WinitApp {
             target: self.select.target_option,
             ..Default::default()
         };
+        let source = self.key_mode_for_chart(chart_id);
+        if source != self.boot.profile_config.active_source_mode {
+            let settings = self.boot.profile_config.source_options_for(source);
+            options.gauge_auto_shift = settings.gauge_auto_shift;
+            options.bottom_shiftable_gauge = settings.bottom_shiftable_gauge;
+            options.target = target_option_from_profile(settings.target);
+        }
         crate::screens::play_start::apply_replay(&mut options, replay)?;
+        // A dropped replay can be for a different mode than the current row.
+        // The input preview worker clones the profile before entering Play.
+        self.activate_chart_profile(source, options.key_options().resolve(source).modes().input());
         Ok(options)
     }
 
@@ -301,14 +313,12 @@ impl WinitApp {
         };
         let sha = chart.identity.file_sha256;
         let key_mode = chart.source_key_mode();
+        let settings = self.boot.profile_config.source_options_for(key_mode);
         let key = crate::storage::score_db::ScoreKey::with_options(
             sha,
-            crate::ln_policy::score_ln_policy_for_chart(
-                self.boot.profile_config.play.ln_mode_policy,
-                &chart,
-            ),
+            crate::ln_policy::score_ln_policy_for_chart(settings.ln_mode_policy, &chart),
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket(),
-            self.boot.profile_config.play.rule_mode,
+            settings.rule_mode,
         );
         let Some(slot_record) = self.boot.score_db.replay_slot(key, slot).ok().flatten() else {
             tracing::info!(slot, "no replay saved for slot");
@@ -327,7 +337,7 @@ impl WinitApp {
                 return false;
             }
         };
-        let options = match self.chart_replay_options(&replay_file) {
+        let options = match self.chart_replay_options(chart_id, &replay_file) {
             Ok(options) => options,
             Err(error) => {
                 tracing::warn!(?error, path = %abs_path.display(), "unsupported replay arrangement");
@@ -391,11 +401,15 @@ impl WinitApp {
             tracing::warn!(course_id, slot, "course identity unavailable for replay slot");
             return false;
         };
+        let settings = self
+            .boot
+            .profile_config
+            .source_options_for(self.course_config_mode(&stored.definition));
         let ln_policy =
             match crate::screens::select_model::normalized_course_ln_policy_for_definition(
                 &self.boot.library_db,
                 &stored.definition,
-                self.boot.profile_config.play.ln_mode_policy,
+                settings.ln_mode_policy,
             ) {
                 Ok(policy) => policy,
                 Err(error) => {
@@ -403,7 +417,7 @@ impl WinitApp {
                     return false;
                 }
             };
-        let rule_mode = self.boot.profile_config.play.rule_mode;
+        let rule_mode = settings.rule_mode;
         match self.boot.score_db.course_replay_slot(
             &identity.course_hash,
             ln_policy,

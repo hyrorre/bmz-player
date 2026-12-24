@@ -5,7 +5,7 @@ pub fn load_select_items_for_favorite_charts(
     score_db: &ScoreDatabase,
     collection_db: &CollectionDatabase,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     table_source_order: &[String],
     active_song_roots: Option<&[String]>,
     active_table_sources: Option<&[String]>,
@@ -67,7 +67,7 @@ pub fn load_select_items_for_favorite_song(
     collection_db: &CollectionDatabase,
     representative_sha256: [u8; 32],
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     table_source_order: &[String],
     active_song_roots: Option<&[String]>,
     active_table_sources: Option<&[String]>,
@@ -176,7 +176,7 @@ impl SelectCollectionCache {
 pub(super) fn missing_favorite_chart_item(
     score_db: &ScoreDatabase,
     record: FavoriteChartRecord,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<SelectItem> {
     let (best_score, replay_slots, last_played_at) =
         score_and_replays_for_missing_favorite(score_db, record.chart_sha256, rule_mode)?;
@@ -203,7 +203,7 @@ pub(super) fn missing_favorite_chart_item(
 pub(super) fn missing_favorite_song_item(
     score_db: &ScoreDatabase,
     record: FavoriteSongRecord,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<SelectItem> {
     let (best_score, replay_slots, last_played_at) =
         score_and_replays_for_missing_favorite(score_db, record.representative_sha256, rule_mode)?;
@@ -230,7 +230,7 @@ pub(super) fn missing_favorite_song_item(
 pub(super) fn score_and_replays_for_missing_favorite(
     score_db: &ScoreDatabase,
     sha256: [u8; 32],
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> Result<(Option<BestScoreSummary>, [bool; 4], Option<i64>)> {
     let key = score_key_for_missing_chart(sha256, rule_mode);
     let best_score = score_db.best_scores_for_charts(&[key])?.into_iter().next();

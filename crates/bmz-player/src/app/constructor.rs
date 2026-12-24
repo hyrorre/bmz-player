@@ -100,13 +100,6 @@ impl WinitApp {
         } else {
             boot.profile_config.play.gauge
         };
-        let gauge_auto_shift_option =
-            if boot.profile_config.play.gauge == GaugeTypeConfig::AutoShift {
-                GaugeAutoShiftConfig::BestClear
-            } else {
-                boot.profile_config.play.gauge_auto_shift
-            };
-        let bottom_shiftable_gauge_option = boot.profile_config.play.bottom_shiftable_gauge;
         let arrange_option = arrange_option_from_profile(boot.profile_config.play.random);
         let arrange_option_2p = arrange_option_from_profile(boot.profile_config.play.random2);
         let double_option = double_option_from_profile(boot.profile_config.play.double_option);
@@ -122,9 +115,21 @@ impl WinitApp {
                 select_mode_filter,
                 options,
             ) {
-                boot.profile_config.activate_play_mode(mode);
+                let source = crate::app::select_flow_mode_config::select_item_source_mode(
+                    select_items.first(),
+                    select_mode_filter,
+                )
+                .unwrap_or(bmz_core::key_mode::SourceKeyMode::K7);
+                boot.profile_config.activate_chart_modes(source, mode);
             }
         }
+        let gauge_auto_shift_option =
+            if boot.profile_config.play.gauge == GaugeTypeConfig::AutoShift {
+                GaugeAutoShiftConfig::BestClear
+            } else {
+                boot.profile_config.play.gauge_auto_shift
+            };
+        let bottom_shiftable_gauge_option = boot.profile_config.play.bottom_shiftable_gauge;
         let hs_fix_option = hs_fix_option_from_profile(boot.profile_config.play.hs_fix);
         let target_option = target_option_from_profile(boot.profile_config.play.target);
         let select_keys = SceneInputResolver::from_profile(&boot.profile_config.input);

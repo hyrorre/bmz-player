@@ -1,5 +1,5 @@
 use super::*;
-use bmz_core::key_mode::InputKeyMode;
+use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
 pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 10] = [
     KeyMode::K4,
@@ -14,7 +14,67 @@ pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 10] = [
     KeyMode::K48,
 ];
 
+/// A list can contain several key modes. Capture scoring independently of
+/// the selected row so scrolling never changes other rows' scores or lamps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreModes {
+    Single(RuleMode),
+    ByMode([(LnPolicySetting, RuleMode); PLAY_MODE_CONFIG_MODES.len()]),
+}
+
+impl From<RuleMode> for ScoreModes {
+    fn from(rule: RuleMode) -> Self {
+        Self::Single(rule)
+    }
+}
+
+impl ScoreModes {
+    pub fn resolve(
+        self,
+        mode: Option<KeyMode>,
+        fallback: LnPolicySetting,
+    ) -> (LnPolicySetting, RuleMode) {
+        match self {
+            Self::Single(rule) => (fallback, rule),
+            Self::ByMode(options) => {
+                let index = PLAY_MODE_CONFIG_MODES
+                    .iter()
+                    .position(|&key| key == mode.unwrap_or(KeyMode::K7))
+                    .expect("supported key mode");
+                options[index]
+            }
+        }
+    }
+
+    pub(crate) fn rules(self) -> Vec<RuleMode> {
+        match self {
+            Self::Single(rule) => vec![rule],
+            Self::ByMode(modes) => {
+                let mut rules = Vec::new();
+                for (_, rule) in modes {
+                    if !rules.contains(&rule) {
+                        rules.push(rule);
+                    }
+                }
+                rules
+            }
+        }
+    }
+}
+
 impl ProfileConfig {
+    pub fn score_modes(&self) -> ScoreModes {
+        let modes = PLAY_MODE_CONFIG_MODES.map(|mode| {
+            let options = self.source_options_for(SourceKeyMode::new(mode));
+            (options.ln_mode_policy, options.rule_mode)
+        });
+        if modes.iter().all(|&pair| pair == modes[0]) {
+            ScoreModes::Single(modes[0].1)
+        } else {
+            ScoreModes::ByMode(modes)
+        }
+    }
+
     /// Returns the effective settings for `key_mode`. The active mode is read
     /// from the legacy-compatible editable mirror so unsaved UI changes are
     /// immediately visible to play/session construction.
@@ -43,7 +103,53 @@ impl ProfileConfig {
 
     /// Stores the editable mirror and replaces it with `key_mode` settings.
     pub fn activate_play_mode(&mut self, key_mode: InputKeyMode) {
-        if key_mode == self.active_play_mode {
+        self.activate_chart_modes(SourceKeyMode::new(key_mode.raw()), key_mode);
+    }
+
+    pub fn source_options_for(&self, source: SourceKeyMode) -> SourceOptions {
+        if source != self.active_source_mode
+            && let Some(options) = self.source_options.get(source.raw().play_map_key())
+        {
+            let mut result = *options;
+            if let Some(cli) = &self.cli_play {
+                if cli.0.values.contains_key("gas") {
+                    result.gauge_auto_shift = self.play.gauge_auto_shift;
+                }
+                if cli.0.values.contains_key("gas-bottom") {
+                    result.bottom_shiftable_gauge = self.play.bottom_shiftable_gauge;
+                }
+            }
+            return result;
+        }
+        self.editable_source_options()
+    }
+
+    fn editable_source_options(&self) -> SourceOptions {
+        SourceOptions {
+            rule_mode: self.play.rule_mode,
+            judge_algorithm: self.judge.judge_algorithm,
+            ln_mode_policy: self.play.ln_mode_policy,
+            target: self.play.target,
+            gauge_auto_shift: self.play.gauge_auto_shift,
+            bottom_shiftable_gauge: self.play.bottom_shiftable_gauge,
+        }
+    }
+
+    fn apply_source_options(&mut self, options: SourceOptions) {
+        self.play.rule_mode = options.rule_mode;
+        self.judge.judge_algorithm = options.judge_algorithm;
+        self.play.ln_mode_policy = options.ln_mode_policy;
+        self.play.target = options.target;
+        self.play.gauge_auto_shift = options.gauge_auto_shift;
+        self.play.bottom_shiftable_gauge = options.bottom_shiftable_gauge;
+    }
+
+    pub fn activate_input_mode(&mut self, input: InputKeyMode) {
+        self.activate_chart_modes(self.active_source_mode, input);
+    }
+
+    pub fn activate_chart_modes(&mut self, source: SourceKeyMode, key_mode: InputKeyMode) {
+        if key_mode == self.active_play_mode && source == self.active_source_mode {
             return;
         }
         let cli = self.clear_cli_play();
@@ -55,6 +161,30 @@ impl ProfileConfig {
             .unwrap_or_else(|| self.editable_play_mode_config());
         self.apply_editable_play_mode_config(&next);
         self.active_play_mode = key_mode;
+        self.apply_source_options(self.source_options_for(source));
+        self.active_source_mode = source;
+        if let Some(cli) = cli {
+            self.set_cli_play(cli);
+        }
+    }
+
+    /// Explicit one-time copy. Each destination keeps its other fields, including
+    /// the current source and input mirrors when editing a converted chart.
+    pub(crate) fn copy_mode_field<T: Copy>(&mut self, field: fn(&mut Self) -> &mut T) {
+        let value = *field(self);
+        self.apply_to_all_modes(|profile| *field(profile) = value);
+    }
+
+    pub(crate) fn apply_to_all_modes(&mut self, apply: impl Fn(&mut Self)) {
+        let source = self.active_source_mode;
+        let input = self.active_play_mode;
+        let cli = self.clear_cli_play();
+        for mode in PLAY_MODE_CONFIG_MODES {
+            self.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(mode).input());
+            apply(self);
+        }
+        self.sync_active_play_mode();
+        self.activate_chart_modes(source, input);
         if let Some(cli) = cli {
             self.set_cli_play(cli);
         }
@@ -63,6 +193,10 @@ impl ProfileConfig {
     /// Copies the editable legacy-compatible fields into the persistent map.
     pub fn sync_active_play_mode(&mut self) {
         let cli = self.clear_cli_play();
+        self.source_options.insert(
+            self.active_source_mode.raw().play_map_key().to_string(),
+            self.editable_source_options(),
+        );
         self.play_mode.insert(
             self.active_play_mode.play_map_key().to_string(),
             self.editable_play_mode_config(),
@@ -84,16 +218,25 @@ impl ProfileConfig {
             crate::config::play::CONSTANT_FADE_MIN_MS,
             crate::config::play::CONSTANT_FADE_MAX_MS,
         );
+        let legacy_options = self.editable_source_options();
+        let legacy = self.editable_play_mode_config();
         for config in self.play_mode.values_mut() {
+            if config.adjustments.is_none() {
+                config.adjustments = legacy.adjustments;
+            }
             normalize_play_mode_config(config);
         }
-        let legacy = self.editable_play_mode_config();
         for key_mode in PLAY_MODE_CONFIG_MODES {
+            self.source_options
+                .entry(key_mode.play_map_key().to_string())
+                .or_insert(legacy_options);
             self.play_mode
                 .entry(key_mode.play_map_key().to_string())
                 .or_insert_with(|| legacy.clone());
         }
         self.active_play_mode = InputKeyMode::K7;
+        self.active_source_mode = SourceKeyMode::K7;
+        self.apply_source_options(self.source_options[KeyMode::K7.play_map_key()]);
         let mode7 = self.play_mode.get(KeyMode::K7.play_map_key()).cloned().unwrap_or(legacy);
         self.apply_editable_play_mode_config(&mode7);
         if let Some(cli) = cli {
@@ -103,6 +246,16 @@ impl ProfileConfig {
 
     fn editable_play_mode_config(&self) -> PlayModeConfig {
         PlayModeConfig {
+            adjustments: Some(ModeAdjustments {
+                classic_hispeed_step: self.lane.classic_hispeed_step,
+                floating_hispeed_step: self.lane.floating_hispeed_step,
+                hispeed_change_type: self.lane.hispeed_change_type,
+                hispeed_change_ratio: self.lane.hispeed_change_ratio,
+                lane_cover_step: self.input.lane_cover_step,
+                lane_cover_hold_delay_ms: self.input.lane_cover_hold_delay_ms,
+                lane_cover_hold_step: self.input.lane_cover_hold_step,
+                lane_cover_wheel_step: self.input.lane_cover_wheel_step,
+            }),
             hispeed: self.lane.hispeed,
             base_hispeed: self.lane.base_hispeed,
             floating_policy: self.lane.floating_policy,
@@ -122,6 +275,16 @@ impl ProfileConfig {
     }
 
     fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
+        if let Some(steps) = config.adjustments {
+            self.lane.classic_hispeed_step = steps.classic_hispeed_step;
+            self.lane.floating_hispeed_step = steps.floating_hispeed_step;
+            self.lane.hispeed_change_type = steps.hispeed_change_type;
+            self.lane.hispeed_change_ratio = steps.hispeed_change_ratio;
+            self.input.lane_cover_step = steps.lane_cover_step;
+            self.input.lane_cover_hold_delay_ms = steps.lane_cover_hold_delay_ms;
+            self.input.lane_cover_hold_step = steps.lane_cover_hold_step;
+            self.input.lane_cover_wheel_step = steps.lane_cover_wheel_step;
+        }
         self.lane.hispeed = config.hispeed;
         self.lane.base_hispeed = config.base_hispeed;
         self.lane.floating_policy = config.floating_policy;
@@ -202,6 +365,70 @@ impl ProfileConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrate_existing_slots_copy_one_setting_and_round_trip_converted_modes() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = RuleMode::Lr2Oraja;
+        profile.play.additional_rules.push(RuleMode::Dx);
+        profile.play.target = TargetOptionConfig::RankAaa;
+        profile.play.gauge_auto_shift = GaugeAutoShiftConfig::Continue;
+        profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
+        profile.play.ln_mode_policy = LnPolicySetting::AutoHcn;
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+        profile.input.lane_cover_hold_delay_ms = 217;
+        profile.lane.classic_hispeed_step = 0.15;
+        // Profiles before this change already contained distinct lane settings.
+        profile
+            .play_mode
+            .insert("9k".into(), PlayModeConfig { hispeed: 3.75, ..Default::default() });
+        let old = toml::to_string(&profile).unwrap();
+        let mut profile: ProfileConfig = toml::from_str(&old).unwrap();
+        profile.normalize_play_mode_configs();
+        for mode in PLAY_MODE_CONFIG_MODES {
+            profile.activate_play_mode(bmz_core::key_mode::PlayKeyModes::from_import(mode).input());
+            assert_eq!(profile.play.rule_mode, RuleMode::Lr2Oraja);
+            assert_eq!(profile.play.target, TargetOptionConfig::RankAaa);
+            assert_eq!(profile.play.gauge_auto_shift, GaugeAutoShiftConfig::Continue);
+            assert_eq!(profile.play.bottom_shiftable_gauge, BottomShiftableGaugeConfig::Normal);
+            assert_eq!(profile.play.ln_mode_policy, LnPolicySetting::AutoHcn);
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+            assert_eq!(profile.input.lane_cover_hold_delay_ms, 217);
+            assert_eq!(profile.lane.classic_hispeed_step, 0.15);
+        }
+        profile.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(profile.lane.hispeed, 3.75);
+        profile.play.rule_mode = RuleMode::Dx;
+        profile.play.ln_mode_policy = LnPolicySetting::ForceCn;
+        profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+        profile.input.lane_cover_hold_delay_ms = 512;
+        profile.lane.classic_hispeed_step = 0.4;
+        profile.play.target = TargetOptionConfig::Max;
+        profile.copy_mode_field(|p| &mut p.play.target);
+        profile.play.target = TargetOptionConfig::RankA;
+        profile.activate_chart_modes(SourceKeyMode::K7, InputKeyMode::K9);
+        assert_eq!(profile.play.rule_mode, RuleMode::Lr2Oraja);
+        assert_eq!(profile.play.target, TargetOptionConfig::Max);
+        assert_eq!(profile.input.lane_cover_hold_delay_ms, 512);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        crate::config::save::save_profile_config(&path, &profile).unwrap();
+        let mut saved = crate::config::load::load_profile_config(&path).unwrap();
+        assert_eq!(saved.input.lane_cover_hold_delay_ms, 217);
+        assert_eq!(saved.lane.classic_hispeed_step, 0.15);
+        assert_eq!(saved.play.rule_mode, RuleMode::Lr2Oraja);
+        assert_eq!(saved.play.additional_rules, [RuleMode::Dx]);
+        saved.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(saved.play.rule_mode, RuleMode::Dx);
+        assert_eq!(saved.play.ln_mode_policy, LnPolicySetting::ForceCn);
+        assert_eq!(saved.play.target, TargetOptionConfig::RankA);
+        assert_eq!(saved.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+        assert_eq!(saved.input.lane_cover_hold_delay_ms, 512);
+        assert_eq!(saved.lane.classic_hispeed_step, 0.4);
+        saved.activate_play_mode(InputKeyMode::K48);
+        assert_eq!(saved.play.target, TargetOptionConfig::Max);
+        assert_eq!(saved.play.rule_mode, RuleMode::Lr2Oraja);
+    }
 
     #[test]
     fn legacy_play_settings_are_copied_to_every_key_mode() {

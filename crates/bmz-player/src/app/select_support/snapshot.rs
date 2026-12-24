@@ -334,25 +334,22 @@ fn select_chart_snapshot(
     let chart = row.chart.as_ref();
     let score = row.best_score.as_ref();
     let analysis = row.chart_analysis.as_ref();
+    let options = context.profile.source_options_for(
+        chart.and_then(|chart| chart.source_key_mode()).unwrap_or(SourceKeyMode::K7),
+    );
     let scored_total_notes = chart
-        .map(|chart| chart.scored_total_notes_for_setting(context.profile.play.ln_mode_policy))
+        .map(|chart| chart.scored_total_notes_for_setting(options.ln_mode_policy))
         .unwrap_or(0);
     let distribution = chart.and_then(|chart| context.chart_distributions.get(&chart.chart_id));
     let source_key_mode = chart.and_then(|chart| chart.source_key_mode());
     let rival_score = context.select_ir.and_then(|(select_ir, double_option)| {
         let chart_sha256 = row.score_sha256()?;
         let ln_profile = chart.map(|chart| chart.ln_profile).unwrap_or_default();
-        let policy =
-            crate::ln_policy::score_ln_policy(context.profile.play.ln_mode_policy, ln_profile);
+        let policy = crate::ln_policy::score_ln_policy(options.ln_mode_policy, ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(ln_profile, policy);
         let key_mode = source_key_mode.unwrap_or(SourceKeyMode::K7);
         let double_option = double_option.normalize_for_key_mode(key_mode).score_bucket();
-        let key = ScoreKey::with_options(
-            chart_sha256,
-            policy,
-            double_option,
-            context.profile.play.rule_mode,
-        );
+        let key = ScoreKey::with_options(chart_sha256, policy, double_option, options.rule_mode);
         Some((
             select_ir.rival_snapshot_for(key, ln_mode)?,
             select_ir.rival_ex_score_for(key, ln_mode),
@@ -409,9 +406,7 @@ fn select_chart_snapshot(
         table_text_primary: row.table_text.table_name.clone(),
         table_text_secondary: row.table_text.table_level.clone(),
         table_text_fallback: row.table_text.table_full.clone(),
-        judge_rank: Some(
-            chart.map_or(0, |chart| chart.judge_percent(context.profile.play.rule_mode)),
-        ),
+        judge_rank: Some(chart.map_or(0, |chart| chart.judge_percent(options.rule_mode))),
         total_notes: scored_total_notes,
         initial_bpm: chart.map(|chart| chart.initial_bpm).unwrap_or(0.0),
         min_bpm: chart.map(|chart| chart.min_bpm).unwrap_or(0.0),

@@ -182,8 +182,9 @@ impl WinitApp {
     pub(super) fn play_scoring_settings(
         &self,
         options: &PlayStartOptions,
+        source: bmz_core::key_mode::SourceKeyMode,
     ) -> (LnPolicySetting, RuleMode) {
-        let profile = &self.boot.profile_config.play;
+        let profile = self.boot.profile_config.source_options_for(source);
         let (ln, rule) = self.play.active_course.as_ref().map_or_else(
             || (options.replay_ln_setting.unwrap_or(profile.ln_mode_policy), profile.rule_mode),
             |course| (course.ln_policy_setting, course.rule_mode),
@@ -204,8 +205,9 @@ impl WinitApp {
                 && self.gamepad.as_ref().is_some_and(|pad| !pad.gamepad_ready(deadline)))
             .then_some(deadline)
         };
-        let input_mode = self.planned_key_modes_for_chart(chart_id, &options).input();
-        let scoring = self.play_scoring_settings(&options);
+        let modes = self.planned_key_modes_for_chart(chart_id, &options);
+        let input_mode = modes.input();
+        let scoring = self.play_scoring_settings(&options, modes.source());
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(
             &self.play_session_app_config(),

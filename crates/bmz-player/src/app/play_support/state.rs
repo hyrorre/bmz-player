@@ -242,17 +242,18 @@ pub(in crate::app) struct CurrentPlayOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) struct SelectScoreContext {
+    modes: crate::config::profile_config::ScoreModes,
     pub(in crate::app) rule_mode: RuleMode,
     pub(in crate::app) ln_mode_policy: LnPolicySetting,
 }
 
 impl SelectScoreContext {
     pub(in crate::app) fn from_profile(profile: &ProfileConfig) -> Self {
-        Self::from_play(&profile.play)
-    }
-
-    pub(in crate::app) fn from_play(play: &PlayDefaultsConfig) -> Self {
-        Self { rule_mode: play.rule_mode, ln_mode_policy: play.ln_mode_policy }
+        Self {
+            modes: profile.score_modes(),
+            rule_mode: profile.play.rule_mode,
+            ln_mode_policy: profile.play.ln_mode_policy,
+        }
     }
 }
 
@@ -371,7 +372,10 @@ pub(in crate::app) fn select_video_export_profile(
     options: CurrentPlayOptions,
 ) -> ProfileConfig {
     let mut snapshot = profile.clone();
-    snapshot.activate_play_mode(play_mode.unwrap_or(snapshot.active_play_mode));
+    snapshot.activate_chart_modes(
+        source_mode.unwrap_or(snapshot.active_source_mode),
+        play_mode.unwrap_or(snapshot.active_play_mode),
+    );
     apply_current_play_options_to_profile(&mut snapshot, None, None, options, profile.updated_at);
     snapshot.sync_active_play_mode();
     if let Some(source_mode) = source_mode.map(|mode| PlayKeyModes::native(mode).input())

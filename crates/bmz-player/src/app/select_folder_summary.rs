@@ -4,7 +4,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Instant;
 
+use crate::config::profile_config::ScoreModes;
 use anyhow::{Context, Result};
+#[cfg(test)]
 use bmz_gameplay::rule::RuleMode;
 use bmz_render::scene::SelectRowKind;
 
@@ -35,7 +37,7 @@ struct SelectFolderSummaryRequest {
     kind: SelectRowKind,
     active_song_roots: Vec<String>,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: ScoreModes,
     view_generation: u64,
     data_generation: u64,
 }
@@ -60,7 +62,7 @@ pub(super) struct SelectFolderSummaryRuntime {
     view_generation: u64,
     view_key: String,
     ln_policy: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: ScoreModes,
     active_song_roots: Vec<String>,
 }
 
@@ -69,7 +71,7 @@ impl SelectFolderSummaryRuntime {
     pub(super) fn disabled(
         folder_stack: &[String],
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Self {
         let (request_tx, request_rx) = mpsc::channel();
         drop(request_rx);
@@ -87,7 +89,7 @@ impl SelectFolderSummaryRuntime {
             view_generation: 0,
             view_key: view_key(folder_stack),
             ln_policy,
-            rule_mode,
+            rule_mode: rule_mode.into(),
             active_song_roots: Vec::new(),
         }
     }
@@ -97,7 +99,7 @@ impl SelectFolderSummaryRuntime {
         score_db_path: PathBuf,
         folder_stack: &[String],
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) -> Result<Self> {
         let (request_tx, request_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
@@ -114,7 +116,7 @@ impl SelectFolderSummaryRuntime {
             view_generation: 0,
             view_key: view_key(folder_stack),
             ln_policy,
-            rule_mode,
+            rule_mode: rule_mode.into(),
             active_song_roots: Vec::new(),
         })
     }
@@ -163,7 +165,7 @@ impl SelectFolderSummaryRuntime {
         items: &mut [SelectItem],
         visible_indices: &[usize],
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
         active_song_roots: &[String],
         current_folder: Option<&str>,
     ) {
@@ -198,8 +200,9 @@ impl SelectFolderSummaryRuntime {
         &mut self,
         items: &mut [SelectItem],
         ln_policy: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
     ) {
+        let rule_mode = rule_mode.into();
         if ln_policy == self.ln_policy && rule_mode == self.rule_mode {
             return;
         }
@@ -432,11 +435,11 @@ fn cache_key(
     path: &str,
     kind: SelectRowKind,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
 ) -> String {
     // NEW and the other virtual folders share the same summary query.
     let kind = if kind == SelectRowKind::NewSongFolder { SelectRowKind::Command } else { kind };
-    format!("{path}\n{kind:?}\n{}\n{}", ln_policy_setting.as_ir_str(), rule_mode.as_str())
+    format!("{path}\n{kind:?}\n{}\n{:?}", ln_policy_setting.as_ir_str(), rule_mode.into())
 }
 
 fn current_folder_summary_target(path: &str) -> Option<(&str, SelectRowKind)> {
@@ -492,7 +495,7 @@ mod tests {
             kind: SelectRowKind::TableFolder,
             active_song_roots: Vec::new(),
             ln_policy_setting: LnPolicySetting::AutoLn,
-            rule_mode: RuleMode::Beatoraja,
+            rule_mode: RuleMode::Beatoraja.into(),
             view_generation,
             data_generation,
         }

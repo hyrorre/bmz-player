@@ -237,7 +237,7 @@ impl DetailOptionDef {
             return false;
         }
         if self.mode_scoped {
-            p.activate_play_mode(mode.expect("checked mode"));
+            p.activate_input_mode(mode.expect("checked mode"));
         }
         let current = self.value(p);
         let next = stepped_value(self.kind, current, self.choices, direction);
@@ -254,7 +254,7 @@ impl DetailOptionDef {
             return false;
         }
         if self.mode_scoped {
-            p.activate_play_mode(mode.expect("checked mode"));
+            p.activate_input_mode(mode.expect("checked mode"));
         }
         self.set_value(p, value.clamp(min, max), 1)
     }
@@ -272,7 +272,7 @@ impl DetailOptionDef {
             return false;
         }
         if self.mode_scoped {
-            p.activate_play_mode(mode.expect("checked mode"));
+            p.activate_input_mode(mode.expect("checked mode"));
         }
         self.set_value(p, index as i64, 1)
     }

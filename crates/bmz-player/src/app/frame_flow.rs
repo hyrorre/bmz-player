@@ -1273,7 +1273,7 @@ impl WinitApp {
         if pending.lane_actions.is_empty() {
             return;
         }
-        self.boot.profile_config.activate_play_mode(pending.key_modes.input());
+        self.boot.profile_config.activate_input_mode(pending.key_modes.input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
@@ -1302,7 +1302,7 @@ impl WinitApp {
             return false;
         };
         let session = &active_play.running.session;
-        self.boot.profile_config.activate_play_mode(session.key_modes().input());
+        self.boot.profile_config.activate_input_mode(session.key_modes().input());
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(session.hispeed),
@@ -1338,7 +1338,7 @@ impl WinitApp {
         hispeed: Option<f32>,
         reason: &'static str,
     ) {
-        self.boot.profile_config.activate_play_mode(key_mode);
+        self.boot.profile_config.activate_input_mode(key_mode);
         let (hispeed, lane_state) = lane_state_for_profile_save(
             active_course_speed_locked(self.play.active_course.as_ref()),
             hispeed,

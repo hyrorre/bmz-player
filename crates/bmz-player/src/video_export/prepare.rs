@@ -211,7 +211,10 @@ pub(super) fn load_inputs_with_profile(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    profile.activate_play_mode(imported.chart.metadata.key_modes.input());
+    profile.activate_chart_modes(
+        imported.chart.metadata.key_modes.source(),
+        imported.chart.metadata.key_modes.input(),
+    );
     profile.set_cli_play(options.play_overrides.clone());
     let scores = profile_paths
         .score_db

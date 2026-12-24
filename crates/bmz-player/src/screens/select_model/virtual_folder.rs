@@ -4,7 +4,6 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result, bail};
-use bmz_gameplay::rule::RuleMode;
 use bmz_render::scene::SelectRowKind;
 use serde::Deserialize;
 
@@ -446,7 +445,7 @@ pub fn load_select_items_in_virtual_folder(
     profile_root: &Path,
     path: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     active_song_roots: Option<&[String]>,
 ) -> Result<Vec<SelectItem>> {
     VirtualFolderCatalog::load(profile_root)?.load_items(
@@ -466,7 +465,7 @@ impl VirtualFolderCatalog {
         score_db: &ScoreDatabase,
         path: &str,
         ln_policy_setting: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
         active_song_roots: Option<&[String]>,
     ) -> Result<Vec<SelectItem>> {
         let folder = find_folder(&self.folders, path)
@@ -497,7 +496,7 @@ impl QueryDef {
         library_db: &LibraryDatabase,
         score_db: &ScoreDatabase,
         ln_policy_setting: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
         active_song_roots: Option<&[String]>,
     ) -> Result<Vec<ChartListItem>> {
         if active_song_roots.is_some_and(<[String]>::is_empty) || self.limit() == Some(0) {
@@ -553,12 +552,14 @@ impl QueryDef {
             )
         };
         let mut ranked = small_scope.map(rank).transpose()?;
+        let rules = rule_mode.into().rules();
         if ranked.is_none()
+            && rules.len() == 1
             && played_only
             && let Some(limit) = self.limit().filter(|&n| n <= WINDOW)
             && matches!(order_by, Some(OrderBy { field: Field::PlayCount, descending: true }))
         {
-            let (hashes, next_count) = score_db.top_played_chart_hashes(rule_mode, WINDOW)?;
+            let (hashes, next_count) = score_db.top_played_chart_hashes(rules[0], WINDOW)?;
             let top =
                 rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?;
             // Ties at the boundary may still win on title or chart ID.
@@ -581,8 +582,16 @@ impl QueryDef {
         let mut candidates = if let Some(ranked) = ranked {
             ranked
         } else if scored_only {
-            let hashes =
-                score_db.scored_chart_hashes(rule_mode, played_only, query.clear_filter())?;
+            let mut hashes = Vec::new();
+            for rule in rules {
+                hashes.extend(score_db.scored_chart_hashes(
+                    rule,
+                    played_only,
+                    query.clear_filter(),
+                )?);
+            }
+            hashes.sort_unstable();
+            hashes.dedup();
             rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?
         } else if let Some((Field::LampUpdatedAt | Field::ScoreUpdatedAt, (start, end))) =
             date_filter
@@ -620,7 +629,7 @@ impl VirtualQuery {
         library_db: &LibraryDatabase,
         score_db: &ScoreDatabase,
         ln_policy_setting: LnPolicySetting,
-        rule_mode: RuleMode,
+        rule_mode: impl Into<ScoreModes> + Copy,
         order_by: Option<&OrderBy>,
         local_days: &[(i64, i64)],
     ) -> Result<Vec<VirtualChartCandidate>> {
@@ -696,7 +705,7 @@ pub fn virtual_folder_summary(
     profile_root: &Path,
     path: &str,
     ln_policy_setting: LnPolicySetting,
-    rule_mode: RuleMode,
+    rule_mode: impl Into<ScoreModes> + Copy,
     active_song_roots: &[String],
 ) -> Result<SelectFolderSummary> {
     let catalog = VirtualFolderCatalog::load(profile_root)?;

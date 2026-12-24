@@ -14,7 +14,8 @@ KaleidBeat拡張のHLNの扱いは[HLN（KaleidBeat拡張）](#hlnkaleidbeat拡�
 
 ## プロファイル設定
 
-`profile.toml`の`[play]`に`ln_mode_policy`を保存します。
+`profile.toml`の`[source_options.7k]`などに、元譜面のキー数ごとに`ln_mode_policy`を保存します。
+従来の`[play]`の値は移行時に各キー数へコピーします。[キー数別設定](settings.md#プレイ)を参照してください。
 
 設定値:
 
