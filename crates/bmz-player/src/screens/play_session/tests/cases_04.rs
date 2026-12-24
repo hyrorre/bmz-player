@@ -564,7 +564,7 @@ fn bmson_rank_indices_follow_rule_and_replay_origin() {
     assert_eq!(judge_percent_for_play(&source, Some(&old), TimeUs(0), RuleMode::Beatoraja), 125);
 }
 
-fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
+pub(super) fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
     BattleOpponentOptions {
         ghost: None,
         replay_player: Some(player),
@@ -2048,7 +2048,7 @@ fn load_transformed_chart_marks_beatoraja_arrange_assists() {
     std::fs::remove_file(path).unwrap();
 }
 
-fn register_temp_bms(body: &str) -> (std::path::PathBuf, LibraryDatabase, i64) {
+pub(super) fn register_temp_bms(body: &str) -> (std::path::PathBuf, LibraryDatabase, i64) {
     let path = write_temp_bms(body);
     let imported = import_bms_chart(&path, None, true).unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
