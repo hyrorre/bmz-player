@@ -153,7 +153,7 @@ pub struct IrScoreJobListFilter<'a> {
     pub account_id: Option<&'a str>,
     /// 空なら全kind。
     pub kinds: &'a [IrJobKind],
-    /// 空なら `succeeded` 以外（キューに残っているもの）。
+    /// 空なら現在のキューに残る状態だけ（`ineligible` を含む）。旧完了状態は含めない。
     pub statuses: &'a [IrScoreJobStatus],
     pub limit: u32,
     pub offset: u32,

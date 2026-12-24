@@ -39,6 +39,58 @@ fn migration_retires_only_unfinished_jobs_for_the_removed_provider() {
     assert_eq!(statuses, ["ineligible", "ineligible", "ineligible", "succeeded", "pending"]);
 }
 
+#[test]
+fn retired_terminal_jobs_stay_in_history_and_out_of_the_queue() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    let before = NETWORK_MIGRATIONS.partition_point(|migration| migration.version < 14);
+    run_migrations(&mut conn, &NETWORK_MIGRATIONS[..before]).unwrap();
+    let mut db = NetworkDatabase::from_connection(conn);
+    let terminal = [(IrJobKind::Score, 1, "no_change"), (IrJobKind::Course, 3, "not_cleared")];
+    for (kind, local, status) in terminal {
+        let id = enqueue_listed_job(&mut db, "bokutachi", "old", kind, local);
+        db.conn
+            .execute("UPDATE ir_score_jobs SET status = ?1 WHERE id = ?2", (status, id))
+            .unwrap();
+    }
+    let retired = enqueue_listed_job(&mut db, "bokutachi", "old", IrJobKind::Score, 2);
+    let pending = enqueue_listed_job(&mut db, "bmz", "new", IrJobKind::Score, 1);
+    run_migrations(&mut db.conn, NETWORK_MIGRATIONS).unwrap();
+
+    for (kind, local, status) in terminal {
+        assert_eq!(
+            db.ir_score_jobs_for_local_score(kind, local)
+                .unwrap()
+                .iter()
+                .find(|job| job.provider == "bokutachi")
+                .unwrap()
+                .status,
+            status
+        );
+        let count = db.unfinished_ir_score_job_count_for_kind("bokutachi", "old", kind).unwrap();
+        let matching = db
+            .count_matching_unfinished_ir_score_jobs("bokutachi", "old", kind, |_| Ok(true))
+            .unwrap();
+        let backlog = db
+            .ir_score_job_backlog_for_kind(
+                "bokutachi",
+                "old",
+                kind,
+                100,
+                IrJobRetryFilter::IgnoreBackoff,
+            )
+            .unwrap();
+        assert_eq!((count, matching, backlog), (0, 0, IrScoreJobBacklog::default()));
+    }
+    // The ordinary queue still includes ineligible jobs for individual review.
+    let filter = IrScoreJobListFilter::default();
+    let listed = db.list_ir_score_jobs(&filter).unwrap();
+    assert_eq!(db.count_ir_score_jobs(&filter).unwrap(), 2);
+    assert_eq!(listed.iter().map(|job| job.id).collect::<Vec<_>>(), [pending, retired]);
+    let jobs = db.claim_pending_ir_score_jobs(100, 10, true).unwrap();
+    assert_eq!(jobs.iter().map(|job| job.id).collect::<Vec<_>>(), [pending]);
+}
+
 fn enqueue_test_job(db: &mut NetworkDatabase, local_score_id: i64, now: i64) -> i64 {
     db.enqueue_ir_score_job(&NewIrScoreJob {
         provider: "bmz-official".to_string(),
