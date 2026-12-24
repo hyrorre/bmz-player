@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::network_db::IrSendingLease;
 
 pub(super) async fn sync_pending_ir_jobs_with_filter(
     network_db: &mut NetworkDatabase,
@@ -99,16 +100,13 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         Vec::new();
     for (index, job) in jobs.into_iter().enumerate() {
         let job_now = now.saturating_add(sync_started.elapsed().as_secs() as i64);
-        if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
+        let mut active_lease = job.sending_lease(now);
+        if should_skip_deleted_claimed_job(network_db, &job, active_lease, job_now, &mut report)? {
             continue;
         }
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now, &mut report)? {
             continue;
         }
-        let mut active_lease = crate::storage::network_db::IrSendingLease {
-            updated_at: now,
-            attempt_count: job.attempt_count,
-        };
         let rian_job = is_rian_job(ir_config, &job);
         let was_unknown_hold = crate::ir::rian_ir::requires_explicit_resend(&job);
         if was_unknown_hold && !explicit_single_resend {
@@ -257,7 +255,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                     continue;
                 }
             };
-        if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
+        if should_skip_deleted_claimed_job(network_db, &job, active_lease, job_now, &mut report)? {
             continue;
         }
         let include_ranking = job.kind == IrJobKind::Score
@@ -282,7 +280,14 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         .await;
         match submitted {
             Ok(SubmittedIrJob::SkippedBeforeSend(state)) => {
-                record_skipped_deleted_claimed_job(network_db, &job, state, job_now, &mut report)?;
+                record_skipped_deleted_claimed_job(
+                    network_db,
+                    &job,
+                    active_lease,
+                    state,
+                    job_now,
+                    &mut report,
+                )?;
                 continue;
             }
             Ok(SubmittedIrJob::SkippedLostLease) => {
@@ -417,6 +422,7 @@ pub(super) fn mark_legacy_battle_as_ineligible(
 fn should_skip_deleted_claimed_job(
     network_db: &mut NetworkDatabase,
     job: &IrScoreJobRecord,
+    lease: IrSendingLease,
     now: i64,
     report: &mut IrSyncReport,
 ) -> Result<bool> {
@@ -427,7 +433,7 @@ fn should_skip_deleted_claimed_job(
     if state == ClaimedJobDeleteState::Active {
         return Ok(false);
     }
-    record_skipped_deleted_claimed_job(network_db, job, state, now, report)?;
+    record_skipped_deleted_claimed_job(network_db, job, lease, state, now, report)?;
     Ok(true)
 }
 
@@ -443,7 +449,7 @@ fn is_rian_job(ir_config: &IrConfig, job: &IrScoreJobRecord) -> bool {
 fn mark_job_rejected(
     network_db: &mut NetworkDatabase,
     job: &IrScoreJobRecord,
-    expected_lease: Option<crate::storage::network_db::IrSendingLease>,
+    expected_lease: Option<IrSendingLease>,
     now: i64,
     message: &str,
 ) -> Result<bool> {
@@ -459,7 +465,7 @@ fn mark_job_rejected(
 fn mark_job_failed(
     network_db: &mut NetworkDatabase,
     job: &IrScoreJobRecord,
-    expected_lease: Option<crate::storage::network_db::IrSendingLease>,
+    expected_lease: Option<IrSendingLease>,
     now: i64,
     message: &str,
 ) -> Result<bool> {
@@ -482,13 +488,14 @@ fn record_skipped_lost_lease(job: &IrScoreJobRecord, report: &mut IrSyncReport) 
     tracing::warn!(
         job_id = job.id,
         provider = job.provider,
-        "skipping rianIR job because sending lease ownership was lost"
+        "skipping IR job because sending lease ownership was lost"
     );
 }
 
 fn record_skipped_deleted_claimed_job(
     network_db: &mut NetworkDatabase,
     job: &IrScoreJobRecord,
+    lease: IrSendingLease,
     state: crate::storage::network_db::ClaimedJobDeleteState,
     now: i64,
     report: &mut IrSyncReport,
@@ -498,7 +505,10 @@ fn record_skipped_deleted_claimed_job(
     match state {
         ClaimedJobDeleteState::Active => Ok(()),
         ClaimedJobDeleteState::PausedPendingDelete => {
-            network_db.release_paused_sending_ir_score_job(job.id, now)?;
+            if !network_db.release_paused_sending_ir_score_job(job.id, lease, now)? {
+                record_skipped_lost_lease(job, report);
+                return Ok(());
+            }
             report.processed = report.processed.saturating_sub(1);
             report.messages.push(format!(
                 "job {}: skipped before submission (local score deletion pending)",

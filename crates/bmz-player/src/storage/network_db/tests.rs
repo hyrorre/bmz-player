@@ -918,6 +918,30 @@ fn ir_score_job_failure_honors_retry_after() {
 }
 
 #[test]
+fn paused_release_checks_the_attempt_even_when_reclaimed_in_the_same_second() {
+    let mut db = open_network_db();
+    let id = enqueue_test_job(&mut db, 1, 90);
+    let first = db.claim_pending_ir_score_jobs(100, 1, false).unwrap();
+    db.mark_ir_score_job_failed(id, 100, "retry later", Some(600)).unwrap();
+    let second = db.claim_pending_ir_score_jobs(100, 1, true).unwrap().remove(0);
+    assert_eq!(second.attempt_count, 1);
+    db.prepare_delete_local_scores(&[1]).unwrap();
+    db.release_claimed_ir_score_jobs(&first, 100).unwrap();
+    assert_eq!(db.ir_score_jobs_for_local_score(IrJobKind::Score, 1).unwrap()[0].status, "sending");
+    assert!(
+        !db.release_paused_sending_ir_score_job(first[0].id, first[0].sending_lease(100), 101)
+            .unwrap()
+    );
+    assert!(
+        db.release_paused_sending_ir_score_job(second.id, second.sending_lease(100), 102).unwrap()
+    );
+    let paused = db.ir_score_jobs_for_local_score(IrJobKind::Score, 1).unwrap().remove(0);
+    assert_eq!((paused.status.as_str(), paused.updated_at), ("failed", 102));
+    assert_eq!((paused.attempt_count, paused.next_attempt_at), (1, 700));
+    assert_eq!(paused.last_error, "retry later");
+}
+
+#[test]
 fn claiming_ir_jobs_marks_the_whole_batch_sending() {
     let mut db = open_network_db();
     let first = enqueue_test_job(&mut db, 1, 100);

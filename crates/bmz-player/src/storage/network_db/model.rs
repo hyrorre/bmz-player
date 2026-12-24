@@ -120,6 +120,14 @@ pub struct IrScoreJobRecord {
     pub updated_at: i64,
 }
 
+impl IrScoreJobRecord {
+    /// Claim returns the pre-claim row so it can be restored. Its updated_at is
+    /// not the timestamp written by this worker.
+    pub(crate) fn sending_lease(&self, claimed_at: i64) -> IrSendingLease {
+        IrSendingLease { updated_at: claimed_at, attempt_count: self.attempt_count }
+    }
+}
+
 /// 送信キュー一覧用の軽量レコード。重い `payload_json` は含めない。
 #[derive(Debug, Clone)]
 pub struct IrScoreJobSummary {

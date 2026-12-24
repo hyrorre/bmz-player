@@ -1231,6 +1231,38 @@ async fn rian_load_queue_settles_expired_unknown_sending_into_failed_tab() {
     assert!(view.rows[0].job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
 }
 
+#[test]
+fn paused_release_preserves_a_new_rian_in_flight_hold() {
+    use crate::storage::network_db::{ClaimedJobDeleteState, IrSendingLease};
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let db = &mut boot.network_db;
+    let id = enqueue_job(db, "rian-ir", IrJobKind::Score, 42);
+    let first = db.claim_pending_ir_score_jobs(100, 1, false).unwrap().remove(0);
+    db.prepare_delete_local_scores(&[42]).unwrap();
+    assert_eq!(
+        db.check_claimed_ir_score_job_delete_state(first.id, first.kind, 42).unwrap(),
+        ClaimedJobDeleteState::PausedPendingDelete
+    );
+    // The first worker is suspended after observing the pause. Deletion is rolled back.
+    db.abort_pending_delete_local_scores(&[42]).unwrap();
+    let second = db.claim_pending_ir_score_jobs(401, 1, false).unwrap().remove(0);
+    let lease = IrSendingLease { updated_at: 401, attempt_count: second.attempt_count };
+    assert!(db.mark_ir_score_job_rian_in_flight(id, lease, 405).unwrap());
+    assert!(
+        !db.release_paused_sending_ir_score_job(first.id, first.sending_lease(100), 410).unwrap()
+    );
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!((job.status.as_str(), job.updated_at), ("sending", 405));
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+    assert!(db.claim_pending_ir_score_jobs(706, 1, false).unwrap().is_empty());
+    let settled = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(settled.status, "failed");
+    assert!(crate::ir::rian_ir::requires_explicit_resend(&settled));
+}
+
 #[tokio::test]
 async fn rian_stale_worker_after_lease_reclaim_does_not_post_or_overwrite_new_worker() {
     use crate::storage::network_db::IrSendingLease;

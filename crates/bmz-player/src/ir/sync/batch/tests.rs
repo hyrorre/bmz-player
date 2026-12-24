@@ -1661,6 +1661,24 @@ async fn batch_reconciles_outbox_and_respects_profile_delete_lock_before_claim()
     assert_eq!(harness.job(h3).status, "succeeded");
 }
 
+#[test]
+fn paused_release_uses_the_batch_claim_time_instead_of_the_previous_snapshot() {
+    let mut harness = Harness::new("http://127.0.0.1:1");
+    harness.enqueue_many(1);
+    let db = &mut harness.boot.network_db;
+    db.claim_pending_ir_score_jobs(100, 1, false).unwrap();
+    let stale = db.claim_pending_ir_score_jobs(401, 1, false).unwrap().remove(0);
+    let current = db.claim_pending_ir_score_jobs(702, 1, false).unwrap().remove(0);
+    assert_eq!((current.status.as_str(), current.updated_at), ("sending", 401));
+    db.prepare_delete_local_scores(&[1]).unwrap();
+    let mut report = IrSyncReport::default();
+    assert!(!check_and_handle_batch_job_delete_state(db, &stale, 401, 710, &mut report).unwrap());
+    let active = db.ir_score_jobs_for_local_score(IrJobKind::Score, 1).unwrap().remove(0);
+    assert_eq!((active.status.as_str(), active.updated_at), ("sending", 702));
+    assert!(!check_and_handle_batch_job_delete_state(db, &current, 702, 711, &mut report).unwrap());
+    assert_eq!(harness.job(1).status, "pending");
+}
+
 #[tokio::test]
 async fn mixed_batch_skips_deleted_and_paused_jobs_after_device_key_registration() {
     let network_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));

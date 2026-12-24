@@ -627,7 +627,17 @@ fn check_and_handle_batch_job_delete_state(
         ClaimedJobDeleteState::Active => Ok(true),
         ClaimedJobDeleteState::PausedPendingDelete => {
             if job.status == "sending" {
-                network_db.release_paused_sending_ir_score_job(job.id, release_now)?;
+                if !network_db.release_paused_sending_ir_score_job(
+                    job.id,
+                    job.sending_lease(claimed_at),
+                    release_now,
+                )? {
+                    report.messages.push(format!(
+                        "job {}: skipped before batch submission (sending lease was lost)",
+                        job.id
+                    ));
+                    return Ok(false);
+                }
             } else {
                 network_db.release_claimed_ir_score_jobs(std::slice::from_ref(job), claimed_at)?;
             }

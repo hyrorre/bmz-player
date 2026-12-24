@@ -785,6 +785,7 @@ impl NetworkDatabase {
                 "UPDATE ir_score_jobs
                  SET status = ?2, updated_at = ?3
                  WHERE id = ?1 AND status = 'sending' AND updated_at = ?4
+                   AND attempt_count = ?5
                    AND NOT (
                        kind IN ('score', 'replay', 'attestation')
                        AND local_score_id IN (
@@ -792,7 +793,7 @@ impl NetworkDatabase {
                            WHERE state = 'confirmed'
                        )
                    )",
-                params![job.id, job.status, job.updated_at, claimed_at],
+                params![job.id, job.status, job.updated_at, claimed_at, job.attempt_count],
             )?;
         }
         tx.commit()?;
@@ -2028,7 +2029,12 @@ impl NetworkDatabase {
     /// Release a claimed (`sending`) job back to `pending`/`failed` when local score deletion is
     /// paused in Phase 1 (`state = 'pending'`), preserving `attempt_count`, `next_attempt_at`,
     /// `last_error`, and `payload_json`.
-    pub fn release_paused_sending_ir_score_job(&mut self, job_id: i64, now: i64) -> Result<bool> {
+    pub(crate) fn release_paused_sending_ir_score_job(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        now: i64,
+    ) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
             "UPDATE ir_score_jobs
@@ -2036,13 +2042,15 @@ impl NetworkDatabase {
                  updated_at = ?2
              WHERE id = ?1
                AND status = 'sending'
+               AND updated_at = ?3
+               AND attempt_count = ?4
                AND kind IN ('score', 'replay', 'attestation')
                AND NOT EXISTS (
                    SELECT 1 FROM ir_deleted_local_scores d
                    WHERE d.local_score_id = ir_score_jobs.local_score_id
                      AND d.state = 'confirmed'
                )",
-            params![job_id, now],
+            params![job_id, now, lease.updated_at, lease.attempt_count],
         )?;
         tx.commit()?;
         Ok(updated > 0)
