@@ -78,8 +78,11 @@ use crate::storage::score_db::ScoreKey;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SRandomScheme {
-    /// beatoraja `SRAN_THRESHOLD`: repeats of 40 ms or less are avoided.
+    /// BMZ's historical 40 ms correction, including its microsecond clock.
     Legacy40MsV1,
+    /// Imported per-note shuffles use Java's integer millisecond clock,
+    /// visible-note history and source/destination lane order.
+    BeatorajaV1,
     #[default]
     Lm120HzV1,
     /// LR2: no interval threshold; only simultaneous notes and held long notes
@@ -122,6 +125,7 @@ impl std::error::Error for UnsupportedSRandomScheme {}
 
 impl SRandomScheme {
     pub const LEGACY_40MS_V1: &'static str = "legacy_40ms_v1";
+    pub const BEATORAJA_V1: &'static str = "beatoraja_v1";
     pub const LM_120HZ_V1: &'static str = "lm_120hz_v1";
     pub const NO_THRESHOLD_V1: &'static str = "no_threshold_v1";
     pub const OPENLR2_V1: &'static str = "openlr2_v1";
@@ -129,6 +133,7 @@ impl SRandomScheme {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Legacy40MsV1 => Self::LEGACY_40MS_V1,
+            Self::BeatorajaV1 => Self::BEATORAJA_V1,
             Self::Lm120HzV1 => Self::LM_120HZ_V1,
             Self::NoThresholdV1 => Self::NO_THRESHOLD_V1,
             Self::OpenLr2V1 => Self::OPENLR2_V1,
@@ -147,6 +152,7 @@ impl SRandomScheme {
     pub fn from_persistent_str(value: &str) -> Result<Self> {
         match value {
             Self::LEGACY_40MS_V1 => Ok(Self::Legacy40MsV1),
+            Self::BEATORAJA_V1 => Ok(Self::BeatorajaV1),
             Self::LM_120HZ_V1 => Ok(Self::Lm120HzV1),
             Self::NO_THRESHOLD_V1 => Ok(Self::NoThresholdV1),
             Self::OPENLR2_V1 => Ok(Self::OpenLr2V1),

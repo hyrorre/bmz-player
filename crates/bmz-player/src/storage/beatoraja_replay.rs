@@ -600,11 +600,18 @@ impl BeatorajaReplay {
             events,
         )
         .with_randomization(arrange_seed_2p, self.data.rand.clone(), Vec::new())
-        .with_s_random_scheme(SRandomScheme::Legacy40MsV1)
+        .with_s_random_schemes(
+            replay_shuffle(arrange),
+            arrange_mode.is_double().then(|| replay_shuffle(arrange_2p)),
+        )
         .with_playback_metadata(
             double_option,
             gauge_type,
-            conversion.h_random_threshold_ms,
+            Some(
+                conversion
+                    .h_random_threshold_ms
+                    .unwrap_or(crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS),
+            ),
         );
         file.judge_algorithm =
             self.data.judge_algorithm.as_deref().and_then(judge_algorithm).or_else(|| {
@@ -725,6 +732,16 @@ fn ensure_supported_key_mode(key_mode: KeyMode) -> Result<()> {
 
 pub(super) fn seven_to_nine_type(value: i32) -> SevenToNineType {
     SevenToNineType::VALUES[value.clamp(0, 2) as usize]
+}
+
+fn replay_shuffle(arrange: ArrangeOption) -> SRandomScheme {
+    match arrange {
+        ArrangeOption::SRandom
+        | ArrangeOption::SRandomEx
+        | ArrangeOption::HRandom
+        | ArrangeOption::AllScratch => SRandomScheme::BeatorajaV1,
+        _ => SRandomScheme::Legacy40MsV1,
+    }
 }
 
 fn beatoraja_arrange_option(value: i64, key_mode: KeyMode) -> Result<ArrangeOption> {

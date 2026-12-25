@@ -482,6 +482,60 @@ fn source_timeline(chart: &PlayableChart) -> Vec<Position> {
     rows.into_iter().collect()
 }
 
+/// jbms-parser accumulates fractional measures and unrounded microseconds as
+/// doubles. Truncating the result can put a row just before a millisecond
+/// boundary that BMZ rounds up to. Keep those corrections local to shuffling.
+pub(crate) fn shuffle_time_corrections(chart: &PlayableChart) -> BTreeMap<TimeUs, TimeUs> {
+    use bmz_chart::model::{ChartSourceFormat, TimingEventKind};
+    use bmz_chart::timing::{IMPORT_TICK_SCALE, TICKS_PER_MEASURE};
+    let mut corrections = BTreeMap::new();
+    if !matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
+        || chart.metadata.retimed_to_constant_bpm
+    {
+        return corrections;
+    }
+    let tick = |tick: ChartTick, sub| tick.0 as f64 * IMPORT_TICK_SCALE as f64 + f64::from(sub);
+    let measure = f64::from(TICKS_PER_MEASURE) * IMPORT_TICK_SCALE as f64;
+    let mut bars = source_sections(&chart.metadata, &chart.bar_lines)
+        .map(|bar| tick(bar.tick, bar.sub_tick))
+        .peekable();
+    let Some(mut start) = bars.next() else { return corrections };
+    let mut section_start = 0.0;
+    let mut events = chart.timing_events.iter().peekable();
+    let mut bpm = chart.metadata.initial_bpm;
+    let mut micros = 0.0;
+    let mut previous = 0.0;
+    let margin = chart.metadata.start_note_margin;
+    for (time, (whole, sub)) in source_timeline(chart) {
+        let position = tick(whole, sub);
+        if position < start {
+            continue;
+        }
+        while let Some(next) = bars.next_if(|&bar| bar <= position) {
+            section_start += (next - start) / measure;
+            start = next;
+        }
+        let length = bars.peek().map_or(measure, |next| next - start);
+        let section = section_start + (length / measure) * ((position - start) / length);
+        micros += 240_000_000.0 * (section - previous) / bpm;
+        previous = section;
+        let truncated = (micros as i64).saturating_add(margin.0);
+        // Position precision may have been lost in a transform. Never retime
+        // an unrelated row or change the actual gameplay clock.
+        if truncated.abs_diff(time.0) == 1 && truncated / 1_000 != time.0 / 1_000 {
+            corrections.insert(time, TimeUs(truncated));
+        }
+        while let Some(event) = events.next_if(|event| event.time <= time) {
+            match event.kind {
+                TimingEventKind::BpmChange { bpm: new } => bpm = new,
+                TimingEventKind::Stop { duration_us } => micros += duration_us as f64,
+                TimingEventKind::BpmReflection => {}
+            }
+        }
+    }
+    corrections
+}
+
 fn visible_index(notes: &[NoteEvent], time: TimeUs) -> Option<usize> {
     let start = notes.partition_point(|note| note.time < time);
     (start..notes.len())

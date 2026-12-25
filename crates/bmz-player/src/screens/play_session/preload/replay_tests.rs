@@ -18,8 +18,15 @@ fn chart() -> ImportResult {
     bmz_chart::import::import_chart(&path, None, false).unwrap()
 }
 
-fn imported(mut value: serde_json::Value) -> ReplayFile {
-    let chart = chart().chart;
+fn imported(value: serde_json::Value) -> ReplayFile {
+    imported_for(&chart().chart, value, Some(125))
+}
+
+fn imported_for(
+    chart: &PlayableChart,
+    mut value: serde_json::Value,
+    threshold: Option<u32>,
+) -> ReplayFile {
     value["sha256"] = json!(crate::storage::common::hash_to_hex(&chart.identity.file_sha256));
     let mut encoded = GzEncoder::new(Vec::new(), flate2::Compression::default());
     encoded.write_all(value.to_string().as_bytes()).unwrap();
@@ -30,7 +37,7 @@ fn imported(mut value: serde_json::Value) -> ReplayFile {
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
             judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
             device_kind: InputDeviceKind::Keyboard,
-            h_random_threshold_ms: Some(125),
+            h_random_threshold_ms: threshold,
             seven_to_nine_type: SevenToNineType::Fixed,
         })
         .unwrap()
@@ -260,6 +267,134 @@ fn dynamic_branches_keep_the_modifier_seed_drawn_before_the_lane_seed() {
         if branch == 1 {
             assert_eq!(mines(&materialized), mines(chart));
         }
+    }
+}
+
+#[test]
+fn imported_s_random_uses_integer_milliseconds_and_hidden_notes_do_not_block_repeats() {
+    use crate::storage::replay::{load_replay, save_replay};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("timing.bme");
+    let replay_path = dir.path().join("timing.bmzreplay");
+    for (length, hidden, second, final_ms) in [
+        ("0.04", false, 7, 4080),
+        ("0.0405", false, 7, 4081),
+        ("0.041", false, 1, 4082),
+        ("0.04", true, 1, 4080),
+    ] {
+        let notes = if hidden { "#00131:01\n#00111:0001" } else { "#00111:0101" };
+        std::fs::write(
+            &path,
+            format!(
+                "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 a.wav\n#00102:{length}\n{notes}\n#00319:01\n"
+            ),
+        )
+        .unwrap();
+        let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+        let mut keylog = vec![
+            json!({"keycode":0,"time":2000,"pressed":true}),
+            json!({"keycode":0,"time":2010,"pressed":false}),
+        ];
+        if hidden {
+            keylog.clear();
+        }
+        keylog.push(json!({"keycode":second - 1,"time":2040,"pressed":true}));
+        keylog.push(json!({"keycode":2,"time":final_ms,"pressed":true}));
+        let file = imported_for(
+            &source.chart,
+            json!({
+                "randomoption":4, "randomoptionseed":14, "keylog":keylog,
+            }),
+            None,
+        );
+        save_replay(&replay_path, &file).unwrap();
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &load_replay(&replay_path).unwrap())
+            .unwrap();
+        let options = play_session_options_from_start(&AppConfig::default(), start);
+        assert_eq!(options.s_random_scheme, SRandomScheme::BeatorajaV1);
+        let transformed =
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+        let mut notes: Vec<_> = transformed.chart.lane_notes.iter().flatten().collect();
+        notes.sort_by_key(|note| note.time);
+        assert_eq!(notes.iter().map(|n| n.lane.index()).collect::<Vec<_>>(), [1, second, 3]);
+        assert_eq!(notes[0].kind == NoteKind::Invisible, hidden);
+        let profile = ProfileConfig::new_default("default", "Default", 1);
+        let mut session = build_game_session(Arc::new(transformed.chart), &profile, options);
+        session.audio_clock.running = true;
+        session.audio_clock.current_frame.store(7 * 48_000, std::sync::atomic::Ordering::Relaxed);
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert_eq!(session.score.ex_score(), if hidden { 4 } else { 6 });
+    }
+}
+
+#[test]
+fn imported_per_note_arrangements_keep_the_recorded_threshold_and_lane_order() {
+    use crate::storage::replay::parse_replay;
+    // Lane sequences from beatoraja's NoteShuffleModifier with seed 14.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shuffle.bme");
+    let normal = "#00102:0.0405\n#00111:0101\n#00319:01";
+    let hidden = "#00102:0.04\n#00131:01\n#00111:0001\n#00319:01";
+    let hran = "#00102:0.1255\n#00111:0101\n#00319:01";
+    let fractions = "#00102:0.0405\n#00111:01010101\n#00202:0.0405\n#00211:01010101\n#00319:01";
+    let long =
+        "#LNTYPE 1\n#00151:0101\n#00112:00010000\n#00213:01\n#00319:01\n#00412:0101\n#00511:01";
+    let dp =
+        "#00111:01\n#00112:01\n#00121:01\n#00122:01\n#00219:01\n#00229:01\n#00316:01\n#00326:01";
+    for (chart, option, threshold, expected) in [
+        (normal, 9, None, &[6, 5, 5][..]),
+        (fractions, 4, None, &[1, 7, 4, 3, 6, 2, 5, 7, 6]),
+        (fractions, 9, None, &[6, 5, 4, 0, 2, 4, 7, 0, 5]),
+        (hidden, 9, None, &[6, 3, 5]),
+        (normal, 7, None, &[0, 1, 0]),
+        (hidden, 7, None, &[6, 0, 0]),
+        (hran, 6, None, &[1, 7, 3]),
+        (hran, 6, Some(100), &[1, 1, 3]),
+        (hidden, 6, None, &[1, 1, 3]),
+        (long, 4, None, &[1, 7, 1, 3, 2, 6, 4, 3]),
+        (long, 9, None, &[6, 5, 6, 3, 1, 4, 7, 3]),
+        (dp, 7, None, &[0, 1, 14, 15, 0, 15, 0, 15]),
+    ] {
+        let player = if chart == dp { 2 } else { 1 };
+        std::fs::write(&path, format!("#PLAYER {player}\n#BPM 120\n#WAV01 a.wav\n{chart}\n"))
+            .unwrap();
+        let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+        let file = imported_for(
+            &source.chart,
+            json!({
+                "randomoption":option,"randomoption2":option,"randomoptionseed":14,"randomoption2seed":14,
+                "keylog":[{"keycode":1,"time":2000,"pressed":true}]
+            }),
+            threshold,
+        );
+        let loaded = parse_replay(&toml::to_string(&file).unwrap()).unwrap();
+        let mut start = PlayStartOptions { h_random_threshold_ms: Some(999), ..Default::default() };
+        crate::screens::play_start::apply_replay(&mut start, &loaded).unwrap();
+        assert_eq!(start.h_random_threshold_ms, Some(threshold.unwrap_or(125)));
+        let options = play_session_options_from_start(&AppConfig::default(), start);
+        let prepared =
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+        let mut lanes: Vec<_> = prepared
+            .chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|note| (note.time, note.lane.index()))
+            .collect();
+        lanes.sort_unstable();
+        if chart == fractions {
+            // 2,080,999 us for the shuffle, 2,081,000 us on the scoring clock.
+            assert_eq!(lanes[4].0, TimeUs(2_081_000));
+        }
+        assert_eq!(
+            lanes.iter().map(|l| l.1).collect::<Vec<_>>(),
+            expected,
+            "{chart}, option={option}"
+        );
     }
 }
 
