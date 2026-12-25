@@ -623,6 +623,26 @@ fn channel_restart_preserves_failure_but_allows_rewinding_eof() {
 }
 
 #[test]
+fn channel_restart_detects_a_disconnect_before_the_next_poll() {
+    for queued in [false, true] {
+        let (sender, mut decoder) = decoder_with_channel([]);
+        assert!(decoder.poll_frame(0).is_some());
+        assert!(!decoder.is_finished());
+        if queued {
+            sender.send(queued_frame(0, 10)).unwrap();
+        }
+        drop(sender);
+
+        decoder.restart_at(1234);
+        assert!(decoder.has_failed());
+        assert!(decoder.is_finished());
+        assert_eq!(decoder.channel_decode.generation(), 0);
+        assert!(decoder.poll_frame(1234).is_none());
+        assert!(decoder.frame_at_blocking(1234).is_err());
+    }
+}
+
+#[test]
 fn live_channel_distinguishes_eof_from_failure_after_the_last_picture() {
     for eof in [true, false] {
         let (sender, mut decoder) = decoder_with_channel([]);
@@ -779,7 +799,10 @@ fn polling_does_not_replace_the_requested_channel_restart_position() {
 #[test]
 fn previous_channel_generation_cannot_finish_a_restart() {
     let (sender, mut decoder) = decoder_with_channel([]);
+    // A queued EOF belongs to the previous pass. Its worker is still alive.
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
     decoder.restart();
+    assert!(!decoder.is_finished());
     sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
 
     assert!(decoder.poll_frame(0).is_none());

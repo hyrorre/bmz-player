@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
-    mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
+    mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel},
 };
 use std::time::Duration;
 
@@ -372,8 +372,16 @@ impl VideoBgaDecoder {
         }
 
         if let Some(receiver) = self.receiver.as_ref() {
-            while let Ok(queued) = receiver.try_recv() {
-                self.channel_decode.recycle(queued.frame);
+            loop {
+                match receiver.try_recv() {
+                    Ok(queued) => self.channel_decode.recycle(queued.frame),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        // The worker may have exited since the last poll.
+                        self.status = DecodeStatus::Failed;
+                        return;
+                    }
+                }
             }
         }
         // A blocked sender can still publish an old frame after the drain.
@@ -485,12 +493,12 @@ impl VideoBgaDecoder {
                         self.pending.push_back(frame);
                         break;
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(TryRecvError::Empty) => break,
                     Ok(ChannelMessage { frame: None, .. }) => {
                         self.status = DecodeStatus::Finished;
                         break;
                     }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err(TryRecvError::Disconnected) => {
                         self.status = DecodeStatus::Failed;
                         break;
                     }
@@ -529,8 +537,7 @@ impl VideoBgaDecoder {
         self.status != DecodeStatus::Running && self.pending.is_empty()
     }
 
-    /// True when the last poll observed a worker failure, including a
-    /// disconnected channel without an explicit end-of-stream message.
+    /// True once a frame request or restart has observed a worker failure.
     pub fn has_failed(&self) -> bool {
         self.status == DecodeStatus::Failed
     }
