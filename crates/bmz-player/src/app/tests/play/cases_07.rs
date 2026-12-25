@@ -787,6 +787,60 @@ fn pending_lr2_main_bpm_uses_chart_main_bpm_for_display_scale() {
 }
 
 #[test]
+fn pending_lane_refresh_uses_the_resolved_visual_offset_even_when_editing_dp() {
+    use bmz_core::key_mode::PlayKeyModes;
+
+    let mut profile = ratio_profile(BaseHispeedConfig::Classic, 1.0, 1.0);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.judge.visual_offset_us = 40_000;
+    profile.activate_play_mode(InputKeyMode::K14);
+    profile.judge.visual_offset_us = 0;
+    let mut chart = bpm_change_chart(KeyMode::K7);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    let mut snapshot =
+        RenderSnapshot { time: TimeUs(980_000), now_bpm: 150.0, ..Default::default() };
+    let mut pending = PendingPlayStart::from_snapshot(
+        1,
+        PlayStartOptions { session_mode: SessionMode::GBattle, ..Default::default() },
+        &snapshot,
+        &profile,
+        PlayKeyModes::from_import(KeyMode::K14),
+        Default::default(),
+    );
+    profile.activate_input_mode(InputKeyMode::K7);
+    let modes = chart.metadata.key_modes;
+    assert!(pending.resolve_key_modes(modes, &profile, Default::default()).is_some());
+    let rebase =
+        |pending: &mut PendingPlayStart, snapshot: &mut RenderSnapshot, profile: &ProfileConfig| {
+            pending.rebase_lane_to_prepared_chart(
+                &chart,
+                snapshot,
+                profile,
+                &AppConfig::default(),
+                false,
+            );
+        };
+    rebase(&mut pending, &mut snapshot, &profile);
+    assert_eq!(pending.prepared_lane_time, Some(TimeUs(1_020_000)));
+    assert_eq!(snapshot.now_bpm, 300.0);
+    // Changing the editable mode alone must not invalidate a 7K lane in a 14K layout.
+    profile.activate_input_mode(InputKeyMode::K14);
+    assert!(pending.prepared_lane_is_current(&profile, snapshot.time));
+    // The editable mode now matches the old cache, but the 7K visual offset crossed a BPM change.
+    profile.judge.visual_offset_us = 40_000;
+    profile.activate_input_mode(InputKeyMode::K7);
+    profile.judge.visual_offset_us = -40_000;
+    profile.activate_input_mode(InputKeyMode::K14);
+    assert!(!pending.prepared_lane_is_current(&profile, snapshot.time));
+    rebase(&mut pending, &mut snapshot, &profile);
+    assert_eq!(pending.prepared_lane_time, Some(TimeUs(940_000)));
+    assert_eq!(snapshot.now_bpm, 150.0);
+    assert!(pending.prepared_lane_is_current(&profile, snapshot.time));
+    assert!(!pending.prepared_lane_is_current(&profile, TimeUs(990_000)));
+}
+
+#[test]
 fn pending_rebinds_when_a_native_dp_plan_resolves_to_an_opponent_layout() {
     use bmz_core::key_mode::PlayKeyModes;
     use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};

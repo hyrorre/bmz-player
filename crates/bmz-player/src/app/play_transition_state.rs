@@ -142,6 +142,26 @@ pub(super) struct PendingPlayStart {
 }
 
 impl PendingPlayStart {
+    // The prepared input mode can differ from both the editable profile and the lane layout.
+    fn lane_settings_at(
+        &self,
+        profile: &ProfileConfig,
+        playstart: TimeUs,
+    ) -> (PlayModeConfig, TimeUs) {
+        let mode = profile.play_mode_config(self.key_modes.input());
+        let now = TimeUs(playstart.0.saturating_add(mode.visual_offset_us));
+        (mode, now)
+    }
+
+    pub(super) fn prepared_lane_is_current(
+        &self,
+        profile: &ProfileConfig,
+        playstart: TimeUs,
+    ) -> bool {
+        let (_, lane_now) = self.lane_settings_at(profile, playstart);
+        self.prepared_lane_time == Some(lane_now)
+    }
+
     /// A prepared chart may disagree with the library even if both layouts are DP.
     /// Keep pending lane actions, but never carry held keys across a binding change.
     pub(super) fn resolve_key_modes(
@@ -182,8 +202,7 @@ impl PendingPlayStart {
             app_config,
             self.options.clone(),
         );
-        let mode_config = profile.play_mode_config(self.key_modes.input());
-        let lane_now = TimeUs(snapshot.time.0.saturating_add(mode_config.visual_offset_us));
+        let (mode_config, lane_now) = self.lane_settings_at(profile, snapshot.time);
         let initial = crate::screens::play_session::initial_session_hispeed(
             chart,
             profile,

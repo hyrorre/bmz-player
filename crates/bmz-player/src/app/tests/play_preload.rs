@@ -476,6 +476,20 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
         assert_eq!(snapshot.judge_rank, Some(75));
         assert_eq!(snapshot.fs_threshold_ms, 15);
         assert_eq!(snapshot.now_bpm, 168.0);
+
+        if !cli {
+            // Re-publish while the editable DP offset matches the previously cached SP time.
+            let playstart = snapshot.time;
+            app.boot.profile_config.judge.visual_offset_us = -8_000;
+            app.boot.profile_config.activate_input_mode(InputKeyMode::K14);
+            app.boot.profile_config.judge.visual_offset_us = 12_000;
+            app.sync_active_play_realtime_profile_settings();
+            app.publish_prepared_play_chart();
+            let pending = app.play.pending_play_start.as_ref().unwrap();
+            assert_eq!(pending.prepared_lane_time, Some(TimeUs(playstart.0 - 8_000)));
+            assert_eq!(pending.key_modes.input(), InputKeyMode::K7);
+            assert_eq!(app.play.last_play_snapshot.as_ref().unwrap().judge_timing_offset_ms, -8);
+        }
     }
 }
 
