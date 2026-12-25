@@ -93,6 +93,177 @@ fn play(options: PlaySessionOptions) -> GameSession {
 }
 
 #[test]
+fn native_chart_modifiers_reproduce_notes_damage_and_scroll_for_replay_course_and_retry() {
+    use crate::config::profile_config::{
+        AssistLongNoteMode as Ln, AssistMineMode as Mine, AssistScrollMode as Scroll,
+    };
+    use crate::storage::replay::{load_replay, save_replay};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("modifiers.bms");
+    let replay_path = dir.path().join("source.bmzreplay");
+    std::fs::write(
+        &path,
+        "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#00111:0101\n#00112:00010001\n#00219:0101\n#00312:01\n",
+    )
+    .unwrap();
+    let transform = |options: PlayStartOptions| {
+        let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+        let options = play_session_options_from_start(&AppConfig::default(), options);
+        transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap()
+    };
+    let notes = |chart: &PlayableChart| {
+        chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|note| (note.lane, note.time, note.kind, note.damage))
+            .collect::<Vec<_>>()
+    };
+    let holds = |chart: &PlayableChart| {
+        chart
+            .long_notes
+            .iter()
+            .map(|pair| (pair.lane, pair.start_time, pair.end_time, pair.mode))
+            .collect::<Vec<_>>()
+    };
+    for (ln, rate, mines, scroll, expected) in [
+        (Ln::Off, 1.0, Mine::Off, Scroll::Off, Some((0, 0, 0))),
+        (Ln::AddLn, 1.0, Mine::Off, Scroll::Off, Some((5, 0, 0))),
+        (Ln::Off, 1.0, Mine::AddRandom, Scroll::Off, Some((0, 10, 0))),
+        (Ln::Off, 1.0, Mine::AddNear, Scroll::Off, Some((0, 12, 0))),
+        (Ln::Off, 1.0, Mine::AddBlank, Scroll::Off, Some((0, 57, 0))),
+        (Ln::Off, 1.0, Mine::Off, Scroll::Add, Some((0, 0, 4))),
+        (Ln::AddLn, 1.0, Mine::AddBlank, Scroll::Add, Some((5, 52, 4))),
+        (Ln::AddLn, 0.5, Mine::AddRandom, Scroll::Add, None),
+    ] {
+        let assist = AssistOptionConfig {
+            long_note_mode: ln,
+            long_note_rate: rate,
+            mine_mode: mines,
+            scroll_mode: scroll,
+            scroll_rate: 0.5,
+            scroll_section: 1,
+            ..Default::default()
+        };
+        let partial = rate < 1.0;
+        let original = transform(PlayStartOptions {
+            assist,
+            arrange: if partial { ArrangeOption::Random } else { ArrangeOption::Normal },
+            arrange_seed: Some(if partial { 0 } else { 42 }),
+            random_trainer_seed: partial.then_some(555),
+            ..Default::default()
+        });
+        assert!(original.assist_runtime.score_update_enabled());
+        assert!(!original.score_save_disabled);
+        let applied = &original.applied_arrange;
+        let modifiers = applied.bmz_chart_modifiers.unwrap();
+        if let Some(expected) = expected {
+            let count = (
+                original.chart.long_notes.len(),
+                original
+                    .chart
+                    .lane_notes
+                    .iter()
+                    .flatten()
+                    .filter(|n| n.kind == NoteKind::Mine)
+                    .count(),
+                original.chart.scroll_events.iter().filter(|e| e.factor != 1.0).count(),
+            );
+            assert_eq!(count, expected, "{assist:?}");
+        } else {
+            assert_eq!((modifiers.seed, applied.seed), (0, Some(555)));
+            assert!((1..5).contains(&original.chart.long_notes.len()));
+        }
+        let file = ReplayFile::new(
+            original.chart.identity.file_sha256,
+            1,
+            None,
+            applied.arrange,
+            applied.seed,
+            applied.pattern.clone(),
+            vec![],
+        )
+        .with_bmz_modifiers(modifiers);
+        save_replay(&replay_path, &file).unwrap();
+        let file = load_replay(&replay_path).unwrap();
+        let profile = AssistOptionConfig {
+            mark_note: true,
+            judge_area: true,
+            mine_mode: Mine::AddNear,
+            long_note_mode: Ln::AddLn,
+            long_note_rate: 0.1,
+            scroll_mode: Scroll::Add,
+            ..Default::default()
+        };
+        let mut single = PlayStartOptions { assist: profile, ..Default::default() };
+        crate::screens::play_start::apply_replay(&mut single, &file).unwrap();
+        assert!(single.assist.mark_note && single.assist.judge_area);
+        let mut course = PlayStartOptions::default();
+        apply_queued_replay(
+            &mut course,
+            &QueuedCourseReplay {
+                replay: file,
+                chart_id: 1,
+                chart_sha256: original.chart.identity.file_sha256,
+                position: 0,
+            },
+        )
+        .unwrap();
+        let single = transform(single);
+        let mut retry = PlayStartOptions { assist: profile, ..Default::default() };
+        apply_arrange_override(&mut retry, &single.applied_arrange);
+        assert!(retry.replay_player.is_none());
+        for restored in [single, transform(course), transform(retry)] {
+            assert_eq!(notes(&restored.chart), notes(&original.chart));
+            assert_eq!(holds(&restored.chart), holds(&original.chart));
+            assert_eq!(restored.chart.scroll_events, original.chart.scroll_events);
+            assert_eq!(restored.applied_arrange.bmz_chart_modifiers, Some(modifiers));
+            assert!(!restored.score_save_disabled);
+        }
+    }
+}
+
+#[test]
+fn dynamic_branches_keep_the_modifier_seed_drawn_before_the_lane_seed() {
+    use crate::config::profile_config::{AssistMineMode, AssistScrollMode};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("branch.bms");
+    std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#CONDITIONAL 1\n#WHEN SCORE==0\n#00111:0101\n#DEFAULT\n#00112:0101\n#ENDCONDITIONAL\n#00219:0101\n#00312:01\n").unwrap();
+    let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+    let options = PlaySessionOptions {
+        arrange: ArrangeOption::Random,
+        arrange_seed: Some(0),
+        random_trainer_seed: Some(555),
+        assist: AssistOptionConfig {
+            mine_mode: AssistMineMode::AddRandom,
+            scroll_mode: AssistScrollMode::Add,
+            scroll_section: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let transformed =
+        transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+    assert_eq!(transformed.applied_arrange.seed, Some(555));
+    let chart = &transformed.chart;
+    let program = chart.metadata.conditional.as_ref().unwrap();
+    for branch in [0, 1] {
+        let materialized = program.materialize(&[Some(branch)]).unwrap();
+        assert_eq!(chart.scroll_events, materialized.scroll_events);
+        let mines = |c: &PlayableChart| {
+            c.lane_notes
+                .iter()
+                .flatten()
+                .filter_map(|n| n.damage.map(|d| (n.time, d)))
+                .collect::<Vec<_>>()
+        };
+        if branch == 1 {
+            assert_eq!(mines(&materialized), mines(chart));
+        }
+    }
+}
+
+#[test]
 fn legacy_replay_keeps_microsecond_spacing_and_invisible_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.bms");

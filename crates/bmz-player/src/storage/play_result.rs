@@ -55,6 +55,7 @@ pub struct StorePlayResultRequest {
     pub start_gauge: GaugeType,
     pub gauge_auto_shift: RecordedGaugeAutoShift,
     pub assist_easy_equal_damage: bool,
+    pub bmz_chart_modifiers: Option<super::replay::RecordedBmzModifiers>,
     pub rule_mode: String,
     pub assist_mask: u32,
     pub replay_events: Vec<ReplayEvent>,
@@ -182,6 +183,9 @@ pub fn store_play_result(
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
         replay.rule_mode = Some(rule_mode);
+        if let Some(modifiers) = request.bmz_chart_modifiers {
+            replay = replay.with_bmz_modifiers(modifiers);
+        }
         replay.lr2_seed = request.lr2_seed;
         replay.judge_algorithm = Some(request.judge_algorithm);
         if replay_config.auto_save_enabled() {

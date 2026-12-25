@@ -73,7 +73,7 @@ use crate::select_options::{
 use crate::skin_loader::play_skin_selection_for_session;
 use crate::storage::library_db::ChartNormalizationAnalysis;
 use crate::storage::library_db::LibraryDatabase;
-use crate::storage::replay::BeatorajaReplayLayout;
+use crate::storage::replay::{BeatorajaReplayLayout, RecordedBmzModifiers};
 use crate::storage::score_db::ScoreKey;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -186,6 +186,7 @@ pub struct PlaySessionOptions {
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
+    pub bmz_modifier_seed: Option<i64>,
     /// 譜面変換時に確定した実効 assist。preload 後に内部で設定する。
     pub assist_runtime: AssistRuntime,
     pub replay_player: Option<ReplayPlayer>,
@@ -276,6 +277,7 @@ pub struct PlaySessionOptions {
 
 #[derive(Debug, Clone)]
 pub struct BattleOpponentOptions {
+    pub bmz_chart_modifiers: Option<RecordedBmzModifiers>,
     pub ghost: Option<std::sync::Arc<[bmz_core::judge::Judge]>>,
     pub replay_player: Option<ReplayPlayer>,
     pub replay_judge_rate_percent: u16,
@@ -312,7 +314,7 @@ pub(crate) struct RequestedKeyOptions {
     pub double_option: DoubleOption,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
     /// Runtime provenance only; this is not added to existing replay formats.
@@ -353,6 +355,7 @@ pub struct AppliedArrange {
     pub seven_to_nine_type: SevenToNineType,
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
     pub beatoraja_replay_layout: Option<BeatorajaReplayLayout>,
+    pub bmz_chart_modifiers: Option<RecordedBmzModifiers>,
     /// LR2 FREQ the session actually played at. Recorded into replays.
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
@@ -572,6 +575,7 @@ impl Default for PlaySessionOptions {
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
             beatoraja_replay_layout: None,
+            bmz_modifier_seed: None,
             score_save_disabled: false,
             playback_rate_percent: 100,
             freq_semitones: 0,

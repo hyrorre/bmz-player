@@ -350,6 +350,7 @@ fn battle_opponent_options() -> BattleOpponentOptions {
         s_random_scheme_2p: None,
         h_random_threshold_ms: None,
         conditional_keeps_bmz_clock: false,
+        bmz_chart_modifiers: None,
     }
 }
 

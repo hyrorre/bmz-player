@@ -262,6 +262,18 @@ impl From<Vec<ReplayEvent>> for ReplayInputs {
 }
 
 impl ReplayFile {
+    pub(crate) fn playback_assists(
+        &self,
+        current: AssistOptionConfig,
+    ) -> (AssistOptionConfig, Option<i64>) {
+        let mut assist = current.replay_display_options();
+        let seed = self.bmz_chart_modifiers.map(|settings| {
+            settings.restore(&mut assist);
+            settings.seed
+        });
+        (assist, seed)
+    }
+
     pub(crate) fn beatoraja_replay_layout(&self) -> Option<BeatorajaReplayLayout> {
         let modifiers = self.beatoraja_chart_modifiers;
         if let Some(recorded) = self.seven_to_nine {

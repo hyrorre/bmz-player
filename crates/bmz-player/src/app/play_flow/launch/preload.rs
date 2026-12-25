@@ -3200,6 +3200,66 @@ mod openlr2_battle_placement_tests {
         crate::storage::replay::load_replay(&paths.root_dir.join(&stored.replay_path)).unwrap()
     }
 
+    #[test]
+    fn saved_replay_keeps_native_adds_separate_from_the_battle_player() {
+        use crate::config::profile_config::{AssistLongNoteMode, AssistMineMode, AssistScrollMode};
+        use bmz_gameplay::rule::RuleMode;
+        let (dir, library, id, listed) = imported(
+            "#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 1\n#00111:0101\n#ENDIF\n#IF 2\n#00113:0101\n#ENDIF\n#ENDRANDOM\n#00112:00010001\n#00219:0101\n#00312:01\n",
+        );
+        let mut options = PlayStartOptions {
+            arrange: ArrangeOption::Random,
+            arrange_seed: Some(42),
+            random_trainer_seed: Some(555),
+            bms_random_seed: Some(1),
+            ..Default::default()
+        };
+        options.assist.long_note_mode = AssistLongNoteMode::AddLn;
+        options.assist.long_note_rate = 1.0;
+        options.assist.mine_mode = AssistMineMode::AddRandom;
+        options.assist.scroll_mode = AssistScrollMode::Add;
+        options.assist.scroll_section = 1;
+        let original = started(&library, id, listed, options).unwrap();
+        assert!(!original.chart.long_notes.is_empty());
+        assert!(original.assist_runtime.score_update_enabled());
+        let mut file = saved_replay(dir.path(), &original);
+        assert_eq!(file.rule_mode, Some(RuleMode::Lr2));
+        assert_eq!(file.bmz_chart_modifiers.unwrap().seed, 42);
+        assert_eq!(file.arrange_seed, Some(555));
+        assert!(!file.bms_random_choices.as_ref().unwrap().is_empty() || file.lr2_seed.is_some());
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+        let shown = started(&library, id, listed, start).unwrap();
+        let objects = |chart: &bmz_chart::model::PlayableChart| {
+            chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .map(|n| (n.lane, n.time, n.kind, n.damage))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(objects(&shown.chart), objects(&original.chart));
+        assert_eq!(shown.chart.scroll_events, original.chart.scroll_events);
+
+        file.rule_mode = Some(RuleMode::Dx);
+        let (_, battle_opponent) = replay_opponent(file);
+        let battle = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            session_mode: SessionMode::GBattle,
+            battle_opponent,
+            ..Default::default()
+        };
+        let prepared = prepare_play_chart(&library, id, &battle, false).unwrap();
+        let opponent = prepared.opponent_chart.unwrap();
+        assert_eq!(objects(&opponent), objects(&original.chart));
+        assert_eq!(opponent.scroll_events, original.chart.scroll_events);
+        assert!(prepared.chart.long_notes.iter().all(|p| p.lane.index() >= 8));
+        assert!(prepared.chart.lane_notes[..8].iter().flatten().all(|n| n.damage.is_none()));
+        assert_eq!(prepared.score_key.rule_mode, RuleMode::Lr2);
+        assert!(prepared.assist_runtime.score_update_enabled());
+        assert!(!prepared.score_save_disabled);
+    }
+
     /// The opponent of a G-BATTLE from a replay, as the replay is launched.
     fn replay_opponent(
         replay: crate::storage::replay::ReplayFile,
