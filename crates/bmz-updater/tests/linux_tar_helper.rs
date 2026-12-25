@@ -364,6 +364,64 @@ fn rollback_keeps_the_helper_error_log_after_the_job_is_removed() {
 }
 
 #[test]
+fn restart_failure_is_logged_after_a_clean_update() {
+    check_failed_restart(Outcome::Updated, false);
+}
+
+#[test]
+fn restart_failure_is_also_logged_alongside_a_kept_backup() {
+    check_failed_restart(Outcome::Updated, true);
+}
+
+#[test]
+fn restart_failure_is_logged_after_rollback() {
+    check_failed_restart(Outcome::Failed, false);
+}
+
+fn check_failed_restart(outcome: Outcome, keep_backup: bool) {
+    let fixture = fixture();
+    let archive = tarball_starting(
+        &fixture.temp.path().join("download"),
+        "1.0.1",
+        outcome == Outcome::Updated,
+    );
+    let work = fixture.prepare(&archive);
+    if keep_backup {
+        fs::write(fixture.root.join("resources/skins/default/skin.json"), "customized").unwrap();
+    }
+    let mut request = fixture.request(&work.path);
+    // Only the final exec exports this path. A NUL in its environment makes exec fail
+    // deterministically without interfering with the new version's --version check.
+    request.restart.logs_dir.push("invalid\0path");
+    let mut handoff = linux_tar::start(&request, helper_command(None)).unwrap();
+    let output = handoff.take_output().unwrap();
+    handoff.commit().unwrap();
+    let reports = reports(output);
+    assert!(
+        matches!(reports.as_slice(),
+            [.., Report::Outcome(result), Report::Progress(progress)]
+            if *result == outcome && progress.stage == ApplyStage::Starting
+        ),
+        "{reports:?}"
+    );
+    let version = if outcome == Outcome::Updated { "1.0.1" } else { "1.0.0" };
+    assert_eq!(fixture.version(), version);
+    assert_eq!(work.path.exists(), keep_backup);
+    assert!(fixture.runs().is_empty());
+    let log = fs::read_to_string(fixture.root.join("updater/update.log")).unwrap();
+    let restart = log.lines().last().unwrap();
+    assert!(
+        restart.starts_with("BMZ Player did not restart:") && restart.contains(version),
+        "{log}"
+    );
+    assert_eq!(log.contains("previous version was restored"), outcome == Outcome::Failed);
+    if keep_backup {
+        let job = fs::read_to_string(work.path.join("update.log")).unwrap();
+        assert!(job.contains("Updated 1.0.0 to 1.0.1") && job.contains(restart), "{job}");
+    }
+}
+
+#[test]
 fn an_update_without_a_reader_goes_on() {
     let fixture = fixture();
     let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");
