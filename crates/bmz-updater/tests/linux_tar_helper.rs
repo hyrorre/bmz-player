@@ -348,6 +348,22 @@ fn a_failed_update_reports_it_and_the_previous_version_says_when_it_is_up() {
 }
 
 #[test]
+fn rollback_keeps_the_helper_error_log_after_the_job_is_removed() {
+    let fixture = fixture();
+    let archive = tarball_starting(&fixture.temp.path().join("download"), "1.0.1", false);
+    let work = fixture.prepare(&archive);
+    let mut handoff = linux_tar::start(&fixture.request(&work.path), helper_command(None)).unwrap();
+    let output = handoff.take_output().unwrap();
+    handoff.commit().unwrap();
+    assert_reports(&reports(output), Outcome::Failed);
+    assert!(!work.path.exists());
+    linux_tar::prune_stale_jobs(&fixture.root).unwrap();
+    let log = fs::read_to_string(fixture.root.join("updater/update.log")).unwrap();
+    assert!(log.contains("1.0.0") && log.contains("1.0.1"), "{log}");
+    assert!(log.contains("previous version was restored"), "{log}");
+}
+
+#[test]
 fn an_update_without_a_reader_goes_on() {
     let fixture = fixture();
     let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");

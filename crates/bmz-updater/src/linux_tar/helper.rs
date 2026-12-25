@@ -24,7 +24,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, Read, Write},
     os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -242,7 +242,11 @@ pub fn apply_command(path: &Path) -> i32 {
             reporter.send(Report::Outcome(Outcome::Updated));
         }
         Err(error) => {
-            log(&format!("{error:#}\n"));
+            // A successful rollback has already removed this job directory.
+            write_log(
+                &root.join(crate::WORK_DIR),
+                &format!("Update {} to {} failed: {error:#}\n", prepared.from, prepared.to),
+            );
             if apply::pending_update(root).unwrap_or(true) {
                 // The launcher finishes the recovery when BMZ Player is started again.
                 reporter.send(Report::Outcome(Outcome::Interrupted));
@@ -372,12 +376,20 @@ pub fn recover_command(root: &Path) -> i32 {
     }
 }
 
-fn write_log(work: &Path, text: &str) {
+fn write_log(directory: &Path, text: &str) {
     let _ = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(work.join(LOG))
-        .and_then(|mut log| log.write_all(text.as_bytes()));
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(LOG))
+        .and_then(|mut log| {
+            let meta = log.metadata()?;
+            if meta.is_file() && meta.nlink() == 1 {
+                log.write_all(text.as_bytes())?;
+            }
+            Ok(())
+        });
 }
 
 /// Waits until every BMZ process of the package, the player that started the update
