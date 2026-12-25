@@ -5,12 +5,10 @@ import {
   deleteSelfScoreById,
 } from '../../../../services/ir'
 import { requireIrUser } from '../../../../utils/auth'
-import { assertSameOriginForCookieMutation } from '../../../../utils/csrf'
 import { SCORE_CLEANUP_RATE_LIMIT, checkUserRateLimit } from '../../../../utils/rate_limit'
 
 export default defineEventHandler(async (event) => {
   const user = await requireIrUser(event)
-  assertSameOriginForCookieMutation(event)
   await checkUserRateLimit(event, 'score_cleanup', user.id, SCORE_CLEANUP_RATE_LIMIT)
 
   const id = getRouterParam(event, 'id')?.trim()

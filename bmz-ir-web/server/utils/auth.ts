@@ -2,6 +2,7 @@ import type { H3Event } from 'h3'
 import { getHeader, createError } from 'h3'
 import { moderationHttpError } from '../services/moderation/enforcement'
 import { findUserByAccessToken, findUserByWebSession } from './auth_tokens'
+import { assertSameOriginForCookieMutation } from './csrf'
 
 export interface IrUser {
   id: string
@@ -15,12 +16,14 @@ export interface IrUser {
  * BAN済みユーザーは未ログインとして扱う。公開ページの閲覧は妨げない。
  */
 export async function resolveIrUser(event: H3Event): Promise<IrUser | null> {
-  const resolved = await resolveIrUserState(event)
+  const resolved = await resolveIrUserState(event, getBearerToken(event))
   return resolved === 'banned' ? null : resolved
 }
 
-async function resolveIrUserState(event: H3Event): Promise<IrUser | 'banned' | null> {
-  const token = getBearerToken(event)
+async function resolveIrUserState(
+  event: H3Event,
+  token: string | null,
+): Promise<IrUser | 'banned' | null> {
   if (token) {
     const user = await findUserByAccessToken(token)
     if (!user) {
@@ -52,12 +55,22 @@ export function getBearerToken(event: H3Event): string | null {
 
 /** 認証が必要なAPI用。BAN済みユーザーには ACCOUNT_BANNED の 403 を返す。 */
 export async function requireIrUser(event: H3Event): Promise<IrUser> {
-  const user = await resolveIrUserState(event)
+  return (await requireIrAuthentication(event)).user
+}
+
+/** Cookie の更新・破棄は、実際に Web セッションで認証した場合に限る。 */
+export async function requireIrAuthentication(event: H3Event) {
+  const token = getBearerToken(event)
+  const user = await resolveIrUserState(event, token)
   if (user === 'banned') {
     throw moderationHttpError('ACCOUNT_BANNED')
   }
   if (!user) {
     throw createError({ statusCode: 401, statusMessage: 'Authentication required' })
   }
-  return user
+  // A nonempty token must have authenticated successfully. It never falls back to cookies.
+  if (!token && !['GET', 'HEAD', 'OPTIONS'].includes(event.method)) {
+    assertSameOriginForCookieMutation(event)
+  }
+  return { user, viaCookie: !token }
 }

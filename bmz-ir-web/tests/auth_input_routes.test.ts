@@ -11,7 +11,10 @@ const client = createClient({ url: 'file::memory:' })
 const db = drizzle(client, { schema })
 mock.module('hub:db', () => ({ db, schema }))
 mock.module('../server/utils/auth', () => ({
-  requireIrUser: async () => ({ id: 'owner', email: 'owner@example.invalid' }),
+  requireIrAuthentication: async () => ({
+    user: { id: 'owner', email: 'owner@example.invalid' },
+    viaCookie: true,
+  }),
 }))
 mock.module('../server/utils/auth_rate_limit', () => ({ checkAuthRateLimit: async () => {} }))
 mock.module('../server/utils/auth_tokens', () => ({
@@ -26,7 +29,6 @@ Object.assign(globalThis, {
   defineEventHandler,
   hashPassword: async () => 'test-password-hash',
   setUserSession: async () => {},
-  replaceUserSession: async () => {},
 })
 const { default: register } = await import('../server/api/v1/auth/register.post')
 const { default: profile } = await import('../server/api/v1/profile.put')
@@ -65,7 +67,7 @@ test('registration and profile updates share display-name boundaries and reject 
           name.trim().length > 0 && name.trim().length <= 64 && !/\p{Cc}/u.test(name.trim())
         const response = await fetch(`http://127.0.0.1:${port}/${route}`, {
           method: route === 'register' ? 'POST' : 'PUT',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', origin: `http://127.0.0.1:${port}` },
           body: JSON.stringify({
             display_name: name,
             email: `new-${sequence++}@example.invalid`,

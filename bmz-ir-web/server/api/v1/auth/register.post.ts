@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { createError, readBody } from 'h3'
 import { db, schema } from 'hub:db'
-import { normalizeEmail, requireDisplayName, requirePassword } from '../../../utils/auth_input'
+import {
+  normalizeEmail,
+  requireDisplayName,
+  requirePassword,
+  requireSignInClientType,
+} from '../../../utils/auth_input'
 import { checkAuthRateLimit } from '../../../utils/auth_rate_limit'
 import { createAuthTokens } from '../../../utils/auth_tokens'
 
 interface RegisterBody {
-  client_type?: 'web' | 'desktop'
+  client_type?: unknown
   email?: string
   password?: string
   display_name?: string
@@ -24,6 +29,7 @@ export default defineEventHandler(async (event) => {
     })
   }
   const password = requirePassword(body.password)
+  const clientType = requireSignInClientType(event, body.client_type)
   await checkAuthRateLimit(event, 'register', email)
 
   const userId = randomUUID()
@@ -45,15 +51,17 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const tokens = await createAuthTokens(userId, { clientType: body.client_type ?? 'web' })
-  await setUserSession(event, {
-    secure: { sessionGroupId: tokens.sessionGroupId },
-    user: {
-      id: userId,
-      email,
-      displayName,
-    },
-  })
+  const tokens = await createAuthTokens(userId, { clientType })
+  if (clientType === 'web') {
+    await setUserSession(event, {
+      secure: { sessionGroupId: tokens.sessionGroupId },
+      user: {
+        id: userId,
+        email,
+        displayName,
+      },
+    })
+  }
 
   return {
     access_token: tokens.accessToken,

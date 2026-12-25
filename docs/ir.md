@@ -36,10 +36,26 @@ AUTOのfallbackをundefined部分へ適用した結果が単一種別なら`rule
 
 ## API一覧
 
-認証が必要なAPIは、Webのcookie sessionか、BMZ Player向けのbearer access tokenで呼び出します。
-スコア1件または譜面単位の履歴をcookie sessionで削除する場合は、同一オリジンの`Origin`、次いで`Referer`を確認します。
-両方ともない場合は`Sec-Fetch-Site: same-origin`が必要です。別サイトからの要求や送信元を確認できない要求には403を返します。
-Bearer認証での削除にはこれらのヘッダは不要です。
+認証が必要なAPIは、WebのセッションCookieか、BMZ Player向けのBearerトークンで呼び出します。
+Cookieで認証した更新要求には、スコアの単曲・一括送信、リプレイ、設定変更、削除、管理操作を含めて同一オリジンの確認が必要です。
+`GET`、`HEAD`、`OPTIONS`にはこの確認を行いません。
+
+### 送信元の確認（CSRF対策）
+
+1. `Sec-Fetch-Site`の値が`same-site`や`cross-site`など、`same-origin`と`none`以外なら拒否します。
+2. `Origin`があれば、リクエスト先のスキーム・ホスト・ポートと照合します。`null`や不一致の場合はほかのヘッダーで補えません。
+3. `Origin`がなければ`Referer`のオリジンを照合します。どちらもなければ`Sec-Fetch-Site: same-origin`が必要です。
+
+送信元を確認できない場合は403を返します。Cloudflare WorkersではWorkerが受け取ったリクエストのURLを照合に使います。
+
+| 操作 | 送信元の確認とCookieの扱い |
+|---|---|
+| ログイン・登録で`client_type`を省略、または`web`を指定 | Cookieがまだない場合も送信元を確認し、成功時にWebセッションを設定します。 |
+| ログイン・登録で`desktop`を指定 | 送信元のヘッダーは不要です。トークンを発行し、既存のCookieには触れません。 |
+| 通常の認証付きAPIに空でないBearerトークンを指定 | Bearer認証を優先し、送信元のヘッダーは不要です。無効なトークンはCookieが有効でも401です。 |
+| `POST /api/v1/auth/refresh` | 本文の`refresh_token`で更新します。Cookieは変更しません。 |
+| `POST /api/v1/auth/logout` | WebセッションのCookieまたはH3のセッションヘッダーがあれば、トークンを併用していても、すべての失効処理に先立って送信元を確認します。トークンだけなら確認は不要です。 |
+| `DELETE /api/_auth/session` | NuxtによるCookieの消去にも送信元の確認が必要です。この操作だけではサーバー側のトークンは失効しません。 |
 
 ### 認証とアカウント
 
@@ -140,7 +156,8 @@ GET    /api/v1/admin/moderation/audit-logs     # 管理者: 監査ログ（?targ
 
 ## 認証と秘密情報
 
-- BMZ Playerは、email + passwordで`/api/v1/auth/login`へログインし、access tokenとrefresh tokenを受け取ります。Webは`nuxt-auth-utils`のcookie sessionを使います。OAuth / OIDCのdevice flowは使いません。
+- BMZ Playerはメールアドレス、パスワード、`"client_type": "desktop"`を`/api/v1/auth/login`へ送り、access tokenとrefresh tokenを受け取ります。Webは`nuxt-auth-utils`のセッションCookieを使います。ログイン・登録で`client_type`を指定する場合、`web`と`desktop`以外の値は400になります。OAuth / OIDCのdevice flowは使いません。
+- Webでプロフィールやメールアドレスを変更してもログインは維持されます。パスワード変更と退会では、対象アカウントのセッションを失効させます。これらの操作をBearer認証で行った場合、ブラウザのCookieは書き換えません。
 - refresh tokenはrotation方式です。BMZ Player側はプロセス内のmutexでrefreshを直列化します。サーバーは直前に`rotated`になったtokenの再利用を並行retryとみなし、新しいtokenを含むsession全体の失効はしません。
 - BMZ IRのログインとrefreshの応答は`provider_key`を返します。BMZ Playerはこの値を、credentials・device key・`ir_score_jobs.provider`・`primary_provider`の識別子に使います。ローカルのIRは`bmz-dev`、本番のIRは`bmz`を返します。サーバー側では`NUXT_IR_PROVIDER_KEY`で明示的に変更できます。
 - 認証情報には接続先のorigin（scheme、host、port）を保存します。設定行のoriginが保存値と異なる場合、その行は未ログインとして扱います。ログアウトで別originの認証情報を削除することはありません。
@@ -888,7 +905,8 @@ BMZ IR の管理画面で「クライアントバージョン」を開き、投�
 - refreshでは、旧tokenのrotationを「旧tokenが有効でユーザーがBANされていない」ことを条件にした1文で、新しいtokenの組の追加を「旧tokenがこのrotationの結果のまま残っていてBANされていない」ことを条件にした1文で行います。D1は書き込みを1文ずつ原子的に適用するため、BANがどの時点に割り込んでも、BAN後に有効なtokenは残らず、BANによる失効をrotationで上書きしません。同じtokenでの並行refreshは1つだけが成功します。新しいtokenの追加に失敗した場合はtokenを返さず、ユーザーはログインし直します。
 - ログイン・登録のtokenの組も、「ユーザーがBANされていない」ことを条件にした1文で追加します。BANの確認の後にBANが確定した場合はtokenを発行せず`ACCOUNT_BANNED`を返し、追加の後にBANが確定した場合はBANがそのtokenを失効させます。
 - BANによるセッションの失効と付け替えは、書き込み時点でもユーザーがBAN中の場合だけ行います。refreshがBANを読み取った後に解除・再ログインがあっても、解除後のセッションは失効しません（そのrefreshには、読み取った時点の結果として403を返します）。
-- ログアウト（`POST /api/v1/auth/logout`）は、Bearerのaccess token、bodyの`refresh_token`、Webのcookie sessionのうち、有効（失効しておらず期限内）なものが属するセッショングループ全体を失効させます。グループはサーバー側でtokenから求め、他の端末のセッションには触れません。refreshと同時に実行されても、refreshが先なら新しいtokenも同じグループとして失効し、rotationと新しいtokenの追加の間にログアウトが確定すれば追加が成立しません。失効済み・期限切れのtokenだけを提示した場合は何も変更しませんが、クライアントがローカルのtokenを破棄できるよう、応答は常に成功です。
+- ログアウト（`POST /api/v1/auth/logout`）は、Bearerのaccess token、本文の`refresh_token`、Webセッションに対応するグループを失効させます。提示していない端末のセッションには触れません。Webセッションの送信元を確認できない場合は403を返し、一緒に送られたトークンも失効させません。失効済み・期限切れのトークンだけを提示した場合は、何も変更せず成功を返します。
+- ログアウトとrefreshが同時に実行され、refreshが先に完了した場合、新しいトークンも同じグループとして失効します。rotationと新しいトークンの追加の間にログアウトが確定すれば、追加は成立しません。
 - 制限の判定とscoreの保存は、同じrequestの中で続けて行いますが、1つのtransactionではありません。判定の直後に制限した場合、そのrequestのscoreは保存されることがあります。そのscoreは制限より前に送られたものと同じ扱いになり、制限中は公開の表示から除外され、解除後に表示されます。
 - 公開APIの応答には、制限の理由・メモ・管理者のIDやメールアドレスを含めません。制限中の対象は「存在しない」（404）として扱います。
 

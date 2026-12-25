@@ -1,7 +1,17 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
-import { createApp, eventHandler, readBody, toNodeListener } from 'h3'
+import {
+  createApp,
+  createRouter,
+  deleteCookie,
+  eventHandler,
+  getHeader,
+  readBody,
+  toNodeListener,
+} from 'h3'
 import { fetchNodeRequestHandler, type NodeRequestHandler } from 'node-mock-http'
 import requestBodyMiddleware from '../server/middleware/00.request-body'
+import sessionCsrfMiddleware from '../server/middleware/01.session-csrf'
+import { assertSameOriginForCookieMutation } from '../server/utils/csrf'
 import { MAX_REPLAY_BYTES } from '../shared/constants/ir'
 import { MAX_REQUEST_BODY_BYTES } from '../shared/utils/request_body_limit'
 
@@ -58,8 +68,8 @@ test('GET and HEAD enforce the stream limit even without a declared length', asy
   }
 })
 
-test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
-  const app = createApp({
+function nitroApp() {
+  return createApp({
     onRequest(event) {
       const req = event.node.req
       if (
@@ -71,9 +81,13 @@ test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', asy
         throw new Error('missing Nitro platform')
       event.context._platform = req.__unenv__._platform
     },
-  })
-    .use(requestBodyMiddleware)
-    .use(eventHandler(async (event) => (await readBody(event)) ?? { empty: true }))
+  }).use(requestBodyMiddleware)
+}
+
+test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
+  const app = nitroApp().use(
+    eventHandler(async (event) => (await readBody(event)) ?? { empty: true }),
+  )
   // node-mock-http supplies the subset of Node's request/response used by H3.
   const handler = toNodeListener(app) as unknown as NodeRequestHandler
   for (const [path, payload] of [
@@ -99,6 +113,91 @@ test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', asy
     )
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual(payload ?? { empty: true })
+  }
+})
+
+test('the Worker preserves the public HTTPS origin and cookie across Nitro body handling', async () => {
+  const app = nitroApp().use(
+    eventHandler(async (event) => {
+      assertSameOriginForCookieMutation(event)
+      return { cookie: getHeader(event, 'cookie'), body: await readBody(event) }
+    }),
+  )
+  const handler = toNodeListener(app) as unknown as NodeRequestHandler
+  const origin = 'https://ir.example.invalid'
+  const payload = { scope: 'all_buckets' }
+  const cookie = 'bmz-session=fixture'
+  for (const [method, evidence, expected] of [
+    ['POST', { origin }, 200],
+    ['DELETE', { referer: origin + '/scores' }, 200],
+    ['PUT', { 'sec-fetch-site': 'same-origin' }, 200],
+    ['PUT', { origin: 'http://ir.example.invalid' }, 403],
+    ['POST', { origin: origin + ':8443' }, 403],
+    ['DELETE', { origin, 'sec-fetch-site': 'same-site' }, 403],
+    ['DELETE', {}, 403],
+  ] as const) {
+    // Reproduce Nitro's Cloudflare module options, including URL.protocol's colon.
+    fetchHandler.mockImplementationOnce(async (request) => {
+      const url = new URL(request.url)
+      return fetchNodeRequestHandler(handler, url.pathname, {
+        host: url.hostname,
+        protocol: url.protocol,
+        method: request.method,
+        headers: request.headers,
+        body: method === 'DELETE' ? undefined : Buffer.from(await request.arrayBuffer()),
+        context: { _platform: { cloudflare: { request, url } } },
+      })
+    })
+    const response = await run(
+      new Request(origin + '/api/v1/charts/abc/self-scores', {
+        method,
+        headers: { 'content-type': 'application/json', cookie, ...evidence },
+        body: JSON.stringify(payload),
+      }),
+    )
+    expect(response.status).toBe(expected)
+    if (expected === 200) expect(await response.json()).toEqual({ cookie, body: payload })
+  }
+})
+
+test('the Worker guards encoded session DELETE paths before the router clears the cookie', async () => {
+  const router = createRouter().delete(
+    '/api/_auth/session',
+    eventHandler((event) => {
+      deleteCookie(event, 'bmz-session')
+      return { loggedOut: true }
+    }),
+  )
+  const app = nitroApp().use(sessionCsrfMiddleware).use(router)
+  const handler = toNodeListener(app) as unknown as NodeRequestHandler
+  const origin = 'https://ir.example.invalid'
+  for (const path of ['/api/%5Fauth/session', '/api/%5Fauth/session/?test=1']) {
+    for (const [evidence, expected] of [
+      [{}, 403],
+      [{ origin: 'https://other.invalid' }, 403],
+      [{ origin }, 200],
+    ] as const) {
+      fetchHandler.mockImplementationOnce(async (request) => {
+        const url = new URL(request.url)
+        // Nitro forwards the encoded path. H3 must route and guard the same URL.
+        return fetchNodeRequestHandler(handler, url.pathname + url.search, {
+          host: url.hostname,
+          protocol: url.protocol,
+          method: request.method,
+          headers: request.headers,
+          context: { _platform: { cloudflare: { request, url } } },
+        })
+      })
+      const response = await run(
+        new Request(origin + path, {
+          method: 'DELETE',
+          headers: { cookie: 'bmz-session=fixture', ...evidence },
+        }),
+      )
+      expect(response.status).toBe(expected)
+      if (expected === 403) expect(response.headers.getSetCookie()).toEqual([])
+      else expect(response.headers.get('set-cookie')).toContain('bmz-session=;')
+    }
   }
 })
 

@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
-import { requireIrUser } from '../../../utils/auth'
+import { requireIrAuthentication } from '../../../utils/auth'
 import { normalizeEmail, readPassword } from '../../../utils/auth_input'
 
 interface EmailBody {
@@ -9,7 +9,7 @@ interface EmailBody {
 }
 
 export default defineEventHandler(async (event) => {
-  const user = await requireIrUser(event)
+  const { user, viaCookie } = await requireIrAuthentication(event)
   const body = (await readBody(event)) as EmailBody
   const currentPassword = readPassword(body.current_password)
   const email = normalizeEmail(body.email)
@@ -46,9 +46,11 @@ export default defineEventHandler(async (event) => {
     where: eq(schema.profiles.id, user.id),
   })
   const displayName = profile?.displayName ?? ''
-  await replaceUserSession(event, {
-    user: { id: user.id, email, displayName },
-  })
+  if (viaCookie) {
+    await setUserSession(event, {
+      user: { id: user.id, email, displayName },
+    })
+  }
 
   return { player: { id: user.id, email, display_name: displayName } }
 })

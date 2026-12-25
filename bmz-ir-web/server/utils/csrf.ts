@@ -1,22 +1,18 @@
 import { createError, getHeader, getRequestURL } from 'h3'
 import type { H3Event } from 'h3'
-import { getBearerToken } from './auth'
 
-/**
- * Cookie-authenticated mutating requests from browsers must originate from the same site/origin.
- * Bearer-token desktop/API requests are not subject to browser CSRF and bypass this check.
- */
+/** Callers decide whether they use a web session. Never infer that from a header here. */
 export function assertSameOriginForCookieMutation(event: H3Event): void {
-  if (getBearerToken(event)) {
-    return
-  }
-
   const fetchSite = getHeader(event, 'sec-fetch-site')?.trim().toLowerCase()
   if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
     throw createError({ statusCode: 403, statusMessage: 'Cross-site request blocked' })
   }
 
-  const requestOrigin = getRequestURL(event).origin
+  // Nitro's Node adapter can lose the HTTPS scheme or port. The Worker request
+  // retains the public URL even when no forwarded headers are present.
+  const platform = event.context.cloudflare ?? event.context._platform?.cloudflare
+  const url = platform?.request?.url
+  const requestOrigin = url ? new URL(url).origin : getRequestURL(event).origin
   const origin = getHeader(event, 'origin')?.trim()
   if (origin) {
     if (origin !== requestOrigin) {

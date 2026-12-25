@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
 import { and, eq, isNull } from 'drizzle-orm'
@@ -36,7 +36,10 @@ mock.module('hub:db', () => ({ db, schema }))
 const deleteBlob = mock(async () => {})
 mock.module('hub:blob', () => ({ blob: { delete: deleteBlob, del: deleteBlob } }))
 
-const runtimeConfig = { ir: { adminUserIds: 'admin', providerKey: 'bmz-test' } }
+const runtimeConfig = {
+  ir: { adminUserIds: 'admin', providerKey: 'bmz-test' },
+  session: { name: 'bmz-session' },
+}
 Object.assign(globalThis, {
   defineEventHandler: (handler: unknown) => handler,
   getRouterParam: h3.getRouterParam,
@@ -92,6 +95,11 @@ const refreshHandler = (await import('../../api/v1/auth/refresh.post')).default 
 const logoutHandler = (await import('../../api/v1/auth/logout.post')).default as Handler
 const registerHandler = (await import('../../api/v1/auth/register.post')).default as Handler
 const scoresPostHandler = (await import('../../api/v1/scores.post')).default as Handler
+const batchHandler = (await import('../../api/v1/scores/batch.post')).default as Handler
+const replayUrlHandler = (await import('../../api/v1/scores/[id]/replay/upload-url.post'))
+  .default as Handler
+const replayUploadHandler = (await import('../../api/v1/scores/[id]/replay/upload.put'))
+  .default as Handler
 const ownScoresHandler = (await import('../../api/v1/me/scores.get')).default as Handler
 const accountDeleteHandler = (await import('../../api/v1/account/index.delete')).default as Handler
 const chartDeleteHandler = (await import('../../api/v1/charts/[sha256]/self-scores.delete'))
@@ -184,8 +192,9 @@ function event(options: {
   params?: Record<string, string>
   body?: Record<string, unknown>
   token?: string
+  headers?: Record<string, string>
 }): H3Event {
-  const headers: Record<string, string> = { host: 'ir.example.invalid' }
+  const headers: Record<string, string> = { host: 'ir.example.invalid', ...options.headers }
   if (options.token) headers.authorization = `Bearer ${options.token}`
   if (options.body) headers['content-type'] = 'application/json'
   return {
@@ -288,6 +297,91 @@ test('score deletion requires same-origin evidence for cookie sessions only', as
   } finally {
     Object.assign(globalThis, { getUserSession: original })
   }
+})
+
+describe('cookie-authenticated mutations', () => {
+  const origin = 'http://ir.example.invalid'
+  const original = (globalThis as Record<string, unknown>).getUserSession
+  beforeEach(async () => {
+    const { sessionGroupId } = await createAuthTokens('admin')
+    const session = { user: { id: 'admin' }, secure: { sessionGroupId } }
+    Object.assign(globalThis, { getUserSession: async () => session })
+  })
+  afterEach(() => {
+    Object.assign(globalThis, { getUserSession: original })
+  })
+
+  test('only reads and authenticated Bearer requests can omit origin evidence', async () => {
+    for (const method of ['GET', 'HEAD', 'OPTIONS']) {
+      expect((await requireIrUser(event({ method }))).id).toBe('admin')
+    }
+    const { accessToken: token } = await createAuthTokens('alice', { clientType: 'desktop' })
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      await expectHttpError(requireIrUser(event({ method })), 403)
+      await expectHttpError(requireIrUser(event({ method, token: ' ' })), 403)
+      await expectHttpError(requireIrUser(event({ method, token: 'invalid' })), 401)
+      expect((await requireIrUser(event({ method, token }))).id).toBe('alice')
+      expect((await requireIrUser(event({ method, headers: { origin } }))).id).toBe('admin')
+    }
+  })
+
+  test('a conflicting source cannot be rescued by another header', async () => {
+    for (const headers of [
+      { origin, 'sec-fetch-site': 'same-site' },
+      { origin, 'sec-fetch-site': 'cross-site' },
+      { origin: 'null', referer: origin },
+      { origin: origin + ':8080', 'sec-fetch-site': 'same-origin' },
+      { referer: 'https://ir.example.invalid/path', 'sec-fetch-site': 'same-origin' },
+    ]) {
+      await expectHttpError(requireIrUser(event({ method: 'POST', headers })), 403)
+    }
+  })
+
+  test('score submissions stop before consuming quota or writing scores', async () => {
+    const post = (body: Record<string, unknown>) => event({ method: 'POST', body })
+    await expectHttpError(scoresPostHandler(post({ ...submission() })), 403)
+    await expectHttpError(batchHandler(post({ scores: [submission()] })), 403)
+    await expectHttpError(courseScoresPostHandler(post(coursePayload([CHART_A], 'csrf'))), 403)
+    expect(await db.select().from(schema.authRateLimits)).toHaveLength(0)
+    expect(await db.select().from(schema.scores)).toHaveLength(0)
+    expect(await db.select().from(schema.courseScores)).toHaveLength(0)
+    await batchHandler(
+      event({ method: 'POST', headers: { origin }, body: { scores: [submission()] } }),
+    )
+    expect(await db.select().from(schema.scores)).toHaveLength(1)
+  })
+
+  test('replay requests cannot prepare an upload or start a write', async () => {
+    const payload = submission()
+    payload.replay = { hash: 'a'.repeat(64), format: 'bmz-replay-v1' }
+    const { score_id: id } = await submitScore({ id: 'admin' }, payload, [], 10)
+    const params = { id: id! }
+    await expectHttpError(replayUrlHandler(event({ method: 'POST', params })), 403)
+    await expectHttpError(replayUploadHandler(event({ method: 'PUT', params })), 403)
+    expect(await db.select().from(schema.authRateLimits)).toHaveLength(0)
+    expect(await db.select().from(schema.replayObjects)).toHaveLength(0)
+  })
+
+  test('admin changes are rejected before policy or audit writes', async () => {
+    const logs = await db.select().from(schema.moderationAuditLogs)
+    const body = { minimum_version: '0.5.4', expected_revision: 0 }
+    await expectHttpError(clientVersionPutHandler(event({ method: 'PUT', body })), 403)
+    await expectHttpError(
+      userStatusHandler(
+        event({
+          method: 'POST',
+          params: { id: 'alice' },
+          body: { status: 'banned', reason: 'test', expected_revision: 0 },
+        }),
+      ),
+      403,
+    )
+    expect(await db.select().from(schema.irClientVersionPolicies)).toHaveLength(0)
+    expect(await db.select().from(schema.userModeration)).toHaveLength(0)
+    expect(await db.select().from(schema.moderationAuditLogs)).toEqual(logs)
+    await clientVersionPutHandler(event({ method: 'PUT', headers: { origin }, body }))
+    expect(await db.select().from(schema.irClientVersionPolicies)).toHaveLength(1)
+  })
 })
 
 test('chart deletion rejects another account’s confirmation even at the same revision', async () => {
@@ -738,6 +832,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -785,6 +880,7 @@ describe('account moderation and authentication', () => {
       loginHandler(
         event({
           method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
           body: { email: 'alice@example.invalid', password: 'alice-password' },
         }),
       ),
@@ -794,7 +890,11 @@ describe('account moderation and authentication', () => {
     // 誤ったパスワードでは BAN の有無を返さない。
     await expectHttpError(
       loginHandler(
-        event({ method: 'POST', body: { email: 'alice@example.invalid', password: 'wrong' } }),
+        event({
+          method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
+          body: { email: 'alice@example.invalid', password: 'wrong' },
+        }),
       ),
       401,
     )
@@ -826,6 +926,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -848,6 +949,7 @@ describe('account moderation and authentication', () => {
     const login = await loginHandler(
       event({
         method: 'POST',
+        headers: { origin: 'http://ir.example.invalid' },
         body: { email: 'alice@example.invalid', password: 'alice-password' },
       }),
     )
@@ -972,6 +1074,7 @@ describe('account moderation and authentication', () => {
       loginHandler(
         event({
           method: 'POST',
+          headers: { origin: 'http://ir.example.invalid' },
           body: { email: 'alice@example.invalid', password: 'alice-password' },
         }),
       ),
@@ -1396,7 +1499,14 @@ describe('login, refresh, ban, and logout races', () => {
     const originalGetUserSession = (globalThis as Record<string, unknown>).getUserSession
     Object.assign(globalThis, { getUserSession: async () => session })
     try {
-      interruptBefore('insert', () => logout(undefined))
+      interruptBefore('insert', () =>
+        logoutHandler(
+          event({
+            method: 'POST',
+            headers: { cookie: 'bmz-session=web', origin: 'http://ir.example.invalid' },
+          }),
+        ),
+      )
       expect(await rotateRefreshToken(web.refreshToken, now)).toBeNull()
     } finally {
       Object.assign(globalThis, { getUserSession: originalGetUserSession })
