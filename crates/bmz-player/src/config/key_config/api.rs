@@ -210,7 +210,7 @@ pub fn restore_key_mode_defaults(
 ) -> Result<(), crate::config::play_input::InheritError> {
     if slot == KeyBindingSlot::Midi {
         let mut bindings = resolve_play_bindings_with_markers(input, key_mode)?;
-        bindings.retain(|entry| entry.device != "midi");
+        bindings.retain(|entry| !entry.device.eq_ignore_ascii_case("midi"));
         bindings.extend(crate::config::play_input::default_midi_play_bindings(key_mode));
         return persist_bindings(input, key_mode, bindings);
     }

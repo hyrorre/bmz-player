@@ -71,6 +71,29 @@ fn library_paths(db: &Path) -> Vec<String> {
 }
 
 #[test]
+fn preview_checks_data_references_against_the_configured_data_folder() {
+    let data = moved_data();
+    let entry = data.new.join("skins/x/select.luaskin");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "return {}").unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, false).unwrap();
+    let reference = outcome
+        .reports
+        .iter()
+        .flat_map(|(_, report)| &report.examples)
+        .map(|(_, new)| new.as_str())
+        .find(|path| path.starts_with("data:"))
+        .unwrap();
+    assert_eq!(reference, "data:skins/x/select.luaskin");
+    let show = |value: &str| format_rebased_destination(&data.app_paths, value);
+    assert_eq!(show(reference), reference);
+    assert_eq!(show(&entry.to_string_lossy()), entry.to_string_lossy());
+    assert_eq!(show("data:skins/missing.lua"), "data:skins/missing.lua  (not found)");
+    assert_eq!(show("data:../"), "data:../  (not found)");
+}
+
+#[test]
 fn a_preview_changes_nothing() {
     let data = moved_data();
     let config = std::fs::read(data.new.join("config.toml")).unwrap();
@@ -202,28 +225,37 @@ fn moved_data_with_collection() -> MovedData {
 
 #[test]
 fn read_only_databases_stop_apply_before_any_file_changes() {
-    for relative in ["library.db", "profiles/default/collection.db"] {
+    assert_read_only_targets_stop_apply(["library.db", "profiles/default/collection.db"]);
+}
+
+#[test]
+fn read_only_toml_files_stop_apply_before_any_file_changes() {
+    assert_read_only_targets_stop_apply(["config.toml", "profiles/default/profile.toml"]);
+}
+
+fn assert_read_only_targets_stop_apply(files: [&str; 2]) {
+    for relative in files {
         let data = moved_data_with_collection();
-        let db = data.new.join(relative);
+        let file = data.new.join(relative);
         let config = std::fs::read(&data.app_paths.config_toml).unwrap();
         let profile = data.new.join("profiles/default/profile.toml");
         let saved_profile = std::fs::read(&profile).unwrap();
         let library = std::fs::read(&data.app_paths.library_db).unwrap();
-        let before = std::fs::read(&db).unwrap();
-        let original = db.metadata().unwrap().permissions();
+        let before = std::fs::read(&file).unwrap();
+        let original = file.metadata().unwrap().permissions();
         let mut read_only = original.clone();
         read_only.set_readonly(true);
-        std::fs::set_permissions(&db, read_only).unwrap();
+        std::fs::set_permissions(&file, read_only).unwrap();
         let run = |apply| {
             rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, apply)
         };
         let preview = run(false);
         let result = run(true);
-        std::fs::set_permissions(&db, original).unwrap();
+        std::fs::set_permissions(&file, original).unwrap();
         assert_eq!(preview.unwrap().changed(), 5);
         let message = format!("{:#}", result.unwrap_err());
-        assert!(message.contains(&db.display().to_string()), "{message}");
-        assert_eq!(std::fs::read(&db).unwrap(), before);
+        assert!(message.contains(&file.display().to_string()), "{message}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read(&data.app_paths.library_db).unwrap(), library);
         assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
         assert_eq!(std::fs::read(&profile).unwrap(), saved_profile);
@@ -434,6 +466,43 @@ roots = ["{old}/custom"]
         grant["roots"][0].as_str().unwrap(),
         normalize_library_path(&data.new.join("custom").to_string_lossy())
     );
+}
+
+#[test]
+fn future_external_destination_uses_the_real_existing_ancestor_for_grants() {
+    let data = moved_data();
+    let alias = data._temp.path().join("alias");
+    let actual = data._temp.path().join("external");
+    std::fs::create_dir(&actual).unwrap();
+    link_dir(&actual, &alias);
+    let destination = alias.join("future/bmz");
+    let old = normalize_library_path(&data.old.to_string_lossy());
+    let profile = data.new.join("profiles/default/profile.toml");
+    std::fs::write(
+        &profile,
+        format!(
+            r#"
+[skin]
+select = "{old}/custom/select.lua"
+[skin.external_access."{old}/custom/select.lua"]
+entry = "{old}/custom/select.lua"
+roots = ["{old}/custom"]
+"#
+        ),
+    )
+    .unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &old, destination.to_str(), true).unwrap();
+    assert!(outcome.applied);
+    assert!(!destination.exists());
+    let entry = destination.join("custom/select.lua");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "return {}").unwrap();
+    let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    let key = data.app_paths.skin_access_key(&entry).unwrap();
+    assert_eq!(doc["skin"]["select"].as_str(), Some(key.as_str()));
+    let access = doc["skin"]["external_access"].clone().try_into().unwrap();
+    data.app_paths.skin_path_context_with_access(&access, &entry).unwrap();
 }
 
 #[test]

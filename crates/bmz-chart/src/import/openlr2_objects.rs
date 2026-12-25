@@ -1003,10 +1003,10 @@ pub(super) fn rebuild(
                         kind: Lr2NoteKeyKind::Synthetic,
                     },
                 });
-                let end_tick =
-                    ChartTick(o.ln_end_tick.unwrap_or(tick.0).saturating_add(shift_ticks));
-                let end_sub_tick =
-                    if o.ln_end_tick.is_some() { o.ln_end_sub_tick } else { o.sub_tick };
+                let (end_tick, end_sub_tick) = match o.ln_end_tick {
+                    Some(raw) => (ChartTick(raw.saturating_add(shift_ticks)), o.ln_end_sub_tick),
+                    None => (tick, o.sub_tick),
+                };
                 let end_time = floor_us(o.realtime_ln);
                 lane_notes[lane.index()].push(NoteEvent {
                     id: start_id,

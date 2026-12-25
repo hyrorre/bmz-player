@@ -24,7 +24,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, Read, Write},
     os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -217,7 +217,8 @@ pub fn apply_command(path: &Path) -> i32 {
     let reporter = Reporter::start();
     reporter.send(Report::Progress(ApplyProgress::at(ApplyStage::Waiting, false)));
     let root = &request.root;
-    let log = |text: &str| write_log(&request.work, text);
+    // Both a clean update and a successful rollback can remove the job before exec.
+    let updater = root.join(crate::WORK_DIR);
     let result = wait_for_instances(&locks.instance).and_then(|()| {
         apply::apply_reporting(root, &request.work, check_new_version, test_checkpoint, &mut |p| {
             reporter.send(Report::Progress(p));
@@ -229,20 +230,31 @@ pub fn apply_command(path: &Path) -> i32 {
         to: prepared.to.clone(),
         message,
     };
-    match result {
+    let (restart_version, retained_job) = match result {
         Ok(applied) => {
-            log(&format!(
-                "Updated {} to {}. Kept changed files: {:?}\n",
-                applied.from, applied.to, applied.kept
-            ));
+            if let Some(job) = &applied.job {
+                write_log(
+                    job,
+                    &format!(
+                        "Updated {} to {}. Kept changed files: {:?}\n",
+                        applied.from, applied.to, applied.kept
+                    ),
+                );
+                if let Some(warning) = &applied.warning {
+                    write_log(job, &format!("Cleanup after the update failed: {warning}\n"));
+                }
+            }
             if let Some(warning) = applied.warning {
-                log(&format!("Cleanup after the update failed: {warning}\n"));
                 let _ = locks::write_notice(root, &notice(NoticeKind::Cleanup, warning));
             }
             reporter.send(Report::Outcome(Outcome::Updated));
+            (applied.to, applied.job)
         }
         Err(error) => {
-            log(&format!("{error:#}\n"));
+            write_log(
+                &updater,
+                &format!("Update {} to {} failed: {error:#}\n", prepared.from, prepared.to),
+            );
             if apply::pending_update(root).unwrap_or(true) {
                 // The launcher finishes the recovery when BMZ Player is started again.
                 reporter.send(Report::Outcome(Outcome::Interrupted));
@@ -251,8 +263,9 @@ pub fn apply_command(path: &Path) -> i32 {
             }
             let _ = locks::write_notice(root, &notice(NoticeKind::Failed, format!("{error:#}")));
             reporter.send(Report::Outcome(Outcome::Failed));
+            (prepared.from, None)
         }
-    }
+    };
     reporter.send(Report::Progress(ApplyProgress::at(ApplyStage::Starting, false)));
     reporter.finish();
     drop(locks);
@@ -262,7 +275,11 @@ pub fn apply_command(path: &Path) -> i32 {
         restart.env(READY_FD_ENV, fd.to_string());
     }
     let error = restart.current_dir(restart_dir(root, working_dir.as_deref())).exec();
-    log(&format!("BMZ Player did not restart: {error}\n"));
+    let message = format!("BMZ Player did not restart: {error} (version {restart_version})\n");
+    write_log(&updater, &message);
+    if let Some(job) = retained_job {
+        write_log(&job, &message);
+    }
     1
 }
 
@@ -372,12 +389,20 @@ pub fn recover_command(root: &Path) -> i32 {
     }
 }
 
-fn write_log(work: &Path, text: &str) {
+fn write_log(directory: &Path, text: &str) {
     let _ = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(work.join(LOG))
-        .and_then(|mut log| log.write_all(text.as_bytes()));
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(directory.join(LOG))
+        .and_then(|mut log| {
+            let meta = log.metadata()?;
+            if meta.is_file() && meta.nlink() == 1 {
+                log.write_all(text.as_bytes())?;
+            }
+            Ok(())
+        });
 }
 
 /// Waits until every BMZ process of the package, the player that started the update

@@ -269,6 +269,8 @@ cargo-about generate --workspace --locked --fail \
 
 The package scripts pass the relevant target/features when they create release
 artifacts. Review `about.toml` before accepting newly introduced license IDs.
+The generated report includes the MIT license for `midir`, the Rust library
+used for MIDI input.
 
 ## BMZ IR Web
 

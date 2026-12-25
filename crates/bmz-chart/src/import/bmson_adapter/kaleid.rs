@@ -97,14 +97,14 @@ pub(super) fn append(
                 boundaries,
                 y,
                 IntermediateObjectKind::KaleidNote { lane, kind, recovery, mode },
-            );
+            )?;
             if kind == KaleidNoteKind::DummyLong {
                 push(
                     chart,
                     boundaries,
                     y.saturating_add(length),
                     IntermediateObjectKind::KaleidNote { lane, kind, recovery: 0.0, mode },
-                );
+                )?;
             }
             chart.metadata.kaleid.source.potion |= kind == KaleidNoteKind::Potion;
             chart.metadata.kaleid.source.dummy |= kind != KaleidNoteKind::Potion;
@@ -150,9 +150,9 @@ pub(super) fn append(
                     paired: false,
                     length_ticks: Some(length_ticks),
                 },
-            );
+            )?;
             if let Some(wav_key) = wav {
-                push(chart, boundaries, y, IntermediateObjectKind::Bgm { wav_key });
+                push(chart, boundaries, y, IntermediateObjectKind::Bgm { wav_key })?;
             }
             chart.metadata.kaleid.source.free_zone = true;
         }
@@ -161,7 +161,7 @@ pub(super) fn append(
         if let (Some(y), Some(factor)) =
             (event["y"].as_u64(), event["rate"].as_f64().filter(|v| v.is_finite() && *v > 0.0))
         {
-            push(chart, boundaries, y, IntermediateObjectKind::SetSpeed { factor });
+            push(chart, boundaries, y, IntermediateObjectKind::SetSpeed { factor })?;
         } else {
             diagnostic(chart, "speed_events");
         }
@@ -176,14 +176,9 @@ fn push(
     boundaries: &super::super::bmson_timing::MeasureBoundaries,
     y: u64,
     kind: IntermediateObjectKind,
-) {
-    let time = pulse_to_obj_time(y, boundaries);
-    chart.objects.push(IntermediateObject {
-        measure: time.track().0 as u32,
-        position_num: time.numerator() as u32,
-        position_den: time.denominator().get() as u32,
-        kind,
-    });
+) -> Result<(), ImportError> {
+    chart.objects.push(bmson_object(y, boundaries, kind)?);
+    Ok(())
 }
 
 fn diagnostic(chart: &mut IntermediateChart, key: &str) {

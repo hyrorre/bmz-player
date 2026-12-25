@@ -43,6 +43,28 @@ pub fn scored_note_count(chart: &PlayableChart) -> u32 {
     scored_note_count_excluding_lanes(chart, &[false; LANE_COUNT])
 }
 
+/// Keep the same denominator at play start and after a branch replaces the chart.
+/// Only a copy of the primary lanes doubles the LR2 loader's count. Adding a
+/// separately loaded opponent leaves it unchanged.
+pub fn scored_note_count_for_play(
+    chart: &PlayableChart,
+    rule: RuleMode,
+    display_only: &[bool; LANE_COUNT],
+    independent_opponent: bool,
+) -> u32 {
+    if rule == RuleMode::Lr2 && chart.metadata.key_modes.has_display_only_opponent() {
+        let primary = if independent_opponent {
+            chart.total_notes
+        } else {
+            // A plain copy built without the play transform has no saved total.
+            chart.metadata.battle_first_player_total.unwrap_or(chart.total_notes / 2)
+        };
+        scored_note_count_from_total(chart, primary, display_only)
+    } else {
+        scored_note_count_excluding_lanes(chart, display_only)
+    }
+}
+
 /// Returns the score denominator after omitting presentation-only lanes.
 ///
 /// A 5K/7K battle skin stores its opponent notes in the 2P lanes of the

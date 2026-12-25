@@ -93,5 +93,5 @@ Set them up using "Set up keys and controllers" in [Setup](02-setup.md) and [Tim
 ### Main differences from LR2 and beatoraja
 
 - All settings are in the settings window opened with **F1**. There is no separate launcher.
-- There are five hi-speed modes. See [Play options](05-play-options.md) for which to choose if you want LR2 or beatoraja behavior.
+- There are six hi-speed modes. See [Play options](05-play-options.md) for which to choose if you want LR2 or beatoraja behavior.
 - You can choose whether to play long notes as LN, CN, or HCN. Scores are saved separately for each LN type.

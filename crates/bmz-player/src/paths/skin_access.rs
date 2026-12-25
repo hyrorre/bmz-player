@@ -122,6 +122,30 @@ impl AppPaths {
     }
 }
 
+/// The destination of a migration may not exist yet. Resolve only the existing
+/// prefix of the directory, never a new link inside an approved skin tree.
+pub(super) fn planned_skin_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let mut parent = path;
+    loop {
+        match bmz_skin_assets::canonicalize_skin_path(parent) {
+            Ok(mut real) => {
+                if parent != path {
+                    real.push(path.strip_prefix(parent).expect("ancestor of the destination"));
+                }
+                return Ok(real);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A dangling link is not an uncreated directory.
+                if parent.symlink_metadata().is_ok() {
+                    return Err(error);
+                }
+                parent = parent.parent().ok_or(error)?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// 新しい許可と保存パスの付け替えで同じ広さの制限を使う。
 pub(super) fn check_skin_access_root(root: &Path, protected: &[PathBuf]) -> Result<()> {
     let real = match bmz_skin_assets::canonicalize_skin_path(root) {
@@ -131,8 +155,9 @@ pub(super) fn check_skin_access_root(root: &Path, protected: &[PathBuf]) -> Resu
     };
     anyhow::ensure!(
         real.parent().is_some()
-            && !protected.iter().any(|dir| bmz_skin_assets::canonicalize_skin_path(dir)
-                .is_ok_and(|dir| dir.starts_with(&real))),
+            && !protected
+                .iter()
+                .any(|dir| planned_skin_dir(dir).is_ok_and(|dir| dir.starts_with(&real))),
         "skin access root is too broad: {}. Choose a dedicated skin folder",
         root.display()
     );

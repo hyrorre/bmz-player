@@ -417,6 +417,39 @@ fn update_refuses_older_versions_and_symlinked_package_directories() {
 }
 
 #[test]
+fn unsupported_no_replace_is_reported_without_leaving_probe_files() {
+    let work = tempfile::tempdir().unwrap();
+    for code in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP] {
+        let error = apply::check_restore_support(work.path(), |from, to| {
+            assert!(from.is_dir() && !to.exists());
+            Err(std::io::Error::from_raw_os_error(code))
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("update manually"));
+        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().raw_os_error(), Some(code));
+        assert_eq!(fs::read_dir(work.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn failed_restore_probe_stops_before_the_journal_or_the_first_move() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let before = snapshot(root);
+    let work = prepared(&fixture);
+    // The destination of a no-replace rename is already occupied.
+    let occupied = work.path.join("restore-probe-moved");
+    fs::create_dir(&occupied).unwrap();
+    let error = apply(root, &work.path, ok_check, |_| panic!("started moving files")).unwrap_err();
+    assert!(format!("{error:#}").contains("RENAME_NOREPLACE"), "{error:#}");
+    assert!(occupied.is_dir());
+    assert!(!work.path.join("restore-probe").exists());
+    assert!(!work.path.join("backup").exists());
+    assert!(!pending_update(root).unwrap());
+    assert_eq!(snapshot(root), before);
+}
+
+#[test]
 fn every_failure_before_commit_restores_the_previous_version() {
     for step in 0..32 {
         let fixture = fixture();

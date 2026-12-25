@@ -717,6 +717,34 @@ fn seek_batches_stable_hcn_only_between_scoring_boundaries() {
 }
 
 #[test]
+fn replay_seek_invalidates_checkpoints_when_rank_compatibility_changes() {
+    use bmz_chart::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec};
+
+    let mut template = replay_session(LongNoteMode::Ln, false);
+    let metadata = &mut Arc::make_mut(&mut template.chart).metadata;
+    metadata.source_format = ChartSourceFormat::Bmson;
+    metadata.legacy_judge_rank_spec =
+        Some(JudgeRankSpec { value: 0, kind: JudgeRankKind::BmsRank });
+    // Move the first tap 30ms past its note, between the two GREAT windows.
+    template.replay_player.as_mut().unwrap().events[4].time = TimeUs(1_530_000);
+    let target = TimeUs(2_300_000);
+    for (bmson, headers) in [(true, false), (false, true)] {
+        let mut cache = ReplaySeekCache::with_layout(1_000_000, 2);
+        let mut first = fresh_seek_session(&template);
+        cache.prepare(&mut first, target);
+        let mut cold = fresh_seek_session(&template);
+        let replay = cold.replay_player.as_mut().unwrap();
+        replay.legacy_bmson_rank = bmson;
+        replay.legacy_rank_headers = headers;
+        let mut warm = fresh_seek_session(&cold);
+        prepare_viewer_seek(&mut cold, target);
+        assert_ne!(first.score.ex_score(), cold.score.ex_score(), "{bmson} {headers}");
+        cache.prepare(&mut warm, target);
+        assert_eq!(seek_fingerprint(&warm), seek_fingerprint(&cold), "{bmson} {headers}");
+    }
+}
+
+#[test]
 fn replay_seek_checkpoint_matches_cold_seeks_and_rejects_changed_gauge() {
     let template = long_replay_session(LongNoteMode::Hcn, true);
     let mut cache = ReplaySeekCache::default();

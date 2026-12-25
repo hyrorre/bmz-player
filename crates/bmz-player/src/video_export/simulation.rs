@@ -83,7 +83,6 @@ pub struct Simulation {
     skin_events: Vec<bmz_gameplay::session::SkinRuntimeEvent>,
     judge_graph: crate::screens::result_model::PlayJudgeGraphTracker,
     note_graphs: bmz_render::snapshot::PlayNoteGraphs,
-    target_note_count: u32,
     result_graph: Option<crate::screens::result_model::ResultGraphCollector>,
 }
 
@@ -152,8 +151,6 @@ impl Simulation {
             }
         }
         let note_graphs = prepared.play.render_snapshot_cache.play_note_graphs.clone();
-        let target_note_count =
-            bmz_gameplay::score::scored_note_count(&prepared.play.session.chart);
         let judge_graph = crate::screens::result_model::PlayJudgeGraphTracker::new(
             &prepared.play.session.chart,
             &prepared.play.session.result_judgements,
@@ -182,7 +179,6 @@ impl Simulation {
             skin_events: Vec::new(),
             judge_graph,
             note_graphs,
-            target_note_count,
             result_graph: None,
         };
         let volume = result.system_volume();
@@ -214,7 +210,7 @@ impl Simulation {
         );
         summary.target = play.target_option;
         let target = play.resolved_target.clone().or_else(|| {
-            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best)
+            play.target_option.resolve_local_target(session.scored_total_notes, self.prepared.best)
         });
         summary.apply_effective_target(target.as_ref());
         if let Some(best) = &self.prepared.result_best {
@@ -293,7 +289,6 @@ impl Simulation {
         let frame = advance_offline_session_frame(session, &mut self.queue);
         if previous_chart.is_some_and(|before| !std::sync::Arc::ptr_eq(&before, &session.chart)) {
             check_export_duration(session.chart.end_time)?;
-            self.target_note_count = bmz_gameplay::score::scored_note_count(&session.chart);
             self.prepared.play.render_snapshot_cache =
                 crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
             self.judge_graph.rebind_chart(
@@ -466,7 +461,7 @@ impl Simulation {
         let chart_us =
             self.timing.chart_time(scene_us, session.audio_clock.playback_rate_percent());
         let target = play.resolved_target.clone().or_else(|| {
-            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best)
+            play.target_option.resolve_local_target(session.scored_total_notes, self.prepared.best)
         });
         let mut snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
             session,

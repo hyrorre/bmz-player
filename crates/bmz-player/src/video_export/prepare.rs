@@ -73,7 +73,7 @@ pub(super) fn prepare(
 }
 
 impl ExportInputs {
-    pub fn start(self) -> Result<Prepared> {
+    pub fn start(mut self) -> Result<Prepared> {
         let started_at = Instant::now();
         if let Some(resources) = &self.prepared_chart.archive_resources {
             crate::archive_resources::load_deferred_chart_assets(
@@ -86,7 +86,7 @@ impl ExportInputs {
         if self.prepared_chart.archive_resources.is_none() {
             validate_sound_files(&self.prepared_chart.chart, &self.sound_files)?;
         }
-        let preloaded = preload_prepared_play_chart(
+        let mut preloaded = preload_prepared_play_chart(
             &self.library,
             self.chart_id,
             self.prepared_chart,
@@ -98,6 +98,7 @@ impl ExportInputs {
         if preloaded.archive_resources.is_none() {
             validate_sound_files(&preloaded.chart, &self.sound_files)?;
         }
+        crate::app::apply_preloaded_hs_fix(&self.profile, &mut preloaded, &mut self.play_options);
         let mode = self.play_options.session_mode;
         let mut play = build_prepared_play_session_from_preloaded(
             preloaded,
@@ -313,10 +314,22 @@ pub(super) fn load_inputs_with_seed(
     let ghost = scores
         .as_ref()
         .map(|db| {
-            db.best_ghost(
-                prepared_chart.score_key,
-                bmz_gameplay::score::scored_note_count(&prepared_chart.chart),
-            )
+            let chart = &prepared_chart.chart;
+            // A later branch can have more notes than DEFAULT. The snapshot
+            // reads only the prefix corresponding to the player's progress.
+            if chart.metadata.conditional.is_some() {
+                return db.best_ghost_events(prepared_chart.score_key);
+            }
+            let display_only = chart.metadata.key_modes.has_display_only_opponent();
+            let mask = bmz_core::lane::Lane::ALL
+                .map(|lane| display_only && chart.layout_key_mode().is_second_player(lane));
+            let notes = bmz_gameplay::score::scored_note_count_for_play(
+                chart,
+                play_options.rule_mode,
+                &mask,
+                prepared_chart.opponent_chart.is_some(),
+            );
+            db.best_ghost(prepared_chart.score_key, notes)
         })
         .transpose()?
         .flatten();

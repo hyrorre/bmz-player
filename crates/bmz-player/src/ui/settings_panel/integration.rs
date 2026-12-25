@@ -76,6 +76,17 @@ fn build_screenshot_filename_settings(
     });
 }
 
+fn disconnected_gamepad_id(stable_id: &str) -> String {
+    format!("{stable_id:.20}...")
+}
+
+#[test]
+fn disconnected_gamepad_id_truncates_at_a_character_boundary() {
+    assert_eq!(disconnected_gamepad_id("1234567890123456789鍵盤"), "1234567890123456789鍵...");
+    assert_eq!(disconnected_gamepad_id("🎹音源"), "🎹音源...");
+    assert_eq!(disconnected_gamepad_id("123456789012345678901"), "12345678901234567890...");
+}
+
 pub(super) fn build_integration_settings_sections(
     ui: &mut egui::Ui,
     config: &mut AppConfig,
@@ -364,11 +375,10 @@ pub(super) fn build_integration_settings_sections(
                         .find(|pad| pad.stable_id == stable_id)
                         .map(|pad| format!("#{} {}", pad.backend_id, pad.name))
                         .unwrap_or_else(|| {
-                            let end = stable_id.len().min(20);
                             tr!(
                                 text,
                                 "settings-input-device-disconnected",
-                                "device" => format!("{}...", &stable_id[..end])
+                                "device" => disconnected_gamepad_id(stable_id)
                             )
                         }),
                     None => config.input.gamepad_slot_gilrs_ids[slot_index]

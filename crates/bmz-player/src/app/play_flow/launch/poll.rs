@@ -81,14 +81,11 @@ impl WinitApp {
                             Ok(mut prepared) => {
                                 // The translator is built only when this session opens.
                                 prepared.session_options.gamepad_slots = slots;
-                                let input = prepared.preloaded.chart.metadata.key_modes.input();
-                                prepared.session_options.hs_fix = hs_fix_option_from_profile(
-                                    self.boot.profile_config.play_mode_config(input).hs_fix,
+                                apply_preloaded_hs_fix(
+                                    &self.boot.profile_config,
+                                    &mut prepared.preloaded,
+                                    &mut prepared.session_options,
                                 );
-                                prepared.preloaded.skin_attempt.hsfix_index =
-                                    Some(crate::skin_extension::hsfix_index(
-                                        prepared.session_options.hs_fix,
-                                    ));
                                 if let Some(diagnostic) =
                                     prepared.preloaded.chart.metadata.kaleid.diagnostics.first()
                                 {

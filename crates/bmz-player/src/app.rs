@@ -995,7 +995,7 @@ pub(crate) fn result_video_export_profile(
         } else {
             modes.source()
         };
-        // The worker reads HS-FIX before it applies the actual input layout.
+        // Keep the queued profile's mirror consistent with the played layout.
         let hs_fix = snapshot.play_mode_config(modes.input()).hs_fix;
         snapshot.activate_play_mode(bmz_core::key_mode::PlayKeyModes::native(source).input());
         snapshot.play.hs_fix = hs_fix;
@@ -1007,6 +1007,18 @@ pub(crate) fn result_video_export_profile(
     snapshot.play.seven_to_nine_type = applied.seven_to_nine_type;
     snapshot.play.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
     snapshot
+}
+
+/// The final input layout can differ from the imported chart after conversion
+/// or a branch. Resolve HS-FIX without changing the source scoring settings.
+pub(crate) fn apply_preloaded_hs_fix(
+    profile: &crate::config::profile_config::ProfileConfig,
+    preloaded: &mut crate::screens::play_session::PreloadedPlaySession,
+    options: &mut crate::screens::play_session::PlaySessionOptions,
+) {
+    let input = preloaded.chart.metadata.key_modes.input();
+    options.hs_fix = hs_fix_option_from_profile(profile.play_mode_config(input).hs_fix);
+    preloaded.skin_attempt.hsfix_index = Some(crate::skin_extension::hsfix_index(options.hs_fix));
 }
 
 /// Shared profile option mapping for a noninteractive export session.

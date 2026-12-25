@@ -1562,6 +1562,7 @@ local fastest = s.key_log_float(s.key_log_renda_rate(renda, s.key_log_renda_size
 
 `key_log_renda{side=0, offset=-1, min=1, max=10, fineness=5}` は同じレーンの連続する押下の
 間隔を毎秒の打鍵数に換算し、速さ別に回数を集計します。異なるレーンの押下間隔は含めません。
+`min` には0以上の整数を指定します。負の値を指定するとエラーになります。
 1打/秒の幅を `fineness` 個に分割し、範囲外の速さは両端にまとめます。
 
 - `key_log_renda_size(r)` は区分の数を整数で返します。既定は46です。

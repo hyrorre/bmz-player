@@ -165,7 +165,9 @@ pub fn prepare(
     ensure!(super::available_space(work)? >= needed, "insufficient disk space for the update");
     let extracted = super::extract(archive, &work.join(STAGE), version, &mut checkpoint)?;
     ensure!(extracted.manifest.target == old.target, "update target mismatch");
-    plan(root, &old, &extracted.manifest)?;
+    if !plan(root, &old, &extracted.manifest)?.carry.is_empty() {
+        check_restore_support(work, rename_no_replace)?;
+    }
     atomic_json(
         &work.join(PREPARED),
         &Prepared {
@@ -379,6 +381,11 @@ pub fn apply_reporting(
         }),
     )?;
     let plan = plan(root, &old, &new)?;
+    // User files may have appeared after the download. Do this before even
+    // creating the backup or publishing a journal that might need a rollback.
+    if !plan.carry.is_empty() {
+        check_restore_support(work, rename_no_replace)?;
+    }
     let directory = work
         .file_name()
         .and_then(|name| name.to_str())
@@ -621,11 +628,28 @@ fn read_journal(root: &Path) -> Result<Journal> {
     Ok(journal)
 }
 
+/// Exercise the same operation used for rollback on the package file system.
+/// Never emulate it with an existence check followed by an overwriting rename.
+pub(super) fn check_restore_support(
+    work: &Path,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<()> {
+    let original = work.join("restore-probe");
+    let moved = work.join("restore-probe-moved");
+    fs::create_dir(&original)?;
+    if let Err(error) = rename(&original, &moved) {
+        let _ = fs::remove_dir(&original);
+        return Err(error).context(
+            "restoring user files requires renameat2 with RENAME_NOREPLACE; update manually",
+        );
+    }
+    fs::remove_dir(moved)?;
+    Ok(())
+}
+
 /// A sync tool can recreate a user's file or directory even under the updater locks.
 /// Never replace that copy, including when it appears during the recovery itself.
 fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-
     match fs::symlink_metadata(staged) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -637,6 +661,15 @@ fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
     }
     let parent = live.parent().context("missing parent")?;
     fs::create_dir_all(parent)?;
+    rename_no_replace(staged, live)?;
+    File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
     let from = std::ffi::CString::new(staged.as_os_str().as_bytes())?;
     let to = std::ffi::CString::new(live.as_os_str().as_bytes())?;
     // SAFETY: both paths remain NUL-terminated and alive for the syscall.
@@ -651,10 +684,8 @@ fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
         )
     };
     if result != 0 {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(io::Error::last_os_error());
     }
-    File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
-    File::open(parent)?.sync_all()?;
     Ok(())
 }
 
