@@ -23,6 +23,32 @@ fn rejects_missing_mismatched_or_conditional_history() {
 }
 
 #[test]
+fn practice_ghost_keeps_the_right_judges_when_a_hold_crosses_the_start() {
+    let mut chart = chart_with_hcn_long_note();
+    let mut tap = tap_chart(TimeUs(1_000_000)).lane_notes[Lane::Key1.index()][0].clone();
+    tap.id = NoteId(3);
+    tap.lane = Lane::Key2;
+    chart.lane_notes[Lane::Key2.index()].push(tap);
+    chart.total_notes += 1;
+    let ghost = BattleGhost::new(
+        &chart,
+        Arc::from([
+            Judge::Poor,
+            Judge::EmptyPoor,
+            Judge::Great,
+            Judge::EmptyPoor,
+            Judge::Good,
+            Judge::EmptyPoor,
+        ]),
+    )
+    .unwrap();
+    bmz_chart::practice::apply_practice_section(&mut chart, TimeUs(500_000), TimeUs(1_500_000));
+    let judges = ghost.judges_for_section(&chart);
+    assert_eq!(&*judges, &[Judge::EmptyPoor, Judge::Good, Judge::EmptyPoor]);
+    assert!(BattleGhost::new(&chart, judges).is_some());
+}
+
+#[test]
 fn chord_order_and_long_endpoints_use_scored_positions() {
     for mode in [LongNoteMode::Ln, LongNoteMode::Hln, LongNoteMode::Cn, LongNoteMode::Hcn] {
         let mut chart = chart_with_hcn_long_note();

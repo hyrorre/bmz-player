@@ -12,6 +12,7 @@ pub(super) fn install_sandbox(
     load_dependencies: Option<Arc<Mutex<SkinLoadDependencies>>>,
 ) -> Result<Arc<Mutex<MainStateProbe>>> {
     lua.set_memory_limit(LUA_MEMORY_LIMIT_BYTES).context("failed to set Lua skin memory limit")?;
+    remember_table_writers(lua)?;
     let main_state_probe = Arc::new(Mutex::new(MainStateProbe::default()));
     let file_overlay = Arc::new(Mutex::new(LuaFileOverlay::new(runtime_state.file_store.clone())));
     {

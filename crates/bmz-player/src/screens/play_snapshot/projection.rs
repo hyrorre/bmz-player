@@ -341,7 +341,7 @@ impl PlayfieldProjection {
             let opponent_view = PlayfieldView {
                 opponent_layout: Some(mode),
                 hide_auto_scratch_notes: false,
-                // Practice は対戦相手を持たない。相手の譜面は自分の ID 集合と対応しない。
+                // 相手の譜面は練習範囲外のノートを除いてあり、自分の ID 集合は使わない。
                 practice_source_hidden_notes: None,
                 replay_presses: &[],
                 chart: &opponent.chart,
@@ -384,13 +384,14 @@ struct OpponentProjection {
 
 impl OpponentProjection {
     fn new(opponent: &bmz_gameplay::session::BattleOpponentSession) -> Self {
+        let chart = opponent.display_chart();
         Self {
-            chart: opponent.chart.clone(),
+            chart: chart.clone(),
             timing_map: TimingMap::from_chart_timing_events(
-                opponent.chart.metadata.initial_bpm,
-                &opponent.chart.timing_events,
+                chart.metadata.initial_bpm,
+                &chart.timing_events,
             ),
-            cache: PlayRenderSnapshotCache::from_chart(&opponent.chart),
+            cache: PlayRenderSnapshotCache::from_chart(chart),
             judged_notes: HashMap::new(),
             hln_bodies: Vec::new(),
             lanes: opponent.judge.core.lanes,
@@ -399,13 +400,14 @@ impl OpponentProjection {
         }
     }
     fn update(&mut self, opponent: &bmz_gameplay::session::BattleOpponentSession) {
-        if !Arc::ptr_eq(&self.chart, &opponent.chart) {
-            self.chart = opponent.chart.clone();
+        let chart = opponent.display_chart();
+        if !Arc::ptr_eq(&self.chart, chart) {
+            self.chart = chart.clone();
             self.timing_map = TimingMap::from_chart_timing_events(
-                opponent.chart.metadata.initial_bpm,
-                &opponent.chart.timing_events,
+                chart.metadata.initial_bpm,
+                &chart.timing_events,
             );
-            self.cache = PlayRenderSnapshotCache::from_chart(&opponent.chart);
+            self.cache = PlayRenderSnapshotCache::from_chart(chart);
         }
         self.judged_notes.clone_from(&opponent.judge.core.judged_notes);
         self.hln_bodies.clear();
@@ -413,6 +415,30 @@ impl OpponentProjection {
         self.lanes = opponent.judge.core.lanes;
         self.window_set = opponent.judge.core.window_set;
         self.lane_hcn_timer = opponent.lane_hcn_timer;
+        if let Some(section) = opponent.practice_section() {
+            // The cut chart has different pair indices from the replay judge.
+            use bmz_gameplay::session::HoldTimerSource;
+            self.hln_bodies.retain_mut(|body| {
+                let id = opponent.chart.long_notes[body.pair_index].start_note_id;
+                let Some(index) = section.pair_index(id) else { return false };
+                body.pair_index = index;
+                true
+            });
+            for &key in chart.layout_key_mode().active_lanes() {
+                let lane = &mut self.lanes[key.index()];
+                lane.next_note_index = section.lane_cursor(key, lane.next_note_index);
+                lane.next_mine_index = section.lane_cursor(key, lane.next_mine_index);
+                lane.active_long = lane.active_long.and_then(|mut active| {
+                    active.pair_index = section.pair_index(active.start_note_id)?;
+                    Some(active)
+                });
+                let timer = &mut self.lane_hcn_timer[key.index()];
+                *timer = timer.filter(|timer| {
+                    let (HoldTimerSource::Hcn(id) | HoldTimerSource::Hln(id)) = timer.source;
+                    section.pair_index(id).is_some()
+                });
+            }
+        }
     }
 }
 

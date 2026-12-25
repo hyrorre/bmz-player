@@ -552,6 +552,31 @@ fn b8_the_notes_and_judgements_before_the_evaluation_do_not_change() {
     assert_eq!(&all[..early.len()], &early[..]);
 }
 
+#[test]
+fn failed_lr2_opponent_stops_before_later_branches_and_does_not_delay_the_result() {
+    let chart = lr2_chart(
+        "#00011:0001\n#CONDITIONAL 1\n#WHEN SCORE>=0\n#00212:01\n#DEFAULT\n#00213:01\n#ENDCONDITIONAL",
+    );
+    let gauge = GaugeState::new(GaugeType::Hazard, 160.0, chart.total_notes);
+    let mut host = legacy_battle_host_with(chart, Some(vec![]), gauge);
+    let mut audio = TestAudio::default();
+    advance_at(&mut host, &mut audio, 1_500_000);
+    let rival = host.opponent.independent.as_ref().unwrap();
+    assert!(rival.gauge.current_closes_play_on_zero());
+    assert!(!rival.judge.has_hcn(&rival.chart));
+    assert!(!rival.judge.is_exhausted(&rival.chart));
+    assert!(rival.conditional.decisions.is_empty());
+    let stopped_at = rival.replay_player.as_ref().unwrap().scored_until();
+    assert_eq!(host.natural_result_settled_at, None);
+
+    advance_at(&mut host, &mut audio, 4_500_000);
+    assert_eq!(host.conditional.decisions.len(), 1);
+    assert_eq!(host.natural_result_settled_at, Some(TimeUs(4_500_000)));
+    let rival = host.opponent.independent.as_ref().unwrap();
+    assert!(rival.conditional.decisions.is_empty());
+    assert_eq!(rival.replay_player.as_ref().unwrap().scored_until(), stopped_at);
+}
+
 /// B9: the G-BATTLE opponent that replays the mixed chart's play matches the play, and the static
 /// chart's opponent.
 #[test]

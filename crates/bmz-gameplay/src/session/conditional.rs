@@ -29,7 +29,7 @@ pub struct ConditionalRuntime {
     pub(super) legacy_end_held: bool,
     /// Set while an LR2 poll runs. OpenLR2 checks the gauge only after all
     /// lanes, so a gauge that reaches 0 mid-poll closes play at the end of the
-    /// poll (see `update_failed_state_from_gauge` and `opponent_hold_failed`).
+    /// poll (see `update_failed_state_from_gauge` and `opponent_gauge_failed`).
     pub(super) legacy_polling: bool,
     /// The time of the hold event that first brought the gauge to 0 during
     /// the poll, which becomes `scoring_closed_at` when the poll ends.

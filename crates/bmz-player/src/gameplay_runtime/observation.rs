@@ -95,7 +95,7 @@ impl PlaySessionObservation {
                 .opponent
                 .independent
                 .as_ref()
-                .map(|opponent| BattleObservation { chart: Arc::clone(&opponent.chart) }),
+                .map(|opponent| BattleObservation { chart: Arc::clone(opponent.display_chart()) }),
         }
     }
 

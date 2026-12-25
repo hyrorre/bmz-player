@@ -1496,6 +1496,168 @@ fn load_game_session_for_chart_imports_linked_file() {
 }
 
 #[test]
+fn practice_battle_keeps_the_opponents_lanes_and_scores_only_the_selected_section() {
+    use bmz_core::{input::InputKind, judge::Judge, replay::ReplayEvent};
+
+    let (path, db, id) = register_temp_bms(
+        "#TITLE Practice Battle\n#BPM 120\n#00019:01\n#00111:01\n#00133:01\n#00211:01\n",
+    );
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let replay = replay_opponent(ReplayPlayer {
+        input_excludes_start_margin: true,
+        events: vec![ReplayEvent {
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(2_000_000),
+            applied_after: None,
+            device_kind: Default::default(),
+            scratch_direction: None,
+        }],
+        ..Default::default()
+    });
+    let auto = BattleOpponentOptions { replay_player: None, ..replay.clone() };
+    let ghost = BattleOpponentOptions {
+        ghost: Some(Arc::from([Judge::Poor, Judge::Great, Judge::PGreat])),
+        ..auto.clone()
+    };
+    for (opponent, expected_ex) in [(replay, 2), (auto, 2), (ghost, 1)] {
+        let has_replay = opponent.replay_player.is_some();
+        let has_ghost = opponent.ghost.is_some();
+        let options = PlaySessionOptions {
+            session_mode: SessionMode::Practice,
+            battle_opponent: Some(opponent),
+            ..Default::default()
+        };
+        let preloaded = preload_play_session_for_chart(&db, id, options.clone()).unwrap();
+        let start = preloaded.chart.notes_for_lane(Lane::Key1)[0].time;
+        let start_time_ms = (start.0 / 1_000) as u32;
+        let property = PracticeProperty {
+            start_time_ms,
+            end_time_ms: start_time_ms + 2_000,
+            arrange: ArrangeOption::Mirror,
+            arrange_2p: ArrangeOption::Mirror,
+            dp_flip: true,
+            ..Default::default()
+        };
+        let mut prepared = build_practice_prepared_from_preloaded(
+            preloaded.clone_loaded_resources(),
+            &profile,
+            &property,
+            options,
+            Box::new(NullInputBackend),
+        );
+        // Another round can select a different section of the same preload.
+        assert_eq!(preloaded.chart.total_notes, 3);
+        assert_eq!(preloaded.opponent_chart.as_ref().unwrap().total_notes, 3);
+        let session = &mut prepared.session;
+        let rival = session.opponent.independent.as_ref().expect("practice battle opponent");
+        assert_eq!(rival.replay_player.is_some(), has_replay);
+        assert_eq!(rival.ghost.is_some(), has_ghost);
+        assert_eq!(rival.autoplay.is_some(), !has_replay && !has_ghost);
+        if let Some(player) = &rival.replay_player {
+            assert_eq!(player.events[0].time, start);
+        }
+        assert_eq!(prepared.applied_arrange.double_option, DoubleOption::Off);
+        assert_eq!(session.chart.total_notes, 1);
+        assert_eq!(session.scored_total_notes, 1);
+        assert_eq!(rival.scored_total_notes, 1);
+        let displayed = rival.display_chart();
+        assert_eq!(displayed.layout_key_mode().raw(), KeyMode::K7);
+        assert!(displayed.notes_for_lane(Lane::Key7).is_empty());
+        assert_eq!(displayed.notes_for_lane(Lane::Key1).len(), 1);
+        assert_eq!(displayed.notes_for_lane(Lane::Key3)[0].kind, NoteKind::Invisible);
+        assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K14);
+        assert!(session.display_only_lane_mask[Lane::Key8.index()]);
+        for (chart, lane) in
+            [(&session.chart, Lane::Key7), (&session.chart, Lane::Key8), (displayed, Lane::Key1)]
+        {
+            assert!(
+                chart
+                    .notes_for_lane(lane)
+                    .iter()
+                    .any(|n| n.kind == NoteKind::Tap && n.time == start)
+            );
+        }
+        session.audio_clock.pause_at(TimeUs(start.0 + 500_000));
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        bmz_gameplay::session::advance_session_frame(session, &mut audio);
+        assert_eq!(session.score.ex_score(), 0);
+        assert_eq!(session.opponent.independent.as_ref().unwrap().score.ex_score(), expected_ex);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn practice_battle_keeps_a_poor_ghost_after_an_empty_free_zone() {
+    use bmz_core::judge::Judge;
+
+    let (path, db, id) =
+        register_temp_bms("#TITLE Practice Ghost\n#BPM 120\n#001SF:01\n#00211:01\n");
+    let options = PlaySessionOptions {
+        session_mode: SessionMode::Practice,
+        battle_opponent: Some(BattleOpponentOptions {
+            replay_player: None,
+            ghost: Some(Arc::from([Judge::PGreat, Judge::Poor])),
+            ..replay_opponent(ReplayPlayer::default())
+        }),
+        ..Default::default()
+    };
+    let preloaded = preload_play_session_for_chart(&db, id, options.clone()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(preloaded.chart.total_notes, 2);
+    let mut prepared = build_practice_prepared_from_preloaded(
+        preloaded,
+        &ProfileConfig::new_default("default", "Default", 1),
+        &PracticeProperty { start_time_ms: 3000, end_time_ms: 5000, ..Default::default() },
+        options,
+        Box::new(NullInputBackend),
+    );
+    let session = &mut prepared.session;
+    session.audio_clock.pause_at(TimeUs(4_500_000));
+    bmz_gameplay::session::advance_session_frame(
+        session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    let rival = session.opponent.independent.as_ref().unwrap();
+    assert!(rival.ghost.is_some());
+    assert!(rival.autoplay.is_none());
+    assert!(session.chart.metadata.free_zones.is_empty());
+    assert!(rival.chart.metadata.free_zones.is_empty());
+    assert_eq!(rival.scored_total_notes, 1);
+    assert_eq!(rival.score.ex_score(), 0);
+    assert_eq!(rival.score.past_notes, 1);
+}
+
+#[test]
+fn practice_battle_flip_only_swaps_the_players_own_dp_lanes() {
+    let (path, db, id) = register_temp_bms("#TITLE DP\n#BPM 120\n#00111:01\n#00129:01\n");
+    let options = PlaySessionOptions {
+        session_mode: SessionMode::Practice,
+        battle_opponent: Some(replay_opponent(ReplayPlayer::default())),
+        ..Default::default()
+    };
+    let preloaded = preload_play_session_for_chart(&db, id, options.clone()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let prepared = build_practice_prepared_from_preloaded(
+        preloaded,
+        &ProfileConfig::new_default("default", "Default", 1),
+        &PracticeProperty { dp_flip: true, ..Default::default() },
+        options,
+        Box::new(NullInputBackend),
+    );
+    let session = &prepared.session;
+    let rival = session.opponent.independent.as_ref().unwrap();
+    assert_eq!(prepared.applied_arrange.double_option, DoubleOption::Flip);
+    assert!(!session.display_only_lane_mask.iter().any(|&lane| lane));
+    for (chart, lanes) in
+        [(&session.chart, [Lane::Key7, Lane::Key8]), (&rival.chart, [Lane::Key1, Lane::Key14])]
+    {
+        assert_eq!(chart.total_notes, 2);
+        assert!(lanes.iter().all(|&lane| chart.notes_for_lane(lane).len() == 1));
+    }
+}
+
+#[test]
 fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
     let path = write_temp_bms(
         "\

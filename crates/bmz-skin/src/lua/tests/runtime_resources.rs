@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn callback_scan_releases_function_references_between_closures() {
+    fn growth(calls: usize) -> usize {
+        let lua = Lua::new();
+        let probe = Arc::new(Mutex::new(MainStateProbe::default()));
+        let body = "math.abs(1);".repeat(calls);
+        let root = lua
+            .load(format!(
+                "local rows={{}}; for i=1,256 do rows[i]={{act=function() {body} end}} end; \
+                 return {{image=rows}}"
+            ))
+            .eval::<Value>()
+            .unwrap();
+        lua.gc_collect().unwrap();
+        let before = lua.used_memory();
+        record_input_callbacks(&lua, &root, &probe).unwrap();
+        lua.gc_collect().unwrap();
+        lua.used_memory().saturating_sub(before)
+    }
+
+    // mlua keeps the allocated reference stack. Reusing its slots should
+    // cost only one callback's temporary references, even for a large skin.
+    let one = growth(1);
+    let many = growth(64);
+    assert!(many <= one + 128 * 1024, "reference stack growth: one={one}, many={many}");
+}
+
+#[test]
 fn clean_runtime_probe_never_accumulates_audio_actions() {
     let mut inference = MainStateProbe::default();
     inference.record_audio_action(LuaAudioActionKindProbe::Play, "se.wav".to_string(), 1.0);

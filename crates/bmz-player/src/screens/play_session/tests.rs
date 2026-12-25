@@ -334,5 +334,7 @@ mod keyboard;
 mod mirror;
 #[path = "tests/optional_play_behaviors.rs"]
 mod optional_play_behaviors;
+#[path = "tests/practice_battle.rs"]
+mod practice_battle;
 #[path = "tests/replay_inputs.rs"]
 mod replay_inputs;

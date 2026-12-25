@@ -309,6 +309,7 @@ impl JudgeCore {
                 {
                     for time in (first.0..=until.0).step_by(INTERVAL_US as usize) {
                         outcome.hold_ticks.push(HoldGaugeEvent {
+                            start_note_id: pair.start_note_id,
                             lane: pair.lane,
                             time: TimeUs(time),
                             increase: body.held,

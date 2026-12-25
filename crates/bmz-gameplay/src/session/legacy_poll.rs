@@ -2,7 +2,7 @@
 //! primary session and the G-BATTLE opponent.
 
 use super::frame::{
-    apply_battle_opponent_outcome, opponent_hold_failed, opponent_reflected_time,
+    apply_battle_opponent_outcome, opponent_gauge_failed, opponent_reflected_time,
     sync_opponent_judge_windows,
 };
 use super::hcn::{
@@ -720,7 +720,7 @@ impl LegacyPolling for LegacyOpponent<'_> {
     fn integrate_legacy_holds(&mut self, time: TimeUs) -> Vec<DisplayJudgementEvent> {
         let opponent = &mut *self.opponent;
         let mut events = apply_legacy_battle_opponent_hcn_gauge(opponent, time);
-        if !opponent_hold_failed(opponent) {
+        if !opponent_gauge_failed(opponent) {
             let outcome = opponent.judge.advance_hln(&opponent.chart, time);
             events.extend(apply_battle_opponent_outcome(opponent, outcome));
         }

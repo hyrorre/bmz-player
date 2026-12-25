@@ -131,6 +131,8 @@ pub struct ReplayPlayer {
     pub next_scoring_time: Option<TimeUs>,
     /// Optional display data for this playback, shared across viewer seeks.
     pub display_presses: Option<std::sync::Arc<[ReplayPress]>>,
+    /// Runtime-only scoring and display subset for a practice opponent.
+    pub practice_section: Option<std::sync::Arc<crate::session::PracticeReplaySection>>,
 }
 
 impl ReplayPlayer {

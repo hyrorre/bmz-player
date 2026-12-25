@@ -405,15 +405,12 @@ fn play_options(
             play_options.seven_to_nine_pattern = recorded.pattern;
             play_options.seven_to_nine_type = recorded.scratch;
             play_options.seven_to_nine_rule_mode = SevenToNineRuleMode::Keys9;
-        } else if (file.recorded_beatoraja_rule
-            || file.input_excludes_start_margin
-            || crate::screens::play_start::openlr2_placed_sides(file).contains(&true))
-            && play_options
-                .key_mode_conversion
-                .score_persistence_disabled(play_options.seven_to_nine_rule_mode)
+        } else if play_options
+            .key_mode_conversion
+            .score_persistence_disabled(play_options.seven_to_nine_rule_mode)
         {
-            // Imported key logs use the recorded lanes, and so does a placement of OpenLR2. As in
-            // live playback, only allow a profile projection that can replay those original inputs.
+            // As in live playback, the profile may only project the recorded input lanes
+            // through a conversion that supports saving replays.
             play_options.key_mode_conversion =
                 crate::config::profile_config::KeyModeConversionConfig::Off;
         }

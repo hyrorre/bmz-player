@@ -656,6 +656,78 @@ fn a_backup_without_its_record_is_never_pruned() {
 }
 
 #[test]
+fn pruning_does_not_claim_a_lease_before_its_creator_locks_it() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = apply::new_work_dir_with(root, |path| {
+        assert!(path.join(apply::LEASE).is_file());
+        // Even a creator paused beyond the unleased grace period still owns the job.
+        age(path);
+        let started = startup(root, "1.0.0", false).unwrap();
+        assert!(matches!(started, Startup::Running { warning: None, .. }));
+        assert!(path.join(apply::LEASE).is_file(), "startup removed the new job");
+    })
+    .unwrap();
+    prune_stale_jobs(root).unwrap();
+    assert!(work.path.is_dir());
+    drop(work.lease);
+    prune_stale_jobs(root).unwrap();
+    assert!(!work.path.exists());
+}
+
+#[test]
+fn pruning_holds_the_lease_through_removal_and_skips_a_second_cleaner() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = new_work_dir(root).unwrap();
+    drop(work.lease);
+    apply::prune_stale_jobs_with(root, |path| {
+        let lease = File::open(path.join(apply::LEASE))?;
+        assert!(matches!(lease.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        // A second startup can encounter an incomplete removal with no lease file.
+        fs::remove_file(path.join(apply::LEASE))?;
+        age(path);
+        prune_stale_jobs(root).unwrap();
+        assert!(path.is_dir());
+        fs::remove_dir_all(path)
+    })
+    .unwrap();
+    assert!(!work.path.exists());
+}
+
+#[test]
+fn pruning_tolerates_a_job_that_has_already_disappeared() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = new_work_dir(root).unwrap();
+    drop(work.lease);
+    apply::prune_stale_jobs_with(root, |path| {
+        fs::remove_dir_all(path)?;
+        fs::remove_dir_all(path)
+    })
+    .unwrap();
+    assert!(!work.path.exists());
+}
+
+#[test]
+fn pruning_reports_removal_errors_and_releases_its_locks() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = new_work_dir(root).unwrap();
+    drop(work.lease);
+    let error =
+        apply::prune_stale_jobs_with(root, |_| Err(std::io::ErrorKind::PermissionDenied.into()))
+            .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert!(work.path.is_dir());
+    prune_stale_jobs(root).unwrap();
+    assert!(!work.path.exists());
+}
+
+#[test]
 fn stale_downloads_are_pruned_unless_leased() {
     let fixture = fixture();
     let held = prepared(&fixture);
@@ -669,6 +741,9 @@ fn stale_downloads_are_pruned_unless_leased() {
     fs::create_dir(&creating).unwrap();
     prune_stale_jobs(&fixture.root).unwrap();
     assert!(creating.exists());
+    age(&creating);
+    prune_stale_jobs(&fixture.root).unwrap();
+    assert!(!creating.exists());
 }
 
 #[test]

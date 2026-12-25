@@ -126,6 +126,11 @@ pub struct PracticeProperty {
 }
 
 impl PracticeProperty {
+    pub(super) fn section(&self) -> (TimeUs, TimeUs) {
+        let end_ms = self.end_time_ms.max(self.start_time_ms.saturating_add(1000));
+        (TimeUs(i64::from(self.start_time_ms) * 1000), TimeUs(i64::from(end_ms) * 1000))
+    }
+
     pub(super) fn uses_legacy_gauge(&self) -> bool {
         self.format_version < 2
     }
@@ -372,9 +377,7 @@ pub fn save_practice_property(
 }
 
 pub fn apply_practice_property(chart: &mut PlayableChart, property: &PracticeProperty) {
-    let start_us = TimeUs(i64::from(property.start_time_ms) * 1000);
-    let end_ms = property.end_time_ms.max(property.start_time_ms.saturating_add(1000));
-    let end_us = TimeUs(i64::from(end_ms) * 1000);
+    let (start_us, end_us) = property.section();
     let audio_start_us = TimeUs(start_us.0.saturating_sub(1_000_000).max(0));
     if let Some(total) = property.total {
         chart.metadata.total = Some(total);
