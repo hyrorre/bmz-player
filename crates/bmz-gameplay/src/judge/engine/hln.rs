@@ -221,6 +221,39 @@ impl JudgeCore {
         }
     }
 
+    /// Both judges indexed the same chart. Keep the seek defaults for holds outside the zones.
+    pub(super) fn restore_free_zone_hlns(
+        &mut self,
+        scratch: &Self,
+        lane: Lane,
+        inner: &HashSet<NoteId>,
+    ) {
+        let idx = lane.index();
+        // Count the holds seeded by skip_before, before replacing their grades. AUTO
+        // releases each crossing hold even when an earlier LN blocked its head.
+        let mut holds = u16::from(self.lanes[idx].active_long.is_some());
+        let mut restored = false;
+        for &i in self.hln.by_lane.get(idx).into_iter().flatten() {
+            let body = &mut self.hln.bodies[i];
+            let Some(hold) = body.active else { continue };
+            holds = holds.saturating_add(1);
+            if !inner.contains(&hold.start_note_id) {
+                continue;
+            }
+            // Drop the synthetic PGREAT. A head still waiting for its miss has no grade yet.
+            self.judged_notes.remove(&hold.start_note_id);
+            body.clone_from(&scratch.hln.bodies[i]);
+            if let Some(active) = &mut body.active {
+                active.scratch_direction = None;
+            }
+            restored = true;
+        }
+        if restored {
+            // AutoplayController::skip_before uses undirected releases for these holds.
+            self.hln.held[idx] = [holds, 0, 0];
+        }
+    }
+
     /// Moves the HLNs on to `now`: one lane's, or every lane's with `None`. An LR2 poll
     /// advances the lane of an edge alone, so another lane's edge in the same
     /// millisecond cannot settle a missed head, a release margin or an end before

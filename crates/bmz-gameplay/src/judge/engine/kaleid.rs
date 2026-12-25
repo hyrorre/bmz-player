@@ -17,6 +17,7 @@ impl JudgeCore {
         let inner: HashSet<NoteId> =
             zones.iter().flat_map(|zone| zone.inner_notes.iter().copied()).collect();
         for &lane in lanes {
+            self.restore_free_zone_hlns(scratch, lane, &inner);
             let (real, from) = (&mut self.lanes[lane.index()], &scratch.lanes[lane.index()]);
             real.next_note_index = real.next_note_index.min(from.next_note_index);
             if real.active_long.is_some_and(|active| inner.contains(&active.start_note_id)) {
