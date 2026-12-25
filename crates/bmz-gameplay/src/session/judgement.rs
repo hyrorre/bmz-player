@@ -210,16 +210,9 @@ fn apply_untimed_judge_outcome(
         // and judgement presentation. The primary JudgeEngine still advances
         // the cloned presentation notes, but must not publish synthetic POORs
         // or duplicate replay judgements for those lanes.
-        let had_display_only_event =
-            outcome.events.iter().any(|event| session.display_only_lane_mask[event.lane.index()]);
         outcome.events.retain(|event| !session.display_only_lane_mask[event.lane.index()]);
         outcome.mine_hits.retain(|hit| !session.display_only_lane_mask[hit.lane.index()]);
-        if had_display_only_event {
-            outcome.keysound_volumes.clear();
-        }
     }
-    let has_display_only_event =
-        outcome.events.iter().any(|event| session.display_only_lane_mask[event.lane.index()]);
     let mut display_only_combos = Vec::with_capacity(outcome.events.len());
     for event in &mut outcome.events {
         if session.display_only_lane_mask[event.lane.index()] {
@@ -264,17 +257,16 @@ fn apply_untimed_judge_outcome(
             true
         }
     });
-    if has_display_only_event {
-        // HCN の早離しに伴う音量変更も共有 sound id へ作用するため、表示専用の
-        // opponent レーンから発生したものは primary の音声へ反映しない。
-        outcome.keysound_volumes.clear();
-    }
-    outcome.keysounds.retain(|keysound| {
+    // A poll can resolve both players' notes, and an early release mutes the
+    // long note's head even when the judgement belongs to its tail.
+    let primary_note = |id| {
         session
             .judge
-            .note_by_id(&session.chart, keysound.note_id)
+            .note_by_id(&session.chart, id)
             .is_none_or(|note| !session.display_only_lane_mask[note.lane.index()])
-    });
+    };
+    outcome.keysounds.retain(|sound| primary_note(sound.note_id));
+    outcome.keysound_volumes.retain(|&(id, _)| primary_note(id));
     let mut events = Vec::new();
     for (event, display_only_combo) in outcome.events.into_iter().zip(display_only_combos) {
         session.score.apply(&event);
