@@ -3,10 +3,13 @@ use super::*;
 // Inspect the vendored Lua 5.4 VM’s own stripped dumps (ldump.c, lopcodes.h).
 // Only instruction vectors, constants and upvalue descriptors are used.
 // Never load bytes supplied by a skin. Unknown formats stay in Lua.
+const LOADK: u8 = 3;
 const GETUPVAL: u8 = 9;
 const SETUPVAL: u8 = 10;
 const SETTABUP: u8 = 15;
 const GETTABUP: u8 = 11;
+const GETTABLE: u8 = 12;
+const GETI: u8 = 13;
 const GETFIELD: u8 = 14;
 const SETFIELD: u8 = 18;
 const NEWTABLE: u8 = 19;
@@ -26,8 +29,32 @@ fn read_size(input: &mut &[u8]) -> Option<usize> {
     }
 }
 
+// Capture the sandbox's functions before the skin can alias or replace them.
+// Match their identities, not field names such as "insert" on arbitrary objects.
+struct TableWriters {
+    first: [Function; 5],
+    move_fn: Function,
+}
+
+pub(in crate::lua) fn remember_table_writers(lua: &Lua) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let table = globals.raw_get::<Table>("table")?;
+    lua.set_app_data(TableWriters {
+        first: [
+            globals.raw_get("rawset")?,
+            globals.raw_get("setmetatable")?,
+            table.raw_get("insert")?,
+            table.raw_get("remove")?,
+            table.raw_get("sort")?,
+        ],
+        move_fn: table.raw_get("move")?,
+    });
+    Ok(())
+}
+
 pub(in crate::lua) struct CallbackShape {
     ops: Vec<u8>,
+    refs: References,
     words: Vec<u32>,
     args: bool,
     nested_effects: bool,
@@ -132,8 +159,18 @@ impl CallbackShape {
         } else {
             false
         };
-        let mut shape =
-            Self { ops, words, args, captures, shared: false, panel: false, keys, nested_effects };
+        let mut shape = Self {
+            ops,
+            words,
+            args,
+            captures,
+            shared: false,
+            panel: false,
+            keys,
+            nested_effects,
+            refs: References::default(),
+        };
+        shape.refs = shape.references(lua);
         shape.shared = match lua.app_data_ref::<CallbackWrites>() {
             Some(writes) => writes.dependent.contains(&(function.to_pointer() as usize)),
             // timer_util observers can be created before the root is available.
@@ -170,7 +207,7 @@ impl CallbackShape {
     }
 
     pub(in crate::lua) fn direct_gauge(&self, getter: Option<&Function>) -> bool {
-        getter.is_some_and(|getter| self.referenced_functions().iter().any(|(_, f)| f == getter))
+        getter.is_some_and(|getter| self.refs.functions.iter().any(|(_, f)| f == getter))
             && matches!(
                 self.ops.as_slice(),
                 [GETTABUP, TAILCALL, 70, 71] | [GETTABUP, GETFIELD, TAILCALL, 70, 71]
@@ -197,6 +234,9 @@ impl CallbackShape {
     }
 
     pub(in crate::lua) fn writes_state(&self) -> bool {
+        if self.refs.native_write {
+            return true;
+        }
         // Except for contiguous literal table constructors (WMII rank
         // constants), never assume a register is still a fresh table after
         // a call, branch, loop, or another operation.
@@ -223,6 +263,7 @@ impl CallbackShape {
     // the no-chart branch. Only its ratio is used while it is visible.
     pub(in crate::lua) fn select_chart_ratio(&self) -> bool {
         !self.nested_effects
+            && !self.refs.native_write
             && self.captures("flg")
             && self.uses("timer_nochart")
             && self.uses("set_timer")
@@ -237,6 +278,7 @@ impl CallbackShape {
     pub(in crate::lua) fn select_rank_update(&self) -> bool {
         !self.args
             && !self.nested_effects
+            && !self.refs.native_write
             && self.captures("rank_plus")
             && self.captures("scorerate")
             && self.captures.iter().all(|(name, _, _)| {
@@ -309,6 +351,9 @@ impl CallbackShape {
     }
 
     fn only_write(&self, name: &str) -> bool {
+        if self.refs.native_write {
+            return false;
+        }
         let mut writes = self
             .ops
             .iter()
@@ -365,34 +410,46 @@ impl CallbackShape {
         self.captures
             .iter()
             .filter_map(|(_, v, _)| v.as_function().cloned())
-            .chain(self.referenced_functions().into_iter().map(|(_, f)| f))
+            .chain(self.refs.functions.iter().map(|(_, f)| f.clone()))
             .filter(|f| f.info().what == "Lua")
     }
 
-    fn referenced_functions(&self) -> Vec<(String, Function)> {
-        self.references().functions
-    }
-
-    fn references(&self) -> References {
+    fn references(&self, lua: &Lua) -> References {
         let mut refs = References::default();
-        let mut tables = BTreeMap::<u32, Table>::new();
+        let writers = lua.app_data_ref::<TableWriters>();
+        let mut registers = BTreeMap::<u32, Value>::new();
+        let indexed = self.ops.contains(&GETTABLE);
+        let mut pending_writer = false;
         let mut branch = false;
+        let mut may_alias = false;
         for (&op, &word) in self.ops.iter().zip(&self.words) {
             let a = (word >> 7) & 255;
             let b = (word >> 16) & 255;
             let c = word >> 24;
-            let captured = || self.captures.get(b as usize).and_then(|v| v.1.as_table()).cloned();
+            let captured = || self.captures.get(b as usize).map(|v| &v.1);
             let loaded = match op {
-                0 => tables.get(&b).cloned(),
-                GETUPVAL => captured(),
+                0 => registers.get(&b).cloned(),
+                LOADK if indexed => self
+                    .keys
+                    .get((word >> 15) as usize)
+                    .filter(|key| !key.is_empty())
+                    .and_then(|key| lua.create_string(key).ok())
+                    .map(Value::String),
+                GETUPVAL => captured().cloned(),
+                GETTABLE => registers
+                    .get(&b)
+                    .and_then(Value::as_table)
+                    .and_then(|table| table.raw_get::<Value>(registers.get(&c)?.clone()).ok()),
                 GETTABUP | GETFIELD | 20 => {
-                    let table = if op == GETTABUP { captured() } else { tables.get(&b).cloned() };
+                    let table = if op == GETTABUP { captured() } else { registers.get(&b) }
+                        .and_then(Value::as_table)
+                        .cloned();
                     if op == 20 {
                         // SELF puts the receiver in the first argument slot.
                         if let Some(t) = &table {
-                            tables.insert(a + 1, t.clone());
+                            registers.insert(a + 1, Value::Table(t.clone()));
                         } else {
-                            tables.remove(&(a + 1));
+                            registers.remove(&(a + 1));
                         }
                     }
                     let key = self.keys.get(c as usize).map_or("", String::as_str);
@@ -402,26 +459,28 @@ impl CallbackShape {
                     if !matches!(&value, Some(Value::Function(f)) if f.info().what == "C") {
                         refs.fields.insert(key.to_owned());
                     }
-                    match value {
-                        Some(Value::Function(f)) => {
-                            refs.functions.push((key.to_owned(), f));
-                            None
-                        }
-                        Some(Value::Table(t)) => Some(t),
-                        _ => None,
+                    if let Some(Value::Function(f)) = &value {
+                        refs.functions.push((key.to_owned(), f.clone()));
                     }
+                    value
                 }
                 CALL | TAILCALL => {
-                    // Include table arguments passed to helpers such as
-                    // set(t, key). The receiver of a SELF call is implicit.
-                    let end = if b == 0 { 256 } else { a + b };
-                    for (_, table) in tables.range(a + 1..end) {
-                        refs.passed.insert(table.to_pointer() as usize);
+                    // A branch can overwrite the writer or its argument before
+                    // this call. A later, unrelated loop cannot change either.
+                    if branch && pending_writer {
+                        refs.native_write = true;
+                        refs.indirect_write = true;
+                        may_alias = true;
                     }
-                    tables.retain(|&register, _| register < a);
+                    refs.record_call(&registers, a, b, writers.as_ref().map(|w| &w.move_fn));
+                    registers.retain(|&register, _| register < a);
+                    pending_writer = pending_writer && registers.values().any(Value::is_function);
                     None
                 }
-                13 => tables.get(&b).and_then(|t| t.raw_get::<Table>(c).ok()),
+                GETI => registers
+                    .get(&b)
+                    .and_then(Value::as_table)
+                    .and_then(|t| t.raw_get::<Value>(c).ok()),
                 SETTABUP => {
                     if let Some((name, Value::Table(table), _)) = self.captures.get(a as usize)
                         && name != "_ENV"
@@ -431,12 +490,14 @@ impl CallbackShape {
                     continue;
                 }
                 16..=SETFIELD => {
-                    if let Some(table) = tables.get(&a) {
+                    if let Some(Value::Table(table)) = registers.get(&a) {
                         let targets =
                             if op == SETFIELD { &mut refs.modified } else { &mut refs.written };
                         targets.insert(table.to_pointer() as usize);
+                        may_alias |= op != SETFIELD;
                     } else {
                         refs.indirect_write = true;
+                        may_alias = true;
                     }
                     continue;
                 }
@@ -447,16 +508,38 @@ impl CallbackShape {
                 SETUPVAL | 57..=67 => continue,
                 _ => None,
             };
-            if let Some(table) = loaded {
-                refs.read.insert(table.to_pointer() as usize);
-                tables.insert(a, table);
+            // Indexed helpers can call writers too. Do not assume a field name
+            // for optimizations that require a specific host function.
+            if matches!(op, GETTABLE | GETI)
+                && let Some(Value::Function(f)) = &loaded
+            {
+                refs.functions.push((String::new(), f.clone()));
+            }
+            // Only known table writers need a function register. Keep known
+            // keys too, so table[key] aliases resolve like table.remove.
+            let tracked = loaded.filter(|value| match value {
+                Value::Table(table) => {
+                    refs.read.insert(table.to_pointer() as usize);
+                    true
+                }
+                Value::Function(f) => {
+                    let writer =
+                        writers.as_ref().is_some_and(|w| w.first.contains(f) || f == &w.move_fn);
+                    pending_writer |= writer;
+                    writer
+                }
+                Value::String(_) | Value::Integer(_) => indexed,
+                _ => false,
+            });
+            if let Some(value) = tracked {
+                registers.insert(a, value);
             } else {
-                tables.remove(&a);
+                registers.remove(&a);
             }
         }
         // A branch can assign either of two table identities to the
         // same register. Retain both possible targets for stateful writes.
-        if branch && (!refs.written.is_empty() || refs.indirect_write) {
+        if branch && may_alias {
             refs.written.extend(&refs.read);
             refs.passed.extend(&refs.read);
         }
@@ -471,7 +554,7 @@ impl CallbackShape {
             return self.toggle_body(lua);
         }
         // Some skins put the two inversions in a shared CUSTOMS method.
-        let functions = self.referenced_functions();
+        let functions = &self.refs.functions;
         matches!(self.ops.as_slice(), [GETTABUP, GETFIELD, TAILCALL, 70, 71])
             && functions.len() == 1
             && Self::inspect(lua, &functions[0].1).is_some_and(|s| s.toggle_body(lua))
@@ -519,7 +602,7 @@ impl CallbackShape {
     }
 
     fn audio_body(&self, lua: &Lua, guarded: bool, remaining: &mut usize) -> bool {
-        if *remaining == 0 {
+        if *remaining == 0 || self.refs.native_write {
             return false;
         }
         *remaining -= 1;
@@ -527,7 +610,7 @@ impl CallbackShape {
         if body.iter().any(|&op| matches!(op, SETUPVAL | SETTABUP..=SETFIELD | 56..=67 | 79)) {
             return false;
         }
-        let functions = self.referenced_functions();
+        let functions = &self.refs.functions;
         // Require a resolved callee for each call, including nested helpers.
         !functions.is_empty()
             && functions.len() == body.iter().filter(|&&op| matches!(op, CALL | TAILCALL)).count()
@@ -553,6 +636,44 @@ struct References {
     modified: BTreeSet<usize>,
     passed: BTreeSet<usize>,
     indirect_write: bool,
+    native_write: bool,
+}
+
+impl References {
+    fn record_call(
+        &mut self,
+        registers: &BTreeMap<u32, Value>,
+        a: u32,
+        b: u32,
+        move_fn: Option<&Function>,
+    ) {
+        // Lua CALL has the function in R[A], then B-1 arguments (B=0 is open).
+        let mut args = registers.range(a + 1..if b == 0 { 256 } else { a + b });
+        let tables =
+            args.clone().filter_map(|(_, v)| v.as_table().map(|t| t.to_pointer() as usize));
+        self.passed.extend(tables.clone());
+        if let Some(Value::Function(f)) = registers.get(&a) {
+            self.native_write = true;
+            // table.move writes to its fifth argument, defaulting to the source.
+            if Some(f) == move_fn && (b == 0 || b >= 6) {
+                if let Some(Value::Table(t)) = registers.get(&(a + 5)) {
+                    self.written.insert(t.to_pointer() as usize);
+                    return;
+                }
+                self.indirect_write = true;
+            }
+            if let Some(Value::Table(t)) = registers.get(&(a + 1)) {
+                self.written.insert(t.to_pointer() as usize);
+            } else {
+                self.indirect_write = true;
+            }
+        } else if args.any(|(_, v)| v.is_function()) {
+            // A wrapper such as pcall can forward the writer and its arguments.
+            self.native_write = true;
+            self.indirect_write = true;
+            self.written.extend(tables);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -585,9 +706,8 @@ impl CallbackWrites {
         if !shape.writes_state() {
             return;
         }
-        let refs = shape.references();
-        self.tables.extend(refs.written);
-        self.modified.extend(refs.modified);
+        self.tables.extend(&shape.refs.written);
+        self.modified.extend(&shape.refs.modified);
 
         for (&op, &word) in shape.ops.iter().zip(&shape.words) {
             let b = ((word >> 16) & 255) as usize;
@@ -631,13 +751,13 @@ impl CallbackWrites {
         {
             return true;
         }
-        let refs = shape.references();
+        let refs = &shape.refs;
         // A write to a named field also affects whole-table reads (next,
         // pairs, length, or an argument), but not unrelated named fields.
         !refs.read.is_disjoint(&self.tables)
             || !refs.fields.is_disjoint(&self.fields)
             || !refs.passed.is_disjoint(&self.modified)
-            || (shape.ops.iter().any(|op| matches!(op, 12 | 13 | 52))
+            || (shape.ops.iter().any(|op| matches!(*op, GETTABLE | GETI | 52))
                 && !refs.read.is_disjoint(&self.modified))
     }
 }
@@ -743,14 +863,14 @@ pub(in crate::lua) fn record_input_callbacks(
     // supplied by its callers, including forwarding wrappers.
     let mut indirect = shapes
         .iter()
-        .filter_map(|(&id, s)| (s.writes_state() && s.references().indirect_write).then_some(id))
+        .filter_map(|(&id, s)| (s.writes_state() && s.refs.indirect_write).then_some(id))
         .collect::<Vec<_>>();
     let mut visited = BTreeSet::new();
     while let Some(id) = indirect.pop() {
         for &caller in callers.get(&id).into_iter().flatten() {
             if visited.insert(caller) {
                 let shape = &shapes[&caller];
-                writes.tables.extend(shape.references().passed);
+                writes.tables.extend(&shape.refs.passed);
                 if shape.args {
                     indirect.push(caller);
                 }

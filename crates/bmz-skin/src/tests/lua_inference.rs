@@ -599,6 +599,29 @@ fn indirect_writes_in_children_methods_and_branches_reach_siblings() {
         ("local t={true};function t:hide() self[1]=false end", "t:hide()", "t[1]"),
         ("local a,b={true},{true}", "local t=a; if s.option(52) then t=b end; t[1]=false", "a[1]"),
         ("local flags={a=true}", "flags.a=nil", "next(flags)~=nil"),
+        ("local t={show=true}", "rawset(t,'show',false)", "t.show"),
+        ("local t={}", "table.insert(t,42)", "#t==0"),
+        ("local t={true}", "table.remove(t)", "t[1]==true"),
+        ("local t={2,1}", "table.sort(t)", "t[1]==2"),
+        ("local t={true,false}", "table.move(t,2,2,1)", "t[1]"),
+        ("local t={}; local mt={__index={show=false}}", "setmetatable(t,mt)", "t.show==nil"),
+        ("local t={true}; local write=rawset; rawset=nil", "write(t,1,false)", "t[1]"),
+        ("local t={true}", "pcall(rawset,t,1,false)", "t[1]"),
+        ("local t={true}; local ops={table.remove}", "ops[1](t)", "t[1]==true"),
+        ("local t={true}; local key='remove'", "table[key](t)", "t[1]==true"),
+        ("local t={true}", "local key='remove'; table[key](t)", "t[1]==true"),
+        ("local t={true}; local ops={function(a) rawset(a,1,false) end}", "ops[1](t)", "t[1]"),
+        (
+            "local t={true}",
+            "local f=rawset; if s.option(52) then f=print end; f(t,1,false)",
+            "t[1]",
+        ),
+        (
+            "local t={true}; local function hide(a) rawset(a,1,false) end; local function call(t) hide(t) end",
+            "call(t)",
+            "t[1]",
+        ),
+        ("local t={true}; local function hide(a) table.remove(a) end", "hide(t)", "t[1]==true"),
     ] {
         let (_root, mut loaded) = fixture(&format!(
             r#"
@@ -608,12 +631,95 @@ fn indirect_writes_in_children_methods_and_branches_reach_siblings() {
         "#
         ));
         let switch = image_act(&loaded.document, "switch");
+        let condition = &loaded.document.all_destinations(&[])[0].draw;
+        assert!(condition.starts_with("bmz:lua_draw_callback:"), "{change} became {condition}");
         let rt = loaded.lua_runtime.as_mut().unwrap();
         let draw = callback(rt, "$.destination[1].draw");
         assert!(rt.evaluate_draw(draw, &state()), "{change}");
         assert!(rt.execute_act(switch, 1, 0, &state()));
         rt.begin_frame();
         assert!(!rt.evaluate_draw(draw, &state()), "{change}");
+    }
+}
+
+#[test]
+fn native_table_writes_in_a_custom_event_only_change_the_move_destination() {
+    let (_root, mut loaded) = fixture(
+        r#"
+local src, outer = {false}, {data={true}}
+local function shown() return outer.data[1] and s.number(344)>0 end
+local ops = {copy=table.move, insert=math.abs}
+return {type=7,
+customEvents={{id=1001,condition=function() return s.option(46) end,
+action=function() ops.copy(src,1,1,1,outer.data) end}},
+destination={{id="d",draw=shown,timer=require("timer_util").timer_observe_boolean(shown)},
+{id="same",draw=function() return not src[1] and ops.insert(-1)==1 and s.number(344)>0 end}}}
+"#,
+    );
+    let doc = &loaded.document;
+    let dest = doc.all_destinations(&doc.enabled_options());
+    assert_eq!(dest[1].draw, "number(344) > 0");
+    assert!(
+        dest[0].draw.starts_with("bmz:lua_draw_callback:"),
+        "destination reader became {}",
+        dest[0].draw
+    );
+    let rt = loaded.lua_runtime.as_mut().unwrap();
+    let draw = callback(rt, "$.destination[1].draw");
+    let timer = callback(rt, "$.destination[1].timer");
+    assert!(rt.evaluate_draw(draw, &state()));
+    assert!(rt.evaluate_timer(timer, &state()).is_some());
+    frame(rt, &state());
+    assert!(!rt.evaluate_draw(draw, &state()));
+    assert!(rt.evaluate_timer(timer, &state()).is_none());
+}
+
+#[test]
+fn native_table_writes_before_a_loop_do_not_taint_unrelated_helpers() {
+    let (_root, mut loaded) = fixture(
+        r#"
+local digits = {}
+ui = {sound={click=function() end}, graph={visible=function() return s.number(344)>0 end}}
+return {type=7,
+image={{id="switch",act=function()
+    ui.sound.click()
+    table.insert(digits, 1)
+    for i=1,#digits do if digits[i] == 0 then ui.sound.click() end end
+end}},
+destination={{id="value",draw=function() return #digits==0 and s.number(344)>0 end},
+{id="graph",draw=function() return ui.graph.visible() end}}}
+"#,
+    );
+    let switch = image_act(&loaded.document, "switch");
+    assert_eq!(loaded.document.all_destinations(&[])[1].draw, "number(344) > 0");
+    let rt = loaded.lua_runtime.as_mut().unwrap();
+    let draw = callback(rt, "$.destination[1].draw");
+    assert!(rt.evaluate_draw(draw, &state()));
+    assert!(rt.execute_act(switch, 1, 0, &state()));
+    rt.begin_frame();
+    assert!(!rt.evaluate_draw(draw, &state()));
+}
+
+#[test]
+fn native_table_writes_in_draw_and_value_survive_repeated_frames() {
+    let (_root, mut loaded) = fixture(
+        r#"
+local t = {n=0}
+return {type=7,
+destination={{id="d",draw=function() rawset(t,'n',t.n+1); return s.number(344)>0 end}},
+value={{id="v",value=function() table.insert(t,t.n); return s.number(71) end}},
+text={{id="log",value=function() return table.concat(t,',') end}}}
+"#,
+    );
+    let rt = loaded.lua_runtime.as_mut().unwrap();
+    let draw = callback(rt, "$.destination[1].draw");
+    let value = callback(rt, "$.value[1].value");
+    let log = callback(rt, "$.text[1].value");
+    for expected in ["1", "1,2"] {
+        rt.begin_frame();
+        assert!(rt.evaluate_draw(draw, &state()));
+        assert_eq!(rt.evaluate_number(value, &state()), Some(40.0));
+        assert_eq!(rt.evaluate_text(log, &state()).as_deref(), Some(expected));
     }
 }
 
