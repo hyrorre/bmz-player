@@ -60,6 +60,9 @@ pub struct ReplayFile {
     pub kaleid: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
+    /// Unlike BMZ's timestamped decisions, ED-rian stores indices in block order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional_branches: Option<Vec<usize>>,
     pub version: u32,
     /// Primary rule actually scored by BMZ. Older files may obtain it from a slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +264,22 @@ impl From<Vec<ReplayEvent>> for ReplayInputs {
     }
 }
 
+pub(crate) fn validate_conditional_branches(
+    branches: &[usize],
+    chart: &bmz_chart::model::PlayableChart,
+) -> Result<()> {
+    let blocks = chart.metadata.conditional.as_ref().map_or(&[][..], |p| p.blocks.as_slice());
+    if branches.len() != blocks.len() {
+        bail!("conditionalBranches count does not match the recorded chart");
+    }
+    for (i, (&branch, block)) in branches.iter().zip(blocks).enumerate() {
+        if branch > block.conditions.len() {
+            bail!("conditionalBranches[{i}] is out of range");
+        }
+    }
+    Ok(())
+}
+
 impl ReplayFile {
     pub(crate) fn playback_assists(
         &self,
@@ -366,6 +385,7 @@ impl ReplayFile {
             },
             input_excludes_start_margin: self.input_excludes_start_margin,
             branch_decisions: self.branch_decisions.clone(),
+            conditional_branches: self.conditional_branches.clone(),
             next_index: 0,
             next_scoring_time: None,
             display_presses: None,
@@ -431,6 +451,7 @@ impl ReplayFile {
         Self {
             kaleid,
             branch_decisions: None,
+            conditional_branches: None,
             version: REPLAY_FILE_VERSION,
             rule_mode: None,
             judge_revision: REPLAY_JUDGE_REVISION,
@@ -909,6 +930,11 @@ pub fn parse_replay(text: &str) -> Result<ReplayFile> {
         {
             bail!("invalid 7-to-9 replay layout");
         }
+    }
+    if replay.conditional_branches.is_some()
+        && (!replay.input_excludes_start_margin || replay.branch_decisions.is_some())
+    {
+        bail!("invalid ED-rian conditional branches");
     }
     if let Some(decisions) = &replay.branch_decisions {
         if replay.version < 8 {

@@ -1023,11 +1023,17 @@ fn validate_replay_chart(
 ) -> Result<()> {
     // The .brd converter sets a judge revision only for 0.9.0 metadata.
     let modifiers = file.beatoraja_chart_modifiers;
-    if modifiers.is_none() && (!chart.has_bms_random || file.judge_revision == 0) {
+    // ED-rian can emit an empty array even for a non-conditional chart.
+    let check_branches = file.conditional_branches.as_ref().is_some_and(|branches| {
+        !branches.is_empty() || chart.kaleid.source.conditional || chart.has_bms_random
+    });
+    if !check_branches && modifiers.is_none() && (!chart.has_bms_random || file.judge_revision == 0)
+    {
         return Ok(());
     }
     // An empty BMSON conditional_blocks array can leave only a source flag.
-    if !chart.has_bms_random
+    if !check_branches
+        && !chart.has_bms_random
         && chart.kaleid.version == bmz_chart::kaleid::INTERPRETATION_VERSION
         && chart.kaleid.source.conditional == chart.kaleid.effective.conditional
     {
@@ -1043,10 +1049,13 @@ fn validate_replay_chart(
             switches: file.bms_switch_choices.clone().unwrap_or_default(),
         },
     )?;
+    if let Some(branches) = &file.conditional_branches {
+        super::replay::validate_conditional_branches(branches, &imported.chart)?;
+    }
     if let Some(modifiers) = modifiers {
         modifiers.validate_chart(&imported.chart)?;
     }
-    if chart.has_bms_random {
+    if chart.has_bms_random && (file.judge_revision != 0 || modifiers.is_some()) {
         // Key codes were interpreted using the library layout. A different
         // branch can turn the same code from a key into a scratch direction.
         if chart.source_key_mode() != Some(imported.chart.source_key_mode()) {

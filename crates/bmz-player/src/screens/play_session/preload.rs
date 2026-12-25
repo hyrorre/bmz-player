@@ -990,7 +990,20 @@ fn load_session_charts(
         opponent_play_options(options, opponent, primary.import.chart.source_key_mode());
     let opponent_chart = Arc::new(
         load(&opponent_options)
-            .and_then(|loaded| transform_loaded_chart(loaded, &opponent_options))
+            .and_then(|loaded| {
+                // The opponent's static RANDOM choices can expose a different
+                // set of blocks. Its player is intentionally absent from the
+                // host's chart options and only attached when building the session.
+                if let Some(branches) =
+                    opponent.replay_player.as_ref().and_then(|p| p.conditional_branches.as_deref())
+                {
+                    crate::storage::replay::validate_conditional_branches(
+                        branches,
+                        &loaded.import.chart,
+                    )?;
+                }
+                transform_loaded_chart(loaded, &opponent_options)
+            })
             .context("cannot reproduce the G-BATTLE opponent's chart")?
             .chart,
     );
@@ -1680,10 +1693,19 @@ fn transform_chart_import_with_source(
     let options = unplaced_options.as_ref().unwrap_or(options);
     let lr2_options = resolve_lr2_arrangement(&mut import, options, placed_sides);
     let options = lr2_options.as_ref().unwrap_or(options);
+    if let Some(branches) =
+        options.replay_player.as_ref().and_then(|p| p.conditional_branches.as_deref())
+    {
+        crate::storage::replay::validate_conditional_branches(branches, &import.chart)?;
+    }
     if import.chart.metadata.conditional.is_some()
         && let Some(replay) = &options.replay_player
     {
-        let diagnostic = if replay.branch_decisions.is_none() {
+        let diagnostic = if replay.conditional_branches.is_some() {
+            Some(
+                "ED-rianの記録枝を復元します。Kaleidの評価記録がないため、元の結果は検証できません。",
+            )
+        } else if replay.branch_decisions.is_none() {
             Some(
                 "分岐記録のない旧Replayです。DEFAULTで参考再生しますが、元の結果は検証できません。",
             )

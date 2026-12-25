@@ -399,6 +399,180 @@ fn imported_per_note_arrangements_keep_the_recorded_threshold_and_lane_order() {
 }
 
 #[test]
+fn ed_rian_replays_recorded_branches_independently_of_static_random() {
+    use crate::storage::replay::parse_replay;
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+    let path = std::path::Path::new("branches.bme");
+    let chart = |body: &str| {
+        let source = format!(
+            "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 a.wav\n{body}\n#RANDOM 2\n#IF 1\n#00319:01\n#ENDIF\n#ENDRANDOM\n"
+        );
+        import_chart_bytes_with_assets(
+            path,
+            source.as_bytes(),
+            BmsRandomSource::Choices { random: vec![1], switches: Vec::new() },
+            AssetLookup::Declared,
+        )
+        .unwrap()
+    };
+    let conditional =
+        "#CONDITIONAL 1\n#WHEN SCORE==0\n#00111:01\n#DEFAULT\n#00112:01\n#ENDCONDITIONAL";
+    let replay = |source: &PlayableChart, branches: serde_json::Value| {
+        let file = imported_for(
+            source,
+            json!({
+                "rand":[1], "conditionalBranches":branches,
+                "keylog":[{"keycode":0,"time":2000,"pressed":true},{"keycode":6,"time":6000,"pressed":true}]
+            }),
+            None,
+        );
+        let file = parse_replay(&toml::to_string(&file).unwrap()).unwrap();
+        assert_eq!(file.bms_random_choices.as_deref(), Some(&[1][..]));
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+        play_session_options_from_start(&AppConfig::default(), start)
+    };
+    for (branches, branch, ex, message) in [
+        (json!([0]), 0, 4, "ED-rianの記録枝を復元"),
+        (json!([1]), 1, 2, "ED-rianの記録枝を復元"),
+        (json!(null), 1, 2, "DEFAULTで参考再生"),
+    ] {
+        let source = chart(conditional);
+        let options = replay(&source.chart, branches);
+        let prepared =
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+        assert!(prepared.chart.metadata.kaleid.diagnostics.iter().any(|d| d.contains(message)));
+        let profile = ProfileConfig::new_default("default", "Default", 1);
+        let mut session = build_game_session(Arc::new(prepared.chart), &profile, options);
+        session.audio_clock.running = true;
+        session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert_eq!(session.conditional.decisions[0].branch, branch);
+        assert_eq!(session.conditional.decisions[0].time, TimeUs(2_000_000));
+        assert_eq!(session.score.ex_score(), ex, "{:?}", session.chart.lane_notes);
+    }
+    for (body, branches) in [
+        (conditional, json!([])),
+        (conditional, json!([0, 1])),
+        (conditional, json!([2])),
+        ("", json!([0])),
+    ] {
+        let source = chart(body);
+        let options = replay(&source.chart, branches);
+        assert!(
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).is_err()
+        );
+    }
+}
+
+#[test]
+fn ed_rian_battle_validates_the_opponent_chart_and_replays_only_the_opponent_branch() {
+    let path = std::path::Path::new("battle.bme");
+    let source = b"#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 a.wav\n#RANDOM 2\n#IF 1\n#CONDITIONAL 1\n#WHEN SCORE==0\n#00112:01\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n#ENDIF\n#ENDRANDOM\n#00319:01\n";
+    let load = |request: &PlaySessionOptions| {
+        let import = bmz_chart::import::import_chart_bytes_with_random_source(
+            path,
+            source,
+            bms_random_source_for_chart(request),
+            false,
+        )?;
+        Ok(PlayChartImport {
+            source: path.into(),
+            import,
+            legacy_source: LegacySource::NotLegacy,
+            archive_resources: None,
+        })
+    };
+    let mut options = PlaySessionOptions {
+        session_mode: SessionMode::GBattle,
+        rule_mode: RuleMode::Dx,
+        bms_random_choices: Some(vec![2]),
+        ..Default::default()
+    };
+    let host = load(&options).unwrap().import.chart;
+    assert!(host.metadata.conditional.is_none());
+    for (random, branch) in [(1, 2), (2, 1), (1, 1)] {
+        let file = imported_for(
+            &host,
+            json!({
+                "rand":[random], "conditionalBranches":[branch],
+                "primaryScoringRuleId":"beatoraja",
+                "keylog":[{"keycode":0,"time":2000,"pressed":true},{"keycode":6,"time":6000,"pressed":true}]
+            }),
+            None,
+        );
+        options.battle_opponent = Some(BattleOpponentOptions {
+            replay_player: Some(file.player()),
+            bms_random_choices: file.bms_random_choices,
+            ..super::legacy_reread_tests::battle_opponent_options()
+        });
+        let result = load_session_charts(&options, load);
+        if random != 1 || branch != 1 {
+            assert!(result.is_err());
+            continue;
+        }
+        let (prepared, opponent) = result.unwrap();
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.play.rule_mode = RuleMode::Dx;
+        options.opponent_chart = opponent;
+        let mut session = build_game_session(Arc::new(prepared.chart), &profile, options.clone());
+        session.audio_clock.running = true;
+        session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert_eq!(session.rule_mode, RuleMode::Dx);
+        assert!(session.conditional.decisions.is_empty());
+        let opponent = session.opponent.independent.as_ref().unwrap();
+        assert_eq!(opponent.conditional.decisions[0].branch, 1);
+        assert_eq!(opponent.score.ex_score(), 4);
+    }
+}
+
+#[test]
+fn ed_rian_branch_indices_follow_the_evaluation_time_of_the_selected_chart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retimed.bme");
+    std::fs::write(&path, "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#BPM01 240\n#STOP01 192\n#CONDITIONAL 1\n#WHEN SCORE==0\n#00108:01\n#00109:01\n#00202:0.5\n#DEFAULT\n#ENDCONDITIONAL\n#CONDITIONAL 3\n#WHEN SCORE==0\n#00411:01\n#DEFAULT\n#00419:01\n#ENDCONDITIONAL\n").unwrap();
+    let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+    assert_eq!(source.chart.metadata.conditional_evaluation_times[1], TimeUs(6_000_000));
+    let file = imported_for(
+        &source.chart,
+        json!({
+            "conditionalBranches":[0,0],
+            "keylog":[{"keycode":0,"time":5500,"pressed":true}]
+        }),
+        None,
+    );
+    let options = options_for(file);
+    let prepared =
+        transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(prepared.chart), &profile, options);
+    session.audio_clock.running = true;
+    session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
+    bmz_gameplay::session::advance_session_frame(
+        &mut session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert_eq!(session.conditional.decisions[1].time, TimeUs(4_500_000));
+    assert!(
+        !session
+            .chart
+            .metadata
+            .kaleid
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("再計算と一致しません"))
+    );
+    assert_eq!(session.score.ex_score(), 2);
+}
+
+#[test]
 fn legacy_replay_keeps_microsecond_spacing_and_invisible_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.bms");

@@ -112,6 +112,8 @@ pub struct ReplayPlayer {
     pub judge_window_rates: Option<crate::judge::window::JudgeWindowRates>,
     pub kaleid: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
+    /// ED-rian stores one index per block without an evaluation timestamp.
+    pub conditional_branches: Option<Vec<usize>>,
     pub events: Vec<ReplayEvent>,
     pub judge_algorithm: Option<JudgeAlgorithm>,
     pub dx_pop_judge_revision: DxPopJudgeRevision,

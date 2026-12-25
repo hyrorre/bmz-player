@@ -60,6 +60,8 @@ struct BeatorajaReplayData {
     lane_shuffle_pattern: Option<Vec<Option<Vec<i64>>>>,
     #[serde(default)]
     rand: Vec<i32>,
+    #[serde(default, rename = "conditionalBranches")]
+    conditional_branches: Option<Vec<usize>>,
     #[serde(default)]
     date: i64,
     // libGDX omits the initial -1. An explicit 0 means no conversion, even
@@ -613,6 +615,7 @@ impl BeatorajaReplay {
                     .unwrap_or(crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS),
             ),
         );
+        file.conditional_branches = self.data.conditional_branches.clone();
         file.judge_algorithm =
             self.data.judge_algorithm.as_deref().and_then(judge_algorithm).or_else(|| {
                 let config = self.data.config.as_ref()?;
