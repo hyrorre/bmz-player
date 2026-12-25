@@ -278,19 +278,29 @@ impl ProfileConfig {
         }
     }
 
+    pub(crate) fn editable_mode_adjustments(&self) -> ModeAdjustments {
+        ModeAdjustments {
+            classic_hispeed_step: self.lane.classic_hispeed_step,
+            floating_hispeed_step: self.lane.floating_hispeed_step,
+            hispeed_change_type: self.lane.hispeed_change_type,
+            hispeed_change_ratio: self.lane.hispeed_change_ratio,
+            lane_cover_step: self.input.lane_cover_step,
+            lane_cover_hold_delay_ms: self.input.lane_cover_hold_delay_ms,
+            lane_cover_hold_step: self.input.lane_cover_hold_step,
+            lane_cover_wheel_step: self.input.lane_cover_wheel_step,
+        }
+    }
+
+    pub(crate) fn mode_adjustments(&self, key_mode: InputKeyMode) -> ModeAdjustments {
+        self.play_mode_config(key_mode)
+            .adjustments
+            .unwrap_or_else(|| self.editable_mode_adjustments())
+    }
+
     fn editable_play_mode_config(&self) -> PlayModeConfig {
         PlayModeConfig {
             judge: Some((&self.judge).into()),
-            adjustments: Some(ModeAdjustments {
-                classic_hispeed_step: self.lane.classic_hispeed_step,
-                floating_hispeed_step: self.lane.floating_hispeed_step,
-                hispeed_change_type: self.lane.hispeed_change_type,
-                hispeed_change_ratio: self.lane.hispeed_change_ratio,
-                lane_cover_step: self.input.lane_cover_step,
-                lane_cover_hold_delay_ms: self.input.lane_cover_hold_delay_ms,
-                lane_cover_hold_step: self.input.lane_cover_hold_step,
-                lane_cover_wheel_step: self.input.lane_cover_wheel_step,
-            }),
+            adjustments: Some(self.editable_mode_adjustments()),
             hispeed: self.lane.hispeed,
             base_hispeed: self.lane.base_hispeed,
             floating_policy: self.lane.floating_policy,

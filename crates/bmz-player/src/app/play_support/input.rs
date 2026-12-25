@@ -191,13 +191,15 @@ pub(in crate::app) fn green_number_change_step(change: GreenNumberChange) -> i32
 }
 
 pub(in crate::app) fn hispeed_step_for_profile(profile: &ProfileConfig, mode: HispeedMode) -> f32 {
+    fixed_hispeed_step(profile.editable_mode_adjustments(), mode)
+}
+
+pub(super) fn fixed_hispeed_step(steps: ModeAdjustments, mode: HispeedMode) -> f32 {
     match mode {
         HispeedMode::Normal | HispeedMode::Classic => {
-            normalize_classic_hispeed_step(profile.lane.classic_hispeed_step)
+            normalize_classic_hispeed_step(steps.classic_hispeed_step)
         }
-        HispeedMode::Floating => {
-            normalize_floating_hispeed_step(profile.lane.floating_hispeed_step)
-        }
+        HispeedMode::Floating => normalize_floating_hispeed_step(steps.floating_hispeed_step),
     }
 }
 
@@ -222,11 +224,19 @@ impl PlayHispeedSteps {
         mode: HispeedMode,
         change_base: f32,
     ) -> Self {
-        let fixed = hispeed_step_for_profile(profile, mode);
-        let key = match profile.lane.hispeed_change_type {
+        Self::from_adjustments(profile.editable_mode_adjustments(), mode, change_base)
+    }
+
+    pub(super) fn from_adjustments(
+        steps: ModeAdjustments,
+        mode: HispeedMode,
+        change_base: f32,
+    ) -> Self {
+        let fixed = fixed_hispeed_step(steps, mode);
+        let key = match steps.hispeed_change_type {
             HispeedChangeTypeConfig::Fixed => fixed,
             HispeedChangeTypeConfig::Ratio => {
-                ratio_hispeed_step(change_base, profile.lane.hispeed_change_ratio)
+                ratio_hispeed_step(change_base, steps.hispeed_change_ratio)
             }
         };
         Self { key, cover: fixed }
@@ -273,4 +283,5 @@ pub(in crate::app) fn adjust_hispeed_in_display_units(
     crate::config::play::classic_effective_hispeed(display, classic_hsfix_scale)
 }
 use super::*;
+use crate::config::profile_config::ModeAdjustments;
 use bmz_core::key_mode::InputKeyMode;

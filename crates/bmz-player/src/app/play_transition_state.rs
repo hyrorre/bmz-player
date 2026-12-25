@@ -212,6 +212,8 @@ impl PendingPlayStart {
         self.start_bpm = snapshot.now_bpm;
         snapshot.now_bpm = initial.display_bpm;
         let actions = &self.lane_actions;
+        let adjustments =
+            mode_config.adjustments.unwrap_or_else(|| profile.editable_mode_adjustments());
         self.lane.rebase_to_prepared_chart(
             snapshot,
             &mode_config,
@@ -222,7 +224,7 @@ impl PendingPlayStart {
                     let _ = apply_pending_play_lane_action_to_state(
                         lane,
                         action,
-                        profile,
+                        adjustments,
                         self.start_bpm,
                         speed_locked,
                     );

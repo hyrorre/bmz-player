@@ -665,7 +665,7 @@ fn pending_lr2_hsfix_hispeed_tracks_chart_base_bpm() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::Hispeed(HispeedChange::Up),
-        &profile,
+        profile.editable_mode_adjustments(),
         300.0,
         false,
     ));
@@ -696,7 +696,7 @@ fn pending_lr2_hsfix_hispeed_tracks_chart_base_bpm() {
         assert!(apply_pending_play_lane_action_to_state(
             lane,
             PlayLaneAction::Hispeed(HispeedChange::Up),
-            &profile,
+            profile.editable_mode_adjustments(),
             150.0,
             false,
         ));

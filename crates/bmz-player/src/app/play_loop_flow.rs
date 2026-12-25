@@ -778,7 +778,7 @@ impl WinitApp {
         if !apply_pending_play_lane_action_to_state(
             lane,
             action,
-            &self.boot.profile_config,
+            self.boot.profile_config.mode_adjustments(pending.key_modes.input()),
             pending.start_bpm,
             speed_locked,
         ) {
