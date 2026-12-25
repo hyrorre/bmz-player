@@ -297,9 +297,10 @@ impl WinitApp {
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
             !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys)
         });
-        let offset = self.boot.profile_config.judge.visual_offset_us;
-        let lane_now = TimeUs(playstart.0.saturating_add(offset));
-        if !mode_changed && !skin_changed && pending.prepared_lane_time == Some(lane_now) {
+        if !mode_changed
+            && !skin_changed
+            && pending.prepared_lane_is_current(&self.boot.profile_config, playstart)
+        {
             return;
         }
         let mut options = pending.options.clone();

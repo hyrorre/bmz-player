@@ -41,9 +41,7 @@ pub(in crate::app) fn play_option_control_for_input(
             _ => None,
         };
         if let Some(direction) = direction {
-            return Some(PlayOptionControl::LaneCoverKey(
-                direction * lane_cover_press_step_units(profile_input, e2_held),
-            ));
+            return Some(PlayOptionControl::LaneCoverKey { direction, fine: e2_held });
         }
     }
     if let Some(direction) = crate::config::play_input::hispeed_direction_for_lane(
@@ -161,11 +159,14 @@ pub(in crate::app) fn lane_cover_step(
     state: ElementState,
     repeat: bool,
 ) -> Option<f32> {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
     match keyboard_lane_action(
         &ControlInputEvent::keyboard_parts(physical_key, state, repeat),
-        &crate::config::play_input::default_profile_input(),
+        &profile.input,
     ) {
-        Some(PlayLaneAction::LaneCoverDelta(delta)) => Some(delta),
+        Some(PlayLaneAction::LaneCoverStep(step)) => {
+            Some(step.delta(profile.editable_mode_adjustments()))
+        }
         _ => None,
     }
 }
@@ -191,13 +192,15 @@ pub(in crate::app) fn green_number_change_step(change: GreenNumberChange) -> i32
 }
 
 pub(in crate::app) fn hispeed_step_for_profile(profile: &ProfileConfig, mode: HispeedMode) -> f32 {
+    fixed_hispeed_step(profile.editable_mode_adjustments(), mode)
+}
+
+pub(super) fn fixed_hispeed_step(steps: ModeAdjustments, mode: HispeedMode) -> f32 {
     match mode {
         HispeedMode::Normal | HispeedMode::Classic => {
-            normalize_classic_hispeed_step(profile.lane.classic_hispeed_step)
+            normalize_classic_hispeed_step(steps.classic_hispeed_step)
         }
-        HispeedMode::Floating => {
-            normalize_floating_hispeed_step(profile.lane.floating_hispeed_step)
-        }
+        HispeedMode::Floating => normalize_floating_hispeed_step(steps.floating_hispeed_step),
     }
 }
 
@@ -209,24 +212,26 @@ pub(in crate::app) struct PlayHispeedSteps {
     pub(in crate::app) cover: f32,
 }
 
-impl PlayHispeedSteps {
-    #[cfg(test)]
-    pub(in crate::app) const fn uniform(step: f32) -> Self {
-        Self { key: step, cover: step }
-    }
+pub(in crate::app) fn active_play_adjustments(
+    profile: &ProfileConfig,
+    session: &crate::gameplay_runtime::PlaySessionObservation,
+) -> ModeAdjustments {
+    profile.mode_adjustments(session.key_modes().input())
+}
 
+impl PlayHispeedSteps {
     /// `change_base` はプレイ開始時の表示上のHS値。HS変更方式がRatioのときだけ
     /// E1+鍵盤の変更量に使い、カバー操作は常に固定刻みにする。
-    pub(in crate::app) fn for_profile(
-        profile: &ProfileConfig,
+    pub(in crate::app) fn from_adjustments(
+        steps: ModeAdjustments,
         mode: HispeedMode,
         change_base: f32,
     ) -> Self {
-        let fixed = hispeed_step_for_profile(profile, mode);
-        let key = match profile.lane.hispeed_change_type {
+        let fixed = fixed_hispeed_step(steps, mode);
+        let key = match steps.hispeed_change_type {
             HispeedChangeTypeConfig::Fixed => fixed,
             HispeedChangeTypeConfig::Ratio => {
-                ratio_hispeed_step(change_base, profile.lane.hispeed_change_ratio)
+                ratio_hispeed_step(change_base, steps.hispeed_change_ratio)
             }
         };
         Self { key, cover: fixed }
@@ -273,4 +278,5 @@ pub(in crate::app) fn adjust_hispeed_in_display_units(
     crate::config::play::classic_effective_hispeed(display, classic_hsfix_scale)
 }
 use super::*;
+use crate::config::profile_config::ModeAdjustments;
 use bmz_core::key_mode::InputKeyMode;

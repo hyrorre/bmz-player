@@ -5,7 +5,7 @@ const ANALOG_HISPEED_PER_LANE_COVER: f32 = 10.0;
 pub(in crate::app) fn apply_pending_play_lane_action_to_state(
     lane: &mut PendingPlayLaneState,
     action: PlayLaneAction,
-    profile: &ProfileConfig,
+    adjustments: ModeAdjustments,
     now_bpm: f64,
     speed_locked: bool,
 ) -> bool {
@@ -45,8 +45,8 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                     adjusted_normal_hispeed_level(lane.normal_hispeed_level, change);
                 lane.refresh_normal_hispeed();
             } else {
-                let step = PlayHispeedSteps::for_profile(
-                    profile,
+                let step = PlayHispeedSteps::from_adjustments(
+                    adjustments,
                     lane.hispeed_mode,
                     lane.hispeed_change_base,
                 )
@@ -59,11 +59,18 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                 );
             }
         }
+        PlayLaneAction::LaneCoverStep(step) => {
+            let delta = step.delta(adjustments);
+            if delta == 0.0 {
+                return false;
+            }
+            apply_pending_lane_cover_delta(lane, adjustments, now_bpm, delta, false);
+        }
         PlayLaneAction::LaneCoverDelta(delta) => {
-            apply_pending_lane_cover_delta(lane, profile, now_bpm, delta, false)
+            apply_pending_lane_cover_delta(lane, adjustments, now_bpm, delta, false)
         }
         PlayLaneAction::AnalogLaneCoverDelta(delta) => {
-            apply_pending_lane_cover_delta(lane, profile, now_bpm, delta, true)
+            apply_pending_lane_cover_delta(lane, adjustments, now_bpm, delta, true)
         }
         PlayLaneAction::GreenNumberDelta(delta) => {
             if lane.floating_policy == FloatingPolicy::Disabled {
@@ -96,7 +103,7 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
 
 fn apply_pending_lane_cover_delta(
     lane: &mut PendingPlayLaneState,
-    profile: &ProfileConfig,
+    adjustments: ModeAdjustments,
     now_bpm: f64,
     delta: f32,
     analog: bool,
@@ -119,7 +126,7 @@ fn apply_pending_lane_cover_delta(
             );
         } else {
             let change = if delta >= 0.0 { HispeedChange::Up } else { HispeedChange::Down };
-            let step = hispeed_step_for_profile(profile, lane.hispeed_mode);
+            let step = fixed_hispeed_step(adjustments, lane.hispeed_mode);
             lane.hispeed = adjust_hispeed_in_display_units(
                 lane.hispeed,
                 lane.hispeed_mode,
@@ -177,11 +184,16 @@ pub(in crate::app) fn apply_play_lane_action_to_session(
     lane_target: &mut PlayLaneTarget,
     action: PlayLaneAction,
     speed_locked: bool,
-    hispeed_steps: PlayHispeedSteps,
+    adjustments: ModeAdjustments,
 ) -> bool {
     if speed_locked {
         return false;
     }
+    let hispeed_steps = PlayHispeedSteps::from_adjustments(
+        adjustments,
+        session.hispeed_mode,
+        session.hispeed_change_base,
+    );
     match action {
         PlayLaneAction::ToggleHispeedMode => {
             if session.lift_enabled && session.hidden_enabled {
@@ -224,6 +236,17 @@ pub(in crate::app) fn apply_play_lane_action_to_session(
                 apply_hispeed_change_to_session(session, change, hispeed_steps.key);
             }
             true
+        }
+        PlayLaneAction::LaneCoverStep(step) => {
+            let delta = step.delta(adjustments);
+            delta != 0.0
+                && apply_lane_cover_action_to_session(
+                    session,
+                    lane_target,
+                    delta,
+                    false,
+                    hispeed_steps.cover,
+                )
         }
         PlayLaneAction::LaneCoverDelta(delta) => apply_lane_cover_action_to_session(
             session,
@@ -294,7 +317,7 @@ pub(in crate::app) fn apply_play_option_control_to_session(
     session: &mut bmz_gameplay::session::GameSession,
     action: PlayOptionControl,
     speed_locked: bool,
-    hispeed_steps: PlayHispeedSteps,
+    adjustments: ModeAdjustments,
 ) -> bool {
     let mut lane_target = PlayLaneTarget::Lift;
     apply_play_lane_action_to_session(
@@ -302,7 +325,7 @@ pub(in crate::app) fn apply_play_option_control_to_session(
         &mut lane_target,
         lane_action_from_option(action, false).expect("button option always maps to a lane action"),
         speed_locked,
-        hispeed_steps,
+        adjustments,
     )
 }
 
@@ -313,14 +336,15 @@ pub(in crate::app) fn replay_pending_play_lane_actions(
     profile: &ProfileConfig,
     speed_locked: bool,
 ) {
+    let adjustments = profile.mode_adjustments(session.key_modes().input());
     for &action in actions {
-        let steps = PlayHispeedSteps::for_profile(
-            profile,
-            session.hispeed_mode,
-            session.hispeed_change_base,
+        let _ = apply_play_lane_action_to_session(
+            session,
+            lane_target,
+            action,
+            speed_locked,
+            adjustments,
         );
-        let _ =
-            apply_play_lane_action_to_session(session, lane_target, action, speed_locked, steps);
     }
 }
 
@@ -451,3 +475,4 @@ pub(in crate::app) fn toggle_lane_cover_visibility(
     true
 }
 use super::*;
+use crate::config::profile_config::ModeAdjustments;

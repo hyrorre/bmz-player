@@ -99,7 +99,7 @@ pub(super) fn create_main_state_stub(
     key_density::install(lua, &table, &probe)?;
     table.set(
         "set_timer",
-        lua.create_function(|_, _: (i32, i64)| {
+        lua.create_function(|_, _: (i32, Option<i64>)| {
             Err::<bool, _>(mlua::Error::runtime("timer writes require runtime evaluation"))
         })?,
     )?;

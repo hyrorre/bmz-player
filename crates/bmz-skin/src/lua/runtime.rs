@@ -1038,11 +1038,9 @@ impl LuaRuntimeStateScope {
                                     "only custom timers are writable",
                                 ));
                             }
-                            let timer_value =
-                                <Option<i64> as mlua::FromLua>::from_lua(second, lua)?;
-                            let value = timer_value.filter(|value| {
-                                *value != i64::from(TIMER_OFF_VALUE) && *value != i64::MIN
-                            });
+                            let start = <i64 as mlua::FromLua>::from_lua(second, lua)?;
+                            let value = (start != i64::from(TIMER_OFF_VALUE) && start != i64::MIN)
+                                .then_some(start);
                             let mut timers = self
                                 .custom_timers
                                 .lock()
@@ -1218,9 +1216,12 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
     let timer_dispatch = dispatch_slot.clone();
     main_state.set(
         "set_timer",
-        lua.create_function(move |_, (id, value): (i32, i64)| {
+        lua.create_function(move |_, (id, value): (i32, Option<i64>)| {
             match timer_dispatch.raw_get::<Value>(1)? {
-                Value::Function(dispatch) => dispatch.call::<Value>((15_u8, id, value)),
+                // LuaJ's LuaValue.tolong() maps nil to a start at zero, not OFF.
+                Value::Function(dispatch) => {
+                    dispatch.call::<Value>((15_u8, id, value.unwrap_or(0)))
+                }
                 _ => Ok(Value::Boolean(true)),
             }
         })?,

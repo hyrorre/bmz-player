@@ -261,7 +261,7 @@ fn pending_hispeed_changes_use_displayed_mode_without_mutating_profile() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::Hispeed(HispeedChange::Up),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -304,7 +304,7 @@ fn pending_disabled_covers_use_zero_cover_as_auto_adjust_trigger() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::LaneCoverDelta(LANE_COVER_STEP),
-        &profile,
+        profile.editable_mode_adjustments(),
         240.0,
         false,
     ));
@@ -348,7 +348,7 @@ fn pending_disabled_covers_without_auto_adjust_change_hispeed_directly() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::LaneCoverDelta(LANE_COVER_STEP),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -357,7 +357,7 @@ fn pending_disabled_covers_without_auto_adjust_change_hispeed_directly() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::AnalogLaneCoverDelta(3.0 * LANE_COVER_STEP),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -398,7 +398,7 @@ fn pending_hidden_cover_reverses_digital_and_analog_lane_actions() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::LaneCoverDelta(LANE_COVER_STEP),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -407,7 +407,7 @@ fn pending_hidden_cover_reverses_digital_and_analog_lane_actions() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::AnalogLaneCoverDelta(-LANE_COVER_STEP),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -477,7 +477,7 @@ fn pending_green_number_change_switches_displayed_state_to_floating() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::GreenNumberDelta(1),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -528,7 +528,7 @@ fn pending_floating_to_normal_uses_full_lane_rounding_boundaries() {
         assert!(apply_pending_play_lane_action_to_state(
             &mut lane,
             PlayLaneAction::ToggleHispeedMode,
-            &profile,
+            profile.editable_mode_adjustments(),
             120.0,
             false,
         ));
@@ -573,7 +573,7 @@ fn pending_normal_hispeed_action_changes_level_and_ignores_lane_effects() {
     assert!(apply_pending_play_lane_action_to_state(
         &mut lane,
         PlayLaneAction::Hispeed(HispeedChange::Up),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -616,14 +616,14 @@ fn pending_hispeed_policy_rejects_unavailable_controls() {
     assert!(!apply_pending_play_lane_action_to_state(
         &mut disabled,
         PlayLaneAction::ToggleHispeedMode,
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
     assert!(!apply_pending_play_lane_action_to_state(
         &mut disabled,
         PlayLaneAction::GreenNumberDelta(1),
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -636,7 +636,7 @@ fn pending_hispeed_policy_rejects_unavailable_controls() {
     assert!(!apply_pending_play_lane_action_to_state(
         &mut locked,
         PlayLaneAction::ToggleHispeedMode,
-        &profile,
+        profile.editable_mode_adjustments(),
         120.0,
         false,
     ));
@@ -680,9 +680,13 @@ fn pending_lane_state_rejects_all_no_speed_controls() {
         PlayLaneAction::GreenNumberDelta(1),
         PlayLaneAction::ToggleLaneCoverVisibility,
     ] {
-        assert!(
-            !apply_pending_play_lane_action_to_state(&mut lane, action, &profile, 120.0, true,)
-        );
+        assert!(!apply_pending_play_lane_action_to_state(
+            &mut lane,
+            action,
+            profile.editable_mode_adjustments(),
+            120.0,
+            true,
+        ));
     }
     assert_eq!(lane.hispeed_mode, HispeedMode::Floating);
     assert_eq!(lane.hispeed, 2.0);

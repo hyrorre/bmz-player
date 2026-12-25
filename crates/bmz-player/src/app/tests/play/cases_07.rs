@@ -1,4 +1,5 @@
 use super::*;
+use crate::gameplay_runtime::PlaySessionObservation;
 use bmz_core::key_mode::InputKeyMode;
 
 // HS変更方式 Ratio: プレイ開始時のHS × 比率でE1+鍵盤の変更量を決める。
@@ -35,8 +36,8 @@ fn press_hispeed(
     profile: &ProfileConfig,
     change: HispeedChange,
 ) {
-    let steps =
-        PlayHispeedSteps::for_profile(profile, session.hispeed_mode, session.hispeed_change_base);
+    let observation = PlaySessionObservation::from_session(session);
+    let steps = active_play_adjustments(profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
     assert!(apply_play_lane_action_to_session(
         session,
@@ -54,12 +55,13 @@ fn fixed_change_type_keeps_mode_steps_for_keys_and_covers() {
     profile.lane.floating_hispeed_step = 0.7;
 
     assert_eq!(profile.lane.hispeed_change_type, HispeedChangeTypeConfig::Fixed);
+    let adjustments = profile.editable_mode_adjustments();
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Classic, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Classic, 3.0),
         PlayHispeedSteps { key: 0.3, cover: 0.3 }
     );
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Floating, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Floating, 3.0),
         PlayHispeedSteps { key: 0.7, cover: 0.7 }
     );
 }
@@ -68,13 +70,14 @@ fn fixed_change_type_keeps_mode_steps_for_keys_and_covers() {
 fn ratio_change_type_scales_only_key_step_by_base_hispeed() {
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 0.5);
     profile.lane.floating_hispeed_step = 0.25;
+    let adjustments = profile.editable_mode_adjustments();
 
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Classic, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Classic, 3.0),
         PlayHispeedSteps { key: 1.5, cover: 0.25 }
     );
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Floating, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Floating, 3.0),
         PlayHispeedSteps { key: 1.5, cover: 0.25 }
     );
 }
@@ -159,6 +162,29 @@ fn ratio_change_applies_to_floating_hispeed() {
 }
 
 #[test]
+fn active_hispeed_uses_the_fixed_step_for_the_playing_input_mode() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.lane.base_hispeed = BaseHispeedConfig::Classic;
+    profile.lane.floating_policy = FloatingPolicyConfig::Disabled;
+    profile.lane.hispeed = 2.0;
+    profile.lane.classic_hispeed_step = 0.25;
+    profile.normalize_play_mode_configs();
+    profile.activate_input_mode(InputKeyMode::K14);
+    profile.lane.classic_hispeed_step = 0.75;
+    let mut session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(bpm_change_chart(KeyMode::K14)),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    profile.activate_input_mode(InputKeyMode::K7);
+
+    assert_eq!(session.key_modes().input(), InputKeyMode::K14);
+    assert_eq!(session.hispeed, 2.0);
+    press_hispeed(&mut session, &profile, HispeedChange::Down);
+    assert_eq!(session.hispeed, 1.25);
+}
+
+#[test]
 fn ratio_change_keeps_fixed_step_for_cover_fallback() {
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
     profile.lane.classic_hispeed_step = 0.25;
@@ -166,8 +192,8 @@ fn ratio_change_keeps_fixed_step_for_cover_fallback() {
     profile.lane.lift_enabled = false;
     profile.lane.hispeed_auto_adjust = false;
     let mut session = ratio_session(&profile, 150.0, HsFixOption::Off);
-    let steps =
-        PlayHispeedSteps::for_profile(&profile, session.hispeed_mode, session.hispeed_change_base);
+    let observation = PlaySessionObservation::from_session(&session);
+    let steps = active_play_adjustments(&profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
 
     assert!(apply_play_lane_action_to_session(
@@ -211,9 +237,13 @@ fn pending_ratio_change_uses_pending_base_and_replays_on_session() {
     };
     let actions = [PlayLaneAction::Hispeed(HispeedChange::Up); 2];
     for action in actions {
-        assert!(
-            apply_pending_play_lane_action_to_state(&mut lane, action, &profile, 150.0, false,)
-        );
+        assert!(apply_pending_play_lane_action_to_state(
+            &mut lane,
+            action,
+            profile.editable_mode_adjustments(),
+            150.0,
+            false,
+        ));
     }
     assert_eq!(lane.hispeed, 9.0);
     assert_eq!(lane.hispeed_change_base, 3.0);
@@ -397,7 +427,7 @@ fn assert_pending_chart_matches_session(
                 assert!(apply_pending_play_lane_action_to_state(
                     &mut pending.lane,
                     action,
-                    profile,
+                    profile.mode_adjustments(pending.key_modes.input()),
                     pending.start_bpm,
                     false,
                 ));
@@ -784,6 +814,116 @@ fn pending_lr2_main_bpm_uses_chart_main_bpm_for_display_scale() {
             timing,
         );
     }
+}
+
+#[test]
+fn pending_lane_refresh_uses_the_resolved_visual_offset_even_when_editing_dp() {
+    use bmz_core::key_mode::PlayKeyModes;
+
+    let mut profile = ratio_profile(BaseHispeedConfig::Classic, 1.0, 1.0);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.judge.visual_offset_us = 40_000;
+    profile.activate_play_mode(InputKeyMode::K14);
+    profile.judge.visual_offset_us = 0;
+    let mut chart = bpm_change_chart(KeyMode::K7);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    let mut snapshot =
+        RenderSnapshot { time: TimeUs(980_000), now_bpm: 150.0, ..Default::default() };
+    let mut pending = PendingPlayStart::from_snapshot(
+        1,
+        PlayStartOptions { session_mode: SessionMode::GBattle, ..Default::default() },
+        &snapshot,
+        &profile,
+        PlayKeyModes::from_import(KeyMode::K14),
+        Default::default(),
+    );
+    profile.activate_input_mode(InputKeyMode::K7);
+    let modes = chart.metadata.key_modes;
+    assert!(pending.resolve_key_modes(modes, &profile, Default::default()).is_some());
+    let rebase =
+        |pending: &mut PendingPlayStart, snapshot: &mut RenderSnapshot, profile: &ProfileConfig| {
+            pending.rebase_lane_to_prepared_chart(
+                &chart,
+                snapshot,
+                profile,
+                &AppConfig::default(),
+                false,
+            );
+        };
+    rebase(&mut pending, &mut snapshot, &profile);
+    assert_eq!(pending.prepared_lane_time, Some(TimeUs(1_020_000)));
+    assert_eq!(snapshot.now_bpm, 300.0);
+    // Changing the editable mode alone must not invalidate a 7K lane in a 14K layout.
+    profile.activate_input_mode(InputKeyMode::K14);
+    assert!(pending.prepared_lane_is_current(&profile, snapshot.time));
+    // The editable mode now matches the old cache, but the 7K visual offset crossed a BPM change.
+    profile.judge.visual_offset_us = 40_000;
+    profile.activate_input_mode(InputKeyMode::K7);
+    profile.judge.visual_offset_us = -40_000;
+    profile.activate_input_mode(InputKeyMode::K14);
+    assert!(!pending.prepared_lane_is_current(&profile, snapshot.time));
+    rebase(&mut pending, &mut snapshot, &profile);
+    assert_eq!(pending.prepared_lane_time, Some(TimeUs(940_000)));
+    assert_eq!(snapshot.now_bpm, 150.0);
+    assert!(pending.prepared_lane_is_current(&profile, snapshot.time));
+    assert!(!pending.prepared_lane_is_current(&profile, TimeUs(990_000)));
+}
+
+#[test]
+fn a_visual_offset_refresh_replays_hispeed_steps_for_the_resolved_input_mode() {
+    let mut profile = ratio_profile(BaseHispeedConfig::Classic, 2.0, 0.5);
+    profile.normalize_play_mode_configs();
+    profile.activate_input_mode(InputKeyMode::K14);
+    profile.lane.hispeed_change_ratio = 0.25;
+    profile.activate_input_mode(InputKeyMode::K7);
+    let mut chart = bpm_change_chart(KeyMode::K7);
+    crate::screens::play_session::expand_opponent_for_test(&mut chart);
+    let options = PlayStartOptions {
+        session_mode: SessionMode::GBattle,
+        hs_fix: HsFixOption::Off,
+        ..Default::default()
+    };
+    let mut snapshot = RenderSnapshot { now_bpm: 150.0, ..Default::default() };
+    let config = AppConfig::default();
+    let mut pending = PendingPlayStart::from_snapshot(
+        1,
+        options.clone(),
+        &snapshot,
+        &profile,
+        chart.metadata.key_modes,
+        Default::default(),
+    );
+    pending.lane_actions.push(PlayLaneAction::Hispeed(HispeedChange::Up));
+    pending.rebase_lane_to_prepared_chart(&chart, &mut snapshot, &profile, &config, false);
+    let expected = pending.lane.hispeed;
+    assert_eq!(expected, 3.0);
+
+    profile.judge.visual_offset_us = 12_000;
+    profile.activate_input_mode(InputKeyMode::K14);
+    assert!(!pending.prepared_lane_is_current(&profile, snapshot.time));
+    pending.rebase_lane_to_prepared_chart(&chart, &mut snapshot, &profile, &config, false);
+    assert_eq!(pending.lane.hispeed, expected);
+
+    let mut session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(chart),
+        &profile,
+        crate::screens::play_start::play_session_options_from_start(&config, options),
+    );
+    let mut target = PlayLaneTarget::Lift;
+    replay_pending_play_lane_actions(
+        &mut session,
+        &mut target,
+        &pending.lane_actions,
+        &profile,
+        false,
+    );
+    assert_eq!(session.hispeed, expected);
+
+    // 引き継ぎ後の操作にも7Kの比率 (2.0 × 0.5) を使う。
+    assert_eq!(session.key_modes().input(), InputKeyMode::K7);
+    press_hispeed(&mut session, &profile, HispeedChange::Up);
+    assert_eq!(session.hispeed, 4.0);
 }
 
 #[test]

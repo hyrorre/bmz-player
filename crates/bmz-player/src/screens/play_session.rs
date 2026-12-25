@@ -247,6 +247,8 @@ pub struct PlaySessionOptions {
     /// Recorded `#SWITCH` decisions, in source order, for exact replay.
     pub bms_switch_choices: Option<Vec<u64>>,
     pub arrange_pattern: Option<Vec<u8>>,
+    /// Reject a missing replay layout instead of drawing a new seed after LR2 resolution.
+    pub require_recorded_arrangement: bool,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
     /// A replay of judge revision 7 or older played a dynamic `#CONDITIONAL` chart on BMZ's
@@ -617,6 +619,7 @@ impl Default for PlaySessionOptions {
             bms_random_choices: None,
             bms_switch_choices: None,
             arrange_pattern: None,
+            require_recorded_arrangement: false,
             reuse_applied_arrangement: false,
             conditional_keeps_bmz_clock: false,
             initial_gauge_value: None,

@@ -311,6 +311,120 @@ fn fz285_3_a_seek_into_a_zone_with_holds_matches_the_play_from_the_start() {
     }
 }
 
+fn overlapping_zone_hlns(rule: RuleMode) -> PlayableChart {
+    let mut chart = load_for_rule(
+        "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#LNMODE 4\n#001SG:01\n\
+             #00156:00010001\n#00256:0101\n#003SG:01\n#00411:01\n",
+        KeyMode::K7,
+        rule,
+    );
+    // Make two overlapping HLNs on the same scratch, 2.5–4 s and 3.5–5 s.
+    let [first, second] = chart.long_notes.as_mut_slice() else { panic!("expected two HLNs") };
+    std::mem::swap(&mut first.end_time, &mut second.start_time);
+    std::mem::swap(&mut first.end_tick, &mut second.start_tick);
+    let lane = &mut chart.lane_notes[Lane::Scratch.index()];
+    for note in &mut *lane {
+        if note.id == first.end_note_id {
+            note.time = first.end_time;
+            note.tick = first.end_tick;
+        } else if note.id == second.start_note_id {
+            note.time = second.start_time;
+            note.tick = second.start_tick;
+        }
+    }
+    lane.sort_by_key(|note| note.time);
+    assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 4);
+    chart
+}
+
+#[test]
+fn seeking_between_overlapping_zone_hln_heads_and_tails_restores_both_bodies() {
+    for rule in NON_LR2 {
+        let chart = overlapping_zone_hlns(rule);
+        let make = || rule_session(chart.clone(), rule);
+        let mut full = make();
+        let mut sought = make();
+        let mut audio = TestAudio::default();
+        let mut seek_audio = TestAudio::default();
+        for time in [0, 2_500_000, 3_500_000] {
+            advance_at(&mut full, &mut audio, time);
+        }
+        prepare_viewer_seek(&mut sought, TimeUs(3_750_000));
+        for (time, count) in [(3_750_000, 2), (4_000_000, 1), (4_250_000, 1), (5_000_000, 0)] {
+            advance_at(&mut full, &mut audio, time);
+            advance_at(&mut sought, &mut seek_audio, time);
+            let bodies = |session: &GameSession| {
+                session
+                    .judge
+                    .hln_body_visuals()
+                    .map(|body| {
+                        let state =
+                            session.judge.hln_body_state(body.pair_index, TimeUs(time)).unwrap();
+                        (body.pair_index, body.activated, state)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected = bodies(&full);
+            assert_eq!(expected.len(), count);
+            assert!(expected.iter().all(|(_, _, (held, ..))| *held));
+            assert_eq!(bodies(&sought), expected, "{rule:?} at {time}");
+        }
+        assert_seeks_match_straight_play_at(
+            "overlapping zone HLNs",
+            &make,
+            &[3_750_000, 4_000_000, 4_250_000],
+            END_HOLDS,
+            &STEPS[..1],
+        );
+    }
+}
+
+#[test]
+fn a_zone_hln_blocked_by_an_ln_keeps_its_miss_and_hold_across_a_seek() {
+    for rule in NON_LR2 {
+        let mut chart = overlapping_zone_hlns(rule);
+        chart.long_notes[0].mode = Some(LongNoteMode::Ln);
+        let head = chart.long_notes[1].start_note_id;
+        let make = || {
+            let mut session = rule_session(chart.clone(), rule);
+            // Start with ranked windows, as the player does before a seek on the first frame.
+            crate::session::frame::sync_judge_windows(&mut session, TimeUs(0));
+            session
+        };
+        let mut full = make();
+        let mut audio = TestAudio::default();
+        for at in [0, 2_500_000, 3_500_000, 3_990_000, 4_000_000, 4_250_000] {
+            advance_at(&mut full, &mut audio, at);
+        }
+        let now = TimeUs(4_250_000);
+        let expected = full.judge.hln_body_state(1, now);
+        assert!(matches!(expected, Some((true, true, ..))), "{rule:?}: {expected:?}");
+        assert_eq!(full.judge.core.judged_notes.get(&head), Some(&Judge::Poor));
+        // Before and after the missed head is graded. AUTO releases the first hold at 4 s.
+        for seek in [3_500_001, 3_990_000] {
+            let mut sought = make();
+            prepare_viewer_seek(&mut sought, TimeUs(seek));
+            let mut audio = TestAudio::default();
+            for at in [3_990_000, 4_000_000, now.0] {
+                advance_at(&mut sought, &mut audio, at);
+            }
+            assert_eq!(
+                sought.judge.core.judged_notes.get(&head),
+                Some(&Judge::Poor),
+                "{rule:?} at {seek}"
+            );
+            assert_eq!(sought.judge.hln_body_state(1, now), expected, "{rule:?} at {seek}");
+        }
+        assert_seeks_match_straight_play_at(
+            "zone LN blocking an HLN",
+            &make,
+            &[3_500_001, 3_990_000],
+            END_HOLDS,
+            &STEPS[..1],
+        );
+    }
+}
+
 /// #291's FREE ZONE chart read the LR2 way for every rule (inner taps stored out of time order,
 /// the last one at the zone's end). Only the LR2 play start loads the chart so; a non-LR2 rule
 /// loads it in order and ends PGREAT (`fz285_12`), so the GOOD below is the LR2-read chart judged
@@ -586,6 +700,18 @@ fn fz285_8_a_seek_keeps_the_mine_cursor_and_the_hold_of_the_zone_lane() {
             &[2_500_000, 3_500_000, 6_001_000, 11_000_000],
             13_000_000,
         );
+    }
+}
+
+#[test]
+fn seeking_into_an_hln_outside_the_zone_keeps_the_seek_start_on_the_same_lane() {
+    let mut chart = import(ZONE_WITH_MINE);
+    chart.metadata.long_note_mode = LongNoteMode::Hln;
+    let seek = TimeUs(11_000_000);
+    for rule in NON_LR2 {
+        let mut session = rule_session(chart.clone(), rule);
+        prepare_viewer_seek(&mut session, seek);
+        assert_eq!(session.judge.hln_body_state(0, seek), Some((true, false, seek, 0)), "{rule:?}");
     }
 }
 

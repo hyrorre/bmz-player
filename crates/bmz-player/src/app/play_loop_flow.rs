@@ -710,11 +710,12 @@ impl WinitApp {
         let Some(active_play) = &mut self.play.active_play else {
             return false;
         };
-        let hispeed_steps = PlayHispeedSteps::for_profile(
-            &self.boot.profile_config,
-            active_play.running.session.hispeed_mode,
-            active_play.running.session.hispeed_change_base,
-        );
+        let adjustments =
+            active_play_adjustments(&self.boot.profile_config, &active_play.running.session);
+        if matches!(action, PlayLaneAction::LaneCoverStep(step) if step.units(adjustments) == 0) {
+            // 長押しの待機中はゲームプレイスレッドに操作を送らない。
+            return false;
+        }
         if speed_locked {
             tracing::debug!("play lane change ignored: course NoSpeed constraint");
             return false;
@@ -733,7 +734,7 @@ impl WinitApp {
                         &mut target,
                         action,
                         speed_locked,
-                        hispeed_steps,
+                        adjustments,
                     );
                 }) {
                     return false;
@@ -745,7 +746,7 @@ impl WinitApp {
                 lane_target,
                 action,
                 speed_locked,
-                hispeed_steps,
+                adjustments,
             )
         }) {
             return false;
@@ -778,11 +779,18 @@ impl WinitApp {
         if !apply_pending_play_lane_action_to_state(
             lane,
             action,
-            &self.boot.profile_config,
+            self.boot.profile_config.mode_adjustments(pending.key_modes.input()),
             pending.start_bpm,
             speed_locked,
         ) {
-            tracing::debug!("pending play lane change ignored: course NoSpeed constraint");
+            if speed_locked {
+                tracing::debug!("pending play lane change ignored: course NoSpeed constraint");
+            } else if pending.prepared_lane_time.is_none()
+                && matches!(action, PlayLaneAction::LaneCoverStep(LaneCoverStep::Hold { .. }))
+            {
+                // 仮の待機時間に届かなくても、確定後のキー数では動く区間かもしれない。
+                pending.lane_actions.push(action);
+            }
             return false;
         }
         pending.lane_actions.push(action);
@@ -936,15 +944,12 @@ impl WinitApp {
         if notches == 0 {
             return;
         }
-        let step = lane_cover_wheel_step_units(
-            &self.boot.profile_config.input,
-            self.lane_cover_fine_adjust_held(),
-        );
-        let units = step * notches.signum();
+        let step = LaneCoverStep::Wheel {
+            direction: notches.signum(),
+            fine: self.lane_cover_fine_adjust_held(),
+        };
         for _ in 0..notches.abs() {
-            if !self.apply_play_lane_action(PlayLaneAction::LaneCoverDelta(
-                lane_cover_units_to_delta(units),
-            )) {
+            if !self.apply_play_lane_action(PlayLaneAction::LaneCoverStep(step)) {
                 break;
             }
         }
@@ -977,8 +982,8 @@ impl WinitApp {
                 &self.boot.profile_config.input,
             );
             let (direction, requires_modifier) =
-                if let Some(PlayOptionControl::LaneCoverKey(units)) = option {
-                    (units.signum(), true)
+                if let Some(PlayOptionControl::LaneCoverKey { direction, .. }) = option {
+                    (direction, true)
                 } else if let Some(direction) = keyboard_lane_cover_direction(input) {
                     (direction, false)
                 } else {
@@ -1004,12 +1009,8 @@ impl WinitApp {
         let Some(hold) = &mut self.play.lane_cover_key_hold else {
             return;
         };
-        let units = hold.take_due_units(now, &self.boot.profile_config.input);
-        if units != 0 {
-            self.apply_play_lane_action(PlayLaneAction::LaneCoverDelta(lane_cover_units_to_delta(
-                units,
-            )));
-        }
+        let step = hold.sample(now);
+        self.apply_play_lane_action(PlayLaneAction::LaneCoverStep(step));
     }
 
     pub(super) fn clear_play_control_holds(&mut self) {

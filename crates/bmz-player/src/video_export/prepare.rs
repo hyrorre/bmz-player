@@ -434,9 +434,15 @@ fn play_options(
             && file.bms_random_choices.is_none()
             && !file.uses_legacy_seed_scheme()
         {
-            anyhow::bail!(
+            ensure!(
+                file.lr2_seed.is_some(),
                 "replay lacks the BMS random branch choices required for reproducible export"
             );
+            // LR2 can supply both the branch and the lane layout. Do not let the
+            // export worker's seed fill gaps in a separate BMZ shuffle.
+            play_options.arrange_seed = file.arrange_seed;
+            play_options.arrange_seed_2p = file.arrange_seed_2p;
+            play_options.require_recorded_arrangement = true;
         }
     }
     let cli_auto_scratch = profile.cli_auto_scratch();
@@ -752,6 +758,136 @@ mod tests {
             play_options(&options(), &profile, &imported.chart, Some(&replay), seed).unwrap();
         assert_eq!(play.lr2_placement, Lr2PlacementMode::Recorded);
         assert_eq!(lanes(&play).1.s_random_scheme, SRandomScheme::NoThresholdV1);
+    }
+
+    #[test]
+    fn replay_export_can_reproduce_branches_and_lanes_from_the_lr2_seed_alone() {
+        use crate::screens::play_start::{
+            PlayStartOptions, apply_replay, play_session_options_from_start,
+        };
+        use crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("branches.bms");
+        std::fs::write(
+            &path,
+            "#BPM 120\n#WAV01 a.wav\n#RANDOM 3\n#IF 1\n#00111:01\n#ENDIF\n\
+             #IF 2\n#00112:01\n#ENDIF\n#IF 3\n#00113:01\n#ENDIF\n#ENDRANDOM\n#00219:01\n",
+        )
+        .unwrap();
+        let mut library = export_library().unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0)
+                .unwrap();
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        let mut replay = ReplayFile::new(
+            imported.chart.identity.file_sha256,
+            0,
+            None,
+            ArrangeOption::Random,
+            None,
+            None,
+            vec![],
+        )
+        .with_seed_scheme(SEED_SCHEME_BEATORAJA_24BIT_V1);
+        replay.bms_random_choices = None;
+        replay.bms_switch_choices = None;
+        let export =
+            |file: &ReplayFile| play_options(&options(), &profile, &imported.chart, Some(file), 42);
+        // The export worker's own seed must not replace a missing replay decision.
+        assert!(export(&replay).is_err());
+
+        let prepare = |options: &PlaySessionOptions| {
+            let prepared = prepare_play_chart(&library, imported.chart_id, options, false).unwrap();
+            let notes: Vec<_> = prepared
+                .chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .map(|n| (n.lane, n.time, n.kind, n.sound))
+                .collect();
+            (prepared.applied_arrange, notes)
+        };
+        for seed in [2179, 0] {
+            replay.lr2_seed = Some(seed);
+            let mut start = PlayStartOptions::default();
+            apply_replay(&mut start, &replay).unwrap();
+            let (live, notes) =
+                prepare(&play_session_options_from_start(&Default::default(), start));
+            assert_eq!(live.lr2_seed, Some(seed));
+            assert_eq!(live.bms_random_choices.len(), 1);
+            assert!(live.pattern.is_some());
+            assert_eq!(notes.len(), 2);
+
+            let (video, video_notes) = prepare(&export(&replay).unwrap());
+            assert_eq!(video.lr2_seed, live.lr2_seed);
+            assert_eq!(video.bms_random_choices, live.bms_random_choices);
+            assert_eq!(video.pattern, live.pattern);
+            assert_eq!(video_notes, notes);
+        }
+
+        // BMZ's per-note shuffle needs its own seed, even with a fixed lane pattern.
+        replay.arrange = ArrangeOption::SRandom.to_persistent_str().into();
+        replay.arrange_2p = replay.arrange.clone();
+        replay =
+            replay.with_s_random_scheme(crate::screens::play_session::SRandomScheme::NoThresholdV1);
+        replay.lane_shuffle_pattern = Some((0..16).collect());
+        let playback = |file: &ReplayFile| {
+            prepare_play_chart(&library, imported.chart_id, &export(file)?, false)
+        };
+        assert!(playback(&replay).is_err());
+        replay.lane_shuffle_pattern = None;
+        replay.arrange_seed = Some(0);
+        // An SP replay does not use the second side's shuffle.
+        assert_eq!(playback(&replay).unwrap().applied_arrange.seed, Some(0));
+    }
+
+    #[test]
+    fn lr2_branch_export_requires_a_second_shuffle_seed_only_for_bmz_placement() {
+        use crate::screens::play_session::SRandomScheme;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dp.bms");
+        std::fs::write(
+            &path,
+            "#PLAYER 3\n#BPM 120\n#WAV01 a.wav\n#00119:01\n#00129:01\n\
+             #RANDOM 3\n#IF 1\n#00221:01\n#ENDIF\n#ENDRANDOM\n",
+        )
+        .unwrap();
+        let mut library = export_library().unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &path, None, Some(1), 0)
+                .unwrap();
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let mut replay = ReplayFile::new(
+            imported.chart.identity.file_sha256,
+            0,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![],
+        )
+        .with_seed_scheme(crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+        .with_s_random_scheme(SRandomScheme::NoThresholdV1);
+        replay.arrange_2p = ArrangeOption::SRandom.to_persistent_str().into();
+        replay.lr2_seed = Some(2179);
+        replay.bms_random_choices = None;
+        replay.bms_switch_choices = None;
+        let export = |replay: &ReplayFile| {
+            let play = play_options(&options(), &profile, &imported.chart, Some(replay), 42)?;
+            prepare_play_chart(&library, imported.chart_id, &play, false)
+        };
+        assert!(export(&replay).is_err());
+        replay.arrange_seed_2p = Some(8);
+        assert_eq!(export(&replay).unwrap().applied_arrange.seed_2p, Some(8));
+        replay.arrange_seed_2p = None;
+        replay = replay.with_s_random_scheme(SRandomScheme::OpenLr2V1);
+        assert_eq!(
+            export(&replay).unwrap().applied_arrange.s_random_scheme_2p,
+            Some(SRandomScheme::OpenLr2V1)
+        );
     }
 
     /// As in live playback: the recorded inputs are 7-key ones, which only 7 to 9 keys under the

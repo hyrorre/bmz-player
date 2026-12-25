@@ -147,6 +147,40 @@ fn midi_input_resolves_separately_from_pads_and_survives_pad_resync() {
 }
 
 #[test]
+fn pad_resync_and_releases_preserve_midi_holds_with_the_same_device_id() {
+    use crate::config::key_config::restore_key_mode_defaults;
+    use crate::input::gamepad::gamepad_device_id_from_stable_id;
+
+    let device = gamepad_device_id_from_stable_id("same-id-pad");
+    let mut input = profile().input;
+    restore_key_mode_defaults(&mut input, KeyMode::K7, KeyBindingSlot::Midi).unwrap();
+    let mut pipeline = Pipeline::new(input, GamepadSlotMap::from_device_ids([Some(device), None]));
+    let midi = |pressed| ControlInputEvent {
+        physical: Some(PhysicalControl::Midi("Note47".into())),
+        ..pad(device, "Button9", pressed)
+    };
+    let button = |pressed| pad(device, "Button10", pressed);
+    let held = |pipeline: &Pipeline| {
+        let (e1, e2, _) = pipeline.holds();
+        (e1, e2)
+    };
+    assert_eq!(pipeline.press(midi(true)).slot, None);
+    assert_eq!(pipeline.press(button(true)).slot, Some(PlayerSide::P1));
+    assert_eq!(held(&pipeline), (true, true));
+    pipeline.event(midi(false));
+    assert_eq!(held(&pipeline), (false, true));
+    pipeline.event(midi(true));
+    pipeline.event(button(false));
+    assert_eq!(held(&pipeline), (true, false));
+    pipeline.event(button(true));
+    assert_eq!(held(&pipeline), (true, true));
+    pipeline.runtime.replace_gamepad_pressed_controls(&[]);
+    assert_eq!(held(&pipeline), (true, false));
+    pipeline.event(midi(false));
+    assert_eq!(held(&pipeline), (false, false));
+}
+
+#[test]
 fn random_trainer_resolves_assigned_keyboard_and_controller_shortcuts_during_play() {
     let mut profile = profile();
     let action = InputActionConfig::OpenRandomTrainer;
