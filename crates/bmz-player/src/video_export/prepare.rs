@@ -313,10 +313,22 @@ pub(super) fn load_inputs_with_seed(
     let ghost = scores
         .as_ref()
         .map(|db| {
-            db.best_ghost(
-                prepared_chart.score_key,
-                bmz_gameplay::score::scored_note_count(&prepared_chart.chart),
-            )
+            let chart = &prepared_chart.chart;
+            // A later branch can have more notes than DEFAULT. The snapshot
+            // reads only the prefix corresponding to the player's progress.
+            if chart.metadata.conditional.is_some() {
+                return db.best_ghost_events(prepared_chart.score_key);
+            }
+            let display_only = chart.metadata.key_modes.has_display_only_opponent();
+            let mask = bmz_core::lane::Lane::ALL
+                .map(|lane| display_only && chart.layout_key_mode().is_second_player(lane));
+            let notes = bmz_gameplay::score::scored_note_count_for_play(
+                chart,
+                play_options.rule_mode,
+                &mask,
+                prepared_chart.opponent_chart.is_some(),
+            );
+            db.best_ghost(prepared_chart.score_key, notes)
         })
         .transpose()?
         .flatten();

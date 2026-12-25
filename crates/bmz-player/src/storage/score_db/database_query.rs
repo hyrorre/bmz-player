@@ -258,7 +258,17 @@ impl ScoreDatabase {
     }
 
     pub fn best_ghost(&self, key: ScoreKey, total_notes: u32) -> Result<Option<Vec<u8>>> {
-        let Some(ghost) = self
+        self.encoded_best_ghost(key)?
+            .map(|ghost| decode_beatoraja_ghost(&ghost, total_notes))
+            .transpose()
+    }
+
+    pub(crate) fn best_ghost_events(&self, key: ScoreKey) -> Result<Option<Vec<u8>>> {
+        self.encoded_best_ghost(key)?.as_deref().map(codec::decode_ghost_events).transpose()
+    }
+
+    fn encoded_best_ghost(&self, key: ScoreKey) -> Result<Option<String>> {
+        let ghost = self
             .conn
             .query_row(
                 "SELECT ghost FROM score_best
@@ -272,14 +282,8 @@ impl ScoreDatabase {
                 ],
                 |row| row.get::<_, String>(0),
             )
-            .optional()?
-        else {
-            return Ok(None);
-        };
-        if ghost.is_empty() {
-            return Ok(None);
-        }
-        decode_beatoraja_ghost(&ghost, total_notes).map(Some)
+            .optional()?;
+        Ok(ghost.filter(|value| !value.is_empty()))
     }
 
     pub fn best_scores_for_charts(&self, keys: &[ScoreKey]) -> Result<Vec<BestScoreSummary>> {

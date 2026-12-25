@@ -658,6 +658,62 @@ impl Drop for Fixture {
     }
 }
 
+fn save_perfect_ghost(fixture: &Fixture, notes: u32) {
+    use crate::config::profile_config::TargetOptionConfig;
+    use crate::storage::migration::{SCORE_MIGRATIONS, run_migrations};
+    use crate::storage::score_db::{ScoreDatabase, fixture_score_record};
+
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K5);
+    profile.play.target = TargetOptionConfig::Max;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    let key =
+        prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap().play.score_key;
+    let mut record = fixture_score_record(2 * notes, bmz_core::clear::ClearType::Max);
+    record.chart_sha256 = key.chart_sha256;
+    record.ln_policy = key.ln_policy;
+    record.rule_mode = key.rule_mode.as_str().to_owned();
+    let mut db = ScoreDatabase::open(&fixture.root.join("profiles/default/score.db")).unwrap();
+    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    db.insert_score(&record).unwrap();
+}
+
+#[test]
+fn battle_export_uses_the_primary_total_for_mybest_and_rank_targets() {
+    let mut fixture = Fixture::new();
+    let notes = 3;
+    save_perfect_ghost(&fixture, notes);
+    fixture.options.battle = true;
+    let battle = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    assert_eq!(battle.play.session.scored_total_notes, notes);
+    assert_eq!(battle.ghost, Some(vec![0; notes as usize]));
+    let snapshot = fixture.simulation().snapshot(0, &Default::default());
+    assert_eq!(snapshot.target_ex_score, Some(2 * notes));
+}
+
+#[test]
+fn battle_export_rank_target_follows_the_selected_branch() {
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.options.chart,
+        "#BPM 120\n#WAV01 click.wav\n#00011:00000001\n\
+         #CONDITIONAL 1\n#WHEN AUTO==1\n#00111:0101\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n",
+    )
+    .unwrap();
+    save_perfect_ghost(&fixture, 3);
+    fixture.options.battle = true;
+    let mut simulation = fixture.simulation();
+    for (us, notes) in [(0, 2), (5_300_000, 3)] {
+        simulation.advance_to(us * 48_000 / 1_000_000, |_| Ok(())).unwrap();
+        let snapshot = simulation.snapshot(us as i64, &Default::default());
+        assert_eq!(snapshot.target_ex_score, Some(2 * notes));
+        if us > 0 {
+            assert_eq!(snapshot.projected_best_ex_score, Some(6));
+        }
+    }
+}
+
 #[test]
 fn video_export_graphs_follow_the_selected_branch() {
     let fixture = Fixture::new();

@@ -35,17 +35,22 @@ pub fn decode_beatoraja_ghost(encoded: &str, total_notes: u32) -> Result<Vec<u8>
 /// Battle needs the actual event count. The pacemaker decoder above pads short
 /// histories with POOR and truncates long ones, masking a chart mismatch.
 pub(crate) fn decode_battle_ghost(encoded: &str) -> Result<Vec<Judge>> {
+    battle_ghost_judges(&decode_ghost_events(encoded)?)
+}
+
+/// Keep the original event count when the final branch is not yet known.
+pub(super) fn decode_ghost_events(encoded: &str) -> Result<Vec<u8>> {
     if encoded.is_empty() || encoded.len() > 4 * 1024 * 1024 {
-        bail!("invalid encoded battle ghost size");
+        bail!("invalid encoded ghost size");
     }
     let compressed = URL_SAFE.decode(encoded)?;
     let mut decoder = flate2::bufread::GzDecoder::new(compressed.as_slice());
     let mut codes = Vec::new();
     (&mut decoder).take(MAX_BATTLE_GHOST_EVENTS as u64 + 1).read_to_end(&mut codes)?;
-    if !decoder.into_inner().is_empty() {
-        bail!("unexpected trailing data in battle ghost");
+    if codes.len() > MAX_BATTLE_GHOST_EVENTS || !decoder.into_inner().is_empty() {
+        bail!("oversized ghost or unexpected trailing data");
     }
-    battle_ghost_judges(&codes)
+    Ok(codes)
 }
 
 pub(crate) fn battle_ghost_judges(codes: &[u8]) -> Result<Vec<Judge>> {
