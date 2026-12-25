@@ -704,7 +704,8 @@ pub fn load_game_session_for_chart_with_input_backend(
     let (loaded, opponent) = load_session_charts(&options, |request| {
         let (source, mut import) =
             library_db.load_chart_source_bytes(chart_id, bms_random_source_for_chart(request))?;
-        let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, request)?;
+        let legacy_source =
+            apply_legacy_source_timing(library_db, &source, &mut import, request, None)?;
         Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources: None })
     })?;
     options.assist_runtime = loaded.assist_runtime;
@@ -1476,6 +1477,7 @@ fn apply_legacy_source_timing(
     source: &crate::storage::library_db::ChartSource,
     import: &mut ImportResult,
     options: &PlaySessionOptions,
+    verified_bytes: Option<&[u8]>,
 ) -> Result<LegacySource> {
     if options.chart_rule() == RuleMode::Lr2 {
         let keys = LegacySourceKeys {
@@ -1486,7 +1488,14 @@ fn apply_legacy_source_timing(
         if options.conditional_keeps_bmz_clock && import.chart.metadata.conditional.is_some() {
             return Ok(LegacySource::KeepsBmzClock);
         }
-        let bytes = source.locator()?.read_bytes()?;
+        // Use the same revision that passed the first import's identity check.
+        let owned_bytes;
+        let bytes = if let Some(bytes) = verified_bytes {
+            bytes
+        } else {
+            owned_bytes = source.locator()?.read_bytes()?;
+            &owned_bytes
+        };
         let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
         let random_source = bms_random_source_for_chart(options);
         // Only an S-RANDOM side asks for the placement; the key mode needs a read of the file.
@@ -1495,7 +1504,7 @@ fn apply_legacy_source_timing(
             let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
                 &import.chart,
                 &source.path,
-                &bytes,
+                bytes,
                 &random_source,
                 encoding,
             )?;
@@ -1513,7 +1522,7 @@ fn apply_legacy_source_timing(
         let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
             &mut import.chart,
             &source.path,
-            &bytes,
+            bytes,
             &random_source,
             encoding,
             request.as_mut().map(|request| &mut request.placement),
@@ -1596,7 +1605,8 @@ fn load_source_chart_import_for_play(
         "chart source changed during preload; retry to use {}",
         source.path.display()
     );
-    let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, options)?;
+    let legacy_source =
+        apply_legacy_source_timing(library_db, &source, &mut import, options, verified_bytes)?;
     Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources })
 }
 
@@ -2304,7 +2314,8 @@ pub fn scored_chart_metrics_for_chart(
         "chart source changed during metrics load; retry to use {}",
         source.path.display()
     );
-    let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, options)?;
+    let legacy_source =
+        apply_legacy_source_timing(library_db, &source, &mut import, options, None)?;
     let imported = transform_chart_import_with_source(import, legacy_source, options)?;
     Ok(ScoredChartMetrics {
         total_notes: scored_note_count(&imported.chart),
@@ -2702,7 +2713,8 @@ mod lr2_placement_tests {
         let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
         let (source, mut import) =
             library.load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))?;
-        let legacy_source = apply_legacy_source_timing(&library, &source, &mut import, options)?;
+        let legacy_source =
+            apply_legacy_source_timing(&library, &source, &mut import, options, None)?;
         transform_chart_import_with_source(import, legacy_source, options)
     }
 
@@ -3351,6 +3363,35 @@ mod legacy_reread_tests {
     use crate::storage::library_db::ChartListItem;
     use bmz_core::judge::Judge;
 
+    #[test]
+    fn lr2_reread_uses_verified_bytes_if_the_file_changes_during_preload() {
+        use crate::storage::import::import_chart_file;
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("refresh.bms");
+        let verified = b"#BPM 120\n#WAV01 a.wav\n#00119:01\n";
+        std::fs::write(&path, verified).unwrap();
+        let mut db = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let id = import_chart_file(&mut db, &path, None, None, 0).unwrap().chart_id;
+        std::fs::write(&path, "#BPM 180\n#WAV01 b.wav\n#00111:010101\n").unwrap();
+        for read_archive_assets in [false, true] {
+            let options = PlaySessionOptions {
+                rule_mode: RuleMode::Lr2,
+                read_archive_assets,
+                ..Default::default()
+            };
+            let loaded =
+                load_source_chart_import_for_play(&db, id, &options, false, Some(verified))
+                    .unwrap();
+            assert!(matches!(loaded.legacy_source, LegacySource::Reread(_)));
+            assert_eq!(loaded.import.chart.total_notes, 1);
+            assert_eq!(loaded.import.chart.notes_for_lane(Lane::Key7).len(), 1);
+            assert!(load_source_chart_import_for_play(&db, id, &options, false, None).is_err());
+        }
+    }
+
     /// The chart as the play loader reads it. The chart is imported into a library DB and read
     /// back with `load_chart_source_bytes`, then the production `apply_legacy_source_timing`
     /// (LR2 re-read) and `transform_chart_import_with_source` run on it.
@@ -3368,7 +3409,7 @@ mod legacy_reread_tests {
             .load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))
             .unwrap();
         let legacy_source =
-            apply_legacy_source_timing(&library, &source, &mut import, options).unwrap();
+            apply_legacy_source_timing(&library, &source, &mut import, options, None).unwrap();
         transform_chart_import_with_source(import, legacy_source, options).unwrap()
     }
 
