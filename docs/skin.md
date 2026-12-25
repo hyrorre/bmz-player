@@ -4816,6 +4816,9 @@ m-selectのID特例は、今日の成果を`constantText`で埋め込む旧版�
 
 ### BMZ Course Result Refs
 
+コース総合リザルトでは、最後にプレイした曲で実際に適用した1P・2Pの配置を
+`42/43` と拡張ref `344/345` に渡します。途中で失敗したときも、その曲の配置を使います。
+
 | ref | meaning |
 | ---: | --- |
 | 19100 | result stage count |
