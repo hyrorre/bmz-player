@@ -148,12 +148,7 @@ pub fn resolve_app_paths() -> Result<AppPaths> {
         exe_path.as_deref(),
         development_data_dir.as_deref(),
         package_kind,
-        PathOverrides {
-            resource: env_path("BMZ_RESOURCE_DIR"),
-            data: env_path("BMZ_DATA_DIR"),
-            cache: env_path("BMZ_CACHE_DIR"),
-            logs: env_path("BMZ_LOGS_DIR"),
-        },
+        PathOverrides::from_env(),
     )
 }
 
@@ -163,6 +158,17 @@ struct PathOverrides {
     data: Option<PathBuf>,
     cache: Option<PathBuf>,
     logs: Option<PathBuf>,
+}
+
+impl PathOverrides {
+    fn from_env() -> Self {
+        Self {
+            resource: env_path("BMZ_RESOURCE_DIR"),
+            data: env_path("BMZ_DATA_DIR"),
+            cache: env_path("BMZ_CACHE_DIR"),
+            logs: env_path("BMZ_LOGS_DIR"),
+        }
+    }
 }
 
 fn resolve_app_paths_from(

@@ -49,7 +49,8 @@ const SHARED_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Startup lock order is always:
 /// 1. `updater/instance.lock` (shared, via `bmz_player::update::startup_guard`) for packaged
 ///    binaries and updater state;
-/// 2. `<data_dir>/.bmz-data-migration.lock` (shared, held by this guard) for user data.
+/// 2. For an installer first run or migration, the installation lock (exclusive, temporary);
+/// 3. `<data_dir>/.bmz-data-migration.lock` (shared, held by this guard) for user data.
 ///
 /// `bmz_updater::installer::purge_installer_data()` acquires exclusive locks in the same order
 /// using non-blocking `try_lock()`, preventing deadlocks while blocking deletion whenever any
@@ -81,62 +82,133 @@ impl AppDataUseGuard {
 /// `show_error_dialogs` is false for CLI subcommands and `--smoke-*` runs: errors are then only
 /// returned (and printed by the caller) instead of waiting on a modal message box.
 pub fn migrate_installer_appdata_if_needed(show_error_dialogs: bool) -> Result<()> {
+    begin_installer_startup(show_error_dialogs).map(drop)
+}
+
+fn begin_installer_startup(show_error_dialogs: bool) -> Result<Option<InstallationGuard>> {
     #[cfg(windows)]
     {
         use bmz_updater::manifest::PackageKind;
 
-        if super::env_path("BMZ_DATA_DIR").is_some()
-            || super::env_path("BMZ_CACHE_DIR").is_some()
-            || super::env_path("BMZ_LOGS_DIR").is_some()
-        {
-            return Ok(());
-        }
-        let Ok(exe) = std::env::current_exe() else { return Ok(()) };
-        let Some(root) = exe.parent() else { return Ok(()) };
+        let Ok(exe) = std::env::current_exe() else { return Ok(None) };
+        let Some(root) = exe.parent() else { return Ok(None) };
         let Ok(Some(manifest)) = bmz_updater::manifest::PackageManifest::read_optional(root) else {
-            return Ok(());
+            return Ok(None);
         };
         if manifest.kind != PackageKind::Installer {
-            return Ok(());
+            return Ok(None);
         }
-        let Some(appdata) = platform_data_dir() else { return Ok(()) };
-        let cache = super::platform_cache_dir();
-        let logs = super::platform_logs_dir();
-        let mut window = progress_window::ProgressWindow::default();
-        let result = migrate_appdata_with(
-            root,
-            &appdata,
-            cache.as_deref(),
-            logs.as_deref(),
-            &mut window,
-            TransferOptions::default(),
-        );
-        drop(window);
-        match result {
-            Ok(_) => Ok(()),
-            Err(MigrationError::Deferred(error) | MigrationError::Failed(error)) => {
-                crate::stdio::stderr_line(format_args!(
-                    "Warning: could not move legacy AppData into adjacent data/: {error:#}; continuing with AppData"
-                ));
-                Ok(())
-            }
-            Err(MigrationError::Incomplete(error)) => {
-                if show_error_dialogs {
-                    progress_window::show_incomplete_migration_error(
-                        &root.join(transfer::STAGING_DIR_NAME),
-                        &appdata,
-                        &error,
-                    );
+        prepare_installation(root, &super::PathOverrides::from_env(), || {
+            let Some(appdata) = platform_data_dir() else { return Ok(()) };
+            let cache = super::platform_cache_dir();
+            let logs = super::platform_logs_dir();
+            let mut window = progress_window::ProgressWindow::default();
+            let result = migrate_appdata_with(
+                root,
+                &appdata,
+                cache.as_deref(),
+                logs.as_deref(),
+                &mut window,
+                TransferOptions::default(),
+            );
+            drop(window);
+            match result {
+                Ok(_) => Ok(()),
+                Err(MigrationError::Deferred(error) | MigrationError::Failed(error)) => {
+                    crate::stdio::stderr_line(format_args!(
+                        "Warning: could not move legacy AppData into adjacent data/: {error:#}; continuing with AppData"
+                    ));
+                    Ok(())
                 }
-                Err(error.context("data migration from legacy AppData is incomplete"))
+                Err(MigrationError::Incomplete(error)) => {
+                    if show_error_dialogs {
+                        progress_window::show_incomplete_migration_error(
+                            &root.join(transfer::STAGING_DIR_NAME),
+                            &appdata,
+                            &error,
+                        );
+                    }
+                    Err(error.context("data migration from legacy AppData is incomplete"))
+                }
             }
-        }
+        })
     }
     #[cfg(not(windows))]
     {
         let _ = show_error_dialogs;
-        Ok(())
+        Ok(None)
     }
+}
+
+fn prepare_installation(
+    root: &Path,
+    overrides: &super::PathOverrides,
+    migrate: impl FnOnce() -> Result<()>,
+) -> Result<Option<InstallationGuard>> {
+    // An explicit, unrelated data directory never needs the shared staging area.
+    if let Some(data) = &overrides.data
+        && !std::path::absolute(data)?.ancestors().any(|path| {
+            super::path_file_name_eq(path, "data")
+                && path.parent().is_some_and(|parent| same_path(parent, root))
+        })
+    {
+        return Ok(None);
+    }
+    let Some(owner) = claim_installation(root)? else { return Ok(None) };
+    // A cache or log override disables migration but can still create adjacent data/.
+    if overrides.data.is_none() && overrides.cache.is_none() && overrides.logs.is_none() {
+        migrate()?;
+    } else {
+        // A previous owner may have exited immediately before renaming staging/data.
+        // Preserve its destination until a normal startup can resume that migration.
+        let layout = Layout::new(root);
+        ensure!(
+            !path_exists(&layout.staging)? || path_exists(&layout.adjacent)?,
+            "unfinished migration in {}: restart without data, cache or log overrides to resume",
+            layout.staging.display()
+        );
+    }
+    Ok(Some(owner))
+}
+
+/// Users of a shared installation have different AppData locks. Serialize
+/// staging and first-time creation of data/ using the installation itself.
+struct InstallationGuard {
+    file: Option<File>,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+impl Drop for InstallationGuard {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        #[cfg(windows)]
+        remove_idle_lock_file(&self.path);
+    }
+}
+
+fn claim_installation(root: &Path) -> Result<Option<InstallationGuard>> {
+    let layout = Layout::new(root);
+    if !path_exists(&layout.staging)?
+        && (path_exists(&layout.adjacent)? || !is_writable_install_root(root))
+    {
+        return Ok(None);
+    }
+    reject_link(root)?;
+    #[cfg(windows)]
+    let file = acquire_migration_lock(root, "installation")?;
+    #[cfg(not(windows))]
+    let file = {
+        // Unix tests can lock the directory without creating a file.
+        let file = File::open(root)?;
+        file.try_lock().context("another startup is using this installation")?;
+        file
+    };
+    Ok(Some(InstallationGuard {
+        file: Some(file),
+        #[cfg(windows)]
+        path: root.join(MIGRATION_LOCK_FILE),
+    }))
 }
 
 /// Resolve startup `AppPaths`, running automatic legacy AppData migration when applicable,
@@ -156,7 +228,7 @@ pub fn prepare_startup_app_paths(
 ) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
     let result = prepare_startup_app_paths_with(
         restart_paths,
-        || migrate_installer_appdata_if_needed(show_error_dialogs),
+        || begin_installer_startup(show_error_dialogs),
         super::resolve_app_paths,
         SHARED_LOCK_WAIT_TIMEOUT,
     );
@@ -174,9 +246,9 @@ pub fn prepare_startup_app_paths(
     result
 }
 
-fn prepare_startup_app_paths_with(
+fn prepare_startup_app_paths_with<T>(
     restart_paths: Option<AppPaths>,
-    mut run_migration: impl FnMut() -> Result<()>,
+    mut run_migration: impl FnMut() -> Result<T>,
     mut resolve_paths: impl FnMut() -> Result<AppPaths>,
     wait_timeout: Duration,
 ) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
@@ -196,7 +268,9 @@ fn prepare_startup_app_paths_with(
         }
     }
 
-    run_migration()?;
+    // Even an empty profile can create data/ here, blocking a concurrent
+    // migration's final rename. Keep the installation claim until resolution.
+    let _installation = run_migration()?;
     loop {
         let paths = resolve_paths()?;
         match acquire_data_dir_shared_lock_inner(&paths.data_dir) {
@@ -341,7 +415,11 @@ fn acquire_data_dir_shared_lock_inner(
 }
 
 fn acquire_appdata_migration_lock(appdata_dir: &Path) -> Result<File> {
-    let lock_path = appdata_dir.join(MIGRATION_LOCK_FILE);
+    acquire_migration_lock(appdata_dir, "legacy AppData")
+}
+
+fn acquire_migration_lock(directory: &Path, label: &str) -> Result<File> {
+    let lock_path = directory.join(MIGRATION_LOCK_FILE);
     reject_link(&lock_path)?;
     let file = OpenOptions::new()
         .read(true)
@@ -353,8 +431,8 @@ fn acquire_appdata_migration_lock(appdata_dir: &Path) -> Result<File> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(SourceInUse(format!(
-            "legacy AppData {} is in use by another process or migration",
-            appdata_dir.display()
+            "{label} {} is in use by another process or migration",
+            directory.display()
         ))
         .into()),
         Err(TryLockError::Error(error)) => {
@@ -3041,6 +3119,141 @@ roots = ["{external_norm}/ext-skin"]
         assert_bulk_data_in(&layout.adjacent);
         assert!(!layout.staging.exists());
         assert!(!appdata.exists());
+    }
+
+    #[test]
+    fn path_overrides_skip_migration_but_protect_adjacent_data_creation() {
+        use super::super::PathOverrides;
+
+        let (_temp, root) = temporary_path_root("shared-overrides");
+        let install = root.join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        let skip = || panic!("overrides must not start a migration");
+        for overrides in [
+            PathOverrides { cache: Some(root.join("cache")), ..Default::default() },
+            PathOverrides { logs: Some(root.join("logs")), ..Default::default() },
+            PathOverrides { data: Some(install.join("data")), ..Default::default() },
+            PathOverrides { data: Some(install.join("data/user")), ..Default::default() },
+        ] {
+            let owner = prepare_installation(&install, &overrides, skip).unwrap().unwrap();
+            assert!(claim_installation(&install).is_err());
+            assert!(prepare_installation(&install, &overrides, skip).is_err());
+            let other = PathOverrides { data: Some(root.join("data")), ..Default::default() };
+            assert!(prepare_installation(&install, &other, skip).unwrap().is_none());
+            drop(owner);
+        }
+        assert!(!install.join("data").exists());
+    }
+
+    #[test]
+    fn overrides_cannot_create_data_after_an_interrupted_switch() {
+        use super::super::PathOverrides;
+
+        let (_temp, root) = temporary_path_root("shared-interrupted");
+        let install = root.join("install");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install).unwrap();
+        populate_bulk_appdata(&appdata);
+        interrupt_before_switch(&install, &appdata);
+
+        for overrides in [
+            PathOverrides { cache: Some(root.join("cache")), ..Default::default() },
+            PathOverrides { logs: Some(root.join("logs")), ..Default::default() },
+            PathOverrides { data: Some(install.join("data")), ..Default::default() },
+        ] {
+            let result =
+                prepare_installation(&install, &overrides, || panic!("migration disabled"));
+            assert!(result.is_err());
+            assert!(!install.join("data").exists());
+        }
+        let owner = prepare_installation(&install, &PathOverrides::default(), || {
+            assert_eq!(resume(&install, &appdata).unwrap(), MigrationOutcome::Migrated);
+            Ok(())
+        })
+        .unwrap();
+        assert!(owner.is_some());
+        assert_bulk_data_in(&install.join("data"));
+    }
+
+    #[test]
+    fn first_startup_keeps_the_installation_until_the_data_directory_is_locked() {
+        let (_temp, install) = temporary_path_root("first-start");
+        std::fs::create_dir_all(&install).unwrap();
+        let data = install.join("data");
+        let (_, guard) = prepare_startup_app_paths_with(
+            None,
+            || claim_installation(&install),
+            || {
+                if !data.exists() {
+                    assert!(claim_installation(&install).is_err());
+                }
+                Ok(AppPaths::from_dirs(
+                    install.join("resources"),
+                    data.clone(),
+                    data.join("cache"),
+                    data.join("logs"),
+                ))
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(guard.is_some() && data.is_dir());
+        assert!(!install.join(MIGRATION_LOCK_FILE).exists());
+        assert!(claim_installation(&install).unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_users_cannot_prune_staging_before_the_first_state_write() {
+        fn try_other_users(layout: &Layout, _: &Path) {
+            // Reproduce the interval between create_dir and write_state while
+            // the first startup still owns its migration locks.
+            let other = layout.install_root.parent().unwrap().join("other-appdata");
+            for (staged, populated) in [(false, false), (true, false), (true, true)] {
+                if staged {
+                    std::fs::create_dir_all(&layout.staging).unwrap();
+                }
+                if populated {
+                    populate_bulk_appdata(&other);
+                }
+                let result = prepare_startup_app_paths_with(
+                    None,
+                    || {
+                        let owner = claim_installation(&layout.install_root)?;
+                        let _ = migrate_appdata_with(
+                            &layout.install_root,
+                            &other,
+                            None,
+                            None,
+                            &mut (),
+                            TransferOptions::default(),
+                        );
+                        Ok(owner)
+                    },
+                    || panic!("another user's startup could create an empty data directory"),
+                    Duration::ZERO,
+                );
+                assert!(result.is_err());
+                assert_eq!(layout.staging.is_dir(), staged);
+                assert!(!layout.adjacent.exists());
+                assert!(!other.join(FAILURE_RECORD_FILE).exists());
+            }
+            std::fs::remove_dir(&layout.staging).unwrap();
+        }
+        let (_temp, root) = temporary_path_root("shared-staging");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install).unwrap();
+        populate_bulk_appdata(&appdata);
+        let options =
+            TransferOptions { before_create_staging: Some(try_other_users), ..Default::default() };
+        let owner = claim_installation(&install).unwrap().unwrap();
+        let outcome =
+            migrate_appdata_with(&install, &appdata, None, None, &mut (), options).unwrap();
+        drop(owner);
+        assert!(!install.join(MIGRATION_LOCK_FILE).exists());
+        assert_eq!(outcome, MigrationOutcome::Migrated);
+        assert_bulk_data_in(&install.join("data"));
+        assert_bulk_data_in(&root.join("other-appdata"));
     }
 
     #[test]
