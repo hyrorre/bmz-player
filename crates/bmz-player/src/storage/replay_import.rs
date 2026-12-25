@@ -45,6 +45,8 @@ const KEY_MODE_IMPORT_CONVERSION: &str = "beatoraja-replay-v4";
 const SCORING_IMPORT_CONVERSION: &str = "beatoraja-replay-v5";
 // v5 accepted unconverted charts without applying their active modifiers.
 const MODIFIERS_IMPORT_CONVERSION: &str = "beatoraja-replay-v6";
+// Only upgrade recordings affected by per-note shuffles or ED-rian branch choices.
+const SHUFFLE_BRANCH_IMPORT_CONVERSION: &str = "beatoraja-replay-v7";
 
 #[derive(Clone, Copy)]
 struct ReplayImportDefaults {
@@ -453,24 +455,30 @@ fn import_device<'a>(
         .unwrap_or(fallback)
 }
 
-fn import_one(
-    library_db: &LibraryDatabase,
-    score_db: &mut ScoreDatabase,
-    profile_paths: &ProfilePaths,
+// ED-rian can emit an empty array even for a non-conditional chart. When the
+// scan could have seen a different branch we must still check the recorded one.
+fn check_recorded_branches(branches: Option<&[usize]>, chart: &ChartListItem) -> bool {
+    branches.is_some_and(|values| {
+        !values.is_empty()
+            || chart.kaleid.version != bmz_chart::kaleid::INTERPRETATION_VERSION
+            || chart.kaleid.source.conditional
+            || chart.has_bms_random
+    })
+}
+
+fn conversion_revision(
+    stages: &[BeatorajaReplay],
+    charts: &[ChartListItem],
     request: &ImportBeatorajaReplaysRequest,
-    source_path: &Path,
     defaults: ReplayImportDefaults,
-    course_targets: &[CourseReplayTarget],
-    history_files: &mut history::HistoryFiles,
-) -> Result<ImportOneOutcome> {
-    let history = history::HistoryName::from_path(source_path)?;
-    let (document, digest) = load_beatoraja_replay_document_with_fingerprint(source_path)?;
-    let stages = match &document {
-        BeatorajaReplayDocument::Single(replay) => std::slice::from_ref(replay.as_ref()),
-        BeatorajaReplayDocument::Course(stages) => stages.as_slice(),
-    };
+) -> String {
     let mut revision = Vec::new();
-    if stages.iter().any(BeatorajaReplay::has_chart_modifiers) {
+    if stages.iter().zip(charts).any(|(stage, chart)| {
+        chart.source_key_mode().is_some_and(|source| stage.needs_shuffle_upgrade(source))
+            || check_recorded_branches(stage.conditional_branches(), chart)
+    }) {
+        revision.push(SHUFFLE_BRANCH_IMPORT_CONVERSION.to_owned());
+    } else if stages.iter().any(BeatorajaReplay::has_chart_modifiers) {
         revision.push(MODIFIERS_IMPORT_CONVERSION.to_owned());
     } else if stages.iter().any(BeatorajaReplay::has_090_metadata) {
         revision.push(SCORING_IMPORT_CONVERSION.to_owned());
@@ -492,7 +500,21 @@ fn import_one(
     if !request.replace_device_kind && stages.iter().any(BeatorajaReplay::has_recorded_devices) {
         revision.push("event-devices-v1".to_owned());
     }
-    let revision = revision.join(":");
+    revision.join(":")
+}
+
+fn import_one(
+    library_db: &LibraryDatabase,
+    score_db: &mut ScoreDatabase,
+    profile_paths: &ProfilePaths,
+    request: &ImportBeatorajaReplaysRequest,
+    source_path: &Path,
+    defaults: ReplayImportDefaults,
+    course_targets: &[CourseReplayTarget],
+    history_files: &mut history::HistoryFiles,
+) -> Result<ImportOneOutcome> {
+    let history = history::HistoryName::from_path(source_path)?;
+    let (document, digest) = load_beatoraja_replay_document_with_fingerprint(source_path)?;
     let replay = match document {
         BeatorajaReplayDocument::Single(replay) => *replay,
         BeatorajaReplayDocument::Course(_) if history.is_some() => {
@@ -505,7 +527,6 @@ fn import_one(
                 profile_paths,
                 request,
                 source_path,
-                &revision,
                 &digest,
                 defaults,
                 course_targets,
@@ -587,11 +608,23 @@ fn import_one(
         prior.map(|row| row.source_fingerprint.as_str()),
         prior.into_iter().map(|row| (row.replay_path.as_str(), chart_sha256)),
     );
+    let revision = conversion_revision(
+        std::slice::from_ref(&replay),
+        std::slice::from_ref(chart),
+        request,
+        defaults,
+    );
     let source_fingerprint = format!(
         "{revision}:{}:{}:{digest}",
         conversion.device_kind.as_str(),
         defaults.h_random_threshold_ms
     );
+    if let Some(previous) = existing
+        && previous.source_fingerprint == source_fingerprint
+        && profile_paths.root_dir.join(&previous.replay_path).is_file()
+    {
+        return Ok(ImportOneOutcome::Unchanged);
+    }
     let converted = replay.convert_with_devices(conversion, request.replace_device_kind, None)?;
     validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
     if let Some(previous) = previous.as_ref()
@@ -614,14 +647,6 @@ fn import_one(
     );
     let destination = profile_paths.replay_dir.join(&file_name);
     let replay_path = format!("replay/{file_name}");
-    if let Some(previous) = previous.as_ref()
-        && previous.source_kind == ScoreSourceKind::Beatoraja
-        && previous.source_fingerprint == source_fingerprint
-        && profile_paths.root_dir.join(&previous.replay_path).is_file()
-    {
-        return Ok(ImportOneOutcome::Unchanged);
-    }
-
     save_replay_for_import(&destination, &converted)?;
     let record = ReplaySlotRecord {
         chart_sha256,
@@ -676,7 +701,6 @@ fn import_course_replay(
     profile_paths: &ProfilePaths,
     request: &ImportBeatorajaReplaysRequest,
     source_path: &Path,
-    revision: &str,
     digest: &str,
     defaults: ReplayImportDefaults,
     course_targets: &[CourseReplayTarget],
@@ -804,6 +828,7 @@ fn import_course_replay(
         prior.map(|row| row.source_fingerprint.as_str()),
         old_replays.iter().map(|replay| (replay.replay_path.as_str(), replay.chart_sha256)),
     );
+    let revision = conversion_revision(&stages, &charts, request, defaults);
     let source_fingerprint =
         format!("{revision}:{}:{}:{digest}", device_kind.as_str(), defaults.h_random_threshold_ms);
     if let Some(previous) = previous.as_ref()
@@ -1023,11 +1048,14 @@ fn validate_replay_chart(
 ) -> Result<()> {
     // The .brd converter sets a judge revision only for 0.9.0 metadata.
     let modifiers = file.beatoraja_chart_modifiers;
-    if modifiers.is_none() && (!chart.has_bms_random || file.judge_revision == 0) {
+    let check_branches = check_recorded_branches(file.conditional_branches.as_deref(), chart);
+    if !check_branches && modifiers.is_none() && (!chart.has_bms_random || file.judge_revision == 0)
+    {
         return Ok(());
     }
     // An empty BMSON conditional_blocks array can leave only a source flag.
-    if !chart.has_bms_random
+    if !check_branches
+        && !chart.has_bms_random
         && chart.kaleid.version == bmz_chart::kaleid::INTERPRETATION_VERSION
         && chart.kaleid.source.conditional == chart.kaleid.effective.conditional
     {
@@ -1043,10 +1071,13 @@ fn validate_replay_chart(
             switches: file.bms_switch_choices.clone().unwrap_or_default(),
         },
     )?;
+    if let Some(branches) = &file.conditional_branches {
+        super::replay::validate_conditional_branches(branches, &imported.chart)?;
+    }
     if let Some(modifiers) = modifiers {
         modifiers.validate_chart(&imported.chart)?;
     }
-    if chart.has_bms_random {
+    if chart.has_bms_random && (file.judge_revision != 0 || modifiers.is_some()) {
         // Key codes were interpreted using the library layout. A different
         // branch can turn the same code from a key into a scratch direction.
         if chart.source_key_mode() != Some(imported.chart.source_key_mode()) {
@@ -1580,6 +1611,252 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn conditional_import_db(root: &Path) -> (LibraryDatabase, ScoreDatabase, [u8; 32]) {
+        let (mut library, scores) = databases();
+        let chart_path = root.join("recorded.bme");
+        fs::write(&chart_path, "#TITLE Dynamic\n#BPM 120\n#WAV01 a.wav\n#00119:01\n#CONDITIONAL 2\n#WHEN SCORE>=2\n#00311:0101\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n").unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut library, &chart_path, None, Some(1), 0)
+                .unwrap();
+        let hash = imported.chart.identity.file_sha256;
+        (library, scores, hash)
+    }
+
+    #[test]
+    fn reimport_upgrades_shuffles_and_branches_once_and_keeps_the_last_good_slot() {
+        use crate::screens::play_session::SRandomScheme;
+        let tmp = tempfile::tempdir().unwrap();
+        let (library, mut scores, hash) = conditional_import_db(tmp.path());
+        let hex = crate::storage::common::hash_to_hex(&hash);
+        let key = ScoreKey::new(hash, crate::ln_policy::LnScorePolicy::ForceLn);
+        let paths = profile_paths(tmp.path());
+        let source = tmp.path().join(format!("{hex}.brd"));
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        let write = |option: i64, branches: serde_json::Value| {
+            let mut data = replay_value();
+            data["sha256"] = json!(hex);
+            data["randomoption"] = json!(option);
+            data["randomoption2"] = json!(4); // selected in the profile, unused in SP
+            data["conditionalBranches"] = branches;
+            fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
+        };
+        write(2, json!(null));
+        assert_eq!(import(&mut scores).imported, 1);
+        assert!(
+            scores
+                .replay_slot(key, 0)
+                .unwrap()
+                .unwrap()
+                .source_fingerprint
+                .starts_with(REPLAY_IMPORT_CONVERSION)
+        );
+        for option in [4, 6, 7, 9, 0] {
+            write(option, if option == 0 { json!([0]) } else { json!(null) });
+            assert_eq!(import(&mut scores).replaced, 1);
+            let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+            assert!(slot.source_fingerprint.starts_with(SHUFFLE_BRANCH_IMPORT_CONVERSION));
+            let path = paths.root_dir.join(&slot.replay_path);
+            let mut old =
+                load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
+            old.conditional_branches = None;
+            save_replay_for_import(&path, &old).unwrap();
+            slot.source_fingerprint = slot.source_fingerprint.replacen(
+                SHUFFLE_BRANCH_IMPORT_CONVERSION,
+                REPLAY_IMPORT_CONVERSION,
+                1,
+            );
+            scores.upsert_replay_slot(&slot).unwrap();
+
+            assert_eq!(import(&mut scores).replaced, 1);
+            let current = load_replay(&path).unwrap();
+            if option == 0 {
+                assert_eq!(current.conditional_branches, Some(vec![0]));
+            } else {
+                assert_eq!(
+                    current.effective_s_random_scheme().unwrap(),
+                    SRandomScheme::BeatorajaV1
+                );
+            }
+            assert_eq!(import(&mut scores).unchanged, 1);
+        }
+        let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let bytes = fs::read(&path).unwrap();
+        // An old converter discarded even an explicit empty array. Matching its
+        // digest must not skip checking this dynamic chart's one required index.
+        write(0, json!([]));
+        let digest = load_beatoraja_replay_document_with_fingerprint(&source).unwrap().1;
+        slot.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:keyboard:125:{digest}");
+        scores.upsert_replay_slot(&slot).unwrap();
+        for branches in [json!([]), json!([0, 1]), json!([-1]), json!([2])] {
+            write(0, branches);
+            let report = import(&mut scores);
+            assert_eq!((report.unsupported, report.replaced), (1, 0), "{:?}", report.issues);
+            assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        slot.source_kind = ScoreSourceKind::Local;
+        scores.upsert_replay_slot(&slot).unwrap();
+        write(4, json!([1]));
+        assert_eq!(import(&mut scores).protected_slot, 1);
+        assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn reimport_refreshes_branch_and_shuffle_history_without_creating_slots() {
+        use crate::screens::play_session::SRandomScheme;
+        let tmp = tempfile::tempdir().unwrap();
+        let (library, mut scores, hash) = conditional_import_db(tmp.path());
+        let mut data = replay_value();
+        data["sha256"] = json!(crate::storage::common::hash_to_hex(&hash));
+        data["randomoption"] = json!(4);
+        data["conditionalBranches"] = json!([0]);
+        let day = tmp.path().join("replaylog/2026-12/07");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join("20261207_120000.brd"), gzip(data.to_string().as_bytes())).unwrap();
+        let request = ImportBeatorajaReplaysRequest::new(&day);
+        let paths = profile_paths(tmp.path());
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        assert_eq!(import(&mut scores).history_imported, 1);
+        let dir = history_directory(&paths.replay_dir).join("2026-12/07");
+        let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let mut old = load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
+        old.conditional_branches = None;
+        old.events[0].device_kind = InputDeviceKind::Controller;
+        save_replay_for_import(&path, &old).unwrap();
+        assert_eq!(import(&mut scores).replaced, 1);
+        let current = load_replay(&path).unwrap();
+        assert_eq!(current.conditional_branches, Some(vec![0]));
+        assert_eq!(current.events[0].device_kind, InputDeviceKind::Controller);
+        assert_eq!(current.effective_s_random_scheme().unwrap(), SRandomScheme::BeatorajaV1);
+        assert_eq!(import(&mut scores).unchanged, 1);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        let key = ScoreKey::new(hash, crate::ln_policy::LnScorePolicy::ForceLn);
+        assert!(scores.replay_slot(key, 0).unwrap().is_none());
+    }
+
+    #[test]
+    fn course_reimport_refreshes_an_affected_stage_once_and_protects_existing_recordings() {
+        use crate::screens::play_session::SRandomScheme;
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut library, mut scores, hash) = conditional_import_db(tmp.path());
+        let hashes = [[2; 32], hash];
+        let paths = profile_paths(tmp.path());
+        let definition = CourseDefinition {
+            key: "grade.json#0".to_string(),
+            title: "Recorded branches".to_string(),
+            kind: CourseKind::Dan,
+            entries: hashes
+                .iter()
+                .map(|hash| CourseEntry {
+                    title_hint: String::new(),
+                    md5: None,
+                    sha256: Some(crate::storage::common::hash_to_hex(hash)),
+                    chart_id: None,
+                })
+                .collect(),
+            constraints: CourseConstraints::default(),
+            trophies: Vec::new(),
+            release: true,
+        };
+        library.upsert_course("grade.json", &definition, 0, 1).unwrap();
+        let stored = library.list_courses().unwrap().pop().unwrap();
+        let identity =
+            crate::ir::course_payload::course_identity_from_stored(&library, &stored).unwrap();
+        let base = beatoraja_course_replay_base_name("", &hashes, &definition);
+        let source = tmp.path().join(format!("{base}.brd"));
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        let slot = |scores: &ScoreDatabase| {
+            scores
+                .course_replay_slot_source(
+                    &identity.course_hash,
+                    crate::ln_policy::LnScorePolicy::ForceLn,
+                    RuleMode::Beatoraja,
+                    0,
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let write = |option, branches: serde_json::Value| {
+            let mut second = replay_value();
+            second["sha256"] = json!(crate::storage::common::hash_to_hex(&hash));
+            second["conditionalBranches"] = branches;
+            second["randomoption"] = json!(option);
+            fs::write(&source, gzip(json!([replay_value(), second]).to_string().as_bytes()))
+                .unwrap();
+        };
+        for option in [4, 0] {
+            write(option, if option == 0 { json!([0]) } else { json!(null) });
+            let first = import(&mut scores);
+            assert_eq!(first.course_imported, 1, "{:?}", first.issues);
+            let row = slot(&scores);
+            assert!(row.source_fingerprint.starts_with(SHUFFLE_BRANCH_IMPORT_CONVERSION));
+            let stages = scores.list_course_replays(row.course_score_id).unwrap();
+            let path = paths.root_dir.join(&stages[1].replay_path);
+            let mut old =
+                load_replay(&path).unwrap().with_s_random_scheme(SRandomScheme::Legacy40MsV1);
+            old.conditional_branches = None;
+            save_replay_for_import(&path, &old).unwrap();
+            scores
+                .conn()
+                .execute(
+                    "UPDATE course_scores SET replay_source_fingerprint = ?1 WHERE id = ?2",
+                    rusqlite::params![
+                        row.source_fingerprint.replacen(
+                            SHUFFLE_BRANCH_IMPORT_CONVERSION,
+                            REPLAY_IMPORT_CONVERSION,
+                            1
+                        ),
+                        row.course_score_id
+                    ],
+                )
+                .unwrap();
+            let upgraded = import(&mut scores);
+            assert_eq!((upgraded.course_imported, upgraded.replaced), (1, 1));
+            let id = slot(&scores).course_score_id;
+            let stages = scores.list_course_replays(id).unwrap();
+            assert_eq!(stages.len(), 2);
+            let stage = load_replay(&paths.root_dir.join(&stages[1].replay_path)).unwrap();
+            if option == 0 {
+                assert_eq!(stage.conditional_branches, Some(vec![0]));
+            } else {
+                assert_eq!(stage.effective_s_random_scheme().unwrap(), SRandomScheme::BeatorajaV1);
+            }
+            assert_eq!(import(&mut scores).unchanged, 1);
+            assert_eq!(slot(&scores).course_score_id, id);
+        }
+        let id = slot(&scores).course_score_id;
+        let bytes = |db: &ScoreDatabase| {
+            db.list_course_replays(id)
+                .unwrap()
+                .iter()
+                .map(|r| fs::read(paths.root_dir.join(&r.replay_path)).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let saved = bytes(&scores);
+        write(0, json!([2]));
+        assert_eq!(import(&mut scores).unsupported, 1);
+        assert_eq!(slot(&scores).course_score_id, id);
+        assert_eq!(bytes(&scores), saved);
+        scores
+            .conn()
+            .execute("UPDATE course_scores SET replay_only = 0 WHERE id = ?1", [id])
+            .unwrap();
+        write(4, json!([0]));
+        assert_eq!(import(&mut scores).protected_slot, 1);
+        assert_eq!(slot(&scores).course_score_id, id);
+        assert_eq!(bytes(&scores), saved);
+    }
+
     #[test]
     fn reimport_refreshes_pre_v9_gauge_settings_once_for_the_same_brd() {
         use crate::storage::replay::RecordedGaugeAutoShift;
@@ -1707,7 +1984,7 @@ mod tests {
             assert_eq!(current.judge_revision, super::super::replay::REPLAY_JUDGE_REVISION);
             assert_eq!(current.seven_to_nine.is_some(), previous == KEY_MODE_IMPORT_CONVERSION);
             assert_eq!(current.beatoraja_chart_modifiers.is_some(), modified);
-            assert!(current.player().recorded_beatoraja_rule);
+            assert_eq!(current.player().recorded_rule_mode, Some(RuleMode::Beatoraja));
             assert_eq!(current.player().judge_algorithm, Some(JudgeAlgorithm::Score));
             assert_eq!(current.player().judge_window_rates.unwrap().keys, [75, 100, 100]);
             assert_eq!(import(&mut scores).unchanged, 1);
@@ -2219,7 +2496,7 @@ mod tests {
         assert_eq!(stage(0).events[0].device_kind, InputDeviceKind::Keyboard);
         assert_eq!(stage(1).events[0].device_kind, InputDeviceKind::Controller);
         assert_eq!(stage(1).judge_window_rates.unwrap().scratch, [100, 100, 0]);
-        assert!(stage(1).player().recorded_beatoraja_rule);
+        assert_eq!(stage(1).player().recorded_rule_mode, Some(RuleMode::Beatoraja));
 
         let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);

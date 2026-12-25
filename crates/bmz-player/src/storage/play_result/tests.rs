@@ -70,6 +70,7 @@ fn store_play_result_writes_replay_and_score() {
                 bottom_shiftable_gauge: GaugeType::Easy,
             },
             assist_easy_equal_damage: true,
+            bmz_chart_modifiers: None,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: Some(evidence.clone()),
@@ -109,6 +110,7 @@ fn store_play_result_writes_replay_and_score() {
     assert!(root.join(&stored.replay_path).exists());
     let replay = crate::storage::replay::load_replay(&root.join(&stored.replay_path)).unwrap();
     assert_eq!(replay.branch_decisions, Some(decisions));
+    assert_eq!(replay.rule_mode, Some(bmz_gameplay::rule::RuleMode::Beatoraja));
     assert_eq!(replay.kaleid.as_ref(), Some(&evidence));
     assert_eq!(
         score_db.kaleid_evidence(stored.score_history_id).unwrap().as_ref(),
@@ -145,6 +147,38 @@ fn store_play_result_writes_replay_and_score() {
     );
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn replay_uses_the_recorded_rule_before_the_slot_and_keeps_old_files_unchanged() {
+    use crate::storage::replay::{load_replay, load_replay_slot, save_replay};
+    use crate::storage::score_db::ScoreKey;
+    use bmz_gameplay::rule::RuleMode;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Always; 4] };
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+        let request = StorePlayResultRequest {
+            rule_mode: rule.as_str().to_owned(),
+            ..manual_replay_request(1700000070)
+        };
+        let result = play_result(false);
+        let stored = store_play_result(&mut db, &paths, &config, &result, request).unwrap();
+        let key = ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn).with_rule_mode(rule);
+        let mut slot = db.replay_slot(key, 0).unwrap().unwrap();
+        let path = temp.path().join(stored.replay_path);
+        let mut file = load_replay(&path).unwrap();
+        assert_eq!(file.rule_mode, Some(rule));
+        slot.rule_mode = RuleMode::Dx;
+        assert_eq!(load_replay_slot(&path, &slot).unwrap().playback_rule(), Some(rule));
+        let legacy = temp.path().join(format!("old-{}.bmzreplay", rule.as_str()));
+        file.rule_mode = None;
+        save_replay(&legacy, &file).unwrap();
+        slot.rule_mode = rule;
+        assert_eq!(load_replay_slot(&legacy, &slot).unwrap().playback_rule(), Some(rule));
+        assert_eq!(load_replay(&legacy).unwrap().playback_rule(), None);
+    }
 }
 
 #[test]
@@ -186,6 +220,7 @@ fn store_play_result_skips_autoplay_replay_by_default() {
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
             assist_easy_equal_damage: false,
+            bmz_chart_modifiers: None,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -249,6 +284,7 @@ fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
         start_gauge: GaugeType::Normal,
         gauge_auto_shift: Default::default(),
         assist_easy_equal_damage: false,
+        bmz_chart_modifiers: None,
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -736,6 +772,7 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
             assist_easy_equal_damage: false,
+            bmz_chart_modifiers: None,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -809,6 +846,7 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
             assist_easy_equal_damage: false,
+            bmz_chart_modifiers: None,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -926,6 +964,7 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
         start_gauge: GaugeType::Normal,
         gauge_auto_shift: Default::default(),
         assist_easy_equal_damage: false,
+        bmz_chart_modifiers: None,
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -1044,6 +1083,7 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
             start_gauge: GaugeType::Normal,
             gauge_auto_shift: Default::default(),
             assist_easy_equal_damage: false,
+            bmz_chart_modifiers: None,
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,

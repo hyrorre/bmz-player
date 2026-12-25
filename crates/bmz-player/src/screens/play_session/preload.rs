@@ -935,6 +935,11 @@ fn opponent_play_options(
     opponent_options.key_mode_conversion = KeyModeConversionConfig::Off;
     opponent_options.score_save_disabled = true;
     opponent_options.assist = AssistOptionConfig::default();
+    opponent_options.beatoraja_replay_layout = None;
+    opponent_options.bmz_modifier_seed = opponent.bmz_chart_modifiers.map(|settings| {
+        settings.restore(&mut opponent_options.assist);
+        settings.seed
+    });
     opponent_options.assist_runtime = Default::default();
     opponent_options.replay_player = None;
     opponent_options.battle_opponent = None;
@@ -985,7 +990,20 @@ fn load_session_charts(
         opponent_play_options(options, opponent, primary.import.chart.source_key_mode());
     let opponent_chart = Arc::new(
         load(&opponent_options)
-            .and_then(|loaded| transform_loaded_chart(loaded, &opponent_options))
+            .and_then(|loaded| {
+                // The opponent's static RANDOM choices can expose a different
+                // set of blocks. Its player is intentionally absent from the
+                // host's chart options and only attached when building the session.
+                if let Some(branches) =
+                    opponent.replay_player.as_ref().and_then(|p| p.conditional_branches.as_deref())
+                {
+                    crate::storage::replay::validate_conditional_branches(
+                        branches,
+                        &loaded.import.chart,
+                    )?;
+                }
+                transform_loaded_chart(loaded, &opponent_options)
+            })
             .context("cannot reproduce the G-BATTLE opponent's chart")?
             .chart,
     );
@@ -1675,10 +1693,19 @@ fn transform_chart_import_with_source(
     let options = unplaced_options.as_ref().unwrap_or(options);
     let lr2_options = resolve_lr2_arrangement(&mut import, options, placed_sides);
     let options = lr2_options.as_ref().unwrap_or(options);
+    if let Some(branches) =
+        options.replay_player.as_ref().and_then(|p| p.conditional_branches.as_deref())
+    {
+        crate::storage::replay::validate_conditional_branches(branches, &import.chart)?;
+    }
     if import.chart.metadata.conditional.is_some()
         && let Some(replay) = &options.replay_player
     {
-        let diagnostic = if replay.branch_decisions.is_none() {
+        let diagnostic = if replay.conditional_branches.is_some() {
+            Some(
+                "ED-rianの記録枝を復元します。Kaleidの評価記録がないため、元の結果は検証できません。",
+            )
+        } else if replay.branch_decisions.is_none() {
             Some(
                 "分岐記録のない旧Replayです。DEFAULTで参考再生しますが、元の結果は検証できません。",
             )
@@ -1735,6 +1762,10 @@ fn transform_chart_import_with_source(
     if let Some(program) = result.chart.metadata.conditional.take() {
         let mut program = (*program).clone();
         let mut branch_options = options.clone();
+        // A lane seed can be drawn after applying the modifiers. Later branches
+        // must start the same SCROLL → LN → MINE stream as the initial chart.
+        branch_options.bmz_modifier_seed =
+            result.applied_arrange.bmz_chart_modifiers.map(|m| m.seed);
         branch_options.arrange_seed = result.applied_arrange.seed;
         branch_options.arrange_seed_2p = result.applied_arrange.seed_2p;
         // The branches are read with OpenLR2's clock when the program took it.
@@ -1962,14 +1993,11 @@ fn transform_chart_for_play(
     }
     // The upstream replay modifiers (including EXTRA NOTE) run on the original
     // layout, before DOUBLE MIRROR, FLIP, RANDOM and 7 -> 9.
+    let modifier_seed = options.bmz_modifier_seed.or(options.arrange_seed).unwrap_or(0);
     let mut assist_runtime = if let Some(settings) = modifiers {
         settings.apply(&mut chart, options.assist)
     } else {
-        crate::assist::apply_chart_assists(
-            &mut chart,
-            options.assist,
-            options.arrange_seed.unwrap_or(0),
-        )
+        crate::assist::apply_chart_assists(&mut chart, options.assist, modifier_seed)
     };
     // A side OpenLR2's loop placed is NORMAL for BMZ's arrangement.
     let placed_sides = legacy_source.placed_sides();
@@ -2175,6 +2203,8 @@ fn transform_chart_for_play(
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;
+    applied_arrange.bmz_chart_modifiers =
+        modifiers.is_none().then(|| RecordedBmzModifiers::capture(options.assist, modifier_seed));
     applied_arrange.bms_switch_choices = import.bms_switch_choices;
     applied_arrange.key_mode_conversion = key_mode_conversion;
     applied_arrange.seven_to_nine_pattern = options.seven_to_nine_pattern;
@@ -2415,6 +2445,7 @@ pub fn build_practice_prepared_from_preloaded(
     applied_arrange.seven_to_nine_type = preloaded.applied_arrange.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = preloaded.applied_arrange.seven_to_nine_rule_mode;
     applied_arrange.beatoraja_replay_layout = preloaded.applied_arrange.beatoraja_replay_layout;
+    applied_arrange.bmz_chart_modifiers = preloaded.applied_arrange.bmz_chart_modifiers;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.session_mode = SessionMode::Practice;
     crate::assist::merge_arrange_assist_level(
@@ -4509,6 +4540,7 @@ mod legacy_reread_tests {
             s_random_scheme_2p: None,
             h_random_threshold_ms: None,
             conditional_keeps_bmz_clock: false,
+            bmz_chart_modifiers: None,
         }
     }
 

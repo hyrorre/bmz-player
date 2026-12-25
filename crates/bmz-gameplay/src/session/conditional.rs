@@ -7,6 +7,7 @@ pub struct ConditionalRuntime {
     pub decisions: Vec<BranchDecision>,
     pub evaluations: Vec<bmz_core::replay::BranchEvaluation>,
     pub replay_decisions: Option<Vec<BranchDecision>>,
+    replay_branches: Option<Vec<usize>>,
     pub reference_total: Option<u32>,
     /// BMZ ClearType index, snapshotted before starting this play.
     pub best_lamp: u8,
@@ -47,6 +48,7 @@ impl ConditionalRuntime {
     pub fn from_player(player: Option<&ReplayPlayer>) -> Self {
         let mut runtime =
             Self::with_replay(player.map(|p| p.branch_decisions.clone().unwrap_or_default()));
+        runtime.replay_branches = player.and_then(|p| p.conditional_branches.clone());
         if let Some(evidence) = player.and_then(|p| p.kaleid.as_ref()) {
             runtime.reference_total = Some(evidence.reference_total);
             runtime.best_lamp = evidence.preplay_lamp;
@@ -283,7 +285,11 @@ fn select_chart(
         let calculated_branch =
             block.conditions.iter().position(|c| c.matches(values[&c.variable])).unwrap_or(default);
         let mut branch = calculated_branch;
-        if let Some(decisions) = &runtime.replay_decisions {
+        if let Some(branches) = &runtime.replay_branches {
+            // Earlier choices may have changed this block's evaluation time.
+            // ED-rian recorded only the branch, so use the current chart's time.
+            branch = branches.get(i).copied().unwrap_or(default).min(default);
+        } else if let Some(decisions) = &runtime.replay_decisions {
             let recorded = decisions.iter().find(|d| d.block == i);
             branch = recorded.map_or(default, |d| d.branch.min(default));
             mismatch |= branch != calculated_branch || recorded.is_none_or(|d| d.time != at);

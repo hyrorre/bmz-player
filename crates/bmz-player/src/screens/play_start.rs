@@ -314,6 +314,8 @@ pub struct PlayStartOptions {
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
+    /// Input to the native chart modifiers before lane seeds are resolved.
+    pub bmz_modifier_seed: Option<i64>,
     pub replay_player: Option<ReplayPlayer>,
     /// Single-chart replays use their recorded policy. A course has its own
     /// normalized policy and constraints for all stages.
@@ -391,11 +393,7 @@ pub struct PlayStartOptions {
 
 impl PlayStartOptions {
     pub(crate) fn playback_rule(&self, selected: RuleMode) -> RuleMode {
-        BeatorajaReplayLayout::playback_rule(
-            self.beatoraja_replay_layout,
-            self.replay_player.as_ref(),
-            selected,
-        )
+        self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
     pub fn base_playback_rate_percent(&self) -> u16 {
@@ -470,6 +468,10 @@ pub fn play_session_options_from_start(
             }
         };
         BattleOpponentOptions {
+            bmz_chart_modifiers: match &target.playback {
+                BattleTargetPlayback::Replay(replay) => replay.bmz_chart_modifiers,
+                _ => None,
+            },
             ghost: match &target.playback {
                 BattleTargetPlayback::Ghost { judges, .. } => Some(judges.clone()),
                 _ => None,
@@ -517,6 +519,7 @@ pub fn play_session_options_from_start(
         seven_to_nine_type: start_options.seven_to_nine_type,
         seven_to_nine_rule_mode: start_options.seven_to_nine_rule_mode,
         beatoraja_replay_layout: start_options.beatoraja_replay_layout,
+        bmz_modifier_seed: start_options.bmz_modifier_seed,
         score_save_disabled: start_options.score_save_disabled,
         playback_rate_percent: start_options.base_playback_rate_percent(),
         freq_semitones: start_options.freq_semitones,
@@ -905,6 +908,10 @@ pub fn apply_arrange_override(
     options.seven_to_nine_type = arrange.seven_to_nine_type;
     options.seven_to_nine_rule_mode = arrange.seven_to_nine_rule_mode;
     options.beatoraja_replay_layout = arrange.beatoraja_replay_layout;
+    if let Some(settings) = arrange.bmz_chart_modifiers {
+        settings.restore(&mut options.assist);
+        options.bmz_modifier_seed = Some(settings.seed);
+    }
     options.score_save_disabled |= arrange.score_persistence_disabled();
 }
 
@@ -936,7 +943,7 @@ fn apply_replay_settings(
     options.replay_player = Some(replay.player());
     // Course entries start with fresh play options. Keep current overlays,
     // but never let a trainer layout or a new random draw replace the recording.
-    options.assist = options.assist.replay_display_options();
+    (options.assist, options.bmz_modifier_seed) = replay.playback_assists(options.assist);
     options.random_trainer_seed = None;
     options.bms_random_seed = None;
     options.arrange = replay.arrange_option();
@@ -1062,6 +1069,7 @@ mod tests {
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
             beatoraja_replay_layout: None,
+            bmz_chart_modifiers: None,
             freq_semitones: 0,
             freq_audio_mode: Default::default(),
         };

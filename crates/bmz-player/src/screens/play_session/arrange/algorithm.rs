@@ -10,6 +10,7 @@ pub(super) struct NoteArrangeEngine {
 
 impl NoteArrangeEngine {
     pub(super) fn new(
+        mode: KeyMode,
         arrange: ArrangeOption,
         seed: i64,
         groups: &[Vec<usize>],
@@ -20,7 +21,32 @@ impl NoteArrangeEngine {
         Self {
             arrange,
             rng: ArrangeRng::new(seed, legacy_seed),
-            groups: groups.iter().map(|lanes| NoteArrangeGroup::new(lanes)).collect(),
+            groups: groups
+                .iter()
+                .map(|lanes| {
+                    let mut group = NoteArrangeGroup::new(lanes);
+                    if s_random_scheme == SRandomScheme::BeatorajaV1 {
+                        group.lanes.sort_by_key(|&lane| beatoraja_lane_order(lane));
+                        let side = if mode.is_double()
+                            && arrange == ArrangeOption::AllScratch
+                            && !lanes.is_empty()
+                        {
+                            Some(if mode.is_second_player(Lane::ALL[lanes[0]]) {
+                                ArrangeSide::P2
+                            } else {
+                                ArrangeSide::P1
+                            })
+                        } else {
+                            None
+                        };
+                        group.beatoraja = Some(BeatorajaLanes {
+                            destinations: group.lanes.clone(),
+                            all_scratch_side: side,
+                        });
+                    }
+                    group
+                })
+                .collect(),
             s_random_scheme,
             h_random_threshold_ms,
         }
@@ -29,10 +55,14 @@ impl NoteArrangeEngine {
     pub(super) fn arrange_timeline(
         &mut self,
         notes: &mut [NoteEvent],
+        mut time: TimeUs,
         start_to_end: &std::collections::HashMap<bmz_core::ids::NoteId, bmz_core::ids::NoteId>,
         end_to_start: &std::collections::HashMap<bmz_core::ids::NoteId, bmz_core::ids::NoteId>,
     ) {
-        let time = notes.first().map(|note| note.time).unwrap_or(TimeUs(0));
+        if self.s_random_scheme == SRandomScheme::BeatorajaV1 {
+            // TimeLine.getTime() truncates both timestamps before subtraction.
+            time = TimeUs(time.0 / 1_000 * 1_000);
+        }
         for group in &mut self.groups {
             let map = group.randomize(
                 notes,
@@ -54,15 +84,33 @@ impl NoteArrangeEngine {
                     }
                 } else if matches!(note.kind, NoteKind::LongEnd | NoteKind::DummyLongEnd)
                     && end_to_start.contains_key(&note.id)
+                    && let Some(released) = group.active_ln.remove(&source)
+                    && let Some(order) = &mut group.beatoraja
                 {
-                    group.active_ln.remove(&source);
+                    // Java appends the unlocked source and destination to
+                    // the ends of their respective candidate lists.
+                    group.lanes.retain(|&lane| lane != source);
+                    group.lanes.push(source);
+                    order.destinations.retain(|&lane| lane != released);
+                    order.destinations.push(released);
                 }
             }
         }
     }
 }
 
+// PatternModifier.getKeys numbers the keys first, followed by the scratch or wheels.
+fn beatoraja_lane_order(lane: usize) -> (bool, usize) {
+    (Lane::ALL[lane].is_scratch_or_wheel(), lane)
+}
+
+struct BeatorajaLanes {
+    destinations: Vec<usize>,
+    all_scratch_side: Option<ArrangeSide>,
+}
+
 pub(super) struct NoteArrangeGroup {
+    beatoraja: Option<BeatorajaLanes>,
     pub(super) lanes: Vec<usize>,
     pub(super) last_note_time: std::collections::HashMap<usize, TimeUs>,
     pub(super) active_ln: std::collections::HashMap<usize, usize>,
@@ -135,6 +183,7 @@ impl NoteArrangeGroup {
             lanes.iter().copied().filter(|&lane| Lane::ALL[lane].is_scratch_or_wheel()).collect();
         Self {
             lanes: lanes.to_vec(),
+            beatoraja: None,
             last_note_time: lanes.iter().copied().map(|lane| (lane, TimeUs(-10_000_000))).collect(),
             active_ln: std::collections::HashMap::new(),
             spiral_increment: 0,
@@ -181,7 +230,9 @@ impl NoteArrangeGroup {
             // `OpenLr2V1` sides are placed by the chart loader and never reach this arrangement;
             // the closest one is the fallback should a caller pass such a side.
             SRandomScheme::NoThresholdV1 | SRandomScheme::OpenLr2V1 => TimeUs(0),
-            SRandomScheme::Legacy40MsV1 | SRandomScheme::Lm120HzV1 => TimeUs(40_000),
+            SRandomScheme::Legacy40MsV1 | SRandomScheme::Lm120HzV1 | SRandomScheme::BeatorajaV1 => {
+                TimeUs(40_000)
+            }
         };
         let threshold = match arrange {
             ArrangeOption::SRandom | ArrangeOption::SRandomEx => s_random_threshold,
@@ -291,11 +342,21 @@ impl NoteArrangeGroup {
     }
 
     pub(super) fn assignable_lanes(&self) -> Vec<usize> {
-        self.lanes
+        self.beatoraja
+            .as_ref()
+            .map_or(&self.lanes, |lanes| &lanes.destinations)
             .iter()
             .copied()
             .filter(|lane| !self.active_ln.values().any(|active| active == lane))
             .collect()
+    }
+
+    fn occupied(&self, notes: &[NoteEvent], lane: usize) -> bool {
+        notes.iter().any(|note| {
+            note.lane.index() == lane
+                && affects_arrange_history(note)
+                && (self.beatoraja.is_none() || note.kind != NoteKind::Invisible)
+        })
     }
 
     pub(super) fn time_based_shuffle(
@@ -310,7 +371,7 @@ impl NoteArrangeGroup {
         let mut note_lane = Vec::new();
         let mut empty_lane = Vec::new();
         for lane in changeable {
-            if notes.iter().any(|note| note.lane.index() == lane && affects_arrange_history(note)) {
+            if self.occupied(notes, lane) {
                 note_lane.push(lane);
             } else {
                 empty_lane.push(lane);
@@ -330,7 +391,20 @@ impl NoteArrangeGroup {
 
         let mut map = std::collections::HashMap::new();
         while !note_lane.is_empty() && !primary_lane.is_empty() {
-            let index = rng.next_usize(primary_lane.len());
+            // ALL-SCR DP gives priority to the outermost key, without a random draw.
+            let index = match self.beatoraja.as_ref().and_then(|order| order.all_scratch_side) {
+                Some(side) => {
+                    let lanes = primary_lane.iter().enumerate();
+                    let key = |&(_, &lane): &(usize, &usize)| beatoraja_lane_order(lane);
+                    match side {
+                        ArrangeSide::P1 => lanes.min_by_key(key),
+                        ArrangeSide::P2 => lanes.max_by_key(key),
+                    }
+                    .unwrap()
+                    .0
+                }
+                None => rng.next_usize(primary_lane.len()),
+            };
             map.insert(note_lane.remove(0), primary_lane.remove(index));
         }
         while !note_lane.is_empty() && !inferior_lane.is_empty() {
@@ -360,8 +434,7 @@ impl NoteArrangeGroup {
         }
 
         for (&source, &dest) in &map {
-            if notes.iter().any(|note| note.lane.index() == source && affects_arrange_history(note))
-            {
+            if self.occupied(notes, source) {
                 self.last_note_time.insert(dest, time);
             }
         }
@@ -409,9 +482,8 @@ impl NoteArrangeGroup {
         if !assignable.contains(&scratch) || time.0 - last.0 <= 40_000 {
             return;
         }
-        let Some(source) = changeable.iter().copied().find(|&lane| {
-            notes.iter().any(|note| note.lane.index() == lane && affects_arrange_history(note))
-        }) else {
+        let Some(source) = changeable.iter().copied().find(|&lane| self.occupied(notes, lane))
+        else {
             return;
         };
         map.insert(source, scratch);

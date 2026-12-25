@@ -733,6 +733,7 @@ fn finish_session_snapshot_result(
                     start_gauge: snapshot.start_gauge,
                     gauge_auto_shift: snapshot.gauge_auto_shift,
                     assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
+                    bmz_chart_modifiers: recorded_arrange.bmz_chart_modifiers,
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),

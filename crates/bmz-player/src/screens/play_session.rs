@@ -73,13 +73,16 @@ use crate::select_options::{
 use crate::skin_loader::play_skin_selection_for_session;
 use crate::storage::library_db::ChartNormalizationAnalysis;
 use crate::storage::library_db::LibraryDatabase;
-use crate::storage::replay::BeatorajaReplayLayout;
+use crate::storage::replay::{BeatorajaReplayLayout, RecordedBmzModifiers};
 use crate::storage::score_db::ScoreKey;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SRandomScheme {
-    /// beatoraja `SRAN_THRESHOLD`: repeats of 40 ms or less are avoided.
+    /// BMZ's historical 40 ms correction, including its microsecond clock.
     Legacy40MsV1,
+    /// Imported per-note shuffles use Java's integer millisecond clock,
+    /// visible-note history and source/destination lane order.
+    BeatorajaV1,
     #[default]
     Lm120HzV1,
     /// LR2: no interval threshold; only simultaneous notes and held long notes
@@ -122,6 +125,7 @@ impl std::error::Error for UnsupportedSRandomScheme {}
 
 impl SRandomScheme {
     pub const LEGACY_40MS_V1: &'static str = "legacy_40ms_v1";
+    pub const BEATORAJA_V1: &'static str = "beatoraja_v1";
     pub const LM_120HZ_V1: &'static str = "lm_120hz_v1";
     pub const NO_THRESHOLD_V1: &'static str = "no_threshold_v1";
     pub const OPENLR2_V1: &'static str = "openlr2_v1";
@@ -129,6 +133,7 @@ impl SRandomScheme {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Legacy40MsV1 => Self::LEGACY_40MS_V1,
+            Self::BeatorajaV1 => Self::BEATORAJA_V1,
             Self::Lm120HzV1 => Self::LM_120HZ_V1,
             Self::NoThresholdV1 => Self::NO_THRESHOLD_V1,
             Self::OpenLr2V1 => Self::OPENLR2_V1,
@@ -147,6 +152,7 @@ impl SRandomScheme {
     pub fn from_persistent_str(value: &str) -> Result<Self> {
         match value {
             Self::LEGACY_40MS_V1 => Ok(Self::Legacy40MsV1),
+            Self::BEATORAJA_V1 => Ok(Self::BeatorajaV1),
             Self::LM_120HZ_V1 => Ok(Self::Lm120HzV1),
             Self::NO_THRESHOLD_V1 => Ok(Self::NoThresholdV1),
             Self::OPENLR2_V1 => Ok(Self::OpenLr2V1),
@@ -186,6 +192,7 @@ pub struct PlaySessionOptions {
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
+    pub bmz_modifier_seed: Option<i64>,
     /// 譜面変換時に確定した実効 assist。preload 後に内部で設定する。
     pub assist_runtime: AssistRuntime,
     pub replay_player: Option<ReplayPlayer>,
@@ -276,6 +283,7 @@ pub struct PlaySessionOptions {
 
 #[derive(Debug, Clone)]
 pub struct BattleOpponentOptions {
+    pub bmz_chart_modifiers: Option<RecordedBmzModifiers>,
     pub ghost: Option<std::sync::Arc<[bmz_core::judge::Judge]>>,
     pub replay_player: Option<ReplayPlayer>,
     pub replay_judge_rate_percent: u16,
@@ -312,7 +320,7 @@ pub(crate) struct RequestedKeyOptions {
     pub double_option: DoubleOption,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppliedArrange {
     /// Original file mode captured before any conversion or battle expansion.
     /// Runtime provenance only; this is not added to existing replay formats.
@@ -353,6 +361,7 @@ pub struct AppliedArrange {
     pub seven_to_nine_type: SevenToNineType,
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
     pub beatoraja_replay_layout: Option<BeatorajaReplayLayout>,
+    pub bmz_chart_modifiers: Option<RecordedBmzModifiers>,
     /// LR2 FREQ the session actually played at. Recorded into replays.
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
@@ -552,11 +561,7 @@ fn prepare_key_transformation(
 
 impl PlaySessionOptions {
     fn playback_rule(&self, selected: RuleMode) -> RuleMode {
-        BeatorajaReplayLayout::playback_rule(
-            self.beatoraja_replay_layout,
-            self.replay_player.as_ref(),
-            selected,
-        )
+        self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
     fn chart_rule(&self) -> RuleMode {
@@ -576,6 +581,7 @@ impl Default for PlaySessionOptions {
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
             beatoraja_replay_layout: None,
+            bmz_modifier_seed: None,
             score_save_disabled: false,
             playback_rate_percent: 100,
             freq_semitones: 0,

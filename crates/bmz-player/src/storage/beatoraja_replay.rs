@@ -60,6 +60,8 @@ struct BeatorajaReplayData {
     lane_shuffle_pattern: Option<Vec<Option<Vec<i64>>>>,
     #[serde(default)]
     rand: Vec<i32>,
+    #[serde(default, rename = "conditionalBranches")]
+    conditional_branches: Option<Vec<usize>>,
     #[serde(default)]
     date: i64,
     // libGDX omits the initial -1. An explicit 0 means no conversion, even
@@ -440,6 +442,18 @@ impl BeatorajaReplay {
         self.data.chart_modifiers.as_ref().is_some_and(RecordedChartModifiers::active)
     }
 
+    pub(super) fn conditional_branches(&self) -> Option<&[usize]> {
+        self.data.conditional_branches.as_deref()
+    }
+
+    pub(super) fn needs_shuffle_upgrade(&self, source: SourceKeyMode) -> bool {
+        // SP recordings may include the player's unused DP option.
+        let second =
+            source.is_double() || (self.key_mode_convert() == 2 && source.supports_battle());
+        let timed = |option| matches!(option, 4 | 6 | 7 | 9);
+        timed(self.data.randomoption) || (second && timed(self.data.randomoption2))
+    }
+
     pub(super) fn has_key_mode_settings(&self) -> bool {
         self.data.key_mode_convert == Some(0) || self.key_mode_convert() != 0
     }
@@ -600,12 +614,20 @@ impl BeatorajaReplay {
             events,
         )
         .with_randomization(arrange_seed_2p, self.data.rand.clone(), Vec::new())
-        .with_s_random_scheme(SRandomScheme::Legacy40MsV1)
+        .with_s_random_schemes(
+            replay_shuffle(arrange),
+            arrange_mode.is_double().then(|| replay_shuffle(arrange_2p)),
+        )
         .with_playback_metadata(
             double_option,
             gauge_type,
-            conversion.h_random_threshold_ms,
+            Some(
+                conversion
+                    .h_random_threshold_ms
+                    .unwrap_or(crate::screens::play_session::DEFAULT_H_RANDOM_THRESHOLD_MS),
+            ),
         );
+        file.conditional_branches = self.data.conditional_branches.clone();
         file.judge_algorithm =
             self.data.judge_algorithm.as_deref().and_then(judge_algorithm).or_else(|| {
                 let config = self.data.config.as_ref()?;
@@ -725,6 +747,16 @@ fn ensure_supported_key_mode(key_mode: KeyMode) -> Result<()> {
 
 pub(super) fn seven_to_nine_type(value: i32) -> SevenToNineType {
     SevenToNineType::VALUES[value.clamp(0, 2) as usize]
+}
+
+fn replay_shuffle(arrange: ArrangeOption) -> SRandomScheme {
+    match arrange {
+        ArrangeOption::SRandom
+        | ArrangeOption::SRandomEx
+        | ArrangeOption::HRandom
+        | ArrangeOption::AllScratch => SRandomScheme::BeatorajaV1,
+        _ => SRandomScheme::Legacy40MsV1,
+    }
 }
 
 fn beatoraja_arrange_option(value: i64, key_mode: KeyMode) -> Result<ArrangeOption> {
@@ -1121,7 +1153,7 @@ mod tests {
         assert!(converted.input_excludes_start_margin);
         assert_eq!(converted.judge_algorithm, None);
         assert_eq!(converted.judge_window_rates, None);
-        assert!(!converted.player().recorded_beatoraja_rule);
+        assert_eq!(converted.player().recorded_rule_mode, None);
         assert_eq!(converted.judge_revision, 0);
     }
 
@@ -1155,7 +1187,7 @@ mod tests {
         value["scoringRuleVersion"] = json!(1);
         value["scoringFrameUs"] = json!(0);
         let file = decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).unwrap();
-        assert!(file.player().recorded_beatoraja_rule);
+        assert_eq!(file.player().recorded_rule_mode, Some(RuleMode::Beatoraja));
         assert_eq!(file.judge_revision, REPLAY_JUDGE_REVISION);
         assert_eq!(file.judge_window_rates, None);
 

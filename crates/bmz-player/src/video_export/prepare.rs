@@ -271,20 +271,15 @@ pub(super) fn load_inputs_with_seed(
             .replay_slot(key, slot - 1)?
             .context("replay slot is empty")?;
         let replay_path = profile_paths.root_dir.join(&record.replay_path);
-        Some(crate::storage::replay::load_replay_for_chart_policy_and_double_option(
-            &replay_path,
-            imported.chart.identity.file_sha256,
-            record.ln_policy,
-            record.double_option,
-        )?)
+        Some(crate::storage::replay::load_replay_slot(&replay_path, &record)?)
     } else {
         None
     };
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
     if let Some(file) = &replay {
-        if file.recorded_beatoraja_rule || file.beatoraja_replay_layout().is_some() {
-            profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
+        if let Some(rule) = file.playback_rule() {
+            profile.play.rule_mode = rule;
         }
         if let Some(setting) = file.recorded_ln_setting()? {
             profile.play.ln_mode_policy = setting;
@@ -383,7 +378,8 @@ fn play_options(
     if let Some(file) = replay {
         play_options.session_mode = crate::select_options::SessionMode::Normal;
         play_options.autoplay = false;
-        play_options.assist = profile.play.assist.replay_display_options();
+        (play_options.assist, play_options.bmz_modifier_seed) =
+            file.playback_assists(profile.play.assist);
         play_options.freq_semitones = file.recorded_freq_semitones();
         play_options.freq_audio_mode = file.freq_audio_mode;
         play_options.playback_rate_percent =

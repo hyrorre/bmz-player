@@ -418,6 +418,7 @@ pub(super) fn apply_note_arrange_for_groups(
     h_random_threshold_ms: Option<u32>,
 ) {
     let mut engine = NoteArrangeEngine::new(
+        chart.layout_key_mode().raw(),
         arrange,
         seed,
         groups,
@@ -425,6 +426,8 @@ pub(super) fn apply_note_arrange_for_groups(
         s_random_scheme,
         h_random_threshold_ms,
     );
+    let imported = s_random_scheme == SRandomScheme::BeatorajaV1;
+    let corrections = imported.then(|| crate::assist::beatoraja::shuffle_time_corrections(chart));
     let mut notes: Vec<NoteEvent> = chart.lane_notes.iter_mut().flat_map(std::mem::take).collect();
     // ED's note shuffle moves inner notes but leaves the zone itself on its lane.
     // The virtual scoring endpoint must not consume RNG or become a key note.
@@ -437,7 +440,18 @@ pub(super) fn apply_note_arrange_for_groups(
             true
         }
     });
-    notes.sort_by_key(|note| (note.tick, note.time, note.lane as u8, note.id));
+    // Java shuffles once per source timeline, including separate fractions
+    // of a BMZ tick. Old BMZ schemes grouped by the whole tick.
+    let timeline = |note: &NoteEvent| (note.tick, if imported { note.sub_tick } else { 0 });
+    notes.sort_by_key(|note| {
+        (
+            timeline(note),
+            note.time,
+            imported && note.lane.is_scratch_or_wheel(),
+            note.lane as u8,
+            note.id,
+        )
+    });
 
     let mut start_to_end = std::collections::HashMap::new();
     let mut end_to_start = std::collections::HashMap::new();
@@ -449,13 +463,15 @@ pub(super) fn apply_note_arrange_for_groups(
     let mut arranged = Vec::with_capacity(notes.len());
     let mut index = 0;
     while index < notes.len() {
-        let tick = notes[index].tick;
+        let tick = timeline(&notes[index]);
         let mut end = index + 1;
-        while end < notes.len() && notes[end].tick == tick {
+        while end < notes.len() && timeline(&notes[end]) == tick {
             end += 1;
         }
         let mut group_notes = notes[index..end].to_vec();
-        engine.arrange_timeline(&mut group_notes, &start_to_end, &end_to_start);
+        let time = notes[index].time;
+        let time = corrections.as_ref().and_then(|times| times.get(&time)).copied().unwrap_or(time);
+        engine.arrange_timeline(&mut group_notes, time, &start_to_end, &end_to_start);
         arranged.extend(group_notes);
         index = end;
     }
