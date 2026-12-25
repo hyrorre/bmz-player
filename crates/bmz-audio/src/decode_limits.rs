@@ -48,13 +48,27 @@ impl AudioDecodeLimits {
 #[derive(Debug)]
 pub struct ChartDecodeBudget {
     limit: usize,
+    preserve_source_rate: bool,
     used: AtomicUsize,
     exceeded: AtomicBool,
 }
 
 impl ChartDecodeBudget {
     pub(crate) fn new(limit: usize) -> Self {
-        Self { limit, used: AtomicUsize::new(0), exceeded: AtomicBool::new(false) }
+        Self {
+            limit,
+            preserve_source_rate: false,
+            used: AtomicUsize::new(0),
+            exceeded: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn with_source_rates(limit: usize) -> Self {
+        Self { preserve_source_rate: true, ..Self::new(limit) }
+    }
+
+    pub(crate) fn preserves_source_rate(&self) -> bool {
+        self.preserve_source_rate
     }
 
     pub fn check(&self) -> Result<(), String> {
@@ -100,6 +114,10 @@ impl<'a> DecodeReservation<'a> {
 
     pub fn check(&self) -> Result<(), String> {
         self.budget.map_or(Ok(()), ChartDecodeBudget::check)
+    }
+
+    pub fn preserves_source_rate(&self) -> bool {
+        self.budget.is_some_and(ChartDecodeBudget::preserves_source_rate)
     }
 
     pub fn resize(&mut self, bytes: usize) -> Result<(), String> {

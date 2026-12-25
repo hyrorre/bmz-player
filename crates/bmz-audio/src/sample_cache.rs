@@ -72,7 +72,7 @@ impl SourceStamp {
 #[derive(Hash, PartialEq, Eq)]
 struct Key {
     path: PathBuf,
-    output_rate: u32,
+    output_rate: Option<u32>,
     gain: u32,
 }
 
@@ -208,7 +208,12 @@ impl<L: SampleLoader> CachedSampleLoader<L> {
                 .check()
                 .map_err(|message| SampleLoadError::Limit { path: path.into(), message })?;
         }
-        let key = Key { path: path.to_path_buf(), output_rate, gain: volwav.to_bits() };
+        let key = Key {
+            path: path.to_path_buf(),
+            output_rate: (!budget.is_some_and(ChartDecodeBudget::preserves_source_rate))
+                .then_some(output_rate),
+            gain: volwav.to_bits(),
+        };
         let before = SourceStamp::read(path);
         if let Some(stamp) = &before
             && let Ok(mut cache) = self.cache.lock()
@@ -371,7 +376,7 @@ mod tests {
             cache.insert(
                 Key {
                     path: format!("{index}.wav").into(),
-                    output_rate: 48_000,
+                    output_rate: Some(48_000),
                     gain: 1f32.to_bits(),
                 },
                 SourceStamp::Archive(Arc::from([])),
@@ -382,7 +387,7 @@ mod tests {
         assert_eq!(cache.stats().retained_bytes, 0);
         assert!(!cache.entries.contains_key(&Key {
             path: "0.wav".into(),
-            output_rate: 48_000,
+            output_rate: Some(48_000),
             gain: 1f32.to_bits()
         }));
     }
@@ -393,7 +398,11 @@ mod tests {
         frames.push(0.25);
         let mut cache = SampleCache::new(16);
         cache.insert(
-            Key { path: "large-reserve.wav".into(), output_rate: 48_000, gain: 1f32.to_bits() },
+            Key {
+                path: "large-reserve.wav".into(),
+                output_rate: Some(48_000),
+                gain: 1f32.to_bits(),
+            },
             SourceStamp::Archive(Arc::from([])),
             Arc::new(DecodedSample { channels: 1, sample_rate: 48_000, frames }),
         );
