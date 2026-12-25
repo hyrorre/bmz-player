@@ -126,6 +126,67 @@ fn disconnect_and_reconfigure_release_only_the_matching_sources() {
 }
 
 #[test]
+fn midi_disconnect_keeps_a_gamepad_with_the_same_device_id_held_in_gameplay() {
+    use crate::config::key_config::{KeyBindingSlot, restore_key_mode_defaults};
+    use crate::config::play::lane_binding_for_chart_with_slots;
+    use crate::config::profile_config::ProfileConfig;
+    use crate::input::gamepad::{
+        GamepadButtonEvent, GamepadSlotMap, gamepad_device_id_from_stable_id, to_device_input_event,
+    };
+    use bmz_audio::clock::AudioClock;
+    use bmz_core::input::InputDeviceKind::{Controller, Midi};
+    use bmz_core::key_mode::InputKeyMode;
+    use bmz_core::lane::{KeyMode, Lane};
+    use bmz_gameplay::input::system::InputSystem;
+    use bmz_gameplay::input::translator::{DefaultInputTranslator, InputTimingContext};
+    use bmz_gameplay::session::PlayOffsets;
+
+    // A MIDI port occupies the high 28 bits. Choose its channel so both sources collide.
+    let device = gamepad_device_id_from_stable_id("same-id-pad");
+    let port = device.0 >> 4;
+    let channel = (device.0 & 15) as u8;
+    let (mut state, backend) = active();
+    state.ports.insert(port);
+    let mut input = ProfileConfig::new_default("midi", "MIDI", 0).input;
+    restore_key_mode_defaults(&mut input, KeyMode::K14, KeyBindingSlot::Midi).unwrap();
+    let slots = GamepadSlotMap::from_device_ids([Some(device), None]);
+    let binding = lane_binding_for_chart_with_slots(&input, InputKeyMode::K14, slots);
+    let mut system = InputSystem {
+        backend: Box::new(backend.clone()),
+        translator: Box::new(DefaultInputTranslator { binding }.with_key_lane_merging()),
+        bounce_filter: Default::default(),
+    };
+    let ctx = InputTimingContext {
+        audio_clock: &AudioClock::stopped(48_000),
+        offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+        timestamp_anchor: None,
+    };
+    let mut drain = || {
+        system
+            .collect_game_inputs(&ctx)
+            .into_iter()
+            .map(|event| (event.device_kind, event.lane, event.kind))
+            .collect::<Vec<_>>()
+    };
+    backend.push_shared_event(to_device_input_event(&GamepadButtonEvent {
+        name: "Button1".into(),
+        device_id: device,
+        pressed: true,
+        timestamp: DeviceTimestamp::MonotonicNs(state.boundary),
+        synthesized_analog_axis: false,
+    }));
+    assert_eq!(drain(), [(Controller, Lane::Key1, Press)]);
+    state.receive(port, &[0x90 | channel, 65, 127], state.boundary);
+    assert_eq!(state.ui.drain_events()[0].device, device);
+    assert_eq!(drain(), [(Midi, Lane::Key8, Press)]);
+    state.disconnect(port);
+    assert_eq!(drain(), [(Midi, Lane::Key8, Release)]);
+    // Changing routes must still release the pad. Only previously delivered holds are flushed.
+    backend.discard_pending_and_release();
+    assert_eq!(drain(), [(Controller, Lane::Key1, Release)]);
+}
+
+#[test]
 fn focus_and_retry_do_not_leak_holds_or_old_callbacks() {
     let (mut state, mut first) = active();
     let mut next = SharedInputBackend::default();
