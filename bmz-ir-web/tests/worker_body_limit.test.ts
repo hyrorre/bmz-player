@@ -1,7 +1,16 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
-import { createApp, eventHandler, getHeader, readBody, toNodeListener } from 'h3'
+import {
+  createApp,
+  createRouter,
+  deleteCookie,
+  eventHandler,
+  getHeader,
+  readBody,
+  toNodeListener,
+} from 'h3'
 import { fetchNodeRequestHandler, type NodeRequestHandler } from 'node-mock-http'
 import requestBodyMiddleware from '../server/middleware/00.request-body'
+import sessionCsrfMiddleware from '../server/middleware/01.session-csrf'
 import { assertSameOriginForCookieMutation } from '../server/utils/csrf'
 import { MAX_REPLAY_BYTES } from '../shared/constants/ir'
 import { MAX_REQUEST_BODY_BYTES } from '../shared/utils/request_body_limit'
@@ -148,6 +157,47 @@ test('the Worker preserves the public HTTPS origin and cookie across Nitro body 
     )
     expect(response.status).toBe(expected)
     if (expected === 200) expect(await response.json()).toEqual({ cookie, body: payload })
+  }
+})
+
+test('the Worker guards encoded session DELETE paths before the router clears the cookie', async () => {
+  const router = createRouter().delete(
+    '/api/_auth/session',
+    eventHandler((event) => {
+      deleteCookie(event, 'bmz-session')
+      return { loggedOut: true }
+    }),
+  )
+  const app = nitroApp().use(sessionCsrfMiddleware).use(router)
+  const handler = toNodeListener(app) as unknown as NodeRequestHandler
+  const origin = 'https://ir.example.invalid'
+  for (const path of ['/api/%5Fauth/session', '/api/%5Fauth/session/?test=1']) {
+    for (const [evidence, expected] of [
+      [{}, 403],
+      [{ origin: 'https://other.invalid' }, 403],
+      [{ origin }, 200],
+    ] as const) {
+      fetchHandler.mockImplementationOnce(async (request) => {
+        const url = new URL(request.url)
+        // Nitro forwards the encoded path. H3 must route and guard the same URL.
+        return fetchNodeRequestHandler(handler, url.pathname + url.search, {
+          host: url.hostname,
+          protocol: url.protocol,
+          method: request.method,
+          headers: request.headers,
+          context: { _platform: { cloudflare: { request, url } } },
+        })
+      })
+      const response = await run(
+        new Request(origin + path, {
+          method: 'DELETE',
+          headers: { cookie: 'bmz-session=fixture', ...evidence },
+        }),
+      )
+      expect(response.status).toBe(expected)
+      if (expected === 403) expect(response.headers.getSetCookie()).toEqual([])
+      else expect(response.headers.get('set-cookie')).toContain('bmz-session=;')
+    }
   }
 })
 
