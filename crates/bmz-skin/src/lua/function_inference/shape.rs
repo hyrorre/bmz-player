@@ -3,6 +3,8 @@ use super::*;
 // Inspect the vendored Lua 5.4 VM’s own stripped dumps (ldump.c, lopcodes.h).
 // Only instruction vectors, constants and upvalue descriptors are used.
 // Never load bytes supplied by a skin. Unknown formats stay in Lua.
+const LOADI: u8 = 1;
+const LOADF: u8 = 2;
 const LOADK: u8 = 3;
 const GETUPVAL: u8 = 9;
 const SETUPVAL: u8 = 10;
@@ -91,16 +93,28 @@ impl CallbackShape {
             .iter()
             .map(|word| u32::from_ne_bytes(*word))
             .collect();
-        let ops = words.iter().map(|word| (word & 127) as u8).collect();
+        let ops: Vec<_> = words.iter().map(|word| (word & 127) as u8).collect();
         input = input.get(len..)?;
         let mut keys = Vec::new();
-        for _ in 0..read_size(&mut input)? {
+        let mut numeric_keys = ops.contains(&GETTABLE).then(BTreeMap::new);
+        for index in 0..read_size(&mut input)? {
             let (&tag, rest) = input.split_first()?;
             input = rest;
             keys.push(String::new());
             match tag {
-                0 | 1 | 17 => {}                   // nil, false, true
-                3 | 19 => input = input.get(8..)?, // integer or float
+                0 | 1 | 17 => {} // nil, false, true
+                3 | 19 => {
+                    if let Some(numbers) = &mut numeric_keys {
+                        let bytes = input.get(..8)?.try_into().ok()?;
+                        let value = if tag == 3 {
+                            Value::Integer(i64::from_ne_bytes(bytes))
+                        } else {
+                            Value::Number(f64::from_ne_bytes(bytes))
+                        };
+                        numbers.insert(index, value);
+                    }
+                    input = input.get(8..)?;
+                }
                 4 | 20 => {
                     let size = read_size(&mut input)?.checked_sub(1)?;
                     let value = input.get(..size)?;
@@ -170,7 +184,7 @@ impl CallbackShape {
             nested_effects,
             refs: References::default(),
         };
-        shape.refs = shape.references(lua);
+        shape.refs = shape.references(lua, numeric_keys.as_ref());
         shape.shared = match lua.app_data_ref::<CallbackWrites>() {
             Some(writes) => writes.dependent.contains(&(function.to_pointer() as usize)),
             // timer_util observers can be created before the root is available.
@@ -414,11 +428,11 @@ impl CallbackShape {
             .filter(|f| f.info().what == "Lua")
     }
 
-    fn references(&self, lua: &Lua) -> References {
+    fn references(&self, lua: &Lua, numeric_keys: Option<&BTreeMap<usize, Value>>) -> References {
         let mut refs = References::default();
         let writers = lua.app_data_ref::<TableWriters>();
         let mut registers = BTreeMap::<u32, Value>::new();
-        let indexed = self.ops.contains(&GETTABLE);
+        let indexed = numeric_keys.is_some();
         let mut pending_writer = false;
         let mut branch = false;
         let mut may_alias = false;
@@ -429,12 +443,16 @@ impl CallbackShape {
             let captured = || self.captures.get(b as usize).map(|v| &v.1);
             let loaded = match op {
                 0 => registers.get(&b).cloned(),
-                LOADK if indexed => self
-                    .keys
-                    .get((word >> 15) as usize)
-                    .filter(|key| !key.is_empty())
-                    .and_then(|key| lua.create_string(key).ok())
-                    .map(Value::String),
+                // Lua 5.4 biases sBx by 65535. Integral floats are the
+                // same table keys as their integer equivalents.
+                LOADI | LOADF if indexed => Some(Value::Integer(i64::from(word >> 15) - 0xffff)),
+                LOADK if indexed => {
+                    let index = (word >> 15) as usize;
+                    numeric_keys.and_then(|keys| keys.get(&index).cloned()).or_else(|| {
+                        let key = self.keys.get(index).filter(|key| !key.is_empty())?;
+                        lua.create_string(key).ok().map(Value::String)
+                    })
+                }
                 GETUPVAL => captured().cloned(),
                 GETTABLE => registers
                     .get(&b)
@@ -528,7 +546,7 @@ impl CallbackShape {
                     pending_writer |= writer;
                     writer
                 }
-                Value::String(_) | Value::Integer(_) => indexed,
+                Value::String(_) | Value::Integer(_) | Value::Number(_) => indexed,
                 _ => false,
             });
             if let Some(value) = tracked {
