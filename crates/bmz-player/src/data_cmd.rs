@@ -122,10 +122,15 @@ fn rebase_paths_locked(
         .filter(|(_, (_, report))| report.changed > 0)
         .map(|(target, _)| target)
         .collect();
-    // SQLite は同じファイルを直接更新する。途中のプロファイルで失敗しないよう全件を先に調べる。
+    // 途中のプロファイルで失敗しないよう、バックアップを作る前に更新対象をすべて調べる。
     for target in &changed {
-        if matches!(target.kind, TargetKind::Library | TargetKind::Collection) {
-            check_db_for_update(&target.path)?;
+        match target.kind {
+            TargetKind::Library | TargetKind::Collection => check_db_for_update(&target.path)?,
+            TargetKind::Config | TargetKind::Profile => {
+                if target.path.metadata()?.permissions().readonly() {
+                    bail!("read-only TOML file: {}", target.path.display());
+                }
+            }
         }
     }
     let backup = create_backup_dir(data_dir)?;

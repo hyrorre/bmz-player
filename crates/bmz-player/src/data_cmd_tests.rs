@@ -202,28 +202,37 @@ fn moved_data_with_collection() -> MovedData {
 
 #[test]
 fn read_only_databases_stop_apply_before_any_file_changes() {
-    for relative in ["library.db", "profiles/default/collection.db"] {
+    assert_read_only_targets_stop_apply(["library.db", "profiles/default/collection.db"]);
+}
+
+#[test]
+fn read_only_toml_files_stop_apply_before_any_file_changes() {
+    assert_read_only_targets_stop_apply(["config.toml", "profiles/default/profile.toml"]);
+}
+
+fn assert_read_only_targets_stop_apply(files: [&str; 2]) {
+    for relative in files {
         let data = moved_data_with_collection();
-        let db = data.new.join(relative);
+        let file = data.new.join(relative);
         let config = std::fs::read(&data.app_paths.config_toml).unwrap();
         let profile = data.new.join("profiles/default/profile.toml");
         let saved_profile = std::fs::read(&profile).unwrap();
         let library = std::fs::read(&data.app_paths.library_db).unwrap();
-        let before = std::fs::read(&db).unwrap();
-        let original = db.metadata().unwrap().permissions();
+        let before = std::fs::read(&file).unwrap();
+        let original = file.metadata().unwrap().permissions();
         let mut read_only = original.clone();
         read_only.set_readonly(true);
-        std::fs::set_permissions(&db, read_only).unwrap();
+        std::fs::set_permissions(&file, read_only).unwrap();
         let run = |apply| {
             rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, apply)
         };
         let preview = run(false);
         let result = run(true);
-        std::fs::set_permissions(&db, original).unwrap();
+        std::fs::set_permissions(&file, original).unwrap();
         assert_eq!(preview.unwrap().changed(), 5);
         let message = format!("{:#}", result.unwrap_err());
-        assert!(message.contains(&db.display().to_string()), "{message}");
-        assert_eq!(std::fs::read(&db).unwrap(), before);
+        assert!(message.contains(&file.display().to_string()), "{message}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read(&data.app_paths.library_db).unwrap(), library);
         assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
         assert_eq!(std::fs::read(&profile).unwrap(), saved_profile);
