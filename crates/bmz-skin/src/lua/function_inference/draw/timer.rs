@@ -272,7 +272,7 @@ pub(in crate::lua) fn infer_fixed_delay_timer(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<(i32, i32)> {
     let timers = collect_timer_refs(function, main_state_probe)?;
-    let source_timer = *timers.as_slice().first()?;
+    let source_timer = *timers.first()?;
     if timers.len() != 1 {
         return None;
     }
@@ -325,7 +325,7 @@ pub(in crate::lua) fn infer_custom_timer_alias(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Option<i32> {
     let timers = collect_timer_refs(function, main_state_probe)?;
-    let source_timer = *timers.as_slice().first()?;
+    let source_timer = *timers.first()?;
     if timers.len() != 1 {
         return None;
     }
