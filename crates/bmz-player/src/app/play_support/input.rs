@@ -41,9 +41,7 @@ pub(in crate::app) fn play_option_control_for_input(
             _ => None,
         };
         if let Some(direction) = direction {
-            return Some(PlayOptionControl::LaneCoverKey(
-                direction * lane_cover_press_step_units(profile_input, e2_held),
-            ));
+            return Some(PlayOptionControl::LaneCoverKey { direction, fine: e2_held });
         }
     }
     if let Some(direction) = crate::config::play_input::hispeed_direction_for_lane(
@@ -161,11 +159,14 @@ pub(in crate::app) fn lane_cover_step(
     state: ElementState,
     repeat: bool,
 ) -> Option<f32> {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
     match keyboard_lane_action(
         &ControlInputEvent::keyboard_parts(physical_key, state, repeat),
-        &crate::config::play_input::default_profile_input(),
+        &profile.input,
     ) {
-        Some(PlayLaneAction::LaneCoverDelta(delta)) => Some(delta),
+        Some(PlayLaneAction::LaneCoverStep(step)) => {
+            Some(step.delta(profile.editable_mode_adjustments()))
+        }
         _ => None,
     }
 }
@@ -211,23 +212,14 @@ pub(in crate::app) struct PlayHispeedSteps {
     pub(in crate::app) cover: f32,
 }
 
+pub(in crate::app) fn active_play_adjustments(
+    profile: &ProfileConfig,
+    session: &crate::gameplay_runtime::PlaySessionObservation,
+) -> ModeAdjustments {
+    profile.mode_adjustments(session.key_modes().input())
+}
+
 impl PlayHispeedSteps {
-    #[cfg(test)]
-    pub(in crate::app) const fn uniform(step: f32) -> Self {
-        Self { key: step, cover: step }
-    }
-
-    pub(in crate::app) fn for_active_play(
-        profile: &ProfileConfig,
-        session: &crate::gameplay_runtime::PlaySessionObservation,
-    ) -> Self {
-        Self::from_adjustments(
-            profile.mode_adjustments(session.key_modes().input()),
-            session.hispeed_mode,
-            session.hispeed_change_base,
-        )
-    }
-
     /// `change_base` はプレイ開始時の表示上のHS値。HS変更方式がRatioのときだけ
     /// E1+鍵盤の変更量に使い、カバー操作は常に固定刻みにする。
     pub(in crate::app) fn from_adjustments(

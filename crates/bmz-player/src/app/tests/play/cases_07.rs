@@ -37,7 +37,7 @@ fn press_hispeed(
     change: HispeedChange,
 ) {
     let observation = PlaySessionObservation::from_session(session);
-    let steps = PlayHispeedSteps::for_active_play(profile, &observation);
+    let steps = active_play_adjustments(profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
     assert!(apply_play_lane_action_to_session(
         session,
@@ -193,7 +193,7 @@ fn ratio_change_keeps_fixed_step_for_cover_fallback() {
     profile.lane.hispeed_auto_adjust = false;
     let mut session = ratio_session(&profile, 150.0, HsFixOption::Off);
     let observation = PlaySessionObservation::from_session(&session);
-    let steps = PlayHispeedSteps::for_active_play(&profile, &observation);
+    let steps = active_play_adjustments(&profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
 
     assert!(apply_play_lane_action_to_session(

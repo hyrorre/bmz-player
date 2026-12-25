@@ -337,7 +337,7 @@ fn disabled_covers_use_zero_cover_as_auto_adjust_trigger() {
         &mut lane_target,
         PlayLaneAction::LaneCoverDelta(0.1),
         false,
-        PlayHispeedSteps::uniform(0.5),
+        profile.editable_mode_adjustments(),
     ));
     assert!(!toggle_lane_cover_visibility(&mut session, false));
     assert!((session.hispeed - 4.0).abs() < 0.000_1, "hispeed={}", session.hispeed);
@@ -382,7 +382,7 @@ fn disabled_cover_trigger_recalculates_with_current_bpm() {
         &mut lane_target,
         PlayLaneAction::LaneCoverDelta(LANE_COVER_STEP),
         false,
-        PlayHispeedSteps::uniform(0.5),
+        profile.editable_mode_adjustments(),
     ));
 
     assert!((session.hispeed - 2.0).abs() < 0.000_1, "hispeed={}", session.hispeed);
@@ -409,7 +409,7 @@ fn disabled_covers_without_auto_adjust_change_hispeed_directly() {
         &mut lane_target,
         PlayLaneAction::LaneCoverDelta(LANE_COVER_STEP),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert_eq!(session.hispeed, 2.25);
 
@@ -418,7 +418,7 @@ fn disabled_covers_without_auto_adjust_change_hispeed_directly() {
         &mut lane_target,
         PlayLaneAction::AnalogLaneCoverDelta(3.0 * LANE_COVER_STEP),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert!((session.hispeed - 2.28).abs() < 0.000_1, "hispeed={}", session.hispeed);
     assert!((session.lane_cover - 0.25).abs() < f32::EPSILON);
@@ -447,7 +447,7 @@ fn lift_and_hidden_share_lane_actions_with_an_explicit_target() {
         &mut lane_target,
         PlayLaneAction::ToggleHispeedMode,
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert_eq!(lane_target, PlayLaneTarget::Hidden);
     assert_eq!(session.hispeed_mode, HispeedMode::Classic);
@@ -457,7 +457,7 @@ fn lift_and_hidden_share_lane_actions_with_an_explicit_target() {
         &mut lane_target,
         PlayLaneAction::LaneCoverDelta(0.1),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert!((session.hidden_cover - 0.4).abs() < f32::EPSILON);
 
@@ -466,7 +466,7 @@ fn lift_and_hidden_share_lane_actions_with_an_explicit_target() {
         &mut lane_target,
         PlayLaneAction::AnalogLaneCoverDelta(-0.1),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert!((session.hidden_cover - 0.3).abs() < f32::EPSILON);
 }
@@ -589,7 +589,7 @@ fn active_lane_state_rejects_all_no_speed_controls() {
             &mut lane_target,
             action,
             true,
-            PlayHispeedSteps::uniform(0.25),
+            profile.editable_mode_adjustments(),
         ));
     }
     assert_eq!(session.hispeed_mode, HispeedMode::Classic);
@@ -661,7 +661,7 @@ fn e1_hispeed_change_keeps_target_green_during_play() {
         &mut session,
         PlayOptionControl::Hispeed(HispeedChange::Up),
         false,
-        PlayHispeedSteps::uniform(0.5),
+        profile.editable_mode_adjustments(),
     ));
 
     assert_eq!(session.target_green_number, 300);
@@ -701,7 +701,7 @@ fn lane_cover_key_hold_waits_for_delay_then_steps_every_frame_tick() {
 
 #[test]
 fn lane_cover_press_step_uses_profile_value_and_e2_fine_step() {
-    let mut input = crate::config::play_input::default_profile_input();
+    let mut input = ProfileConfig::new_default("default", "Default", 1).editable_mode_adjustments();
     assert_eq!(lane_cover_press_step_units(&input, false), 10);
     assert_eq!(lane_cover_press_step_units(&input, true), 1);
     input.lane_cover_step = 0;
@@ -749,7 +749,7 @@ fn analog_lane_cover_zero_delta_recalculates_floating_at_current_bpm() {
         &mut lane_target,
         PlayLaneAction::AnalogLaneCoverDelta(0.0),
         false,
-        PlayHispeedSteps::uniform(0.5),
+        profile.editable_mode_adjustments(),
     ));
 
     assert_eq!(session.lane_cover, lane_cover);
@@ -811,7 +811,7 @@ fn lane_cover_wheel_accumulates_notches_and_drops_stale_fractions() {
 
 #[test]
 fn lane_cover_wheel_step_uses_profile_value_and_e2_fine_step() {
-    let mut input = crate::config::play_input::default_profile_input();
+    let mut input = ProfileConfig::new_default("default", "Default", 1).editable_mode_adjustments();
     assert_eq!(lane_cover_wheel_step_units(&input, false), 5);
     assert_eq!(lane_cover_wheel_step_units(&input, true), 1);
     input.lane_cover_wheel_step = 0;

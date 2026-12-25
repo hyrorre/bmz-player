@@ -18,7 +18,7 @@ fn active_lane_state_keeps_green_number_captured_when_switching_to_fhs() {
         &mut session,
         PlayOptionControl::ToggleHispeedMode,
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert_eq!(session.hispeed_mode, HispeedMode::Floating);
     assert_eq!(session.target_green_number, expected_target);
@@ -29,7 +29,7 @@ fn active_lane_state_keeps_green_number_captured_when_switching_to_fhs() {
         &mut session,
         PlayOptionControl::ToggleHispeedMode,
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     let state = active_lane_state_for_session(&session);
 
@@ -590,14 +590,14 @@ fn hsfix_session(
 
 #[test]
 fn lr2_hsfix_hispeed_change_steps_bpm150_value() {
-    let (_, mut session) = hsfix_session(BaseHispeedConfig::Lr2, 3.0);
+    let (profile, mut session) = hsfix_session(BaseHispeedConfig::Lr2, 3.0);
     assert!((session.hispeed - 1.5).abs() < 0.000_01, "hispeed={}", session.hispeed);
 
     assert!(apply_play_option_control_to_session(
         &mut session,
         PlayOptionControl::Hispeed(HispeedChange::Up),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
 
     assert!((session.hispeed - 1.625).abs() < 0.000_01, "hispeed={}", session.hispeed);
@@ -714,7 +714,7 @@ fn classic_hispeed_ignores_hsfix_for_change_and_save() {
         &mut session,
         PlayOptionControl::Hispeed(HispeedChange::Up),
         false,
-        PlayHispeedSteps::uniform(0.25),
+        profile.editable_mode_adjustments(),
     ));
     assert_eq!(session.hispeed, 3.25);
 

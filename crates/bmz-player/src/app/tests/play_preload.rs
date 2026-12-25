@@ -375,9 +375,11 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
         profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Beatoraja;
         profile.play.lane_effect = LaneEffectConfig::Sudden;
         profile.lane.sudden = 0;
+        profile.input.lane_cover_wheel_step = 5;
         profile.play.hs_fix = HsFixConfig::StartBpm;
         profile.judge.visual_offset_us = 12_000;
         profile.activate_play_mode(InputKeyMode::K14);
+        profile.input.lane_cover_wheel_step = 20;
         profile.play.hs_fix = HsFixConfig::Off;
         profile.judge.visual_offset_us = 0;
         let (maintenance_tx, _) = tokio::sync::watch::channel(false);
@@ -489,6 +491,12 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
             assert_eq!(pending.prepared_lane_time, Some(TimeUs(playstart.0 - 8_000)));
             assert_eq!(pending.key_modes.input(), InputKeyMode::K7);
             assert_eq!(app.play.last_play_snapshot.as_ref().unwrap().judge_timing_offset_ms, -8);
+            if speed_constraint == Free {
+                let before = pending.lane.lane_cover;
+                app.apply_lane_cover_wheel(MouseScrollDelta::LineDelta(0.0, -2.0));
+                let after = app.play.pending_play_start.as_ref().unwrap().lane.lane_cover;
+                assert!((after - before - 0.010).abs() < 0.000_01, "{before} -> {after}");
+            }
         }
     }
 }

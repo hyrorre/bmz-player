@@ -1,4 +1,4 @@
-use crate::config::profile_config::{InputActionConfig, ProfileInputConfig};
+use crate::config::profile_config::{InputActionConfig, ModeAdjustments, ProfileInputConfig};
 use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
 
 use super::LANE_COVER_STEP;
@@ -18,6 +18,7 @@ pub(super) enum HispeedChange {
 pub(super) enum PlayLaneAction {
     ToggleHispeedMode,
     Hispeed(HispeedChange),
+    LaneCoverStep(LaneCoverStep),
     LaneCoverDelta(f32),
     AnalogLaneCoverDelta(f32),
     GreenNumberDelta(i32),
@@ -68,8 +69,7 @@ pub(super) enum PlayOptionControl {
     ToggleHispeedMode,
     Hispeed(HispeedChange),
     LaneCover(LaneCoverChange),
-    /// カーソルキー相当の押下量。1/1000単位の符号付き変化量。
-    LaneCoverKey(i32),
+    LaneCoverKey { direction: i32, fine: bool },
     GreenNumber(GreenNumberChange),
 }
 
@@ -89,6 +89,27 @@ pub(super) enum LaneCoverChange {
 pub(super) enum GreenNumberChange {
     Up,
     Down,
+}
+
+/// ロード中に入力モードが変わることがあるため、移動量は操作を適用するときに決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaneCoverStep {
+    Key { direction: i32, fine: bool },
+    Wheel { direction: i32, fine: bool },
+}
+
+impl LaneCoverStep {
+    pub(super) fn delta(self, settings: ModeAdjustments) -> f32 {
+        let units = match self {
+            Self::Key { direction, fine } => {
+                direction * lane_cover_press_step_units(&settings, fine)
+            }
+            Self::Wheel { direction, fine } => {
+                direction * lane_cover_wheel_step_units(&settings, fine)
+            }
+        };
+        lane_cover_units_to_delta(units)
+    }
 }
 
 /// レーンカバー長押しで連続変化を加える間隔 (1/60秒)。
@@ -154,7 +175,7 @@ impl LaneCoverKeyHold {
 }
 
 /// ↑↓を1回押したときの変化量 (1/1000単位)。E2 hold中は常に1。
-pub(super) fn lane_cover_press_step_units(input: &ProfileInputConfig, fine: bool) -> i32 {
+pub(super) fn lane_cover_press_step_units(input: &ModeAdjustments, fine: bool) -> i32 {
     if fine {
         1
     } else {
@@ -227,7 +248,7 @@ impl LaneCoverWheelAccumulator {
 }
 
 /// ホイール1ノッチの変化量 (1/1000単位)。E2 hold中は常に1。
-pub(super) fn lane_cover_wheel_step_units(input: &ProfileInputConfig, fine: bool) -> i32 {
+pub(super) fn lane_cover_wheel_step_units(input: &ModeAdjustments, fine: bool) -> i32 {
     if fine {
         1
     } else {
@@ -289,30 +310,29 @@ pub(super) fn keyboard_lane_action_for_event(
         crate::input::gamepad::GamepadSlotMap::default(),
         event,
     );
-    keyboard_lane_action_with_fine(&resolved, input, fine_lane_cover)
+    keyboard_lane_action_with_fine(&resolved, fine_lane_cover)
 }
 
 /// `fine_lane_cover` はE2 hold中の微調整。レーンカバー操作はOSのキーリピートを
 /// 無視し、長押しは [`LaneCoverKeyHold`] で扱う。
 pub(super) fn keyboard_lane_action_with_fine(
     event: &ResolvedInput,
-    input: &ProfileInputConfig,
     fine_lane_cover: bool,
 ) -> Option<PlayLaneAction> {
     if !event.pressed() {
         return None;
     }
-    let lane_cover_step =
-        lane_cover_units_to_delta(lane_cover_press_step_units(input, fine_lane_cover));
+    let cover = |direction| {
+        (!event.repeat()).then_some(PlayLaneAction::LaneCoverStep(LaneCoverStep::Key {
+            direction,
+            fine: fine_lane_cover,
+        }))
+    };
     match keyboard_shortcut_action(event)? {
         InputActionConfig::PlayHispeedDown => Some(PlayLaneAction::Hispeed(HispeedChange::Down)),
         InputActionConfig::PlayHispeedUp => Some(PlayLaneAction::Hispeed(HispeedChange::Up)),
-        InputActionConfig::PlayLaneCoverUp => {
-            (!event.repeat()).then_some(PlayLaneAction::LaneCoverDelta(lane_cover_step))
-        }
-        InputActionConfig::PlayLaneCoverDown => {
-            (!event.repeat()).then_some(PlayLaneAction::LaneCoverDelta(-lane_cover_step))
-        }
+        InputActionConfig::PlayLaneCoverUp => cover(1),
+        InputActionConfig::PlayLaneCoverDown => cover(-1),
         InputActionConfig::PlayVisualOffsetUp => Some(PlayLaneAction::VisualOffsetDelta(1)),
         InputActionConfig::PlayVisualOffsetDown => Some(PlayLaneAction::VisualOffsetDelta(-1)),
         InputActionConfig::PlayVisualOffsetAutoAdjust => {
@@ -329,8 +349,8 @@ pub(super) fn lane_action_from_option(
     match action {
         PlayOptionControl::ToggleHispeedMode => Some(PlayLaneAction::ToggleHispeedMode),
         PlayOptionControl::Hispeed(change) => Some(PlayLaneAction::Hispeed(change)),
-        PlayOptionControl::LaneCoverKey(units) => {
-            Some(PlayLaneAction::LaneCoverDelta(lane_cover_units_to_delta(units)))
+        PlayOptionControl::LaneCoverKey { direction, fine } => {
+            Some(PlayLaneAction::LaneCoverStep(LaneCoverStep::Key { direction, fine }))
         }
         PlayOptionControl::LaneCover(_) if is_axis => None,
         PlayOptionControl::LaneCover(LaneCoverChange::Up) => {
@@ -369,11 +389,11 @@ mod tests {
         );
         assert_eq!(
             keyboard_lane_action(&keyboard(KeyCode::ArrowUp, false), &input),
-            Some(PlayLaneAction::LaneCoverDelta(lane_cover_units_to_delta(10)))
+            Some(PlayLaneAction::LaneCoverStep(LaneCoverStep::Key { direction: 1, fine: false }))
         );
         assert_eq!(
             keyboard_lane_action_for_event(&keyboard(KeyCode::ArrowDown, false), &input, true),
-            Some(PlayLaneAction::LaneCoverDelta(-lane_cover_units_to_delta(1)))
+            Some(PlayLaneAction::LaneCoverStep(LaneCoverStep::Key { direction: -1, fine: true }))
         );
         // 長押しはOSのキーリピートではなくLaneCoverKeyHoldで扱う。
         assert_eq!(keyboard_lane_action(&keyboard(KeyCode::ArrowDown, true), &input), None);
@@ -406,14 +426,14 @@ mod tests {
                 KeyCode::ArrowUp,
                 KeyCode::KeyK,
                 "K",
-                PlayLaneAction::LaneCoverDelta(lane_cover_units_to_delta(10)),
+                PlayLaneAction::LaneCoverStep(LaneCoverStep::Key { direction: 1, fine: false }),
             ),
             (
                 InputActionConfig::PlayLaneCoverDown,
                 KeyCode::ArrowDown,
                 KeyCode::KeyL,
                 "L",
-                PlayLaneAction::LaneCoverDelta(-lane_cover_units_to_delta(10)),
+                PlayLaneAction::LaneCoverStep(LaneCoverStep::Key { direction: -1, fine: false }),
             ),
         ] {
             let target = KeyBindingTarget::Action { action, slot: KeyBindingSlot::KeyboardPrimary };

@@ -173,7 +173,12 @@ fn inverted_e2_green_number_keeps_nine_key_cover_buttons() {
         )
     };
     let before = [option(&input, "H"), option(&input, "J")];
-    assert!(before.iter().all(|option| matches!(option, Some(PlayOptionControl::LaneCoverKey(_)))));
+    assert!(
+        before.iter().all(|option| matches!(
+            option,
+            Some(PlayOptionControl::LaneCoverKey { fine: true, .. })
+        ))
+    );
     input.invert_e2_key_green_number = true;
     assert_eq!([option(&input, "H"), option(&input, "J")], before);
 }

@@ -136,16 +136,12 @@ impl WinitApp {
         {
             None
         } else {
-            keyboard_lane_action_with_fine(
-                &input,
-                &self.boot.profile_config.input,
-                self.lane_cover_fine_adjust_held(),
-            )
+            keyboard_lane_action_with_fine(&input, self.lane_cover_fine_adjust_held())
         };
         if has_play_control_context && !input.repeat() {
             self.update_lane_cover_key_hold(
                 &input,
-                matches!(fixed_play_lane_action, Some(PlayLaneAction::LaneCoverDelta(_))),
+                matches!(fixed_play_lane_action, Some(PlayLaneAction::LaneCoverStep(_))),
             );
         }
         if self.play.active_play.is_some() {

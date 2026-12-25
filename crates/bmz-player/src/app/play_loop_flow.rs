@@ -710,10 +710,8 @@ impl WinitApp {
         let Some(active_play) = &mut self.play.active_play else {
             return false;
         };
-        let hispeed_steps = PlayHispeedSteps::for_active_play(
-            &self.boot.profile_config,
-            &active_play.running.session,
-        );
+        let adjustments =
+            active_play_adjustments(&self.boot.profile_config, &active_play.running.session);
         if speed_locked {
             tracing::debug!("play lane change ignored: course NoSpeed constraint");
             return false;
@@ -732,7 +730,7 @@ impl WinitApp {
                         &mut target,
                         action,
                         speed_locked,
-                        hispeed_steps,
+                        adjustments,
                     );
                 }) {
                     return false;
@@ -744,7 +742,7 @@ impl WinitApp {
                 lane_target,
                 action,
                 speed_locked,
-                hispeed_steps,
+                adjustments,
             )
         }) {
             return false;
@@ -935,15 +933,12 @@ impl WinitApp {
         if notches == 0 {
             return;
         }
-        let step = lane_cover_wheel_step_units(
-            &self.boot.profile_config.input,
-            self.lane_cover_fine_adjust_held(),
-        );
-        let units = step * notches.signum();
+        let step = LaneCoverStep::Wheel {
+            direction: notches.signum(),
+            fine: self.lane_cover_fine_adjust_held(),
+        };
         for _ in 0..notches.abs() {
-            if !self.apply_play_lane_action(PlayLaneAction::LaneCoverDelta(
-                lane_cover_units_to_delta(units),
-            )) {
+            if !self.apply_play_lane_action(PlayLaneAction::LaneCoverStep(step)) {
                 break;
             }
         }
@@ -976,8 +971,8 @@ impl WinitApp {
                 &self.boot.profile_config.input,
             );
             let (direction, requires_modifier) =
-                if let Some(PlayOptionControl::LaneCoverKey(units)) = option {
-                    (units.signum(), true)
+                if let Some(PlayOptionControl::LaneCoverKey { direction, .. }) = option {
+                    (direction, true)
                 } else if let Some(direction) = keyboard_lane_cover_direction(input) {
                     (direction, false)
                 } else {
