@@ -247,19 +247,17 @@ fn hcn_ticks(
         let Some(timer) = timer else { continue };
         let Some(previous) = starts[lane].filter(|&start| start < now) else { continue };
         // HLN is integrated by its own body. Its lane timer is a display projection.
-        if matches!(timer.source, HoldTimerSource::Hln(_)) {
-            continue;
-        }
+        let HoldTimerSource::Hcn(start_note_id) = timer.source else { continue };
         if let Some(first) = integrate(&mut timer.passing_count_us, timer.inclease, previous, now) {
-            next.push(Reverse((first, lane, timer.inclease)));
+            next.push(Reverse((first, lane, timer.inclease, start_note_id)));
         }
     }
     std::iter::from_fn(move || {
-        let Reverse((at, lane, held)) = next.pop()?;
+        let Reverse((at, lane, held, start_note_id)) = next.pop()?;
         if let Some(next_at) = at.0.checked_add(INTERVAL_US).map(TimeUs).filter(|&t| t <= now) {
-            next.push(Reverse((next_at, lane, held)));
+            next.push(Reverse((next_at, lane, held, start_note_id)));
         }
-        Some(HoldGaugeEvent { time: at, lane: Lane::ALL[lane], increase: held })
+        Some(HoldGaugeEvent { start_note_id, time: at, lane: Lane::ALL[lane], increase: held })
     })
 }
 

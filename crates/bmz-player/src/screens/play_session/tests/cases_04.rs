@@ -1561,14 +1561,15 @@ fn practice_battle_keeps_the_opponents_lanes_and_scores_only_the_selected_sectio
         assert_eq!(session.chart.total_notes, 1);
         assert_eq!(session.scored_total_notes, 1);
         assert_eq!(rival.scored_total_notes, 1);
-        assert_eq!(rival.chart.layout_key_mode().raw(), KeyMode::K7);
-        assert!(rival.chart.notes_for_lane(Lane::Key7).is_empty());
-        assert_eq!(rival.chart.notes_for_lane(Lane::Key1).len(), 1);
-        assert_eq!(rival.chart.notes_for_lane(Lane::Key3)[0].kind, NoteKind::Invisible);
+        let displayed = rival.display_chart();
+        assert_eq!(displayed.layout_key_mode().raw(), KeyMode::K7);
+        assert!(displayed.notes_for_lane(Lane::Key7).is_empty());
+        assert_eq!(displayed.notes_for_lane(Lane::Key1).len(), 1);
+        assert_eq!(displayed.notes_for_lane(Lane::Key3)[0].kind, NoteKind::Invisible);
         assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K14);
         assert!(session.display_only_lane_mask[Lane::Key8.index()]);
         for (chart, lane) in
-            [(&session.chart, Lane::Key7), (&session.chart, Lane::Key8), (&rival.chart, Lane::Key1)]
+            [(&session.chart, Lane::Key7), (&session.chart, Lane::Key8), (displayed, Lane::Key1)]
         {
             assert!(
                 chart

@@ -297,6 +297,7 @@ impl ReplayFile {
             next_index: 0,
             next_scoring_time: None,
             display_presses: None,
+            practice_section: None,
             recorded_beatoraja_rule: self.recorded_beatoraja_rule,
             recorded_judge_assist: self.recorded_judge_assist,
             judge_window_rates: self.judge_window_rates,

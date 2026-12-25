@@ -1384,7 +1384,10 @@ pub(super) fn opponent_gauge_failed(opponent: &BattleOpponentSession) -> bool {
     // LR2 stops polling on any chart, but only after all lanes of the current poll.
     !opponent.conditional.legacy_polling
         && opponent.gauge.current_closes_play_on_zero()
-        && (opponent.judge.is_legacy() || opponent.judge.has_hcn(&opponent.chart))
+        && (opponent.judge.is_legacy()
+            || opponent
+                .practice_section()
+                .map_or_else(|| opponent.judge.has_hcn(&opponent.chart), |section| section.has_hcn))
 }
 
 fn advance_opponent_passage(
@@ -1451,7 +1454,12 @@ pub(super) fn apply_battle_opponent_outcome(
     if opponent_gauge_failed(opponent) {
         return Vec::new();
     }
-    let has_hln = opponent.judge.has_hln(&opponent.chart);
+    let has_hln = if let Some(section) = opponent.practice_section() {
+        section.retain_effects(&mut outcome);
+        section.has_hln
+    } else {
+        opponent.judge.has_hln(&opponent.chart)
+    };
     if let Some(effects) = super::judgement::take_ordered_effects(&mut outcome, has_hln) {
         use super::judgement::Effect;
         let mut judgements = Vec::new();
@@ -1569,7 +1577,7 @@ fn update_battle_opponent_full_combo_timer(
         || !full_combo_ready(
             &opponent.score,
             opponent.scored_total_notes,
-            &opponent.chart,
+            opponent.display_chart(),
             &opponent.conditional,
             &opponent.judge,
             now,
@@ -1760,10 +1768,27 @@ fn battle_opponent_result_settled(opponent: &BattleOpponentSession, audio_now: T
     if let Some(replay) = &opponent.replay_player
         && let Some(end) = replay.explicit_finish_at()
     {
-        return replay.scored_until().is_some_and(|scored| scored >= end)
+        let finished = replay.scored_until().is_some_and(|scored| scored >= end)
             || (end.0 < 0 && replay.events.first().is_none_or(|e| e.delivery_time() > end));
+        if finished || replay.practice_section.is_none() {
+            return finished;
+        }
     }
-    if !opponent.judge.is_exhausted(&opponent.chart) {
+    // Practice keeps the original chart for input matching. Later placements
+    // outside the round cannot keep the result open.
+    if let Some(section) = opponent.practice_section() {
+        // A late empty POOR can still affect the section gauge after its
+        // last visible note. Include the following millisecond for LR2 polling.
+        if let Some(last) = section.last_input
+            && opponent
+                .replay_player
+                .as_ref()
+                .and_then(ReplayPlayer::scored_until)
+                .is_none_or(|scored| scored <= last)
+        {
+            return false;
+        }
+    } else if !opponent.judge.is_exhausted(&opponent.chart) {
         return audio_now.0 > opponent.chart.end_time.0.saturating_add(SESSION_END_MARGIN_US)
             && bmz_chart::timing::bpm_reflection_at(
                 &opponent.judge.bpm_reflections(&opponent.chart),
@@ -1773,7 +1798,7 @@ fn battle_opponent_result_settled(opponent: &BattleOpponentSession, audio_now: T
     }
     let deadline = opponent
         .judge
-        .result_end_time(&opponent.chart)
+        .result_end_time(opponent.display_chart())
         .0
         .saturating_add(opponent.judge.core.window_set.result_settle_margin_us());
     let progress = match &opponent.replay_player {

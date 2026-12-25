@@ -224,6 +224,7 @@ impl JudgeOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldGaugeEvent {
+    pub start_note_id: NoteId,
     pub lane: Lane,
     pub time: TimeUs,
     pub increase: bool,

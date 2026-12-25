@@ -1,5 +1,98 @@
 use super::*;
 
+/// Let the original chart resolve competing replay presses at both edges.
+/// Only the surviving note IDs contribute to the round or appear on screen.
+#[derive(Debug)]
+pub struct PracticeReplaySection {
+    pub chart: Arc<PlayableChart>,
+    range: std::ops::Range<TimeUs>,
+    notes: HashSet<NoteId>,
+    pairs: HashMap<NoteId, usize>,
+    source_indices: [Vec<usize>; LANE_COUNT],
+    pub(super) has_hln: bool,
+    pub(super) has_hcn: bool,
+    pub(super) last_input: Option<TimeUs>,
+}
+
+impl ReplayPlayer {
+    pub fn set_practice_section(
+        &mut self,
+        source: &PlayableChart,
+        chart: Arc<PlayableChart>,
+        range: std::ops::Range<TimeUs>,
+    ) {
+        self.apply_chart_start_margin(source.metadata.start_note_margin);
+        let last_input =
+            self.events.iter().filter(|e| range.contains(&e.time)).map(|e| e.delivery_time()).max();
+        let notes = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|n| n.kind != NoteKind::Invisible && range.contains(&n.time))
+            .map(|n| n.id)
+            .collect();
+        let mut pairs = HashMap::with_capacity(chart.long_notes.len());
+        let (mut has_hln, mut has_hcn) = (false, false);
+        for (i, pair) in chart.long_notes.iter().enumerate() {
+            let mode = pair.mode.unwrap_or(chart.metadata.long_note_mode);
+            has_hln |= mode == LongNoteMode::Hln;
+            has_hcn |= mode == LongNoteMode::Hcn;
+            pairs.insert(pair.start_note_id, i);
+        }
+        // A cut is an ordered subsequence, including original invisible notes.
+        // Neither a fixed offset nor a timestamp handles holes within a chord.
+        let source_indices = std::array::from_fn(|i| {
+            let mut kept = chart.lane_notes[i].iter().peekable();
+            source.lane_notes[i]
+                .iter()
+                .enumerate()
+                .filter_map(|(index, note)| kept.next_if(|n| n.id == note.id).map(|_| index))
+                .collect()
+        });
+        self.practice_section = Some(Arc::new(PracticeReplaySection {
+            chart,
+            range,
+            notes,
+            pairs,
+            source_indices,
+            has_hln,
+            has_hcn,
+            last_input,
+        }));
+    }
+}
+
+impl PracticeReplaySection {
+    pub fn lane_cursor(&self, lane: Lane, source_cursor: usize) -> usize {
+        self.source_indices[lane.index()].partition_point(|&index| index < source_cursor)
+    }
+
+    pub fn pair_index(&self, start: NoteId) -> Option<usize> {
+        self.pairs.get(&start).copied()
+    }
+
+    pub(super) fn retain_effects(&self, outcome: &mut JudgeOutcome) {
+        // Empty POORs and LR2 empty-slot judgements have no target note.
+        outcome.events.retain(|e| match e.note_id {
+            Some(id) => self.notes.contains(&id),
+            None => self.range.contains(&e.time),
+        });
+        outcome.mine_hits.retain(|hit| self.notes.contains(&hit.note_id));
+        outcome.potion_hits.retain(|hit| self.notes.contains(&hit.note_id));
+        outcome.hold_ticks.retain(|tick| self.notes.contains(&tick.start_note_id));
+    }
+}
+
+impl BattleOpponentSession {
+    pub fn practice_section(&self) -> Option<&PracticeReplaySection> {
+        self.replay_player.as_ref()?.practice_section.as_deref()
+    }
+
+    pub fn display_chart(&self) -> &Arc<PlayableChart> {
+        self.practice_section().map_or(&self.chart, |section| &section.chart)
+    }
+}
+
 /// Position a history of consumed judgements on the chart clock. The original
 /// lane and input offset are unavailable, including the order within a chord.
 pub struct BattleGhost {

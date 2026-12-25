@@ -591,7 +591,12 @@ fn build_rule_session(
                 .and_then(|player| player.judge_algorithm)
                 .unwrap_or(profile_judge_algorithm);
             let key_mode = chart.metadata.key_modes.rule();
-            let scored_total_notes = scored_note_count(&chart);
+            let scored_chart = opponent
+                .replay_player
+                .as_ref()
+                .and_then(|player| player.practice_section.as_ref())
+                .map_or(&chart, |section| &section.chart);
+            let scored_total_notes = scored_note_count(scored_chart);
             let base_judge_windows = replay_judge_windows_for_keymode_and_rule_mode(
                 key_mode,
                 rule_mode,
@@ -626,7 +631,7 @@ fn build_rule_session(
                 });
             let gauge_type = opponent.gauge.unwrap_or(gauge_type);
             let gauge_total = bmz_gameplay::gauge::gauge_total_for_play(
-                &chart.metadata,
+                &scored_chart.metadata,
                 scored_total_notes,
                 rule_mode,
             );

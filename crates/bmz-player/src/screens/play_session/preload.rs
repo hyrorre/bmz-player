@@ -2284,8 +2284,20 @@ pub fn build_practice_prepared_from_preloaded(
     if let (Some(other), Some(opponent)) =
         (&mut preloaded.opponent_chart, &mut options.battle_opponent)
     {
-        prepare_practice_opponent(Arc::make_mut(other), opponent, property);
-        apply_battle_opponent_chart(&mut chart, other);
+        let mut section = other.clone();
+        prepare_practice_opponent(Arc::make_mut(&mut section), opponent, property);
+        apply_battle_opponent_chart(&mut chart, &section);
+        if let Some(player) = &mut opponent.replay_player {
+            // Keep the source placements for the replay judge. Practice uses
+            // the same frozen branch for the judge and the visible section.
+            if other.metadata.conditional.is_some() {
+                Arc::make_mut(other).metadata.conditional = None;
+            }
+            let (start, end) = property.section();
+            player.set_practice_section(other, section, start..end);
+        } else {
+            *other = section;
+        }
     }
     preloaded.apply_loaded_chart(&mut options);
     applied_arrange.double_option = double_option;

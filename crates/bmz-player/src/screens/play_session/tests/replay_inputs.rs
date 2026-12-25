@@ -5,7 +5,7 @@ use bmz_core::replay::{ReplayEvent, ReplayReadyHold};
 use bmz_gameplay::replay::ReplayPress;
 use bmz_gameplay::session::{SkinRuntimeEventKind, advance_session_frame};
 
-fn press(lane: Lane, time: i64) -> ReplayEvent {
+pub(super) fn press(lane: Lane, time: i64) -> ReplayEvent {
     ReplayEvent {
         lane,
         time: TimeUs(time),
