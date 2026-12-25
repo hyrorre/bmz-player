@@ -18,6 +18,24 @@ fn action_target(action: InputActionConfig, slot: KeyBindingSlot) -> KeyBindingT
 }
 
 #[test]
+fn midi_defaults_replace_mixed_case_bindings_without_duplicates() {
+    let mut profile = ProfileConfig::new_default("midi", "MIDI", 0);
+    let restore = |profile: &mut ProfileConfig| {
+        restore_key_mode_defaults(&mut profile.input, KeyMode::K7, KeyBindingSlot::Midi).unwrap();
+        resolve_play_bindings(&profile.input, KeyMode::K7).unwrap()
+    };
+    let expected = restore(&mut profile);
+    let bindings = &mut profile.input.play.get_mut("7k").unwrap().bindings;
+    let mut midi = bindings.iter_mut().filter(|entry| entry.device == "midi");
+    for spelling in ["MIDI", "MiDi"] {
+        let entry = midi.next().unwrap();
+        entry.device = spelling.into();
+        entry.control = "Note113".into();
+    }
+    assert_eq!(restore(&mut profile), expected);
+}
+
+#[test]
 fn midi_slot_restore_learn_and_clear_only_change_midi_bindings() {
     use crate::config::play_input::{lane_binding_for_key_mode, normalize_profile_input};
     use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
