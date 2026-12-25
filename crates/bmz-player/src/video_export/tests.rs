@@ -212,6 +212,8 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
 #[cfg(windows)]
 #[test]
 fn direct_worker_snapshot_preserves_legacy_replay_layout_and_nonfinite_profile_fields() {
+    use crate::config::profile_config::KeyModeConversionConfig;
+
     let mut fixture = Fixture::new();
     fixture.use_legacy_replay_with_scratch_conversion();
     let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
@@ -224,7 +226,12 @@ fn direct_worker_snapshot_preserves_legacy_replay_layout_and_nonfinite_profile_f
         assert_eq!(replay.version, 1);
         assert_eq!(replay.arrange_seed, None);
         assert!(prepared.profile.lane.classic_hispeed_step.is_nan());
-        assert!(prepared.play.applied_arrange.seven_to_six());
+        assert_eq!(prepared.profile.play.key_mode_conversion, KeyModeConversionConfig::SevenToSix);
+        assert_eq!(prepared.play.applied_arrange.key_mode_conversion, KeyModeConversionConfig::Off);
+        assert_eq!(
+            prepared.play.session.chart.layout_key_mode().raw(),
+            bmz_core::lane::KeyMode::K7
+        );
         assert_eq!(prepared.play.applied_arrange.seed, Some(0));
         assert_eq!(prepared.play.applied_arrange.bms_random_choices, [1]);
     }
@@ -1311,7 +1318,7 @@ fn result_replay_uses_recorded_ln_policy_and_falls_back_for_legacy_files() {
 }
 
 #[test]
-fn exported_beatoraja_inputs_keep_their_recorded_lanes_across_profile_conversions() {
+fn exported_replays_keep_their_recorded_lanes_across_profile_conversions() {
     use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
     use crate::storage::replay::{load_replay, save_replay};
     use KeyModeConversionConfig::{Off, SevenToEight, SevenToNine, SevenToSix, SpToDp};
@@ -1324,12 +1331,13 @@ fn exported_beatoraja_inputs_keep_their_recorded_lanes_across_profile_conversion
     let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
     let mut file = load_replay(&replay_path).unwrap();
     assert_eq!(file.events[0].lane, Lane::Key7);
-    file.input_excludes_start_margin = true;
 
     let path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&path).unwrap();
-    for recorded in [true, false] {
+    // Native BMZ, imported beatoraja with its rule, and older imported key logs.
+    for (recorded, excludes_margin) in [(false, false), (true, true), (false, true)] {
         file.recorded_beatoraja_rule = recorded;
+        file.input_excludes_start_margin = excludes_margin;
         save_replay(&replay_path, &file).unwrap();
         for (conversion, rule, expected) in [
             (SevenToSix, Keys7, Off),
@@ -1344,8 +1352,9 @@ fn exported_beatoraja_inputs_keep_their_recorded_lanes_across_profile_conversion
             let mut simulation = fixture.simulation();
             simulation.advance_to(48_000 * 5, |_| Ok(())).unwrap();
             let play = &simulation.prepared.play;
-            assert_eq!(play.session.score.ex_score(), 2, "{conversion:?} {rule:?} {recorded}");
-            assert_eq!(play.applied_arrange.key_mode_conversion, expected);
+            let case = (conversion, rule, recorded, excludes_margin);
+            assert_eq!(play.session.score.ex_score(), 2, "{case:?}");
+            assert_eq!(play.applied_arrange.key_mode_conversion, expected, "{case:?}");
         }
     }
 }
