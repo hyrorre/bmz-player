@@ -213,6 +213,66 @@ fn single_replay_restores_its_ln_policy_without_overriding_a_course() {
 }
 
 #[test]
+fn native_replay_uses_recorded_rule_for_the_chart_and_judge_but_not_manual_retry() {
+    use crate::storage::replay::{load_replay, save_replay};
+    use bmz_core::input::InputKind;
+    use bmz_core::replay::ReplayEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rank.bms");
+    std::fs::write(&path, "#BPM 120\n#RANK 2\n#WAV01 a.wav\n#00119:01\n").unwrap();
+    let replay_path = dir.path().join("rank.bmzreplay");
+    for (recorded, selected, expected_ex) in [
+        (Some(RuleMode::Beatoraja), RuleMode::Lr2Oraja, 1),
+        (Some(RuleMode::Lr2Oraja), RuleMode::Beatoraja, 2),
+        (None, RuleMode::Lr2Oraja, 2),
+    ] {
+        let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+        let mut file = ReplayFile::new(
+            source.chart.identity.file_sha256,
+            1,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![ReplayEvent {
+                applied_after: None,
+                lane: Lane::Key7,
+                kind: InputKind::Press,
+                time: TimeUs(2_018_000),
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            }],
+        );
+        file.rule_mode = recorded;
+        save_replay(&replay_path, &file).unwrap();
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.play.rule_mode = selected;
+        let mut start = PlayStartOptions::default();
+        crate::screens::play_start::apply_replay(&mut start, &load_replay(&replay_path).unwrap())
+            .unwrap();
+        let expected = recorded.unwrap_or(selected);
+        assert_eq!(start.playback_rule(selected), expected);
+        let mut options = play_session_options_from_start(&AppConfig::default(), start);
+        options.rule_mode = selected;
+        let transformed =
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+        assert_eq!(transformed.score_key.rule_mode, expected);
+        let mut session = build_game_session(Arc::new(transformed.chart), &profile, options);
+        assert_eq!(session.rule_mode, expected);
+        session.audio_clock.running = true;
+        session.audio_clock.current_frame.store(5 * 48_000, std::sync::atomic::Ordering::Relaxed);
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert_eq!(session.score.ex_score(), expected_ex);
+        let mut retry = PlayStartOptions::default();
+        apply_arrange_override(&mut retry, &transformed.applied_arrange);
+        assert_eq!(retry.playback_rule(profile.play.rule_mode), selected);
+    }
+}
+
+#[test]
 fn imported_layout_uses_its_original_rule_only_while_playing_the_recording() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Lr2;

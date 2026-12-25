@@ -163,7 +163,6 @@ use crate::storage::common::hash_to_hex;
 use crate::storage::difficulty_table_db::DifficultyTableRecord;
 use crate::storage::library_db::{ChartDistributionSecond, ChartListItem, LibraryDatabase};
 use crate::storage::migration::{migrate_library_db, migrate_network_db, migrate_score_db};
-use crate::storage::replay::load_replay_for_chart_policy_and_double_option;
 use crate::storage::replay_import::{
     ImportBeatorajaReplaysRequest, ReplayImportProgress, ReplayImportReport,
     import_beatoraja_replays_with_progress, write_replay_import_details,

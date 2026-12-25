@@ -391,11 +391,7 @@ pub struct PlayStartOptions {
 
 impl PlayStartOptions {
     pub(crate) fn playback_rule(&self, selected: RuleMode) -> RuleMode {
-        BeatorajaReplayLayout::playback_rule(
-            self.beatoraja_replay_layout,
-            self.replay_player.as_ref(),
-            selected,
-        )
+        self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
     pub fn base_playback_rate_percent(&self) -> u16 {

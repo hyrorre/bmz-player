@@ -1707,7 +1707,7 @@ mod tests {
             assert_eq!(current.judge_revision, super::super::replay::REPLAY_JUDGE_REVISION);
             assert_eq!(current.seven_to_nine.is_some(), previous == KEY_MODE_IMPORT_CONVERSION);
             assert_eq!(current.beatoraja_chart_modifiers.is_some(), modified);
-            assert!(current.player().recorded_beatoraja_rule);
+            assert_eq!(current.player().recorded_rule_mode, Some(RuleMode::Beatoraja));
             assert_eq!(current.player().judge_algorithm, Some(JudgeAlgorithm::Score));
             assert_eq!(current.player().judge_window_rates.unwrap().keys, [75, 100, 100]);
             assert_eq!(import(&mut scores).unchanged, 1);
@@ -2219,7 +2219,7 @@ mod tests {
         assert_eq!(stage(0).events[0].device_kind, InputDeviceKind::Keyboard);
         assert_eq!(stage(1).events[0].device_kind, InputDeviceKind::Controller);
         assert_eq!(stage(1).judge_window_rates.unwrap().scratch, [100, 100, 0]);
-        assert!(stage(1).player().recorded_beatoraja_rule);
+        assert_eq!(stage(1).player().recorded_rule_mode, Some(RuleMode::Beatoraja));
 
         let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);

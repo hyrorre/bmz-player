@@ -325,12 +325,7 @@ impl WinitApp {
             return false;
         };
         let abs_path = self.boot.profile_paths.root_dir.join(&slot_record.replay_path);
-        let replay_file = match load_replay_for_chart_policy_and_double_option(
-            &abs_path,
-            sha,
-            slot_record.ln_policy,
-            slot_record.double_option,
-        ) {
+        let replay_file = match crate::storage::replay::load_replay_slot(&abs_path, &slot_record) {
             Ok(file) => file,
             Err(error) => {
                 tracing::warn!(%error, path = %abs_path.display(), "replay load failed");

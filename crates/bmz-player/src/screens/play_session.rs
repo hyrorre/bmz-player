@@ -552,11 +552,7 @@ fn prepare_key_transformation(
 
 impl PlaySessionOptions {
     fn playback_rule(&self, selected: RuleMode) -> RuleMode {
-        BeatorajaReplayLayout::playback_rule(
-            self.beatoraja_replay_layout,
-            self.replay_player.as_ref(),
-            selected,
-        )
+        self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
     fn chart_rule(&self) -> RuleMode {

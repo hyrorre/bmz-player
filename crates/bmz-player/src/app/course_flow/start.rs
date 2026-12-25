@@ -371,6 +371,7 @@ impl WinitApp {
                 let matches = expected_hash == Some(replay.chart_sha256);
                 if matches && let Some(id) = expected_id {
                     replay.chart_id = id;
+                    replay.replay.rule_mode.get_or_insert(score_entry.rule_mode);
                 }
                 replay.position == index as i64 && matches
             });

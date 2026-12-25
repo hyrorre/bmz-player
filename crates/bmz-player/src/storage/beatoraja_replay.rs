@@ -1121,7 +1121,7 @@ mod tests {
         assert!(converted.input_excludes_start_margin);
         assert_eq!(converted.judge_algorithm, None);
         assert_eq!(converted.judge_window_rates, None);
-        assert!(!converted.player().recorded_beatoraja_rule);
+        assert_eq!(converted.player().recorded_rule_mode, None);
         assert_eq!(converted.judge_revision, 0);
     }
 
@@ -1155,7 +1155,7 @@ mod tests {
         value["scoringRuleVersion"] = json!(1);
         value["scoringFrameUs"] = json!(0);
         let file = decode_json(value.clone()).to_replay_file(conversion(KeyMode::K7)).unwrap();
-        assert!(file.player().recorded_beatoraja_rule);
+        assert_eq!(file.player().recorded_rule_mode, Some(RuleMode::Beatoraja));
         assert_eq!(file.judge_revision, REPLAY_JUDGE_REVISION);
         assert_eq!(file.judge_window_rates, None);
 

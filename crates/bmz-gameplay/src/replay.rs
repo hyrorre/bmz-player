@@ -104,8 +104,8 @@ pub struct ReplayPress {
 #[derive(Debug, Clone, Default)]
 pub struct ReplayPlayer {
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
-    /// An imported replay with an explicit effective beatoraja scoring rule.
-    pub recorded_beatoraja_rule: bool,
+    /// Effective playback rule, including any fallback from the slot.
+    pub recorded_rule_mode: Option<crate::rule::RuleMode>,
     /// Eligibility is computed from all source rates before course limits
     /// or key-only window projection discard the scratch rates.
     pub recorded_judge_assist: bool,

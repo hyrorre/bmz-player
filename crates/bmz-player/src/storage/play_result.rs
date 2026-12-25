@@ -181,6 +181,7 @@ pub fn store_play_result(
         .with_assist_easy_equal_damage(request.assist_easy_equal_damage)
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
+        replay.rule_mode = Some(rule_mode);
         replay.lr2_seed = request.lr2_seed;
         replay.judge_algorithm = Some(request.judge_algorithm);
         if replay_config.auto_save_enabled() {

@@ -61,6 +61,9 @@ pub struct ReplayFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     pub version: u32,
+    /// Primary rule actually scored by BMZ. Older files may obtain it from a slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_mode: Option<RuleMode>,
     /// The source .brd explicitly identified beatoraja as its effective
     /// scoring rule. Older and native recordings keep their rule selection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -211,21 +214,6 @@ pub enum BeatorajaReplayLayout {
 }
 
 impl BeatorajaReplayLayout {
-    /// Converted layouts and explicitly recorded beatoraja rules must play
-    /// under beatoraja even when opened from a different profile. A manual
-    /// retry inherits only placement, without the original replay player.
-    pub(crate) fn playback_rule(
-        layout: Option<Self>,
-        replay: Option<&ReplayPlayer>,
-        selected: RuleMode,
-    ) -> RuleMode {
-        if replay.is_some_and(|player| player.recorded_beatoraja_rule || layout.is_some()) {
-            RuleMode::Beatoraja
-        } else {
-            selected
-        }
-    }
-
     pub(crate) const fn auto_scratch_before_random(
         layout: Option<Self>,
         double: DoubleOption,
@@ -338,6 +326,16 @@ impl ReplayFile {
         Ok(Some(policy.as_setting()))
     }
 
+    /// Imported layouts and explicit 0.9.0 scoring metadata keep their rule
+    /// even if the replay was filed in a different score bucket.
+    pub(crate) fn playback_rule(&self) -> Option<RuleMode> {
+        if self.recorded_beatoraja_rule || self.beatoraja_replay_layout().is_some() {
+            Some(RuleMode::Beatoraja)
+        } else {
+            self.rule_mode
+        }
+    }
+
     pub fn player(&self) -> ReplayPlayer {
         ReplayPlayer {
             ready_holds: self.ready_holds.clone(),
@@ -360,7 +358,7 @@ impl ReplayFile {
             next_scoring_time: None,
             display_presses: None,
             practice_section: None,
-            recorded_beatoraja_rule: self.recorded_beatoraja_rule,
+            recorded_rule_mode: self.playback_rule(),
             recorded_judge_assist: self.recorded_judge_assist,
             judge_window_rates: self.judge_window_rates,
         }
@@ -422,6 +420,7 @@ impl ReplayFile {
             kaleid,
             branch_decisions: None,
             version: REPLAY_FILE_VERSION,
+            rule_mode: None,
             judge_revision: REPLAY_JUDGE_REVISION,
             recorded_beatoraja_rule: false,
             recorded_judge_assist: false,
@@ -948,6 +947,20 @@ pub fn load_replay_for_chart_and_policy(
         bail!("replay long note policy does not match selected chart policy");
     }
     Ok(replay)
+}
+
+pub(crate) fn load_replay_slot(
+    path: &Path,
+    slot: &super::score_db::ReplaySlotRecord,
+) -> Result<ReplayFile> {
+    let mut file = load_replay_for_chart_policy_and_double_option(
+        path,
+        slot.chart_sha256,
+        slot.ln_policy,
+        slot.double_option,
+    )?;
+    file.rule_mode.get_or_insert(slot.rule_mode);
+    Ok(file)
 }
 
 pub fn load_replay_for_chart_policy_and_double_option(

@@ -1455,12 +1455,17 @@ fn result_video_export_keeps_the_recorded_rule_for_ordinary_layouts() {
     let mut fixture = Fixture::new();
     fixture.save_replay();
     fixture.options.replay_slot = None;
-    for (recorded, expected) in [(false, RuleMode::Dx), (true, RuleMode::Beatoraja)] {
+    for (rule_mode, recorded, expected) in [
+        (None, false, RuleMode::Dx),
+        (Some(RuleMode::Lr2Oraja), false, RuleMode::Lr2Oraja),
+        (None, true, RuleMode::Beatoraja),
+    ] {
         let mut snapshot = result_snapshot(&fixture);
         let mut profile: ProfileConfig = toml::from_str(&snapshot.profile_toml).unwrap();
         profile.play.rule_mode = RuleMode::Dx;
         snapshot.profile_toml = toml::to_string(&profile).unwrap();
         let file = snapshot.result_replay.as_mut().unwrap();
+        file.rule_mode = rule_mode;
         file.recorded_beatoraja_rule = recorded;
         file.input_excludes_start_margin = recorded;
         assert!(file.beatoraja_replay_layout().is_none());
