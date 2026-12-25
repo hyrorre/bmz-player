@@ -19,8 +19,8 @@ use crate::model::{JudgeRankKind, JudgeRankSpec, LongNoteMode};
 
 use super::bms_rs_adapter::build_intermediate_from_bms;
 use super::bmson_timing::{
-    BmsonBgaExtension, BmsonBgaKind, BmsonLaneLayout, build_measure_boundaries, max_pulse_in_bmson,
-    pulse_to_obj_time, rebuild_bms_timing_from_bmson,
+    BmsonBgaExtension, BmsonBgaKind, BmsonLaneLayout, MeasureBoundaries, bmson_object_position,
+    build_measure_boundaries, max_pulse_in_bmson, pulse_to_obj_time, rebuild_bms_timing_from_bmson,
 };
 use super::error::{ImportError, ImportWarning};
 use super::intermediate::{IntermediateChart, IntermediateObject, IntermediateObjectKind};
@@ -120,7 +120,7 @@ fn parse_bmson_intermediate(
         &bmson,
         &boundaries,
         &mut timing_warnings,
-    );
+    )?;
     let sounds = sounds::build(&bmson, &boundaries, layout, &hln_notes)?;
     for warning in timing_warnings {
         push_bmson_to_bms_warning(warning, warnings);
@@ -172,19 +172,17 @@ fn parse_bmson_intermediate(
         intermediate.metadata.long_note_mode = ln_type;
         intermediate.metadata.long_note_mode_defined = true;
     }
-    push_bmson_stop_objects(&mut intermediate, &bmson, &boundaries);
+    push_bmson_stop_objects(&mut intermediate, &bmson, &boundaries)?;
     intermediate.metadata.suppress_bar_lines = suppress_bar_lines;
     if fixed_grid {
         intermediate.metadata.suppress_bar_lines = true;
         if let Some(lines) = &bmson.lines {
             for line in lines {
-                let time = pulse_to_obj_time(line.y.0, &boundaries);
-                intermediate.objects.push(IntermediateObject {
-                    measure: time.track().0 as u32,
-                    position_num: time.numerator() as u32,
-                    position_den: time.denominator().get() as u32,
-                    kind: IntermediateObjectKind::BarLine,
-                });
+                intermediate.objects.push(bmson_object(
+                    line.y.0,
+                    &boundaries,
+                    IntermediateObjectKind::BarLine,
+                )?);
             }
         }
     }
@@ -440,21 +438,34 @@ fn apply_bmson_bga_events(intermediate: &mut IntermediateChart, extensions: &[Bm
     intermediate.metadata.has_bga = !extensions.is_empty();
 }
 
+fn bmson_object(
+    pulse: u64,
+    boundaries: &MeasureBoundaries,
+    kind: IntermediateObjectKind,
+) -> Result<IntermediateObject, ImportError> {
+    let position = bmson_object_position(pulse_to_obj_time(pulse, boundaries))?;
+    Ok(IntermediateObject {
+        measure: position.measure,
+        position_num: position.numerator,
+        position_den: position.denominator,
+        kind,
+    })
+}
+
 fn push_bmson_stop_objects(
     intermediate: &mut IntermediateChart,
     bmson: &Bmson<'_>,
-    boundaries: &super::bmson_timing::MeasureBoundaries,
-) {
+    boundaries: &MeasureBoundaries,
+) -> Result<(), ImportError> {
     let resolution = bmson.info.resolution.get();
     for event in &bmson.stop_events {
-        let time = pulse_to_obj_time(event.y.0, boundaries);
-        intermediate.objects.push(IntermediateObject {
-            measure: u32::try_from(time.track().0).unwrap_or(u32::MAX),
-            position_num: u32::try_from(time.numerator()).unwrap_or(u32::MAX),
-            position_den: u32::try_from(time.denominator().get()).unwrap_or(u32::MAX),
-            kind: IntermediateObjectKind::BmsonStop { duration_pulses: event.duration, resolution },
-        });
+        intermediate.objects.push(bmson_object(
+            event.y.0,
+            boundaries,
+            IntermediateObjectKind::BmsonStop { duration_pulses: event.duration, resolution },
+        )?);
     }
+    Ok(())
 }
 
 fn bmson_lane(value: u8, layout: BmsonLaneLayout) -> Option<Lane> {
@@ -535,6 +546,62 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let mut warnings = Vec::new();
         import_bmson_to_intermediate(&path, &mut warnings)
+    }
+
+    #[test]
+    fn bmson_positions_must_fit_after_fraction_reduction() {
+        use serde_json::json;
+        let mut base = json!({
+            "version":"1.0.0",
+            "info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,"resolution":1_073_741_824},
+            "sound_channels":[]
+        });
+        for (key, events) in [
+            ("sound_channels", json!([{"name":"a.wav","notes":[{"x":1,"y":1,"l":0,"c":false}]}])),
+            ("sound_channels", json!([{"name":"a.wav","notes":[{"x":1,"y":0,"l":1,"c":false}]}])),
+            ("key_channels", json!([{"name":"a.wav","notes":[{"x":1,"y":1}]}])),
+            ("mine_channels", json!([{"name":"a.wav","notes":[{"x":1,"y":1,"damage":5}]}])),
+            ("bpm_events", json!([{"y":1,"bpm":150}])),
+            ("scroll_events", json!([{"y":1,"rate":1.5}])),
+            ("stop_events", json!([{"y":1,"duration":12}])),
+            ("speed_events", json!([{"y":1,"rate":1.5}])),
+            (
+                "bga",
+                json!({"bga_header":[{"id":1,"name":"a.bmp"}],"layer_events":[{"id":1,"y":1}]}),
+            ),
+            ("lines", json!([{"y":1}])),
+        ] {
+            let mut input = base.clone();
+            input[key] = events;
+            let result = parse_bmson_intermediate(
+                Path::new("test.bmson"),
+                input.to_string().as_bytes(),
+                &mut vec![],
+                key == "lines",
+            );
+            assert!(
+                matches!(result, Err(ImportError::InvalidTiming { .. })),
+                "{input}: {:?}",
+                result.err()
+            );
+        }
+        base["sound_channels"] =
+            json!([{"name":"a.wav","notes":[{"x":1,"y":2_147_483_648_u64,"l":0,"c":false}]}]);
+        let chart = import_bmson_text(&base.to_string()).unwrap();
+        let note = chart
+            .objects
+            .iter()
+            .find(|obj| matches!(obj.kind, IntermediateObjectKind::VisibleNote { .. }))
+            .unwrap();
+        assert_eq!((note.measure, note.position_num, note.position_den), (0, 1, 2));
+
+        // Both components would wrap to valid-looking but incorrect values (1/4).
+        base["info"]["resolution"] = json!(1_073_741_825);
+        base["sound_channels"][0]["notes"][0]["y"] = json!(4_294_967_297_u64);
+        assert!(matches!(
+            import_bmson_text(&base.to_string()),
+            Err(ImportError::InvalidTiming { .. })
+        ));
     }
 
     #[test]

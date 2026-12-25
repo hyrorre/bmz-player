@@ -11,6 +11,7 @@ use bms_rs::bmson::bmson_to_bms::BmsonToBmsWarning;
 use bms_rs::bmson::prelude::FinF64;
 use bms_rs::bmson::{BarLine, BgaId, Bmson, SoundChannel};
 
+use super::error::ImportError;
 use crate::model::SoundSlice;
 use bmz_core::lane::KeyMode;
 
@@ -200,7 +201,7 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
     bmson: &Bmson<'_>,
     boundaries: &MeasureBoundaries,
     warnings: &mut Vec<BmsonToBmsWarning>,
-) -> Vec<BmsonBgaExtension> {
+) -> Result<Vec<BmsonBgaExtension>, ImportError> {
     let bga_id_to_obj_id = bmson
         .bga
         .bga_header
@@ -224,6 +225,8 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
 
     for bpm_event in &bmson.bpm_events {
         let time = pulse_to_obj_time(bpm_event.y.0, boundaries);
+        // The shared BMS adapter stores BPM and scroll positions in u32 fields.
+        bmson_object_position(time)?;
         let bpm = bpm_event.bpm;
         let bpm_def_id = bpm_def_obj_id_issuer.next().unwrap_or_else(|| {
             warnings.push(BmsonToBmsWarning::BpmDefOutOfRange);
@@ -235,6 +238,7 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
 
     for scroll_event in &bmson.scroll_events {
         let time = pulse_to_obj_time(scroll_event.y.0, boundaries);
+        bmson_object_position(time)?;
         let factor = scroll_event.rate;
         let scroll_def_id = scroll_def_obj_id_issuer.next().unwrap_or_else(|| {
             warnings.push(BmsonToBmsWarning::ScrollDefOutOfRange);
@@ -256,7 +260,7 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
         let time = pulse_to_obj_time(bga_event.y.0, boundaries);
         let obj_id = get_bga_obj_id(&bga_event.id);
         bga_events.push(BmsonBgaExtension {
-            position: bmson_object_position(time),
+            position: bmson_object_position(time)?,
             bmp_key: obj_id.as_u16(),
             kind: BmsonBgaKind::Base,
         });
@@ -266,7 +270,7 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
         let time = pulse_to_obj_time(bga_event.y.0, boundaries);
         let obj_id = get_bga_obj_id(&bga_event.id);
         bga_events.push(BmsonBgaExtension {
-            position: bmson_object_position(time),
+            position: bmson_object_position(time)?,
             bmp_key: obj_id.as_u16(),
             kind: BmsonBgaKind::Layer,
         });
@@ -276,22 +280,33 @@ pub(crate) fn rebuild_bms_timing_from_bmson(
         let time = pulse_to_obj_time(bga_event.y.0, boundaries);
         let obj_id = get_bga_obj_id(&bga_event.id);
         bga_events.push(BmsonBgaExtension {
-            position: bmson_object_position(time),
+            position: bmson_object_position(time)?,
             bmp_key: obj_id.as_u16(),
             kind: BmsonBgaKind::Poor,
         });
         bms.bmp.bga_changes.insert(time, BgaObj { time, id: obj_id, layer: BgaLayer::Poor });
     }
 
-    bga_events
+    Ok(bga_events)
 }
 
-fn bmson_object_position(time: ObjTime) -> BmsonObjectPosition {
-    BmsonObjectPosition {
-        measure: time.track().0 as u32,
-        numerator: time.numerator() as u32,
-        denominator: time.denominator().get() as u32,
-    }
+/// ObjTime reduces the fraction first, so even a high resolution can fit.
+pub(super) fn bmson_object_position(time: ObjTime) -> Result<BmsonObjectPosition, ImportError> {
+    let narrow = |value| {
+        u32::try_from(value).map_err(|_| ImportError::InvalidTiming {
+            message: format!(
+                "BMSON position {} + {}/{} exceeds the 32-bit position range",
+                time.track().0,
+                time.numerator(),
+                time.denominator().get()
+            ),
+        })
+    };
+    Ok(BmsonObjectPosition {
+        measure: narrow(time.track().0)?,
+        numerator: narrow(time.numerator())?,
+        denominator: narrow(time.denominator().get())?,
+    })
 }
 
 pub(super) fn bmson_sound_slice_plan(
