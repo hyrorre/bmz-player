@@ -221,10 +221,12 @@ pub enum Output {
 ### そのほか
 
 - **時刻と `poll`**: `next_deadline()` の時刻になったら `poll(now)` を呼びます。`next_deadline()` は、ホストの `Beat`（既定で5秒ごと）の時刻も含みます。待っているものが残っていないことの確認には `pending_deadline()` を使います。
-- **`Sync` と `Beat`**: 通常は呼ぶ必要がありません。ホストは `Beat` で `host_seq` を知らせ、メンバーは自分より新しければ `Sync` を送ります。`Beat` のときにホストは、接続中の各席へ、未受領の `Settled`、未確認の `Abort`、未送の `Prepare`・`Load` を送り直します（保険で、中継が保証を守る限り起きません）。`ArenaCommand::Sync` は、画面を開き直したときなどに使えます。`Release` は送り直しません（解除時刻がずれるため）。
+- **`Sync` と `Beat`**: 通常は呼ぶ必要がありません。ホストは `Beat` で `host_seq` を知らせ、メンバーは自分より新しければ `Sync` を送ります。`Beat` のときにホストは、接続中の各席へ、未受領の `Settled`、未確認の `Abort`、未送の `Prepare`・`Load` を送り直します（保険で、中継が保証を守る限り起きません）。メンバーも `Beat` のときに、ホストへ届いていない報告を送り直します。演奏中は `Started` が届いていないときだけで、結果が無いことを理由に送り直すのは、端末の演奏が終わってからです。`ArenaCommand::Sync` は、画面を開き直したときなどに使えます。`Release` は送り直しません（解除時刻がずれるため）。
 - **`Sync` の応答**: 順に、`State`、未受領の通知、名指しされた要求の `ActionResult`（記録から。処理していない要求なら失敗として記録し、あとで届いても処理しません）、最後に `SyncDone { id, host_seq }` です。メンバーは `State` から要求の成否を決めず、`SyncDone` で名指しの要求の答えが無ければ `timeout` で失敗にします。`SyncDone` が `State` より先に届いたときは、同じ期限のうちに `Sync` を2回まで送り直します。
 - **`stale_state`**: `expected_revision` が古い操作は `stale_state` で拒否されます。最新の `snapshot()` を取り直してから、同じ操作をもう一度試します。応答（成功も拒否も）の `ActionResult.revision` は、その入力の処理が終わった時点の値なので、そのまま次の操作に使えます。
 - **操作の記録と予約**: 同じ `request_id` で内容が違う操作は `DuplicateRequest` で断ります。元の操作の答えは変わらず、あとで同じ内容の操作を送ると元の答えが返ります。応答待ちの間に予約できる取消は、提案に対する `Cancel { attempt_id: None }` と、応答待ちの `Ready(true)` と同じ試行を名指しした `Ready(false)` だけです。違う試行の `Ready(false)` や、提案の応答待ちの間の `Ready(false)`（まだ試行の番号が無い）は `WrongAttempt` で、応答待ちの準備OKを取り消しません。
+- **予約した取消の答え**: 先行する提案が拒否されたときは、取り消すものが無いので成功です。先行する `Ready(true)` は、拒否されても、それ以前の提案や準備OKが残るので、受理でも拒否でも取消をホストへ送り、ホストの答えを返します。拒否のあとに送った取消が `WrongAttempt` のときは、その試行がもう無いので成功にします。試行が `Aborting` の間に届いたときは、直接の `Cancel` と同じ `WrongPhase` です（演奏は始まりません）。先行する要求の成否が分からないとき（切断、期限切れ）は、取消を送らずに失敗を返します。
+- **取消・準備撤回ができる範囲**: `Cancel` は `Proposed`・`Confirm`・`Starting` の `Preparing`、`Ready(false)` は `Confirm`・`Starting` の `Preparing` で受け付けます。`Loading`・`Released` では `AlreadyLoading`、`Playing`・`Aborting`・`Finished` では `WrongPhase` です。準備撤回は、選曲者と、その試行の player でない席は `NotAllowed` です。`allowed.cancel`・`allowed.unready` も同じ判定ですが、`Confirm` でまだ準備OKをしていない席の `allowed.unready` は `NotAllowed` にします（取り消すものが無いため。ホストは、届いた場合は何も変えずに受理します）。応答待ちの `Ready(true)` と同じ試行がすでに `Loading` 以降と分かっているときは、予約も受け付けません。提案の応答待ちの間は、旧試行の表示に関係なく取消を予約できます。
 - **中継の更新**: `Welcome` に、その端末自身の `membership_id` を載せてください（`Join` と `Resume` の両方）。中継はこのリポジトリの外にあり、載せない中継と組むと `my_membership_id` が 0（不明）になります（読み取りは失敗せず、参加者の判定は席番号だけになります）。`lapsed_conn` も同じ更新で入れてください。
 - **中継の更新（`lapsed_conn`）**: `SeatInfo.outages` は `lapsed_conn` に置き換えました。この変更と同時に中継も更新してください。`outages` しか送らない古い中継では、`lapsed_conn` が無い（`None`）ので、ホストの不在中に15秒以上切れた席は棄権に数えられません（読み取りは失敗せず、その席は結果が届くか期限が来るまで待たれます）。
 - **結果を失ったゲストの棄権**: ホストが切れている間にゲストの `Result` が失われ（ホストに届かず、ゲストの再送もまだ届かない）、そのゲストが15秒以上切断すると、完走していても棄権として扱われます（既存の設計で、解けません）。
@@ -232,7 +234,7 @@ pub enum Output {
 - **値の範囲**: 受け取った `end_time_us`（6時間まで）、`total_notes`、往復時間（2秒まで）、判定列の番号などは範囲に収めて使います。送る前の NaN と無限大は0にします。
 - **版の違うメンバー**: 版が違って `Hello` の `caps` が足りないメンバーは、ホストが提案を拒否します。中継が版を確認して入室を断る方が通信も少なくなります。
 - **`Timeouts` の下限**: `Session::new` は `Timeouts::clamped()` を通します。期間は100ミリ秒、`heartbeat` は1秒を下回らず、`ping_count` は10までです。
-- **未知の値**: `Phase`、`SeatLink`、`SeatStart`、`PickMode`、`Scene` の未知の値は `Unknown`（`Scene` は `Other`）として読めます。`Phase::Unknown` では、メンバーは部屋を表示するだけで、`Leave` 以外の操作はできません。`SeatLink::Unknown` は切断と同じに扱います。
+- **未知の値**: `Phase`、`SeatLink`、`SeatStart`、`PickMode`、`Scene` の未知の値は `Unknown`（`Scene` は `Other`）として読めます。`Phase::Unknown` では、メンバーは部屋を表示するだけで、`Leave` 以外の操作は `WrongPhase` です。`Leave` は、端末に開始処理・演奏・応答待ちが無ければ、`State` の自席が `ready` でもできます。`SeatLink::Unknown` は切断と同じに扱います。
 
 ## テスト
 
@@ -261,5 +263,6 @@ cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条
   - `h1_`（解除の `State` の直前に切れた端末の閉室）、`h2_`（無効試合のあとのホスト固定）、`h3_`（席を引き継いだ端末に旧端末のラウンドを出さない）、`h4_`（同じ演奏の2件目の結果）、`h5_`（`Aborting` の `participants`）
 - 第7回レビューの回帰テスト（`i1_`〜`i5_`）: `tests/review7.rs`
 - 第8回レビューの回帰テスト（`j1_`〜`j5_`）: `tests/review8.rs`。`j1_`（ゲストが選んだラウンドのあとはホスト）、`j2_`（ホスト固定の往復）、`j3_`（無効試合と未消費の選曲権）、`j4_`（3席の順番）、`j5_`（現状を固定する比較）
+- 第10回レビューの回帰テスト（`l1_`〜`l5_`）: `tests/review10.rs`。`l1_`（拒否された準備OKのあとの予約した取消）、`l2_`（取消・準備撤回の表示と答えの一致、未知のフェーズ）、`l3_`（別の試行の応答で予約の期限を延ばさない）、`l4_`（`Started` の再送）、`l5_`（3席で最後の未準備者が抜けたときの開始）
 - `tests/fuzz.rs`: 中継の模型に、ランダムな操作と配送の異常をかけます。条件は、保証どおりの配送、保証どおり＋`Sync`、配送の打ち切り、メンバーの再起動、ホストの終了、保証の外（欠落・重複）、保証の外（順序の入れ替え）です。60秒の操作のあと、回線を戻して、待ち残りが無いこと、部屋の一致、閉室・退室していない全席で試行ごとに `RoundFinished` がちょうど1回で内容（結果と `participants` を含む）が一致すること、次のラウンドが終わること、中継が閉室したときだけ閉じることを確かめます。保証どおりの4条件では `Output::Disconnect` が0件であることも確かめます。
 - `src/session/` の単体テスト: `decide`（判定表の各行と順序に依らないこと）、`RoomState` の生成、期限の解放、`admit`。

@@ -1009,9 +1009,13 @@ impl Net {
     }
 
     /// A full start: the picker proposes, the other accepts. Returns when both are on `Playing`
-    /// (or whatever the sims do).
+    /// (or whatever the sims do). On a decided round the picker is the next one, which is not
+    /// `room.picker` yet, so who may propose is what the session allows.
     pub fn start_round(&mut self) {
-        let picker = self.snapshot(HOST).room.picker;
+        let picker = [HOST, GUEST]
+            .into_iter()
+            .find(|seat| self.snapshot(*seat).allowed.propose.is_ok())
+            .expect("a seat that may propose");
         let other = if picker == HOST { GUEST } else { HOST };
         self.decide(picker).expect("propose");
         self.decide(other).expect("accept");

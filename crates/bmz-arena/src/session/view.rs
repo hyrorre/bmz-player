@@ -5,7 +5,7 @@ use bmz_arena_proto::{
     AttemptView, Participant, Phase, RoomState, Seat, SeatResult, SeatStart, SeatView, StartStage,
 };
 
-use super::decide::{End, SeatFacts};
+use super::decide::SeatFacts;
 use super::match_::{Agg, Match, live_results};
 use super::seats::Seats;
 
@@ -187,10 +187,4 @@ pub(crate) fn room_state(m: &Match, agg: &Agg, seats: &Seats, host_seq: u64) -> 
         last_settled: agg.last_settled.clone(),
         notice: agg.notice,
     }
-}
-
-/// Whether a seat's play has ended in a way that is a forfeit.
-#[allow(dead_code)]
-pub(crate) fn is_forfeit(end: &End) -> bool {
-    end.is_forfeit()
 }

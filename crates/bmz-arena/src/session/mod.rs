@@ -974,11 +974,17 @@ impl Session {
             && caps.iter().any(|c| c == cap::START_TRANSACTION)
             && caps.iter().any(|c| c == cap::ROOM_OPTIONS);
         let name = clean_name(name);
+        let mut lost = false;
         if let Some(entry) = self.seats.get_mut(&from) {
+            lost = entry.caps_ok && !ok;
             entry.caps_ok = ok;
             if !name.is_empty() {
                 entry.name = name;
             }
+        }
+        if lost {
+            // It cannot take part any more, as if it were cut: nobody waits for its decision.
+            self.match_event(match_::Ev::Down { seat: from });
         }
     }
 
@@ -1360,7 +1366,9 @@ impl Session {
         if !matches!(self.local, LocalPlay::Idle | LocalPlay::Dropping { .. }) {
             return true;
         }
-        if mine.is_some_and(|v| v.ready) {
+        // In a phase this version does not know, `ready` says nothing about a decision that can
+        // still be taken back: the seat may leave.
+        if mine.is_some_and(|v| v.ready) && room.phase != bmz_arena_proto::Phase::Unknown {
             return true;
         }
         // The picker's own proposal stays its decision even before it is ready.
@@ -1617,9 +1625,6 @@ impl Session {
         if !self.closed {
             self.drain();
             self.sync_state();
-            if let Some(host) = self.host.as_mut() {
-                let _ = host;
-            }
             let live = |session: &Session, seat: Seat| session.seat_live(seat);
             let mut events = Vec::new();
             let snapshot_live: Vec<(Seat, bool)> =

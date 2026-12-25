@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bmz_arena_proto::{
     AttemptBody, AttemptId, ChartInfo, ErrorCode, Outcome, PeerMessage, Phase, PlayOptions,
-    Recipient, RoomState, Score, Seat,
+    Recipient, RoomState, Score, Seat, StartStage,
 };
 
 use super::match_::{Ev, HostReturn, Req};
@@ -47,6 +47,21 @@ pub(crate) fn turn_of(room: &RoomState) -> Turn {
 pub(crate) fn proposal_plan(room: &RoomState) -> (Seat, u32) {
     let plan = turn_of(room).plan();
     (plan.picker, plan.round)
+}
+
+/// Why the room, as shown, no longer lets a player take its decision back (the host answers the
+/// same). `cancel`: the picker's cancel, which also takes a proposal back before the seats have
+/// the chart; otherwise a `Ready(false)`.
+fn take_back_error(room: &RoomState, cancel: bool) -> Option<ErrorCode> {
+    let stage = room.attempt.as_ref().and_then(|a| a.stage);
+    match (room.phase, stage) {
+        (Phase::Proposed, _) if cancel => None,
+        (Phase::Confirm, _) | (Phase::Starting, None | Some(StartStage::Preparing)) => None,
+        (Phase::Starting, Some(StartStage::Loading | StartStage::Released)) => {
+            Some(ErrorCode::AlreadyLoading)
+        }
+        _ => Some(ErrorCode::WrongPhase),
+    }
 }
 
 fn status_error(status: &PlayerStatus) -> Option<ErrorCode> {
@@ -116,17 +131,32 @@ impl Session {
         if is_leave && (self.mirror.pending.is_some() || locked || cancelling || busy_local) {
             return Err(ErrorCode::Decided);
         }
+        // A phase this version does not know: the room is only shown, and can be left.
+        if !is_leave && room.phase == Phase::Unknown {
+            return Err(ErrorCode::WrongPhase);
+        }
         if !self.is_host()
             && let Some(pending) = &self.mirror.pending
         {
+            // The room already shows the attempt an acceptance waits on past the point where it
+            // can be taken back. (A room that shows another attempt, or none, says nothing about
+            // what the waiting request did.)
+            let too_late = |cancel: bool| match pending.kind {
+                PKind::Ready { attempt }
+                    if room.attempt.as_ref().is_some_and(|a| a.attempt_id == attempt) =>
+                {
+                    take_back_error(room, cancel)
+                }
+                _ => None,
+            };
             let queueable = matches!(pending.kind, PKind::Propose | PKind::Ready { .. })
                 && pending.then.is_none();
             return match action {
                 Action::Cancel { attempt_id: None } if queueable => {
-                    if room.picker == self.my_seat || matches!(pending.kind, PKind::Propose) {
-                        Ok(Disposition::Queue)
-                    } else {
+                    if room.picker != self.my_seat && !matches!(pending.kind, PKind::Propose) {
                         Err(ErrorCode::NotPicker)
+                    } else {
+                        too_late(true).map_or(Ok(Disposition::Queue), Err)
                     }
                 }
                 // A `Ready(false)` names the attempt it takes back. What waits for an answer
@@ -142,7 +172,9 @@ impl Session {
                     PKind::Ready { .. } if queueable && room.picker == self.my_seat => {
                         Err(ErrorCode::NotAllowed)
                     }
-                    PKind::Ready { .. } if queueable => Ok(Disposition::Queue),
+                    PKind::Ready { .. } if queueable => {
+                        too_late(false).map_or(Ok(Disposition::Queue), Err)
+                    }
                     _ => Err(ErrorCode::Busy),
                 },
                 _ => Err(ErrorCode::Busy),
@@ -181,7 +213,13 @@ impl Session {
                 if attempt != Some(*attempt_id) {
                     return Err(ErrorCode::WrongAttempt);
                 }
-                if room.picker == self.my_seat || !locked {
+                if room.picker == self.my_seat {
+                    return Err(ErrorCode::NotAllowed);
+                }
+                if let Some(error) = take_back_error(room, false) {
+                    return Err(error);
+                }
+                if !locked {
                     return Err(ErrorCode::NotAllowed);
                 }
             }
@@ -195,6 +233,9 @@ impl Session {
                         return Err(ErrorCode::WrongAttempt);
                     }
                     _ => {}
+                }
+                if let Some(error) = take_back_error(room, true) {
+                    return Err(error);
                 }
                 if !locked {
                     return Err(ErrorCode::NotAllowed);
@@ -381,8 +422,15 @@ impl Session {
         };
         let (req, kind) = kind;
         self.relay(host, message.clone());
-        self.mirror.pending =
-            Some(Pending { bmz_req: request_id, req, kind, message, deadline, then: None });
+        self.mirror.pending = Some(Pending {
+            bmz_req: request_id,
+            req,
+            kind,
+            message,
+            deadline,
+            then: None,
+            gone_is_ok: false,
+        });
     }
 
     fn start_leaving(&mut self) {

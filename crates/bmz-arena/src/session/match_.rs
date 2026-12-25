@@ -965,7 +965,8 @@ impl Match {
                 (Match::Confirming { proposal }, Ok(()))
             }
             Match::Preparing { attempt, prepared, deadline } => {
-                if cx.agg.picker == from {
+                // A seat that is not a player of the attempt has nothing to take back.
+                if cx.agg.picker == from || !attempt.players.contains(&from) {
                     let m = Match::Preparing { attempt, prepared, deadline };
                     return (m, Err(ErrorCode::NotAllowed));
                 }
@@ -1342,7 +1343,8 @@ impl Match {
                     cx.withdraw(ErrorCode::Disconnected, Some(seat))
                 } else {
                     proposal.ready.remove(&seat);
-                    Match::Confirming { proposal }
+                    // The seat that went may have been the only one not ready.
+                    Match::Confirming { proposal }.check_all_ready(cx)
                 }
             }
             Match::Preparing { attempt, prepared, deadline } => {

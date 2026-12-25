@@ -46,6 +46,9 @@ pub(crate) struct Pending {
     /// When to ask for the state; none once asked.
     pub deadline: Option<Instant>,
     pub then: Option<Then>,
+    /// A cancel sent behind a refused `Ready(true)`: when the host no longer has the attempt
+    /// (`WrongAttempt`), there is nothing left to take back and the cancel succeeded.
+    pub gone_is_ok: bool,
 }
 
 /// How a waiting request ended.
@@ -325,8 +328,12 @@ impl Session {
             super::local::LocalPlay::Held { .. } => view.start == Some(SeatStart::Loading),
             super::local::LocalPlay::Playing { .. } => {
                 // A result the host can never take is not asked for again (it was sent once).
+                // Before the play ends there is no result to ask about: only a lost `Started` is
+                // sent again.
                 view.start != Some(SeatStart::Started)
-                    || (view.result.is_none() && self.local.result_is_takeable())
+                    || (view.result.is_none()
+                        && self.local.has_ended()
+                        && self.local.result_is_takeable())
             }
             _ => false,
         };
@@ -471,8 +478,13 @@ impl Session {
         }
     }
 
-    /// Gives the player application the answer of a waiting request and, when the request it
-    /// takes back was accepted, sends the queued cancel.
+    /// Gives the player application the answer of a waiting request and sends the cancel queued
+    /// behind it when there may be something to take back:
+    ///
+    /// - a proposal that was accepted (a refused one made nothing, so the cancel succeeded);
+    /// - a `Ready(true)`, accepted or refused: the refusal does not touch the proposal, nor an
+    ///   acceptance given before, and the start may go on. The host's answer to the cancel is
+    ///   the result.
     ///
     /// The success of a request is only what the host answered. When no answer is known the
     /// request fails, and so does a cancel queued behind it: the decision it would take back may
@@ -482,45 +494,48 @@ impl Session {
             Fate::Answered { ok, error, attempt_id } => (*ok, *error, *attempt_id),
             Fate::Unknown(code) => (false, Some(*code), None),
         };
-        let decision = matches!(pending.kind, PKind::Propose | PKind::Ready { .. });
-        let accepted_attempt = match &pending.kind {
-            PKind::Propose => answered,
+        // The attempt a queued cancel is about.
+        let target = match &pending.kind {
+            PKind::Propose => answered.filter(|_| ok),
             PKind::Ready { attempt } => Some(*attempt),
             _ => None,
         };
         let then = pending.then.take();
+        let (ok, error) = match error {
+            Some(ErrorCode::WrongAttempt) if pending.gone_is_ok => (true, None),
+            _ => (ok, error),
+        };
         self.emit_result(pending.bmz_req, ok, error);
         let Some(then) = then else { return };
-        match fate {
-            Fate::Unknown(code) => self.emit_result(then.bmz_req, false, Some(code)),
-            Fate::Answered { ok: true, .. } if decision => match accepted_attempt {
-                Some(accepted) => {
-                    let req = self.mirror.take_request_id();
-                    let (attempt, body, kind) = match then.kind {
-                        ThenKind::Unready { attempt } => (
-                            attempt,
-                            AttemptBody::Ready { request_id: req, ready: false, options: None },
-                            PKind::Unready,
-                        ),
-                        ThenKind::Cancel => {
-                            (accepted, AttemptBody::Cancel { request_id: req }, PKind::Cancel)
-                        }
-                    };
-                    let message = PeerMessage::Attempt { attempt_id: attempt, body };
-                    self.relay(Recipient::Seat(self.host_seat), message.clone());
-                    self.mirror.pending = Some(Pending {
-                        bmz_req: then.bmz_req,
-                        req,
-                        kind,
-                        message,
-                        deadline: Some(plus(self.now, self.cfg.timeouts.action)),
-                        then: None,
-                    });
-                }
-                None => self.emit_result(then.bmz_req, true, None),
-            },
-            // The host refused: the decision it would take back was never made.
-            _ => self.emit_result(then.bmz_req, true, None),
+        if let Fate::Unknown(code) = fate {
+            self.emit_result(then.bmz_req, false, Some(code));
+            return;
         }
+        let Some(target) = target else {
+            // The host refused the proposal: the decision it would take back was never made. (An
+            // accepted one without its attempt cannot be named: it may still start.)
+            self.emit_result(then.bmz_req, !ok, ok.then_some(ErrorCode::WrongAttempt));
+            return;
+        };
+        let req = self.mirror.take_request_id();
+        let (attempt, body, kind) = match then.kind {
+            ThenKind::Unready { attempt } => (
+                attempt,
+                AttemptBody::Ready { request_id: req, ready: false, options: None },
+                PKind::Unready,
+            ),
+            ThenKind::Cancel => (target, AttemptBody::Cancel { request_id: req }, PKind::Cancel),
+        };
+        let message = PeerMessage::Attempt { attempt_id: attempt, body };
+        self.relay(Recipient::Seat(self.host_seat), message.clone());
+        self.mirror.pending = Some(Pending {
+            bmz_req: then.bmz_req,
+            req,
+            kind,
+            message,
+            deadline: Some(plus(self.now, self.cfg.timeouts.action)),
+            then: None,
+            gone_is_ok: !ok,
+        });
     }
 }

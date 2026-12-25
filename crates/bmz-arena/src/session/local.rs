@@ -218,9 +218,10 @@ impl LocalPlay {
         ok: bool,
         error: Option<ErrorCode>,
     ) -> LocalPlay {
-        let LocalPlay::Reserving { job, .. } = self else { return self };
+        let LocalPlay::Reserving { job, deadline } = self else { return self };
         if job.attempt_id != attempt {
-            return LocalPlay::Reserving { job, deadline: plus(cx.now, cx.t.prepare) };
+            // The late answer about an earlier attempt: this one keeps its deadline.
+            return LocalPlay::Reserving { job, deadline };
         }
         if ok {
             cx.out.push(LOut::Report(attempt, AttemptBody::Prepared));
@@ -489,6 +490,11 @@ impl LocalPlay {
             }
             other => other,
         }
+    }
+
+    /// The play this device started has ended.
+    pub fn has_ended(&self) -> bool {
+        matches!(self, LocalPlay::Playing { ended: Some(_), .. })
     }
 
     /// The result this device made, and whether the host can take it (the values are within what

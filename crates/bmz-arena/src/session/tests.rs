@@ -838,6 +838,7 @@ fn a_picker_cannot_queue_an_unready_behind_its_waiting_ready() {
             message: PeerMessage::Beat { host_seq: 0 },
             deadline: Some(now),
             then: None,
+            gone_is_ok: false,
         });
         let room = guest.mirror.room.clone();
         let got = guest.precheck(&room, true, false, &ready_false).map(|_| ());
