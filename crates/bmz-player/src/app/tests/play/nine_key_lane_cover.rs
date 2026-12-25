@@ -81,7 +81,9 @@ fn nine_key_cover_buttons_match_cursor_keys_with_normal_and_fine_steps() {
 
 #[test]
 fn nine_key_cover_holds_match_cursor_repeats_and_stop_on_modifier_or_key_release() {
-    let input = remapped_input();
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.input = remapped_input();
+    let input = profile.editable_mode_adjustments();
     let start = Instant::now();
     let delay = Duration::from_millis(u64::from(input.lane_cover_hold_delay_ms));
     let tick = Duration::from_micros(LANE_COVER_HOLD_TICK_US);
@@ -105,8 +107,8 @@ fn nine_key_cover_holds_match_cursor_repeats_and_stop_on_modifier_or_key_release
             let other_pad = HashSet::from([(DeviceId(43), control.1)]);
             assert!(!hold.is_held(&other_pad, !fine, fine));
             for elapsed in [delay - Duration::from_millis(1), delay, delay + tick * 3] {
-                let units = hold.take_due_units(start + elapsed, &input);
-                assert_eq!(units, cursor.take_due_units(start + elapsed, &input));
+                let units = hold.sample(start + elapsed).units(input);
+                assert_eq!(units, cursor.sample(start + elapsed).units(input));
                 if elapsed == delay {
                     assert_eq!(units, direction * if fine { 1 } else { 7 });
                 }

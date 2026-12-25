@@ -9,10 +9,14 @@ fn cover_profile() -> ProfileConfig {
     profile.lane.sudden = 200;
     profile.input.lane_cover_step = 10;
     profile.input.lane_cover_wheel_step = 5;
+    profile.input.lane_cover_hold_delay_ms = 150;
+    profile.input.lane_cover_hold_step = 3;
     profile.normalize_play_mode_configs();
     profile.activate_input_mode(InputKeyMode::K14);
     profile.input.lane_cover_step = 30;
     profile.input.lane_cover_wheel_step = 20;
+    profile.input.lane_cover_hold_delay_ms = 300;
+    profile.input.lane_cover_hold_step = 6;
     profile
 }
 
@@ -99,4 +103,72 @@ fn loading_cover_steps_are_reapplied_for_the_resolved_g_battle_input() {
         false,
     );
     assert_eq!(session.lane_cover, pending.lane.lane_cover);
+}
+
+#[test]
+fn cover_hold_intervals_replay_once_across_input_mode_resolution_and_session_start() {
+    let profile = cover_profile();
+    for fine in [false, true] {
+        let mut chart = app_test_chart();
+        chart.metadata.key_modes = PlayKeyModes::from_import(KeyMode::K7);
+        let mut session =
+            build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+        let start = Instant::now();
+        let mut hold = LaneCoverKeyHold::new(
+            (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("ArrowDown".into())),
+            -1,
+            fine,
+            false,
+            start,
+        );
+        let end = start + Duration::from_millis(200);
+        let samples = [hold.sample(start + Duration::from_millis(150)), hold.sample(end)];
+        assert!(
+            samples.iter().all(|step| step.units(profile.mode_adjustments(InputKeyMode::K14)) == 0)
+        );
+        let mut target = PlayLaneTarget::Lift;
+        replay_pending_play_lane_actions(
+            &mut session,
+            &mut target,
+            &samples.map(PlayLaneAction::LaneCoverStep),
+            &profile,
+            false,
+        );
+        let step = if fine { 0.001 } else { 0.003 };
+        // 7Kでは150msの初回と、その後の3回が有効。
+        assert!((session.lane_cover - (0.200 + 4.0 * step)).abs() < 0.000_01);
+        let settings =
+            active_play_adjustments(&profile, &PlaySessionObservation::from_session(&session));
+        assert_eq!(hold.sample(end).units(settings), 0);
+        let next = hold.sample(end + Duration::from_micros(LANE_COVER_HOLD_TICK_US));
+        assert!(apply_play_lane_action_to_session(
+            &mut session,
+            &mut target,
+            PlayLaneAction::LaneCoverStep(next),
+            false,
+            settings,
+        ));
+        assert!((session.lane_cover - (0.200 + 5.0 * step)).abs() < 0.000_01);
+    }
+}
+
+#[test]
+fn waiting_cover_hold_does_not_step_hispeed_when_covers_are_disabled() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.lane_effect = LaneEffectConfig::Off;
+    profile.lane.lift_enabled = false;
+    profile.lane.hispeed_auto_adjust = false;
+    profile.input.lane_cover_hold_delay_ms = 300;
+    let mut session =
+        build_game_session(Arc::new(app_test_chart()), &profile, PlaySessionOptions::default());
+    let action = PlayLaneAction::LaneCoverStep(LaneCoverStep::Hold {
+        direction: -1,
+        fine: false,
+        previous: None,
+        elapsed: Duration::from_millis(100),
+    });
+    let before = session.hispeed;
+    let mut target = PlayLaneTarget::Lift;
+    replay_pending_play_lane_actions(&mut session, &mut target, &[action], &profile, false);
+    assert_eq!(session.hispeed, before);
 }

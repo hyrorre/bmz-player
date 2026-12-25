@@ -1,4 +1,8 @@
-use crate::config::profile_config::{InputActionConfig, ModeAdjustments, ProfileInputConfig};
+use std::time::Duration;
+
+#[cfg(test)]
+use crate::config::profile_config::ProfileInputConfig;
+use crate::config::profile_config::{InputActionConfig, ModeAdjustments};
 use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
 
 use super::LANE_COVER_STEP;
@@ -96,19 +100,36 @@ pub(super) enum GreenNumberChange {
 pub(super) enum LaneCoverStep {
     Key { direction: i32, fine: bool },
     Wheel { direction: i32, fine: bool },
+    Hold { direction: i32, fine: bool, previous: Option<Duration>, elapsed: Duration },
 }
 
 impl LaneCoverStep {
-    pub(super) fn delta(self, settings: ModeAdjustments) -> f32 {
-        let units = match self {
+    pub(super) fn units(self, settings: ModeAdjustments) -> i32 {
+        match self {
             Self::Key { direction, fine } => {
                 direction * lane_cover_press_step_units(&settings, fine)
             }
             Self::Wheel { direction, fine } => {
                 direction * lane_cover_wheel_step_units(&settings, fine)
             }
-        };
-        lane_cover_units_to_delta(units)
+            Self::Hold { direction, fine, previous, elapsed } => {
+                let delay = Duration::from_millis(u64::from(settings.lane_cover_hold_delay_ms));
+                let ticks_at = |time: Duration| {
+                    time.checked_sub(delay).map_or(0, |held| {
+                        1 + held.as_micros() / u128::from(LANE_COVER_HOLD_TICK_US)
+                    })
+                };
+                let ticks = ticks_at(elapsed)
+                    .saturating_sub(previous.map_or(0, ticks_at))
+                    .min(u128::from(LANE_COVER_HOLD_MAX_TICKS_PER_UPDATE));
+                let step = if fine { 1 } else { lane_cover_hold_step_units(&settings) };
+                direction * step * ticks as i32
+            }
+        }
+    }
+
+    pub(super) fn delta(self, settings: ModeAdjustments) -> f32 {
+        lane_cover_units_to_delta(self.units(settings))
     }
 }
 
@@ -127,7 +148,7 @@ pub(super) struct LaneCoverKeyHold {
     pub(super) fine: bool,
     pub(super) requires_modifier: bool,
     pub(super) started_at: std::time::Instant,
-    pub(super) applied_ticks: u32,
+    previous_elapsed: Option<Duration>,
 }
 
 impl LaneCoverKeyHold {
@@ -138,7 +159,7 @@ impl LaneCoverKeyHold {
         requires_modifier: bool,
         started_at: std::time::Instant,
     ) -> Self {
-        Self { control, direction, fine, requires_modifier, started_at, applied_ticks: 0 }
+        Self { control, direction, fine, requires_modifier, started_at, previous_elapsed: None }
     }
 
     pub(super) fn is_held(
@@ -151,26 +172,15 @@ impl LaneCoverKeyHold {
             && (!self.requires_modifier || (e1_held != e2_held && self.fine == e2_held))
     }
 
-    /// `now` までに加えるべき連続変化のうち未適用の分を返し、適用済みにする。
-    /// 戻り値は1/1000単位の符号付き変化量。
-    pub(super) fn take_due_units(
-        &mut self,
-        now: std::time::Instant,
-        input: &ProfileInputConfig,
-    ) -> i32 {
+    /// 譜面確定時に待機時間が変わっても、同じ押下区間を重複なく再計算できるようにする。
+    pub(super) fn sample(&mut self, now: std::time::Instant) -> LaneCoverStep {
         let elapsed = now.saturating_duration_since(self.started_at);
-        let delay = std::time::Duration::from_millis(u64::from(input.lane_cover_hold_delay_ms));
-        let Some(holding) = elapsed.checked_sub(delay) else {
-            return 0;
-        };
-        let due = u32::try_from(holding.as_micros() / u128::from(LANE_COVER_HOLD_TICK_US))
-            .unwrap_or(u32::MAX)
-            .saturating_add(1);
-        let ticks =
-            due.saturating_sub(self.applied_ticks).min(LANE_COVER_HOLD_MAX_TICKS_PER_UPDATE);
-        self.applied_ticks = due;
-        let step = if self.fine { 1 } else { lane_cover_hold_step_units(input) };
-        self.direction * step * ticks as i32
+        LaneCoverStep::Hold {
+            direction: self.direction,
+            fine: self.fine,
+            previous: self.previous_elapsed.replace(elapsed),
+            elapsed,
+        }
     }
 }
 
@@ -186,7 +196,7 @@ pub(super) fn lane_cover_press_step_units(input: &ModeAdjustments, fine: bool) -
     }
 }
 
-fn lane_cover_hold_step_units(input: &ProfileInputConfig) -> i32 {
+fn lane_cover_hold_step_units(input: &ModeAdjustments) -> i32 {
     input.lane_cover_hold_step.clamp(
         crate::config::profile_config::LANE_COVER_HOLD_STEP_MIN,
         crate::config::profile_config::LANE_COVER_HOLD_STEP_MAX,

@@ -59,13 +59,13 @@ pub(in crate::app) fn apply_pending_play_lane_action_to_state(
                 );
             }
         }
-        PlayLaneAction::LaneCoverStep(step) => apply_pending_lane_cover_delta(
-            lane,
-            adjustments,
-            now_bpm,
-            step.delta(adjustments),
-            false,
-        ),
+        PlayLaneAction::LaneCoverStep(step) => {
+            let delta = step.delta(adjustments);
+            if delta == 0.0 {
+                return false;
+            }
+            apply_pending_lane_cover_delta(lane, adjustments, now_bpm, delta, false);
+        }
         PlayLaneAction::LaneCoverDelta(delta) => {
             apply_pending_lane_cover_delta(lane, adjustments, now_bpm, delta, false)
         }
@@ -237,13 +237,17 @@ pub(in crate::app) fn apply_play_lane_action_to_session(
             }
             true
         }
-        PlayLaneAction::LaneCoverStep(step) => apply_lane_cover_action_to_session(
-            session,
-            lane_target,
-            step.delta(adjustments),
-            false,
-            hispeed_steps.cover,
-        ),
+        PlayLaneAction::LaneCoverStep(step) => {
+            let delta = step.delta(adjustments);
+            delta != 0.0
+                && apply_lane_cover_action_to_session(
+                    session,
+                    lane_target,
+                    delta,
+                    false,
+                    hispeed_steps.cover,
+                )
+        }
         PlayLaneAction::LaneCoverDelta(delta) => apply_lane_cover_action_to_session(
             session,
             lane_target,

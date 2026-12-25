@@ -669,7 +669,7 @@ fn e1_hispeed_change_keeps_target_green_during_play() {
 
 #[test]
 fn lane_cover_key_hold_waits_for_delay_then_steps_every_frame_tick() {
-    let input = crate::config::play_input::default_profile_input();
+    let input = ProfileConfig::new_default("default", "Default", 1).editable_mode_adjustments();
     let start = Instant::now();
     let tick = Duration::from_micros(LANE_COVER_HOLD_TICK_US);
     let delay = Duration::from_millis(u64::from(input.lane_cover_hold_delay_ms));
@@ -681,12 +681,12 @@ fn lane_cover_key_hold_waits_for_delay_then_steps_every_frame_tick() {
         start,
     );
 
-    assert_eq!(hold.take_due_units(start + delay - Duration::from_millis(1), &input), 0);
+    assert_eq!(hold.sample(start + delay - Duration::from_millis(1)).units(input), 0);
     // 待機時間に達した時点で1回目の連続変化。
-    assert_eq!(hold.take_due_units(start + delay, &input), 3);
-    assert_eq!(hold.take_due_units(start + delay, &input), 0);
+    assert_eq!(hold.sample(start + delay).units(input), 3);
+    assert_eq!(hold.sample(start + delay).units(input), 0);
     // 3 tick 分進むと、まとめて加える。
-    assert_eq!(hold.take_due_units(start + delay + tick * 3, &input), 9);
+    assert_eq!(hold.sample(start + delay + tick * 3).units(input), 9);
 
     let mut down = LaneCoverKeyHold::new(
         (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("ArrowDown".to_string())),
@@ -696,7 +696,7 @@ fn lane_cover_key_hold_waits_for_delay_then_steps_every_frame_tick() {
         start,
     );
     // E2 hold中は1ずつ。フレームが止まっても1秒分 (60 tick) までに抑える。
-    assert_eq!(down.take_due_units(start + delay + Duration::from_secs(5), &input), -60);
+    assert_eq!(down.sample(start + delay + Duration::from_secs(5)).units(input), -60);
 }
 
 #[test]

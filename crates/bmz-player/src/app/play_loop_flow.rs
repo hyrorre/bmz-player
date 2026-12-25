@@ -712,6 +712,10 @@ impl WinitApp {
         };
         let adjustments =
             active_play_adjustments(&self.boot.profile_config, &active_play.running.session);
+        if matches!(action, PlayLaneAction::LaneCoverStep(step) if step.units(adjustments) == 0) {
+            // 長押しの待機中はゲームプレイスレッドに操作を送らない。
+            return false;
+        }
         if speed_locked {
             tracing::debug!("play lane change ignored: course NoSpeed constraint");
             return false;
@@ -779,7 +783,14 @@ impl WinitApp {
             pending.start_bpm,
             speed_locked,
         ) {
-            tracing::debug!("pending play lane change ignored: course NoSpeed constraint");
+            if speed_locked {
+                tracing::debug!("pending play lane change ignored: course NoSpeed constraint");
+            } else if pending.prepared_lane_time.is_none()
+                && matches!(action, PlayLaneAction::LaneCoverStep(LaneCoverStep::Hold { .. }))
+            {
+                // 仮の待機時間に届かなくても、確定後のキー数では動く区間かもしれない。
+                pending.lane_actions.push(action);
+            }
             return false;
         }
         pending.lane_actions.push(action);
@@ -998,12 +1009,8 @@ impl WinitApp {
         let Some(hold) = &mut self.play.lane_cover_key_hold else {
             return;
         };
-        let units = hold.take_due_units(now, &self.boot.profile_config.input);
-        if units != 0 {
-            self.apply_play_lane_action(PlayLaneAction::LaneCoverDelta(lane_cover_units_to_delta(
-                units,
-            )));
-        }
+        let step = hold.sample(now);
+        self.apply_play_lane_action(PlayLaneAction::LaneCoverStep(step));
     }
 
     pub(super) fn clear_play_control_holds(&mut self) {

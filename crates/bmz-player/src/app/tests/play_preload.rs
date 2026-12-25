@@ -353,12 +353,14 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
 
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-    for (early, speed_constraint, cli, hint) in [
-        (false, Free, false, "14K"),
-        (true, Free, false, "14K"),
-        (false, NoSpeed, false, "14K"),
-        (false, Free, true, "14K"),
-        (false, Free, false, "unknown"),
+    for (early, speed_constraint, cli, hint, hold) in [
+        // 仮の14Kと確定後の7Kで、片方だけ連続移動が始まる両方向を試す。
+        (false, Free, false, "14K", Some((100, 100))),
+        (false, Free, false, "14K", Some((500, 300))),
+        (true, Free, false, "14K", None),
+        (false, NoSpeed, false, "14K", None),
+        (false, Free, true, "14K", None),
+        (false, Free, false, "unknown", None),
     ] {
         let data = ProfileTestDir::new();
         let mut boot = data.boot();
@@ -376,10 +378,14 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
         profile.play.lane_effect = LaneEffectConfig::Sudden;
         profile.lane.sudden = 0;
         profile.input.lane_cover_wheel_step = 5;
+        profile.input.lane_cover_hold_delay_ms = 300;
+        profile.input.lane_cover_hold_step = 3;
         profile.play.hs_fix = HsFixConfig::StartBpm;
         profile.judge.visual_offset_us = 12_000;
         profile.activate_play_mode(InputKeyMode::K14);
         profile.input.lane_cover_wheel_step = 20;
+        profile.input.lane_cover_hold_delay_ms = hold.map_or(100, |(delay, _)| delay);
+        profile.input.lane_cover_hold_step = 6;
         profile.play.hs_fix = HsFixConfig::Off;
         profile.judge.visual_offset_us = 0;
         let (maintenance_tx, _) = tokio::sync::watch::channel(false);
@@ -437,6 +443,12 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
                 pending.key_modes.input().raw(),
                 if hint == "14K" { KeyMode::K14 } else { KeyMode::K7 }
             );
+            if let Some((_, elapsed)) = hold {
+                let start = Instant::now();
+                app.play.lane_cover_key_hold = Some(test_cover_hold(start, false));
+                app.apply_lane_cover_key_hold(start + Duration::from_millis(elapsed));
+                app.play.lane_cover_key_hold = None;
+            }
         }
         app.start_play_preload(id, start.clone());
         // Keep the session buffered so no CPAL device or real window is needed.
@@ -493,12 +505,38 @@ fn prepared_input_mode_is_applied_before_entry_or_after_polling() {
             assert_eq!(app.play.last_play_snapshot.as_ref().unwrap().judge_timing_offset_ms, -8);
             if speed_constraint == Free {
                 let before = pending.lane.lane_cover;
+                let expected = if matches!(hold, Some((_, 300))) { 0.153 } else { 0.150 };
+                assert!((before - expected).abs() < 0.000_01, "{hold:?} -> {before}");
                 app.apply_lane_cover_wheel(MouseScrollDelta::LineDelta(0.0, -2.0));
                 let after = app.play.pending_play_start.as_ref().unwrap().lane.lane_cover;
                 assert!((after - before - 0.010).abs() < 0.000_01, "{before} -> {after}");
+                for fine in [false, true] {
+                    let start = Instant::now();
+                    app.play.lane_cover_key_hold = Some(test_cover_hold(start, fine));
+                    let cover = |app: &WinitApp| {
+                        app.play.pending_play_start.as_ref().unwrap().lane.lane_cover
+                    };
+                    let initial = cover(&app);
+                    app.apply_lane_cover_key_hold(start + Duration::from_millis(299));
+                    assert_eq!(cover(&app), initial);
+                    app.apply_lane_cover_key_hold(start + Duration::from_millis(300));
+                    let step = if fine { 0.001 } else { 0.003 };
+                    assert!((cover(&app) - initial - step).abs() < 0.000_01);
+                }
             }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn test_cover_hold(start: Instant, fine: bool) -> LaneCoverKeyHold {
+    LaneCoverKeyHold::new(
+        (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("ArrowDown".into())),
+        -1,
+        fine,
+        false,
+        start,
+    )
 }
 
 #[cfg(target_os = "windows")]
