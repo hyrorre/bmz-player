@@ -721,32 +721,39 @@ fn course_intermediate_result_keeps_rounded_clear_type_for_skin_display() {
 #[test]
 fn course_stage_result_options_match_at_load_and_draw() {
     use CourseStageMarker::*;
-    use bmz_render::skin::lua_main_state_option;
+    use bmz_render::skin::{lua_main_state_option, test_skin_ops};
 
     let AppSceneSnapshot::Result(mut snapshot) = bmz_render::sample::sample_result_scene() else {
         panic!("sample result scene");
     };
     snapshot.clear_type = ClearType::NoPlay;
-    for (marker, expected) in [
-        (Some(Stage1), 280),
-        (Some(Stage2), 281),
-        (Some(Stage3), 282),
-        (Some(Stage4), 283),
-        (Some(Final), 289),
-        (None, 0),
+    for (marker, stage_option, course_result) in [
+        (Some(Stage1), 280, false),
+        (Some(Stage2), 281, false),
+        (Some(Stage3), 282, false),
+        (Some(Stage4), 283, false),
+        (Some(Final), 289, false),
+        (None, 0, false),
+        (None, 0, true),
     ] {
         let mut load = bmz_skin::LuaLoadRuntimeState::default();
-        if marker.is_some() {
+        let in_course = marker.is_some() || course_result;
+        if in_course {
             apply_course_mode_lua_options(&mut load, marker);
         }
         snapshot.course_stage = marker;
+        snapshot.course_result.definition_stage_count = if course_result { 4 } else { 0 };
         for failed in [false, true] {
             snapshot.result_failed = failed;
+            snapshot.course_result.stage_count =
+                if course_result { 4 - u32::from(failed) } else { 0 };
             let draw = bmz_render::plan::result_skin_draw_state(&snapshot, 0);
             for id in [280, 281, 282, 283, 289, 290] {
-                let enabled = id == expected || (id == 290 && marker.is_some());
+                let enabled = id == stage_option || (id == 290 && in_course);
                 assert_eq!(load.option_values.get(&id).copied().unwrap_or(false), enabled);
                 assert_eq!(lua_main_state_option(id, &[], &draw), enabled);
+                assert_eq!(test_skin_ops(&[id], &[], &draw), enabled);
+                assert_eq!(test_skin_ops(&[-id], &[], &draw), !enabled);
             }
             assert_eq!(lua_main_state_option(90, &[], &draw), !failed);
             assert_eq!(lua_main_state_option(91, &[], &draw), failed);
