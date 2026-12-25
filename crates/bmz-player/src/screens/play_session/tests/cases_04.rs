@@ -1587,6 +1587,47 @@ fn practice_battle_keeps_the_opponents_lanes_and_scores_only_the_selected_sectio
 }
 
 #[test]
+fn practice_battle_keeps_a_poor_ghost_after_an_empty_free_zone() {
+    use bmz_core::judge::Judge;
+
+    let (path, db, id) =
+        register_temp_bms("#TITLE Practice Ghost\n#BPM 120\n#001SF:01\n#00211:01\n");
+    let options = PlaySessionOptions {
+        session_mode: SessionMode::Practice,
+        battle_opponent: Some(BattleOpponentOptions {
+            replay_player: None,
+            ghost: Some(Arc::from([Judge::PGreat, Judge::Poor])),
+            ..replay_opponent(ReplayPlayer::default())
+        }),
+        ..Default::default()
+    };
+    let preloaded = preload_play_session_for_chart(&db, id, options.clone()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(preloaded.chart.total_notes, 2);
+    let mut prepared = build_practice_prepared_from_preloaded(
+        preloaded,
+        &ProfileConfig::new_default("default", "Default", 1),
+        &PracticeProperty { start_time_ms: 3000, end_time_ms: 5000, ..Default::default() },
+        options,
+        Box::new(NullInputBackend),
+    );
+    let session = &mut prepared.session;
+    session.audio_clock.pause_at(TimeUs(4_500_000));
+    bmz_gameplay::session::advance_session_frame(
+        session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    let rival = session.opponent.independent.as_ref().unwrap();
+    assert!(rival.ghost.is_some());
+    assert!(rival.autoplay.is_none());
+    assert!(session.chart.metadata.free_zones.is_empty());
+    assert!(rival.chart.metadata.free_zones.is_empty());
+    assert_eq!(rival.scored_total_notes, 1);
+    assert_eq!(rival.score.ex_score(), 0);
+    assert_eq!(rival.score.past_notes, 1);
+}
+
+#[test]
 fn practice_battle_flip_only_swaps_the_players_own_dp_lanes() {
     let (path, db, id) = register_temp_bms("#TITLE DP\n#BPM 120\n#00111:01\n#00129:01\n");
     let options = PlaySessionOptions {

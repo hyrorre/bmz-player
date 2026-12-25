@@ -17,9 +17,20 @@ pub fn apply_practice_section(chart: &mut PlayableChart, start_us: TimeUs, end_u
     let end = end_us.0.max(start);
     let notes_before = chart.total_notes;
 
+    let range = start..end;
     let mut hidden_ids = std::collections::HashSet::new();
+    // A zone is one judgement. A partial zone must not turn its inner
+    // scratch notes (including both ends of a touching LN) into scored notes.
+    chart.metadata.free_zones.retain(|zone| {
+        if range.contains(&zone.start_time.0) && range.contains(&zone.end_time.0) {
+            return true;
+        }
+        hidden_ids.insert(zone.note_id);
+        hidden_ids.extend(&zone.inner_notes);
+        false
+    });
     for pair in &chart.long_notes {
-        if pair.start_time.0 < start || pair.start_time.0 >= end || pair.end_time.0 >= end {
+        if !range.contains(&pair.start_time.0) || !range.contains(&pair.end_time.0) {
             hidden_ids.insert(pair.start_note_id);
             hidden_ids.insert(pair.end_note_id);
         }
@@ -44,7 +55,17 @@ pub fn apply_practice_section(chart: &mut PlayableChart, start_us: TimeUs, end_u
         !hidden_ids.contains(&pair.start_note_id) && !hidden_ids.contains(&pair.end_note_id)
     });
 
-    chart.total_notes = count_judgeable_notes(&chart.lane_notes);
+    let mut inner = std::collections::HashSet::new();
+    for zone in &mut chart.metadata.free_zones {
+        zone.inner_notes.retain(|id| !hidden_ids.contains(id));
+        inner.extend(zone.inner_notes.iter().copied());
+    }
+    chart.total_notes = chart
+        .lane_notes
+        .iter()
+        .flatten()
+        .filter(|note| note.kind.is_scored_head() && !inner.contains(&note.id))
+        .count() as u32;
     if let Some(total) = chart.metadata.total
         && notes_before > 0
     {
@@ -62,17 +83,7 @@ pub fn apply_practice_section(chart: &mut PlayableChart, start_us: TimeUs, end_u
 }
 
 fn is_judgeable_kind(kind: NoteKind) -> bool {
-    matches!(kind, NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd | NoteKind::Mine)
-}
-
-fn count_judgeable_notes(
-    lane_notes: &[Vec<crate::model::NoteEvent>; bmz_core::lane::LANE_COUNT],
-) -> u32 {
-    lane_notes
-        .iter()
-        .flat_map(|notes| notes.iter())
-        .filter(|note| matches!(note.kind, NoteKind::Tap | NoteKind::LongStart))
-        .count() as u32
+    kind.is_scored_head() || matches!(kind, NoteKind::LongEnd | NoteKind::Mine)
 }
 
 #[cfg(test)]
@@ -96,6 +107,49 @@ mod tests {
             sound: None,
             layered_sounds: Vec::new(),
             damage: None,
+        }
+    }
+
+    #[test]
+    fn practice_keeps_only_whole_free_zones_and_counts_each_once() {
+        let chart = crate::import::import_chart_bytes_with_random_source(
+            std::path::Path::new("section.bms"),
+            b"#BPM 120\n#LNMODE 2\n#WAV01 k.wav\n#001SF:01\n#00116:0101000000000000\n\
+              #00156:00010001\n#00211:01\n#003SF:01\n",
+            crate::import::BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        assert_eq!(chart.metadata.free_zones.len(), 2);
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 4);
+        assert_eq!(chart.total_notes, 3);
+        let section = |start_ms: i64, end_ms: i64| {
+            let mut cut = chart.clone();
+            apply_practice_section(&mut cut, TimeUs(start_ms * 1000), TimeUs(end_ms * 1000));
+            cut
+        };
+        // Two inner taps and a touching CN together represent just one zone.
+        let kept = section(2000, 4000);
+        assert_eq!(kept.total_notes, 1);
+        assert_eq!(kept.metadata.free_zones.len(), 1);
+        assert_eq!(kept.long_notes.len(), 1);
+
+        // The zone survives, but the CN tail is past the cut.
+        let short = section(2000, 3000);
+        assert_eq!(short.total_notes, 1);
+        assert!(short.long_notes.is_empty());
+        assert_eq!(short.metadata.free_zones[0].inner_notes.len(), 2);
+
+        // Neither boundary may promote a partial zone's contents to real notes.
+        for (start, end, total) in [(2250, 4500, 1), (0, 2500, 0)] {
+            let cut = section(start, end);
+            assert_eq!(cut.total_notes, total);
+            assert!(cut.metadata.free_zones.is_empty());
+            assert!(cut.long_notes.is_empty());
+            assert!(
+                cut.notes_for_lane(Lane::Scratch).iter().all(|n| n.kind == NoteKind::Invisible)
+            );
         }
     }
 
