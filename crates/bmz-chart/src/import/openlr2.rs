@@ -936,6 +936,28 @@ mod tests {
     }
 
     #[test]
+    fn shifted_synthetic_ln_end_uses_the_same_position_as_its_head() {
+        // The tap at zero adds an origin measure. Undefined STOPs move
+        // the next tap before -1 ms, giving it a synthetic end at -1 ms.
+        let text =
+            format!("#BPM 60\n#00012:01\n#00009:{}\n#00111:01\n#00751:0101\n", "01".repeat(500));
+        let chart = load(&text);
+        let notes = chart.notes_for_lane(Lane::Key1);
+        assert_eq!(chart.long_notes.len(), 2);
+        let synthetic = &chart.long_notes[0];
+        assert_eq!(synthetic.end_time.0, -1_000);
+        assert_eq!(synthetic.start_tick.0, 2 * u64::from(crate::timing::TICKS_PER_MEASURE));
+        assert_eq!(synthetic.end_tick, synthetic.start_tick);
+        assert_eq!(notes[1].tick, synthetic.end_tick);
+        assert_eq!(notes[1].sub_tick, notes[0].sub_tick);
+        let explicit = &chart.long_notes[1];
+        assert_eq!(
+            explicit.end_tick.0 - explicit.start_tick.0,
+            u64::from(crate::timing::TICKS_PER_MEASURE) / 2
+        );
+    }
+
+    #[test]
     fn an_object_before_minus_one_ms_is_a_long_note_even_a_mine() {
         // An undefined STOP slot stops for -1/192 measure. 400 of them at
         // 60 BPM move measure 1 (4000 ms) to -4333.33 ms (checked with the
