@@ -93,6 +93,45 @@ fn play(options: PlaySessionOptions) -> GameSession {
 }
 
 #[test]
+fn legacy_replay_keeps_microsecond_spacing_and_invisible_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.bms");
+    let replay = crate::storage::replay::parse_replay(
+        r#"
+version = 9
+chart_sha256 = "0101010101010101010101010101010101010101010101010101010101010101"
+played_at = 42
+arrange = "SRandom"
+arrange_seed = 14
+seed_scheme = "beatoraja_24bit_v1"
+s_random_scheme = "legacy_40ms_v1"
+events = []
+"#,
+    )
+    .unwrap();
+    let mut start = PlayStartOptions::default();
+    start.assist.mine_mode = crate::config::profile_config::AssistMineMode::AddBlank;
+    crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+    let options = play_session_options_from_start(&AppConfig::default(), start);
+    for (interval, notes, expected) in
+        [("0.0405", "#00111:0101", Lane::Key1), ("0.04", "#00131:01\n#00111:0001", Lane::Key7)]
+    {
+        std::fs::write(
+            &path,
+            format!("#BPM 120\n#WAV01 a.wav\n#00102:{interval}\n{notes}\n#00319:01\n"),
+        )
+        .unwrap();
+        let source = bmz_chart::import::import_chart(&path, None, false).unwrap();
+        let transformed =
+            transform_chart_import_with_source(source, LegacySource::NotLegacy, &options).unwrap();
+        let mut notes: Vec<_> = transformed.chart.lane_notes.iter().flatten().collect();
+        notes.sort_by_key(|note| note.time);
+        assert_eq!(notes.len(), 3);
+        assert_eq!((notes[0].lane, notes[1].lane), (Lane::Key1, expected));
+    }
+}
+
+#[test]
 fn recorded_modifiers_survive_course_loading_and_retry_before_mirror_and_key_conversion() {
     for (conversion, expected_mode, lane) in
         [(0, KeyMode::K7, Lane::Key1), (1, KeyMode::K9, Lane::Key2), (2, KeyMode::K14, Lane::Key1)]

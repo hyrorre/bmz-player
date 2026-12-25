@@ -14,19 +14,24 @@ use bmz_gameplay::rule::RuleMode;
 use serde::{Deserialize, Serialize};
 
 pub use crate::assist::beatoraja::RecordedChartModifiers;
-use crate::config::profile_config::{SevenToNinePattern, SevenToNineType};
+use crate::config::profile_config::{
+    AssistLongNoteMode, AssistMineMode, AssistOptionConfig, AssistScrollMode, SevenToNinePattern,
+    SevenToNineType,
+};
 use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 pub const REPLAY_FILE_VERSION: u32 = 9;
 /// Only imported 7→9 recordings use PMS input lanes on a 7K source chart.
-/// Native recordings stay at v9 so they can still be opened by older clients.
+/// Keep v9 for recordings without incompatible playback features.
 const SEVEN_TO_NINE_REPLAY_VERSION: u32 = 10;
 /// Readers that ignore chart modifiers would play a different set of notes.
 const CHART_MODIFIERS_REPLAY_VERSION: u32 = 11;
 /// Older clients would silently play the wrong gauge with the harder option.
 const ASSIST_EASY_DAMAGE_REPLAY_VERSION: u32 = 12;
+/// Native chart modifications can be combined with ASSIST EASY equal damage.
+const BMZ_MODIFIERS_REPLAY_VERSION: u32 = 13;
 /// Revision 1 updated DX POP windows. Revision 2 updates scoring and passage judgement.
 /// Revision 3 applies the HCN EmptyPoor policy in the shared judge before recording history.
 /// Revision 4 applies HCN and HLN gauge changes in chart order at chart and input
@@ -105,6 +110,10 @@ pub struct ReplayFile {
     /// Only present on imports with an active 0.9.0 chart modifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beatoraja_chart_modifiers: Option<RecordedChartModifiers>,
+    /// BMZ uses its own chart traversal and random stream. Missing on older
+    /// recordings and imports, distinct from an explicit all-off recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bmz_chart_modifiers: Option<RecordedBmzModifiers>,
     /// LR2 FREQ semitones the play ran at. Omitted for FREQ 0, so replays
     /// from before FREQ and FREQ 0 plays share one layout and play at 100%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -141,6 +150,48 @@ pub struct ReplayFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
+}
+
+/// Only the steps sharing the native SCROLL → LN → MINE random stream.
+/// Overlay, judge, and extra-note settings must not be restored from here.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RecordedBmzModifiers {
+    pub seed: i64,
+    scroll_mode: AssistScrollMode,
+    scroll_section: u16,
+    scroll_rate: f64,
+    long_note_mode: AssistLongNoteMode,
+    long_note_rate: f64,
+    mine_mode: AssistMineMode,
+}
+
+impl RecordedBmzModifiers {
+    pub fn capture(assist: AssistOptionConfig, seed: i64) -> Self {
+        Self {
+            seed,
+            scroll_mode: assist.scroll_mode,
+            scroll_section: assist.scroll_section,
+            scroll_rate: assist.scroll_rate,
+            long_note_mode: assist.long_note_mode,
+            long_note_rate: assist.long_note_rate,
+            mine_mode: assist.mine_mode,
+        }
+    }
+
+    pub fn restore(self, assist: &mut AssistOptionConfig) {
+        assist.scroll_mode = self.scroll_mode;
+        assist.scroll_section = self.scroll_section;
+        assist.scroll_rate = self.scroll_rate;
+        assist.long_note_mode = self.long_note_mode;
+        assist.long_note_rate = self.long_note_rate;
+        assist.mine_mode = self.mine_mode;
+    }
+
+    fn active(self) -> bool {
+        self.scroll_mode != AssistScrollMode::Off
+            || self.long_note_mode != AssistLongNoteMode::Off
+            || self.mine_mode != AssistMineMode::Off
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,8 +302,19 @@ impl ReplayFile {
         self
     }
 
+    pub fn with_bmz_modifiers(mut self, settings: RecordedBmzModifiers) -> Self {
+        if settings.active() {
+            self.version = BMZ_MODIFIERS_REPLAY_VERSION;
+        }
+        self.bmz_chart_modifiers = Some(settings);
+        self
+    }
+
     pub(crate) fn supported_version(&self) -> bool {
         match self.version {
+            BMZ_MODIFIERS_REPLAY_VERSION => {
+                self.bmz_chart_modifiers.is_some_and(RecordedBmzModifiers::active)
+            }
             ASSIST_EASY_DAMAGE_REPLAY_VERSION => self.assist_easy_equal_damage,
             CHART_MODIFIERS_REPLAY_VERSION => self.beatoraja_chart_modifiers.is_some(),
             SEVEN_TO_NINE_REPLAY_VERSION => self.seven_to_nine.is_some(),
@@ -379,6 +441,7 @@ impl ReplayFile {
             h_random_threshold_ms: None,
             seven_to_nine: None,
             beatoraja_chart_modifiers: None,
+            bmz_chart_modifiers: None,
             freq_semitones: None,
             freq_audio_mode: Default::default(),
             judge_algorithm: None,
@@ -527,7 +590,7 @@ impl ReplayFile {
     pub fn with_assist_easy_equal_damage(mut self, enabled: bool) -> Self {
         self.assist_easy_equal_damage = enabled;
         if enabled {
-            self.version = ASSIST_EASY_DAMAGE_REPLAY_VERSION;
+            self.version = self.version.max(ASSIST_EASY_DAMAGE_REPLAY_VERSION);
         }
         self
     }
@@ -783,8 +846,28 @@ pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<Re
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     let replay: ReplayFile = toml::from_str(text)?;
-    if replay.assist_easy_equal_damage != (replay.version == ASSIST_EASY_DAMAGE_REPLAY_VERSION) {
+    if replay.version != BMZ_MODIFIERS_REPLAY_VERSION
+        && replay.assist_easy_equal_damage != (replay.version == ASSIST_EASY_DAMAGE_REPLAY_VERSION)
+    {
         bail!("invalid ASSIST EASY damage replay version or option");
+    }
+    if let Some(settings) = replay.bmz_chart_modifiers {
+        if replay.input_excludes_start_margin
+            || !matches!(
+                replay.version,
+                REPLAY_FILE_VERSION
+                    | ASSIST_EASY_DAMAGE_REPLAY_VERSION
+                    | BMZ_MODIFIERS_REPLAY_VERSION
+            )
+            || settings.active() != (replay.version == BMZ_MODIFIERS_REPLAY_VERSION)
+            || !(1..=1024).contains(&settings.scroll_section)
+            || !(0.0..=1.0).contains(&settings.scroll_rate)
+            || !(0.0..=1.0).contains(&settings.long_note_rate)
+        {
+            bail!("invalid BMZ chart modifiers");
+        }
+    } else if replay.version == BMZ_MODIFIERS_REPLAY_VERSION {
+        bail!("missing BMZ chart modifiers");
     }
     if let Some(settings) = replay.beatoraja_chart_modifiers {
         if replay.version != CHART_MODIFIERS_REPLAY_VERSION
@@ -1335,6 +1418,45 @@ events = []
             assert_eq!(loaded.version, 9);
             assert_eq!(loaded.recorded_gauge_type(), Some(GaugeType::Hard));
             assert_eq!(loaded.recorded_gauge_auto_shift(), Some(recorded));
+        }
+    }
+
+    #[test]
+    fn bmz_chart_settings_distinguish_unrecorded_off_and_zero_seed() {
+        let old = ReplayFile::new([4; 32], 1, None, ArrangeOption::Random, Some(42), None, vec![]);
+        let read = |file: &ReplayFile| parse_replay(&toml::to_string(file).unwrap()).unwrap();
+        assert_eq!(read(&old).bmz_chart_modifiers, None);
+        let off = RecordedBmzModifiers::capture(AssistOptionConfig::default(), 0);
+        let current = read(&old.clone().with_bmz_modifiers(off));
+        assert_eq!(current.version, REPLAY_FILE_VERSION);
+        assert_eq!(current.bmz_chart_modifiers, Some(off));
+
+        let settings = RecordedBmzModifiers { long_note_mode: AssistLongNoteMode::AddLn, ..off };
+        for equal_damage in [false, true] {
+            let current = read(
+                &old.clone()
+                    .with_bmz_modifiers(settings)
+                    .with_assist_easy_equal_damage(equal_damage),
+            );
+            assert_eq!(current.bmz_chart_modifiers, Some(settings));
+            assert_eq!(current.arrange_seed, Some(42));
+            assert_eq!(current.version, BMZ_MODIFIERS_REPLAY_VERSION);
+            assert!(current.supported_version());
+            assert_eq!(current.assist_easy_equal_damage, equal_damage);
+            assert_eq!(current.beatoraja_replay_layout(), None);
+        }
+
+        let text = toml::to_string(&old.with_bmz_modifiers(settings)).unwrap();
+        for bad in [
+            text.replace("seed = 0\n", ""),
+            text.replace("version = 13", "version = 9"),
+            text.replace("long_note_mode = \"AddLn\"", "long_note_mode = \"Off\""),
+            text.replace("scroll_rate = 0.5", "scroll_rate = nan"),
+            text.replace("scroll_section = 4", "scroll_section = 0"),
+            format!("input_excludes_start_margin = true\n{text}"),
+            text.split_once("[bmz_chart_modifiers]").unwrap().0.to_string(),
+        ] {
+            assert!(parse_replay(&bad).is_err(), "{bad}");
         }
     }
 
