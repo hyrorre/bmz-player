@@ -548,7 +548,7 @@ pub(in crate::skin) fn test_skin_op(
         283 => state.course_stage == Some(CourseStageMarker::Stage4),
         289 => state.course_stage == Some(CourseStageMarker::Final),
         // OPTION_MODE_COURSE
-        290 => state.course_stage.is_some(),
+        290 => state.course_stage.is_some() || state.course_result.definition_stage_count > 0,
         2330 if state.select_screen => state.first_select,
         // beatoraja defines OPTION_MODE_NONSTOP / EXPERT / GRADE (291..293)
         // but does not expose BooleanProperty handlers for them.  Return

@@ -283,6 +283,11 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     course.entry_summaries[0].chart_md5 = Some([1; 16]);
     course.entry_summaries[1].chart_md5 = Some([2; 16]);
     course.entry_summaries[1].chart_sha256 = Some([3; 32]);
+    course.entry_summaries[0].arrange = "MIRROR".to_string();
+    course.entry_summaries[0].arrange_2p = "R-RANDOM".to_string();
+    course.entry_summaries[1].arrange = "RANDOM".to_string();
+    course.entry_summaries[1].arrange_2p = "MIRROR".to_string();
+    course.entry_summaries[1].lane_shuffle_pattern = vec![3, 1, 4, 2, 7, 5, 6];
     // Stage BP 7 + 30 and CB 2 + 30; the course BP 37 includes 5 empty POOR.
     course.entry_summaries[0].bp = 7;
     course.entry_summaries[0].cb = 2;
@@ -292,6 +297,8 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(summary.chart_md5, Some([2; 16]));
     assert_eq!(summary.chart_sha256, Some([3; 32]));
     assert_eq!(summary.note_judge_window, Some(last_window));
+    assert_eq!((summary.arrange.as_str(), summary.arrange_2p.as_str()), ("RANDOM", "MIRROR"));
+    assert!(summary.lane_shuffle_pattern.is_empty());
     assert_eq!(summary.title, "Course Title");
     assert_eq!(summary.genre, "DAN");
     assert_eq!(summary.clear_type, ClearType::Hard);
@@ -389,8 +396,6 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
 
     summary.judge_rank = Some(100);
     summary.long_note_mode = bmz_chart::model::LongNoteMode::Hcn;
-    summary.arrange = "RANDOM".to_string();
-    summary.arrange_2p = "MIRROR".to_string();
     summary.target = crate::select_options::TargetOption::RankAaa;
     let mut runtime_state = lua_runtime_state_for_result(
         false,
@@ -414,6 +419,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     course.bp = 217;
     let failed = course_result_summary_for_skin(&course);
     assert_eq!((failed.bp, failed.cb), (217, 212));
+    assert_eq!((failed.arrange.as_str(), failed.arrange_2p.as_str()), ("RANDOM", "MIRROR"));
     let values = result_lua_runtime_number_values_for_summary(&failed, false);
     assert_eq!(values[&425], 212);
     assert_eq!(values[&427], 212);
@@ -446,12 +452,13 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(runtime_state.event_index_values.get(&43), Some(&1));
     assert_eq!(runtime_state.event_index_values.get(&344), Some(&2));
     assert_eq!(runtime_state.event_index_values.get(&345), Some(&1));
-    summary.arrange = "F-RANDOM".to_string();
-    summary.arrange_2p = "MF-RANDOM".to_string();
+    course.entry_summaries[1].arrange = "F-RANDOM".to_string();
+    course.entry_summaries[1].arrange_2p = "MF-RANDOM".to_string();
+    let extended = course_result_summary_for_skin(&course);
     let mut extended_runtime_state = bmz_skin::LuaLoadRuntimeState::default();
     apply_result_summary_lua_load_state(
         &mut extended_runtime_state,
-        &summary,
+        &extended,
         "Table",
         "★12",
         "Table ★12",
@@ -486,6 +493,10 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(course.saved_replay_slots, [false, true, true, false]);
     assert_eq!(summary.replay_slots, course.replay_slots);
     assert_eq!(summary.saved_replay_slots, course.saved_replay_slots);
+
+    course.entry_summaries.clear();
+    let unplayed = course_result_summary_for_skin(&course);
+    assert_eq!((unplayed.arrange.as_str(), unplayed.arrange_2p.as_str()), ("NORMAL", "NORMAL"));
 }
 
 #[test]
@@ -710,32 +721,39 @@ fn course_intermediate_result_keeps_rounded_clear_type_for_skin_display() {
 #[test]
 fn course_stage_result_options_match_at_load_and_draw() {
     use CourseStageMarker::*;
-    use bmz_render::skin::lua_main_state_option;
+    use bmz_render::skin::{lua_main_state_option, test_skin_ops};
 
     let AppSceneSnapshot::Result(mut snapshot) = bmz_render::sample::sample_result_scene() else {
         panic!("sample result scene");
     };
     snapshot.clear_type = ClearType::NoPlay;
-    for (marker, expected) in [
-        (Some(Stage1), 280),
-        (Some(Stage2), 281),
-        (Some(Stage3), 282),
-        (Some(Stage4), 283),
-        (Some(Final), 289),
-        (None, 0),
+    for (marker, stage_option, course_result) in [
+        (Some(Stage1), 280, false),
+        (Some(Stage2), 281, false),
+        (Some(Stage3), 282, false),
+        (Some(Stage4), 283, false),
+        (Some(Final), 289, false),
+        (None, 0, false),
+        (None, 0, true),
     ] {
         let mut load = bmz_skin::LuaLoadRuntimeState::default();
-        if marker.is_some() {
+        let in_course = marker.is_some() || course_result;
+        if in_course {
             apply_course_mode_lua_options(&mut load, marker);
         }
         snapshot.course_stage = marker;
+        snapshot.course_result.definition_stage_count = if course_result { 4 } else { 0 };
         for failed in [false, true] {
             snapshot.result_failed = failed;
+            snapshot.course_result.stage_count =
+                if course_result { 4 - u32::from(failed) } else { 0 };
             let draw = bmz_render::plan::result_skin_draw_state(&snapshot, 0);
             for id in [280, 281, 282, 283, 289, 290] {
-                let enabled = id == expected || (id == 290 && marker.is_some());
+                let enabled = id == stage_option || (id == 290 && in_course);
                 assert_eq!(load.option_values.get(&id).copied().unwrap_or(false), enabled);
                 assert_eq!(lua_main_state_option(id, &[], &draw), enabled);
+                assert_eq!(test_skin_ops(&[id], &[], &draw), enabled);
+                assert_eq!(test_skin_ops(&[-id], &[], &draw), !enabled);
             }
             assert_eq!(lua_main_state_option(90, &[], &draw), !failed);
             assert_eq!(lua_main_state_option(91, &[], &draw), failed);
