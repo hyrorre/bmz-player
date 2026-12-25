@@ -71,6 +71,29 @@ fn library_paths(db: &Path) -> Vec<String> {
 }
 
 #[test]
+fn preview_checks_data_references_against_the_configured_data_folder() {
+    let data = moved_data();
+    let entry = data.new.join("skins/x/select.luaskin");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "return {}").unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, false).unwrap();
+    let reference = outcome
+        .reports
+        .iter()
+        .flat_map(|(_, report)| &report.examples)
+        .map(|(_, new)| new.as_str())
+        .find(|path| path.starts_with("data:"))
+        .unwrap();
+    assert_eq!(reference, "data:skins/x/select.luaskin");
+    let show = |value: &str| format_rebased_destination(&data.app_paths, value);
+    assert_eq!(show(reference), reference);
+    assert_eq!(show(&entry.to_string_lossy()), entry.to_string_lossy());
+    assert_eq!(show("data:skins/missing.lua"), "data:skins/missing.lua  (not found)");
+    assert_eq!(show("data:../"), "data:../  (not found)");
+}
+
+#[test]
 fn a_preview_changes_nothing() {
     let data = moved_data();
     let config = std::fs::read(data.new.join("config.toml")).unwrap();

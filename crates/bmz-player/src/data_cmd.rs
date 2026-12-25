@@ -34,7 +34,7 @@ pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
             let cwd = std::env::current_dir().context("failed to resolve current directory")?;
             let outcome =
                 rebase_paths_locked(&app_paths, &configured, &cwd, from, to.as_deref(), *apply)?;
-            print_outcome(&outcome);
+            print_outcome(&outcome, &app_paths);
             Ok(())
         }
     }
@@ -336,7 +336,16 @@ fn back_up(target: &Target, backup: &Path) -> Result<()> {
     Ok(())
 }
 
-fn print_outcome(outcome: &RebaseOutcome) {
+fn format_rebased_destination(paths: &AppPaths, new: &str) -> String {
+    let exists = if new.starts_with(crate::paths::DATA_PATH_PREFIX) {
+        paths.resolve_path_ref(new).is_ok_and(|path| path.exists())
+    } else {
+        Path::new(new).exists()
+    };
+    if exists { new.to_owned() } else { format!("{new}  (not found)") }
+}
+
+fn print_outcome(outcome: &RebaseOutcome, paths: &AppPaths) {
     println!("From: {}", outcome.from.display());
     if outcome.to_is_data_dir {
         println!("To:   {} (the current data folder)", outcome.to.display());
@@ -359,8 +368,7 @@ fn print_outcome(outcome: &RebaseOutcome) {
         println!("{line}");
         for (old, new) in &report.examples {
             // 付け替え先が無ければ、FROM・TO の指定違いに気づけるよう印を付ける。
-            let missing = if Path::new(new).exists() { "" } else { "  (not found)" };
-            println!("  {old}\n    -> {new}{missing}");
+            println!("  {old}\n    -> {}", format_rebased_destination(paths, new));
         }
         if report.changed > report.examples.len() {
             println!("  ... and {} more", report.changed - report.examples.len());
