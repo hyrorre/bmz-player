@@ -861,7 +861,7 @@ pub(in crate::lua) fn record_input_callbacks(
             continue;
         }
         remaining = remaining.checked_sub(1).ok_or_else(|| anyhow!("Lua callback limit"))?;
-        let Some(shape) = CallbackShape::inspect(lua, &f) else { continue };
+        let Some(mut shape) = CallbackShape::inspect(lua, &f) else { continue };
         if shape.captures("result_mode")
             && let Some((_, mode)) = lua_result_mode_upvalue(lua, &f)
             && matches!(root.raw_get::<i32>("type"), Ok(7 | 15))
@@ -875,6 +875,9 @@ pub(in crate::lua) fn record_input_callbacks(
                 queue.push(helper);
             }
         }
+        // Only helper discovery needs these mlua handles. Release their
+        // reference-stack slots before scanning the next closure.
+        shape.refs.functions = Vec::new();
         shapes.insert(id, shape);
     }
     // A helper may only see the table as a parameter. Track the tables
