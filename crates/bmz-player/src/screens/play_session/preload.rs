@@ -2186,23 +2186,8 @@ fn transform_chart_for_play(
     applied_arrange.freq_semitones = options.freq_semitones;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     let conversion_persistence_disabled = applied_arrange.score_persistence_disabled();
-    chart.metadata.kaleid.effective = bmz_chart::kaleid::features_for_chart(&chart);
     // Kaleidの実効機能は譜面の内容で決め、自動演奏用のダミー化を含めない。
-    crate::assist::move_auto_scratch_notes_to_background(&mut chart, auto_scratch_lanes);
-    if let Some((total, heads)) = first_player_before_copy {
-        // The copy is not the first player's: its count is the one before the copy plus what the
-        // assists added to or took from the first player's lanes.
-        let heads_now = bmz_gameplay::score::scored_head_count_excluding_lanes(
-            &chart,
-            &second_player_lane_mask(chart.layout_key_mode()),
-        );
-        chart.metadata.battle_first_player_total =
-            Some((i64::from(total) + i64::from(heads_now) - i64::from(heads)).max(0) as u32);
-    }
-    debug_assert!(note_ids_are_unique(&chart), "a play preparation made two notes with one id");
-    if let Some(keys) = conditional_audio {
-        keys.apply(&mut chart);
-    }
+    chart.metadata.kaleid.effective = bmz_chart::kaleid::features_for_chart(&chart);
 
     let mut transformed = TransformedPlayChart {
         ir_source: None,
@@ -2225,8 +2210,8 @@ fn transform_chart_for_play(
         && let Some(opponent) = options.opponent_chart.as_deref()
     {
         if options.session_mode == SessionMode::GBattle {
-            // G-BATTLE shows the primary arrangement on both sides, except EXTRA NOTE.
-            // The separate opponent still owns its replay judgement.
+            // Copy the player's placement before AUTO SCRATCH removes zones and makes
+            // dummies. EXTRA NOTE belongs only to 1P. The opponent judges its own chart.
             let mut display = transformed.chart.clone();
             if let Some(first) = transformed.extra_note_start_id {
                 for notes in &mut display.lane_notes {
@@ -2237,6 +2222,22 @@ fn transform_chart_for_play(
         } else {
             apply_battle_opponent_chart(&mut transformed.chart, opponent);
         }
+    }
+    let chart = &mut transformed.chart;
+    crate::assist::move_auto_scratch_notes_to_background(chart, auto_scratch_lanes);
+    if let Some((total, heads)) = first_player_before_copy {
+        // The copy is not the first player's: its count is the one before the copy plus what the
+        // assists added to or took from the first player's lanes.
+        let heads_now = bmz_gameplay::score::scored_head_count_excluding_lanes(
+            chart,
+            &second_player_lane_mask(chart.layout_key_mode()),
+        );
+        chart.metadata.battle_first_player_total =
+            Some((i64::from(total) + i64::from(heads_now) - i64::from(heads)).max(0) as u32);
+    }
+    debug_assert!(note_ids_are_unique(chart), "a play preparation made two notes with one id");
+    if let Some(keys) = conditional_audio {
+        keys.apply(chart);
     }
     transformed
 }
