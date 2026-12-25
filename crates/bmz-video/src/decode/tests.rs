@@ -604,6 +604,25 @@ fn offline_selection_waits_for_a_future_frame_instead_of_reusing_stale_data() {
 }
 
 #[test]
+fn channel_restart_preserves_failure_but_allows_rewinding_eof() {
+    for eof in [true, false] {
+        let (sender, mut decoder) = decoder_with_channel([]);
+        if eof {
+            sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
+        } else {
+            drop(sender);
+        }
+        assert_eq!(decoder.poll_frame(10).unwrap().pts_us, 0);
+        assert!(decoder.is_finished());
+        decoder.restart_at(1234);
+        assert_eq!(decoder.has_failed(), !eof);
+        assert_eq!(decoder.is_finished(), !eof);
+        decoder.restart();
+        assert_eq!(decoder.has_failed(), !eof);
+    }
+}
+
+#[test]
 fn live_channel_distinguishes_eof_from_failure_after_the_last_picture() {
     for eof in [true, false] {
         let (sender, mut decoder) = decoder_with_channel([]);

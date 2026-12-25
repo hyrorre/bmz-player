@@ -348,7 +348,11 @@ impl VideoBgaDecoder {
         for frame in self.pending.drain(..) {
             self.channel_decode.recycle(Some(frame));
         }
-        self.status = DecodeStatus::Running;
+        // Only EOF leaves a channel worker waiting for another seek. Once
+        // disconnected it cannot decode another frame, even after a restart.
+        if self.status != DecodeStatus::Failed {
+            self.status = DecodeStatus::Running;
+        }
         self.playback_target_us.store(video_offset_us, Ordering::Release);
 
         if self.follow_playback_time {
