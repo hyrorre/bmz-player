@@ -219,14 +219,16 @@ pub(super) fn install(
     table.set(
         "key_log_renda",
         lua.create_function(|lua, t: Table| {
-            let min = t.get::<Option<i32>>("min")?.unwrap_or(1);
-            let upper = min
-                .checked_add(1)
-                .ok_or_else(|| mlua::Error::runtime("key_log_renda: invalid min"))?;
+            // Check the Lua value before integer conversion truncates e.g. -0.5 to 0.
+            let min = t.get::<Option<f64>>("min")?.unwrap_or(1.0);
+            if !(0.0..f64::from(i32::MAX)).contains(&min) {
+                return Err(mlua::Error::runtime("key_log_renda: invalid min"));
+            }
+            let min = min as i32;
             let params = Distribution {
                 lanes: lanes(&t)?,
                 min,
-                max: t.get::<Option<i32>>("max")?.unwrap_or(10).max(upper),
+                max: t.get::<Option<i32>>("max")?.unwrap_or(10).max(min + 1),
                 fineness: t.get::<Option<i32>>("fineness")?.unwrap_or(5).max(1),
             };
             register(lua, |reg| reg.renda(params)).map(Renda)
@@ -251,6 +253,25 @@ pub(super) fn install(
         })?,
     )?;
     install_adapters(lua, table, probe)
+}
+
+#[test]
+fn key_log_renda_rejects_negative_min_without_rejecting_zero() -> mlua::Result<()> {
+    let lua = Lua::new();
+    let table = lua.create_table()?;
+    install(&lua, &table, &Arc::new(Mutex::new(MainStateProbe::default())))?;
+    lua.globals().set("s", table)?;
+    lua.load(
+        r#"
+        for _, min in ipairs({-0.5, -1, -2147483648, 2147483647, math.huge, 0/0}) do
+            local ok, err = pcall(s.key_log_renda, {min=min})
+            assert(not ok and string.find(tostring(err), "invalid min"))
+        end
+        assert(s.key_log_renda_size(s.key_log_renda{min=0}) == 51)
+        assert(s.key_log_renda_size(s.key_log_renda{}) == 46)
+    "#,
+    )
+    .exec()
 }
 
 fn install_adapters(
