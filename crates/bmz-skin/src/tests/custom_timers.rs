@@ -104,6 +104,41 @@ fn custom_timers_use_live_observers_passive_helpers_and_microsecond_clock() {
 }
 
 #[test]
+fn set_timer_converts_nil_and_fractional_starts_without_confusing_zero_with_off() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let mut loaded = load(
+            r#"
+            local s = require('main_state')
+            return {type=5, customTimers={
+                {id=10001}, {id=10002}, {id=10003}, {id=10004}, {id=10005},
+                {id=10006, timer=function()
+                    s.set_timer(10001, 42)
+                    s.set_timer(10001, nil)
+                    s.set_timer(10002, 5000000001)
+                    s.set_timer(10003, 7 / 2)
+                    s.set_timer(10004, -7 / 2)
+                    s.set_timer(10005, 0)
+                    s.set_timer(10005, s.timer_off_value)
+                    return s.timer(10001)
+                end}
+            }}
+            "#,
+            mode,
+        );
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        runtime.begin_frame();
+        let values = runtime.advance_custom_timers(&TestLuaMainState::default());
+        assert_eq!(values[&10001], Some(0));
+        assert_eq!(values[&10002], Some(5_000_000_001));
+        assert_eq!(values[&10003], Some(3));
+        assert_eq!(values[&10004], Some(-3));
+        assert_eq!(values[&10005], None);
+        assert_eq!(values[&10006], Some(0));
+        assert_eq!(runtime.failure_log_count(), 0);
+    }
+}
+
+#[test]
 fn custom_timer_errors_are_off_and_cannot_write_engine_or_active_timers() {
     let mut loaded = load(
         r#"

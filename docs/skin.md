@@ -1926,8 +1926,10 @@ value / drawは`auto`でもLua実行を維持し、
 custom timerは描画前に宣言順で1フレーム1回更新します。`auto`では固定遅延・別名の
 推論を維持し、推論できないtimerを永続VMへ残します。VMを使うスキンでは推論済みの
 custom timerも同じVMで更新し、先行するtimerの変更を同じフレームで参照できます。
-`main_state.set_timer(id, start_us)`は受動custom timerをON/OFFにします。組み込みtimerの
-書き換えは拒否し、functionを持つ能動timerへの書き込みは無視します。
+`main_state.set_timer(id, start_us)`は受動custom timerをON/OFFにします。
+`start_us`に`nil`を渡すと開始時刻0でONになります。小数は0方向に切り捨てます。
+OFFにするには`main_state.timer_off_value`を渡します。組み込みtimerの書き換えは拒否し、
+functionを持つ能動timerへの書き込みは無視します。
 Luaの`main_state.timer(id)`はシーン基準の開始時刻（マイクロ秒）、`main_state.time()`は
 現在時刻（マイクロ秒）を返します。描画側では経過ミリ秒へ変換します。OFF判定には
 `main_state.timer_off_value`を使います。timer callbackのnilはbeatorajaと同じく開始時刻0、
