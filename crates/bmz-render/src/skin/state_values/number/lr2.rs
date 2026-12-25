@@ -6,7 +6,7 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
     let counts = state.judge_counts;
     let ex = i64::from(state.ex_score);
     match id {
-        102 | 103 | 115 | 116 | 155..=158 | 183 | 184
+        102 | 103 | 115 | 116 | 122 | 123 | 135 | 136 | 155..=158 | 183 | 184
             if !select_score_metadata_available(state) =>
         {
             None

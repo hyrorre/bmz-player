@@ -542,6 +542,39 @@ fn lr2_pitch_amount_number_and_slider_follow_profile_freq() {
 }
 
 #[test]
+fn lr2_target_rates_require_available_select_metadata() {
+    let mut state = SkinDrawState {
+        select_screen: true,
+        select_row_kind: SelectRowKind::Song,
+        select_in_library: true,
+        select_is_folder: false,
+        total_notes: 4,
+        target_ex_score: Some(5),
+        ..Default::default()
+    };
+    let check = |state: &SkinDrawState, available: bool| {
+        for (id, value) in [(122, 62), (123, 50), (135, 62), (136, 50), (157, 62), (158, 50)] {
+            assert_eq!(
+                skin_state_number(LR2_NUMBER_BASE + id, state),
+                available.then_some(value),
+                "ref {id}"
+            );
+        }
+    };
+    check(&state, true);
+    state.select_in_library = false;
+    check(&state, false);
+    state.select_in_library = true;
+    state.select_is_folder = true;
+    check(&state, false);
+    state.select_is_folder = false;
+    state.select_row_kind = SelectRowKind::Command;
+    check(&state, false);
+    state.select_screen = false;
+    check(&state, true);
+}
+
+#[test]
 fn lr2_select_panel_option_and_selected_score_rate_graphs() {
     let mut state = SkinDrawState {
         select_screen: true,
