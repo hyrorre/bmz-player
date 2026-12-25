@@ -105,6 +105,8 @@ struct Rules {
     rule_mode: RuleMode,
     key_modes: bmz_core::key_mode::PlayKeyModes,
     judge_rate: u16,
+    legacy_bmson_rank: bool,
+    legacy_rank_headers: bool,
     gauge: GaugeState,
     course_combo: (bool, u32, u32),
     empty_poor_breaks_combo: bool,
@@ -114,14 +116,17 @@ struct Rules {
 
 impl Rules {
     fn from_session(session: &GameSession) -> Self {
+        let replay = session.replay_player.as_ref().unwrap();
         Self {
-            ready_holds: session.replay_player.as_ref().unwrap().ready_holds.clone(),
+            ready_holds: replay.ready_holds.clone(),
             base_windows: session.base_judge_windows,
             rates: session.judge.core.window_rates,
             algorithm: session.judge.core.algorithm,
             rule_mode: session.rule_mode,
             key_modes: session.key_modes(),
             judge_rate: session.replay_judge_rate_percent,
+            legacy_bmson_rank: replay.legacy_bmson_rank,
+            legacy_rank_headers: replay.legacy_rank_headers,
             gauge: session.gauge.clone(),
             course_combo: (
                 session.course_combo_carry_active,
