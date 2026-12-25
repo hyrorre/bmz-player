@@ -1,4 +1,5 @@
 use super::*;
+use crate::gameplay_runtime::PlaySessionObservation;
 use bmz_core::key_mode::InputKeyMode;
 
 // HS変更方式 Ratio: プレイ開始時のHS × 比率でE1+鍵盤の変更量を決める。
@@ -35,8 +36,8 @@ fn press_hispeed(
     profile: &ProfileConfig,
     change: HispeedChange,
 ) {
-    let steps =
-        PlayHispeedSteps::for_profile(profile, session.hispeed_mode, session.hispeed_change_base);
+    let observation = PlaySessionObservation::from_session(session);
+    let steps = PlayHispeedSteps::for_active_play(profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
     assert!(apply_play_lane_action_to_session(
         session,
@@ -54,12 +55,13 @@ fn fixed_change_type_keeps_mode_steps_for_keys_and_covers() {
     profile.lane.floating_hispeed_step = 0.7;
 
     assert_eq!(profile.lane.hispeed_change_type, HispeedChangeTypeConfig::Fixed);
+    let adjustments = profile.editable_mode_adjustments();
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Classic, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Classic, 3.0),
         PlayHispeedSteps { key: 0.3, cover: 0.3 }
     );
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Floating, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Floating, 3.0),
         PlayHispeedSteps { key: 0.7, cover: 0.7 }
     );
 }
@@ -68,13 +70,14 @@ fn fixed_change_type_keeps_mode_steps_for_keys_and_covers() {
 fn ratio_change_type_scales_only_key_step_by_base_hispeed() {
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 0.5);
     profile.lane.floating_hispeed_step = 0.25;
+    let adjustments = profile.editable_mode_adjustments();
 
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Classic, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Classic, 3.0),
         PlayHispeedSteps { key: 1.5, cover: 0.25 }
     );
     assert_eq!(
-        PlayHispeedSteps::for_profile(&profile, HispeedMode::Floating, 3.0),
+        PlayHispeedSteps::from_adjustments(adjustments, HispeedMode::Floating, 3.0),
         PlayHispeedSteps { key: 1.5, cover: 0.25 }
     );
 }
@@ -159,6 +162,29 @@ fn ratio_change_applies_to_floating_hispeed() {
 }
 
 #[test]
+fn active_hispeed_uses_the_fixed_step_for_the_playing_input_mode() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.lane.base_hispeed = BaseHispeedConfig::Classic;
+    profile.lane.floating_policy = FloatingPolicyConfig::Disabled;
+    profile.lane.hispeed = 2.0;
+    profile.lane.classic_hispeed_step = 0.25;
+    profile.normalize_play_mode_configs();
+    profile.activate_input_mode(InputKeyMode::K14);
+    profile.lane.classic_hispeed_step = 0.75;
+    let mut session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(bpm_change_chart(KeyMode::K14)),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    profile.activate_input_mode(InputKeyMode::K7);
+
+    assert_eq!(session.key_modes().input(), InputKeyMode::K14);
+    assert_eq!(session.hispeed, 2.0);
+    press_hispeed(&mut session, &profile, HispeedChange::Down);
+    assert_eq!(session.hispeed, 1.25);
+}
+
+#[test]
 fn ratio_change_keeps_fixed_step_for_cover_fallback() {
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
     profile.lane.classic_hispeed_step = 0.25;
@@ -166,8 +192,8 @@ fn ratio_change_keeps_fixed_step_for_cover_fallback() {
     profile.lane.lift_enabled = false;
     profile.lane.hispeed_auto_adjust = false;
     let mut session = ratio_session(&profile, 150.0, HsFixOption::Off);
-    let steps =
-        PlayHispeedSteps::for_profile(&profile, session.hispeed_mode, session.hispeed_change_base);
+    let observation = PlaySessionObservation::from_session(&session);
+    let steps = PlayHispeedSteps::for_active_play(&profile, &observation);
     let mut lane_target = PlayLaneTarget::Lift;
 
     assert!(apply_play_lane_action_to_session(
@@ -893,6 +919,11 @@ fn a_visual_offset_refresh_replays_hispeed_steps_for_the_resolved_input_mode() {
         false,
     );
     assert_eq!(session.hispeed, expected);
+
+    // 引き継ぎ後の操作にも7Kの比率 (2.0 × 0.5) を使う。
+    assert_eq!(session.key_modes().input(), InputKeyMode::K7);
+    press_hispeed(&mut session, &profile, HispeedChange::Up);
+    assert_eq!(session.hispeed, 4.0);
 }
 
 #[test]

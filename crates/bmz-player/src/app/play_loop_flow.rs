@@ -710,10 +710,9 @@ impl WinitApp {
         let Some(active_play) = &mut self.play.active_play else {
             return false;
         };
-        let hispeed_steps = PlayHispeedSteps::for_profile(
+        let hispeed_steps = PlayHispeedSteps::for_active_play(
             &self.boot.profile_config,
-            active_play.running.session.hispeed_mode,
-            active_play.running.session.hispeed_change_base,
+            &active_play.running.session,
         );
         if speed_locked {
             tracing::debug!("play lane change ignored: course NoSpeed constraint");

@@ -217,17 +217,20 @@ impl PlayHispeedSteps {
         Self { key: step, cover: step }
     }
 
-    /// `change_base` はプレイ開始時の表示上のHS値。HS変更方式がRatioのときだけ
-    /// E1+鍵盤の変更量に使い、カバー操作は常に固定刻みにする。
-    pub(in crate::app) fn for_profile(
+    pub(in crate::app) fn for_active_play(
         profile: &ProfileConfig,
-        mode: HispeedMode,
-        change_base: f32,
+        session: &crate::gameplay_runtime::PlaySessionObservation,
     ) -> Self {
-        Self::from_adjustments(profile.editable_mode_adjustments(), mode, change_base)
+        Self::from_adjustments(
+            profile.mode_adjustments(session.key_modes().input()),
+            session.hispeed_mode,
+            session.hispeed_change_base,
+        )
     }
 
-    pub(super) fn from_adjustments(
+    /// `change_base` はプレイ開始時の表示上のHS値。HS変更方式がRatioのときだけ
+    /// E1+鍵盤の変更量に使い、カバー操作は常に固定刻みにする。
+    pub(in crate::app) fn from_adjustments(
         steps: ModeAdjustments,
         mode: HispeedMode,
         change_base: f32,
