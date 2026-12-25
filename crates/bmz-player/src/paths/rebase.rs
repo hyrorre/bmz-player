@@ -411,9 +411,11 @@ pub(crate) fn rebase_profile_text(
                 .unwrap_or_default();
             // 承認済みの実体を移動したルートだけ解決する。個別の entry が別のリンク先に
             // 変わっていても、新しい実体を自動承認しない。
-            let real_root = Path::new(&rebaser.new_root)
-                .canonicalize()
-                .ok()
+            let destination = Path::new(&rebaser.new_root);
+            let real_root = destination
+                .is_absolute()
+                .then(|| super::skin_access::planned_skin_dir(destination))
+                .transpose()?
                 .map(|path| normalize_library_path(&path.to_string_lossy()));
             let grant_root = real_root.as_deref().unwrap_or(&rebaser.new_root);
             rebase_skin_keys(

@@ -1113,7 +1113,14 @@ fn prepare_snapshots(
     });
     let appdata = &state.appdata;
     let staging = &layout.staging_data;
-    let rebaser = PathRebaser::new(appdata, &layout.adjacent, SkinRefs::DataRelative);
+    let destination = AppPaths::from_dirs(
+        layout.install_root.join("resources"),
+        layout.adjacent.clone(),
+        layout.adjacent.join("cache"),
+        layout.adjacent.join("logs"),
+    );
+    let rebaser = PathRebaser::new(appdata, &layout.adjacent, SkinRefs::DataRelative)
+        .with_skin_paths(&destination)?;
     // 移行先は新しい複製なので、何を書き換えたかは記録しない。
     let mut report = RebaseReport::default();
 
@@ -1640,6 +1647,83 @@ mod tests {
         {
             std::os::unix::fs::symlink(target, link_path).unwrap();
         }
+    }
+
+    #[test]
+    fn migrate_appdata_pins_skin_grants_below_a_linked_install_parent() {
+        let (_temp, root) = temporary_path_root("linked-parent");
+        let physical = root.join("real");
+        std::fs::create_dir_all(physical.join("installed")).unwrap();
+        let alias = root.join("alias");
+        create_dir_link_for_test(&physical, &alias);
+        let install = alias.join("installed");
+        let source = root.join("appdata");
+        std::fs::create_dir_all(source.join("profiles/default")).unwrap();
+        std::fs::create_dir_all(source.join("custom")).unwrap();
+        std::fs::write(source.join("custom/play.lua"), "return {}").unwrap();
+        let old = normalize_library_path(&source.to_string_lossy());
+        std::fs::write(
+            source.join("profiles/default/profile.toml"),
+            format!(
+                r#"
+[skin]
+select = "{old}/custom/play.lua"
+[skin.external_access."{old}/custom/play.lua"]
+entry = "{old}/custom/play.lua"
+roots = ["{old}/custom"]
+"#
+            ),
+        )
+        .unwrap();
+
+        assert!(migrate_appdata_to_adjacent_data(&install, &source, None, None).unwrap());
+        let data = install.join("data");
+        let paths = AppPaths::from_dirs(
+            install.join("resources"),
+            data.clone(),
+            data.join("cache"),
+            data.join("logs"),
+        );
+        let doc: toml::Table = toml::from_str(
+            &std::fs::read_to_string(data.join("profiles/default/profile.toml")).unwrap(),
+        )
+        .unwrap();
+        let entry = paths.resolve_path_ref(doc["skin"]["select"].as_str().unwrap()).unwrap();
+        let access = doc["skin"]["external_access"].clone().try_into().unwrap();
+        paths.skin_path_context_with_access(&access, &entry).unwrap();
+        let grant = &access[&paths.skin_access_key(&entry).unwrap()];
+        assert_eq!(
+            grant.roots,
+            [normalize_library_path(
+                &physical.join("installed/data/custom").canonicalize().unwrap().to_string_lossy(),
+            )]
+        );
+    }
+
+    #[test]
+    fn migrate_appdata_refuses_a_skin_grant_covering_the_future_data_directory() {
+        let (_temp, root) = temporary_path_root("protected-skin-root");
+        let install = root.join("installed");
+        let source = root.join("appdata");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(source.join("profiles/default")).unwrap();
+        let old = normalize_library_path(&source.to_string_lossy());
+        let profile = source.join("profiles/default/profile.toml");
+        std::fs::write(
+            &profile,
+            format!(
+                r#"
+[skin.external_access."{old}/play.lua"]
+entry = "{old}/play.lua"
+roots = ["{old}"]
+"#
+            ),
+        )
+        .unwrap();
+        let result = migrate_appdata_to_adjacent_data(&install, &source, None, None);
+        assert!(format!("{:#}", result.unwrap_err()).contains("skin access root is too broad"));
+        assert!(profile.is_file());
+        assert!(!install.join("data").exists());
     }
 
     #[test]

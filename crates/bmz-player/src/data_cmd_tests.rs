@@ -446,6 +446,43 @@ roots = ["{old}/custom"]
 }
 
 #[test]
+fn future_external_destination_uses_the_real_existing_ancestor_for_grants() {
+    let data = moved_data();
+    let alias = data._temp.path().join("alias");
+    let actual = data._temp.path().join("external");
+    std::fs::create_dir(&actual).unwrap();
+    link_dir(&actual, &alias);
+    let destination = alias.join("future/bmz");
+    let old = normalize_library_path(&data.old.to_string_lossy());
+    let profile = data.new.join("profiles/default/profile.toml");
+    std::fs::write(
+        &profile,
+        format!(
+            r#"
+[skin]
+select = "{old}/custom/select.lua"
+[skin.external_access."{old}/custom/select.lua"]
+entry = "{old}/custom/select.lua"
+roots = ["{old}/custom"]
+"#
+        ),
+    )
+    .unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &old, destination.to_str(), true).unwrap();
+    assert!(outcome.applied);
+    assert!(!destination.exists());
+    let entry = destination.join("custom/select.lua");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    std::fs::write(&entry, "return {}").unwrap();
+    let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    let key = data.app_paths.skin_access_key(&entry).unwrap();
+    assert_eq!(doc["skin"]["select"].as_str(), Some(key.as_str()));
+    let access = doc["skin"]["external_access"].clone().try_into().unwrap();
+    data.app_paths.skin_path_context_with_access(&access, &entry).unwrap();
+}
+
+#[test]
 fn linked_external_destination_keeps_the_key_logical_and_the_entry_pinned() {
     let data = moved_data();
     let alias = data._temp.path().join("alias");
