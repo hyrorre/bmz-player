@@ -375,8 +375,12 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         history.record_before(&session.chart, at);
     }
     rebind_audio(session, &chart, at);
-    session.scored_total_notes =
-        crate::score::scored_note_count_excluding_lanes(&chart, &session.display_only_lane_mask);
+    session.scored_total_notes = crate::score::scored_note_count_for_play(
+        &chart,
+        session.rule_mode,
+        &session.display_only_lane_mask,
+        session.opponent.independent.is_some(),
+    );
     session.timing_map = Arc::new(TimingMap::from_chart_timing_events(
         chart.metadata.initial_bpm,
         &chart.timing_events,
@@ -398,9 +402,11 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         {
             let mut chart = (*session.chart).clone();
             preserve_history(&other.chart, &other.judge, &mut chart, at);
-            other.scored_total_notes = crate::score::scored_note_count_excluding_lanes(
+            other.scored_total_notes = crate::score::scored_note_count_for_play(
                 &chart,
+                other.rule_mode,
                 &other.display_only_lane_mask,
+                other.opponent.independent.is_some(),
             );
             Arc::new(chart)
         } else {
@@ -598,6 +604,15 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
     // A chart in OpenLR2's order keeps that order and its own note count.
     let ordered = new.metadata.legacy_note_ms.is_some();
     let scored_before = if ordered { scored_heads(new) } else { 0 };
+    // Keeping a started note can change just one side of a battle. Preserve
+    // the loader's adjustments and apply only the delta from the primary lanes.
+    let primary_before = (judge.is_legacy() && new.metadata.key_modes.has_display_only_opponent())
+        .then(|| {
+            let display = Lane::ALL.map(|lane| new.layout_key_mode().is_second_player(lane));
+            let heads = crate::score::scored_head_count_excluding_lanes(new, &display);
+            let total = new.metadata.battle_first_player_total.unwrap_or(new.total_notes);
+            (display, i64::from(total) - i64::from(heads))
+        });
     let mut protected = std::collections::HashSet::new();
     let mut early_heads = std::collections::HashSet::new();
     for note in old.lane_notes.iter().flatten() {
@@ -727,6 +742,15 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
         }
     } else {
         new.total_notes = scored_heads(new) as u32;
+    }
+    if let Some((display, adjustment)) = primary_before {
+        let heads = crate::score::scored_head_count_excluding_lanes(new, &display);
+        let primary = (i64::from(heads) + adjustment).max(0) as u32;
+        if let Some(total) = &mut new.metadata.battle_first_player_total {
+            *total = primary;
+        } else {
+            new.total_notes = primary;
+        }
     }
     new.long_notes.sort_by_key(|p| (p.start_tick, p.start_note_id.0));
     // Protected notes retain the audio region used at their first judgement.

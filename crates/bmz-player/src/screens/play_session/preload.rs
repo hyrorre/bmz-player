@@ -12,6 +12,103 @@ mod conditional_tests {
     use super::*;
 
     #[test]
+    fn lr2_battle_branch_keeps_the_loader_count_when_a_hold_replaces_a_mine() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        let path = data.paths.data_dir.join("battle.bmc");
+        std::fs::write(
+            &path,
+            concat!(
+                "#BPM 120\n#WAV01 a.wav\n#00019:01\n",
+                "#CONDITIONAL 1\n#WHEN AUTO==1\n",
+                "#00251:00010100\n#002D1:00020000\n#00312:01\n",
+                "#DEFAULT\n#00311:0101\n#ENDCONDITIONAL\n"
+            ),
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        for (mode, rival) in [
+            (SessionMode::Autoplay, false),
+            (SessionMode::AutoplayBattle, false),
+            (SessionMode::GBattle, true),
+        ] {
+            let mut session = load_prepared_play_session_for_chart(
+                &boot.library_db,
+                id,
+                &boot.profile_config,
+                PlaySessionOptions {
+                    autoplay: true,
+                    session_mode: mode,
+                    battle_opponent: rival
+                        .then(super::legacy_reread_tests::battle_opponent_options),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .session;
+            assert_eq!(session.rule_mode, RuleMode::Lr2);
+            assert_eq!(session.scored_total_notes, 3);
+            session.audio_clock.pause_at(TimeUs(8_000_000));
+            bmz_gameplay::session::advance_session_frame(
+                &mut session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            assert_ne!(session.chart.metadata.conditional_revision, 0, "{mode:?}");
+            assert_eq!(session.scored_total_notes, 2, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn lr2_battle_branch_counts_the_preserved_early_hit_on_the_primary_side() {
+        use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        let path = data.paths.data_dir.join("early.bmc");
+        std::fs::write(
+            &path,
+            "#BPM 120\n#WAV01 a.wav\n#00219:01\n#CONDITIONAL 0.99\n#WHEN SCORE>=0\n\
+             #00112:01\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n",
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        let mut session = load_prepared_play_session_for_chart(
+            &boot.library_db,
+            id,
+            &boot.profile_config,
+            PlaySessionOptions { session_mode: SessionMode::GBattle, ..Default::default() },
+        )
+        .unwrap()
+        .session;
+        assert_eq!(session.scored_total_notes, 2);
+        session.conditional.pending_inputs.push(InputEvent {
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(1_970_000),
+            source: InputSource::Human,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        });
+        session.audio_clock.pause_at(TimeUs(2_100_000));
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert_ne!(session.chart.metadata.conditional_revision, 0);
+        assert_eq!(session.score.past_notes, 1);
+        assert_eq!(session.chart.metadata.battle_first_player_total, Some(3));
+        assert_eq!(session.scored_total_notes, 3);
+    }
+
+    #[test]
     fn conditional_battle_keeps_both_sides_and_scoring_when_the_branch_changes() {
         check_battle_branch(0);
     }

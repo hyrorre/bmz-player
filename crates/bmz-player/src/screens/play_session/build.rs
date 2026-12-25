@@ -458,26 +458,12 @@ fn build_rule_session(
     // `chart` is built from the source file and already has the selected LN
     // policy, course override, and double option applied.  Derive the gameplay
     // denominator here instead of using the policy-independent library count.
-    let scored_total_notes = if battle_presentation && rule_mode == RuleMode::Lr2 {
-        // OpenLR2 counts the notes while loading and does not count them again: a note count the
-        // loader adjusted (a long note replacing a mine) is kept. The G-BATTLE copy of the
-        // first player's lanes doubled `total_notes`; an opponent chart's lanes did not.
-        let first_player_total = if battle_opponent_options.is_none() {
-            // The transform recorded it; a chart built without the transform is a plain copy.
-            chart.metadata.battle_first_player_total.unwrap_or(chart.total_notes / 2)
-        } else {
-            chart.total_notes
-        };
-        bmz_gameplay::score::scored_note_count_from_total(
-            &chart,
-            first_player_total,
-            &display_only_lane_mask,
-        )
-    } else if battle_presentation {
-        bmz_gameplay::score::scored_note_count_excluding_lanes(&chart, &display_only_lane_mask)
-    } else {
-        scored_note_count(&chart)
-    };
+    let scored_total_notes = bmz_gameplay::score::scored_note_count_for_play(
+        &chart,
+        rule_mode,
+        &display_only_lane_mask,
+        battle_opponent_options.is_some(),
+    );
     let input_system = InputSystem {
         backend: input_backend,
         translator: Box::new(
