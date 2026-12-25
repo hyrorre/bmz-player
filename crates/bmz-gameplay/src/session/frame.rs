@@ -429,7 +429,7 @@ fn advance_scoring(
                     return;
                 }
                 let rival = session.opponent.independent.as_mut().unwrap();
-                if opponent_hold_failed(rival) {
+                if opponent_gauge_failed(rival) {
                     return;
                 }
                 super::conditional::evaluate_opponent(rival, at);
@@ -970,7 +970,7 @@ fn advance_battle_opponent(
         publish_battle_judgements(session, judgements, until);
         return;
     }
-    if opponent_hold_failed(opponent) {
+    if opponent_gauge_failed(opponent) {
         return;
     }
     advance_scoring(session, audio_now, until, cutoff, ScoringTarget::Opponent);
@@ -1043,7 +1043,7 @@ fn score_battle_opponent_through(
             // An update that scored nothing would be offered again.
             break;
         }
-        if opponent_hold_failed(rival) {
+        if opponent_gauge_failed(rival) {
             return;
         }
     }
@@ -1164,7 +1164,7 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
             return;
         }
         opponent.conditional.processed_time = Some(now);
-        if opponent_hold_failed(opponent) {
+        if opponent_gauge_failed(opponent) {
             return;
         }
     }
@@ -1325,7 +1325,7 @@ impl super::input::InputScoring for BattleOpponentSession {
     type Event = DisplayJudgementEvent;
     type Outcome = JudgeOutcome;
     fn stopped(&self) -> bool {
-        opponent_hold_failed(self)
+        opponent_gauge_failed(self)
     }
     fn has_mines(&self) -> bool {
         self.judge.has_mines(&self.chart)
@@ -1380,11 +1380,11 @@ impl super::input::InputScoring for BattleOpponentSession {
     }
 }
 
-pub(super) fn opponent_hold_failed(opponent: &BattleOpponentSession) -> bool {
-    // An LR2 poll finishes all its lanes before the gauge closes play.
+pub(super) fn opponent_gauge_failed(opponent: &BattleOpponentSession) -> bool {
+    // LR2 stops polling on any chart, but only after all lanes of the current poll.
     !opponent.conditional.legacy_polling
         && opponent.gauge.current_closes_play_on_zero()
-        && opponent.judge.has_hcn(&opponent.chart)
+        && (opponent.judge.is_legacy() || opponent.judge.has_hcn(&opponent.chart))
 }
 
 fn advance_opponent_passage(
@@ -1394,11 +1394,11 @@ fn advance_opponent_passage(
     judgements: &mut Vec<DisplayJudgementEvent>,
 ) {
     judgements.extend(apply_battle_opponent_hcn_gauge(opponent, at));
-    if check_mines && !opponent_hold_failed(opponent) {
+    if check_mines && !opponent_gauge_failed(opponent) {
         let outcome = battle_opponent_passes(opponent, at);
         judgements.extend(apply_battle_opponent_outcome(opponent, outcome));
     }
-    if !opponent_hold_failed(opponent) {
+    if !opponent_gauge_failed(opponent) {
         let outcome = battle_opponent_misses(opponent, at);
         judgements.extend(apply_battle_opponent_outcome(opponent, outcome));
     }
@@ -1448,7 +1448,7 @@ pub(super) fn apply_battle_opponent_outcome(
     opponent: &mut BattleOpponentSession,
     mut outcome: JudgeOutcome,
 ) -> Vec<DisplayJudgementEvent> {
-    if opponent_hold_failed(opponent) {
+    if opponent_gauge_failed(opponent) {
         return Vec::new();
     }
     let has_hln = opponent.judge.has_hln(&opponent.chart);
@@ -1751,7 +1751,7 @@ fn battle_opponent_result_settled(opponent: &BattleOpponentSession, audio_now: T
         // There is no pending input/miss window and the judge cursor is unused.
         return ghost.is_finished();
     }
-    if opponent_hold_failed(opponent) {
+    if opponent_gauge_failed(opponent) {
         return true;
     }
     if super::conditional::next_evaluation_for(&opponent.chart, &opponent.conditional).is_some() {
