@@ -317,9 +317,8 @@ impl WinitApp {
             return;
         };
         // 判定確定後の先行保存では、Finished/Failed 時点のプレイ時間をまだ凍結しない。
-        let play_duration_ms = running.play_duration_ms.unwrap_or_else(|| {
-            (running.audio.clock().elapsed_since(TimeUs(0)).0.max(0) / 1_000) as u64
-        });
+        let play_duration_ms =
+            running.play_duration_ms.unwrap_or_else(|| running.audio_elapsed_ms());
         let graph = running.result_graph.clone();
         let (request, _) = play_result_request(
             running,

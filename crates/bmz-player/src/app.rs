@@ -434,8 +434,6 @@ use crate::input::winit::physical_key_to_device_input;
 #[cfg(test)]
 use crate::screens::result_model::ResultFastSlowJudgeCounts;
 #[cfg(test)]
-use bmz_audio::sample::DecodedSample;
-#[cfg(test)]
 use result_runtime::debug_boot_result_summary;
 
 #[cfg(test)]

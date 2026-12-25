@@ -47,6 +47,7 @@ fn select_bgm_waits_for_preview_and_pending_system_sound_set() {
 fn song_preview_settings_take_effect_during_select() {
     use bmz_audio::command::AudioEngineHandle;
     use bmz_audio::engine::AudioEngine;
+    use bmz_audio::sample::DecodedSample;
     use bmz_core::ids::SoundId;
     use winit::platform::windows::EventLoopBuilderExtWindows;
 

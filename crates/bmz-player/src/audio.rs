@@ -425,15 +425,20 @@ impl RunningPlaySession {
         Ok(())
     }
 
+    pub(crate) fn audio_elapsed_ms(&self) -> u64 {
+        (self.audio.clock().elapsed_since(TimeUs(0)).0.max(0) / 1_000) as u64
+    }
+
     pub fn finish_play_duration_ms(&mut self) -> u64 {
         if let Some(duration_ms) = self.play_duration_ms {
             return duration_ms;
         }
 
-        let duration_ms = self.gameplay.result.as_ref().map_or_else(
-            || (self.audio.clock().elapsed_since(TimeUs(0)).0.max(0) / 1_000) as u64,
-            |result| result.play_duration_ms,
-        );
+        let duration_ms = self
+            .gameplay
+            .result
+            .as_ref()
+            .map_or_else(|| self.audio_elapsed_ms(), |result| result.play_duration_ms);
         self.play_duration_ms = Some(duration_ms);
         duration_ms
     }

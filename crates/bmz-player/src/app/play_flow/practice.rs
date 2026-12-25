@@ -132,282 +132,6 @@ fn load_practice_defaults(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bmz_core::freq::FreqAudioMode;
-    use bmz_core::key_mode::InputKeyMode;
-
-    #[test]
-    fn practice_options_follow_the_requested_chart_before_decide() {
-        let mut profile = ProfileConfig::new_default("test", "Test", 1);
-        profile.activate_play_mode(InputKeyMode::K5);
-        profile.play.rule_mode = RuleMode::Dx;
-        profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
-        profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
-        profile.activate_play_mode(InputKeyMode::K7);
-        profile.play.rule_mode = RuleMode::Beatoraja;
-        let mut selected = select_play_options_from_profile(&profile.play);
-        selected.gauge_auto_shift = GaugeAutoShiftConfig::Continue;
-        selected.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Easy;
-
-        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K5, selected, None);
-        assert_eq!(rule, RuleMode::Dx);
-        assert_eq!(options.gauge_auto_shift, GaugeAutoShiftConfig::BestClear);
-        assert_eq!(options.bottom_shiftable_gauge, BottomShiftableGaugeConfig::Normal);
-        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K7, selected, None);
-        assert_eq!(rule, RuleMode::Beatoraja);
-        assert_eq!(options.gauge_auto_shift, selected.gauge_auto_shift);
-        assert_eq!(options.bottom_shiftable_gauge, selected.bottom_shiftable_gauge);
-    }
-
-    #[test]
-    fn battle_replay_checks_the_source_chart_ln_policy_instead_of_the_cursor() {
-        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-        let mut boot = data.boot();
-        let path = data.paths.data_dir.join("battle.bms");
-        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00151:0101\n").unwrap();
-        let imported =
-            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
-                .unwrap();
-        let chart = imported.chart;
-        assert_eq!(chart.source_key_mode(), SourceKeyMode::K5);
-        let mut profile = ProfileConfig::new_default("test", "Test", 1);
-        profile.activate_play_mode(InputKeyMode::K5);
-        profile.play.ln_mode_policy = LnPolicySetting::ForceCn;
-        profile.activate_play_mode(InputKeyMode::K7);
-        profile.play.ln_mode_policy = LnPolicySetting::ForceLn;
-        let mut replay = crate::storage::replay::ReplayFile::new(
-            chart.identity.file_sha256,
-            1,
-            None,
-            ArrangeOption::Normal,
-            None,
-            None,
-            vec![],
-        );
-        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
-            lane: Lane::Key1,
-            started_at: TimeUs(-100_000),
-            alternate_scratch: false,
-            scratch_direction: None,
-        });
-        replay.ln_policy = "ForceCn".into();
-        let check = |replay: &mut crate::storage::replay::ReplayFile| {
-            prepare_battle_replay(
-                &boot.library_db,
-                imported.chart_id,
-                &chart,
-                &profile,
-                replay,
-                None,
-            )
-        };
-        check(&mut replay).unwrap();
-        replay.ln_policy = "ForceLn".into();
-        let error = check(&mut replay).unwrap_err();
-        assert!(error.to_string().contains("long note policy"));
-    }
-
-    /// The practice defaults of `text` under `rule_mode`, from a library DB holding the chart. `saved`
-    /// is a practice property already saved for the chart.
-    fn defaults_of(
-        text: &str,
-        rule_mode: bmz_gameplay::rule::RuleMode,
-        saved: Option<&PracticeProperty>,
-    ) -> PracticeChartDefaults {
-        use crate::bootstrap::profile_tests::ProfileTestDir;
-        let data = ProfileTestDir::new();
-        let mut boot = data.boot();
-        let path = boot.app_paths.data_dir.join("practice.bms");
-        std::fs::write(&path, text).unwrap();
-        let imported = bmz_chart::import::import_bms_chart_with_random_source(
-            &path,
-            bmz_chart::import::BmsRandomSource::Seed(None),
-            true,
-        )
-        .unwrap();
-        let id = boot
-            .library_db
-            .upsert_chart_import(&crate::storage::library_db::ChartImportRecord {
-                root_id: None,
-                file_path: &path,
-                file_size: text.len() as u64,
-                modified_at: 1,
-                scanned_at: 1,
-                chart: &imported.chart,
-            })
-            .unwrap();
-        if let Some(saved) = saved {
-            crate::screens::practice::save_practice_property(
-                &boot.profile_paths,
-                &imported.chart.identity.file_sha256,
-                saved,
-            )
-            .unwrap();
-        }
-        load_practice_defaults(
-            &boot.library_db,
-            &boot.profile_paths,
-            rule_mode,
-            GaugeTypeConfig::Normal,
-            id,
-            &PracticeCliOverrides::default(),
-            None,
-        )
-        .unwrap()
-    }
-
-    /// The judge rank percent of `#RANK`/`value` of an LR2 play of a 7 key chart.
-    fn lr2_percent(value: i32) -> i32 {
-        bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
-            Some(bmz_chart::model::JudgeRankSpec {
-                value,
-                kind: bmz_chart::model::JudgeRankKind::BmsRank,
-            }),
-            bmz_core::key_mode::RuleKeyMode::K7,
-            bmz_gameplay::rule::RuleMode::Lr2,
-        )
-    }
-
-    /// O6-B1a: LR2 reads `#RANK` and not `#DEFEXRANK`: the practice default is EASY (`#RANK 3`),
-    /// as the play without practice.
-    #[test]
-    fn o6_b1a_the_default_rank_of_lr2_is_the_rank_line() {
-        use bmz_gameplay::rule::RuleMode;
-        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
-        let defaults = defaults_of(text, RuleMode::Lr2, None);
-        assert_eq!(defaults.property.judgerank, lr2_percent(3));
-        assert_ne!(defaults.property.judgerank, lr2_percent(2));
-    }
-
-    /// O6-B1b: only `#DEFEXRANK 67`: LR2 does not read it, so the default is the one of a chart
-    /// without a rank line (what the play of the chart has).
-    #[test]
-    fn o6_b1b_a_defexrank_alone_is_not_read_by_lr2() {
-        use bmz_gameplay::rule::RuleMode;
-        let with =
-            defaults_of("#BPM 120\n#WAV01 a.wav\n#DEFEXRANK 67\n#00111:01\n", RuleMode::Lr2, None);
-        let without = defaults_of("#BPM 120\n#WAV01 a.wav\n#00111:01\n", RuleMode::Lr2, None);
-        assert_eq!(with.property.judgerank, without.property.judgerank);
-    }
-
-    /// O6-B1c: Beatoraja reads `#DEFEXRANK` first, as before.
-    #[test]
-    fn o6_b1c_beatoraja_keeps_the_defexrank() {
-        use bmz_gameplay::rule::RuleMode;
-        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
-        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
-        let lr2 = defaults_of(text, RuleMode::Lr2, None);
-        assert_ne!(beatoraja.property.judgerank, lr2.property.judgerank);
-    }
-
-    /// O6-B1d: a saved practice property is kept.
-    #[test]
-    fn o6_b1d_a_saved_property_keeps_its_rank() {
-        use bmz_gameplay::rule::RuleMode;
-        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
-        let saved = PracticeProperty { judgerank: 77, ..Default::default() };
-        let defaults = defaults_of(text, RuleMode::Lr2, Some(&saved));
-        assert_eq!(defaults.property.judgerank, 77);
-    }
-
-    /// O6-B1e: a chart whose origin shifts: the end time default and the graph follow the re-read
-    /// chart's times (one measure later, 2000 ms at 120 BPM), not BMZ's.
-    #[test]
-    fn o6_b1e_the_end_time_follows_the_reread_chart() {
-        use bmz_gameplay::rule::RuleMode;
-        let text = "#BPM 120\n#WAV01 a.wav\n#00031:01\n#00211:01\n";
-        let lr2 = defaults_of(text, RuleMode::Lr2, None);
-        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
-        assert_eq!(lr2.max_end_time_ms, beatoraja.max_end_time_ms + 2_000);
-    }
-
-    #[test]
-    fn practice_audio_result_requires_the_current_configuration_and_generation() {
-        let mut practice = PracticeSession {
-            chart_id: 1,
-            chart_sha256: [0; 32],
-            chart_title: String::new(),
-            property: PracticeProperty { playback_rate_percent: 300, ..Default::default() },
-            rules: crate::screens::practice::PracticeRuleContext {
-                key_mode: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7).rule(),
-                rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
-            },
-            phase: PracticePhase::Config,
-            max_end_time_ms: 10_000,
-            last_graph: Arc::default(),
-            graph_start_time_ms: 0,
-            is_double: false,
-            cursor: 0,
-            preview_time_ms: None,
-            battle_target: None,
-        };
-        let (_, rx) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let pending = PendingPracticeAudio {
-            generation: 4,
-            chart_id: 1,
-            property: practice.property.clone(),
-            mode: FreqAudioMode::Speed,
-            cancelled: cancelled.clone(),
-            rx,
-        };
-        assert!(pending.matches(4, &practice, FreqAudioMode::Speed));
-        assert!(!pending.matches(5, &practice, FreqAudioMode::Speed));
-        assert!(!pending.matches(4, &practice, FreqAudioMode::Unprocessed));
-        practice.property.playback_rate_percent = 200;
-        assert!(!pending.matches(4, &practice, FreqAudioMode::Speed));
-        drop(pending);
-        assert!(cancelled.load(Ordering::Relaxed));
-    }
-
-    #[test]
-    fn next_practice_round_waits_for_the_retired_callback_pcm() {
-        use bmz_audio::{command::AudioEngineHandle, engine::AudioEngine, sample::DecodedSample};
-        use bmz_core::ids::SoundId;
-
-        let mut chart = crate::app::tests::app_test_chart();
-        chart.sounds.push(bmz_chart::model::SoundAssetRef {
-            id: SoundId(0),
-            path: "key.wav".into(),
-            slice: None,
-        });
-        let mut raw = AudioEngine::new(8_000);
-        raw.insert_sample(
-            SoundId(0),
-            DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.25; 80] },
-        );
-        let mut first = raw.clone_loaded_samples();
-        first.prepare_chart_audio(&chart, FreqAudioMode::Speed, 50, || false).unwrap();
-        let previous = first.samples.stretch_pcm_release().unwrap();
-        let owner = AudioEngineHandle::new(first);
-        let retired_callback = owner.processor();
-        drop(owner);
-        assert!(!previous.is_released());
-        assert!(wait_for_previous_play_pcm(Some(&previous), || true).is_err());
-
-        thread::scope(|scope| {
-            let (waiting_tx, waiting_rx) = mpsc::channel();
-            let (next, chart, previous) = (&mut raw, &chart, &previous);
-            let worker = scope.spawn(move || {
-                wait_for_previous_play_pcm(Some(previous), || {
-                    let _ = waiting_tx.send(());
-                    false
-                })
-                .unwrap();
-                next.prepare_chart_audio(chart, FreqAudioMode::Speed, 50, || false).unwrap();
-            });
-            waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            assert!(!previous.is_released());
-            drop(retired_callback);
-            worker.join().unwrap();
-        });
-        assert!(previous.is_released());
-        assert_eq!(raw.chart_audio_settings(), (FreqAudioMode::Speed, 50));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PracticeGamepadAction {
     Start,
@@ -1225,5 +949,281 @@ impl WinitApp {
         {
             practice.preview_time_ms = Some(start_time_ms);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmz_core::freq::FreqAudioMode;
+    use bmz_core::key_mode::InputKeyMode;
+
+    #[test]
+    fn practice_options_follow_the_requested_chart_before_decide() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.activate_play_mode(InputKeyMode::K5);
+        profile.play.rule_mode = RuleMode::Dx;
+        profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
+        profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
+        profile.activate_play_mode(InputKeyMode::K7);
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        let mut selected = select_play_options_from_profile(&profile.play);
+        selected.gauge_auto_shift = GaugeAutoShiftConfig::Continue;
+        selected.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Easy;
+
+        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K5, selected, None);
+        assert_eq!(rule, RuleMode::Dx);
+        assert_eq!(options.gauge_auto_shift, GaugeAutoShiftConfig::BestClear);
+        assert_eq!(options.bottom_shiftable_gauge, BottomShiftableGaugeConfig::Normal);
+        let (rule, options) = practice_start_options(&profile, SourceKeyMode::K7, selected, None);
+        assert_eq!(rule, RuleMode::Beatoraja);
+        assert_eq!(options.gauge_auto_shift, selected.gauge_auto_shift);
+        assert_eq!(options.bottom_shiftable_gauge, selected.bottom_shiftable_gauge);
+    }
+
+    #[test]
+    fn battle_replay_checks_the_source_chart_ln_policy_instead_of_the_cursor() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("battle.bms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00151:0101\n").unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+                .unwrap();
+        let chart = imported.chart;
+        assert_eq!(chart.source_key_mode(), SourceKeyMode::K5);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.activate_play_mode(InputKeyMode::K5);
+        profile.play.ln_mode_policy = LnPolicySetting::ForceCn;
+        profile.activate_play_mode(InputKeyMode::K7);
+        profile.play.ln_mode_policy = LnPolicySetting::ForceLn;
+        let mut replay = crate::storage::replay::ReplayFile::new(
+            chart.identity.file_sha256,
+            1,
+            None,
+            ArrangeOption::Normal,
+            None,
+            None,
+            vec![],
+        );
+        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+            lane: Lane::Key1,
+            started_at: TimeUs(-100_000),
+            alternate_scratch: false,
+            scratch_direction: None,
+        });
+        replay.ln_policy = "ForceCn".into();
+        let check = |replay: &mut crate::storage::replay::ReplayFile| {
+            prepare_battle_replay(
+                &boot.library_db,
+                imported.chart_id,
+                &chart,
+                &profile,
+                replay,
+                None,
+            )
+        };
+        check(&mut replay).unwrap();
+        replay.ln_policy = "ForceLn".into();
+        let error = check(&mut replay).unwrap_err();
+        assert!(error.to_string().contains("long note policy"));
+    }
+
+    /// The practice defaults of `text` under `rule_mode`, from a library DB holding the chart. `saved`
+    /// is a practice property already saved for the chart.
+    fn defaults_of(
+        text: &str,
+        rule_mode: bmz_gameplay::rule::RuleMode,
+        saved: Option<&PracticeProperty>,
+    ) -> PracticeChartDefaults {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = boot.app_paths.data_dir.join("practice.bms");
+        std::fs::write(&path, text).unwrap();
+        let imported = bmz_chart::import::import_bms_chart_with_random_source(
+            &path,
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            true,
+        )
+        .unwrap();
+        let id = boot
+            .library_db
+            .upsert_chart_import(&crate::storage::library_db::ChartImportRecord {
+                root_id: None,
+                file_path: &path,
+                file_size: text.len() as u64,
+                modified_at: 1,
+                scanned_at: 1,
+                chart: &imported.chart,
+            })
+            .unwrap();
+        if let Some(saved) = saved {
+            crate::screens::practice::save_practice_property(
+                &boot.profile_paths,
+                &imported.chart.identity.file_sha256,
+                saved,
+            )
+            .unwrap();
+        }
+        load_practice_defaults(
+            &boot.library_db,
+            &boot.profile_paths,
+            rule_mode,
+            GaugeTypeConfig::Normal,
+            id,
+            &PracticeCliOverrides::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The judge rank percent of `#RANK`/`value` of an LR2 play of a 7 key chart.
+    fn lr2_percent(value: i32) -> i32 {
+        bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
+            Some(bmz_chart::model::JudgeRankSpec {
+                value,
+                kind: bmz_chart::model::JudgeRankKind::BmsRank,
+            }),
+            bmz_core::key_mode::RuleKeyMode::K7,
+            bmz_gameplay::rule::RuleMode::Lr2,
+        )
+    }
+
+    /// O6-B1a: LR2 reads `#RANK` and not `#DEFEXRANK`: the practice default is EASY (`#RANK 3`),
+    /// as the play without practice.
+    #[test]
+    fn o6_b1a_the_default_rank_of_lr2_is_the_rank_line() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let defaults = defaults_of(text, RuleMode::Lr2, None);
+        assert_eq!(defaults.property.judgerank, lr2_percent(3));
+        assert_ne!(defaults.property.judgerank, lr2_percent(2));
+    }
+
+    /// O6-B1b: only `#DEFEXRANK 67`: LR2 does not read it, so the default is the one of a chart
+    /// without a rank line (what the play of the chart has).
+    #[test]
+    fn o6_b1b_a_defexrank_alone_is_not_read_by_lr2() {
+        use bmz_gameplay::rule::RuleMode;
+        let with =
+            defaults_of("#BPM 120\n#WAV01 a.wav\n#DEFEXRANK 67\n#00111:01\n", RuleMode::Lr2, None);
+        let without = defaults_of("#BPM 120\n#WAV01 a.wav\n#00111:01\n", RuleMode::Lr2, None);
+        assert_eq!(with.property.judgerank, without.property.judgerank);
+    }
+
+    /// O6-B1c: Beatoraja reads `#DEFEXRANK` first, as before.
+    #[test]
+    fn o6_b1c_beatoraja_keeps_the_defexrank() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
+        let lr2 = defaults_of(text, RuleMode::Lr2, None);
+        assert_ne!(beatoraja.property.judgerank, lr2.property.judgerank);
+    }
+
+    /// O6-B1d: a saved practice property is kept.
+    #[test]
+    fn o6_b1d_a_saved_property_keeps_its_rank() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let saved = PracticeProperty { judgerank: 77, ..Default::default() };
+        let defaults = defaults_of(text, RuleMode::Lr2, Some(&saved));
+        assert_eq!(defaults.property.judgerank, 77);
+    }
+
+    /// O6-B1e: a chart whose origin shifts: the end time default and the graph follow the re-read
+    /// chart's times (one measure later, 2000 ms at 120 BPM), not BMZ's.
+    #[test]
+    fn o6_b1e_the_end_time_follows_the_reread_chart() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#00031:01\n#00211:01\n";
+        let lr2 = defaults_of(text, RuleMode::Lr2, None);
+        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
+        assert_eq!(lr2.max_end_time_ms, beatoraja.max_end_time_ms + 2_000);
+    }
+
+    #[test]
+    fn practice_audio_result_requires_the_current_configuration_and_generation() {
+        let mut practice = PracticeSession {
+            chart_id: 1,
+            chart_sha256: [0; 32],
+            chart_title: String::new(),
+            property: PracticeProperty { playback_rate_percent: 300, ..Default::default() },
+            rules: crate::screens::practice::PracticeRuleContext {
+                key_mode: bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7).rule(),
+                rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+            },
+            phase: PracticePhase::Config,
+            max_end_time_ms: 10_000,
+            last_graph: Arc::default(),
+            graph_start_time_ms: 0,
+            is_double: false,
+            cursor: 0,
+            preview_time_ms: None,
+            battle_target: None,
+        };
+        let (_, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let pending = PendingPracticeAudio {
+            generation: 4,
+            chart_id: 1,
+            property: practice.property.clone(),
+            mode: FreqAudioMode::Speed,
+            cancelled: cancelled.clone(),
+            rx,
+        };
+        assert!(pending.matches(4, &practice, FreqAudioMode::Speed));
+        assert!(!pending.matches(5, &practice, FreqAudioMode::Speed));
+        assert!(!pending.matches(4, &practice, FreqAudioMode::Unprocessed));
+        practice.property.playback_rate_percent = 200;
+        assert!(!pending.matches(4, &practice, FreqAudioMode::Speed));
+        drop(pending);
+        assert!(cancelled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn next_practice_round_waits_for_the_retired_callback_pcm() {
+        use bmz_audio::{command::AudioEngineHandle, engine::AudioEngine, sample::DecodedSample};
+        use bmz_core::ids::SoundId;
+
+        let mut chart = crate::app::tests::app_test_chart();
+        chart.sounds.push(bmz_chart::model::SoundAssetRef {
+            id: SoundId(0),
+            path: "key.wav".into(),
+            slice: None,
+        });
+        let mut raw = AudioEngine::new(8_000);
+        raw.insert_sample(
+            SoundId(0),
+            DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.25; 80] },
+        );
+        let mut first = raw.clone_loaded_samples();
+        first.prepare_chart_audio(&chart, FreqAudioMode::Speed, 50, || false).unwrap();
+        let previous = first.samples.stretch_pcm_release().unwrap();
+        let owner = AudioEngineHandle::new(first);
+        let retired_callback = owner.processor();
+        drop(owner);
+        assert!(!previous.is_released());
+        assert!(wait_for_previous_play_pcm(Some(&previous), || true).is_err());
+
+        thread::scope(|scope| {
+            let (waiting_tx, waiting_rx) = mpsc::channel();
+            let (next, chart, previous) = (&mut raw, &chart, &previous);
+            let worker = scope.spawn(move || {
+                wait_for_previous_play_pcm(Some(previous), || {
+                    let _ = waiting_tx.send(());
+                    false
+                })
+                .unwrap();
+                next.prepare_chart_audio(chart, FreqAudioMode::Speed, 50, || false).unwrap();
+            });
+            waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(!previous.is_released());
+            drop(retired_callback);
+            worker.join().unwrap();
+        });
+        assert!(previous.is_released());
+        assert_eq!(raw.chart_audio_settings(), (FreqAudioMode::Speed, 50));
     }
 }

@@ -591,9 +591,11 @@ pub(super) fn skin_rotation_center(center: i32) -> Point {
 
 /// beatoraja's 3x3 grid is numbered like a keypad, with a bottom-left origin.
 pub(super) fn skin_offset_anchor(center: i32) -> Option<Point> {
-    (1..=9)
-        .contains(&center)
-        .then(|| Point { x: ((center - 1) % 3) as f32 * 0.5, y: ((center - 1) / 3) as f32 * 0.5 })
+    if !(1..=9).contains(&center) {
+        return None;
+    }
+    let index = center - 1;
+    Some(Point { x: (index % 3) as f32 * 0.5, y: (index / 3) as f32 * 0.5 })
 }
 
 pub(super) fn resolve_destination_frame(

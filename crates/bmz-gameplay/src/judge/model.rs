@@ -162,47 +162,6 @@ impl JudgeWindows {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn window(bad_slow_us: i64, empty_poor_slow_us: i64) -> JudgeWindow {
-        JudgeWindow {
-            pgreat_us: 10,
-            great_us: 20,
-            good_us: 30,
-            bad_fast_us: 40,
-            bad_slow_us,
-            empty_poor_fast_us: 50,
-            empty_poor_slow_us,
-            fast_bands: None,
-        }
-    }
-
-    #[test]
-    fn result_settle_margin_uses_largest_slow_window() {
-        assert_eq!(window(280, 150).result_settle_margin_us(), 280);
-        assert_eq!(window(120, 180).result_settle_margin_us(), 180);
-        assert_eq!(window(12, 15).result_settle_margin_us(), 15);
-    }
-
-    #[test]
-    fn window_set_result_margin_includes_scratch_and_long_end() {
-        let windows = JudgeWindows {
-            note: window(100, 90),
-            scratch: window(110, 140),
-            long_note_end: window(180, 120),
-            long_scratch_end: window(150, 130),
-            long_note_end_fast: None,
-            long_scratch_end_fast: None,
-            long_note_release_margin_us: 0,
-            long_scratch_release_margin_us: 0,
-        };
-
-        assert_eq!(windows.result_settle_margin_us(), 180);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JudgementEvent {
     pub note_id: Option<NoteId>,
@@ -359,4 +318,45 @@ pub struct LaneJudgeState {
     pub last_press_time: Option<TimeUs>,
     pub next_mine_index: usize,
     pub(crate) scratch_press_absorbed_at: Option<TimeUs>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(bad_slow_us: i64, empty_poor_slow_us: i64) -> JudgeWindow {
+        JudgeWindow {
+            pgreat_us: 10,
+            great_us: 20,
+            good_us: 30,
+            bad_fast_us: 40,
+            bad_slow_us,
+            empty_poor_fast_us: 50,
+            empty_poor_slow_us,
+            fast_bands: None,
+        }
+    }
+
+    #[test]
+    fn result_settle_margin_uses_largest_slow_window() {
+        assert_eq!(window(280, 150).result_settle_margin_us(), 280);
+        assert_eq!(window(120, 180).result_settle_margin_us(), 180);
+        assert_eq!(window(12, 15).result_settle_margin_us(), 15);
+    }
+
+    #[test]
+    fn window_set_result_margin_includes_scratch_and_long_end() {
+        let windows = JudgeWindows {
+            note: window(100, 90),
+            scratch: window(110, 140),
+            long_note_end: window(180, 120),
+            long_scratch_end: window(150, 130),
+            long_note_end_fast: None,
+            long_scratch_end_fast: None,
+            long_note_release_margin_us: 0,
+            long_scratch_release_margin_us: 0,
+        };
+
+        assert_eq!(windows.result_settle_margin_us(), 180);
+    }
 }

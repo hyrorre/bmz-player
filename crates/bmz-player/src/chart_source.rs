@@ -297,9 +297,7 @@ impl<'a> ArchivePreviewFiles<'a> {
                 }
             }
         }
-        self.first_in_folder
-            .get(folder)
-            .map_or_else(|| preview, |name| name.to_string_lossy().into_owned())
+        self.first_in_folder.get(folder).map_or(preview, |name| name.to_string_lossy().into_owned())
     }
 }
 

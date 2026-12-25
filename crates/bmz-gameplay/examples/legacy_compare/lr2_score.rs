@@ -368,9 +368,9 @@ impl Lr2ScoreRecorder {
             // Nothing was logged (song_runtime <= 0): every sample repeats the
             // first one, which holds the starting gauges.
             let graphs = &mut *self.graphs;
-            for gauge in 0..6 {
-                let first = graphs.hp[gauge][0];
-                graphs.hp[gauge].fill(first);
+            for samples in &mut graphs.hp {
+                let first = samples[0];
+                samples.fill(first);
             }
             let (combo, exscore) = (graphs.combo[0], graphs.exscore[0]);
             graphs.combo.fill(combo);

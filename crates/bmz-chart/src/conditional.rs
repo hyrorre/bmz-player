@@ -104,183 +104,6 @@ impl Condition {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    fn import(text: &str) -> Result<PlayableChart, ImportError> {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-        Ok(crate::import::import_chart(file.path(), Some(1), false)?.chart)
-    }
-    const HEAD: &str = "#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n";
-
-    #[test]
-    fn default_counts_and_all_assets_with_stable_notes() {
-        let chart = import(&format!("{HEAD}#00111:01\n#CONDITIONAL 2\n#WHEN SCORE>=2\n#00311:0202\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n")).unwrap();
-        assert_eq!(chart.total_notes, 2);
-        assert_eq!(chart.sounds.len(), 2);
-        let program = chart.metadata.conditional.as_ref().unwrap();
-        let selected = program.materialize(&[Some(0)]).unwrap();
-        assert_eq!(selected.total_notes, 3);
-        assert_eq!(selected.lane_notes[1][0].id, chart.lane_notes[1][0].id);
-        assert_eq!(program.evaluation_time(0, &chart), TimeUs(4_000_000));
-    }
-
-    #[test]
-    fn keyboard_branches_distinguish_simultaneous_visible_and_invisible_lanes() {
-        use crate::import::{BmsRandomSource, import_chart_bytes_with_random_source};
-
-        for (mode, x, key_x, visible, hidden) in [
-            ("keyboard-24k", 25, 17, Lane::WheelUp, Lane::Key17),
-            ("keyboard-24k-double", 34, 1, Lane::Key32, Lane::Key1),
-        ] {
-            let bmson = serde_json::json!({
-                "version": "1.0.0",
-                "info": {"title":"T", "artist":"A", "genre":"G", "level":1,
-                         "mode_hint":mode, "resolution":240, "init_bpm":120},
-                "sound_channels": [{"name":"a.wav","notes":[{"x":x,"y":240,"l":0,"c":false}]}],
-                "key_channels": [{"name":"b.wav","notes":[{"x":key_x,"y":240}]}],
-                "conditional_blocks": [{"y":960,"branches":[
-                    {"when":"SCORE>=1", "sound_channels":[
-                        {"name":"c.wav","notes":[{"x":1,"y":1200,"l":0,"c":false}]}
-                    ]},
-                    {"default":true}
-                ]}]
-            });
-            let chart = import_chart_bytes_with_random_source(
-                std::path::Path::new("keyboard.bmson"),
-                bmson.to_string().as_bytes(),
-                BmsRandomSource::Seed(None),
-                false,
-            )
-            .unwrap()
-            .chart;
-            let ids = |chart: &PlayableChart| {
-                let tap = &chart.lane_notes[visible.index()][0];
-                let key = &chart.lane_notes[hidden.index()][0];
-                assert_eq!((tap.kind, key.kind), (NoteKind::Tap, NoteKind::Invisible));
-                assert_eq!(tap.time, key.time);
-                assert_ne!(tap.id, key.id, "{mode}");
-                (tap.id, key.id)
-            };
-            let initial = ids(&chart);
-            let selected =
-                chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
-            assert_eq!(selected.total_notes, chart.total_notes + 1);
-            assert_eq!(ids(&selected), initial);
-        }
-    }
-
-    #[test]
-    fn distinct_subtick_notes_keep_distinct_ids() {
-        let data = format!("0101{}", "00".repeat(8190));
-        let chart = import(&format!("{HEAD}#CONDITIONAL 0\n#WHEN AUTO==1\n#00111:{data}\n#DEFAULT\n#00111:{data}\n#ENDCONDITIONAL\n")).unwrap();
-        let notes = &chart.lane_notes[bmz_core::lane::Lane::Key1.index()];
-        assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].tick, notes[1].tick);
-        assert_ne!(notes[0].id, notes[1].id);
-        assert_ne!(notes[0].time, notes[1].time);
-    }
-
-    #[test]
-    fn fractional_evaluation_keeps_import_time_precision_and_start_margin() {
-        let data = format!("0101{}", "00".repeat(8190));
-        let mut chart = import(&format!("{HEAD}#00011:01\n#00111:{data}\n#CONDITIONAL 1.0001220703125\n#WHEN AUTO==1\n#00211:01\n#DEFAULT\n#ENDCONDITIONAL\n")).unwrap();
-        crate::start_margin::apply_start_note_margin(&mut chart);
-        let program = chart.metadata.conditional.as_ref().unwrap();
-        assert_eq!(program.evaluation_time(0, &chart), TimeUs(3_000_244));
-        let selected = program.materialize(&[Some(0)]).unwrap();
-        assert_eq!(program.evaluation_time(0, &selected), TimeUs(3_000_244));
-    }
-
-    #[test]
-    fn bpm_stop_and_future_measure_length_retime_following_branch() {
-        let chart = import(&format!("{HEAD}#BPM01 240\n#STOP01 192\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00108:01\n#00109:01\n#00202:0.5\n#DEFAULT\n#ENDCONDITIONAL\n#CONDITIONAL 3\n#WHEN AUTO==1\n#00411:02\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n")).unwrap();
-        let p = chart.metadata.conditional.as_ref().unwrap();
-        assert_eq!(p.evaluation_time(1, &chart), TimeUs(6_000_000));
-        let selected = p.materialize(&[Some(0), None]).unwrap();
-        assert_eq!(p.evaluation_time(0, &selected), TimeUs(2_000_000));
-        assert_eq!(p.evaluation_time(1, &selected), TimeUs(4_500_000));
-        assert_eq!(selected.lane_notes.iter().flatten().next().unwrap().time, TimeUs(5_500_000));
-    }
-
-    #[test]
-    fn ln_can_link_common_head_to_branch_end() {
-        let chart = import(&format!("{HEAD}#LNOBJ ZZ\n#00011:01\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:ZZ\n#DEFAULT\n#00311:ZZ\n#ENDCONDITIONAL\n")).unwrap();
-        assert_eq!(chart.long_notes.len(), 1);
-        let selected =
-            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
-        assert_eq!(selected.long_notes[0].start_note_id, chart.long_notes[0].start_note_id);
-        assert_eq!(selected.long_notes[0].end_time, TimeUs(4_000_000));
-    }
-
-    #[test]
-    fn hln_alternatives_keep_distinct_preloaded_voices_for_same_position() {
-        let chart = import(&format!("{HEAD}#LNMODE 4\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00251:02\n#00351:02\n#DEFAULT\n#00251:01\n#00351:01\n#ENDCONDITIONAL\n")).unwrap();
-        let selected =
-            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
-        let old = chart.long_notes[0].sound.unwrap();
-        let new = selected.long_notes[0].sound.unwrap();
-        assert_ne!(old, new);
-        assert!(chart.sounds.iter().find(|a| a.id == old).unwrap().path.ends_with("a.wav"));
-        assert!(chart.sounds.iter().find(|a| a.id == new).unwrap().path.ends_with("b.wav"));
-    }
-
-    #[test]
-    fn hln_and_bga_resources_cover_combinations_of_independent_blocks() {
-        let chart = import(&format!("{HEAD}#HLNOBJ ZZ\n#BMP01 branch.mpg\n#CONDITIONAL 0\n#WHEN AUTO==1\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n#CONDITIONAL 2\n#WHEN AUTO==1\n#00311:ZZ\n#00304:01\n#DEFAULT\n#ENDCONDITIONAL\n")).unwrap();
-        assert!(chart.metadata.has_bga);
-        let selected =
-            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0), Some(0)]).unwrap();
-        let sound = selected.long_notes[0].sound.unwrap();
-        assert!(
-            chart.sounds.iter().any(|asset| asset.id == sound && asset.path.ends_with("a.wav"))
-        );
-    }
-
-    #[test]
-    fn dropped_program_lines_keep_common_and_outer_default() {
-        let kept = |text: &str| {
-            let mut lines = DroppedProgramLines::default();
-            text.lines().filter(|l| lines.keeps(l)).collect::<Vec<_>>().join("|")
-        };
-        assert_eq!(
-            kept("#A\n#CONDITIONAL 1\n#WHEN X\n#B\n#DEFAULT\n#C\n#ENDCONDITIONAL\n#D"),
-            "#A|#C|#D"
-        );
-        // A nested block drops its lines and the rest of the outer DEFAULT after it.
-        assert_eq!(
-            kept(
-                "#CONDITIONAL 1\n#DEFAULT\n#A\n#CONDITIONAL 1\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C\n#ENDCONDITIONAL\n#D"
-            ),
-            "#A|#D"
-        );
-        // Outside a block, #DEFAULT / #WHEN only drop themselves; a stray #ENDCONDITIONAL is ignored.
-        assert_eq!(kept("#WHEN X\n#A\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C"), "#A|#B|#C");
-        assert!(DroppedProgramLines::is_directive(" #when x"));
-        assert!(!DroppedProgramLines::is_directive("#DEF 1"));
-    }
-
-    #[test]
-    fn malformed_branches_fall_back_with_partial_provenance() {
-        for body in [
-            "#CONDITIONAL 1\n#WHEN AUTO==1\n#00011:01\n#DEFAULT\n#ENDCONDITIONAL",
-            "#CONDITIONAL 1.5\n#WHEN AUTO==1\n#00102:0.5\n#DEFAULT\n#ENDCONDITIONAL",
-            "#CONDITIONAL 1\n#WHEN AUTO==1\n#WAV01 other.wav\n#DEFAULT\n#ENDCONDITIONAL",
-            "#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:01\n#ENDCONDITIONAL",
-            "#CONDITIONAL 1\n#WHEN TYPO==1\n#DEFAULT\n#ENDCONDITIONAL",
-            "#WHEN AUTO==1\n#00211:01\n#DEFAULT\n#ENDCONDITIONAL",
-            "#DEFAULT\n#00211:01",
-        ] {
-            let chart = import(&format!("{HEAD}{body}\n")).unwrap();
-            assert!(chart.metadata.kaleid.partial(), "{body}");
-            assert!(chart.metadata.kaleid.source.conditional);
-            assert!(chart.metadata.conditional.is_none());
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ConditionalBlock {
     pub position: f64,
@@ -1268,5 +1091,182 @@ impl ConditionalProgram {
             visit(&self.materialize_with(&choices, false)?.sounds)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn import(text: &str) -> Result<PlayableChart, ImportError> {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        Ok(crate::import::import_chart(file.path(), Some(1), false)?.chart)
+    }
+    const HEAD: &str = "#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n";
+
+    #[test]
+    fn default_counts_and_all_assets_with_stable_notes() {
+        let chart = import(&format!("{HEAD}#00111:01\n#CONDITIONAL 2\n#WHEN SCORE>=2\n#00311:0202\n#DEFAULT\n#00311:01\n#ENDCONDITIONAL\n")).unwrap();
+        assert_eq!(chart.total_notes, 2);
+        assert_eq!(chart.sounds.len(), 2);
+        let program = chart.metadata.conditional.as_ref().unwrap();
+        let selected = program.materialize(&[Some(0)]).unwrap();
+        assert_eq!(selected.total_notes, 3);
+        assert_eq!(selected.lane_notes[1][0].id, chart.lane_notes[1][0].id);
+        assert_eq!(program.evaluation_time(0, &chart), TimeUs(4_000_000));
+    }
+
+    #[test]
+    fn keyboard_branches_distinguish_simultaneous_visible_and_invisible_lanes() {
+        use crate::import::{BmsRandomSource, import_chart_bytes_with_random_source};
+
+        for (mode, x, key_x, visible, hidden) in [
+            ("keyboard-24k", 25, 17, Lane::WheelUp, Lane::Key17),
+            ("keyboard-24k-double", 34, 1, Lane::Key32, Lane::Key1),
+        ] {
+            let bmson = serde_json::json!({
+                "version": "1.0.0",
+                "info": {"title":"T", "artist":"A", "genre":"G", "level":1,
+                         "mode_hint":mode, "resolution":240, "init_bpm":120},
+                "sound_channels": [{"name":"a.wav","notes":[{"x":x,"y":240,"l":0,"c":false}]}],
+                "key_channels": [{"name":"b.wav","notes":[{"x":key_x,"y":240}]}],
+                "conditional_blocks": [{"y":960,"branches":[
+                    {"when":"SCORE>=1", "sound_channels":[
+                        {"name":"c.wav","notes":[{"x":1,"y":1200,"l":0,"c":false}]}
+                    ]},
+                    {"default":true}
+                ]}]
+            });
+            let chart = import_chart_bytes_with_random_source(
+                std::path::Path::new("keyboard.bmson"),
+                bmson.to_string().as_bytes(),
+                BmsRandomSource::Seed(None),
+                false,
+            )
+            .unwrap()
+            .chart;
+            let ids = |chart: &PlayableChart| {
+                let tap = &chart.lane_notes[visible.index()][0];
+                let key = &chart.lane_notes[hidden.index()][0];
+                assert_eq!((tap.kind, key.kind), (NoteKind::Tap, NoteKind::Invisible));
+                assert_eq!(tap.time, key.time);
+                assert_ne!(tap.id, key.id, "{mode}");
+                (tap.id, key.id)
+            };
+            let initial = ids(&chart);
+            let selected =
+                chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
+            assert_eq!(selected.total_notes, chart.total_notes + 1);
+            assert_eq!(ids(&selected), initial);
+        }
+    }
+
+    #[test]
+    fn distinct_subtick_notes_keep_distinct_ids() {
+        let data = format!("0101{}", "00".repeat(8190));
+        let chart = import(&format!("{HEAD}#CONDITIONAL 0\n#WHEN AUTO==1\n#00111:{data}\n#DEFAULT\n#00111:{data}\n#ENDCONDITIONAL\n")).unwrap();
+        let notes = &chart.lane_notes[bmz_core::lane::Lane::Key1.index()];
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].tick, notes[1].tick);
+        assert_ne!(notes[0].id, notes[1].id);
+        assert_ne!(notes[0].time, notes[1].time);
+    }
+
+    #[test]
+    fn fractional_evaluation_keeps_import_time_precision_and_start_margin() {
+        let data = format!("0101{}", "00".repeat(8190));
+        let mut chart = import(&format!("{HEAD}#00011:01\n#00111:{data}\n#CONDITIONAL 1.0001220703125\n#WHEN AUTO==1\n#00211:01\n#DEFAULT\n#ENDCONDITIONAL\n")).unwrap();
+        crate::start_margin::apply_start_note_margin(&mut chart);
+        let program = chart.metadata.conditional.as_ref().unwrap();
+        assert_eq!(program.evaluation_time(0, &chart), TimeUs(3_000_244));
+        let selected = program.materialize(&[Some(0)]).unwrap();
+        assert_eq!(program.evaluation_time(0, &selected), TimeUs(3_000_244));
+    }
+
+    #[test]
+    fn bpm_stop_and_future_measure_length_retime_following_branch() {
+        let chart = import(&format!("{HEAD}#BPM01 240\n#STOP01 192\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00108:01\n#00109:01\n#00202:0.5\n#DEFAULT\n#ENDCONDITIONAL\n#CONDITIONAL 3\n#WHEN AUTO==1\n#00411:02\n#DEFAULT\n#00411:01\n#ENDCONDITIONAL\n")).unwrap();
+        let p = chart.metadata.conditional.as_ref().unwrap();
+        assert_eq!(p.evaluation_time(1, &chart), TimeUs(6_000_000));
+        let selected = p.materialize(&[Some(0), None]).unwrap();
+        assert_eq!(p.evaluation_time(0, &selected), TimeUs(2_000_000));
+        assert_eq!(p.evaluation_time(1, &selected), TimeUs(4_500_000));
+        assert_eq!(selected.lane_notes.iter().flatten().next().unwrap().time, TimeUs(5_500_000));
+    }
+
+    #[test]
+    fn ln_can_link_common_head_to_branch_end() {
+        let chart = import(&format!("{HEAD}#LNOBJ ZZ\n#00011:01\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:ZZ\n#DEFAULT\n#00311:ZZ\n#ENDCONDITIONAL\n")).unwrap();
+        assert_eq!(chart.long_notes.len(), 1);
+        let selected =
+            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
+        assert_eq!(selected.long_notes[0].start_note_id, chart.long_notes[0].start_note_id);
+        assert_eq!(selected.long_notes[0].end_time, TimeUs(4_000_000));
+    }
+
+    #[test]
+    fn hln_alternatives_keep_distinct_preloaded_voices_for_same_position() {
+        let chart = import(&format!("{HEAD}#LNMODE 4\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00251:02\n#00351:02\n#DEFAULT\n#00251:01\n#00351:01\n#ENDCONDITIONAL\n")).unwrap();
+        let selected =
+            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0)]).unwrap();
+        let old = chart.long_notes[0].sound.unwrap();
+        let new = selected.long_notes[0].sound.unwrap();
+        assert_ne!(old, new);
+        assert!(chart.sounds.iter().find(|a| a.id == old).unwrap().path.ends_with("a.wav"));
+        assert!(chart.sounds.iter().find(|a| a.id == new).unwrap().path.ends_with("b.wav"));
+    }
+
+    #[test]
+    fn hln_and_bga_resources_cover_combinations_of_independent_blocks() {
+        let chart = import(&format!("{HEAD}#HLNOBJ ZZ\n#BMP01 branch.mpg\n#CONDITIONAL 0\n#WHEN AUTO==1\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n#CONDITIONAL 2\n#WHEN AUTO==1\n#00311:ZZ\n#00304:01\n#DEFAULT\n#ENDCONDITIONAL\n")).unwrap();
+        assert!(chart.metadata.has_bga);
+        let selected =
+            chart.metadata.conditional.as_ref().unwrap().materialize(&[Some(0), Some(0)]).unwrap();
+        let sound = selected.long_notes[0].sound.unwrap();
+        assert!(
+            chart.sounds.iter().any(|asset| asset.id == sound && asset.path.ends_with("a.wav"))
+        );
+    }
+
+    #[test]
+    fn dropped_program_lines_keep_common_and_outer_default() {
+        let kept = |text: &str| {
+            let mut lines = DroppedProgramLines::default();
+            text.lines().filter(|l| lines.keeps(l)).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(
+            kept("#A\n#CONDITIONAL 1\n#WHEN X\n#B\n#DEFAULT\n#C\n#ENDCONDITIONAL\n#D"),
+            "#A|#C|#D"
+        );
+        // A nested block drops its lines and the rest of the outer DEFAULT after it.
+        assert_eq!(
+            kept(
+                "#CONDITIONAL 1\n#DEFAULT\n#A\n#CONDITIONAL 1\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C\n#ENDCONDITIONAL\n#D"
+            ),
+            "#A|#D"
+        );
+        // Outside a block, #DEFAULT / #WHEN only drop themselves; a stray #ENDCONDITIONAL is ignored.
+        assert_eq!(kept("#WHEN X\n#A\n#DEFAULT\n#B\n#ENDCONDITIONAL\n#C"), "#A|#B|#C");
+        assert!(DroppedProgramLines::is_directive(" #when x"));
+        assert!(!DroppedProgramLines::is_directive("#DEF 1"));
+    }
+
+    #[test]
+    fn malformed_branches_fall_back_with_partial_provenance() {
+        for body in [
+            "#CONDITIONAL 1\n#WHEN AUTO==1\n#00011:01\n#DEFAULT\n#ENDCONDITIONAL",
+            "#CONDITIONAL 1.5\n#WHEN AUTO==1\n#00102:0.5\n#DEFAULT\n#ENDCONDITIONAL",
+            "#CONDITIONAL 1\n#WHEN AUTO==1\n#WAV01 other.wav\n#DEFAULT\n#ENDCONDITIONAL",
+            "#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:01\n#ENDCONDITIONAL",
+            "#CONDITIONAL 1\n#WHEN TYPO==1\n#DEFAULT\n#ENDCONDITIONAL",
+            "#WHEN AUTO==1\n#00211:01\n#DEFAULT\n#ENDCONDITIONAL",
+            "#DEFAULT\n#00211:01",
+        ] {
+            let chart = import(&format!("{HEAD}{body}\n")).unwrap();
+            assert!(chart.metadata.kaleid.partial(), "{body}");
+            assert!(chart.metadata.kaleid.source.conditional);
+            assert!(chart.metadata.conditional.is_none());
+        }
     }
 }
