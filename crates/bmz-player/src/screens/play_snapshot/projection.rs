@@ -341,7 +341,7 @@ impl PlayfieldProjection {
             let opponent_view = PlayfieldView {
                 opponent_layout: Some(mode),
                 hide_auto_scratch_notes: false,
-                // Practice は対戦相手を持たない。相手の譜面は自分の ID 集合と対応しない。
+                // 相手の譜面は練習範囲外のノートを除いてあり、自分の ID 集合は使わない。
                 practice_source_hidden_notes: None,
                 replay_presses: &[],
                 chart: &opponent.chart,

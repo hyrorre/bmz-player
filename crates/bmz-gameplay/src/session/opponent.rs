@@ -59,6 +59,30 @@ impl BattleGhost {
         })
     }
 
+    /// Keep the history for the notes that survive a practice cut. Time alone
+    /// cannot distinguish a removed LN endpoint from a tap in the same chord.
+    pub fn judges_for_section(&self, section: &PlayableChart) -> Arc<[Judge]> {
+        let kept: std::collections::HashSet<_> = section
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind != NoteKind::Invisible)
+            .map(|note| note.id)
+            .collect();
+        let mut next = 0usize;
+        self.judges
+            .iter()
+            .copied()
+            .filter(|&judge| {
+                // As in next_through, an empty POOR belongs to the following
+                // note, or to the last one when the history ends with it.
+                let note = &self.notes[next.min(self.notes.len() - 1)];
+                next += usize::from(judge != Judge::EmptyPoor);
+                note.note_id.is_some_and(|id| kept.contains(&id))
+            })
+            .collect()
+    }
+
     pub(super) fn is_finished(&self) -> bool {
         self.next_judge == self.judges.len()
     }

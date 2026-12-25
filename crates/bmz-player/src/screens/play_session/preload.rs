@@ -2111,7 +2111,9 @@ fn transform_chart_for_play(
             || key_bucket_differs
             || crate::cli::latency_validation_enabled(),
     };
+    // Practice must cut and arrange the primary chart before adding display-only lanes.
     if battle_presentation
+        && !options.session_mode.is_practice()
         && options.battle_opponent.is_some()
         && let Some(opponent) = options.opponent_chart.as_deref()
     {
@@ -2215,6 +2217,38 @@ pub fn scored_chart_metrics_for_chart(
     })
 }
 
+fn source_hidden_notes(chart: &PlayableChart) -> std::collections::HashSet<NoteId> {
+    chart
+        .lane_notes
+        .iter()
+        .flatten()
+        .filter(|note| note.kind == NoteKind::Invisible)
+        .map(|note| note.id)
+        .collect()
+}
+
+fn prepare_practice_opponent(
+    chart: &mut PlayableChart,
+    opponent: &mut BattleOpponentOptions,
+    property: &PracticeProperty,
+) {
+    let ghost = opponent
+        .ghost
+        .take()
+        .and_then(|judges| bmz_gameplay::session::BattleGhost::new(chart, judges));
+    let hidden = source_hidden_notes(chart);
+    let (start, end) = property.section();
+    // Freeze the initial DEFAULT branch like the primary chart. Keep the
+    // opponent's original placement, rank and replay input clock.
+    chart.metadata.conditional = None;
+    bmz_chart::practice::apply_practice_section(chart, start, end);
+    // The opponent projection does not have the primary chart's hidden-note mask.
+    for notes in &mut chart.lane_notes {
+        notes.retain(|note| note.kind != NoteKind::Invisible || hidden.contains(&note.id));
+    }
+    opponent.ghost = ghost.map(|ghost| ghost.judges_for_section(chart));
+}
+
 pub fn build_practice_prepared_from_preloaded(
     mut preloaded: PreloadedPlaySession,
     profile: &ProfileConfig,
@@ -2224,7 +2258,11 @@ pub fn build_practice_prepared_from_preloaded(
 ) -> PreparedPlaySession {
     let mut chart = (*preloaded.chart).clone();
     apply_practice_property(&mut chart, property);
-    let double_option = if property.dp_flip { DoubleOption::Flip } else { DoubleOption::Off };
+    let double_option = if property.dp_flip && chart.layout_key_mode().is_double() {
+        DoubleOption::Flip
+    } else {
+        DoubleOption::Off
+    };
     let kept_invisible =
         (options.rule_mode == RuleMode::Lr2).then(|| take_invisible_notes(&mut chart));
     apply_double_option(&mut chart, double_option);
@@ -2243,6 +2281,13 @@ pub fn build_practice_prepared_from_preloaded(
     if let Some(taken) = kept_invisible {
         restore_invisible_notes(&mut chart, taken);
     }
+    if let (Some(other), Some(opponent)) =
+        (&mut preloaded.opponent_chart, &mut options.battle_opponent)
+    {
+        prepare_practice_opponent(Arc::make_mut(other), opponent, property);
+        apply_battle_opponent_chart(&mut chart, other);
+    }
+    preloaded.apply_loaded_chart(&mut options);
     applied_arrange.double_option = double_option;
     applied_arrange.key_mode_conversion = preloaded.applied_arrange.key_mode_conversion;
     applied_arrange.seven_to_nine_pattern = preloaded.applied_arrange.seven_to_nine_pattern;
@@ -2251,13 +2296,11 @@ pub fn build_practice_prepared_from_preloaded(
     applied_arrange.beatoraja_replay_layout = preloaded.applied_arrange.beatoraja_replay_layout;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.session_mode = SessionMode::Practice;
-    let mut assist_runtime = preloaded.assist_runtime;
     crate::assist::merge_arrange_assist_level(
-        &mut assist_runtime,
+        &mut options.assist_runtime,
         applied_arrange.arrange,
         applied_arrange.arrange_2p,
     );
-    options.assist_runtime = assist_runtime;
     options.autoplay = false;
     options.replay_player = None;
     let (practice_gauge, gauge_auto_shift, bottom_shiftable_gauge) =
@@ -2271,7 +2314,6 @@ pub fn build_practice_prepared_from_preloaded(
     options.double_option = double_option;
     options.playback_rate_percent = property.playback_rate_percent;
     let practice_mode = options.session_mode.is_practice();
-    options.score_save_disabled |= preloaded.score_save_disabled;
     let score_save_disabled = options.score_save_disabled;
     let playback_rate_percent = options.playback_rate_percent;
     let mut session =
@@ -2287,16 +2329,7 @@ pub fn build_practice_prepared_from_preloaded(
     let mut render_snapshot_cache =
         crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
     render_snapshot_cache.skin_chart = Arc::clone(&preloaded.render_snapshot_cache.skin_chart);
-    session.practice_source_hidden_notes = Some(Arc::new(
-        preloaded
-            .chart
-            .lane_notes
-            .iter()
-            .flatten()
-            .filter(|note| note.kind == NoteKind::Invisible)
-            .map(|note| note.id)
-            .collect(),
-    ));
+    session.practice_source_hidden_notes = Some(Arc::new(source_hidden_notes(&preloaded.chart)));
     let mut skin_attempt = preloaded.skin_attempt;
     skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.session_mode_index =
