@@ -787,6 +787,39 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
 }
 
 #[test]
+fn converted_export_uses_the_input_hs_fix_with_cli_precedence() {
+    use crate::config::profile_config::{HsFixConfig, KeyModeConversionConfig};
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+
+    let mut fixture = Fixture::new();
+    fs::write(&fixture.options.chart, "#TITLE Convert\n#BPM 120\n#WAV01 click.wav\n#00119:01\n")
+        .unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.key_mode_conversion = KeyModeConversionConfig::SpToDp;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.activate_play_mode(InputKeyMode::K14);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    for (override_value, expected) in [(None, 2), (Some("MinBpm"), 4)] {
+        if let Some(value) = override_value {
+            fixture.options.play_overrides.values.insert("hs-fix".into(), value.into());
+        }
+        let inputs =
+            prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+        let check = |prepared: prepare::Prepared| {
+            assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+            assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K14);
+            assert_eq!(prepared.play.session.hsfix_index, expected);
+            assert_eq!(prepared.play.skin_attempt.hsfix_index, Some(expected as usize));
+        };
+        #[cfg(windows)]
+        check(inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap());
+        check(inputs.start().unwrap());
+    }
+}
+
+#[test]
 fn converted_export_keeps_source_scoring_and_uses_input_fast_slow() {
     use crate::config::profile_config::{FastSlowDisplayScope, KeyModeConversionConfig};
     use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
