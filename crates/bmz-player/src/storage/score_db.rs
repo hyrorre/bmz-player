@@ -25,6 +25,10 @@ use crate::config::profile_config::ReplaySlotRule;
 use crate::ln_policy::LnScorePolicy;
 use crate::select_options::{DoubleOption, DoubleOptionScoreBucket};
 
+// Empty rules in old score_history rows mean Beatoraja. For deletion and import
+// identity, never merge unknown non-empty rule names into an existing bucket.
+const HISTORY_RULE_SQL: &str = "CASE rule_mode WHEN '' THEN 'Beatoraja' ELSE rule_mode END";
+
 mod codec;
 mod database_course;
 mod database_delete;

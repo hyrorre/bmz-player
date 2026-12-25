@@ -7,10 +7,17 @@ use anyhow::{Context, Result};
 use bmz_core::clear::ClearType;
 use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
 
-use super::{ScoreDatabase, ScoreKey, hash_to_hex};
+use super::{HISTORY_RULE_SQL, ScoreDatabase, ScoreKey, hash_to_hex};
 use crate::storage::network_db::NetworkDatabase;
 
 pub(crate) const LOCAL_SCORE_DELETE_LOCK_FILE: &str = ".local-score-delete.lock";
+
+fn chart_history_filter() -> String {
+    format!(
+        "chart_sha256=?1 AND (?2 IS NULL OR
+         (ln_policy=?2 AND double_option=?3 AND {HISTORY_RULE_SQL}=?4))"
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartScoreDeleteScope {
@@ -439,15 +446,10 @@ impl ScoreDatabase {
                         preview.total_play_count.saturating_add(play_count.max(0) as u32);
                 }
 
-                let mut hist_stmt = self.conn.prepare(
-                    "SELECT id, course_score_id
-                     FROM score_history
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4
-                     ORDER BY id",
-                )?;
+                let mut hist_stmt = self.conn.prepare(&format!(
+                    "SELECT id, course_score_id FROM score_history WHERE {} ORDER BY id",
+                    chart_history_filter()
+                ))?;
                 let hist_rows = hist_stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
                 })?;
@@ -573,25 +575,29 @@ impl ScoreDatabase {
             ChartScoreDeleteScope::CurrentBucket(key) => Some(key),
             ChartScoreDeleteScope::AllBuckets { .. } => None,
         };
-        let filter = "chart_sha256=?1 AND (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))";
+        let history_filter = chart_history_filter();
         let key = params![
             sha_hex,
             bucket.map(|k| k.ln_policy.as_str()),
             bucket.map(|k| k.double_option.as_str()),
             bucket.map(|k| k.rule_mode.as_str())
         ];
-        tx.execute(&format!("DELETE FROM assisted_best WHERE {filter}"), key)?;
+        tx.execute(
+            "DELETE FROM assisted_best WHERE chart_sha256=?1 AND
+             (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))",
+            key,
+        )?;
         tx.execute(
             &format!(
                 "INSERT OR IGNORE INTO hidden_course_stages
-            SELECT id FROM score_history WHERE {filter} AND course_score_id IS NOT NULL"
+            SELECT id FROM score_history WHERE {history_filter} AND course_score_id IS NOT NULL"
             ),
             key,
         )?;
         tx.execute(
             &format!(
                 "UPDATE retained_player_max SET max_combo=MAX(max_combo, COALESCE((
-            SELECT MAX(max_combo) FROM score_history WHERE {filter} AND source_kind='Local'
+            SELECT MAX(max_combo) FROM score_history WHERE {history_filter} AND source_kind='Local'
                 AND course_score_id IS NULL AND normal_best_eligible=1),0))"
             ),
             key,
@@ -603,16 +609,10 @@ impl ScoreDatabase {
                 let rule = key.rule_mode.as_str();
 
                 {
-                    let mut stmt = tx.prepare(
-                        "SELECT id, replay_path
-                         FROM score_history
-                         WHERE chart_sha256 = ?1
-                           AND ln_policy = ?2
-                           AND double_option = ?3
-                           AND rule_mode = ?4
-                           AND course_score_id IS NULL
-                         ORDER BY id",
-                    )?;
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT id, replay_path FROM score_history
+                         WHERE {history_filter} AND course_score_id IS NULL ORDER BY id"
+                    ))?;
                     let rows = stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
                         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                     })?;
@@ -673,17 +673,13 @@ impl ScoreDatabase {
                 )? as u32;
                 super::remember_import_keys(&tx, &deleted_history_ids)?;
                 tx.execute(
-                    "DELETE FROM score_history
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4
-                       AND course_score_id IS NULL",
+                    &format!("DELETE FROM score_history WHERE {history_filter} AND course_score_id IS NULL"),
                     params![sha_hex, ln, dbl, rule],
                 )?;
                 // External scorelogs do not distinguish DOUBLE buckets.
                 tx.execute(
-                    "DELETE FROM imported_best_updates
+                    &format!(
+                        "DELETE FROM imported_best_updates
                      WHERE target_kind = 'chart'
                        AND target_hash = ?1
                        AND ln_policy = ?2
@@ -694,9 +690,10 @@ impl ScoreDatabase {
                        )
                        AND NOT EXISTS (
                            SELECT 1 FROM score_history
-                           WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND rule_mode = ?3
+                           WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND {HISTORY_RULE_SQL} = ?3
                              AND course_score_id IS NULL
-                       )",
+                       )"
+                    ),
                     params![sha_hex, ln, rule],
                 )?;
 

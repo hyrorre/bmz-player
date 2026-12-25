@@ -2,21 +2,11 @@ use super::*;
 use crate::storage::network_db::NetworkDatabase;
 use rusqlite::TransactionBehavior;
 
-// IR downloads retain the original source_kind. A history linked to both
-// sources must survive too. Never infer an import from Local or a stage.
-const HISTORY: &str = "SELECT id,source_kind FROM score_history h
-    WHERE source_kind IN ('Lr2','Beatoraja','Lr2Oraja','Lr2OrajaDx')
-      AND (?1 IS NULL OR rule_mode=?1) AND course_score_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id=h.id)
-      AND NOT EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')";
+const IR_SOURCE: &str =
+    "EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')";
 // A single row may represent both an IR download and a file import.
 // Remove only the imported metadata and re-evaluate the Select counters.
-const SHARED: &str = "SELECT id,source_kind FROM score_history h
-    WHERE source_kind IN ('Lr2','Beatoraja','Lr2Oraja','Lr2OrajaDx')
-      AND (?1 IS NULL OR rule_mode=?1) AND course_score_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id=h.id)
-      AND EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')
-      AND (h.source_min_bp IS NOT NULL OR EXISTS (SELECT 1 FROM imported_play_counts WHERE chart_history_id=h.id)
+const IMPORT_METADATA: &str = "(h.source_min_bp IS NOT NULL OR EXISTS (SELECT 1 FROM imported_play_counts WHERE chart_history_id=h.id)
         OR EXISTS (SELECT 1 FROM imported_chart_modes WHERE history_id=h.id)
         OR EXISTS (SELECT 1 FROM imported_chart_details WHERE history_id=h.id)
         OR EXISTS (SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='score_db_aggregate'))";
@@ -48,7 +38,7 @@ impl ImportDeletion {
         let version = data_version(&tx)?;
         let filter = [rule.map(RuleMode::as_str)];
         let mut sources = [0; 4];
-        let mut collect = |sql| -> Result<Vec<i64>> {
+        let mut collect = |sql: &str| -> Result<Vec<i64>> {
             let mut stmt = tx.prepare(sql)?;
             let mut rows = stmt.query(filter)?;
             let mut ids = Vec::new();
@@ -65,9 +55,16 @@ impl ImportDeletion {
             }
             Ok(ids)
         };
-        let history = collect(HISTORY)?;
+        // IR downloads retain the original source_kind. Never infer an import from Local or a stage.
+        let candidates = format!(
+            "SELECT id,source_kind FROM score_history h
+             WHERE source_kind IN ('Lr2','Beatoraja','Lr2Oraja','Lr2OrajaDx')
+               AND (?1 IS NULL OR {HISTORY_RULE_SQL}=?1) AND course_score_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id=h.id)"
+        );
+        let history = collect(&format!("{candidates} AND NOT {IR_SOURCE}"))?;
         let courses = collect(COURSES)?;
-        let shared = collect(SHARED)?;
+        let shared = collect(&format!("{candidates} AND {IR_SOURCE} AND {IMPORT_METADATA}"))?;
         let updates = tx.query_row(
             "SELECT COUNT(*) FROM imported_best_updates WHERE ?1 IS NULL OR rule_mode=?1",
             filter,

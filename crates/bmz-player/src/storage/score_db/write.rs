@@ -235,13 +235,15 @@ pub(super) fn insert_score_history(
 // independent BP minimum, or local row id. Include the destination rule.
 fn import_fingerprint(conn: &Connection, id: i64) -> Result<Option<[u8; 32]>> {
     use sha2::{Digest, Sha256};
-    let mut stmt=conn.prepare_cached("SELECT json_array(source_kind,chart_sha256,ln_policy,double_option,
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT json_array(source_kind,chart_sha256,ln_policy,double_option,
         clear_type,gauge_type,gauge_value,total_notes,ex_score,bp,cb,max_combo,
         fast_pgreat,slow_pgreat,fast_great,slow_great,fast_good,slow_good,fast_bad,slow_bad,
         fast_poor,slow_poor,fast_empty_poor,slow_empty_poor,random_seed,arrange,arrange_2p,
-        gauge_option,rule_mode,assist_mask,autoplay,applied_double_option,seed_scheme)
+        gauge_option,{HISTORY_RULE_SQL},assist_mask,autoplay,applied_double_option,seed_scheme)
         FROM score_history WHERE id=?1 AND source_kind IN ('Lr2','Beatoraja','Lr2Oraja','Lr2OrajaDx')
-        AND course_score_id IS NULL")?;
+        AND course_score_id IS NULL"
+    ))?;
     Ok(stmt.query_row([id], |r| Ok(Sha256::digest(r.get_ref(0)?.as_bytes()?).into())).optional()?)
 }
 
