@@ -173,6 +173,86 @@ fn auto_opponent() -> BattleOpponentOptions {
     }
 }
 
+#[test]
+fn g_battle_auto_scratch_keeps_the_opponents_scratch_and_free_zone() {
+    for (mode, key) in [(KeyMode::K5, "11"), (KeyMode::K7, "19")] {
+        let (path, library, id) = super::cases_04::register_temp_bms(&format!(
+            "#BPM 120\n#WAV01 scratch.wav\n#001{key}:01\n#002SG:01\n#00316:01\n#004SG:01\n"
+        ));
+        for independent in [false, true] {
+            let session = load_game_session_for_chart(
+                &library,
+                id,
+                &ProfileConfig::new_default("default", "Default", 1),
+                PlaySessionOptions {
+                    session_mode: SessionMode::GBattle,
+                    assist: AssistOptionConfig { auto_scratch: true, ..Default::default() },
+                    battle_opponent: independent.then(auto_opponent),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let chart = &session.chart;
+            assert_eq!(chart.source_key_mode().raw(), mode);
+            assert_eq!(session.scored_total_notes, 1);
+            assert_eq!(chart.bgm_events.len(), 1);
+            assert_eq!(chart.notes_for_lane(Lane::Scratch)[0].kind, NoteKind::DummyTap);
+            let display = chart.notes_for_lane(Lane::Scratch2);
+            assert_eq!(display[0].kind, NoteKind::Tap, "{mode:?} independent={independent}");
+            assert_eq!(display[0].sound, Some(chart.bgm_events[0].sound));
+            let [zone] = chart.metadata.free_zones.as_slice() else { panic!("missing 2P zone") };
+            assert_eq!(zone.lane, Lane::Scratch2);
+            assert_eq!(zone.inner_notes, [display[0].id]);
+            assert_eq!(zone.note_id, display[1].id);
+            if independent {
+                let rival = session.opponent.independent.as_ref().unwrap();
+                assert_eq!(rival.chart.notes_for_lane(Lane::Scratch)[0].kind, NoteKind::Tap);
+                assert_eq!(rival.chart.metadata.free_zones[0].lane, Lane::Scratch);
+                assert_eq!(rival.scored_total_notes, 2);
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn g_battle_auto_scratch_keeps_both_opponent_wheels() {
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    let path = data.paths.data_dir.join("wheels.bmson");
+    std::fs::write(&path, r#"{
+        "version":"1.0.0",
+        "info":{"mode_hint":"keyboard-24k","title":"KB","artist":"Test","genre":"Test","level":1,"resolution":240,"init_bpm":120,"judge_rank":2},
+        "sound_channels":[{"name":"a.wav","notes":[
+            {"x":1,"y":960,"l":0,"c":false},
+            {"x":25,"y":1200,"l":0,"c":false},
+            {"x":26,"y":1440,"l":0,"c":false}
+        ]}]
+    }"#).unwrap();
+    let id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+            .unwrap()
+            .chart_id;
+    let session = load_game_session_for_chart(
+        &boot.library_db,
+        id,
+        &boot.profile_config,
+        PlaySessionOptions {
+            session_mode: SessionMode::GBattle,
+            assist: AssistOptionConfig { auto_scratch: true, ..Default::default() },
+            battle_opponent: Some(auto_opponent()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(session.scored_total_notes, 1);
+    assert_eq!(session.chart.bgm_events.len(), 2);
+    for (own, display) in [(Lane::WheelUp, Lane::WheelUp2), (Lane::WheelDown, Lane::WheelDown2)] {
+        assert_eq!(session.chart.notes_for_lane(own)[0].kind, NoteKind::DummyTap);
+        assert_eq!(session.chart.notes_for_lane(display)[0].kind, NoteKind::Tap);
+    }
+}
+
 fn native_opponent_session(mode: KeyMode, primary: Lane, session_mode: SessionMode) -> GameSession {
     let mut player = chart();
     player.metadata.key_modes = PlayKeyModes::from_import(mode);

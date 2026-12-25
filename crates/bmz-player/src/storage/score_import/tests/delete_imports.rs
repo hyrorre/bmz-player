@@ -44,6 +44,98 @@ fn failed(sha: [u8; 32]) -> ScoreRecord {
 }
 
 #[test]
+fn legacy_empty_rule_chart_deletion_matches_the_preview_and_preserves_other_rules() {
+    let (_dir, mut db, _network) = profile();
+    let mut record = failed([1; 32]);
+    let key = ScoreKey::new(record.chart_sha256, record.ln_policy);
+    let scope = ChartScoreDeleteScope::CurrentBucket(key);
+    let lr2 = db.insert_score(&record).unwrap();
+    record.rule_mode = "FutureRule".into();
+    let unknown = db.insert_score(&record).unwrap();
+    record.rule_mode.clear();
+    record.score.max_combo = 80;
+    record.replay_path = "legacy.rep".into();
+    let legacy = db.insert_score(&record).unwrap();
+    record.rule_mode = "Beatoraja".into();
+    record.score.max_combo = 5;
+    record.replay_path.clear();
+    let current = db.insert_score(&record).unwrap();
+
+    let preview = db.preview_chart_score_deletion(scope).unwrap();
+    assert_eq!(preview.normal_history_ids, [legacy, current]);
+    let result = db.delete_chart_scores(scope).unwrap();
+    assert_eq!(result.deleted_history_ids, preview.normal_history_ids);
+    assert_eq!(result.unreferenced_replay_paths, ["legacy.rep"]);
+    assert_eq!(db.pending_deleted_score_history_ids().unwrap(), [legacy, current]);
+    assert_eq!(number(&db, "SELECT max_combo FROM retained_player_max"), 80);
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_history"), 2);
+    assert_eq!(db.existing_score_history_ids(&[lr2, unknown]).unwrap().len(), 2);
+    assert!(!db.preview_chart_score_deletion(scope).unwrap().has_anything_to_delete());
+}
+
+#[test]
+fn legacy_empty_rule_import_deletion_rebuilds_the_best_and_keeps_shared_ir_history() {
+    let (_dir, mut db, mut network) = profile();
+    let mut record = failed([1; 32]);
+    record.rule_mode.clear();
+    let key = ScoreKey::new(record.chart_sha256, record.ln_policy);
+    let local = db.insert_score(&record).unwrap();
+    record.source_kind = ScoreSourceKind::Beatoraja;
+    record.score.judges.fast_pgreat = 30;
+    let imported = db.insert_score(&record).unwrap();
+    record.score.judges.fast_pgreat = 20;
+    record.source_min_bp = Some(1);
+    let shared = db.insert_score(&record).unwrap();
+    db.attach_score_history_source(
+        shared,
+        &ScoreHistorySourceRecord {
+            key: ScoreHistorySourceKey {
+                source: "bmz_ir".into(),
+                provider: "test".into(),
+                account_id: "1".into(),
+                remote_score_id: "2".into(),
+            },
+            verification: String::new(),
+            server_received_at: 0,
+            imported_at: 42,
+        },
+    )
+    .unwrap();
+    record.rule_mode = "Dx".into();
+    let dx = db.insert_score(&record).unwrap();
+    let scope = Some(RuleMode::Beatoraja);
+    let plan = preview(&db, scope);
+    assert_eq!(plan.counts(), (2, 0));
+    assert!(plan.execute(&mut network).unwrap().is_none());
+    assert!(preview(&db, scope).is_empty());
+    assert_eq!(db.existing_score_history_ids(&[local, shared, dx]).unwrap().len(), 3);
+    assert_eq!(number(&db, "SELECT COUNT(*) FROM score_history WHERE rule_mode=''"), 2);
+    assert_eq!(number(&db, "SELECT COUNT(source_min_bp) FROM score_history WHERE rule_mode=''"), 0);
+    assert_eq!(db.best_ex_score(key).unwrap(), Some(40));
+    assert!(network.is_local_score_deleted(imported).unwrap());
+    assert!(!network.is_local_score_deleted(shared).unwrap());
+    record.rule_mode = "Beatoraja".into();
+    assert!(db.has_same_score_from_source(&record).unwrap());
+}
+
+#[test]
+fn legacy_empty_rule_reimport_restores_the_original_ir_key() {
+    let (_dir, mut db, mut network) = profile();
+    let (library, _, sha, _) = open_test_databases();
+    let source = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&source, &sha, 100, 0);
+    import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 42).unwrap();
+    let old = number(&db, "SELECT id FROM score_history");
+    let key = db.ir_submission_idempotency_key_for_history(old).unwrap();
+    db.conn().execute("UPDATE score_history SET rule_mode=''", []).unwrap();
+    preview(&db, Some(RuleMode::Beatoraja)).execute(&mut network).unwrap();
+    import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut db, 43).unwrap();
+    let new = number(&db, "SELECT id FROM score_history WHERE rule_mode='Beatoraja'");
+    assert_ne!(new, old);
+    assert_eq!(db.ir_submission_idempotency_key_for_history(new).unwrap(), key);
+}
+
+#[test]
 fn v53_infers_assists_from_counts_without_copying_recorded_lamps() {
     let mut conn = Connection::open_in_memory().unwrap();
     crate::storage::common::configure_connection(&conn).unwrap();

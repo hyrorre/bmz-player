@@ -37,7 +37,11 @@ fn source_score_history_candidates(
     ignore_options: bool,
 ) -> Result<Vec<SourceScoreHistoryMatch>> {
     let judges = &record.score.judges;
-    let mut statement = conn.prepare(
+    let rule = match record.rule_mode.as_str() {
+        "" => RuleMode::Beatoraja.as_str(),
+        rule => rule,
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT id, device_type, source_min_bp,
                 EXISTS (SELECT 1 FROM score_history_sources AS origin
                         WHERE origin.score_history_id = score_history.id
@@ -72,7 +76,7 @@ fn source_score_history_candidates(
            AND (?34 OR arrange = ?26)
            AND (?34 OR arrange_2p = ?27)
            AND gauge_option = ?28
-           AND rule_mode = ?29
+           AND {HISTORY_RULE_SQL} = ?29
            AND assist_mask = ?30
            AND autoplay = ?31
            AND (?34 OR applied_double_option = ?32)
@@ -85,8 +89,8 @@ fn source_score_history_candidates(
             WHERE score_best.best_score_history_id = score_history.id
          ) DESC,
          id ASC
-         LIMIT CASE WHEN ?34 THEN 2 ELSE 1 END",
-    )?;
+         LIMIT CASE WHEN ?34 THEN 2 ELSE 1 END"
+    ))?;
     let values = params![
         record.source_kind.as_str(),
         hash_to_hex(&record.chart_sha256),
@@ -116,7 +120,7 @@ fn source_score_history_candidates(
         record.arrange.as_str(),
         record.arrange_2p.as_str(),
         record.gauge_option.as_str(),
-        record.rule_mode.as_str(),
+        rule,
         record.assist_mask,
         record.autoplay,
         record.applied_double_option.to_persistent_str(),
@@ -149,21 +153,17 @@ fn source_score_history_candidates(
             "SELECT json_array(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )?
         .query_row(&values[..33], |r| Ok(Sha256::digest(r.get_ref(0)?.as_bytes()?).into()))?;
-    let mut restored=conn.prepare_cached(
+    let mut restored = conn.prepare_cached(&format!(
         "SELECT h.id,h.device_type,h.source_min_bp,
           EXISTS(SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='score_db_aggregate'),h.played_at
          FROM imported_ir_keys k JOIN score_history_ir_identity i USING(idempotency_key)
          JOIN score_history h ON h.id=i.score_history_id
-         WHERE k.fingerprint=?1 AND h.chart_sha256=?2 AND h.source_kind=?3 AND h.rule_mode=?4
-         AND EXISTS(SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')")?;
+         WHERE k.fingerprint=?1 AND h.chart_sha256=?2 AND h.source_kind=?3 AND {HISTORY_RULE_SQL}=?4
+         AND EXISTS(SELECT 1 FROM score_history_sources WHERE score_history_id=h.id AND source='bmz_ir')"
+    ))?;
     Ok(restored
         .query_map(
-            params![
-                digest,
-                hash_to_hex(&record.chart_sha256),
-                record.source_kind.as_str(),
-                record.rule_mode
-            ],
+            params![digest, hash_to_hex(&record.chart_sha256), record.source_kind.as_str(), rule],
             read,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?)

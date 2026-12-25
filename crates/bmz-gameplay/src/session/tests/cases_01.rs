@@ -50,9 +50,22 @@ fn chart_volume_sliders_scale_independently_for_attenuation_and_boost() {
     }
 }
 
+const DISPLAY_TAP: NoteId = NoteId(3);
+
+fn with_display_tap(mut chart: PlayableChart) -> PlayableChart {
+    // Both players use SoundId(7), but each note owns its own voice.
+    let mut tap = chart_with_keysound().lane_notes[Lane::Key1.index()].pop().unwrap();
+    tap.id = DISPLAY_TAP;
+    tap.lane = Lane::Key8;
+    tap.time = TimeUs(500_000);
+    tap.tick = ChartTick(96);
+    chart.lane_notes[Lane::Key8.index()].push(tap);
+    with_opponent_layout(chart)
+}
+
 #[test]
 fn display_only_opponent_judgement_does_not_change_primary_score_or_gauge() {
-    let mut session = session_with_autoplay(chart_with_keysound());
+    let mut session = session_with_autoplay(with_display_tap(chart_with_keysound()));
     session.autoplay = None;
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     session.opponent.score = Some(ScoreState::default());
@@ -63,7 +76,7 @@ fn display_only_opponent_judgement_does_not_change_primary_score_or_gauge() {
         &mut session,
         JudgeOutcome {
             events: vec![JudgementEvent {
-                note_id: Some(NoteId(1)),
+                note_id: Some(DISPLAY_TAP),
                 lane: Lane::Key8,
                 judge: Judge::PGreat,
                 side: TimingSide::Fast,
@@ -72,7 +85,7 @@ fn display_only_opponent_judgement_does_not_change_primary_score_or_gauge() {
                 affects_score: true,
                 advances_score: true,
             }],
-            keysound_volumes: vec![(NoteId(1), 0.0)],
+            keysound_volumes: vec![(DISPLAY_TAP, 0.0)],
             ..JudgeOutcome::default()
         },
     );
@@ -93,7 +106,7 @@ fn display_only_opponent_judgement_does_not_change_primary_score_or_gauge() {
 fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
     let opponent_chart = Arc::new(chart_with_keysound());
     let window = JudgeWindow::symmetric(16_000, 40_000, 80_000, 120_000, 500_000, 200_000);
-    let mut session = session_with_autoplay(chart_with_keysound());
+    let mut session = session_with_autoplay(with_display_tap(chart_with_keysound()));
     session.autoplay = None;
     session.opponent.independent = Some(BattleOpponentSession {
         ghost: None,
@@ -136,7 +149,7 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
         &mut session,
         JudgeOutcome {
             events: vec![JudgementEvent {
-                note_id: Some(NoteId(99)),
+                note_id: Some(DISPLAY_TAP),
                 lane: Lane::Key8,
                 judge: Judge::Poor,
                 side: TimingSide::Slow,
@@ -145,7 +158,7 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
                 affects_score: true,
                 advances_score: true,
             }],
-            keysound_volumes: vec![(NoteId(1), 0.0)],
+            keysound_volumes: vec![(DISPLAY_TAP, 0.0)],
             ..JudgeOutcome::default()
         },
     );
@@ -170,20 +183,12 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
         .any(|event| event.judgement.lane == Lane::Key8 && event.judgement.judge == Judge::Poor));
 }
 
-#[test]
-fn independent_battle_opponent_without_replay_uses_autoplay() {
-    let mut opponent_chart = chart_with_keysound();
-    opponent_chart.lane_notes[Lane::Key1.index()]
-        .extend(chart_with_mine(TimeUs(100_000), 8.0).lane_notes[Lane::Key1.index()].clone());
-    let opponent_chart = Arc::new(opponent_chart);
+fn independent_auto_opponent(opponent_chart: PlayableChart) -> BattleOpponentSession {
     let window = JudgeWindow::symmetric(16_000, 40_000, 80_000, 120_000, 500_000, 200_000);
-    let mut session = session_with_autoplay(with_opponent_layout(chart_with_keysound()));
-    session.autoplay = None;
-    session.display_only_lane_mask[Lane::Key8.index()] = true;
-    session.opponent.independent = Some(BattleOpponentSession {
+    BattleOpponentSession {
         ghost: None,
         conditional: Default::default(),
-        chart: Arc::clone(&opponent_chart),
+        chart: Arc::new(opponent_chart),
         scored_total_notes: 1,
         judge: JudgeEngine::new(window),
         base_judge_windows: JudgeWindows::uniform(window),
@@ -203,7 +208,68 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
         lane_hcn_timer: std::array::from_fn(|_| Default::default()),
         last_hcn_gauge_at: None,
         lane_hcn_gauge_at: std::array::from_fn(|_| None),
-    });
+    }
+}
+
+#[test]
+fn battle_miss_keeps_the_players_early_release_mute_in_the_same_outcome() {
+    for mode in [LongNoteMode::Ln, LongNoteMode::Cn] {
+        for independent in [false, true] {
+            let mut chart = with_display_tap(ln_chart_with_start_sound_and_end_sound(None));
+            chart.metadata.long_note_mode = mode;
+            chart.long_notes[0].mode = Some(mode);
+            let mut session = session_with_autoplay(chart);
+            session.autoplay = None;
+            session.display_only_lane_mask[Lane::Key8.index()] = true;
+            if independent {
+                session.opponent.independent =
+                    Some(independent_auto_opponent(chart_with_keysound()));
+            } else {
+                session.opponent.score = Some(ScoreState::default());
+                session.opponent.gauge = Some(session.gauge.clone());
+            }
+            // The 1P early release expires in the same poll as the 2P miss.
+            session.base_judge_windows.long_note_release_margin_us = 50_000;
+            session.judge.set_window_set(session.base_judge_windows);
+            for input in [human_press(TimeUs(0)), human_release(TimeUs(600_000))] {
+                let outcome = session.judge.process_input(&session.chart, input);
+                apply_judge_outcome(&mut session, outcome);
+            }
+            assert!(session.pending_keysound_volumes.is_empty());
+            let outcome = session.judge.process_misses(&session.chart, TimeUs(700_000));
+            assert!(
+                outcome
+                    .events
+                    .iter()
+                    .any(|event| event.lane == Lane::Key8 && event.judge == Judge::Poor)
+            );
+            assert!(outcome.events.iter().any(|event| event.lane == Lane::Key1));
+            assert_eq!(outcome.keysound_volumes, [(NoteId(1), 0.0)]);
+            apply_judge_outcome(&mut session, outcome);
+            assert_eq!(
+                session.pending_keysound_volumes,
+                [(NoteId(1), 0.0)],
+                "{mode:?} independent={independent}"
+            );
+            // A volume command can arrive separately from its judgement (ordered effects).
+            apply_judge_outcome(
+                &mut session,
+                JudgeOutcome { keysound_volumes: vec![(DISPLAY_TAP, 0.0)], ..Default::default() },
+            );
+            assert_eq!(session.pending_keysound_volumes, [(NoteId(1), 0.0)]);
+        }
+    }
+}
+
+#[test]
+fn independent_battle_opponent_without_replay_uses_autoplay() {
+    let mut opponent_chart = chart_with_keysound();
+    opponent_chart.lane_notes[Lane::Key1.index()]
+        .extend(chart_with_mine(TimeUs(100_000), 8.0).lane_notes[Lane::Key1.index()].clone());
+    let mut session = session_with_autoplay(with_opponent_layout(chart_with_keysound()));
+    session.autoplay = None;
+    session.display_only_lane_mask[Lane::Key8.index()] = true;
+    session.opponent.independent = Some(independent_auto_opponent(opponent_chart));
     let mut audio = TestAudio::default();
 
     advance_session_frame(&mut session, &mut audio);

@@ -51,6 +51,8 @@ G-BATTLEで自分の配置を複製した場合の`battle_first_player_total`に
 ゲーム中の処理には必要な型を渡します。複数の情報を使う処理には`PlayKeyModes`を渡し、
 同じ譜面から各値を取得します。例えば相手レーンの複製は`source()`と`layout()`を使い、
 スクラッチの自動演奏は`auto_scratch_lanes()`で表示専用レーンを除きます。
+キー音の再生と音量変更も、対象の `NoteId` ごとに表示専用レーンを除外します。
+2Pの見逃しと1PのLN・CNの早離しが同時に確定しても、1Pの始端音はミュートします。
 
 - `SourceKeyMode`でDP OPTIONの適用可否、IRの譜面情報、対戦相手のリプレイで使えるレーンを決めます。
 - `RuleKeyMode`で判定窓、ゲージ、スコアとResultの得点表示を決めます。
