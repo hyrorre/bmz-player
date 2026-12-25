@@ -1637,6 +1637,204 @@ fn video_export_scene_matrix_keeps_play_length_and_sample_clock() {
 }
 
 #[test]
+fn recorded_chart_modifiers_match_live_judgements_in_slots_courses_and_video() {
+    use crate::config::profile_config::{
+        AssistLongNoteMode, AssistMineMode, AssistOptionConfig, AssistScrollMode, IrConfig,
+        IrProviderConfig, IrSendPolicyConfig, ReplaySlotRule,
+    };
+    use crate::screens::{
+        play_finish::{play_result_from_session, store_session_result},
+        play_session::{PlaySessionOptions, load_prepared_play_session_for_chart},
+        play_start::{
+            PlayStartOptions, apply_queued_replay, apply_replay, play_session_options_from_start,
+        },
+    };
+    use crate::storage::{
+        import::import_chart_file,
+        library_db::LibraryDatabase,
+        migration::{migrate_library_db, migrate_network_db, migrate_score_db},
+        network_db::NetworkDatabase,
+        replay::{QueuedCourseReplay, load_replay_slot},
+        score_db::ScoreDatabase,
+    };
+    use bmz_core::{
+        input::{InputDeviceKind, InputEvent, InputKind, InputSource},
+        lane::Lane,
+    };
+    use bmz_gameplay::{
+        rule::RuleMode,
+        session::{GameSession, PlayState, advance_session_frame},
+    };
+
+    let mut fixture = Fixture::new();
+    let paths = crate::paths::resolve_profile_paths(&fixture.paths, "default").unwrap();
+    fs::create_dir_all(&paths.replay_dir).unwrap();
+    crate::config::save::save_app_config(&fixture.paths.config_toml, &Default::default()).unwrap();
+    migrate_library_db(&fixture.paths.library_db).unwrap();
+    migrate_score_db(&paths.score_db).unwrap();
+    migrate_network_db(&paths.network_db).unwrap();
+    let mut library = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let mut scores = ScoreDatabase::open(&paths.score_db).unwrap();
+    let mut network = NetworkDatabase::open(&paths.network_db).unwrap();
+    let mut profile = crate::config::load::load_profile_config(&paths.profile_toml).unwrap();
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.replay.auto_save = true;
+    profile.replay.slot_rules[0] = ReplaySlotRule::Always;
+    fs::write(&fixture.options.chart, "#PLAYER 1\n#TITLE Modifiers\n#BPM 120\n#TOTAL 160\n#WAV01 click.wav\n#00111:01\n#00112:0001\n#00219:01\n#00213:0001\n#00311:01\n").unwrap();
+    let chart_id =
+        import_chart_file(&mut library, &fixture.options.chart, None, None, 0).unwrap().chart_id;
+    let assist = AssistOptionConfig {
+        long_note_mode: AssistLongNoteMode::AddLn,
+        long_note_rate: 1.0,
+        mine_mode: AssistMineMode::AddBlank,
+        scroll_mode: AssistScrollMode::Add,
+        scroll_section: 1,
+        scroll_rate: 1.0,
+        ..Default::default()
+    };
+    let mut live = load_prepared_play_session_for_chart(
+        &library,
+        chart_id,
+        &profile,
+        PlaySessionOptions { assist, arrange_seed: Some(0), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(live.session.chart.long_notes.len(), 4);
+    assert!(!live.score_save_disabled && live.session.assist.score_update_enabled());
+    let trace = |s: &mut GameSession, manual: bool| {
+        s.state = PlayState::Playing;
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut judgements = Vec::new();
+        let mut mines = Vec::new();
+        let mut gauge = Vec::new();
+        // Hold an added mine at 2 s, release the first added LN 900 ms early.
+        let mut edges = [
+            (1980, Lane::Key5, InputKind::Press),
+            (2000, Lane::Key1, InputKind::Press),
+            (2020, Lane::Key5, InputKind::Release),
+            (2100, Lane::Key1, InputKind::Release),
+            (3000, Lane::Key2, InputKind::Press),
+            (4000, Lane::Key2, InputKind::Release),
+            (4000, Lane::Key7, InputKind::Press),
+            (5000, Lane::Key7, InputKind::Release),
+            (5000, Lane::Key3, InputKind::Press),
+            (6000, Lane::Key3, InputKind::Release),
+            (6000, Lane::Key1, InputKind::Press),
+            (6010, Lane::Key1, InputKind::Release),
+        ]
+        .into_iter()
+        .peekable();
+        for ms in 0..=12_000 {
+            let time = TimeUs(ms * 1000);
+            if manual {
+                while let Some((_, lane, kind)) = edges.next_if(|(at, _, _)| *at == ms) {
+                    s.conditional.pending_inputs.push(InputEvent {
+                        lane,
+                        kind,
+                        time,
+                        source: InputSource::Human,
+                        device_kind: InputDeviceKind::Keyboard,
+                        scratch_direction: None,
+                    });
+                }
+            }
+            s.audio_clock.pause_at(time);
+            let frame = advance_session_frame(s, &mut audio);
+            judgements.extend(frame.judgements);
+            mines.extend(frame.mine_hits.iter().map(|m| (m.time, m.lane, m.damage)));
+            let value = s.gauge.current().value;
+            if gauge.last().is_none_or(|&(_, previous)| previous != value) {
+                gauge.push((time, value));
+            }
+        }
+        assert_eq!(s.state, PlayState::Finished);
+        let result = play_result_from_session(s);
+        assert_eq!(s.rule_mode, RuleMode::Beatoraja);
+        assert!(s.score.bp() > 0 && s.score.ex_score() > 0);
+        assert_eq!(mines, [(TimeUs(2_000_000), Lane::Key5, 10.0)]);
+        (judgements, mines, s.score.ex_score(), s.score.bp(), gauge, result.clear_type)
+    };
+    let expected = trace(&mut live.session, true);
+    let providers =
+        [IrProviderConfig::bmz_ir(), IrProviderConfig::rian_ir(), IrProviderConfig::bms_ir()]
+            .into_iter()
+            .map(|mut provider| {
+                provider.provider_key = provider.provider.clone();
+                provider.enabled = true;
+                provider.account_id = "test".to_owned();
+                provider.send_policy = IrSendPolicyConfig::Always;
+                provider
+            })
+            .collect();
+    let ir = IrConfig { providers, ..Default::default() };
+    let stored = store_session_result(
+        &mut scores,
+        &mut network,
+        &paths,
+        &profile.replay,
+        &ir,
+        &live.session,
+        1_700_000_001,
+        &live.applied_arrange,
+        live.score_key,
+        false,
+    )
+    .unwrap();
+    assert!(!stored.replay_path.is_empty());
+    let best = scores.best_scores_for_charts(&[live.score_key]).unwrap().pop().unwrap();
+    assert_eq!((best.ex_score, best.bp), (expected.2, expected.3));
+    let slot = scores.replay_slot(live.score_key, 0).unwrap().unwrap();
+    let file = load_replay_slot(&paths.root_dir.join(&slot.replay_path), &slot).unwrap();
+    assert_eq!(file.bmz_chart_modifiers.unwrap().seed, 0);
+    assert_eq!(file.rule_mode, Some(RuleMode::Beatoraja));
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.play.assist =
+        AssistOptionConfig { mine_mode: AssistMineMode::Remove, ..Default::default() };
+    crate::config::save::save_profile_config(&paths.profile_toml, &profile).unwrap();
+    let before = fs::read(&paths.profile_toml).unwrap();
+    for course in [false, true] {
+        let mut start = PlayStartOptions { assist: profile.play.assist, ..Default::default() };
+        if course {
+            apply_queued_replay(
+                &mut start,
+                &QueuedCourseReplay {
+                    position: 1,
+                    chart_id,
+                    chart_sha256: slot.chart_sha256,
+                    replay: file.clone(),
+                },
+            )
+            .unwrap();
+        } else {
+            apply_replay(&mut start, &file).unwrap();
+        }
+        let options = play_session_options_from_start(&Default::default(), start);
+        let mut replay =
+            load_prepared_play_session_for_chart(&library, chart_id, &profile, options).unwrap();
+        assert_eq!(trace(&mut replay.session, false), expected);
+    }
+    fixture.options.seed = None;
+    let snapshot = queued::QueuedExportProfile {
+        profile_toml: toml::to_string(&profile).unwrap(),
+        result_source_mode: None,
+        ir_table_source_prefix: None,
+        result_replay: Some(Box::new(file)),
+    };
+    let inputs = prepare::load_inputs_with_profile(
+        &fixture.options,
+        &fixture.paths,
+        Some("default"),
+        Some(snapshot),
+    )
+    .unwrap();
+    let mut video = inputs.start().unwrap();
+    assert_eq!(trace(&mut video.play.session, false), expected);
+    assert_eq!(fs::read(&paths.profile_toml).unwrap(), before);
+    assert_eq!(scores.recent_history(10, 0).unwrap().len(), 1);
+    assert_eq!(network.pending_ir_score_jobs(1_700_000_010, 10).unwrap().len(), 3);
+}
+
+#[test]
 fn saved_replay_reproduces_judgements_without_modifying_score_database() {
     let simulate = |fps: u64, show_inputs: bool| {
         let mut fixture = Fixture::new();

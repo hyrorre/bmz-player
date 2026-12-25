@@ -442,6 +442,18 @@ impl BeatorajaReplay {
         self.data.chart_modifiers.as_ref().is_some_and(RecordedChartModifiers::active)
     }
 
+    pub(super) fn conditional_branches(&self) -> Option<&[usize]> {
+        self.data.conditional_branches.as_deref()
+    }
+
+    pub(super) fn needs_shuffle_upgrade(&self, source: SourceKeyMode) -> bool {
+        // SP recordings may include the player's unused DP option.
+        let second =
+            source.is_double() || (self.key_mode_convert() == 2 && source.supports_battle());
+        let timed = |option| matches!(option, 4 | 6 | 7 | 9);
+        timed(self.data.randomoption) || (second && timed(self.data.randomoption2))
+    }
+
     pub(super) fn has_key_mode_settings(&self) -> bool {
         self.data.key_mode_convert == Some(0) || self.key_mode_convert() != 0
     }
