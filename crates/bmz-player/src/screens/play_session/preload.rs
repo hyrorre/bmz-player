@@ -1693,6 +1693,26 @@ fn transform_chart_import_with_source(
     let options = unplaced_options.as_ref().unwrap_or(options);
     let lr2_options = resolve_lr2_arrangement(&mut import, options, placed_sides);
     let options = lr2_options.as_ref().unwrap_or(options);
+    if options.require_recorded_arrangement {
+        // Only now do we know the layout of the selected branch and which sides
+        // OpenLR2 placed. A fixed pattern cannot reproduce a per-note shuffle.
+        let modes = options.key_options().resolve(import.chart.source_key_mode()).modes();
+        let layout = modes.arrangement_layout();
+        let fixed = options
+            .arrange_pattern
+            .as_deref()
+            .and_then(|pattern| checked_lane_pattern(layout.raw(), pattern))
+            .is_some();
+        let missing = |arrange: ArrangeOption, seed: Option<i64>, placed: bool| {
+            arrange.uses_seed() && !placed && seed.is_none() && (arrange.is_per_note() || !fixed)
+        };
+        if missing(options.arrange, options.arrange_seed, placed_sides[0])
+            || (layout.is_double()
+                && missing(options.arrange_2p, options.arrange_seed_2p, placed_sides[1]))
+        {
+            bail!("replay lacks a seed or pattern for its recorded arrangement");
+        }
+    }
     if let Some(branches) =
         options.replay_player.as_ref().and_then(|p| p.conditional_branches.as_deref())
     {

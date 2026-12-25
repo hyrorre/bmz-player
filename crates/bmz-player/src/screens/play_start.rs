@@ -558,6 +558,7 @@ pub fn play_session_options_from_start(
         bms_random_choices: start_options.bms_random_choices,
         bms_switch_choices: start_options.bms_switch_choices,
         arrange_pattern: start_options.arrange_pattern,
+        require_recorded_arrangement: false,
         reuse_applied_arrangement: start_options.reuse_applied_arrangement,
         conditional_keeps_bmz_clock: start_options.conditional_keeps_bmz_clock,
         initial_gauge_value: start_options.initial_gauge_value,
