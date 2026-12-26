@@ -376,14 +376,21 @@ fn show_table_list_modal(
             visible.sort_by(|&left, &right| {
                 compare_table_list_entries(&entries[left], &entries[right])
             });
+            // Collapsed groups are selected too, so the button says how many
+            // tables it covers instead of implying only the visible rows.
+            let selectable: Vec<usize> = visible
+                .iter()
+                .copied()
+                .filter(|&index| !table_url_is_configured(&entries[index].url, sources))
+                .collect();
             ui.horizontal(|ui| {
-                if ui.button(tr!(text, "settings-tables-list-select-all")).clicked() {
-                    for &index in &visible {
-                        let entry = &entries[index];
-                        if !table_url_is_configured(&entry.url, sources) {
-                            selected.insert(index);
-                        }
-                    }
+                if ui
+                    .button(
+                        tr!(text, "settings-tables-list-select-all", "count" => selectable.len()),
+                    )
+                    .clicked()
+                {
+                    selected.extend(selectable);
                 }
                 if ui.button(tr!(text, "settings-tables-list-clear-selection")).clicked() {
                     selected.clear();
