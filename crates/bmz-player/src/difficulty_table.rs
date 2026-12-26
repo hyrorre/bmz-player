@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -574,12 +574,40 @@ pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-/// Whether two table source URLs name the same location. Configured URLs are
-/// stored as typed while list imports store the parsed form, so both sides are
-/// parsed before comparing. A URL that does not parse only equals itself.
-pub(crate) fn same_table_url(left: &str, right: &str) -> bool {
-    let parsed = reqwest::Url::parse(left).ok().zip(reqwest::Url::parse(right).ok());
-    parsed.is_some_and(|(left, right)| left == right) || left == right
+/// Table URLs parsed once, so that later lookups do not parse again.
+/// Configured URLs are stored as typed while list imports store the parsed
+/// form, so comparing the strings alone misses the same location. A URL that
+/// does not parse only equals itself.
+#[derive(Debug, Default)]
+pub(crate) struct TableUrlSet {
+    parsed: HashSet<reqwest::Url>,
+    unparsed: HashSet<String>,
+}
+
+impl TableUrlSet {
+    pub(crate) fn new<'a>(urls: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::default();
+        for url in urls {
+            set.insert(url);
+        }
+        set
+    }
+
+    /// Adds `url` and returns whether it was not in the set yet.
+    pub(crate) fn insert(&mut self, url: &str) -> bool {
+        match reqwest::Url::parse(url) {
+            Ok(parsed) => self.parsed.insert(parsed),
+            Err(_) => self.unparsed.insert(url.to_owned()),
+        }
+    }
+
+    /// Whether `url` names one of the tables in the set.
+    pub(crate) fn contains(&self, url: &str) -> bool {
+        match reqwest::Url::parse(url) {
+            Ok(parsed) => self.parsed.contains(&parsed),
+            Err(_) => self.unparsed.contains(url),
+        }
+    }
 }
 
 fn find_bmstable_meta(html: &str) -> Option<String> {
@@ -619,14 +647,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn same_table_url_compares_the_parsed_forms() {
-        assert!(same_table_url("https://example.com", "https://example.com/"));
-        assert!(same_table_url("HTTPS://Example.com:443/a", "https://example.com/a"));
-        assert!(!same_table_url("http://example.com/a", "http://example.com/a/"));
-        assert!(!same_table_url("http://example.com/a", "https://example.com/a"));
-        assert!(!same_table_url("https://example.com/a", "https://example.com/b"));
-        assert!(same_table_url("not a url", "not a url"));
-        assert!(!same_table_url("not a url", "also not a url"));
+    fn table_url_set_compares_the_parsed_forms() {
+        let set =
+            TableUrlSet::new(["https://example.com", "HTTPS://Example.com:443/a", "not a url"]);
+
+        assert!(set.contains("https://example.com/"));
+        assert!(set.contains("https://example.com/a"));
+        assert!(!set.contains("http://example.com/a/"));
+        assert!(!set.contains("https://example.com/b"));
+        assert!(set.contains("not a url"));
+        assert!(!set.contains("also not a url"));
+    }
+
+    #[test]
+    fn table_url_set_insert_reports_a_new_location_once() {
+        let mut set = TableUrlSet::default();
+
+        assert!(set.insert("https://example.com"));
+        assert!(!set.insert("https://example.com/"));
+        assert!(set.insert("not a url"));
+        assert!(!set.insert("not a url"));
+        assert!(set.contains("https://example.com"));
     }
 
     #[test]

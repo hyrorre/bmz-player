@@ -187,7 +187,9 @@ pub(in crate::ui) fn add_difficulty_table_source(
     if url.is_empty() {
         return Err(tr!(text, "settings-tables-url-required"));
     }
-    if sources.iter().any(|source| crate::difficulty_table::same_table_url(&source.url, url)) {
+    let configured =
+        crate::difficulty_table::TableUrlSet::new(sources.iter().map(|source| source.url.as_str()));
+    if configured.contains(url) {
         return Err(tr!(text, "settings-tables-url-duplicate"));
     }
     sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
