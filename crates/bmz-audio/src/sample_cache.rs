@@ -3,10 +3,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 
-use crate::loader::{ChartDecodeBudget, SampleLoadError, SampleLoader, account_sample};
+use crate::loader::{
+    ChartDecodeBudget, SampleLoadError, SampleLoader, account_sample, output_sample_count,
+};
 use crate::sample::DecodedSample;
 
 // Empty/very short samples still own keys and metadata.
@@ -81,6 +83,36 @@ struct Entry {
     sample: Arc<DecodedSample>,
     bytes: usize,
     last_used: u64,
+}
+
+struct PendingWrite {
+    cache: Arc<Mutex<SampleCache>>,
+    key: Key,
+    stamp: SourceStamp,
+    sample: Weak<DecodedSample>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingSampleCacheWrites(Mutex<Vec<PendingWrite>>);
+
+impl std::fmt::Debug for PendingSampleCacheWrites {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingSampleCacheWrites").finish_non_exhaustive()
+    }
+}
+
+impl PendingSampleCacheWrites {
+    pub(crate) fn publish(&self) {
+        let Ok(mut writes) = self.0.lock() else { return };
+        for PendingWrite { cache, key, stamp, sample } in writes.drain(..) {
+            if let Some(sample) = sample.upgrade()
+                && let Ok(mut cache) = cache.lock()
+                && cache.entries.get(&key).is_none_or(|entry| entry.stamp.matches(&stamp))
+            {
+                cache.insert(key, stamp, sample);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -193,6 +225,28 @@ impl<L: SampleLoader> SampleLoader for CachedSampleLoader<L> {
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
         self.load_prepared(path, volwav, output_rate, Some(budget))
     }
+
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+    ) -> Option<usize> {
+        if let Some(stamp) = SourceStamp::read(path)
+            && let Ok(cache) = self.cache.lock()
+        {
+            for rate in [None, Some(output_rate)] {
+                let key = Key { path: path.into(), output_rate: rate, gain: volwav.to_bits() };
+                if let Some(entry) = cache.entries.get(&key)
+                    && entry.stamp.matches(&stamp)
+                {
+                    return output_sample_count(&entry.sample, output_rate)?
+                        .checked_mul(size_of::<f32>());
+                }
+            }
+        }
+        self.loader.resampled_bytes_hint(path, volwav, output_rate)
+    }
 }
 
 impl<L: SampleLoader> CachedSampleLoader<L> {
@@ -219,6 +273,15 @@ impl<L: SampleLoader> CachedSampleLoader<L> {
             && let Ok(mut cache) = self.cache.lock()
             && let Some(sample) = cache.get(&key, stamp)
         {
+            if let Some(budget) = budget {
+                if key.output_rate.is_none() {
+                    crate::decode_limits::DecodeReservation::new(Some(budget))
+                        .observe_source_rate(sample.sample_rate);
+                } else {
+                    // A prepared cache entry does not retain its original rate.
+                    budget.note_source_rates_may_help();
+                }
+            }
             return match budget {
                 Some(budget) => account_sample(path, sample, budget),
                 None => Ok(sample),
@@ -231,11 +294,21 @@ impl<L: SampleLoader> CachedSampleLoader<L> {
             None => self.loader.load_for_engine(path, volwav, output_rate)?,
         };
         // Do not retain a decode if the source changed while it was read.
-        if let (Some(before), Some(after)) = (before, SourceStamp::read(path))
-            && before.matches(&after)
-            && let Ok(mut cache) = self.cache.lock()
+        if let Some(stamp) = before
+            && SourceStamp::read(path).is_some_and(|current| stamp.matches(&current))
         {
-            cache.insert(key, after, sample.clone());
+            if let Some(budget) = budget {
+                if let Ok(mut writes) = budget.cache_writes.0.lock() {
+                    writes.push(PendingWrite {
+                        cache: self.cache.clone(),
+                        key,
+                        stamp,
+                        sample: Arc::downgrade(&sample),
+                    });
+                }
+            } else if let Ok(mut cache) = self.cache.lock() {
+                cache.insert(key, stamp, sample.clone());
+            }
         }
         Ok(sample)
     }

@@ -95,6 +95,34 @@ impl SampleLoader for FfmpegSampleLoader {
         bmz_ffmpeg::ensure_init().ok()?;
         probe_audio_duration_ms(path).ok()
     }
+
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        _volwav: f32,
+        output_rate: u32,
+    ) -> Option<usize> {
+        bmz_ffmpeg::ensure_init().ok()?;
+        let input = open_input(path).ok()?;
+        let stream = input.streams().best(media::Type::Audio)?;
+        let duration = u128::try_from(stream.duration()).ok()?;
+        let time_base = stream.time_base();
+        let numerator = u128::try_from(time_base.numerator()).ok()?;
+        let denominator = u128::try_from(time_base.denominator()).ok()?;
+        let parameters = stream.parameters();
+        // The stream keeps the codec parameters alive for the lifetime of input.
+        let channels =
+            u128::try_from(unsafe { (*parameters.as_ptr()).ch_layout.nb_channels }).ok()?;
+        if channels == 0 {
+            return None;
+        }
+        let frames = duration
+            .checked_mul(numerator)?
+            .checked_mul(u128::from(output_rate))?
+            .checked_div(denominator)?;
+        let bytes = frames.checked_mul(channels)?.checked_mul(size_of::<f32>() as u128)?;
+        Some(usize::try_from(bytes).unwrap_or(usize::MAX))
+    }
 }
 
 fn try_load_native_wav(
@@ -198,6 +226,7 @@ fn decode_audio(
     if decoder_channels > MAX_AUDIO_CHANNELS || decoder.rate() > MAX_AUDIO_SAMPLE_RATE {
         return Err("audio stream exceeds channel count or sample rate limit".into());
     }
+    reservation.observe_source_rate(decoder.rate());
 
     let mut frames: Vec<f32> = Vec::new();
     if duration > 0 && time_base.denominator() > 0 && decoder_channels > 0 && decoder.rate() > 0 {
@@ -226,6 +255,7 @@ fn decode_audio(
             let channels = decoded.channels().max(1);
             let rate = decoded.rate();
             limits.check_format(channels, rate)?;
+            reservation.observe_source_rate(rate);
             if *out_rate == 0 {
                 *out_channels = channels;
                 *out_rate = rate;

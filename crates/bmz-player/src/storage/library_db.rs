@@ -62,7 +62,7 @@ pub(super) fn metadata_version(version: i64) -> i64 {
     if version == NANOSECOND_IMPORT_VERSION { 13 } else { version }
 }
 // v7 measures K-weighted loudness and keeps the unweighted sample peak.
-pub const CHART_LOUDNESS_ANALYSIS_VERSION: i64 = 7;
+pub const CHART_LOUDNESS_ANALYSIS_VERSION: i64 = 8;
 const MAX_ANALYSIS_DISTRIBUTION_SECONDS: usize = 10 * 60;
 
 pub struct LibraryDatabase {

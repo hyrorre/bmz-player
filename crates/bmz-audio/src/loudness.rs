@@ -231,12 +231,13 @@ struct LoudnessEvent {
     max_frames: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ActiveLoudnessVoice {
+#[derive(Debug)]
+struct ActiveLoudnessVoice<'a> {
     next_output_frame: u64,
-    sound_id: SoundId,
-    sample_frame: usize,
-    sample_end: usize,
+    stop_output_frame: u64,
+    sample: std::borrow::Cow<'a, crate::sample::SampleRegion>,
+    sample_position: f64,
+    step: f64,
     volume: f32,
 }
 
@@ -279,14 +280,16 @@ pub fn analyze_chart_loudness(
 
         while next_event < events.len() && events[next_event].start_frame < chunk_end_frame {
             let event = events[next_event];
-            if event.max_frames != 0 && event.volume > 0.0 && samples.get(event.sound_id).is_some()
+            if event.max_frames != 0
+                && event.volume > 0.0
+                && let Some(sample) = analysis_region(chart, samples, event.sound_id)
             {
-                let (start, end) = analysis_slice(chart, event.sound_id, sample_rate);
                 active.push(ActiveLoudnessVoice {
                     next_output_frame: event.start_frame,
-                    sound_id: event.sound_id,
-                    sample_frame: start,
-                    sample_end: end.min(start.saturating_add(event.max_frames)),
+                    stop_output_frame: event.start_frame.saturating_add(event.max_frames as u64),
+                    step: f64::from(sample.sample_rate()) / f64::from(sample_rate),
+                    sample,
+                    sample_position: 0.0,
                     volume: event.volume,
                 });
             }
@@ -294,27 +297,35 @@ pub fn analyze_chart_loudness(
         }
 
         active.retain_mut(|voice| {
-            let Some(sample) = samples.get(voice.sound_id) else {
-                return false;
-            };
-            let end = voice.sample_end.min(sample.frame_count());
-            if voice.sample_frame >= end {
-                return false;
-            }
+            let end = voice.sample.frame_count();
             let start_offset = voice.next_output_frame.saturating_sub(output_frame) as usize;
-            if start_offset >= chunk_frames {
-                return true;
-            }
-            let mixed_frames = sample.mix_stereo_into(
-                voice.sample_frame,
-                voice.volume,
-                &mut mixed_chunk[start_offset * 2
-                    ..(start_offset + (chunk_frames - start_offset).min(end - voice.sample_frame))
-                        * 2],
-            );
-            voice.sample_frame += mixed_frames;
+            let end_offset = voice.stop_output_frame.min(chunk_end_frame) - output_frame;
+            let output = &mut mixed_chunk[start_offset * 2..end_offset as usize * 2];
+            let mixed_frames = if voice.step == 1.0 {
+                let mixed = voice.sample.mix_stereo_into(
+                    voice.sample_position as usize,
+                    voice.volume,
+                    output,
+                );
+                voice.sample_position += mixed as f64;
+                mixed
+            } else {
+                let mut mixed = 0;
+                for frame in output.as_chunks_mut::<2>().0 {
+                    if voice.sample_position.floor() as usize >= end {
+                        break;
+                    }
+                    let (left, right) = voice.sample.sample_stereo_linear(voice.sample_position);
+                    frame[0] += left * voice.volume;
+                    frame[1] += right * voice.volume;
+                    voice.sample_position += voice.step;
+                    mixed += 1;
+                }
+                mixed
+            };
             voice.next_output_frame += mixed_frames as u64;
-            voice.sample_frame < end
+            (voice.sample_position.floor() as usize) < end
+                && voice.next_output_frame < voice.stop_output_frame
         });
 
         loudness.push_mix(
@@ -426,13 +437,10 @@ fn analysis_duration_frames(
     let sample_end = events
         .iter()
         .filter_map(|event| {
-            let sample = samples.get(event.sound_id)?;
-            let (start, end) = analysis_slice(chart, event.sound_id, sample_rate);
-            Some(
-                event
-                    .start_frame
-                    .saturating_add(end.min(sample.frame_count()).saturating_sub(start) as u64),
-            )
+            let sample = analysis_region(chart, samples, event.sound_id)?;
+            let frames = (sample.frame_count() as u128 * u128::from(sample_rate))
+                .div_ceil(u128::from(sample.sample_rate()));
+            Some(event.start_frame.saturating_add(frames as u64))
         })
         .max()
         .unwrap_or(0);
@@ -440,12 +448,21 @@ fn analysis_duration_frames(
     chart_end.max(sample_end).min(max_duration)
 }
 
-fn analysis_slice(chart: &PlayableChart, sound_id: SoundId, sample_rate: u32) -> (usize, usize) {
+fn analysis_region<'a>(
+    chart: &PlayableChart,
+    samples: &'a SampleBank,
+    sound_id: SoundId,
+) -> Option<std::borrow::Cow<'a, crate::sample::SampleRegion>> {
+    let region = samples.get(sound_id)?;
+    if region.sample_rate() == 0 {
+        return None;
+    }
     let sound =
         crate::queue::ScheduledSound::one_shot(0, sound_id, 1.0, 0.0).with_chart_slice(chart);
-    sound
-        .source_slice
-        .map_or((0, usize::MAX), |slice| crate::sample::source_slice_frames(slice, sample_rate))
+    Some(match sound.source_slice {
+        Some(slice) => std::borrow::Cow::Owned(region.with_source_slice(slice)),
+        None => std::borrow::Cow::Borrowed(region),
+    })
 }
 
 fn time_to_frame(time: TimeUs, sample_rate: u32) -> u64 {
@@ -935,6 +952,53 @@ mod tests {
         let expected = analyze_decoded_loudness(&pcm).unwrap();
         assert_eq!(actual.peak_abs, 0.5);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn chart_analysis_matches_the_mixer_with_source_rate_pcm() {
+        use crate::engine::AudioEngine;
+        use crate::queue::{RestartPolicy, ScheduledSound};
+        use std::sync::Arc;
+
+        for rate in [96_000, 192_000] {
+            let mut chart = chart();
+            let mut engine = AudioEngine::new(rate);
+            for (id, source_rate) in [(SoundId(1), 44_100), (SoundId(2), 48_000)] {
+                let frames = (0..source_rate / 3)
+                    .map(|frame| (frame as f32 * 0.11).sin() * 0.2)
+                    .collect::<Vec<_>>();
+                let len = frames.len();
+                engine.insert_shared_sample_region(
+                    id,
+                    Arc::new(DecodedSample { channels: 1, sample_rate: source_rate, frames }),
+                    0,
+                    len,
+                );
+            }
+            for (time, sound) in [(0, SoundId(1)), (21_000, SoundId(2)), (112_000, SoundId(1))] {
+                chart.bgm_events.push(SoundEvent {
+                    tick: ChartTick(0),
+                    sub_tick: 0,
+                    time: TimeUs(time),
+                    sound,
+                });
+            }
+            chart.end_time = TimeUs(500_000);
+            let actual = analyze_chart_loudness(&chart, &engine.samples, rate).unwrap();
+            engine.schedule_all(collect_loudness_events(&chart, rate).into_iter().map(|event| {
+                ScheduledSound {
+                    restart_policy: RestartPolicy::StopSameSound,
+                    ..ScheduledSound::one_shot(event.start_frame, event.sound_id, event.volume, 0.0)
+                }
+            }));
+            let mut pcm =
+                DecodedSample { channels: 2, sample_rate: rate, frames: vec![0.0; rate as usize] };
+            engine.render_stereo(0, &mut pcm.frames);
+            let expected = analyze_decoded_loudness(&pcm).unwrap();
+            assert!((actual.loudness_lufs - expected.loudness_lufs).abs() < 0.000_01);
+            assert!((actual.short_term_lufs - expected.short_term_lufs).abs() < 0.000_01);
+            assert!((actual.peak_abs - expected.peak_abs).abs() < 0.000_01);
+        }
     }
 
     #[test]

@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use crate::sample_cache::PendingSampleCacheWrites;
+
 pub(crate) const MAX_AUDIO_CHANNELS: u16 = 8;
 pub(crate) const MAX_AUDIO_SAMPLE_RATE: u32 = 384_000;
 pub(crate) const MAX_AUDIO_SECONDS: u64 = 20 * 60;
@@ -49,8 +51,13 @@ impl AudioDecodeLimits {
 pub struct ChartDecodeBudget {
     limit: usize,
     preserve_source_rate: bool,
+    output_rate: u32,
+    may_fit_at_source_rate: AtomicBool,
+    saw_downsample: AtomicBool,
+    preserve_on_conversion_limit: AtomicBool,
     used: AtomicUsize,
     exceeded: AtomicBool,
+    pub(crate) cache_writes: PendingSampleCacheWrites,
 }
 
 impl ChartDecodeBudget {
@@ -58,21 +65,56 @@ impl ChartDecodeBudget {
         Self {
             limit,
             preserve_source_rate: false,
+            output_rate: 0,
+            may_fit_at_source_rate: AtomicBool::new(false),
+            saw_downsample: AtomicBool::new(false),
+            preserve_on_conversion_limit: AtomicBool::new(false),
             used: AtomicUsize::new(0),
             exceeded: AtomicBool::new(false),
+            cache_writes: PendingSampleCacheWrites::default(),
         }
     }
 
-    pub(crate) fn with_source_rates(limit: usize) -> Self {
-        Self { preserve_source_rate: true, ..Self::new(limit) }
+    pub(crate) fn with_source_rates(limit: usize, output_rate: u32) -> Self {
+        Self { preserve_source_rate: true, output_rate, ..Self::new(limit) }
+    }
+
+    pub(crate) fn at_output_rate(limit: usize, output_rate: u32) -> Self {
+        Self { output_rate, ..Self::new(limit) }
     }
 
     pub(crate) fn preserves_source_rate(&self) -> bool {
         self.preserve_source_rate
     }
 
+    fn observe_source_rate(&self, rate: u32) {
+        if rate < self.output_rate {
+            self.note_source_rates_may_help();
+        } else if self.preserve_source_rate && rate > self.output_rate {
+            self.saw_downsample.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn can_downsample(&self) -> bool {
+        self.saw_downsample.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_source_rates_may_help(&self) {
+        self.may_fit_at_source_rate.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn may_fit_at_source_rate(&self) -> bool {
+        self.may_fit_at_source_rate.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn wants_source_rates(&self) -> bool {
+        self.preserve_on_conversion_limit.load(Ordering::Acquire)
+    }
+
     pub fn check(&self) -> Result<(), String> {
-        if self.exceeded.load(Ordering::Acquire) {
+        if self.wants_source_rates() {
+            Err("sample rate conversion exceeds the per-sound limit".into())
+        } else if self.exceeded.load(Ordering::Acquire) {
             Err(format!("chart decoded audio exceeds limit {} bytes", self.limit))
         } else {
             Ok(())
@@ -120,6 +162,26 @@ impl<'a> DecodeReservation<'a> {
         self.budget.is_some_and(ChartDecodeBudget::preserves_source_rate)
     }
 
+    pub fn observe_source_rate(&self, rate: u32) {
+        if let Some(budget) = self.budget {
+            budget.observe_source_rate(rate);
+        }
+    }
+
+    pub fn observe_conversion_limit(&self) {
+        if let Some(budget) = self.budget
+            && budget.output_rate != 0
+        {
+            budget.preserve_on_conversion_limit.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn observe_failed_conversion_reservation(&self) {
+        if let Some(budget) = self.budget {
+            budget.note_source_rates_may_help();
+        }
+    }
+
     pub fn resize(&mut self, bytes: usize) -> Result<(), String> {
         self.check()?;
         if let Some(budget) = self.budget {
@@ -148,7 +210,8 @@ impl<'a> DecodeReservation<'a> {
         if required > capacity {
             return Err(format!("decoded audio exceeds limit {} bytes", limits.bytes));
         }
-        self.resize(capacity * size_of::<f32>())?;
+        // A moving realloc can keep the old and new buffers alive during the copy.
+        self.resize(capacity.saturating_add(frames.capacity()).saturating_mul(size_of::<f32>()))?;
         frames.try_reserve_exact(capacity - frames.len()).map_err(|error| error.to_string())?;
         self.resize(frames.capacity() * size_of::<f32>())
     }
