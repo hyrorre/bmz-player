@@ -76,7 +76,7 @@ impl TableListPickerState {
         }
     }
 
-    fn poll(&mut self, text: Localizer) {
+    fn poll(&mut self, text: Localizer, editable: bool) {
         let Some(receiver) = &self.receiver else {
             return;
         };
@@ -100,7 +100,9 @@ impl TableListPickerState {
                 self.source = load.url;
                 self.error.clear();
                 self.reset_filters();
-                self.modal_open = true;
+                // The modal is shown through the context and would stay
+                // clickable in a read-only panel, so wait for an editable one.
+                self.modal_open = editable;
             }
             Err(error) => {
                 self.skipped = 0;
@@ -256,8 +258,13 @@ pub(in crate::ui) fn build_table_list_import(
     table_fetch_urls: &mut Vec<String>,
     save_clicked: &mut bool,
 ) {
+    let editable = ui.is_enabled();
+    if !editable {
+        state.modal_open = false;
+        state.selected.clear();
+    }
     state.drop_stale_list();
-    state.poll(text);
+    state.poll(text, editable);
     let mut load_url = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(tr!(text, "settings-tables-list-source"));
@@ -311,7 +318,9 @@ pub(in crate::ui) fn build_table_list_import(
     if let Some(url) = load_url {
         state.start_load(url, text);
     }
-    show_table_list_modal(ui.ctx(), config, state, text, table_fetch_urls, save_clicked);
+    if editable {
+        show_table_list_modal(ui.ctx(), config, state, text, table_fetch_urls, save_clicked);
+    }
 }
 
 fn show_table_list_modal(
@@ -558,7 +567,7 @@ mod tests {
         sender.send(load(LIST_URL, Ok(one_entry()))).unwrap();
         state.receiver = Some(receiver);
 
-        state.poll(text);
+        state.poll(text, true);
 
         assert!(!state.busy);
         assert!(state.modal_open);
@@ -580,7 +589,7 @@ mod tests {
         fetch.skipped = 3;
         sender.send(load(LIST_URL, Ok(fetch))).unwrap();
 
-        state.poll(text);
+        state.poll(text, true);
 
         assert!(state.modal_open);
         assert_eq!(state.skipped, 3);
@@ -593,7 +602,7 @@ mod tests {
         state.skipped = 2;
         sender.send(load(LIST_URL, Ok(TableListFetch::default()))).unwrap();
 
-        state.poll(text);
+        state.poll(text, true);
 
         assert!(!state.busy);
         assert!(!state.modal_open);
@@ -610,7 +619,7 @@ mod tests {
         // The user switched sources while the request was in flight.
         state.custom_url = "https://example.com/other.json".to_owned();
 
-        state.poll(text);
+        state.poll(text, true);
 
         assert!(!state.busy);
         assert!(!state.modal_open);
@@ -642,6 +651,20 @@ mod tests {
         assert!(state.source.is_empty());
         assert!(!state.modal_open);
         assert!(state.search.is_empty());
+    }
+
+    #[test]
+    fn poll_defers_the_modal_while_settings_are_read_only() {
+        let text = Localizer::new(AppLocale::En);
+        let (mut state, sender) = picker_waiting_for_load();
+        sender.send(load(LIST_URL, Ok(one_entry()))).unwrap();
+
+        state.poll(text, false);
+
+        assert!(!state.modal_open);
+        // The list itself is kept for "Open fetched list" once editing is back.
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(state.source, LIST_URL);
     }
 
     #[test]
