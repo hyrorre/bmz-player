@@ -1,0 +1,9 @@
+{
+  "name": "closed_version_mismatch",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"version_mismatch\"}",
+  "args": {
+    "type": "closed",
+    "reason": "version_mismatch"
+  }
+}

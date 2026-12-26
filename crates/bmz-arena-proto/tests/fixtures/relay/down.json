@@ -1,0 +1,9 @@
+{
+  "name": "down",
+  "direction": "from_relay",
+  "text": "{\"type\":\"down\",\"seat\":2}",
+  "args": {
+    "type": "down",
+    "seat": 2
+  }
+}

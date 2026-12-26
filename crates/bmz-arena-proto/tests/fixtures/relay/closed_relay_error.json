@@ -1,0 +1,9 @@
+{
+  "name": "closed_relay_error",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"relay_error\"}",
+  "args": {
+    "type": "closed",
+    "reason": "relay_error"
+  }
+}

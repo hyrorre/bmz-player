@@ -1,0 +1,9 @@
+{
+  "name": "closed_resume_refused",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"resume_refused\"}",
+  "args": {
+    "type": "closed",
+    "reason": "resume_refused"
+  }
+}

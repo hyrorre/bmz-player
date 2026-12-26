@@ -1,0 +1,12 @@
+{
+  "name": "send_tricky_strings",
+  "direction": "to_relay",
+  "text": "{\"type\":\"send\",\"to\":{\"seat\":2},\"body\":{\"type\":\"hello\",\"protocol\":2,\"version\":\"} ] { [ \\\\\",\"name\":\"\\\"},\\\"from\\\":9,\\\"x\\\":{\\\"\",\"caps\":[\"}\",\"\\\"from\\\"\",\"\\n\\u0001\"]}}",
+  "args": {
+    "type": "send",
+    "to": {
+      "seat": 2
+    },
+    "rawBody": "{\"type\":\"hello\",\"protocol\":2,\"version\":\"} ] { [ \\\\\",\"name\":\"\\\"},\\\"from\\\":9,\\\"x\\\":{\\\"\",\"caps\":[\"}\",\"\\\"from\\\"\",\"\\n\\u0001\"]}"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "closed_kicked",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"kicked\"}",
+  "args": {
+    "type": "closed",
+    "reason": "kicked"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "up",
+  "direction": "from_relay",
+  "text": "{\"type\":\"up\",\"seat\":2,\"conn\":6}",
+  "args": {
+    "type": "up",
+    "seat": 2,
+    "conn": 6
+  }
+}

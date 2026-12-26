@@ -33,6 +33,9 @@
     "bench:ir:score-batch": "bun test ./bmz-ir-web/tests/score_batch.bench.ts",
     "test:ir:moderation": "bun test bmz-ir-web/server/services/moderation/moderation.test.ts",
     "test:i18n": "bun test i18n/locales/catalog.test.ts",
+    "test:relay": "bun test bmz-arena-relay/tests",
+    "relay:dev": "wrangler dev --config bmz-arena-relay/wrangler.jsonc --ip 127.0.0.1 --port 8787 --var ARENA_AUTH_MODE:open-local",
+    "relay:types": "wrangler types bmz-arena-relay/worker-configuration.d.ts --config bmz-arena-relay/wrangler.jsonc",
     "postinstall": "nuxt prepare"
   },
   "dependencies": {
