@@ -343,64 +343,69 @@ pub(crate) async fn fetch_table_response(
     meta.finish(body)
 }
 
-/// [`fetch_table_response`] with a timeout on every step and a hard cap on the
-/// body size. The body is read in chunks and decoded as UTF-8.
+/// [`fetch_table_response`] with one time budget for the whole request and a
+/// hard cap on the body size. The body is read in chunks and decoded as UTF-8.
 pub(crate) async fn fetch_table_response_within(
     client: &reqwest::Client,
     url: &str,
     stage: &'static str,
     limit: TableResponseLimit,
 ) -> Result<TableResponse> {
-    let response = tokio::time::timeout(limit.timeout, client.get(url).send())
-        .await
-        .with_context(|| {
+    // The timeout wraps the request and the whole body, so a host that keeps
+    // sending cannot stretch the wait past the budget. `answered` outlives the
+    // cancelled future and names the step that ran out of time.
+    let mut answered = None;
+    let fetched = tokio::time::timeout(limit.timeout, async {
+        let response =
+            client.get(url).send().await.with_context(|| {
+                format!("difficulty table request failed: stage={stage} url={url}")
+            })?;
+        let meta = TableResponseMeta::capture(&response, url, stage);
+        answered = Some(meta.describe());
+        let exceeds = || {
             format!(
-                "difficulty table request timed out after {:?}: stage={stage} url={url}",
-                limit.timeout
+                "difficulty table response exceeds {} bytes: {}",
+                limit.max_body_bytes,
+                meta.describe()
             )
-        })?
-        .with_context(|| format!("difficulty table request failed: stage={stage} url={url}"))?;
-    let meta = TableResponseMeta::capture(&response, url, stage);
-    let exceeds = || {
-        format!(
-            "difficulty table response exceeds {} bytes: {}",
-            limit.max_body_bytes,
-            meta.describe()
-        )
-    };
-    if response.content_length().is_some_and(|length| length > limit.max_body_bytes as u64) {
-        bail!("{}", exceeds());
-    }
-    let mut response = response;
-    let mut body = Vec::new();
-    loop {
-        let chunk = tokio::time::timeout(limit.timeout, response.chunk())
-            .await
-            .with_context(|| {
-                format!(
-                    "difficulty table response read timed out after {:?}: {}",
-                    limit.timeout,
-                    meta.describe()
-                )
-            })?
-            .with_context(|| {
+        };
+        if response.content_length().is_some_and(|length| length > limit.max_body_bytes as u64) {
+            bail!("{}", exceeds());
+        }
+        let mut response = response;
+        let mut body = Vec::new();
+        loop {
+            let chunk = response.chunk().await.with_context(|| {
                 format!("difficulty table response read failed: {}", meta.describe())
             })?;
-        match chunk {
-            Some(bytes) => {
-                if body.len() + bytes.len() > limit.max_body_bytes {
-                    bail!("{}", exceeds());
+            match chunk {
+                Some(bytes) => {
+                    if body.len() + bytes.len() > limit.max_body_bytes {
+                        bail!("{}", exceeds());
+                    }
+                    body.extend_from_slice(&bytes);
                 }
-                body.extend_from_slice(&bytes);
+                None => break,
             }
-            None => break,
         }
-    }
-    meta.finish(String::from_utf8_lossy(&body).into_owned())
+        meta.finish(String::from_utf8_lossy(&body).into_owned())
+    })
+    .await;
+    fetched.unwrap_or_else(|_elapsed| {
+        let (step, detail) = match &answered {
+            // The request itself ran out of time, so there is nothing to describe.
+            None => ("request", String::new()),
+            Some(described) => ("response read", format!(": {described}")),
+        };
+        bail!(
+            "difficulty table {step} timed out after {:?}: stage={stage} url={url}{detail}",
+            limit.timeout
+        )
+    })
 }
 
-/// Bounds on one table document request: how long each step may take and how
-/// large the body may be.
+/// Bounds on one table document request: how long the whole request may take
+/// and how large the body may be.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TableResponseLimit {
     pub timeout: Duration,
