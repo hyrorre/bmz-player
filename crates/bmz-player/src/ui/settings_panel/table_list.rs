@@ -31,14 +31,23 @@ impl Default for TableListSourceChoice {
     }
 }
 
+/// What a spawned fetch reports back. The URL is the one that was requested,
+/// so a result that arrives after the user switched sources can be dropped.
+struct TableListLoad {
+    url: String,
+    result: Result<TableListFetch, String>,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct TableListPickerState {
     choice: TableListSourceChoice,
     custom_url: String,
     busy: bool,
-    receiver: Option<std::sync::mpsc::Receiver<Result<TableListFetch, String>>>,
+    receiver: Option<std::sync::mpsc::Receiver<TableListLoad>>,
     entries: Vec<TableListEntry>,
     skipped: usize,
+    /// URL the current `entries` came from. Empty until a list is fetched.
+    source: String,
     error: String,
     modal_open: bool,
     search: String,
@@ -55,23 +64,40 @@ impl TableListPickerState {
         self.selected.clear();
     }
 
+    /// Forgets the fetched list once the selected source no longer matches it,
+    /// so an old list cannot pass for the source shown in the dropdown.
+    fn drop_stale_list(&mut self) {
+        if !self.source.is_empty() && self.source != self.selected_list_url().trim() {
+            self.entries.clear();
+            self.skipped = 0;
+            self.source.clear();
+            self.modal_open = false;
+            self.reset_filters();
+        }
+    }
+
     fn poll(&mut self, text: Localizer) {
         let Some(receiver) = &self.receiver else {
             return;
         };
-        let Ok(result) = receiver.try_recv() else {
+        let Ok(load) = receiver.try_recv() else {
             return;
         };
         self.receiver = None;
         self.busy = false;
-        match result {
+        if load.url != self.selected_list_url().trim() {
+            return;
+        }
+        match load.result {
             Ok(fetch) if fetch.entries.is_empty() => {
                 self.skipped = 0;
+                self.source.clear();
                 self.error = tr!(text, "settings-tables-list-empty");
             }
             Ok(fetch) => {
                 self.entries = fetch.entries;
                 self.skipped = fetch.skipped;
+                self.source = load.url;
                 self.error.clear();
                 self.reset_filters();
                 self.modal_open = true;
@@ -98,7 +124,7 @@ impl TableListPickerState {
             let result = crate::table_list::fetch_table_list(&url)
                 .await
                 .map_err(|error| format!("{error:#}"));
-            let _ = sender.send(result);
+            let _ = sender.send(TableListLoad { url, result });
         });
     }
 
@@ -230,6 +256,7 @@ pub(in crate::ui) fn build_table_list_import(
     table_fetch_urls: &mut Vec<String>,
     save_clicked: &mut bool,
 ) {
+    state.drop_stale_list();
     state.poll(text);
     let mut load_url = None;
     ui.horizontal_wrapped(|ui| {
@@ -301,6 +328,7 @@ fn show_table_list_modal(
     let mut add_selected = false;
     let mut close_requested = false;
     let skipped = state.skipped;
+    let source = state.source.clone();
     let response = {
         let TableListPickerState { entries, search, only_unadded, selected, .. } = &mut *state;
         let sources = &mut config.tables.sources;
@@ -313,6 +341,9 @@ fn show_table_list_modal(
                     egui::Color32::YELLOW,
                     tr!(text, "settings-tables-list-skipped", "count" => skipped),
                 );
+            }
+            if !source.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(&source).weak().small()).wrap());
             }
             ui.horizontal(|ui| {
                 ui.label(tr!(text, "settings-tables-list-search"));
@@ -468,6 +499,32 @@ mod tests {
         }
     }
 
+    const LIST_URL: &str = "https://example.com/tables.json";
+
+    fn one_entry() -> TableListFetch {
+        TableListFetch {
+            entries: vec![test_entry("Alpha", "https://example.com/a/")],
+            ..Default::default()
+        }
+    }
+
+    fn load(url: &str, result: Result<TableListFetch, String>) -> TableListLoad {
+        TableListLoad { url: url.to_owned(), result }
+    }
+
+    /// A picker that asked for the custom `LIST_URL` and is waiting for it.
+    fn picker_waiting_for_load() -> (TableListPickerState, std::sync::mpsc::Sender<TableListLoad>) {
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: LIST_URL.to_owned(),
+            busy: true,
+            ..Default::default()
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        state.receiver = Some(receiver);
+        (state, sender)
+    }
+
     #[test]
     fn default_source_choice_is_the_first_preset() {
         assert_eq!(TableListPickerState::default().choice, TableListSourceChoice::Preset(0));
@@ -489,6 +546,8 @@ mod tests {
     fn poll_opens_modal_and_resets_filters_after_success() {
         let text = Localizer::new(AppLocale::En);
         let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: LIST_URL.to_owned(),
             busy: true,
             search: "old".to_owned(),
             only_unadded: true,
@@ -496,12 +555,7 @@ mod tests {
             ..Default::default()
         };
         let (sender, receiver) = std::sync::mpsc::channel();
-        sender
-            .send(Ok(TableListFetch {
-                entries: vec![test_entry("Alpha", "https://example.com/a/")],
-                ..Default::default()
-            }))
-            .unwrap();
+        sender.send(load(LIST_URL, Ok(one_entry()))).unwrap();
         state.receiver = Some(receiver);
 
         state.poll(text);
@@ -514,20 +568,17 @@ mod tests {
         assert!(state.selected.is_empty());
         assert!(state.error.is_empty());
         assert_eq!(state.skipped, 0);
+        assert_eq!(state.source, LIST_URL);
     }
 
     #[test]
     fn poll_keeps_the_skipped_row_count_for_the_modal() {
         let text = Localizer::new(AppLocale::En);
-        let mut state = TableListPickerState { busy: true, skipped: 7, ..Default::default() };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        sender
-            .send(Ok(TableListFetch {
-                entries: vec![test_entry("Alpha", "https://example.com/a/")],
-                skipped: 3,
-            }))
-            .unwrap();
-        state.receiver = Some(receiver);
+        let (mut state, sender) = picker_waiting_for_load();
+        state.skipped = 7;
+        let mut fetch = one_entry();
+        fetch.skipped = 3;
+        sender.send(load(LIST_URL, Ok(fetch))).unwrap();
 
         state.poll(text);
 
@@ -538,10 +589,9 @@ mod tests {
     #[test]
     fn poll_reports_empty_list_without_opening_modal() {
         let text = Localizer::new(AppLocale::En);
-        let mut state = TableListPickerState { busy: true, skipped: 2, ..Default::default() };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        sender.send(Ok(TableListFetch::default())).unwrap();
-        state.receiver = Some(receiver);
+        let (mut state, sender) = picker_waiting_for_load();
+        state.skipped = 2;
+        sender.send(load(LIST_URL, Ok(TableListFetch::default()))).unwrap();
 
         state.poll(text);
 
@@ -549,6 +599,49 @@ mod tests {
         assert!(!state.modal_open);
         assert!(!state.error.is_empty());
         assert_eq!(state.skipped, 0);
+        assert!(state.source.is_empty());
+    }
+
+    #[test]
+    fn poll_drops_a_result_for_a_source_that_is_no_longer_selected() {
+        let text = Localizer::new(AppLocale::En);
+        let (mut state, sender) = picker_waiting_for_load();
+        sender.send(load(LIST_URL, Ok(one_entry()))).unwrap();
+        // The user switched sources while the request was in flight.
+        state.custom_url = "https://example.com/other.json".to_owned();
+
+        state.poll(text);
+
+        assert!(!state.busy);
+        assert!(!state.modal_open);
+        assert!(state.entries.is_empty());
+        assert!(state.source.is_empty());
+        assert!(state.error.is_empty());
+    }
+
+    #[test]
+    fn switching_the_source_drops_the_fetched_list() {
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: LIST_URL.to_owned(),
+            entries: vec![test_entry("Alpha", "https://example.com/a/")],
+            source: LIST_URL.to_owned(),
+            modal_open: true,
+            search: "Al".to_owned(),
+            ..Default::default()
+        };
+
+        state.drop_stale_list();
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.modal_open);
+
+        state.custom_url = "https://example.com/other.json".to_owned();
+        state.drop_stale_list();
+
+        assert!(state.entries.is_empty());
+        assert!(state.source.is_empty());
+        assert!(!state.modal_open);
+        assert!(state.search.is_empty());
     }
 
     #[test]
