@@ -98,6 +98,11 @@ export function cleanName(name: string, seat: number): string {
   return [...trimmed].slice(0, limits.NAME_MAX_CHARS).join('') || `player${seat}`
 }
 
+/** Whether a connection that has not entered took too long to do so. */
+function joinExpired(attachment: Socket['attachment'], now: number): boolean {
+  return 'pending' in attachment && now >= attachment.accepted_at_ms + limits.JOIN_WAIT_MS
+}
+
 export class RoomCore {
   private room: StoredRoom | undefined
   private seats = new Map<number, StoredSeat>()
@@ -171,6 +176,11 @@ export class RoomCore {
       this.effects.push({ type: 'close', socket, code: limits.CLOSE_REPLACED })
       return this.take()
     }
+    if (joinExpired(entry.attachment, now)) {
+      // The alarm may run late.
+      this.drop(socket, limits.CLOSE_NO_JOIN, now)
+      return this.take()
+    }
     entry.lastSeen = now
     if (data === null) {
       this.drop(socket, limits.CLOSE_VIOLATION, now)
@@ -199,11 +209,9 @@ export class RoomCore {
   tick(now: number): Effect[] {
     this.expire(now)
     for (const [socket, { attachment, lastSeen }] of [...this.sockets]) {
-      if ('pending' in attachment) {
-        if (now >= attachment.accepted_at_ms + limits.JOIN_WAIT_MS) {
-          this.drop(socket, limits.CLOSE_NO_JOIN, now)
-        }
-      } else if (now >= lastSeen + limits.IDLE_MS) {
+      if (joinExpired(attachment, now)) {
+        this.drop(socket, limits.CLOSE_NO_JOIN, now)
+      } else if (!('pending' in attachment) && now >= lastSeen + limits.IDLE_MS) {
         this.drop(socket, limits.CLOSE_IDLE, now)
       }
     }

@@ -228,6 +228,43 @@ describe.each([false, true])('rebuilt before every input: %p', (rebuild) => {
     expect(r.last(r.open(resume(2, guest.welcome.token)))).toEqual(closed('resume_refused'))
   })
 
+  test.each([9_999, 10_000, 10_001])('a join after %d ms, before the alarm ran', (wait) => {
+    const r = room()
+    r.host()
+    const socket = r.accept()
+    r.now += wait
+    r.message(socket, join())
+    if (wait < 10_000) {
+      expect(r.last(socket)).toMatchObject({ type: 'welcome', seat: 2 })
+    } else {
+      expect(r.closeCode(socket)).toBe(4000)
+      expect(r.frames(socket)).toEqual([])
+    }
+  })
+
+  test.each([9_999, 10_000, 10_001])('a resume after %d ms, before the alarm ran', (wait) => {
+    const r = room()
+    const { host, guest } = r.pair()
+    const told = r.frames(host.socket).length
+    const socket = r.accept()
+    r.now += wait
+    r.seen(host.socket)
+    r.seen(guest.socket)
+    r.message(socket, resume(2, guest.welcome.token))
+    if (wait < 10_000) {
+      expect(r.last(socket)).toMatchObject({ type: 'welcome', resumed: true })
+      expect(r.closeCode(guest.socket)).toBe(4001)
+      return
+    }
+    expect(r.closeCode(socket)).toBe(4000)
+    expect(r.frames(socket)).toEqual([])
+    // The connection of the seat stays, and nobody is told of a drop.
+    expect(r.closeCode(guest.socket)).toBeUndefined()
+    expect(r.frames(host.socket)).toHaveLength(told)
+    r.message(guest.socket, send('all', '{"type":"x"}'))
+    expect(r.last(host.socket)).toMatchObject({ type: 'msg', from: 2 })
+  })
+
   test('a host that is away for 30 seconds closes the room', () => {
     const r = room()
     const { host, guest } = r.pair()
