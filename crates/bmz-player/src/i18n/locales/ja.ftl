@@ -483,6 +483,7 @@ settings-tables-list-select-all = 検索に一致する表をすべて選択（{
 settings-tables-list-clear-selection = 選択を解除
 settings-tables-list-selected-count = { $count } 件選択中
 settings-tables-list-added = 追加済み
+settings-tables-list-http = 暗号化なしの HTTP
 settings-tables-list-untagged = 未分類
 settings-tables-list-no-results = 一致する表はありません。
 settings-tables-list-empty = 難易度表リストが空です。

@@ -228,6 +228,9 @@ fn print_table_list_entry(entry: &crate::table_list::TableListEntry) {
     };
     println!("{} ({}){} {}", entry.name, entry.symbol, tags, entry.url);
     let mut notes = Vec::new();
+    if entry.is_plain_http() {
+        notes.push("not HTTPS".to_owned());
+    }
     if !entry.comment.is_empty() {
         notes.push(entry.comment.clone());
     }

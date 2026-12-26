@@ -483,6 +483,7 @@ settings-tables-list-select-all = 검색과 일치하는 표 { $count }개 모�
 settings-tables-list-clear-selection = 선택 해제
 settings-tables-list-selected-count = { $count }개 선택됨
 settings-tables-list-added = 추가됨
+settings-tables-list-http = 암호화되지 않은 HTTP
 settings-tables-list-untagged = 미분류
 settings-tables-list-no-results = 일치하는 표가 없습니다.
 settings-tables-list-empty = 난이도표 목록이 비어 있습니다.

@@ -483,6 +483,7 @@ settings-tables-list-select-all = 全选匹配的难度表（{ $count } 项）
 settings-tables-list-clear-selection = 清除选择
 settings-tables-list-selected-count = 已选 { $count } 项
 settings-tables-list-added = 已添加
+settings-tables-list-http = 未加密的 HTTP
 settings-tables-list-untagged = 未分类
 settings-tables-list-no-results = 没有匹配的难度表。
 settings-tables-list-empty = 难度表列表为空。

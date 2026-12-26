@@ -484,6 +484,7 @@ settings-tables-list-select-all = 全選符合的難度表（{ $count } 項）
 settings-tables-list-clear-selection = 清除選擇
 settings-tables-list-selected-count = 已選 { $count } 項
 settings-tables-list-added = 已新增
+settings-tables-list-http = 未加密的 HTTP
 settings-tables-list-untagged = 未分類
 settings-tables-list-no-results = 沒有符合的難度表。
 settings-tables-list-empty = 難度表列表為空。

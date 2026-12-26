@@ -243,6 +243,9 @@ fn render_picker_row(
             if added {
                 ui.weak(tr!(text, "settings-tables-list-added"));
             }
+            if entry.is_plain_http() {
+                ui.colored_label(egui::Color32::YELLOW, tr!(text, "settings-tables-list-http"));
+            }
             if !entry.comment.is_empty() {
                 ui.weak(entry.comment.as_str());
             }

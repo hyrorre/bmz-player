@@ -483,6 +483,7 @@ settings-tables-list-select-all = Select all matching tables ({ $count })
 settings-tables-list-clear-selection = Clear selection
 settings-tables-list-selected-count = { $count } selected
 settings-tables-list-added = Added
+settings-tables-list-http = Not HTTPS
 settings-tables-list-untagged = Untagged
 settings-tables-list-no-results = No matching tables.
 settings-tables-list-empty = The table list is empty.
