@@ -2,7 +2,7 @@
 
 `bmz-arena-proto` と `bmz-arena` は、2〜8席の対戦で端末同士が交わすメッセージと、その進行を決める状態機械です。
 ソケット、ファイル、時計、乱数、画面には触れません。
-中継との接続、`bmz-player` への組み込み、表示は含みません。
+中継との接続は [`bmz-arena-client`](#通信タスクbmz-arena-client) が行います。`bmz-player` への組み込みと表示はまだありません。
 [全体設計と実装順](../notes/2026/2026-12-20-battle-link-design.md#12-実装順と確認項目)の第1段階に当たります。
 設計時の判断は [PR #321](https://github.com/hyrorre/bmz-player/pull/321)、実装時の変更は [PR #329](https://github.com/hyrorre/bmz-player/pull/329) と[切り出しの記録](../notes/2026/2026-12-20-arena-extraction.md)にあります。
 
@@ -302,10 +302,66 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 - トンネルやリバースプロキシで外に出さないでください。`Host` を書き換える手段のほか、`wrangler dev` が `MF-Original-URL` ヘッダーで `Host` を置き換えるため（中継のコードには届きません）、この検査では防げません。
 - `wrangler.jsonc` は `workers_dev` と `preview_urls` を無効にし、`routes` を持ちません。配備用の script もありません。
 
+## 通信タスク（bmz-arena-client）
+
+`crates/bmz-arena-client` は、1回の入室につき1つの tokio タスクを立てます。タスクは `Session`、WebSocket、時計を持ちます。画面にも `bmz-player` にも依存しません。
+
+### 公開 API
+
+| 型 | 内容 |
+| --- | --- |
+| `RelayUrl` | 中継の URL。`RelayUrl::parse` は `http://host[:port]` だけを読み、ホストが `localhost`・`127.0.0.1`・`[::1]` でなければ `NotLoopback` を返します |
+| `ArenaOptions`、`RoomTarget` | 中継、部屋を作る（`Create { capacity }`）か入る（`Join { room }`）か、表示名、版、ホストになるときの設定と条件 |
+| `ArenaHandle::spawn(link_generation, options)` | タスクを始めます。tokio のランタイムの中で呼びます。`spawn_with_ids` は乱数の源を渡すテスト用です |
+| `command(ArenaCommand)` | 命令を積みます。`Full` か `Stopped` なら、タスクは使えません。`Tick` は積まずに最新の1件を置き換えます |
+| `try_event()` | 進行のイベントを順に1件取り出します |
+| `take_display_events()` | `Opponent*` のイベントを取り出します |
+| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です |
+| `status()` | `ArenaStatus`。`link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` です |
+| `stalled_for()`、`is_running()` | タスクが最後にループを回ってからの時間（何も無くても1秒ごとに回ります）と、動いているか |
+| `shutdown(limit)` | ハンドルを捨て、席を返し終えるのを `limit` まで待ちます。超えたらタスクを打ち切ります。アプリの終了用です |
+
+どの呼び出しもネットワークを待ちません。`StateChanged` は積みません（`snapshot()` で代えます）。`ClientEvent` には `link_generation` が付きます。
+
+入室できなかったときは、イベントは出ず、`status()` が `Ended(Entry(…))` になります（`Unreachable`、`Refused(CloseReason)`、`NoResponse`、`BadResponse`）。入室した後の終わりは、`ArenaEvent::Closed` が出てから `Ended(Closed(…))` になります。自分の退室では、`Closed` の後にその操作の `ActionResult` が出ます。
+
+ハンドルを捨てると、タスクは `Leave` を送って席を返してから終わります。入室の応答を待っている間に捨てた場合も、後から来た `Welcome` に `Leave` を返します。接続が切れている間に退室したか捨てた場合は、`Leave` を送るためだけに `Resume` します。`Leave` を送ったあと、中継が閉じるのを2秒以内に確認できない場合も同じです。黙って切れた回線では、書けた `Leave` が届いていないことがあるからです（届いていた場合、中継は `Resume` を断ります）。確認とみなすのは中継の Close フレームで、番号が4000以上のもの（無通信などで中継が接続を手放したとき）は含めません。中継からの `Closed` で終わる場合は `Resume` しません。
+
+### キュー
+
+| キュー | 上限 | あふれたとき |
+| --- | --- | --- |
+| 命令（本体 → タスク） | 256件 | `command` が `Full` を返す |
+| `Tick`（本体 → タスク） | 最新の1件。タスクは34ミリ秒より短い間隔では送りません | あふれない |
+| 進行のイベント | 256件（ほかに、満杯に近くても `Closed` とその後の `ActionResult` が入るように2件分） | 捨てずに、`Closed { RelayError }` を最後に積んで退室する（`Ended(EventQueueFull)`） |
+| 表示のイベント | 4096件 | 古いものから捨てる |
+| ソケットへの書き込み | 512件、4 MiB | 接続を切って `Resume` する |
+
+### 接続と再接続
+
+- 部屋の作成（`POST /rooms`）と接続は5秒、`Join` と `Resume` の応答は10秒で打ち切ります。`Join` の応答が遅れた場合は、さらに30秒待ち、席が取れたら返します。`POST /rooms` はシステムのプロキシを使わず、リダイレクトに従いません。応答が 16 KiB を超えたら読むのをやめて `BadResponse` にします。`localhost` の WebSocket は IPv4 を先に試し、100ミリ秒で次の番地も試し始めます。
+- 2秒ごとに `ping` を送ります。4秒間ソケットに1バイトも届かない（下の大きいフレームの扱いを参照）、1つのメッセージ（Text か Binary）が22秒たっても届き終わらない（途中の制御フレームでは数え直しません）、フレームの封筒が読めない、バイナリが来る、書き込みのキューがあふれる、`Session` が `Disconnect` を出す、のどれかで接続を切ります。
+- 封筒が読めて `body` だけが読めない `Msg` は、その1件を捨てて記録し、切りません。
+- タスクが予定より0.5秒以上遅れて動いたとき（スリープ、デバッガなど）は、すぐには切らず、`ping` を送って無受信の時間を数え直します。数え直しは、次に何かが届くまで1回だけです。止まることを繰り返しても、切れた接続は残りません。
+- 切れたら0.5秒後、1秒後、以後2秒おきに `Resume` を試し、35秒で `Closed { RelayError }` にします。応答は、`resumed` が真で席番号が自分と一致する `Welcome` だけを受け入れ、ほかは失敗した試行として扱います。
+- 書き込みは別のタスクなので、大きいフレームを書いている間も受信と期限の処理は進みます。
+- フレームには再開用のトークンと `host_ticket` が入るので、ログに出しません。`tungstenite` の `trace` ログはフレームの中身を出すので、有効にしないでください。
+
+**大きいフレーム**: 90万バイト近い `PlayStart` は、遅い回線では通し終えるのに何秒もかかり、その間はフレームが1つも完成せず、`pong` も返りません。このため生存の判定はバイトで見ます。ソケットに何か届いていれば生きています。64 KiB 以上のフレームを書いている間は、ソケットがその続きを受け取っていれば生きています（小さい `ping` が OS のバッファに入っただけでは数えません）。どちらも止まれば、今までどおり4秒で切ります。少しずつ届くだけで何も完成しない接続は、22秒（中継の最大フレーム 1 MiB を約 48 KiB/s で受ける時間）で切ります。送信バッファは 64 KiB にしています。
+
+**支えられる回線の速度**（約89万バイトの `PlayStart` を手元の中継へ、帯域を絞って送った実測）:
+
+| 向き | 通った | 切れた（そのラウンドは無効） | 制限しているもの |
+| --- | --- | --- | --- |
+| 上り | 1000, 300, 200, 150, 125, 110, 100 kB/s | 90, 80, 70, 60 kB/s | 中継の8秒の無通信（完成したフレームだけを数える） |
+| 下り | 300, 200, 150, 100, 60, 50, 45 kB/s | 35 kB/s | 上の22秒の上限 |
+
+上りは約110 kB/s を下回ると、中継の掃除の時機によって切れることがあります。また、`PlayStart` の送信中にホストの `Beat` が届くと、`bmz-arena` はまだ受け取られていないとみなして同じ `PlayStart` をもう一度送ります。`Beat` 1回ごとに1通増えるので、遅い上りでは送信量が2倍以上になります。これより遅い上りに対応するには、中継、通信型、`bmz-arena` のいずれかの変更が要ります。
+
 ## テスト
 
 ```sh
-cargo test -p bmz-arena-proto -p bmz-arena --locked
+cargo test -p bmz-arena-proto -p bmz-arena -p bmz-arena-client --locked
 bun run test:relay
 cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条件1万通り。FUZZ_SEEDS で件数）
 ```
@@ -331,6 +387,13 @@ cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条
 - 第7回レビューの回帰テスト（`i1_`〜`i5_`）: `tests/review7.rs`
 - 第8回レビューの回帰テスト（`j1_`〜`j5_`）: `tests/review8.rs`。`j1_`（ゲストが選んだラウンドのあとはホスト）、`j2_`（ホスト固定の往復）、`j3_`（無効試合と未消費の選曲権）、`j4_`（3席の順番）、`j5_`（現状を固定する比較）
 - 第10回レビューの回帰テスト（`l1_`〜`l5_`）: `tests/review10.rs`。`l1_`（拒否された準備OKのあとの予約した取消）、`l2_`（取消・準備撤回の表示と答えの一致、未知のフェーズ）、`l3_`（別の試行の応答で予約の期限を延ばさない）、`l4_`（`Started` の再送）、`l5_`（3席で最後の未準備者が抜けたときの開始）
+- `bmz-arena-client` の `src/tests/`: 偽の中継（loopback の実ソケット）に対する通信タスクのテスト。時間の定数は crate の中のテストからだけ短くできます。tokio の時刻の停止は、実ソケットの待ちと合わせると期限が先に進むので使いません。
+- `bmz-arena-client/tests/relay_e2e.rs`: 起動した中継に、通信タスク2つと `tests/common/sim.rs` の模擬の本体をつなぎます。既定では実行しません。中継の時間は本番の値なので、並べて実行して40秒ほどかかります。1件ずつだと4分ほどです。
+
+  ```sh
+  bun run relay:dev   # 別の端末で
+  BMZ_ARENA_RELAY_URL=http://127.0.0.1:8787 cargo test -p bmz-arena-client --locked --test relay_e2e -- --ignored --test-threads 16
+  ```
 - `bmz-arena-relay/tests/`: 中継の状態遷移と期限（偽の時計）、封筒の読み取り、公開防止、フィクスチャ。`e2e.test.ts` は `ARENA_RELAY_E2E=1` のときだけ `wrangler dev` を起動します。
 - `tests/fuzz.rs`: 中継の模型に、ランダムな操作と配送の異常をかけます。条件は、保証どおりの配送、保証どおり＋`Sync`、配送の打ち切り、メンバーの再起動、ホストの終了、保証の外（欠落・重複）、保証の外（順序の入れ替え）です。60秒の操作のあと、回線を戻して、待ち残りが無いこと、部屋の一致、閉室・退室していない全席で試行ごとに `RoundFinished` がちょうど1回で内容（結果と `participants` を含む）が一致すること、次のラウンドが終わること、中継が閉室したときだけ閉じることを確かめます。保証どおりの4条件では `Output::Disconnect` が0件であることも確かめます。
 - `src/session/` の単体テスト: `decide`（判定表の各行と順序に依らないこと）、`RoomState` の生成、期限の解放、`admit`。
