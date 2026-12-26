@@ -77,6 +77,7 @@ pub mod storage;
 pub mod system_sound;
 pub mod system_sound_manager;
 pub mod table_cmd;
+pub mod table_list;
 #[cfg(test)]
 mod test_dir;
 #[cfg(test)]

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bmz_core::course::CourseDefinition;
@@ -292,7 +293,7 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     })
 }
 
-struct TableResponse {
+pub(crate) struct TableResponse {
     stage: &'static str,
     requested_url: String,
     final_url: String,
@@ -302,7 +303,11 @@ struct TableResponse {
 }
 
 impl TableResponse {
-    fn diagnostic(&self) -> String {
+    pub(crate) fn body(&self) -> &str {
+        &self.body
+    }
+
+    pub(crate) fn diagnostic(&self) -> String {
         let mut chars = self.body.chars();
         let mut preview: String = chars.by_ref().take(256).collect();
         if chars.next().is_some() {
@@ -320,7 +325,7 @@ impl TableResponse {
     }
 }
 
-async fn fetch_table_response(
+pub(crate) async fn fetch_table_response(
     client: &reqwest::Client,
     url: &str,
     stage: &'static str,
@@ -330,31 +335,132 @@ async fn fetch_table_response(
         .send()
         .await
         .with_context(|| format!("difficulty table request failed: stage={stage} url={url}"))?;
-    let status = response.status();
-    let final_url = response.url().to_string();
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("<missing>")
-        .to_string();
-    let body = response.text().await.with_context(|| {
-        format!(
-            "difficulty table response read failed: stage={stage} url={url} final_url={final_url} status={status} content_type={content_type:?}"
+    let meta = TableResponseMeta::capture(&response, url, stage);
+    let body = response
+        .text()
+        .await
+        .with_context(|| format!("difficulty table response read failed: {}", meta.describe()))?;
+    meta.finish(body)
+}
+
+/// [`fetch_table_response`] with one time budget for the whole request and a
+/// hard cap on the body size. The body is read in chunks and decoded as UTF-8.
+pub(crate) async fn fetch_table_response_within(
+    client: &reqwest::Client,
+    url: &str,
+    stage: &'static str,
+    limit: TableResponseLimit,
+) -> Result<TableResponse> {
+    // The timeout wraps the request and the whole body, so a host that keeps
+    // sending cannot stretch the wait past the budget. `answered` outlives the
+    // cancelled future and names the step that ran out of time.
+    let mut answered = None;
+    let fetched = tokio::time::timeout(limit.timeout, async {
+        let response =
+            client.get(url).send().await.with_context(|| {
+                format!("difficulty table request failed: stage={stage} url={url}")
+            })?;
+        let meta = TableResponseMeta::capture(&response, url, stage);
+        answered = Some(meta.describe());
+        let exceeds = || {
+            format!(
+                "difficulty table response exceeds {} bytes: {}",
+                limit.max_body_bytes,
+                meta.describe()
+            )
+        };
+        if response.content_length().is_some_and(|length| length > limit.max_body_bytes as u64) {
+            bail!("{}", exceeds());
+        }
+        let mut response = response;
+        let mut body = Vec::new();
+        loop {
+            let chunk = response.chunk().await.with_context(|| {
+                format!("difficulty table response read failed: {}", meta.describe())
+            })?;
+            match chunk {
+                Some(bytes) => {
+                    if body.len() + bytes.len() > limit.max_body_bytes {
+                        bail!("{}", exceeds());
+                    }
+                    body.extend_from_slice(&bytes);
+                }
+                None => break,
+            }
+        }
+        meta.finish(String::from_utf8_lossy(&body).into_owned())
+    })
+    .await;
+    fetched.unwrap_or_else(|_elapsed| {
+        let (step, detail) = match &answered {
+            // The request itself ran out of time, so there is nothing to describe.
+            None => ("request", String::new()),
+            Some(described) => ("response read", format!(": {described}")),
+        };
+        bail!(
+            "difficulty table {step} timed out after {:?}: stage={stage} url={url}{detail}",
+            limit.timeout
         )
-    })?;
-    let response = TableResponse {
-        stage,
-        requested_url: url.to_string(),
-        final_url,
-        status,
-        content_type,
-        body,
-    };
-    if !status.is_success() {
-        bail!("difficulty table HTTP error: {}", response.diagnostic());
+    })
+}
+
+/// Bounds on one table document request: how long the whole request may take
+/// and how large the body may be.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TableResponseLimit {
+    pub timeout: Duration,
+    pub max_body_bytes: usize,
+}
+
+/// How a table document was answered, before its body is read.
+struct TableResponseMeta {
+    stage: &'static str,
+    requested_url: String,
+    final_url: String,
+    status: reqwest::StatusCode,
+    content_type: String,
+}
+
+impl TableResponseMeta {
+    fn capture(response: &reqwest::Response, url: &str, stage: &'static str) -> Self {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("<missing>")
+            .to_string();
+        Self {
+            stage,
+            requested_url: url.to_string(),
+            final_url: response.url().to_string(),
+            status: response.status(),
+            content_type,
+        }
     }
-    Ok(response)
+
+    fn describe(&self) -> String {
+        format!(
+            "stage={} url={} final_url={} status={} content_type={:?}",
+            self.stage, self.requested_url, self.final_url, self.status, self.content_type,
+        )
+    }
+
+    /// Builds the response and rejects an error status, which only the body
+    /// can explain.
+    fn finish(self, body: String) -> Result<TableResponse> {
+        let response = TableResponse {
+            stage: self.stage,
+            requested_url: self.requested_url,
+            final_url: self.final_url,
+            status: self.status,
+            content_type: self.content_type,
+            body,
+        };
+        if !response.status.is_success() {
+            bail!("difficulty table HTTP error: {}", response.diagnostic());
+        }
+        Ok(response)
+    }
 }
 
 fn table_level_symbol(header: &HeaderJson) -> String {
@@ -469,8 +575,62 @@ pub fn parse_courses_from_header_for_test(
 ///
 /// Some tables (e.g. genocide insane) serve their header/data JSON with a BOM,
 /// which `serde_json` refuses to parse.
-fn strip_bom(s: &str) -> &str {
+pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+/// Table URLs in a form that can be compared without parsing again.
+/// Configured URLs are stored as typed while list imports store the parsed
+/// form, and some hosts are listed as `http://` but configured as `https://`,
+/// so http and https URLs compare by host, port, path and query without the
+/// scheme. A URL that does not parse only equals itself.
+#[derive(Debug, Default)]
+pub(crate) struct TableUrlSet {
+    keys: HashSet<String>,
+    unparsed: HashSet<String>,
+}
+
+impl TableUrlSet {
+    pub(crate) fn new<'a>(urls: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut set = Self::default();
+        for url in urls {
+            set.insert(url);
+        }
+        set
+    }
+
+    /// Adds `url` and returns whether it was not in the set yet.
+    pub(crate) fn insert(&mut self, url: &str) -> bool {
+        match table_url_key(url) {
+            Some(key) => self.keys.insert(key),
+            None => self.unparsed.insert(url.to_owned()),
+        }
+    }
+
+    /// Whether `url` names one of the tables in the set.
+    pub(crate) fn contains(&self, url: &str) -> bool {
+        match table_url_key(url) {
+            Some(key) => self.keys.contains(&key),
+            None => self.unparsed.contains(url),
+        }
+    }
+
+    /// The number of distinct tables in the set.
+    pub(crate) fn len(&self) -> usize {
+        self.keys.len() + self.unparsed.len()
+    }
+}
+
+/// The comparison form of a parsed table URL: without its fragment and, for
+/// http and https, without its scheme. `None` when `url` does not parse.
+fn table_url_key(url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(url).ok()?;
+    url.set_fragment(None);
+    let serialized = url.as_str();
+    match url.scheme() {
+        "http" | "https" => Some(serialized[url.scheme().len() + "://".len()..].to_owned()),
+        _ => Some(serialized.to_owned()),
+    }
 }
 
 fn find_bmstable_meta(html: &str) -> Option<String> {
@@ -508,6 +668,46 @@ fn resolve_url(base: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_url_set_compares_the_parsed_forms() {
+        let set =
+            TableUrlSet::new(["https://example.com", "HTTPS://Example.com:443/a", "not a url"]);
+
+        assert!(set.contains("https://example.com/"));
+        assert!(set.contains("https://example.com/a"));
+        assert!(!set.contains("http://example.com/a/"));
+        assert!(!set.contains("https://example.com/b"));
+        assert!(set.contains("not a url"));
+        assert!(!set.contains("also not a url"));
+    }
+
+    #[test]
+    fn table_url_set_treats_http_and_https_as_the_same_table() {
+        // The default sources list rattoto10 as https, the darksabun list as http.
+        let set = TableUrlSet::new([
+            "https://rattoto10.jounin.jp/table.html",
+            "https://example.com:8443/a",
+        ]);
+
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html"));
+        // A fragment is not part of the location.
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html#top"));
+        // Ports and paths still tell tables apart.
+        assert!(!set.contains("http://example.com/a"));
+        assert!(!set.contains("http://rattoto10.jounin.jp/table_insane.html"));
+    }
+
+    #[test]
+    fn table_url_set_insert_reports_a_new_location_once() {
+        let mut set = TableUrlSet::default();
+
+        assert!(set.insert("https://example.com"));
+        assert!(!set.insert("https://example.com/"));
+        assert!(set.insert("not a url"));
+        assert!(!set.insert("not a url"));
+        assert!(set.contains("https://example.com"));
+    }
 
     #[test]
     fn only_the_retired_ln_header_is_redirected() {

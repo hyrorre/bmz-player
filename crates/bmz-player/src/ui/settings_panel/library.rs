@@ -224,106 +224,6 @@ pub(super) fn build_library_settings_sections(
         .scope(tr!(text, "settings-scope-app"))
         .id_salt("settings_tables")
         .show(ui, |ui| {
-            ui.checkbox(
-                &mut config.tables.auto_fetch_on_startup,
-                tr!(text, "settings-tables-fetch-on-startup"),
-            );
-            if let Some(status) = library.table_fetch_status {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spinner();
-                    ui.label(status);
-                });
-            }
-            let mut table_action = None;
-            let table_len = config.tables.sources.len();
-            for (index, source) in config.tables.sources.iter_mut().enumerate() {
-                ui.push_id(("table_source", index), |ui| {
-                    let source_label =
-                        difficulty_table_source_label(&source.url, library.difficulty_tables);
-                    let label_width = (ui.available_width()
-                        - SETTINGS_TABLE_LIST_BUTTONS_WIDTH
-                        - SETTINGS_TABLE_ENABLED_WIDTH
-                        - SETTINGS_LIST_DRAG_HANDLE_WIDTH)
-                        .max(64.0);
-                    let (_, dropped) =
-                        ui.dnd_drop_zone::<SettingsDragPayload, _>(egui::Frame::NONE, |ui| {
-                            let payload =
-                                SettingsDragPayload { list: SettingsDragList::TableSources, index };
-                            ui.horizontal(|ui| {
-                                ui.add_sized(
-                                    [SETTINGS_TABLE_ENABLED_WIDTH, ui.spacing().interact_size.y],
-                                    egui::Checkbox::new(
-                                        &mut source.enabled,
-                                        tr!(text, "common-enabled"),
-                                    ),
-                                );
-                                settings_drag_handle(ui, payload, text);
-                                settings_list_label_with_tooltip(
-                                    ui,
-                                    &source_label,
-                                    label_width,
-                                    &source.url,
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button(tr!(text, "common-delete")).clicked() {
-                                            table_action = Some(SettingsListAction::Remove(index));
-                                        }
-                                        if ui.button(tr!(text, "common-fetch")).clicked() {
-                                            actions.table_fetch_urls.push(source.url.clone());
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                index + 1 < table_len,
-                                                egui::Button::new(tr!(text, "common-move-down")),
-                                            )
-                                            .clicked()
-                                        {
-                                            table_action =
-                                                Some(SettingsListAction::MoveDown(index));
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                index > 0,
-                                                egui::Button::new(tr!(text, "common-move-up")),
-                                            )
-                                            .clicked()
-                                        {
-                                            table_action = Some(SettingsListAction::MoveUp(index));
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    if egui::DragAndDrop::payload::<SettingsDragPayload>(ui.ctx()).is_some_and(
-                        |payload| {
-                            payload.list == SettingsDragList::TableSources && payload.index == index
-                        },
-                    ) {
-                        settings_drag_ghost(
-                            ui.ctx(),
-                            egui::Id::new(("settings_table_source_ghost", index)),
-                            &source_label,
-                            label_width,
-                            None,
-                            text,
-                        );
-                    }
-                    if let Some(payload) = dropped
-                        && payload.list == SettingsDragList::TableSources
-                    {
-                        table_action =
-                            Some(SettingsListAction::MoveTo { from: payload.index, to: index });
-                    }
-                });
-            }
-            if let Some(action) = table_action {
-                apply_settings_list_action(&mut config.tables.sources, action);
-            }
-            if config.tables.sources.is_empty() {
-                ui.label(tr!(text, "settings-tables-empty"));
-            }
             let enabled_table_urls: Vec<String> = config
                 .tables
                 .sources
@@ -331,38 +231,98 @@ pub(super) fn build_library_settings_sections(
                 .filter(|source| source.enabled)
                 .map(|source| source.url.clone())
                 .collect();
-            if ui
-                .add_enabled(
-                    !enabled_table_urls.is_empty(),
-                    egui::Button::new(tr!(text, "settings-tables-fetch-enabled")),
-                )
-                .clicked()
-            {
-                actions.table_fetch_urls.extend(enabled_table_urls);
-            }
-            ui.horizontal(|ui| {
-                ui.label("URL");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.new_table_url)
-                        .desired_width(300.0)
-                        .hint_text("https://.../header.json"),
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut config.tables.auto_fetch_on_startup,
+                    tr!(text, "settings-tables-fetch-on-startup"),
                 );
+                if ui
+                    .add_enabled(
+                        !enabled_table_urls.is_empty(),
+                        egui::Button::new(tr!(text, "settings-tables-fetch-enabled")),
+                    )
+                    .clicked()
+                {
+                    actions.table_fetch_urls.extend(enabled_table_urls);
+                }
             });
-            if ui.button(tr!(text, "common-add")).clicked() {
-                let url = state.new_table_url.trim().to_string();
-                match add_difficulty_table_source(&mut config.tables.sources, &url, text) {
-                    Ok(()) => {
-                        actions.table_fetch_urls.push(url);
-                        save_clicked = true;
-                        state.new_table_url.clear();
-                        state.add_table_error.clear();
-                    }
-                    Err(error) => state.add_table_error = error,
+            if let Some(status) = library.table_fetch_status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                });
+            }
+            if config.tables.sources.is_empty() {
+                ui.label(tr!(text, "settings-tables-empty"));
+            } else {
+                let table_len = config.tables.sources.len();
+                let mut table_action = None;
+                egui::ScrollArea::vertical()
+                    .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for index in 0..table_len {
+                            let (action, fetch_url) = render_table_source_row(
+                                ui,
+                                index,
+                                table_len,
+                                &mut config.tables.sources[index],
+                                library.difficulty_tables,
+                                text,
+                            );
+                            if action.is_some() {
+                                table_action = action;
+                            }
+                            if let Some(url) = fetch_url {
+                                actions.table_fetch_urls.push(url);
+                            }
+                        }
+                    });
+                if let Some(action) = table_action {
+                    apply_settings_list_action(&mut config.tables.sources, action);
                 }
             }
-            if !state.add_table_error.is_empty() {
-                ui.colored_label(egui::Color32::RED, state.add_table_error.as_str());
-            }
+            egui::CollapsingHeader::new(tr!(text, "settings-tables-add-from-list"))
+                .id_salt("settings_tables_add_from_list")
+                .default_open(true)
+                .show(ui, |ui| {
+                    build_table_list_import(
+                        ui,
+                        config,
+                        &mut state.table_list_picker,
+                        text,
+                        &mut actions.table_fetch_urls,
+                        &mut save_clicked,
+                    );
+                });
+            egui::CollapsingHeader::new(tr!(text, "settings-tables-add-url"))
+                .id_salt("settings_tables_add_url")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("URL");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_table_url)
+                                .desired_width(300.0)
+                                .hint_text("https://.../header.json"),
+                        );
+                    });
+                    if ui.button(tr!(text, "common-add")).clicked() {
+                        let url = state.new_table_url.trim().to_string();
+                        match add_difficulty_table_source(&mut config.tables.sources, &url, text) {
+                            Ok(()) => {
+                                actions.table_fetch_urls.push(url);
+                                save_clicked = true;
+                                state.new_table_url.clear();
+                                state.add_table_error.clear();
+                            }
+                            Err(error) => state.add_table_error = error,
+                        }
+                    }
+                    if !state.add_table_error.is_empty() {
+                        ui.colored_label(egui::Color32::RED, state.add_table_error.as_str());
+                    }
+                });
             ui.label(tr!(text, "settings-tables-help"));
         });
 
@@ -492,4 +452,78 @@ fn build_download_save_dir_setting(
         });
     }
     ui.label(tr!(text, "settings-downloads-save-dir-help"));
+}
+
+/// One registered table. The list keeps the config order because that order is
+/// the reference priority of the tables: the move buttons and drop targets
+/// must address what is on screen, so rows stay flat instead of being grouped.
+fn render_table_source_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    table_len: usize,
+    source: &mut DifficultyTableSource,
+    difficulty_tables: &[DifficultyTableRecord],
+    text: Localizer,
+) -> (Option<SettingsListAction>, Option<String>) {
+    let mut action = None;
+    let mut fetch_url = None;
+    ui.push_id(("table_source", index), |ui| {
+        let source_label = difficulty_table_source_label(&source.url, difficulty_tables);
+        let fixed_width = SETTINGS_TABLE_LIST_BUTTONS_WIDTH
+            + SETTINGS_TABLE_ENABLED_WIDTH
+            + SETTINGS_LIST_DRAG_HANDLE_WIDTH;
+        let label_width = (ui.available_width() - fixed_width).max(64.0);
+        let (_, dropped) = ui.dnd_drop_zone::<SettingsDragPayload, _>(egui::Frame::NONE, |ui| {
+            let payload = SettingsDragPayload { list: SettingsDragList::TableSources, index };
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [SETTINGS_TABLE_ENABLED_WIDTH, ui.spacing().interact_size.y],
+                    egui::Checkbox::new(&mut source.enabled, tr!(text, "common-enabled")),
+                );
+                settings_drag_handle(ui, payload, text);
+                settings_list_label_with_tooltip(ui, &source_label, label_width, &source.url);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(tr!(text, "common-delete")).clicked() {
+                        action = Some(SettingsListAction::Remove(index));
+                    }
+                    if ui.button(tr!(text, "common-fetch")).clicked() {
+                        fetch_url = Some(source.url.clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            index + 1 < table_len,
+                            egui::Button::new(tr!(text, "common-move-down")),
+                        )
+                        .clicked()
+                    {
+                        action = Some(SettingsListAction::MoveDown(index));
+                    }
+                    if ui
+                        .add_enabled(index > 0, egui::Button::new(tr!(text, "common-move-up")))
+                        .clicked()
+                    {
+                        action = Some(SettingsListAction::MoveUp(index));
+                    }
+                });
+            });
+        });
+        if egui::DragAndDrop::payload::<SettingsDragPayload>(ui.ctx()).is_some_and(|payload| {
+            payload.list == SettingsDragList::TableSources && payload.index == index
+        }) {
+            settings_drag_ghost(
+                ui.ctx(),
+                egui::Id::new(("settings_table_source_ghost", index)),
+                &source_label,
+                label_width,
+                None,
+                text,
+            );
+        }
+        if let Some(payload) = dropped
+            && payload.list == SettingsDragList::TableSources
+        {
+            action = Some(SettingsListAction::MoveTo { from: payload.index, to: index });
+        }
+    });
+    (action, fetch_url)
 }

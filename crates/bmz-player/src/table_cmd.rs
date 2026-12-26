@@ -4,10 +4,11 @@ use std::future::Future;
 use anyhow::{Result, bail};
 use futures_util::stream::{self, Stream, StreamExt};
 
-use crate::cli::TableCommand;
+use crate::cli::{TableCommand, TableImportOptions};
 use crate::config::app_config::DifficultyTableSource;
 use crate::config::load::load_app_config;
 use crate::config::save::update_app_config;
+use crate::difficulty_table::TableUrlSet;
 use crate::paths::{AppPaths, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::migration::migrate_library_db;
@@ -86,6 +87,7 @@ pub async fn run_table_command_with_paths(cmd: TableCommand, app_paths: &AppPath
         TableCommand::Add { url } => add_table(app_paths, &url).await,
         TableCommand::List => list_tables(app_paths),
         TableCommand::Fetch { url } => fetch_tables(app_paths, url.as_deref()).await,
+        TableCommand::Import(options) => import_tables(app_paths, options).await,
     }
 }
 
@@ -93,7 +95,8 @@ async fn add_table(app_paths: &AppPaths, url: &str) -> Result<()> {
     app_paths.ensure_dirs()?;
 
     update_app_config(&app_paths.config_toml, |config| {
-        if config.tables.sources.iter().any(|s| s.url == url) {
+        let configured = TableUrlSet::new(config.tables.sources.iter().map(|s| s.url.as_str()));
+        if configured.contains(url) {
             bail!("already configured: {url}");
         }
         config.tables.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
@@ -125,6 +128,111 @@ fn list_tables(app_paths: &AppPaths) -> Result<()> {
         println!("{} ({}) — levels: [{}]", t.name, t.symbol, levels);
     }
     Ok(())
+}
+
+async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Result<()> {
+    let filter = crate::table_list::TableListFilter {
+        tag1: options.tag1,
+        tag2: options.tag2,
+        search: options.search,
+    };
+    if options.apply && !options.all && filter.is_empty() {
+        bail!("table import --apply requires --tag1, --tag2, --search, or --all");
+    }
+
+    let client = crate::difficulty_table::build_difficulty_table_client()?;
+    let fetch = crate::table_list::fetch_table_list_with_client(&client, &options.url).await?;
+    let entries = fetch.entries;
+    if fetch.skipped > 0 {
+        println!("Ignored {} invalid entries in the table list.", fetch.skipped);
+    }
+    let matched = crate::table_list::filter_table_list_entries(&entries, &filter);
+    if matched.is_empty() {
+        println!("No matching difficulty tables.");
+        return Ok(());
+    }
+
+    println!("Matched {} difficulty table(s):", matched.len());
+    for entry in &matched {
+        print_table_list_entry(entry);
+    }
+    if !options.apply {
+        println!();
+        if filter.is_empty() && !options.all {
+            println!(
+                "Preview only. Add filters or --all, then re-run with --apply to add and fetch."
+            );
+        } else {
+            println!("Preview only. Re-run with --apply to add and fetch.");
+        }
+        return Ok(());
+    }
+
+    app_paths.ensure_dirs()?;
+    let configured = if app_paths.config_toml.try_exists()? {
+        TableUrlSet::new(
+            load_app_config(&app_paths.config_toml)?
+                .tables
+                .sources
+                .iter()
+                .map(|source| source.url.as_str()),
+        )
+    } else {
+        TableUrlSet::default()
+    };
+    if matched.iter().all(|entry| configured.contains(&entry.url)) {
+        println!("\nAll matched tables are already configured.");
+        return Ok(());
+    }
+
+    let mut added = Vec::new();
+    update_app_config(&app_paths.config_toml, |config| {
+        added = crate::table_list::append_table_list_sources(
+            matched.iter().copied(),
+            &mut config.tables.sources,
+        );
+        Ok(())
+    })?;
+    if added.is_empty() {
+        println!("\nAll matched tables are already configured.");
+        return Ok(());
+    }
+    let skipped = matched.len().saturating_sub(added.len());
+    println!("\nAdded {} table(s) to config.", added.len());
+    if skipped > 0 {
+        println!("Skipped {skipped} already configured.");
+    }
+
+    migrate_library_db(&app_paths.library_db)?;
+    let mut library_db = LibraryDatabase::open(&app_paths.library_db)?;
+    let report = fetch_table_urls_with_progress(added, &mut library_db, |outcome| {
+        print_table_fetch_outcome(outcome);
+    })
+    .await?;
+    println!("\n{} succeeded, {} failed.", report.succeeded_count(), report.failed_count());
+    Ok(())
+}
+
+fn print_table_list_entry(entry: &crate::table_list::TableListEntry) {
+    let tag1 = entry.tag1.as_deref().unwrap_or("");
+    let tag2 = entry.tag2.as_deref().unwrap_or("");
+    let tags = match (tag1.is_empty(), tag2.is_empty()) {
+        (false, false) => format!(" [{tag1} / {tag2}]"),
+        (false, true) => format!(" [{tag1}]"),
+        (true, false) => format!(" [{tag2}]"),
+        (true, true) => String::new(),
+    };
+    println!("{} ({}){} {}", entry.name, entry.symbol, tags, entry.url);
+    let mut notes = Vec::new();
+    if entry.is_plain_http() {
+        notes.push("not HTTPS".to_owned());
+    }
+    if !entry.comment.is_empty() {
+        notes.push(entry.comment.clone());
+    }
+    if !notes.is_empty() {
+        println!("  {}", notes.join(" | "));
+    }
 }
 
 async fn fetch_tables(app_paths: &AppPaths, url: Option<&str>) -> Result<()> {
@@ -449,5 +557,164 @@ mod tests {
         assert!(max_active.load(Ordering::SeqCst) > 1);
         assert!(max_active.load(Ordering::SeqCst) <= DIFFICULTY_TABLE_FETCH_CONCURRENCY);
         assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    fn spawn_table_server(
+        listener: tokio::net::TcpListener,
+        base_url: String,
+    ) -> tokio::task::JoinHandle<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = [0_u8; 2048];
+                let Ok(read) = stream.read(&mut request).await else {
+                    continue;
+                };
+                let request = String::from_utf8_lossy(&request[..read]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, content_type, body) = match path {
+                    "/tables.json" => (
+                        "200 OK",
+                        "application/json",
+                        format!(
+                            r#"[
+                                {{"name":"Alpha","symbol":"a","url":"{base_url}/table-a.html","tag1":"SP","tag2":"General","tag_order":"1"}},
+                                {{"name":"Beta","symbol":"b","url":"{base_url}/table-b.html","tag1":"SP","tag2":"Personal","tag_order":"1"}}
+                            ]"#
+                        ),
+                    ),
+                    "/table-a.html" => (
+                        "200 OK",
+                        "text/html",
+                        r#"<html><head><meta name="bmstable" content="header.json"></head></html>"#
+                            .to_string(),
+                    ),
+                    "/header.json" => (
+                        "200 OK",
+                        "application/json",
+                        r#"{"name":"Alpha","symbol":"a","data_url":"data.json","level_order":["1"]}"#
+                            .to_string(),
+                    ),
+                    "/data.json" => (
+                        "200 OK",
+                        "application/json",
+                        r#"[{"level":"1","md5":"0123456789abcdef0123456789abcdef","title":"Chart"}]"#
+                            .to_string(),
+                    ),
+                    _ => ("404 Not Found", "text/plain", String::new()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        })
+    }
+
+    fn test_table_import_paths(name: &str) -> (crate::test_dir::TestDir, AppPaths) {
+        let dir = crate::test_dir::TestDir::new(name);
+        let root = dir.as_ref();
+        let paths = AppPaths::from_dirs(
+            root.join("resources"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        (dir, paths)
+    }
+
+    #[tokio::test]
+    async fn table_import_preview_does_not_modify_config_or_library() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        let server = spawn_table_server(listener, base_url.clone());
+        let (_dir, paths) = test_table_import_paths("table-import-preview");
+
+        run_table_command_with_paths(
+            TableCommand::Import(TableImportOptions {
+                url: format!("{base_url}/tables.json"),
+                tag1: Some("SP".to_string()),
+                tag2: Some("General".to_string()),
+                search: None,
+                all: false,
+                apply: false,
+            }),
+            &paths,
+        )
+        .await?;
+
+        assert!(!paths.config_toml.exists());
+        assert!(!paths.library_db.exists());
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn table_import_apply_adds_matched_url_and_skips_repeats() -> Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        let server = spawn_table_server(listener, base_url.clone());
+        let (_dir, paths) = test_table_import_paths("table-import-apply");
+        let table_url = format!("{base_url}/table-a.html");
+        let options = TableImportOptions {
+            url: format!("{base_url}/tables.json"),
+            tag1: Some("SP".to_string()),
+            tag2: Some("General".to_string()),
+            search: None,
+            all: false,
+            apply: true,
+        };
+
+        run_table_command_with_paths(TableCommand::Import(options.clone()), &paths).await?;
+
+        let config = load_app_config(&paths.config_toml)?;
+        assert_eq!(
+            config.tables.sources.iter().filter(|source| source.url == table_url).count(),
+            1
+        );
+        assert!(!config.tables.sources.iter().any(|source| source.url.ends_with("/table-b.html")));
+        let added_source =
+            config.tables.sources.iter().find(|source| source.url == table_url).unwrap();
+        assert!(added_source.enabled);
+        let library_db = LibraryDatabase::open(&paths.library_db)?;
+        let tables = library_db.list_difficulty_tables()?;
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].name, "Alpha");
+
+        run_table_command_with_paths(TableCommand::Import(options), &paths).await?;
+        let config = load_app_config(&paths.config_toml)?;
+        assert_eq!(
+            config.tables.sources.iter().filter(|source| source.url == table_url).count(),
+            1
+        );
+        server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn table_import_apply_without_filters_or_all_is_rejected_before_network() {
+        let (_dir, paths) = test_table_import_paths("table-import-reject");
+        let result = run_table_command_with_paths(
+            TableCommand::Import(TableImportOptions {
+                url: "http://127.0.0.1:9/tables.json".to_string(),
+                tag1: None,
+                tag2: None,
+                search: None,
+                all: false,
+                apply: true,
+            }),
+            &paths,
+        )
+        .await;
+        assert!(result.is_err());
     }
 }

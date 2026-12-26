@@ -580,6 +580,7 @@ fn help_text_lists_supported_options() {
     assert!(help.contains("table add"));
     assert!(help.contains("table list"));
     assert!(help.contains("table fetch"));
+    assert!(help.contains("table import"));
     assert!(help.contains("course import"));
     assert!(help.contains("course list"));
     assert!(help.contains("profile create"));
@@ -653,6 +654,81 @@ fn parse_command_routes_table_subcommands() {
         parse_command(["table", "fetch", "https://example.com/"]).unwrap(),
         Command::Table(TableCommand::Fetch { url: Some("https://example.com/".to_string()) })
     );
+    assert_eq!(
+        parse_command(["table", "import", "https://example.com/tables.json"]).unwrap(),
+        Command::Table(TableCommand::Import(TableImportOptions {
+            url: "https://example.com/tables.json".to_string(),
+            tag1: None,
+            tag2: None,
+            search: None,
+            all: false,
+            apply: false,
+        }))
+    );
+}
+
+#[test]
+fn parse_command_parses_table_import_filters_and_modes() {
+    assert_eq!(
+        parse_command([
+            "table",
+            "import",
+            "https://example.com/tables.json",
+            "--tag1",
+            "SP",
+            "--tag2",
+            "General",
+            "--search",
+            "Stella",
+            "--apply",
+        ])
+        .unwrap(),
+        Command::Table(TableCommand::Import(TableImportOptions {
+            url: "https://example.com/tables.json".to_string(),
+            tag1: Some("SP".to_string()),
+            tag2: Some("General".to_string()),
+            search: Some("Stella".to_string()),
+            all: false,
+            apply: true,
+        }))
+    );
+    assert_eq!(
+        parse_command(["table", "import", "https://example.com/tables.json", "--all", "--apply",])
+            .unwrap(),
+        Command::Table(TableCommand::Import(TableImportOptions {
+            url: "https://example.com/tables.json".to_string(),
+            tag1: None,
+            tag2: None,
+            search: None,
+            all: true,
+            apply: true,
+        }))
+    );
+    assert_eq!(
+        parse_command(["table", "import", "https://example.com/tables.json", "--dry-run"]).unwrap(),
+        Command::Table(TableCommand::Import(TableImportOptions {
+            url: "https://example.com/tables.json".to_string(),
+            tag1: None,
+            tag2: None,
+            search: None,
+            all: false,
+            apply: false,
+        }))
+    );
+}
+
+#[test]
+fn parse_command_rejects_invalid_table_import_options() {
+    let url = "https://example.com/tables.json";
+    assert!(parse_command(["table", "import"]).is_err());
+    assert!(parse_command(["table", "import", url, "--tag1"]).is_err());
+    assert!(parse_command(["table", "import", url, "--tag1", "--apply"]).is_err());
+    assert!(parse_command(["table", "import", url, "--tag1", "SP", "--tag1", "DP"]).is_err());
+    assert!(parse_command(["table", "import", url, "--unknown"]).is_err());
+    assert!(parse_command(["table", "import", url, "--apply"]).is_err());
+    assert!(parse_command(["table", "import", url, "--all", "--all"]).is_err());
+    assert!(parse_command(["table", "import", url, "--apply", "--dry-run"]).is_err());
+    assert!(parse_command(["table", "import", url, "--all", "--dry-run"]).is_ok());
 }
 
 #[test]
