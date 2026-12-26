@@ -3,7 +3,8 @@
 `bmz-arena-proto` と `bmz-arena` は、2〜8席の対戦で端末同士が交わすメッセージと、その進行を決める状態機械です。
 ソケット、ファイル、時計、乱数、画面には触れません。
 中継との接続、`bmz-player` への組み込み、表示は含みません。
-設計は [PR #321](https://github.com/hyrorre/bmz-player/pull/321) の設計書にあります。
+[全体設計と実装順](../notes/2026/2026-12-20-battle-link-design.md#12-実装順と確認項目)の第1段階に当たります。
+設計時の判断は [PR #321](https://github.com/hyrorre/bmz-player/pull/321)、実装時の変更は [PR #329](https://github.com/hyrorre/bmz-player/pull/329) と[切り出しの記録](../notes/2026/2026-12-20-arena-extraction.md)にあります。
 
 ## crate の役割
 
@@ -156,6 +157,9 @@ SHA-256 に、`random` の個数（`u64` リトルエンディアン）、各値
 
 ### 中継との保証
 
+中継はこのリポジトリの `bmz-arena-relay/` に追加する予定です。BMZ IRとは別のCloudflare Workerとし、1部屋につき1つのDurable Objectで接続を管理します。
+第2段階では `wrangler dev` でローカルの1対1を確認し、第3段階でBMZ IRの認証・公開一覧・入室券と連携します。以下の表は、中継と本体を実装するときの前提です。
+
 | 中継が保証すること | `bmz-arena` が保証すること |
 | --- | --- |
 | 接続ごとに世代 `conn` を発行する（部屋の中で増える一方） | `admit` の照合 |
@@ -208,7 +212,8 @@ pub enum Output {
 | ケース | 中継の通知 | 動作 |
 | --- | --- | --- |
 | メンバーの切断、15秒未満で復帰 | `Down`、`Up` | 演奏は続く |
-| メンバーの切断、15秒以上 | `Down`、（30秒で）`Left` | 演奏中なら15秒で棄権。その端末は `Resume` を断られて `Closed { ResumeRefused }` |
+| メンバーの切断、15秒以上30秒未満で復帰 | `Down`、`Up` | 未確定の演奏は15秒で棄権。同じ入室のまま部屋には戻れる。受理済みの結果は維持 |
+| メンバーの切断、30秒 | `Left` | 席を解放。以後の `Resume` には `Closed { ResumeRefused }` を返す |
 | ホストの切断、15秒未満で復帰 | `Down`、`Up` | 通常どおり |
 | ホストの切断、15秒以上30秒未満で復帰 | `Down`、`Up` | ホスト席が棄権。ほかの player が誰も接続していなければ無効 |
 | ホストの切断、30秒 | `Down`、`Closed { HostLost }` | 未確定の試行は無効にして閉じる |
@@ -224,11 +229,11 @@ pub enum Output {
 - **`Sync` と `Beat`**: 通常は呼ぶ必要がありません。ホストは `Beat` で `host_seq` を知らせ、メンバーは自分より新しければ `Sync` を送ります。`Beat` のときにホストは、接続中の各席へ、未受領の `Settled`、未確認の `Abort`、未送の `Prepare`・`Load` を送り直します（保険で、中継が保証を守る限り起きません）。メンバーも `Beat` のときに、ホストへ届いていない報告を送り直します。演奏中は `Started` が届いていないときだけで、結果が無いことを理由に送り直すのは、端末の演奏が終わってからです。`ArenaCommand::Sync` は、画面を開き直したときなどに使えます。`Release` は送り直しません（解除時刻がずれるため）。
 - **`Sync` の応答**: 順に、`State`、未受領の通知、名指しされた要求の `ActionResult`（記録から。処理していない要求なら失敗として記録し、あとで届いても処理しません）、最後に `SyncDone { id, host_seq }` です。メンバーは `State` から要求の成否を決めず、`SyncDone` で名指しの要求の答えが無ければ `timeout` で失敗にします。`SyncDone` が `State` より先に届いたときは、同じ期限のうちに `Sync` を2回まで送り直します。
 - **`stale_state`**: `expected_revision` が古い操作は `stale_state` で拒否されます。最新の `snapshot()` を取り直してから、同じ操作をもう一度試します。応答（成功も拒否も）の `ActionResult.revision` は、その入力の処理が終わった時点の値なので、そのまま次の操作に使えます。
-- **操作の記録と予約**: 同じ `request_id` で内容が違う操作は `DuplicateRequest` で断ります。元の操作の答えは変わらず、あとで同じ内容の操作を送ると元の答えが返ります。応答待ちの間に予約できる取消は、提案に対する `Cancel { attempt_id: None }` と、応答待ちの `Ready(true)` と同じ試行を名指しした `Ready(false)` だけです。違う試行の `Ready(false)` や、提案の応答待ちの間の `Ready(false)`（まだ試行の番号が無い）は `WrongAttempt` で、応答待ちの準備OKを取り消しません。
+- **操作の記録と予約**　同じ `request_id` で内容が違う操作は `DuplicateRequest` で断ります。元の操作の答えは変わらず、あとで同じ内容の操作を送ると元の答えが返ります。選曲者は提案または自分の `Ready(true)` の応答待ちに `Cancel { attempt_id: None }` を予約できます。選曲者以外は `Ready(true)` の応答待ちに同じ試行を指定した `Ready(false)` を予約できます。違う試行の `Ready(false)` や、提案の応答待ちの間の `Ready(false)`（まだ試行の番号が無い）は `WrongAttempt` で、応答待ちの準備OKを取り消しません。
 - **予約した取消の答え**: 先行する提案が拒否されたときは、取り消すものが無いので成功です。先行する `Ready(true)` は、拒否されても、それ以前の提案や準備OKが残るので、受理でも拒否でも取消をホストへ送り、ホストの答えを返します。拒否のあとに送った取消が `WrongAttempt` のときは、その試行がもう無いので成功にします。試行が `Aborting` の間に届いたときは、直接の `Cancel` と同じ `WrongPhase` です（演奏は始まりません）。先行する要求の成否が分からないとき（切断、期限切れ）は、取消を送らずに失敗を返します。
 - **取消・準備撤回ができる範囲**: `Cancel` は `Proposed`・`Confirm`・`Starting` の `Preparing`、`Ready(false)` は `Confirm`・`Starting` の `Preparing` で受け付けます。`Loading`・`Released` では `AlreadyLoading`、`Playing`・`Aborting`・`Finished` では `WrongPhase` です。準備撤回は、選曲者と、その試行の player でない席は `NotAllowed` です。`allowed.cancel`・`allowed.unready` も同じ判定ですが、`Confirm` でまだ準備OKをしていない席の `allowed.unready` は `NotAllowed` にします（取り消すものが無いため。ホストは、届いた場合は何も変えずに受理します）。応答待ちの `Ready(true)` と同じ試行がすでに `Loading` 以降と分かっているときは、予約も受け付けません。提案の応答待ちの間は、旧試行の表示に関係なく取消を予約できます。
-- **中継の更新**: `Welcome` に、その端末自身の `membership_id` を載せてください（`Join` と `Resume` の両方）。中継はこのリポジトリの外にあり、載せない中継と組むと `my_membership_id` が 0（不明）になります（読み取りは失敗せず、参加者の判定は席番号だけになります）。`lapsed_conn` も同じ更新で入れてください。
-- **中継の更新（`lapsed_conn`）**: `SeatInfo.outages` は `lapsed_conn` に置き換えました。この変更と同時に中継も更新してください。`outages` しか送らない古い中継では、`lapsed_conn` が無い（`None`）ので、ホストの不在中に15秒以上切れた席は棄権に数えられません（読み取りは失敗せず、その席は結果が届くか期限が来るまで待たれます）。
+- **入室の識別**　中継は `Join` と `Resume` の両方で `Welcome` にその端末自身の `membership_id` を載せます。省略すると `my_membership_id` が 0（不明）となり、同じ席にいた別の人と区別できません。[参加者の識別](#参加者の識別)を参照してください。
+- **切断の記録**　中継は `SeatInfo.outages` に代わる `lapsed_conn` を送ります。`outages` だけを受け取った場合も読み取れますが、ホストの不在中に終了した15秒以上の切断を認識できず、その席の結果が届くか期限が来るまで待ちます。
 - **結果を失ったゲストの棄権**: ホストが切れている間にゲストの `Result` が失われ（ホストに届かず、ゲストの再送もまだ届かない）、そのゲストが15秒以上切断すると、完走していても棄権として扱われます（既存の設計で、解けません）。
 - **ラウンド数の無制限**: `rounds = 0` の部屋の `history` は、新しい100ラウンドだけを残します（有限の上限から無制限へ変えたときは、超えた分をその場でまとめて落とします）。
 - **値の範囲**: 受け取った `end_time_us`（6時間まで）、`total_notes`、往復時間（2秒まで）、判定列の番号などは範囲に収めて使います。送る前の NaN と無限大は0にします。

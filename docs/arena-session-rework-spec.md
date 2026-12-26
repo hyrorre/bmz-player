@@ -1,7 +1,7 @@
 # 対戦セッションの作り直し 仕様書
 
-PR #329 で合意した、`bmz-arena` の状態管理の作り直しと `bmz-arena-proto` の変更の仕様。
-実装担当とテスト担当はこの文書だけで作業できる。作り直しが終わったら、現在の仕様として残す内容を [arena.md](arena.md) に移し、この文書は削除する。
+[PR #329](https://github.com/hyrorre/bmz-player/pull/329) で合意した、`bmz-arena` の状態管理と `bmz-arena-proto` の変更に関する実装・テスト計画。
+現在の仕様は [arena.md](arena.md)、本体への組み込みと中継の実装順は[全体設計の第12節](../notes/2026/2026-12-20-battle-link-design.md#12-実装順と確認項目)を参照。
 
 - 対象: `crates/bmz-arena-proto`、`crates/bmz-arena`（`src/session/*`、`src/api.rs`、`src/clean.rs`、`tests/*`）、`docs/arena.md`、`notes/2026/2026-12-20-arena-extraction.md`（追記）
 - 基準: ブランチ `feat/arena-proto` の 96ab873b
@@ -399,7 +399,7 @@ pub enum AttemptBody {
 - `Hello` から `epoch` を、`Beat` から `session_id` と `epoch` を、`RoomState` から `epoch` を削る。
 - `Settled` と `SettledAck` は `Attempt` の外に置く（第5.4節）。
 - `PlayStart` に `branch_hash` を足す（第7節）。`ErrorCode` に `branch_mismatch` と `options_mismatch` を足す。
-- **中継の更新**: 第4回レビューで `Welcome` の `SeatInfo.outages` を `lapsed_conn` に置き換えた。中継はこの変更と同時に更新する。`outages` しか送らない古い中継では `lapsed_conn` が `None` になり、ホストの不在中に15秒以上切れた席は棄権に数えられない（読み取りは失敗しない）。
+- **中継の切断記録**　第4回レビューで `Welcome` の `SeatInfo.outages` を `lapsed_conn` に置き換えた。`outages` しか送らない古い中継では `lapsed_conn` が `None` になり、ホストの不在中に15秒以上切れた席は棄権に数えられない（読み取りは失敗しない）。
 - 第5回レビューの対応で、`Participant { seat, membership_id }`（`#[serde(default)]` で `membership_id` は無ければ 0）と、3か所の `participants`（`AttemptView`＝提案・確認の間は空で書き出さない、`RoundRecord`、`SettledRecord`。どれも `#[serde(default)]`）を足す。`Settled` は `record.participants` で運ぶ。`players` は「いまの player」、`participants` は「開始時」。
 - 第8回レビューの対応で、`AttemptView.picker: Option<Seat>`（試行を提案した席。`#[serde(default)]`、`None` は書き出さない）を足す。`Decided` のあとの順番の起点は、退室でホストに替わる `RoomState.picker` からは分からず、端末は `State` だけから次の選曲者を計算するため。無ければ `RoomState.picker` を起点にする。
 - 規則の型: `RuleOptions.constant` は `Option<ConstantRule>`、`enum ConstantRule { Off }`（第5回レビューの対応）。JSON は `{"fixed": false}` のまま、`{"fixed": true}` は読めない。ON 固定は値として作れない。
@@ -575,8 +575,8 @@ pub enum CloseReason {
 }
 ```
 
-- 中継の更新（第5回レビュー）: 中継は `Welcome` に本人の `membership_id` を載せる（`lapsed_conn` と同じ更新で）。中継はこのリポジトリの外にある。載せない中継では `snapshot().my_membership_id` が 0 になり、参加者の判定は席番号だけになる。
-- `ticket` は第12節の2では `None`、第12節の3で入室券を入れる。
+- 第5回レビューで、`Join` と `Resume` の両方の `Welcome` に本人の `membership_id` を載せることにした。省略すると `snapshot().my_membership_id` が 0 になり、同じ席の別の入室を判別できない。
+- 中継は同じリポジトリの `bmz-arena-relay/` に追加し、BMZ IRとは別のWorkerで運用する。全体設計の第12節の2では `wrangler dev` を使い、`ticket` は `None` とする。第12節の3でBMZ IRが発行した入室券を渡す。
 - `CloseReason` は `bmz-arena` の `api.rs` から proto へ移す。`OwnLinkLost` は削る。
 - `Msg.body` が読めない JSON のときは、その `Msg` だけを捨てる。
 
@@ -741,7 +741,8 @@ pub struct ArenaSnapshot {
 | ケース | 中継の通知 | 動作 |
 | --- | --- | --- |
 | メンバーの切断、15秒未満で復帰 | `Down`、`Up`（新しい `conn`） | 演奏は続く。メンバーは第5.3節の送り直しをする |
-| メンバーの切断、15秒以上 | `Down`、（30秒で）`Left` | 演奏中なら15秒で `End::Lapsed`。30秒で席が空く。その端末は `Resume` を断られて `Closed { ResumeRefused }` |
+| メンバーの切断、15秒以上30秒未満で復帰 | `Down`、`Up` | 未確定の演奏は15秒で `End::Lapsed`。同じ入室のまま部屋に戻れる。受理済みの結果は維持 |
+| メンバーの切断、30秒 | `Left` | 席が空く。以後の `Resume` は `Closed { ResumeRefused }` |
 | ホストの切断、15秒未満で復帰 | `Down`、`Up` | 通常どおり。ホストの結果は復帰してから事実になる |
 | ホストの切断、15秒以上30秒未満で復帰 | `Down`、`Up` | ホスト席が `End::Lapsed`（棄権）。離席中に演奏が終わっていても棄権。ほかの player が誰も接続していなければ無効（`host_alone`） |
 | ホストの切断、30秒 | `Down`、`Closed { HostLost }` | メンバーは未確定の試行を無効にして閉じる。ホストは `Resume` を断られ、同じく無効にして閉じる |
