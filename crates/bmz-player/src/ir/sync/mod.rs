@@ -385,6 +385,9 @@ mod tests {
         let mut primary = IrProviderConfig::bms_ir();
         primary.provider_key = crate::ir::bms_ir::BMS_IR_PROVIDER.to_string();
         primary.enabled = true;
+        let url = "https://submit-ranking.test";
+        primary.account_id = "123".into();
+        primary.base_url = url.into();
         let mut submit_only = IrProviderConfig::rian_ir();
         submit_only.provider_key = crate::ir::rian_ir::RIAN_IR_PROVIDER.to_string();
         submit_only.enabled = true;
@@ -394,8 +397,12 @@ mod tests {
             ..IrConfig::default()
         };
 
+        assert!(!score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
+        crate::ir::bms_ir::RankingSession::logged_in(url, 123, false);
         assert!(score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
         assert!(!score_submission_includes_ranking(&config, crate::ir::rian_ir::RIAN_IR_PROVIDER));
+        crate::ir::bms_ir::RankingSession::logged_in(url, 123, true);
+        assert!(!score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
     }
 
     #[test]

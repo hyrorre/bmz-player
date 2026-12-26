@@ -608,6 +608,7 @@ pub(super) fn included_global_ranking_for_query(
                 && ranking.local_score_id == *local_score_id
                 && ranking.ranking.chart.sha256 == *chart_sha256_hex
                 && ranking.ranking.ranking.scope == IrRankingScope::Global
+                && query.accepts_included_ranking(&ranking.ranking)
         })
         .map(|ranking| {
             chart_ranking_to_result_ir_ranking_with_previous(
@@ -648,7 +649,9 @@ pub(super) fn included_global_ranking_from_response(
     let ranking =
         response.rankings.get(&IrRankingScope::Global).filter(|ranking| ranking.succeeded)?;
     let data = ranking.data.as_ref().filter(|data| data.chart.sha256 == *chart_sha256_hex)?;
-    Some(chart_ranking_to_result_ir_ranking_with_previous(data, ranking.previous_rank))
+    query
+        .accepts_included_ranking(data)
+        .then(|| chart_ranking_to_result_ir_ranking_with_previous(data, ranking.previous_rank))
 }
 
 pub(super) fn spawn_ranking_fetch(
