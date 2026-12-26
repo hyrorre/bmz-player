@@ -766,6 +766,114 @@ fn full_replay_settles_only_after_the_processed_tick_passes_the_window() {
     assert_eq!(session.natural_result_settled_at, session.scoring_closed_at);
 }
 
+fn late_comparison_replay(chart: PlayableChart) -> GameSession {
+    use super::legacy::replay_event;
+    use crate::judge::window::beatoraja_judge_windows_for_keymode;
+
+    let (mut primary, _) = dx_human_session(chart, 0);
+    // DX settles at +201 ms. At the chart's default rank beatoraja
+    // still accepts a late BAD through +210 ms.
+    let mut press = replay_event(Lane::Key1, InputKind::Press, 1_205, None);
+    press.applied_after = Some(TimeUs(1_205_400));
+    primary.replay_player = Some(ReplayPlayer::new(vec![
+        press,
+        replay_event(Lane::Key1, InputKind::Release, 1_208, None),
+    ]));
+    let mut other = session_with_autoplay_chart(primary.chart.clone());
+    other.autoplay = None;
+    other.replay_player = Some(ReplayPlayer::default());
+    let windows = beatoraja_judge_windows_for_keymode(RuleKeyMode::K7);
+    other.base_judge_windows = windows;
+    other.base_judge_window = windows.note;
+    other.judge = JudgeEngine::new_with_window_set(windows, RuleMode::Beatoraja)
+        .with_chart_index(primary.chart.clone());
+    primary.comparisons.push(RuleComparison::new(other));
+    primary
+}
+
+#[test]
+fn replay_comparison_can_judge_late_inputs_after_the_primary_settles() {
+    let build = || late_comparison_replay(with_trailing_invisible(tap_chart(TimeUs(1_000_000))));
+    let mut audio = TestAudio::default();
+    let mut batch = build();
+    advance_at(&mut batch, &mut audio, 1_400_000);
+    let expected = &batch.comparisons[0].session;
+    assert_eq!(expected.score.judges.slow_bad, 1);
+
+    let mut split = build();
+    advance_at(&mut split, &mut audio, 1_201_000);
+    assert!(split.scoring_closed_at.is_some());
+    assert!(split.comparisons[0].session.scoring_closed_at.is_none());
+    let before = split.result_judgements.clone();
+    let frame = advance_at(&mut split, &mut audio, 1_205_500);
+    assert!(frame.skin_events.iter().all(|e| !matches!(e.kind, SkinRuntimeEventKind::Input(_))));
+    assert_eq!(split.comparisons[0].session.score.past_notes, 0);
+    advance_at(&mut split, &mut audio, 1_400_000);
+    assert_eq!(split.result_judgements, before);
+
+    let mut seek = build();
+    prepare_viewer_seek(&mut seek, TimeUs(1_300_000));
+    advance_at(&mut seek, &mut audio, 1_400_000);
+    for session in [&split, &seek] {
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.result_judgements, expected.result_judgements);
+        assert_eq!(other.gauge, expected.gauge);
+        assert!(other.scoring_closed_at.is_some());
+        assert!(!other.lane_key_hold[Lane::Key1.index()].is_held());
+    }
+
+    let mut stopped = build();
+    stopped.replay_player.as_mut().unwrap().kaleid = Some(bmz_chart::kaleid::KaleidPlayEvidence {
+        finished_early: true,
+        scored_through: Some(TimeUs(1_205_100)),
+        ended_at: TimeUs(1_300_000),
+        ..Default::default()
+    });
+    advance_at(&mut stopped, &mut audio, 1_201_000);
+    advance_at(&mut stopped, &mut audio, 1_400_000);
+    assert_eq!(stopped.comparisons[0].session.score.judges.slow_bad, 0);
+    assert_eq!(stopped.comparisons[0].session.score.judges.slow_poor, 1);
+}
+
+#[test]
+fn ordered_replay_comparison_respects_the_recorded_cutoff_after_primary_settlement() {
+    for (cutoff, bad) in [(1_205_399, 0), (1_205_400, 1)] {
+        let mut chart = with_trailing_invisible(tap_chart(TimeUs(1_000_000)));
+        // A later reflection selects ordered scoring without moving this note.
+        super::legacy_progression::reflect_at(&mut chart, 2_000_000);
+        let mut session = late_comparison_replay(chart);
+        session.offsets.input_offset_us = -20_000;
+        session.replay_player.as_mut().unwrap().kaleid =
+            Some(bmz_chart::kaleid::KaleidPlayEvidence {
+                finished_early: true,
+                scored_through: Some(TimeUs(cutoff)),
+                ended_at: TimeUs(1_300_000),
+                ..Default::default()
+            });
+        let mut audio = TestAudio::default();
+        advance_at(&mut session, &mut audio, 1_201_000);
+        assert!(session.scoring_closed_at.is_some());
+        assert!(session.comparisons[0].session.scoring_closed_at.is_none());
+
+        // Full replay ignores the live offset. The press at 1205 ms was delivered
+        // at 1205.4 ms, and only a cutoff including that instant may judge it.
+        advance_at(&mut session, &mut audio, 1_205_399);
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.conditional.processed_time, Some(TimeUs(1_205_399)));
+        assert_eq!(other.score.past_notes, 0);
+        advance_at(&mut session, &mut audio, 1_220_000);
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.conditional.processed_time, Some(TimeUs(cutoff)));
+        assert_eq!(other.score.judges.slow_bad, bad);
+        assert_eq!(other.score.judges.slow_poor, 0);
+
+        advance_at(&mut session, &mut audio, 1_300_000);
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.score.judges.slow_bad, bad);
+        assert_eq!(other.score.judges.slow_poor, 1 - bad);
+    }
+}
+
 #[test]
 fn replay_press_preview_matches_millisecond_playback_across_natural_settlement() {
     use super::legacy::replay_event;

@@ -1,5 +1,37 @@
 use super::*;
 
+/// The recorded stage starts, before any gauge or combo carry. A partial
+/// recording still has metadata for later stages, but no input for them.
+pub(super) struct CourseReplayStart {
+    course_id: i64,
+    definition: bmz_core::course::CourseDefinition,
+    ln_policy: crate::ln_policy::LnScorePolicy,
+    rule_mode: RuleMode,
+    entry_start_options: Vec<PlayStartOptions>,
+    stage_limit: usize,
+    auto_advance_intermediate_results: bool,
+}
+
+impl CourseReplayStart {
+    pub(super) fn take(course: &mut ActiveCourseSession) -> Option<Box<Self>> {
+        let stage_limit = course.replay_stage_limit?;
+        let mut definition = course.definition.clone();
+        for (entry, chart) in definition.entries.iter_mut().zip(&course.ir_charts).take(stage_limit)
+        {
+            entry.sha256.clone_from(&chart.sha256);
+        }
+        Some(Box::new(Self {
+            course_id: course.course_id,
+            definition,
+            ln_policy: course.ln_policy,
+            rule_mode: course.rule_mode,
+            entry_start_options: std::mem::take(&mut course.entry_start_options),
+            stage_limit,
+            auto_advance_intermediate_results: course.auto_advance_intermediate_results,
+        }))
+    }
+}
+
 /// The last chart takes precedence over numbered stages. Longer courses
 /// keep Play's Stage4 fallback for any further non-final charts.
 fn course_stage_marker(index: usize, total: usize) -> Option<CourseStageMarker> {
@@ -71,6 +103,19 @@ impl WinitApp {
             tracing::error!(%error, course_id, "failed to start course");
             self.show_play_load_error(&format!("{error:#}"));
         }
+    }
+
+    fn clear_result_for_course_start(&mut self) {
+        if self.result.finished_course.is_some() {
+            // Retire the final stage before the first stage's preload decides
+            // whether it must wait for the callback's SPEED PCM.
+            self.audio.draining_audio = None;
+        }
+        self.clear_finished_course();
+        self.result.finished_play = None;
+        self.result.result_exit = None;
+        self.result.result_key5_held = false;
+        self.result.result_key7_held = false;
     }
 
     /// Validate every stage before replacing the previous course result.
@@ -158,16 +203,7 @@ impl WinitApp {
         let course_metrics = library_snapshot.metrics;
         let first_chart = library_snapshot.first_chart;
         // All fallible preparation above leaves the current Result intact.
-        if self.result.finished_course.is_some() {
-            // Retire the final stage before the first stage's preload decides
-            // whether it must wait for the callback's SPEED PCM.
-            self.audio.draining_audio = None;
-        }
-        self.clear_finished_course();
-        self.result.finished_play = None;
-        self.result.result_exit = None;
-        self.result.result_key5_held = false;
-        self.result.result_key7_held = false;
+        self.clear_result_for_course_start();
         let folder_ir_disabled = self.course_folder_ir_disabled(&ir_charts);
         self.play.active_course = Some(ActiveCourseSession {
             folder_ir_disabled,
@@ -387,11 +423,10 @@ impl WinitApp {
         }
         let source = self.course_config_mode(&definition);
         self.activate_chart_profile(source, self.boot.profile_config.active_play_mode);
-        let first_chart_id = queued.first().map(|replay| replay.chart_id);
-        let Some(first_chart_id) = first_chart_id else {
+        if queued.is_empty() {
             tracing::warn!(course_id, course_score_id, "no replayable chart in course");
             return;
-        };
+        }
         tracing::info!(
             course_id,
             course_score_id,
@@ -419,7 +454,6 @@ impl WinitApp {
             }
             entry_start_options.push(options);
         }
-        let options = entry_start_options[0].clone();
         let ln_policy = score_entry.ln_policy;
         let ln_policy_setting = ln_policy.as_setting();
         let rule_mode = score_entry.rule_mode;
@@ -437,10 +471,86 @@ impl WinitApp {
             }
         };
         let metadata_elapsed = metadata_started_at.elapsed();
+        let metadata_total_notes = library_snapshot.metrics.total_notes;
+        self.begin_loaded_course_replay(
+            CourseReplayStart {
+                course_id,
+                definition,
+                ln_policy,
+                rule_mode,
+                entry_start_options,
+                stage_limit: queued.len(),
+                auto_advance_intermediate_results,
+            },
+            ir_charts,
+            library_snapshot,
+            started_at,
+        );
+        tracing::info!(
+            course_id,
+            course_score_id,
+            course_load_elapsed_ms = course_load_elapsed.as_millis(),
+            metadata_elapsed_ms = metadata_elapsed.as_millis(),
+            metadata_total_notes,
+            select_to_decide_elapsed_ms = started_at.elapsed().as_millis(),
+            "course replay decide transition scheduled"
+        );
+    }
+
+    pub(super) fn restart_course_replay(&mut self) -> Result<()> {
+        let started_at = Instant::now();
+        let replay = self.result.course_replay_retry.as_ref().context("missing course replay")?;
+        let mut definition = replay.definition.clone();
+        let ir_charts = resolve_course_chart_sources(
+            &self.boot.library_db,
+            &mut definition,
+            Some(replay.stage_limit),
+        )?;
+        for (index, chart) in ir_charts.iter().take(replay.stage_limit).enumerate() {
+            anyhow::ensure!(
+                chart.sha256.is_some() && chart.sha256 == replay.definition.entries[index].sha256,
+                "course replay chart changed at stage {}",
+                index + 1
+            );
+        }
+        let snapshot = course_play_metrics_from_library_metadata(
+            &self.boot.library_db,
+            &definition,
+            replay.ln_policy.as_setting(),
+            &replay.entry_start_options,
+        )?;
+        let mut replay = self.result.course_replay_retry.take().context("missing course replay")?;
+        replay.definition = definition;
+        let source = self.course_config_mode(&replay.definition);
+        self.activate_chart_profile(source, self.boot.profile_config.active_play_mode);
+        self.begin_loaded_course_replay(*replay, ir_charts, snapshot, started_at);
+        Ok(())
+    }
+
+    fn begin_loaded_course_replay(
+        &mut self,
+        replay: CourseReplayStart,
+        ir_charts: Vec<crate::ir::folder_privacy::CourseIrChart>,
+        library_snapshot: CourseLibrarySnapshot,
+        started_at: Instant,
+    ) {
+        let CourseReplayStart {
+            course_id,
+            mut definition,
+            ln_policy,
+            rule_mode,
+            entry_start_options,
+            stage_limit,
+            auto_advance_intermediate_results,
+        } = replay;
+        let first_chart_id = library_snapshot.first_chart.chart_id;
+        let options = entry_start_options[0].clone();
+        let ln_policy_setting = ln_policy.as_setting();
         apply_course_entry_title_hints(&mut definition, &library_snapshot.titles);
         let course_title = definition.title.clone();
         let course_metrics = library_snapshot.metrics;
         let first_chart = library_snapshot.first_chart;
+        self.clear_result_for_course_start();
         self.play.active_course = Some(ActiveCourseSession {
             folder_ir_disabled: self.course_folder_ir_disabled(&ir_charts),
             ir_charts,
@@ -456,19 +566,10 @@ impl WinitApp {
             entry_results: Vec::new(),
             entry_start_options,
             stage_charts: library_snapshot.stage_charts.clone(),
-            replay_stage_limit: Some(queued.len()),
+            replay_stage_limit: Some(stage_limit),
             auto_advance_intermediate_results,
         });
         self.begin_course_decide_for_chart(first_chart_id, options, &course_title, first_chart);
         self.begin_course_metrics_background(course_id, first_chart_id, started_at, false);
-        tracing::info!(
-            course_id,
-            course_score_id,
-            course_load_elapsed_ms = course_load_elapsed.as_millis(),
-            metadata_elapsed_ms = metadata_elapsed.as_millis(),
-            metadata_total_notes = course_metrics.total_notes,
-            select_to_decide_elapsed_ms = started_at.elapsed().as_millis(),
-            "course replay decide transition scheduled"
-        );
     }
 }

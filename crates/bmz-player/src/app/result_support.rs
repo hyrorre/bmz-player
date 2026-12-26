@@ -1163,12 +1163,9 @@ impl ResultLaneAction {
     }
 }
 
-/// リザルト画面で押すと終了アニメーションを開始するレーン。
-/// BMZ では Key1/3/5/7 を「次へ進む」、Key2/4/6 を「戻る/変更」系に寄せるため、
-/// beatoraja と異なり Key2 は終了開始に使わない。
-/// Key6 は CHANGE_GRAPH、scratch は無割り当てなので開始しない。
+/// 単曲・コースとも奇数鍵だけで退出を開始する。比較結果がなくてもKey4は退出に使わない。
 pub(super) fn lane_starts_result_exit(lane: Lane) -> bool {
-    matches!(lane, Lane::Key1 | Lane::Key3 | Lane::Key4 | Lane::Key5 | Lane::Key7)
+    matches!(lane, Lane::Key1 | Lane::Key3 | Lane::Key5 | Lane::Key7)
 }
 
 pub(super) fn lane_skips_result_exit(lane: Lane) -> bool {

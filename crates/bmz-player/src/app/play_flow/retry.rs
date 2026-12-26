@@ -1,12 +1,53 @@
 use super::*;
 use bmz_gameplay::session::PlayEndRequest;
 
+fn take_replay_retry(
+    retry: &mut Option<Box<PlayStartOptions>>,
+    finished: &FinishedPlaySession,
+    sha256: [u8; 32],
+) -> Option<Box<PlayStartOptions>> {
+    // A rescan can replace a chart in place, even at the same library ID.
+    if finished.result.chart_sha256 != sha256 {
+        return None;
+    }
+    let options = retry.as_mut()?;
+    let player = options.replay_player.as_mut()?;
+    // Older files can inherit these settings at the first playback.
+    player.recorded_rule_mode.get_or_insert(finished.rule_mode);
+    options.replay_ln_setting.get_or_insert(finished.ln_policy.as_setting());
+    options.chart_zero_time = TimeUs(0);
+    retry.take()
+}
+
 impl WinitApp {
     pub(super) fn retry_last_chart_with_mode(&mut self, mode: ResultRetryMode) {
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("no previous chart is available to retry");
             return;
         };
+        if self.result.finished_play.as_ref().is_some_and(|play| play.replay_playback) {
+            // Recorded inputs are lane-specific. Neither retry key may re-roll
+            // the chart or switch to a fresh session from the selection.
+            let Some(resolved) = self.resolve_play_chart(chart_id) else {
+                return;
+            };
+            let Some(options) = self.result.finished_play.as_ref().and_then(|finished| {
+                take_replay_retry(&mut self.play.replay_retry, finished, resolved.sha256)
+            }) else {
+                tracing::warn!(chart_id, "missing or mismatched replay input on retry");
+                self.show_left_overlay_toast(
+                    Localizer::new(self.boot.profile_config.ui.locale())
+                        .text("toast-replay-open-error"),
+                );
+                return;
+            };
+            self.start_resolved_chart_with_options_and_bytes(
+                resolved.chart_id,
+                *options,
+                resolved.verified_bytes,
+            );
+            return;
+        }
         let mut options = match mode {
             ResultRetryMode::SameArrange => self.result_retry_same_arrange_options(),
             ResultRetryMode::DifferentArrange => self.result_retry_different_arrange_options(),
@@ -45,13 +86,17 @@ impl WinitApp {
         };
         let course_id = course.course_id;
         let clear_type = course.final_clear_type;
-        let arrange_overrides = match mode {
-            ResultRetryMode::SameArrange => course.entry_arranges.clone(),
-            ResultRetryMode::DifferentArrange => Vec::new(),
+        let retry = if self.result.course_replay_retry.is_some() {
+            self.restart_course_replay()
+        } else {
+            let arrange_overrides = match mode {
+                ResultRetryMode::SameArrange => course.entry_arranges.clone(),
+                ResultRetryMode::DifferentArrange => Vec::new(),
+            };
+            tracing::info!(course_id, entries = arrange_overrides.len(), ?mode, "retrying course");
+            self.try_start_course_with_arrange(course_id, arrange_overrides, false)
         };
-        tracing::info!(course_id, entries = arrange_overrides.len(), ?mode, "retrying course");
-        if let Err(error) = self.try_start_course_with_arrange(course_id, arrange_overrides, false)
-        {
+        if let Err(error) = retry {
             tracing::warn!(%error, course_id, "failed to retry course; restoring result");
             self.result.result_exit = None;
             self.result.result_key5_held = false;
@@ -228,7 +273,7 @@ impl WinitApp {
             autoplay: self.result.last_play_session_mode.primary_autoplay(),
             viewer: self.viewer_mode,
             autoplay_folder: self.select.autoplay_folder.is_some(),
-            replay: ending.pre_start_abort_replay,
+            replay: ending.pre_start_abort_replay || self.replay_playback_in_progress(),
         }) else {
             return false;
         };
@@ -448,5 +493,41 @@ impl WinitApp {
         self.enter_play_scene(chart_id, options, self.decide_snapshot_for_chart(chart_id));
         self.poll_play_preload();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+
+    #[test]
+    fn replay_retry_checks_the_original_hash_and_keeps_both_sides_and_fallback_rules() {
+        let mut finished = debug_boot_finished_play_session();
+        finished.replay_playback = true;
+        finished.result.chart_sha256 = [1; 32];
+        finished.rule_mode = RuleMode::Beatoraja;
+        finished.ln_policy = LnScorePolicy::ForceCn;
+        let mut retry = Some(Box::new(PlayStartOptions {
+            chart_zero_time: TimeUs(123),
+            replay_player: Some(Default::default()),
+            arrange: ArrangeOption::Random,
+            arrange_2p: ArrangeOption::Mirror,
+            arrange_seed: Some(1234),
+            double_option: DoubleOption::Flip,
+            bms_random_choices: Some(vec![2, 1]),
+            ..Default::default()
+        }));
+        assert!(take_replay_retry(&mut retry, &finished, [2; 32]).is_none());
+        let options = take_replay_retry(&mut retry, &finished, [1; 32]).unwrap();
+        assert!(retry.is_none());
+        assert_eq!(options.chart_zero_time, TimeUs(0));
+        assert_eq!(options.playback_rule(RuleMode::Lr2), RuleMode::Beatoraja);
+        assert_eq!(options.replay_ln_setting, Some(LnPolicySetting::ForceCn));
+        assert_eq!(options.arrange, ArrangeOption::Random);
+        assert_eq!(options.arrange_seed, Some(1234));
+        assert_eq!(options.arrange_2p, ArrangeOption::Mirror);
+        assert_eq!(options.double_option, DoubleOption::Flip);
+        assert_eq!(options.bms_random_choices, Some(vec![2, 1]));
     }
 }

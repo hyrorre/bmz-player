@@ -971,6 +971,42 @@ fn keyboard_defaults_are_resolver_owned() {
 }
 
 #[test]
+fn result_shortcuts_follow_scene_bindings_when_the_play_mode_differs() {
+    let mut input = profile().input;
+    let slot = KeyBindingSlot::KeyboardPrimary;
+    set_key(&mut input, KeyMode::K14, LaneConfig::Key9, slot, "Enter");
+    set_key(&mut input, KeyMode::K14, LaneConfig::Key11, slot, "R");
+    set_key(&mut input, KeyMode::K9, LaneConfig::Key4, slot, "Escape");
+
+    // Keep the last chart's bindings available as they are on Result.
+    // Only the scene's KEY2/4 suppress shortcuts, including 2P and R/E4.
+    for (select, played) in [
+        (SelectInputModeConfig::Key7Key14, KeyMode::K9),
+        (SelectInputModeConfig::Key9, KeyMode::K14),
+    ] {
+        input.select_input_mode = select;
+        let mut pipeline = Pipeline::new(input.clone(), both_slots());
+        pipeline.start_play(played);
+        for (code, mode, number, shortcut) in [
+            (KeyCode::Enter, KeyMode::K14, 2, ResultAction::Leave),
+            (KeyCode::KeyR, KeyMode::K14, 4, ResultAction::Retry),
+            (KeyCode::Escape, KeyMode::K9, 4, ResultAction::Leave),
+        ] {
+            let event = pipeline.event(key(code, true));
+            let scene_key = event.scene().lane().and_then(ResolvedLane::side_key);
+            let play_key = event.play().unwrap().lane().and_then(ResolvedLane::side_key);
+            if mode == played {
+                assert_eq!((scene_key, play_key), (None, Some(number)));
+                assert_eq!(result_action(&event), Some(shortcut));
+            } else {
+                assert_eq!((scene_key, play_key), (Some(number), None));
+                assert_eq!(result_action(&event), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn nine_key_key8_key9_are_not_the_2p_side() {
     let mut profile = profile();
     profile.input.select_input_mode = SelectInputModeConfig::Key9;

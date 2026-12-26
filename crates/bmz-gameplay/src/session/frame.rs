@@ -125,12 +125,6 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     } else if session.state == PlayState::Ready {
         record_ready_holds(session);
         restore_ready_holds(session);
-        // Mines at song start see keys already held during READY.
-        for comparison in &mut session.comparisons {
-            comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
-            comparison.session.lane_key_hold = session.lane_key_hold;
-            comparison.session.seed_hln_ready_holds();
-        }
         session.state = PlayState::Playing;
     }
 
@@ -159,13 +153,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             // 採点確定後も、キー表示・キー音・skin入力イベントは従来どおり進める。
             present_inputs_after_scoring_closed(session, times.audio_now);
             for comparison in &mut session.comparisons {
-                let until = comparison
-                    .inputs
-                    .iter()
-                    .map(|edge| edge.delivery_time())
-                    .chain(comparison.session.conditional.processed_time)
-                    .fold(score_now, TimeUs::max);
-                score_comparison_at(comparison, until);
+                advance_comparison_after_settlement(comparison, score_now, cutoff);
             }
         } else {
             advance_scoring(
@@ -460,6 +448,9 @@ fn score_primary_at(
     let cutoff = session.scoring_closed_at.unwrap_or(now).min(now);
     for comparison in &mut session.comparisons {
         score_comparison_at(comparison, cutoff);
+        if !matches!(output, ScoringOutput::Playback(_)) {
+            comparison.frame_judgements.clear();
+        }
     }
     if let ScoringOutput::ReplayPresses(presses) = output {
         for event in &session.pending_skin_events {
@@ -484,6 +475,45 @@ fn score_primary_at(
     }
 }
 
+fn advance_comparison_after_settlement(
+    comparison: &mut RuleComparison,
+    now: TimeUs,
+    cutoff: Option<TimeUs>,
+) {
+    if comparison.session.scoring_closed_at.is_some() {
+        return;
+    }
+    let Some(player) = &comparison.session.replay_player else {
+        let until = comparison
+            .inputs
+            .iter()
+            .map(|edge| edge.delivery_time())
+            .chain(comparison.session.conditional.processed_time)
+            .fold(now, TimeUs::max);
+        return score_comparison_at(comparison, until);
+    };
+    // Presentation drains through the audio clock, which may lead the next
+    // scoring tick or exceed a recorded stop. Keep the same delivery order
+    // and scoring cadence as before the primary settled.
+    if let Some(end) = cutoff {
+        comparison.inputs.retain(|edge| edge.delivery_time() <= end);
+    }
+    if super::input::uses_ordered_inputs(&comparison.session) {
+        return score_comparison_at(comparison, now);
+    }
+    let mut pending = std::mem::take(&mut comparison.inputs).into_iter().peekable();
+    for tick in player.scoring_times_through(now, cutoff) {
+        while let Some(edge) = pending.next_if(|edge| edge.delivery_time() <= tick) {
+            comparison.inputs.push(edge);
+        }
+        score_comparison_at(comparison, tick);
+        if comparison.session.scoring_closed_at.is_some() {
+            return;
+        }
+    }
+    comparison.inputs.extend(pending);
+}
+
 fn score_comparison_at(comparison: &mut RuleComparison, now: TimeUs) {
     let other = &mut comparison.session;
     if other.scoring_closed_at.is_some() || other.state == PlayState::Failed {
@@ -492,7 +522,16 @@ fn score_comparison_at(comparison: &mut RuleComparison, now: TimeUs) {
     let inputs = std::mem::take(&mut comparison.inputs);
     let events = super::input::apply_timed_inputs(other, inputs, now);
     comparison.frame_judgements.extend(events);
-    score_passage(other, now, false, &mut |events| comparison.frame_judgements.extend(events));
+    let replay = other.replay_player.is_some();
+    score_passage(other, now, replay, &mut |events| comparison.frame_judgements.extend(events));
+    if let Some(player) = &mut other.replay_player {
+        // The primary is the only input cursor. Settlement still needs the
+        // last completed scoring tick on each comparison's own judge.
+        player.complete_scoring_tick(now);
+        if other.state == PlayState::Failed {
+            other.scoring_closed_at.get_or_insert(now);
+        }
+    }
     clear_silent_effects(other);
 }
 

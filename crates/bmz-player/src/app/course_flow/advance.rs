@@ -155,7 +155,7 @@ impl WinitApp {
     }
 
     /// コース中間リザルトのコントロール処理。Key6 はゲージグラフ切替のみ許可し、
-    /// それ以外の終了レーン (Key1-4/Key5/Key7) は retry せず次の曲へ進む。
+    /// 終了レーン (Key1/3/5/7) は retry せず次の曲へ進む。
     pub(super) fn handle_course_intermediate_control(&mut self, input: &ResolvedInput) -> bool {
         let pressed = input.pressed();
         let repeat = input.repeat();

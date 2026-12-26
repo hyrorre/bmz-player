@@ -386,14 +386,17 @@ pub fn present_inputs_after_scoring_closed(session: &mut GameSession, audio_now:
         }
     }
 
-    if let Some(mut inputs) =
-        session.replay_player.as_mut().map(|player| player.poll_until(audio_now))
-    {
-        if let Some(replay_lane_mask) = &session.replay_lane_mask {
-            inputs.retain(|input| replay_lane_mask[input.lane.index()]);
-        }
-        // Drain the replay cursor, but after settlement only finish existing holds.
-        for mut input in inputs.into_iter().filter(|input| input.kind == InputKind::Release) {
+    if session.replay_player.is_some() {
+        let mut inputs = Vec::new();
+        append_replay_inputs(session, audio_now, usize::MAX, &mut inputs);
+        for timed in inputs {
+            // A wider rule may still judge this edge. For the settled primary
+            // only a release ending an existing hold can affect the display.
+            queue_comparison_input(session, timed);
+            let mut input = timed.input;
+            if input.kind != InputKind::Release {
+                continue;
+            }
             let Some(lane) = settled_replay_lane(session, input.lane, input.scratch_direction)
             else {
                 continue;
@@ -582,6 +585,15 @@ pub(super) fn restore_ready_holds(session: &mut GameSession) {
         }
     }
     session.seed_hln_ready_holds();
+    // Silent replay seeks start scoring before the first visible frame. Seed
+    // each judge here, and leave a restored prefix alone when READY ends.
+    for comparison in &mut session.comparisons {
+        let other = &mut comparison.session;
+        other.lane_keyon_started_at = session.lane_keyon_started_at;
+        other.lane_key_hold = session.lane_key_hold;
+        other.replay_lane_projection.clone_from(&session.replay_lane_projection);
+        other.seed_hln_ready_holds();
+    }
     if let Some(rival) = &mut session.opponent.independent
         && rival.conditional.processed_time.is_none()
         && let Some(player) = &rival.replay_player

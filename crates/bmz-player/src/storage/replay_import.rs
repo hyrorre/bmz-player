@@ -1622,6 +1622,45 @@ mod tests {
         (library, scores, hash)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn replay_replace_keeps_the_slot_and_bytes_when_reimport_stays_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(format!("{}.brd", "02".repeat(32)));
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        fs::write(&source, replay_bytes()).unwrap();
+        let first = import(&mut scores);
+        assert_eq!(first.imported, 1, "{first:?}");
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let bytes = fs::read(&path).unwrap();
+
+        let mut changed = replay_value();
+        changed["randomoption"] = json!(4);
+        fs::write(&source, gzip(changed.to_string().as_bytes())).unwrap();
+        let reader =
+            fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        let report = import(&mut scores);
+        assert_eq!((report.unsupported, report.imported, report.replaced), (1, 0, 0), "{report:?}");
+        assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+
+        drop(reader);
+        let retry = import(&mut scores);
+        assert_eq!(retry.replaced, 1, "{retry:?}");
+        assert_ne!(fs::read(&path).unwrap(), bytes);
+    }
+
     #[test]
     fn reimport_upgrades_shuffles_and_branches_once_and_keeps_the_last_good_slot() {
         use crate::screens::play_session::SRandomScheme;
@@ -1644,7 +1683,8 @@ mod tests {
             fs::write(&source, gzip(data.to_string().as_bytes())).unwrap();
         };
         write(2, json!(null));
-        assert_eq!(import(&mut scores).imported, 1);
+        let first = import(&mut scores);
+        assert_eq!(first.imported, 1, "initial option=2, {first:?}");
         assert!(
             scores
                 .replay_slot(key, 0)
@@ -1655,7 +1695,8 @@ mod tests {
         );
         for option in [4, 6, 7, 9, 0] {
             write(option, if option == 0 { json!([0]) } else { json!(null) });
-            assert_eq!(import(&mut scores).replaced, 1);
+            let report = import(&mut scores);
+            assert_eq!(report.replaced, 1, "change option={option}, {report:?}");
             let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
             assert!(slot.source_fingerprint.starts_with(SHUFFLE_BRANCH_IMPORT_CONVERSION));
             let path = paths.root_dir.join(&slot.replay_path);
@@ -1670,7 +1711,8 @@ mod tests {
             );
             scores.upsert_replay_slot(&slot).unwrap();
 
-            assert_eq!(import(&mut scores).replaced, 1);
+            let report = import(&mut scores);
+            assert_eq!(report.replaced, 1, "upgrade option={option}, {report:?}");
             let current = load_replay(&path).unwrap();
             if option == 0 {
                 assert_eq!(current.conditional_branches, Some(vec![0]));
@@ -1680,7 +1722,8 @@ mod tests {
                     SRandomScheme::BeatorajaV1
                 );
             }
-            assert_eq!(import(&mut scores).unchanged, 1);
+            let report = import(&mut scores);
+            assert_eq!(report.unchanged, 1, "repeat option={option}, {report:?}");
         }
         let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
         let path = paths.root_dir.join(&slot.replay_path);
@@ -1694,14 +1737,15 @@ mod tests {
         for branches in [json!([]), json!([0, 1]), json!([-1]), json!([2])] {
             write(0, branches);
             let report = import(&mut scores);
-            assert_eq!((report.unsupported, report.replaced), (1, 0), "{:?}", report.issues);
+            assert_eq!((report.unsupported, report.replaced), (1, 0), "option=0, {report:?}");
             assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
         slot.source_kind = ScoreSourceKind::Local;
         scores.upsert_replay_slot(&slot).unwrap();
         write(4, json!([1]));
-        assert_eq!(import(&mut scores).protected_slot, 1);
+        let report = import(&mut scores);
+        assert_eq!(report.protected_slot, 1, "protected option=4, {report:?}");
         assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }

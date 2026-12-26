@@ -55,6 +55,18 @@ impl IdleTicks {
     /// The earliest time after `now` at which a scoring tick can change the session,
     /// or `None` while every tick can.
     pub fn next_due(&self, session: &GameSession, now: TimeUs) -> Option<TimeUs> {
+        let mut due = self.next_rule_due(session, now)?;
+        // The chart and inputs are shared, but miss deadlines, holds and HCN
+        // gauge changes can precede the primary rule's next event.
+        for comparison in &session.comparisons {
+            if comparison.session.scoring_closed_at.is_none() {
+                due = due.min(self.next_rule_due(&comparison.session, now)?);
+            }
+        }
+        Some(due)
+    }
+
+    fn next_rule_due(&self, session: &GameSession, now: TimeUs) -> Option<TimeUs> {
         // A held key matters only to holds and Mines. Scratch suppression is consulted
         // only by inputs.
         if session.state != PlayState::Playing

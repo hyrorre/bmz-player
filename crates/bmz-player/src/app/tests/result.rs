@@ -1718,12 +1718,10 @@ fn lane_skips_result_exit_matches_1p_and_2p_requested_keys() {
 
 #[test]
 fn result_exit_lanes_match_requested_mapping() {
-    // BMZ では Key2 を「戻る」系に寄せるため、終了開始から外す。
-    for lane in [Lane::Key1, Lane::Key3, Lane::Key4, Lane::Key5, Lane::Key7] {
+    for lane in [Lane::Key1, Lane::Key3, Lane::Key5, Lane::Key7] {
         assert!(lane_starts_result_exit(lane), "{lane:?} should start result exit");
     }
-    // Key6 は CHANGE_GRAPH、scratch は無割り当て。
-    for lane in [Lane::Scratch, Lane::Key2, Lane::Key6] {
+    for lane in [Lane::Scratch, Lane::Key2, Lane::Key4, Lane::Key6] {
         assert!(!lane_starts_result_exit(lane), "{lane:?} should not start result exit");
     }
 }

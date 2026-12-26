@@ -187,6 +187,11 @@ pub(super) fn result_action(event: &ResolvedInput) -> Option<ResultAction> {
         // Controllers leave or retry through their lane bindings only.
         return None;
     }
+    // Check the lane even when an E-action takes priority in the UI. For
+    // example, R is also E4 by default and must not fall through to retry.
+    if matches!(event.scene().lane().and_then(|lane| lane.side_key()), Some(2 | 4)) {
+        return None;
+    }
     match event.scene().standard()? {
         StandardKey::Retry => Some(ResultAction::Retry),
         StandardKey::Enter | StandardKey::Escape => Some(ResultAction::Leave),
@@ -321,6 +326,52 @@ mod tests {
         assert_eq!(select(gamepad("Button1"), &keys), None);
         assert_eq!(decide(gamepad("Button1"), &keys), None);
         assert_eq!(result(gamepad("Button1")), None);
+    }
+
+    #[test]
+    fn result_key2_and_key4_bindings_block_exit_shortcuts() {
+        use crate::config::key_config::{
+            KeyBindingSlot, KeyBindingTarget, apply_play_binding, clear_play_binding,
+        };
+        use crate::config::profile_config::LaneConfig;
+        use bmz_core::lane::KeyMode;
+
+        for (lane, number) in [(LaneConfig::Key2, 2), (LaneConfig::Key4, 4)] {
+            for (key, code, clear_e4) in [
+                ("Enter", KeyCode::Enter, false),
+                ("Escape", KeyCode::Escape, false),
+                ("R", KeyCode::KeyR, false),
+                ("R", KeyCode::KeyR, true),
+            ] {
+                let mut profile = ProfileConfig::new_default("test", "Test", 0);
+                let slot = KeyBindingSlot::KeyboardPrimary;
+                if clear_e4 {
+                    clear_play_binding(
+                        &mut profile.input,
+                        KeyMode::K7,
+                        KeyBindingTarget::Action { action: InputActionConfig::E4, slot },
+                    )
+                    .unwrap();
+                }
+                apply_play_binding(
+                    &mut profile.input,
+                    KeyMode::K7,
+                    KeyBindingTarget::Key { lane, slot },
+                    key,
+                )
+                .unwrap();
+                let bindings = SceneInputResolver::from_profile(&profile.input);
+                let input = resolve_scene_for_test(&bindings, keyboard(code));
+                assert_eq!(input.scene().lane().unwrap().side_key(), Some(number), "{key}");
+                if code == KeyCode::KeyR && !clear_e4 {
+                    assert_eq!(input.scene().e_action(), Some(InputActionConfig::E4));
+                } else {
+                    assert_eq!(input.scene().ui_key(), Some(number), "{key}");
+                }
+                assert!(input.scene().standard().is_some());
+                assert_eq!(result_action(&input), None, "{lane:?} on {key}");
+            }
+        }
     }
 
     #[test]

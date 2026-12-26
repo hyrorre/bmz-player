@@ -78,7 +78,7 @@ impl WinitApp {
         self.start_resolved_chart_with_options_and_bytes(chart_id, options, None);
     }
 
-    fn start_resolved_chart_with_options_and_bytes(
+    pub(super) fn start_resolved_chart_with_options_and_bytes(
         &mut self,
         chart_id: i64,
         mut options: PlayStartOptions,
