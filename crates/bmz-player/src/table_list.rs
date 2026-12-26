@@ -19,6 +19,11 @@ pub(crate) struct TableListEntry {
 }
 
 impl TableListEntry {
+    /// The table is served without transport encryption.
+    pub(crate) fn is_plain_http(&self) -> bool {
+        self.url.starts_with("http://")
+    }
+
     pub(crate) fn tag1_or<'a>(&'a self, untagged: &'a str) -> &'a str {
         self.tag1.as_deref().unwrap_or(untagged)
     }
@@ -312,6 +317,19 @@ mod tests {
             .to_string();
         assert!(error.contains("no valid entries"), "{error}");
         assert!(error.contains("1 invalid rows"), "{error}");
+    }
+
+    #[test]
+    fn plain_http_is_detected_from_the_normalized_url() {
+        let json = r#"[
+            {"name":"Plain","symbol":"p","url":"HTTP://example.com/a/"},
+            {"name":"Secure","symbol":"s","url":"https://example.com/b/"}
+        ]"#;
+
+        let entries = parse_table_list(json).unwrap().entries;
+
+        assert!(entries[0].is_plain_http());
+        assert!(!entries[1].is_plain_http());
     }
 
     #[test]
