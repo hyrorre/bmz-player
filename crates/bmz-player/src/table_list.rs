@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -84,14 +84,16 @@ pub(crate) fn table_url_is_configured(url: &str, sources: &[DifficultyTableSourc
     sources.iter().any(|source| crate::difficulty_table::same_table_url(&source.url, url))
 }
 
-pub(crate) fn append_table_list_sources(
-    entries: &[TableListEntry],
-    selected_urls: &HashSet<String>,
+/// Appends the selected entries that are not configured yet, in the given
+/// order, and returns their URLs. A URL that appears in more than one selected
+/// row is added once.
+pub(crate) fn append_table_list_sources<'a>(
+    selected: impl IntoIterator<Item = &'a TableListEntry>,
     sources: &mut Vec<DifficultyTableSource>,
 ) -> Vec<String> {
     let mut added = Vec::new();
-    for entry in entries {
-        if !selected_urls.contains(&entry.url) || table_url_is_configured(&entry.url, sources) {
+    for entry in selected {
+        if table_url_is_configured(&entry.url, sources) {
             continue;
         }
         sources.push(DifficultyTableSource { url: entry.url.clone(), enabled: true });
@@ -340,7 +342,7 @@ mod tests {
 
     #[test]
     fn append_table_list_sources_skips_configured_urls_including_disabled() {
-        let entries = vec![
+        let entries = [
             TableListEntry {
                 name: "One".to_owned(),
                 symbol: "1".to_owned(),
@@ -373,13 +375,7 @@ mod tests {
             url: "https://example.com/one/".to_owned(),
             enabled: false,
         }];
-        let selected: HashSet<String> = entries
-            .iter()
-            .filter(|entry| entry.name != "Three")
-            .map(|entry| entry.url.clone())
-            .collect();
-
-        let added = append_table_list_sources(&entries, &selected, &mut sources);
+        let added = append_table_list_sources([&entries[0], &entries[1]], &mut sources);
 
         assert_eq!(added, vec!["https://example.com/two/".to_owned()]);
         assert_eq!(sources.len(), 2);

@@ -28,7 +28,9 @@ pub(in crate::ui) struct TableListPickerState {
     modal_open: bool,
     search: String,
     only_unadded: bool,
-    selected: HashSet<String>,
+    /// Indices into `entries`, so every row keeps its own checkbox even when two
+    /// rows share a URL.
+    selected: HashSet<usize>,
 }
 
 impl TableListPickerState {
@@ -181,18 +183,18 @@ fn render_picker_row(
     index: usize,
     entry: &TableListEntry,
     sources: &[DifficultyTableSource],
-    selected: &mut HashSet<String>,
+    selected: &mut HashSet<usize>,
     text: Localizer,
 ) {
     ui.push_id(index, |ui| {
         ui.horizontal_wrapped(|ui| {
             let added = table_url_is_configured(&entry.url, sources);
-            let mut checked = selected.contains(&entry.url);
+            let mut checked = selected.contains(&index);
             if ui.add_enabled(!added, egui::Checkbox::new(&mut checked, "")).changed() {
                 if checked {
-                    selected.insert(entry.url.clone());
+                    selected.insert(index);
                 } else {
-                    selected.remove(&entry.url);
+                    selected.remove(&index);
                 }
             }
             if !entry.symbol.is_empty() {
@@ -331,7 +333,7 @@ fn show_table_list_modal(
                     for &index in &visible {
                         let entry = &entries[index];
                         if !table_url_is_configured(&entry.url, sources) {
-                            selected.insert(entry.url.clone());
+                            selected.insert(index);
                         }
                     }
                 }
@@ -424,8 +426,12 @@ fn show_table_list_modal(
         })
     };
     if add_selected {
-        let added =
-            append_table_list_sources(&state.entries, &state.selected, &mut config.tables.sources);
+        let mut indices: Vec<usize> = state.selected.iter().copied().collect();
+        indices.sort_unstable();
+        let added = append_table_list_sources(
+            indices.iter().filter_map(|&index| state.entries.get(index)),
+            &mut config.tables.sources,
+        );
         if !added.is_empty() {
             table_fetch_urls.extend(added);
             *save_clicked = true;
@@ -466,7 +472,7 @@ mod tests {
             busy: true,
             search: "old".to_owned(),
             only_unadded: true,
-            selected: HashSet::from(["old".to_owned()]),
+            selected: HashSet::from([7]),
             ..Default::default()
         };
         let (sender, receiver) = std::sync::mpsc::channel();

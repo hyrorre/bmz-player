@@ -189,12 +189,10 @@ async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Res
         return Ok(());
     }
 
-    let selected: HashSet<String> = matched.iter().map(|entry| entry.url.clone()).collect();
     let mut added = Vec::new();
     update_app_config(&app_paths.config_toml, |config| {
         added = crate::table_list::append_table_list_sources(
-            &entries,
-            &selected,
+            matched.iter().copied(),
             &mut config.tables.sources,
         );
         Ok(())
@@ -203,7 +201,7 @@ async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Res
         println!("\nAll matched tables are already configured.");
         return Ok(());
     }
-    let skipped = selected.len().saturating_sub(added.len());
+    let skipped = matched.len().saturating_sub(added.len());
     println!("\nAdded {} table(s) to config.", added.len());
     if skipped > 0 {
         println!("Skipped {skipped} already configured.");
