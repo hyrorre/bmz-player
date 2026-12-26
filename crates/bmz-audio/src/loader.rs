@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,6 +40,45 @@ pub enum SampleLoadError {
     PreconversionLimit,
 }
 
+/// Limits and cache policy depend on the original PCM, even after resampling.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedSample {
+    pub pcm: Arc<DecodedSample>,
+    /// Zero when an existing preparation hook does not report provenance.
+    pub source_rate: u32,
+    pub source_frames: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmSizeHint {
+    pub source_bytes: usize,
+    pub output_bytes: usize,
+}
+
+impl PcmSizeHint {
+    pub(crate) fn from_layout(
+        channels: u16,
+        source_rate: u32,
+        source_frames: u64,
+        output_rate: u32,
+    ) -> Option<Self> {
+        let limits = AudioDecodeLimits::default();
+        limits.check_format(channels, source_rate).ok()?;
+        limits.check_format(channels, output_rate).ok()?;
+        let source_samples =
+            usize::try_from(source_frames.checked_mul(u64::from(channels))?).ok()?;
+        limits.check_samples(channels, source_rate, source_samples).ok()?;
+        let output_frames = resampled_frame_count(source_frames, source_rate, output_rate);
+        let output_samples = usize::try_from(output_frames.saturating_mul(u64::from(channels)))
+            .unwrap_or(usize::MAX);
+        Some(Self {
+            source_bytes: source_samples * size_of::<f32>(),
+            output_bytes: output_samples.saturating_mul(size_of::<f32>()),
+        })
+    }
+}
+
 pub trait SampleLoader {
     fn load(&mut self, path: &Path) -> Result<DecodedSample, SampleLoadError>;
 
@@ -51,17 +90,11 @@ pub trait SampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let mut sample = self.load(path)?;
-        sample.sanitize_pcm(path);
-        prepare_sanitized_sample(
-            sample,
-            path,
-            volwav,
-            output_rate,
-            &mut DecodeReservation::new(None),
-        )
+        prepare_default(self, path, volwav, output_rate, None)
     }
 
+    /// Use the shared preparation with a budget. Override this method to
+    /// customize preparation for chart loads, which always pass a budget.
     fn load_for_engine_with_budget(
         &mut self,
         path: &Path,
@@ -69,18 +102,24 @@ pub trait SampleLoader {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        budget.check().map_err(|message| limit_error(path, message))?;
-        if budget.preserves_source_rate() {
-            let mut sample = self.load(path)?;
-            sample.sanitize_pcm(path);
-            let mut reservation = DecodeReservation::new(Some(budget));
-            let sample =
-                prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
-            reservation.commit();
-            return Ok(sample);
-        }
-        let sample = self.load_for_engine(path, volwav, output_rate)?;
-        account_sample(path, sample, budget)
+        prepare_default(self, path, volwav, output_rate, Some(budget))
+    }
+
+    /// Cache-aware preparation. Implement this to customize the shared
+    /// budgeted and unbudgeted paths while retaining PCM provenance.
+    #[doc(hidden)]
+    fn prepare_sample(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+        budget: Option<&ChartDecodeBudget>,
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let pcm = match budget {
+            Some(budget) => self.load_for_engine_with_budget(path, volwav, output_rate, budget)?,
+            None => self.load_for_engine(path, volwav, output_rate)?,
+        };
+        Ok(PreparedSample { pcm, source_rate: 0, source_frames: 0 })
     }
 
     /// 音声全体をデコードせずに取得できる場合の再生時間ヒント (ms)。
@@ -89,32 +128,32 @@ pub trait SampleLoader {
         None
     }
 
-    /// Estimate the resampled PCM size from metadata without decoding. The
+    /// Estimate the source and resampled PCM sizes without decoding. The
     /// chart loader uses this only to choose which bounded load to try first.
     fn resampled_bytes_hint(
         &mut self,
         _path: &Path,
         _volwav: f32,
         _output_rate: u32,
-    ) -> Option<usize> {
+    ) -> Option<PcmSizeHint> {
         None
     }
 }
 
-pub(crate) fn account_sample(
+fn prepare_default(
+    loader: &mut (impl SampleLoader + ?Sized),
     path: &Path,
-    sample: Arc<DecodedSample>,
-    budget: &ChartDecodeBudget,
+    volwav: f32,
+    output_rate: u32,
+    budget: Option<&ChartDecodeBudget>,
 ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-    AudioDecodeLimits::default()
-        .check_samples(sample.channels, sample.sample_rate, sample.frames.len())
-        .map_err(|message| limit_error(path, message))?;
-    let mut reservation = DecodeReservation::new(Some(budget));
-    reservation
-        .resize(sample.frames.capacity() * size_of::<f32>())
-        .map_err(|message| limit_error(path, message))?;
+    let mut reservation = DecodeReservation::new(budget);
+    reservation.check().map_err(|message| limit_error(path, message))?;
+    let mut sample = loader.load(path)?;
+    sample.sanitize_pcm(path);
+    let prepared = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
     reservation.commit();
-    Ok(sample)
+    Ok(prepared.pcm)
 }
 
 #[derive(Debug, Default)]
@@ -131,14 +170,7 @@ impl SampleLoader for WavSampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let sample = self.load(path)?;
-        prepare_sanitized_sample(
-            sample,
-            path,
-            volwav,
-            output_rate,
-            &mut DecodeReservation::new(None),
-        )
+        self.prepare_sample(path, volwav, output_rate, None).map(|sample| sample.pcm)
     }
 
     fn load_for_engine_with_budget(
@@ -148,11 +180,31 @@ impl SampleLoader for WavSampleLoader {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let mut reservation = DecodeReservation::new(Some(budget));
+        self.prepare_sample(path, volwav, output_rate, Some(budget)).map(|sample| sample.pcm)
+    }
+
+    fn prepare_sample(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+        budget: Option<&ChartDecodeBudget>,
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let mut reservation = DecodeReservation::new(budget);
         let sample = self.load_with_limits(path, AudioDecodeLimits::default(), &mut reservation)?;
-        let sample = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
+        let prepared =
+            prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
         reservation.commit();
-        Ok(sample)
+        Ok(prepared)
+    }
+
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        _volwav: f32,
+        output_rate: u32,
+    ) -> Option<PcmSizeHint> {
+        probe_wav_pcm_layout(path)?.size_hint(output_rate)
     }
 }
 
@@ -300,6 +352,7 @@ pub fn load_chart_samples_parallel_cancellable(
     } else {
         ChartLoadOrder::OutputRate
     };
+    check_cancelled(&cancelled)?;
     load_with_chart_rate_fallback(
         output_rate,
         MAX_CHART_SAMPLE_BYTES,
@@ -349,13 +402,14 @@ fn projected_chart_load_order(
                     };
                     let unique = seen.lock().unwrap().insert(path.clone());
                     if unique
-                        && let Some(bytes) = loader.resampled_bytes_hint(&path, volwav, output_rate)
+                        && let Some(hint) = loader.resampled_bytes_hint(&path, volwav, output_rate)
+                        && hint.source_bytes <= MAX_SAMPLE_BYTES
                     {
-                        let bytes = if bytes > MAX_SAMPLE_BYTES {
+                        let bytes = if hint.output_bytes > MAX_SAMPLE_BYTES {
                             oversized_conversion.store(true, Ordering::Relaxed);
                             limit.saturating_add(1)
                         } else {
-                            bytes
+                            hint.output_bytes
                         };
                         let _ =
                             projected.try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
@@ -614,12 +668,14 @@ pub(crate) fn prepare_sanitized_sample(
     volwav: f32,
     output_rate: u32,
     reservation: &mut DecodeReservation<'_>,
-) -> Result<Arc<DecodedSample>, SampleLoadError> {
+) -> Result<PreparedSample, SampleLoadError> {
     let limits = AudioDecodeLimits::default();
     limits
         .check_samples(sample.channels, sample.sample_rate, sample.frames.len())
         .map_err(|message| limit_error(path, message))?;
-    reservation.observe_source_rate(sample.sample_rate);
+    let source_rate = sample.sample_rate;
+    let source_frames = sample.frame_count() as u64;
+    reservation.observe_source_rate(source_rate);
     sample.apply_gain(volwav);
     limits
         .check_format(sample.channels, output_rate)
@@ -636,9 +692,9 @@ pub(crate) fn prepare_sanitized_sample(
                 }
                 return Err(limit_error(path, message));
             }
-            if let Err(message) = reservation
-                .resize(sample.frames.capacity().saturating_add(samples) * size_of::<f32>())
-            {
+            if let Err(message) = reservation.resize(
+                sample.frames.capacity().saturating_add(samples).saturating_mul(size_of::<f32>()),
+            ) {
                 reservation.observe_failed_conversion_reservation();
                 return Err(limit_error(path, message));
             }
@@ -648,16 +704,21 @@ pub(crate) fn prepare_sanitized_sample(
     reservation
         .resize(sample.frames.capacity() * size_of::<f32>())
         .map_err(|message| limit_error(path, message))?;
-    Ok(Arc::new(sample))
+    Ok(PreparedSample { pcm: Arc::new(sample), source_rate, source_frames })
 }
 
 pub(crate) fn output_sample_count(sample: &DecodedSample, output_rate: u32) -> Option<usize> {
-    if sample.frames.is_empty() {
-        return Some(0);
+    let frames =
+        resampled_frame_count(sample.frame_count() as u64, sample.sample_rate, output_rate);
+    usize::try_from(frames.saturating_mul(u64::from(sample.channels))).ok()
+}
+
+fn resampled_frame_count(frames: u64, source_rate: u32, output_rate: u32) -> u64 {
+    if frames == 0 {
+        0
+    } else {
+        (frames.saturating_mul(u64::from(output_rate)) / u64::from(source_rate)).max(1)
     }
-    let frames = (sample.frame_count() as u64).saturating_mul(u64::from(output_rate))
-        / u64::from(sample.sample_rate);
-    usize::try_from(frames.max(1).saturating_mul(u64::from(sample.channels))).ok()
 }
 
 fn load_asset(
@@ -735,20 +796,15 @@ fn decode_wav(
 
     let format = format.ok_or_else(|| decode_error(path, "missing fmt chunk"))?;
     let data = data.ok_or_else(|| decode_error(path, "missing data chunk"))?;
-    let bytes_per_sample = match (format.audio_format, format.bits_per_sample) {
-        (1, 8) => 1,
-        (1, 16) => 2,
-        (3, 32) => 4,
-        _ => {
-            return Err(decode_error(
-                path,
-                format!(
-                    "unsupported WAV format {} with {} bits per sample",
-                    format.audio_format, format.bits_per_sample
-                ),
-            ));
-        }
-    };
+    let bytes_per_sample = format.bytes_per_sample().ok_or_else(|| {
+        decode_error(
+            path,
+            format!(
+                "unsupported WAV format {} with {} bits per sample",
+                format.audio_format, format.bits_per_sample
+            ),
+        )
+    })?;
     let samples = data.len() / bytes_per_sample;
     limits
         .check_samples(format.channels, format.sample_rate, samples)
@@ -765,6 +821,101 @@ struct WavFormat {
     channels: u16,
     sample_rate: u32,
     bits_per_sample: u16,
+}
+
+impl WavFormat {
+    fn bytes_per_sample(self) -> Option<usize> {
+        match (self.audio_format, self.bits_per_sample) {
+            (1, 8) => Some(1),
+            (1, 16) => Some(2),
+            (3, 32) => Some(4),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct WavPcmLayout {
+    format: WavFormat,
+    frames: u64,
+}
+
+impl WavPcmLayout {
+    pub(crate) fn size_hint(self, output_rate: u32) -> Option<PcmSizeHint> {
+        PcmSizeHint::from_layout(
+            self.format.channels,
+            self.format.sample_rate,
+            self.frames,
+            output_rate,
+        )
+    }
+}
+
+pub(crate) fn probe_wav_pcm_layout(path: &Path) -> Option<WavPcmLayout> {
+    if let Some(bytes) = bmz_song_resource::read(path) {
+        let bytes = bytes.ok()?;
+        probe_wav_chunks(path, Cursor::new(bytes.as_ref()), bytes.len() as u64)
+    } else {
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        probe_wav_chunks(path, BufReader::with_capacity(256, file), len)
+    }
+}
+
+fn probe_wav_chunks(path: &Path, mut reader: impl Read + Seek, len: u64) -> Option<WavPcmLayout> {
+    let mut header = [0; 12];
+    reader.read_exact(&mut header).ok()?;
+    let end = u64::from(le_u32(&header[4..8])) + 8;
+    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" || !(12..=len).contains(&end) {
+        return None;
+    }
+
+    let mut offset = 12;
+    let mut format = None;
+    let mut data_bytes = None;
+    // Walk the chunk headers without reading the PCM. Unusual WAV files can
+    // still use FFmpeg's metadata probe.
+    for _ in 0..64 {
+        if offset == end {
+            let format: WavFormat = format?;
+            let frame_bytes = (format.bytes_per_sample()? * usize::from(format.channels)) as u64;
+            let data_bytes: u64 = data_bytes?;
+            return data_bytes
+                .is_multiple_of(frame_bytes)
+                .then(|| WavPcmLayout { format, frames: data_bytes / frame_bytes });
+        }
+        if offset + 8 > end {
+            return None;
+        }
+        let mut chunk = [0; 8];
+        reader.read_exact(&mut chunk).ok()?;
+        let size = u64::from(le_u32(&chunk[4..8]));
+        let padded_size = size + (size % 2);
+        offset += 8 + padded_size;
+        if offset > end {
+            return None;
+        }
+        let consumed = match &chunk[..4] {
+            b"fmt " if format.is_none() && size >= 16 => {
+                let mut bytes = [0; 16];
+                reader.read_exact(&mut bytes).ok()?;
+                let parsed = parse_wav_format(path, &bytes).ok()?;
+                parsed.bytes_per_sample()?;
+                format = Some(parsed);
+                16
+            }
+            b"data" if data_bytes.is_none() => {
+                data_bytes = Some(size);
+                0
+            }
+            b"fmt " | b"data" => return None,
+            _ => 0,
+        };
+        let skip = padded_size - consumed;
+        if skip != 0 {
+            reader.seek_relative(skip as i64).ok()?;
+        }
+    }
+    None
 }
 
 fn parse_wav_format(path: &Path, chunk: &[u8]) -> Result<WavFormat, SampleLoadError> {
@@ -1889,6 +2040,90 @@ mod tests {
         }
         let sample = Unchecked.load_for_engine(Path::new("raw"), 0.5, 48_000).unwrap();
         assert_eq!(sample.frames, [0.5, 0.25, 0.0, 0.0, 0.0, -0.25, -0.5, -0.5]);
+    }
+
+    #[test]
+    fn custom_loader_reserves_input_and_output_together_before_resampling() {
+        let mut loader = TestLoader::default();
+        let path = PathBuf::from("upsample.wav");
+        loader.samples.insert(
+            path.clone(),
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.5, 0.25] },
+        );
+
+        // The 16-byte result fits, but the source and result need 24 bytes
+        // together. The default loader must fail before allocating the result.
+        let budget = ChartDecodeBudget::at_output_rate(20, 96_000);
+        assert!(loader.load_for_engine_with_budget(&path, 1.0, 96_000, &budget).is_err());
+        assert!(budget.check().is_err());
+        assert!(budget.may_fit_at_source_rate());
+    }
+
+    #[test]
+    fn metadata_ignores_oversized_source_pcm_but_detects_oversized_conversion() {
+        struct HintLoader(PcmSizeHint);
+        impl SampleLoader for HintLoader {
+            fn load(&mut self, _: &Path) -> Result<DecodedSample, SampleLoadError> {
+                unreachable!("the metadata pass must not decode")
+            }
+
+            fn resampled_bytes_hint(&mut self, _: &Path, _: f32, _: u32) -> Option<PcmSizeHint> {
+                Some(self.0)
+            }
+        }
+
+        let dir = temp_dir("oversized-hint");
+        let path = dir.path().join("large.wav");
+        std::fs::write(&path, []).unwrap();
+        let chart = chart_with_sounds(vec![SoundAssetRef { id: SoundId(1), path, slice: None }]);
+        for (source_bytes, expected) in [
+            (MAX_SAMPLE_BYTES + 4, ChartLoadOrder::OutputRate),
+            (MAX_SAMPLE_BYTES, ChartLoadOrder::SourceRate { oversized_conversion: true }),
+        ] {
+            let make_loader = || {
+                Box::new(HintLoader(PcmSizeHint {
+                    source_bytes,
+                    output_bytes: MAX_SAMPLE_BYTES + 4,
+                })) as Box<dyn SampleLoader + Send>
+            };
+            assert_eq!(
+                projected_chart_load_order(
+                    &chart,
+                    ParallelSampleDecode { threads: 1, make_loader: &make_loader },
+                    96_000,
+                    MAX_CHART_SAMPLE_BYTES,
+                    &|| false,
+                ),
+                expected,
+            );
+        }
+        assert!(
+            PcmSizeHint::from_layout(2, 48_000, MAX_SAMPLE_BYTES as u64 / 8 + 1, 96_000).is_none()
+        );
+    }
+
+    #[test]
+    fn wav_pcm_size_probe_handles_padding_and_rejects_truncated_chunks() {
+        let dir = temp_dir("wav-pcm-probe");
+        let path = dir.path().join("padded.wav");
+        let mut bytes = wav_header(1, 2, 48_000, 16, 16);
+        let padded = b"JUNK\x03\0\0\0abc\0";
+        bytes.splice(12..12, padded.iter().copied());
+        let riff_size = 36 + 16 + padded.len() as u32;
+        bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = Some(PcmSizeHint { source_bytes: 32, output_bytes: 128 });
+        assert_eq!(probe_wav_pcm_layout(&path).and_then(|wav| wav.size_hint(192_000)), expected);
+        assert_eq!(
+            crate::ffmpeg_loader::FfmpegSampleLoader::default()
+                .resampled_bytes_hint(&path, 1.0, 192_000),
+            expected,
+        );
+
+        bytes.pop();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(probe_wav_pcm_layout(&path).is_none());
     }
 
     #[test]

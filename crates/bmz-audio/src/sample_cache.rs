@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 
+use crate::decode_limits::{AudioDecodeLimits, DecodeReservation};
 use crate::loader::{
-    ChartDecodeBudget, SampleLoadError, SampleLoader, account_sample, output_sample_count,
+    ChartDecodeBudget, PcmSizeHint, PreparedSample, SampleLoadError, SampleLoader,
 };
 use crate::sample::DecodedSample;
 
@@ -80,7 +81,7 @@ struct Key {
 
 struct Entry {
     stamp: SourceStamp,
-    sample: Arc<DecodedSample>,
+    sample: PreparedSample,
     bytes: usize,
     last_used: u64,
 }
@@ -90,6 +91,8 @@ struct PendingWrite {
     key: Key,
     stamp: SourceStamp,
     sample: Weak<DecodedSample>,
+    source_rate: u32,
+    source_frames: u64,
 }
 
 #[derive(Default)]
@@ -104,12 +107,18 @@ impl std::fmt::Debug for PendingSampleCacheWrites {
 impl PendingSampleCacheWrites {
     pub(crate) fn publish(&self) {
         let Ok(mut writes) = self.0.lock() else { return };
-        for PendingWrite { cache, key, stamp, sample } in writes.drain(..) {
+        for PendingWrite { cache, key, stamp, sample, source_rate, source_frames } in
+            writes.drain(..)
+        {
             if let Some(sample) = sample.upgrade()
                 && let Ok(mut cache) = cache.lock()
                 && cache.entries.get(&key).is_none_or(|entry| entry.stamp.matches(&stamp))
             {
-                cache.insert(key, stamp, sample);
+                cache.insert(
+                    key,
+                    stamp,
+                    PreparedSample { pcm: sample, source_rate, source_frames },
+                );
             }
         }
     }
@@ -138,7 +147,7 @@ impl SampleCache {
         self.stats
     }
 
-    fn get(&mut self, key: &Key, stamp: &SourceStamp) -> Option<Arc<DecodedSample>> {
+    fn get(&mut self, key: &Key, stamp: &SourceStamp) -> Option<PreparedSample> {
         self.clock = self.clock.wrapping_add(1);
         if let Some(entry) = self.entries.get_mut(key)
             && entry.stamp.matches(stamp)
@@ -158,9 +167,10 @@ impl SampleCache {
         }
     }
 
-    fn insert(&mut self, key: Key, stamp: SourceStamp, sample: Arc<DecodedSample>) {
+    fn insert(&mut self, key: Key, stamp: SourceStamp, sample: PreparedSample) {
         self.remove(&key);
         let bytes = sample
+            .pcm
             .frames
             .capacity()
             .saturating_mul(size_of::<f32>())
@@ -207,13 +217,40 @@ impl<L: SampleLoader> SampleLoader for CachedSampleLoader<L> {
         self.loader.duration_ms_hint(path)
     }
 
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+    ) -> Option<PcmSizeHint> {
+        if let Some(stamp) = SourceStamp::read(path)
+            && let Ok(cache) = self.cache.lock()
+        {
+            for rate in [None, Some(output_rate)] {
+                let key = Key { path: path.into(), output_rate: rate, gain: volwav.to_bits() };
+                if let Some(entry) = cache.entries.get(&key)
+                    && entry.stamp.matches(&stamp)
+                    && let Some(hint) = PcmSizeHint::from_layout(
+                        entry.sample.pcm.channels,
+                        entry.sample.source_rate,
+                        entry.sample.source_frames,
+                        output_rate,
+                    )
+                {
+                    return Some(hint);
+                }
+            }
+        }
+        self.loader.resampled_bytes_hint(path, volwav, output_rate)
+    }
+
     fn load_for_engine(
         &mut self,
         path: &Path,
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        self.load_prepared(path, volwav, output_rate, None)
+        self.prepare_sample(path, volwav, output_rate, None).map(|sample| sample.pcm)
     }
 
     fn load_for_engine_with_budget(
@@ -223,45 +260,19 @@ impl<L: SampleLoader> SampleLoader for CachedSampleLoader<L> {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        self.load_prepared(path, volwav, output_rate, Some(budget))
+        self.prepare_sample(path, volwav, output_rate, Some(budget)).map(|sample| sample.pcm)
     }
 
-    fn resampled_bytes_hint(
-        &mut self,
-        path: &Path,
-        volwav: f32,
-        output_rate: u32,
-    ) -> Option<usize> {
-        if let Some(stamp) = SourceStamp::read(path)
-            && let Ok(cache) = self.cache.lock()
-        {
-            for rate in [None, Some(output_rate)] {
-                let key = Key { path: path.into(), output_rate: rate, gain: volwav.to_bits() };
-                if let Some(entry) = cache.entries.get(&key)
-                    && entry.stamp.matches(&stamp)
-                {
-                    return output_sample_count(&entry.sample, output_rate)?
-                        .checked_mul(size_of::<f32>());
-                }
-            }
-        }
-        self.loader.resampled_bytes_hint(path, volwav, output_rate)
-    }
-}
-
-impl<L: SampleLoader> CachedSampleLoader<L> {
-    fn load_prepared(
+    fn prepare_sample(
         &mut self,
         path: &Path,
         volwav: f32,
         output_rate: u32,
         budget: Option<&ChartDecodeBudget>,
-    ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        if let Some(budget) = budget {
-            budget
-                .check()
-                .map_err(|message| SampleLoadError::Limit { path: path.into(), message })?;
-        }
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let limit_error = |message| SampleLoadError::Limit { path: path.into(), message };
+        let mut reservation = DecodeReservation::new(budget);
+        reservation.check().map_err(limit_error)?;
         let key = Key {
             path: path.to_path_buf(),
             output_rate: (!budget.is_some_and(ChartDecodeBudget::preserves_source_rate))
@@ -274,25 +285,30 @@ impl<L: SampleLoader> CachedSampleLoader<L> {
             && let Some(sample) = cache.get(&key, stamp)
         {
             if let Some(budget) = budget {
-                if key.output_rate.is_none() {
-                    crate::decode_limits::DecodeReservation::new(Some(budget))
-                        .observe_source_rate(sample.sample_rate);
-                } else {
-                    // A prepared cache entry does not retain its original rate.
+                AudioDecodeLimits::default()
+                    .check_samples(
+                        sample.pcm.channels,
+                        sample.pcm.sample_rate,
+                        sample.pcm.frames.len(),
+                    )
+                    .map_err(limit_error)?;
+                if sample.source_rate != 0 {
+                    reservation.observe_source_rate(sample.source_rate);
+                } else if key.output_rate.is_some() {
+                    // Keep the previous conservative retry for custom loaders
+                    // which only implement the original preparation API.
                     budget.note_source_rates_may_help();
+                } else {
+                    reservation.observe_source_rate(sample.pcm.sample_rate);
                 }
+                reservation
+                    .resize(sample.pcm.frames.capacity().saturating_mul(size_of::<f32>()))
+                    .map_err(limit_error)?;
+                reservation.commit();
             }
-            return match budget {
-                Some(budget) => account_sample(path, sample, budget),
-                None => Ok(sample),
-            };
+            return Ok(sample);
         }
-        let sample = match budget {
-            Some(budget) => {
-                self.loader.load_for_engine_with_budget(path, volwav, output_rate, budget)?
-            }
-            None => self.loader.load_for_engine(path, volwav, output_rate)?,
-        };
+        let sample = self.loader.prepare_sample(path, volwav, output_rate, budget)?;
         // Do not retain a decode if the source changed while it was read.
         if let Some(stamp) = before
             && SourceStamp::read(path).is_some_and(|current| stamp.matches(&current))
@@ -303,7 +319,9 @@ impl<L: SampleLoader> CachedSampleLoader<L> {
                         cache: self.cache.clone(),
                         key,
                         stamp,
-                        sample: Arc::downgrade(&sample),
+                        sample: Arc::downgrade(&sample.pcm),
+                        source_rate: sample.source_rate,
+                        source_frames: sample.source_frames,
                     });
                 }
             } else if let Ok(mut cache) = self.cache.lock() {
@@ -334,6 +352,69 @@ mod tests {
         assert!(loader.load_for_engine_with_budget(&paths[1], 1.0, 48_000, &budget).is_err());
         assert!(budget.check().is_err());
         assert_eq!(cache.lock().unwrap().stats().hits, 2);
+    }
+
+    #[test]
+    fn cached_custom_loader_can_override_both_engine_loads() {
+        struct CustomLoader;
+
+        impl SampleLoader for CustomLoader {
+            fn load(&mut self, _: &Path) -> Result<DecodedSample, SampleLoadError> {
+                panic!("custom engine preparation must be used");
+            }
+
+            fn load_for_engine(
+                &mut self,
+                _: &Path,
+                _: f32,
+                sample_rate: u32,
+            ) -> Result<Arc<DecodedSample>, SampleLoadError> {
+                Ok(Arc::new(DecodedSample { channels: 1, sample_rate, frames: vec![0.25] }))
+            }
+
+            fn load_for_engine_with_budget(
+                &mut self,
+                path: &Path,
+                gain: f32,
+                rate: u32,
+                budget: &ChartDecodeBudget,
+            ) -> Result<Arc<DecodedSample>, SampleLoadError> {
+                WavSampleLoader.load_for_engine_with_budget(path, gain, rate, budget)
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("key.wav");
+        wav(&path, &[16384; 8]);
+        let cache = Arc::new(Mutex::new(SampleCache::new(1024)));
+        let mut loader = CachedSampleLoader::new(CustomLoader, cache);
+        let standalone = loader.load_for_engine(&path, 1.0, 48_000).unwrap();
+        assert_eq!(standalone.frames, [0.25]);
+
+        let budget = ChartDecodeBudget::at_output_rate(1024, 96_000);
+        let budgeted = loader.load_for_engine_with_budget(&path, 1.0, 96_000, &budget).unwrap();
+        assert_eq!(budgeted.frames, [0.5; 16]);
+    }
+
+    #[test]
+    fn prepared_cache_hit_reports_the_actual_source_rate_and_size() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("key.wav");
+        wav(&path, &[0; 8]);
+        let cache = Arc::new(Mutex::new(SampleCache::new(1024)));
+        let mut loader = CachedSampleLoader::new(WavSampleLoader, cache);
+
+        for (rate, fallback_may_help) in [(48_000, false), (96_000, true)] {
+            let pcm = loader.load_for_engine(&path, 1.0, rate).unwrap();
+            let budget = ChartDecodeBudget::at_output_rate(1024, rate);
+            let cached = loader.load_for_engine_with_budget(&path, 1.0, rate, &budget).unwrap();
+            assert!(Arc::ptr_eq(&pcm, &cached));
+            assert_eq!(budget.may_fit_at_source_rate(), fallback_may_help);
+            assert_eq!(
+                loader.resampled_bytes_hint(&path, 1.0, rate),
+                PcmSizeHint::from_layout(1, 48_000, 8, rate),
+            );
+        }
     }
 
     fn wav(path: &Path, samples: &[i16]) {
@@ -443,8 +524,11 @@ mod tests {
     #[test]
     fn empty_samples_cannot_grow_metadata_without_bound() {
         let mut cache = SampleCache::new(1024);
-        let sample =
-            Arc::new(DecodedSample { channels: 1, sample_rate: 48_000, frames: Vec::new() });
+        let sample = PreparedSample {
+            pcm: Arc::new(DecodedSample { channels: 1, sample_rate: 48_000, frames: Vec::new() }),
+            source_rate: 48_000,
+            source_frames: 0,
+        };
         for index in 0..MAX_ENTRIES + 1 {
             cache.insert(
                 Key {
@@ -477,7 +561,11 @@ mod tests {
                 gain: 1f32.to_bits(),
             },
             SourceStamp::Archive(Arc::from([])),
-            Arc::new(DecodedSample { channels: 1, sample_rate: 48_000, frames }),
+            PreparedSample {
+                pcm: Arc::new(DecodedSample { channels: 1, sample_rate: 48_000, frames }),
+                source_rate: 48_000,
+                source_frames: 1,
+            },
         );
         assert!(cache.entries.is_empty());
         assert_eq!(cache.stats().retained_bytes, 0);

@@ -88,6 +88,9 @@ impl ChartDecodeBudget {
     }
 
     fn observe_source_rate(&self, rate: u32) {
+        if rate == 0 {
+            return;
+        }
         if rate < self.output_rate {
             self.note_source_rates_may_help();
         } else if self.preserve_source_rate && rate > self.output_rate {
@@ -234,6 +237,17 @@ impl Drop for DecodeReservation<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_and_equal_source_rates_do_not_enable_a_retry() {
+        let budget = ChartDecodeBudget::at_output_rate(16, 48_000);
+        budget.observe_source_rate(0);
+        budget.observe_source_rate(48_000);
+        assert!(!budget.may_fit_at_source_rate());
+
+        budget.observe_source_rate(44_100);
+        assert!(budget.may_fit_at_source_rate());
+    }
 
     #[test]
     fn format_duration_and_byte_boundaries_are_checked_without_allocation() {

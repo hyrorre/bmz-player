@@ -1002,6 +1002,66 @@ mod tests {
     }
 
     #[test]
+    fn conditional_bmson_analysis_uses_the_playback_slice_at_the_source_rate() {
+        use crate::queue::ScheduledSound;
+        use bmz_chart::import::{BmsRandomSource, import_chart_bytes_with_random_source};
+        use std::sync::Arc;
+
+        let chart = import_chart_bytes_with_random_source(
+            std::path::Path::new("conditional.bmson"),
+            br#"{
+                "version":"1.0.0",
+                "info":{"title":"Branch slices","artist":"Test","genre":"Test","level":1,
+                    "mode_hint":"beat-7k","init_bpm":120,"resolution":240},
+                "sound_channels":[{"name":"a.wav","notes":[
+                    {"x":0,"y":0,"l":0,"c":false},{"x":1,"y":480,"l":0,"c":true}
+                ]}],
+                "conditional_blocks":[{"y":120,"branches":[
+                    {"when":"AUTO==1","bpm_events":[{"y":120,"bpm":240}]},{"default":true}
+                ]}]
+            }"#,
+            BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        let program = chart.metadata.conditional.as_ref().unwrap();
+        let raw = Arc::new(DecodedSample {
+            channels: 1,
+            sample_rate: 44_100,
+            frames: (0..88_200).map(|i| i as f32 / 88_200.0).collect(),
+        });
+        let mut starts = Vec::new();
+        for branch in [None, Some(0)] {
+            let mut variant = program.materialize(&[branch]).unwrap();
+            variant.metadata.conditional = Some(program.clone());
+            variant.metadata.source_format = chart.metadata.source_format;
+            let mut samples = SampleBank::default();
+            for asset in &variant.sounds {
+                samples.insert_shared_region(asset.id, raw.clone(), 0, raw.frame_count());
+            }
+            let sound = variant
+                .sounds
+                .iter()
+                .find(|asset| asset.slice.is_some_and(|slice| slice.start_us != 0))
+                .unwrap()
+                .id;
+            let scheduled = ScheduledSound::one_shot(0, sound, 1.0, 0.0).with_chart_slice(&variant);
+            let playback = samples.playback_region(sound, scheduled.source_slice).unwrap();
+            let analysis = analysis_region(&variant, &samples, sound).unwrap();
+            assert_eq!(analysis.sample_rate(), 44_100);
+            assert_eq!(analysis.frame_count(), playback.frame_count());
+            assert_eq!(analysis.sample_stereo(0), playback.sample_stereo(0));
+            assert_eq!(
+                analysis.sample_stereo(analysis.frame_count() - 1),
+                playback.sample_stereo(playback.frame_count() - 1)
+            );
+            starts.push(analysis.start_frame);
+        }
+        assert_eq!(starts, [44_100, 27_562]);
+    }
+
+    #[test]
     fn chunked_chart_analysis_matches_frame_by_frame_reference() {
         let mut samples = SampleBank::default();
         samples.insert(
