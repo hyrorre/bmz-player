@@ -235,6 +235,22 @@ fn build_picker_groups(
     groups
 }
 
+/// How many tables the Add button adds for a selection. Rows that share a URL
+/// are one table, which is how `append_table_list_sources` adds them.
+fn count_new_tables(
+    selected: &HashSet<usize>,
+    entries: &[TableListEntry],
+    configured: &[bool],
+) -> usize {
+    let mut new_urls = TableUrlSet::default();
+    for &index in selected {
+        if !configured[index] {
+            new_urls.insert(&entries[index].url);
+        }
+    }
+    new_urls.len()
+}
+
 /// `configured` says whether the row's URL is a configured source already.
 fn render_picker_row(
     ui: &mut egui::Ui,
@@ -405,6 +421,7 @@ fn show_table_list_modal(
         // tables it covers instead of implying only the visible rows.
         let selectable: Vec<usize> =
             visible.iter().copied().filter(|&index| !configured[index]).collect();
+        let new_tables = count_new_tables(selected, entries, &configured);
         ui.horizontal(|ui| {
             if ui
                 .button(tr!(text, "settings-tables-list-select-all", "count" => selectable.len()))
@@ -487,11 +504,11 @@ fn show_table_list_modal(
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    !selected.is_empty(),
+                    new_tables > 0,
                     egui::Button::new(tr!(
                         text,
                         "settings-tables-list-add-selected",
-                        "count" => selected.len()
+                        "count" => new_tables
                     )),
                 )
                 .clicked()
@@ -893,6 +910,27 @@ mod tests {
         assert_eq!(groups[0].subgroups[0].tag2, "General");
         assert_eq!(groups[0].subgroups[1].tag2, "Untagged");
         assert_eq!(groups[1].tag1, "DP");
+    }
+
+    #[test]
+    fn the_add_button_counts_tables_not_rows() {
+        let entries = vec![
+            test_entry("SP", "https://example.com/same/"),
+            test_entry("DP", "https://example.com/same/"),
+            test_entry("Configured", "https://example.com/c/"),
+            test_entry("Other", "https://example.com/other/"),
+        ];
+        let configured = [false, false, true, false];
+
+        // SP and DP share a URL, Configured is configured already.
+        let all = HashSet::from([0, 1, 2, 3]);
+        assert_eq!(count_new_tables(&all, &entries, &configured), 2);
+
+        let one = HashSet::from([0]);
+        assert_eq!(count_new_tables(&one, &entries, &configured), 1);
+
+        let configured_only = HashSet::from([2]);
+        assert_eq!(count_new_tables(&configured_only, &entries, &configured), 0);
     }
 
     #[test]

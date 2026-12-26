@@ -613,6 +613,11 @@ impl TableUrlSet {
             Err(_) => self.unparsed.contains(url),
         }
     }
+
+    /// The number of distinct tables in the set.
+    pub(crate) fn len(&self) -> usize {
+        self.parsed.len() + self.unparsed.len()
+    }
 }
 
 fn find_bmstable_meta(html: &str) -> Option<String> {
