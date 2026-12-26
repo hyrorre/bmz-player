@@ -5,10 +5,6 @@ use serde::Deserialize;
 
 use crate::config::app_config::DifficultyTableSource;
 
-pub(crate) const DARKSABUN_TABLE_LIST_URL: &str = "https://script.google.com/macros/s/AKfycbzaQbcI9UZDcDlSHHl2NHilhmePrNrwxRdOFkmIXsfnbfksKKmAB3V65WZ8jPWU-7E/exec?table=tablelist";
-pub(crate) const MIRROR_TABLE_LIST_URL: &str =
-    "https://brightmeows.com/bms/table/mirror/tables.json";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableListEntry {
     pub(crate) name: String,
