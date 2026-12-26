@@ -582,4 +582,49 @@ mod tests {
 
         assert!(error.contains("timed out"), "{error}");
     }
+
+    #[tokio::test]
+    async fn fetch_table_list_times_out_when_the_body_keeps_trickling() {
+        use crate::difficulty_table::TableResponseLimit;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            // No length, then a byte every 100 ms: each one arrives well inside
+            // a 250 ms limit, so only a budget shared by the whole body ends it.
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if stream.write_all(b" ").await.is_err() {
+                    break;
+                }
+            }
+        });
+        let client = crate::difficulty_table::build_difficulty_table_client().unwrap();
+        let url = format!("http://{address}/tables.json");
+        let fetch = fetch_table_list_limited(
+            &client,
+            &url,
+            TableResponseLimit { timeout: Duration::from_millis(250), max_body_bytes: 4096 },
+        );
+
+        let error = tokio::time::timeout(Duration::from_secs(5), fetch)
+            .await
+            .expect("the time budget must end the fetch")
+            .unwrap_err()
+            .to_string();
+        server.abort();
+
+        assert!(error.contains("response read timed out after 250ms"), "{error}");
+        assert!(error.contains("status=200"), "{error}");
+    }
 }
