@@ -39,41 +39,68 @@ struct TableListLoad {
     result: Result<TableListFetch, String>,
 }
 
+/// Search, filters and selection for the list on screen. They belong to that
+/// one list and go away with it.
+#[derive(Debug, Default)]
+struct ListView {
+    search: String,
+    only_unadded: bool,
+    /// Indices into the list's entries, so every row keeps its own checkbox
+    /// even when two rows share a URL.
+    selected: HashSet<usize>,
+}
+
+impl ListView {
+    fn reset(&mut self) {
+        self.search.clear();
+        self.only_unadded = false;
+        self.selected.clear();
+    }
+}
+
+/// What the picker holds for the selected source. A fetch replaces the whole
+/// value, so entries can never outlive the source they came from, an error can
+/// never sit next to a list, and a selection always refers to the list on
+/// screen.
+#[derive(Debug, Default)]
+enum FetchedList {
+    #[default]
+    Nothing,
+    Ready {
+        /// URL the entries came from.
+        source: String,
+        entries: Vec<TableListEntry>,
+        skipped: usize,
+        view: ListView,
+    },
+    Failed(String),
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct TableListPickerState {
     choice: TableListSourceChoice,
     custom_url: String,
-    busy: bool,
+    /// Set while a list is being fetched; `busy` is derived from it.
     receiver: Option<std::sync::mpsc::Receiver<TableListLoad>>,
-    entries: Vec<TableListEntry>,
-    skipped: usize,
-    /// URL the current `entries` came from. Empty until a list is fetched.
-    source: String,
-    error: String,
+    list: FetchedList,
     modal_open: bool,
-    search: String,
-    only_unadded: bool,
-    /// Indices into `entries`, so every row keeps its own checkbox even when two
-    /// rows share a URL.
-    selected: HashSet<usize>,
 }
 
 impl TableListPickerState {
-    fn reset_filters(&mut self) {
-        self.search.clear();
-        self.only_unadded = false;
-        self.selected.clear();
+    fn busy(&self) -> bool {
+        self.receiver.is_some()
     }
 
     /// Forgets the fetched list once the selected source no longer matches it,
     /// so an old list cannot pass for the source shown in the dropdown.
     fn drop_stale_list(&mut self) {
-        if !self.source.is_empty() && self.source != self.selected_list_url().trim() {
-            self.entries.clear();
-            self.skipped = 0;
-            self.source.clear();
+        let stale = match &self.list {
+            FetchedList::Ready { source, .. } => source != &self.selected_list_url(),
+            _ => false,
+        };
+        if stale {
+            self.list = FetchedList::Nothing;
             self.modal_open = false;
-            self.reset_filters();
         }
     }
 
@@ -85,44 +112,36 @@ impl TableListPickerState {
             return;
         };
         self.receiver = None;
-        self.busy = false;
-        if load.url != self.selected_list_url().trim() {
+        // The user switched sources while the request was in flight.
+        if load.url != self.selected_list_url() {
             return;
         }
-        match load.result {
+        self.list = match load.result {
             Ok(fetch) if fetch.entries.is_empty() => {
-                self.skipped = 0;
-                self.source.clear();
-                self.error = tr!(text, "settings-tables-list-empty");
+                FetchedList::Failed(tr!(text, "settings-tables-list-empty"))
             }
-            Ok(fetch) => {
-                self.entries = fetch.entries;
-                self.skipped = fetch.skipped;
-                self.source = load.url;
-                self.error.clear();
-                self.reset_filters();
-                // The modal is shown through the context and would stay
-                // clickable in a read-only panel, so wait for an editable one.
-                self.modal_open = editable;
+            Ok(TableListFetch { entries, skipped }) => {
+                FetchedList::Ready { source: load.url, entries, skipped, view: ListView::default() }
             }
-            Err(error) => {
-                self.skipped = 0;
-                self.error = error;
-            }
-        }
+            Err(error) => FetchedList::Failed(error),
+        };
+        // The modal is shown through the context and would stay clickable in a
+        // read-only panel, so wait for an editable one.
+        self.modal_open = matches!(self.list, FetchedList::Ready { .. }) && editable;
     }
 
     fn start_load(&mut self, url: String, text: Localizer) {
-        let url = url.trim().to_string();
         if url.is_empty() {
-            self.error = tr!(text, "settings-tables-list-url-required");
+            self.list = FetchedList::Failed(tr!(text, "settings-tables-list-url-required"));
             return;
         }
+        // Whatever was shown belongs to an earlier fetch. The result of this
+        // one replaces it whole, whether it is a list, an empty list or an
+        // error, so no part of the old one can be reopened later.
+        self.list = FetchedList::Nothing;
+        self.modal_open = false;
         let (sender, receiver) = std::sync::mpsc::channel();
         self.receiver = Some(receiver);
-        self.busy = true;
-        self.error.clear();
-        self.skipped = 0;
         tokio::spawn(async move {
             let result = crate::table_list::fetch_table_list(&url)
                 .await
@@ -131,11 +150,20 @@ impl TableListPickerState {
         });
     }
 
+    /// The list URL for the current choice, trimmed.
     fn selected_list_url(&self) -> String {
         match self.choice {
             TableListSourceChoice::Preset(index) => TABLE_LIST_PRESETS[index].1.to_string(),
-            TableListSourceChoice::Custom => self.custom_url.clone(),
+            TableListSourceChoice::Custom => self.custom_url.trim().to_string(),
         }
+    }
+
+    /// Shows the fetched list with fresh filters.
+    fn open_list(&mut self) {
+        if let FetchedList::Ready { view, .. } = &mut self.list {
+            view.reset();
+        }
+        self.modal_open = true;
     }
 }
 
@@ -254,10 +282,13 @@ pub(in crate::ui) fn build_table_list_import(
     let editable = ui.is_enabled();
     if !editable {
         state.modal_open = false;
-        state.selected.clear();
+        if let FetchedList::Ready { view, .. } = &mut state.list {
+            view.selected.clear();
+        }
     }
     state.drop_stale_list();
     state.poll(text, editable);
+    let has_list = matches!(state.list, FetchedList::Ready { .. });
     let mut load_url = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(tr!(text, "settings-tables-list-source"));
@@ -277,15 +308,14 @@ pub(in crate::ui) fn build_table_list_import(
                     tr!(text, "settings-tables-list-custom"),
                 );
             });
-        if ui.add_enabled(!state.busy, egui::Button::new(tr!(text, "common-fetch"))).clicked() {
+        if ui.add_enabled(!state.busy(), egui::Button::new(tr!(text, "common-fetch"))).clicked() {
             load_url = Some(state.selected_list_url());
         }
-        if !state.entries.is_empty()
+        if has_list
             && !state.modal_open
             && ui.button(tr!(text, "settings-tables-list-open")).clicked()
         {
-            state.modal_open = true;
-            state.reset_filters();
+            state.open_list();
         }
     });
     if state.choice == TableListSourceChoice::Custom {
@@ -298,15 +328,15 @@ pub(in crate::ui) fn build_table_list_import(
             );
         });
     }
-    if state.busy {
+    if state.busy() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(tr!(text, "common-loading"));
         });
     }
-    if !state.error.is_empty() {
-        ui.colored_label(egui::Color32::RED, state.error.as_str());
+    if let FetchedList::Failed(error) = &state.list {
+        ui.colored_label(egui::Color32::RED, error.as_str());
     }
     if let Some(url) = load_url {
         state.start_load(url, text);
@@ -327,174 +357,170 @@ fn show_table_list_modal(
     if !state.modal_open {
         return;
     }
+    let FetchedList::Ready { source, entries, skipped, view } = &mut state.list else {
+        return;
+    };
+    let ListView { search, only_unadded, selected } = view;
     let mut add_selected = false;
     let mut close_requested = false;
-    let skipped = state.skipped;
-    let source = state.source.clone();
     // Counts, filters and rows all need to know which rows are configured.
     // Resolving that once per pass keeps a long list next to many configured
     // sources from parsing every pair of URLs on every use.
     let configured_urls =
         TableUrlSet::new(config.tables.sources.iter().map(|source| source.url.as_str()));
     let configured: Vec<bool> =
-        state.entries.iter().map(|entry| configured_urls.contains(&entry.url)).collect();
-    let response = {
-        let TableListPickerState { entries, search, only_unadded, selected, .. } = &mut *state;
-        egui::Modal::new(egui::Id::new("settings_table_list_picker")).show(ctx, |ui| {
-            ui.set_width(780.0);
-            ui.heading(tr!(text, "settings-tables-list-title"));
-            ui.add_space(4.0);
-            if skipped > 0 {
-                ui.colored_label(
-                    egui::Color32::YELLOW,
-                    tr!(text, "settings-tables-list-skipped", "count" => skipped),
-                );
+        entries.iter().map(|entry| configured_urls.contains(&entry.url)).collect();
+    let response = egui::Modal::new(egui::Id::new("settings_table_list_picker")).show(ctx, |ui| {
+        ui.set_width(780.0);
+        ui.heading(tr!(text, "settings-tables-list-title"));
+        ui.add_space(4.0);
+        if *skipped > 0 {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                tr!(text, "settings-tables-list-skipped", "count" => *skipped),
+            );
+        }
+        ui.add(egui::Label::new(egui::RichText::new(source.as_str()).weak().small()).wrap());
+        ui.horizontal(|ui| {
+            ui.label(tr!(text, "settings-tables-list-search"));
+            ui.add(egui::TextEdit::singleline(search).desired_width(280.0));
+            ui.checkbox(only_unadded, tr!(text, "settings-tables-list-only-unadded"));
+        });
+        let filter = TableListFilter {
+            tag1: None,
+            tag2: None,
+            search: (!search.trim().is_empty()).then(|| search.trim().to_string()),
+        };
+        let mut visible: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(index, entry)| {
+                filter.matches(entry) && (!*only_unadded || !configured[*index])
+            })
+            .map(|(index, _)| index)
+            .collect();
+        visible
+            .sort_by(|&left, &right| compare_table_list_entries(&entries[left], &entries[right]));
+        // Collapsed groups are selected too, so the button says how many
+        // tables it covers instead of implying only the visible rows.
+        let selectable: Vec<usize> =
+            visible.iter().copied().filter(|&index| !configured[index]).collect();
+        ui.horizontal(|ui| {
+            if ui
+                .button(tr!(text, "settings-tables-list-select-all", "count" => selectable.len()))
+                .clicked()
+            {
+                selected.extend(selectable);
             }
-            if !source.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(&source).weak().small()).wrap());
+            if ui.button(tr!(text, "settings-tables-list-clear-selection")).clicked() {
+                selected.clear();
             }
-            ui.horizontal(|ui| {
-                ui.label(tr!(text, "settings-tables-list-search"));
-                ui.add(egui::TextEdit::singleline(search).desired_width(280.0));
-                ui.checkbox(only_unadded, tr!(text, "settings-tables-list-only-unadded"));
-            });
-            let filter = TableListFilter {
-                tag1: None,
-                tag2: None,
-                search: (!search.trim().is_empty()).then(|| search.trim().to_string()),
-            };
-            let mut visible: Vec<usize> = entries
-                .iter()
-                .enumerate()
-                .filter(|(index, entry)| {
-                    filter.matches(entry) && (!*only_unadded || !configured[*index])
-                })
-                .map(|(index, _)| index)
-                .collect();
-            visible.sort_by(|&left, &right| {
-                compare_table_list_entries(&entries[left], &entries[right])
-            });
-            // Collapsed groups are selected too, so the button says how many
-            // tables it covers instead of implying only the visible rows.
-            let selectable: Vec<usize> =
-                visible.iter().copied().filter(|&index| !configured[index]).collect();
-            ui.horizontal(|ui| {
-                if ui
-                    .button(
-                        tr!(text, "settings-tables-list-select-all", "count" => selectable.len()),
-                    )
-                    .clicked()
-                {
-                    selected.extend(selectable);
+            ui.label(tr!(
+                text,
+                "settings-tables-list-selected-count",
+                "count" => selected.len()
+            ));
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if visible.is_empty() {
+                    ui.label(tr!(text, "settings-tables-list-no-results"));
+                    return;
                 }
-                if ui.button(tr!(text, "settings-tables-list-clear-selection")).clicked() {
-                    selected.clear();
-                }
-                ui.label(tr!(
-                    text,
-                    "settings-tables-list-selected-count",
-                    "count" => selected.len()
-                ));
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if visible.is_empty() {
-                        ui.label(tr!(text, "settings-tables-list-no-results"));
-                        return;
-                    }
-                    let untagged = tr!(text, "settings-tables-list-untagged");
-                    let groups = build_picker_groups(entries, &visible, &untagged);
-                    let force_open = !search.trim().is_empty();
-                    for group in &groups {
-                        let header_text = tr!(
-                            text,
-                            "settings-tables-list-group-count",
-                            "name" => group.tag1.as_str(),
-                            "count" => group.count(),
-                            "unadded" => group.unadded_count(&configured)
-                        );
-                        let header = egui::CollapsingHeader::new(header_text)
-                            .id_salt(("settings_table_list_tag1", group.tag1.as_str()));
-                        let header = if force_open {
-                            header.open(Some(true))
-                        } else {
-                            header.default_open(false)
-                        };
-                        header.show(ui, |ui| {
-                            for subgroup in &group.subgroups {
-                                let header_text = tr!(
-                                    text,
-                                    "settings-tables-list-group-count",
-                                    "name" => subgroup.tag2.as_str(),
-                                    "count" => subgroup.count(),
-                                    "unadded" => subgroup.unadded_count(&configured)
-                                );
-                                let subheader = egui::CollapsingHeader::new(header_text).id_salt((
-                                    "settings_table_list_tag2",
-                                    group.tag1.as_str(),
-                                    subgroup.tag2.as_str(),
-                                ));
-                                let subheader = if force_open {
-                                    subheader.open(Some(true))
-                                } else {
-                                    subheader.default_open(false)
-                                };
-                                subheader.show(ui, |ui| {
-                                    for &index in &subgroup.indices {
-                                        render_picker_row(
-                                            ui,
-                                            index,
-                                            &entries[index],
-                                            configured[index],
-                                            selected,
-                                            text,
-                                        );
-                                    }
-                                });
-                            }
-                        });
-                    }
-                });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        !selected.is_empty(),
-                        egui::Button::new(tr!(
-                            text,
-                            "settings-tables-list-add-selected",
-                            "count" => selected.len()
-                        )),
-                    )
-                    .clicked()
-                {
-                    add_selected = true;
-                }
-                if ui.button(tr!(text, "common-close")).clicked() {
-                    close_requested = true;
+                let untagged = tr!(text, "settings-tables-list-untagged");
+                let groups = build_picker_groups(entries, &visible, &untagged);
+                let force_open = !search.trim().is_empty();
+                for group in &groups {
+                    let header_text = tr!(
+                        text,
+                        "settings-tables-list-group-count",
+                        "name" => group.tag1.as_str(),
+                        "count" => group.count(),
+                        "unadded" => group.unadded_count(&configured)
+                    );
+                    let header = egui::CollapsingHeader::new(header_text)
+                        .id_salt(("settings_table_list_tag1", group.tag1.as_str()));
+                    let header = if force_open {
+                        header.open(Some(true))
+                    } else {
+                        header.default_open(false)
+                    };
+                    header.show(ui, |ui| {
+                        for subgroup in &group.subgroups {
+                            let header_text = tr!(
+                                text,
+                                "settings-tables-list-group-count",
+                                "name" => subgroup.tag2.as_str(),
+                                "count" => subgroup.count(),
+                                "unadded" => subgroup.unadded_count(&configured)
+                            );
+                            let subheader = egui::CollapsingHeader::new(header_text).id_salt((
+                                "settings_table_list_tag2",
+                                group.tag1.as_str(),
+                                subgroup.tag2.as_str(),
+                            ));
+                            let subheader = if force_open {
+                                subheader.open(Some(true))
+                            } else {
+                                subheader.default_open(false)
+                            };
+                            subheader.show(ui, |ui| {
+                                for &index in &subgroup.indices {
+                                    render_picker_row(
+                                        ui,
+                                        index,
+                                        &entries[index],
+                                        configured[index],
+                                        selected,
+                                        text,
+                                    );
+                                }
+                            });
+                        }
+                    });
                 }
             });
-        })
-    };
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !selected.is_empty(),
+                    egui::Button::new(tr!(
+                        text,
+                        "settings-tables-list-add-selected",
+                        "count" => selected.len()
+                    )),
+                )
+                .clicked()
+            {
+                add_selected = true;
+            }
+            if ui.button(tr!(text, "common-close")).clicked() {
+                close_requested = true;
+            }
+        });
+    });
+    let closing = add_selected || close_requested || response.should_close();
     if add_selected {
-        let mut indices: Vec<usize> = state.selected.iter().copied().collect();
+        let mut indices: Vec<usize> = selected.iter().copied().collect();
         indices.sort_unstable();
         let added = append_table_list_sources(
-            indices.iter().filter_map(|&index| state.entries.get(index)),
+            indices.iter().filter_map(|&index| entries.get(index)),
             &mut config.tables.sources,
         );
         if !added.is_empty() {
             table_fetch_urls.extend(added);
             *save_clicked = true;
         }
+    }
+    if closing {
         state.modal_open = false;
-        state.selected.clear();
-    } else if close_requested || response.should_close() {
-        state.modal_open = false;
-        state.reset_filters();
+        if let FetchedList::Ready { view, .. } = &mut state.list {
+            view.reset();
+        }
     }
 }
 
@@ -527,17 +553,69 @@ mod tests {
         TableListLoad { url: url.to_owned(), result }
     }
 
+    fn ready_list(source: &str, entries: Vec<TableListEntry>, view: ListView) -> FetchedList {
+        FetchedList::Ready { source: source.to_owned(), entries, skipped: 0, view }
+    }
+
+    /// The list on screen. Panics when there is none.
+    fn ready(state: &TableListPickerState) -> (&[TableListEntry], &ListView) {
+        let FetchedList::Ready { entries, view, .. } = &state.list else {
+            panic!("no list on screen: {:?}", state.list);
+        };
+        (entries, view)
+    }
+
+    /// The error on screen. Panics when there is none.
+    fn failure(state: &TableListPickerState) -> &str {
+        let FetchedList::Failed(error) = &state.list else {
+            panic!("no error on screen: {:?}", state.list);
+        };
+        error
+    }
+
     /// A picker that asked for the custom `LIST_URL` and is waiting for it.
     fn picker_waiting_for_load() -> (TableListPickerState, std::sync::mpsc::Sender<TableListLoad>) {
         let mut state = TableListPickerState {
             choice: TableListSourceChoice::Custom,
             custom_url: LIST_URL.to_owned(),
-            busy: true,
             ..Default::default()
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         state.receiver = Some(receiver);
         (state, sender)
+    }
+
+    /// Answers each request with the next body in `bodies`, then stops.
+    async fn serve_lists(bodies: Vec<&'static str>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut request = [0_u8; 1024];
+                let _ = stream.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        (format!("http://{address}/tables.json"), task)
+    }
+
+    /// Runs `poll` until the fetch in flight has reported back.
+    async fn settle(state: &mut TableListPickerState, text: Localizer) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.busy() {
+            assert!(tokio::time::Instant::now() < deadline, "the fetch did not report back");
+            state.poll(text, true);
+            tokio::task::yield_now().await;
+        }
     }
 
     #[test]
@@ -558,39 +636,31 @@ mod tests {
     }
 
     #[test]
-    fn poll_opens_modal_and_resets_filters_after_success() {
+    fn poll_opens_modal_with_fresh_filters_after_success() {
         let text = Localizer::new(AppLocale::En);
-        let mut state = TableListPickerState {
-            choice: TableListSourceChoice::Custom,
-            custom_url: LIST_URL.to_owned(),
-            busy: true,
-            search: "old".to_owned(),
-            only_unadded: true,
-            selected: HashSet::from([7]),
-            ..Default::default()
-        };
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (mut state, sender) = picker_waiting_for_load();
         sender.send(load(LIST_URL, Ok(one_entry()))).unwrap();
-        state.receiver = Some(receiver);
 
         state.poll(text, true);
 
-        assert!(!state.busy);
+        assert!(!state.busy());
         assert!(state.modal_open);
-        assert_eq!(state.entries.len(), 1);
-        assert!(state.search.is_empty());
-        assert!(!state.only_unadded);
-        assert!(state.selected.is_empty());
-        assert!(state.error.is_empty());
-        assert_eq!(state.skipped, 0);
-        assert_eq!(state.source, LIST_URL);
+        let (entries, view) = ready(&state);
+        assert_eq!(entries.len(), 1);
+        assert!(view.search.is_empty());
+        assert!(!view.only_unadded);
+        assert!(view.selected.is_empty());
+        let FetchedList::Ready { source, skipped, .. } = &state.list else {
+            unreachable!();
+        };
+        assert_eq!(source, LIST_URL);
+        assert_eq!(*skipped, 0);
     }
 
     #[test]
     fn poll_keeps_the_skipped_row_count_for_the_modal() {
         let text = Localizer::new(AppLocale::En);
         let (mut state, sender) = picker_waiting_for_load();
-        state.skipped = 7;
         let mut fetch = one_entry();
         fetch.skipped = 3;
         sender.send(load(LIST_URL, Ok(fetch))).unwrap();
@@ -598,23 +668,23 @@ mod tests {
         state.poll(text, true);
 
         assert!(state.modal_open);
-        assert_eq!(state.skipped, 3);
+        let FetchedList::Ready { skipped, .. } = &state.list else {
+            unreachable!();
+        };
+        assert_eq!(*skipped, 3);
     }
 
     #[test]
     fn poll_reports_empty_list_without_opening_modal() {
         let text = Localizer::new(AppLocale::En);
         let (mut state, sender) = picker_waiting_for_load();
-        state.skipped = 2;
         sender.send(load(LIST_URL, Ok(TableListFetch::default()))).unwrap();
 
         state.poll(text, true);
 
-        assert!(!state.busy);
+        assert!(!state.busy());
         assert!(!state.modal_open);
-        assert!(!state.error.is_empty());
-        assert_eq!(state.skipped, 0);
-        assert!(state.source.is_empty());
+        assert!(!failure(&state).is_empty());
     }
 
     #[test]
@@ -627,11 +697,9 @@ mod tests {
 
         state.poll(text, true);
 
-        assert!(!state.busy);
+        assert!(!state.busy());
         assert!(!state.modal_open);
-        assert!(state.entries.is_empty());
-        assert!(state.source.is_empty());
-        assert!(state.error.is_empty());
+        assert!(matches!(state.list, FetchedList::Nothing));
     }
 
     #[test]
@@ -639,24 +707,29 @@ mod tests {
         let mut state = TableListPickerState {
             choice: TableListSourceChoice::Custom,
             custom_url: LIST_URL.to_owned(),
-            entries: vec![test_entry("Alpha", "https://example.com/a/")],
-            source: LIST_URL.to_owned(),
+            list: ready_list(
+                LIST_URL,
+                vec![test_entry("Alpha", "https://example.com/a/")],
+                ListView { search: "Al".to_owned(), ..Default::default() },
+            ),
             modal_open: true,
-            search: "Al".to_owned(),
             ..Default::default()
         };
 
         state.drop_stale_list();
-        assert_eq!(state.entries.len(), 1);
+        assert_eq!(ready(&state).0.len(), 1);
         assert!(state.modal_open);
+
+        // Surrounding whitespace does not make it another source.
+        state.custom_url = format!("  {LIST_URL}  ");
+        state.drop_stale_list();
+        assert!(matches!(state.list, FetchedList::Ready { .. }));
 
         state.custom_url = "https://example.com/other.json".to_owned();
         state.drop_stale_list();
 
-        assert!(state.entries.is_empty());
-        assert!(state.source.is_empty());
+        assert!(matches!(state.list, FetchedList::Nothing));
         assert!(!state.modal_open);
-        assert!(state.search.is_empty());
     }
 
     #[test]
@@ -669,8 +742,120 @@ mod tests {
 
         assert!(!state.modal_open);
         // The list itself is kept for "Open fetched list" once editing is back.
-        assert_eq!(state.entries.len(), 1);
-        assert_eq!(state.source, LIST_URL);
+        let (entries, _) = ready(&state);
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn opening_the_list_again_starts_from_fresh_filters() {
+        let mut state = TableListPickerState {
+            list: ready_list(
+                LIST_URL,
+                vec![test_entry("Alpha", "https://example.com/a/")],
+                ListView {
+                    search: "Al".to_owned(),
+                    only_unadded: true,
+                    selected: HashSet::from([0]),
+                },
+            ),
+            ..Default::default()
+        };
+
+        state.open_list();
+
+        assert!(state.modal_open);
+        let (_, view) = ready(&state);
+        assert!(view.search.is_empty());
+        assert!(!view.only_unadded);
+        assert!(view.selected.is_empty());
+    }
+
+    #[tokio::test]
+    async fn starting_a_fetch_drops_the_previous_list_selection_and_modal() {
+        let text = Localizer::new(AppLocale::En);
+        // Nothing listens on port 9, so the fetch fails; its result is not read.
+        let url = "http://127.0.0.1:9/tables.json";
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: url.to_owned(),
+            list: ready_list(
+                LIST_URL,
+                vec![test_entry("Alpha", "https://example.com/a/")],
+                ListView {
+                    search: "Al".to_owned(),
+                    only_unadded: true,
+                    selected: HashSet::from([0]),
+                },
+            ),
+            modal_open: true,
+            ..Default::default()
+        };
+
+        state.start_load(state.selected_list_url(), text);
+
+        assert!(state.busy());
+        assert!(matches!(state.list, FetchedList::Nothing));
+        assert!(!state.modal_open);
+    }
+
+    #[tokio::test]
+    async fn an_empty_refresh_leaves_no_list_to_reopen_under_another_source() {
+        let text = Localizer::new(AppLocale::En);
+        let (url, server) = serve_lists(vec![
+            r#"[{"name":"Alpha","symbol":"a","url":"https://example.com/a/"}]"#,
+            "[]",
+        ])
+        .await;
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: url.clone(),
+            ..Default::default()
+        };
+
+        state.start_load(url.clone(), text);
+        settle(&mut state, text).await;
+        assert!(state.modal_open);
+        assert_eq!(ready(&state).0.len(), 1);
+
+        // Close the modal, refresh the same source and get an empty list.
+        state.modal_open = false;
+        state.start_load(url.clone(), text);
+        settle(&mut state, text).await;
+        assert!(!state.modal_open);
+        assert!(!failure(&state).is_empty());
+
+        // Switching the source must not bring the old rows back.
+        state.custom_url = "https://example.com/other.json".to_owned();
+        state.drop_stale_list();
+        assert!(matches!(state.list, FetchedList::Failed(_)));
+        assert!(!state.modal_open);
+
+        // A frame with nothing to reopen keeps the modal closed.
+        let ctx = egui::Context::default();
+        let mut config = AppConfig::default();
+        let mut table_fetch_urls = Vec::new();
+        let mut save_clicked = false;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 540.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                build_table_list_import(
+                    ui,
+                    &mut config,
+                    &mut state,
+                    text,
+                    &mut table_fetch_urls,
+                    &mut save_clicked,
+                );
+            },
+        );
+        assert!(!state.modal_open);
+        server.await.unwrap();
     }
 
     #[test]
@@ -720,12 +905,17 @@ mod tests {
             enabled: false,
         }];
         let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: LIST_URL.to_owned(),
             modal_open: true,
-            search: "Alpha".to_owned(),
-            entries: vec![
-                test_entry("Alpha", "https://example.com/a/"),
-                test_entry("Beta", "https://example.com/b/"),
-            ],
+            list: ready_list(
+                LIST_URL,
+                vec![
+                    test_entry("Alpha", "https://example.com/a/"),
+                    test_entry("Beta", "https://example.com/b/"),
+                ],
+                ListView { search: "Alpha".to_owned(), ..Default::default() },
+            ),
             ..Default::default()
         };
         let mut table_fetch_urls = Vec::new();
@@ -752,7 +942,7 @@ mod tests {
         );
 
         assert!(state.modal_open);
-        assert_eq!(state.entries.len(), 2);
+        assert_eq!(ready(&state).0.len(), 2);
         assert!(table_fetch_urls.is_empty());
         assert!(!save_clicked);
     }
