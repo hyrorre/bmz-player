@@ -109,6 +109,11 @@ class BuildIdentityTests(unittest.TestCase):
         self.git("pack-refs", "--all", "--prune")
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
+        # Other branches live in refs/heads but are not part of this HEAD.
+        self.git("branch", "unrelated", initial)
+        self.assert_build(next_commit, fresh=True)
+        self.git("branch", "-d", "unrelated")
+        self.assert_build(next_commit, fresh=True)
         next_commit = self.commit()
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
