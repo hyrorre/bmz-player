@@ -345,9 +345,10 @@ fn show_table_list_modal(
                 ));
             });
             ui.separator();
-            egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(
-                ui,
-                |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
                     if visible.is_empty() {
                         ui.label(tr!(text, "settings-tables-list-no-results"));
                         return;
@@ -404,8 +405,7 @@ fn show_table_list_modal(
                             }
                         });
                     }
-                },
-            );
+                });
             ui.separator();
             ui.horizontal(|ui| {
                 if ui
