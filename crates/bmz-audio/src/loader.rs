@@ -840,6 +840,11 @@ pub(crate) struct WavPcmLayout {
 }
 
 impl WavPcmLayout {
+    pub(crate) fn duration_ms(self) -> Option<i64> {
+        let ms = self.frames.checked_mul(1_000)?.checked_div(u64::from(self.format.sample_rate))?;
+        i64::try_from(ms).ok()
+    }
+
     pub(crate) fn size_hint(self, output_rate: u32) -> Option<PcmSizeHint> {
         PcmSizeHint::from_layout(
             self.format.channels,

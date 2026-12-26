@@ -13,10 +13,12 @@ use bmz_audio::sample::DecodedSample;
 use bmz_chart::model::{NoteKind, PlayableChart};
 use bmz_chart::sound_asset::sound_candidates_with;
 use bmz_chart::volume::{chart_channel_volume_factor, chart_volume_at_time};
+use bmz_core::ids::SoundId;
+use bmz_core::time::TimeUs;
 
 use crate::storage::library_db::{ChartDistributionSecond, LibraryDatabase};
 
-pub const GENERATED_PREVIEW_VERSION: u32 = 4;
+pub const GENERATED_PREVIEW_VERSION: u32 = 6;
 pub const GENERATED_PREVIEW_DURATION_MS: i64 = 18_000;
 
 const GENERATED_PREVIEW_KEY_PREFIX: &str = "generated-preview";
@@ -25,9 +27,6 @@ const GENERATED_PREVIEW_LEAD_MS: i64 = 500;
 const GENERATED_PREVIEW_PREROLL_MS: i64 = 2_000;
 const GENERATED_PREVIEW_FADE_IN_MS: i64 = 500;
 const GENERATED_PREVIEW_FADE_OUT_MS: i64 = 1_000;
-const GENERATED_PREVIEW_BGM_LOOKBACK_EVENTS: usize = 8;
-const GENERATED_PREVIEW_BGM_EARLY_GRACE_MS: i64 = 2_000;
-const GENERATED_PREVIEW_BGM_DURATION_PROBE_CANDIDATES: usize = 8;
 /// 生成専用 worker は decode 中にも実行権を譲り、短い ASIO バッファを優先する。
 const GENERATED_PREVIEW_DECODE_YIELD_INTERVAL_PACKETS: usize = 8;
 /// Keysound decode threads for a Select preview: low-priority, and a quarter of the cores
@@ -142,7 +141,8 @@ pub fn fallback_preview_start_ms(
     } else {
         fallback_start_second(length_seconds.max(distribution.len()))
     };
-    Some((selected_start as i64).saturating_mul(1_000).saturating_sub(GENERATED_PREVIEW_LEAD_MS))
+    let start_ms = (selected_start as i64).saturating_mul(1_000);
+    Some((start_ms - GENERATED_PREVIEW_LEAD_MS).max(0))
 }
 
 pub fn render_generated_preview_for_chart(
@@ -212,28 +212,7 @@ pub(crate) fn render_generated_preview_sample(
 
     let start_us = start_ms.max(0).saturating_mul(1_000);
     let end_us = start_us.saturating_add(duration_ms.saturating_mul(1_000));
-    let note_preroll_start_us = start_us.saturating_sub(GENERATED_PREVIEW_PREROLL_MS * 1_000);
-    let mut sound_ids = HashSet::new();
-    let bgm_event_indices =
-        preview_bgm_event_indices(chart, start_us, note_preroll_start_us, end_us, loader);
-
-    for index in &bgm_event_indices {
-        sound_ids.insert(chart.bgm_events[*index].sound);
-    }
-    for lane_notes in &chart.lane_notes {
-        for note in lane_notes {
-            if note.time.0 < note_preroll_start_us || note.time.0 > end_us {
-                continue;
-            }
-            if matches!(note.kind, NoteKind::Invisible | NoteKind::Mine) {
-                continue;
-            }
-            for sound in note.sounds() {
-                sound_ids.insert(sound);
-            }
-        }
-    }
-
+    let (sound_ids, events) = collect_preview_sounds(chart, start_us, end_us, loader);
     if sound_ids.is_empty() {
         bail!("generated preview has no sounds in the selected window");
     }
@@ -265,7 +244,17 @@ pub(crate) fn render_generated_preview_sample(
         bail!("generated preview failed to load chart samples: {failures}");
     }
 
-    schedule_preview_sounds(&mut engine, chart, &bgm_event_indices, end_us, note_preroll_start_us);
+    engine.schedule_all(events.into_iter().map(|event| {
+        let volumes =
+            if event.is_key { &chart.key_volume_events } else { &chart.bgm_volume_events };
+        let volume = chart_channel_volume_factor(chart_volume_at_time(volumes, event.time));
+        let frame = time_us_to_frame(event.time.0, sample_rate);
+        ScheduledSound {
+            restart_policy: RestartPolicy::StopSameSound,
+            ..ScheduledSound::one_shot(frame, event.sound, volume, 0.0)
+        }
+        .with_chart_slice(chart)
+    }));
 
     let frame_count = frames_from_ms(duration_ms, sample_rate);
     let start_frame = time_us_to_frame(start_us, sample_rate);
@@ -291,172 +280,88 @@ pub(crate) fn render_generated_preview_sample(
     Ok(DecodedSample { channels: 2, sample_rate, frames })
 }
 
-fn schedule_preview_sounds(
-    engine: &mut AudioEngine,
-    chart: &PlayableChart,
-    bgm_event_indices: &[usize],
-    end_us: i64,
-    note_preroll_start_us: i64,
-) {
-    let sample_rate = engine.output_sample_rate();
-    let bgm_events = bgm_event_indices.iter().map(|index| {
-        let event = &chart.bgm_events[*index];
-        let volume =
-            chart_channel_volume_factor(chart_volume_at_time(&chart.bgm_volume_events, event.time));
-        ScheduledSound {
-            bus: bmz_core::audio_mixer::Bus::Master,
-            immediate: false,
-            start_time: None,
-            sound_id: event.sound,
-            start_frame: time_us_to_frame(event.time.0, sample_rate),
-            sample_offset_frames: 0,
-            sample_end_frames: None,
-            source_slice: None,
-            note_id: None,
-            volume,
-            pan: 0.0,
-            loop_playback: false,
-            fade_in_frames: 0,
-            fade_out_frames: 0,
-            restart_policy: RestartPolicy::StopSameSound,
-            catch_up: true,
-        }
-        .with_chart_slice(chart)
-    });
-    engine.schedule_all(bgm_events);
-
-    let key_events = chart.lane_notes.iter().flat_map(|lane_notes| {
-        lane_notes
-            .iter()
-            .filter(move |note| {
-                note.time.0 >= note_preroll_start_us
-                    && note.time.0 <= end_us
-                    && !matches!(note.kind, NoteKind::Invisible | NoteKind::Mine)
-            })
-            .flat_map(move |note| {
-                let volume = chart_channel_volume_factor(chart_volume_at_time(
-                    &chart.key_volume_events,
-                    note.time,
-                ));
-                note.sounds().map(move |sound_id| {
-                    ScheduledSound {
-                        bus: bmz_core::audio_mixer::Bus::Master,
-                        immediate: false,
-                        start_time: None,
-                        sound_id,
-                        start_frame: time_us_to_frame(note.time.0, sample_rate),
-                        sample_offset_frames: 0,
-                        sample_end_frames: None,
-                        source_slice: None,
-                        note_id: None,
-                        volume,
-                        pan: 0.0,
-                        loop_playback: false,
-                        fade_in_frames: 0,
-                        fade_out_frames: 0,
-                        restart_policy: RestartPolicy::StopSameSound,
-                        catch_up: true,
-                    }
-                    .with_chart_slice(chart)
-                })
-            })
-    });
-    engine.schedule_all(key_events);
+#[derive(Clone, Copy)]
+struct PreviewEvent {
+    time: TimeUs,
+    sound: SoundId,
+    is_key: bool,
 }
 
-fn preview_bgm_event_indices(
+fn collect_preview_sounds(
     chart: &PlayableChart,
     preview_start_us: i64,
-    note_preroll_start_us: i64,
     end_us: i64,
     loader: &mut dyn SampleLoader,
-) -> Vec<usize> {
-    let mut indices = Vec::new();
-    for (index, event) in chart.bgm_events.iter().enumerate() {
-        if event.time.0 >= note_preroll_start_us && event.time.0 <= end_us {
-            indices.push(index);
+) -> (HashSet<SoundId>, Vec<PreviewEvent>) {
+    let mut events = Vec::new();
+    let mut sound_ids = HashSet::new();
+    let mut latest = HashMap::new();
+    let mut collect = |event: PreviewEvent| {
+        if event.time.0 > preview_start_us {
+            sound_ids.insert(event.sound);
+            events.push(event);
+        } else {
+            // StopSameSound applies across lanes and BGM. A later restart
+            // inside the preview must not suppress the tail at its start.
+            let last = latest.entry(event.sound).or_insert(event);
+            if event.time >= last.time {
+                *last = event;
+            }
+        }
+    };
+    // At equal times the mixer processes keys after BGM, so keys win ties.
+    for event in chart.bgm_events.iter().take_while(|event| event.time.0 <= end_us) {
+        collect(PreviewEvent { time: event.time, sound: event.sound, is_key: false });
+    }
+    for lane in &chart.lane_notes {
+        for note in lane.iter().take_while(|note| note.time.0 <= end_us) {
+            if !matches!(note.kind, NoteKind::Invisible | NoteKind::Mine) {
+                for sound in note.sounds() {
+                    collect(PreviewEvent { time: note.time, sound, is_key: true });
+                }
+            }
         }
     }
 
-    let early_limit_us = chart
-        .bgm_events
-        .first()
-        .map(|event| event.time.0.saturating_add(GENERATED_PREVIEW_BGM_EARLY_GRACE_MS * 1_000))
-        .unwrap_or(0);
-    for (index, event) in chart.bgm_events.iter().enumerate() {
-        if event.time.0 >= note_preroll_start_us {
-            break;
-        }
-        if event.time.0 <= early_limit_us {
-            indices.push(index);
-        }
-    }
-
-    let mut lookback_count = 0;
-    for (index, event) in chart.bgm_events.iter().enumerate().rev() {
-        if event.time.0 >= note_preroll_start_us {
-            continue;
-        }
-        indices.push(index);
-        lookback_count += 1;
-        if lookback_count >= GENERATED_PREVIEW_BGM_LOOKBACK_EVENTS {
-            break;
-        }
-    }
-
-    // 直前の少数イベントだけでは、途中から鳴り続ける長尺BGMレーンを落とす。
-    // 候補をファイルサイズで絞ってからコンテナのdurationだけを調べ、プレビュー開始時点
-    // まで届く音だけを追加することで、全BGMのデコードは避ける。
-    let sound_paths = chart
-        .sounds
-        .iter()
-        .map(|sound| (sound.id, sound.path.as_path()))
-        .collect::<HashMap<_, _>>();
-    let mut seen_sound_ids = chart
-        .bgm_events
-        .iter()
-        .filter(|event| event.time.0 >= note_preroll_start_us && event.time.0 <= end_us)
-        .map(|event| event.sound)
-        .collect::<HashSet<_>>();
+    let preroll_start_us = preview_start_us.saturating_sub(GENERATED_PREVIEW_PREROLL_MS * 1_000);
     let resolver = bmz_song_resource::FileResolver::default();
-    let mut duration_candidates = Vec::new();
-    for (index, event) in chart.bgm_events.iter().enumerate().rev() {
-        if event.time.0 >= note_preroll_start_us || !seen_sound_ids.insert(event.sound) {
+    let mut durations_ms = HashMap::new();
+    for asset in &chart.sounds {
+        let Some(event) = latest.remove(&asset.id) else { continue };
+        if event.time.0 >= preroll_start_us {
+            sound_ids.insert(event.sound);
+            events.push(event);
             continue;
         }
-        if indices.contains(&index) {
+        let elapsed_us = preview_start_us.saturating_sub(event.time.0) as u64;
+        let slice_start = asset.slice.map_or(0, |slice| slice.start_us);
+        if asset.slice.and_then(|slice| slice.duration_us).is_some_and(|len| len <= elapsed_us) {
             continue;
         }
-        let Some(path) = sound_paths.get(&event.sound) else {
+        // The mixer already skips expired voices on catch-up. Reuse the sample
+        // needed by a note or BGM in the window without opening its file twice.
+        if sound_ids.contains(&event.sound) {
+            events.push(event);
             continue;
-        };
-        let Some(resolved_path) = sound_candidates_with(&resolver, path).next() else {
-            continue;
-        };
-        let file_bytes = bmz_song_resource::file_len(&resolved_path).unwrap_or(0);
-        duration_candidates.push((file_bytes, index, resolved_path));
-    }
-    duration_candidates.sort_unstable_by(
-        |(left_bytes, left_index, _), (right_bytes, right_index, _)| {
-            right_bytes.cmp(left_bytes).then_with(|| right_index.cmp(left_index))
-        },
-    );
-    for (_, index, path) in
-        duration_candidates.into_iter().take(GENERATED_PREVIEW_BGM_DURATION_PROBE_CANDIDATES)
-    {
-        let event = &chart.bgm_events[index];
-        let Some(duration_ms) = loader.duration_ms_hint(&path) else {
-            continue;
-        };
-        let ends_at_us = event.time.0.saturating_add(duration_ms.saturating_mul(1_000));
-        if ends_at_us > preview_start_us {
-            indices.push(index);
+        }
+        let needed_us = slice_start.saturating_add(elapsed_us);
+        // Keep candidates without a duration hint for the decoder to resolve.
+        // Add one millisecond because the hint is rounded down to whole ms.
+        if sound_candidates_with(&resolver, &asset.path).any(|path| {
+            durations_ms
+                .entry(path.clone())
+                .or_insert_with(|| loader.duration_ms_hint(&path))
+                .is_none_or(|ms| {
+                    (ms.max(0) as u64).saturating_add(1).saturating_mul(1_000) > needed_us
+                })
+        }) {
+            sound_ids.insert(event.sound);
+            events.push(event);
         }
     }
 
-    indices.sort_unstable();
-    indices.dedup();
-    indices
+    events.sort_by_key(|event| (event.time, event.sound));
+    (sound_ids, events)
 }
 
 fn weighted_distribution_notes(distribution: &ChartDistributionSecond) -> f32 {
@@ -581,6 +486,7 @@ mod tests {
     struct TestLoader {
         samples: HashMap<PathBuf, DecodedSample>,
         duration_hints_ms: HashMap<PathBuf, i64>,
+        duration_probes: Vec<PathBuf>,
         loaded_paths: Vec<PathBuf>,
     }
 
@@ -594,6 +500,7 @@ mod tests {
         }
 
         fn duration_ms_hint(&mut self, path: &Path) -> Option<i64> {
+            self.duration_probes.push(path.to_path_buf());
             self.duration_hints_ms.get(path).copied()
         }
     }
@@ -632,6 +539,19 @@ mod tests {
     }
 
     #[test]
+    fn preview_from_the_first_second_has_a_usable_cache_key() {
+        for key_taps in [0, 1] {
+            let distribution = [ChartDistributionSecond { key_taps, ..Default::default() }];
+            let start_ms = fallback_preview_start_ms(&distribution, 1_000).unwrap();
+            let key = generated_preview_cache_key(42, start_ms);
+            assert_eq!(
+                parse_generated_preview_cache_key(&key),
+                Some(GeneratedPreviewKey { chart_id: 42, start_ms: 0 })
+            );
+        }
+    }
+
+    #[test]
     fn generated_preview_key_round_trips() {
         let key = generated_preview_cache_key(42, 15_000);
         assert_eq!(
@@ -639,7 +559,7 @@ mod tests {
             Some(GeneratedPreviewKey { chart_id: 42, start_ms: 15_000 })
         );
         assert_eq!(parse_generated_preview_cache_key("folder|preview.ogg"), None);
-        assert_eq!(parse_generated_preview_cache_key("generated-preview|3|42|15000"), None);
+        assert_eq!(parse_generated_preview_cache_key("generated-preview|5|42|15000"), None);
     }
 
     #[test]
@@ -680,6 +600,63 @@ mod tests {
         assert_eq!(sample.sample_rate, sample_rate);
         let middle_left = sample.frames[500 * 2];
         assert!(middle_left > 0.45);
+    }
+
+    #[test]
+    fn preview_keeps_long_layered_keys_until_a_bgm_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.wav");
+        let layer = dir.path().join("layer.wav");
+        let short = dir.path().join("short.wav");
+        for path in [&main, &layer, &short] {
+            fs::write(path, b"dummy").unwrap();
+        }
+        let mut chart = test_chart_with_bgm(main.clone());
+        chart.sounds.extend([
+            SoundAssetRef { id: SoundId(2), path: layer.clone(), slice: None },
+            SoundAssetRef { id: SoundId(3), path: short.clone(), slice: None },
+        ]);
+        // The tap replaces the BGM at 0s. Its original key volume must survive
+        // both the volume change at 2s and the preview starting at 5s.
+        chart.key_volume_events = vec![
+            ChartVolumeEvent { tick: ChartTick(0), time: TimeUs(0), value: 51 },
+            ChartVolumeEvent { tick: ChartTick(2), time: TimeUs(2_000_000), value: 255 },
+        ];
+        chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
+            id: NoteId(1),
+            lane: Lane::Key1,
+            kind: NoteKind::Tap,
+            tick: ChartTick(1),
+            sub_tick: 0,
+            time: TimeUs(1_000_000),
+            sound: Some(SoundId(1)),
+            layered_sounds: vec![SoundId(2), SoundId(3)],
+            damage: None,
+        });
+        chart.bgm_events.push(SoundEvent {
+            tick: ChartTick(6),
+            sub_tick: 0,
+            time: TimeUs(5_750_000),
+            sound: SoundId(1),
+        });
+        let mut loader = TestLoader::default();
+        let mut frames = vec![0.6; 6_000];
+        frames[4_000..].fill(0.4);
+        loader.samples.insert(main, DecodedSample { channels: 1, sample_rate: 1_000, frames });
+        loader.samples.insert(
+            layer.clone(),
+            DecodedSample { channels: 1, sample_rate: 1_000, frames: vec![0.1; 6_000] },
+        );
+        loader.duration_hints_ms.insert(layer.clone(), 6_000);
+        loader.duration_hints_ms.insert(short.clone(), 900);
+
+        let sample =
+            render_generated_preview_sample(&chart, 5_000, 1_000, 1_000, &mut loader, None)
+                .unwrap();
+        assert!((sample.frames[500 * 2] - 0.05).abs() < 0.001);
+        assert!((sample.frames[750 * 2] - 0.155).abs() < 0.001);
+        assert_eq!(loader.duration_probes, [layer, short.clone()]);
+        assert!(!loader.loaded_paths.contains(&short));
     }
 
     #[test]
@@ -745,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn render_generated_preview_limits_bgm_assets_before_window() {
+    fn render_generated_preview_uses_bgm_duration_before_window() {
         let temp = tempfile::Builder::new()
             .prefix("bmz-generated-preview-lookback-test-")
             .tempdir()
@@ -769,7 +746,7 @@ mod tests {
             } else {
                 declared_path.clone()
             };
-            let file_bytes = if index == 10 { vec![0; 1_024] } else { b"dummy".to_vec() };
+            let file_bytes = if index == 10 { b"dummy".to_vec() } else { vec![0; 1_024] };
             fs::write(&path, file_bytes).unwrap();
             let sound_id = SoundId(index as u32 + 1);
             chart.sounds.push(SoundAssetRef { id: sound_id, path: declared_path, slice: None });
@@ -779,12 +756,16 @@ mod tests {
                 time: TimeUs(index as i64 * 1_000_000),
                 sound: sound_id,
             });
-            let frames = if matches!(index, 0 | 10) { vec![1.0; 70_000] } else { vec![0.5; 1_000] };
+            let duration_ms = if matches!(index, 0 | 10) { 70_000 } else { 1_000 };
+            let gain = if index == 10 { 0.5 } else { 0.25 };
+            let frames = vec![gain; duration_ms];
             loader.samples.insert(path.clone(), DecodedSample { channels: 1, sample_rate, frames });
+            if index != 0 {
+                loader.duration_hints_ms.insert(path.clone(), duration_ms as i64);
+            }
             if index == 0 {
                 early_path = Some(path.clone());
             } else if index == 10 {
-                loader.duration_hints_ms.insert(path.clone(), 70_000);
                 long_path = Some(path.clone());
             } else if index == 4 {
                 distant_path = Some(path.clone());
@@ -792,18 +773,37 @@ mod tests {
                 window_path = Some(path.clone());
             }
         }
-        chart.bgm_events.push(SoundEvent {
-            tick: ChartTick(64 * 3_840),
+        chart.bgm_events.insert(
+            51,
+            SoundEvent {
+                tick: ChartTick(64 * 3_840),
+                sub_tick: 0,
+                time: TimeUs(50_750_000),
+                sound: SoundId(11),
+            },
+        );
+        chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
+            id: NoteId(1),
+            lane: Lane::Key1,
+            kind: NoteKind::Tap,
+            tick: ChartTick(51 * 3_840),
             sub_tick: 0,
-            time: TimeUs(64_000_000),
-            sound: SoundId(11),
+            time: TimeUs(50_900_000),
+            sound: Some(SoundId(13)),
+            layered_sounds: Vec::new(),
+            damage: None,
         });
 
         let sample =
             render_generated_preview_sample(&chart, 50_000, 1_000, sample_rate, &mut loader, None)
                 .unwrap();
 
-        assert!(sample.frames[500 * 2] > 0.5);
+        assert!((sample.frames[500 * 2] - 0.5).abs() < 0.001);
+        assert!((sample.frames[750 * 2] - 0.25).abs() < 0.001);
+        // Of the 48 pre-preroll sounds, one restarts as BGM and one as a tap.
+        assert_eq!(loader.duration_probes.len(), 46);
+        assert!(!loader.duration_probes.contains(long_path.as_ref().unwrap()));
+        assert!(!loader.duration_probes.contains(&temp_dir.join("bgm-12.wav")));
         assert!(loader.loaded_paths.len() < 20, "loaded paths: {:?}", loader.loaded_paths);
         assert!(loader.loaded_paths.contains(&early_path.unwrap()));
         assert!(loader.loaded_paths.contains(&long_path.unwrap()));
