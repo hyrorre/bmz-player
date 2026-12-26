@@ -766,16 +766,25 @@ impl LibraryDatabase {
         &self,
         chart_id: i64,
     ) -> Result<Option<ChartNormalizationAnalysis>> {
+        self.chart_normalization_analysis_with_legacy(chart_id, false)
+    }
+
+    pub(crate) fn chart_normalization_analysis_with_legacy(
+        &self,
+        chart_id: i64,
+        allow_preconverted_analysis: bool,
+    ) -> Result<Option<ChartNormalizationAnalysis>> {
         self.conn
             .query_row(
                 "SELECT loudness_lufs, short_term_lufs, sample_peak
                  FROM chart_analysis
                  WHERE chart_id = ?1
-                    AND loudness_analysis_version = ?2
+                    AND (loudness_analysis_version = ?2
+                        OR (?3 AND loudness_analysis_version = 7))
                     AND loudness_lufs IS NOT NULL
                     AND short_term_lufs IS NOT NULL
                     AND sample_peak IS NOT NULL",
-                params![chart_id, CHART_LOUDNESS_ANALYSIS_VERSION],
+                params![chart_id, CHART_LOUDNESS_ANALYSIS_VERSION, allow_preconverted_analysis],
                 |row| {
                     let loudness_lufs: f32 = row.get(0)?;
                     let short_term_lufs: f32 = row.get(1)?;

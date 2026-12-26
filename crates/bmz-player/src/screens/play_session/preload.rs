@@ -774,6 +774,7 @@ pub(super) fn build_audio_engine_for_chart_with_progress(
     chart: &PlayableChart,
     sample_rate: u32,
     on_progress: impl FnMut(usize, usize),
+    cancelled: impl Fn() -> bool + Sync,
 ) -> Result<(AudioEngine, Vec<LoadedSampleReport>)> {
     AudioEngine::validate_output_sample_rate(sample_rate)?;
     let mut audio = AudioEngine::new(sample_rate);
@@ -784,11 +785,12 @@ pub(super) fn build_audio_engine_for_chart_with_progress(
         )) as Box<dyn SampleLoader + Send>
     };
     let before = play_sample_cache().lock().ok().map(|cache| cache.stats());
-    let sample_report = load_chart_samples_parallel_with_progress(
+    let sample_report = bmz_audio::loader::load_chart_samples_parallel_cancellable(
         &mut audio,
         chart,
         ParallelSampleDecode { threads: play_sample_decode_threads(), make_loader: &make_loader },
         on_progress,
+        cancelled,
     )?;
     if let (Some(before), Ok(cache)) = (before, play_sample_cache().lock()) {
         let after = cache.stats();
@@ -892,7 +894,7 @@ pub(crate) fn load_play_session_for_chart_with_verified_bytes_and_callbacks(
     verified_bytes: Option<&[u8]>,
     on_chart: impl FnOnce(&PreparedPlayChart),
     on_progress: impl FnMut(usize, usize),
-    cancelled: impl Fn() -> bool,
+    cancelled: impl Fn() -> bool + Sync,
 ) -> Result<PreloadedPlaySession> {
     let preload_started_at = Instant::now();
     let chart = prepare_play_chart_with_verified_bytes(
@@ -1103,7 +1105,7 @@ fn load_prepared_play_chart(
     prepared_chart: PreparedPlayChart,
     options: &PlaySessionOptions,
     preload_started_at: Instant,
-    (on_progress, cancelled): (impl FnMut(usize, usize), impl Fn() -> bool),
+    (on_progress, cancelled): (impl FnMut(usize, usize), impl Fn() -> bool + Sync),
 ) -> Result<PreloadedPlaySession> {
     anyhow::ensure!(!cancelled(), "play preload cancelled");
     let sound_counts = sound_preload_counts(&prepared_chart.chart);
@@ -1112,6 +1114,7 @@ fn load_prepared_play_chart(
         &prepared_chart.chart,
         options.sample_rate,
         on_progress,
+        &cancelled,
     )?;
     anyhow::ensure!(!cancelled(), "play preload cancelled");
     let audio_load_elapsed = audio_load_started_at.elapsed();
@@ -1180,6 +1183,7 @@ pub fn preload_play_session_reloading_audio_with_progress(
         options,
         chart_normalization_gain,
         on_progress,
+        || false,
     )?;
     prepare_preloaded_play_audio(&mut preloaded, options, || false)?;
     Ok(preloaded)
@@ -1190,6 +1194,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
     options: &PlaySessionOptions,
     chart_normalization_gain: f32,
     on_progress: impl FnMut(usize, usize),
+    cancelled: impl Fn() -> bool + Sync,
 ) -> Result<PreloadedPlaySession> {
     let PreparedPlayChart {
         chart,
@@ -1207,8 +1212,12 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
     } = prepared_chart;
     let sound_counts = sound_preload_counts(&chart);
     let audio_load_started_at = Instant::now();
-    let (audio, sample_report) =
-        build_audio_engine_for_chart_with_progress(&chart, options.sample_rate, on_progress)?;
+    let (audio, sample_report) = build_audio_engine_for_chart_with_progress(
+        &chart,
+        options.sample_rate,
+        on_progress,
+        cancelled,
+    )?;
     tracing::info!(
         audio_load_elapsed_ms = audio_load_started_at.elapsed().as_millis(),
         sound_sources = sound_counts.source_count,
@@ -2686,10 +2695,29 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     battle_presentation: bool,
     archive_source: bool,
 ) -> Result<f32> {
+    let output_rate = audio.output_sample_rate();
+    let mut rates = chart.sounds.iter().filter_map(|sound| {
+        let sample = audio.samples.get(sound.id)?;
+        (sample.frame_count() != 0).then(|| sample.sample_rate())
+    });
+    let first_rate = rates.next().unwrap_or(output_rate);
+    let mut mixed_rates = false;
+    let mut at_output_rate = first_rate == output_rate;
+    for rate in rates {
+        mixed_rates |= rate != first_rate;
+        at_output_rate &= rate == output_rate;
+    }
+    // A uniform source-rate bank need not be analyzed at an upsampled output
+    // rate. Keep a 44.1 kHz floor when the output allows it for K weighting.
+    // Mixed banks still use the output grid and rate-aware voices.
+    let analysis_rate =
+        if mixed_rates { output_rate } else { first_rate.max(44_100).min(output_rate) };
+
     // Archive media can change without changing the chart hash. The legacy DB
     // analysis has no resource generation, so only reuse it for native charts.
     if !archive_source
-        && let Some(analysis) = library_db.chart_normalization_analysis_by_chart_id(chart_id)?
+        && let Some(analysis) =
+            library_db.chart_normalization_analysis_with_legacy(chart_id, at_output_rate)?
     {
         return Ok(play_normalization_gain_for_analysis(LoudnessAnalysis {
             loudness_lufs: analysis.loudness_lufs,
@@ -2713,8 +2741,7 @@ pub(super) fn load_or_compute_chart_normalization_gain(
     } else {
         chart
     };
-    let Some(analysis) = analyze_chart_loudness(chart, &audio.samples, audio.output_sample_rate())
-    else {
+    let Some(analysis) = analyze_chart_loudness(chart, &audio.samples, analysis_rate) else {
         tracing::warn!(chart_id, "failed to analyze chart loudness; using unity gain");
         return Ok(1.0);
     };
@@ -2733,6 +2760,7 @@ pub(super) fn load_or_compute_chart_normalization_gain(
         short_term_lufs = stored.short_term_lufs,
         sample_peak = stored.sample_peak,
         chart_normalization_gain,
+        analysis_rate,
         persisted = !archive_source,
         "computed chart volume normalization analysis"
     );

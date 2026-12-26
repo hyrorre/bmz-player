@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,6 +34,49 @@ pub enum SampleLoadError {
 
     #[error("chart decoded audio exceeds limit {limit_bytes} bytes")]
     ChartLimit { limit_bytes: usize },
+    #[error("chart audio load cancelled")]
+    Cancelled,
+    #[error("sample rate conversion exceeds the per-sound limit")]
+    PreconversionLimit,
+}
+
+/// Limits and cache policy depend on the original PCM, even after resampling.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedSample {
+    pub pcm: Arc<DecodedSample>,
+    /// Zero when an existing preparation hook does not report provenance.
+    pub source_rate: u32,
+    pub source_frames: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmSizeHint {
+    pub source_bytes: usize,
+    pub output_bytes: usize,
+}
+
+impl PcmSizeHint {
+    pub(crate) fn from_layout(
+        channels: u16,
+        source_rate: u32,
+        source_frames: u64,
+        output_rate: u32,
+    ) -> Option<Self> {
+        let limits = AudioDecodeLimits::default();
+        limits.check_format(channels, source_rate).ok()?;
+        limits.check_format(channels, output_rate).ok()?;
+        let source_samples =
+            usize::try_from(source_frames.checked_mul(u64::from(channels))?).ok()?;
+        limits.check_samples(channels, source_rate, source_samples).ok()?;
+        let output_frames = resampled_frame_count(source_frames, source_rate, output_rate);
+        let output_samples = usize::try_from(output_frames.saturating_mul(u64::from(channels)))
+            .unwrap_or(usize::MAX);
+        Some(Self {
+            source_bytes: source_samples * size_of::<f32>(),
+            output_bytes: output_samples.saturating_mul(size_of::<f32>()),
+        })
+    }
 }
 
 pub trait SampleLoader {
@@ -47,17 +90,11 @@ pub trait SampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let mut sample = self.load(path)?;
-        sample.sanitize_pcm(path);
-        prepare_sanitized_sample(
-            sample,
-            path,
-            volwav,
-            output_rate,
-            &mut DecodeReservation::new(None),
-        )
+        prepare_default(self, path, volwav, output_rate, None)
     }
 
+    /// Use the shared preparation with a budget. Override this method to
+    /// customize preparation for chart loads, which always pass a budget.
     fn load_for_engine_with_budget(
         &mut self,
         path: &Path,
@@ -65,9 +102,24 @@ pub trait SampleLoader {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        budget.check().map_err(|message| limit_error(path, message))?;
-        let sample = self.load_for_engine(path, volwav, output_rate)?;
-        account_sample(path, sample, budget)
+        prepare_default(self, path, volwav, output_rate, Some(budget))
+    }
+
+    /// Cache-aware preparation. Implement this to customize the shared
+    /// budgeted and unbudgeted paths while retaining PCM provenance.
+    #[doc(hidden)]
+    fn prepare_sample(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+        budget: Option<&ChartDecodeBudget>,
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let pcm = match budget {
+            Some(budget) => self.load_for_engine_with_budget(path, volwav, output_rate, budget)?,
+            None => self.load_for_engine(path, volwav, output_rate)?,
+        };
+        Ok(PreparedSample { pcm, source_rate: 0, source_frames: 0 })
     }
 
     /// 音声全体をデコードせずに取得できる場合の再生時間ヒント (ms)。
@@ -75,22 +127,33 @@ pub trait SampleLoader {
     fn duration_ms_hint(&mut self, _path: &Path) -> Option<i64> {
         None
     }
+
+    /// Estimate the source and resampled PCM sizes without decoding. The
+    /// chart loader uses this only to choose which bounded load to try first.
+    fn resampled_bytes_hint(
+        &mut self,
+        _path: &Path,
+        _volwav: f32,
+        _output_rate: u32,
+    ) -> Option<PcmSizeHint> {
+        None
+    }
 }
 
-pub(crate) fn account_sample(
+fn prepare_default(
+    loader: &mut (impl SampleLoader + ?Sized),
     path: &Path,
-    sample: Arc<DecodedSample>,
-    budget: &ChartDecodeBudget,
+    volwav: f32,
+    output_rate: u32,
+    budget: Option<&ChartDecodeBudget>,
 ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-    AudioDecodeLimits::default()
-        .check_samples(sample.channels, sample.sample_rate, sample.frames.len())
-        .map_err(|message| limit_error(path, message))?;
-    let mut reservation = DecodeReservation::new(Some(budget));
-    reservation
-        .resize(sample.frames.capacity() * size_of::<f32>())
-        .map_err(|message| limit_error(path, message))?;
+    let mut reservation = DecodeReservation::new(budget);
+    reservation.check().map_err(|message| limit_error(path, message))?;
+    let mut sample = loader.load(path)?;
+    sample.sanitize_pcm(path);
+    let prepared = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
     reservation.commit();
-    Ok(sample)
+    Ok(prepared.pcm)
 }
 
 #[derive(Debug, Default)]
@@ -107,14 +170,7 @@ impl SampleLoader for WavSampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let sample = self.load(path)?;
-        prepare_sanitized_sample(
-            sample,
-            path,
-            volwav,
-            output_rate,
-            &mut DecodeReservation::new(None),
-        )
+        self.prepare_sample(path, volwav, output_rate, None).map(|sample| sample.pcm)
     }
 
     fn load_for_engine_with_budget(
@@ -124,11 +180,31 @@ impl SampleLoader for WavSampleLoader {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let mut reservation = DecodeReservation::new(Some(budget));
+        self.prepare_sample(path, volwav, output_rate, Some(budget)).map(|sample| sample.pcm)
+    }
+
+    fn prepare_sample(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+        budget: Option<&ChartDecodeBudget>,
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let mut reservation = DecodeReservation::new(budget);
         let sample = self.load_with_limits(path, AudioDecodeLimits::default(), &mut reservation)?;
-        let sample = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
+        let prepared =
+            prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
         reservation.commit();
-        Ok(sample)
+        Ok(prepared)
+    }
+
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        _volwav: f32,
+        output_rate: u32,
+    ) -> Option<PcmSizeHint> {
+        probe_wav_pcm_layout(path)?.size_hint(output_rate)
     }
 }
 
@@ -220,22 +296,32 @@ pub fn load_chart_samples_with_progress(
     engine: &mut AudioEngine,
     chart: &PlayableChart,
     loader: &mut dyn SampleLoader,
-    mut on_progress: impl FnMut(usize, usize),
+    on_progress: impl FnMut(usize, usize),
 ) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
-    on_progress(0, chart.sounds.len());
-    load_chart_samples_in_order(
-        engine,
-        chart,
-        loader,
-        ChartLoadState::new(Arc::new(ChartDecodeBudget::new(MAX_CHART_SAMPLE_BYTES))),
-        0,
+    load_with_chart_rate_fallback(
+        engine.output_sample_rate(),
+        MAX_CHART_SAMPLE_BYTES,
+        ChartLoadOrder::OutputRate,
         on_progress,
+        |budget, progress| {
+            progress(0, chart.sounds.len());
+            load_chart_samples_in_order(
+                engine,
+                chart,
+                loader,
+                ChartLoadState::new(budget),
+                0,
+                progress,
+                &|| false,
+            )
+        },
     )
 }
 
 /// Decodes sound files on several threads before [`load_chart_samples_with_progress`]'s
 /// ordered pass. Each worker builds its own loader; a worker can also adjust its thread,
 /// e.g. lower its priority while the Select screen plays audio.
+#[derive(Clone, Copy)]
 pub struct ParallelSampleDecode<'a> {
     pub threads: usize,
     pub make_loader: &'a (dyn Fn() -> Box<dyn SampleLoader + Send> + Sync),
@@ -250,13 +336,159 @@ pub fn load_chart_samples_parallel_with_progress(
     decode: ParallelSampleDecode<'_>,
     on_progress: impl FnMut(usize, usize),
 ) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
-    load_chart_samples_parallel_with_budget(
-        engine,
-        chart,
-        decode,
+    load_chart_samples_parallel_cancellable(engine, chart, decode, on_progress, || false)
+}
+
+pub fn load_chart_samples_parallel_cancellable(
+    engine: &mut AudioEngine,
+    chart: &PlayableChart,
+    decode: ParallelSampleDecode<'_>,
+    on_progress: impl FnMut(usize, usize),
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
+    let output_rate = engine.output_sample_rate();
+    let order = if output_rate > 48_000 {
+        projected_chart_load_order(chart, decode, output_rate, MAX_CHART_SAMPLE_BYTES, &cancelled)
+    } else {
+        ChartLoadOrder::OutputRate
+    };
+    check_cancelled(&cancelled)?;
+    load_with_chart_rate_fallback(
+        output_rate,
+        MAX_CHART_SAMPLE_BYTES,
+        order,
         on_progress,
-        Arc::new(ChartDecodeBudget::new(MAX_CHART_SAMPLE_BYTES)),
+        |budget, progress| {
+            load_chart_samples_parallel_with_budget(
+                engine, chart, decode, progress, budget, &cancelled,
+            )
+        },
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartLoadOrder {
+    OutputRate,
+    SourceRate { oversized_conversion: bool },
+}
+
+fn projected_chart_load_order(
+    chart: &PlayableChart,
+    decode: ParallelSampleDecode<'_>,
+    output_rate: u32,
+    limit: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> ChartLoadOrder {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let paths: HashSet<_> = chart.sounds.iter().map(|sound| &sound.path).collect();
+    let paths = paths.into_iter().collect::<Vec<_>>();
+    let threads = decode.threads.max(1).min(paths.len());
+    let resolver = bmz_song_resource::FileResolver::default();
+    let seen = Mutex::new(HashSet::new());
+    let next = AtomicUsize::new(0);
+    let projected = AtomicUsize::new(0);
+    let oversized_conversion = AtomicBool::new(false);
+    let volwav = volwav_factor(chart.metadata.volwav_percent);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                let mut loader = (decode.make_loader)();
+                while !cancelled() && projected.load(Ordering::Relaxed) <= limit {
+                    let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let Some(path) = sound_candidates_with(&resolver, path).next() else {
+                        continue;
+                    };
+                    let unique = seen.lock().unwrap().insert(path.clone());
+                    if unique
+                        && let Some(hint) = loader.resampled_bytes_hint(&path, volwav, output_rate)
+                        && hint.source_bytes <= MAX_SAMPLE_BYTES
+                    {
+                        let bytes = if hint.output_bytes > MAX_SAMPLE_BYTES {
+                            oversized_conversion.store(true, Ordering::Relaxed);
+                            limit.saturating_add(1)
+                        } else {
+                            hint.output_bytes
+                        };
+                        let _ =
+                            projected.try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                                Some(total.saturating_add(bytes))
+                            });
+                    }
+                }
+            });
+        }
+    });
+    if projected.load(Ordering::Relaxed) > limit {
+        ChartLoadOrder::SourceRate {
+            oversized_conversion: oversized_conversion.load(Ordering::Relaxed),
+        }
+    } else {
+        ChartLoadOrder::OutputRate
+    }
+}
+
+fn load_with_chart_rate_fallback(
+    output_rate: u32,
+    limit: usize,
+    order: ChartLoadOrder,
+    mut on_progress: impl FnMut(usize, usize),
+    mut load: impl FnMut(
+        Arc<ChartDecodeBudget>,
+        &mut dyn FnMut(usize, usize),
+    ) -> Result<Vec<LoadedSampleReport>, SampleLoadError>,
+) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
+    let mut reported = None;
+    let mut progress = |done, total| {
+        if reported.is_none_or(|previous| done > previous) {
+            reported = Some(done);
+            on_progress(done, total);
+        }
+    };
+    let native_first = matches!(order, ChartLoadOrder::SourceRate { .. });
+    if native_first {
+        tracing::info!(
+            output_rate,
+            limit,
+            "keeping chart audio at source sample rates based on metadata"
+        );
+    }
+    let budget = Arc::new(if native_first {
+        ChartDecodeBudget::with_source_rates(limit, output_rate)
+    } else {
+        ChartDecodeBudget::at_output_rate(limit, output_rate)
+    });
+    let result = load(budget.clone(), &mut progress);
+    let retry_prepared = matches!(result, Err(SampleLoadError::ChartLimit { .. }))
+        && match order {
+            ChartLoadOrder::SourceRate { oversized_conversion } => {
+                oversized_conversion || budget.can_downsample()
+            }
+            ChartLoadOrder::OutputRate => false,
+        };
+    let per_sound_conversion_limit = matches!(result, Err(SampleLoadError::PreconversionLimit));
+    let retry_native = !native_first
+        && (per_sound_conversion_limit
+            || matches!(result, Err(SampleLoadError::ChartLimit { .. }))
+                && budget.may_fit_at_source_rate());
+    drop(budget);
+    if retry_prepared {
+        tracing::info!(output_rate, limit, "retrying chart audio with per-sound conversion limits");
+        return load(Arc::new(ChartDecodeBudget::new(limit)), &mut progress);
+    }
+    if retry_native {
+        tracing::info!(output_rate, limit, "retrying chart audio at source sample rates");
+        let result =
+            load(Arc::new(ChartDecodeBudget::with_source_rates(limit, output_rate)), &mut progress);
+        if per_sound_conversion_limit && matches!(result, Err(SampleLoadError::ChartLimit { .. })) {
+            // The whole bank also cannot fit at source rates. As before, allow
+            // usable extension fallbacks and skip individually oversized PCM.
+            return load(Arc::new(ChartDecodeBudget::new(limit)), &mut progress);
+        }
+        return result;
+    }
+    result
 }
 
 fn load_chart_samples_parallel_with_budget(
@@ -265,7 +497,9 @@ fn load_chart_samples_parallel_with_budget(
     decode: ParallelSampleDecode<'_>,
     mut on_progress: impl FnMut(usize, usize),
     budget: Arc<ChartDecodeBudget>,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
+    check_cancelled(cancelled)?;
     let total = chart.sounds.len();
     on_progress(0, total);
     let volwav = volwav_factor(chart.metadata.volwav_percent);
@@ -294,7 +528,7 @@ fn load_chart_samples_parallel_with_budget(
                 scope.spawn(move || {
                     let mut loader = (decode.make_loader)();
                     loop {
-                        if budget.check().is_err() {
+                        if cancelled() || budget.check().is_err() {
                             break;
                         }
                         let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -344,7 +578,19 @@ fn load_chart_samples_parallel_with_budget(
         });
     }
     let mut fallback = (decode.make_loader)();
-    load_chart_samples_in_order(engine, chart, &mut *fallback, state, progress, on_progress)
+    load_chart_samples_in_order(
+        engine,
+        chart,
+        &mut *fallback,
+        state,
+        progress,
+        on_progress,
+        cancelled,
+    )
+}
+
+fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), SampleLoadError> {
+    if cancelled() { Err(SampleLoadError::Cancelled) } else { Ok(()) }
 }
 
 fn load_chart_samples_in_order(
@@ -354,38 +600,53 @@ fn load_chart_samples_in_order(
     mut state: ChartLoadState,
     reported: usize,
     mut on_progress: impl FnMut(usize, usize),
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<LoadedSampleReport>, SampleLoadError> {
     let volwav = volwav_factor(chart.metadata.volwav_percent);
+    let output_rate = engine.output_sample_rate();
     let total = chart.sounds.len();
-    let previous_samples = engine.samples.clone();
     let mut reports = Vec::with_capacity(total);
     for (index, asset) in chart.sounds.iter().enumerate() {
+        check_cancelled(cancelled)?;
         if state.budget.check().is_err() {
             break;
         }
-        let mut asset = asset.clone();
-        if chart.metadata.conditional.is_some()
-            && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bmson
-        {
-            // Shared PCM is loaded once. Each scheduled voice owns its selected slice,
-            // so rebuilding later branches cannot alter already-playing tails.
-            asset.slice = None;
-        }
-        let report = load_asset(engine, &asset, loader, volwav, &mut state);
-        if index + 1 > reported {
+        let report = load_asset(asset, loader, volwav, output_rate, &mut state);
+        if index + 1 > reported && index + 1 < total {
             on_progress(index + 1, total);
         }
         reports.push(report);
     }
+    check_cancelled(cancelled)?;
+    if state.budget.wants_source_rates() {
+        return Err(SampleLoadError::PreconversionLimit);
+    }
     if state.budget.check().is_err() {
-        engine.samples = previous_samples;
         return Err(SampleLoadError::ChartLimit { limit_bytes: state.budget.limit() });
+    }
+    state.budget.cache_writes.publish();
+    let conditional_bmson = chart.metadata.conditional.is_some()
+        && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bmson;
+    for (asset, report) in chart.sounds.iter().zip(&reports) {
+        if matches!(report.status, LoadedSampleStatus::Loaded)
+            && let CachedDecode::Loaded(source) = &state.decoded[&report.path]
+        {
+            // A conditional BMSON voice selects its own slice when scheduled.
+            let (start, end) = asset
+                .slice
+                .filter(|_| !conditional_bmson)
+                .map_or((0, source.frame_count()), |slice| slice_frame_range(source, slice));
+            engine.insert_shared_sample_region(asset.id, source.clone(), start, end);
+        }
+    }
+    if total > reported {
+        on_progress(total, total);
     }
     Ok(reports)
 }
 
 /// Decodes one file into the engine's form: sanitized PCM with VOLWAV applied once and
-/// resampled to the output rate.
+/// normally resampled to the output rate.
 fn decode_for_engine(
     loader: &mut dyn SampleLoader,
     path: &Path,
@@ -407,42 +668,64 @@ pub(crate) fn prepare_sanitized_sample(
     volwav: f32,
     output_rate: u32,
     reservation: &mut DecodeReservation<'_>,
-) -> Result<Arc<DecodedSample>, SampleLoadError> {
+) -> Result<PreparedSample, SampleLoadError> {
     let limits = AudioDecodeLimits::default();
     limits
         .check_samples(sample.channels, sample.sample_rate, sample.frames.len())
         .map_err(|message| limit_error(path, message))?;
+    let source_rate = sample.sample_rate;
+    let source_frames = sample.frame_count() as u64;
+    reservation.observe_source_rate(source_rate);
     sample.apply_gain(volwav);
     limits
         .check_format(sample.channels, output_rate)
         .map_err(|message| limit_error(path, message))?;
-    if sample.frames.is_empty() {
-        sample.sample_rate = output_rate;
-    } else if sample.sample_rate != output_rate {
-        let output_frames = (sample.frame_count() as u64).saturating_mul(u64::from(output_rate))
-            / u64::from(sample.sample_rate);
-        let samples = output_frames.max(1).saturating_mul(u64::from(sample.channels));
-        let samples =
-            usize::try_from(samples).map_err(|error| limit_error(path, error.to_string()))?;
-        limits
-            .check_samples(sample.channels, output_rate, samples)
-            .map_err(|message| limit_error(path, message))?;
-        reservation
-            .resize(sample.frames.capacity().saturating_add(samples) * size_of::<f32>())
-            .map_err(|message| limit_error(path, message))?;
-        sample = sample.resampled_to(output_rate);
+    if sample.sample_rate != output_rate && !reservation.preserves_source_rate() {
+        if sample.frames.is_empty() {
+            sample.sample_rate = output_rate;
+        } else {
+            let samples = output_sample_count(&sample, output_rate)
+                .ok_or_else(|| limit_error(path, "resampled PCM length exceeds usize"))?;
+            if let Err(message) = limits.check_samples(sample.channels, output_rate, samples) {
+                if output_rate > sample.sample_rate {
+                    reservation.observe_conversion_limit();
+                }
+                return Err(limit_error(path, message));
+            }
+            if let Err(message) = reservation.resize(
+                sample.frames.capacity().saturating_add(samples).saturating_mul(size_of::<f32>()),
+            ) {
+                reservation.observe_failed_conversion_reservation();
+                return Err(limit_error(path, message));
+            }
+            sample = sample.resampled_to(output_rate);
+        }
     }
     reservation
         .resize(sample.frames.capacity() * size_of::<f32>())
         .map_err(|message| limit_error(path, message))?;
-    Ok(Arc::new(sample))
+    Ok(PreparedSample { pcm: Arc::new(sample), source_rate, source_frames })
+}
+
+pub(crate) fn output_sample_count(sample: &DecodedSample, output_rate: u32) -> Option<usize> {
+    let frames =
+        resampled_frame_count(sample.frame_count() as u64, sample.sample_rate, output_rate);
+    usize::try_from(frames.saturating_mul(u64::from(sample.channels))).ok()
+}
+
+fn resampled_frame_count(frames: u64, source_rate: u32, output_rate: u32) -> u64 {
+    if frames == 0 {
+        0
+    } else {
+        (frames.saturating_mul(u64::from(output_rate)) / u64::from(source_rate)).max(1)
+    }
 }
 
 fn load_asset(
-    engine: &mut AudioEngine,
     asset: &SoundAssetRef,
     loader: &mut dyn SampleLoader,
     volwav: f32,
+    output_rate: u32,
     state: &mut ChartLoadState,
 ) -> LoadedSampleReport {
     // Cache the successful candidate (or final error) for every slice of the
@@ -454,7 +737,7 @@ fn load_asset(
                 break;
             }
             let decoded = state.decoded.entry(path.clone()).or_insert_with(|| {
-                decode_for_engine(loader, &path, volwav, engine.output_sample_rate(), &state.budget)
+                decode_for_engine(loader, &path, volwav, output_rate, &state.budget)
             });
             last = Some(path);
             if matches!(decoded, CachedDecode::Loaded(_)) {
@@ -475,13 +758,7 @@ fn load_asset(
     };
     let status = match &state.decoded[path] {
         CachedDecode::Failed(error) => LoadedSampleStatus::Failed(error.clone()),
-        CachedDecode::Loaded(source) => {
-            let (start_frame, end_frame) = asset
-                .slice
-                .map_or((0, source.frame_count()), |slice| slice_frame_range(source, slice));
-            engine.insert_shared_sample_region(asset.id, source.clone(), start_frame, end_frame);
-            LoadedSampleStatus::Loaded
-        }
+        CachedDecode::Loaded(_) => LoadedSampleStatus::Loaded,
     };
     LoadedSampleReport { path: path.clone(), status }
 }
@@ -519,24 +796,20 @@ fn decode_wav(
 
     let format = format.ok_or_else(|| decode_error(path, "missing fmt chunk"))?;
     let data = data.ok_or_else(|| decode_error(path, "missing data chunk"))?;
-    let bytes_per_sample = match (format.audio_format, format.bits_per_sample) {
-        (1, 8) => 1,
-        (1, 16) => 2,
-        (3, 32) => 4,
-        _ => {
-            return Err(decode_error(
-                path,
-                format!(
-                    "unsupported WAV format {} with {} bits per sample",
-                    format.audio_format, format.bits_per_sample
-                ),
-            ));
-        }
-    };
+    let bytes_per_sample = format.bytes_per_sample().ok_or_else(|| {
+        decode_error(
+            path,
+            format!(
+                "unsupported WAV format {} with {} bits per sample",
+                format.audio_format, format.bits_per_sample
+            ),
+        )
+    })?;
     let samples = data.len() / bytes_per_sample;
     limits
         .check_samples(format.channels, format.sample_rate, samples)
         .map_err(|message| limit_error(path, message))?;
+    reservation.observe_source_rate(format.sample_rate);
     reservation.resize(samples * size_of::<f32>()).map_err(|message| limit_error(path, message))?;
     let frames = decode_wav_frames(path, format, data, reservation)?;
     Ok(DecodedSample { channels: format.channels, sample_rate: format.sample_rate, frames })
@@ -548,6 +821,101 @@ struct WavFormat {
     channels: u16,
     sample_rate: u32,
     bits_per_sample: u16,
+}
+
+impl WavFormat {
+    fn bytes_per_sample(self) -> Option<usize> {
+        match (self.audio_format, self.bits_per_sample) {
+            (1, 8) => Some(1),
+            (1, 16) => Some(2),
+            (3, 32) => Some(4),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct WavPcmLayout {
+    format: WavFormat,
+    frames: u64,
+}
+
+impl WavPcmLayout {
+    pub(crate) fn size_hint(self, output_rate: u32) -> Option<PcmSizeHint> {
+        PcmSizeHint::from_layout(
+            self.format.channels,
+            self.format.sample_rate,
+            self.frames,
+            output_rate,
+        )
+    }
+}
+
+pub(crate) fn probe_wav_pcm_layout(path: &Path) -> Option<WavPcmLayout> {
+    if let Some(bytes) = bmz_song_resource::read(path) {
+        let bytes = bytes.ok()?;
+        probe_wav_chunks(path, Cursor::new(bytes.as_ref()), bytes.len() as u64)
+    } else {
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        probe_wav_chunks(path, BufReader::with_capacity(256, file), len)
+    }
+}
+
+fn probe_wav_chunks(path: &Path, mut reader: impl Read + Seek, len: u64) -> Option<WavPcmLayout> {
+    let mut header = [0; 12];
+    reader.read_exact(&mut header).ok()?;
+    let end = u64::from(le_u32(&header[4..8])) + 8;
+    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" || !(12..=len).contains(&end) {
+        return None;
+    }
+
+    let mut offset = 12;
+    let mut format = None;
+    let mut data_bytes = None;
+    // Walk the chunk headers without reading the PCM. Unusual WAV files can
+    // still use FFmpeg's metadata probe.
+    for _ in 0..64 {
+        if offset == end {
+            let format: WavFormat = format?;
+            let frame_bytes = (format.bytes_per_sample()? * usize::from(format.channels)) as u64;
+            let data_bytes: u64 = data_bytes?;
+            return data_bytes
+                .is_multiple_of(frame_bytes)
+                .then(|| WavPcmLayout { format, frames: data_bytes / frame_bytes });
+        }
+        if offset + 8 > end {
+            return None;
+        }
+        let mut chunk = [0; 8];
+        reader.read_exact(&mut chunk).ok()?;
+        let size = u64::from(le_u32(&chunk[4..8]));
+        let padded_size = size + (size % 2);
+        offset += 8 + padded_size;
+        if offset > end {
+            return None;
+        }
+        let consumed = match &chunk[..4] {
+            b"fmt " if format.is_none() && size >= 16 => {
+                let mut bytes = [0; 16];
+                reader.read_exact(&mut bytes).ok()?;
+                let parsed = parse_wav_format(path, &bytes).ok()?;
+                parsed.bytes_per_sample()?;
+                format = Some(parsed);
+                16
+            }
+            b"data" if data_bytes.is_none() => {
+                data_bytes = Some(size);
+                0
+            }
+            b"fmt " | b"data" => return None,
+            _ => 0,
+        };
+        let skip = padded_size - consumed;
+        if skip != 0 {
+            reader.seek_relative(skip as i64).ok()?;
+        }
+    }
+    None
 }
 
 fn parse_wav_format(path: &Path, chunk: &[u8]) -> Result<WavFormat, SampleLoadError> {
@@ -734,6 +1102,7 @@ mod tests {
             ParallelSampleDecode { threads: 4, make_loader: &make },
             |_, _| {},
             Arc::new(ChartDecodeBudget::new(48_000 * size_of::<f32>())),
+            &|| false,
         )
         .unwrap_err();
         assert!(matches!(error, SampleLoadError::ChartLimit { .. }));
@@ -765,19 +1134,304 @@ mod tests {
             SoundId(99),
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.25] },
         );
-        let error = load_chart_samples_in_order(
-            &mut engine,
-            &chart,
-            &mut loader,
-            ChartLoadState::new(Arc::new(ChartDecodeBudget::new(12))),
-            0,
+        let error = load_with_chart_rate_fallback(
+            48_000,
+            12,
+            ChartLoadOrder::OutputRate,
             |_, _| {},
+            |budget, progress| {
+                load_chart_samples_in_order(
+                    &mut engine,
+                    &chart,
+                    &mut loader,
+                    ChartLoadState::new(budget),
+                    0,
+                    progress,
+                    &|| false,
+                )
+            },
         )
         .unwrap_err();
         assert!(matches!(error, SampleLoadError::ChartLimit { .. }));
+        assert_eq!(loader.attempts.len(), 2);
         assert_eq!(engine.samples.region_count(), 1);
         assert_eq!(engine.samples.get(SoundId(99)).unwrap().sample_stereo(0), (0.25, 0.25));
         assert!(engine.samples.get(SoundId(0)).is_none());
+    }
+
+    #[test]
+    fn chart_rate_fallback_reloads_all_sounds_and_mixes_at_the_output_rate() {
+        use crate::ffmpeg_loader::FfmpegSampleLoader;
+        use crate::sample_cache::{CachedSampleLoader, SampleCache};
+
+        let directory = temp_dir("source-rate");
+        let chart = chart_with_sounds(
+            (0..3)
+                .map(|id| {
+                    let path = directory.path().join(format!("{id}.wav"));
+                    let mut bytes = wav_header(1, 1, 48_000, 16, 4);
+                    bytes.extend_from_slice(&[0, 0, 0, 0x40]);
+                    std::fs::write(&path, bytes).unwrap();
+                    SoundAssetRef { id: SoundId(id), path, slice: None }
+                })
+                .collect(),
+        );
+        let cache = Arc::new(std::sync::Mutex::new(SampleCache::new(1024)));
+        let make = || {
+            Box::new(CachedSampleLoader::new(FfmpegSampleLoader::default(), cache.clone()))
+                as Box<dyn SampleLoader + Send>
+        };
+        let decode = ParallelSampleDecode { threads: 2, make_loader: &make };
+        let limit = 3 * 2 * size_of::<f32>();
+        assert_eq!(
+            projected_chart_load_order(&chart, decode, 48_000, limit, &|| false),
+            ChartLoadOrder::OutputRate,
+        );
+        let mut previous = None::<AudioEngine>;
+        for output_rate in [96_000, 192_000] {
+            let mut engine = AudioEngine::new(output_rate);
+            let mut progress = Vec::new();
+            let order = projected_chart_load_order(&chart, decode, output_rate, limit, &|| false);
+            assert_eq!(order, ChartLoadOrder::SourceRate { oversized_conversion: false });
+            let reports = load_with_chart_rate_fallback(
+                output_rate,
+                limit,
+                order,
+                |done, total| progress.push((done, total)),
+                |budget, progress| {
+                    load_chart_samples_parallel_with_budget(
+                        &mut engine,
+                        &chart,
+                        decode,
+                        progress,
+                        budget,
+                        &|| false,
+                    )
+                },
+            )
+            .unwrap();
+            assert_eq!(reports.len(), 3);
+            assert!(
+                reports.iter().all(|report| matches!(report.status, LoadedSampleStatus::Loaded))
+            );
+            assert_eq!(progress.first(), Some(&(0, 3)));
+            assert_eq!(progress.last(), Some(&(3, 3)));
+            assert!(progress.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            assert_eq!(engine.output_sample_rate(), output_rate);
+            for sound in &chart.sounds {
+                let region = engine.samples.get(sound.id).unwrap();
+                assert_eq!((region.sample_rate(), region.frame_count()), (48_000, 2));
+                if let Some(previous) = &previous {
+                    assert!(region.shares_source_with(previous.samples.get(sound.id).unwrap()));
+                }
+            }
+            engine.play_now(SoundId(0), 1.0, false);
+            let mut pcm = [0.0; 4];
+            engine.render_stereo(0, &mut pcm);
+            let interpolated = 0.5 * 48_000.0 / output_rate as f32;
+            assert_eq!(pcm, [0.0, 0.0, interpolated, interpolated]);
+            previous = Some(engine);
+        }
+        let stats = cache.lock().unwrap().stats();
+        assert_eq!((stats.misses, stats.hits, stats.retained_bytes), (3, 3, 24));
+    }
+
+    #[test]
+    fn source_budget_failure_can_downsample_without_publishing_failed_pcm() {
+        use crate::sample_cache::{CachedSampleLoader, SampleCache};
+
+        let directory = temp_dir("downsample-budget");
+        let chart = chart_with_sounds(
+            (0..3)
+                .map(|id| {
+                    let path = directory.path().join(format!("{id}.wav"));
+                    let mut bytes = wav_header(1, 1, 48_000, 16, 8);
+                    bytes.extend_from_slice(&[0; 8]);
+                    std::fs::write(&path, bytes).unwrap();
+                    SoundAssetRef { id: SoundId(id), path, slice: None }
+                })
+                .collect(),
+        );
+        let cache = Arc::new(std::sync::Mutex::new(SampleCache::new(1024)));
+        let make = || {
+            Box::new(CachedSampleLoader::new(WavSampleLoader, cache.clone()))
+                as Box<dyn SampleLoader + Send>
+        };
+        let mut engine = AudioEngine::new(24_000);
+        let reports = load_with_chart_rate_fallback(
+            24_000,
+            40,
+            ChartLoadOrder::SourceRate { oversized_conversion: false },
+            |_, _| {},
+            |budget, progress| {
+                load_chart_samples_parallel_with_budget(
+                    &mut engine,
+                    &chart,
+                    ParallelSampleDecode { threads: 1, make_loader: &make },
+                    progress,
+                    budget,
+                    &|| false,
+                )
+            },
+        )
+        .unwrap();
+        assert!(reports.iter().all(|report| matches!(report.status, LoadedSampleStatus::Loaded)));
+        assert_eq!(engine.samples.get(SoundId(0)).unwrap().sample_rate(), 24_000);
+        assert_eq!(cache.lock().unwrap().stats().retained_bytes, 24);
+    }
+
+    #[test]
+    fn temporary_downsampling_buffer_can_trigger_source_rate_retry() {
+        let directory = temp_dir("downsample-buffer-budget");
+        let chart = chart_with_sounds(
+            [(48_000, 7), (96_000, 3)]
+                .into_iter()
+                .enumerate()
+                .map(|(id, (rate, frames))| {
+                    let path = directory.path().join(format!("{id}.wav"));
+                    let mut bytes = wav_header(1, 1, rate, 16, frames * 2);
+                    bytes.resize(bytes.len() + frames as usize * 2, 0);
+                    std::fs::write(&path, bytes).unwrap();
+                    SoundAssetRef { id: SoundId(id as u32), path, slice: None }
+                })
+                .collect(),
+        );
+        let mut engine = AudioEngine::new(48_000);
+        let reports = load_with_chart_rate_fallback(
+            48_000,
+            40,
+            ChartLoadOrder::OutputRate,
+            |_, _| {},
+            |budget, progress| {
+                load_chart_samples_in_order(
+                    &mut engine,
+                    &chart,
+                    &mut WavSampleLoader,
+                    ChartLoadState::new(budget),
+                    0,
+                    progress,
+                    &|| false,
+                )
+            },
+        )
+        .unwrap();
+        assert!(reports.iter().all(|report| matches!(report.status, LoadedSampleStatus::Loaded)));
+        assert_eq!(engine.samples.get(SoundId(1)).unwrap().sample_rate(), 96_000);
+    }
+
+    #[test]
+    fn per_sound_conversion_limit_keeps_legacy_load_if_all_sources_do_not_fit() {
+        let mut modes = Vec::new();
+        load_with_chart_rate_fallback(
+            192_000,
+            40,
+            ChartLoadOrder::OutputRate,
+            |_, _| {},
+            |budget, _| {
+                modes.push(budget.preserves_source_rate());
+                match modes.len() {
+                    1 => Err(SampleLoadError::PreconversionLimit),
+                    2 => Err(SampleLoadError::ChartLimit { limit_bytes: 40 }),
+                    _ => Ok(Vec::new()),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(modes, [false, true, false]);
+    }
+
+    #[test]
+    fn oversized_chart_at_the_output_rate_does_not_retry_a_metadata_prediction() {
+        let mut attempts = 0;
+        let error = load_with_chart_rate_fallback(
+            96_000,
+            40,
+            ChartLoadOrder::SourceRate { oversized_conversion: false },
+            |_, _| {},
+            |budget, _| {
+                attempts += 1;
+                DecodeReservation::new(Some(&budget)).observe_source_rate(96_000);
+                Err(SampleLoadError::ChartLimit { limit_bytes: 40 })
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error, SampleLoadError::ChartLimit { .. }));
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn cancelled_chart_does_not_install_samples_or_publish_cache_writes() {
+        use crate::sample_cache::{CachedSampleLoader, SampleCache};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let directory = temp_dir("cancel-keysounds");
+        let path = directory.path().join("sample.wav");
+        let mut bytes = wav_header(1, 1, 48_000, 16, 2);
+        bytes.extend_from_slice(&[0; 2]);
+        std::fs::write(&path, bytes).unwrap();
+        let chart = chart_with_sounds(
+            (0..2)
+                .map(|id| SoundAssetRef { id: SoundId(id), path: path.clone(), slice: None })
+                .collect(),
+        );
+        let cache = Arc::new(std::sync::Mutex::new(SampleCache::new(1024)));
+        let make = || {
+            Box::new(CachedSampleLoader::new(WavSampleLoader, cache.clone()))
+                as Box<dyn SampleLoader + Send>
+        };
+        let cancelled = AtomicBool::new(false);
+        let mut engine = AudioEngine::new(48_000);
+        let error = load_chart_samples_parallel_cancellable(
+            &mut engine,
+            &chart,
+            ParallelSampleDecode { threads: 1, make_loader: &make },
+            |done, _| {
+                if done == 1 {
+                    cancelled.store(true, Ordering::Relaxed);
+                }
+            },
+            || cancelled.load(Ordering::Relaxed),
+        )
+        .unwrap_err();
+        assert!(matches!(error, SampleLoadError::Cancelled));
+        assert_eq!(engine.samples.region_count(), 0);
+        assert_eq!(cache.lock().unwrap().stats().retained_bytes, 0);
+    }
+
+    #[test]
+    fn normal_rate_cache_can_reuse_all_preconverted_pcm_without_room_for_native_pcm() {
+        use crate::sample_cache::{CachedSampleLoader, SampleCache};
+
+        let directory = temp_dir("prepared-chart-cache");
+        let chart = chart_with_sounds(
+            (0..2)
+                .map(|id| {
+                    let path = directory.path().join(format!("{id}.wav"));
+                    let mut bytes = wav_header(1, 1, 24_000, 16, 8);
+                    bytes.extend_from_slice(&[0; 8]);
+                    std::fs::write(&path, bytes).unwrap();
+                    SoundAssetRef { id: SoundId(id), path, slice: None }
+                })
+                .collect(),
+        );
+        let cache = Arc::new(std::sync::Mutex::new(SampleCache::new(64)));
+        let make = || {
+            Box::new(CachedSampleLoader::new(WavSampleLoader, cache.clone()))
+                as Box<dyn SampleLoader + Send>
+        };
+        for _ in 0..2 {
+            let mut engine = AudioEngine::new(48_000);
+            load_chart_samples_parallel_with_progress(
+                &mut engine,
+                &chart,
+                ParallelSampleDecode { threads: 2, make_loader: &make },
+                |_, _| {},
+            )
+            .unwrap();
+            assert_eq!(engine.samples.get(SoundId(0)).unwrap().sample_rate(), 48_000);
+        }
+        let stats = cache.lock().unwrap().stats();
+        assert_eq!((stats.misses, stats.hits, stats.retained_bytes), (2, 2, 64));
     }
 
     #[test]
@@ -1386,6 +2040,90 @@ mod tests {
         }
         let sample = Unchecked.load_for_engine(Path::new("raw"), 0.5, 48_000).unwrap();
         assert_eq!(sample.frames, [0.5, 0.25, 0.0, 0.0, 0.0, -0.25, -0.5, -0.5]);
+    }
+
+    #[test]
+    fn custom_loader_reserves_input_and_output_together_before_resampling() {
+        let mut loader = TestLoader::default();
+        let path = PathBuf::from("upsample.wav");
+        loader.samples.insert(
+            path.clone(),
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.5, 0.25] },
+        );
+
+        // The 16-byte result fits, but the source and result need 24 bytes
+        // together. The default loader must fail before allocating the result.
+        let budget = ChartDecodeBudget::at_output_rate(20, 96_000);
+        assert!(loader.load_for_engine_with_budget(&path, 1.0, 96_000, &budget).is_err());
+        assert!(budget.check().is_err());
+        assert!(budget.may_fit_at_source_rate());
+    }
+
+    #[test]
+    fn metadata_ignores_oversized_source_pcm_but_detects_oversized_conversion() {
+        struct HintLoader(PcmSizeHint);
+        impl SampleLoader for HintLoader {
+            fn load(&mut self, _: &Path) -> Result<DecodedSample, SampleLoadError> {
+                unreachable!("the metadata pass must not decode")
+            }
+
+            fn resampled_bytes_hint(&mut self, _: &Path, _: f32, _: u32) -> Option<PcmSizeHint> {
+                Some(self.0)
+            }
+        }
+
+        let dir = temp_dir("oversized-hint");
+        let path = dir.path().join("large.wav");
+        std::fs::write(&path, []).unwrap();
+        let chart = chart_with_sounds(vec![SoundAssetRef { id: SoundId(1), path, slice: None }]);
+        for (source_bytes, expected) in [
+            (MAX_SAMPLE_BYTES + 4, ChartLoadOrder::OutputRate),
+            (MAX_SAMPLE_BYTES, ChartLoadOrder::SourceRate { oversized_conversion: true }),
+        ] {
+            let make_loader = || {
+                Box::new(HintLoader(PcmSizeHint {
+                    source_bytes,
+                    output_bytes: MAX_SAMPLE_BYTES + 4,
+                })) as Box<dyn SampleLoader + Send>
+            };
+            assert_eq!(
+                projected_chart_load_order(
+                    &chart,
+                    ParallelSampleDecode { threads: 1, make_loader: &make_loader },
+                    96_000,
+                    MAX_CHART_SAMPLE_BYTES,
+                    &|| false,
+                ),
+                expected,
+            );
+        }
+        assert!(
+            PcmSizeHint::from_layout(2, 48_000, MAX_SAMPLE_BYTES as u64 / 8 + 1, 96_000).is_none()
+        );
+    }
+
+    #[test]
+    fn wav_pcm_size_probe_handles_padding_and_rejects_truncated_chunks() {
+        let dir = temp_dir("wav-pcm-probe");
+        let path = dir.path().join("padded.wav");
+        let mut bytes = wav_header(1, 2, 48_000, 16, 16);
+        let padded = b"JUNK\x03\0\0\0abc\0";
+        bytes.splice(12..12, padded.iter().copied());
+        let riff_size = 36 + 16 + padded.len() as u32;
+        bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = Some(PcmSizeHint { source_bytes: 32, output_bytes: 128 });
+        assert_eq!(probe_wav_pcm_layout(&path).and_then(|wav| wav.size_hint(192_000)), expected);
+        assert_eq!(
+            crate::ffmpeg_loader::FfmpegSampleLoader::default()
+                .resampled_bytes_hint(&path, 1.0, 192_000),
+            expected,
+        );
+
+        bytes.pop();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(probe_wav_pcm_layout(&path).is_none());
     }
 
     #[test]

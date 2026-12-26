@@ -138,7 +138,7 @@ impl AudioEngine {
         self.samples.insert_shared_region(id, sample, 0, frames);
     }
 
-    /// 読込・VOLWAV適用・出力レート化済みの共有PCMの一部を登録する。
+    /// 読込・VOLWAV適用済みの共有PCMの一部を登録する。
     /// BMSON `sound_channel` の slice を複数 `SoundId` から再生するために使う。
     pub fn insert_shared_sample_region(
         &mut self,

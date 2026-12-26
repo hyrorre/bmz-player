@@ -137,7 +137,7 @@ impl PlayPreloadSource {
         prepared: &OnceLock<PreparedPlayChart>,
         skin_chart_state: &PlaySkinChartState,
         progress: &AtomicU32,
-        cancelled: impl Fn() -> bool,
+        cancelled: impl Fn() -> bool + Sync,
     ) -> Result<PreloadedPlaySession> {
         anyhow::ensure!(!cancelled(), "play preload cancelled");
         let report_progress = |loaded, total| {
@@ -170,6 +170,7 @@ impl PlayPreloadSource {
                     options,
                     normalization_gain,
                     report_progress,
+                    cancelled,
                 )
             }
         }

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use ffmpeg_next::format::Sample as FfmpegSample;
 use ffmpeg_next::{codec, format, frame, media};
@@ -7,10 +8,10 @@ use crate::decode_limits::{
     AudioDecodeLimits, DecodeReservation, MAX_AUDIO_CHANNELS, MAX_AUDIO_SAMPLE_RATE,
 };
 use crate::loader::{
-    ChartDecodeBudget, SampleLoadError, SampleLoader, WavSampleLoader, prepare_sanitized_sample,
+    ChartDecodeBudget, PcmSizeHint, PreparedSample, SampleLoadError, SampleLoader, WavSampleLoader,
+    prepare_sanitized_sample, probe_wav_pcm_layout,
 };
 use crate::sample::DecodedSample;
-use std::sync::Arc;
 
 /// wav/ogg/flac/mp3 等の音声ファイルをデコードするローダー。
 /// `bmz-video` の動画デコードと同じく ffmpeg-next を利用する。
@@ -67,14 +68,7 @@ impl SampleLoader for FfmpegSampleLoader {
         volwav: f32,
         output_rate: u32,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let sample = self.load(path)?;
-        prepare_sanitized_sample(
-            sample,
-            path,
-            volwav,
-            output_rate,
-            &mut DecodeReservation::new(None),
-        )
+        self.prepare_sample(path, volwav, output_rate, None).map(|sample| sample.pcm)
     }
 
     fn load_for_engine_with_budget(
@@ -84,17 +78,74 @@ impl SampleLoader for FfmpegSampleLoader {
         output_rate: u32,
         budget: &ChartDecodeBudget,
     ) -> Result<Arc<DecodedSample>, SampleLoadError> {
-        let mut reservation = DecodeReservation::new(Some(budget));
+        self.prepare_sample(path, volwav, output_rate, Some(budget)).map(|sample| sample.pcm)
+    }
+
+    fn prepare_sample(
+        &mut self,
+        path: &Path,
+        volwav: f32,
+        output_rate: u32,
+        budget: Option<&ChartDecodeBudget>,
+    ) -> Result<PreparedSample, SampleLoadError> {
+        let mut reservation = DecodeReservation::new(budget);
         let sample = self.load_with_limits(path, AudioDecodeLimits::default(), &mut reservation)?;
-        let sample = prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
+        let prepared =
+            prepare_sanitized_sample(sample, path, volwav, output_rate, &mut reservation)?;
         reservation.commit();
-        Ok(sample)
+        Ok(prepared)
     }
 
     fn duration_ms_hint(&mut self, path: &Path) -> Option<i64> {
         bmz_ffmpeg::ensure_init().ok()?;
         probe_audio_duration_ms(path).ok()
     }
+
+    fn resampled_bytes_hint(
+        &mut self,
+        path: &Path,
+        _volwav: f32,
+        output_rate: u32,
+    ) -> Option<PcmSizeHint> {
+        if is_wav(path)
+            && let Some(layout) = probe_wav_pcm_layout(path)
+        {
+            return layout.size_hint(output_rate);
+        }
+        bmz_ffmpeg::ensure_init().ok()?;
+        let input = open_input(path).ok()?;
+        let stream = input.streams().best(media::Type::Audio)?;
+        let duration = u128::try_from(stream.duration()).ok()?;
+        let time_base = stream.time_base();
+        let numerator = u128::try_from(time_base.numerator()).ok()?;
+        let denominator = u128::try_from(time_base.denominator()).ok()?;
+        let parameters = stream.parameters();
+        // The stream keeps the codec parameters alive for the lifetime of input.
+        let (channels, source_rate) = unsafe {
+            let parameters = &*parameters.as_ptr();
+            (parameters.ch_layout.nb_channels, parameters.sample_rate)
+        };
+        let source_rate = u32::try_from(source_rate).ok()?;
+        if duration == 0 || numerator == 0 || source_rate == 0 {
+            return None;
+        }
+        let frames = duration
+            .checked_mul(numerator)?
+            .checked_mul(u128::from(source_rate))?
+            .checked_div(denominator)?;
+        PcmSizeHint::from_layout(
+            u16::try_from(channels).ok()?,
+            source_rate,
+            u64::try_from(frames).ok()?,
+            output_rate,
+        )
+    }
+}
+
+fn is_wav(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"))
 }
 
 fn try_load_native_wav(
@@ -102,11 +153,7 @@ fn try_load_native_wav(
     limits: AudioDecodeLimits,
     reservation: &mut DecodeReservation<'_>,
 ) -> Result<Option<DecodedSample>, SampleLoadError> {
-    let is_wav = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
-    if !is_wav {
+    if !is_wav(path) {
         return Ok(None);
     }
     // Large WAVs retain incremental decoding and cancellation through FFmpeg.
@@ -198,6 +245,7 @@ fn decode_audio(
     if decoder_channels > MAX_AUDIO_CHANNELS || decoder.rate() > MAX_AUDIO_SAMPLE_RATE {
         return Err("audio stream exceeds channel count or sample rate limit".into());
     }
+    reservation.observe_source_rate(decoder.rate());
 
     let mut frames: Vec<f32> = Vec::new();
     if duration > 0 && time_base.denominator() > 0 && decoder_channels > 0 && decoder.rate() > 0 {
@@ -226,6 +274,7 @@ fn decode_audio(
             let channels = decoded.channels().max(1);
             let rate = decoded.rate();
             limits.check_format(channels, rate)?;
+            reservation.observe_source_rate(rate);
             if *out_rate == 0 {
                 *out_channels = channels;
                 *out_rate = rate;

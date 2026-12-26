@@ -4,7 +4,6 @@ use bmz_audio::engine::AudioEngine;
 use bmz_audio::ffmpeg_loader::FfmpegSampleLoader;
 use bmz_audio::loader::{
     LoadedSampleReport, ParallelSampleDecode, SampleLoader, load_chart_samples,
-    load_chart_samples_parallel_with_progress,
 };
 use bmz_audio::loudness::{
     LoudnessAnalysis, analyze_chart_loudness, play_normalization_gain_for_analysis,

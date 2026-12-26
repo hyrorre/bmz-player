@@ -2848,6 +2848,98 @@ fn cached_chart_normalization_uses_unity_peak_even_with_muted_profile() {
 }
 
 #[test]
+fn chart_normalization_reuses_v7_only_when_pcm_is_at_output_rate() {
+    use bmz_chart::model::SoundEvent;
+    use bmz_core::time::ChartTick;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+    let mut db = LibraryDatabase::from_connection(conn);
+    let mut chart = chart();
+    let sound_ids = [SoundId(1), SoundId(2)];
+    for (index, sound) in sound_ids.into_iter().enumerate() {
+        chart.sounds.push(SoundAssetRef {
+            id: sound,
+            path: format!("{index}.wav").into(),
+            slice: None,
+        });
+        chart.bgm_events.push(SoundEvent {
+            tick: ChartTick(0),
+            sub_tick: 0,
+            time: TimeUs(index as i64 * 100_000),
+            sound,
+        });
+    }
+    chart.end_time = TimeUs(600_000);
+    let id = db
+        .upsert_chart_import(&ChartImportRecord {
+            root_id: None,
+            file_path: std::path::Path::new("/songs/source-rate-normalization.bms"),
+            file_size: 1,
+            modified_at: 1,
+            scanned_at: 1,
+            chart: &chart,
+        })
+        .unwrap();
+    let legacy = LoudnessAnalysis { loudness_lufs: -35.0, short_term_lufs: -33.0, peak_abs: 0.02 };
+
+    for (rates, analysis_rate) in [
+        ([96_000, 96_000], None),
+        ([22_050, 22_050], Some(44_100)),
+        ([22_050, 48_000], Some(96_000)),
+    ] {
+        db.write_chart_normalization_analysis(
+            id,
+            ChartNormalizationAnalysis {
+                loudness_lufs: legacy.loudness_lufs,
+                short_term_lufs: legacy.short_term_lufs,
+                sample_peak: legacy.peak_abs,
+            },
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE chart_analysis SET loudness_analysis_version = 7 WHERE chart_id = ?1",
+                [id],
+            )
+            .unwrap();
+
+        let mut audio = AudioEngine::new(96_000);
+        for (sound, sample_rate) in sound_ids.into_iter().zip(rates) {
+            let frames =
+                (0..sample_rate / 2).map(|i| (i as f32 * 0.71).sin() * 0.22).collect::<Vec<_>>();
+            let len = frames.len();
+            audio.insert_shared_sample_region(
+                sound,
+                std::sync::Arc::new(bmz_audio::sample::DecodedSample {
+                    channels: 1,
+                    sample_rate,
+                    frames,
+                }),
+                0,
+                len,
+            );
+        }
+        let gain = load_or_compute_chart_normalization_gain(&db, id, &chart, &audio, false, false)
+            .unwrap();
+        let stored = db.chart_normalization_analysis_by_chart_id(id).unwrap();
+        if let Some(rate) = analysis_rate {
+            let expected =
+                bmz_audio::loudness::analyze_chart_loudness(&chart, &audio.samples, rate).unwrap();
+            let stored = stored.unwrap();
+            assert_eq!(stored.loudness_lufs, expected.loudness_lufs);
+            assert_eq!(stored.short_term_lufs, expected.short_term_lufs);
+            assert_eq!(stored.sample_peak, expected.peak_abs);
+            assert_eq!(gain, play_normalization_gain_for_analysis(expected));
+        } else {
+            assert!(stored.is_none());
+            assert_eq!(gain, play_normalization_gain_for_analysis(legacy));
+        }
+    }
+}
+
+#[test]
 fn battle_chart_normalization_matches_autoplay_and_shared_cache() {
     let (path, wav_path) = write_temp_bms_with_wav(
         "#TITLE Battle normalization\n#BPM 120\n#PLAYER 1\n#WAV01 test.wav\n#WAV02 test.wav\n#00001:01\n#00011:01\n#00151:0101\n",
