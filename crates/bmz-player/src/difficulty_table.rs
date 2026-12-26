@@ -579,13 +579,14 @@ pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-/// Table URLs parsed once, so that later lookups do not parse again.
+/// Table URLs in a form that can be compared without parsing again.
 /// Configured URLs are stored as typed while list imports store the parsed
-/// form, so comparing the strings alone misses the same location. A URL that
-/// does not parse only equals itself.
+/// form, and some hosts are listed as `http://` but configured as `https://`,
+/// so http and https URLs compare by host, port, path and query without the
+/// scheme. A URL that does not parse only equals itself.
 #[derive(Debug, Default)]
 pub(crate) struct TableUrlSet {
-    parsed: HashSet<reqwest::Url>,
+    keys: HashSet<String>,
     unparsed: HashSet<String>,
 }
 
@@ -600,23 +601,35 @@ impl TableUrlSet {
 
     /// Adds `url` and returns whether it was not in the set yet.
     pub(crate) fn insert(&mut self, url: &str) -> bool {
-        match reqwest::Url::parse(url) {
-            Ok(parsed) => self.parsed.insert(parsed),
-            Err(_) => self.unparsed.insert(url.to_owned()),
+        match table_url_key(url) {
+            Some(key) => self.keys.insert(key),
+            None => self.unparsed.insert(url.to_owned()),
         }
     }
 
     /// Whether `url` names one of the tables in the set.
     pub(crate) fn contains(&self, url: &str) -> bool {
-        match reqwest::Url::parse(url) {
-            Ok(parsed) => self.parsed.contains(&parsed),
-            Err(_) => self.unparsed.contains(url),
+        match table_url_key(url) {
+            Some(key) => self.keys.contains(&key),
+            None => self.unparsed.contains(url),
         }
     }
 
     /// The number of distinct tables in the set.
     pub(crate) fn len(&self) -> usize {
-        self.parsed.len() + self.unparsed.len()
+        self.keys.len() + self.unparsed.len()
+    }
+}
+
+/// The comparison form of a parsed table URL: without its fragment and, for
+/// http and https, without its scheme. `None` when `url` does not parse.
+fn table_url_key(url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(url).ok()?;
+    url.set_fragment(None);
+    let serialized = url.as_str();
+    match url.scheme() {
+        "http" | "https" => Some(serialized[url.scheme().len() + "://".len()..].to_owned()),
+        _ => Some(serialized.to_owned()),
     }
 }
 
@@ -667,6 +680,22 @@ mod tests {
         assert!(!set.contains("https://example.com/b"));
         assert!(set.contains("not a url"));
         assert!(!set.contains("also not a url"));
+    }
+
+    #[test]
+    fn table_url_set_treats_http_and_https_as_the_same_table() {
+        // The default sources list rattoto10 as https, the darksabun list as http.
+        let set = TableUrlSet::new([
+            "https://rattoto10.jounin.jp/table.html",
+            "https://example.com:8443/a",
+        ]);
+
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html"));
+        // A fragment is not part of the location.
+        assert!(set.contains("http://rattoto10.jounin.jp/table.html#top"));
+        // Ports and paths still tell tables apart.
+        assert!(!set.contains("http://example.com/a"));
+        assert!(!set.contains("http://rattoto10.jounin.jp/table_insane.html"));
     }
 
     #[test]

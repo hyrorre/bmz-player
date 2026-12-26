@@ -476,6 +476,30 @@ mod tests {
     }
 
     #[test]
+    fn append_table_list_sources_skips_a_url_that_differs_only_by_scheme() {
+        let mut sources = vec![DifficultyTableSource {
+            url: "https://rattoto10.jounin.jp/table.html".to_owned(),
+            enabled: true,
+        }];
+        let entry = TableListEntry {
+            name: "rattoto10".to_owned(),
+            symbol: "rt".to_owned(),
+            url: "http://rattoto10.jounin.jp/table.html".to_owned(),
+            comment: String::new(),
+            tag1: Some("SP".to_owned()),
+            tag2: Some("General".to_owned()),
+            tag_order: None,
+        };
+
+        let added = append_table_list_sources([&entry], &mut sources);
+
+        assert!(added.is_empty());
+        assert_eq!(sources.len(), 1);
+        // The configured URL stays as it was typed.
+        assert_eq!(sources[0].url, "https://rattoto10.jounin.jp/table.html");
+    }
+
+    #[test]
     fn append_table_list_sources_adds_a_url_shared_by_selected_rows_once() {
         let row = |name: &str, tag1: &str, tag2: &str| TableListEntry {
             name: name.to_owned(),
