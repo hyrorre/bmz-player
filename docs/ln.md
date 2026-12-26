@@ -12,6 +12,12 @@ KaleidBeat拡張のHLNの扱いは[HLN（KaleidBeat拡張）](#hlnkaleidbeat拡�
 - score policy: score DBの保存キーに使う、実プレイ結果の区別単位です。
 - effective LN mode: 実際に降らせるLN種別です。`LN`, `CN`, `HCN`, `HLN`、混在は`Mixed`です。
 
+## 4K・6K・8Kの終端レーン
+
+`#4K`・`#6K`・`#8K`を宣言したBMSでは、`#LNOBJ`・`#CNOBJ`・`#HCNOBJ`・`#HLNOBJ`の終端に
+始点と同じレーン変換を適用します。`#LNMODE`などの指定で終端に重ねた音を復元する場合も、同じレーンに置きます。
+たとえば`#6K`のチャンネル15のLNは始点も終端も4鍵に置き、同時刻のチャンネル18のタップは5鍵に残ります。
+
 ## プロファイル設定
 
 `profile.toml`の`[source_options.7k]`などに、元譜面のキー数ごとに`ln_mode_policy`を保存します。
