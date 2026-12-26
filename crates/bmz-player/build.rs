@@ -42,8 +42,10 @@ fn main() {
             .map(|output| output.trim().to_owned())
     };
     // Resolve metadata through Git: a linked worktree's .git is a file, and
-    // HEAD and shared refs can live in different directories.
-    for name in ["HEAD", "packed-refs"] {
+    // HEAD and shared refs can live in different directories. `logs/HEAD` is
+    // written for every commit and checkout in this worktree without tracking
+    // other branches.
+    for name in ["HEAD", "packed-refs", "logs/HEAD"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name])
             && std::path::Path::new(&path).exists()
         {
@@ -52,11 +54,26 @@ fn main() {
     }
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
         && let Some(path) = git(&["rev-parse", "--git-path", &reference])
-        // A packed branch creates a loose ref at its next commit. Watch the
-        // nearest existing parent until that file exists, never a missing file.
-        && let Some(path) = std::path::Path::new(&path).ancestors().find(|path| path.exists())
     {
-        println!("cargo:rerun-if-changed={}", path.display());
+        let path = std::path::Path::new(&path);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        } else {
+            // A packed branch creates a loose ref at its next commit. The
+            // shared branch reflog is updated when this worktree or another
+            // one moves the ref, without tracking unrelated branches.
+            let reflog = format!("logs/{reference}");
+            if let Some(reflog) = git(&["rev-parse", "--git-path", &reflog])
+                && std::path::Path::new(&reflog).exists()
+            {
+                println!("cargo:rerun-if-changed={reflog}");
+            } else if let Some(path) = path.ancestors().find(|path| path.exists())
+            // With reflogs disabled, watch the nearest existing parent
+            // until the next commit creates the loose ref.
+            {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
     }
     let commit = std::env::var("BMZ_BUILD_COMMIT_OVERRIDE")
         .ok()

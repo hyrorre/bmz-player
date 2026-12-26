@@ -109,6 +109,11 @@ class BuildIdentityTests(unittest.TestCase):
         self.git("pack-refs", "--all", "--prune")
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
+        # Other branches live in refs/heads but are not part of this HEAD.
+        self.git("branch", "unrelated", initial)
+        self.assert_build(next_commit, fresh=True)
+        self.git("branch", "-d", "unrelated")
+        self.assert_build(next_commit, fresh=True)
         next_commit = self.commit()
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
@@ -138,6 +143,19 @@ class BuildIdentityTests(unittest.TestCase):
         detached_commit = self.commit(root=worktree)
         self.assert_build(detached_commit, fresh=False, root=worktree)
         self.assert_build(detached_commit, fresh=True, root=worktree)
+
+    def test_packed_branch_updated_from_another_worktree(self):
+        initial = self.init_git()
+        other = self.directory / "other"
+        self.git("worktree", "add", "-b", "other", str(other))
+        next_commit = self.commit(root=other)
+        self.git("pack-refs", "--all", "--prune")
+        self.assert_build(initial, fresh=False)
+        self.assert_build(initial, fresh=True)
+
+        self.git("update-ref", "refs/heads/main", next_commit, root=other)
+        self.assertEqual(self.git("rev-parse", "HEAD"), next_commit)
+        self.assert_build(next_commit, fresh=False)
 
     def test_archive_tracks_manifest_and_override(self):
         manifest = self.root / "BUILD-COMMIT"
