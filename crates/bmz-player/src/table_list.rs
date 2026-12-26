@@ -33,9 +33,9 @@ impl TableListEntry {
     }
 }
 
-/// A parsed table list. A row without `name`, `symbol` or a valid `url` is
-/// counted in `skipped` instead of failing the list: one broken row of a
-/// third-party list must not hide every other table.
+/// A parsed table list. A row without `name`, `symbol` or an `http` or `https`
+/// `url` is counted in `skipped` instead of failing the list: one broken row of
+/// a third-party list must not hide every other table.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TableListFetch {
     pub(crate) entries: Vec<TableListEntry>,
@@ -139,7 +139,8 @@ struct TableListRow {
     name: String,
     symbol: String,
     /// Converted with `reqwest::Url` afterwards, so a relative or otherwise
-    /// invalid URL fails this row alone.
+    /// invalid URL fails this row alone. Only `http` and `https` are kept: the
+    /// table client cannot fetch anything else.
     url: String,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
@@ -147,6 +148,9 @@ struct TableListRow {
 
 fn table_list_entry(row: &TableListRow) -> Result<TableListEntry> {
     let url = reqwest::Url::parse(&row.url).context("invalid table URL")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("unsupported table URL scheme: {}", url.scheme());
+    }
     Ok(TableListEntry {
         name: row.name.trim().to_owned(),
         symbol: row.symbol.trim().to_owned(),
@@ -314,6 +318,22 @@ mod tests {
             .to_string();
         assert!(error.contains("no valid entries"), "{error}");
         assert!(error.contains("1 invalid rows"), "{error}");
+    }
+
+    #[test]
+    fn parse_table_list_skips_rows_whose_url_is_not_http_or_https() {
+        let json = r#"[
+            {"name":"FTP","symbol":"f","url":"ftp://example.org/test"},
+            {"name":"File","symbol":"x","url":"file:///C:/table.html"},
+            {"name":"Script","symbol":"j","url":"javascript:alert(1)"},
+            {"name":"Web","symbol":"w","url":"https://example.com/w/"}
+        ]"#;
+
+        let fetch = parse_table_list(json).expect("the one web row must survive");
+
+        assert_eq!(fetch.skipped, 3);
+        assert_eq!(fetch.entries.len(), 1);
+        assert_eq!(fetch.entries[0].name, "Web");
     }
 
     #[test]
