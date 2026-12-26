@@ -1,0 +1,369 @@
+use std::collections::{BTreeMap, HashSet};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::config::app_config::DifficultyTableSource;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TableListEntry {
+    pub(crate) name: String,
+    pub(crate) symbol: String,
+    pub(crate) url: String,
+    pub(crate) comment: String,
+    pub(crate) tag1: Option<String>,
+    pub(crate) tag2: Option<String>,
+}
+
+/// A parsed table list. A row without `name`, `symbol` or a valid `url` is
+/// counted in `skipped` instead of failing the list: one broken row of a
+/// third-party list must not hide every other table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TableListFetch {
+    pub(crate) entries: Vec<TableListEntry>,
+    pub(crate) skipped: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TableListFilter {
+    pub(crate) tag1: Option<String>,
+    pub(crate) tag2: Option<String>,
+    pub(crate) search: Option<String>,
+}
+
+impl TableListFilter {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tag1.as_deref().is_none_or(|value| value.trim().is_empty())
+            && self.tag2.as_deref().is_none_or(|value| value.trim().is_empty())
+            && self.search.as_deref().is_none_or(|value| value.trim().is_empty())
+    }
+
+    pub(crate) fn matches(&self, entry: &TableListEntry) -> bool {
+        matches_tag(self.tag1.as_deref(), entry.tag1.as_deref())
+            && matches_tag(self.tag2.as_deref(), entry.tag2.as_deref())
+            && matches_search(self.search.as_deref(), entry)
+    }
+}
+
+pub(crate) fn filter_table_list_entries<'a>(
+    entries: &'a [TableListEntry],
+    filter: &TableListFilter,
+) -> Vec<&'a TableListEntry> {
+    entries.iter().filter(|entry| filter.matches(entry)).collect()
+}
+
+pub(crate) fn table_url_is_configured(url: &str, sources: &[DifficultyTableSource]) -> bool {
+    sources.iter().any(|source| source.url == url)
+}
+
+pub(crate) fn append_table_list_sources(
+    entries: &[TableListEntry],
+    selected_urls: &HashSet<String>,
+    sources: &mut Vec<DifficultyTableSource>,
+) -> Vec<String> {
+    let mut added = Vec::new();
+    for entry in entries {
+        if !selected_urls.contains(&entry.url) || table_url_is_configured(&entry.url, sources) {
+            continue;
+        }
+        sources.push(DifficultyTableSource { url: entry.url.clone(), enabled: true });
+        added.push(entry.url.clone());
+    }
+    added
+}
+
+pub(crate) fn parse_table_list(json: &str) -> Result<TableListFetch> {
+    let text = crate::difficulty_table::strip_bom(json);
+    let rows: Vec<serde_json::Value> = serde_json::from_str(text)
+        .or_else(|first_error| {
+            let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
+            if cleaned == text {
+                return Err(first_error);
+            }
+            serde_json::from_str(&cleaned)
+        })
+        .context("invalid difficulty table list JSON")?;
+    let mut fetch = TableListFetch::default();
+    for row in rows {
+        let entry = serde_json::from_value::<TableListRow>(row)
+            .map_err(anyhow::Error::from)
+            .and_then(|row| table_list_entry(&row));
+        match entry {
+            Ok(entry) => fetch.entries.push(entry),
+            Err(_) => fetch.skipped += 1,
+        }
+    }
+    if fetch.entries.is_empty() && fetch.skipped > 0 {
+        bail!(
+            "difficulty table list has no valid entries ({} invalid rows ignored)",
+            fetch.skipped
+        );
+    }
+    Ok(fetch)
+}
+
+/// One row of a BeMusicSeeker table list. Only `name`, `symbol` and `url` are
+/// required; hosts add their own fields, which stay in `extra`.
+#[derive(Debug, Clone, Deserialize)]
+struct TableListRow {
+    name: String,
+    symbol: String,
+    /// Converted with `reqwest::Url` afterwards, so a relative or otherwise
+    /// invalid URL fails this row alone.
+    url: String,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn table_list_entry(row: &TableListRow) -> Result<TableListEntry> {
+    let url = reqwest::Url::parse(&row.url).context("invalid table URL")?;
+    Ok(TableListEntry {
+        name: row.name.trim().to_owned(),
+        symbol: row.symbol.trim().to_owned(),
+        url: url.as_str().to_owned(),
+        comment: extra_string(&row.extra, "comment").unwrap_or_default(),
+        tag1: extra_string(&row.extra, "tag1"),
+        tag2: extra_string(&row.extra, "tag2"),
+    })
+}
+
+fn extra_string(extra: &BTreeMap<String, serde_json::Value>, key: &str) -> Option<String> {
+    extra
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn matches_tag(filter: Option<&str>, value: Option<&str>) -> bool {
+    let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    value.is_some_and(|value| value.trim().to_lowercase() == filter.to_lowercase())
+}
+
+fn matches_search(search: Option<&str>, entry: &TableListEntry) -> bool {
+    let Some(search) = search.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let needle = search.to_lowercase();
+    [&entry.name, &entry.symbol, &entry.comment]
+        .into_iter()
+        .any(|value| value.to_lowercase().contains(&needle))
+}
+
+pub(crate) async fn fetch_table_list_with_client(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<TableListFetch> {
+    let response = crate::difficulty_table::fetch_table_response(client, url, "table list").await?;
+    parse_table_list(response.body())
+        .with_context(|| format!("difficulty table list from {url}: {}", response.diagnostic()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_table_list_reads_the_list_fields_and_ignores_others() {
+        let json = r#"[
+            {
+                "name": "Stella",
+                "symbol": "st",
+                "url": "https://example.com/table/",
+                "comment": "Main table",
+                "date": "",
+                "state": "",
+                "tag1": "SP",
+                "tag2": "General",
+                "tag_order": "1"
+            },
+            {
+                "name": "Event",
+                "symbol": "≠",
+                "url": "https://example.com/event/",
+                "comment": "",
+                "tag1": "EVENT",
+                "tag2": "BMS Event",
+                "tag_order": 91,
+                "url_from": "http://example.com/event/table.html"
+            }
+        ]"#;
+
+        let fetch = parse_table_list(json).expect("table list should parse");
+        assert_eq!(fetch.skipped, 0);
+        let entries = fetch.entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "Stella");
+        assert_eq!(entries[0].symbol, "st");
+        assert_eq!(entries[0].url, "https://example.com/table/");
+        assert_eq!(entries[0].comment, "Main table");
+        assert_eq!(entries[0].tag1.as_deref(), Some("SP"));
+        assert_eq!(entries[0].tag2.as_deref(), Some("General"));
+        // Fields the list format does not define are dropped.
+        assert_eq!(entries[1].name, "Event");
+        assert_eq!(entries[1].comment, "");
+    }
+
+    #[test]
+    fn parse_table_list_skips_invalid_rows_and_rejects_a_list_without_valid_entries() {
+        let json = r#"[
+            {"name":"Good A","symbol":"ga","url":"https://example.com/a/","tag1":"SP","tag2":"General"},
+            {"name":"No symbol","url":"https://example.com/b/"},
+            {"name":"Relative URL","symbol":"c","url":"table.html"},
+            "not a table",
+            {"name":"Good E","symbol":"ge","url":"https://example.com/e/"}
+        ]"#;
+
+        let fetch = parse_table_list(json).expect("valid rows must survive");
+
+        assert_eq!(fetch.skipped, 3);
+        let names: Vec<_> = fetch.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["Good A", "Good E"]);
+        assert_eq!(fetch.entries[0].tag1.as_deref(), Some("SP"));
+
+        let error = parse_table_list(r#"[{"name":"No symbol","url":"https://example.com/b/"}]"#)
+            .expect_err("a list without valid rows is an error")
+            .to_string();
+        assert!(error.contains("no valid entries"), "{error}");
+        assert!(error.contains("1 invalid rows"), "{error}");
+    }
+
+    #[test]
+    fn parse_table_list_accepts_bom_and_stray_control_characters() {
+        let json = "\u{feff}[\n\u{1}{\"name\":\"Test\",\"symbol\":\"t\",\"url\":\"https://example.com/\"}\n]";
+
+        let fetch = parse_table_list(json).expect("lenient parse should succeed");
+
+        assert_eq!(fetch.skipped, 0);
+        assert_eq!(fetch.entries.len(), 1);
+        assert_eq!(fetch.entries[0].name, "Test");
+        assert_eq!(fetch.entries[0].tag1, None);
+    }
+
+    #[test]
+    fn filter_matches_tags_and_search_case_insensitively_with_and() {
+        let entries = vec![
+            TableListEntry {
+                name: "Stella".to_owned(),
+                symbol: "st".to_owned(),
+                url: "https://example.com/stella/".to_owned(),
+                comment: "Main table".to_owned(),
+                tag1: Some("SP".to_owned()),
+                tag2: Some("General".to_owned()),
+            },
+            TableListEntry {
+                name: "Event".to_owned(),
+                symbol: "ev".to_owned(),
+                url: "https://example.com/event/".to_owned(),
+                comment: "Event table".to_owned(),
+                tag1: Some("EVENT".to_owned()),
+                tag2: Some("BMS Event".to_owned()),
+            },
+        ];
+
+        let by_tag = TableListFilter {
+            tag1: Some("sp".to_owned()),
+            tag2: Some("general".to_owned()),
+            search: None,
+        };
+        assert_eq!(filter_table_list_entries(&entries, &by_tag).len(), 1);
+        assert_eq!(filter_table_list_entries(&entries, &by_tag)[0].name, "Stella");
+
+        let by_search = TableListFilter {
+            tag1: Some("SP".to_owned()),
+            tag2: None,
+            search: Some("MAIN".to_owned()),
+        };
+        assert_eq!(filter_table_list_entries(&entries, &by_search).len(), 1);
+
+        let by_symbol = TableListFilter { tag1: None, tag2: None, search: Some("ev".to_owned()) };
+        assert_eq!(filter_table_list_entries(&entries, &by_symbol)[0].name, "Event");
+
+        let no_match = TableListFilter {
+            tag1: Some("SP".to_owned()),
+            tag2: Some("Event".to_owned()),
+            search: None,
+        };
+        assert!(filter_table_list_entries(&entries, &no_match).is_empty());
+        assert!(TableListFilter::default().is_empty());
+    }
+
+    #[test]
+    fn append_table_list_sources_skips_configured_urls_including_disabled() {
+        let entries = vec![
+            TableListEntry {
+                name: "One".to_owned(),
+                symbol: "1".to_owned(),
+                url: "https://example.com/one/".to_owned(),
+                comment: String::new(),
+                tag1: None,
+                tag2: None,
+            },
+            TableListEntry {
+                name: "Two".to_owned(),
+                symbol: "2".to_owned(),
+                url: "https://example.com/two/".to_owned(),
+                comment: String::new(),
+                tag1: Some("SP".to_owned()),
+                tag2: Some("General".to_owned()),
+            },
+            TableListEntry {
+                name: "Three".to_owned(),
+                symbol: "3".to_owned(),
+                url: "https://example.com/three/".to_owned(),
+                comment: String::new(),
+                tag1: None,
+                tag2: None,
+            },
+        ];
+        let mut sources = vec![DifficultyTableSource {
+            url: "https://example.com/one/".to_owned(),
+            enabled: false,
+        }];
+        let selected: HashSet<String> = entries
+            .iter()
+            .filter(|entry| entry.name != "Three")
+            .map(|entry| entry.url.clone())
+            .collect();
+
+        let added = append_table_list_sources(&entries, &selected, &mut sources);
+
+        assert_eq!(added, vec!["https://example.com/two/".to_owned()]);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[1].url, "https://example.com/two/");
+        assert!(sources[1].enabled);
+    }
+
+    #[tokio::test]
+    async fn fetch_table_list_parses_http_json_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).await.unwrap();
+            let body = r#"[{"name":"Test","symbol":"t","url":"https://example.com/table/"}]"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let client = crate::difficulty_table::build_difficulty_table_client().unwrap();
+        let fetch = fetch_table_list_with_client(&client, &format!("http://{address}/tables.json"))
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(fetch.skipped, 0);
+        assert_eq!(fetch.entries.len(), 1);
+        assert_eq!(fetch.entries[0].name, "Test");
+    }
+}

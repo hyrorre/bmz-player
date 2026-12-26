@@ -86,6 +86,17 @@ pub enum TableCommand {
     Add { url: String },
     List,
     Fetch { url: Option<String> },
+    Import(TableImportOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableImportOptions {
+    pub url: String,
+    pub tag1: Option<String>,
+    pub tag2: Option<String>,
+    pub search: Option<String>,
+    pub all: bool,
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

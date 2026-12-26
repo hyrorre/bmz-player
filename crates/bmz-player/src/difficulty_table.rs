@@ -292,7 +292,7 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     })
 }
 
-struct TableResponse {
+pub(crate) struct TableResponse {
     stage: &'static str,
     requested_url: String,
     final_url: String,
@@ -302,7 +302,11 @@ struct TableResponse {
 }
 
 impl TableResponse {
-    fn diagnostic(&self) -> String {
+    pub(crate) fn body(&self) -> &str {
+        &self.body
+    }
+
+    pub(crate) fn diagnostic(&self) -> String {
         let mut chars = self.body.chars();
         let mut preview: String = chars.by_ref().take(256).collect();
         if chars.next().is_some() {
@@ -320,7 +324,7 @@ impl TableResponse {
     }
 }
 
-async fn fetch_table_response(
+pub(crate) async fn fetch_table_response(
     client: &reqwest::Client,
     url: &str,
     stage: &'static str,
@@ -469,7 +473,7 @@ pub fn parse_courses_from_header_for_test(
 ///
 /// Some tables (e.g. genocide insane) serve their header/data JSON with a BOM,
 /// which `serde_json` refuses to parse.
-fn strip_bom(s: &str) -> &str {
+pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
