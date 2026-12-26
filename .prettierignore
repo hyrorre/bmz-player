@@ -35,6 +35,7 @@ data/skins/Luxez-Flat/
 # generated files
 server/db/migrations/
 bmz-ir-web/shared/types/worker-configuration.d.ts
+bmz-arena-relay/worker-configuration.d.ts
 
 # Markdown files
 *.md

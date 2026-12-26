@@ -1,0 +1,9 @@
+{
+  "name": "left",
+  "direction": "from_relay",
+  "text": "{\"type\":\"left\",\"seat\":2}",
+  "args": {
+    "type": "left",
+    "seat": 2
+  }
+}

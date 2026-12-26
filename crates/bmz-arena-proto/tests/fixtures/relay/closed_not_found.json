@@ -1,0 +1,9 @@
+{
+  "name": "closed_not_found",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"not_found\"}",
+  "args": {
+    "type": "closed",
+    "reason": "not_found"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "send_u64",
+  "direction": "to_relay",
+  "text": "{\"type\":\"send\",\"to\":\"all\",\"body\":{\"type\":\"attempt\",\"attempt_id\":9007199254740993,\"body\":{\"type\":\"prepare\",\"sha256\":\"00ff\",\"rules_revision\":1,\"players\":[1,2],\"seed\":9007199254740993,\"bms_random_seed\":18446744073709551615}}}",
+  "args": {
+    "type": "send",
+    "to": "all",
+    "rawBody": "{\"type\":\"attempt\",\"attempt_id\":9007199254740993,\"body\":{\"type\":\"prepare\",\"sha256\":\"00ff\",\"rules_revision\":1,\"players\":[1,2],\"seed\":9007199254740993,\"bms_random_seed\":18446744073709551615}}"
+  }
+}

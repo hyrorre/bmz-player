@@ -1,0 +1,12 @@
+{
+  "name": "join_ticket",
+  "direction": "to_relay",
+  "text": "{\"type\":\"join\",\"room\":\"ABCD2345\",\"name\":\"player one\",\"protocol\":2,\"ticket\":\"0f0f\"}",
+  "args": {
+    "type": "join",
+    "room": "ABCD2345",
+    "name": "player one",
+    "protocol": 2,
+    "ticket": "0f0f"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "leave",
+  "direction": "to_relay",
+  "text": "{\"type\":\"leave\"}",
+  "args": {
+    "type": "leave"
+  }
+}

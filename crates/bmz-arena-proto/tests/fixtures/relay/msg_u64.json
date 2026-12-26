@@ -1,0 +1,11 @@
+{
+  "name": "msg_u64",
+  "direction": "from_relay",
+  "text": "{\"type\":\"msg\",\"from\":1,\"conn\":3,\"body\":{\"type\":\"beat\",\"host_seq\":18446744073709551615}}",
+  "args": {
+    "type": "msg",
+    "from": 1,
+    "conn": 3,
+    "body": "{\"type\":\"beat\",\"host_seq\":18446744073709551615}"
+  }
+}

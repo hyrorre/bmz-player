@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["bun"]
+  },
+  // worker-configuration.d.ts is made by `bun run relay:types`.
+  "include": ["worker-configuration.d.ts", "src/**/*.ts", "tests/**/*.ts"]
+}

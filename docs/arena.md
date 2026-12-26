@@ -157,8 +157,7 @@ SHA-256 に、`random` の個数（`u64` リトルエンディアン）、各値
 
 ### 中継との保証
 
-中継はこのリポジトリの `bmz-arena-relay/` に追加する予定です。BMZ IRとは別のCloudflare Workerとし、1部屋につき1つのDurable Objectで接続を管理します。
-第2段階では `wrangler dev` でローカルの1対1を確認し、第3段階でBMZ IRの認証・公開一覧・入室券と連携します。以下の表は、中継と本体を実装するときの前提です。
+中継はこのリポジトリの [`bmz-arena-relay/`](#中継bmz-arena-relay) にあります。以下の表は、中継と本体を実装するときの前提です。
 
 | 中継が保証すること | `bmz-arena` が保証すること |
 | --- | --- |
@@ -241,10 +240,73 @@ pub enum Output {
 - **`Timeouts` の下限**: `Session::new` は `Timeouts::clamped()` を通します。期間は100ミリ秒、`heartbeat` は1秒を下回らず、`ping_count` は10までです。
 - **未知の値**: `Phase`、`SeatLink`、`SeatStart`、`PickMode`、`Scene` の未知の値は `Unknown`（`Scene` は `Other`）として読めます。`Phase::Unknown` では、メンバーは部屋を表示するだけで、`Leave` 以外の操作は `WrongPhase` です。`Leave` は、端末に開始処理・演奏・応答待ちが無ければ、`State` の自席が `ready` でもできます。`SeatLink::Unknown` は切断と同じに扱います。
 
+## 中継（bmz-arena-relay）
+
+`bmz-arena-relay/` は、BMZ IR とは別の Cloudflare Worker です。1部屋につき1つの Durable Object（SQLite ストレージ、WebSocket の Hibernation API）で接続を管理します。
+第2段階では `wrangler dev` でローカルの1対1を確認し、第3段階で BMZ IR の認証・公開一覧・入室券と連携します。**第3段階までは配備しません。**
+起動とテストの手順は [bmz-arena-relay/README.md](../bmz-arena-relay/README.md) にあります。
+
+| ファイル（`src/`） | 内容 |
+| --- | --- |
+| `index.ts` | 経路の振り分け、公開防止の検査、Durable Object への転送 |
+| `room.ts` | Durable Object。WebSocket、保存、alarm と `RoomCore` の橋渡し |
+| `core.ts` | 部屋の状態機械。Cloudflare の型に依存せず、時刻を外から受け取る |
+| `wire.ts` | `ToRelay` の読み取りと `FromRelay` の組み立て |
+| `limits.ts`、`guard.ts` | 大きさ・頻度・時間の定数、認証モードとホスト名の検査 |
+
+### 入口
+
+| 経路 | 内容 |
+| --- | --- |
+| `POST /rooms` | 本文 `{"capacity":2}`（2〜8）。応答 `{"room_id":"…","host_ticket":"…"}`。`room_id` は英数字8文字 |
+| `GET /rooms/{room_id}/ws` | WebSocket。テキストフレーム1つが1メッセージで、最初は `Join` か `Resume` |
+| `GET /health` | `{"ok":true,"mode":"…"}` |
+
+- 部屋を作る操作は通信型に無いので、HTTP で行います。ホストは `Join.ticket` に `host_ticket` を入れて席1に入ります。`host_ticket` は入室に使うと失効します。ホストが入るまで、ほかの `Join` は `not_found` です。ホストが60秒以内に入らない部屋は消します。
+- ゲストは番号の小さい空席に入ります。`name` は前後の空白を落として32文字に切り、空なら `player{seat}` にします。
+- 本体は2秒ごとにテキスト `ping` を送ります。中継の実行環境が Durable Object を起こさずに `pong` を返します。8秒何も受け取らない接続は切断として扱います（5秒ごとの alarm で調べるので、気づくまで最大約13秒です）。
+
+### 転送
+
+中継は `Send` の `body` を、受け取った文字列のまま `Msg` に入れます。`Prepare.bms_random_seed` などの64ビット整数は、JavaScript の数値を通すと値が変わるため、解析した結果は転送に使いません。
+`body` は検査だけします。入れ子が100段を超えるもの、JSON として読めないもの、有限でない数や対になっていないサロゲート（キーも含む）があるものは規約違反で、送り手を 4002 で切ります。`type` の重複や項目の不足は見ません（受け手が捨てます）。
+このため、`Send` は `serde_json` の出力と同じ形（`{"type":"send","to":…,"body":` で始まり、`body` で終わる）でなければ受け付けません。
+`ToRelay`・`FromRelay` の形を変えるときは、`src/wire.ts` と `crates/bmz-arena-proto/tests/fixtures/relay/` も合わせて直します。このフィクスチャは Rust と TypeScript の両方のテストが読みます。
+
+### 上限と Close Code
+
+| 上限 | 値 |
+| --- | --- |
+| 1フレーム | 1,048,576バイト |
+| 接続ごとの受信数 | 毎秒120件、瞬間240件 |
+| 接続ごとの受信量 | 毎秒512 KiB、瞬間2 MiB |
+| 入室前の接続 | 部屋ごとに4本（5本目が来たら、いちばん古いものを 4000 で閉じて受け入れる）。10秒以内に `Join`／`Resume` が無ければ閉じる |
+| `Join.name` | 4,096文字（超えたら規約違反） |
+
+部屋番号を知る人が短い間隔で接続し続けると、ほかの端末の入室前の接続が先に閉じられます。この対策は第3段階（入室券）の課題です。
+
+超えた接続は、メッセージを捨てるのではなく切ります。席は30秒保持するので `Resume` で戻れます。
+Workers の WebSocket は送信待ちの量を読めないので、送信キューの超過は直接には検知しません。受信の上限と無通信の確認で代え、`send` が例外を投げた宛先は切断として扱います。
+
+保存した時刻が現在より先にある（時計が戻った）場合は、現在の時刻に直します。中継の処理が例外を出したときは、Durable Object を破棄して保存から作り直します。部屋の接続はすべて切れ、各端末は `Resume` で戻ります。
+
+Close Code はログ用で、本体はどれも切断として扱います: 4000 入室の要求が来ない（入室前の上限で閉じた場合も）、4001 新しい接続に置き換えた、4002 規約違反、4008 上限超過、4009 無通信、1000 退室・閉室・入室の拒否。
+
+### 公開の防止
+
+入室券を検証しないので、何も設定しなければ閉じています。
+
+- `ARENA_AUTH_MODE` が `open-local` でなければ、`/health` 以外はすべて503です。`open-local` は `bun run relay:dev` の引数でだけ渡し、ファイルには書きません。
+- `open-local` でも、`Host` が `localhost`・`127.0.0.1`・`[::1]` でなければ403です。このため別の PC からはつなげません。
+- `Origin` ヘッダーの付いた要求（ブラウザのページからの要求）は、`/health` も含めて403です。
+- トンネルやリバースプロキシで外に出さないでください。`Host` を書き換える手段のほか、`wrangler dev` が `MF-Original-URL` ヘッダーで `Host` を置き換えるため（中継のコードには届きません）、この検査では防げません。
+- `wrangler.jsonc` は `workers_dev` と `preview_urls` を無効にし、`routes` を持ちません。配備用の script もありません。
+
 ## テスト
 
 ```sh
 cargo test -p bmz-arena-proto -p bmz-arena --locked
+bun run test:relay
 cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条件1万通り。FUZZ_SEEDS で件数）
 ```
 
@@ -269,5 +331,6 @@ cargo test -p bmz-arena --locked --test fuzz -- --ignored   # 長時間（各条
 - 第7回レビューの回帰テスト（`i1_`〜`i5_`）: `tests/review7.rs`
 - 第8回レビューの回帰テスト（`j1_`〜`j5_`）: `tests/review8.rs`。`j1_`（ゲストが選んだラウンドのあとはホスト）、`j2_`（ホスト固定の往復）、`j3_`（無効試合と未消費の選曲権）、`j4_`（3席の順番）、`j5_`（現状を固定する比較）
 - 第10回レビューの回帰テスト（`l1_`〜`l5_`）: `tests/review10.rs`。`l1_`（拒否された準備OKのあとの予約した取消）、`l2_`（取消・準備撤回の表示と答えの一致、未知のフェーズ）、`l3_`（別の試行の応答で予約の期限を延ばさない）、`l4_`（`Started` の再送）、`l5_`（3席で最後の未準備者が抜けたときの開始）
+- `bmz-arena-relay/tests/`: 中継の状態遷移と期限（偽の時計）、封筒の読み取り、公開防止、フィクスチャ。`e2e.test.ts` は `ARENA_RELAY_E2E=1` のときだけ `wrangler dev` を起動します。
 - `tests/fuzz.rs`: 中継の模型に、ランダムな操作と配送の異常をかけます。条件は、保証どおりの配送、保証どおり＋`Sync`、配送の打ち切り、メンバーの再起動、ホストの終了、保証の外（欠落・重複）、保証の外（順序の入れ替え）です。60秒の操作のあと、回線を戻して、待ち残りが無いこと、部屋の一致、閉室・退室していない全席で試行ごとに `RoundFinished` がちょうど1回で内容（結果と `participants` を含む）が一致すること、次のラウンドが終わること、中継が閉室したときだけ閉じることを確かめます。保証どおりの4条件では `Output::Disconnect` が0件であることも確かめます。
 - `src/session/` の単体テスト: `decide`（判定表の各行と順序に依らないこと）、`RoomState` の生成、期限の解放、`admit`。

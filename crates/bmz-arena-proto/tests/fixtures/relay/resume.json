@@ -1,0 +1,11 @@
+{
+  "name": "resume",
+  "direction": "to_relay",
+  "text": "{\"type\":\"resume\",\"room\":\"ABCD2345\",\"seat\":2,\"token\":\"a1b2\"}",
+  "args": {
+    "type": "resume",
+    "room": "ABCD2345",
+    "seat": 2,
+    "token": "a1b2"
+  }
+}
