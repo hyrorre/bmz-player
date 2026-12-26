@@ -404,6 +404,40 @@ fn last_scan_at(db: &LibraryDatabase, root: &Path) -> Option<i64> {
 }
 
 #[test]
+fn qwilight_migration_refreshes_unchanged_loose_and_archived_charts_once() {
+    let root = temp();
+    let loose = root.path().join("loose");
+    std::fs::create_dir(&loose).unwrap();
+    for (mode, hold, adjacent) in [("4K", 14, 15), ("6K", 15, 18), ("8K", 11, 16)] {
+        let text = format!(
+            "#TITLE {mode}\n#{mode}\n#BPM 120\n#LNMODE 1\n#LNOBJ ZZ\n\
+             #WAV01 key.wav\n#000{hold}:01ZZ\n#000{adjacent}:0101\n"
+        );
+        if mode == "8K" {
+            write_zip(&root.path().join("pack.zip"), &[("8K.bms", &text)]);
+        } else {
+            std::fs::write(loose.join(format!("{mode}.bms")), text).unwrap();
+        }
+    }
+    std::fs::write(loose.join("7K.bms"), "#TITLE 7K\n#BPM 120\n#00019:01\n").unwrap();
+    let roots = [entry(root.path(), true)];
+    let mut db = db();
+    configure_and_scan(&mut db, &roots);
+    let rescan = |db: &mut LibraryDatabase| {
+        scan_song_roots(db, &roots, &config(), 2, false).unwrap().summary
+    };
+    // Simulate the stale totals from the previous importer, without touching the files.
+    db.conn().execute("UPDATE charts SET total_notes = 2 WHERE mode <> '7K'", []).unwrap();
+    db.conn().pragma_update(None, "user_version", 51).unwrap();
+    assert_eq!(rescan(&mut db).skipped, 4);
+    run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+    let report = rescan(&mut db);
+    assert_eq!((report.imported, report.skipped), (3, 1));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM charts WHERE total_notes = 3"), 3);
+    assert_eq!(rescan(&mut db).skipped, 4);
+}
+
+#[test]
 fn keyboard_files_and_unchanged_archives_reimport_only_after_failure_invalidation() {
     use crate::screens::play_session::load_source_chart_for_chart;
     use bmz_core::lane::KeyMode;

@@ -28,6 +28,46 @@ fn tail_paths(chart: &PlayableChart) -> Vec<String> {
 }
 
 #[test]
+fn qwilight_lnobj_preserves_the_adjacent_taps_at_both_ends() {
+    for (mode, hold, adjacent, lane, tap_lane) in [
+        ("4K", 14, 15, Lane::Key3, Lane::Key4),
+        ("6K", 15, 18, Lane::Key4, Lane::Key5),
+        ("8K", 11, 16, Lane::Key2, Lane::Key1),
+    ] {
+        for header in ["#LNOBJ ZZ", "#LNMODE 1\n#LNOBJ ZZ"] {
+            let body = format!("#{mode}\n{header}\n#000{hold}:01ZZ\n#000{adjacent}:0203");
+            let chart = import(&body);
+            assert_eq!(chart.total_notes, 3, "{body}");
+            assert_eq!(chart.long_notes.len(), 1, "{body}");
+            assert_eq!(chart.long_notes[0].lane, lane, "{body}");
+            let taps = chart.notes_for_lane(tap_lane);
+            assert_eq!(taps.len(), 2, "{body}");
+            assert!(taps.iter().all(|note| note.kind == NoteKind::Tap), "{body}");
+        }
+    }
+}
+
+#[test]
+fn qwilight_end_layers_follow_the_remapped_marker() {
+    for (mode, channel, lane) in [
+        ("4K", 15, Lane::Key4),
+        ("6K", 19, Lane::Key6),
+        ("8K", 16, Lane::Key1),
+        ("8K", 19, Lane::Key8),
+    ] {
+        for command in ["LNOBJ", "CNOBJ", "HCNOBJ", "HLNOBJ"] {
+            let body = format!(
+                "#{mode}\n#LNMODE 1\n#{command} ZZ\n#000{channel}:01ZZ\n#000{channel}:0002"
+            );
+            let chart = import(&body);
+            assert_eq!(chart.long_notes.len(), 1, "{body}");
+            assert_eq!(chart.long_notes[0].lane, lane, "{body}");
+            assert_eq!(tail_paths(&chart), ["tail2.wav"], "{body}");
+        }
+    }
+}
+
+#[test]
 fn charge_end_layers_are_order_independent_and_deduplicate_wav_ids() {
     let rows = ["#00011:00ZZ", "#00011:00000200", "#00011:00000300"];
     for command in ["CNOBJ", "HCNOBJ", "HLNOBJ"] {
