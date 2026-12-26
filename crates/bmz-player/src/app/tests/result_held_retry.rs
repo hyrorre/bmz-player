@@ -1004,10 +1004,28 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
         assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 0);
         assert!(app.result.result_rule_switched_at.is_none());
         let key4 = PhysicalControl::KeyboardKey("D".into());
-        assert!(app.handle_result_control(&app.test_input(&key4, true, false)));
-        assert!(app.result.result_exit.is_some());
+        assert!(app.result_input_ready());
+        for (lane, control) in [
+            (Lane::Key2, PhysicalControl::KeyboardKey("S".into())),
+            (Lane::Key4, key4.clone()),
+            (Lane::Key2, PhysicalControl::GamepadButton("Button2".into())),
+            (Lane::Key4, PhysicalControl::GamepadButton("Button4".into())),
+        ] {
+            let input = app.test_input(&control, true, false);
+            assert_eq!(input.scene().ui_lane(), Some(lane), "{control:?}");
+            if input.is_keyboard() {
+                app.route_finished_play_keyboard(&input, false);
+            } else {
+                app.route_gamepad_button(&input);
+            }
+            assert!(app.result.result_exit.is_none(), "single: {control:?}");
+            assert!(app.result.result_rule_switched_at.is_none());
+            app.handle_course_intermediate_control(&input);
+            assert!(app.result.result_exit.is_none(), "between stages: {control:?}");
+            app.handle_course_result_control(&input);
+            assert!(app.result.result_exit.is_none(), "course: {control:?}");
+        }
 
-        enter_result(&mut app, chart_id);
         let play = app.result.finished_play.as_mut().unwrap();
         play.rule_mode = RuleMode::Beatoraja;
         let chart = bmz_chart::import::import_chart(path, Some(1), false).unwrap().chart;

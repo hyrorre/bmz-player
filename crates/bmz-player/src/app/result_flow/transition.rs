@@ -61,7 +61,7 @@ impl WinitApp {
             return action.starts_exit() && self.request_result_exit_skip();
         }
         let control = input.scene();
-        let skip_key = matches!(control.standard(), Some(StandardKey::Enter | StandardKey::Escape));
+        let skip_key = scene_result_action(input) == Some(ResultAction::Leave);
         if skip_key || control.ui_lane().is_some_and(lane_skips_result_exit) {
             return self.request_result_exit_skip();
         }

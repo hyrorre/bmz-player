@@ -265,7 +265,7 @@ pub(super) enum ResultExitAction {
     Leave,
     /// 直前と同じ譜面を、指定した arrange でもう一度プレイする。
     Retry(ResultRetryMode),
-    /// レーンキー (Key1-4 / Key5 / Key7) 押下で開始した遷移。
+    /// レーンキー (Key1/3/5/7) 押下で開始した遷移。
     /// フェードアウト終了時の Key5/Key7 押下状態で、retry(arrange) か
     /// 選曲へ戻るかを決める (beatoraja の REPLAY_SAME / REPLAY_DIFFERENT / OK 相当)。
     HeldLanes,
