@@ -94,7 +94,12 @@ async fn add_table(app_paths: &AppPaths, url: &str) -> Result<()> {
     app_paths.ensure_dirs()?;
 
     update_app_config(&app_paths.config_toml, |config| {
-        if config.tables.sources.iter().any(|s| s.url == url) {
+        if config
+            .tables
+            .sources
+            .iter()
+            .any(|s| crate::difficulty_table::same_table_url(&s.url, url))
+        {
             bail!("already configured: {url}");
         }
         config.tables.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
@@ -177,7 +182,9 @@ async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Res
     } else {
         Vec::new()
     };
-    if matched.iter().all(|entry| existing_urls.iter().any(|url| url == &entry.url)) {
+    if matched.iter().all(|entry| {
+        existing_urls.iter().any(|url| crate::difficulty_table::same_table_url(url, &entry.url))
+    }) {
         println!("\nAll matched tables are already configured.");
         return Ok(());
     }

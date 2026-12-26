@@ -187,9 +187,27 @@ pub(in crate::ui) fn add_difficulty_table_source(
     if url.is_empty() {
         return Err(tr!(text, "settings-tables-url-required"));
     }
-    if sources.iter().any(|source| source.url == url) {
+    if sources.iter().any(|source| crate::difficulty_table::same_table_url(&source.url, url)) {
         return Err(tr!(text, "settings-tables-url-duplicate"));
     }
     sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_url_that_differs_only_by_normalization_is_a_duplicate() {
+        let text = Localizer::new(AppLocale::En);
+        let mut sources = Vec::new();
+        add_difficulty_table_source(&mut sources, "https://example.com", text).unwrap();
+
+        let duplicate = add_difficulty_table_source(&mut sources, "https://example.com/", text);
+
+        assert_eq!(duplicate, Err(tr!(text, "settings-tables-url-duplicate")));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com");
+    }
 }
