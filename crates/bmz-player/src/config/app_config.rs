@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use bmz_core::lane::KeyMode;
 use serde::{Deserialize, Serialize};
 
+use crate::difficulty_table::TableUrlSet;
 use crate::paths::normalize_library_path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -956,10 +957,12 @@ impl Default for DifficultyTablesConfig {
 impl DifficultyTablesConfig {
     pub(super) fn apply_default_sources(&mut self, defaults: &[(usize, &str)]) {
         let applied_revision = self.defaults_revision;
+        let mut configured =
+            TableUrlSet::new(self.sources.iter().map(|source| source.url.as_str()));
         for &(revision, url) in
             defaults.iter().filter(|&&(revision, _)| revision > applied_revision)
         {
-            if !self.sources.iter().any(|source| source.url == url) {
+            if configured.insert(url) {
                 self.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
             }
             self.defaults_revision = self.defaults_revision.max(revision);
