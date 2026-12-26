@@ -67,6 +67,8 @@ pub(super) fn restore_marker_overlays<T: KeyLayoutMapper>(
             continue;
         }
         let Some(lane) = map_lane(layout, mapping.side(), mapping.key()) else { continue };
+        // Match the lanes already normalized on chart.objects for #4K, #6K and #8K.
+        let lane = qwilight_lane(chart.metadata.key_mode, lane);
         let payload = payload.trim();
         if payload.len() % 2 != 0 {
             continue;

@@ -1095,4 +1095,10 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
         statements: &["UPDATE charts SET import_version = -1
              WHERE lr2_rank IS NULL AND kaleid_json LIKE '%\"conditional\":true%';"],
     },
+    Migration {
+        version: 52,
+        // End markers restored on the original lane could drop taps or whole LN pairs.
+        // The old has_long_notes flag therefore cannot tell us which files to retry.
+        statements: &["UPDATE charts SET import_version = -1 WHERE mode IN ('4K', '6K', '8K');"],
+    },
 ];
