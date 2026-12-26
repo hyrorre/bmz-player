@@ -3,17 +3,32 @@ use super::*;
 use std::collections::HashSet;
 
 use crate::table_list::{
-    DARKSABUN_TABLE_LIST_URL, MIRROR_TABLE_LIST_URL, TableListEntry, TableListFetch,
-    TableListFilter, append_table_list_sources, compare_table_list_entries,
-    table_url_is_configured,
+    TableListEntry, TableListFetch, TableListFilter, append_table_list_sources,
+    compare_table_list_entries, table_url_is_configured,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Built-in list presets: a message key for the label and the list URL. They
+/// only prefill the URL. Every list is fetched, parsed and shown the same way,
+/// whatever host it comes from.
+const TABLE_LIST_PRESETS: &[(&str, &str)] = &[
+    (
+        "settings-tables-list-preset-darksabun",
+        "https://script.google.com/macros/s/AKfycbzaQbcI9UZDcDlSHHl2NHilhmePrNrwxRdOFkmIXsfnbfksKKmAB3V65WZ8jPWU-7E/exec?table=tablelist",
+    ),
+    ("settings-tables-list-preset-mirror", "https://brightmeows.com/bms/table/mirror/tables.json"),
+];
+
+/// The preset the dropdown shows, or the custom URL field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TableListSourceChoice {
-    #[default]
-    Darksabun,
-    Mirror,
+    Preset(usize),
     Custom,
+}
+
+impl Default for TableListSourceChoice {
+    fn default() -> Self {
+        Self::Preset(0)
+    }
 }
 
 #[derive(Default)]
@@ -89,8 +104,7 @@ impl TableListPickerState {
 
     fn selected_list_url(&self) -> String {
         match self.choice {
-            TableListSourceChoice::Darksabun => DARKSABUN_TABLE_LIST_URL.to_string(),
-            TableListSourceChoice::Mirror => MIRROR_TABLE_LIST_URL.to_string(),
+            TableListSourceChoice::Preset(index) => TABLE_LIST_PRESETS[index].1.to_string(),
             TableListSourceChoice::Custom => self.custom_url.clone(),
         }
     }
@@ -98,10 +112,7 @@ impl TableListPickerState {
 
 fn table_list_source_label(choice: TableListSourceChoice, text: Localizer) -> String {
     match choice {
-        TableListSourceChoice::Darksabun => {
-            tr!(text, "settings-tables-list-preset-darksabun")
-        }
-        TableListSourceChoice::Mirror => tr!(text, "settings-tables-list-preset-mirror"),
+        TableListSourceChoice::Preset(index) => text.text(TABLE_LIST_PRESETS[index].0),
         TableListSourceChoice::Custom => tr!(text, "settings-tables-list-custom"),
     }
 }
@@ -226,16 +237,13 @@ pub(in crate::ui) fn build_table_list_import(
         egui::ComboBox::from_id_salt("settings_table_list_source")
             .selected_text(table_list_source_label(state.choice, text))
             .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut state.choice,
-                    TableListSourceChoice::Darksabun,
-                    tr!(text, "settings-tables-list-preset-darksabun"),
-                );
-                ui.selectable_value(
-                    &mut state.choice,
-                    TableListSourceChoice::Mirror,
-                    tr!(text, "settings-tables-list-preset-mirror"),
-                );
+                for (index, &(label, _)) in TABLE_LIST_PRESETS.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut state.choice,
+                        TableListSourceChoice::Preset(index),
+                        text.text(label),
+                    );
+                }
                 ui.selectable_value(
                     &mut state.choice,
                     TableListSourceChoice::Custom,
@@ -461,8 +469,20 @@ mod tests {
     }
 
     #[test]
-    fn default_source_choice_is_darksabun() {
-        assert_eq!(TableListPickerState::default().choice, TableListSourceChoice::Darksabun);
+    fn default_source_choice_is_the_first_preset() {
+        assert_eq!(TableListPickerState::default().choice, TableListSourceChoice::Preset(0));
+    }
+
+    #[test]
+    fn table_list_presets_have_distinct_parseable_urls_and_labels() {
+        let text = Localizer::new(AppLocale::En);
+        let mut urls = HashSet::new();
+        for &(label, url) in TABLE_LIST_PRESETS {
+            assert!(reqwest::Url::parse(url).is_ok(), "{url}");
+            assert!(urls.insert(url), "{url} is listed twice");
+            let name = text.text(label);
+            assert!(!name.is_empty() && name != label, "{label} has no catalog entry");
+        }
     }
 
     #[test]
