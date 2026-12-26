@@ -336,15 +336,6 @@ pub(in crate::ui) fn build_table_list_import(
                     tr!(text, "settings-tables-list-custom"),
                 );
             });
-        if ui.add_enabled(!state.busy(), egui::Button::new(tr!(text, "common-fetch"))).clicked() {
-            load_url = Some(state.selected_list_url());
-        }
-        if has_list
-            && !state.modal_open
-            && ui.button(tr!(text, "settings-tables-list-open")).clicked()
-        {
-            state.open_list();
-        }
     });
     if state.choice == TableListSourceChoice::Custom {
         ui.horizontal_wrapped(|ui| {
@@ -356,6 +347,23 @@ pub(in crate::ui) fn build_table_list_import(
             );
         });
     }
+    // The action is the next step after choosing a source, so it sits on its
+    // own line below the inputs, with one sentence saying what it does.
+    ui.label(egui::RichText::new(tr!(text, "settings-tables-list-load-help")).weak().small());
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(!state.busy(), egui::Button::new(tr!(text, "settings-tables-list-load")))
+            .clicked()
+        {
+            load_url = Some(state.selected_list_url());
+        }
+        if has_list
+            && !state.modal_open
+            && ui.button(tr!(text, "settings-tables-list-open")).clicked()
+        {
+            state.open_list();
+        }
+    });
     if state.busy() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         ui.horizontal(|ui| {
