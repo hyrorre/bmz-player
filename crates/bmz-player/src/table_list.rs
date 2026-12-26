@@ -5,6 +5,10 @@ use serde::Deserialize;
 
 use crate::config::app_config::DifficultyTableSource;
 
+pub(crate) const DARKSABUN_TABLE_LIST_URL: &str = "https://script.google.com/macros/s/AKfycbzaQbcI9UZDcDlSHHl2NHilhmePrNrwxRdOFkmIXsfnbfksKKmAB3V65WZ8jPWU-7E/exec?table=tablelist";
+pub(crate) const MIRROR_TABLE_LIST_URL: &str =
+    "https://brightmeows.com/bms/table/mirror/tables.json";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableListEntry {
     pub(crate) name: String,
@@ -13,6 +17,17 @@ pub(crate) struct TableListEntry {
     pub(crate) comment: String,
     pub(crate) tag1: Option<String>,
     pub(crate) tag2: Option<String>,
+    pub(crate) tag_order: Option<i64>,
+}
+
+impl TableListEntry {
+    pub(crate) fn tag1_or<'a>(&'a self, untagged: &'a str) -> &'a str {
+        self.tag1.as_deref().unwrap_or(untagged)
+    }
+
+    pub(crate) fn tag2_or<'a>(&'a self, untagged: &'a str) -> &'a str {
+        self.tag2.as_deref().unwrap_or(untagged)
+    }
 }
 
 /// A parsed table list. A row without `name`, `symbol` or a valid `url` is
@@ -50,6 +65,19 @@ pub(crate) fn filter_table_list_entries<'a>(
     filter: &TableListFilter,
 ) -> Vec<&'a TableListEntry> {
     entries.iter().filter(|entry| filter.matches(entry)).collect()
+}
+
+pub(crate) fn compare_table_list_entries(
+    left: &TableListEntry,
+    right: &TableListEntry,
+) -> std::cmp::Ordering {
+    let order = |entry: &TableListEntry| entry.tag_order.unwrap_or(i64::MAX);
+    order(left)
+        .cmp(&order(right))
+        .then_with(|| left.tag1.as_deref().unwrap_or("").cmp(right.tag1.as_deref().unwrap_or("")))
+        .then_with(|| left.tag2.as_deref().unwrap_or("").cmp(right.tag2.as_deref().unwrap_or("")))
+        .then_with(|| left.name.cmp(&right.name))
+        .then_with(|| left.url.cmp(&right.url))
 }
 
 pub(crate) fn table_url_is_configured(url: &str, sources: &[DifficultyTableSource]) -> bool {
@@ -124,6 +152,7 @@ fn table_list_entry(row: &TableListRow) -> Result<TableListEntry> {
         comment: extra_string(&row.extra, "comment").unwrap_or_default(),
         tag1: extra_string(&row.extra, "tag1"),
         tag2: extra_string(&row.extra, "tag2"),
+        tag_order: extra_i64(&row.extra, "tag_order"),
     })
 }
 
@@ -134,6 +163,14 @@ fn extra_string(extra: &BTreeMap<String, serde_json::Value>, key: &str) -> Optio
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn extra_i64(extra: &BTreeMap<String, serde_json::Value>, key: &str) -> Option<i64> {
+    match extra.get(key)? {
+        serde_json::Value::Number(number) => number.as_i64(),
+        serde_json::Value::String(value) => value.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 fn matches_tag(filter: Option<&str>, value: Option<&str>) -> bool {
@@ -160,6 +197,11 @@ pub(crate) async fn fetch_table_list_with_client(
     let response = crate::difficulty_table::fetch_table_response(client, url, "table list").await?;
     parse_table_list(response.body())
         .with_context(|| format!("difficulty table list from {url}: {}", response.diagnostic()))
+}
+
+pub(crate) async fn fetch_table_list(url: &str) -> Result<TableListFetch> {
+    let client = crate::difficulty_table::build_difficulty_table_client()?;
+    fetch_table_list_with_client(&client, url).await
 }
 
 #[cfg(test)]
@@ -202,9 +244,12 @@ mod tests {
         assert_eq!(entries[0].comment, "Main table");
         assert_eq!(entries[0].tag1.as_deref(), Some("SP"));
         assert_eq!(entries[0].tag2.as_deref(), Some("General"));
+        assert_eq!(entries[0].tag_order, Some(1));
         // Fields the list format does not define are dropped.
         assert_eq!(entries[1].name, "Event");
         assert_eq!(entries[1].comment, "");
+
+        assert_eq!(entries[1].tag_order, Some(91));
     }
 
     #[test]
@@ -253,6 +298,7 @@ mod tests {
                 comment: "Main table".to_owned(),
                 tag1: Some("SP".to_owned()),
                 tag2: Some("General".to_owned()),
+                tag_order: Some(1),
             },
             TableListEntry {
                 name: "Event".to_owned(),
@@ -261,6 +307,7 @@ mod tests {
                 comment: "Event table".to_owned(),
                 tag1: Some("EVENT".to_owned()),
                 tag2: Some("BMS Event".to_owned()),
+                tag_order: Some(2),
             },
         ];
 
@@ -301,6 +348,7 @@ mod tests {
                 comment: String::new(),
                 tag1: None,
                 tag2: None,
+                tag_order: None,
             },
             TableListEntry {
                 name: "Two".to_owned(),
@@ -309,6 +357,7 @@ mod tests {
                 comment: String::new(),
                 tag1: Some("SP".to_owned()),
                 tag2: Some("General".to_owned()),
+                tag_order: None,
             },
             TableListEntry {
                 name: "Three".to_owned(),
@@ -317,6 +366,7 @@ mod tests {
                 comment: String::new(),
                 tag1: None,
                 tag2: None,
+                tag_order: None,
             },
         ];
         let mut sources = vec![DifficultyTableSource {
@@ -335,6 +385,30 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[1].url, "https://example.com/two/");
         assert!(sources[1].enabled);
+    }
+
+    #[test]
+    fn compare_table_list_entries_sorts_by_tag_order_then_tags_then_name() {
+        let entry = |name: &str, tag1: Option<&str>, tag2: Option<&str>, order: Option<i64>| {
+            TableListEntry {
+                name: name.to_owned(),
+                symbol: String::new(),
+                url: format!("https://example.com/{name}/"),
+                comment: String::new(),
+                tag1: tag1.map(ToOwned::to_owned),
+                tag2: tag2.map(ToOwned::to_owned),
+                tag_order: order,
+            }
+        };
+        let mut entries = [
+            entry("Zeta", Some("SP"), Some("Personal"), Some(2)),
+            entry("Beta", Some("SP"), Some("General"), Some(1)),
+            entry("Alpha", Some("SP"), Some("General"), Some(1)),
+            entry("NoOrder", None, None, None),
+        ];
+        entries.sort_by(compare_table_list_entries);
+        let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["Alpha", "Beta", "Zeta", "NoOrder"]);
     }
 
     #[tokio::test]

@@ -662,6 +662,13 @@ Windowsでの高速なファイル探索は[Everything連携](everything.md)を�
 
 難易度表は表名を表示し、URLはマウスを重ねたときのツールチップに表示します。
 登録するURLには、難易度表のHTMLページまたはヘッダーJSON（`header.json`など）を指定できます。
+設定の「難易度表」では、BeMusicSeeker 形式の難易度表リスト（`name`、`symbol`、`url` などを持つ JSON 配列）から表をまとめて追加できます。
+リストの選択肢は既定で選ばれる darksabun のリスト、brightmeows mirror のリスト、任意の URL です。取得ボタンで一覧を取得します。
+一覧は tag1 と tag2 の二段階で折りたためます。検索、未追加のみの表示、表示中の全選択に対応し、登録済みの URL は追加済みとして選べません。
+リストは追加用のメニューとしてだけ使い、リストの URL 自体は保存しません。
+`name`、`symbol`、`url` のいずれかがない行は無視し、無視した件数を一覧の上部に表示します。
+追加した表は通常の難易度表として取得します。
+CLI では `bmz-player table import <URI>` で同じリストを確認でき、`--tag1`、`--tag2`、`--search` で絞り込み、`--apply` で追加と取得を行います。フィルターなしで `--apply` する場合は `--all` も指定します。無視した行の件数も出力します。
 LN難易度表の既定URLは [BMZ IRの旧Mocha互換ヘッダー](https://bmz-player.hyrorre.workers.dev/table/ln_header.json) です。第3期の485譜面と13段位を収録しています。旧URL `https://mocha-repository.info/table/ln_header.json` を登録済みの場合は、そのまま更新すると既存の登録情報を維持して同じ保存版を取得できます。beatorajaでは難易度表のURLにBMZ IRのヘッダーを指定できます。
 難易度表の進捗は、ゲーム画面の左上とBMZ メニューの「難易度表」に処理済み件数／全件数で表示します。取得待ちの表も全件数に含みます。プレイ中と、すべての処理が終わった後は進捗を表示しません。
 
