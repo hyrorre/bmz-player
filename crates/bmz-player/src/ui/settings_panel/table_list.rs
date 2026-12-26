@@ -8,15 +8,27 @@ use crate::table_list::{
     compare_table_list_entries,
 };
 
-/// Built-in list presets: a message key for the label and the list URL. They
-/// only prefill the URL. Every list is fetched, parsed and shown the same way,
-/// whatever host it comes from.
-const TABLE_LIST_PRESETS: &[(&str, &str)] = &[
-    (
-        "settings-tables-list-preset-darksabun",
-        "https://script.google.com/macros/s/AKfycbzaQbcI9UZDcDlSHHl2NHilhmePrNrwxRdOFkmIXsfnbfksKKmAB3V65WZ8jPWU-7E/exec?table=tablelist",
-    ),
-    ("settings-tables-list-preset-mirror", "https://brightmeows.com/bms/table/mirror/tables.json"),
+/// One built-in list preset: a message key for the label and the list URL.
+struct TableListPreset {
+    label: &'static str,
+    url: &'static str,
+}
+
+/// The presets only prefill the URL. Every list is fetched, parsed and shown
+/// the same way, whatever host it comes from.
+const TABLE_LIST_PRESETS: &[TableListPreset] = &[
+    TableListPreset {
+        label: "settings-tables-list-preset-darksabun",
+        url: "https://script.google.com/macros/s/AKfycbzaQbcI9UZDcDlSHHl2NHilhmePrNrwxRdOFkmIXsfnbfksKKmAB3V65WZ8jPWU-7E/exec?table=tablelist",
+    },
+    TableListPreset {
+        label: "settings-tables-list-preset-brightmeows-original",
+        url: "https://brightmeows.com/bms/table/mirror/tables_ori.json",
+    },
+    TableListPreset {
+        label: "settings-tables-list-preset-brightmeows-mirror",
+        url: "https://brightmeows.com/bms/table/mirror/tables.json",
+    },
 ];
 
 /// The preset the dropdown shows, or the custom URL field.
@@ -153,7 +165,7 @@ impl TableListPickerState {
     /// The list URL for the current choice, trimmed.
     fn selected_list_url(&self) -> String {
         match self.choice {
-            TableListSourceChoice::Preset(index) => TABLE_LIST_PRESETS[index].1.to_string(),
+            TableListSourceChoice::Preset(index) => TABLE_LIST_PRESETS[index].url.to_string(),
             TableListSourceChoice::Custom => self.custom_url.trim().to_string(),
         }
     }
@@ -169,7 +181,7 @@ impl TableListPickerState {
 
 fn table_list_source_label(choice: TableListSourceChoice, text: Localizer) -> String {
     match choice {
-        TableListSourceChoice::Preset(index) => text.text(TABLE_LIST_PRESETS[index].0),
+        TableListSourceChoice::Preset(index) => text.text(TABLE_LIST_PRESETS[index].label),
         TableListSourceChoice::Custom => tr!(text, "settings-tables-list-custom"),
     }
 }
@@ -311,11 +323,11 @@ pub(in crate::ui) fn build_table_list_import(
         egui::ComboBox::from_id_salt("settings_table_list_source")
             .selected_text(table_list_source_label(state.choice, text))
             .show_ui(ui, |ui| {
-                for (index, &(label, _)) in TABLE_LIST_PRESETS.iter().enumerate() {
+                for (index, preset) in TABLE_LIST_PRESETS.iter().enumerate() {
                     ui.selectable_value(
                         &mut state.choice,
                         TableListSourceChoice::Preset(index),
-                        text.text(label),
+                        text.text(preset.label),
                     );
                 }
                 ui.selectable_value(
@@ -644,11 +656,15 @@ mod tests {
     fn table_list_presets_have_distinct_parseable_urls_and_labels() {
         let text = Localizer::new(AppLocale::En);
         let mut urls = HashSet::new();
-        for &(label, url) in TABLE_LIST_PRESETS {
-            assert!(reqwest::Url::parse(url).is_ok(), "{url}");
-            assert!(urls.insert(url), "{url} is listed twice");
-            let name = text.text(label);
-            assert!(!name.is_empty() && name != label, "{label} has no catalog entry");
+        for preset in TABLE_LIST_PRESETS {
+            assert!(reqwest::Url::parse(preset.url).is_ok(), "{}", preset.url);
+            assert!(urls.insert(preset.url), "{} is listed twice", preset.url);
+            let name = text.text(preset.label);
+            assert!(
+                !name.is_empty() && name != preset.label,
+                "{} has no catalog entry",
+                preset.label
+            );
         }
     }
 
