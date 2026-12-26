@@ -22,6 +22,7 @@ pub(super) fn convert_score_ranking(
     });
     let has_more = entries.len() < total as usize;
     IrRankingResult {
+        all_rules: None,
         chart: IrRankingChartRef { sha256: chart_sha256.to_string() },
         ranking: IrRankingBody {
             scope: IrRankingScope::Global,
@@ -84,6 +85,8 @@ pub(super) fn score_ranking_entry(index: usize, resource: RianRankingResource) -
     let double_option = non_empty_attr(&attributes, "double_option")
         .or_else(|| ((packed_option / 100) % 10 == 1).then(|| "flip".to_string()));
     IrRankingEntry {
+        name_prefix: String::new(),
+        record: None,
         rank: index as u32 + 1,
         scope_rank: None,
         player: IrRankingPlayer { id: player_id, display_name },
@@ -150,6 +153,8 @@ pub(super) fn convert_course_ranking(
             let display_name =
                 non_empty_attr(&attributes, "display_name").unwrap_or_else(|| player_id.clone());
             IrCourseRankingEntry {
+                name_prefix: String::new(),
+                record: None,
                 rank: index as u32 + 1,
                 player: IrRankingPlayer { id: player_id, display_name },
                 score: IrCourseRankingScore {
@@ -167,6 +172,7 @@ pub(super) fn convert_course_ranking(
         })
         .collect();
     IrCourseRankingResult {
+        all_rules: None,
         course: IrCourseRankingCourseRef { course_hash: course_hash.to_string() },
         rule: None,
         ranking: IrCourseRankingBody {
@@ -185,6 +191,7 @@ pub(super) fn convert_course_ranking(
 
 pub(super) fn empty_ranking(chart_sha256: &str, limit: u32) -> IrRankingResult {
     IrRankingResult {
+        all_rules: None,
         chart: IrRankingChartRef { sha256: chart_sha256.to_string() },
         ranking: IrRankingBody {
             scope: IrRankingScope::Global,
@@ -203,6 +210,7 @@ pub(super) fn empty_ranking(chart_sha256: &str, limit: u32) -> IrRankingResult {
 
 pub(super) fn empty_course_ranking(course_hash: &str) -> IrCourseRankingResult {
     IrCourseRankingResult {
+        all_rules: None,
         course: IrCourseRankingCourseRef { course_hash: course_hash.to_string() },
         rule: None,
         ranking: IrCourseRankingBody {

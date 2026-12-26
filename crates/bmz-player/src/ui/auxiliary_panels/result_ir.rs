@@ -162,6 +162,7 @@ mod tests {
             &config,
             "chart".to_string(),
             None,
+            None,
             LnScorePolicy::AutoLn,
             DoubleOptionScoreBucket::Off,
             bmz_gameplay::rule::RuleMode::Beatoraja,
@@ -169,9 +170,11 @@ mod tests {
         )
         .unwrap();
         state.global = RankingLoadState::Loaded(ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: (1..=100)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("Player {rank}"),
                     ex_score: 1000 - rank,

@@ -2585,8 +2585,10 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         ..result_play_ending(Instant::now(), false, false, PlayEndingCompletion::Result)
     });
     let mut ranking = ResultIrRanking {
+        all_rules: None,
         scope: crate::ir::types::IrRankingScope::Global,
         entries: vec![ResultIrRankingEntry {
+            origin: None,
             rank: 1,
             player_name: String::new(),
             ex_score: 2,

@@ -22,6 +22,7 @@ impl std::error::Error for LocalOnlyRule {}
 
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
+    pub(crate) bms_ir_session: Option<super::bms_ir::RankingSession>,
     pub(crate) local_score_id: Option<i64>,
     pub profile_root: PathBuf,
     pub provider: String,
@@ -31,6 +32,7 @@ pub struct ChartRankingQuery {
     /// the file MD5 is unknown, e.g. a select row outside the library whose table
     /// data has no MD5.
     pub chart_md5_hex: Option<String>,
+    pub total_notes: Option<u32>,
     pub ln_policy: LnScorePolicy,
     pub double_option: DoubleOptionScoreBucket,
     pub rule_mode: RuleMode,
@@ -53,6 +55,7 @@ pub(crate) async fn fetch_course_ranking(
     profile_root: &Path,
     provider: &str,
     base_url: &str,
+    bms_ir_session: Option<&super::bms_ir::RankingSession>,
     target: &CourseRankingTarget,
 ) -> anyhow::Result<IrCourseRankingResult> {
     if target.rule_mode == RuleMode::Lr2 {
@@ -89,6 +92,11 @@ pub(crate) async fn fetch_course_ranking(
     };
     if crate::ir::bms_ir::is_bms_ir_provider(provider) {
         let credentials = ensure_fresh_credentials(profile_root, provider, base_url, now).await?;
+        super::bms_ir::RankingSession::check_current(
+            bms_ir_session,
+            base_url,
+            &credentials.account_id,
+        )?;
         return crate::ir::bms_ir::BmsIrClient::new(base_url)?
             .with_privacy(super::folder_privacy::RequestPrivacy::Course {
                 profile_root: profile_root.to_owned(),
@@ -166,11 +174,17 @@ pub(crate) async fn fetch_ranking_with_limit(
         let credentials =
             ensure_fresh_credentials(&query.profile_root, &query.provider, &query.base_url, now)
                 .await?;
+        super::bms_ir::RankingSession::check_current(
+            query.bms_ir_session.as_ref(),
+            &query.base_url,
+            &credentials.account_id,
+        )?;
         return crate::ir::bms_ir::BmsIrClient::new(&query.base_url)?
             .with_privacy(guard)
             .fetch_ranking(
                 &query.chart_sha256_hex,
                 query.chart_md5_hex.as_deref(),
+                query.total_notes,
                 &IrRankingRequest {
                     scope,
                     ln_policy: query.ln_policy.as_str().to_string(),

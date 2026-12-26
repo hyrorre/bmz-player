@@ -178,12 +178,14 @@ async fn custom_rian_ir_rankings_use_rian_routes_without_bearer_credentials() {
         }
     };
     let query = ChartRankingQuery {
+        bms_ir_session: None,
         profile_root: root.clone(),
         local_score_id: None,
         provider,
         base_url,
         chart_sha256_hex: "ab".repeat(32),
         chart_md5_hex: None,
+        total_notes: None,
         ln_policy: LnScorePolicy::AutoLn,
         double_option: Default::default(),
         rule_mode: RuleMode::Beatoraja,
@@ -201,7 +203,7 @@ async fn custom_rian_ir_rankings_use_rian_routes_without_bearer_credentials() {
     };
     let fetch = async {
         fetch_ranking(&query, IrRankingScope::Global).await.unwrap();
-        fetch_course_ranking(root, &query.provider, &query.base_url, &target).await.unwrap();
+        fetch_course_ranking(root, &query.provider, &query.base_url, None, &target).await.unwrap();
     };
     tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(serve, fetch) })
         .await

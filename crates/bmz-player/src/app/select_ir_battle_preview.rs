@@ -345,6 +345,7 @@ mod tests {
             player_id: "player".into(),
             player_name: "PLAYER".into(),
             score_id: Some("replay".into()),
+            ghost_available: true,
             ex_score: 1000,
             clear: "HARD".into(),
             bp: 1,

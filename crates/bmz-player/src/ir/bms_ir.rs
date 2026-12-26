@@ -28,6 +28,8 @@ use super::types::{
 };
 
 mod ghost;
+mod ranking_session;
+pub(crate) use ranking_session::RankingSession;
 
 pub const BMS_IR_PROVIDER: &str = "bms-ir";
 pub const BMS_IR_PRODUCTION_BASE_URL: &str = "https://www.bms-ir.org";
@@ -63,6 +65,14 @@ pub struct BmsIrSubmitOutcome {
 struct BmsIrLoginResponse {
     ok: bool,
     player_id: u64,
+    #[serde(default)]
+    capabilities: Option<BmsIrCapabilities>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct BmsIrCapabilities {
+    #[serde(default)]
+    ranking_all_rules: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -223,10 +233,12 @@ impl BmsIrClient {
         })
     }
 
-    pub async fn login(&self, player_id: &str, game_token: &str) -> Result<IrAuthTokens> {
-        let player_id = parse_player_id(player_id)?;
+    async fn check_login(&self, player_id: u64, game_token: &str) -> Result<bool> {
         if game_token.trim().is_empty() {
             bail!("BMS-IR game token is empty");
+        }
+        if let Some(privacy) = &self.privacy {
+            privacy.check()?;
         }
         let response = self
             .http
@@ -242,6 +254,13 @@ impl BmsIrClient {
         if !decoded.ok || decoded.player_id != player_id {
             bail!("BMS-IR login response did not confirm the requested player ID");
         }
+        Ok(decoded.capabilities.is_some_and(|caps| caps.ranking_all_rules))
+    }
+
+    pub async fn login(&self, player_id: &str, game_token: &str) -> Result<IrAuthTokens> {
+        let player_id = parse_player_id(player_id)?;
+        let all_rules = self.check_login(player_id, game_token).await?;
+        RankingSession::logged_in(self.base_url.as_str(), player_id, all_rules);
         Ok(IrAuthTokens {
             provider_key: BMS_IR_PROVIDER.to_string(),
             access_token: game_token.to_string(),
@@ -318,6 +337,7 @@ impl BmsIrClient {
         &self,
         chart_sha256: &str,
         chart_md5: Option<&str>,
+        total_notes: Option<u32>,
         request: &IrRankingRequest,
         player_id: &str,
         game_token: &str,
@@ -335,6 +355,12 @@ impl BmsIrClient {
         // no sha256 <-> md5 mapping for the chart. Older servers ignore it.
         if let Some(chart_md5) = chart_md5 {
             body["chart_md5"] = serde_json::Value::String(chart_md5.to_string());
+        }
+        if self.ranking_all_rules(player_id, game_token).await? {
+            body["all_rules"] = true.into();
+            if let Some(notes) = total_notes.filter(|&notes| notes > 0) {
+                body["total_notes"] = notes.into();
+            }
         }
         self.post_authenticated(
             "/api/bmz-player/v1/ranking",
@@ -354,7 +380,7 @@ impl BmsIrClient {
         player_id: &str,
         game_token: &str,
     ) -> Result<IrCourseRankingResult> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "course_hash": course_hash,
             "course_key": course_key,
             "gauge": request.gauge,
@@ -362,6 +388,9 @@ impl BmsIrClient {
             "rule_mode": request.rule_mode.as_str(),
             "limit": request.limit,
         });
+        if self.ranking_all_rules(player_id, game_token).await? {
+            body["all_rules"] = true.into();
+        }
         self.post_authenticated(
             "/api/bmz-player/v1/course-ranking",
             player_id,
@@ -1070,6 +1099,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn login_negotiates_course_rankings_and_replaces_only_that_players_session() {
+        let (base_url, requests) = spawn_mock_server(vec![
+            ok(r#"{"ok":true,"player_id":123,"capabilities":{"ranking_all_rules":true}}"#),
+            ok(r#"{"course":{"course_hash":"hash"},"all_rules":{"applied":true,
+                "client_view":"all_clients","clients":["lr2","future"],"ir_rank_view":"both"},
+                "ranking":{"scope":"global","entries":[{"rank":1,"name_prefix":"[N/s]",
+                "record":{"client_kind":"future","rule_mode":"Lr2Oraja"},
+                "player":{"id":"1","display_name":"Player"},
+                "score":{"course_score_id":"1","clear":"Hard","ex_score":8,"max_combo":4,"bp":0}}]}}"#),
+            ok(r#"{"ok":true,"player_id":456,"capabilities":{"ranking_all_rules":false}}"#),
+            ok(r#"{"ok":true,"player_id":123,"capabilities":{}}"#),
+        ]);
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        client.login("123", "token").await.unwrap();
+        let session = RankingSession::current(&base_url, "123").unwrap();
+        assert_eq!(session.all_rules(), Some(true));
+        let result = client
+            .fetch_course_ranking(
+                "hash",
+                "key",
+                &IrCourseRankingRequest {
+                    gauge: "Class".into(),
+                    double_option: Default::default(),
+                    ln_policy: "ForceLn".into(),
+                    rule_mode: RuleMode::Beatoraja,
+                    limit: 20,
+                },
+                "123",
+                "token",
+            )
+            .await
+            .unwrap();
+        assert!(requests.recv().unwrap().starts_with("POST /api/bmz-player/v1/login "));
+        let request = request_json(&requests.recv().unwrap());
+        assert_eq!(request["all_rules"], true);
+        assert!(request.get("total_notes").is_none());
+        let view = result.all_rules.unwrap();
+        assert!(view.applied);
+        assert_eq!(view.clients, ["lr2", "future"]);
+        let row = &result.ranking.entries[0];
+        assert_eq!(row.name_prefix, "[N/s]");
+        assert_eq!(row.record.as_ref().unwrap().client_kind, "future");
+        assert!(!client.ranking_all_rules("456", "other").await.unwrap());
+        assert!(RankingSession::check_current(Some(&session), &base_url, "456").is_err());
+        RankingSession::check_current(Some(&session), &base_url, "123").unwrap();
+        assert!(client.ranking_all_rules("123", "token").await.unwrap());
+        client.login("123", "replacement").await.unwrap();
+        let next = RankingSession::current(&base_url, "123").unwrap();
+        assert_ne!(session, next);
+        assert!(RankingSession::check_current(Some(&session), &base_url, "123").is_err());
+        assert_eq!(next.all_rules(), Some(false));
+        assert_eq!(session.all_rules(), Some(true));
+    }
+
+    #[tokio::test]
+    async fn saved_tokens_share_one_capability_check_and_retry_a_failed_check() {
+        let (base_url, requests) = spawn_mock_server(vec![
+            ok(r#"{"ok":true,"player_id":456}"#),
+            ok(r#"{"ok":true,"player_id":123,"capabilities":{"ranking_all_rules":true}}"#),
+        ]);
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        let other =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        assert!(client.ranking_all_rules("123", "token").await.is_err());
+        let (a, b) = tokio::join!(
+            client.ranking_all_rules("123", "token"),
+            other.ranking_all_rules("123", "token"),
+        );
+        assert!(a.unwrap() && b.unwrap());
+        assert_eq!(requests.try_iter().count(), 2);
+    }
+
+    #[tokio::test]
     async fn battle_ghost_fetches_only_the_selected_score_and_preserves_judgements() {
         use bmz_core::judge::Judge::{Bad, EmptyPoor, Good, Great, PGreat, Poor};
 
@@ -1216,6 +1320,7 @@ mod tests {
         let (base_url, requests) = spawn_mock_server(vec![
             ok(r#"{"accepted":true,"score_id":"score-1","best_updated":true}"#),
             ok(r#"{"accepted":true,"course_score_id":"course-score-1"}"#),
+            ok(r#"{"ok":true,"player_id":123}"#),
             ok(ranking),
             ok(course_ranking),
             ok(r#"{"rivals":[]}"#),
@@ -1263,14 +1368,17 @@ mod tests {
         };
         assert_eq!(
             client
-                .fetch_ranking(chart_hash, None, &ranking_request, "123", "token")
+                .fetch_ranking(chart_hash, None, Some(100), &ranking_request, "123", "token")
                 .await
                 .unwrap()
                 .chart
                 .sha256,
             chart_hash
         );
+        assert!(requests.recv().unwrap().starts_with("POST /api/bmz-player/v1/login "));
         let ranking_http = requests.recv().unwrap();
+        assert!(request_json(&ranking_http).get("all_rules").is_none());
+        assert!(request_json(&ranking_http).get("total_notes").is_none());
         assert!(ranking_http.starts_with("POST /api/bmz-player/v1/ranking HTTP/1.1"));
         assert_eq!(request_json(&ranking_http)["chart_sha256"], chart_hash);
 
@@ -1301,6 +1409,7 @@ mod tests {
             course_ranking_request.starts_with("POST /api/bmz-player/v1/course-ranking HTTP/1.1")
         );
         assert_eq!(request_json(&course_ranking_request)["rule_mode"], "Beatoraja");
+        assert!(request_json(&course_ranking_request).get("all_rules").is_none());
         assert_eq!(
             request_json(&course_ranking_request)["course_key"],
             "efefefefefefefefefefefefefefefefcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
@@ -1351,7 +1460,11 @@ mod tests {
             )
             .into_boxed_str(),
         );
-        let (base_url, requests) = spawn_mock_server(vec![ok(ranking), ok(ranking)]);
+        let (base_url, requests) = spawn_mock_server(vec![
+            ok(r#"{"ok":true,"player_id":123,"capabilities":{"ranking_all_rules":true}}"#),
+            ok(ranking),
+            ok(ranking),
+        ]);
         let client =
             BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
         let ranking_request = IrRankingRequest {
@@ -1364,16 +1477,31 @@ mod tests {
         };
 
         client
-            .fetch_ranking(&chart_hash, Some(chart_md5), &ranking_request, "123", "token")
+            .fetch_ranking(
+                &chart_hash,
+                Some(chart_md5),
+                Some(512),
+                &ranking_request,
+                "123",
+                "token",
+            )
             .await
             .unwrap();
+        assert!(requests.recv().unwrap().starts_with("POST /api/bmz-player/v1/login "));
         let with_md5 = request_json(&requests.recv().unwrap());
+        assert_eq!(with_md5["all_rules"], true);
+        assert_eq!(with_md5["total_notes"], 512);
         assert_eq!(with_md5["chart_md5"], chart_md5);
         assert_eq!(with_md5["chart_sha256"], chart_hash.as_str());
         assert_eq!(with_md5["limit"], 20);
 
-        client.fetch_ranking(&chart_hash, None, &ranking_request, "123", "token").await.unwrap();
+        client
+            .fetch_ranking(&chart_hash, None, None, &ranking_request, "123", "token")
+            .await
+            .unwrap();
         let without_md5 = request_json(&requests.recv().unwrap());
+        assert_eq!(without_md5["all_rules"], true);
+        assert!(without_md5.get("total_notes").is_none());
         assert!(without_md5.get("chart_md5").is_none());
         assert_eq!(without_md5["chart_sha256"], chart_hash.as_str());
     }

@@ -481,6 +481,57 @@ pub struct IrRivalProfile {
 pub struct IrRankingResult {
     pub chart: IrRankingChartRef,
     pub ranking: IrRankingBody,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_rules: Option<IrRankingView>,
+}
+
+/// BMS-IR returns just `applied: false` when the chart must stay within a rule.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrRankingView {
+    pub applied: bool,
+    pub client_view: Option<String>,
+    #[serde(default)]
+    pub clients: Vec<String>,
+    pub ir_rank_view: Option<String>,
+}
+
+/// Origin of a BMS-IR record. Only chart rankings advertise battle support.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrRankingRecord {
+    pub client_kind: String,
+    pub rule_mode: String,
+    pub ghost_available: Option<bool>,
+    pub seed_replayable: Option<bool>,
+}
+
+fn ranking_client_name(kind: &str) -> &str {
+    match kind {
+        "lr2" => "LR2",
+        "openlr2" => "OpenLR2",
+        "lr2oraja" => "LR2oraja",
+        "lr2oraja-ed" => "LR2oraja ED",
+        "bmz-oraja" => "BMZ (beatoraja)",
+        "bmz-lr2" => "BMZ (LR2oraja)",
+        other => other,
+    }
+}
+
+impl IrRankingView {
+    pub fn client_names(&self) -> String {
+        self.clients.iter().map(|kind| ranking_client_name(kind)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+impl IrRankingRecord {
+    pub fn origin_label(&self) -> String {
+        let client = match self.client_kind.as_str() {
+            "bmz-oraja" | "bmz-lr2" => "BMZ",
+            other => ranking_client_name(other),
+        };
+        let rule = bmz_gameplay::rule::RuleMode::from_str_opt(&self.rule_mode)
+            .map_or(self.rule_mode.as_str(), |mode| mode.display_name());
+        format!("{client} / {rule}")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +542,8 @@ pub struct IrRankingChartRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrCourseRankingResult {
     pub course: IrCourseRankingCourseRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_rules: Option<IrRankingView>,
     #[serde(default)]
     pub rule: Option<IrCourseRankingRuleRef>,
     pub ranking: IrCourseRankingBody,
@@ -526,6 +579,10 @@ pub struct IrCourseRankingBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrCourseRankingEntry {
     pub rank: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<IrRankingRecord>,
     pub player: IrRankingPlayer,
     pub score: IrCourseRankingScore,
 }
@@ -584,6 +641,10 @@ pub struct IrRankingSelfRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrRankingEntry {
     pub rank: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<IrRankingRecord>,
     #[serde(default)]
     pub scope_rank: Option<u32>,
     pub player: IrRankingPlayer,
@@ -594,6 +655,12 @@ pub struct IrRankingEntry {
 pub struct IrRankingPlayer {
     pub id: String,
     pub display_name: String,
+}
+
+impl IrRankingPlayer {
+    pub fn ranking_name(&self, prefix: &str) -> String {
+        format!("{prefix}{}", self.display_name)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

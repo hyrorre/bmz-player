@@ -60,17 +60,21 @@ pub(super) async fn ranking(
 ) -> Result<()> {
     let (rule_mode, chart) = ranking_chart(&app_paths.library_db, profile, sha256)?;
     let provider = primary_provider(profile)?;
+    let md5 = chart
+        .as_ref()
+        .filter(|_| crate::ir::bms_ir::is_bms_ir_config(provider))
+        .map(|chart| crate::storage::common::hash_to_hex(&chart.md5));
     let guard = crate::ir::folder_privacy::RequestPrivacy::Chart {
         local_score_id: None,
         profile_root: profile_paths.root_dir.clone(),
         sha256: Some(sha256.to_owned()),
-        md5: None,
+        md5: md5.clone(),
     };
     guard.check()?;
     if crate::ir::bms_ir::is_bms_ir_config(provider)
         || crate::ir::rian_ir::is_rian_ir_config(provider)
     {
-        let provenance = chart.map(|chart| chart.kaleid).unwrap_or_default();
+        let provenance = chart.as_ref().map(|chart| chart.kaleid.clone()).unwrap_or_default();
         if let Some(reason) = crate::ir::kaleid::block_reason(provider, &provenance) {
             bail!(reason);
         }
@@ -105,21 +109,26 @@ pub(super) async fn ranking(
         return Ok(());
     }
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
-        let provider_key = crate::ir::provider_key::configured_provider_key(provider)
-            .context("IR provider key is not set; log in again")?;
-        let credentials = ensure_fresh_credentials(
+        let credentials = crate::ir::sync::credentials_for_account(
             profile_paths.root_dir.as_path(),
-            provider_key,
-            &provider.base_url,
+            provider,
+            &provider.account_id,
             now,
         )
         .await?;
+        let total_notes =
+            crate::ln_policy::LnScorePolicy::from_str_opt(ln_policy).and_then(|policy| {
+                chart
+                    .as_ref()
+                    .filter(|chart| !chart.has_bms_random)
+                    .map(|chart| chart.scored_total_notes(policy))
+            });
         let result = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
             .with_privacy(guard)
             .fetch_ranking(
                 sha256,
-                // The CLI only receives a sha256, so there is no MD5 to forward.
-                None,
+                md5.as_deref(),
+                total_notes,
                 &IrRankingRequest {
                     scope,
                     ln_policy: ln_policy.to_string(),
@@ -173,6 +182,13 @@ fn print_ranking(
     rule_mode: bmz_gameplay::rule::RuleMode,
 ) {
     println!("chart: {}", result.chart.sha256);
+    if let Some(view) = &result.all_rules {
+        if !view.applied {
+            println!("same rule only");
+        } else {
+            println!("clients: {}", view.client_names());
+        }
+    }
     if result.ranking.entries.is_empty() {
         println!("no scores for ln_policy={ln_policy} rule_mode={}", rule_mode.display_name());
         return;
@@ -180,13 +196,18 @@ fn print_ranking(
     println!("{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}", "#", "player", "EX", "clear", "combo", "bp");
     for entry in &result.ranking.entries {
         println!(
-            "{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}",
+            "{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}{}",
             entry.rank,
-            entry.player.display_name,
+            entry.player.ranking_name(&entry.name_prefix),
             entry.score.ex_score,
             entry.score.clear,
             entry.score.max_combo,
             entry.score.min_bp,
+            entry
+                .record
+                .as_ref()
+                .map(|record| format!("  {}", record.origin_label()))
+                .unwrap_or_default(),
         );
     }
     if let Some(own) = &result.ranking.self_summary {

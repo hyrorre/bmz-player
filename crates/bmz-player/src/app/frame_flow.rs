@@ -679,6 +679,7 @@ impl WinitApp {
             finished.stored.score_history_id,
             crate::storage::common::hash_to_hex(&finished.result.chart_sha256),
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
+            Some(finished.result.total_notes),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -706,6 +707,7 @@ impl WinitApp {
             &self.boot.profile_config.ir,
             chart_sha256_hex,
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
+            Some(finished.result.total_notes),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -758,15 +760,14 @@ impl WinitApp {
             rule_mode,
             sha256,
             md5,
+            Some(finished.result.total_notes),
         ))
     }
 
     fn poll_result_ir_into_select_cache(&mut self) {
         let rankings = self.result.result_ir.as_mut().map(|state| state.poll()).unwrap_or_default();
         for ranking in rankings {
-            self.select
-                .select_ir
-                .cache_result_global_ranking(&ranking.chart_sha256_hex, &ranking.ranking);
+            self.select.select_ir.cache_loaded_result(&self.boot.profile_config.ir, ranking);
         }
     }
 
@@ -878,16 +879,15 @@ impl WinitApp {
             return;
         }
 
-        let (selected, selected_md5, ln_profile, key_mode) =
+        let (selected, selected_md5, chart) =
             match self.select.select_items.get(self.select.selected_index) {
-                Some(SelectItem::Chart(row)) => (
-                    self.selected_chart_ir_sha256(),
-                    row.score_md5(),
-                    row.chart.as_ref().map(|chart| chart.ln_profile).unwrap_or_default(),
-                    row.chart.as_ref().and_then(|chart| chart.source_key_mode()),
-                ),
-                _ => (None, None, crate::ln_policy::ChartLnProfile::default(), None),
+                Some(SelectItem::Chart(row)) => {
+                    (self.selected_chart_ir_sha256(), row.score_md5(), row.chart.as_ref())
+                }
+                _ => (None, None, None),
             };
+        let ln_profile = chart.map(|chart| chart.ln_profile).unwrap_or_default();
+        let key_mode = chart.and_then(|chart| chart.source_key_mode());
         let configured_ln_policy = self.boot.profile_config.play.ln_mode_policy;
         let ln_policy = crate::ln_policy::score_ln_policy(configured_ln_policy, ln_profile);
         let double_option = self
@@ -907,6 +907,11 @@ impl WinitApp {
             rule_mode,
             selected,
             selected_md5,
+            chart.filter(|chart| !chart.has_bms_random).map(|chart| {
+                chart.scored_total_notes(ln_policy).saturating_mul(
+                    if double_option.as_double_option().is_battle() { 2 } else { 1 },
+                )
+            }),
         );
     }
 

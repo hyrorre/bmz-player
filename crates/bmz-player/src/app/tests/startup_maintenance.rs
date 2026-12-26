@@ -279,8 +279,10 @@ fn select_ranking_cache_is_invalidated_by_mode_edits_and_ir_folder_settings() {
         app.select.select_ir.cache_result_global_ranking(
             &crate::storage::common::hash_to_hex(&sha),
             &ResultIrRanking {
+                all_rules: None,
                 scope: crate::ir::types::IrRankingScope::Global,
                 entries: vec![ResultIrRankingEntry {
+                    origin: None,
                     rank: 1,
                     player_name: "test".into(),
                     ex_score: 2,

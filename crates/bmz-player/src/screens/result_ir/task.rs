@@ -15,6 +15,7 @@ pub fn spawn_result_ir_task(
     local_score_id: i64,
     chart_sha256_hex: String,
     chart_md5_hex: Option<String>,
+    total_notes: Option<u32>,
     ln_policy: LnScorePolicy,
     double_option: DoubleOptionScoreBucket,
     rule_mode: RuleMode,
@@ -30,6 +31,7 @@ pub fn spawn_result_ir_task(
             played_kaleid: None,
             chart_sha256_hex,
             chart_md5_hex,
+            total_notes,
             ln_policy,
             double_option,
             rule_mode,
@@ -46,6 +48,7 @@ pub fn cached_result_ir_state(
     ir_config: &IrConfig,
     chart_sha256_hex: String,
     chart_md5_hex: Option<String>,
+    total_notes: Option<u32>,
     ln_policy: LnScorePolicy,
     double_option: DoubleOptionScoreBucket,
     rule_mode: RuleMode,
@@ -80,6 +83,7 @@ pub fn cached_result_ir_state(
         self_and_rivals_skin_scroll_offset: 0,
         source: ResultIrSource::SelectCache { resolved: false },
         query: ResultIrTaskQuery {
+            bms_ir_session: crate::ir::bms_ir::RankingSession::for_provider(provider),
             profile_root,
             provider: provider_key.to_string(),
             account_id: provider.account_id.clone(),
@@ -89,6 +93,7 @@ pub fn cached_result_ir_state(
                 played_kaleid: Some(played_kaleid),
                 chart_sha256_hex,
                 chart_md5_hex,
+                total_notes,
                 ln_policy,
                 double_option,
                 rule_mode,
@@ -129,6 +134,7 @@ pub(super) fn spawn_result_ir_task_for_target(
     let provider = crate::ir::provider_key::primary_provider_config(ir_config)?;
     let provider_key = crate::ir::provider_key::configured_provider_key(provider)?;
     let query = ResultIrTaskQuery {
+        bms_ir_session: crate::ir::bms_ir::RankingSession::for_provider(provider),
         profile_root,
         provider: provider_key.to_string(),
         account_id: provider.account_id.clone(),
@@ -674,6 +680,7 @@ pub(super) async fn fetch_result_ranking(
             played_kaleid,
             chart_sha256_hex,
             chart_md5_hex,
+            total_notes,
             ln_policy,
             double_option,
             rule_mode,
@@ -699,12 +706,14 @@ pub(super) async fn fetch_result_ranking(
             }
             let ranking = fetch_ranking(
                 &ResultIrQuery {
+                    bms_ir_session: query.bms_ir_session.clone(),
                     local_score_id: Some(*local_score_id),
                     profile_root: query.profile_root.clone(),
                     provider: query.provider.clone(),
                     base_url: query.base_url.clone(),
                     chart_sha256_hex: chart_sha256_hex.clone(),
                     chart_md5_hex: chart_md5_hex.clone(),
+                    total_notes: *total_notes,
                     ln_policy: *ln_policy,
                     double_option: *double_option,
                     rule_mode: *rule_mode,
@@ -740,6 +749,7 @@ pub(super) async fn fetch_result_ranking(
                 &query.profile_root,
                 &query.provider,
                 &query.base_url,
+                query.bms_ir_session.as_ref(),
                 target,
             )
             .await?;
@@ -785,6 +795,7 @@ mod tests {
             .execute("INSERT INTO ir_folder_held_jobs (job_id) VALUES (?1)", [job_id])
             .unwrap();
         let query = ResultIrTaskQuery {
+            bms_ir_session: None,
             profile_root: boot.profile_paths.root_dir.clone(),
             provider: provider.into(),
             account_id: account.into(),
@@ -794,6 +805,7 @@ mod tests {
                 played_kaleid: None,
                 chart_sha256_hex: "07".repeat(32),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::ForceLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Beatoraja,
@@ -827,6 +839,7 @@ mod tests {
                 provider: query.provider,
                 scope,
                 result: Ok(ResultIrRanking {
+                    all_rules: None,
                     scope,
                     entries: Vec::new(),
                     clear_rate: None,
@@ -842,6 +855,7 @@ mod tests {
     #[test]
     fn current_attempt_selects_every_secondary_provider_and_account_before_backlog() {
         let query = ResultIrTaskQuery {
+            bms_ir_session: None,
             profile_root: PathBuf::new(),
             provider: "bmz-official".to_string(),
             account_id: "primary-account".to_string(),
@@ -851,6 +865,7 @@ mod tests {
                 played_kaleid: None,
                 chart_sha256_hex: "chart".to_string(),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::AutoLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Beatoraja,
@@ -888,6 +903,7 @@ mod tests {
     #[tokio::test]
     async fn global_ranking_prefetch_is_published_while_followup_work_is_pending() {
         let query = ResultIrTaskQuery {
+            bms_ir_session: None,
             profile_root: PathBuf::new(),
             provider: crate::ir::rian_ir::RIAN_IR_PROVIDER.to_string(),
             account_id: String::new(),
@@ -897,6 +913,7 @@ mod tests {
                 played_kaleid: None,
                 chart_sha256_hex: "ab".repeat(32),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::AutoLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Beatoraja,

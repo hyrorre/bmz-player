@@ -18,6 +18,7 @@ use bmz_render::scene::{
 use crate::config::profile_config::{
     IrConfig, IrProviderConfig, ProfileConfig, RivalEntry, RivalSourceConfig,
 };
+use crate::ir::bms_ir::RankingSession;
 use crate::ir::ranking::ChartRankingQuery as ResultIrQuery;
 use crate::ir::types::{IrCourseRankingResult, IrRankingResult, IrRankingScope};
 use crate::ln_policy::LnScorePolicy;
@@ -41,6 +42,7 @@ pub struct SelectIrBattleEntry {
     pub player_id: String,
     pub player_name: String,
     pub score_id: Option<String>,
+    pub ghost_available: bool,
     pub ex_score: u32,
     pub clear: String,
     pub bp: u32,
@@ -311,6 +313,8 @@ pub struct SelectIrRanking {
     /// キャッシュが前提とするランキング条件 (rule mode / 解決済み score key)。
     /// 変わったらキャッシュごと破棄する。
     context: String,
+    /// Shared by both caches. Each login fixes its own all_rules setting.
+    bms_ir_session: Option<RankingSession>,
     sender: Sender<FetchResult>,
     receiver: Receiver<FetchResult>,
     course_cache: HashMap<SelectCourseIrTarget, CachedCourseIr>,
@@ -341,6 +345,7 @@ impl Default for SelectIrRanking {
             in_flight: None,
             pending: None,
             context: String::new(),
+            bms_ir_session: None,
             sender,
             receiver,
             course_cache: HashMap::new(),
@@ -402,8 +407,10 @@ mod tests {
 
     fn result_global_ranking(rank: u32, ex_score: u32, total: u32) -> ResultIrRanking {
         ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: vec![ResultIrRankingEntry {
+                origin: None,
                 rank,
                 player_name: "player".to_string(),
                 ex_score,
@@ -426,10 +433,13 @@ mod tests {
         total: u32,
     ) -> IrRankingResult {
         IrRankingResult {
+            all_rules: None,
             chart: IrRankingChartRef { sha256: hash_to_hex(&sha256) },
             ranking: IrRankingBody {
                 scope: IrRankingScope::Global,
                 entries: vec![IrRankingEntry {
+                    name_prefix: String::new(),
+                    record: None,
                     rank,
                     scope_rank: None,
                     player: IrRankingPlayer {
@@ -528,6 +538,62 @@ mod tests {
             tempfile::Builder::new().prefix(&format!("bmz-select-ir-{name}-")).tempdir().unwrap();
         let root = temp.path().join("missing-profile");
         (temp, root)
+    }
+
+    #[test]
+    fn bms_ir_prefix_is_used_once_for_rankings_targets_and_battle_without_changing_identity() {
+        let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
+        for prefix in ["", "[N]", "[O]", "[N/s]", "[O/s]", "[s]"] {
+            raw.ranking.entries[0].name_prefix = prefix.into();
+            let name = format!("{prefix}player");
+            let display = chart_ranking_to_result_ir_ranking(&raw);
+            assert_eq!(display.entries[0].player_name, name);
+            assert_eq!(ranking_to_ir_snapshot(&raw).entries[0].player_name.as_str(), name);
+            assert_eq!(top_rival_snapshot(&raw).unwrap().display_name, name);
+            assert_eq!(ranking_targets(&raw), result_ranking_targets(&display));
+            let entry = battle_entries(&raw, Some(&RankingSession::default())).remove(0);
+            assert_eq!(entry.player_name, name);
+            assert_eq!(entry.player_id, "player");
+            assert_eq!(raw.ranking.entries[0].player.display_name, "player");
+        }
+    }
+
+    #[test]
+    fn bms_ir_battle_entries_honor_ghost_and_seed_independently() {
+        let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
+        raw.ranking.entries[0].score.random_seed = Some(0);
+        raw.ranking.entries[0].score.seed_scheme = Some("beatoraja_24bit_v1".into());
+        let legacy = battle_entries(&raw, Some(&RankingSession::default())).remove(0);
+        assert!(legacy.ghost_available);
+        assert_eq!(legacy.random_seed, Some(0));
+        let url = "https://battle-ranking.test";
+        RankingSession::logged_in(url, 123, true);
+        let session = RankingSession::current(url, "123").unwrap();
+        let battle = |raw: &IrRankingResult| battle_entries(raw, Some(&session)).remove(0);
+        assert!(!battle(&raw).ghost_available);
+        assert_eq!(battle(&raw).random_seed, None);
+        raw.all_rules = Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
+        assert!(!battle(&raw).ghost_available);
+        assert_eq!(battle(&raw).random_seed, None);
+        for ghost in [false, true] {
+            for seed in [false, true] {
+                raw.ranking.entries[0].record = Some(crate::ir::types::IrRankingRecord {
+                    client_kind: "bmz-lr2".into(),
+                    rule_mode: "Lr2Oraja".into(),
+                    ghost_available: Some(ghost),
+                    seed_replayable: Some(seed),
+                });
+                let entry = battle(&raw);
+                assert_eq!(entry.ghost_available, ghost);
+                assert_eq!(entry.random_seed, seed.then_some(0));
+                assert_eq!(entry.score_id.as_deref(), Some("score-1"));
+            }
+        }
+        for (scheme, seed) in [("future", 12), ("lr2", 0x7fff), ("beatoraja", -1)] {
+            raw.ranking.entries[0].score.seed_scheme = Some(scheme.into());
+            raw.ranking.entries[0].score.random_seed = Some(seed);
+            assert_eq!(battle(&raw).random_seed, None);
+        }
     }
 
     #[test]
@@ -713,9 +779,11 @@ mod tests {
         let mut select_ir = SelectIrRanking::default();
         let sha = [8u8; 32];
         let ranking = ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: (1..=25)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("Player{rank}"),
                     ex_score: 2000 - rank,
@@ -757,6 +825,84 @@ mod tests {
     }
 
     #[test]
+    fn bms_ir_mode_change_discards_old_chart_course_and_result_fetches() {
+        let mut config = ir_config(true);
+        let mut provider = IrProviderConfig::bms_ir();
+        provider.provider_key = provider.provider.clone();
+        provider.enabled = true;
+        provider.account_id = "123".into();
+        let url = "https://select-ranking.test";
+        provider.base_url = url.into();
+        config.primary_provider = provider.provider_key.clone();
+        config.providers = vec![provider];
+        let sha = [7; 32];
+        let mut select = SelectIrRanking::default();
+        let root = Path::new("");
+        let update = |select: &mut SelectIrRanking| {
+            select.update(
+                &config,
+                root,
+                "ctx",
+                LnScorePolicy::ForceLn,
+                Default::default(),
+                RuleMode::Beatoraja,
+                None,
+                None,
+                None,
+            );
+        };
+        RankingSession::logged_in(url, 123, false);
+        update(&mut select);
+        let previous = select.bms_ir_session.clone().unwrap();
+        let ranking = result_global_ranking(1, 2000, 2);
+        select.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
+        update(&mut select);
+        assert!(select.cache.contains_key(&sha));
+        let started = Instant::now();
+        select.in_flight = Some(("ctx".into(), sha, started));
+        select
+            .sender
+            .send((
+                "ctx".into(),
+                sha,
+                started,
+                Ok((raw_global_ranking(sha, 1, 2000, 2), None, None)),
+            ))
+            .unwrap();
+        let target = SelectCourseIrTarget {
+            library_course_id: None,
+            local_course_score_id: None,
+            course_hash: "course".into(),
+            rian_course_hash_v1: String::new(),
+            bms_ir_course_key: None,
+            double_option: Default::default(),
+            gauge: "Class".into(),
+            ln_policy: "ForceLn".into(),
+            rule_mode: RuleMode::Beatoraja,
+        };
+        select.course_in_flight = Some(("ctx".into(), target.clone(), started));
+        select
+            .course_sender
+            .send(("ctx".into(), target, started, Err(anyhow::anyhow!("old"))))
+            .unwrap();
+        RankingSession::logged_in(url, 123, true);
+        select.update_course(&config, root, "ctx", None);
+        assert!(select.course_cache.is_empty());
+        assert!(select.cache.is_empty());
+        update(&mut select);
+        select.cache_loaded_result(
+            &config,
+            crate::screens::result_ir::ResultIrLoadedChartRanking {
+                bms_ir_session: Some(previous),
+                chart_sha256_hex: hash_to_hex(&sha),
+                ranking,
+            },
+        );
+        assert!(select.cache.is_empty());
+        assert_eq!(select.bms_ir_session.unwrap().all_rules(), Some(true));
+    }
+
+    #[test]
     fn course_fetch_result_populates_select_skin_ranking_rows() {
         let mut select_ir = SelectIrRanking::default();
         let target = SelectCourseIrTarget {
@@ -795,12 +941,15 @@ mod tests {
                 target.clone(),
                 requested_at,
                 Ok(IrCourseRankingResult {
+                    all_rules: None,
                     course: IrCourseRankingCourseRef { course_hash: target.course_hash.clone() },
                     rule: None,
                     ranking: IrCourseRankingBody {
                         scope: IrRankingScope::Global,
                         entries: (1..=15)
                             .map(|rank| IrCourseRankingEntry {
+                                name_prefix: String::new(),
+                                record: None,
                                 rank,
                                 player: IrRankingPlayer {
                                     id: format!("player-{rank}"),
@@ -864,10 +1013,9 @@ mod tests {
     fn result_global_ranking_updates_cached_snapshot() {
         let mut select_ir = SelectIrRanking::default();
         let sha = [7u8; 32];
-        let old_global_battle_entries =
-            battle_entries(&raw_global_ranking(sha, 9, 1200, 10), SeedScheme::Beatoraja24);
+        let old_global_battle_entries = battle_entries(&raw_global_ranking(sha, 9, 1200, 10), None);
         let old_rival_battle_entries =
-            battle_entries(&raw_self_and_rivals_ranking(sha, 4, 1500, 5), SeedScheme::Beatoraja24);
+            battle_entries(&raw_self_and_rivals_ranking(sha, 4, 1500, 5), None);
         select_ir.cache.insert(
             sha,
             CachedChartIr {
@@ -992,8 +1140,18 @@ mod tests {
         let mut select_ir = SelectIrRanking::default();
         let sha = [7; 32];
         let context = "bms-rival-cycle";
+        select_ir.update(
+            &profile.ir,
+            &root,
+            context,
+            LnScorePolicy::ForceLn,
+            DoubleOptionScoreBucket::Off,
+            profile.play.rule_mode,
+            None,
+            None,
+            None,
+        );
         let requested_at = Instant::now();
-        select_ir.context = context.to_string();
         select_ir.in_flight = Some((context.to_string(), sha, requested_at));
         let mut rivals = raw_global_ranking(sha, 1, 1700, 1);
         rivals.ranking.scope = IrRankingScope::Rivals;
@@ -1014,6 +1172,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             profile.play.rule_mode,
             Some(sha),
+            None,
             None,
         );
         assert!(select_ir.active_rival_display_name().is_none());
@@ -1405,6 +1564,7 @@ mod tests {
                 RuleMode::Beatoraja,
                 sha,
                 None,
+                None,
             )
         };
 
@@ -1465,6 +1625,7 @@ mod tests {
                 RuleMode::Beatoraja,
                 sha,
                 None,
+                None,
             ),
             SelectIrResultLookup::Unavailable
         ));
@@ -1486,6 +1647,7 @@ mod tests {
                 DoubleOptionScoreBucket::Off,
                 RuleMode::Beatoraja,
                 sha,
+                None,
                 None,
             )
         };
@@ -1527,6 +1689,7 @@ mod tests {
                 DoubleOptionScoreBucket::Off,
                 RuleMode::Lr2,
                 Some(sha),
+                None,
                 None,
             );
         };
@@ -1592,6 +1755,7 @@ mod tests {
             RuleMode::Beatoraja,
             Some(sha),
             None,
+            None,
         );
         assert!(select_ir.in_flight.is_none());
         assert!(select_ir.pending.is_some());
@@ -1609,6 +1773,7 @@ mod tests {
             LnScorePolicy::ForceLn,
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
+            None,
             None,
             None,
         );
@@ -1638,6 +1803,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
             Some(sha),
+            None,
             None,
         );
         assert!(!select_ir.cache.contains_key(&sha));
@@ -1676,6 +1842,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
             Some(sha),
+            None,
             None,
         );
 
@@ -1722,6 +1889,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
             Some(sha),
+            None,
             None,
         );
 

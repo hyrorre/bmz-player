@@ -607,6 +607,7 @@ impl WinitApp {
                     active.running.best_ex_score,
                     active.running.gameplay.session.chart.metadata.kaleid.clone(),
                     active.running.gameplay.session.chart.identity.file_md5,
+                    Some(active.running.gameplay.session.scored_total_notes),
                 )
             })
             .or_else(|| {
@@ -621,10 +622,17 @@ impl WinitApp {
                             .flatten(),
                         preloaded.preloaded.chart.metadata.kaleid.clone(),
                         preloaded.preloaded.chart.identity.file_md5,
+                        self.play
+                            .pending_decide
+                            .as_ref()
+                            .filter(|decide| decide.chart_id == preloaded.chart_id)
+                            .map(|decide| decide.snapshot.total_notes),
                     )
                 })
             });
-        let Some((score_key, target, local_best_ex_score, provenance, chart_md5)) = source else {
+        let Some((score_key, target, local_best_ex_score, provenance, chart_md5, total_notes)) =
+            source
+        else {
             return;
         };
         if !target.uses_ir_ranking() {
@@ -652,6 +660,7 @@ impl WinitApp {
             score_key.rule_mode,
             Some(score_key.chart_sha256),
             Some(chart_md5),
+            total_notes,
         );
         let resolved = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,

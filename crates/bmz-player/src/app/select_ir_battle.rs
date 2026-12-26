@@ -479,7 +479,12 @@ impl WinitApp {
             crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
                 .is_some_and(crate::ir::bms_ir::is_bms_ir_config);
         let has_score_id = entry.score_id.as_deref().is_some_and(|value| !value.is_empty());
-        match ir_ranking_battle_route(is_bms_ir, has_score_id, entry.random_seed.is_some()) {
+        match ir_ranking_battle_route(
+            is_bms_ir,
+            has_score_id,
+            entry.ghost_available,
+            entry.random_seed.is_some(),
+        ) {
             IrRankingBattleRoute::Replay | IrRankingBattleRoute::Ghost => {}
             IrRankingBattleRoute::Seed => {
                 let provider =
@@ -493,7 +498,7 @@ impl WinitApp {
             }
             IrRankingBattleRoute::Missing => {
                 self.show_ir_battle_error(if is_bms_ir {
-                    "ranking entry has no arrangement seed"
+                    "ranking entry has neither a usable ghost nor arrangement seed"
                 } else {
                     "ranking entry has neither replay nor arrangement seed"
                 });
@@ -996,12 +1001,13 @@ enum IrRankingBattleRoute {
 fn ir_ranking_battle_route(
     is_bms_ir: bool,
     has_score_id: bool,
+    ghost_available: bool,
     has_seed: bool,
 ) -> IrRankingBattleRoute {
-    match (is_bms_ir, has_score_id, has_seed) {
-        (true, true, _) => IrRankingBattleRoute::Ghost,
-        (_, false, true) => IrRankingBattleRoute::Seed,
-        (false, true, _) => IrRankingBattleRoute::Replay,
+    match (is_bms_ir, has_score_id, ghost_available, has_seed) {
+        (true, true, true, _) => IrRankingBattleRoute::Ghost,
+        (false, true, _, _) => IrRankingBattleRoute::Replay,
+        (_, _, _, true) => IrRankingBattleRoute::Seed,
         _ => IrRankingBattleRoute::Missing,
     }
 }
@@ -1061,6 +1067,7 @@ mod tests {
             player_id: "id".to_string(),
             player_name: "RIVAL".to_string(),
             score_id: Some("score-id".into()),
+            ghost_available: true,
             ex_score: 3,
             clear: "Hard".into(),
             bp: 2,
@@ -1120,6 +1127,7 @@ mod tests {
                     player_id: "rival-id".to_string(),
                     player_name: "RIVAL".to_string(),
                     score_id: Some("score-id".to_string()),
+                    ghost_available: true,
                     ex_score: 1234,
                     clear: "Hard".to_string(),
                     bp: 7,
@@ -1191,11 +1199,14 @@ mod tests {
             (false, false, false, Missing),
         ] {
             assert_eq!(
-                ir_ranking_battle_route(is_bms_ir, has_score_id, has_seed),
+                ir_ranking_battle_route(is_bms_ir, has_score_id, true, has_seed),
                 expected,
                 "bms_ir={is_bms_ir} score_id={has_score_id} seed={has_seed}"
             );
         }
+        assert_eq!(ir_ranking_battle_route(true, true, false, true), Seed);
+        assert_eq!(ir_ranking_battle_route(true, true, false, false), Missing);
+        assert_eq!(ir_ranking_battle_route(false, true, false, false), Replay);
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub(super) fn spawn_fetch(
 pub(super) fn spawn_course_fetch(
     provider: String,
     base_url: String,
+    bms_ir_session: Option<RankingSession>,
     profile_root: std::path::PathBuf,
     context: String,
     target: SelectCourseIrTarget,
@@ -61,9 +62,14 @@ pub(super) fn spawn_course_fetch(
     sender: Sender<CourseFetchResult>,
 ) {
     tokio::spawn(async move {
-        let result =
-            crate::ir::ranking::fetch_course_ranking(&profile_root, &provider, &base_url, &target)
-                .await;
+        let result = crate::ir::ranking::fetch_course_ranking(
+            &profile_root,
+            &provider,
+            &base_url,
+            bms_ir_session.as_ref(),
+            &target,
+        )
+        .await;
         let _ = sender.send((context, target, requested_at, result));
     });
 }
@@ -241,7 +247,7 @@ fn now_unix_seconds() -> i64 {
 pub(super) fn top_rival_snapshot(rivals: &IrRankingResult) -> Option<SelectRivalSnapshot> {
     let entry = rivals.ranking.entries.first()?;
     Some(SelectRivalSnapshot {
-        display_name: entry.player.display_name.clone(),
+        display_name: entry.player.ranking_name(&entry.name_prefix),
         numeric_score_available: true,
         ex_score: entry.score.ex_score,
         clear_index: bmz_core::clear::ClearType::from_label(&entry.score.clear)
@@ -263,49 +269,61 @@ pub(super) fn ranking_targets(ranking: &IrRankingResult) -> Vec<ResolvedTarget> 
         .ranking
         .entries
         .iter()
-        .map(|entry| ResolvedTarget::from_ranking(&entry.player.display_name, entry.score.ex_score))
+        .map(|entry| {
+            ResolvedTarget::from_ranking(
+                &entry.player.ranking_name(&entry.name_prefix),
+                entry.score.ex_score,
+            )
+        })
         .collect()
-}
-
-/// `seed_scheme` を返さないランキング行の seed 形式。
-/// BMS-IR は形式を明示するため、無い行は判別不能として扱う。
-pub(super) fn default_seed_scheme(ir_config: &IrConfig) -> SeedScheme {
-    if crate::ir::provider_key::primary_provider_config(ir_config)
-        .is_some_and(crate::ir::bms_ir::is_bms_ir_config)
-    {
-        SeedScheme::Unknown
-    } else {
-        SeedScheme::Beatoraja24
-    }
 }
 
 pub(super) fn battle_entries(
     ranking: &IrRankingResult,
-    default_seed_scheme: SeedScheme,
+    bms_ir_session: Option<&RankingSession>,
 ) -> Vec<SelectIrBattleEntry> {
+    // BMS-IR identifies its seed format explicitly. Other IRs default to beatoraja.
+    let default_seed_scheme =
+        if bms_ir_session.is_some() { SeedScheme::Unknown } else { SeedScheme::Beatoraja24 };
+    // A partial all_rules response must not authorize an unconfirmed seed or ghost.
+    let legacy = ranking.all_rules.is_none()
+        && bms_ir_session.and_then(RankingSession::all_rules) != Some(true);
     ranking
         .ranking
         .entries
         .iter()
-        .map(|entry| SelectIrBattleEntry {
-            rank: entry.rank,
-            player_id: entry.player.id.clone(),
-            player_name: entry.player.display_name.clone(),
-            score_id: entry.score.score_id.clone(),
-            ex_score: entry.score.ex_score,
-            clear: entry.score.clear.clone(),
-            bp: entry.score.min_bp,
-            max_combo: entry.score.max_combo,
-            gauge: entry.score.gauge.clone(),
-            verification: entry.score.verification.clone(),
-            arrange_1p: entry.score.arrange_1p.clone(),
-            arrange_2p: entry.score.arrange_2p.clone(),
-            random_seed: entry.score.random_seed,
-            seed_scheme: SeedScheme::from_ir_value(
-                entry.score.seed_scheme.as_deref(),
-                default_seed_scheme,
-            ),
-            double_option: entry.score.double_option.clone(),
+        .map(|entry| {
+            let record = entry.record.as_ref();
+            // Only legacy rankings can infer availability from score_id or a raw seed.
+            // Drop unusable seeds before both the preview and the ghost fallback.
+            let ghost_available = record.and_then(|r| r.ghost_available).unwrap_or(legacy);
+            let seed_scheme =
+                SeedScheme::from_ir_value(entry.score.seed_scheme.as_deref(), default_seed_scheme);
+            let random_seed = entry.score.random_seed.filter(|&seed| {
+                match record.and_then(|r| r.seed_replayable) {
+                    None => legacy,
+                    Some(false) => false,
+                    Some(true) => seed_scheme.accepts_seed(seed),
+                }
+            });
+            SelectIrBattleEntry {
+                rank: entry.rank,
+                player_id: entry.player.id.clone(),
+                player_name: entry.player.ranking_name(&entry.name_prefix),
+                score_id: entry.score.score_id.clone(),
+                ghost_available,
+                ex_score: entry.score.ex_score,
+                clear: entry.score.clear.clone(),
+                bp: entry.score.min_bp,
+                max_combo: entry.score.max_combo,
+                gauge: entry.score.gauge.clone(),
+                verification: entry.score.verification.clone(),
+                arrange_1p: entry.score.arrange_1p.clone(),
+                arrange_2p: entry.score.arrange_2p.clone(),
+                random_seed,
+                seed_scheme,
+                double_option: entry.score.double_option.clone(),
+            }
         })
         .collect()
 }

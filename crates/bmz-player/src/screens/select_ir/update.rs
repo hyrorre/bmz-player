@@ -1,6 +1,19 @@
 use super::*;
 
+fn ranking_session(config: &IrConfig) -> Option<RankingSession> {
+    crate::ir::provider_key::primary_provider_config(config).and_then(RankingSession::for_provider)
+}
+
 impl SelectIrRanking {
+    fn update_context(&mut self, ir_config: &IrConfig, context: &str) {
+        let session = ranking_session(ir_config);
+        if self.context != context || self.bms_ir_session != session {
+            self.context = context.to_string();
+            self.bms_ir_session = session;
+            self.clear();
+        }
+    }
+
     /// 選択中のrianIRライバルだけを全曲キャッシュする。切り替え直後は
     /// network.db の値をワーカーから受け取り、通信更新は起動中の取得条件ごとに1回だけ実行する。
     pub fn update_rival(&mut self, target: Option<SelectRivalFetchTarget>, profile_root: &Path) {
@@ -146,12 +159,10 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         selected: Option<[u8; 32]>,
         selected_md5: Option<[u8; 16]>,
+        total_notes: Option<u32>,
     ) {
-        if self.context != context {
-            self.context = context.to_string();
-            self.clear();
-        }
-        self.drain_chart_fetches(ir_config);
+        self.update_context(ir_config, context);
+        self.drain_chart_fetches();
 
         let Some(provider) = enabled_provider(ir_config) else {
             return;
@@ -178,6 +189,7 @@ impl SelectIrRanking {
                         rule_mode,
                         sha256,
                         selected_md5,
+                        total_notes,
                     );
                 }
             }
@@ -203,11 +215,12 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         sha256: [u8; 32],
         md5: Option<[u8; 16]>,
+        total_notes: Option<u32>,
     ) -> SelectIrResultLookup {
-        if self.context != context {
+        if self.context != context || self.bms_ir_session != ranking_session(ir_config) {
             return SelectIrResultLookup::Unavailable;
         }
-        self.drain_chart_fetches(ir_config);
+        self.drain_chart_fetches();
         let Some(provider) = enabled_provider(ir_config) else {
             return SelectIrResultLookup::Unavailable;
         };
@@ -236,6 +249,7 @@ impl SelectIrRanking {
                 rule_mode,
                 sha256,
                 md5,
+                total_notes,
             );
         }
         SelectIrResultLookup::Loading
@@ -250,17 +264,20 @@ impl SelectIrRanking {
         rule_mode: RuleMode,
         sha256: [u8; 32],
         md5: Option<[u8; 16]>,
+        total_notes: Option<u32>,
     ) {
         let requested_at = Instant::now();
         self.in_flight = Some((self.context.clone(), sha256, requested_at));
         spawn_fetch(
             ResultIrQuery {
+                bms_ir_session: self.bms_ir_session.clone(),
                 local_score_id: None,
                 profile_root: profile_root.to_path_buf(),
                 provider: provider.0,
                 base_url: provider.1,
                 chart_sha256_hex: hash_to_hex(&sha256),
                 chart_md5_hex: md5.as_ref().map(|md5| hash_to_hex(md5)),
+                total_notes,
                 ln_policy,
                 double_option,
                 rule_mode,
@@ -273,7 +290,7 @@ impl SelectIrRanking {
     }
 
     /// 完了した譜面ランキングの取得結果をキャッシュへ取り込む。
-    fn drain_chart_fetches(&mut self, ir_config: &IrConfig) {
+    fn drain_chart_fetches(&mut self) {
         while let Ok((result_context, sha256, requested_at, result)) = self.receiver.try_recv() {
             let is_current = self.in_flight.as_ref().is_some_and(
                 |(context, in_flight_sha, in_flight_requested_at)| {
@@ -298,7 +315,7 @@ impl SelectIrRanking {
                 continue;
             }
             let completed_at = Instant::now();
-            let default_seed_scheme = default_seed_scheme(ir_config);
+            let session = self.bms_ir_session.as_ref();
             let entry = match result {
                 Ok((global, self_and_rivals, rivals)) => {
                     let global_ranking = chart_ranking_to_result_ir_ranking(&global);
@@ -312,10 +329,10 @@ impl SelectIrRanking {
                         self_and_rivals_ranking,
                         self_and_rivals_scroll_offset: 0,
                         rival: rivals.as_ref().and_then(top_rival_snapshot),
-                        global_battle_entries: battle_entries(&global, default_seed_scheme),
+                        global_battle_entries: battle_entries(&global, session),
                         self_and_rivals_battle_entries: self_and_rivals
                             .as_ref()
-                            .map(|ranking| battle_entries(ranking, default_seed_scheme))
+                            .map(|ranking| battle_entries(ranking, session))
                             .unwrap_or_default(),
                         battle_entries_loaded: true,
                         global_targets: ranking_targets(&global),
@@ -361,10 +378,7 @@ impl SelectIrRanking {
         context: &str,
         selected: Option<SelectCourseIrTarget>,
     ) {
-        if self.context != context {
-            self.context = context.to_string();
-            self.clear();
-        }
+        self.update_context(ir_config, context);
         while let Ok((result_context, target, requested_at, result)) =
             self.course_receiver.try_recv()
         {
@@ -431,6 +445,7 @@ impl SelectIrRanking {
                     spawn_course_fetch(
                         provider.0,
                         provider.1,
+                        self.bms_ir_session.clone(),
                         profile_root.to_path_buf(),
                         self.context.clone(),
                         target,
@@ -443,7 +458,20 @@ impl SelectIrRanking {
         }
     }
 
-    /// Result 画面でスコア送信と同時に取得した Global ranking を選曲キャッシュへ反映する。
+    pub(crate) fn cache_loaded_result(
+        &mut self,
+        config: &IrConfig,
+        loaded: crate::screens::result_ir::ResultIrLoadedChartRanking,
+    ) {
+        if loaded.bms_ir_session != self.bms_ir_session
+            || loaded.bms_ir_session != ranking_session(config)
+        {
+            return;
+        }
+        self.cache_result_global_ranking(&loaded.chart_sha256_hex, &loaded.ranking);
+    }
+
+    /// Result 画面で取得した Global ranking を選曲キャッシュへ反映する。
     pub fn cache_result_global_ranking(
         &mut self,
         chart_sha256_hex: &str,

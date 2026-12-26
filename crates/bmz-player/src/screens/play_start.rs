@@ -81,6 +81,15 @@ pub enum SeedScheme {
 }
 
 impl SeedScheme {
+    pub(crate) fn accepts_seed(self, seed: i64) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Lr2 => lr2_seed_from_ir(seed).is_some(),
+            Self::Beatoraja24 => u64::try_from(seed)
+                .is_ok_and(|value| value <= crate::random_option_seed::RANDOM_OPTION_SEEDS_MAX),
+        }
+    }
+
     /// IRの `seed_scheme` 値を解釈する。欠落・空文字の場合は `fallback` を返す。
     pub fn from_ir_value(value: Option<&str>, fallback: Self) -> Self {
         let Some(value) = value else {
