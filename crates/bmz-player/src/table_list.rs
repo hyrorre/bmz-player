@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::config::app_config::DifficultyTableSource;
+use crate::difficulty_table::TableResponseLimit;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableListEntry {
@@ -188,11 +190,34 @@ fn matches_search(search: Option<&str>, entry: &TableListEntry) -> bool {
         .any(|value| value.to_lowercase().contains(&needle))
 }
 
+/// The list is one small JSON document (the largest preset is about 340 KB).
+/// Both bounds keep a stalled or hostile list host from holding the picker.
+const TABLE_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+const TABLE_LIST_MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 pub(crate) async fn fetch_table_list_with_client(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<TableListFetch> {
-    let response = crate::difficulty_table::fetch_table_response(client, url, "table list").await?;
+    fetch_table_list_limited(
+        client,
+        url,
+        TableResponseLimit {
+            timeout: TABLE_LIST_TIMEOUT,
+            max_body_bytes: TABLE_LIST_MAX_BODY_BYTES,
+        },
+    )
+    .await
+}
+
+async fn fetch_table_list_limited(
+    client: &reqwest::Client,
+    url: &str,
+    limit: TableResponseLimit,
+) -> Result<TableListFetch> {
+    let response =
+        crate::difficulty_table::fetch_table_response_within(client, url, "table list", limit)
+            .await?;
     parse_table_list(response.body())
         .with_context(|| format!("difficulty table list from {url}: {}", response.diagnostic()))
 }
@@ -200,6 +225,21 @@ pub(crate) async fn fetch_table_list_with_client(
 pub(crate) async fn fetch_table_list(url: &str) -> Result<TableListFetch> {
     let client = crate::difficulty_table::build_difficulty_table_client()?;
     fetch_table_list_with_client(&client, url).await
+}
+
+#[cfg(test)]
+async fn serve_once(response: String) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 1024];
+        let _ = stream.read(&mut request).await.unwrap();
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+    (format!("http://{address}/tables.json"), task)
 }
 
 #[cfg(test)]
@@ -431,5 +471,57 @@ mod tests {
         assert_eq!(fetch.skipped, 0);
         assert_eq!(fetch.entries.len(), 1);
         assert_eq!(fetch.entries[0].name, "Test");
+    }
+
+    #[tokio::test]
+    async fn fetch_table_list_rejects_a_body_over_the_limit() {
+        use crate::difficulty_table::TableResponseLimit;
+
+        let client = crate::difficulty_table::build_difficulty_table_client().unwrap();
+        let body = "x".repeat(5000);
+        // With and without a declared length, so the cap holds while reading too.
+        for headers in [format!("content-length: {}\r\n", body.len()), String::new()] {
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{headers}connection: close\r\n\r\n{body}"
+            );
+            let (url, server) = serve_once(response).await;
+
+            let error = fetch_table_list_limited(
+                &client,
+                &url,
+                TableResponseLimit { timeout: Duration::from_secs(5), max_body_bytes: 1024 },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            server.await.unwrap();
+
+            assert!(error.contains("exceeds 1024 bytes"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_table_list_times_out_when_the_host_stalls() {
+        use crate::difficulty_table::TableResponseLimit;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let client = crate::difficulty_table::build_difficulty_table_client().unwrap();
+
+        let error = fetch_table_list_limited(
+            &client,
+            &format!("http://{address}/tables.json"),
+            TableResponseLimit { timeout: Duration::from_millis(200), max_body_bytes: 4096 },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        server.abort();
+
+        assert!(error.contains("timed out"), "{error}");
     }
 }

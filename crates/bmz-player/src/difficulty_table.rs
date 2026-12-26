@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bmz_core::course::CourseDefinition;
@@ -334,31 +335,127 @@ pub(crate) async fn fetch_table_response(
         .send()
         .await
         .with_context(|| format!("difficulty table request failed: stage={stage} url={url}"))?;
-    let status = response.status();
-    let final_url = response.url().to_string();
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("<missing>")
-        .to_string();
-    let body = response.text().await.with_context(|| {
+    let meta = TableResponseMeta::capture(&response, url, stage);
+    let body = response
+        .text()
+        .await
+        .with_context(|| format!("difficulty table response read failed: {}", meta.describe()))?;
+    meta.finish(body)
+}
+
+/// [`fetch_table_response`] with a timeout on every step and a hard cap on the
+/// body size. The body is read in chunks and decoded as UTF-8.
+pub(crate) async fn fetch_table_response_within(
+    client: &reqwest::Client,
+    url: &str,
+    stage: &'static str,
+    limit: TableResponseLimit,
+) -> Result<TableResponse> {
+    let response = tokio::time::timeout(limit.timeout, client.get(url).send())
+        .await
+        .with_context(|| {
+            format!(
+                "difficulty table request timed out after {:?}: stage={stage} url={url}",
+                limit.timeout
+            )
+        })?
+        .with_context(|| format!("difficulty table request failed: stage={stage} url={url}"))?;
+    let meta = TableResponseMeta::capture(&response, url, stage);
+    let exceeds = || {
         format!(
-            "difficulty table response read failed: stage={stage} url={url} final_url={final_url} status={status} content_type={content_type:?}"
+            "difficulty table response exceeds {} bytes: {}",
+            limit.max_body_bytes,
+            meta.describe()
         )
-    })?;
-    let response = TableResponse {
-        stage,
-        requested_url: url.to_string(),
-        final_url,
-        status,
-        content_type,
-        body,
     };
-    if !status.is_success() {
-        bail!("difficulty table HTTP error: {}", response.diagnostic());
+    if response.content_length().is_some_and(|length| length > limit.max_body_bytes as u64) {
+        bail!("{}", exceeds());
     }
-    Ok(response)
+    let mut response = response;
+    let mut body = Vec::new();
+    loop {
+        let chunk = tokio::time::timeout(limit.timeout, response.chunk())
+            .await
+            .with_context(|| {
+                format!(
+                    "difficulty table response read timed out after {:?}: {}",
+                    limit.timeout,
+                    meta.describe()
+                )
+            })?
+            .with_context(|| {
+                format!("difficulty table response read failed: {}", meta.describe())
+            })?;
+        match chunk {
+            Some(bytes) => {
+                if body.len() + bytes.len() > limit.max_body_bytes {
+                    bail!("{}", exceeds());
+                }
+                body.extend_from_slice(&bytes);
+            }
+            None => break,
+        }
+    }
+    meta.finish(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Bounds on one table document request: how long each step may take and how
+/// large the body may be.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TableResponseLimit {
+    pub timeout: Duration,
+    pub max_body_bytes: usize,
+}
+
+/// How a table document was answered, before its body is read.
+struct TableResponseMeta {
+    stage: &'static str,
+    requested_url: String,
+    final_url: String,
+    status: reqwest::StatusCode,
+    content_type: String,
+}
+
+impl TableResponseMeta {
+    fn capture(response: &reqwest::Response, url: &str, stage: &'static str) -> Self {
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("<missing>")
+            .to_string();
+        Self {
+            stage,
+            requested_url: url.to_string(),
+            final_url: response.url().to_string(),
+            status: response.status(),
+            content_type,
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "stage={} url={} final_url={} status={} content_type={:?}",
+            self.stage, self.requested_url, self.final_url, self.status, self.content_type,
+        )
+    }
+
+    /// Builds the response and rejects an error status, which only the body
+    /// can explain.
+    fn finish(self, body: String) -> Result<TableResponse> {
+        let response = TableResponse {
+            stage: self.stage,
+            requested_url: self.requested_url,
+            final_url: self.final_url,
+            status: self.status,
+            content_type: self.content_type,
+            body,
+        };
+        if !response.status.is_success() {
+            bail!("difficulty table HTTP error: {}", response.diagnostic());
+        }
+        Ok(response)
+    }
 }
 
 fn table_level_symbol(header: &HeaderJson) -> String {
