@@ -363,6 +363,14 @@ pub(super) fn build_library_settings_sections(
             if !state.add_table_error.is_empty() {
                 ui.colored_label(egui::Color32::RED, state.add_table_error.as_str());
             }
+            build_table_list_import(
+                ui,
+                config,
+                &mut state.table_list_picker,
+                text,
+                &mut actions.table_fetch_urls,
+                &mut save_clicked,
+            );
             ui.label(tr!(text, "settings-tables-help"));
         });
 

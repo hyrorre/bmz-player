@@ -7,6 +7,7 @@ pub(super) struct LibrarySettingsState {
     add_root_error: String,
     new_table_url: String,
     add_table_error: String,
+    pub(super) table_list_picker: TableListPickerState,
     pub(super) score: ScoreImportForm,
     pub(super) replay: ReplayImportForm,
 }
@@ -334,6 +335,8 @@ mod mixer;
 mod obs;
 #[path = "settings_panel/score_import.rs"]
 mod score_import;
+#[path = "settings_panel/table_list.rs"]
+mod table_list;
 
 use audio_video::{AudioVideoSectionContext, build_audio_video_settings_sections};
 use integration::build_integration_settings_sections;
@@ -342,6 +345,7 @@ use library::build_library_settings_sections;
 pub(super) use main::build_settings_panel;
 pub(super) use obs::build_obs_settings_section;
 use score_import::{build_replay_import_section, build_score_import_section};
+use table_list::{TableListPickerState, build_table_list_import};
 
 #[cfg(test)]
 mod library_state_tests {
