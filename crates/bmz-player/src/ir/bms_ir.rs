@@ -1073,6 +1073,11 @@ mod tests {
     async fn battle_ghost_fetches_only_the_selected_score_and_preserves_judgements() {
         use bmz_core::judge::Judge::{Bad, EmptyPoor, Good, Great, PGreat, Poor};
 
+        let encoded = crate::storage::score_db::encode_beatoraja_ghost(&[0, 1, 2, 3, 4]).unwrap();
+        let compressed = serde_json::json!({
+            "score_id": "s4",
+            "ghost": {"format":"beatoraja-judge-history","seed_scheme":"beatoraja_24bit_v1","data":encoded}
+        }).to_string();
         let (base_url, requests) = spawn_mock_server(vec![
             ok(
                 r#"{"score_id":"s1","ghost":{"format":"beatoraja-judge-history","seed_scheme":"beatoraja","data":[0,1,2,3,4]}}"#,
@@ -1081,6 +1086,7 @@ mod tests {
                 r#"{"score_id":"s2","ghost":{"format":"lr2-ghost-text","seed_scheme":"lr2","data":"@2qCBAZ"}}"#,
             ),
             ok(r#"{"score_id":"s3","ghost":null}"#),
+            ok(Box::leak(compressed.into_boxed_str())),
         ]);
         let client =
             BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
@@ -1088,6 +1094,7 @@ mod tests {
             ("s1", Some(vec![PGreat, Great, Good, Bad, Poor])),
             ("s2", Some(vec![EmptyPoor, EmptyPoor, Great, PGreat, Great, PGreat, Good, Bad, Poor])),
             ("s3", None),
+            ("s4", Some(vec![PGreat, Great, Good, Bad, Poor])),
         ] {
             let result = client.fetch_battle_ghost(score_id, "123", "secret-token").await.unwrap();
             assert_eq!(result, expected);
@@ -1109,6 +1116,7 @@ mod tests {
             r#"{"score_id":"s","ghost":{"format":"unknown","data":[0]}}"#,
             r#"{"score_id":"s","ghost":{"format":"beatoraja-judge-history","data":[5]}}"#,
             r#"{"score_id":"s","ghost":{"format":"beatoraja-judge-history","data":[]}}"#,
+            r#"{"score_id":"s","ghost":{"format":"beatoraja-judge-history","data":"invalid"}}"#,
             r#"{"score_id":"s","ghost":{"format":"lr2-ghost-text","data":"D9999999999999999999999"}}"#,
         ];
         let (base_url, requests) = spawn_mock_server(bodies.into_iter().map(ok).collect());

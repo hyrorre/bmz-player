@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{BmsIrClient, authenticated_request_value, parse_player_id};
-use crate::storage::score_db::battle_ghost_judges;
+use crate::storage::score_db::{battle_ghost_judges, decode_battle_ghost};
 use crate::storage::score_import::decode_lr2_battle_ghost;
 
 pub(super) const MAX_GHOST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -22,9 +22,18 @@ struct GhostResponse {
 #[serde(tag = "format", content = "data")]
 enum Ghost {
     #[serde(rename = "beatoraja-judge-history")]
-    History(Vec<u8>),
+    History(JudgeHistory),
     #[serde(rename = "lr2-ghost-text")]
     Lr2(String),
+}
+
+// Cross-client rankings also return BMZ's gzip/base64url representation.
+// Keep the exact judgement count in both cases for the EX and chart checks.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JudgeHistory {
+    Encoded(String),
+    Codes(Vec<u8>),
 }
 
 impl BmsIrClient {
@@ -70,7 +79,12 @@ impl BmsIrClient {
             bail!("BMS-IR battle ghost response does not match the requested score");
         }
         match body.ghost {
-            Some(Ghost::History(codes)) => battle_ghost_judges(&codes).map(Some),
+            Some(Ghost::History(JudgeHistory::Codes(codes))) => {
+                battle_ghost_judges(&codes).map(Some)
+            }
+            Some(Ghost::History(JudgeHistory::Encoded(text))) => {
+                decode_battle_ghost(&text).map(Some)
+            }
             Some(Ghost::Lr2(text)) => decode_lr2_battle_ghost(&text).map(Some),
             None => Ok(None),
         }
