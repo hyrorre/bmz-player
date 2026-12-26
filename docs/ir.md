@@ -1191,16 +1191,22 @@ payloadと署名は次のとおりです。
 - 既定では無効です。BMS-IRの数値IDとLR2のgame tokenを、秘密情報の保存先に保存します。
 - ログインした後はprimary providerに選べ、既存のqueueから単曲と、最後のコース / 段位のscoreを送ります。
 - ランキング、登録したライバルとbestの同期、BMS-IRの難易度表、サーバーからローカルへの自己スコアの同期を、providerごとのcacheで扱います。ライバルの追加・解除はWebで行います。
+- 単曲・段位・コースのランキングは、BMS-IRのWeb設定「ランキングに含める本体」に従います。たとえば「LR2系すべて」を選ぶと、BMZ Playerで出した自分の記録も一覧から外れます。プレイに使うルールやスコアの送信先は変わりません。
+  - ログイン応答の `capabilities.ranking_all_rules` が `true` の場合、`/ranking` と `/course-ranking` に `all_rules: true` を追加します。従来のルール・LN・BATTLEの指定は維持します。保存済みのgame tokenで起動した場合は最初の取得時に機能を確認します。非対応のサーバーでは従来の要求を使います。
+  - CN / HCNやBATTLEなどで `all_rules.applied` が `false` の場合は同じルールの記録だけを表示します。選曲・リザルト・CLIでは、名前の前にサーバーの `name_prefix`（`[N]`、`[O]`、`[N/s]`、`[O/s]`、`[s]` または空文字）を付けます。Webで非表示にした印は補いません。
+  - リザルトのF1「IR ランキング」とCLIでは、対象本体（`all_rules.clients`）と各記録の本体・ルール（`record.client_kind`、`record.rule_mode`）を確認できます。
+  - 選曲のキャッシュは全ルール取得の可否を保持するログイン単位で分けます。`/score` で全ルール取得を指定できないため、対応時と機能確認前は送信後に `/ranking` を取得します。取得条件の違う送信応答の順位や `previous_rank` は使いません。
 - プライマリIRがBMS-IRの場合、選曲の数字キー`7`または対応スキンのライバル選択から、登録済みの相手を1人選べます。選択中の相手のベストを比較とプレイ目標に使います。`NONE`では通常のランプを表示します。DXルールはライバル選択の対象外です。
-- [G-BATTLE](controls.md#g-battle)では、単曲ランキングの`score_id`がある行を決定したときだけ、`POST /api/bmz-player/v1/ghost`でゴーストを取得します。カーソル移動時や登録ライバルのベスト同期時には取得しません。
-  - 応答の`score_id`と判定列から求めたEXを選択した行と照合します。`beatoraja-judge-history`の判定配列と`lr2-ghost-text`の圧縮文字列に対応します。応答は4 MiB、展開後の判定は200万件が上限です。
+- [G-BATTLE](controls.md#g-battle)では、単曲ランキングで `score_id` があり、`record.ghost_available` が `true` の行を決定したときだけ、`POST /api/bmz-player/v1/ghost` でゴーストを取得します。カーソル移動時や登録ライバルのベスト同期時には取得しません。
+  - `record.seed_replayable` が `true` で、形式と値を解釈できるseedだけを配置のプレビューと対戦に使います。従来の応答で利用可否がない場合は、従来どおり `score_id` とseedの有無で判断します。
+  - 応答の`score_id`と判定列から求めたEXを選択した行と照合します。`beatoraja-judge-history`の判定配列・gzip圧縮したBase64url文字列と、`lr2-ghost-text`の圧縮文字列に対応します。応答は4 MiB、展開後の判定は200万件が上限です。
   - 有効なゴーストがあればseedがなくても開始できます。`score_id`がない場合、`ghost: null`、不正な応答、通信失敗の場合は、seedがあれば相手側をAUTOPLAYにし、なければエラーを表示します。
   - 配置seedがない場合や`seed_scheme`が空・欠落・未知の場合は、ローカルのseedで配置します。読み込んだ相手譜面の採点数と判定列の件数（空POORを除く）が合わない場合や動的分岐がある場合は、相手側をAUTOPLAYに切り替えます。
 - 登録ライバルのベスト同期の`play_seed`は形式を判別できないため、ライバルの配置オプションとローカルのseedを使います。[本番応答の確認記録](../notes/2026/2026-11-17-bms-ir-lr2-seed-review.md)
 - 選曲では、Kaleid解析情報が未記録の旧ライブラリでも、単曲・コースのランキングを取得できます。旧プレイのスコア送信には、プレイ時のKaleid解析情報が必要です。
 - オートプレイ・リプレイ再生のResultで選曲キャッシュを使えない場合は、コース中間の単曲Resultを含め、実際に再生した譜面のKaleid解析情報でランキング取得可否を判定します。
 - BMS / PMSはMD5、BMSONはBMS-IR互換のSHA hashで照合します。
-- 単曲ランキングの取得要求には、譜面のファイルMD5が分かるときだけ`chart_md5`（小文字32桁の16進）を`chart_sha256`と一緒に送ります。サーバーが旧IRの記録を引くときの補助です。BMSONもファイルMD5を計算するため送ります。送らないのは、選曲でライブラリに無く表データにもMD5が無い譜面と、sha256だけを受け取るCLIの`ir ranking`です。
+- 単曲は旧IRの記録を検索できるよう、ファイルMD5が分かる場合に `chart_md5`（小文字32桁の16進）を `chart_sha256` と一緒に送ります。BMSONとCLIの `ir ranking` でも登録済みのMD5を使います。全ルール取得時は採点対象のノーツ数が分かる場合に `total_notes` も送ります。分岐のある譜面ではライブラリのノーツ数を使いません。
 - 送信の対象は、Beatoraja / LR2orajaのルール、実際のLN / CN / HCN、Off / Flip / Battle / Battle ASの、4 / 5 / 6 / 7 / 8 / 9 / 10 / 14 / 24 / 48Kです。BattleとBattle ASは別の区分、G-BATTLEは通常の区分を使います。4 / 6 / 8KもBMS-IRの正規のキーモードとして送ります。
 - DX、full autoplay、リプレイ再生、プラクティス、実効アシスト、リプレイファイルの送受信、local backfillは対象外です。
 - クリアは`Failed` / `Easy` / `Normal` / `Hard` / `ExHard` / `FullCombo` / `Perfect` / `Max`と、`gauge`が`AssistEasy`の`LightAssistEasy`を送ります。後者はASSIST EASYゲージ（GASの最終ゲージを含む）のクリアで、実効アシストのプレイはqueueに入りません。実効Assistのランプである`AssistEasy`は送りません。ランプを`Easy`などへ置き換えて送ることもしません。
