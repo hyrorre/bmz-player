@@ -1,0 +1,11 @@
+{
+  "name": "msg_tricky_strings",
+  "direction": "from_relay",
+  "text": "{\"type\":\"msg\",\"from\":2,\"conn\":4,\"body\":{\"type\":\"hello\",\"protocol\":2,\"version\":\"} ] { [ \\\\\",\"name\":\"\\\"},\\\"from\\\":9,\\\"x\\\":{\\\"\",\"caps\":[\"}\",\"\\\"from\\\"\",\"\\n\\u0001\"]}}",
+  "args": {
+    "type": "msg",
+    "from": 2,
+    "conn": 4,
+    "body": "{\"type\":\"hello\",\"protocol\":2,\"version\":\"} ] { [ \\\\\",\"name\":\"\\\"},\\\"from\\\":9,\\\"x\\\":{\\\"\",\"caps\":[\"}\",\"\\\"from\\\"\",\"\\n\\u0001\"]}"
+  }
+}

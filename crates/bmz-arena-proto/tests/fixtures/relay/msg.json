@@ -1,0 +1,11 @@
+{
+  "name": "msg",
+  "direction": "from_relay",
+  "text": "{\"type\":\"msg\",\"from\":1,\"conn\":3,\"body\":{\"type\":\"beat\",\"host_seq\":9}}",
+  "args": {
+    "type": "msg",
+    "from": 1,
+    "conn": 3,
+    "body": "{\"type\":\"beat\",\"host_seq\":9}"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "send_all",
+  "direction": "to_relay",
+  "text": "{\"type\":\"send\",\"to\":\"all\",\"body\":{\"type\":\"beat\",\"host_seq\":9}}",
+  "args": {
+    "type": "send",
+    "to": "all",
+    "rawBody": "{\"type\":\"beat\",\"host_seq\":9}"
+  }
+}

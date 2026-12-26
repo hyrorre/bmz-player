@@ -1,0 +1,12 @@
+{
+  "name": "send_seat",
+  "direction": "to_relay",
+  "text": "{\"type\":\"send\",\"to\":{\"seat\":1},\"body\":{\"type\":\"sync\",\"id\":0,\"request_id\":null}}",
+  "args": {
+    "type": "send",
+    "to": {
+      "seat": 1
+    },
+    "rawBody": "{\"type\":\"sync\",\"id\":0,\"request_id\":null}"
+  }
+}
