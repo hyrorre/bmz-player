@@ -97,6 +97,11 @@ impl SampleLoader for FfmpegSampleLoader {
     }
 
     fn duration_ms_hint(&mut self, path: &Path) -> Option<i64> {
+        if is_wav(path)
+            && let Some(duration_ms) = probe_wav_pcm_layout(path).and_then(|wav| wav.duration_ms())
+        {
+            return Some(duration_ms);
+        }
         bmz_ffmpeg::ensure_init().ok()?;
         probe_audio_duration_ms(path).ok()
     }
@@ -846,7 +851,7 @@ mod tests {
 
         let duration_ms = loader.duration_ms_hint(&path).unwrap();
 
-        assert!((990..=1_010).contains(&duration_ms), "duration_ms={duration_ms}");
+        assert_eq!(duration_ms, 1_000);
         std::fs::remove_file(path).unwrap();
     }
 

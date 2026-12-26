@@ -16,7 +16,7 @@ use bmz_chart::volume::{chart_channel_volume_factor, chart_volume_at_time};
 
 use crate::storage::library_db::{ChartDistributionSecond, LibraryDatabase};
 
-pub const GENERATED_PREVIEW_VERSION: u32 = 4;
+pub const GENERATED_PREVIEW_VERSION: u32 = 5;
 pub const GENERATED_PREVIEW_DURATION_MS: i64 = 18_000;
 
 const GENERATED_PREVIEW_KEY_PREFIX: &str = "generated-preview";
@@ -25,9 +25,6 @@ const GENERATED_PREVIEW_LEAD_MS: i64 = 500;
 const GENERATED_PREVIEW_PREROLL_MS: i64 = 2_000;
 const GENERATED_PREVIEW_FADE_IN_MS: i64 = 500;
 const GENERATED_PREVIEW_FADE_OUT_MS: i64 = 1_000;
-const GENERATED_PREVIEW_BGM_LOOKBACK_EVENTS: usize = 8;
-const GENERATED_PREVIEW_BGM_EARLY_GRACE_MS: i64 = 2_000;
-const GENERATED_PREVIEW_BGM_DURATION_PROBE_CANDIDATES: usize = 8;
 /// 生成専用 worker は decode 中にも実行権を譲り、短い ASIO バッファを優先する。
 const GENERATED_PREVIEW_DECODE_YIELD_INTERVAL_PACKETS: usize = 8;
 /// Keysound decode threads for a Select preview: low-priority, and a quarter of the cores
@@ -371,91 +368,47 @@ fn preview_bgm_event_indices(
     end_us: i64,
     loader: &mut dyn SampleLoader,
 ) -> Vec<usize> {
-    let mut indices = Vec::new();
-    for (index, event) in chart.bgm_events.iter().enumerate() {
-        if event.time.0 >= note_preroll_start_us && event.time.0 <= end_us {
-            indices.push(index);
-        }
-    }
+    let events = &chart.bgm_events;
+    let preroll = events.partition_point(|event| event.time.0 < note_preroll_start_us);
+    let start = events.partition_point(|event| event.time.0 <= preview_start_us);
+    let end = events.partition_point(|event| event.time.0 <= end_us);
+    let mut indices = (preroll..end).collect::<Vec<_>>();
 
-    let early_limit_us = chart
-        .bgm_events
-        .first()
-        .map(|event| event.time.0.saturating_add(GENERATED_PREVIEW_BGM_EARLY_GRACE_MS * 1_000))
-        .unwrap_or(0);
-    for (index, event) in chart.bgm_events.iter().enumerate() {
-        if event.time.0 >= note_preroll_start_us {
-            break;
-        }
-        if event.time.0 <= early_limit_us {
-            indices.push(index);
-        }
-    }
-
-    let mut lookback_count = 0;
-    for (index, event) in chart.bgm_events.iter().enumerate().rev() {
-        if event.time.0 >= note_preroll_start_us {
-            continue;
-        }
-        indices.push(index);
-        lookback_count += 1;
-        if lookback_count >= GENERATED_PREVIEW_BGM_LOOKBACK_EVENTS {
-            break;
-        }
-    }
-
-    // 直前の少数イベントだけでは、途中から鳴り続ける長尺BGMレーンを落とす。
-    // 候補をファイルサイズで絞ってからコンテナのdurationだけを調べ、プレビュー開始時点
-    // まで届く音だけを追加することで、全BGMのデコードは避ける。
-    let sound_paths = chart
-        .sounds
-        .iter()
-        .map(|sound| (sound.id, sound.path.as_path()))
-        .collect::<HashMap<_, _>>();
-    let mut seen_sound_ids = chart
-        .bgm_events
-        .iter()
-        .filter(|event| event.time.0 >= note_preroll_start_us && event.time.0 <= end_us)
-        .map(|event| event.sound)
-        .collect::<HashSet<_>>();
+    // A restart at or before the preview start replaces an older occurrence.
+    // A restart inside the preview must still leave the earlier tail audible.
+    let mut seen_sound_ids =
+        events[preroll..start].iter().map(|event| event.sound).collect::<HashSet<_>>();
+    let assets = chart.sounds.iter().map(|sound| (sound.id, sound)).collect::<HashMap<_, _>>();
     let resolver = bmz_song_resource::FileResolver::default();
-    let mut duration_candidates = Vec::new();
-    for (index, event) in chart.bgm_events.iter().enumerate().rev() {
-        if event.time.0 >= note_preroll_start_us || !seen_sound_ids.insert(event.sound) {
+    let mut durations_ms = HashMap::new();
+    for (index, event) in events[..preroll].iter().enumerate().rev() {
+        if !seen_sound_ids.insert(event.sound) {
             continue;
         }
-        if indices.contains(&index) {
+        let Some(asset) = assets.get(&event.sound) else {
+            continue;
+        };
+        let elapsed_us = preview_start_us.saturating_sub(event.time.0) as u64;
+        let slice_start = asset.slice.map_or(0, |slice| slice.start_us);
+        if asset.slice.and_then(|slice| slice.duration_us).is_some_and(|len| len <= elapsed_us) {
             continue;
         }
-        let Some(path) = sound_paths.get(&event.sound) else {
-            continue;
-        };
-        let Some(resolved_path) = sound_candidates_with(&resolver, path).next() else {
-            continue;
-        };
-        let file_bytes = bmz_song_resource::file_len(&resolved_path).unwrap_or(0);
-        duration_candidates.push((file_bytes, index, resolved_path));
-    }
-    duration_candidates.sort_unstable_by(
-        |(left_bytes, left_index, _), (right_bytes, right_index, _)| {
-            right_bytes.cmp(left_bytes).then_with(|| right_index.cmp(left_index))
-        },
-    );
-    for (_, index, path) in
-        duration_candidates.into_iter().take(GENERATED_PREVIEW_BGM_DURATION_PROBE_CANDIDATES)
-    {
-        let event = &chart.bgm_events[index];
-        let Some(duration_ms) = loader.duration_ms_hint(&path) else {
-            continue;
-        };
-        let ends_at_us = event.time.0.saturating_add(duration_ms.saturating_mul(1_000));
-        if ends_at_us > preview_start_us {
+        let needed_us = slice_start.saturating_add(elapsed_us);
+        // Keep candidates without a duration hint for the decoder to resolve.
+        // Add one millisecond because the hint is rounded down to whole ms.
+        if sound_candidates_with(&resolver, &asset.path).any(|path| {
+            durations_ms
+                .entry(path.clone())
+                .or_insert_with(|| loader.duration_ms_hint(&path))
+                .is_none_or(|ms| {
+                    (ms.max(0) as u64).saturating_add(1).saturating_mul(1_000) > needed_us
+                })
+        }) {
             indices.push(index);
         }
     }
 
     indices.sort_unstable();
-    indices.dedup();
     indices
 }
 
@@ -639,7 +592,7 @@ mod tests {
             Some(GeneratedPreviewKey { chart_id: 42, start_ms: 15_000 })
         );
         assert_eq!(parse_generated_preview_cache_key("folder|preview.ogg"), None);
-        assert_eq!(parse_generated_preview_cache_key("generated-preview|3|42|15000"), None);
+        assert_eq!(parse_generated_preview_cache_key("generated-preview|4|42|15000"), None);
     }
 
     #[test]
@@ -745,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn render_generated_preview_limits_bgm_assets_before_window() {
+    fn render_generated_preview_uses_bgm_duration_before_window() {
         let temp = tempfile::Builder::new()
             .prefix("bmz-generated-preview-lookback-test-")
             .tempdir()
@@ -769,7 +722,7 @@ mod tests {
             } else {
                 declared_path.clone()
             };
-            let file_bytes = if index == 10 { vec![0; 1_024] } else { b"dummy".to_vec() };
+            let file_bytes = if index == 10 { b"dummy".to_vec() } else { vec![0; 1_024] };
             fs::write(&path, file_bytes).unwrap();
             let sound_id = SoundId(index as u32 + 1);
             chart.sounds.push(SoundAssetRef { id: sound_id, path: declared_path, slice: None });
@@ -779,12 +732,16 @@ mod tests {
                 time: TimeUs(index as i64 * 1_000_000),
                 sound: sound_id,
             });
-            let frames = if matches!(index, 0 | 10) { vec![1.0; 70_000] } else { vec![0.5; 1_000] };
+            let duration_ms = if matches!(index, 0 | 10) { 70_000 } else { 1_000 };
+            let gain = if index == 10 { 0.5 } else { 0.25 };
+            let frames = vec![gain; duration_ms];
             loader.samples.insert(path.clone(), DecodedSample { channels: 1, sample_rate, frames });
+            if index != 0 {
+                loader.duration_hints_ms.insert(path.clone(), duration_ms as i64);
+            }
             if index == 0 {
                 early_path = Some(path.clone());
             } else if index == 10 {
-                loader.duration_hints_ms.insert(path.clone(), 70_000);
                 long_path = Some(path.clone());
             } else if index == 4 {
                 distant_path = Some(path.clone());
@@ -792,18 +749,22 @@ mod tests {
                 window_path = Some(path.clone());
             }
         }
-        chart.bgm_events.push(SoundEvent {
-            tick: ChartTick(64 * 3_840),
-            sub_tick: 0,
-            time: TimeUs(64_000_000),
-            sound: SoundId(11),
-        });
+        chart.bgm_events.insert(
+            51,
+            SoundEvent {
+                tick: ChartTick(64 * 3_840),
+                sub_tick: 0,
+                time: TimeUs(50_750_000),
+                sound: SoundId(11),
+            },
+        );
 
         let sample =
             render_generated_preview_sample(&chart, 50_000, 1_000, sample_rate, &mut loader, None)
                 .unwrap();
 
-        assert!(sample.frames[500 * 2] > 0.5);
+        assert!((sample.frames[500 * 2] - 0.5).abs() < 0.001);
+        assert!((sample.frames[750 * 2] - 0.25).abs() < 0.001);
         assert!(loader.loaded_paths.len() < 20, "loaded paths: {:?}", loader.loaded_paths);
         assert!(loader.loaded_paths.contains(&early_path.unwrap()));
         assert!(loader.loaded_paths.contains(&long_path.unwrap()));
