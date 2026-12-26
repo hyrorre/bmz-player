@@ -192,6 +192,7 @@ use bmz_render::skin::{
 };
 
 mod app_support;
+mod arena_flow;
 mod startup_diagnostics;
 use startup_diagnostics::StartupPhase;
 mod background_jobs;
@@ -662,6 +663,8 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         // The game loop has ended; yield asynchronously while MAIN_END drains.
         obs.shutdown().await;
     }
+    // Gives the arena seat back before the runtime goes away.
+    app.arena_shutdown().await;
     drop(app);
     drop(viewer_cleanup);
     result?;
@@ -951,6 +954,7 @@ struct WinitApp {
     audio: AppAudioRuntimeState,
     ui: UiRuntimeState,
     course_editor_cache: course_editor::CourseEditorDataCache,
+    arena: arena_flow::state::ArenaState,
 }
 
 #[path = "app/audio_helpers.rs"]

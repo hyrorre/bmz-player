@@ -286,6 +286,7 @@ impl WinitApp {
 
         // コース graph は egui を Option から取り出した後、clone せず参照で渡す。
         let download_scope = self.bulk_download_scope();
+        let arena = self.arena_ui_view();
         let course_result = self.result.finished_course.as_ref().filter(|_| is_result);
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
@@ -421,6 +422,7 @@ impl WinitApp {
                 },
                 practice,
                 update_dialog,
+                arena,
                 chart_tools: EguiChartTools {
                     target: chart_tool_target,
                     profile: &export_profile,
@@ -952,6 +954,12 @@ impl WinitApp {
         }
     }
 
+    /// What the BMZ menu changed in the profile during this frame.
+    pub(super) fn apply_egui_profile_changes(&mut self, before: &ProfileSettingsSnapshot) {
+        self.arena_limit_freq(before.freq_semitones());
+        self.apply_profile_settings_changes(before, None);
+    }
+
     fn apply_egui_output(
         &mut self,
         window: &Window,
@@ -966,7 +974,7 @@ impl WinitApp {
             self.cancel_select_option_session();
             self.reload_skins(SkinReloadRequest { select: true, ..Default::default() });
         }
-        self.apply_profile_settings_changes(&profile_before.settings, None);
+        self.apply_egui_profile_changes(&profile_before.settings);
         self.apply_egui_input_config(window, &profile_before.app_input);
         self.renderer.set_egui_frame(frame);
         if let Some(action) = settings.devices.key_config {
@@ -979,6 +987,9 @@ impl WinitApp {
             }
             PracticeCursorAction::Start => self.start_practice_round(),
             PracticeCursorAction::None => self.refresh_practice_preview_snapshot(),
+        }
+        for action in scene.arena {
+            self.apply_arena_ui_action(action);
         }
         if let Some(action) = scene.course_editor {
             self.apply_course_editor_action(action);

@@ -122,11 +122,16 @@ use settings_panel::*;
 use skin_panel::*;
 pub(crate) use skin_panel::{Lr2SkinTarget, lr2_cycle_skin_item, lr2_skin_items};
 
+mod arena_panel;
 pub(crate) mod chart_tools;
 mod delete_score_dialog;
 mod download_task_list;
 mod downloads;
 mod fonts;
+pub(crate) use arena_panel::{
+    ArenaHealth, ArenaJoinedView, ArenaPanelState, ArenaRoomView, ArenaSeatView, ArenaUiAction,
+    ArenaUiView,
+};
 pub(crate) use frame::ImportDeleteRequest;
 mod frame;
 mod ir_manual_ui;

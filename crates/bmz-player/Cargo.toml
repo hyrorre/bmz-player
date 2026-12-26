@@ -31,6 +31,9 @@ experimental-gameinput = []
 
 [dependencies]
 anyhow.workspace = true
+bmz-arena = { path = "../bmz-arena" }
+bmz-arena-client = { path = "../bmz-arena-client" }
+bmz-arena-proto = { path = "../bmz-arena-proto" }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
@@ -96,6 +99,7 @@ winres = "0.1.12"
 
 [dev-dependencies]
 fluent-syntax.workspace = true
+log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }

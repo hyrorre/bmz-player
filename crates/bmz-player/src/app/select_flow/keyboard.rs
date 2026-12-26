@@ -7,6 +7,7 @@ impl WinitApp {
             && event.state == ElementState::Released
         {
             self.select.select_exit_hold_started_at = None;
+            self.arena.escape_guard = false;
         }
         if self.jobs.profile_change.is_some() {
             return;

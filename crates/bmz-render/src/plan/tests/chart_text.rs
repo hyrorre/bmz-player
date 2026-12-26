@@ -334,6 +334,7 @@ fn play_plan_shows_play_notices_and_chart_text_without_other_system_messages() {
                 play_notice: notice.into(),
                 fps_text: "FPS 144".into(),
                 text: "bmz-player".into(),
+                ..Default::default()
             },
             ..Default::default()
         }));
@@ -358,4 +359,26 @@ fn play_plan_shows_play_notices_and_chart_text_without_other_system_messages() {
                     if text == label && style.layer == TextLayer::Overlay)));
         }
     }
+}
+
+#[test]
+fn room_lines_stay_above_the_messages() {
+    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Select(crate::scene::SelectSnapshot {
+        overlay: crate::snapshot::OverlaySnapshot {
+            system_message: "notice".into(),
+            arena_lines: vec!["first".into(), "second".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let tops = ["first", "second", "notice"].map(|expected| {
+        plan.commands
+            .iter()
+            .find_map(|command| match command {
+                DrawCommand::Text { origin, text, .. } if text == expected => Some(origin.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{expected} is not drawn"))
+    });
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
 }

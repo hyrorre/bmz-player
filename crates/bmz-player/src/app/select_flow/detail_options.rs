@@ -532,6 +532,7 @@ impl WinitApp {
             self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
         }
         let before = SelectScoreContext::from_profile(&self.boot.profile_config);
+        let freq_before = self.boot.profile_config.play.freq_semitones;
         let previous_ir = (item.effects == DetailEffects::PrimaryIr)
             .then(|| crate::app::profile_settings::ir_primary_identity(&self.boot.profile_config));
         let changed = match edit {
@@ -546,6 +547,11 @@ impl WinitApp {
             }
         };
         if !changed {
+            return false;
+        }
+        if self.arena_limit_freq(freq_before)
+            && self.boot.profile_config.play.freq_semitones == freq_before
+        {
             return false;
         }
         // Only synchronize the setting that changed; E1 options may have newer

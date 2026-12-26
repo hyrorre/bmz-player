@@ -498,6 +498,9 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
+        if self.arena_refuses_at_lowest_level(chart_id) {
+            return;
+        }
         let chart_sha256 = active_play.running.session.chart.identity.file_sha256;
         let privacy = &mut active_play.running.ir_privacy;
         if let Some(course) = &mut self.play.active_course {
