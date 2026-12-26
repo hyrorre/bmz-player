@@ -387,6 +387,8 @@ result-ir-loading = Loading rankings...
 result-ir-load-failed = Failed to load rankings
 result-ir-empty = No scores match these conditions yet
 result-ir-player = Player
+result-ir-clients = Included clients: { $clients }
+result-ir-same-rule = Only scores under the same rule are shown.
 result-ir-clear = Clear
 result-ir-self-rank = Your rank: #{ $rank }
 

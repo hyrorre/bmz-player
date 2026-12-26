@@ -387,6 +387,8 @@ result-ir-loading = ランキング取得中...
 result-ir-load-failed = ランキング取得失敗
 result-ir-empty = この条件のスコアはまだありません
 result-ir-player = プレイヤー
+result-ir-clients = 対象本体：{ $clients }
+result-ir-same-rule = 同じルールの記録のみ表示しています。
 result-ir-clear = クリア
 result-ir-self-rank = 自分の順位: { $rank } 位
 
