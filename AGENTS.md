@@ -29,6 +29,8 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 | [bmz-font](crates/bmz-font/src/lib.rs) | 同梱フォント優先・OS fallbackの解決。path/memory bytes/TTC indexを扱う |
 | [bmz-video](crates/bmz-video/src/lib.rs) | FFmpegによるBGA decodeとフレーム供給 |
 | [bmz-song-resource](crates/bmz-song-resource/src/lib.rs) | 書庫内譜面の資源をメモリに置くregistry。`pack.zip!/entry` パスの判定と読み込み |
+| [bmz-arena-proto](crates/bmz-arena-proto/src/lib.rs) | 対戦の端末間メッセージ・識別子・部屋の条件・譜面の判定列の型、中継との通信型（`ToRelay`・`FromRelay`・`Welcome`・`CloseReason`） |
+| [bmz-arena](crates/bmz-arena/src/lib.rs) | 入出力を持たない対戦セッション（ホストが確定する状態機械）。詳細は [arena.md](docs/arena.md) |
 | [bmz-skin-document](crates/bmz-skin-document/src/lib.rs) | SkinDocumentのschema、JSON load/include、runtime値型 |
 | [bmz-skin](crates/bmz-skin/src/lib.rs) | JSON / Lua / LR2 skin decode、sandbox、Lua推論・runtime callback |
 | [bmz-skin-convert](crates/bmz-skin-convert/src/main.rs) | bmz-skinを呼ぶLua-to-JSON CLI |

@@ -9,6 +9,8 @@ members = [
     "crates/bmz-skin-document",
     "crates/bmz-skin-assets",
     "crates/bmz-song-resource",
+    "crates/bmz-arena-proto",
+    "crates/bmz-arena",
     "crates/bmz-player",
     "crates/bmz-skin-convert",
     "crates/bmz-video",
