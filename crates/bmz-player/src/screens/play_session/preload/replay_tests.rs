@@ -94,7 +94,7 @@ fn play(options: PlaySessionOptions) -> GameSession {
     session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
     bmz_gameplay::session::advance_session_frame(
         &mut session,
-        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
     );
     session
 }
@@ -823,7 +823,7 @@ fn explicit_beatoraja_scoring_is_local_to_playback_even_under_a_different_profil
     session.audio_clock.current_frame.store(9 * 48_000, std::sync::atomic::Ordering::Relaxed);
     bmz_gameplay::session::advance_session_frame(
         &mut session,
-        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
     );
     assert_eq!((session.scored_total_notes, session.score.ex_score()), (2, 4));
 

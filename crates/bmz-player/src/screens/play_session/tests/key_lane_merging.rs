@@ -1,4 +1,4 @@
-use bmz_audio::queue::ScheduledSoundQueue;
+use bmz_audio_contract::queue::ScheduledSoundQueue;
 use bmz_chart::model::{LongNoteMode, LongNotePair, LongNoteStyle, NoteEvent, NoteKind};
 use bmz_core::judge::Judge;
 use bmz_core::time::ChartTick;

@@ -116,7 +116,8 @@ pub(super) fn result_settled_elapsed_ms(
     start: Option<TimeUs>,
     playback_rate_percent: u16,
 ) -> Option<i32> {
-    let rate = i64::from(bmz_audio::clock::clamp_playback_rate_percent(playback_rate_percent));
+    let rate =
+        i64::from(bmz_audio_contract::clock::clamp_playback_rate_percent(playback_rate_percent));
     start.map(|start| {
         (now.0.saturating_sub(start.0).saturating_mul(100) / rate / 1000)
             .clamp(0, i64::from(i32::MAX)) as i32

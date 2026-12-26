@@ -95,7 +95,7 @@ fn battle_frames(keys: u8) -> Vec<(&'static str, RenderSnapshot, &'static str)> 
                 ..Default::default()
             },
         );
-        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
         for note in &notes[..=index] {
             session.audio_clock.pause_at(note.time);
             bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);

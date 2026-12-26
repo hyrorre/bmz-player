@@ -72,7 +72,7 @@ fn replay_input_preview_does_not_consume_the_replay_or_mark_holds_and_releases()
     assert!(matches!(marks[5].judgement, Some((Judge::EmptyPoor, _))));
     let advance = |session: &mut GameSession| {
         session.audio_clock.pause_at(TimeUs(1_050_000));
-        advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new())
+        advance_session_frame(session, &mut bmz_audio_contract::queue::ScheduledSoundQueue::new())
     };
     let actual = advance(&mut session);
     let original = advance(&mut plain);

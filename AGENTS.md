@@ -24,7 +24,8 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 | [bmz-core](crates/bmz-core/src/lib.rs) | Lane、Judge、TimeUs、ChartTick、replay/input/clear等の共通型 |
 | [bmz-chart](crates/bmz-chart/src/lib.rs) | BMS/BMSONのimport・normalize・timing。`src/import/`、`src/model.rs` |
 | [bmz-gameplay](crates/bmz-gameplay/src/lib.rs) | 判定、score、gauge、session、autoplay、入力変換 |
-| [bmz-audio](crates/bmz-audio/src/lib.rs) | cpal backend、mixer、sample decode、audio clock |
+| [bmz-audio](crates/bmz-audio/src/lib.rs) | cpal backend、mixer、sample decode、audio engine |
+| [bmz-audio-contract](crates/bmz-audio-contract/src/lib.rs) | 音声時計・再生スケジュール・再生先契約。デバイス・デコード・FFmpeg依存を持たない |
 | [bmz-ffmpeg](crates/bmz-ffmpeg/src/lib.rs) | プロセス単位のFFmpeg初期化・ログレベル調整 |
 | [bmz-font](crates/bmz-font/src/lib.rs) | 同梱フォント優先・OS fallbackの解決。path/memory bytes/TTC indexを扱う |
 | [bmz-video](crates/bmz-video/src/lib.rs) | FFmpegによるBGA decodeとフレーム供給 |
@@ -56,6 +57,9 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 - eguiのContext・イベント・UI状態はapp側、paint primitivesの描画はrenderer側に置きます。
 - `bmz-ffmpeg` は初期化の共通化に留め、音声・動画decodeの型と処理は利用側crateに置きます。
   `bmz-video` にBMSや判定の責務を持ち込まず、`bmz-updater` に音声・GPU依存を追加しません。
+- 音声時計と再生スケジュールの契約は `bmz-audio-contract` に置きます。`bmz-gameplay` は
+  音声バックエンドに依存せず、この契約だけを使います。音声デバイス・デコード・FFmpeg依存は
+  `bmz-audio` 側に置きます。
 - 書庫内譜面の資源は `pack.zip!/entry` の仮想パスのまま扱い、再生のために書庫を展開しません。
   ファイルを読むcrateは `bmz-song-resource` を先に確認します。書庫の読み取りと読み込み計画は
   `bmz-player` の `song_archive` / `archive_resources` に置きます。詳細は [archive-songs.md](docs/archive-songs.md) を確認します。

@@ -438,7 +438,7 @@ fn battle_ghost_shares_play_and_result_scores_without_inventing_timing_or_miss_b
     session.audio_clock.pause_at(now);
     bmz_gameplay::session::advance_session_frame(
         &mut session,
-        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
     );
     let frames =
         BgaFrameCatalog::from([(BgaAssetId(0), display_bga_frame(BgaAssetId(0), 320, 240))]);
@@ -510,7 +510,7 @@ fn ghost_miss_fall_uses_the_display_placement_after_judgement_history_expires() 
         },
     );
     session.note_retention = true;
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let at_line = build_render_snapshot(&session, TimeUs(1_000_000), &[], None);
     assert_eq!(at_line.visible_notes[Lane::Key9.index()].len(), 1);
     for now in [TimeUs(1_001_000), TimeUs(2_000_000)] {

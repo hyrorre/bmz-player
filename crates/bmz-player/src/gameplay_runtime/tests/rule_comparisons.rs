@@ -228,7 +228,7 @@ fn measure_dense_chart_rule_scoring() {
             profile.play.additional_rules = RuleMode::ALL[1..=count].to_vec();
             let input = SharedInputBackend::default();
             let mut session = prepared_for_rules(input.clone(), chart.clone(), &profile);
-            let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+            let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
             for ms in 1..=10_020 {
                 session.audio_clock.current_frame.store(ms * 1000, Ordering::Relaxed);
                 let edge = match ms % 25 {

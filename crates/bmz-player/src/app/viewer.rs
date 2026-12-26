@@ -1351,7 +1351,7 @@ mod tests {
             let opponent = session.opponent.score.as_ref().unwrap();
             assert_eq!((opponent.past_notes, opponent.ex_score()), (1, 2));
 
-            session.audio_clock = bmz_audio::clock::AudioClock::with_position(
+            session.audio_clock = bmz_audio_contract::clock::AudioClock::with_position(
                 48_000,
                 0,
                 2_000_000,

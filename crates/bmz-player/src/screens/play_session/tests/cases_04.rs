@@ -31,7 +31,7 @@ fn lr2_extreme_bpm_preserves_chart_times_and_allows_manual_stop() {
         let cache =
             crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
         assert!(cache.play_note_graphs.notes.is_empty());
-        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
         session.audio_clock.pause_at(TimeUs(12_000_000));
         advance_session_frame(&mut session, &mut audio);
         assert_eq!(session.state, PlayState::Playing);
@@ -60,7 +60,7 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
     let mut live =
         load_game_session_for_chart(&library_db, chart_id, &profile, options.clone()).unwrap();
     assert_eq!(live.rule_mode, RuleMode::Lr2);
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let mut advance = |session: &mut GameSession, time: i64| {
         session.audio_clock.pause_at(TimeUs(time));
         advance_session_frame(session, &mut audio).judgements
@@ -2410,7 +2410,7 @@ fn cli_auto_scratch_keeps_branch_bgm_and_leaves_new_scratches_unscored() {
         let old_common_key = *session.chart.metadata.conditional_bgm_keys.last().unwrap();
         assert_eq!(session.chart.bgm_events.len(), 2);
         assert_eq!(session.chart.metadata.conditional_bgm_keys.len(), 2);
-        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
         session.audio_clock.start_output_frame = 0;
         session.audio_clock.running = true;
         for time in [scratch_time, scratch_time + 2_010_000, scratch_time + 4_010_000] {
@@ -3204,7 +3204,7 @@ fn d_record() -> (
     let options = PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() };
     let mut live =
         load_game_session_for_chart(&library_db, chart_id, &profile, options.clone()).unwrap();
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let mut advance = |session: &mut GameSession, time: i64| {
         session.audio_clock.pause_at(TimeUs(time));
         advance_session_frame(session, &mut audio).judgements
@@ -3269,7 +3269,7 @@ fn d_replay(
         PlaySessionOptions { replay_player: Some(loaded.player()), ..options.clone() },
     )
     .unwrap();
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let mut judges = Vec::new();
     for &time in updates {
         replay.audio_clock.pause_at(TimeUs(time));

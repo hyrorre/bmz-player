@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use bmz_audio::backend::cpal::SharedAudioEngine;
 use bmz_audio::command::AudioEngineHandle;
 #[cfg(test)]
-use bmz_audio::queue::{AudioScheduler, ScheduledSoundQueue};
+use bmz_audio_contract::queue::{AudioScheduler, ScheduledSoundQueue};
 #[cfg(test)]
 use bmz_core::ids::NoteId;
 use bmz_core::time::TimeUs;

@@ -636,6 +636,7 @@ version = "0.5.6"
 dependencies = [
  "anyhow",
  "biquad",
+ "bmz-audio-contract",
  "bmz-chart",
  "bmz-core",
  "bmz-ffmpeg",
@@ -651,6 +652,14 @@ dependencies = [
  "thiserror 1.0.69",
  "tracing",
  "windows 0.62.0",
+]
+
+[[package]]
+name = "bmz-audio-contract"
+version = "0.5.6"
+dependencies = [
+ "bmz-chart",
+ "bmz-core",
 ]
 
 [[package]]
@@ -704,6 +713,7 @@ version = "0.5.6"
 dependencies = [
  "anyhow",
  "bmz-audio",
+ "bmz-audio-contract",
  "bmz-chart",
  "bmz-core",
  "serde",
@@ -722,6 +732,7 @@ dependencies = [
  "arboard",
  "base64",
  "bmz-audio",
+ "bmz-audio-contract",
  "bmz-chart",
  "bmz-core",
  "bmz-gameplay",

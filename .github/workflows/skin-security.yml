@@ -8,6 +8,7 @@ on:
       - 'crates/bmz-skin-document/**'
       - 'crates/bmz-song-resource/**'
       - 'crates/bmz-chart/**'
+      - 'crates/bmz-audio-contract/**'
       - 'crates/bmz-audio/**'
       - 'crates/bmz-player/src/chart_asset*'
       - 'crates/bmz-player/src/chart_asset/**'

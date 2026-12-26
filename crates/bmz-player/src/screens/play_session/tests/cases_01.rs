@@ -90,7 +90,7 @@ fn profile_auto_scratch_does_not_judge_or_combo_the_scratch() {
     profile.judge.input_offset_us = -50_000;
     let mut session = build_game_session(Arc::new(source), &profile, options);
     assert_eq!(session.scored_total_notes, 1);
-    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut audio = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     session.audio_clock.schedule_ahead = false;
     for now in [999_999, 1_000_000] {
         session.audio_clock.pause_at(TimeUs(now));
@@ -289,7 +289,7 @@ fn non_expanded_opponent_does_not_publish_into_the_players_judgement() {
             session.audio_clock.pause_at(TimeUs(1_000_000));
             bmz_gameplay::session::advance_session_frame(
                 &mut session,
-                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+                &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
             );
             let rival = session.opponent.independent.as_ref().unwrap();
             assert_eq!(rival.score.past_notes, 1, "{mode:?}");
@@ -403,7 +403,7 @@ fn g_battle_ghost_restarts_on_the_new_layout_and_rejects_wrong_note_counts() {
         session.audio_clock.pause_at(TimeUs(1_000_000));
         bmz_gameplay::session::advance_session_frame(
             &mut session,
-            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            &mut bmz_audio_contract::queue::ScheduledSoundQueue::new(),
         );
         let rival = session.opponent.independent.as_ref().unwrap();
         assert!(rival.autoplay.is_none() && rival.ghost.is_some());

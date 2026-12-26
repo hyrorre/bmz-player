@@ -16,7 +16,7 @@ use k_weighting::KWeighting;
 pub const PLAY_TARGET_LUFS: f32 = -13.5;
 const PLAY_SHORT_TERM_HEADROOM_LU: f32 = 4.0;
 /// 正規化の最大増幅量（+7 dB）。長押しやシークで復帰する音にも同じ上限を使う。
-pub const MAX_PLAY_GAIN: f32 = 2.238_721_1;
+pub use bmz_audio_contract::MAX_PLAY_GAIN;
 /// Maximum *planned* reduction left to the live limiter. Larger outliers still
 /// lower the static gain. Real key presses can exceed the simulated peak.
 const PLAY_LIMITER_HEADROOM_DB: f32 = 6.0;

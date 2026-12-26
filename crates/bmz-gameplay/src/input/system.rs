@@ -139,7 +139,7 @@ fn u128_to_u64_saturating(value: u128) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use bmz_audio::clock::AudioClock;
+    use bmz_audio_contract::clock::AudioClock;
     use bmz_core::input::InputKind;
     use bmz_core::lane::Lane;
 

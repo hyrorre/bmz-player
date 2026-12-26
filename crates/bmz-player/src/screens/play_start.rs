@@ -398,7 +398,7 @@ impl PlayStartOptions {
 
     pub fn base_playback_rate_percent(&self) -> u16 {
         let rate = if self.playback_rate_percent == 0 { 100 } else { self.playback_rate_percent };
-        bmz_audio::clock::clamp_playback_rate_percent(rate)
+        bmz_audio_contract::clock::clamp_playback_rate_percent(rate)
     }
 }
 

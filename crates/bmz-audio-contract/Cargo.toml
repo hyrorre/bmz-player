@@ -1,0 +1,10 @@
+[package]
+name = "bmz-audio-contract"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+bmz-core = { path = "../bmz-core" }
+bmz-chart = { path = "../bmz-chart" }

@@ -1,7 +1,8 @@
 use super::*;
 use crate::input::shared::SharedInputBackend;
 use crate::screens::play_session::{PlaySessionOptions, build_game_session_with_input_backend};
-use bmz_audio::{clock::AudioClock, engine::AudioEngine};
+use bmz_audio::engine::AudioEngine;
+use bmz_audio_contract::clock::AudioClock;
 use bmz_chart::model::*;
 use bmz_core::{
     ids::{NoteId, SoundId},
@@ -739,7 +740,7 @@ fn dedicated_runtime_matches_original_session_advance() {
     let input = SharedInputBackend::default();
     let mut session = prepared(input.clone());
     let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
-    let mut queue = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut queue = bmz_audio_contract::queue::ScheduledSoundQueue::new();
     let probe = RuntimeProbe::default();
     for tick in (10..=3_000).step_by(10) {
         session.audio_clock.current_frame.store(tick as u64 * 1_000, Ordering::Release);

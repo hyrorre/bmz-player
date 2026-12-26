@@ -1,9 +1,6 @@
 use super::*;
-use bmz_audio::{
-    command::CommandedAudioEngine,
-    queue::{AudioScheduler, ScheduledSound},
-    sample::DecodedSample,
-};
+use bmz_audio::{command::CommandedAudioEngine, sample::DecodedSample};
+use bmz_audio_contract::queue::{AudioScheduler, ScheduledSound};
 use bmz_core::{
     clear::{ClearType, GaugeType},
     judge::Judge,

@@ -1,4 +1,4 @@
-use bmz_audio::clock::AudioClock;
+use bmz_audio_contract::clock::AudioClock;
 use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
 use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
@@ -227,7 +227,7 @@ pub fn keyboard_control(name: impl Into<String>) -> PhysicalControl {
 
 #[cfg(test)]
 mod tests {
-    use bmz_audio::clock::AudioClock;
+    use bmz_audio_contract::clock::AudioClock;
     use bmz_core::input::ScratchDirection;
 
     use super::super::binding::{BindingEntry, LaneBinding};

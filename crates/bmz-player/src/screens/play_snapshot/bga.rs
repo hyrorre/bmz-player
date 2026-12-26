@@ -93,7 +93,7 @@ pub(super) fn note_display_duration_ms(
 /// BMZ は譜面時刻を速度倍で進めるため、レーン表示の計算時だけ同じ実効 BPM に変換する。
 pub(crate) fn effective_bpm_for_playback_rate(bpm: f64, playback_rate_percent: u16) -> f64 {
     let playback_rate_percent =
-        bmz_audio::clock::clamp_playback_rate_percent(playback_rate_percent);
+        bmz_audio_contract::clock::clamp_playback_rate_percent(playback_rate_percent);
     bmz_core::freq::bpm_at_playback_rate(bpm, playback_rate_percent)
 }
 

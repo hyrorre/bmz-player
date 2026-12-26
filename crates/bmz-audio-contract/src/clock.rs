@@ -224,7 +224,7 @@ pub fn frame_to_us(frame: u64, sample_rate: u32) -> i64 {
     ((frame as u128 * 1_000_000u128) / sample_rate as u128) as i64
 }
 
-pub(crate) fn duration_to_frames(duration: Duration, sample_rate: u32) -> u64 {
+pub fn duration_to_frames(duration: Duration, sample_rate: u32) -> u64 {
     duration
         .as_nanos()
         .saturating_mul(u128::from(sample_rate))
@@ -235,7 +235,7 @@ pub(crate) fn duration_to_frames(duration: Duration, sample_rate: u32) -> u64 {
 
 /// Timestamps wobble between callbacks. A smaller gap between contiguous buffers
 /// is continuous PCM; every outage and prediction-jump check shares this width.
-pub(crate) fn output_gap_tolerance(period: Duration) -> Duration {
+pub fn output_gap_tolerance(period: Duration) -> Duration {
     Duration::from_millis(20).max(period.saturating_mul(2))
 }
 
@@ -246,14 +246,14 @@ pub(crate) fn output_gap_tolerance(period: Duration) -> Duration {
 /// which puts `end` before `start`. Such a buffer has no deadline in its range,
 /// and the next one starts from that earlier `end`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OutputBufferTime {
+pub struct OutputBufferTime {
     pub start: Instant,
     pub end: Instant,
 }
 
 #[cfg(test)]
 impl OutputBufferTime {
-    pub(crate) fn for_frames(start: Instant, frames: usize, rate: u32) -> Self {
+    pub fn for_frames(start: Instant, frames: usize, rate: u32) -> Self {
         Self { start, end: start + Duration::from_secs_f64(frames as f64 / f64::from(rate)) }
     }
 }

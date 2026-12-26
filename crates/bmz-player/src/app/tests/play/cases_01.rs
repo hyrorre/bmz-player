@@ -396,10 +396,10 @@ fn play_control_hold_state_rebuilds_from_pressed_controls() {
 
 #[test]
 fn speed_key_press_and_release_scale_the_chart_clock_and_speed_pcm() {
-    use bmz_audio::clock::AudioClock;
     use bmz_audio::command::AudioEngineHandle;
     use bmz_audio::engine::AudioEngine;
     use bmz_audio::sample::DecodedSample;
+    use bmz_audio_contract::clock::AudioClock;
     use bmz_core::freq::FreqAudioMode;
 
     let chart = bmz_chart::import::import_chart_bytes_with_random_source(
