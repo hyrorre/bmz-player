@@ -468,7 +468,11 @@ fn show_table_list_modal(
                 if ui
                     .add_enabled(
                         !selected.is_empty(),
-                        egui::Button::new(tr!(text, "settings-tables-list-add-selected")),
+                        egui::Button::new(tr!(
+                            text,
+                            "settings-tables-list-add-selected",
+                            "count" => selected.len()
+                        )),
                     )
                     .clicked()
                 {
