@@ -153,6 +153,8 @@ Use F8 for the song and F9 for the chart. These shortcuts share your song select
 
 Press KEY5 / KEY7 to advance the result exit, just like KEY1 / KEY3. Keep holding either key until the screen closes to retry; holding both keeps the same arrangement. Release both before the screen closes to return to song select.
 
+After watching a replay, press **R** or hold **KEY5** or **KEY7** until the result screen closes to watch the same replay from the start. On the final course result screen, playback restarts at the first song and stops after the last recorded song.
+
 With supported skins, **E2** switches between the IR ranking and the graph.
 
 ### Results in 24K and 48K

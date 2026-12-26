@@ -175,6 +175,8 @@ pub(super) struct PlayRuntimeState {
     pub(super) play_media_cache: Option<PlayMediaCache>,
     pub(super) play_ending: Option<PlayEndingTransition>,
     pub(super) last_started_chart_id: Option<i64>,
+    /// Unconsumed single-chart replay input and settings, retained through Result.
+    pub(super) replay_retry: Option<Box<PlayStartOptions>>,
     /// Retained across Result retry so the same IR ghost remains selected.
     pub(super) last_battle_target: Option<crate::screens::play_start::BattleTarget>,
     /// プレイ開始時点の難易度表テキスト (beatoraja TEXT_TABLE1..3)。
@@ -242,6 +244,7 @@ pub(super) struct ResultRuntimeState {
     pub(super) prepared_course_finish: Option<PreparedCourseFinish>,
     /// コース全体完了時のリザルト。リザルト画面から抜けるまで保持する。
     pub(super) finished_course: Option<CourseResultSummary>,
+    pub(super) course_replay_retry: Option<Box<super::course_flow_start::CourseReplayStart>>,
     /// `finished_course` から Result skin 用に集約した結果。
     ///
     /// コースの graph は全ステージ分を連結するため構築コストが高い。コース完了時に

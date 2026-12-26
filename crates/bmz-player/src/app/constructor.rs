@@ -433,6 +433,7 @@ impl WinitApp {
                 play_media_cache: None,
                 play_ending: None,
                 last_started_chart_id: None,
+                replay_retry: None,
                 last_battle_target: None,
                 play_table_text_primary: String::new(),
                 play_table_text_secondary: String::new(),
@@ -472,6 +473,7 @@ impl WinitApp {
             result: Box::new(ResultRuntimeState {
                 prepared_course_finish: None,
                 finished_course: None,
+                course_replay_retry: None,
                 finished_course_skin_summary: None,
                 finished_course_hash: None,
                 finished_course_rian_hash_v1: None,

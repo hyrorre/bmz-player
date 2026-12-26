@@ -6,6 +6,7 @@ impl WinitApp {
             audio.stop_all();
         }
         self.result.finished_play = None;
+        self.play.replay_retry = None;
         self.select.autoplay_folder = None;
         self.result.result_favorite_chart = false;
         self.result.result_favorite_song = false;

@@ -1132,6 +1132,7 @@ fn quick_retry_is_refused_outside_single_normal_play() {
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, course: true, ..base },
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, practice: true, ..base },
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, autoplay: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, replay: true, ..base },
     ] {
         assert_eq!(quick_retry_ending(facts), None, "{facts:?}");
     }

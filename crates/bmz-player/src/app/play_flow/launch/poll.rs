@@ -452,6 +452,7 @@ impl WinitApp {
         // too, otherwise it will enter Play later with no worker left to finish.
         self.play.pending_decide = None;
         self.play.pending_play_start = None;
+        self.play.replay_retry = None;
         self.play.pre_start_rearrange_requested = false;
         self.play.active_play = None;
         self.play.play_ending = None;

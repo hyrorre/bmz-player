@@ -433,7 +433,7 @@ pub(in crate::app) struct QuickRetryEndingFacts {
     pub(in crate::app) autoplay: bool,
     pub(in crate::app) viewer: bool,
     pub(in crate::app) autoplay_folder: bool,
-    /// The aborted attempt was a replay playback (only meaningful with `pre_start_abort`).
+    /// The failed or aborted attempt was a replay playback.
     pub(in crate::app) replay: bool,
 }
 
@@ -452,13 +452,13 @@ pub(in crate::app) enum QuickRetryEnding {
 pub(in crate::app) const fn quick_retry_ending(
     facts: QuickRetryEndingFacts,
 ) -> Option<QuickRetryEnding> {
-    if facts.course || facts.practice || facts.autoplay {
+    if facts.course || facts.practice || facts.autoplay || facts.replay {
         return None;
     }
     if facts.failed {
         return Some(QuickRetryEnding::Failed);
     }
-    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder && !facts.replay {
+    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder {
         return Some(QuickRetryEnding::PreStartAbort);
     }
     None
@@ -537,9 +537,8 @@ pub(in crate::app) fn apply_same_arrange_retry(
     copy_requested_double_option(options, applied);
 }
 
-/// A replay plays as a normal session whatever the selection says. The selected practice or battle
-/// would come back in its same-arrange retry, where OpenLR2's recorded placement cannot be
-/// reproduced: that retry keeps the session of the play. A battle with an opponent takes it.
+/// Keep the original session if switching to practice or battle would make the
+/// recorded OpenLR2 placement impossible to reproduce on a manual retry.
 pub(in crate::app) fn keep_session_of_openlr2_placement(
     options: &mut PlayStartOptions,
     applied: &AppliedArrange,

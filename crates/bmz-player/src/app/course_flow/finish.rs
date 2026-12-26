@@ -121,9 +121,10 @@ impl WinitApp {
         if !prepared_matches_active {
             self.await_course_metrics();
         }
-        let Some(course) = self.play.active_course.take() else {
+        let Some(mut course) = self.play.active_course.take() else {
             return;
         };
+        let replay_retry = super::course_flow_start::CourseReplayStart::take(&mut course);
         let prepared = match self.result.prepared_course_finish.take() {
             Some(mut prepared)
                 if prepared_course_finish_matches(
@@ -151,6 +152,7 @@ impl WinitApp {
             None => self.prepare_course_finish(course),
         };
         self.present_prepared_course_finish(prepared);
+        self.result.course_replay_retry = replay_retry;
     }
 
     fn prepare_course_finish(&mut self, course: ActiveCourseSession) -> PreparedCourseFinish {

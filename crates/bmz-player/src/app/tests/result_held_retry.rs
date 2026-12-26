@@ -5,6 +5,10 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 
 fn enter_result(app: &mut WinitApp, chart_id: i64) {
     app.clear_pending_play_start();
+    show_result_fixture(app, chart_id);
+}
+
+fn show_result_fixture(app: &mut WinitApp, chart_id: i64) {
     app.result.finished_play = Some(debug_boot_finished_play_session());
     app.result.finished_play.as_mut().unwrap().applied_arrange.seed = Some(42);
     app.result.finished_play.as_mut().unwrap().applied_arrange.arrange = ArrangeOption::Random;
@@ -191,7 +195,7 @@ fn lr2_preloaded_layout_never_reselects_the_primary_rule() {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
-fn external_replay_and_manual_retry_reimport_their_own_clock_and_ln_policy() {
+fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
     use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
     use crate::storage::replay::ReplayFile;
     use bmz_core::time::TimeUs;
@@ -211,14 +215,22 @@ fn external_replay_and_manual_retry_reimport_their_own_clock_and_ln_policy() {
         let id = imported.chart_id;
         app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
         app.boot.profile_config.play.ln_mode_policy = LnPolicySetting::AutoLn;
+        let event = bmz_core::replay::ReplayEvent {
+            applied_after: None,
+            lane: Lane::Key1,
+            kind: bmz_core::input::InputKind::Press,
+            time: TimeUs(1_000_000),
+            device_kind: bmz_core::input::InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        };
         let mut file = ReplayFile::new(
             imported.chart.identity.file_sha256,
             1,
             None,
             ArrangeOption::Normal,
+            Some(1729),
             None,
-            None,
-            vec![],
+            vec![event],
         );
         file.recorded_beatoraja_rule = true;
         file.ln_policy = "ForceCn".into();
@@ -241,6 +253,40 @@ fn external_replay_and_manual_retry_reimport_their_own_clock_and_ln_policy() {
         assert_eq!(recorded.chart.metadata.start_note_margin, TimeUs(1_000_000));
         assert_eq!(bmz_gameplay::score::scored_note_count(&recorded.chart), 3);
 
+        // R, KEY5 and KEY7 must all replay the same input from the beginning.
+        // Each retry supplies the next Result's own launch, without a slot.
+        for key in [None, Some("C"), Some("V")] {
+            app.finish_pending_play_start();
+            show_result_fixture(&mut app, id);
+            let finished = app.result.finished_play.as_mut().unwrap();
+            finished.replay_playback = true;
+            finished.result.chart_sha256 = imported.chart.identity.file_sha256;
+            if let Some(name) = key {
+                control_event(&mut app, PhysicalControl::KeyboardKey(name.into()), true);
+                app.apply_result_action(ResultAction::Leave, false);
+            } else {
+                app.apply_result_action(ResultAction::Retry, false);
+            }
+            app.result.result_exit.as_mut().unwrap().started_at =
+                Instant::now() - Duration::from_secs(60);
+            app.advance_result_exit();
+            if let Some(name) = key {
+                control_event(&mut app, PhysicalControl::KeyboardKey(name.into()), false);
+            }
+            assert!(app.result.finished_play.is_none(), "{key:?}");
+            let options = &app.play.pending_play_start.as_ref().unwrap().options;
+            let player = options.replay_player.as_ref().expect("retry lost replay input");
+            assert_eq!(player.events, [event]);
+            assert_eq!(player.next_index, 0);
+            assert_eq!(options.arrange_seed, Some(1729));
+            assert!(!options.autoplay);
+            let again = receive(&mut app);
+            assert_eq!(again.score_key, recorded.score_key);
+            assert_eq!(again.chart.metadata.start_note_margin, TimeUs(1_000_000));
+            assert_eq!(bmz_gameplay::score::scored_note_count(&again.chart), 3);
+        }
+
+        // A subsequent human attempt must still use the selected profile.
         // Even a supplied cache from another scoring context must be rejected.
         enter_result(&mut app, id);
         app.result.finished_play.as_mut().unwrap().applied_arrange =
@@ -879,6 +925,70 @@ fn course_replay_manual_save_after_the_last_stage_uses_the_same_history_file() {
         assert_ne!(files[0].replay_path, last_path);
         assert_eq!(app.boot.score_db.recent_history(10, 0).unwrap().len(), 2);
         assert_eq!(std::fs::read_dir(&app.boot.profile_paths.replay_dir).unwrap().count(), 2);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn course_replay_retries_restart_at_stage_one_and_keep_the_recorded_limit() {
+    use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
+    use crate::storage::replay::ReplayFile;
+
+    with_result_app(|mut app, chart_id, _| {
+        let sha = app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        let definition = course_definition(chart_id, sha);
+        let course_id = app.boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+        for (limit, mode) in
+            [(1, ResultRetryMode::DifferentArrange), (2, ResultRetryMode::SameArrange)]
+        {
+            let mut course = active_course(course_id, &definition, limit);
+            course.ir_charts = resolve_course_chart_sources(
+                &app.boot.library_db,
+                &mut course.definition,
+                Some(limit),
+            )
+            .unwrap();
+            course.replay_stage_limit = Some(limit);
+            course.auto_advance_intermediate_results = true;
+            for (i, entry) in course.entry_results.iter_mut().enumerate() {
+                entry.finished.replay_playback = true;
+                let file = ReplayFile::new(
+                    sha,
+                    1,
+                    None,
+                    ArrangeOption::Random,
+                    Some(101 + i as i64),
+                    None,
+                    vec![],
+                );
+                crate::screens::play_start::apply_replay(&mut course.entry_start_options[i], &file)
+                    .unwrap();
+            }
+            app.play.active_course = Some(course);
+            app.finish_active_course();
+            assert!(app.result.finished_course.as_ref().unwrap().course_score_id.is_none());
+            app.retry_course_with_mode(mode);
+            assert_eq!(app.view_state(), AppViewState::Decide);
+            assert!(app.result.finished_course.is_none());
+            assert!(app.result.finished_play.is_none());
+            let course = app.play.active_course.as_mut().unwrap();
+            assert_eq!(course.current_index, 0);
+            assert!(course.entry_results.is_empty());
+            assert_eq!(course.replay_stage_limit, Some(limit));
+            assert!(course.auto_advance_intermediate_results);
+            for i in 0..limit {
+                course.current_index = i;
+                let (_, _, options) = course.next_stage_start().unwrap();
+                assert!(options.replay_player.is_some());
+                assert_eq!(options.arrange_seed, Some(101 + i as i64));
+                assert!(options.initial_gauge_values.is_none());
+                assert!(options.initial_course_combo.is_none());
+            }
+            course.current_index = limit;
+            assert!(course.next_stage_start().is_none());
+            app.abort_pending_play_start();
+        }
+        assert!(app.boot.score_db.recent_history(10, 0).unwrap().is_empty());
     });
 }
 

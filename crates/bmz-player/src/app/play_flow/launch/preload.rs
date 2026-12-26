@@ -17,6 +17,7 @@ pub(in crate::app) enum ChartPlaySourcePolicy {
 #[derive(Debug, Clone)]
 pub(in crate::app) struct ResolvedPlayChart {
     pub chart_id: i64,
+    pub sha256: [u8; 32],
     pub verified_bytes: Option<Arc<Vec<u8>>>,
 }
 
@@ -130,6 +131,7 @@ impl WinitApp {
                 }
                 Some(ResolvedPlayChart {
                     chart_id: verified.source.chart.chart_id,
+                    sha256: verified.source.chart.sha256,
                     verified_bytes: verified.verified_bytes,
                 })
             }

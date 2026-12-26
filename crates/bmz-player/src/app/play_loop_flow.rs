@@ -388,6 +388,21 @@ impl WinitApp {
         tracing::info!(elapsed_ms, "background play result save completed");
     }
 
+    pub(super) fn finish_pending_play_start(&mut self) {
+        // Gameplay advances its own copy. Keep the original cursor at the start,
+        // even if the slot is replaced or the dropped file disappears.
+        self.play.replay_retry = self
+            .play
+            .pending_play_start
+            .take()
+            .filter(|pending| {
+                !self.viewer_mode
+                    && self.play.active_course.is_none()
+                    && pending.options.replay_player.is_some()
+            })
+            .map(|pending| Box::new(pending.options));
+    }
+
     pub(super) fn maybe_start_ready_phase(&mut self) {
         if self.scene_skin_entry_loading() {
             return;
@@ -514,7 +529,7 @@ impl WinitApp {
             crate::system_sound::SoundType::Decide,
             decide_fade_out_frames,
         );
-        self.play.pending_play_start = None;
+        self.finish_pending_play_start();
         let ready_elapsed = self.play.play_ready_sound_started_at.map(elapsed_since);
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
             snapshot.play_elapsed_time = play_elapsed_time;
