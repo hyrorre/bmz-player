@@ -50,7 +50,7 @@ impl ReplaySeekCache {
         {
             return;
         }
-        let rules = Rules::from_session(session);
+        let Some(rules) = Rules::from_session(session) else { return };
         let events = &session.replay_player.as_ref().unwrap().events;
         if !self.replay.as_ref().is_some_and(|replay| {
             Arc::ptr_eq(&replay.chart, &session.chart)
@@ -98,6 +98,7 @@ struct CachedReplay {
 
 #[derive(PartialEq)]
 struct Rules {
+    comparisons: Vec<Rules>,
     ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     base_windows: JudgeWindows,
     rates: crate::judge::window::JudgeWindowRates,
@@ -115,9 +116,14 @@ struct Rules {
 }
 
 impl Rules {
-    fn from_session(session: &GameSession) -> Self {
-        let replay = session.replay_player.as_ref().unwrap();
-        Self {
+    fn from_session(session: &GameSession) -> Option<Self> {
+        let replay = session.replay_player.as_ref()?;
+        Some(Self {
+            comparisons: session
+                .comparisons
+                .iter()
+                .map(|c| Self::from_session(&c.session))
+                .collect::<Option<_>>()?,
             ready_holds: replay.ready_holds.clone(),
             base_windows: session.base_judge_windows,
             rates: session.judge.core.window_rates,
@@ -136,7 +142,7 @@ impl Rules {
             empty_poor_breaks_combo: session.score.empty_poor_breaks_combo,
             play_keysound_on_miss: session.play_keysound_on_miss,
             auto_keysound: session.audio_mix.auto_keysound,
-        }
+        })
     }
 }
 
@@ -145,6 +151,7 @@ impl Rules {
 macro_rules! scoring_state {
     ($($field:ident: $ty:ty),+ $(,)?) => {
         struct ScoringState {
+            comparisons: Vec<ScoringState>,
             replay_cursor: (usize, Option<TimeUs>),
             processed_time: Option<TimeUs>,
             $($field: $ty,)+
@@ -154,6 +161,7 @@ macro_rules! scoring_state {
             fn capture(session: &GameSession) -> Self {
                 let replay = session.replay_player.as_ref().unwrap();
                 Self {
+                    comparisons: session.comparisons.iter().map(|c| Self::capture(&c.session)).collect(),
                     replay_cursor: (replay.next_index, replay.next_scoring_time),
                     processed_time: session.conditional.processed_time,
                     $($field: Clone::clone(&session.$field),)+
@@ -161,6 +169,9 @@ macro_rules! scoring_state {
             }
 
             fn restore(&self, session: &mut GameSession) {
+                for (state, comparison) in self.comparisons.iter().zip(&mut session.comparisons) {
+                    state.restore(&mut comparison.session);
+                }
                 let replay = session.replay_player.as_mut().unwrap();
                 (replay.next_index, replay.next_scoring_time) = self.replay_cursor;
                 session.conditional.processed_time = self.processed_time;

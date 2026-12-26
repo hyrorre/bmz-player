@@ -717,6 +717,79 @@ fn seek_batches_stable_hcn_only_between_scoring_boundaries() {
 }
 
 #[test]
+fn replay_comparisons_restore_ready_holds_before_a_seek_and_freeze_a_failed_gauge() {
+    let mut template = session_with_autoplay(chart_with_mine(TimeUs(100_000), 10.0));
+    template.autoplay = None;
+    template.replay_player = Some(ReplayPlayer {
+        ready_holds: vec![bmz_core::replay::ReplayReadyHold {
+            lane: Lane::Key1,
+            started_at: TimeUs(-100),
+            scratch_direction: None,
+            alternate_scratch: false,
+        }],
+        ..Default::default()
+    });
+    for seek in [false, true] {
+        let mut primary = fresh_seek_session(&template);
+        let mut other = fresh_seek_session(&template);
+        other.replay_player = Some(ReplayPlayer::default());
+        other.gauge = GaugeState::new(bmz_core::clear::GaugeType::Hard, 160.0, 1);
+        other.gauge.set_initial_value(1.0);
+        primary.comparisons.push(RuleComparison::new(other));
+        if seek {
+            prepare_viewer_seek(&mut primary, TimeUs(120_000));
+        }
+        primary.audio_clock.pause_at(TimeUs(150_000));
+        advance_session_frame(&mut primary, &mut TestAudio::default());
+        let other = &primary.comparisons[0].session;
+        assert_eq!(other.state, PlayState::Failed, "seek={seek}");
+        assert_eq!(other.scoring_closed_at, Some(TimeUs(100_000)));
+        assert!(!primary.comparisons[0].interrupted);
+        assert_ne!(primary.state, PlayState::Failed);
+    }
+}
+
+#[test]
+fn replay_comparison_seeks_match_independent_playback_and_invalidate_changed_windows() {
+    let template = replay_session(LongNoteMode::Hcn, false);
+    let mut cache = ReplaySeekCache::with_layout(500_000, 3);
+    // Backwards and forwards across a held HCN, then reuse the same position
+    // with a narrower comparison window while the primary is unchanged.
+    for (rate, target) in
+        [(150, 800_123), (150, 2_750_000), (150, 750_000), (50, 2_750_000), (50, 2_770_000)]
+    {
+        let mut direct = fresh_seek_session(&template);
+        direct.replay_judge_rate_percent = rate;
+        let mut other = fresh_seek_session(&template);
+        other.replay_player = Some(ReplayPlayer::default());
+        other.replay_judge_rate_percent = rate;
+        let mut primary = fresh_seek_session(&template);
+        primary.comparisons.push(RuleComparison::new(other));
+        let mut audio = TestAudio::default();
+        direct.audio_clock.pause_at(TimeUs(target - 1));
+        advance_session_frame(&mut direct, &mut audio);
+        cache.prepare(&mut primary, TimeUs(target));
+        let comparison = &primary.comparisons[0];
+        assert!(comparison.frame_judgements.is_empty());
+        assert_eq!(
+            seek_fingerprint(&comparison.session),
+            seek_fingerprint(&direct),
+            "prefix at {target}, rate {rate}"
+        );
+        for time in [target, 3_060_000, 4_000_000] {
+            for session in [&mut primary, &mut direct] {
+                session.audio_clock.set_playback_rate_percent(25);
+                session.audio_clock.pause_at(TimeUs(time));
+                advance_session_frame(session, &mut audio);
+            }
+            let other = &primary.comparisons[0].session;
+            assert_eq!(seek_fingerprint(other), seek_fingerprint(&direct), "{time}, rate {rate}");
+            assert_eq!(other.scoring_closed_at.is_some(), direct.scoring_closed_at.is_some());
+        }
+    }
+}
+
+#[test]
 fn replay_seek_invalidates_checkpoints_when_rank_compatibility_changes() {
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec};
 

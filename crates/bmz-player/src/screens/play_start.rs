@@ -510,8 +510,7 @@ pub fn play_session_options_from_start(
         compare_rules: start_options.course_gauge_override.is_none()
             && start_options.session_mode == SessionMode::Normal
             && !start_options.autoplay
-            && start_options.battle_target.is_none()
-            && start_options.replay_player.is_none(),
+            && start_options.battle_target.is_none(),
         session_mode: start_options.session_mode,
         autoplay: start_options.autoplay,
         key_mode_conversion: start_options.key_mode_conversion,
@@ -1639,7 +1638,7 @@ mod tests {
     }
 
     #[test]
-    fn comparison_scoring_is_enabled_only_for_live_normal_chart_starts() {
+    fn comparison_scoring_allows_single_chart_play_and_replays_but_not_courses() {
         let app = AppConfig::default();
         let options = |start| play_session_options_from_start(&app, start);
         assert!(options(PlayStartOptions::default()).compare_rules);
@@ -1662,12 +1661,12 @@ mod tests {
             })
             .compare_rules
         );
+        let replay =
+            PlayStartOptions { replay_player: Some(Default::default()), ..Default::default() };
+        assert!(options(replay.clone()).compare_rules);
         assert!(
-            !options(PlayStartOptions {
-                replay_player: Some(Default::default()),
-                ..Default::default()
-            })
-            .compare_rules
+            !options(PlayStartOptions { course_gauge_override: Some(GaugeType::Class), ..replay })
+                .compare_rules
         );
     }
 

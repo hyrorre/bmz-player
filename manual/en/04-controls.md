@@ -152,6 +152,8 @@ Even with **Auto save** off, you can press **1–4** to save a replay. Between c
 
 Use F8 for the song and F9 for the chart. These shortcuts share your song select key bindings and work even without skin buttons. You can also use them between course songs, but not on the final course result.
 
+For a single-song replay, BMZ also scores the same inputs under the extra rules you selected in **Scoring rules**. Press **KEY4** or **F7** to compare them with the recorded rule. Replay results are never saved. Comparisons are unavailable for LR2 recordings, courses, and Viewer mode.
+
 **KEY2** and **KEY4** never close the result screen, even when there are no scores to compare. This also applies between songs and at the end of a course.
 
 Press KEY5 / KEY7 to advance the result exit, just like KEY1 / KEY3. Keep holding either key until the screen closes to retry; holding both keeps the same arrangement. Release both before the screen closes to return to song select.

@@ -197,6 +197,7 @@ fn lr2_preloaded_layout_never_reselects_the_primary_rule() {
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
     use crate::ln_policy::{LnPolicySetting, LnScorePolicy};
+    use crate::screens::play_session::build_prepared_play_session_from_preloaded;
     use crate::storage::replay::ReplayFile;
     use bmz_core::time::TimeUs;
 
@@ -214,6 +215,7 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
         .unwrap();
         let id = imported.chart_id;
         app.boot.profile_config.play.rule_mode = RuleMode::Lr2;
+        app.boot.profile_config.play.additional_rules = vec![RuleMode::Dx];
         app.boot.profile_config.play.ln_mode_policy = LnPolicySetting::AutoLn;
         let event = bmz_core::replay::ReplayEvent {
             applied_after: None,
@@ -236,7 +238,7 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
         file.ln_policy = "ForceCn".into();
         let receive = |app: &mut WinitApp| {
             let pending = app.play.pending_play_preload.take().unwrap();
-            pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap().preloaded
+            pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap()
         };
         app.start_external_replay(Ok(file));
         let initial = app.play.last_play_snapshot.as_ref().unwrap();
@@ -247,7 +249,7 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
             initial.rule_mode_index,
             crate::skin_extension::rule_mode_index(RuleMode::Beatoraja)
         );
-        let recorded = receive(&mut app);
+        let recorded = receive(&mut app).preloaded;
         assert_eq!(recorded.score_key.rule_mode, RuleMode::Beatoraja);
         assert_eq!(recorded.score_key.ln_policy, LnScorePolicy::ForceCn);
         assert_eq!(recorded.chart.metadata.start_note_margin, TimeUs(1_000_000));
@@ -280,10 +282,20 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
             assert_eq!(player.next_index, 0);
             assert_eq!(options.arrange_seed, Some(1729));
             assert!(!options.autoplay);
-            let again = receive(&mut app);
+            let loaded = receive(&mut app);
+            let again = &loaded.preloaded;
             assert_eq!(again.score_key, recorded.score_key);
             assert_eq!(again.chart.metadata.start_note_margin, TimeUs(1_000_000));
             assert_eq!(bmz_gameplay::score::scored_note_count(&again.chart), 3);
+            let play = build_prepared_play_session_from_preloaded(
+                loaded.preloaded,
+                &app.boot.profile_config,
+                loaded.session_options,
+                Box::new(loaded.input),
+            );
+            assert_eq!(play.session.rule_mode, RuleMode::Beatoraja);
+            assert_eq!(play.session.comparisons.len(), 1);
+            assert_eq!(play.session.comparisons[0].session.rule_mode, RuleMode::Dx);
         }
 
         // A subsequent human attempt must still use the selected profile.
@@ -305,7 +317,7 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
         assert_eq!(initial.total_notes, 2);
         assert_eq!(initial.judge_rank, Some(50)); // LR2 reads #RANK 1.
         assert_eq!(initial.rule_mode_index, crate::skin_extension::rule_mode_index(RuleMode::Lr2));
-        let retry = receive(&mut app);
+        let retry = receive(&mut app).preloaded;
         assert!(!Arc::ptr_eq(&recorded.chart, &retry.chart));
         assert_eq!(retry.score_key.rule_mode, RuleMode::Lr2);
         assert_eq!(retry.score_key.ln_policy, LnScorePolicy::ForceLn);

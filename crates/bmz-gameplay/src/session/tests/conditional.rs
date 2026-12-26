@@ -78,6 +78,46 @@ fn same_time_snapshot_and_actual_count_are_frame_rate_independent() {
 }
 
 #[test]
+fn replay_comparison_follows_the_recorded_branch_before_and_after_a_seek() {
+    let chart = Arc::new(imported(
+        "#00011:01\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL",
+    ));
+    let decision =
+        bmz_core::replay::BranchDecision { block: 0, branch: 0, time: TimeUs(2_000_000) };
+    for seek in [false, true] {
+        let mut primary = session_with_autoplay_chart(Arc::clone(&chart));
+        primary.autoplay = None;
+        primary.replay_player =
+            Some(ReplayPlayer { branch_decisions: Some(vec![decision]), ..Default::default() });
+        primary.conditional = super::super::conditional::ConditionalRuntime::from_player(
+            primary.replay_player.as_ref(),
+        );
+        let mut other = session_with_autoplay_chart(Arc::clone(&chart));
+        other.autoplay = None;
+        other.replay_player = Some(ReplayPlayer::default());
+        primary.comparisons.push(RuleComparison::new(other));
+        if seek {
+            prepare_viewer_seek(&mut primary, TimeUs(3_000_000));
+        }
+        advance(&mut primary, 8_000_000, &mut ScheduledSoundQueue::new());
+        let other = &primary.comparisons[0].session;
+        assert_eq!(primary.conditional.decisions[0].branch, 0);
+        assert_eq!(primary.conditional.decisions, other.conditional.decisions);
+        // Reporting a different calculated branch can copy the primary chart.
+        let notes = |session: &GameSession| {
+            session.chart.lane_notes[Lane::Key1.index()]
+                .iter()
+                .map(|note| (note.id, note.time))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&primary), notes(other));
+        assert_eq!(other.scored_total_notes, 3);
+        assert_eq!(other.score.past_notes, 3);
+        assert!(other.scoring_closed_at.is_some());
+    }
+}
+
+#[test]
 fn comparison_uses_the_primary_branch_and_shares_its_rebound_chart() {
     let chart = Arc::new(imported(
         "#00011:01\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL",

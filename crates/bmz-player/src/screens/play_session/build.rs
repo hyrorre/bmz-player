@@ -272,14 +272,9 @@ pub(crate) fn replay_press_preview(
     options: PlaySessionOptions,
     cancelled: impl Fn() -> bool,
 ) -> Option<Arc<[bmz_gameplay::replay::ReplayPress]>> {
-    let mut preview = build_rule_session(
-        chart,
-        profile,
-        options,
-        Box::new(NullInputBackend),
-        None,
-        profile.play.rule_mode,
-    );
+    let primary = options.playback_rule(profile.play.rule_mode);
+    let mut preview =
+        build_rule_session(chart, profile, options, Box::new(NullInputBackend), None, primary);
     bmz_gameplay::session::collect_replay_presses(&mut preview, cancelled)
 }
 
@@ -290,7 +285,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
     input_backend: Box<dyn InputBackend>,
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
-    let primary = profile.play.rule_mode;
+    let primary = options.playback_rule(profile.play.rule_mode);
     if options.needs_replay_presses(profile) {
         // Offline export and direct starts do not go through the preload worker.
         let presses = replay_press_preview(Arc::clone(&chart), profile, options.clone(), || false);
@@ -302,8 +297,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
         && options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
-        && !profile.play.auto_play
-        && options.replay_player.is_none()
+        && (!profile.play.auto_play || options.replay_player.is_some())
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
     let additional = profile.additional_rules_for(chart.metadata.key_modes.source());
@@ -311,13 +305,35 @@ pub(crate) fn build_game_session_reusing_chart_index(
     if !compare || comparisons.peek().is_none() {
         return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
     }
-    let mut session =
-        build_rule_session(chart, profile, options.clone(), input_backend, reusable_index, primary);
+    // Only the primary reads the recording. RuleComparison receives its timed
+    // inputs and branch choices from that session, just as it does in live play.
+    let replay_player = options.replay_player.take();
+    let mut session = build_rule_session(
+        chart,
+        profile,
+        PlaySessionOptions { replay_player, ..options.clone() },
+        input_backend,
+        reusable_index,
+        primary,
+    );
     for rule in comparisons {
+        let replay_player = session.replay_player.as_ref().map(|player| ReplayPlayer {
+            // Retain the recording's clock and compatibility settings, but build
+            // this rule's own windows instead of copying the primary's evidence.
+            judge_algorithm: player.judge_algorithm,
+            recorded_judge_assist: player.recorded_judge_assist,
+            judge_window_rates: if rule == RuleMode::Dx { None } else { player.judge_window_rates },
+            dx_pop_judge_revision: player.dx_pop_judge_revision,
+            legacy_beatoraja_gauge: player.legacy_beatoraja_gauge,
+            assist_easy_equal_damage: player.assist_easy_equal_damage,
+            legacy_bmson_rank: player.legacy_bmson_rank,
+            legacy_rank_headers: player.legacy_rank_headers,
+            ..Default::default()
+        });
         let secondary = build_rule_session(
             session.chart.clone(),
             profile,
-            options.clone(),
+            PlaySessionOptions { replay_player, ..options.clone() },
             Box::new(NullInputBackend),
             session.judge.chart_index(),
             rule,
@@ -335,7 +351,6 @@ fn build_rule_session(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
     rule_mode: RuleMode,
 ) -> GameSession {
-    let rule_mode = options.playback_rule(rule_mode);
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();

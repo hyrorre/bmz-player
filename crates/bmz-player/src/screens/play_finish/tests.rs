@@ -2995,6 +2995,40 @@ fn assist_easy_equal_damage_preserves_lamp_and_ir_for_direct_and_gas_clear() {
 }
 
 #[test]
+fn replay_comparison_results_switch_without_saving_or_submitting_either_rule() {
+    use bmz_gameplay::replay::ReplayPlayer;
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::RuleComparison;
+
+    let paths = profile_paths(&make_temp_dir("replay-comparison"));
+    let mut score = open_score_db();
+    let mut network = open_network_db();
+    let mut primary = session();
+    primary.rule_mode = RuleMode::Dx;
+    primary.replay_player = Some(ReplayPlayer::default());
+    let mut other = session();
+    other.replay_player = Some(ReplayPlayer::default());
+    primary.comparisons.push(RuleComparison::new(other));
+    let mut finished =
+        finish_with_all_providers(&mut score, &mut network, &paths, &primary, 1_700_000_200);
+
+    assert!(finished.replay_playback);
+    assert!(!finished.score_data_changed);
+    assert!(finished.cycle_displayed_rule(0));
+    assert_eq!(finished.comparison().unwrap().rule, RuleMode::Beatoraja);
+    assert_eq!(finished.displayed_summary().score_history_id, 0);
+    assert!(finished.cycle_displayed_rule(0));
+    assert!(finished.comparison().is_none());
+    assert_eq!(finished.displayed_summary().score_history_id, 0);
+    assert!(finished.stored.replay_path.is_empty());
+    assert!(finished.stored.slot_paths.iter().all(Option::is_none));
+    assert!(score.recent_history(10, 0).unwrap().is_empty());
+    assert_eq!(score.player_stats().unwrap().play_count, 0);
+    assert!(network.pending_ir_score_jobs(1_700_000_200, 10).unwrap().is_empty());
+    std::fs::remove_dir_all(paths.root_dir).unwrap();
+}
+
+#[test]
 fn compared_rules_only_store_and_submit_the_primary_attempt() {
     use bmz_gameplay::rule::RuleMode;
     use bmz_gameplay::session::RuleComparison;
