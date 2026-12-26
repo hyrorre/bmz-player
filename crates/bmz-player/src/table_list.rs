@@ -81,7 +81,7 @@ pub(crate) fn compare_table_list_entries(
 }
 
 pub(crate) fn table_url_is_configured(url: &str, sources: &[DifficultyTableSource]) -> bool {
-    sources.iter().any(|source| source.url == url)
+    sources.iter().any(|source| crate::difficulty_table::same_table_url(&source.url, url))
 }
 
 pub(crate) fn append_table_list_sources(

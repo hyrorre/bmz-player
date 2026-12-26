@@ -477,6 +477,14 @@ pub(crate) fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
+/// Whether two table source URLs name the same location. Configured URLs are
+/// stored as typed while list imports store the parsed form, so both sides are
+/// parsed before comparing. A URL that does not parse only equals itself.
+pub(crate) fn same_table_url(left: &str, right: &str) -> bool {
+    let parsed = reqwest::Url::parse(left).ok().zip(reqwest::Url::parse(right).ok());
+    parsed.is_some_and(|(left, right)| left == right) || left == right
+}
+
 fn find_bmstable_meta(html: &str) -> Option<String> {
     html.split('<').skip(1).find_map(|fragment| {
         let (tag, _) = fragment.split_once('>')?;
@@ -512,6 +520,17 @@ fn resolve_url(base: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_table_url_compares_the_parsed_forms() {
+        assert!(same_table_url("https://example.com", "https://example.com/"));
+        assert!(same_table_url("HTTPS://Example.com:443/a", "https://example.com/a"));
+        assert!(!same_table_url("http://example.com/a", "http://example.com/a/"));
+        assert!(!same_table_url("http://example.com/a", "https://example.com/a"));
+        assert!(!same_table_url("https://example.com/a", "https://example.com/b"));
+        assert!(same_table_url("not a url", "not a url"));
+        assert!(!same_table_url("not a url", "also not a url"));
+    }
 
     #[test]
     fn only_the_retired_ln_header_is_redirected() {
