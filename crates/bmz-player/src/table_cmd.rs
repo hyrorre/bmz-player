@@ -8,6 +8,7 @@ use crate::cli::{TableCommand, TableImportOptions};
 use crate::config::app_config::DifficultyTableSource;
 use crate::config::load::load_app_config;
 use crate::config::save::update_app_config;
+use crate::difficulty_table::TableUrlSet;
 use crate::paths::{AppPaths, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::migration::migrate_library_db;
@@ -94,12 +95,8 @@ async fn add_table(app_paths: &AppPaths, url: &str) -> Result<()> {
     app_paths.ensure_dirs()?;
 
     update_app_config(&app_paths.config_toml, |config| {
-        if config
-            .tables
-            .sources
-            .iter()
-            .any(|s| crate::difficulty_table::same_table_url(&s.url, url))
-        {
+        let configured = TableUrlSet::new(config.tables.sources.iter().map(|s| s.url.as_str()));
+        if configured.contains(url) {
             bail!("already configured: {url}");
         }
         config.tables.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
@@ -172,19 +169,18 @@ async fn import_tables(app_paths: &AppPaths, options: TableImportOptions) -> Res
     }
 
     app_paths.ensure_dirs()?;
-    let existing_urls = if app_paths.config_toml.try_exists()? {
-        load_app_config(&app_paths.config_toml)?
-            .tables
-            .sources
-            .into_iter()
-            .map(|source| source.url)
-            .collect::<Vec<_>>()
+    let configured = if app_paths.config_toml.try_exists()? {
+        TableUrlSet::new(
+            load_app_config(&app_paths.config_toml)?
+                .tables
+                .sources
+                .iter()
+                .map(|source| source.url.as_str()),
+        )
     } else {
-        Vec::new()
+        TableUrlSet::default()
     };
-    if matched.iter().all(|entry| {
-        existing_urls.iter().any(|url| crate::difficulty_table::same_table_url(url, &entry.url))
-    }) {
+    if matched.iter().all(|entry| configured.contains(&entry.url)) {
         println!("\nAll matched tables are already configured.");
         return Ok(());
     }

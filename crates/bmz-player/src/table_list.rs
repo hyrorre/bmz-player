@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::config::app_config::DifficultyTableSource;
-use crate::difficulty_table::TableResponseLimit;
+use crate::difficulty_table::{TableResponseLimit, TableUrlSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableListEntry {
@@ -83,10 +83,6 @@ pub(crate) fn compare_table_list_entries(
         .then_with(|| left.url.cmp(&right.url))
 }
 
-pub(crate) fn table_url_is_configured(url: &str, sources: &[DifficultyTableSource]) -> bool {
-    sources.iter().any(|source| crate::difficulty_table::same_table_url(&source.url, url))
-}
-
 /// Appends the selected entries that are not configured yet, in the given
 /// order, and returns their URLs. A URL that appears in more than one selected
 /// row is added once.
@@ -94,9 +90,10 @@ pub(crate) fn append_table_list_sources<'a>(
     selected: impl IntoIterator<Item = &'a TableListEntry>,
     sources: &mut Vec<DifficultyTableSource>,
 ) -> Vec<String> {
+    let mut configured = TableUrlSet::new(sources.iter().map(|source| source.url.as_str()));
     let mut added = Vec::new();
     for entry in selected {
-        if table_url_is_configured(&entry.url, sources) {
+        if !configured.insert(&entry.url) {
             continue;
         }
         sources.push(DifficultyTableSource { url: entry.url.clone(), enabled: true });
@@ -435,6 +432,49 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert_eq!(sources[1].url, "https://example.com/two/");
         assert!(sources[1].enabled);
+    }
+
+    #[test]
+    fn append_table_list_sources_skips_a_url_that_differs_only_by_normalization() {
+        let mut sources =
+            vec![DifficultyTableSource { url: "https://example.com".to_owned(), enabled: false }];
+        let entry = TableListEntry {
+            name: "Same".to_owned(),
+            symbol: "s".to_owned(),
+            url: "https://example.com/".to_owned(),
+            comment: String::new(),
+            tag1: Some("SP".to_owned()),
+            tag2: None,
+            tag_order: None,
+        };
+
+        let added = append_table_list_sources([&entry], &mut sources);
+
+        assert!(added.is_empty());
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com");
+    }
+
+    #[test]
+    fn append_table_list_sources_adds_a_url_shared_by_selected_rows_once() {
+        let row = |name: &str, tag1: &str, tag2: &str| TableListEntry {
+            name: name.to_owned(),
+            symbol: String::new(),
+            url: "https://example.com/same/".to_owned(),
+            comment: String::new(),
+            tag1: Some(tag1.to_owned()),
+            tag2: Some(tag2.to_owned()),
+            tag_order: None,
+        };
+        let first = row("First", "SP", "General");
+        let second = row("Second", "DP", "Personal");
+        let mut sources = Vec::new();
+
+        let added = append_table_list_sources([&first, &second], &mut sources);
+
+        assert_eq!(added, ["https://example.com/same/"]);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].url, "https://example.com/same/");
     }
 
     #[test]

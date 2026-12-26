@@ -2,9 +2,10 @@ use super::*;
 
 use std::collections::HashSet;
 
+use crate::difficulty_table::TableUrlSet;
 use crate::table_list::{
     TableListEntry, TableListFetch, TableListFilter, append_table_list_sources,
-    compare_table_list_entries, table_url_is_configured,
+    compare_table_list_entries,
 };
 
 /// Built-in list presets: a message key for the label and the list URL. They
@@ -160,12 +161,8 @@ impl PickerGroup {
         self.subgroups.iter().map(PickerSubgroup::count).sum()
     }
 
-    fn unadded_count(
-        &self,
-        entries: &[TableListEntry],
-        sources: &[DifficultyTableSource],
-    ) -> usize {
-        self.subgroups.iter().map(|subgroup| subgroup.unadded_count(entries, sources)).sum()
+    fn unadded_count(&self, configured: &[bool]) -> usize {
+        self.subgroups.iter().map(|subgroup| subgroup.unadded_count(configured)).sum()
     }
 }
 
@@ -174,15 +171,8 @@ impl PickerSubgroup {
         self.indices.len()
     }
 
-    fn unadded_count(
-        &self,
-        entries: &[TableListEntry],
-        sources: &[DifficultyTableSource],
-    ) -> usize {
-        self.indices
-            .iter()
-            .filter(|&&index| !table_url_is_configured(&entries[index].url, sources))
-            .count()
+    fn unadded_count(&self, configured: &[bool]) -> usize {
+        self.indices.iter().filter(|&&index| !configured[index]).count()
     }
 }
 
@@ -217,19 +207,19 @@ fn build_picker_groups(
     groups
 }
 
+/// `configured` says whether the row's URL is a configured source already.
 fn render_picker_row(
     ui: &mut egui::Ui,
     index: usize,
     entry: &TableListEntry,
-    sources: &[DifficultyTableSource],
+    configured: bool,
     selected: &mut HashSet<usize>,
     text: Localizer,
 ) {
     ui.push_id(index, |ui| {
         ui.horizontal_wrapped(|ui| {
-            let added = table_url_is_configured(&entry.url, sources);
             let mut checked = selected.contains(&index);
-            if ui.add_enabled(!added, egui::Checkbox::new(&mut checked, "")).changed() {
+            if ui.add_enabled(!configured, egui::Checkbox::new(&mut checked, "")).changed() {
                 if checked {
                     selected.insert(index);
                 } else {
@@ -240,7 +230,7 @@ fn render_picker_row(
                 ui.strong(entry.symbol.as_str());
             }
             ui.label(entry.name.as_str()).on_hover_text(entry.url.as_str());
-            if added {
+            if configured {
                 ui.weak(tr!(text, "settings-tables-list-added"));
             }
             if entry.is_plain_http() {
@@ -341,9 +331,15 @@ fn show_table_list_modal(
     let mut close_requested = false;
     let skipped = state.skipped;
     let source = state.source.clone();
+    // Counts, filters and rows all need to know which rows are configured.
+    // Resolving that once per pass keeps a long list next to many configured
+    // sources from parsing every pair of URLs on every use.
+    let configured_urls =
+        TableUrlSet::new(config.tables.sources.iter().map(|source| source.url.as_str()));
+    let configured: Vec<bool> =
+        state.entries.iter().map(|entry| configured_urls.contains(&entry.url)).collect();
     let response = {
         let TableListPickerState { entries, search, only_unadded, selected, .. } = &mut *state;
-        let sources = &mut config.tables.sources;
         egui::Modal::new(egui::Id::new("settings_table_list_picker")).show(ctx, |ui| {
             ui.set_width(780.0);
             ui.heading(tr!(text, "settings-tables-list-title"));
@@ -370,9 +366,8 @@ fn show_table_list_modal(
             let mut visible: Vec<usize> = entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| {
-                    filter.matches(entry)
-                        && (!*only_unadded || !table_url_is_configured(&entry.url, sources))
+                .filter(|(index, entry)| {
+                    filter.matches(entry) && (!*only_unadded || !configured[*index])
                 })
                 .map(|(index, _)| index)
                 .collect();
@@ -381,11 +376,8 @@ fn show_table_list_modal(
             });
             // Collapsed groups are selected too, so the button says how many
             // tables it covers instead of implying only the visible rows.
-            let selectable: Vec<usize> = visible
-                .iter()
-                .copied()
-                .filter(|&index| !table_url_is_configured(&entries[index].url, sources))
-                .collect();
+            let selectable: Vec<usize> =
+                visible.iter().copied().filter(|&index| !configured[index]).collect();
             ui.horizontal(|ui| {
                 if ui
                     .button(
@@ -422,7 +414,7 @@ fn show_table_list_modal(
                             "settings-tables-list-group-count",
                             "name" => group.tag1.as_str(),
                             "count" => group.count(),
-                            "unadded" => group.unadded_count(entries, sources)
+                            "unadded" => group.unadded_count(&configured)
                         );
                         let header = egui::CollapsingHeader::new(header_text)
                             .id_salt(("settings_table_list_tag1", group.tag1.as_str()));
@@ -438,7 +430,7 @@ fn show_table_list_modal(
                                     "settings-tables-list-group-count",
                                     "name" => subgroup.tag2.as_str(),
                                     "count" => subgroup.count(),
-                                    "unadded" => subgroup.unadded_count(entries, sources)
+                                    "unadded" => subgroup.unadded_count(&configured)
                                 );
                                 let subheader = egui::CollapsingHeader::new(header_text).id_salt((
                                     "settings_table_list_tag2",
@@ -456,7 +448,7 @@ fn show_table_list_modal(
                                             ui,
                                             index,
                                             &entries[index],
-                                            sources,
+                                            configured[index],
                                             selected,
                                             text,
                                         );
@@ -704,10 +696,6 @@ mod tests {
                 tag_order: Some(2),
             },
         ];
-        let sources = vec![DifficultyTableSource {
-            url: "https://example.com/b/".to_owned(),
-            enabled: false,
-        }];
         let visible: Vec<usize> = (0..entries.len()).collect();
 
         let groups = build_picker_groups(&entries, &visible, "Untagged");
@@ -715,7 +703,8 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].tag1, "SP");
         assert_eq!(groups[0].count(), 2);
-        assert_eq!(groups[0].unadded_count(&entries, &sources), 1);
+        // Beta is configured, Alpha is not.
+        assert_eq!(groups[0].unadded_count(&[false, true, false]), 1);
         assert_eq!(groups[0].subgroups[0].tag2, "General");
         assert_eq!(groups[0].subgroups[1].tag2, "Untagged");
         assert_eq!(groups[1].tag1, "DP");
