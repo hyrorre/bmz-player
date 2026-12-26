@@ -43,8 +43,10 @@ ASIOを省く場合は、SDKの準備を省略してCargoに`--no-default-featur
 
 `bmz-player`はGitのHEADとコードのdirty状態をビルド時に記録します。
 通常checkoutとlinked worktreeのGit管理ファイルは`git rev-parse --git-path`で解決し、
-HEAD・参照先・既存のpacked-refsを監視します。packed branchにloose refがない場合は
-既存の親ディレクトリを監視し、次のcommitでのref作成も検知します。
+HEAD・既存のpacked-refs・HEADのreflog・存在するloose refを監視します。packed branchに
+loose refがない場合も、次のcommitで更新されるHEADのreflogで新しいcommitを検知します。
+そのため、他のbranchの作成や削除では再ビルドしません。reflogが無効な環境では
+既存の親ディレクトリを監視し、次のcommitで作られるloose refを検知します。
 
 Gitを含まないソースアーカイブでは、最初のビルド前にrootへ`BUILD-COMMIT`を用意します。
 `BMZ_BUILD_COMMIT_OVERRIDE`が指定されていればそれを優先します。

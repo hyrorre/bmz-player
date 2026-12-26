@@ -18,21 +18,32 @@ fn main() {
             .map(|output| output.trim().to_owned())
     };
     // Resolve metadata through Git: a linked worktree's .git is a file, and
-    // HEAD and shared refs can live in different directories.
-    for name in ["HEAD", "packed-refs"] {
+    // HEAD and shared refs can live in different directories. `logs/HEAD` is
+    // written for every commit and checkout, including a commit that creates
+    // the first loose ref of a packed branch, without tracking other branches.
+    let mut has_head_reflog = false;
+    for name in ["HEAD", "packed-refs", "logs/HEAD"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name])
             && std::path::Path::new(&path).exists()
         {
+            has_head_reflog |= name == "logs/HEAD";
             println!("cargo:rerun-if-changed={path}");
         }
     }
     if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
         && let Some(path) = git(&["rev-parse", "--git-path", &reference])
-        // A packed branch creates a loose ref at its next commit. Watch the
-        // nearest existing parent until that file exists, never a missing file.
-        && let Some(path) = std::path::Path::new(&path).ancestors().find(|path| path.exists())
     {
-        println!("cargo:rerun-if-changed={}", path.display());
+        let path = std::path::Path::new(&path);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        } else if !has_head_reflog
+            // With reflogs disabled, a packed branch has no file to watch until
+            // its next commit creates a loose ref. Watch the nearest existing
+            // parent only in that fallback.
+            && let Some(path) = path.ancestors().find(|path| path.exists())
+        {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
     }
     let commit = std::env::var("BMZ_BUILD_COMMIT_OVERRIDE")
         .ok()
