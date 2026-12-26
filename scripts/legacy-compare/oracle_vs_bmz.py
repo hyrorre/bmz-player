@@ -15,6 +15,7 @@ The recorded OpenLR2 judgements are reported alongside.
 """
 
 import argparse
+from contextlib import closing
 import json
 import os
 import sqlite3
@@ -28,10 +29,13 @@ from replay_to_oracle import oracle_input, records  # noqa: E402
 GAUGES = ("groove", "hard", "death", "easy")
 
 
-def keymodes(openlr2: Path) -> dict[str, int]:
-    uri = (openlr2 / "LR2files/Database/song.db").resolve().as_uri() + "?mode=ro"
-    with sqlite3.connect(uri, uri=True) as db:
-        return {h.lower(): int(m) for h, m in db.execute("SELECT hash, mode FROM song")}
+def keymodes(root: Path) -> dict[tuple[str, Path], int]:
+    # Use the same root as compare.py, including when it is a junction.
+    root = root.resolve()
+    uri = (root / "LR2files/Database/song.db").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return {(h.lower(), Path(os.path.abspath(root / path))): int(m)
+                for h, path, m in db.execute("SELECT hash, path, mode FROM song")}
 
 
 def parse(lines: list[str]) -> dict:
@@ -135,9 +139,15 @@ def main() -> int:
     rows = []
     for r, runner_line in zip(plays, runner_results):
         replay = Path(r["replay_path"]).read_bytes()
-        keymode = modes.get(r["md5"].lower())
+        keymode = modes.get((r["md5"].lower(), Path(os.path.abspath(r["chart_path"]))))
         runner_result = json.loads(runner_line)
         row = {"md5": r["md5"], "title": r.get("title"), "keymode": keymode, "notes": r.get("chart_notes")}
+        if keymode is None or (keymode == 9 and any(
+                ms == 0 and op in (103, 153) and value >= 3 for ms, op, value in records(replay))):
+            row.update(status="unsupported", reason="missing chart mode" if keymode is None else "9K S-RANDOM")
+            rows.append(row)
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+            continue
         try:
             proc = subprocess.run([str(oracle)], input=oracle_input(r["chart_path"], replay, keymode).encode("utf-8"),
                                   capture_output=True, cwd=oracle.parent, timeout=args.hang_timeout)

@@ -35,7 +35,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-MODES = (5, 7, 10, 14)
+MODES = (5, 7, 9, 10, 14)
 
 
 def charts(openlr2: Path) -> list[dict]:
@@ -229,7 +229,8 @@ def run_config(args, items: list[dict], config: tuple, seed: int, out_dir: Path)
     work = Path(tempfile.mkdtemp(prefix="bmz-loader-"))
     placed = config != (0, 0, 0, 0, 0)
     # A DP-only option does not change a single-play chart: it is loaded with the same options anyway.
-    items = [dict(c) for c in items]
+    # Matching contents with .bms and .pms names can have different key modes.
+    items = [dict(c, dump=str(work / f"{i}.bmz.csv")) for i, c in enumerate(items)]
 
     # BMZ side: one runner process per job, each over a chunk of charts.
     chunks = [items[i::args.jobs] for i in range(args.jobs)]
@@ -237,7 +238,6 @@ def run_config(args, items: list[dict], config: tuple, seed: int, out_dir: Path)
     def run_runner(chunk: list[dict]) -> list[dict]:
         lines = []
         for c in chunk:
-            c["dump"] = str(work / f"{c['md5']}.bmz.csv")
             lines.append(json.dumps({"chart_path": c["path"], "replay_path": "", "md5": c["md5"],
                                      "seed": seed, "dump_path": c["dump"], "arrange": config[0],
                                      "arrange_2p": config[1], "randsc": config[2],
@@ -256,6 +256,8 @@ def run_config(args, items: list[dict], config: tuple, seed: int, out_dir: Path)
 
     def check(c: dict) -> dict:
         row = {"md5": c["md5"], "keymode": c["keymode"], "title": c["title"], "path": c["path"]}
+        if c["keymode"] == 9 and max(config[:2]) >= 3:
+            return {**row, "status": "unsupported_pms_shuffle"}
         if c.get("bmz_status") == "not_placed":
             # BMZ extension notes and the like: OpenLR2's placement is not run on the chart.
             return {**row, "status": "not_placed"}
@@ -278,7 +280,7 @@ def run_config(args, items: list[dict], config: tuple, seed: int, out_dir: Path)
         if placed:
             diffs += compare_order(o, b)
         # The key mode LR2 stored in song.db, which LR2 must reproduce.
-        expected = {5: "K5", 7: "K7", 10: "K10", 14: "K14"}[c["keymode"]]
+        expected = {5: "K5", 7: "K7", 9: "K9", 10: "K10", 14: "K14"}[c["keymode"]]
         if b["header"].get("keymode") != expected:
             diffs.insert(0, f"keymode {expected} != {b['header'].get('keymode')}")
         return {**row, "status": "equal" if not diffs else "differs", "diffs": diffs[:8]}

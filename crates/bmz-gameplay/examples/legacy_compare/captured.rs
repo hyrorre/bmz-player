@@ -33,6 +33,18 @@ pub(super) fn headers_from_trace(path: &Path, md5: &str) -> Result<Vec<Record>> 
     bail!("no captured polls match the requested MD5")
 }
 
+pub(super) fn capture_lane(mode: KeyMode, raw: usize) -> Option<Lane> {
+    if mode == KeyMode::K9 {
+        return Lane::from_pms_key(u8::try_from(raw).ok()?);
+    }
+    match raw {
+        0..=7 => Some(Lane::ALL[raw]),
+        10 => Some(Lane::Scratch2),
+        11..=17 => Some(Lane::ALL[raw - 3]),
+        _ => None,
+    }
+}
+
 pub(super) fn compare_poll_trace(
     engine: &mut JudgeEngine,
     chart: &bmz_chart::model::PlayableChart,
@@ -84,14 +96,9 @@ pub(super) fn compare_poll_trace(
         }
         let timing: i64 = row[2].parse()?;
         let raw_lane: usize = row[3].parse()?;
-        let lane = match raw_lane {
-            0..=7 => Lane::ALL[raw_lane],
-            10 => Lane::Scratch2,
-            11..=17 => Lane::ALL[raw_lane - 3],
-            _ => {
-                ensure!(poll.expected.is_empty(), "unsupported captured lane {raw_lane}");
-                continue;
-            }
+        let Some(lane) = capture_lane(chart.layout_key_mode().raw(), raw_lane) else {
+            ensure!(poll.expected.is_empty(), "unsupported captured lane {raw_lane}");
+            continue;
         };
         let key: i32 = row[4].parse()?;
         let cursor: usize = row[5].parse()?;

@@ -10,7 +10,7 @@
 //
 // Input (stdin, one directive per line):
 //   chart <path>            BMS file (UTF-8 path)
-//   keymode <5|7|10|14>     BMSMETA keymode
+//   keymode <5|7|9|10|14>     BMSMETA keymode
 //   random <p1> [p2]        OPTION_RANDOM_* (0 off, 1 mirror, 2 random, 3 s-random)
 //   seed <n>                LR2 random seed (non-zero)
 //   gauge <0..5>            GROOVE HARD DEATH EASY P-ATTACK G-ATTACK
@@ -165,6 +165,8 @@ int main() {
             return fail("unknown directive");
         }
     }
+    // A 9-key S-RANDOM draw can exceed the reference loader's lane table.
+    if (keymode == 9 && (random1 >= 3 || random2 >= 3)) return fail("unsafe 9-key random mode");
     if (chart.empty() || keymode == 0 || seed == 0) return fail("chart, keymode and seed are required");
 
     auto g = std::make_unique<game>();

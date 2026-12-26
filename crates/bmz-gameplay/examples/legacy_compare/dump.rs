@@ -27,7 +27,7 @@ use bmz_gameplay::{
 };
 
 use super::arrange;
-use super::oracle_out::openlr2_lane;
+use super::lr2_score::lr2_column;
 
 /// What the dump found: written, or OpenLR2's placement loop would not end.
 pub enum Dumped {
@@ -51,16 +51,11 @@ pub fn dump_chart(
         imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect();
     ensure!(actual == md5.to_ascii_lowercase(), "chart MD5 does not match");
     let bytes = std::fs::read(path)?;
-    let wants_arrangement =
-        options.arrange.iter().any(|&a| a != arrange::NORMAL) || options.dp_flip;
-    if wants_arrangement {
-        let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
-            &imported.chart,
-            path,
-            &bytes,
-            &BmsRandomSource::Lr2Seed(seed),
-            None,
-        )?;
+    let wants_arrangement = options.arrange.iter().any(|&a| a != arrange::NORMAL)
+        || options.randsc != [0, 0]
+        || options.dp_flip;
+    if options.arrange.contains(&arrange::SRANDOM) || options.dp_flip {
+        let key_mode = super::placement_key_mode(&imported.chart, path, &bytes, seed)?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
         let mut prepared = arrange::prepare(rng, key_mode, options)?;
         let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
@@ -90,6 +85,13 @@ pub fn dump_chart(
             &BmsRandomSource::Lr2Seed(seed),
             None,
         )?;
+        if wants_arrangement {
+            // As in replay comparison, use the mode the loader actually returned.
+            let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
+            let table =
+                arrange::prepare(rng, imported.chart.source_key_mode().raw(), options)?.table;
+            arrange::apply_table(&mut imported.chart, &table);
+        }
     }
     let chart = &imported.chart;
     let mut out = BufWriter::new(File::create(out_path).context("dump output")?);
@@ -149,10 +151,18 @@ pub fn dump_chart(
             };
             let exact = chart.metadata.legacy_note_ms.as_ref().and_then(|ms| ms.get(&note.id));
             match exact {
-                Some(ms) => {
-                    writeln!(out, "N,{},{},{end},{mine},{ms:?}", openlr2_lane(lane), note.time.0)?
-                }
-                None => writeln!(out, "N,{},{},{end},{mine}", openlr2_lane(lane), note.time.0)?,
+                Some(ms) => writeln!(
+                    out,
+                    "N,{},{},{end},{mine},{ms:?}",
+                    lr2_column(chart.layout_key_mode().raw(), lane),
+                    note.time.0
+                )?,
+                None => writeln!(
+                    out,
+                    "N,{},{},{end},{mine}",
+                    lr2_column(chart.layout_key_mode().raw(), lane),
+                    note.time.0
+                )?,
             }
         }
     }

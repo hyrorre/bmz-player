@@ -27,7 +27,7 @@ use bmz_chart::model::{NoteKind, PlayableChart};
 use bmz_core::{
     ids::NoteId,
     judge::{Judge, TimingSide},
-    lane::Lane,
+    lane::{KeyMode, Lane},
 };
 
 use bmz_gameplay::{gauge::legacy_judge_damage, judge::model::JudgementEvent};
@@ -131,9 +131,10 @@ pub struct Lr2Score {
     pub ghost: String,
 }
 
-/// OpenLR2 lane (`bmsobj_note` index): P1 0..=7, P2 10..=17.
-pub fn lr2_column(lane: Lane) -> usize {
+/// LR2 column index. PMS uses P1 columns 1 through 9.
+pub fn lr2_column(mode: KeyMode, lane: Lane) -> usize {
     match lane {
+        Lane::Key8 | Lane::Key9 if mode == KeyMode::K9 => lane.index(),
         Lane::Scratch2 => 10,
         lane if lane.index() < 8 => lane.index(),
         lane => 11 + lane.index() - Lane::Key8.index(),
@@ -153,6 +154,7 @@ pub fn lr2_judge(judge: Judge) -> usize {
 }
 
 pub struct Lr2ScoreRecorder {
+    mode: KeyMode,
     kinds: HashMap<NoteId, NoteKind>,
     head_early: HashMap<NoteId, bool>,
     damage: [[f64; 6]; 6],
@@ -183,7 +185,7 @@ impl Lr2ScoreRecorder {
             kinds.insert(note.id, note.kind);
             // `bmsobj_note[lane].count`: notes, long notes and mines.
             if matches!(note.kind, NoteKind::Tap | NoteKind::LongStart | NoteKind::Mine) {
-                columns[lr2_column(note.lane)].notes_total += 1;
+                columns[lr2_column(chart.layout_key_mode().raw(), note.lane)].notes_total += 1;
             }
         }
         let totalnotes = chart.total_notes;
@@ -197,6 +199,7 @@ impl Lr2ScoreRecorder {
             graphs.hp[gauge][0] = *value as i32;
         }
         Self {
+            mode: chart.layout_key_mode().raw(),
             kinds,
             head_early: HashMap::new(),
             damage: legacy_judge_damage(total, totalnotes).unwrap_or_default(),
@@ -220,6 +223,10 @@ impl Lr2ScoreRecorder {
     }
 
     /// The counts of one OpenLR2 lane so far (`notes_total` is the lane's).
+    pub fn event_column(&self, lane: Lane) -> usize {
+        lr2_column(self.mode, lane)
+    }
+
     pub fn column(&self, lane: usize) -> &Lr2Judgements {
         &self.columns[lane]
     }
@@ -227,7 +234,7 @@ impl Lr2ScoreRecorder {
     /// One judgement event, in the order the engine emitted it.
     pub fn apply_event(&mut self, event: &JudgementEvent) {
         let kind = event.note_id.and_then(|id| self.kinds.get(&id).copied());
-        let column = lr2_column(event.lane);
+        let column = self.event_column(event.lane);
         let early = event.side == TimingSide::Fast;
         let judge = lr2_judge(event.judge);
         if !event.affects_score {

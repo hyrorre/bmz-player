@@ -32,16 +32,6 @@ pub fn bmz_gauge(openlr2: i32) -> Result<GaugeType> {
     })
 }
 
-/// BMZ lane -> OpenLR2 bmsobj_note lane (P1 0..7, P2 10..17).
-pub fn openlr2_lane(lane: Lane) -> usize {
-    match lane {
-        Lane::Scratch2 => 10,
-        lane if lane.index() < 8 => lane.index(),
-        // Key8..Key14 are P2 keys 1..7.
-        lane => 11 + lane.index() - Lane::Key8.index(),
-    }
-}
-
 pub struct OracleOut {
     out: BufWriter<File>,
     gauge: GaugeState,
@@ -132,12 +122,17 @@ impl OracleOut {
             self.dirty = true;
         }
         for event in events {
-            writeln!(self.out, "J,{ms},{},{}", openlr2_lane(event.lane), judge_value(event))?;
+            writeln!(
+                self.out,
+                "J,{ms},{},{}",
+                self.submission.event_column(event.lane),
+                judge_value(event)
+            )?;
             self.score.apply(event);
             self.gauge.apply_judge(event.judge, 1.0);
         }
         for &(lane, damage) in mines {
-            writeln!(self.out, "M,{ms},{},{}", openlr2_lane(lane), damage)?;
+            writeln!(self.out, "M,{ms},{},{}", self.submission.event_column(lane), damage)?;
             self.gauge.apply_mine(damage);
             self.submission.apply_mine(damage);
             self.score.record_legacy_mine_hit();

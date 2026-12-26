@@ -1,18 +1,49 @@
 """The S-RANDOM options of the comparison tools: configuration parsing, the lane-order comparison
 and the replay header the fuzz test writes."""
 
+import sqlite3
 import struct
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fuzz import replay_bytes  # noqa: E402
+from fuzz import lr2_scan_keymode, replay_bytes, standard_pms_channel  # noqa: E402
 from loader_vs_oracle import compare_order, parse_config  # noqa: E402
+from oracle_vs_bmz import keymodes  # noqa: E402
 from replay_to_oracle import oracle_input  # noqa: E402
 
 
 class SRandomToolTests(unittest.TestCase):
+    def test_matching_hashes_keep_the_mode_of_the_selected_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            folder = root / "LR2files/Database"
+            folder.mkdir(parents=True)
+            db = sqlite3.connect(folder / "song.db")
+            with db:
+                db.execute("CREATE TABLE song(hash TEXT, path TEXT, mode INTEGER)")
+                db.executemany("INSERT INTO song VALUES('aa', ?, ?)", [("a.bms", 5), ("a.pms", 9)])
+            db.close()
+            modes = keymodes(root)
+            self.assertEqual(modes["aa", root / "a.bms"], 5)
+            self.assertEqual(modes["aa", root / "a.pms"], 9)
+
+    def test_standard_pms_rewrites_all_four_channel_groups(self):
+        for before, after in [("18", "22"), ("39", "43"), ("56", "64"), ("D7", "E5"),
+                              ("11", "11"), ("08", "08"), ("01", "01")]:
+            self.assertEqual(standard_pms_channel(f"#001{before}:0001"), f"#001{after}:0001")
+        self.assertEqual(standard_pms_channel("#IF 1"), "#IF 1")
+
+    def test_pms_edges_exclude_scratches_and_dp_inputs(self):
+        data = replay_bytes([(100, lane, 1) for lane in [0, 8, 9, 10, 11]], 0, 1, 0, 0, 0, 0, 0)
+        lines = oracle_input("test.pms", data, 9).splitlines()
+        self.assertEqual([line for line in lines if line.startswith("e ")], ["e 100 8 1", "e 100 9 1"])
+        self.assertEqual(lr2_scan_keymode(b"#00122:01", pms=True), 9)
+        self.assertEqual(lr2_scan_keymode(b"#FP/DSC\n#00129:01"), 9)
+        self.assertEqual(lr2_scan_keymode(b"#IF 2\n#FP/DSC\n#ENDIF\n#00129:01"), 14)
+
     def test_a_config_is_filled_up_to_five_values(self):
         self.assertEqual(parse_config("3,0"), (3, 0, 0, 0, 0))
         self.assertEqual(parse_config("3,3,1,1,1"), (3, 3, 1, 1, 1))

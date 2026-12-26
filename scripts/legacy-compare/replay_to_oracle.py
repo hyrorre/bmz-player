@@ -30,7 +30,7 @@ def oracle_input(chart: str, replay: bytes, keymode: int, gauge: int | None = No
     ]
     for ms, op, value in rows:
         lane = None
-        if op <= 7:
+        if (keymode == 9 and 1 <= op <= 9) or (keymode != 9 and op <= 7):
             lane = op
         elif sides == 2 and 20 <= op <= 27:
             lane = op - 10

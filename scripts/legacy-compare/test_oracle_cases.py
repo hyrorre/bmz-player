@@ -50,7 +50,7 @@ class OracleCaseTests(unittest.TestCase):
         for name in names:
             with self.subTest(case=name):
                 case = json.loads((CASES / name / "case.json").read_text(encoding="utf-8"))
-                chart = str((CASES / name / "chart.bms").resolve())
+                chart = str((CASES / name / case.get("chart", "chart.bms")).resolve())
                 text = oracle_input(chart, replay(case), case["keymode"])
                 run = subprocess.run([str(oracle)], input=text.encode("utf-8"), capture_output=True,
                                      cwd=oracle.parent, timeout=600)
