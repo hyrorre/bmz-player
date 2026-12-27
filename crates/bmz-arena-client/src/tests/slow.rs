@@ -136,6 +136,7 @@ fn play_start() -> PlayStart {
         })
         .collect();
     PlayStart {
+        played_ln: Default::default(),
         play_id: PlayId(1),
         chart: ChartInfo {
             sha256: "a".repeat(64),
@@ -156,6 +157,7 @@ fn play_start() -> PlayStart {
         gauge: "normal".into(),
         srandom_algorithm: None,
         constant: false,
+        extras: Default::default(),
         end_time_us: 60_000_000,
         lane_count: 8,
         scratch_lanes: vec![0],

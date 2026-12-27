@@ -16,7 +16,12 @@ use crate::handle::{EndReason, LinkStatus};
 use crate::timing::Timing;
 
 fn status(scene: Scene) -> ArenaCommand {
-    ArenaCommand::Status(bmz_arena::PlayerStatus { scene, can_start: true, reason: None })
+    ArenaCommand::Status(bmz_arena::PlayerStatus {
+        scene,
+        can_start: true,
+        reason: None,
+        extras: Default::default(),
+    })
 }
 
 fn is_status(message: &ToRelay) -> bool {

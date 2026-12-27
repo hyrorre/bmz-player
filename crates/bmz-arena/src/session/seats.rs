@@ -68,7 +68,12 @@ impl SeatEntry {
             presence,
             membership,
             caps_ok,
-            status: PlayerStatus { scene: Scene::Other, can_start: false, reason: None },
+            status: PlayerStatus {
+                scene: Scene::Other,
+                can_start: false,
+                reason: None,
+                extras: Default::default(),
+            },
             owes: None,
             requests: VecDeque::new(),
             left_select: false,

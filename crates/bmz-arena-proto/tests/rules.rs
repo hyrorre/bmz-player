@@ -12,6 +12,7 @@ fn options(arrange: &str, rule: &str, ln: &str, algo: Option<&str>, constant: bo
         ln_mode: ln.into(),
         srandom_algorithm: algo.map(str::to_string),
         constant,
+        extras: Default::default(),
     }
 }
 
@@ -224,4 +225,93 @@ fn g6_the_array_form_of_the_constant_rule_is_refused() {
         serde_json::from_str::<ConstantRule>(r#"{"fixed":false}"#).unwrap(),
         ConstantRule::Off
     );
+}
+
+/// FREQ is limited in a room without any restriction.
+#[test]
+fn p3_every_room_limits_freq() {
+    let rules = RoomRules::default();
+    let with = |freq| {
+        let extras = bmz_arena_proto::PlayExtras { freq, ..Default::default() };
+        rules.check(&PlayOptions { extras, ..Default::default() })
+    };
+    for freq in [-1, 13, i8::MIN] {
+        let violation = with(freq).expect_err("outside");
+        assert_eq!((violation.item, violation.actual), (RuleItem::Freq, freq.to_string()));
+    }
+    assert!(with(0).is_ok());
+    assert!(with(12).is_ok());
+}
+
+/// The numbers are on the wire, so they cannot be changed.
+#[test]
+fn p4_the_assist_bits_are_fixed() {
+    use bmz_arena_proto::assist::*;
+    assert_eq!([EXPAND_JUDGE, SCROLL_REMOVE, LONGNOTE_REMOVE, BPM_GUIDE], [1, 2, 8, 32]);
+    assert_eq!([MINE_REMOVE, EXTRA_NOTE, AUTO_SCRATCH, LONGNOTE_ADD], [64, 128, 256, 512]);
+}
+
+#[test]
+fn p5_what_differs_between_plays() {
+    use bmz_arena_proto::{
+        PlayExtras, PlayId, SeatPlay, SeatResult, branches_differ, conditions_differ,
+    };
+    let base = SeatResult {
+        play_id: PlayId(1),
+        ex: 10,
+        max_ex: 20,
+        rule_mode: "beatoraja".into(),
+        ln_policy: "auto".into(),
+        clear: Some(5),
+        forfeited: false,
+        play: SeatPlay::default(),
+    };
+    let differ = |other: SeatResult| conditions_differ(&[(1, base.clone()), (2, other)]);
+    // The play, the score and the lamp are not conditions.
+    let same = SeatResult { play_id: PlayId(2), ex: 1, clear: None, ..base.clone() };
+    assert!(!differ(same));
+    assert!(!differ(SeatResult { rule_mode: " Beatoraja ".into(), ..base.clone() }));
+    assert!(differ(SeatResult { rule_mode: "lr2".into(), ..base.clone() }));
+    // The LN MODE is a setting; what was played is compared, in `play`.
+    assert!(!differ(SeatResult { ln_policy: "force_cn".into(), ..base.clone() }));
+    assert!(differ(SeatResult { max_ex: 22, ..base.clone() }));
+    let branch = SeatPlay { branch: 1, ..Default::default() };
+    assert!(differ(SeatResult { play: branch, ..base.clone() }));
+    let freq = SeatPlay {
+        extras: PlayExtras { freq: 1, ..Default::default() },
+        branch: 0,
+        ..Default::default()
+    };
+    assert!(differ(SeatResult { play: freq, ..base.clone() }));
+    assert!(!conditions_differ(&[(1, base.clone())]));
+    assert!(!conditions_differ(&[]));
+
+    assert!(!branches_differ([SeatPlay::default(), freq].into_iter()));
+    assert!(branches_differ([SeatPlay::default(), branch].into_iter()));
+    assert!(!branches_differ([branch].into_iter()));
+    assert!(!branches_differ(std::iter::empty()));
+}
+
+#[test]
+fn the_long_note_kind_played_is_compared_not_the_ln_mode() {
+    let result = |ln_policy: &str, played_ln| SeatResult {
+        play_id: PlayId(1),
+        ex: 1,
+        max_ex: 2,
+        rule_mode: "beatoraja".into(),
+        ln_policy: ln_policy.into(),
+        clear: None,
+        forfeited: false,
+        play: SeatPlay { played_ln, ..Default::default() },
+    };
+    let differ = |a, b| conditions_differ(&[(1, a), (2, b)]);
+    assert!(differ(result("auto", PlayedLn::Cn), result("auto", PlayedLn::Hcn)));
+    assert!(differ(result("auto", PlayedLn::Ln), result("auto", PlayedLn::NoLn)));
+    // A chart without long notes: the LN MODE changes nothing.
+    assert!(!differ(result("auto", PlayedLn::NoLn), result("force_cn", PlayedLn::NoLn)));
+    // `Ln` is not the default, so it is sent.
+    let sent = serde_json::to_value(result("auto", PlayedLn::Ln).play).unwrap();
+    assert_eq!(sent["played_ln"], "ln");
+    let newer: SeatPlay = serde_json::from_str(r#"{"played_ln":"new_kind"}"#).unwrap();
+    assert_eq!(newer.played_ln, PlayedLn::Unknown);
 }

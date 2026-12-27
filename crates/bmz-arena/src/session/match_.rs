@@ -1177,7 +1177,13 @@ impl Match {
         let failure = if !same_sha(&start.chart.sha256, &attempt.chart.sha256) {
             fail(ErrorCode::ChartMismatch)
         } else if !valid_hash(&start.branch_hash)
-            || plays.values().any(|p| p.branch_hash != start.branch_hash)
+            // LR2 makes the branch choices its own way, so LR2 and the other rules cannot match
+            // and only plays of the same side are compared (unless the layout must be the same).
+            || plays.values().any(|p| {
+                p.branch_hash != start.branch_hash
+                    && (cx.agg.rules.require_same_layout
+                        || is_lr2(&p.rule_mode) == is_lr2(&start.rule_mode))
+            })
         {
             fail(ErrorCode::BranchMismatch)
         } else if cx.agg.rules.check(&applied).is_err() {
@@ -1206,6 +1212,8 @@ impl Match {
                 ln_policy: start.ln_policy.clone(),
                 lane_hash: lane,
                 branch_hash: start.branch_hash,
+                extras: start.extras,
+                played_ln: start.played_ln,
             },
         );
         Match::Loading { attempt, plays, held, deadline }
@@ -1661,20 +1669,32 @@ fn same_text(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-fn lower(text: &Option<String>) -> Option<String> {
-    text.as_deref().map(|t| t.trim().to_ascii_lowercase())
+/// A side setting as applied: the planned one, or none because the chart has no 2P side.
+fn kept_or_dropped(planned: &str, applied: &str) -> bool {
+    let none = |value: &str| value.trim().is_empty() || same_text(value, "off");
+    same_text(planned, applied) || (!none(planned) && none(applied))
+}
+
+fn is_lr2(rule_mode: &str) -> bool {
+    same_text(rule_mode, "lr2")
 }
 
 /// The options a play applied against what its player planned: the same, except that an `auto`
-/// LN mode is resolved by the chart.
+/// LN mode is resolved by the chart. The S-RANDOM algorithm is not compared: a player can fall
+/// back to another one while it loads the chart, and a room that fixes it checks the applied
+/// value against its rules. Of the assists only those in effect on the chart are applied, so
+/// they are a subset of the planned ones. The key mode conversion is not compared either: LR2
+/// can read other keys from a chart than the library lists, and then none is applied, nor are
+/// the DOUBLE option and the 2P ARRANGE of a chart listed as DP.
 fn same_options(planned: &PlayOptions, applied: &PlayOptions) -> bool {
     same_text(&planned.arrange, &applied.arrange)
-        && same_text(&planned.arrange_2p, &applied.arrange_2p)
-        && same_text(&planned.double_option, &applied.double_option)
+        && kept_or_dropped(&planned.arrange_2p, &applied.arrange_2p)
+        && kept_or_dropped(&planned.double_option, &applied.double_option)
         && same_text(&planned.rule_mode, &applied.rule_mode)
         && (same_text(&planned.ln_mode, "auto") || same_text(&planned.ln_mode, &applied.ln_mode))
-        && lower(&planned.srandom_algorithm) == lower(&applied.srandom_algorithm)
         && planned.constant == applied.constant
+        && planned.extras.freq == applied.extras.freq
+        && applied.extras.assists & !planned.extras.assists == 0
 }
 
 /// The results shown while the seats of a released attempt end.

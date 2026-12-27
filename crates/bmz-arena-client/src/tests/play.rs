@@ -40,6 +40,7 @@ fn tick(time_us: i64) -> Tick {
 /// A chart without notes: the play is only about the messages around it.
 fn start() -> PlayStart {
     PlayStart {
+        played_ln: Default::default(),
         play_id: play_id(),
         chart: ChartInfo {
             sha256: "a".repeat(64),
@@ -60,6 +61,7 @@ fn start() -> PlayStart {
         gauge: "normal".into(),
         srandom_algorithm: None,
         constant: false,
+        extras: Default::default(),
         end_time_us: 60_000_000,
         lane_count: 8,
         scratch_lanes: vec![0],

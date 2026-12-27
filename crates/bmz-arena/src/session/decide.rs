@@ -2,7 +2,8 @@
 //! [`decide`] is the one place that turns facts into an outcome.
 
 use bmz_arena_proto::{
-    AbortReason, ErrorCode, Outcome, PlayId, PlayResult, PlayTrack, Seat, SeatResult, StartStage,
+    AbortReason, ErrorCode, Outcome, PlayExtras, PlayId, PlayResult, PlayTrack, PlayedLn, Seat,
+    SeatPlay, SeatResult, StartStage,
 };
 
 use super::match_::Attempt;
@@ -19,6 +20,23 @@ pub(crate) struct CheckedPlay {
     pub ln_policy: String,
     pub lane_hash: Option<String>,
     pub branch_hash: String,
+    pub extras: PlayExtras,
+    pub played_ln: PlayedLn,
+}
+
+/// What `play` applied, its branch group numbered by first appearance in `all` (in seat order).
+pub(crate) fn seat_play<'a>(
+    all: impl Iterator<Item = &'a CheckedPlay>,
+    play: &CheckedPlay,
+) -> SeatPlay {
+    let mut hashes: Vec<&str> = Vec::new();
+    for other in all {
+        if !hashes.contains(&other.branch_hash.as_str()) {
+            hashes.push(&other.branch_hash);
+        }
+    }
+    let branch = hashes.iter().position(|hash| *hash == play.branch_hash).unwrap_or(0) as u8;
+    SeatPlay { extras: play.extras, branch, played_ln: play.played_ln }
 }
 
 /// A `Result` whose values are possible for the play it belongs to.
@@ -115,8 +133,9 @@ fn void(code: ErrorCode, seat: Option<Seat>, stage: Option<StartStage>) -> Outco
     Outcome::Void { reason: AbortReason { code, seat, stage } }
 }
 
-fn seat_result(facts: &SeatFacts, ex: u32, forfeited: bool) -> SeatResult {
+fn seat_result(all: &Facts, facts: &SeatFacts, ex: u32, forfeited: bool) -> SeatResult {
     SeatResult {
+        play: seat_play(all.seats.values().map(|f| &f.play), &facts.play),
         play_id: facts.play.play_id,
         ex,
         max_ex: facts.play.total_notes.saturating_mul(2),
@@ -142,7 +161,7 @@ pub(crate) fn seat_results(attempt: &Attempt, facts: &Facts) -> Vec<(Seat, SeatR
                 End::Result(result) => result.0.ex,
                 _ => f.track.ex_score(),
             };
-            Some((*seat, seat_result(f, ex, end.is_forfeit())))
+            Some((*seat, seat_result(facts, f, ex, end.is_forfeit())))
         })
         .collect()
 }
@@ -252,7 +271,7 @@ pub(crate) fn decide(attempt: &Attempt, facts: &Facts) -> Verdict {
         } else {
             exes.iter().find(|(s, _)| s == seat).map_or(0, |(_, ex)| *ex)
         };
-        results.push((*seat, seat_result(f, ex, forfeited)));
+        results.push((*seat, seat_result(facts, f, ex, forfeited)));
     }
     Verdict::Done { outcome: Outcome::Decided { winner, forfeits }, results }
 }
@@ -275,6 +294,8 @@ mod tests {
             ln_policy: "auto".into(),
             lane_hash: None,
             branch_hash: String::new(),
+            extras: PlayExtras::default(),
+            played_ln: Default::default(),
         }
     }
 
