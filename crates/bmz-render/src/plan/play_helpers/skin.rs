@@ -124,11 +124,10 @@ pub(super) fn push_default_play_skin(
     let recent_judgement = latest_player_judgement(snapshot);
     let judge_text = recent_judgement.map(|judgement| judgement.text.clone()).unwrap_or_default();
     let judge_image = recent_judgement.and_then(|judgement| {
-        let region_count = skin_context.document().map(|d| d.judge_region_count()).unwrap_or(1);
         let region = crate::skin::lane_judge_region(
             judgement.lane,
             snapshot.layout_key_mode(),
-            region_count,
+            skin_context.judge_region_count,
         );
         skin_context.document_judge_items(
             &judgement.text,

@@ -5,6 +5,7 @@ impl Default for SkinContext {
         Self {
             manifest: default_skin_manifest(),
             document: None,
+            judge_region_count: 1,
             lua_draw_runtime: None,
             document_sources: HashMap::new(),
             runtime_document_sources: Arc::new(Mutex::new(HashMap::new())),
@@ -25,6 +26,7 @@ impl SkinContext {
         Self {
             manifest,
             document: None,
+            judge_region_count: 1,
             lua_draw_runtime: None,
             document_sources: HashMap::new(),
             runtime_document_sources: Arc::new(Mutex::new(HashMap::new())),
@@ -54,6 +56,7 @@ impl SkinContext {
         let frame_clicks = document_has_frame_clicks(&document);
         Self {
             manifest,
+            judge_region_count: document.judge_region_count(),
             document: Some(document),
             lua_draw_runtime: None,
             document_sources,
@@ -206,6 +209,7 @@ impl SkinContext {
             return false;
         };
         document.user_selected_options = Some(enabled_options);
+        self.judge_region_count = document.judge_region_count();
         // A cloned context may still use the old document options, so detach
         // rather than clearing the shared caches in place.
         self.select_render_cache = Arc::new(Mutex::new(SelectRenderCache::default()));

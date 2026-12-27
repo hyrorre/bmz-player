@@ -195,15 +195,14 @@ pub struct JudgeRegionState {
     pub judge_timing_ms: [Option<i32>; MAX_JUDGE_REGIONS],
 }
 
-/// レーンから判定領域 index へ (beatoraja `JudgeManager.updateMicro` 同式)。
-/// beatoraja はキーモード内のレーン番号を `レーン数 / 領域数` で割る。
+/// beatoraja の AbstractJudgeManager と同じく、領域数を掛けてから割る。
 /// 9KEYS の3領域は KEY1-3 / KEY4-6 / KEY7-9 になる。
 pub fn lane_judge_region(lane: Lane, key_mode: LayoutKeyMode, region_count: usize) -> usize {
     if region_count == 0 {
         return 0;
     }
-    let lanes_per_region = (key_mode.lane_count() / region_count).max(1);
-    let region = crate::skin::beatoraja_note_index(lane, key_mode) / lanes_per_region;
+    let region =
+        crate::skin::beatoraja_note_index(lane, key_mode) * region_count / key_mode.lane_count();
     region.min(region_count - 1)
 }
 
@@ -271,6 +270,7 @@ pub struct SkinSliderHit {
 pub struct SkinContext {
     pub(super) manifest: SkinManifest,
     pub(super) document: Option<SkinDocument>,
+    pub(crate) judge_region_count: usize,
     pub(super) lua_draw_runtime: Option<Arc<dyn SkinLuaDrawRuntime>>,
     pub(super) document_sources: HashMap<String, SkinDocumentTexture>,
     pub(super) runtime_document_sources: Arc<Mutex<HashMap<String, SkinDocumentTexture>>>,

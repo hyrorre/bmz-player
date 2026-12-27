@@ -53,12 +53,59 @@ fn lane_judge_region_splits_9k_into_three_regions() {
     ]
     .map(|lane| lane_judge_region(lane, LayoutKeyMode::K9, 3));
     assert_eq!(regions, [0, 0, 0, 1, 1, 1, 2, 2, 2]);
-    // 1領域は全レーン共通。2領域では 9 / 2 = 4 レーンずつで、余った KEY9 は右へ寄せる。
+    // 2領域では KEY5 は 4 * 2 / 9 = 0、KEY6 から領域1。
     assert_eq!(lane_judge_region(Lane::Key9, LayoutKeyMode::K9, 1), 0);
     assert_eq!(lane_judge_region(Lane::Key4, LayoutKeyMode::K9, 2), 0);
-    assert_eq!(lane_judge_region(Lane::Key5, LayoutKeyMode::K9, 2), 1);
+    assert_eq!(lane_judge_region(Lane::Key5, LayoutKeyMode::K9, 2), 0);
+    assert_eq!(lane_judge_region(Lane::Key6, LayoutKeyMode::K9, 2), 1);
     assert_eq!(lane_judge_region(Lane::Key9, LayoutKeyMode::K9, 2), 1);
     assert_eq!(lane_judge_region(Lane::Scratch, LayoutKeyMode::K7, 1), 0);
+}
+
+#[test]
+fn only_referenced_judges_split_play_timers() {
+    use crate::snapshot::DisplayJudgement;
+
+    let document: SkinDocument = serde_json::from_str(
+        r#"{
+        "type":0, "w":1, "h":1,
+        "judge":[{"id":2040,"index":0},{"id":2041,"index":1},{"id":2042,"index":2}],
+        "destination":[{"id":2040},{"if":[900],"values":[{"id":2041,"op":[80]}]}]
+    }"#,
+    )
+    .unwrap();
+    let mut skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
+    assert_eq!(skin.judge_region_count, 1);
+    let mut runtime = DynamicTimerRuntime::default();
+    let mut state = SkinDrawState::default();
+    for (i, &lane) in LayoutKeyMode::K7.active_lanes().iter().enumerate() {
+        let time = TimeUs(i as i64 * 100_000);
+        let hit = DisplayJudgement {
+            lane,
+            time,
+            combo: i as u32 + 1,
+            judge: bmz_core::judge::Judge::Great,
+            side: None,
+            text: String::new(),
+            delta_us: 0,
+            is_miss: false,
+            timing_ms_suppressed: false,
+        };
+        runtime.ingest_judge_lane_state(
+            &[hit],
+            &Default::default(),
+            LayoutKeyMode::K7,
+            skin.judge_region_count,
+            time.0,
+        );
+        runtime.advance(skin.document().unwrap(), &mut state, i as i32 * 100);
+        assert_eq!(state.judge_ms, [Some(0), None, None], "{lane:?}");
+        assert_eq!(state.judge_combo[0], i as u32 + 1, "{lane:?}");
+    }
+    assert!(skin.set_user_selected_options(vec![900]));
+    assert_eq!(skin.judge_region_count, 2);
+    assert!(skin.set_user_selected_options(vec![]));
+    assert_eq!(skin.judge_region_count, 1);
 }
 
 #[test]

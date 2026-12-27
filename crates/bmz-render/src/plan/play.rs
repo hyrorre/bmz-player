@@ -66,7 +66,7 @@ fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usi
     if snapshot.skin_attempt.keys.modes().is_some_and(|modes| modes.has_display_only_opponent()) {
         2
     } else {
-        skin.document().map(|document| document.judge_region_count()).unwrap_or(1)
+        skin.judge_region_count
     }
 }
 
