@@ -208,6 +208,7 @@ fn test_chart() -> ChartListItem {
         judge_rank: Some(100),
         judge_rank_kind: Some(bmz_chart::model::JudgeRankKind::BmsonJudgeRank),
         lr2_rank: None,
+        lr2_dsc: false,
         bms_total: 300.0,
         ln_profile: crate::ln_policy::ChartLnProfile {
             has_defined_hln: false,

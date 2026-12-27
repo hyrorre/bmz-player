@@ -359,8 +359,8 @@ pub struct PlayStartOptions {
     pub arrange_pattern: Option<Vec<u8>>,
     /// Start from the previous play's resolved arrangement.
     pub reuse_applied_arrangement: bool,
-    /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
-    pub conditional_keeps_bmz_clock: bool,
+    /// See `PlaySessionOptions::lr2_read_version`.
+    pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// Override the starting gauge value (used to carry the gauge between
     /// charts in a course).  None means use the gauge's default `init`.
     pub initial_gauge_value: Option<f32>,
@@ -394,6 +394,18 @@ pub struct PlayStartOptions {
 impl PlayStartOptions {
     pub(crate) fn playback_rule(&self, selected: RuleMode) -> RuleMode {
         self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
+    }
+
+    pub(crate) fn chart_mode(
+        &self,
+        chart: &crate::storage::library_db::ChartListItem,
+        rule: RuleMode,
+    ) -> Option<SourceKeyMode> {
+        if self.lr2_read_version == bmz_chart::import::Lr2ReadVersion::Current {
+            chart.mode_for_rule(self.playback_rule(rule))
+        } else {
+            chart.source_key_mode()
+        }
     }
 
     pub fn base_playback_rate_percent(&self) -> u16 {
@@ -498,9 +510,11 @@ pub fn play_session_options_from_start(
             s_random_scheme: arrangement.s_random_scheme,
             s_random_scheme_2p: arrangement.s_random_scheme_2p,
             h_random_threshold_ms: arrangement.h_random_threshold_ms,
-            conditional_keeps_bmz_clock: match &target.playback {
-                BattleTargetPlayback::Replay(replay) => replay.conditional_keeps_bmz_clock(),
-                BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => false,
+            lr2_read_version: match &target.playback {
+                BattleTargetPlayback::Replay(replay) => replay.lr2_read_version(),
+                BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => {
+                    Default::default()
+                }
             },
         }
     });
@@ -559,7 +573,7 @@ pub fn play_session_options_from_start(
         arrange_pattern: start_options.arrange_pattern,
         require_recorded_arrangement: false,
         reuse_applied_arrangement: start_options.reuse_applied_arrangement,
-        conditional_keeps_bmz_clock: start_options.conditional_keeps_bmz_clock,
+        lr2_read_version: start_options.lr2_read_version,
         initial_gauge_value: start_options.initial_gauge_value,
         initial_gauge_values: start_options.initial_gauge_values,
         initial_course_combo: start_options.initial_course_combo,
@@ -977,7 +991,7 @@ fn apply_replay_settings(
     options.mirror_lr2_arrangement = false;
     options.lr2_placement = Lr2PlacementMode::Recorded;
     options.arrange_pattern = replay.lane_shuffle_pattern.clone();
-    options.conditional_keeps_bmz_clock = replay.conditional_keeps_bmz_clock();
+    options.lr2_read_version = replay.lr2_read_version();
     // Play back at the recorded rate, not the player's current FREQ.
     options.freq_semitones = replay.recorded_freq_semitones();
     options.freq_audio_mode = replay.freq_audio_mode;
@@ -1456,7 +1470,10 @@ mod tests {
 
     #[test]
     fn queued_replay_carries_the_conditional_clock_of_its_revision() {
-        for (revision, keeps) in [(7, true), (8, false)] {
+        use bmz_chart::import::Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};
+        for (revision, expected) in
+            [(7, BeforeConditionalClock), (8, BeforeNineKeys), (9, BeforeNineKeys), (10, Current)]
+        {
             let mut replay =
                 ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
             replay.judge_revision = revision;
@@ -1468,9 +1485,9 @@ mod tests {
             };
             let mut options = PlayStartOptions::default();
             apply_queued_replay(&mut options, &queued).unwrap();
-            assert_eq!(options.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+            assert_eq!(options.lr2_read_version, expected, "revision {revision}");
             let session = play_session_options_from_start(&AppConfig::default(), options);
-            assert_eq!(session.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+            assert_eq!(session.lr2_read_version, expected, "revision {revision}");
         }
     }
 
@@ -1492,18 +1509,22 @@ mod tests {
             replay.judge_revision = revision;
             BattleTargetPlayback::Replay(Box::new(replay))
         };
-        for (host, revision, host_expected, opponent_expected) in
-            [(false, 7, false, true), (true, 8, true, false), (false, 8, false, false)]
-        {
+        use bmz_chart::import::Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};
+        for (host, revision, opponent_expected) in [
+            (Current, 7, BeforeConditionalClock),
+            (BeforeConditionalClock, 8, BeforeNineKeys),
+            (Current, 9, BeforeNineKeys),
+            (BeforeNineKeys, 10, Current),
+        ] {
             let options = PlayStartOptions {
-                conditional_keeps_bmz_clock: host,
+                lr2_read_version: host,
                 battle_target: Some(target(replay(revision))),
                 ..Default::default()
             };
             let session = play_session_options_from_start(&AppConfig::default(), options);
-            assert_eq!(session.conditional_keeps_bmz_clock, host_expected);
+            assert_eq!(session.lr2_read_version, host);
             let opponent = session.battle_opponent.unwrap();
-            assert_eq!(opponent.conditional_keeps_bmz_clock, opponent_expected, "{revision}");
+            assert_eq!(opponent.lr2_read_version, opponent_expected, "{revision}");
         }
         let seed = BattleTargetPlayback::Seed {
             arrange: ArrangeOption::Normal,
@@ -1531,13 +1552,13 @@ mod tests {
         };
         for playback in [seed, ghost] {
             let options = PlayStartOptions {
-                conditional_keeps_bmz_clock: true,
+                lr2_read_version: BeforeConditionalClock,
                 battle_target: Some(target(playback)),
                 ..Default::default()
             };
             let session = play_session_options_from_start(&AppConfig::default(), options);
-            assert!(session.conditional_keeps_bmz_clock);
-            assert!(!session.battle_opponent.unwrap().conditional_keeps_bmz_clock);
+            assert_eq!(session.lr2_read_version, BeforeConditionalClock);
+            assert_eq!(session.battle_opponent.unwrap().lr2_read_version, Current);
         }
     }
 

@@ -132,6 +132,98 @@ pub(super) fn judge_counts(session: &GameSession) -> [u32; 6] {
 }
 
 #[test]
+fn pms_reverse_input_order_scores_all_nine_keys_then_misses_key_nine_on_replay_too() {
+    use crate::gauge::GaugeProperty;
+    use crate::score::{compute_clear_type_for_rule, lr2_point_score};
+    use bmz_chart::import::{
+        AssetLookup, BmsRandomSource, Lr2ReadVersion, import_chart_bytes_with_assets,
+    };
+    use bmz_core::clear::{ClearType, GaugeType};
+
+    let path = std::path::Path::new("nine.pms");
+    let text = concat!(
+        "#TOTAL 80\n",
+        include_str!("../../../../../scripts/legacy-compare/cases/pms_9k/chart.pms"),
+        "\n#00225:01\n"
+    );
+    let source = BmsRandomSource::Lr2Seed(313);
+    let mut chart = import_chart_bytes_with_assets(
+        path,
+        text.as_bytes(),
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    Lr2ReadVersion::Current
+        .read_placed(&mut chart, path, text.as_bytes(), &source, None, None)
+        .unwrap();
+    assert_eq!(chart.total_notes, 10);
+    let bindings = ["A", "S", "D", "F", "G", "H", "J", "K", "L"];
+    let keys: Vec<_> = bindings
+        .iter()
+        .enumerate()
+        .map(|(i, &key)| (key, Lane::from_pms_key(i as u8 + 1).unwrap(), None))
+        .collect();
+    let (mut human, backend) = legacy_human_session_with(chart.clone(), &keys);
+    let gauge = || {
+        GaugeState::new_with_property_and_rule_mode_and_keymode(
+            GaugeType::Normal,
+            80.0,
+            10,
+            GaugeProperty::Pms,
+            RuleMode::Lr2,
+            RuleKeyMode::K9,
+        )
+    };
+    human.gauge = gauge();
+    let mut audio = TestAudio::default();
+    advance_at(&mut human, &mut audio, 1_999_000);
+    for key in bindings.iter().rev() {
+        backend.push_key(key, InputKind::Press);
+    }
+    let hits = advance_at(&mut human, &mut audio, 2_000_000);
+    for key in bindings {
+        backend.push_key(key, InputKind::Release);
+    }
+    advance_at(&mut human, &mut audio, 2_010_000);
+    let expected: Vec<_> = keys.iter().map(|&(_, lane, _)| (lane, Judge::PGreat)).collect();
+    let order = |frame: &SessionFrame| {
+        frame.judgements.iter().map(|e| (e.lane, e.judge)).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&hits), expected);
+    assert_eq!(human.gauge.current().value, 92.0);
+    let miss = advance_at(&mut human, &mut audio, 4_201_000);
+    assert_eq!(order(&miss), [(Lane::Key9, Judge::Poor)]);
+    let events = human.replay_recorder.events.clone();
+    let mut replay = legacy_replay_session(chart.clone(), events.clone());
+    replay.gauge = gauge();
+    let mut host = legacy_battle_host_with(chart, Some(events), gauge());
+    assert_eq!(order(&advance_at(&mut replay, &mut audio, 2_010_000)), expected);
+    advance_at(&mut host, &mut audio, 2_010_000);
+    assert_eq!(replay.gauge.current().value, 92.0);
+    assert_eq!(host.opponent.independent.as_ref().unwrap().gauge.current().value, 92.0);
+    assert_eq!(order(&advance_at(&mut replay, &mut audio, 4_250_000)), order(&miss));
+    advance_at(&mut host, &mut audio, 4_250_000);
+    let opponent = host.opponent.independent.as_ref().unwrap();
+    for (score, gauge) in [
+        (&human.score, &human.gauge),
+        (&replay.score, &replay.gauge),
+        (&opponent.score, &opponent.gauge),
+    ] {
+        let counts = score_counts(score);
+        assert_eq!(counts, [9, 0, 0, 0, 1, 0]);
+        assert_eq!((score.combo, score.max_combo, score.bp(), score.ex_score()), (0, 9, 1, 18));
+        assert_eq!(lr2_point_score(counts[0], counts[1], counts[2], 10), 180_000);
+        assert_eq!(gauge.current().value, 86.0);
+        assert_eq!(
+            compute_clear_type_for_rule(RuleMode::Lr2, 10, false, score, gauge),
+            ClearType::Normal
+        );
+    }
+}
+
+#[test]
 fn legacy_frame_polls_lower_lane_miss_before_higher_lane_hit() {
     let mut chart = two_tap_chart(TimeUs(1_000_000), TimeUs(1_201_100));
     let mut second = chart.lane_notes[Lane::Key1.index()].pop().unwrap();

@@ -223,8 +223,8 @@ pub(super) fn prepare_battle_replay(
     verified_bytes: Option<&[u8]>,
 ) -> Result<()> {
     // The score uses the source slot even when OpenLR2 placed a different layout.
-    let ln_mode_policy = profile.source_options_for(chart.source_key_mode()).ln_mode_policy;
-    let ln_policy = crate::ln_policy::score_ln_policy_for_chart(ln_mode_policy, chart);
+    let settings = profile.source_options_for(chart.source_key_mode());
+    let ln_policy = crate::ln_policy::score_ln_policy_for_chart(settings.ln_mode_policy, chart);
     if replay.chart_sha256_bytes()? != chart.identity.file_sha256 {
         anyhow::bail!("battle replay chart hash does not match selected chart");
     }
@@ -233,7 +233,14 @@ pub(super) fn prepare_battle_replay(
     {
         anyhow::bail!("battle replay long note policy does not match selected chart");
     }
-    let key_mode = battle_replay_key_mode(library_db, chart_id, chart, replay, verified_bytes)?;
+    let key_mode = battle_replay_key_mode(
+        library_db,
+        chart_id,
+        chart,
+        replay,
+        settings.rule_mode,
+        verified_bytes,
+    )?;
     crate::screens::play_start::normalize_battle_replay_for_key_mode(replay, key_mode)
 }
 
@@ -245,11 +252,16 @@ fn battle_replay_key_mode(
     chart_id: i64,
     chart: &bmz_chart::model::PlayableChart,
     replay: &crate::storage::replay::ReplayFile,
+    selected_rule: bmz_gameplay::rule::RuleMode,
     verified_bytes: Option<&[u8]>,
 ) -> Result<SourceKeyMode> {
     let placed = crate::screens::play_start::openlr2_placed_sides(replay).contains(&true);
     let Some(seed) = replay.lr2_seed.filter(|_| placed) else {
-        return Ok(chart.source_key_mode());
+        return Ok(crate::play_key_modes::playback_source_mode(
+            chart,
+            replay.playback_rule().unwrap_or(selected_rule),
+            replay.lr2_read_version(),
+        ));
     };
     let random = bmz_chart::import::BmsRandomSource::Lr2Seed(seed);
     let (source, import) = library_db.load_chart_source_bytes_with_verified_bytes(
@@ -262,7 +274,7 @@ fn battle_replay_key_mode(
         _ => source.locator()?.read_bytes()?,
     };
     let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
-    Ok(SourceKeyMode::new(bmz_chart::import::openlr2::lr2_play_key_mode(
+    Ok(SourceKeyMode::new(replay.lr2_read_version().play_key_mode(
         &import.chart,
         &source.path,
         &bytes,

@@ -28,8 +28,11 @@ pub(in crate::app) fn select_item_play_mode(
     item: Option<&SelectItem>,
     filter: SelectModeFilter,
     options: PlayKeyOptions,
+    rules: crate::config::profile_config::ScoreModes,
 ) -> Option<InputKeyMode> {
     let source = select_item_source_mode(item, filter);
+    let dsc = matches!(item, Some(SelectItem::Chart(row)) if row.chart.as_ref().is_some_and(|c| c.lr2_dsc));
+    let source = rules.select_mode(source.map(SourceKeyMode::raw), dsc).map(SourceKeyMode::new);
     if matches!(item, Some(SelectItem::Course(row)) if source.is_none() || !row.exists_all_songs())
     {
         return None;
@@ -104,6 +107,7 @@ impl WinitApp {
             self.select.select_items.get(self.select.selected_index),
             self.select.select_mode_filter,
             self.selected_key_options(),
+            self.boot.profile_config.score_modes(),
         )
     }
 

@@ -6,10 +6,11 @@
 pub(in crate::app) fn resolve_non_empty_mode_filter(
     items: &[SelectItem],
     start: SelectModeFilter,
+    rules: crate::config::profile_config::ScoreModes,
 ) -> SelectModeFilter {
     let mut candidate = start;
     for _ in 0..SelectModeFilter::ORDER.len() {
-        if !mode_filter_removes_everything(items, candidate) {
+        if !mode_filter_removes_everything(items, candidate, rules) {
             return candidate;
         }
         candidate = candidate.next();
@@ -21,27 +22,36 @@ pub(in crate::app) fn resolve_non_empty_mode_filter(
 pub(in crate::app) fn mode_filter_removes_everything(
     items: &[SelectItem],
     filter: SelectModeFilter,
+    rules: crate::config::profile_config::ScoreModes,
 ) -> bool {
     !items.is_empty()
-        && filter
-            .key_mode()
-            .is_some_and(|mode| !items.iter().any(|item| matches_select_key_mode(item, mode)))
+        && filter.key_mode().is_some_and(|mode| {
+            !items.iter().any(|item| matches_select_key_mode(item, mode, rules))
+        })
 }
 
 pub(in crate::app) fn apply_select_mode_filter(
     items: &mut Vec<SelectItem>,
     filter: SelectModeFilter,
+    rules: crate::config::profile_config::ScoreModes,
 ) {
     let Some(key_mode) = filter.key_mode() else {
         return;
     };
-    items.retain(|item| matches_select_key_mode(item, key_mode));
+    items.retain(|item| matches_select_key_mode(item, key_mode, rules));
 }
 
-fn matches_select_key_mode(item: &SelectItem, key_mode: KeyMode) -> bool {
+fn matches_select_key_mode(
+    item: &SelectItem,
+    key_mode: KeyMode,
+    rules: crate::config::profile_config::ScoreModes,
+) -> bool {
     match item {
         SelectItem::Chart(row) => match &row.chart {
-            Some(chart) => KeyMode::from_str_opt(&chart.mode) == Some(key_mode),
+            Some(chart) => {
+                rules.select_mode(KeyMode::from_str_opt(&chart.mode), chart.lr2_dsc)
+                    == Some(key_mode)
+            }
             None => row.table_mode.as_deref().is_none_or(|mode| mode == key_mode.as_str()),
         },
         _ => true,

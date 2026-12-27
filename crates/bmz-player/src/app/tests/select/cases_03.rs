@@ -201,7 +201,14 @@ fn selection_converts_only_known_sources_and_preserves_the_mixed_course_guard() 
         (DoubleOption::BattleAutoScratch, Conversion::Off, InputKeyMode::K14),
     ] {
         let options = PlayKeyOptions::for_profile(SessionMode::Normal, false, double, conversion);
-        let slot = |item, filter| select_item_play_mode(item, filter, options);
+        let slot = |item, filter| {
+            select_item_play_mode(
+                item,
+                filter,
+                options,
+                bmz_gameplay::rule::RuleMode::Beatoraja.into(),
+            )
+        };
         assert_eq!(slot(None, SelectModeFilter::All), Some(InputKeyMode::K7));
         assert_eq!(slot(None, SelectModeFilter::K7), Some(expected));
         for filter in [SelectModeFilter::All, SelectModeFilter::K7, SelectModeFilter::K14] {

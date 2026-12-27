@@ -1315,6 +1315,11 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
 
 #[test]
 fn result_worker_keeps_the_selected_rule_across_random_layout_changes() {
+    check_result_worker_random_layout("");
+    check_result_worker_random_layout("#FP/DSC\n");
+}
+
+fn check_result_worker_random_layout(marker: &str) {
     use crate::config::profile_config::HsFixConfig;
     use crate::ui::chart_tools::VideoExportPanel;
     use bmz_core::key_mode::{InputKeyMode, PlayKeyModes, SourceKeyMode};
@@ -1323,7 +1328,7 @@ fn result_worker_keeps_the_selected_rule_across_random_layout_changes() {
     let mut fixture = Fixture::new();
     fs::write(
         &fixture.options.chart,
-        "#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n",
+        format!("{marker}#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n"),
     )
     .unwrap();
     // JavaRandom's first draw for #RANDOM 2 is 1 with seed 4096 and 2 with seed 0.

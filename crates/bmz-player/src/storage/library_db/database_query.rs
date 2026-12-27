@@ -420,21 +420,33 @@ impl LibraryDatabase {
 
     /// Key filter candidates for a skin that requests installed modes only.
     /// Called on the Select list worker, never in the draw loop.
-    pub(crate) fn chart_modes_in_song_roots(&self, roots: &[String]) -> Result<Vec<String>> {
+    pub(crate) fn chart_modes_in_song_roots(
+        &self,
+        roots: &[String],
+        rules: ScoreModes,
+    ) -> Result<Vec<String>> {
         if roots.is_empty() {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(&format!(
             "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?1)),
                   folders AS (SELECT DISTINCT folder_path FROM charts)
-             SELECT DISTINCT mode FROM charts WHERE folder_path IN (
+             SELECT DISTINCT mode, lr2_dsc FROM charts WHERE folder_path IN (
                  SELECT folder_path FROM folders WHERE EXISTS (
                      SELECT 1 FROM roots WHERE {FOLDER_IN_SONG_ROOT}
                  )
              )"
         ))?;
-        let rows = stmt.query_map([song_roots_json(roots)?], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = stmt.query_map([song_roots_json(roots)?], |row| {
+            let mode: String = row.get(0)?;
+            Ok(rules
+                .select_mode(bmz_core::lane::KeyMode::from_str_opt(&mode), row.get(1)?)
+                .map_or(mode, |m| m.as_str().to_owned()))
+        })?;
+        let mut modes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        modes.sort_unstable();
+        modes.dedup();
+        Ok(modes)
     }
 
     /// Apply the Select root filter once per distinct folder, before decoding and

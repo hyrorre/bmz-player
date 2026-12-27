@@ -91,6 +91,8 @@ pub struct ChartMetadata {
     pub legacy_judge_rank_spec: Option<JudgeRankSpec>,
     /// Original #RANK for LR2, independent of the effective DEFEXRANK.
     pub lr2_rank: Option<i32>,
+    /// LR2's scan recognizes a `#FP/DSC` declaration on an otherwise beat-mode chart.
+    pub lr2_dsc: bool,
     pub play_level: String,
     pub initial_bpm: f64,
     /// Effective BMS-scale TOTAL after BMSON percentage normalization.
@@ -215,6 +217,7 @@ impl Default for ChartMetadata {
             judge_rank_spec: None,
             legacy_judge_rank_spec: None,
             lr2_rank: None,
+            lr2_dsc: false,
             play_level: String::new(),
             initial_bpm: 0.0,
             total: None,

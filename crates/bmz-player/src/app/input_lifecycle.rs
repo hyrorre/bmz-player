@@ -698,10 +698,10 @@ impl WinitApp {
         presentation: PlayEntryPresentation,
     ) -> bool {
         self.select.autoplay_folder = None;
-        let source = self.key_mode_for_chart(chart_id);
+        let (source, play) = self.chart_modes_for_start(chart_id, None);
         self.activate_chart_profile(
             source,
-            self.selected_key_options().resolve(source).modes().input(),
+            self.selected_key_options().resolve(play).modes().input(),
         );
         let mut options = if self.viewer_mode {
             self.play_start_options_with_freq(0)

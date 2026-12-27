@@ -524,7 +524,8 @@ mod tests {
     fn restore_pre_rank_library(conn: &Connection, version: i32) {
         conn.execute_batch(
             "ALTER TABLE charts DROP COLUMN judge_rank_kind;
-             ALTER TABLE charts DROP COLUMN lr2_rank;",
+             ALTER TABLE charts DROP COLUMN lr2_rank;
+             ALTER TABLE charts DROP COLUMN lr2_dsc;",
         )
         .unwrap();
         conn.pragma_update(None, "user_version", version).unwrap();
@@ -680,6 +681,7 @@ mod tests {
         // An unchanged file keeps what it has on an ordinary rescan.
         assert_eq!(scan(&mut db).skipped, 3);
         assert_eq!(row(&db, "dynamic").2, None);
+        db.conn().execute("ALTER TABLE charts DROP COLUMN lr2_dsc", []).unwrap();
         drop(db);
 
         migrate_library_db(&path).unwrap();

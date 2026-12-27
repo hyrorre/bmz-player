@@ -436,23 +436,26 @@ fn a13_extension_notes_in_the_common_part_and_the_branches() {
     assert_eq!(ext(&bmz), ext(&lr2));
 }
 
-/// A14: a `.pms` chart is not re-read for LR2 (neither is a static one) and keeps BMZ's clock; a
-/// `#FP/DSC` chart takes OpenLR2's clock and keeps its lanes as BMZ builds them.
+/// Both native nine-key formats use the LR2 clock and channel mapping in every branch.
 #[test]
-fn a14_pms_keeps_bmz_clock_and_a_dsc_chart_keeps_its_lanes() {
-    let text = "#BPM 120\n#WAV01 a.wav\n#BPM01 180\n#00111:01\n#CONDITIONAL 2\n#WHEN RATE>=40\n#00208:01\n#00211:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n#00411:01\n";
-    let pms = read_as(text, "legacy.pms");
-    assert!(keeps_bmz_clock(&pms));
-    let dsc_text = format!("#FP/DSC\n{text}");
-    let dynamic = read(&dsc_text);
-    let program = dynamic.metadata.conditional.clone().unwrap();
-    assert!(program.uses_openlr2_clock());
-    assert!(dynamic.metadata.legacy_note_ms.is_none());
-    for choices in [vec![Some(0)], vec![None]] {
-        let branch = program.materialize(&choices).unwrap();
-        let fixed = read(&static_text(&dsc_text, &choices));
-        assert_eq!(describe(&branch), describe(&fixed), "{choices:?}");
-        assert!(branch.metadata.legacy_note_ms.is_none());
+fn a14_pms_and_dsc_read_the_selected_branch_as_a_static_nine_key_chart() {
+    let text = "#BPM 120\n#WAV01 a.wav\n#BPM01 180\n#00111:01\n#CONDITIONAL 2\n#WHEN RATE>=40\n#00208:01\n#00224:01\n#DEFAULT\n#00225:01\n#ENDCONDITIONAL\n#00411:01\n";
+    for (name, body) in
+        [("legacy.pms", text.to_string()), ("legacy.bms", format!("#FP/DSC\n{text}"))]
+    {
+        let dynamic = read_as(&body, name);
+        let program = dynamic.metadata.conditional.as_ref().unwrap();
+        assert!(!keeps_bmz_clock(&dynamic));
+        for (choices, lane) in
+            [(vec![Some(0)], bmz_core::lane::Lane::Key8), (vec![None], bmz_core::lane::Lane::Key9)]
+        {
+            let branch = program.materialize(&choices).unwrap();
+            let fixed = read_as(&static_text(&body, &choices), name);
+            assert_eq!(describe(&branch), describe(&fixed), "{name} {choices:?}");
+            assert_eq!(branch.source_key_mode().raw(), bmz_core::lane::KeyMode::K9);
+            assert_eq!(branch.notes_for_lane(lane).len(), 1);
+            assert!(branch.metadata.legacy_note_ms.is_some());
+        }
     }
 }
 
@@ -691,7 +694,10 @@ fn a20_the_prediction_matches_the_reread() {
     assert_eq!(hidden_rank.1.metadata.lr2_rank, None);
 
     let pms = format!("{HEAD}{RANK_BODY}");
-    check("legacy.pms", pms.as_bytes(), false);
+    check("legacy.pms", pms.as_bytes(), true);
+    check("legacy.pms", &bom(&format!("{branches}#BPM 120\n#WAV01 a.wav\n")), false);
+    let (before, after) = check("legacy.pms", &bom("#RANK 1\n#BPM 120\n#00124:01\n"), true);
+    assert_eq!((before, after.metadata.lr2_rank), (None, None));
 
     let bmson = r#"{"version":"1.0.0","info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,"resolution":240,"mode_hint":"beat-7k"},"sound_channels":[],"conditional_blocks":[{"y":960,"branches":[{"when":"SCORE>=1"},{"default":true}]}]}"#;
     let (_, chart) = check("legacy.bmson", bmson.as_bytes(), false);

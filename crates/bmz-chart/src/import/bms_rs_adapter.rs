@@ -222,6 +222,17 @@ pub(super) fn import_bms_bytes_to_intermediate(
         lr2_random_state,
         warnings,
     )?;
+    correct_lr2_rank(&mut chart, source_path, source, &text, random_source)?;
+    Ok(chart)
+}
+
+fn correct_lr2_rank(
+    chart: &mut IntermediateChart,
+    source_path: &Path,
+    source: (&[u8], Option<BmsTextEncoding>),
+    text: &str,
+    random_source: &BmsRandomSource,
+) -> Result<(), ImportError> {
     if super::openlr2::wide_text_bom(source.0) {
         chart.metadata.lr2_rank = None;
     } else if source.0.starts_with(&[0xEF, 0xBB, 0xBF])
@@ -233,7 +244,7 @@ pub(super) fn import_bms_bytes_to_intermediate(
         let mut resolved = openlr2_resolved_source(source_path, source.0, source.1, random_source)?;
         if chart.metadata.conditional.is_none()
             && let Some(narrowed) =
-                super::openlr2::dropped_conditional_text(source.0, &text, &resolved)
+                super::openlr2::dropped_conditional_text(source.0, text, &resolved)
         {
             // A dropped #CONDITIONAL program is read as its common part and DEFAULT branches.
             resolved = narrowed;
@@ -243,7 +254,7 @@ pub(super) fn import_bms_bytes_to_intermediate(
             .filter_map(super::openlr2::rank_header)
             .next_back();
     }
-    Ok(chart)
+    Ok(())
 }
 
 /// Whether the LR2 `#RANDOM` resolver moves its `#IF` state at `line`, so the lines after it can
@@ -313,11 +324,11 @@ pub(super) fn import_pms_bytes_to_intermediate(
     // PMS previously decoded once before layout detection and again after it.
     // Keep the existing diagnostic order while reusing the decoded text.
     warnings.extend_from_within(decode_start..decode_end);
-    let source = (&*text, compute_chart_identity(source.0));
-    match variant {
+    let decoded = (&*text, compute_chart_identity(source.0));
+    let mut chart = match variant {
         PmsKeyLayout::Standard => import_with_layout::<KeyLayoutPms>(
             source_path,
-            source,
+            decoded,
             ChartKeyLayout::pms(PmsKeyLayout::Standard),
             random_source,
             bms_random_choices,
@@ -327,7 +338,7 @@ pub(super) fn import_pms_bytes_to_intermediate(
         ),
         PmsKeyLayout::BmeType => import_with_layout::<KeyLayoutPmsBmeType>(
             source_path,
-            source,
+            decoded,
             ChartKeyLayout::pms(PmsKeyLayout::BmeType),
             random_source,
             bms_random_choices,
@@ -335,7 +346,9 @@ pub(super) fn import_pms_bytes_to_intermediate(
             lr2_random_state,
             warnings,
         ),
-    }
+    }?;
+    correct_lr2_rank(&mut chart, source_path, source, &text, random_source)?;
+    Ok(chart)
 }
 
 #[allow(clippy::too_many_arguments)]

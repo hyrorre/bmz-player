@@ -122,7 +122,11 @@ impl WinitApp {
     pub(super) fn select_ir_battle_source(&self) -> Option<(i64, [u8; 32], SourceKeyMode)> {
         let row = self.selected_chart_row()?;
         let chart = row.chart.as_ref()?;
-        Some((chart.chart_id, row.score_sha256()?, chart.source_key_mode()?))
+        Some((
+            chart.chart_id,
+            row.score_sha256()?,
+            chart.mode_for_rule(self.boot.profile_config.play.rule_mode)?,
+        ))
     }
 
     fn select_ir_battle_is_available(&self) -> bool {
@@ -603,7 +607,9 @@ impl WinitApp {
         let Some(chart) = row.chart.as_ref() else {
             return;
         };
-        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let key_mode = chart
+            .mode_for_rule(self.boot.profile_config.play.rule_mode)
+            .unwrap_or(SourceKeyMode::K7);
         let key = crate::storage::score_db::ScoreKey::with_options(
             chart.sha256,
             crate::ln_policy::score_ln_policy(
@@ -651,6 +657,7 @@ impl WinitApp {
         };
         let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         let source = self.boot.profile_config.source_options_for(key_mode);
+        let key_mode = chart.mode_for_rule(source.rule_mode).unwrap_or(key_mode);
         let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option =

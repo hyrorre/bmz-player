@@ -250,9 +250,8 @@ pub struct PlaySessionOptions {
     pub require_recorded_arrangement: bool,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
-    /// A replay of judge revision 7 or older played a dynamic `#CONDITIONAL` chart on BMZ's
-    /// clock (revision 8 reads its branches with OpenLR2's): the LR2 re-read keeps that clock.
-    pub conditional_keeps_bmz_clock: bool,
+    /// Reproduce the source reader used by the recording, including its clock and layout.
+    pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// When set, overrides the gauge's starting value.  Used to carry the
     /// gauge between charts during a course.
     pub initial_gauge_value: Option<f32>,
@@ -307,8 +306,8 @@ pub struct BattleOpponentOptions {
     pub s_random_scheme_2p: Option<SRandomScheme>,
     pub h_random_threshold_ms: Option<u32>,
     /// The opponent's own clock for a dynamic `#CONDITIONAL` chart: see
-    /// `PlaySessionOptions::conditional_keeps_bmz_clock`. From the opponent's replay.
-    pub conditional_keeps_bmz_clock: bool,
+    /// `PlaySessionOptions::lr2_read_version`. From the opponent's replay.
+    pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
 }
 
 /// The key options a play was prepared with, whether or not they apply to the keys of its chart.
@@ -620,7 +619,7 @@ impl Default for PlaySessionOptions {
             arrange_pattern: None,
             require_recorded_arrangement: false,
             reuse_applied_arrangement: false,
-            conditional_keeps_bmz_clock: false,
+            lr2_read_version: Default::default(),
             initial_gauge_value: None,
             initial_gauge_values: None,
             initial_course_combo: None,

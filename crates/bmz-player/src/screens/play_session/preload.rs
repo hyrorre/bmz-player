@@ -974,7 +974,7 @@ fn opponent_play_options(
     // A layout chosen in this player's Random Trainer is not the opponent's RANDOM.
     opponent_options.random_trainer_seed = None;
     opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
-    opponent_options.conditional_keeps_bmz_clock = opponent.conditional_keeps_bmz_clock;
+    opponent_options.lr2_read_version = opponent.lr2_read_version;
     opponent_options
 }
 
@@ -1325,7 +1325,7 @@ pub(super) struct LegacySourceKeys {
 pub(super) enum LegacySource {
     /// Not LR2: the chart is as the ordinary load reads it.
     NotLegacy,
-    /// LR2, but the chart keeps BMZ's clock (PMS, a replay of judge revision 7 or older with a
+    /// LR2, but the chart keeps BMZ's clock (old PMS replays, or a revision before 8 with a
     /// dynamic `#CONDITIONAL`) and was not re-read.
     KeepsBmzClock,
     /// LR2, re-read with OpenLR2's clock, with the values of the chart before the re-read.
@@ -1512,7 +1512,7 @@ fn apply_legacy_source_timing(
             ln_profile: ChartLnProfile::from_chart(&import.chart),
             placed_sides: [false; 2],
         };
-        if options.conditional_keeps_bmz_clock && import.chart.metadata.conditional.is_some() {
+        if options.lr2_read_version.keeps_original_chart(&import.chart) {
             return Ok(LegacySource::KeepsBmzClock);
         }
         // Use the same revision that passed the first import's identity check.
@@ -1528,7 +1528,7 @@ fn apply_legacy_source_timing(
         // Only an S-RANDOM side asks for the placement; the key mode needs a read of the file.
         let mut request = if is_lr2_s_random(options.arrange) || is_lr2_s_random(options.arrange_2p)
         {
-            let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
+            let key_mode = options.lr2_read_version.play_key_mode(
                 &import.chart,
                 &source.path,
                 bytes,
@@ -1546,7 +1546,7 @@ fn apply_legacy_source_timing(
                 "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) needs a chart without dynamic branches"
             );
         }
-        let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
+        let outcome = options.lr2_read_version.read_placed(
             &mut import.chart,
             &source.path,
             bytes,
@@ -1969,7 +1969,10 @@ fn transform_chart_for_play(
     // LR2's re-read of a BMS chart has OpenLR2's clock and no margin.
     if add_margin
         && !(matches!(legacy_source, LegacySource::Reread(_))
-            && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms)
+            && matches!(
+                chart.metadata.source_format,
+                bmz_chart::model::ChartSourceFormat::Bms | bmz_chart::model::ChartSourceFormat::Pms
+            ))
     {
         apply_start_note_margin(&mut chart);
     }
@@ -1986,10 +1989,12 @@ fn transform_chart_for_play(
     let seven_to_eight = key_mode_conversion == KeyModeConversionConfig::SevenToEight;
     let seven_to_nine = key_mode_conversion == KeyModeConversionConfig::SevenToNine;
     let sp_to_dp = key_mode_conversion == KeyModeConversionConfig::SpToDp;
-    // The key's DOUBLE option is worked out from the key mode before the LR2 re-read, as the select
-    // screen does. A result is not saved when the option applied to the chart is in another bucket.
+    // Select knows the effective mode of a DSC chart. For other changes on reread, keep
+    // the library's DOUBLE bucket and block score saving if the actual option differs.
     let key_double_option = match legacy_source {
-        LegacySource::Reread(keys) if keys.key_mode != source_key_mode => {
+        LegacySource::Reread(keys)
+            if keys.key_mode != source_key_mode && source_key_mode != SourceKeyMode::K9 =>
+        {
             key_options.resolve(keys.key_mode).double_option()
         }
         _ => applied_double_option,
@@ -3443,6 +3448,8 @@ mod legacy_reread_tests {
     use crate::storage::library_db::ChartListItem;
     use bmz_core::judge::Judge;
 
+    mod pms;
+
     #[test]
     fn lr2_reread_uses_verified_bytes_if_the_file_changes_during_preload() {
         use crate::storage::import::import_chart_file;
@@ -3476,11 +3483,15 @@ mod legacy_reread_tests {
     /// back with `load_chart_source_bytes`, then the production `apply_legacy_source_timing`
     /// (LR2 re-read) and `transform_chart_import_with_source` run on it.
     fn read(text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
+        read_as("legacy.bms", text, options)
+    }
+
+    fn read_as(name: &str, text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
         use crate::storage::import::import_chart_file;
         use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.bms");
+        let path = dir.path().join(name);
         std::fs::write(&path, text).unwrap();
         let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
@@ -3512,7 +3523,7 @@ mod legacy_reread_tests {
     /// (the expression of `select_support::snapshot` and `select_flow::navigation`).
     fn select_key(text: &str, options: &PlaySessionOptions) -> ScoreKey {
         let chart = library_chart(text);
-        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let key_mode = chart.mode_for_rule(options.chart_rule()).unwrap_or(SourceKeyMode::K7);
         ScoreKey::with_options(
             chart.sha256,
             score_ln_policy(options.ln_policy_setting, chart.ln_profile),
@@ -3760,7 +3771,7 @@ mod legacy_reread_tests {
         let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
             #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
         let mut old = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
-        old.conditional_keeps_bmz_clock = true;
+        old.lr2_read_version = bmz_chart::import::Lr2ReadVersion::BeforeConditionalClock;
         let old_read = read(text, &old);
         let beatoraja = read(
             text,
@@ -3829,12 +3840,19 @@ mod legacy_reread_tests {
     fn d5c_a_g_battle_reads_each_chart_with_its_own_clock() {
         let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
             #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        let version = |keeps| {
+            if keeps {
+                bmz_chart::import::Lr2ReadVersion::BeforeConditionalClock
+            } else {
+                bmz_chart::import::Lr2ReadVersion::Current
+            }
+        };
         for (host_keeps, opponent_keeps) in [(false, true), (true, false)] {
             let mut host = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
-            host.conditional_keeps_bmz_clock = host_keeps;
+            host.lr2_read_version = version(host_keeps);
             let opponent = BattleOpponentOptions {
                 replay_player: None,
-                conditional_keeps_bmz_clock: opponent_keeps,
+                lr2_read_version: version(opponent_keeps),
                 ..battle_opponent_options()
             };
             let opponent_options =
@@ -4587,7 +4605,7 @@ mod legacy_reread_tests {
             s_random_scheme: SRandomScheme::default(),
             s_random_scheme_2p: None,
             h_random_threshold_ms: None,
-            conditional_keeps_bmz_clock: false,
+            lr2_read_version: Default::default(),
             bmz_chart_modifiers: None,
         }
     }

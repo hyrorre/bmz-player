@@ -74,6 +74,11 @@ pub(super) fn place(
         if !(10..=29).contains(&o.op) {
             continue;
         }
+        // Nonstandard 2P and scratch objects have no input on a nine-key layout.
+        // Keep them in the clock, but never create a score denominator with unreachable notes.
+        if key_mode == KeyMode::K9 && !(11..=19).contains(&o.op) {
+            continue;
+        }
         let source_op = o.op;
         let mut op = o.op;
         if let Some(p) = placement.as_deref_mut() {

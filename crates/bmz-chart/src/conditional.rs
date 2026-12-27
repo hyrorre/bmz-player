@@ -132,8 +132,6 @@ pub(crate) struct OpenLr2Source {
     /// The lines of the text OpenLR2 reads, before the BMZ extension lines are blanked.
     pub lines: Vec<(LineOwner, Box<str>)>,
     pub pms: bool,
-    /// Whether the lanes are built with OpenLR2's lane construction (not a `.pms` or `#FP/DSC` chart).
-    pub rebuild_lanes: bool,
     /// The key mode LR2's scan of the whole file decides, when the lanes are rebuilt.
     pub key_mode: Option<bmz_core::lane::KeyMode>,
     pub note_ids: BTreeMap<crate::import::openlr2_objects::Lr2NoteKey, u32>,

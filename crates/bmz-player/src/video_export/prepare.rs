@@ -261,7 +261,11 @@ pub(super) fn load_inputs_with_seed(
             ),
             crate::app::offline_play_options(&profile)
                 .double_option
-                .normalize_for_key_mode(imported.chart.source_key_mode())
+                .normalize_for_key_mode(crate::play_key_modes::playback_source_mode(
+                    &imported.chart,
+                    profile.play.rule_mode,
+                    Default::default(),
+                ))
                 .score_bucket(),
             profile.play.rule_mode,
         );
@@ -275,6 +279,15 @@ pub(super) fn load_inputs_with_seed(
     } else {
         None
     };
+    // Result exports have already frozen the source slot and copied the played HS-FIX.
+    // A new import can select another branch and must not overwrite that slot.
+    if result_modes.is_none() && imported.chart.metadata.lr2_dsc {
+        let rule =
+            replay.as_ref().and_then(ReplayFile::playback_rule).unwrap_or(profile.play.rule_mode);
+        let version = replay.as_ref().map(ReplayFile::lr2_read_version).unwrap_or_default();
+        let actual = crate::play_key_modes::playback_source_mode(&imported.chart, rule, version);
+        profile.activate_input_mode(bmz_core::key_mode::PlayKeyModes::native(actual).input());
+    }
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
     if let Some(file) = &replay {
@@ -364,7 +377,11 @@ fn play_options(
 ) -> Result<PlaySessionOptions> {
     let mut play_options = crate::app::offline_play_options(profile);
     if options.battle {
-        let source = chart.source_key_mode();
+        let source = crate::play_key_modes::playback_source_mode(
+            chart,
+            profile.play.rule_mode,
+            Default::default(),
+        );
         ensure!(
             source.supports_battle(),
             "--battle for video export requires a 5K, 7K or 24K chart"
@@ -429,7 +446,7 @@ fn play_options(
         play_options.lr2_placement = crate::screens::play_session::Lr2PlacementMode::Recorded;
         play_options.bms_switch_choices = file.bms_switch_choices.clone();
         play_options.arrange_pattern = file.lane_shuffle_pattern.clone();
-        play_options.conditional_keeps_bmz_clock = file.conditional_keeps_bmz_clock();
+        play_options.lr2_read_version = file.lr2_read_version();
         if chart.metadata.has_bms_random
             && file.bms_random_choices.is_none()
             && !file.uses_legacy_seed_scheme()
@@ -989,12 +1006,20 @@ mod tests {
             replay.judge_revision = revision;
             replay
         };
-        for (revision, keeps) in [(0, true), (6, true), (7, true), (8, false)] {
+        use bmz_chart::import::Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};
+        for (revision, expected) in [
+            (0, BeforeConditionalClock),
+            (6, BeforeConditionalClock),
+            (7, BeforeConditionalClock),
+            (8, BeforeNineKeys),
+            (9, BeforeNineKeys),
+            (10, Current),
+        ] {
             let file = replay(revision);
             let play = play_options(&options(), &profile, &chart, Some(&file), 1).unwrap();
-            assert_eq!(play.conditional_keeps_bmz_clock, keeps, "revision {revision}");
+            assert_eq!(play.lr2_read_version, expected, "revision {revision}");
         }
         let play = play_options(&options(), &profile, &chart, None, 1).unwrap();
-        assert!(!play.conditional_keeps_bmz_clock);
+        assert_eq!(play.lr2_read_version, Current);
     }
 }

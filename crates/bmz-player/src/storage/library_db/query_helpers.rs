@@ -93,7 +93,7 @@ pub(super) const CHART_LIST_ITEM_COLUMNS: &str = "
     has_bms_random,
     has_defined_hln,
     defined_hln_pairs,
-    kaleid_json, judge_rank_kind, lr2_rank";
+    kaleid_json, judge_rank_kind, lr2_rank, lr2_dsc";
 
 pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.id,
@@ -134,7 +134,7 @@ pub(super) const CHART_LIST_ITEM_COLUMNS_C: &str = "
     c.has_bms_random,
     c.has_defined_hln,
     c.defined_hln_pairs,
-    c.kaleid_json, c.judge_rank_kind, c.lr2_rank";
+    c.kaleid_json, c.judge_rank_kind, c.lr2_rank, c.lr2_dsc";
 
 pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChartListItem> {
     let md5_hex: String = row.get(1)?;
@@ -175,6 +175,7 @@ pub(super) fn chart_list_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Res
             _ => None,
         },
         lr2_rank: row.get(40)?,
+        lr2_dsc: row.get(41)?,
         ln_profile: ChartLnProfile {
             has_undefined_ln: row.get(23)?,
             has_defined_ln: row.get(24)?,
@@ -324,6 +325,7 @@ pub(super) fn write_chart(
         kaleid_json => chart.kaleid_json.as_str(),
         judge_rank_kind => chart.metadata.judge_rank_kind.map(rank_kind_name),
         lr2_rank => chart.metadata.lr2_rank,
+        lr2_dsc => chart.metadata.lr2_dsc,
     }
 }
 
@@ -376,12 +378,13 @@ impl ChartImportAnalysis {
                 preview_file: source.preview_file.clone(),
                 judge_rank: source.judge_rank,
                 judge_rank_kind: source.judge_rank_spec.map(|spec| spec.kind),
-                // Only ordinary BMS files are re-read by OpenLR2. A missing
+                // LR2 re-reads both BMS and PMS. A missing
                 // #RANK there defaults to NORMAL even when DEFEXRANK is set. A dynamic
                 // #CONDITIONAL BMS uses the #RANK of its common part as play does after the
                 // re-read; one whose text OpenLR2 cannot read keeps BMZ's headers (NULL).
                 lr2_rank: bmz_chart::import::openlr2::reads_lr2_headers_in_play(chart)
                     .then_some(source.lr2_rank.unwrap_or(2)),
+                lr2_dsc: source.lr2_dsc,
                 has_bga: source.has_bga,
                 has_bms_random: source.has_bms_random,
                 source_url: source.source_url.clone(),
@@ -483,6 +486,7 @@ struct StoredChartMetadata {
     judge_rank: Option<i32>,
     judge_rank_kind: Option<JudgeRankKind>,
     lr2_rank: Option<i32>,
+    lr2_dsc: bool,
     has_bga: bool,
     has_bms_random: bool,
     source_url: String,

@@ -114,6 +114,7 @@ impl WinitApp {
                 select_items.first(),
                 select_mode_filter,
                 options,
+                boot.profile_config.score_modes(),
             ) {
                 let source = crate::app::select_flow_mode_config::select_item_source_mode(
                     select_items.first(),

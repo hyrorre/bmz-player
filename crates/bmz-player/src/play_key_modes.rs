@@ -80,6 +80,23 @@ impl PlayKeyOptions {
     }
 }
 
+/// Mode for an imported chart before the LR2 re-read. Replay loading also needs this
+/// when looking up a slot or validating a recorded layout.
+pub(crate) fn playback_source_mode(
+    chart: &bmz_chart::model::PlayableChart,
+    rule: bmz_gameplay::rule::RuleMode,
+    version: bmz_chart::import::Lr2ReadVersion,
+) -> SourceKeyMode {
+    if chart.metadata.lr2_dsc
+        && rule == bmz_gameplay::rule::RuleMode::Lr2
+        && version == bmz_chart::import::Lr2ReadVersion::Current
+    {
+        SourceKeyMode::K9
+    } else {
+        chart.source_key_mode()
+    }
+}
+
 impl PlayStartOptions {
     pub(crate) fn key_options(&self) -> PlayKeyOptions {
         PlayKeyOptions::new(

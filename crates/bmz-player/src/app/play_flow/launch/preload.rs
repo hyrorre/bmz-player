@@ -251,7 +251,11 @@ impl WinitApp {
         else {
             return;
         };
-        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let source = self
+            .boot
+            .profile_config
+            .source_options_for(chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
+        let key_mode = chart.mode_for_rule(source.rule_mode).unwrap_or(SourceKeyMode::K7);
         let replication = self.boot.profile_config.rival.chart_replication_mode;
 
         // KEY4 G-BATTLE target is an explicit per-play choice and must win over
@@ -269,7 +273,6 @@ impl WinitApp {
         {
             return;
         }
-        let source = self.boot.profile_config.source_options_for(key_mode);
         let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option = options.double_option.normalize_for_key_mode(key_mode).score_bucket();
@@ -455,28 +458,47 @@ impl WinitApp {
     /// コース行から開始した譜面など select_items に Chart 行が無い場合は DB を参照し、
     /// 未知 / 見つからない場合だけデフォルトの 7K を返す。
     pub(super) fn key_mode_for_chart(&self, chart_id: i64) -> SourceKeyMode {
+        self.chart_modes_for_start(chart_id, None).0
+    }
+
+    /// The original mode selects profile settings. A DSC chart can use nine keys without
+    /// looking up the rule a second time in a different profile slot.
+    pub(super) fn chart_modes_for_start(
+        &self,
+        chart_id: i64,
+        options: Option<&PlayStartOptions>,
+    ) -> (SourceKeyMode, SourceKeyMode) {
+        let resolve = |chart: &ChartListItem| {
+            let source = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+            if !chart.lr2_dsc {
+                return (source, source);
+            }
+            let actual = if let Some(options) = options {
+                let (_, rule) = self.play_scoring_settings(options, source);
+                options.chart_mode(chart, rule)
+            } else {
+                chart.mode_for_rule(self.boot.profile_config.source_options_for(source).rule_mode)
+            };
+            (source, actual.unwrap_or(source))
+        };
         if self.select_viewer.is_none()
-            && let Some(key_mode) = self
-                .select
-                .select_items
-                .iter()
-                .find_map(|item| match item {
-                    SelectItem::Chart(row) => row.chart.as_ref().and_then(|chart| {
-                        (chart.chart_id == chart_id).then(|| chart.source_key_mode())
-                    }),
-                    _ => None,
-                })
-                .flatten()
+            && let Some(chart) = self.select.select_items.iter().find_map(|item| match item {
+                SelectItem::Chart(row) => row
+                    .chart
+                    .as_ref()
+                    .filter(|c| c.chart_id == chart_id && c.source_key_mode().is_some()),
+                _ => None,
+            })
         {
-            return key_mode;
+            return resolve(chart);
         }
         match self.play_library().list_charts_by_ids(&[chart_id]) {
-            Ok(mut charts) => {
-                charts.pop().and_then(|chart| chart.source_key_mode()).unwrap_or(SourceKeyMode::K7)
+            Ok(charts) => {
+                charts.last().map(resolve).unwrap_or((SourceKeyMode::K7, SourceKeyMode::K7))
             }
             Err(error) => {
                 tracing::warn!(chart_id, %error, "failed to load chart key_mode for play skin");
-                SourceKeyMode::K7
+                (SourceKeyMode::K7, SourceKeyMode::K7)
             }
         }
     }
@@ -570,18 +592,18 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let (ln_policy_setting, _) = self
+        let scoring = self
             .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
-        Self::planned_skin_attempt(chart, options, &self.boot.profile_config, ln_policy_setting)
+        Self::planned_skin_attempt(chart, options, &self.boot.profile_config, scoring)
     }
 
     fn planned_skin_attempt(
         chart: &ChartListItem,
         options: &PlayStartOptions,
         profile: &ProfileConfig,
-        ln_policy_setting: LnPolicySetting,
+        (ln_policy_setting, rule): (LnPolicySetting, RuleMode),
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let source_key_mode = match chart.source_key_mode() {
+        let source_key_mode = match options.chart_mode(chart, rule) {
             Some(mode) => mode,
             None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
@@ -621,7 +643,9 @@ impl WinitApp {
             ),
             judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
                 crate::screens::play_session::judge_algorithm_from_config(
-                    profile.source_options_for(source_key_mode).judge_algorithm,
+                    profile
+                        .source_options_for(chart.source_key_mode().unwrap_or(source_key_mode))
+                        .judge_algorithm,
                 ),
             )),
             ln_mode_index: Some(crate::skin_extension::effective_ln_mode_index(
@@ -638,7 +662,7 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) -> bmz_core::key_mode::PlayKeyModes {
-        options.key_options().resolve(self.key_mode_for_chart(chart_id)).modes()
+        options.key_options().resolve(self.chart_modes_for_start(chart_id, Some(options)).1).modes()
     }
 
     pub(super) fn play_skin_key_mode_for_chart(
@@ -728,7 +752,7 @@ impl WinitApp {
     ) -> ScoreKey {
         let (ln_policy_setting, rule_mode) = self
             .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
-        let source_key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let source_key_mode = options.chart_mode(chart, rule_mode).unwrap_or(SourceKeyMode::K7);
         play_skin_score_key(
             chart.sha256,
             chart.ln_profile,
@@ -790,7 +814,10 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        normalize_key_mode_conversion(self.key_mode_for_chart(chart_id), options);
+        normalize_key_mode_conversion(
+            self.chart_modes_for_start(chart_id, Some(options)).1,
+            options,
+        );
     }
 
     pub(super) fn open_prepared_winit_play_session(
@@ -927,7 +954,7 @@ fn apply_planned_chart_metrics(
     options: &PlayStartOptions,
     score_key: ScoreKey,
 ) {
-    let source = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+    let source = options.chart_mode(chart, score_key.rule_mode).unwrap_or(SourceKeyMode::K7);
     let applied = options.key_options().resolve(source);
     snapshot.total_notes =
         chart.scored_total_notes(score_key.ln_policy).saturating_mul(applied.note_multiplier());
@@ -2129,7 +2156,7 @@ mod first_play_score_key_tests {
                 &chart,
                 &options,
                 &boot.profile_config,
-                boot.profile_config.play.ln_mode_policy,
+                (boot.profile_config.play.ln_mode_policy, boot.profile_config.play.rule_mode),
             );
             let loaded = load_prepared_play_session_for_chart(
                 &boot.library_db,
@@ -2156,6 +2183,70 @@ mod first_play_score_key_tests {
                 planned.keys.effective_key_mode(),
                 loaded.skin_attempt.keys.effective_key_mode()
             );
+        }
+    }
+
+    #[test]
+    fn pms_dsc_decide_input_and_score_follow_the_rule_of_the_registered_mode() {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        use crate::screens::play_session::prepare_play_chart;
+        use crate::screens::play_start::play_session_options_from_start;
+        use bmz_chart::import::Lr2ReadVersion::{BeforeNineKeys, Current};
+        use bmz_core::key_mode::InputKeyMode;
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("dsc.bms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00111:01\n#00216:01\n#00326:01\n")
+            .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        let row = boot.library_db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+        let source = row.source_key_mode().unwrap();
+        assert_eq!(source, SourceKeyMode::K10);
+        let profile = &mut boot.profile_config;
+        profile.activate_play_mode(InputKeyMode::K9);
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        profile.activate_chart_modes(source, InputKeyMode::K9);
+        for (rule, version, expected) in [
+            (RuleMode::Lr2, Current, KeyMode::K9),
+            (RuleMode::Lr2, BeforeNineKeys, KeyMode::K10),
+            (RuleMode::Beatoraja, Current, KeyMode::K10),
+        ] {
+            profile.play.rule_mode = rule;
+            let settings = profile.source_options_for(source);
+            let options = PlayStartOptions {
+                lr2_read_version: version,
+                double_option: DoubleOption::Flip,
+                replay_player: (version == BeforeNineKeys).then(Default::default),
+                ..Default::default()
+            };
+            let planned = WinitApp::planned_skin_attempt(
+                &row,
+                &options,
+                profile,
+                (settings.ln_mode_policy, settings.rule_mode),
+            );
+            let mode = options.chart_mode(&row, settings.rule_mode).unwrap();
+            let score = play_skin_score_key(
+                row.sha256,
+                row.ln_profile,
+                mode,
+                &options,
+                settings.ln_mode_policy,
+                settings.rule_mode,
+            );
+            let mut session = play_session_options_from_start(&boot.app_config, options);
+            session.rule_mode = settings.rule_mode;
+            session.ln_policy_setting = settings.ln_mode_policy;
+            let loaded = prepare_play_chart(&boot.library_db, id, &session, false).unwrap();
+            assert_eq!(planned.keys.effective_key_mode(), Some(expected));
+            assert_eq!(loaded.skin_attempt.keys.effective_key_mode(), Some(expected));
+            assert_eq!(loaded.chart.metadata.key_modes.input().raw(), expected);
+            assert_eq!(loaded.score_key, score);
+            assert_eq!(score.rule_mode, rule);
         }
     }
 
@@ -3335,6 +3426,30 @@ mod openlr2_battle_placement_tests {
             replay,
             None,
         )
+    }
+
+    #[test]
+    fn pms_dsc_battle_input_validation_uses_the_recorded_five_key_scan() {
+        let text = "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 1\n#FP/DSC\n#ENDIF\n#IF 2\n#00321:01\n#ENDIF\n#ENDRANDOM\n#00111:01\n#00216:01\n";
+        let (dir, library, id, listed) = imported(text);
+        assert_eq!(listed, SourceKeyMode::K10);
+        let old = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
+            lr2_seed: Some(1),
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::Random,
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            lr2_placement: Lr2PlacementMode::Recorded,
+            ..Default::default()
+        };
+        let played = prepare_play_chart(&library, id, &old, false).unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K5);
+        let mut replay = saved_replay(dir.path(), &played);
+        replay.judge_revision = 9;
+        assert_eq!(replay.arrange_2p_option(), ArrangeOption::Random);
+        assert_eq!(replay.arrange_seed_2p, None);
+        check_battle_replay(&library, id, &mut replay).unwrap();
     }
 
     /// The library reads a 2P note under an unselected `#RANDOM` branch and lists the chart as

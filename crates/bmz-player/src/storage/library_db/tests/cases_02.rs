@@ -445,7 +445,8 @@ fn library_migration_merges_windows_separator_variant_paths() {
         ALTER TABLE charts ADD COLUMN defined_hln_pairs INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';
         ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;
-        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
+        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;
+        ALTER TABLE charts ADD COLUMN lr2_dsc INTEGER NOT NULL DEFAULT 0;",
         )
         .unwrap();
 
@@ -514,7 +515,8 @@ fn library_migration_merges_windows_separator_variant_paths() {
         ALTER TABLE charts DROP COLUMN defined_hln_pairs;
         ALTER TABLE charts DROP COLUMN kaleid_json;
         ALTER TABLE charts DROP COLUMN judge_rank_kind;
-        ALTER TABLE charts DROP COLUMN lr2_rank;",
+        ALTER TABLE charts DROP COLUMN lr2_rank;
+        ALTER TABLE charts DROP COLUMN lr2_dsc;",
         )
         .unwrap();
     run_migrations(db.conn_mut(), &LIBRARY_MIGRATIONS[migration_index..]).unwrap();
@@ -581,7 +583,8 @@ fn library_migration_removes_windows_extended_path_prefixes() {
         ALTER TABLE charts ADD COLUMN defined_hln_pairs INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE charts ADD COLUMN kaleid_json TEXT NOT NULL DEFAULT '{}';
         ALTER TABLE charts ADD COLUMN judge_rank_kind TEXT;
-        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;",
+        ALTER TABLE charts ADD COLUMN lr2_rank INTEGER;
+        ALTER TABLE charts ADD COLUMN lr2_dsc INTEGER NOT NULL DEFAULT 0;",
         )
         .unwrap();
 
@@ -653,7 +656,8 @@ fn library_migration_removes_windows_extended_path_prefixes() {
         ALTER TABLE charts DROP COLUMN defined_hln_pairs;
         ALTER TABLE charts DROP COLUMN kaleid_json;
         ALTER TABLE charts DROP COLUMN judge_rank_kind;
-        ALTER TABLE charts DROP COLUMN lr2_rank;",
+        ALTER TABLE charts DROP COLUMN lr2_rank;
+        ALTER TABLE charts DROP COLUMN lr2_dsc;",
         )
         .unwrap();
     run_migrations(db.conn_mut(), &LIBRARY_MIGRATIONS[migration_index..]).unwrap();

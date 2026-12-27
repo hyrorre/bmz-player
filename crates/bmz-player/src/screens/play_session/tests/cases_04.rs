@@ -584,7 +584,7 @@ pub(super) fn replay_opponent(player: ReplayPlayer) -> BattleOpponentOptions {
         s_random_scheme: SRandomScheme::default(),
         s_random_scheme_2p: None,
         h_random_threshold_ms: None,
-        conditional_keeps_bmz_clock: false,
+        lr2_read_version: Default::default(),
         bmz_chart_modifiers: None,
     }
 }

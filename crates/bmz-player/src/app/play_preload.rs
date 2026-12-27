@@ -206,9 +206,9 @@ impl WinitApp {
                 && self.gamepad.as_ref().is_some_and(|pad| !pad.gamepad_ready(deadline)))
             .then_some(deadline)
         };
-        let modes = self.planned_key_modes_for_chart(chart_id, &options);
-        let input_mode = modes.input();
-        let scoring = self.play_scoring_settings(&options, modes.source());
+        let (source_mode, play_mode) = self.chart_modes_for_start(chart_id, Some(&options));
+        let input_mode = options.key_options().resolve(play_mode).modes().input();
+        let scoring = self.play_scoring_settings(&options, source_mode);
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(
             &self.play_session_app_config(),
