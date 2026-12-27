@@ -469,7 +469,7 @@ impl WinitApp {
             self.show_ir_folder_disabled();
             return;
         }
-        let Some((selected_id, selected_hash, _)) = self.select_ir_battle_source() else {
+        let Some((selected_id, selected_hash, key_mode)) = self.select_ir_battle_source() else {
             return;
         };
         if selected_id != chart_id || selected_hash != sha256 {
@@ -483,7 +483,7 @@ impl WinitApp {
             is_bms_ir,
             has_score_id,
             entry.ghost_available,
-            entry.random_seed.is_some(),
+            entry.seed_for(key_mode).is_some(),
         ) {
             IrRankingBattleRoute::Replay | IrRankingBattleRoute::Ghost => {}
             IrRankingBattleRoute::Seed => {
@@ -492,7 +492,7 @@ impl WinitApp {
                         .and_then(crate::ir::provider_key::configured_provider_key)
                         .unwrap_or("rianIR")
                         .to_string();
-                let target = seed_battle_target(provider, entry);
+                let target = seed_battle_target(provider, entry, key_mode);
                 self.launch_battle_target(chart_id, target);
                 return;
             }
@@ -550,7 +550,7 @@ impl WinitApp {
                     &sha256,
                 )
                 .await;
-                bms_ir_battle_target(provider_key, entry, ghost)
+                bms_ir_battle_target(provider_key, entry, key_mode, ghost)
             } else {
                 download_ir_battle_target(
                     &profile_root,
@@ -935,10 +935,10 @@ fn mybest_ghost_target(record: crate::storage::score_db::BestBattleGhost) -> Opt
 fn bms_ir_battle_target(
     provider: String,
     entry: crate::screens::select_ir::SelectIrBattleEntry,
+    key_mode: SourceKeyMode,
     ghost: Result<Option<Vec<bmz_core::judge::Judge>>>,
 ) -> Result<BattleTarget> {
-    let has_seed = entry.random_seed.is_some();
-    let mut target = seed_battle_target(provider, entry);
+    let mut target = seed_battle_target(provider, entry, key_mode);
     match ghost {
         Ok(Some(judges)) => {
             if let Some(playback) = target.playback.clone().with_ghost(judges, target.ex_score) {
@@ -950,14 +950,20 @@ fn bms_ir_battle_target(
         Ok(None) => {}
         Err(error) => tracing::warn!(%error, "BMS-IR battle ghost unavailable"),
     }
-    anyhow::ensure!(has_seed, "ranking entry has neither a usable ghost nor arrangement seed");
+    anyhow::ensure!(
+        matches!(target.playback, BattleTargetPlayback::Seed { packed_seed: Some(_), .. }),
+        "ranking entry has neither a usable ghost nor arrangement seed"
+    );
     Ok(target)
 }
 
 fn seed_battle_target(
     provider: String,
     entry: crate::screens::select_ir::SelectIrBattleEntry,
+    key_mode: SourceKeyMode,
 ) -> crate::screens::play_start::BattleTarget {
+    let packed_seed = entry.seed_for(key_mode);
+    let double_option = entry.known_double_option().unwrap_or_default();
     crate::screens::play_start::BattleTarget {
         provider,
         score_id: entry.score_id.unwrap_or_default(),
@@ -977,12 +983,8 @@ fn seed_battle_target(
                 .as_deref()
                 .map(super::play_flow_launch_preload::arrange_option_from_rian)
                 .unwrap_or_default(),
-            double_option: entry
-                .double_option
-                .as_deref()
-                .map(super::play_flow_launch_preload::double_option_from_rian)
-                .unwrap_or_default(),
-            packed_seed: entry.random_seed,
+            double_option,
+            packed_seed,
             seed_scheme: entry.seed_scheme,
         },
     }
@@ -1080,18 +1082,45 @@ mod tests {
             seed_scheme: SeedScheme::Beatoraja24,
             double_option: None,
         };
-        for seed in [None, Some(77)] {
+        for (mode, double_option, seed, usable) in [
+            (SourceKeyMode::K7, None, None, false),
+            (SourceKeyMode::K7, None, Some(-1), false),
+            (SourceKeyMode::K7, None, Some(0), true),
+            (SourceKeyMode::K7, None, Some(0xff_ffff), true),
+            (SourceKeyMode::K7, None, Some(1 << 24), false),
+            (SourceKeyMode::K7, None, Some((1 << 48) - 1), false),
+            (SourceKeyMode::K14, None, Some(1 << 24), true),
+            (SourceKeyMode::K14, Some("flip"), Some((1 << 48) - 1), true),
+            (SourceKeyMode::K14, None, Some(1 << 48), false),
+            (SourceKeyMode::K7, Some("battle"), Some(1 << 24), true),
+            (SourceKeyMode::K7, Some("battle_auto_scratch"), Some((1 << 48) - 1), true),
+            (SourceKeyMode::K7, Some("battle_assist"), Some(1 << 48), false),
+        ] {
+            let mut row = entry(seed);
+            row.double_option = double_option.map(str::to_owned);
+            let validated = seed.filter(|_| usable);
+            assert_eq!(row.seed_for(mode), validated);
+            assert_eq!(
+                ir_ranking_battle_route(true, true, false, row.seed_for(mode).is_some()),
+                if usable { IrRankingBattleRoute::Seed } else { IrRankingBattleRoute::Missing }
+            );
             let record = vec![Judge::PGreat, Judge::Great, Judge::EmptyPoor, Judge::Poor];
             let target =
-                bms_ir_battle_target("bms-ir".into(), entry(seed), Ok(Some(record.clone())))
+                bms_ir_battle_target("bms-ir".into(), row.clone(), mode, Ok(Some(record.clone())))
                     .unwrap();
-            assert_eq!(target.playback.arrangement().packed_seed, seed);
+            let arrangement = target.playback.arrangement();
+            if row.known_double_option().is_some_and(|option| option.is_battle()) {
+                assert_eq!(arrangement.arrange_seed, validated.map(|value| value & 0xff_ffff));
+                assert_eq!(arrangement.packed_seed, None);
+            } else {
+                assert_eq!(arrangement.packed_seed, validated);
+            }
             let BattleTargetPlayback::Ghost { judges, .. } = target.playback else { panic!() };
             assert_eq!(&*judges, &record);
             for failed in [Ok(None), Ok(Some(vec![Judge::PGreat])), Err(anyhow::anyhow!("offline"))]
             {
-                let result = bms_ir_battle_target("bms-ir".into(), entry(seed), failed);
-                if seed.is_some() {
+                let result = bms_ir_battle_target("bms-ir".into(), row.clone(), mode, failed);
+                if usable {
                     assert!(matches!(result.unwrap().playback, BattleTargetPlayback::Seed { .. }));
                 } else {
                     assert!(result.is_err());

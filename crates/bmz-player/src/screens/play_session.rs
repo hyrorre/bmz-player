@@ -201,6 +201,8 @@ pub struct PlaySessionOptions {
     /// opponent chart and gameplay advances this replay without taking over
     /// the primary input lanes.
     pub battle_opponent: Option<BattleOpponentOptions>,
+    /// An IR opponent with no usable seed cannot fall back to autoplay.
+    pub require_battle_ghost: bool,
     /// Preload-only output consumed by `build_game_session*`.
     pub opponent_chart: Option<Arc<PlayableChart>>,
     pub sample_rate: u32,
@@ -592,6 +594,7 @@ impl Default for PlaySessionOptions {
             replay_player: None,
             viewer_replay_seek: false,
             battle_opponent: None,
+            require_battle_ghost: false,
             opponent_chart: None,
             sample_rate: 48_000,
             gauge_override: None,

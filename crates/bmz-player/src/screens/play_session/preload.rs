@@ -945,6 +945,7 @@ fn opponent_play_options(
     opponent_options.assist_runtime = Default::default();
     opponent_options.replay_player = None;
     opponent_options.battle_opponent = None;
+    opponent_options.require_battle_ghost = false;
     opponent_options.opponent_chart = None;
     opponent_options.arrange = opponent.arrange;
     opponent_options.arrange_2p = opponent.arrange_2p;
@@ -1009,6 +1010,11 @@ fn load_session_charts(
             .context("cannot reproduce the G-BATTLE opponent's chart")?
             .chart,
     );
+    if options.require_battle_ghost {
+        opponent.ghost.as_ref()
+            .and_then(|judges| bmz_gameplay::session::BattleGhost::new(&opponent_chart, Arc::clone(judges)))
+            .context("ranking ghost does not match the resolved chart and no arrangement seed is available")?;
+    }
     // Supply the opponent to the same transform that materializes later branches.
     let mut with_opponent = options.clone();
     with_opponent.opponent_chart = Some(Arc::clone(&opponent_chart));
@@ -3505,6 +3511,68 @@ mod legacy_reread_tests {
         run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
         let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
         library.list_charts_by_ids(&[chart_id]).unwrap().pop().expect("imported chart row")
+    }
+
+    #[test]
+    fn bms_ir_battle_requires_a_matching_ghost_when_the_seed_is_missing() {
+        use crate::screens::play_start::{
+            BattleTarget, BattleTargetPlayback, PlayStartOptions, SeedScheme,
+            play_session_options_from_start,
+        };
+        use crate::storage::import::import_chart_file;
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let text = "#BPM 120\n#WAV01 a.wav\n#00119:01\n";
+        let branch =
+            format!("{text}#CONDITIONAL 2\n#WHEN AUTO==0\n#00211:01\n#DEFAULT\n#ENDCONDITIONAL\n");
+        let mut register = |file: &str, bms: &str| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, bms).unwrap();
+            import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id
+        };
+        let single = register("one.bms", text);
+        let dynamic = register("dynamic.bms", &branch);
+        let prepare = |id, provider: &str, packed_seed, judges| {
+            let playback = BattleTargetPlayback::Seed {
+                arrange: ArrangeOption::Random,
+                arrange_2p: ArrangeOption::Normal,
+                double_option: DoubleOption::Off,
+                packed_seed,
+                seed_scheme: SeedScheme::Beatoraja24,
+            }
+            .with_ghost(judges, 1)
+            .unwrap();
+            let options = play_session_options_from_start(
+                &Default::default(),
+                PlayStartOptions {
+                    session_mode: SessionMode::GBattle,
+                    battle_target: Some(BattleTarget {
+                        provider: provider.into(),
+                        score_id: "1".into(),
+                        player_id: "2".into(),
+                        player_name: "Rival".into(),
+                        rank: 1,
+                        ex_score: 1,
+                        gauge: None,
+                        playback,
+                    }),
+                    ..Default::default()
+                },
+            );
+            prepare_play_chart(&library, id, &options, false)
+        };
+        assert!(prepare(single, "bms-ir", None, vec![Judge::Great, Judge::EmptyPoor]).is_ok());
+        for (id, judges) in
+            [(single, vec![Judge::Great, Judge::Poor]), (dynamic, vec![Judge::Great])]
+        {
+            let error = prepare(id, "bms-ir", None, judges.clone()).err().unwrap();
+            assert!(error.to_string().contains("ranking ghost"), "{error:#}");
+            assert!(prepare(id, "bms-ir", Some(0), judges.clone()).is_ok());
+            assert!(prepare(id, "local", None, judges).is_ok());
+        }
     }
 
     /// The key the select screen makes for the chart row: the LN policy of the row's

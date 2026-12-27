@@ -28,7 +28,7 @@ use crate::screens::result_ir::{
     ranking_to_ir_snapshot, result_ir_ranking_to_skin_snapshot,
     result_ir_ranking_to_skin_snapshot_at,
 };
-use crate::select_options::DoubleOptionScoreBucket;
+use crate::select_options::{DoubleOption, DoubleOptionScoreBucket};
 use crate::select_options::{ResolvedTarget, TargetOption};
 use crate::storage::common::{hash_to_hex, hex_to_hash};
 use crate::storage::network_db::{BmzRivalScoreIdentity, IrRivalScoreRecord};
@@ -54,6 +54,25 @@ pub struct SelectIrBattleEntry {
     pub random_seed: Option<i64>,
     pub seed_scheme: SeedScheme,
     pub double_option: Option<String>,
+}
+
+impl SelectIrBattleEntry {
+    pub(crate) fn known_double_option(&self) -> Option<DoubleOption> {
+        match self.double_option.as_deref()?.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(DoubleOption::Off),
+            "flip" => Some(DoubleOption::Flip),
+            "battle" => Some(DoubleOption::Battle),
+            "battle_auto_scratch" | "battle_assist" => Some(DoubleOption::BattleAutoScratch),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn seed_for(&self, key_mode: bmz_core::key_mode::SourceKeyMode) -> Option<i64> {
+        // D-BATTLE rows store both sides even when the source chart is SP.
+        let two_sides =
+            key_mode.is_double() || self.known_double_option().is_some_and(|v| v.is_battle());
+        self.random_seed.filter(|&seed| self.seed_scheme.accepts_seed(seed, two_sides))
+    }
 }
 
 /// カーソルがとどまってから取得を始めるまでの待ち時間。
@@ -592,7 +611,7 @@ mod tests {
         for (scheme, seed) in [("future", 12), ("lr2", 0x7fff), ("beatoraja", -1)] {
             raw.ranking.entries[0].score.seed_scheme = Some(scheme.into());
             raw.ranking.entries[0].score.random_seed = Some(seed);
-            assert_eq!(battle(&raw).random_seed, None);
+            assert_eq!(battle(&raw).seed_for(bmz_core::key_mode::SourceKeyMode::K7), None);
         }
     }
 

@@ -663,6 +663,17 @@ impl IrRankingPlayer {
     }
 }
 
+// A malformed optional arrangement must not hide a ranking or its usable ghost.
+fn ranking_seed<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(value) => value.parse().ok(),
+        serde_json::Value::Number(value) => value.as_i64(),
+        _ => None,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrRankingScore {
     /// 公開リプレイ取得に使う、IR上のスコアID。
@@ -682,7 +693,7 @@ pub struct IrRankingScore {
     pub arrange_2p: Option<String>,
     /// Provider arrangement seed. rianIR uses the beatoraja-compatible packed
     /// 24-bit-per-side representation. BMS-IR states the format in `seed_scheme`.
-    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    #[serde(default, deserialize_with = "ranking_seed")]
     pub random_seed: Option<i64>,
     /// Seed format of `random_seed` ("beatoraja" / "lr2").
     /// Some providers do not send it.
@@ -703,6 +714,27 @@ pub struct IrRankingScore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_ranking_seeds_do_not_hide_the_ghost() {
+        for (raw, expected) in [
+            (serde_json::json!("0"), Some(0)),
+            (serde_json::json!(12), Some(12)),
+            (serde_json::json!("invalid"), None),
+            (serde_json::json!(""), None),
+            (serde_json::json!(u64::MAX), None),
+        ] {
+            let row: IrRankingEntry = serde_json::from_value(serde_json::json!({
+                "rank":1, "player":{"id":"1","display_name":"Alice"},
+                "record":{"client_kind":"bmz", "rule_mode":"Beatoraja", "ghost_available":true},
+                "score":{"score_id":"1","clear":"Hard","ex_score":1,"max_combo":1,
+                         "min_bp":0,"min_cb":0,"random_seed":raw}
+            }))
+            .unwrap();
+            assert_eq!(row.score.random_seed, expected);
+            assert_eq!(row.record.unwrap().ghost_available, Some(true));
+        }
+    }
 
     #[test]
     fn submit_response_decodes_included_global_ranking() {

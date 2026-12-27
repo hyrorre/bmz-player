@@ -295,17 +295,14 @@ pub(super) fn battle_entries(
         .map(|entry| {
             let record = entry.record.as_ref();
             // Only legacy rankings can infer availability from score_id or a raw seed.
-            // Drop unusable seeds before both the preview and the ghost fallback.
+            // Validate the format in seed_for once the source key mode is known.
             let ghost_available = record.and_then(|r| r.ghost_available).unwrap_or(legacy);
             let seed_scheme =
                 SeedScheme::from_ir_value(entry.score.seed_scheme.as_deref(), default_seed_scheme);
-            let random_seed = entry.score.random_seed.filter(|&seed| {
-                match record.and_then(|r| r.seed_replayable) {
-                    None => legacy,
-                    Some(false) => false,
-                    Some(true) => seed_scheme.accepts_seed(seed),
-                }
-            });
+            let random_seed = entry
+                .score
+                .random_seed
+                .filter(|_| record.and_then(|r| r.seed_replayable).unwrap_or(legacy));
             SelectIrBattleEntry {
                 rank: entry.rank,
                 player_id: entry.player.id.clone(),

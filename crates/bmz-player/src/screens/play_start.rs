@@ -81,12 +81,14 @@ pub enum SeedScheme {
 }
 
 impl SeedScheme {
-    pub(crate) fn accepts_seed(self, seed: i64) -> bool {
+    pub(crate) fn accepts_seed(self, seed: i64, is_double: bool) -> bool {
         match self {
             Self::Unknown => false,
             Self::Lr2 => lr2_seed_from_ir(seed).is_some(),
             Self::Beatoraja24 => u64::try_from(seed)
-                .is_ok_and(|value| value <= crate::random_option_seed::RANDOM_OPTION_SEEDS_MAX),
+                .ok()
+                .and_then(|value| RandomOptionSeeds::unpack(value, is_double))
+                .is_some(),
         }
     }
 
@@ -536,6 +538,13 @@ pub fn play_session_options_from_start(
         assist_runtime: Default::default(),
         replay_player: start_options.replay_player,
         viewer_replay_seek: false,
+        require_battle_ghost: start_options.battle_target.as_ref().is_some_and(|target| {
+            crate::ir::bms_ir::is_bms_ir_provider(&target.provider)
+                && matches!(&target.playback, BattleTargetPlayback::Ghost { arrangement, .. }
+                    if arrangement.arrange_seed.is_none()
+                        && arrangement.packed_seed.is_none()
+                        && arrangement.lr2_seed.is_none())
+        }),
         battle_opponent,
         opponent_chart: None,
         sample_rate: app_config.audio.sample_rate,
