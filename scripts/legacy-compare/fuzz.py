@@ -19,14 +19,20 @@ Per case:
    replayed through the oracle and the runner (`oracle_output_path`); compared
    as in oracle_vs_bmz.py with tolerance 0.
 Failing cases keep their chart, replay and both outputs in the output folder.
+
+With `--parity <set>` nothing is compared: one shard of the cases of the LR2 IR submission
+comparison is written (charts, `cases.jsonl` for BMZ's export test, `manifest.csv` with the
+conditions of every case). `submission_vs_oracle.py` compares them. The sets are in the README.
 """
 
 import argparse
+import csv
 import hashlib
 import itertools
 import json
 import math
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -348,11 +354,328 @@ def dp_matrix(seeds: list[int]):
                "s_random": 3 in (p1, p2)}
 
 
+# The LR2 IR submission comparison (`--parity`).
+
+# `#TOTAL` writings: (kind, lines). `None` leaves the line out.
+TOTAL_KINDS = {
+    "absent": [[]],
+    "below_one": [["#TOTAL 0"], ["#TOTAL -50"]],
+    "fraction_below_one": [["#TOTAL 0.5"], ["#TOTAL .5"], ["#TOTAL 0.99"]],
+    "fraction": [["#TOTAL 160.9"], ["#TOTAL 300.5"], ["#TOTAL 95.9"], ["#TOTAL 96.1"]],
+    "small": [[f"#TOTAL {n}"] for n in (1, 20, 79, 80, 81, 95, 96, 97)],
+    "large": [[f"#TOTAL {n}"] for n in (100, 160, 1000, 99999999999)],
+    "invalid": [[f"#TOTAL {v}"] for v in ("abc", "", "1e3", "0x10", "+200", "200abc")],
+    "separator": [["#total 200"], ["#TOTAL  200"], [" #TOTAL 200"], ["#TOTAL\t200"], ["#TOTAL\u3000200"]],
+    "lines": [["#TOTAL 100", "#TOTAL 300"], ["#TOTAL 300", "#TOTAL abc"],
+              ["#RANDOM 2", "#IF 1", "#TOTAL 100", "#ENDIF", "#IF 2", "#TOTAL 300", "#ENDIF", "#ENDRANDOM"]],
+}
+B1_NOTES = (1, 2, 399, 400, 401, 599, 600, 601, 2000)
+# BMZ's gauge setting -> OPTION_GAUGE_*.
+GAUGE_SETTINGS = {"Normal": 0, "Hard": 1, "Hazard": 2, "Easy": 3}
+ARRANGE_NAMES = ("Normal", "Mirror", "Random", "SRandom")
+REPLICATIONS = ("RIVALCHART", "RIVALCHART MIRROR", "RIVALOPTION", "NONE")
+PARITY_ATTEMPTS = 8
+PARITY_SETS = ("A", "B1", "B2", "C1", "C2", "C3", "C4", "C5", "C6", "D", "hand")
+B2_KINDS = tuple(TOTAL_KINDS)
+MANIFEST = ("id", "set", "label", "keymode", "total_kind", "total_lines", "end_kind", "stop_ms", "exit_ms",
+            "mine_chart", "gauge", "gas", "bottom", "arrange", "arrange_2p", "lr2_seed", "oracle_gauges",
+            "battle_arrange", "replication", "mine_only_lanes", "excluded")
+
+
+def is_mine_line(line: str) -> bool:
+    return len(line) > 6 and line[0] == "#" and line[1:4].isdigit() and line[4].upper() in "DE" and line[6] == ":"
+
+
+def set_mines(text: str, wanted: bool) -> str:
+    lines = text.split("\r\n")
+    if not wanted:
+        return "\r\n".join(x for x in lines if not is_mine_line(x))
+    if not any(map(is_mine_line, lines)):
+        # A mine on a lane that has a note, so that the lane is not one of mines only.
+        note = next((x for x in lines if len(x) > 6 and x[0] == "#" and x[4] == "1" and x[6] == ":"), None)
+        if note:
+            lines.insert(-1, f"#{note[1:4]}D{note[5]}:00ZZ")
+    return "\r\n".join(lines)
+
+
+def set_total(text: str, total: list[str]) -> str:
+    lines = [x for x in text.split("\r\n") if not x.upper().startswith("#TOTAL")]
+    return "\r\n".join(lines[:1] + total + lines[1:])
+
+
+def counted_chart(notes: int) -> str:
+    """A 7-key chart (5-key when it has few notes) of exactly `notes` notes."""
+    lines = ["#PLAYER 1", "#TITLE total", "#BPM 150", "#RANK 2", "#WAV01 a.wav"]
+    channels = ["11", "12", "13", "14", "15", "18", "19"]
+    measure, left = 1, notes
+    while left > 0:
+        for channel in channels:
+            take = min(left, 8)
+            if take:
+                lines.append(f"#{measure:03d}{channel}:" + "01" * take + "00" * (8 - take))
+                left -= take
+        measure += 1
+    return "\r\n".join(lines) + "\r\n"
+
+
+def oracle_text(path: str, keymode: int, arrange: str, arrange_2p: str, seed: int, gauge: int) -> str:
+    return (f"chart {path}\nkeymode {keymode}\nrandom {ARRANGE_NAMES.index(arrange)} "
+            f"{ARRANGE_NAMES.index(arrange_2p)}\nseed {seed}\ngauge {gauge}\n")
+
+
+def arranged_notes(args, path: str, keymode: int, arrange: str, arrange_2p: str, seed: int):
+    """The notes where OpenLR2 puts them, or the reason the chart cannot be played."""
+    text = oracle_text(path, keymode, arrange, arrange_2p, seed, 0) + "end 0\n"
+    try:
+        lines = run_oracle(Path(args.oracle).resolve(), text, args.hang_timeout)
+    except OracleHang:
+        return None, "oracle_hang"
+    except Exception as error:  # noqa: BLE001
+        return None, f"oracle_error: {error}"
+    fields = [x.split(",") for x in lines if x.startswith("N,")]
+    if not all(finite(v) for f in fields for v in f[3:5]):
+        return None, "oracle_unplayable"
+    notes = [(int(f[1]), float(f[3]), float(f[4]), int(f[5])) for f in fields]
+    if not any(mine <= 0 for _, _, _, mine in notes):
+        return None, "no_notes"
+    if max(max(rt, ln) for _, rt, ln, _ in notes) > 600_000:
+        return None, "over_600_s"
+    return notes, None
+
+
+def playable_lanes(keymode: int) -> list[int]:
+    keys = 7 if keymode in (7, 14) else 5
+    return list(range(0, keys + 1)) + (list(range(10, 11 + keys)) if keymode >= 10 else [])
+
+
+def mirrored_edges(edges, keymode: int):
+    keys = 7 if keymode in (7, 14) else 5
+    return [(ms, keys + 1 - lane if 1 <= lane <= keys else lane, press) for ms, lane, press in edges]
+
+
+def pick_end(rng: random.Random, notes, kinds) -> tuple[str, int | None, int | None]:
+    """(kind, stop_ms, exit_ms) by the shares in `kinds`."""
+    playable = [(rt, max(rt, ln)) for _, rt, ln, mine in notes if mine <= 0]
+    first, last = int(min(rt for rt, _ in playable)), int(max(end for _, end in playable))
+    value, total = rng.random(), 0.0
+    for kind, share in kinds:
+        total += share
+        if value < total:
+            break
+    if kind == "stop":
+        return kind, rng.randint(max(first, 1), max(last, first, 1)), None
+    if kind == "early":
+        return kind, rng.randint(1, max(first + 100, 1)), None
+    if kind == "exit":
+        return kind, None, max(int(max(max(rt, ln) for _, rt, ln, _ in notes)), 0) + rng.randint(1500, 2500)
+    return kind, None, None
+
+
+def shard_config(name: str, index: int, rng: random.Random) -> dict:
+    """The conditions of case `index` of a set."""
+    cfg = {"keymodes": [5, 7, 10, 14], "gauge": ("Normal", "Hard", "Hazard", "Easy")[index % 4], "gas": "Off",
+           "bottom": "AssistEasy", "mine": (index // 4) % 2 == 0, "arranges": ("Normal", "Mirror", "Random"),
+           "ends": (("full", 0.5), ("stop", 0.35), ("early", 0.05), ("exit", 0.1))}
+    if name == "B2":
+        cfg.update(ends=(("full", 1.0),), mine=None)
+    elif name.startswith("C"):
+        cfg.update(keymodes=[5, 7], arranges=("Normal", "Random"), ends=(("full", 0.9), ("stop", 0.1)),
+                   mine=rng.random() < 0.5)
+        start = ("Hazard", "Hard", "Normal", "Easy")[index % 4]
+        if name == "C1":
+            cfg.update(gauge="AutoShift", gas="Off", oracle_gauges=[2, 1])
+        elif name in ("C2", "C3"):
+            cfg.update(gauge=start, gas="BestClear" if name == "C2" else "SelectToUnder")
+        elif name in ("C4", "C5"):
+            cfg.update(gauge=start, gas="HardToGroove" if name == "C4" else "Continue")
+        else:
+            cfg.update(gauge=("Hard", "Normal")[index % 2], gas="BestClear",
+                       bottom=("Easy", "Normal")[(index // 2) % 2])
+    elif name == "D":
+        cfg.update(keymodes=[5, 7], mine=None, ends=(("full", 0.8), ("stop", 0.2)))
+    return cfg
+
+
+def hand_cases() -> list[dict]:
+    """Shapes the random cases rarely or never make. Times are ms at BPM 120 (measure = 2000 ms)."""
+    def chart(total: int, body: list[str]) -> str:
+        return "\r\n".join(["#PLAYER 1", "#BPM 120", "#RANK 2", f"#TOTAL {total}", "#WAV01 a.wav", *body]) + "\r\n"
+
+    def press(lane: int, ms: int, length: int = 50):
+        return [(ms, lane, 1), (ms + length, lane, 0)]
+
+    cases = []
+
+    def add(label: str, text: str, gauge: str, edges, stop_ms=None, end_kind=None):
+        cases.append({"label": label, "text": text, "gauge": gauge, "stop_ms": stop_ms, "end_kind": end_kind,
+                      "edges": sorted(edges, key=lambda e: (e[0], e[2]))})
+
+    ten = ["#00111:01010101010101010101"]  # 10 notes, 200 ms apart, from 2000 ms
+    for border, total in (("above", 200), ("below", 20)):
+        for mix, late in (("pgreat", 0), ("great", 30), ("good", 70)):
+            edges = [e for i in range(10) for e in press(1, 2000 + 200 * i + (late if i == 0 else 0))]
+            add(f"full_combo_{mix}_{border}", chart(total, ten), "Normal", edges)
+    # D-2: both notes are PGREAT, then a mine takes HARD to 0.
+    two = ["#00111:01010000", "#00112:01000000"]
+    notes = press(1, 2000) + press(1, 2500) + press(2, 2000)
+    add("mine_after_last_note", chart(200, two + ["#002D2:ZZ000000"]), "Hard", notes + press(2, 4000))
+    add("mine_at_last_note", chart(200, two + ["#001D2:00ZZ0000"]), "Hard", notes + press(2, 2500))
+    # Empty POORs only: presses inside the window before a note far away.
+    empty = [e for i in range(30) for e in press(1, 3000 + 25 * i, 10)]
+    add("empty_poor_closes_hard", chart(200, ["#00211:01", "#00311:01"]), "Hard", empty)
+    # D-4 (the chart of the test o14_1): the LN replaces a note it overlaps, two of one note processed.
+    overlap = ["#00151:00010100", "#001D1:00020000", "#00112:01", "#00118:00"]
+    add("more_processed_than_total", chart(200, overlap), "Normal", press(2, 2000, 100) + press(1, 2500, 500))
+    add("one_note_no_input", chart(200, ["#00111:01"]), "Normal", [])
+    add("bad_poor_then_stop", chart(200, ["#00111:01000100", "#00211:01"]), "Normal", press(1, 2150), 3500)
+    # 1 ms late on every note: no press at offset 0.
+    add("full_combo_1ms_late", chart(200, ten), "Normal",
+        [e for i in range(10) for e in press(1, 2001 + 200 * i)])
+    # An LN whose head is pressed at offset 0 and released early: the end takes the head's side.
+    add("long_note_head_on_time_bad_end", chart(200, ["#00151:0101", "#00211:01"]), "Normal",
+        press(1, 2001, 100) + press(1, 4001))
+    add("long_note_head_on_time_early_release", chart(200, ["#00151:0101", "#00211:01"]), "Normal",
+        press(1, 2000, 100) + press(1, 4001))
+    # A mine hit in the middle of a play.
+    add("mine_hit", chart(200, ["#00111:01010100", "#001D1:00000001"]), "Normal",
+        press(1, 2001) + press(1, 2501) + press(1, 3001) + press(1, 3501))
+    add("stop_with_notes_left", chart(200, ten), "Normal", press(1, 2001) + press(1, 2201), 2400)
+    add("exit_after_all_notes", chart(200, ["#00111:01", "#00901:01"]), "Normal", press(1, 2001), 4000, "exit")
+    return cases
+
+
+def parity_case(args, out: Path, name: str, index: int) -> tuple[dict, dict | None]:
+    """One case: the manifest row and the request for BMZ (`None` when the case is excluded).
+
+    A chart that cannot be played (the reasons of `arranged_notes`) is replaced by another one, up
+    to `PARITY_ATTEMPTS` times.
+    """
+    for attempt in range(PARITY_ATTEMPTS):
+        row, request = parity_attempt(args, out, name, index, attempt)
+        if request is not None:
+            break
+    return row, request
+
+
+def parity_attempt(args, out: Path, name: str, index: int, attempt: int) -> tuple[dict, dict | None]:
+    rng = random.Random(f"{name}:{args.seed}:{index}:{attempt}")
+    cfg = shard_config(name, index, rng)
+    keymode = rng.choice(cfg["keymodes"])
+    text = gen_chart(rng, keymode)
+    # With a negative BPM, Scene04_Play mirrors the judging clock and ends the play at
+    # `song_runtime`; the oracle does neither, so these charts keep the speed but not the sign.
+    text = re.sub(r"(?im)^(#BPM[0-9A-Z]{2} )-", r"\1", text)
+    if cfg["mine"] is not None:
+        text = set_mines(text, cfg["mine"])
+    total_kind = ""
+    total = None
+    if name == "B2":
+        total_kind = B2_KINDS[args.total_kind]
+        total = rng.choice(TOTAL_KINDS[total_kind])
+        text = set_total(text, total)
+    data_bytes = text.encode("cp932")
+    case_id = f"{name}-{args.seed}-{index:05d}"
+    path = out / "cases" / f"{case_id}.bms"
+    path.write_bytes(data_bytes)
+    keymode = lr2_scan_keymode(data_bytes)
+    total_lines = total if total is not None else [x for x in text.split("\r\n") if x.upper().startswith("#TOTAL")]
+    seed = rng.randint(1, 0x7ffe)
+    arrange = rng.choice(cfg["arranges"])
+    arrange_2p = rng.choice(cfg["arranges"]) if keymode >= 10 else "Normal"
+    row = {"id": case_id, "set": name, "keymode": keymode, "total_kind": total_kind,
+           "total_lines": " | ".join(total_lines), "gauge": cfg["gauge"], "gas": cfg["gas"], "bottom": cfg["bottom"],
+           "arrange": arrange, "arrange_2p": arrange_2p, "lr2_seed": seed,
+           "oracle_gauges": " ".join(map(str, cfg.get("oracle_gauges", [])))}
+    battle = None
+    if name == "D":
+        opponent = ARRANGE_NAMES[index % 4]
+        replication = REPLICATIONS[(index // 4) % 4]
+        opponent_seed = rng.randint(1, 0x7ffe)
+        row.update(battle_arrange=opponent, replication=replication)
+        notes, reason = arranged_notes(args, str(path), keymode, opponent, "Normal", opponent_seed)
+        if reason is None:
+            lanes = playable_lanes(keymode)
+            battle = {"arrange": opponent, "lr2_seed": opponent_seed, "replication": replication,
+                      "edges": gen_edges(rng, notes, lanes)}
+            # Where BMZ is expected to put the own side's notes, to aim the presses at them.
+            own = {"RIVALCHART": (opponent, opponent_seed), "RIVALCHART MIRROR": (opponent, opponent_seed),
+                   "RIVALOPTION": (opponent, seed), "NONE": (arrange, seed)}[replication]
+            notes, reason = arranged_notes(args, str(path), keymode, own[0], "Normal", own[1])
+    else:
+        notes, reason = arranged_notes(args, str(path), keymode, arrange, arrange_2p, seed)
+    if reason is not None:
+        row["excluded"] = reason
+        return row, None
+    by_lane: dict = {}
+    for lane, _, _, mine in notes:
+        by_lane.setdefault(lane, []).append(mine > 0)
+    row["mine_only_lanes"] = " ".join(str(k) for k, v in sorted(by_lane.items()) if all(v))
+    row["mine_chart"] = int(any(mine > 0 for *_, mine in notes))
+    kind, stop_ms, exit_ms = pick_end(rng, notes, cfg["ends"])
+    edges = gen_edges(rng, notes, playable_lanes(keymode))
+    if battle and battle["replication"] == "RIVALCHART MIRROR":
+        edges = mirrored_edges(edges, keymode)
+        edges.sort(key=lambda e: (e[0], e[2]))
+    row.update(end_kind=kind, stop_ms=stop_ms, exit_ms=exit_ms)
+    request = {"id": case_id, "chart": path.as_posix(), "lr2_seed": seed, "arrange": arrange,
+               "arrange_2p": arrange_2p, "gauge": cfg["gauge"], "gas": cfg["gas"], "bottom": cfg["bottom"],
+               "edges": edges, "stop_ms": stop_ms, "exit_ms": exit_ms, "battle": battle}
+    return row, request
+
+
+def write_parity(args) -> int:
+    out = Path(args.output).resolve()
+    if out.exists() and any(out.iterdir()) and not (out / "manifest.csv").exists():
+        raise SystemExit(f"{out} is not a parity case folder; not removing it")
+    if out.exists():
+        shutil.rmtree(out)
+    (out / "cases").mkdir(parents=True)
+    name = args.parity
+    results: list[tuple[dict, dict | None]] = []
+    if name in ("B1", "hand"):
+        if name == "B1":
+            writings = [(kind, lines) for kind, variants in TOTAL_KINDS.items() for lines in variants]
+            items = [{"label": f"notes_{notes}", "text": set_total(counted_chart(notes), lines), "gauge": "Normal",
+                      "stop_ms": None, "edges": [], "total_kind": kind, "total_lines": " | ".join(lines)}
+                     for notes in B1_NOTES for kind, lines in writings]
+        else:
+            items = hand_cases()
+        for index, item in enumerate(items[:args.count]):
+            case_id = f"{name}-{index:05d}"
+            data_bytes = item["text"].encode("cp932")
+            path = out / "cases" / f"{case_id}.bms"
+            path.write_bytes(data_bytes)
+            row = {"id": case_id, "set": name, "label": item["label"], "keymode": lr2_scan_keymode(data_bytes),
+                   "total_kind": item.get("total_kind", ""), "total_lines": item.get("total_lines", ""),
+                   "gauge": item["gauge"], "gas": "Off", "bottom": "AssistEasy", "arrange": "Normal",
+                   "arrange_2p": "Normal", "lr2_seed": 1, "stop_ms": item["stop_ms"],
+                   "end_kind": item.get("end_kind") or ("stop" if item["stop_ms"] else "full")}
+            request = {"id": case_id, "chart": path.as_posix(), "lr2_seed": 1, "arrange": "Normal",
+                       "gauge": item["gauge"], "edges": item["edges"], "stop_ms": item["stop_ms"]}
+            results.append((row, request))
+    else:
+        first = args.shard * args.count
+        with ThreadPoolExecutor(args.jobs) as pool:
+            results = list(pool.map(lambda i: parity_case(args, out, name, i), range(first, first + args.count)))
+    with (out / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, MANIFEST)
+        writer.writeheader()
+        writer.writerows(row for row, _ in results)
+    (out / "cases.jsonl").write_text("".join(json.dumps(r) + "\n" for _, r in results if r), encoding="utf-8")
+    print(json.dumps({"set": name, "cases": len(results), "excluded": sum(1 for _, r in results if r is None)}))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--oracle", required=True)
-    parser.add_argument("--runner", required=True)
+    parser.add_argument("--runner", help="legacy_compare (not needed with --parity)")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--parity", choices=PARITY_SETS,
+                        help="write one shard of the submission comparison instead of fuzzing")
+    parser.add_argument("--shard", type=int, default=0, help="with --parity: cases shard*count onwards")
+    parser.add_argument("--total-kind", type=int, choices=range(len(B2_KINDS)), default=0,
+                        help="with --parity B2: which kind of #TOTAL writing")
     parser.add_argument("--keymodes", type=int, choices=KEYS, nargs="+", default=[5, 7, 7, 7, 10, 14, 14])
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
@@ -368,6 +691,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.dp_matrix and not all(1 <= seed <= 0x7ffe for seed in args.dp_matrix):
         parser.error("--dp-matrix needs LR2 seeds from 1 to 32766")
+    if args.parity:
+        return write_parity(args)
+    if not args.runner:
+        parser.error("--runner is required")
     out = Path(args.output).resolve()
     if out.exists():
         shutil.rmtree(out)

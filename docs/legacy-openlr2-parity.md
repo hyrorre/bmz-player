@@ -25,8 +25,9 @@ OpenLR2の本体のライブラリをそのまま動かした結果とBMZを、�
 
 ### OpenLR2のオラクル
 
-従来の比較では、OpenLR2 v261101のビルド済みライブラリ（`OpenLR2Lib.lib`）をそのままコンソールプログラム（`scripts/legacy-compare/openlr2_oracle.cpp`）にリンクしました。
-[DP FLIPの追加比較](#dp-flipの比較)にはLinux用にビルドした読み込み・判定処理を使いました。どちらも画面・音声なしで次の関数を呼びます。
+比較の基準には、OpenLR2 v261101（4ae445ad）を無改変でビルドしたライブラリ（`OpenLR2Lib.lib`）にリンクするコンソールプログラムを使います（`scripts/legacy-compare/openlr2_oracle.cpp`）。
+DP FLIPの追加比較とIRの送信値の比較を除き、この文書の表の比較を実行したときのオラクルは、v261101ではなく、OpenLR2の研究用ソースツリー（`local/battle-link`、1a2d086。対戦用の変更を含む）のライブラリにリンクしていました。無改変のv261101で作り直したオラクルは、保存リプレイと合成した入力で、同じ標準出力になることを確かめています（OpenLR2の未定義動作で、同じオラクルでも実行ごとに出力が変わる入力を除く）。
+[DP FLIPの追加比較](#dp-flipの比較)には、Linux用にビルドした読み込み・判定処理を使いました。どれも画面・音声なしで、次の関数を呼びます。
 
 - `ParseBmsFile`：譜面の読み込み、配置、判定幅、ゲージ表
 - `ProcNoteOnTiming`：1ミリ秒ごとに全レーンを、スクラッチ・鍵盤の順に判定。その前に、`ProcGame`と同じく、時刻がポーリングより前の不可視ノートを通過させ、レーンの最後のキー音（`noteVal`）を記録する（ほかのオブジェクトは処理しない）
@@ -40,7 +41,7 @@ OpenLR2の本体のライブラリをそのまま動かした結果とBMZを、�
 
 BMZ側は、本体と同じ譜面の読み込み、LR2の判定、ゲージ、スコアの処理を使うランナーです（`crates/bmz-gameplay/examples/legacy_compare.rs`）。
 本体のLR2モードと同じく、1ミリ秒ごとにレーン順で判定し、判定と地雷をレーンごとにスコアとゲージへ反映します。
-送信値は、比較ツール（`crates/bmz-gameplay/examples/legacy_compare/lr2_score.rs`の`Lr2ScoreRecorder`）が判定イベントから組み立てます。製品のコードには入っていません。
+CustomIRの項目は、比較ツール（`crates/bmz-gameplay/examples/legacy_compare/lr2_score.rs`の`Lr2ScoreRecorder`）が判定イベントから組み立てます。製品のコードには入っていないので、BMZがIRへ送る値の根拠にはしません。送る値は[IRの送信値の比較](#irの送信値の比較)で比べます。
 
 ### 比べたもの
 
@@ -90,6 +91,39 @@ LR2の集計はBMZの通常のスコアと数え方が違います。BMZは送�
 BMZ本体からStellaverseへの送信は、まだ実装していません。
 CustomIR向けの送信値を実装するときは、`lr2_score.rs`を土台に、LR2のプレイで`Lr2ScoreRecorder`に全判定イベントと地雷を渡し、各ポーリング後に`log_graph`、終了時に`finish`を呼びます。これで、ここで比べた値がそのまま得られます。
 
+## IRの送信値の比較
+
+上の比較は`GameSession`と送信値の組み立てを通りません。BMZがIRへ送る値は、本体と同じ関数（`GameSession`、`play_score_submission`、LR2にないランプを変換する`score_as_sent`）で作り、同じ譜面と入力を与えたオラクルの値と比べます。対象は、判定数・EX・BP・CB・最大コンボ・ノーツ数・ランプ・ゲージ、`#TOTAL`の書き方、GAS、G-BATTLEです。LR2のスコアをIRへ送る機能は、まだ有効にしていません。
+
+オラクルは`SaveResult`とDB・通信を動かさないので、`minbp`、保存する条件、GASのリザルトのゲージは、OpenLR2の式を書き写して比べます。出典と手順は[scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md#lr2-irの送信値の比較)にあります。負のBPMの譜面は、オラクルが判定時刻の折り返しを再現しないので、この比較では扱いません。
+
+乱数で作った11,242件（seed 1。ほかに手で作った18件を含む）を比べた結果です。原因の分からない差はありません。
+
+| 比較 | 件数 | 一致 | 既知の差 | 原因の分からない差 | 対象外 |
+|---|---:|---:|---:|---:|---:|
+| 送信値（5 / 7 / 10 / 14鍵、途中終了と地雷を含む） | 4,000 | 2,819 | 1,180 | 0 | 1 |
+| `#TOTAL`の読み込み（ノーツ数9通り × 書き方36通り） | 324 | 324 | 0 | 0 | 0 |
+| `#TOTAL`の書き方ごとのプレイ | 2,700 | 1,807 | 893 | 0 | 0 |
+| GAS | 2,600 | 1,351 | 1,248 | 0 | 1 |
+| G-BATTLE（5 / 7鍵） | 1,600 | 1,086 | 413 | 0 | 101 |
+| 手で作った形 | 18 | 8 | 10 | 0 | 0 |
+
+既知の差は次の形です。1つのプレイに2つの形が出ることがあります。
+
+| 形 | 件数 | 違い |
+|---|---:|---|
+| ずれ0 msの押下 | 3,717 | BMZはFAST、OpenLR2は遅い側に数える。判定ごとの合計は同じ |
+| 処理数がノーツ数を超える譜面 | 27 | BMZのBPは0未満にならず、OpenLR2の`minbp`は負になりうる |
+| フルコンボのあとで地雷により閉店したプレイ | 2 | BMZはFAILED、OpenLR2はFULL COMBO |
+| 地雷だけのレーンがある譜面 | 5 | OpenLR2が空きスロットを判定する（[既知の差と未定義動作](#既知の差と未定義動作)）。実行のたびに結果が変わることがあり、この5件の値は確かめていない |
+
+GASのランプは、BestClearではOpenLR2と同じです（下限をEASY / NORMALにすると、500件中6件で低くなりました）。SelectToUnder、HardToGroove、Continueでは同じか低く、高くなった例はありません。
+OpenLR2の空POORには地雷の被弾を足して、BMZの空POORと比べています。
+
+対象外の103件は、BMZ独自の配置が100件、OpenLR2が配列の外を読んだプレイが2件、1時間を超える譜面が1件です。
+地雷だけのレーンがある1件では、実行によってオラクルが異常終了することがあります。その場合は、既知の差が1件減り、対象外が1件増えます。
+OpenLR2は、GOOD以上が1つも無いプレイや、ノーツを1つも処理していないプレイを保存せず、IRにも送りません。BMZにはこの条件がありません。
+
 ## 対象範囲
 
 | 区分 | 対象 |
@@ -116,7 +150,7 @@ CustomIR向けの送信値を実装するときは、`lr2_score.rs`を土台に�
 
 | 区分 | 内容 |
 |---|---|
-| 比較ツールで確認した範囲 | 上の表の対象。オラクルとBMZのランナーの出力を、許容誤差0で比べた。送信値は、比較ツールの`Lr2ScoreRecorder`が判定イベントから組み立てた値 |
+| 比較ツールで確認した範囲 | 上の表の対象。オラクルとBMZのランナーの出力を、許容誤差0で比べた。CustomIRの項目は、比較ツールの`Lr2ScoreRecorder`が判定イベントから組み立てた値 |
 | 本体の表示や保存値まで確認した範囲 | リザルトで確定するクリア種別（全コンボのときのFULL COMBO）と、スキンに渡す通常SCORE。本体の経路を通すテストで、OpenLR2の式（`CheckClear`、`ApplyJudgeNote`のスコア）と同じ値になることを確認した。これ以外の画面表示とスコアの保存は、比較ツールを通らず、OpenLR2と個別には比較していない |
 | BMZの仕様を維持する範囲 | 上の「検証の対象外」のうち、BMZ拡張、24K / 48K、PMS、BMSON、バトル、アシスト、コース、リザルトのCB、スコアの保存。BMZの仕様どおりに動くことを基準にし、OpenLR2との差は合わせない。プレイが終わらない、採点対象と総ノーツ数が食い違う、判定やゲージが不整合になる、といった重大な問題だけを直す |
 
@@ -227,7 +261,7 @@ OpenLR2のソースを置いたフォルダとそのビルド済みライブラ�
 コマンドはリポジトリのルートで実行します。各コマンドの詳細は[scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md)にあります。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\legacy-compare\build_openlr2_oracle.ps1 -SourceDirectory <OpenLR2のソースとビルド済みツリー>
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\legacy-compare\build_openlr2_oracle.ps1 -SourceDirectory <無改変のv261101をビルドしたツリー>
 ```
 
 ```powershell

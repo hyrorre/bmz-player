@@ -96,7 +96,7 @@ python scripts/legacy-compare/compare.py --poll-trace .local/openlr2-parity-trac
 
 ## OpenLR2判定オラクルとの直接比較
 
-保存リプレイの記録時刻は時計41で、OpenLR2が実際に判定に使った時刻ではありません。そのため、記録との差だけではBMZの誤りか記録の限界かを区別できません。`openlr2_oracle.cpp`は、ビルド済みの未改変`OpenLR2Lib`をリンクし、画面・音声なしで`ParseBmsFile`と`ProcNoteOnTiming`を1msごとに呼びます。同じキー入力をオラクルとBMZに与えれば、両プログラムの挙動だけを比べられます。
+保存リプレイの記録時刻は時計41で、OpenLR2が実際に判定に使った時刻ではありません。そのため、記録との差だけではBMZの誤りか記録の限界かを区別できません。`openlr2_oracle.cpp`は、ビルド済みの未改変`OpenLR2Lib`（v261101をそのままビルドしたもの）をリンクし、画面・音声なしで`ParseBmsFile`と`ProcNoteOnTiming`を1msごとに呼びます。同じキー入力をオラクルとBMZに与えれば、両プログラムの挙動だけを比べられます。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/legacy-compare/build_openlr2_oracle.ps1
@@ -188,6 +188,70 @@ python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_ora
 | `wont_terminate` | OpenLR2がS-RANDOMの配置を終えられない譜面。BMZの検出と1対1で対応し、プレイは比べない |
 | `not_placed` | 拡張ノーツなどにより配置できない譜面。プレイは比べない |
 | `load_differs` / `s_random_differs` / `arrangement_differs` / `play_differs` / `bmz_play_error` | 調べるべき差 |
+
+## LR2 IRの送信値の比較
+
+上の比較の送信値は、比較ツールの`Lr2ScoreRecorder`が組み立てた値です。この比較は、BMZがアプリでIRの送信値を作る経路（`GameSession`と`play_score_submission`）を通した値を、OpenLR2の同じプレイの値と比べます。
+
+- `fuzz.py --parity <セット>`が、1シャード分の譜面、`cases.jsonl`（BMZへの指定）、`manifest.csv`（各ケースの条件）を書きます。
+- bmz-playerの`#[ignore]`テスト`export_lr2_ir_parity_submissions`（`crates/bmz-player/src/app/play_flow/launch/preload/lr2_ir_parity_export.rs`）が、環境変数`BMZ_PARITY_CASES`のケースを1msごとに進め、送信値を`BMZ_PARITY_OUTPUT`へ書きます。BMZが送る形への変換（`ir/bms_ir.rs`の`score_as_sent`）も通します。LR2の送信そのものは、引き続き無効です。
+- `submission_vs_oracle.py run`が同じ譜面と入力をオラクルに与えて比べ、`results.jsonl`を書きます。`report`は複数のシャードをまとめて表にします。
+
+```powershell
+# BMZのクレートだけを最適化します（最適化しないと1ケースに数秒かかります）。
+$opt = foreach ($p in 'bmz-player','bmz-gameplay','bmz-chart','bmz-core','bmz-audio') { '--config', "profile.test.package.$p.opt-level=2", '--config', "profile.dev.package.$p.opt-level=2" }
+cargo test -p bmz-player --lib --locked --no-run @opt
+python scripts/legacy-compare/fuzz.py --parity A --shard 0 --count 500 --seed 1 --oracle <オラクル> --output .local/parity/A-0 --jobs 4
+$env:BMZ_PARITY_CASES = (Resolve-Path .local/parity/A-0/cases.jsonl); $env:BMZ_PARITY_OUTPUT = "$PWD/.local/parity/A-0/bmz.jsonl"
+& <上でビルドしたテストの実行ファイル> --ignored export_lr2_ir_parity
+python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/A-0 --bmz .local/parity/A-0/bmz.jsonl --oracle <オラクル>
+```
+
+| セット | 内容 |
+|---|---|
+| `A` | 送信値。5 / 7 / 10 / 14鍵、正規 / MIRROR / RANDOM、GROOVE / HARD / DEATH / EASY、地雷の有無、最後まで / 途中終了 / 開始直後の終了 / 全ノーツ処理後の退出 |
+| `B1` | `#TOTAL`の読み込みだけ（ノーツ数9通り × 書き方36通り）。`--runner`に`legacy_compare`を指定する |
+| `B2` | `#TOTAL`の書き方の種類（`--total-kind 0`〜`8`）ごとのプレイ |
+| `C1`〜`C6` | GAS。`C1`はゲージ設定AutoShift（オラクルはDEATHとHARDの2通り）、`C2` BestClear、`C3` SelectToUnder、`C4` HardToGroove、`C5` Continue、`C6` 下限Easy / NormalのBestClear |
+| `D` | G-BATTLE。相手の配置4種 × CHART REPLICATION 4種 |
+| `hand` | 乱数ではまず作れない形（フルコンボ、閉店と重なる地雷、空POORだけの閉店など） |
+
+`D`のRIVALCHART MIRRORで相手がRANDOMの場合、左右の反転はBMZ独自の指定なので、オラクルには反転前の配置と、左右を反転し戻した入力を与えます。
+
+判定は`equal`、`known`、`diff`、`excluded`です。`known`は、両方のソースから説明できる次の形だけです。
+
+| 形 | 内容 |
+|---|---|
+| `zero_offset_is_fast_in_bmz` | ずれ0msの押下を、BMZはFAST（`score.rs`の`ScoreState::apply`）、OpenLR2は遅い側（`Scene04_Play.cpp`の`isFast = offset < 0`）に数えます。LNの終点は始点の側を引き継ぎます。判定ごとの合計は同じで、BMZのFASTがOpenLR2の遅い側へ移る差だけを認めます |
+| `d2_full_combo_closed` | 最大コンボがノーツ数と同じで閉店したプレイ。OpenLR2の`CheckClear`はFULL COMBO、BMZはFAILED |
+| `d4_more_processed_than_total` | 処理数がノーツ数を超える譜面。OpenLR2の`minbp`は負の残りノーツ数を足します |
+| `mine_only_lane` | 地雷だけのレーンがある譜面。OpenLR2は空きスロットを判定します（下の説明） |
+
+オラクルに追加した指定と行は次のとおりです。指定しなければ、出力は追加前と同じです。
+
+- `gas 1`：`config.play.m_gas`。`stop <ms>`：そのmsのポーリング以後を判定しません（BMZ側は、その1ms前まで進めてから中断または退出を要求します）。`ghostbattle 1`：G-BATTLEと同じ順で譜面を読み込みます。
+- `lr2ir 1`：次の行を出します。`H,total_from_groove`（GROOVEのPGREATの回復量 × ノーツ数。ゲージに使われたTOTAL）、`R,lr2ir`、`R,save`、`R,mines`、`R,gas`。
+
+OpenLR2の式をオラクルへ書き写した箇所は次のとおりです（v261101、4ae445ad）。本体が変われば、ここも合わせます。
+
+| 値 | 出典 |
+|---|---|
+| `minbp` | `LR2_statplay.cpp` 994-999行（`SaveResult`） |
+| 保存する条件 | `Main.cpp` 1733-1751行 |
+| GASのリザルトのゲージ | `LR2_statplay.cpp` 214-240行（`GetBestClearedGauge`の単曲の分岐） |
+| G-BATTLEの読み込み | `Scene04_Play.cpp` 1905-1935行 |
+
+BMZ側とオラクル側の入力の与え方は、次の2点を揃えています。
+
+- 書き出しは、記録済みの入力でセッションを進めます。この形のセッションは、時計が`ms`の更新で`ms - 1`のポーリングまでを行うので、先に`ms`の更新をしてから中断と退出を要求します。
+- OpenLR2はキーの状態をポーリングごとに1回読むので、皿を1msの中で離して押し直すと、離した状態は残りません。`submission_vs_oracle.py`は、この解放をオラクルの入力から除きます（BMZの`legacy_scratch_edges`と同じ扱いです）。
+
+次のケースは`excluded`に数えます。
+
+- `bmz: chart_over_1_hour`：譜面の終わりが1時間を超える譜面（`#BPM01 0`の後に不可視ノートがある譜面など）。
+- `oracle_undefined`：差があり、BMZがOpenLR2のレーンの配列の外の読み出し（`legacy_read_past_lane_buffer`）を検出したプレイ。
+
+この比較は、負のBPMの譜面を扱いません。OpenLR2の`Scene04_Play.cpp`は判定の時刻を折り返し、`song_runtime`でプレイを終えますが、オラクルにはどちらもないためです。生成する譜面では、負のBPMの符号を外します。
 
 ## テスト
 

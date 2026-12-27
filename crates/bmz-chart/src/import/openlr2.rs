@@ -1493,6 +1493,26 @@ mod tests {
         assert_eq!(super::atol("99999999999"), i32::MAX);
     }
 
+    /// `#TOTAL` writings compared with OpenLR2 (`fuzz.py --parity B1`): a line is read when its
+    /// first seven characters are `#TOTAL `, and the last read one wins.
+    #[test]
+    fn total_lines_are_selected_like_openlr2() {
+        let total = |extra: &str| load(&format!("#BPM 120\n{extra}\n#00111:01\n")).metadata.total;
+        assert_eq!(total("#TOTAL  200"), Some(200.0));
+        assert_eq!(total(" #TOTAL 200"), Some(200.0));
+        assert_eq!(total("#TOTAL\t200"), None);
+        assert_eq!(total("#TOTAL\u{3000}200"), None);
+        assert_eq!(total("#TOTAL +200"), Some(200.0));
+        assert_eq!(total("#TOTAL 1e3"), Some(1.0));
+        assert_eq!(total("#TOTAL 200abc"), Some(200.0));
+        assert_eq!(total("#TOTAL 100\n#TOTAL 300"), Some(300.0));
+        assert_eq!(total("#TOTAL 300\n#TOTAL abc"), Some(0.0));
+        // The seed of `load_bytes` takes one of the two branches; only that line is read.
+        let branches =
+            "#RANDOM 2\n#IF 1\n#TOTAL 100\n#ENDIF\n#IF 2\n#TOTAL 300\n#ENDIF\n#ENDRANDOM";
+        assert!(matches!(total(branches), Some(value) if value == 100.0 || value == 300.0));
+    }
+
     /// S4: `#RANK` is read like `#TOTAL`: the first six characters, atol, the last line wins.
     #[test]
     fn rank_is_read_like_lr2_atol() {

@@ -19,6 +19,11 @@
 //   dpflip <0|1>            DP side flip (replay op 206)
 //   end <ms>                last poll (default: last object + 3000 ms)
 //   columns <0|1>           debug: print X lines when a column's IR counts change
+//   gas <0|1>               gauge auto shift (`config.play.m_gas`)
+//   stop <ms>               the player gives up: the poll of <ms> and later do not judge
+//   lr2ir <0|1>             print the LR2IR / save / GAS / mine lines after the CustomIR ones
+//   ghostbattle <0|1>       load the chart as a G-BATTLE does (the 1P options on both sides;
+//                           the 2P lanes take no input)
 //   e <ms> <lane> <1|0>     key edge (press/release) on OpenLR2 lane 0..19
 // Edges must be sorted by time. Several edges of one lane in one poll are
 // passed as separate calls in order, as BMZ does.
@@ -31,7 +36,12 @@
 //   J,<ms>,<lane>,<judge 0..5>           in ApplyJudgeNote order
 //   M,<ms>,<lane>,<damage>               in ApplyJudgeMine order
 //   S,<ms>,<hp0..hp5>,<ex>,<combo>,<maxcombo>,<jc0..jc5>,<note_current>
-//   E,<ms>,<closed|end>
+//   E,<ms>,<closed|end|stopped>
+//   H,total_from_groove,<TOTAL>          with `lr2ir 1`: the TOTAL the gauge was built from
+//   R,lr2ir,<clear>,<exscore>,<pg>,<gr>,<gd>,<bd>,<pr>,<maxcombo>,<minbp>,<totalnotes>,<note_current>
+//   R,save,<0|1>                          with `lr2ir 1`: whether the play is saved and sent
+//   R,mines,<hits>                        with `lr2ir 1`
+//   R,gas,<gauge chosen>,<gauge at end>,<result gauge>,<clearType>    with `lr2ir 1`
 //   R,<field>,<values...>                after E: the play part of the
 //   G,<graph>,<1000 samples>             CustomIR IRScoreV1
 //   X,<ms>,<lane>,<15 IR counts>         with `columns 1`
@@ -73,6 +83,38 @@ void print_stats_line(int ms, int lane, const EXTENDEDPLAYERSTATS& s) {
                 s.lgd, s.ebd, s.lbd, s.epr, s.lpr, s.cb, s.fast, s.slow, s.noteCount);
 }
 
+// The result gauge with gauge auto shift. `GetBestClearedGauge` is a static
+// function of LR2_statplay.cpp (v261101: lines 214-240), so its single-song
+// branch (not a course, not autoplay, not G-ATTACK) is copied here.
+int best_cleared_gauge(const game& g) {
+    const auto& player = g.gameplay.player[PLAYER_1];
+    const int chosen = g.config.play.gaugeType[PLAYER_1];
+    if (chosen == OPTION_GAUGE_GATTACK) return OPTION_GAUGE_GATTACK;
+    constexpr int order[] = {OPTION_GAUGE_PATTACK, OPTION_GAUGE_DEATH, OPTION_GAUGE_HARD, OPTION_GAUGE_GROOVE,
+                             OPTION_GAUGE_EASY};
+    for (const int gauge : order) {
+        const bool groove = gauge == OPTION_GAUGE_GROOVE || gauge == OPTION_GAUGE_EASY;
+        if (player.HP[gauge] >= (groove ? 80.0 : 2.0)) return gauge;
+    }
+    return OPTION_GAUGE_EASY;
+}
+
+// The values SaveResult sends to LR2IR for one play (v261101 LR2_statplay.cpp
+// lines 994-999: `minbp`), whether Main.cpp calls SaveResult at all (lines
+// 1733-1751, single play), and the mine hit count.
+void print_lr2ir(game& g, int gauge_at_end) {
+    const auto& p = g.gameplay.player[PLAYER_1];
+    const int minbp = p.judgecount[2] + p.judgecount[1] +
+                      (p.totalnotes != p.note_current ? p.totalnotes - p.note_current : 0);
+    std::printf("R,lr2ir,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n", p.clearType, static_cast<int>(p.exscore),
+                p.judgecount[5], p.judgecount[4], p.judgecount[3], p.judgecount[2], p.judgecount[1], p.max_combo,
+                minbp, p.totalnotes, p.note_current);
+    const bool saved = p.note_current != 0 && p.judgecount[3] + p.judgecount[4] + p.judgecount[5] != 0;
+    std::printf("R,save,%d\n", saved ? 1 : 0);
+    std::printf("R,mines,%d\n", p.judgecount[0]);
+    std::printf("R,gas,%d,%d,%d,%d\n", g.config.play.gaugeType[PLAYER_1], gauge_at_end, p.gaugeType, p.clearType);
+}
+
 void print_samples(const char* name, const int* values) {
     std::printf("G,%s", name);
     for (int i = 0; i < 1000; ++i) std::printf(",%d", values[i]);
@@ -82,11 +124,13 @@ void print_samples(const char* name, const int* values) {
 // The end of Scene04_Play and the result scene for a single song: gauges
 // drop to 0 when notes are left, the graphs are filled to the end and the
 // clear is decided. Then the fields IRScoreInternal copies from the play.
-void print_submission(game& g) {
+void print_submission(game& g, bool lr2ir) {
     auto& p = g.gameplay.player[PLAYER_1];
     if (p.totalnotes > p.note_current)
         for (int gauge = 0; gauge < 6; ++gauge) p.HP[gauge] = 0;
     LogGraphPlayerDataToEnd(&g.gameplay.statgraph[PLAYER_1], &p);
+    const int gauge_at_end = p.gaugeType;
+    if (g.config.play.m_gas) p.gaugeType = best_cleared_gauge(g);
     CheckClear(&p, p.gaugeType, 0);
     print_stats("total", p.extendedStats, p.totalnotes);
     for (int lane = 0; lane < 20; ++lane) {
@@ -113,6 +157,7 @@ void print_submission(game& g) {
     } else {
         std::printf("R,ghost,\n");
     }
+    if (lr2ir) print_lr2ir(g, gauge_at_end);
 }
 
 int fail(const char* message) {
@@ -125,6 +170,7 @@ int main() {
     std::string chart;
     int keymode = 0, random1 = 0, random2 = 0, seed = 0, gauge = 0, end_ms = -1;
     int randfix1 = 0, randfix2 = 0, randsc1 = 0, randsc2 = 0, dpflip = 0, dump_objects = 0, columns = 0;
+    int gas = 0, stop_ms = -1, lr2ir = 0, ghostbattle = 0;
     std::vector<Edge> edges;
     for (std::string line; std::getline(std::cin, line);) {
         std::istringstream in(line);
@@ -151,6 +197,14 @@ int main() {
             in >> gauge;
         } else if (key == "columns") {
             in >> columns;
+        } else if (key == "gas") {
+            in >> gas;
+        } else if (key == "stop") {
+            in >> stop_ms;
+        } else if (key == "lr2ir") {
+            in >> lr2ir;
+        } else if (key == "ghostbattle") {
+            in >> ghostbattle;
         } else if (key == "objects") {
             in >> dump_objects;
         } else if (key == "end") {
@@ -183,6 +237,10 @@ int main() {
     g->config.play.randSC[PLAYER_2] = randsc2;
     g->config.play.dpFlip = dpflip;
     g->config.play.battle = OPTION_BATTLE_OFF;
+    g->config.play.m_gas = gas != 0;
+    // A G-BATTLE plays its own side with the opponent's options on both sides
+    // (Scene04_Play, `random[P2] = random[P1]`).
+    if (ghostbattle) g->config.play.random[PLAYER_2] = g->config.play.random[PLAYER_1];
     InitGameplay(&g->gameplay, &g->config.play);
     g->gameplay.randomseed = seed;
 
@@ -190,7 +248,14 @@ int main() {
     meta.keymode = keymode;
     CSTR path;
     path.assign(chart.c_str());
+    // Scene04_Play (v261101 lines 1905-1935) loads a G-BATTLE as a BATTLE and
+    // restores the option afterwards.
+    if (ghostbattle) {
+        g->gameplay.ghostBattle = 1;
+        g->config.play.battle = OPTION_BATTLE_BATTLE;
+    }
     ParseBmsFile(&g->gameplay, path, &g->audio, &g->config, &meta, 0, 0);
+    g->config.play.battle = OPTION_BATTLE_OFF;
 
     // Record judgements through the normal replay hooks in ApplyJudgeNote /
     // ApplyJudgeMine; status 1 is "recording".
@@ -205,6 +270,10 @@ int main() {
     std::printf("H,keymode,%d\nH,seed,%d\nH,randomseed,%d\nH,totalnotes,%d\nH,gaugeType,%d\n", keymode, seed,
                 g->gameplay.randomseed, p.totalnotes, p.gaugeType);
     for (int i = 1; i <= 5; ++i) std::printf("H,judgetime%d,%d\n", i, p.judgetime[i]);
+    // The loader keeps the TOTAL in a local; GROOVE's PGREAT gain is TOTAL / notes.
+    if (lr2ir && p.totalnotes > 0)
+        std::printf("H,total_from_groove,%lld\n",
+                    static_cast<long long>(p.judge_damage[0][5] * static_cast<double>(p.totalnotes) + 0.5));
     for (int gtype = 0; gtype < 6; ++gtype)
         for (int j = 0; j < 6; ++j) std::printf("H,damage%d_%d,%.17g\n", gtype, j, p.judge_damage[gtype][j]);
 
@@ -256,6 +325,10 @@ int main() {
             reason = "closed";
             break;
         }
+        if (stop_ms >= 0 && ms >= stop_ms) {
+            reason = "stopped";
+            break;
+        }
         SetManualTimer(&g->timer1, ms);
         while (object_cursor < g->gameplay.bmsobj.count &&
                g->gameplay.bmsobj.notes[object_cursor].realTiming < ms) {
@@ -265,7 +338,8 @@ int main() {
         const size_t start = cursor;
         while (cursor < edges.size() && edges[cursor].ms <= ms) ++cursor;
         const int before = g->gameplay.replay.count;
-        for (int lane = 0; lane < 20; ++lane) {
+        // Scene04_Play does not poll the 2P lanes during a G-BATTLE.
+        for (int lane = 0; lane < (ghostbattle ? 10 : 20); ++lane) {
             bool any = false;
             for (size_t i = start; i < cursor; ++i) {
                 if (edges[i].lane != lane) continue;
@@ -310,6 +384,6 @@ int main() {
                          static_cast<int>(g->gameplay.song_runtime));
     }
     std::printf("E,%d,%s\n", ms, reason);
-    print_submission(*g);
+    print_submission(*g, lr2ir != 0);
     return 0;
 }
