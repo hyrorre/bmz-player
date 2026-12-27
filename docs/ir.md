@@ -1193,6 +1193,7 @@ payloadと署名は次のとおりです。
 - ランキング、登録したライバルとbestの同期、BMS-IRの難易度表、サーバーからローカルへの自己スコアの同期を、providerごとのcacheで扱います。ライバルの追加・解除はWebで行います。
 - 単曲・段位・コースのランキングは、BMS-IRのWeb設定「ランキングに含める本体」に従います。たとえば「LR2系すべて」を選ぶと、BMZ Playerで出した自分の記録も一覧から外れます。プレイに使うルールやスコアの送信先は変わりません。
   - ログイン応答の `capabilities.ranking_all_rules` が `true` の場合、`/ranking` と `/course-ranking` に `all_rules: true` を追加します。従来のルール・LN・BATTLEの指定は維持します。保存済みのgame tokenで起動した場合は最初の取得時に機能を確認します。非対応のサーバーでは従来の要求を使います。
+  - `capabilities.old_ir_ghost` が `true` の場合、単曲の `/ranking` に `old_ir_ghosts: true` を追加し、旧IRの記録についてもゴーストの有無と配置seedを問い合わせます。全ルール取得の対応状況とは独立に判定し、コースには追加しません。
   - CN / HCNやBATTLEなどで `all_rules.applied` が `false` の場合は同じルールの記録だけを表示します。選曲・リザルト・CLIでは、名前の前にサーバーの `name_prefix`（`[N]`、`[O]`、`[N/s]`、`[O/s]`、`[s]` または空文字）を付けます。Webで非表示にした印は補いません。
   - リザルトのF1「IR ランキング」とCLIでは、対象本体（`all_rules.clients`）と各記録の本体・ルール（`record.client_kind`、`record.rule_mode`）を確認できます。
   - 選曲のキャッシュは全ルール取得の可否を保持するログイン単位で分けます。単曲ではSHA-256、MD5、採点対象のノーツ数、ルール、LN、BATTLEの条件が一致した場合だけ、取得中の要求と取得済みの結果を再利用します。MD5やノーツ数の有無が変わった場合も取り直します。
@@ -1202,6 +1203,7 @@ payloadと署名は次のとおりです。
   - 単曲の全体ランキングとライバルの取得中にWebの集計条件が変わった場合、全体と条件が異なるライバル情報は使いません。上と同じ待ち時間が経ってから再選択すると、全体とライバルをまとめて取得し直します。
 - プライマリIRがBMS-IRの場合、選曲の数字キー`7`または対応スキンのライバル選択から、登録済みの相手を1人選べます。選択中の相手のベストを比較とプレイ目標に使います。`NONE`では通常のランプを表示します。DXルールはライバル選択の対象外です。
 - [G-BATTLE](controls.md#g-battle)では、単曲ランキングで `score_id` があり、`record.ghost_available` が `true` の行を決定したときだけ、`POST /api/bmz-player/v1/ghost` でゴーストを取得します。カーソル移動時や登録ライバルのベスト同期時には取得しません。
+  - 旧IRの記録（`score_id` が `old-ir:` で始まる行）では、対応を確認したログインのまま、選んだ行を取得したときの `chart_sha256`、`rule_mode`、`ln_policy`、`double_option` を送ります。`chart_md5`、`all_rules`、`total_notes` も元の要求に含めた場合だけ送ります。異なるルールの記録を選んだ場合や `all_rules.applied` が `false` の場合も元の指定を使います。新IRの記録では認証情報と `score_id` だけを送ります。
   - `record.seed_replayable` が `true` で、形式と値を解釈できるseedだけを配置のプレビューと対戦に使います。従来の応答で利用可否がない場合もseedの形式と範囲を確認します。beatoraja形式ではSPは24 bit、DP・D-BATTLE・BATTLE ASは48 bitまで、LR2形式では0〜32766が有効です。
   - 応答の`score_id`と判定列から求めたEXを選択した行と照合します。`beatoraja-judge-history`の判定配列・gzip圧縮したBase64url文字列と、`lr2-ghost-text`の圧縮文字列に対応します。応答は4 MiB、展開後の判定は200万件が上限です。
   - 有効なゴーストがあれば、seedがない場合や無効な場合もローカルのseedで配置して開始できます。`score_id`がない場合、`ghost: null`、不正な応答、通信失敗の場合は、有効なseedがあれば相手側をAUTOPLAYにし、なければエラーを表示します。

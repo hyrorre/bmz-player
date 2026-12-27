@@ -1,7 +1,8 @@
-//! A login fixes the ranking mode for its lifetime. Saved game tokens have no
+//! A login fixes the ranking capabilities for its lifetime. Saved game tokens have no
 //! expiry, so restore that information lazily on the first ranking request.
 use super::{
-    BmsIrClient, IrProviderConfig, Url, is_bms_ir_config, parse_http_base_url, parse_player_id,
+    BmsIrCapabilities, BmsIrClient, IrProviderConfig, Url, is_bms_ir_config, parse_http_base_url,
+    parse_player_id,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -13,7 +14,7 @@ static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
 /// The cell is also the Select cache key. A new login replaces the cell rather
 /// than changing the mode underneath cached results or an in-flight request.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RankingSession(Arc<OnceCell<bool>>);
+pub(crate) struct RankingSession(Arc<OnceCell<BmsIrCapabilities>>);
 
 impl PartialEq for RankingSession {
     fn eq(&self, other: &Self) -> bool {
@@ -47,7 +48,11 @@ impl RankingSession {
     }
 
     pub(crate) fn all_rules(&self) -> Option<bool> {
-        self.0.get().copied()
+        self.0.get().map(|caps| caps.ranking_all_rules)
+    }
+
+    pub(crate) fn old_ir_ghost(&self) -> bool {
+        self.0.get().is_some_and(|caps| caps.old_ir_ghost)
     }
 
     /// A background fetch can pick up different credentials after an account switch.
@@ -63,24 +68,33 @@ impl RankingSession {
         Ok(())
     }
 
-    pub(crate) fn logged_in(base_url: &Url, player_id: u64, all_rules: bool) {
+    pub(crate) fn record_login(base_url: &Url, player_id: u64, capabilities: BmsIrCapabilities) {
         SESSIONS.lock().unwrap().insert(
             Self::key(base_url, player_id),
-            Self(Arc::new(OnceCell::new_with(Some(all_rules)))),
+            Self(Arc::new(OnceCell::new_with(Some(capabilities)))),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn logged_in(base_url: &Url, player_id: u64, ranking_all_rules: bool) {
+        Self::record_login(
+            base_url,
+            player_id,
+            BmsIrCapabilities { ranking_all_rules, ..Default::default() },
         );
     }
 }
 
 impl BmsIrClient {
-    pub(super) async fn ranking_all_rules(
+    pub(super) async fn ranking_capabilities(
         &self,
         player_id: &str,
         game_token: &str,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<BmsIrCapabilities> {
         let id = parse_player_id(player_id)?;
         let session = RankingSession::for_player(&self.base_url, id);
-        let mode = session.0.get_or_try_init(|| self.check_login(id, game_token)).await?;
-        Ok(*mode)
+        let caps = session.0.get_or_try_init(|| self.check_login(id, game_token)).await?;
+        Ok(*caps)
     }
 }
 

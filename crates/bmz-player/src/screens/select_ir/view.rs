@@ -150,6 +150,21 @@ impl SelectIrRanking {
         }
     }
 
+    /// Both scopes use the same chart filters. Use the cached request, since the
+    /// opponent's rule and double option can differ from the requested ones.
+    pub(crate) fn bms_ir_battle_query(
+        &self,
+        config: &IrConfig,
+        profile_root: &Path,
+        sha256: [u8; 32],
+    ) -> Option<ResultIrQuery> {
+        let filter = self.visible_entry(sha256)?.bms_ir_filter?;
+        if self.bms_ir_session != ranking_session(config) {
+            return None;
+        }
+        Some(self.chart_query(enabled_provider(config)?, profile_root, sha256, filter))
+    }
+
     /// scope を選ぶ。Self-and-Rivals は取得済みの場合だけ選択できる。
     pub fn select_scope(
         &mut self,

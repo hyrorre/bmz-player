@@ -62,7 +62,7 @@ pub(crate) fn play_total_notes(
 }
 
 /// Parameters that must match within one BMS-IR login. The login's
-/// RankingSession fixes the all_rules mode, including during the first fetch.
+/// RankingSession fixes all_rules and old_ir_ghosts, including during the first fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BmsIrChartFilter {
     pub md5: Option<[u8; 16]>,
@@ -275,22 +275,24 @@ pub(crate) async fn fetch_ranking_with_limit(
 }
 
 pub(crate) async fn fetch_bms_ir_battle_ghost(
-    profile_root: &Path,
-    provider: &str,
-    base_url: &str,
+    query: &ChartRankingQuery,
     score_id: &str,
-    chart_sha256: &[u8; 32],
 ) -> anyhow::Result<Option<Vec<bmz_core::judge::Judge>>> {
-    let credentials =
-        ensure_fresh_credentials(profile_root, provider, base_url, now_unix_seconds()).await?;
+    let credentials = ensure_fresh_credentials(
+        &query.profile_root,
+        &query.provider,
+        &query.base_url,
+        now_unix_seconds(),
+    )
+    .await?;
     super::folder_privacy::check_chart(
-        profile_root,
+        &query.profile_root,
         None,
-        Some(&crate::storage::common::hash_to_hex(chart_sha256)),
-        None,
+        Some(&query.chart_sha256_hex),
+        query.chart_md5_hex.as_deref(),
     )?;
-    super::bms_ir::BmsIrClient::new(base_url)?
-        .fetch_battle_ghost(score_id, &credentials.account_id, &credentials.access_token)
+    super::bms_ir::BmsIrClient::new(&query.base_url)?
+        .fetch_battle_ghost(score_id, query, &credentials.account_id, &credentials.access_token)
         .await
 }
 

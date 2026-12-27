@@ -199,16 +199,14 @@ impl SelectIrRanking {
             self.last_chart = None;
             return;
         };
-        let key = self.chart_key(
-            sha256,
-            BmsIrChartFilter {
-                md5: selected_md5,
-                total_notes,
-                ln_policy,
-                double_option,
-                rule_mode,
-            },
-        );
+        let filter = BmsIrChartFilter {
+            md5: selected_md5,
+            total_notes,
+            ln_policy,
+            double_option,
+            rule_mode,
+        };
+        let key = self.chart_key(sha256, filter);
         let reselected = self.last_chart.replace(key) != Some(key);
         if self.cache.get(&sha256).is_some_and(|entry| {
             entry.bms_ir_filter != key.bms_ir_filter
@@ -234,16 +232,7 @@ impl SelectIrRanking {
             Some((pending_key, since)) if pending_key == key => {
                 if since.elapsed() >= FETCH_DEBOUNCE && self.in_flight.is_none() {
                     self.pending = None;
-                    self.start_chart_fetch(
-                        provider,
-                        profile_root,
-                        ln_policy,
-                        double_option,
-                        rule_mode,
-                        sha256,
-                        selected_md5,
-                        total_notes,
-                    );
+                    self.start_chart_fetch(provider, profile_root, sha256, filter);
                 }
             }
             _ => self.pending = Some((key, Instant::now())),
@@ -277,10 +266,8 @@ impl SelectIrRanking {
         let Some(provider) = enabled_provider(ir_config) else {
             return SelectIrResultLookup::Unavailable;
         };
-        let key = self.chart_key(
-            sha256,
-            BmsIrChartFilter { md5, total_notes, ln_policy, double_option, rule_mode },
-        );
+        let filter = BmsIrChartFilter { md5, total_notes, ln_policy, double_option, rule_mode };
+        let key = self.chart_key(sha256, filter);
         if let Some(entry) = self.cache.get(&sha256) {
             if entry.bms_ir_filter != key.bms_ir_filter {
                 return SelectIrResultLookup::Unavailable;
@@ -310,51 +297,45 @@ impl SelectIrRanking {
             if self.pending.is_some_and(|(pending, _)| pending.sha256 == sha256) {
                 self.pending = None;
             }
-            self.start_chart_fetch(
-                provider,
-                profile_root,
-                ln_policy,
-                double_option,
-                rule_mode,
-                sha256,
-                md5,
-                total_notes,
-            );
+            self.start_chart_fetch(provider, profile_root, sha256, filter);
         }
         SelectIrResultLookup::Loading
+    }
+
+    pub(super) fn chart_query(
+        &self,
+        provider: (String, String),
+        profile_root: &Path,
+        sha256: [u8; 32],
+        filter: BmsIrChartFilter,
+    ) -> ResultIrQuery {
+        ResultIrQuery {
+            bms_ir_session: self.bms_ir_session.clone(),
+            local_score_id: None,
+            profile_root: profile_root.to_path_buf(),
+            provider: provider.0,
+            base_url: provider.1,
+            chart_sha256_hex: hash_to_hex(&sha256),
+            chart_md5_hex: filter.md5.as_ref().map(|md5| hash_to_hex(md5)),
+            total_notes: filter.total_notes,
+            ln_policy: filter.ln_policy,
+            double_option: filter.double_option,
+            rule_mode: filter.rule_mode,
+        }
     }
 
     fn start_chart_fetch(
         &mut self,
         provider: (String, String),
         profile_root: &Path,
-        ln_policy: LnScorePolicy,
-        double_option: DoubleOptionScoreBucket,
-        rule_mode: RuleMode,
         sha256: [u8; 32],
-        md5: Option<[u8; 16]>,
-        total_notes: Option<u32>,
+        filter: BmsIrChartFilter,
     ) {
         let requested_at = Instant::now();
-        let key = self.chart_key(
-            sha256,
-            BmsIrChartFilter { md5, total_notes, ln_policy, double_option, rule_mode },
-        );
+        let key = self.chart_key(sha256, filter);
         self.in_flight = Some((self.context.clone(), key, requested_at));
         spawn_fetch(
-            ResultIrQuery {
-                bms_ir_session: self.bms_ir_session.clone(),
-                local_score_id: None,
-                profile_root: profile_root.to_path_buf(),
-                provider: provider.0,
-                base_url: provider.1,
-                chart_sha256_hex: hash_to_hex(&sha256),
-                chart_md5_hex: md5.as_ref().map(|md5| hash_to_hex(md5)),
-                total_notes,
-                ln_policy,
-                double_option,
-                rule_mode,
-            },
+            self.chart_query(provider, profile_root, sha256, filter),
             self.context.clone(),
             sha256,
             requested_at,

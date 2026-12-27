@@ -542,6 +542,19 @@ impl WinitApp {
             .unwrap_or(crate::ln_policy::LnScorePolicy::ForceLn);
         let replay_dir = self.boot.profile_paths.replay_dir.clone();
         let profile_root = self.boot.profile_paths.root_dir.clone();
+        let battle_query = if is_bms_ir {
+            let Some(query) = self.select.select_ir.bms_ir_battle_query(
+                &self.boot.profile_config.ir,
+                &profile_root,
+                sha256,
+            ) else {
+                self.show_ir_battle_error("BMS-IR ranking changed");
+                return;
+            };
+            Some(query)
+        } else {
+            None
+        };
         let generation = self.select.ir_battle.generation.wrapping_add(1);
         self.select.ir_battle.generation = generation;
         let (sender, receiver) = mpsc::channel();
@@ -551,15 +564,8 @@ impl WinitApp {
         self.show_left_overlay_toast(text.text("toast-ir-battle-loading"));
 
         tokio::spawn(async move {
-            let target = if is_bms_ir {
-                let ghost = crate::ir::ranking::fetch_bms_ir_battle_ghost(
-                    &profile_root,
-                    &provider_key,
-                    &provider.base_url,
-                    &score_id,
-                    &sha256,
-                )
-                .await;
+            let target = if let Some(query) = battle_query {
+                let ghost = crate::ir::ranking::fetch_bms_ir_battle_ghost(&query, &score_id).await;
                 bms_ir_battle_target(provider_key, entry, key_mode, ghost)
             } else {
                 download_ir_battle_target(
