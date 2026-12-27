@@ -352,6 +352,52 @@ fn direct_skin_event_poll_consumes_without_a_render_loop() {
 }
 
 #[test]
+fn replay_input_visibility_changes_on_the_running_worker_without_restarting_playback() {
+    use bmz_core::replay::ReplayEvent;
+    use bmz_gameplay::replay::ReplayPlayer;
+    use bmz_render::snapshot::NoteVisualKind;
+
+    let profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+    let hit = ReplayEvent {
+        lane: Lane::Key1,
+        time: TimeUs(100_000),
+        kind: InputKind::Press,
+        applied_after: None,
+        device_kind: Default::default(),
+        scratch_direction: None,
+    };
+    let mut session = build_game_session_with_input_backend(
+        chart(),
+        &profile,
+        PlaySessionOptions {
+            replay_player: Some(ReplayPlayer::new(vec![hit])),
+            ..Default::default()
+        },
+        Box::new(SharedInputBackend::default()),
+    );
+    session.audio_clock =
+        AudioClock::with_position(1_000_000, 0, 0, Arc::new(AtomicU64::new(0)), true);
+    session.hispeed = 1.0;
+    let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
+    let render_config = config(&session, Arc::new(RuntimeProbe::default()));
+    let mut client = GameplayClient::new(session);
+    client.start(audio, render_config).unwrap();
+    let generation = client.generation;
+    for visible in [false, true, false, true] {
+        assert!(client.edit(move |session| session.show_replay_inputs = visible));
+        wait_until(|| {
+            let Some(frame) = client.poll() else { return false };
+            let notes = &frame.render_snapshot.visible_notes[Lane::Key1.index()];
+            notes.iter().any(|n| n.kind == NoteVisualKind::Tap)
+                && notes.iter().any(|n| matches!(n.kind, NoteVisualKind::ReplayInput(Some(_))))
+                    == visible
+        });
+        assert_eq!(client.generation, generation);
+    }
+    client.shutdown();
+}
+
+#[test]
 fn hispeed_animation_duration_changes_reach_the_running_worker_without_restart() {
     let mut session = prepared(SharedInputBackend::default());
     session.hispeed = 1.0;

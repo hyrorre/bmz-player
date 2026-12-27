@@ -114,6 +114,7 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
 
     for enabled in [true, false] {
         profile.judge.visual_offset_auto_adjust = !profile.judge.visual_offset_auto_adjust;
+        profile.play.show_replay_inputs = enabled;
         sync_play_realtime_profile_settings(
             Some((&mut gameplay, &applied_arrange)),
             None,
@@ -121,6 +122,7 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
             &profile,
         );
         let session = gameplay.prepared_session().unwrap();
+        assert_eq!(session.show_replay_inputs, enabled);
         assert_eq!(session.input_offset_auto_adjust_enabled, enabled);
         assert_eq!(last_play_snapshot.as_ref().unwrap().judge_timing_auto_adjust, enabled);
     }

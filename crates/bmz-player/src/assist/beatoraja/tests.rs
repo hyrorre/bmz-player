@@ -348,6 +348,7 @@ fn constant_bmson_without_bars_keeps_notes_on_replay_and_second_lines() {
         let mut session =
             build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
         session.hispeed = 4.0;
+        session.show_replay_inputs = true;
         session.replay_player = Some(ReplayPlayer {
             display_presses: Some(Arc::from([ReplayPress {
                 lane: Lane::Key2,

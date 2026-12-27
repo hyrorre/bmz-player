@@ -215,7 +215,7 @@ fn replay_input_preview_does_not_consume_the_replay_or_mark_holds_and_releases()
     let options = PlaySessionOptions { replay_player: Some(replay), ..Default::default() };
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
     let mut plain = build_game_session(chart.clone(), &profile, options.clone());
-    assert!(plain.replay_player.as_ref().unwrap().display_presses.is_none());
+    assert!(!plain.show_replay_inputs);
     profile.play.show_replay_inputs = true;
     let mut session = build_game_session(chart, &profile, options);
     let player = session.replay_player.as_ref().unwrap();
@@ -226,6 +226,8 @@ fn replay_input_preview_does_not_consume_the_replay_or_mark_holds_and_releases()
     assert!(session.pending_skin_events.is_empty());
     assert!(session.pending_keysounds.is_empty());
     let marks = player.display_presses.clone().unwrap();
+    assert!(session.show_replay_inputs);
+    assert_eq!(plain.replay_player.as_ref().unwrap().display_presses.as_ref(), Some(&marks));
     assert_eq!(marks.len(), 6);
     assert!(matches!(marks[0].judgement, Some((Judge::PGreat, _))));
     assert!(matches!(marks[1].judgement, Some((Judge::Great | Judge::Good, TimingSide::Fast))));
@@ -296,7 +298,6 @@ fn replay_input_preview_honors_start_margin_and_cutoff_and_is_shared_on_seek_onl
     chart.end_time = TimeUs(1_020_000);
     chart.metadata.start_note_margin = TimeUs(500_000);
     let mut profile = ProfileConfig::new_default("test", "Test", 1);
-    profile.play.show_replay_inputs = true;
     let options = PlaySessionOptions {
         viewer_replay_seek: true,
         replay_player: Some(ReplayPlayer {
@@ -321,9 +322,11 @@ fn replay_input_preview_honors_start_margin_and_cutoff_and_is_shared_on_seek_onl
     assert_eq!(original.len(), 1);
     assert_eq!(original[0].time, TimeUs(1_000_400));
     assert!(matches!(original[0].judgement, Some((Judge::PGreat, _))));
+    profile.play.show_replay_inputs = true;
     let mut seek =
         build_game_session(Arc::new(chart.clone()), &profile, *prepared.seek_options.unwrap());
     bmz_gameplay::session::prepare_viewer_seek(&mut seek, TimeUs(900_000));
+    assert!(seek.show_replay_inputs);
     let resumed = seek.replay_player.unwrap().display_presses.unwrap();
     assert!(Arc::ptr_eq(&original, &resumed));
     let retry = build_game_session(

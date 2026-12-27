@@ -40,7 +40,7 @@ impl PendingPlayPreload {
     ) -> Self {
         let input = SharedInputBackend::default();
         let replay_profile =
-            session_options.needs_replay_presses(profile).then(|| Box::new(profile.clone()));
+            session_options.needs_replay_presses().then(|| Box::new(profile.clone()));
         let gamepad_slots = session_options.gamepad_slots;
         let audio_progress = Arc::new(AtomicU32::new(0));
         let prepared_chart = Arc::new(OnceLock::new());

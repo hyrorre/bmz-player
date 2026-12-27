@@ -363,6 +363,7 @@ fn restricted_profile_settings_keep_only_realtime_categories() {
     edited.play.rule_mode = RuleMode::Dx;
     edited.play.lane_effect = LaneEffectConfig::HiddenSudden;
     edited.play.show_hidden_notes = !baseline.play.show_hidden_notes;
+    edited.play.show_replay_inputs = !baseline.play.show_replay_inputs;
     edited.select.difficulty_table_level_display = DifficultyTableLevelDisplay::Chart;
     edited.audio_mix.master_volume = 23;
     edited.ui.show_fps = !baseline.ui.show_fps;
@@ -381,6 +382,7 @@ fn restricted_profile_settings_keep_only_realtime_categories() {
     assert_eq!(edited.play.rule_mode, baseline.play.rule_mode);
     assert_eq!(edited.play.lane_effect, LaneEffectConfig::HiddenSudden);
     assert_eq!(edited.play.show_hidden_notes, !baseline.play.show_hidden_notes);
+    assert_eq!(edited.play.show_replay_inputs, !baseline.play.show_replay_inputs);
     assert_eq!(
         edited.select.difficulty_table_level_display,
         baseline.select.difficulty_table_level_display

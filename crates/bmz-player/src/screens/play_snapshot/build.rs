@@ -170,8 +170,29 @@ pub fn build_render_snapshot_with_target_and_bga_frames_cached(
         bga_frames,
         cache,
     );
+    populate_session_playfield(&mut snapshot, session, chart_now, cache);
+    snapshot
+}
+
+/// READY may wait for E1 release. Reproject the chart and outlines together
+/// so changes to hi-speed during that wait cannot separate them.
+pub(crate) fn refresh_prepared_playfield(
+    snapshot: &mut RenderSnapshot,
+    session: &GameSession,
+    cache: &PlayRenderSnapshotCache,
+) {
+    visible::clear_visible_playfield(snapshot);
+    populate_session_playfield(snapshot, session, snapshot.time, cache);
+}
+
+fn populate_session_playfield(
+    snapshot: &mut RenderSnapshot,
+    session: &GameSession,
+    chart_now: TimeUs,
+    cache: &PlayRenderSnapshotCache,
+) {
     populate_visible_playfield(
-        &mut snapshot,
+        snapshot,
         &super::projection::PlayfieldView::from(session),
         chart_now,
         cache,
@@ -182,7 +203,6 @@ pub fn build_render_snapshot_with_target_and_bga_frames_cached(
             session.constant_enabled,
         ),
     );
-    snapshot
 }
 
 pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
