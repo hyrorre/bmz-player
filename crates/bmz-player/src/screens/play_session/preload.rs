@@ -3575,6 +3575,87 @@ mod legacy_reread_tests {
         }
     }
 
+    #[test]
+    fn ranking_total_notes_follow_the_resolved_chart_and_effective_assists() {
+        use crate::ir::ranking::{library_total_notes, play_total_notes};
+        use crate::screens::play_snapshot::PlayRenderSnapshotCache;
+
+        let text = "#BPM 120\n#WAV01 a.wav\n#00119:01\n#00116:01\n";
+        let library = library_chart(text);
+        let resolved = |text: &str, options: &PlaySessionOptions| {
+            let prepared = read(text, options);
+            let cache = PlayRenderSnapshotCache::from_chart(&prepared.chart);
+            let scored = bmz_gameplay::score::scored_note_count(&prepared.chart);
+            assert_eq!(cache.player_note_count, scored);
+            play_total_notes(&prepared.assist_runtime, cache.player_note_count)
+        };
+        for (double_option, selected, played) in [
+            (DoubleOption::Off, Some(2), Some(2)),
+            (DoubleOption::Battle, Some(4), Some(4)),
+            (DoubleOption::BattleAutoScratch, None, Some(2)),
+        ] {
+            let options =
+                PlaySessionOptions { double_option, ..no_assist_options(RuleMode::Beatoraja) };
+            let key = select_key(text, &options);
+            assert_eq!(
+                library_total_notes(
+                    &library,
+                    key.ln_policy,
+                    key.double_option,
+                    KeyModeConversionConfig::Off
+                ),
+                selected
+            );
+            assert_eq!(resolved(text, &options), played, "{double_option:?}");
+        }
+        let branch = format!("{text}#RANDOM 1\n#IF 1\n#00211:01\n#ENDIF\n#ENDRANDOM\n");
+        let mut options = no_assist_options(RuleMode::Beatoraja);
+        let key = select_key(&branch, &options);
+        assert_eq!(
+            library_total_notes(
+                &library_chart(&branch),
+                key.ln_policy,
+                key.double_option,
+                KeyModeConversionConfig::Off
+            ),
+            None
+        );
+        assert_eq!(resolved(&branch, &options), Some(3));
+        // Two eight-note chords 100 ms apart. The second scratch cannot fit on a free lane.
+        let mut dense = String::from("#BPM 300\n#WAV01 a.wav\n");
+        for channel in [11, 12, 13, 14, 15, 16, 18, 19] {
+            dense.push_str(&format!("#001{channel}:0101000000000000\n"));
+        }
+        let dense_chart = library_chart(&dense);
+        assert_eq!(dense_chart.scored_total_notes(key.ln_policy), 16);
+        for conversion in
+            [KeyModeConversionConfig::SevenToSix, KeyModeConversionConfig::SevenToEight]
+        {
+            let converted =
+                PlaySessionOptions { key_mode_conversion: conversion, ..options.clone() };
+            assert_eq!(
+                library_total_notes(&dense_chart, key.ln_policy, key.double_option, conversion),
+                None
+            );
+            assert_eq!(
+                resolved(&dense, &converted),
+                Some(if conversion == KeyModeConversionConfig::SevenToSix { 12 } else { 15 }),
+                "{conversion:?}"
+            );
+        }
+        options.assist.auto_scratch = true;
+        assert_eq!(resolved(text, &options), None);
+        assert_eq!(resolved("#BPM 120\n#WAV01 a.wav\n#00119:01\n", &options), Some(1));
+        options.double_option = DoubleOption::Battle;
+        assert_eq!(resolved(text, &options), Some(2));
+        options.session_mode = SessionMode::GBattle;
+        options.assist.auto_scratch = false;
+        let prepared = read(text, &options);
+        let cache = PlayRenderSnapshotCache::from_chart(&prepared.chart);
+        assert_eq!(cache.player_note_count, 2);
+        assert_eq!(prepared.score_key.double_option, DoubleOptionScoreBucket::Off);
+    }
+
     /// The key the select screen makes for the chart row: the LN policy of the row's
     /// `ln_profile`, the selected double option normalized for the row's key mode, and the rule
     /// (the expression of `select_support::snapshot` and `select_flow::navigation`).

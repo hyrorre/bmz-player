@@ -116,12 +116,15 @@ pub(super) async fn ranking(
             now,
         )
         .await?;
+        let double_option = crate::select_options::DoubleOptionScoreBucket::Off;
         let total_notes =
             crate::ln_policy::LnScorePolicy::from_str_opt(ln_policy).and_then(|policy| {
-                chart
-                    .as_ref()
-                    .filter(|chart| !chart.has_bms_random)
-                    .map(|chart| chart.scored_total_notes(policy))
+                crate::ir::ranking::library_total_notes(
+                    chart.as_ref()?,
+                    policy,
+                    double_option,
+                    Default::default(),
+                )
             });
         let result = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
             .with_privacy(guard)
@@ -132,7 +135,7 @@ pub(super) async fn ranking(
                 &IrRankingRequest {
                     scope,
                     ln_policy: ln_policy.to_string(),
-                    double_option: crate::select_options::DoubleOptionScoreBucket::Off,
+                    double_option,
                     rule_mode,
                     limit,
                     offset: 0,
@@ -176,21 +179,56 @@ pub(super) async fn ranking(
     Ok(())
 }
 
-fn print_ranking(
+fn ranking_header(
     result: &crate::ir::types::IrRankingResult,
     ln_policy: &str,
-    rule_mode: bmz_gameplay::rule::RuleMode,
-) {
-    println!("chart: {}", result.chart.sha256);
+    rule_mode: RuleMode,
+) -> String {
+    let mut header = format!("chart: {}", result.chart.sha256);
     if let Some(view) = &result.all_rules {
         if !view.applied {
-            println!("same rule only");
-        } else {
-            println!("clients: {}", view.client_names());
+            header.push_str("\nsame rule only");
+        } else if !view.clients.is_empty() {
+            header.push_str("\nclients: ");
+            header.push_str(&view.client_names());
         }
     }
     if result.ranking.entries.is_empty() {
-        println!("no scores for ln_policy={ln_policy} rule_mode={}", rule_mode.display_name());
+        header.push_str(&format!("\nno scores for ln_policy={ln_policy}"));
+        if !result.all_rules.as_ref().is_some_and(|view| view.applied) {
+            header.push_str(" rule_mode=");
+            header.push_str(rule_mode.display_name());
+        }
+    }
+    header
+}
+
+#[test]
+fn empty_ranking_header_uses_the_applied_view() {
+    let mut result: crate::ir::types::IrRankingResult = serde_json::from_str(
+        r#"{
+        "chart":{"sha256":"abc"},"ranking":{"scope":"global","entries":[]},
+        "all_rules":{"applied":true,"clients":null}
+    }"#,
+    )
+    .unwrap();
+    let header = |result: &_| ranking_header(result, "ForceLn", RuleMode::Beatoraja);
+    assert_eq!(header(&result), "chart: abc\nno scores for ln_policy=ForceLn");
+    let view = result.all_rules.as_mut().unwrap();
+    view.clients.push("lr2".into());
+    assert_eq!(header(&result), "chart: abc\nclients: LR2\nno scores for ln_policy=ForceLn");
+    result.all_rules.as_mut().unwrap().applied = false;
+    assert_eq!(
+        header(&result),
+        "chart: abc\nsame rule only\nno scores for ln_policy=ForceLn rule_mode=beatoraja"
+    );
+    result.all_rules = None;
+    assert_eq!(header(&result), "chart: abc\nno scores for ln_policy=ForceLn rule_mode=beatoraja");
+}
+
+fn print_ranking(result: &crate::ir::types::IrRankingResult, ln_policy: &str, rule_mode: RuleMode) {
+    println!("{}", ranking_header(result, ln_policy, rule_mode));
+    if result.ranking.entries.is_empty() {
         return;
     }
     println!("{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}", "#", "player", "EX", "clear", "combo", "bp");

@@ -679,7 +679,7 @@ impl WinitApp {
             finished.stored.score_history_id,
             crate::storage::common::hash_to_hex(&finished.result.chart_sha256),
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
-            Some(finished.result.total_notes),
+            finished.ranking_total_notes(),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -707,7 +707,7 @@ impl WinitApp {
             &self.boot.profile_config.ir,
             chart_sha256_hex,
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
-            Some(finished.result.total_notes),
+            finished.ranking_total_notes(),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -760,7 +760,7 @@ impl WinitApp {
             rule_mode,
             sha256,
             md5,
-            Some(finished.result.total_notes),
+            finished.ranking_total_notes(),
         ))
     }
 
@@ -890,11 +890,25 @@ impl WinitApp {
         let key_mode = chart.and_then(|chart| chart.source_key_mode());
         let configured_ln_policy = self.boot.profile_config.play.ln_mode_policy;
         let ln_policy = crate::ln_policy::score_ln_policy(configured_ln_policy, ln_profile);
-        let double_option = self
-            .select
-            .double_option
-            .normalize_for_key_mode(key_mode.unwrap_or(SourceKeyMode::K7))
-            .score_bucket();
+        let bms_ir = crate::ir::provider_key::primary_provider_config(&ir_config)
+            .is_some_and(crate::ir::bms_ir::is_bms_ir_config);
+        let source = key_mode.unwrap_or(SourceKeyMode::K7);
+        let (double_option, conversion) = if bms_ir {
+            let auto_scratch = self.boot.profile_config.play.assist.auto_scratch
+                || self.boot.profile_config.cli_auto_scratch();
+            // Opening the opponent picker must keep the ranking it was opened from.
+            let resolved = crate::play_key_modes::PlayKeyOptions::for_profile(
+                self.select.session_mode,
+                false,
+                self.select.double_option.apply_auto_scratch_assist(auto_scratch),
+                self.boot.profile_config.play.key_mode_conversion,
+            )
+            .resolve(source);
+            (resolved.double_option(), resolved.conversion())
+        } else {
+            (self.select.double_option.normalize_for_key_mode(source), Default::default())
+        };
+        let double_option = double_option.score_bucket();
         let rule_mode = self.boot.profile_config.play.rule_mode;
         let context =
             select_ir_cache_context(configured_ln_policy, ln_policy, double_option, rule_mode);
@@ -907,10 +921,8 @@ impl WinitApp {
             rule_mode,
             selected,
             selected_md5,
-            chart.filter(|chart| !chart.has_bms_random).map(|chart| {
-                chart.scored_total_notes(ln_policy).saturating_mul(
-                    if double_option.as_double_option().is_battle() { 2 } else { 1 },
-                )
+            chart.and_then(|chart| {
+                crate::ir::ranking::library_total_notes(chart, ln_policy, double_option, conversion)
             }),
         );
     }

@@ -1206,7 +1206,11 @@ payloadと署名は次のとおりです。
 - 選曲では、Kaleid解析情報が未記録の旧ライブラリでも、単曲・コースのランキングを取得できます。旧プレイのスコア送信には、プレイ時のKaleid解析情報が必要です。
 - オートプレイ・リプレイ再生のResultで選曲キャッシュを使えない場合は、コース中間の単曲Resultを含め、実際に再生した譜面のKaleid解析情報でランキング取得可否を判定します。
 - BMS / PMSはMD5、BMSONはBMS-IR互換のSHA hashで照合します。
-- 単曲は旧IRの記録を検索できるよう、ファイルMD5が分かる場合に `chart_md5`（小文字32桁の16進）を `chart_sha256` と一緒に送ります。BMSONとCLIの `ir ranking` でも登録済みのMD5を使います。全ルール取得時は採点対象のノーツ数が分かる場合に `total_notes` も送ります。分岐のある譜面ではライブラリのノーツ数を使いません。
+- 単曲は旧IRの記録を検索できるよう、ファイルMD5が分かる場合に `chart_md5`（小文字32桁の16進）を `chart_sha256` と一緒に送ります。BMSONとCLIの `ir ranking` でも登録済みのMD5を使います。
+- 全ルール取得時は採点対象のノーツ数が分かる場合に `total_notes` も送ります。
+  - CLIと選曲では分岐のある譜面で省略します。7Kから6K・8Kへの変換では、配置できないノーツがBGMに移るため、選曲時は省略します。
+  - 選曲時のBATTLEは元譜面の2倍、BATTLE AS（BATTLEとAUTO SCRATCHの併用を含む）はスクラッチ・ホイールを除いた数が未確定のため省略します。G-BATTLEでは相手のノーツを含めません。
+  - 読み込み完了後のDecide・Play・リザルトでは、分岐と配置を反映した自分の採点数を使います。通常プレイのAUTO SCRATCHなど、アシストが実際に効いたときは省略します。
 - 送信の対象は、Beatoraja / LR2orajaのルール、実際のLN / CN / HCN、Off / Flip / Battle / Battle ASの、4 / 5 / 6 / 7 / 8 / 9 / 10 / 14 / 24 / 48Kです。BattleとBattle ASは別の区分、G-BATTLEは通常の区分を使います。4 / 6 / 8KもBMS-IRの正規のキーモードとして送ります。
 - DX、full autoplay、リプレイ再生、プラクティス、実効アシスト、リプレイファイルの送受信、local backfillは対象外です。
 - クリアは`Failed` / `Easy` / `Normal` / `Hard` / `ExHard` / `FullCombo` / `Perfect` / `Max`と、`gauge`が`AssistEasy`の`LightAssistEasy`を送ります。後者はASSIST EASYゲージ（GASの最終ゲージを含む）のクリアで、実効アシストのプレイはqueueに入りません。実効Assistのランプである`AssistEasy`は送りません。ランプを`Easy`などへ置き換えて送ることもしません。

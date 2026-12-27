@@ -485,12 +485,20 @@ pub struct IrRankingResult {
     pub all_rules: Option<IrRankingView>,
 }
 
+fn empty_if_null<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Deserialize<'de> + Default,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// BMS-IR returns just `applied: false` when the chart must stay within a rule.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IrRankingView {
     pub applied: bool,
     pub client_view: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "empty_if_null")]
     pub clients: Vec<String>,
     pub ir_rank_view: Option<String>,
 }
@@ -579,7 +587,7 @@ pub struct IrCourseRankingBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrCourseRankingEntry {
     pub rank: u32,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "empty_if_null", skip_serializing_if = "String::is_empty")]
     pub name_prefix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<IrRankingRecord>,
@@ -641,7 +649,7 @@ pub struct IrRankingSelfRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrRankingEntry {
     pub rank: u32,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, deserialize_with = "empty_if_null", skip_serializing_if = "String::is_empty")]
     pub name_prefix: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<IrRankingRecord>,
@@ -734,6 +742,40 @@ mod tests {
             assert_eq!(row.score.random_seed, expected);
             assert_eq!(row.record.unwrap().ghost_available, Some(true));
         }
+    }
+
+    #[test]
+    fn ranking_null_metadata_is_empty_but_invalid_types_are_rejected() {
+        let view: IrRankingView =
+            serde_json::from_str(r#"{"applied":false,"clients":null}"#).unwrap();
+        assert!(view.clients.is_empty());
+        assert!(
+            serde_json::from_str::<IrRankingView>(r#"{"applied":true,"clients":"bad"}"#).is_err()
+        );
+        let mut row = serde_json::json!({
+            "rank":1, "player":{"id":"1","display_name":"Alice"},
+            "score":{"course_score_id":"c","clear":"Hard","ex_score":2,"max_combo":1,
+                     "min_bp":0,"min_cb":0,"bp":0}
+        });
+        for prefix in [None, Some(serde_json::Value::Null)] {
+            if let Some(prefix) = prefix {
+                row["name_prefix"] = prefix;
+            }
+            assert!(
+                serde_json::from_value::<IrRankingEntry>(row.clone())
+                    .unwrap()
+                    .name_prefix
+                    .is_empty()
+            );
+            assert!(
+                serde_json::from_value::<IrCourseRankingEntry>(row.clone())
+                    .unwrap()
+                    .name_prefix
+                    .is_empty()
+            );
+        }
+        row["name_prefix"] = true.into();
+        assert!(serde_json::from_value::<IrRankingEntry>(row).is_err());
     }
 
     #[test]

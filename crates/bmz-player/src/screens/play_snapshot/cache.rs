@@ -28,6 +28,8 @@ pub struct PlaySkinChartFacts {
 #[derive(Debug, Clone)]
 pub struct PlayRenderSnapshotCache {
     pub(crate) skin_chart: Arc<PlaySkinChartFacts>,
+    /// Resolved scoring count for the player, excluding display-only opponents.
+    pub(crate) player_note_count: u32,
     conditional_revision: usize,
     pub(super) judge_graph_density: Arc<[u8]>,
     pub(super) bpm_graph_segments: Arc<[bmz_render::chart_graph::BpmGraphSegment]>,
@@ -128,6 +130,7 @@ impl PlayRenderSnapshotCache {
             TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &chart.timing_events);
         let missed_notes = super::missed_notes::MissedNoteFallCache::new(chart, &timing);
         Self {
+            player_note_count: player_note_count(chart),
             skin_chart: Arc::new(PlaySkinChartFacts {
                 length_ms: crate::screens::play_session::beatoraja_chart_last_time(chart).0.max(0)
                     / 1_000,

@@ -74,6 +74,10 @@ pub struct FinishedPlaySession {
 }
 
 impl FinishedPlaySession {
+    pub(crate) fn ranking_total_notes(&self) -> Option<u32> {
+        crate::ir::ranking::play_total_notes(&self.assist, self.result.total_notes)
+    }
+
     pub(crate) fn summaries_mut(&mut self) -> impl Iterator<Item = &mut ResultSummary> {
         std::iter::once(&mut self.summary)
             .chain(self.comparisons.iter_mut().map(|c| &mut c.summary))

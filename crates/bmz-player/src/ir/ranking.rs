@@ -2,8 +2,10 @@
 use super::bmz_official::{BmzOfficialIrClient, IrCourseRankingRequest, IrRankingRequest};
 use super::sync::ensure_fresh_credentials;
 use super::types::{IrCourseRankingResult, IrRankingResult, IrRankingScope};
+use crate::config::profile_config::KeyModeConversionConfig;
 use crate::ln_policy::LnScorePolicy;
 use crate::select_options::DoubleOptionScoreBucket;
+use crate::storage::library_db::ChartListItem;
 use bmz_gameplay::rule::RuleMode;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,40 @@ impl std::fmt::Display for LocalOnlyRule {
 }
 
 impl std::error::Error for LocalOnlyRule {}
+
+/// The library cannot predict a branch, the scratches/wheels removed by
+/// BATTLE AS, or which 7K notes will move to BGM during conversion.
+pub(crate) fn library_total_notes(
+    chart: &ChartListItem,
+    ln_policy: LnScorePolicy,
+    double_option: DoubleOptionScoreBucket,
+    conversion: KeyModeConversionConfig,
+) -> Option<u32> {
+    if chart.has_bms_random
+        || chart.kaleid.source.conditional
+        || matches!(
+            conversion,
+            KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
+        )
+    {
+        return None;
+    }
+    let notes = chart.scored_total_notes(ln_policy);
+    match double_option {
+        DoubleOptionScoreBucket::Off => Some(notes),
+        DoubleOptionScoreBucket::Battle => notes.checked_mul(2),
+        DoubleOptionScoreBucket::BattleAutoScratch => None,
+    }
+}
+
+/// Effective assists can change the denominator without changing the requested ranking.
+pub(crate) fn play_total_notes(
+    assist: &bmz_gameplay::session::AssistRuntime,
+    scored_total_notes: u32,
+) -> Option<u32> {
+    // AUTO SCRATCH raises the assist level without setting a mask bit.
+    (assist.score_update_enabled() && assist.effective_mask == 0).then_some(scored_total_notes)
+}
 
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
