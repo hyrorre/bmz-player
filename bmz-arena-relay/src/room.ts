@@ -28,8 +28,8 @@ export class ArenaRoom extends DurableObject<Env> {
     }
     const [client, server] = Object.values(new WebSocketPair())
     this.guard(() => {
+      const now = this.now()
       this.ctx.acceptWebSocket(server)
-      const now = Date.now()
       this.apply(this.core.accept(this.track(server), now), now)
     })
     return new Response(null, { status: 101, webSocket: client })
@@ -37,7 +37,7 @@ export class ArenaRoom extends DurableObject<Env> {
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
     this.guard(() => {
-      const now = Date.now()
+      const now = this.now()
       const data = typeof message === 'string' ? message : null
       this.apply(this.core.message(this.idOf(ws, now), data, now), now)
     })
@@ -45,7 +45,7 @@ export class ArenaRoom extends DurableObject<Env> {
 
   webSocketClose(ws: WebSocket): void {
     this.guard(() => {
-      const now = Date.now()
+      const now = this.now()
       const id = this.idOf(ws, now)
       this.apply(this.core.closed(id, now), now)
       // A socket that was dropped before has no close effect to forget it.
@@ -61,13 +61,19 @@ export class ArenaRoom extends DurableObject<Env> {
   alarm(): void {
     this.guard(() => {
       this.alarmAt = undefined
-      const now = Date.now()
-      for (const [ws, id] of this.ids) {
-        const answered = this.ctx.getWebSocketAutoResponseTimestamp(ws)
-        if (answered) this.core.seen(id, answered.getTime())
-      }
+      const now = this.now()
       this.apply(this.core.tick(now), now)
     })
+  }
+
+  /** The time of an input. First tells the core what the runtime answered by itself. */
+  private now(): number {
+    const now = Date.now()
+    for (const [ws, id] of this.ids) {
+      const answered = this.ctx.getWebSocketAutoResponseTimestamp(ws)
+      if (answered) this.core.seen(id, answered.getTime(), now)
+    }
+    return now
   }
 
   /**
@@ -88,9 +94,10 @@ export class ArenaRoom extends DurableObject<Env> {
     const host_ticket = randomSecret()
     let created = false
     this.guard(() => {
-      const now = Date.now()
-      created = this.core.create(room_id, capacity, host_ticket, now)
-      if (created) this.apply([], now)
+      const now = this.now()
+      const made = this.core.create(room_id, capacity, host_ticket, now)
+      created = made.created
+      this.apply(made.effects, now)
     })
     return created ? Response.json({ host_ticket }) : new Response('taken', { status: 409 })
   }

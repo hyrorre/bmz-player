@@ -52,9 +52,20 @@ export interface Store {
 
 /** What survives hibernation with a socket. */
 export type Attachment =
-  | { pending: true; accepted_at_ms: number }
-  | { seat: number; conn: number; connected_at_ms: number }
+  | { pending: true; accepted_at_ms: number; stale_pong?: StalePong }
+  | { seat: number; conn: number; connected_at_ms: number; stale_pong?: StalePong }
   | { closed: true }
+
+/**
+ * A `ping` answer of the runtime that lay ahead of the clock: it was given before the clock went
+ * back. The runtime keeps naming it until the next `ping`, so it is remembered and never counts,
+ * not even once the clock has caught up with it.
+ */
+export interface StalePong {
+  at_ms: number
+  /** When it was found. The silence of the connection is counted from here. */
+  found_at_ms: number
+}
 
 export type Effect =
   | { type: 'send'; socket: string; text: string }
@@ -66,6 +77,7 @@ interface Socket {
   /**
    * Kept in memory only, as are the rate limits. After hibernation it starts again from the time
    * the connection entered, or from the runtime's last `ping` answer if that is later (`seen`).
+   * After the clock went back it starts from when that was found (`StalePong`).
    */
   lastSeen: number
   messages: number
@@ -129,12 +141,19 @@ export class RoomCore {
       this.bySeat.set(attachment.seat, socket)
     }
     const since = 'seat' in attachment ? attachment.connected_at_ms : attachment.accepted_at_ms
-    this.sockets.set(socket, this.socket(attachment, since, now))
+    const lastSeen = Math.max(since, attachment.stale_pong?.found_at_ms ?? since)
+    this.sockets.set(socket, this.socket(attachment, lastSeen, now))
   }
 
-  create(roomId: string, capacity: number, hostTicket: string, now: number): boolean {
+  /** The effects are those of the deadlines that were due, whether the room is made or not. */
+  create(
+    roomId: string,
+    capacity: number,
+    hostTicket: string,
+    now: number,
+  ): { created: boolean; effects: Effect[] } {
     this.expire(now)
-    if (this.room) return false
+    if (this.room) return { created: false, effects: this.take() }
     this.room = {
       room_id: roomId,
       capacity,
@@ -144,7 +163,7 @@ export class RoomCore {
       next_membership: 0,
     }
     this.saveRoom()
-    return true
+    return { created: true, effects: this.take() }
   }
 
   /**
@@ -199,10 +218,21 @@ export class RoomCore {
     return this.take()
   }
 
-  /** The runtime answered a `ping` of the socket at `at`. */
-  seen(socket: string, at: number): void {
+  /**
+   * The runtime last answered a `ping` of the socket at `at`. Told before every input, so that a
+   * clock that went back is noticed at the first one. Its effects come with those of the input.
+   */
+  seen(socket: string, at: number, now: number): void {
     const entry = this.sockets.get(socket)
-    if (entry) entry.lastSeen = Math.max(entry.lastSeen, at)
+    if (!entry || entry.attachment.stale_pong?.at_ms === at) return
+    const ahead = at > now
+    entry.lastSeen = ahead ? now : Math.max(entry.lastSeen, at)
+    // A newer answer replaces the stale one for good. Kept, it would match a later answer that
+    // happens to carry the same time.
+    if (!ahead && !entry.attachment.stale_pong) return
+    const stale_pong = ahead ? { at_ms: at, found_at_ms: now } : undefined
+    entry.attachment = { ...entry.attachment, stale_pong }
+    this.effects.push({ type: 'attach', socket, attachment: entry.attachment })
   }
 
   /** Does everything that is due (the alarm). */
@@ -295,11 +325,13 @@ export class RoomCore {
       entry.lastSeen = Math.min(entry.lastSeen, now)
       const { attachment } = entry
       const since = 'seat' in attachment ? attachment.connected_at_ms : attachment.accepted_at_ms
-      if (since <= now) continue
+      const stale = attachment.stale_pong
+      if (since <= now && (stale?.found_at_ms ?? now) <= now) continue
+      const stale_pong = stale && { ...stale, found_at_ms: Math.min(stale.found_at_ms, now) }
       entry.attachment =
         'seat' in attachment
-          ? { ...attachment, connected_at_ms: now }
-          : { ...attachment, accepted_at_ms: now }
+          ? { ...attachment, connected_at_ms: Math.min(since, now), stale_pong }
+          : { ...attachment, accepted_at_ms: Math.min(since, now), stale_pong }
       this.effects.push({ type: 'attach', socket, attachment: entry.attachment })
     }
   }
@@ -432,7 +464,8 @@ export class RoomCore {
     this.seats.set(seat, stored)
     this.store.put(seatKey(seat), stored)
     // `lastSeen` is the time of the frame that enters.
-    entry.attachment = { seat, conn: stored.conn, connected_at_ms: entry.lastSeen }
+    const { stale_pong } = entry.attachment
+    entry.attachment = { seat, conn: stored.conn, connected_at_ms: entry.lastSeen, stale_pong }
     this.bySeat.set(seat, socket)
     this.effects.push({ type: 'attach', socket, attachment: entry.attachment })
   }

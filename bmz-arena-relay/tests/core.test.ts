@@ -413,6 +413,75 @@ describe('the clock goes back', () => {
     expect(r.closeCode(guest.socket)).toBe(4009)
     expect(r.closeCode(host.socket)).toBeUndefined()
   })
+
+  // The runtime keeps naming the answer from before the clock went back.
+  describe.each([false, true])('after a ping of both (rebuilt: %p)', (rebuild) => {
+    const pinged = (back: number) => {
+      const r = new Harness(2, rebuild)
+      const { host, guest } = r.pair()
+      r.now += HOUR
+      for (const { socket } of [host, guest]) r.seen(socket)
+      r.advance(0)
+      r.now -= back
+      r.message(host.socket, send('all', '{}'))
+      return { r, host, guest }
+    }
+
+    test.each([1_000, 5_000, 10_000, 60_000, 2 * HOUR])(
+      'the one that fell silent is dropped as usual (back by %p ms)',
+      (back) => {
+        const { r, host, guest } = pinged(back)
+        const start = r.now
+        while (r.closeCode(guest.socket) === undefined && r.now < start + 100_000) {
+          r.now += 1_000
+          if ((r.now - start) % 2_000 === 0) r.seen(host.socket)
+          if ((r.now - start) % 5_000 === 0) r.advance(0)
+        }
+        expect(r.now - start).toBe(10_000)
+        expect(r.closeCode(guest.socket)).toBe(4009)
+        expect(r.last(host.socket)).toEqual({ type: 'down', seat: 2 })
+        expect(r.closeCode(host.socket)).toBeUndefined()
+      },
+    )
+
+    test('those that go on pinging are kept, also when the clock goes back again', () => {
+      const { r, host, guest } = pinged(60_000)
+      for (let i = 1; i <= 100; i++) {
+        r.now += 1_000
+        if (i === 30) r.now -= 20_000
+        if (i % 2 === 0) for (const { socket } of [host, guest]) r.seen(socket)
+        if (i % 5 === 0) r.advance(0)
+      }
+      expect(r.closeCode(host.socket)).toBeUndefined()
+      expect(r.closeCode(guest.socket)).toBeUndefined()
+    })
+
+    test('a second step back does not leave the silence counted from ahead', () => {
+      const { r, guest } = pinged(60_000)
+      r.now -= HOUR
+      r.advance(0)
+      r.advance(7_999)
+      expect(r.closeCode(guest.socket)).toBeUndefined()
+      r.advance(1)
+      expect(r.closeCode(guest.socket)).toBe(4009)
+    })
+
+    test('an answer from before the entry does not count after it either', () => {
+      const r = new Harness(2, rebuild)
+      const host = r.host()
+      const socket = r.accept()
+      r.seen(socket)
+      r.now -= 10_000
+      r.message(socket, join(null))
+      expect(r.last(socket).type).toBe('welcome')
+      for (let i = 0; i < 2; i++) {
+        r.now += 5_000
+        r.seen(host.socket)
+        r.advance(0)
+      }
+      expect(r.closeCode(socket)).toBe(4009)
+    })
+  })
 })
 
 test('a silent connection is dropped after 8 seconds, a ping keeps it', () => {
@@ -529,7 +598,7 @@ test.each([false, true])(
 test.each([false, true])('a room that exists is not made anew (rebuilt: %p)', (rebuild) => {
   const r = new Harness(2, rebuild)
   const { host, guest } = r.pair()
-  expect(r.core.create(ROOM, 4, 'another-ticket', r.now)).toBe(false)
+  expect(r.create(4, 'another-ticket')).toBe(false)
   // Still the room of two seats: a third one is full.
   expect(r.last(r.open(join(null)))).toEqual(closed('full'))
   expect(host.welcome).toMatchObject({ seat: 1, capacity: 2 })

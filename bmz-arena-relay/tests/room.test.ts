@@ -181,4 +181,56 @@ describe('the object around the core', () => {
     expect(guest.closedWith).toBe(4009)
     expect(host.closedWith).toBeUndefined()
   })
+
+  test.each([false, true])(
+    'a clock that goes back does not keep a connection that fell silent (rebuilt: %p)',
+    async (rebuild) => {
+      const { make, connect } = world()
+      let room = make()
+      const ticket = await makeRoom(room)
+      const host = await connect(room)
+      room.webSocketMessage(host, join(ticket, 'host'))
+      const guest = await connect(room)
+      room.webSocketMessage(guest, join(null, 'guest'))
+      clock += 60_000
+      host.answeredAt = guest.answeredAt = new Date(clock)
+      room.alarm()
+
+      clock -= 10_000
+      room.webSocketMessage(host, send('all', '{}'))
+      for (let i = 0; i < 2; i++) {
+        clock += 5_000
+        host.answeredAt = new Date(clock)
+        if (rebuild) room = make()
+        room.alarm()
+      }
+      expect(guest.closedWith).toBe(4009)
+      expect(frames(host).at(-1)).toEqual({ type: 'down', seat: 2 })
+      expect(host.closedWith).toBeUndefined()
+    },
+  )
+
+  // The memory is made anew right after, so what is not sent with the answer would be lost.
+  test.each([
+    ['guest', { type: 'left', seat: 2 }],
+    ['host', { type: 'closed', reason: 'host_lost' }],
+  ])('a refused creation still tells that the seat of the %s ran out', async (gone, notice) => {
+    const { make, connect } = world()
+    const room = make()
+    const ticket = await makeRoom(room)
+    const host = await connect(room)
+    room.webSocketMessage(host, join(ticket, 'host'))
+    const guest = await connect(room)
+    room.webSocketMessage(guest, join(null, 'guest'))
+    const [lost, stays] = gone === 'host' ? [host, guest] : [guest, host]
+    room.webSocketClose(lost)
+
+    clock += 30_000
+    const response = await room.fetch(create())
+    expect(response.status).toBe(409)
+    expect(frames(stays).at(-1)).toEqual(notice)
+    expect(stays.closedWith).toBe(gone === 'host' ? 1000 : undefined)
+    make().alarm()
+    expect(frames(stays).filter(({ type }) => type === notice.type)).toHaveLength(1)
+  })
 })

@@ -53,18 +53,24 @@ export class Harness {
     private rebuild = false,
   ) {
     this.core = new RoomCore(this.store)
-    if (capacity !== null) this.core.create(ROOM, capacity, TICKET, this.now)
+    if (capacity !== null) this.create(capacity, TICKET)
   }
 
+  create(capacity: number, ticket: string): boolean {
+    const { created, effects } = this.ready().create(ROOM, capacity, ticket, this.now)
+    this.apply(effects)
+    return created
+  }
+
+  /** The room as `room.ts` has it at an input: told of the `ping` answers first. */
   private ready(): RoomCore {
     if (this.rebuild) {
       this.core = new RoomCore(this.store)
       for (const [socket, attachment] of this.attachments) {
         this.core.restore(socket, attachment, this.now)
-        const at = this.answered.get(socket)
-        if (at !== undefined) this.core.seen(socket, at)
       }
     }
+    for (const [socket, at] of this.answered) this.core.seen(socket, at, this.now)
     return this.core
   }
 
@@ -95,9 +101,9 @@ export class Harness {
     this.apply(this.ready().closed(socket, this.now))
   }
 
+  /** The runtime answers a `ping`, without the room. */
   seen(socket: string): void {
     this.answered.set(socket, this.now)
-    this.ready().seen(socket, this.now)
   }
 
   /** Moves the clock and runs the alarm. */
