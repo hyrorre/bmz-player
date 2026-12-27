@@ -3978,6 +3978,48 @@ mod openlr2_battle_placement_tests {
     }
 
     #[test]
+    fn legacy_battle_uses_the_shared_seed_for_a_missing_second_side() {
+        use crate::app::select_ir_battle::mybest_seed_playback;
+        let (dir, library, id, listed) = imported(DP_BATTLE_TEXT);
+        for arrange in [ArrangeOption::Normal, ArrangeOption::Mirror] {
+            let start = PlayStartOptions {
+                arrange,
+                arrange_2p: ArrangeOption::SRandom,
+                arrange_seed: Some(52),
+                legacy_arrange_seed: true,
+                s_random_scheme: SRandomScheme::Legacy40MsV1,
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..Default::default()
+            };
+            let mut played = started(&library, id, listed, start).unwrap();
+            assert!(played.applied_arrange.legacy_seed);
+            assert_eq!(played.applied_arrange.pattern.is_some(), arrange == ArrangeOption::Mirror);
+            let second = played.applied_arrange.seed_2p.take().unwrap();
+            let mut replay = saved_replay(dir.path(), &played);
+            assert!(replay.uses_legacy_seed_scheme());
+            assert_eq!(replay.arrange_seed_2p, None);
+            check_battle_replay(&library, id, &mut replay).unwrap();
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+
+            // A side seed cannot replace a missing shared seed. Conversely, a
+            // current record must supply the independent seed of the per-note side.
+            for (legacy, first, second) in [(true, None, Some(second)), (false, Some(52), None)] {
+                played.applied_arrange.legacy_seed = legacy;
+                played.applied_arrange.seed = first;
+                played.applied_arrange.seed_2p = second;
+                let mut replay = saved_replay(dir.path(), &played);
+                assert!(check_battle_replay(&library, id, &mut replay).is_err());
+                let (db, _) = store_played(dir.path(), &played, false);
+                let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+                assert!(matches!(
+                    mybest_seed_playback(record),
+                    Some(BattleTargetPlayback::Seed { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn incomplete_s_random_history_never_infers_openlr2_or_disables_a_valid_ghost() {
         let (dir, library, id, listed) = imported(DP_BATTLE_TEXT);
         let start = PlayStartOptions {

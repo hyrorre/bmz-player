@@ -136,6 +136,17 @@ pub struct BattleTargetArrangement {
     pub(crate) h_random_threshold_ms: Option<u32>,
 }
 
+/// Legacy DP derives its second seed from the first at arrangement time.
+/// The saved second value, if any, is never an independent seed in this mode.
+fn has_second_arrange_seed(legacy: bool, first: Option<i64>, second: Option<i64>) -> bool {
+    if legacy { first.is_some() } else { second.is_some() }
+}
+
+/// A recorded permutation can cover just the fixed side of a DP layout.
+fn needs_arrange_seed(option: ArrangeOption, has_pattern: bool) -> bool {
+    option.uses_seed() && (option.is_per_note() || !has_pattern)
+}
+
 impl BattleTargetArrangement {
     /// A packed seed alone never identifies the per-note algorithm. Accept a
     /// recorded layout as a unit, without filling gaps from the host's options.
@@ -162,7 +173,6 @@ impl BattleTargetArrangement {
             super::play_session::checked_lane_pattern(mode.raw(), pattern)?;
         }
         if legacy_seed {
-            // The second side of a legacy shuffle derives from the first.
             layout.arrange_seed?;
         } else {
             for seed in [layout.arrange_seed, layout.arrange_seed_2p].into_iter().flatten() {
@@ -178,9 +188,11 @@ impl BattleTargetArrangement {
             None => first,
         };
         let mut openlr2 = None;
-        for (option, scheme, seed) in [
-            (self.arrange, first, layout.arrange_seed),
-            (self.arrange_2p, second, layout.arrange_seed_2p),
+        let has_second =
+            has_second_arrange_seed(legacy_seed, layout.arrange_seed, layout.arrange_seed_2p);
+        for (option, scheme, has_seed) in [
+            (self.arrange, first, layout.arrange_seed.is_some()),
+            (self.arrange_2p, second, has_second),
         ]
         .into_iter()
         .take(if mode.is_double() { 2 } else { 1 })
@@ -189,14 +201,12 @@ impl BattleTargetArrangement {
                 let placed = scheme == SRandomScheme::OpenLr2V1;
                 if openlr2.is_some_and(|prior| prior != placed)
                     || (placed && layout.lr2_seed.is_none())
-                    || (!placed && seed.is_none())
+                    || (!placed && !has_seed)
                 {
                     return None;
                 }
                 openlr2 = Some(placed);
-            } else if option.uses_seed()
-                && seed.is_none()
-                && (option.is_per_note() || layout.lane_shuffle_pattern.is_none())
+            } else if !has_seed && needs_arrange_seed(option, layout.lane_shuffle_pattern.is_some())
             {
                 return None;
             }
@@ -371,8 +381,11 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     if replay.events.is_empty() && replay.ready_holds.is_empty() {
         anyhow::bail!("battle score has no full input replay");
     }
-    let has_arrangement_pattern =
-        replay.lane_shuffle_pattern.as_ref().is_some_and(|pattern| !pattern.is_empty());
+    let has_arrangement_pattern = replay
+        .lane_shuffle_pattern
+        .as_deref()
+        .and_then(|pattern| super::play_session::checked_lane_pattern(key_mode.raw(), pattern))
+        .is_some();
     // OpenLR2's S-RANDOM placement comes from the LR2 seed alone, without a side seed. A single
     // play records a 2P RANDOM or S-RANDOM beside it only for the draws it takes.
     let [placed_1p, placed_2p] = openlr2_placed_sides(replay);
@@ -382,15 +395,18 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
             replay.arrange_2p_option(),
             ArrangeOption::Random | ArrangeOption::SRandom | ArrangeOption::SRandomEx
         );
+    let has_second = has_second_arrange_seed(
+        key_mode.is_double() && replay.uses_legacy_seed_scheme(),
+        replay.arrange_seed,
+        replay.arrange_seed_2p,
+    );
     let missing_1p_arrangement =
-        !matches!(replay.arrange_option(), ArrangeOption::Normal | ArrangeOption::Mirror)
+        needs_arrange_seed(replay.arrange_option(), has_arrangement_pattern)
             && replay.arrange_seed.is_none()
-            && !has_arrangement_pattern
             && !placed_1p;
     let missing_2p_arrangement =
-        !matches!(replay.arrange_2p_option(), ArrangeOption::Normal | ArrangeOption::Mirror)
-            && replay.arrange_seed_2p.is_none()
-            && !has_arrangement_pattern
+        needs_arrange_seed(replay.arrange_2p_option(), has_arrangement_pattern)
+            && !has_second
             && !placed_2p
             && !drawn_only_2p;
     if missing_1p_arrangement || missing_2p_arrangement {
@@ -1174,6 +1190,11 @@ mod tests {
         assert!(accepts(replay(random, placed, Some(1)), SourceKeyMode::K5));
         // A DP RANDOM side draws its lanes from its own seed or pattern.
         assert!(!accepts(replay(random, placed, Some(1)), SourceKeyMode::K14));
+        let mut fixed = replay(random, placed, Some(1));
+        fixed.lane_shuffle_pattern = Some(vec![0; 16]);
+        assert!(!accepts(fixed.clone(), SourceKeyMode::K14));
+        fixed.lane_shuffle_pattern = Some((0..16).collect());
+        assert!(accepts(fixed, SourceKeyMode::K14));
         assert!(!accepts(replay(random, placed, None), SourceKeyMode::K7));
         assert!(!accepts(replay(random, SRandomScheme::NoThresholdV1, Some(1)), SourceKeyMode::K7));
         assert!(!accepts(replay(ArrangeOption::RRandom, placed, Some(1)), SourceKeyMode::K7));
