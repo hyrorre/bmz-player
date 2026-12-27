@@ -542,6 +542,7 @@ LR2のリザルトスキンでは、次のように進みます。
 上下・ページ移動・スクラッチ・マウスホイールで選び、決定するとG-BATTLEを開始します。
 
 - `MYBEST`はフル入力のリプレイを優先します。リプレイが保存されていなくても、自己ベストの[判定列（ゴースト）が使える場合](score-persistence.md#g-battleのゴースト)は対戦できます。
+  LR2のS-RANDOMで配置方式とseedの記録があれば、そのときの配置で対戦できます。古い記録や外部IRで配置方式が分からないときはBMZの既定方式を使うため、レーンが変わる場合があります。
 - `REPLAY 1`〜`REPLAY 4`やIRの公開リプレイでは、記録された入力を相手の譜面で判定します。リプレイが未検証、形式が合わない、譜面 / LNポリシーが合わない場合は開始せず、選曲画面に理由を表示します。
 - [BMS-IRの単曲ランキング](ir.md#bms-ir)には、Web設定に応じて別のルールの記録も並びます。相手の決定時にゴーストを取得できれば、配置seedがなくても対戦できます。配置だけを再現できる場合は相手側がAUTOPLAYになります。どちらも使えない記録は閲覧やスコア比較に使えますが、対戦は開始できません。
 - 登録ライバルの同期済みベストだけで対戦する場合や、ほかのIRで配置seedだけを使う場合は、相手側がAUTOPLAYになります。
@@ -576,7 +577,7 @@ G-BATTLEの相手を指定したプレイでは、`CHART REPLICATION`で自分�
 - 正規とMIRROR、F-RANDOMとMF-RANDOMは互いに入れ替わります。RANDOM / RANDOM-EX / R-RANDOMは同じオプションのままです。
 - 24K / 48Kでは、反転後のレーンの並びを保存します。他のモードでは、同じ並びになるbeatoraja互換のseedを0から探します。
 - S-RANDOM / SPIRAL / H-RANDOM / ALL-SCR / S-RANDOM-EXは反転せず、`RIVALCHART`と同じ譜面でプレイします。
-- LR2ルールで相手がOpenLR2と同じS-RANDOM（リプレイの`openlr2_v1`）でプレイした場合、`RIVALCHART`は相手と同じ配置で、`RIVALCHART MIRROR`は反転した配置を再現できないためBMZのS-RANDOMで配置します（詳細は[legacy-judge.md](legacy-judge.md#s-randomの配置)）。
+- LR2ルールで相手がOpenLR2と同じS-RANDOM（リプレイやスコア履歴の`openlr2_v1`）でプレイした場合、`RIVALCHART`は相手と同じ配置で、`RIVALCHART MIRROR`は反転した配置を再現できないためBMZのS-RANDOMで配置します（詳細は[legacy-judge.md](legacy-judge.md#s-randomの配置)）。
 - 7で選択中のIRライバルの`RIVALCHART`で、LR2ルールのS-RANDOMは、ライバルの配置seedではなく自分のLR2のseedでOpenLR2の配置を決めます。
 - 相手のseedとレーンの並びがどちらも取得できない場合は、seedの要らない正規とMIRRORだけを入れ替えます。
 - 7で選択中のIRライバルにも同じ規則で適用します。

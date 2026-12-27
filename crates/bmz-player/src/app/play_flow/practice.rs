@@ -233,38 +233,51 @@ pub(super) fn prepare_battle_replay(
     {
         anyhow::bail!("battle replay long note policy does not match selected chart");
     }
-    let key_mode = battle_replay_key_mode(
-        library_db,
-        chart_id,
-        chart,
-        replay,
-        settings.rule_mode,
-        verified_bytes,
-    )?;
-    crate::screens::play_start::normalize_battle_replay_for_key_mode(replay, key_mode)
+    let rule = replay.playback_rule().unwrap_or(settings.rule_mode);
+    let key_mode =
+        battle_replay_key_mode(library_db, chart_id, chart, replay, rule, verified_bytes)?;
+    crate::screens::play_start::normalize_battle_replay_for_key_mode(replay, key_mode)?;
+    // Local battle targets load the file directly. As in replay slot playback,
+    // keep the source rule on old files so RIVALCHART uses the same layout.
+    replay.rule_mode.get_or_insert(rule);
+    Ok(())
 }
 
-/// The key mode `replay` was played in. A play OpenLR2's S-RANDOM placed (`openlr2_v1`) used the
-/// key mode LR2 reads from the file, which can be single where the ordinary load (and so the
-/// library) says double: a 2P note under a `#RANDOM` branch that was not selected, for one.
+/// Validate the input in the mode the recorded chart used. An unselected
+/// branch can hide 2P notes, while an empty 2P channel can make LR2 play a
+/// chart listed as SP in DP. This also changes the input lanes for NORMAL,
+/// MIRROR and RANDOM, even if the recording did not use FLIP.
 fn battle_replay_key_mode(
     library_db: &crate::storage::library_db::LibraryDatabase,
     chart_id: i64,
     chart: &bmz_chart::model::PlayableChart,
     replay: &crate::storage::replay::ReplayFile,
-    selected_rule: bmz_gameplay::rule::RuleMode,
+    rule: RuleMode,
     verified_bytes: Option<&[u8]>,
 ) -> Result<SourceKeyMode> {
+    use bmz_chart::import::BmsRandomSource;
     let placed = crate::screens::play_start::openlr2_placed_sides(replay).contains(&true);
-    let Some(seed) = replay.lr2_seed.filter(|_| placed) else {
+    let lr2_bms = rule == RuleMode::Lr2
+        && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms;
+    let random = if let Some(seed) = replay.lr2_seed.filter(|_| placed || lr2_bms) {
+        BmsRandomSource::Lr2Seed(seed)
+    } else if lr2_bms
+        && (replay.bms_random_choices.is_some() || replay.bms_switch_choices.is_some())
+    {
+        BmsRandomSource::Choices {
+            random: replay.bms_random_choices.clone().unwrap_or_default(),
+            switches: replay.bms_switch_choices.clone().unwrap_or_default(),
+        }
+    } else if lr2_bms && replay.uses_legacy_seed_scheme() {
+        BmsRandomSource::Seed(replay.arrange_seed.map(|seed| seed as u64))
+    } else {
         return Ok(crate::play_key_modes::playback_source_mode(
             chart,
-            replay.playback_rule().unwrap_or(selected_rule),
+            rule,
             replay.lr2_read_version(),
         ));
     };
-    let random = bmz_chart::import::BmsRandomSource::Lr2Seed(seed);
-    let (source, import) = library_db.load_chart_source_bytes_with_verified_bytes(
+    let (source, mut import) = library_db.load_chart_source_bytes_with_verified_bytes(
         chart_id,
         random.clone(),
         verified_bytes,
@@ -274,13 +287,21 @@ fn battle_replay_key_mode(
         _ => source.locator()?.read_bytes()?,
     };
     let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
-    Ok(SourceKeyMode::new(replay.lr2_read_version().play_key_mode(
-        &import.chart,
-        &source.path,
-        &bytes,
-        &random,
-        encoding,
-    )?))
+    let version = replay.lr2_read_version();
+    if placed {
+        // A committed OpenLR2 placement always uses the scanned keys.
+        return Ok(SourceKeyMode::new(version.play_key_mode(
+            &import.chart,
+            &source.path,
+            &bytes,
+            &random,
+            encoding,
+        )?));
+    }
+    // Earlier DSC recordings and dynamic branches can retain BMZ's imported
+    // lanes even when the LR2 scan would have selected a different key count.
+    version.read_placed(&mut import.chart, &source.path, &bytes, &random, encoding, None)?;
+    Ok(import.chart.source_key_mode())
 }
 
 impl WinitApp {

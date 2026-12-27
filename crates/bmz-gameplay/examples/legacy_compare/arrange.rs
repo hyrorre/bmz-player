@@ -25,6 +25,12 @@ pub struct Options {
     pub dp_flip: bool,
 }
 
+impl Options {
+    pub fn needs_placement(&self) -> bool {
+        self.arrange.contains(&SRANDOM) || self.dp_flip
+    }
+}
+
 /// Keys per side and the number of sides.
 pub fn key_layout(key_mode: KeyMode) -> Result<(usize, usize)> {
     Ok(match key_mode {

@@ -1205,6 +1205,7 @@ payloadと署名は次のとおりです。
 - [G-BATTLE](controls.md#g-battle)では、単曲ランキングで `score_id` があり、`record.ghost_available` が `true` の行を決定したときだけ、`POST /api/bmz-player/v1/ghost` でゴーストを取得します。カーソル移動時や登録ライバルのベスト同期時には取得しません。
   - 旧IRの記録（`score_id` が `old-ir:` で始まる行）では、対応を確認したログインのまま、選んだ行を取得したときの `chart_sha256`、`rule_mode`、`ln_policy`、`double_option` を送ります。`chart_md5`、`all_rules`、`total_notes` も元の要求に含めた場合だけ送ります。異なるルールの記録を選んだ場合や `all_rules.applied` が `false` の場合も元の指定を使います。新IRの記録では認証情報と `score_id` だけを送ります。
   - `record.seed_replayable` が `true` で、形式と値を解釈できるseedだけを配置のプレビューと対戦に使います。従来の応答で利用可否がない場合もseedの形式と範囲を確認します。beatoraja形式ではSPは24 bit、DP・D-BATTLE・BATTLE ASは48 bitまで、LR2形式では0〜32766が有効です。
+  - ランキングの`seed_scheme`はseedの読み方を示します。現在のランキングとゴーストの応答からはS-RANDOMの実際の配置方式を特定できません。LR2形式のseedでも、S-RANDOMにはBMZの既定方式を使います。入力リプレイや[MYBESTの配置記録](score-persistence.md#g-battleのゴースト)にある左右の配置方式は、これらの応答には含まれません。
   - 応答の`score_id`と判定列から求めたEXを選択した行と照合します。`beatoraja-judge-history`の判定配列・gzip圧縮したBase64url文字列と、`lr2-ghost-text`の圧縮文字列に対応します。応答は4 MiB、展開後の判定は200万件が上限です。
   - 有効なゴーストがあれば、seedがない場合や無効な場合もローカルのseedで配置して開始できます。`score_id`がない場合、`ghost: null`、不正な応答、通信失敗の場合は、有効なseedがあれば相手側をAUTOPLAYにし、なければエラーを表示します。
   - 読み込んだ相手譜面の採点数と判定列の件数（空POORを除く）が合わない場合や動的分岐がある場合も、ゴーストは使えません。有効なseedがあれば相手側をAUTOPLAYに切り替え、なければ読み込み時に対戦を中止します。

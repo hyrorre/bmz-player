@@ -101,38 +101,49 @@ pub(super) struct Lr2ArrangePlan {
     pub placement: Lr2Placement,
 }
 
-/// The sides of `arrange` / `arrange_2p` that decide whether OpenLR2's placement is used: single
-/// play has the 1P side only (its 2P option takes draws all the same, see [`lr2_arrange_plan`]).
-fn lr2_side_options(
+/// Shared by the loader and validation of score history. A single play
+/// places only 1P but may also consume draws for 2P.
+pub(crate) fn supports_lr2_s_random(
     key_mode: KeyMode,
     arrange: ArrangeOption,
     arrange_2p: ArrangeOption,
-) -> Option<Vec<(ArrangeSide, ArrangeOption)>> {
-    let sides = match key_mode {
-        KeyMode::K5 | KeyMode::K7 => vec![(ArrangeSide::P1, arrange)],
+) -> bool {
+    if arrange_2p == ArrangeOption::RandomEx {
+        return false;
+    }
+    match key_mode {
+        KeyMode::K9 => arrange == ArrangeOption::SRandom,
+        KeyMode::K5 | KeyMode::K7 => is_lr2_s_random(arrange),
         KeyMode::K10 | KeyMode::K14 => {
-            vec![(ArrangeSide::P1, arrange), (ArrangeSide::P2, arrange_2p)]
+            let sides = [arrange, arrange_2p];
+            sides.into_iter().any(is_lr2_s_random)
+                && sides.into_iter().all(|option| {
+                    is_lr2_s_random(option)
+                        || matches!(
+                            option,
+                            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+                        )
+                })
         }
-        _ => return None,
-    };
-    sides
-        .iter()
-        .all(|&(_, arrange)| {
-            matches!(
-                arrange,
-                ArrangeOption::Normal
-                    | ArrangeOption::Mirror
-                    | ArrangeOption::Random
-                    | ArrangeOption::SRandom
-                    | ArrangeOption::SRandomEx
-            )
-        })
-        .then_some(sides)
+        _ => false,
+    }
 }
 
 /// Whether a side's option is the S-RANDOM OpenLR2 places by itself.
-pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
+pub(crate) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
     matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
+}
+
+/// A recorded FLIP applies to both sides, even when the library lists the BMS as SP.
+pub(crate) fn is_fixed_lr2_flip(
+    double: DoubleOption,
+    first: ArrangeOption,
+    second: ArrangeOption,
+) -> bool {
+    double == DoubleOption::Flip
+        && [first, second].into_iter().all(|option| {
+            matches!(option, ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random)
+        })
 }
 
 /// LR2's arrangement for S-RANDOM, continuing the sequence after the
@@ -146,14 +157,15 @@ pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
 /// keeps, and places it. A 2P RANDOM-EX has no such reproduction here and gives `None`.
 pub(super) fn lr2_arrange_plan(
     mut rng: Lr2Mt19937,
-    key_mode: KeyMode,
+    applied: crate::play_key_modes::ResolvedKeyOptions,
     arrange: ArrangeOption,
     arrange_2p: ArrangeOption,
 ) -> Option<Lr2ArrangePlan> {
+    let key_mode = applied.modes().source().raw();
+    if !supports_lr2_s_random(key_mode, arrange, arrange_2p) {
+        return None;
+    }
     if key_mode == KeyMode::K9 {
-        if arrange != ArrangeOption::SRandom || arrange_2p == ArrangeOption::RandomEx {
-            return None;
-        }
         let table = pms_key_table(&mut rng, [arrange, arrange_2p]);
         return Some(Lr2ArrangePlan {
             pattern: None,
@@ -166,14 +178,12 @@ pub(super) fn lr2_arrange_plan(
             },
         });
     }
-    let sides = lr2_side_options(key_mode, arrange, arrange_2p)?;
-    if !sides.iter().any(|&(_, arrange)| is_lr2_s_random(arrange)) {
-        return None;
-    }
+    let sides = [(ArrangeSide::P1, arrange), (ArrangeSide::P2, arrange_2p)];
+    let sides = &sides[..if key_mode.is_double() { 2 } else { 1 }];
     let mut pattern: Vec<usize> = (0..LANE_COUNT).collect();
     let mut moved = false;
     // The tables come first, 1P then 2P; S-RANDOM draws nothing here.
-    for &(side, arrange) in &sides {
+    for &(side, arrange) in sides {
         let perm = match arrange {
             ArrangeOption::Random => lr2_shuffle_side(&mut rng, key_mode, side),
             ArrangeOption::Mirror => mirror_lane_permutation_for_side(key_mode, side),
@@ -182,15 +192,9 @@ pub(super) fn lr2_arrange_plan(
         merge_lane_permutation(&mut pattern, &perm);
         moved = true;
     }
-    if !key_mode.is_double() {
-        match arrange_2p {
-            ArrangeOption::Random => {
-                let keys = if key_mode == KeyMode::K5 { 5 } else { 7 };
-                rng.shuffle_key_table(keys);
-            }
-            ArrangeOption::RandomEx => return None,
-            _ => {}
-        }
+    if !key_mode.is_double() && arrange_2p == ArrangeOption::Random {
+        let keys = if key_mode == KeyMode::K5 { 5 } else { 7 };
+        rng.shuffle_key_table(keys);
     }
     let side_is = |index: usize, wanted: fn(ArrangeOption) -> bool| {
         sides.get(index).is_some_and(|&(_, arrange)| wanted(arrange))
@@ -205,7 +209,9 @@ pub(super) fn lr2_arrange_plan(
             side_is(0, |a| a == ArrangeOption::SRandomEx),
             second(|a| a == ArrangeOption::SRandomEx),
         ],
-        dp_flip: false,
+        // The tables belong to the destination sides. The loader flips each
+        // visible object before drawing from the shared random sequence.
+        dp_flip: applied.double_option() == DoubleOption::Flip,
         pms_table: None,
     };
     let pattern = moved

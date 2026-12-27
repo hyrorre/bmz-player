@@ -54,7 +54,7 @@ pub fn dump_chart(
     let wants_arrangement = options.arrange.iter().any(|&a| a != arrange::NORMAL)
         || options.randsc != [0, 0]
         || options.dp_flip;
-    if options.arrange.contains(&arrange::SRANDOM) || options.dp_flip {
+    if options.needs_placement() {
         let key_mode = super::placement_key_mode(&imported.chart, path, &bytes, seed)?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
         let mut prepared = arrange::prepare(rng, key_mode, options)?;

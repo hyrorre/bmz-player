@@ -924,6 +924,70 @@ async fn download_ir_battle_target(
     })
 }
 
+/// Resolve the EX attempt before adding its optional judgement stream.
+pub(super) fn mybest_seed_playback(
+    record: crate::storage::score_db::BestBattleGhost,
+) -> Option<BattleTargetPlayback> {
+    use crate::storage::replay::{SEED_SCHEME_BEATORAJA_24BIT_V1, SEED_SCHEME_LEGACY_SHARED_V3};
+    use crate::storage::score_db::Lr2HistoryLayout;
+
+    let seed = BattleTargetPlayback::Seed {
+        arrange: record.arrange,
+        arrange_2p: record.arrange_2p,
+        double_option: record.double_option,
+        packed_seed: record.random_seed,
+        seed_scheme: SeedScheme::from_ir_value(Some(&record.seed_scheme), SeedScheme::Unknown),
+    };
+    let fallback = || {
+        if record.local_lr2
+            && crate::screens::play_session::is_fixed_lr2_flip(
+                record.double_option,
+                record.arrange,
+                record.arrange_2p,
+            )
+        {
+            BattleTargetPlayback::RecordedSeed(seed.arrangement().with_lr2_flip_history())
+        } else {
+            seed.clone()
+        }
+    };
+    let Some(layout) = record.lr2_layout else { return Some(fallback()) };
+    let mut arrangement = seed.arrangement();
+    match layout {
+        Lr2HistoryLayout::Pms(layout) => {
+            if layout.seed > bmz_chart::lr2_random::LR2_SEED_MAX {
+                return None;
+            }
+            arrangement.packed_seed = None;
+            arrangement.lr2_seed = Some(layout.seed);
+            arrangement.arrange_pattern = layout.pattern;
+            if arrangement.arrange == crate::select_options::ArrangeOption::SRandom {
+                // Only a successful LR2 placement has a PMS history row.
+                arrangement.s_random_scheme =
+                    crate::screens::play_session::SRandomScheme::OpenLr2V1;
+            } else {
+                crate::screens::play_session::preview_arrange_pattern(
+                    SourceKeyMode::K9,
+                    &arrangement,
+                )?;
+            }
+        }
+        Lr2HistoryLayout::Placement(layout) => {
+            let legacy = match record.seed_scheme.as_str() {
+                SEED_SCHEME_BEATORAJA_24BIT_V1 => false,
+                SEED_SCHEME_LEGACY_SHARED_V3 => true,
+                _ => return Some(fallback()),
+            };
+            let Some(recorded) = arrangement.with_lr2_layout(layout, legacy) else {
+                tracing::warn!("ignoring incomplete LR2 history layout");
+                return Some(fallback());
+            };
+            arrangement = recorded;
+        }
+    }
+    Some(BattleTargetPlayback::RecordedSeed(arrangement))
+}
+
 pub(super) fn mybest_ghost_target(
     record: crate::storage::score_db::BestBattleGhost,
 ) -> Option<BattleTarget> {
@@ -931,38 +995,17 @@ pub(super) fn mybest_ghost_target(
     if judges.len() != record.total_notes as usize {
         return None;
     }
-    let mut playback = BattleTargetPlayback::Seed {
-        arrange: record.arrange,
-        arrange_2p: record.arrange_2p,
-        double_option: record.double_option,
-        packed_seed: record.random_seed,
-        seed_scheme: SeedScheme::from_ir_value(Some(&record.seed_scheme), SeedScheme::Unknown),
-    }
-    .with_ghost(judges, record.ex_score)?;
-    if let Some(layout) = record.lr2_pms_layout
-        && let BattleTargetPlayback::Ghost { arrangement, .. } = &mut playback
-    {
-        if layout.seed > bmz_chart::lr2_random::LR2_SEED_MAX {
-            return None;
-        }
-        arrangement.packed_seed = None;
-        arrangement.lr2_seed = Some(layout.seed);
-        arrangement.arrange_pattern = layout.pattern;
-        if arrangement.arrange == crate::select_options::ArrangeOption::SRandom {
-            // Only a successful LR2 placement has a PMS history row.
-            arrangement.s_random_scheme = crate::screens::play_session::SRandomScheme::OpenLr2V1;
-        } else {
-            crate::screens::play_session::preview_arrange_pattern(SourceKeyMode::K9, arrangement)?;
-        }
-    }
+    let ex_score = record.ex_score;
+    let gauge = gauge_type_from_ir(&record.gauge);
+    let playback = mybest_seed_playback(record)?.with_ghost(judges, ex_score)?;
     Some(BattleTarget {
         provider: "local".into(),
         score_id: String::new(),
         player_id: String::new(),
         player_name: "MYBEST".into(),
         rank: 0,
-        ex_score: record.ex_score,
-        gauge: gauge_type_from_ir(&record.gauge),
+        ex_score,
+        gauge,
         playback,
     })
 }
@@ -1086,7 +1129,8 @@ mod tests {
             random_seed: Some(42),
             seed_scheme: "lr2".into(),
             encoded: encode_beatoraja_ghost(&[0, 1, 2, 3, 4]).unwrap(),
-            lr2_pms_layout: None,
+            local_lr2: false,
+            lr2_layout: None,
         };
         let target = mybest_ghost_target(record(3, 5)).unwrap();
         assert_eq!(target.playback.arrangement().lr2_seed, Some(42));
@@ -1118,6 +1162,24 @@ mod tests {
             seed_scheme: SeedScheme::Beatoraja24,
             double_option: None,
         };
+        // An LR2-format seed controls static branches and fixed RANDOM. It
+        // carries no claim that S-RANDOM was placed by the OpenLR2 loader.
+        for judges in [None, Some(vec![Judge::PGreat, Judge::Great])] {
+            let mut row = entry(Some(0));
+            row.arrange_1p = Some("S-RANDOM".into());
+            row.arrange_2p = Some("RANDOM".into());
+            row.seed_scheme = SeedScheme::Lr2;
+            let target =
+                bms_ir_battle_target("bms-ir".into(), row, SourceKeyMode::K7, Ok(judges)).unwrap();
+            let arrangement = target.playback.arrangement();
+            assert_eq!(arrangement.lr2_seed, Some(0));
+            assert_eq!(arrangement.arrange, ArrangeOption::SRandom);
+            assert_eq!(
+                arrangement.s_random_scheme,
+                crate::screens::play_session::SRandomScheme::default()
+            );
+            assert!(arrangement.chart.is_none());
+        }
         for (mode, double_option, seed, usable) in [
             (SourceKeyMode::K7, None, None, false),
             (SourceKeyMode::K7, None, Some(-1), false),

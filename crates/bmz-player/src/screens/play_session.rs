@@ -201,6 +201,8 @@ pub struct PlaySessionOptions {
     /// opponent chart and gameplay advances this replay without taking over
     /// the primary input lanes.
     pub battle_opponent: Option<BattleOpponentOptions>,
+    /// A local MYBEST can retain both DP lane seeds but lack the original LR2 branch seed.
+    pub battle_uses_stored_flip_seeds: bool,
     /// An IR opponent with no usable seed cannot fall back to autoplay.
     pub require_battle_ghost: bool,
     /// Preload-only output consumed by `build_game_session*`.
@@ -595,6 +597,7 @@ impl Default for PlaySessionOptions {
             replay_player: None,
             viewer_replay_seek: false,
             battle_opponent: None,
+            battle_uses_stored_flip_seeds: false,
             require_battle_ghost: false,
             opponent_chart: None,
             sample_rate: 48_000,
@@ -715,6 +718,8 @@ pub use sp_to_dp::apply_sp_to_dp;
 
 use arrange_algorithm::*;
 use arrange_lr2::*;
+pub(crate) use arrange_lr2::{is_fixed_lr2_flip, is_lr2_s_random, supports_lr2_s_random};
+pub(crate) use arrange_permutation::checked_lane_pattern;
 use arrange_permutation::*;
 use arrange_pipeline::*;
 use arrange_rng::*;

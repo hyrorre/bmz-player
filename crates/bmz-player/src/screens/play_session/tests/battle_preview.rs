@@ -164,6 +164,11 @@ fn battle_preview_draws_lr2_random_lanes_from_a_fresh_sequence() {
     assert!(preview_arrange_pattern(SourceKeyMode::K7, &out_of_range).is_none());
     let s_random = lr2_arrangement(ArrangeOption::SRandom, ArrangeOption::Normal, 2179);
     assert!(preview_arrange_pattern(SourceKeyMode::K7, &s_random).is_none());
+    let mut mixed = lr2_arrangement(ArrangeOption::Random, ArrangeOption::SRandom, 2179);
+    mixed.arrange_pattern = Some(pattern);
+    assert!(preview_arrange_pattern(SourceKeyMode::K14, &mixed).is_none());
+    // A second option that only consumes draws doesn't invalidate SP's table.
+    assert!(preview_arrange_pattern(SourceKeyMode::K7, &mixed).is_some());
 }
 
 #[test]

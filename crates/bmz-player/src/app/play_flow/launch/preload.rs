@@ -1108,7 +1108,14 @@ fn apply_battle_target_replication(
 
     options.arrange = arrangement.arrange;
     options.arrange_2p = arrangement.arrange_2p;
-    options.double_option = arrangement.double_option.normalize_for_key_mode(key_mode);
+    // An empty 2P channel can make a song listed as SP play as DP in LR2.
+    // Preserve the recorded FLIP and second seed until the LR2 read resolves
+    // the actual mode. Bare IR seeds still use the selected chart's layout.
+    let lr2_chart = arrangement.chart.as_deref().filter(|c| c.lr2.is_some());
+    options.double_option = match arrangement.double_option {
+        DoubleOption::Flip if lr2_chart.is_some() => DoubleOption::Flip,
+        other => other.normalize_for_key_mode(key_mode),
+    };
     options.arrange_pattern = None;
     options.random_trainer_seed = None;
     options.lr2_seed = None;
@@ -1119,10 +1126,11 @@ fn apply_battle_target_replication(
     }
 
     let mut copied_chart = false;
-    // A replay can store the 1P permutation instead of its seed and still need a 2P seed.
+    // A fixed 1P side may need no seed. A recorded 2P side still has its
+    // independent seed, even when the fixed side needs no pattern either.
     if arrangement.arrange_seed.is_some()
-        || (key_mode.is_double()
-            && arrangement.arrange_pattern.is_some()
+        || ((key_mode.is_double() || lr2_chart.is_some())
+            && (arrangement.arrange_pattern.is_some() || !arrangement.arrange.uses_seed())
             && arrangement.arrange_seed_2p.is_some())
     {
         options.arrange_seed = arrangement.arrange_seed;
@@ -1143,10 +1151,18 @@ fn apply_battle_target_replication(
     // The LR2 resolver is needed even if the replay already carries a lane pattern.
     options.lr2_seed = arrangement.lr2_seed;
 
-    if arrangement.arrange_pattern.is_some() {
+    if arrangement.arrange_pattern.is_some()
+        || lr2_chart.is_some_and(|chart| chart.random.is_some() || chart.switches.is_some())
+    {
         copied_chart = true;
     }
     if copied_chart || options.lr2_seed.is_some() {
+        if let Some(chart) = lr2_chart {
+            // When there is no LR2 seed a recorded BMZ layout may still rely
+            // on explicit static branches. Assists belong to the opponent.
+            options.bms_random_choices = chart.random.clone();
+            options.bms_switch_choices = chart.switches.clone();
+        }
         options.arrange_pattern = arrangement.arrange_pattern.clone();
         options.legacy_arrange_seed = arrangement.legacy_arrange_seed;
         options.s_random_scheme = arrangement.s_random_scheme;
@@ -1163,9 +1179,17 @@ fn apply_battle_target_replication(
         );
     }
     if replication == ChartReplicationModeConfig::RivalChartMirror {
-        if options.lr2_seed.is_some() {
+        // A recorded branch can change the number of keys even without an LR2 seed.
+        if options.lr2_seed.is_some() || (lr2_chart.is_some() && copied_chart) {
             options.mirror_lr2_arrangement = true;
         } else {
+            // Without any saved lanes, swap NORMAL and MIRROR on both sides
+            // of a recorded FLIP. A locally drawn RANDOM stays untouched.
+            let key_mode = if lr2_chart.is_some() && options.double_option == DoubleOption::Flip {
+                key_mode.raw().battle_mode().map(SourceKeyMode::new).unwrap_or(key_mode)
+            } else {
+                key_mode
+            };
             mirror_replicated_chart(options, key_mode, copied_chart);
         }
     }
@@ -1424,6 +1448,7 @@ mod rival_replication_tests {
 
     fn battle_arrangement() -> BattleTargetArrangement {
         BattleTargetArrangement {
+            chart: None,
             arrange: ArrangeOption::Random,
             arrange_2p: ArrangeOption::Mirror,
             double_option: DoubleOption::Flip,
@@ -1532,6 +1557,23 @@ mod rival_replication_tests {
         assert_eq!(options.arrange_seed, Some(0x123456));
         assert_eq!(options.arrange_seed_2p, None);
         assert!(!options.legacy_arrange_seed);
+    }
+
+    #[test]
+    fn battle_rival_chart_copies_a_second_side_seed_even_with_a_seedless_normal_side() {
+        let mut arrangement = battle_arrangement();
+        arrangement.arrange = ArrangeOption::Normal;
+        arrangement.arrange_2p = ArrangeOption::SRandom;
+        arrangement.arrange_seed_2p = Some(1234);
+        let mut options = PlayStartOptions { arrange_seed_2p: Some(1), ..Default::default() };
+        apply_battle_target_replication(
+            &mut options,
+            &arrangement,
+            ChartReplicationModeConfig::RivalChart,
+            SourceKeyMode::K14,
+        );
+        assert_eq!(options.arrange_seed_2p, Some(1234));
+        assert_eq!(options.lr2_placement, crate::screens::play_session::Lr2PlacementMode::Copied);
     }
 
     #[test]
@@ -2607,6 +2649,7 @@ mod openlr2_battle_placement_tests {
         let applied = played.applied_arrange;
         assert_eq!(applied.s_random_scheme, SRandomScheme::OpenLr2V1);
         let arrangement = BattleTargetArrangement {
+            chart: None,
             arrange: applied.arrange,
             arrange_2p: applied.arrange_2p,
             double_option: DoubleOption::Off,
@@ -3507,6 +3550,752 @@ mod openlr2_battle_placement_tests {
     const DSC_NINE: &str = "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00116:01\n#00211:01\n\
         #00312:01\n#00413:01\n#00514:01\n#00615:01\n#00718:01\n#00819:01\n#00926:01\n";
 
+    fn assert_same_objects(
+        actual: &bmz_chart::model::PlayableChart,
+        expected: &bmz_chart::model::PlayableChart,
+    ) {
+        let objects = |chart: &bmz_chart::model::PlayableChart| {
+            chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .map(|n| (n.lane, n.time, n.kind, n.sound, n.damage))
+                .collect::<Vec<_>>()
+        };
+        let holds = |chart: &bmz_chart::model::PlayableChart| {
+            chart
+                .long_notes
+                .iter()
+                .map(|ln| (ln.lane, ln.start_time, ln.end_time, ln.style, ln.sound))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(objects(actual), objects(expected));
+        assert_eq!(holds(actual), holds(expected));
+        assert_eq!(actual.scroll_events, expected.scroll_events);
+    }
+
+    /// Both ways of reading the saved EX attempt must resolve the same chart as
+    /// the input replay, including SP draws which aren't visible on the host.
+    fn check_lr2_battle_paths(
+        root: &std::path::Path,
+        library: &LibraryDatabase,
+        id: i64,
+        listed: SourceKeyMode,
+        played: &crate::screens::play_session::PreparedPlayChart,
+    ) {
+        use crate::app::select_ir_battle::{mybest_ghost_target, mybest_seed_playback};
+        use ChartReplicationModeConfig::{None as NoCopy, RivalChart, RivalOption};
+
+        let replay = saved_replay(root, played);
+        let (db, path) = store_played(root, played, false);
+        assert!(path.is_empty());
+        let record = || db.best_battle_ghost(played.score_key).unwrap().unwrap();
+        let seed = mybest_seed_playback(record()).unwrap();
+        assert!(matches!(seed, BattleTargetPlayback::RecordedSeed(_)));
+        let target = mybest_ghost_target(record()).unwrap();
+        assert!(matches!(target.playback, BattleTargetPlayback::Ghost { .. }));
+        assert_eq!(target.playback.arrangement(), seed.arrangement());
+        let input = BattleTargetPlayback::Replay(Box::new(replay));
+        let play = |playback: BattleTargetPlayback, replication| {
+            let arrangement = playback.arrangement();
+            let mut start = PlayStartOptions {
+                session_mode: SessionMode::GBattle,
+                battle_target: Some(BattleTarget { playback, ..target.clone() }),
+                arrange: ArrangeOption::Mirror,
+                arrange_seed: Some(77),
+                arrange_seed_2p: Some(78),
+                bms_random_seed: Some(4321),
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            };
+            apply_battle_target_replication(&mut start, &arrangement, replication, listed);
+            if !replication.copies_chart() {
+                assert_eq!(start.arrange_seed, Some(77));
+                assert_eq!(start.arrange_seed_2p, Some(78));
+                assert_eq!(start.lr2_seed, None);
+                assert_eq!(start.bms_random_choices, None);
+                assert_eq!(start.lr2_placement, Lr2PlacementMode::Auto);
+                assert_eq!(
+                    start.arrange,
+                    if replication == NoCopy { ArrangeOption::Mirror } else { arrangement.arrange }
+                );
+            }
+            let result = started(library, id, listed, start).unwrap();
+            assert_same_objects(result.opponent_chart.as_deref().unwrap(), &played.chart);
+            result
+        };
+        let reference = play(input, RivalChart);
+        if played.chart.source_key_mode() == SourceKeyMode::K9 {
+            assert!(reference.chart.lane_notes.iter().flatten().all(|n| n.damage.is_none()));
+        }
+        for playback in [seed, target.playback.clone()] {
+            let copy = play(playback, RivalChart);
+            assert_same_objects(&copy.chart, &reference.chart);
+            assert_eq!(copy.applied_arrange.lr2_seed, played.applied_arrange.lr2_seed);
+            assert_eq!(
+                copy.applied_arrange.s_random_scheme,
+                played.applied_arrange.s_random_scheme
+            );
+            assert_eq!(copy.applied_arrange.double_option, played.applied_arrange.double_option);
+        }
+        if played.chart.source_key_mode().is_double() {
+            assert_same_objects(&reference.chart, &played.chart);
+        } else if played.chart.source_key_mode() != SourceKeyMode::K9 {
+            assert_eq!(player_side(&reference.chart), player_side(&played.chart));
+        }
+        for setting in [NoCopy, RivalOption] {
+            play(target.playback.clone(), setting);
+        }
+    }
+
+    #[test]
+    fn s_random_mybest_restores_openlr2_draws_including_the_unplayed_side() {
+        use ArrangeOption::{Random, SRandom, SRandomEx};
+        for (text, first, second) in [
+            (LISTED_AS_SEVEN_KEYS, SRandom, Random),
+            (TEXT, SRandom, Random),
+            (SECOND_SIDE_TEXT, SRandom, SRandom),
+            (SECOND_SIDE_TEXT, SRandom, SRandomEx),
+            ("#PLAYER 3\n#BPM 120\n#00111:0101\n#00225:0101\n", Random, SRandom),
+            (DP_BATTLE_TEXT, Random, SRandom),
+            (DP_BATTLE_TEXT, SRandom, Random),
+        ] {
+            let (dir, library, id, listed) = imported(text);
+            let start = PlayStartOptions {
+                arrange: first,
+                arrange_2p: second,
+                arrange_seed: Some(5),
+                arrange_seed_2p: Some(6),
+                bms_random_seed: Some(1),
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            let applied = &played.applied_arrange;
+            assert_eq!(applied.arrange_2p, second);
+            assert!(
+                applied.s_random_scheme == SRandomScheme::OpenLr2V1
+                    || applied.s_random_scheme_2p == Some(SRandomScheme::OpenLr2V1)
+            );
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+        }
+    }
+
+    fn assert_battle_input_kept(
+        library: &LibraryDatabase,
+        id: i64,
+        mut replay: crate::storage::replay::ReplayFile,
+        press: Lane,
+        hold: Lane,
+    ) {
+        replay.events[0].lane = press;
+        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+            lane: hold,
+            alternate_scratch: false,
+            started_at: bmz_core::time::TimeUs(0),
+            scratch_direction: None,
+        });
+        check_battle_replay(library, id, &mut replay).unwrap();
+        assert_eq!(replay.events[0].lane, press);
+        assert_eq!(replay.ready_holds[0].lane, hold);
+    }
+
+    #[test]
+    fn bmz_s_random_under_lr2_keeps_the_extra_keys_of_a_five_key_listing() {
+        let (dir, library, id, listed) =
+            imported("#BPM 120\n#WAV01 a.wav\n#00111:01010101\n#00118:00\n");
+        assert_eq!(listed, SourceKeyMode::K5);
+        let start = PlayStartOptions {
+            arrange: ArrangeOption::SRandom,
+            arrange_seed: Some(52),
+            bms_random_seed: Some(1),
+            s_random_scheme: SRandomScheme::Legacy40MsV1,
+            lr2_placement: Lr2PlacementMode::Recorded,
+            ..Default::default()
+        };
+        let played = started(&library, id, listed, start).unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K7);
+        assert_eq!(played.applied_arrange.double_option, DoubleOption::Off);
+        assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::Legacy40MsV1);
+        let mut replay = saved_replay(dir.path(), &played);
+        assert_battle_input_kept(&library, id, replay.clone(), Lane::Key6, Lane::Key7);
+        replay.version = 3;
+        replay.lr2_seed = None;
+        replay.bms_random_choices = None;
+        replay.bms_switch_choices = None;
+        assert_battle_input_kept(&library, id, replay, Lane::Key6, Lane::Key7);
+    }
+
+    const LISTED_AS_SP: &str =
+        "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00218:01\n#00319:01\n#00121:00\n";
+
+    #[test]
+    fn fixed_flip_mybest_restores_the_played_dp_layout_and_branches() {
+        use ArrangeOption::{Mirror, Normal, Random};
+        let branch = format!(
+            "{LISTED_AS_SP}#RANDOM 2\n#IF 1\n#00413:01\n#ENDIF\n#IF 2\n#00414:01\n#ENDIF\n#ENDRANDOM\n"
+        );
+        let ten = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00222:01\n#00314:01\n";
+        for (text, first, second, choices, mode) in [
+            (LISTED_AS_SP, Normal, Normal, None, SourceKeyMode::K14),
+            (branch.as_str(), Mirror, Mirror, Some(vec![2]), SourceKeyMode::K14),
+            (branch.as_str(), Normal, Random, None, SourceKeyMode::K14),
+            (DP_BATTLE_TEXT, Random, Mirror, None, SourceKeyMode::K14),
+            (ten, Random, Random, None, SourceKeyMode::K10),
+        ] {
+            let (dir, library, id, listed) = imported(text);
+            let start = PlayStartOptions {
+                arrange: first,
+                arrange_2p: second,
+                double_option: DoubleOption::Flip,
+                bms_random_seed: Some(1),
+                bms_random_choices: choices,
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            assert_eq!(played.chart.source_key_mode(), mode);
+            assert_eq!(played.applied_arrange.double_option, DoubleOption::Flip);
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+        }
+    }
+
+    #[test]
+    fn fixed_flip_mybest_keeps_old_dp_seeds_and_mirrors_after_the_lr2_read() {
+        use crate::app::select_ir_battle::mybest_ghost_target;
+        use ArrangeOption::{Mirror, Normal, Random};
+        use ChartReplicationModeConfig::{RivalChart, RivalChartMirror};
+        let (dir, library, id, listed) = imported(LISTED_AS_SP);
+        assert_eq!(listed, SourceKeyMode::K7);
+        for (second, seed) in
+            [(Normal, None), (Mirror, None), (Random, Some(0)), (Random, Some(109))]
+        {
+            let start = PlayStartOptions {
+                arrange_2p: second,
+                double_option: DoubleOption::Flip,
+                arrange_seed: Some(42),
+                arrange_seed_2p: seed,
+                bms_random_choices: Some(Vec::new()),
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K14);
+            let (db, path) = store_played(dir.path(), &played, false);
+            assert!(path.is_empty());
+            // Neither the layout row nor the fallback belongs to imported scores.
+            db.conn().execute("UPDATE score_history SET source_kind = 'Beatoraja'", []).unwrap();
+            let imported = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            assert!(imported.lr2_layout.is_none());
+            db.conn().execute("UPDATE score_history SET source_kind = 'Local'", []).unwrap();
+            db.conn().execute("DELETE FROM score_history_lr2_s_random", []).unwrap();
+            if seed.is_none() {
+                db.conn().execute("UPDATE score_history SET random_seed = NULL", []).unwrap();
+            }
+            let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            assert_eq!(record.random_seed, seed.map(|p2| 42 + (p2 << 24)));
+            let arrangement = mybest_ghost_target(record).unwrap().playback.arrangement();
+            for mode in [
+                RivalChart,
+                RivalChartMirror,
+                ChartReplicationModeConfig::RivalOption,
+                ChartReplicationModeConfig::None,
+            ] {
+                let options = g_battle_in(&arrangement, mode, listed.raw());
+                let copy = prepare_play_chart(&library, id, &options, false).unwrap();
+                assert_same_objects(copy.opponent_chart.as_ref().unwrap(), &played.chart);
+                if mode == ChartReplicationModeConfig::None {
+                    assert_eq!(copy.applied_arrange.double_option, DoubleOption::Off);
+                    continue;
+                }
+                assert_eq!(copy.applied_arrange.double_option, DoubleOption::Flip);
+                match mode {
+                    RivalChart => assert_same_objects(&copy.chart, &played.chart),
+                    RivalChartMirror => {
+                        assert_eq!(
+                            sorted(lanes(&copy.chart)),
+                            mirrored_keys(&lanes(&played.chart))
+                        );
+                    }
+                    _ => {
+                        let own = PlayStartOptions {
+                            arrange_2p: second,
+                            double_option: DoubleOption::Flip,
+                            bms_random_seed: Some(4321),
+                            ..Default::default()
+                        };
+                        assert_same_objects(
+                            &copy.chart,
+                            &started(&library, id, listed, own).unwrap().chart,
+                        );
+                    }
+                }
+            }
+            db.conn().execute("UPDATE score_history SET source_kind = 'Beatoraja'", []).unwrap();
+            let imported = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            let target = mybest_ghost_target(imported).unwrap();
+            assert!(target.playback.arrangement().chart.is_none());
+        }
+    }
+
+    #[test]
+    fn old_flip_mybest_keeps_the_selected_branch_on_same_arrangement_retry() {
+        use crate::app::select_ir_battle::mybest_ghost_target;
+        // LR2 scans #IF 1 for the mode. The two seeds select different notes.
+        let (dir, library, id, listed) = imported(&SECOND_SIDE_TEXT.replace("#IF 2", "#IF 1"));
+        let played = started(
+            &library,
+            id,
+            listed,
+            PlayStartOptions {
+                double_option: DoubleOption::Flip,
+                arrange_2p: ArrangeOption::Random,
+                bms_random_seed: Some(391),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K14);
+        let (db, _) = store_played(dir.path(), &played, false);
+        db.conn().execute("DELETE FROM score_history_lr2_s_random", []).unwrap();
+        for packed in [true, false] {
+            if !packed {
+                db.conn().execute("UPDATE score_history SET random_seed = NULL", []).unwrap();
+            }
+            let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            assert_eq!(record.random_seed.is_some(), packed);
+            let target = mybest_ghost_target(record).unwrap();
+            let start = |seed| PlayStartOptions {
+                session_mode: SessionMode::GBattle,
+                battle_target: Some(target.clone()),
+                bms_random_seed: Some(seed),
+                ..Default::default()
+            };
+            let mut first = start(391);
+            apply_battle_target_replication(
+                &mut first,
+                &target.playback.arrangement(),
+                ChartReplicationModeConfig::RivalChart,
+                listed,
+            );
+            let initial = started(&library, id, listed, first).unwrap();
+            assert_eq!(initial.applied_arrange.bms_random_choices, [1]);
+            let opponent = initial.opponent_chart.as_ref().unwrap();
+            assert_eq!(opponent.source_key_mode(), SourceKeyMode::K14);
+            assert_same_objects(&initial.chart, opponent);
+            for retry in SAME_ARRANGE_ROUTES {
+                let mut again = start(1);
+                retry(&mut again, &initial.applied_arrange);
+                let retried = started(&library, id, listed, again).unwrap();
+                assert_same_objects(&retried.chart, &initial.chart);
+                assert_same_objects(retried.opponent_chart.as_ref().unwrap(), opponent);
+            }
+        }
+    }
+
+    #[test]
+    fn old_flip_mybest_without_a_seed_mirrors_only_the_fixed_options() {
+        use crate::app::select_ir_battle::mybest_ghost_target;
+        use ChartReplicationModeConfig::{RivalChart, RivalChartMirror};
+        let (dir, library, id, listed) = imported(LISTED_AS_SP);
+        let played = started(
+            &library,
+            id,
+            listed,
+            PlayStartOptions {
+                double_option: DoubleOption::Flip,
+                arrange_2p: ArrangeOption::Random,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (db, _) = store_played(dir.path(), &played, false);
+        db.conn().execute("DELETE FROM score_history_lr2_s_random", []).unwrap();
+        for seed in [None, Some(-1_i64)] {
+            db.conn().execute("UPDATE score_history SET random_seed = ?1", [seed]).unwrap();
+            let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            let arrangement = mybest_ghost_target(record).unwrap().playback.arrangement();
+            let play = |mode| {
+                let options = g_battle_in(&arrangement, mode, listed.raw());
+                prepare_play_chart(&library, id, &options, false).unwrap()
+            };
+            let copy = play(RivalChart);
+            let mirror = play(RivalChartMirror);
+            assert_eq!(mirror.applied_arrange.arrange, ArrangeOption::Mirror);
+            assert_eq!(mirror.applied_arrange.arrange_2p, ArrangeOption::Random);
+            assert_same_objects(&mirror.chart, &copy.chart);
+            assert_same_objects(mirror.opponent_chart.as_ref().unwrap(), &copy.chart);
+        }
+    }
+
+    #[test]
+    fn lr2_fixed_battle_replays_keep_the_played_keys_without_flip() {
+        let five = "#BPM 120\n#WAV01 a.wav\n#00111:01010101\n#00118:00\n";
+        for (text, expected_list, played_mode, press, hold) in [
+            (five, SourceKeyMode::K5, SourceKeyMode::K7, Lane::Key6, Lane::Key7),
+            (LISTED_AS_SP, SourceKeyMode::K7, SourceKeyMode::K14, Lane::Key8, Lane::Scratch2),
+        ] {
+            let (dir, library, id, listed) = imported(text);
+            assert_eq!(listed, expected_list);
+            for arrange in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::Random] {
+                let start =
+                    PlayStartOptions { arrange, bms_random_seed: Some(1), ..Default::default() };
+                let played = started(&library, id, listed, start).unwrap();
+                assert_eq!(played.chart.source_key_mode(), played_mode);
+                let mut replay = saved_replay(dir.path(), &played);
+                assert_eq!(replay.double_option(), DoubleOption::Off);
+                assert_eq!(replay.arrange_option(), arrange);
+                assert_battle_input_kept(&library, id, replay.clone(), press, hold);
+                replay.lr2_seed = None;
+                assert_battle_input_kept(&library, id, replay.clone(), press, hold);
+                replay.version = 3;
+                replay.bms_random_choices = None;
+                replay.bms_switch_choices = None;
+                assert_battle_input_kept(&library, id, replay, press, hold);
+            }
+        }
+    }
+
+    #[test]
+    fn lr2_fixed_battle_replay_filters_display_inputs_on_a_double_listing() {
+        let (dir, library, id, listed) = imported(SECOND_SIDE_TEXT);
+        assert_eq!(listed, SourceKeyMode::K14);
+        let start = PlayStartOptions { bms_random_seed: Some(1), ..Default::default() };
+        let played = started(&library, id, listed, start).unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K7);
+        let mut replay = saved_replay(dir.path(), &played);
+        replay.events.push(bmz_core::replay::ReplayEvent { lane: Lane::Key8, ..replay.events[0] });
+        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+            lane: Lane::Scratch2,
+            alternate_scratch: false,
+            started_at: bmz_core::time::TimeUs(0),
+            scratch_direction: None,
+        });
+        check_battle_replay(&library, id, &mut replay).unwrap();
+        assert_eq!(replay.events.len(), 1);
+        assert_eq!(replay.events[0].lane, Lane::Key1);
+        assert!(replay.ready_holds.is_empty());
+    }
+
+    #[test]
+    fn a_recorded_dp_flip_survives_an_sp_listing_in_battle() {
+        let (dir, library, id, listed) = imported(LISTED_AS_SP);
+        assert_eq!(listed, SourceKeyMode::K7);
+        for (mode, choices) in [
+            (Lr2PlacementMode::Auto, None),
+            (Lr2PlacementMode::Recorded, None),
+            (Lr2PlacementMode::Recorded, Some(Vec::new())),
+        ] {
+            let start = PlayStartOptions {
+                arrange_2p: ArrangeOption::SRandom,
+                double_option: DoubleOption::Flip,
+                arrange_seed_2p: Some(109),
+                bms_random_seed: Some(1),
+                bms_random_choices: choices,
+                lr2_placement: mode,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K14);
+            assert_eq!(played.applied_arrange.double_option, DoubleOption::Flip);
+            assert!(
+                played
+                    .chart
+                    .lane_notes
+                    .iter()
+                    .flatten()
+                    .all(|n| KeyMode::K14.is_second_player(n.lane))
+            );
+            let replay = saved_replay(dir.path(), &played);
+            assert_battle_input_kept(&library, id, replay, Lane::Key8, Lane::Key14);
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+        }
+    }
+
+    #[test]
+    fn dp_flip_mirrors_the_actual_second_side_when_only_branches_are_recorded() {
+        use crate::app::select_ir_battle::mybest_ghost_target;
+        use bmz_core::time::TimeUs;
+        let (dir, library, id, listed) = imported(LISTED_AS_SP);
+        let start = PlayStartOptions {
+            arrange: ArrangeOption::SRandom,
+            double_option: DoubleOption::Flip,
+            arrange_seed: Some(52),
+            bms_random_choices: Some(Vec::new()),
+            lr2_placement: Lr2PlacementMode::Recorded,
+            ..Default::default()
+        };
+        let original = started(&library, id, listed, start).unwrap();
+        assert_eq!(original.applied_arrange.lr2_seed, None);
+        // This local replay predates the rule field. Resolve it from the selected slot.
+        let mut replay = saved_replay(dir.path(), &original);
+        replay.rule_mode = None;
+        replay.events[0].lane = Lane::Key14;
+        let chart = crate::screens::play_session::load_source_chart_for_chart_with_verified_bytes(
+            &library, id, None, None,
+        )
+        .unwrap();
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        crate::app::play_flow_practice::prepare_battle_replay(
+            &library,
+            id,
+            &chart,
+            &profile,
+            &mut replay,
+            None,
+        )
+        .unwrap();
+        assert_eq!(replay.events[0].lane, Lane::Key14);
+        let (db, _) = store_played(dir.path(), &original, false);
+        let target =
+            mybest_ghost_target(db.best_battle_ghost(original.score_key).unwrap().unwrap())
+                .unwrap();
+        for playback in [BattleTargetPlayback::Replay(Box::new(replay)), target.playback.clone()] {
+            let mut copy = PlayStartOptions {
+                session_mode: SessionMode::GBattle,
+                battle_target: Some(BattleTarget { playback: playback.clone(), ..target.clone() }),
+                ..Default::default()
+            };
+            apply_battle_target_replication(
+                &mut copy,
+                &playback.arrangement(),
+                ChartReplicationModeConfig::RivalChartMirror,
+                listed,
+            );
+            let mirrored = started(&library, id, listed, copy).unwrap();
+            assert_same_objects(mirrored.opponent_chart.as_ref().unwrap(), &original.chart);
+            assert_eq!(mirrored.applied_arrange.arrange_2p, ArrangeOption::Mirror);
+            assert_eq!(
+                lanes(&mirrored.chart),
+                [
+                    (Lane::Key8.index(), TimeUs(6_000_000)),
+                    (Lane::Key9.index(), TimeUs(4_000_000)),
+                    (Lane::Key14.index(), TimeUs(2_000_000))
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn dp_flip_restores_both_sides_and_branches_in_replays_retries_and_battles() {
+        use ArrangeOption::{Random, SRandom};
+        use SRandomScheme::{Legacy40MsV1, OpenLr2V1};
+        let cases = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/legacy-compare/cases");
+        for (name, first, second, scheme) in [
+            ("dp_flip_10k", SRandom, Random, OpenLr2V1),
+            ("dp_flip_10k", Random, SRandom, OpenLr2V1),
+            ("dp_flip_14k", SRandom, Random, OpenLr2V1),
+            ("dp_flip_14k", Random, SRandom, OpenLr2V1),
+            ("dp_flip_14k", SRandom, SRandom, OpenLr2V1),
+            // FLIP used BMZ's per-note placement before OpenLR2 supported it here.
+            ("dp_flip_14k", SRandom, Random, Legacy40MsV1),
+            ("dp_flip_10k", Random, SRandom, Legacy40MsV1),
+        ] {
+            let text = std::fs::read_to_string(cases.join(name).join("chart.bms")).unwrap();
+            let (dir, library, id, listed) = imported(&text);
+            let start = PlayStartOptions {
+                arrange: first,
+                arrange_2p: second,
+                double_option: DoubleOption::Flip,
+                arrange_seed: Some(52),
+                arrange_seed_2p: Some(109),
+                bms_random_seed: Some(1),
+                s_random_scheme: Legacy40MsV1,
+                lr2_placement: if scheme == OpenLr2V1 {
+                    Lr2PlacementMode::Auto
+                } else {
+                    Lr2PlacementMode::Recorded
+                },
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            let applied = &played.applied_arrange;
+            assert_eq!(applied.double_option, DoubleOption::Flip);
+            assert_eq!(applied.bms_random_choices.len(), 1);
+            let mut replay = saved_replay(dir.path(), &played);
+            assert_eq!(replay.double_option(), DoubleOption::Flip);
+            assert_eq!(replay.double_option_bucket(), DoubleOption::Off.score_bucket());
+            assert_eq!((replay.arrange_option(), replay.arrange_2p_option()), (first, second));
+            assert_eq!(replay.lr2_seed, Some(1));
+            assert_eq!(replay.bms_random_choices.as_ref(), Some(&applied.bms_random_choices));
+            if first == SRandom {
+                assert_eq!(replay.effective_s_random_scheme().unwrap(), scheme);
+            }
+            if second == SRandom {
+                assert_eq!(replay.effective_s_random_scheme_2p().unwrap(), scheme);
+            }
+            let check = |start| {
+                let same = started(&library, id, listed, start).unwrap();
+                assert_same_objects(&same.chart, &played.chart);
+                assert_eq!(same.applied_arrange.double_option, DoubleOption::Flip);
+                assert_eq!(same.applied_arrange.lr2_seed, Some(1));
+                assert_eq!(same.applied_arrange.bms_random_choices, applied.bms_random_choices);
+            };
+            let mut playback = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut playback, &replay).unwrap();
+            check(playback);
+            for route in SAME_ARRANGE_ROUTES {
+                let mut retry = PlayStartOptions::default();
+                route(&mut retry, applied);
+                check(retry);
+            }
+            check_battle_replay(&library, id, &mut replay).unwrap();
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+        }
+    }
+
+    #[test]
+    fn s_random_mybest_keeps_bmz_schemes_and_explicit_branches_under_lr2() {
+        let with_switch = format!(
+            "{LISTED_AS_SEVEN_KEYS}#SWITCH 2\n#CASE 1\n#00711:01\n#SKIP\n#CASE 2\n#00712:01\n#ENDSW\n"
+        );
+        for (text, choices) in [(DP_BATTLE_TEXT, None), (with_switch.as_str(), Some(vec![2]))] {
+            let (dir, library, id, listed) = imported(text);
+            let start = PlayStartOptions {
+                arrange: ArrangeOption::SRandom,
+                arrange_2p: ArrangeOption::SRandom,
+                arrange_seed: Some(52),
+                arrange_seed_2p: Some(109),
+                bms_random_seed: Some(214),
+                bms_random_choices: choices.clone(),
+                bms_switch_choices: choices.as_ref().map(|_| vec![2]),
+                s_random_scheme: SRandomScheme::Legacy40MsV1,
+                s_random_scheme_2p: Some(SRandomScheme::NoThresholdV1),
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            assert_eq!(played.applied_arrange.s_random_scheme, SRandomScheme::Legacy40MsV1);
+            if let Some(choices) = choices {
+                assert_eq!(played.applied_arrange.lr2_seed, None);
+                assert_eq!(played.applied_arrange.bms_random_choices, choices);
+                assert_eq!(played.applied_arrange.bms_switch_choices, [2]);
+            } else {
+                assert_eq!(played.applied_arrange.lr2_seed, Some(214));
+                assert_eq!(
+                    played.applied_arrange.s_random_scheme_2p,
+                    Some(SRandomScheme::NoThresholdV1)
+                );
+            }
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+        }
+    }
+
+    #[test]
+    fn legacy_battle_uses_the_shared_seed_for_a_missing_second_side() {
+        use crate::app::select_ir_battle::mybest_seed_playback;
+        let (dir, library, id, listed) = imported(DP_BATTLE_TEXT);
+        for arrange in [ArrangeOption::Normal, ArrangeOption::Mirror] {
+            let start = PlayStartOptions {
+                arrange,
+                arrange_2p: ArrangeOption::SRandom,
+                arrange_seed: Some(52),
+                legacy_arrange_seed: true,
+                s_random_scheme: SRandomScheme::Legacy40MsV1,
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..Default::default()
+            };
+            let mut played = started(&library, id, listed, start).unwrap();
+            assert!(played.applied_arrange.legacy_seed);
+            assert_eq!(played.applied_arrange.pattern.is_some(), arrange == ArrangeOption::Mirror);
+            let second = played.applied_arrange.seed_2p.take().unwrap();
+            let mut replay = saved_replay(dir.path(), &played);
+            assert!(replay.uses_legacy_seed_scheme());
+            assert_eq!(replay.arrange_seed_2p, None);
+            check_battle_replay(&library, id, &mut replay).unwrap();
+            check_lr2_battle_paths(dir.path(), &library, id, listed, &played);
+
+            // A side seed cannot replace a missing shared seed. Conversely, a
+            // current record must supply the independent seed of the per-note side.
+            for (legacy, first, second) in [(true, None, Some(second)), (false, Some(52), None)] {
+                played.applied_arrange.legacy_seed = legacy;
+                played.applied_arrange.seed = first;
+                played.applied_arrange.seed_2p = second;
+                let mut replay = saved_replay(dir.path(), &played);
+                assert!(check_battle_replay(&library, id, &mut replay).is_err());
+                let (db, _) = store_played(dir.path(), &played, false);
+                let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+                assert!(matches!(
+                    mybest_seed_playback(record),
+                    Some(BattleTargetPlayback::Seed { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_s_random_history_never_infers_openlr2_or_disables_a_valid_ghost() {
+        let (dir, library, id, listed) = imported(DP_BATTLE_TEXT);
+        let start = PlayStartOptions {
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::SRandom,
+            arrange_seed: Some(5),
+            arrange_seed_2p: Some(6),
+            bms_random_seed: Some(321),
+            lr2_placement: Lr2PlacementMode::Auto,
+            ..Default::default()
+        };
+        let played = started(&library, id, listed, start).unwrap();
+        let (db, _) = store_played(dir.path(), &played, false);
+        let saved: String = db
+            .conn()
+            .query_row("SELECT layout_json FROM score_history_lr2_s_random", [], |r| r.get(0))
+            .unwrap();
+        let fallback = || {
+            let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            let target = crate::app::select_ir_battle::mybest_ghost_target(record).unwrap();
+            let layout = target.playback.arrangement();
+            assert_eq!(layout.s_random_scheme, SRandomScheme::default());
+            assert_eq!(layout.lr2_seed, None);
+            assert_eq!(
+                layout.packed_seed,
+                played.applied_arrange.packed_beatoraja_seed_from_sides()
+            );
+        };
+        for invalid in [
+            saved.replace("openlr2_v1", "unknown_v1"),
+            saved.replace("\"lr2_seed\":321", "\"lr2_seed\":null"),
+            saved.replace("\"lr2_seed\":321", "\"lr2_seed\":32767"),
+            saved.replace("\"s_random_scheme_2p\":\"openlr2_v1\"", "\"s_random_scheme_2p\":null"),
+            "{".into(),
+        ] {
+            assert_ne!(invalid, saved);
+            db.conn()
+                .execute("UPDATE score_history_lr2_s_random SET layout_json = ?1", [invalid])
+                .unwrap();
+            fallback();
+        }
+        db.conn()
+            .execute("UPDATE score_history_lr2_s_random SET layout_json = ?1", [saved])
+            .unwrap();
+        db.conn().execute("UPDATE score_history SET arrange_2p = 'RRandom'", []).unwrap();
+        fallback();
+        db.conn().execute("UPDATE score_history_lr2_s_random SET layout_json = x'ff'", []).unwrap();
+        fallback();
+        db.conn().execute("DELETE FROM score_history_lr2_s_random", []).unwrap();
+        fallback();
+    }
+
+    #[test]
+    fn s_random_mybest_restores_nine_key_modifiers_only_on_the_opponent() {
+        let (dir, library, id, listed) = imported(DSC_NINE);
+        let mut start = PlayStartOptions {
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::Random,
+            arrange_seed: Some(11),
+            bms_random_seed: Some(313),
+            lr2_placement: Lr2PlacementMode::Auto,
+            ..Default::default()
+        };
+        start.assist.mine_mode = crate::config::profile_config::AssistMineMode::AddBlank;
+        let played = started(&library, id, listed, start).unwrap();
+        assert!(played.chart.lane_notes.iter().flatten().any(|n| n.damage.is_some()));
+        check_lr2_battle_paths(dir.path(), &library, id, SourceKeyMode::K9, &played);
+    }
+
     #[test]
     fn pms_mybest_ghost_restores_the_ex_layout_without_a_replay() {
         use ArrangeOption::{Mirror, Normal, Random, SRandom};
@@ -3704,6 +4493,35 @@ mod openlr2_battle_placement_tests {
     }
 
     #[test]
+    fn an_old_dsc_replay_keeps_the_second_side_of_the_recorded_branch() {
+        for (branch, arrange_2p, double_option) in [
+            (1, ArrangeOption::Normal, DoubleOption::Off),
+            (2, ArrangeOption::SRandom, DoubleOption::Flip),
+        ] {
+            let text = format!(
+                "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#RANDOM 2\n#IF {branch}\n#00321:01\n\
+                 #ENDIF\n#ENDRANDOM\n#00111:01\n#00216:01\n"
+            );
+            let (dir, library, id, _) = imported(&text);
+            let old = PlaySessionOptions {
+                rule_mode: RuleMode::Lr2,
+                lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
+                bms_random_choices: Some(vec![branch]),
+                arrange_2p,
+                arrange_seed_2p: Some(109),
+                double_option,
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..Default::default()
+            };
+            let played = prepare_play_chart(&library, id, &old, false).unwrap();
+            assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K10);
+            let mut replay = saved_replay(dir.path(), &played);
+            replay.judge_revision = 9;
+            assert_battle_input_kept(&library, id, replay, Lane::Key8, Lane::Scratch2);
+        }
+    }
+
+    #[test]
     fn pms_dsc_battle_input_validation_uses_the_recorded_five_key_scan() {
         let text = "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 1\n#FP/DSC\n#ENDIF\n#IF 2\n#00321:01\n#ENDIF\n#ENDRANDOM\n#00111:01\n#00216:01\n";
         let (dir, library, id, listed) = imported(text);
@@ -3802,6 +4620,7 @@ mod openlr2_battle_placement_tests {
     fn the_opponents_random_ignores_the_players_random_trainer() {
         let (_dir, library, chart_id) = library();
         let arrangement = BattleTargetArrangement {
+            chart: None,
             arrange: ArrangeOption::Random,
             arrange_2p: ArrangeOption::Normal,
             double_option: DoubleOption::Off,
@@ -4222,6 +5041,10 @@ mod openlr2_battle_placement_tests {
             DoubleOption::Flip,
             ChartReplicationModeConfig::RivalChartMirror,
         );
+        assert_eq!(copy.opponent.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_ne!(copy.played.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(copy.played.applied_arrange.double_option, DoubleOption::Flip);
+        copy.check_opponent_chart("FLIP");
         copy.check_reproducible("FLIP");
     }
 
@@ -4231,6 +5054,7 @@ mod openlr2_battle_placement_tests {
     fn an_opponent_without_an_lr2_seed_is_not_placed_from_the_players_seed() {
         let (_dir, library, chart_id) = library();
         let arrangement = BattleTargetArrangement {
+            chart: None,
             arrange: ArrangeOption::SRandom,
             arrange_2p: ArrangeOption::Normal,
             double_option: DoubleOption::Off,

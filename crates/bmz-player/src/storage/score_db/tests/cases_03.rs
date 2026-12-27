@@ -63,7 +63,8 @@ fn score_migration_assigns_idempotency_keys_to_existing_histories() {
 
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE score_history_lr2_pms;
+        "DROP TABLE score_history_lr2_s_random;
+         DROP TABLE score_history_lr2_pms;
          DROP TRIGGER remove_import_contribution;
          DROP TABLE assisted_best;
          DROP TABLE hidden_course_stages;

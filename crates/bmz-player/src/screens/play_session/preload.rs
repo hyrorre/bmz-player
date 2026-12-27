@@ -1017,6 +1017,9 @@ fn load_session_charts(
     }
     // Supply the opponent to the same transform that materializes later branches.
     let mut with_opponent = options.clone();
+    // NONE and RIVALOPTION keep the player's own draw.
+    with_opponent.battle_uses_stored_flip_seeds &=
+        options.lr2_placement == Lr2PlacementMode::Copied;
     with_opponent.opponent_chart = Some(Arc::clone(&opponent_chart));
     Ok((transform_loaded_chart(primary, &with_opponent)?, Some(opponent_chart)))
 }
@@ -1324,6 +1327,8 @@ pub(super) struct LegacySourceKeys {
     /// The sides whose S-RANDOM OpenLR2's note loop placed while the chart was re-read. BMZ does
     /// not arrange those sides again.
     placed_sides: [bool; 2],
+    /// True only if the loader committed a placement that already swapped DP sides.
+    dp_flipped: bool,
 }
 
 /// What `apply_legacy_source_timing` did to a chart.
@@ -1355,13 +1360,12 @@ impl LegacySource {
 /// `strict`: the play reproduces a recorded placement.
 fn lr2_placement_blocker(
     options: &PlaySessionOptions,
-    key_mode: KeyMode,
+    applied: crate::play_key_modes::ResolvedKeyOptions,
     strict: bool,
 ) -> Option<&'static str> {
     if options.session_mode.is_practice() {
         return Some("practice");
     }
-    let applied = options.key_options().resolve(SourceKeyMode::new(key_mode));
     let battle_presentation = applied.modes().has_display_only_opponent();
     // The BATTLE option copies the placed side to the other one, and a G-BATTLE without an
     // opponent chart copies it the same way (a copy that would drop a 2P RANDOM draw the
@@ -1384,10 +1388,6 @@ fn lr2_placement_blocker(
     }
     if options.mirror_lr2_arrangement {
         return Some("mirrored copy");
-    }
-    // The first stage places a play without the DP flip: OpenLR2 flips inside its loop.
-    if applied.double_option() == DoubleOption::Flip {
-        return Some("DP flip");
     }
     None
 }
@@ -1472,13 +1472,14 @@ fn lr2_placement_request(
     if asks_recorded && (0..2).any(|side| is_s_random[side] && !recorded[side]) {
         return fail("only one side of the chart records it");
     }
-    if let Some(reason) = lr2_placement_blocker(options, key_mode, strict) {
+    let applied = options.key_options().resolve(SourceKeyMode::new(key_mode));
+    if let Some(reason) = lr2_placement_blocker(options, applied, strict) {
         return fail(reason);
     }
     let Some(rng) = import.lr2_random_state.clone() else {
         return fail("no LR2 random seed");
     };
-    let Some(plan) = lr2_arrange_plan(rng, key_mode, side_options[0], side_options[1]) else {
+    let Some(plan) = lr2_arrange_plan(rng, applied, side_options[0], side_options[1]) else {
         return fail("the key mode or option has no OpenLR2 S-RANDOM");
     };
     Ok(Some(Lr2PlacementRequest { placement: plan.placement, sides: is_s_random, strict }))
@@ -1523,6 +1524,7 @@ fn apply_legacy_source_timing(
             key_mode: import.chart.source_key_mode(),
             ln_profile: ChartLnProfile::from_chart(&import.chart),
             placed_sides: [false; 2],
+            dp_flipped: false,
         };
         if options.lr2_read_version.keeps_original_chart(&import.chart) {
             return Ok(LegacySource::KeepsBmzClock);
@@ -1570,7 +1572,10 @@ fn apply_legacy_source_timing(
         if let Some(request) = request {
             use bmz_chart::import::openlr2::PlacementOutcome;
             match outcome {
-                PlacementOutcome::Placed => keys.placed_sides = request.sides,
+                PlacementOutcome::Placed => {
+                    keys.placed_sides = request.sides;
+                    keys.dp_flipped = request.placement.dp_flip;
+                }
                 other if request.strict => bail!(
                     "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) cannot be reproduced: {other:?}"
                 ),
@@ -1863,9 +1868,13 @@ fn resolve_lr2_arrangement(
     {
         return None;
     }
-    let mut rng = import.lr2_random_state.take()?;
     let source = import.chart.source_key_mode();
     let key_mode = source.raw();
+    let Some(mut rng) = import.lr2_random_state.take() else {
+        // A copied BMZ arrangement can carry explicit branch choices in place
+        // of an LR2 seed. Only now are the keys of the selected branch known.
+        return options.mirror_lr2_arrangement.then(|| mirror_lr2_copy(key_mode, options.clone()));
+    };
     let applied = options.key_options().resolve(source);
     if applied.double_option().is_battle() || applied.conversion() != KeyModeConversionConfig::Off {
         return None;
@@ -1882,9 +1891,13 @@ fn resolve_lr2_arrangement(
     let second =
         if key_mode == KeyMode::K9 && !shared { ArrangeOption::Normal } else { options.arrange_2p };
     let mut resolved = options.clone();
-    if resolved.arrange_pattern.is_none() {
+    // An old MYBEST's branch uses the current seed. Drawing lanes from that
+    // seed too would overwrite the two lane seeds saved by the EX attempt.
+    let use_stored_seeds =
+        options.battle_uses_stored_flip_seeds && applied.double_option() == DoubleOption::Flip;
+    if resolved.arrange_pattern.is_none() && !use_stored_seeds {
         resolved.arrange_pattern = if placed_sides.contains(&true) {
-            lr2_arrange_plan(rng.clone(), key_mode, options.arrange, options.arrange_2p)
+            lr2_arrange_plan(rng.clone(), applied, options.arrange, options.arrange_2p)
                 .and_then(|plan| plan.pattern)
         } else {
             lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, second)
@@ -1952,20 +1965,25 @@ fn resolve_lr2_arrangement(
         resolved.random_trainer_seed = None;
         resolved.arrange_pattern = None;
     }
-    if resolved.mirror_lr2_arrangement
-        && let Some(mirrored) = mirror_copied_arrangement(
-            key_mode,
-            &CopiedArrangement {
-                arrange: resolved.arrange,
-                arrange_2p: resolved.arrange_2p,
-                double_option: resolved.double_option,
-                seed: resolved.arrange_seed,
-                seed_2p: resolved.arrange_seed_2p,
-                legacy_seed: resolved.legacy_arrange_seed,
-                pattern: None,
-            },
-        )
-    {
+    if resolved.mirror_lr2_arrangement {
+        resolved = mirror_lr2_copy(key_mode, resolved);
+    }
+    Some(resolved)
+}
+
+fn mirror_lr2_copy(key_mode: KeyMode, mut resolved: PlaySessionOptions) -> PlaySessionOptions {
+    if let Some(mirrored) = mirror_copied_arrangement(
+        key_mode,
+        &CopiedArrangement {
+            arrange: resolved.arrange,
+            arrange_2p: resolved.arrange_2p,
+            double_option: resolved.double_option,
+            seed: resolved.arrange_seed,
+            seed_2p: resolved.arrange_seed_2p,
+            legacy_seed: resolved.legacy_arrange_seed,
+            pattern: resolved.arrange_pattern.as_deref(),
+        },
+    ) {
         resolved.arrange = mirrored.arrange;
         resolved.arrange_2p = mirrored.arrange_2p;
         resolved.arrange_seed = mirrored.seed;
@@ -1973,7 +1991,7 @@ fn resolve_lr2_arrangement(
         resolved.arrange_pattern = mirrored.pattern;
         resolved.legacy_arrange_seed = false;
     }
-    Some(resolved)
+    resolved
 }
 
 /// Takes the invisible notes off every lane, to keep them where they are written while a placement
@@ -2147,7 +2165,10 @@ fn transform_chart_for_play(
         apply_double_option(&mut chart, applied_double_option);
     }
     let kept_invisible = lr2.then(|| take_invisible_notes(&mut chart));
-    if !copy_before_take {
+    // An unavailable placement returns the unflipped chart. In that case
+    // FLIP still runs here, just as it does for old BMZ S-RANDOM replays.
+    let flipped_in_loader = matches!(legacy_source, LegacySource::Reread(keys) if keys.dp_flipped);
+    if !copy_before_take && !flipped_in_loader {
         apply_double_option(&mut chart, applied_double_option);
     }
     if BeatorajaReplayLayout::auto_scratch_before_random(
@@ -2844,6 +2865,8 @@ mod lr2_placement_tests {
     //! not place keeps BMZ's own S-RANDOM.
     use super::*;
 
+    mod dp_flip;
+
     /// A 7-key chart with notes on all keys and the scratch at distinct measures, and one chord.
     const TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00313:01\n#00414:01\n\
         #00515:01\n#00618:01\n#00719:01\n#00811:0101\n#00912:0101\n#01013:01010101\n\
@@ -2851,7 +2874,7 @@ mod lr2_placement_tests {
     const DP_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00112:01\n#00121:01\n#00122:01\n\
         #00211:0101\n#00221:0101\n#00313:01\n#00323:01\n";
 
-    fn read(text: &str, options: &PlaySessionOptions) -> Result<TransformedPlayChart> {
+    fn registered_bms(text: &str) -> (tempfile::TempDir, LibraryDatabase, i64) {
         use crate::storage::import::import_chart_file;
         use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
 
@@ -2861,6 +2884,11 @@ mod lr2_placement_tests {
         let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
         let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
+        (dir, library, chart_id)
+    }
+
+    fn read(text: &str, options: &PlaySessionOptions) -> Result<TransformedPlayChart> {
+        let (_dir, library, chart_id) = registered_bms(text);
         let (source, mut import) =
             library.load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))?;
         let legacy_source =
@@ -3406,14 +3434,6 @@ mod lr2_placement_tests {
 
     #[test]
     fn out_of_scope_plays_keep_the_bmz_s_random_and_do_not_record_openlr2_v1() {
-        // DP flip (first stage), the ordinary rule, and a replay of the LM 120Hz scheme.
-        let flip = PlaySessionOptions {
-            double_option: DoubleOption::Flip,
-            arrange_2p: ArrangeOption::SRandom,
-            ..fresh(ArrangeOption::SRandom)
-        };
-        let flipped = read(DP_TEXT, &flip).unwrap();
-        assert_ne!(flipped.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
         let beatoraja =
             PlaySessionOptions { rule_mode: RuleMode::Beatoraja, ..fresh(ArrangeOption::SRandom) };
         let read_beatoraja = read(TEXT, &beatoraja).unwrap();
@@ -3514,6 +3534,7 @@ mod lr2_placement_tests {
     #[test]
     fn the_preview_does_not_give_a_fixed_pattern_for_s_random() {
         let arrangement = crate::screens::play_start::BattleTargetArrangement {
+            chart: None,
             arrange: ArrangeOption::SRandom,
             arrange_2p: ArrangeOption::Normal,
             double_option: DoubleOption::Off,

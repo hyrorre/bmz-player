@@ -9,13 +9,16 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fuzz import lr2_scan_keymode, replay_bytes, standard_pms_channel  # noqa: E402
+from fuzz import dp_matrix, lr2_scan_keymode, replay_bytes, run_runner, standard_pms_channel  # noqa: E402
 from loader_vs_oracle import compare_order, parse_config  # noqa: E402
 from oracle_vs_bmz import keymodes  # noqa: E402
 from replay_to_oracle import oracle_input  # noqa: E402
 
 
 class SRandomToolTests(unittest.TestCase):
+    def test_an_empty_worker_chunk_does_not_launch_the_runner(self):
+        self.assertEqual(run_runner("does-not-exist", []), [])
+
     def test_matching_hashes_keep_the_mode_of_the_selected_path(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
@@ -65,6 +68,22 @@ class SRandomToolTests(unittest.TestCase):
         text = oracle_input("chart.bms", data, 14)
         self.assertIn("random 3 2", text)
         self.assertIn("randsc 1 0", text)
+        self.assertIn("dpflip 0", text)
+
+    def test_dp_matrix_covers_all_arrangements_with_and_without_flip(self):
+        cases = list(dp_matrix([1, 391]))
+        self.assertEqual(len(cases), 200)
+        self.assertEqual(sum(c["s_random"] for c in cases), 128)
+        self.assertEqual(len({tuple(c.items()) for c in cases}), 200)
+        for c in cases:
+            replay = replay_bytes([(10, 10, 1), (11, 15, 1)], c["arrange"], c["lr2_seed"], 0, 0,
+                                  c["arrange_2p"], c["randsc"], c["randsc_2p"], c["dpflip"])
+            text = oracle_input("chart.bms", replay, c["keymode"]).splitlines()
+            self.assertIn(f"dpflip {c['dpflip']}", text)
+            self.assertIn(f"seed {c['lr2_seed']}", text)
+            self.assertIn(f"random {c['arrange']} {c['arrange_2p']}", text)
+            self.assertIn(f"randsc {c['randsc']} {c['randsc_2p']}", text)
+            self.assertEqual(text[-2:], ["e 10 10 1", "e 11 15 1"])
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ pub(crate) struct BestBattleGhost {
     pub random_seed: Option<i64>,
     pub seed_scheme: String,
     pub encoded: String,
-    pub lr2_pms_layout: Option<Lr2PmsLayout>,
+    pub local_lr2: bool,
+    pub lr2_layout: Option<Lr2HistoryLayout>,
 }
 
 fn count_table(conn: &Connection) -> Result<&'static str> {
@@ -30,22 +31,34 @@ impl ScoreDatabase {
     pub(crate) fn best_battle_ghost(&self, key: ScoreKey) -> Result<Option<BestBattleGhost>> {
         use crate::select_options::{ArrangeOption, DoubleOption};
         // A read-only profile can still be at the previous schema version.
-        let (columns, join) = if key.rule_mode == RuleMode::Lr2
+        let (pms_columns, pms_join) = if key.rule_mode == RuleMode::Lr2
             && crate::storage::migration::table_exists(&self.conn, "score_history_lr2_pms")?
         {
             (
                 "p.lr2_seed, p.lane_shuffle_pattern",
-                "LEFT JOIN score_history_lr2_pms p ON p.score_history_id = h.id",
+                "LEFT JOIN score_history_lr2_pms p ON p.score_history_id = h.id AND h.source_kind = 'Local'",
             )
         } else {
             ("NULL, NULL", "")
+        };
+        let (layout_column, layout_join) = if key.rule_mode == RuleMode::Lr2
+            && crate::storage::migration::table_exists(&self.conn, "score_history_lr2_s_random")?
+        {
+            (
+                "s.layout_json",
+                "LEFT JOIN score_history_lr2_s_random s ON s.score_history_id = h.id AND h.source_kind = 'Local'",
+            )
+        } else {
+            ("NULL", "")
         };
         self.conn
             .query_row(
                 &format!("SELECT b.ex_score, h.total_notes, h.gauge_type, h.arrange, h.arrange_2p,
                     h.applied_double_option, h.random_seed,
-                    CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost, {columns}
-             FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id {join}
+                    CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost,
+                    {pms_columns}, {layout_column}, h.source_kind IS 'Local'
+             FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id
+             {pms_join} {layout_join}
              WHERE b.chart_sha256 = ?1 AND b.ln_policy = ?2 AND b.double_option = ?3
                AND b.rule_mode = ?4 AND b.ghost <> '' AND b.replay_path = ''
                AND h.chart_sha256 = b.chart_sha256 AND h.ex_score = b.ex_score
@@ -69,9 +82,20 @@ impl ScoreDatabase {
                         random_seed: row.get(6)?,
                         seed_scheme: row.get(7)?,
                         encoded: row.get(8)?,
-                        lr2_pms_layout: match row.get(9)? {
-                            Some(seed) => Some(Lr2PmsLayout { seed, pattern: row.get(10)? }),
-                            None => None,
+                        local_lr2: key.rule_mode == RuleMode::Lr2 && row.get(12)?,
+                        lr2_layout: match (row.get(9)?, row.get_ref(11)?.as_str().ok()) {
+                            (_, Some(json)) => match serde_json::from_str(json) {
+                                Ok(layout) => Some(Lr2HistoryLayout::Placement(layout)),
+                                Err(error) => {
+                                    tracing::warn!(%error, "ignoring unreadable LR2 history layout");
+                                    None
+                                }
+                            },
+                            (Some(seed), None) => Some(Lr2HistoryLayout::Pms(Lr2PmsLayout {
+                                seed,
+                                pattern: row.get(10)?,
+                            })),
+                            (None, None) => None,
                         },
                     })
                 },

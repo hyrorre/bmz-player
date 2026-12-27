@@ -176,9 +176,11 @@ fn compare(req: &Request) -> Result<Value> {
         |op| headers.get(&op).copied().with_context(|| format!("missing replay header {op}"));
     // Reject options whose interpretation is not reproduced here. Never infer a layout
     // from expected judgements: the reference must remain independent.
-    for op in [107, 201, 202, 204, 205, 206] {
+    for op in [107, 201, 202, 204, 205] {
         ensure!(header(op)? == 0, "unsupported replay option {op}={}", header(op)?);
     }
+    let flip = header(206)?;
+    ensure!(matches!(flip, 0 | 1), "unsupported replay option 206={flip}");
     ensure!(header(90)? == 0, "pitch playback is unsupported");
     // 2P's arrangement (op 153) and `randSC` (op 156) count for a single play too: OpenLR2
     // draws the 2P RANDOM table whatever the chart, and S-RANDOM goes on from there.
@@ -201,12 +203,12 @@ fn compare(req: &Request) -> Result<Value> {
         arrange: [i64::from(arrange), i64::from(optional(153))],
         randsc: [i64::from(header(106)?), i64::from(optional(156))],
         fixed_key,
-        dp_flip: false,
+        dp_flip: flip == 1,
     };
-    let s_random = arrange_options.arrange.contains(&arrange::SRANDOM);
-    // S-RANDOM is placed by the loader, with the random sequence after the tables.
+    // The loader swaps each object before choosing the destination side's
+    // S-RANDOM draws. The remaining fixed tables are applied below.
     let mut prepared = None;
-    if s_random {
+    if arrange_options.needs_placement() {
         let scanned =
             placement_key_mode(&imported.chart, Path::new(&req.chart_path), &chart_bytes, seed)?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
@@ -225,7 +227,7 @@ fn compare(req: &Request) -> Result<Value> {
             }
             PlacementOutcome::NotPlaced => ensure!(
                 prepared.as_ref().is_none_or(|p| p.placement.is_none()),
-                "S-RANDOM cannot be placed on this chart"
+                "S-RANDOM or DP FLIP cannot be placed on this chart"
             ),
             PlacementOutcome::Placed => {}
         }
@@ -328,7 +330,7 @@ fn compare(req: &Request) -> Result<Value> {
     // Mines share the lane cursor with notes, as on the BMZ LR2 polling clock.
     judge.set_legacy_inline_mines(true);
     if let Some(path) = &req.poll_trace {
-        return compare_poll_trace(&mut judge, &chart, Path::new(path), &req.md5, seed);
+        return compare_poll_trace(&mut judge, &chart, Path::new(path), &req.md5, seed, flip);
     }
     let expected: Vec<_> =
         replay.iter().filter(|r| r.op == 210 || (sides == 2 && r.op == 211)).collect();
@@ -343,12 +345,9 @@ fn compare(req: &Request) -> Result<Value> {
         expected_counts[r.value as usize] += 1;
     }
     // ApplyJudgeMine records op 214 (+1 for the right DP side) with the damage.
-    let expected_mines: Vec<(i32, i32)> = replay
-        .iter()
-        .filter(|r| r.op == 214 || (sides == 2 && r.op == 215))
-        .map(|r| (r.ms, r.value))
-        .collect();
-    let mut mine_hits: Vec<(i64, usize, f64)> = Vec::new();
+    let expected_mines: Vec<_> =
+        replay.iter().filter(|r| r.op == 214 || (sides == 2 && r.op == 215)).collect();
+    let mut mine_hits: Vec<(i64, Lane, f64)> = Vec::new();
     let mut held = [false; bmz_core::lane::LANE_COUNT];
     let reference_notes: u32 = expected_counts[1..].iter().sum();
     let complete = reference_notes == chart.total_notes;
@@ -357,7 +356,7 @@ fn compare(req: &Request) -> Result<Value> {
     ensure!(end_ms <= 3_600_000, "chart/replay exceeds one-hour safety limit");
     let mut cursor = 0;
     let mut counts = [0_u32; 6];
-    let mut sequence = Vec::new();
+    let mut sequence_len = 0;
     let mut first_difference = None;
     let mut trace = req
         .trace_path
@@ -417,7 +416,8 @@ fn compare(req: &Request) -> Result<Value> {
         }
         for event in events.into_iter().filter(|e| e.affects_score) {
             let got = value(event.judge);
-            let index = sequence.len();
+            let index = sequence_len;
+            let op = 210 + u8::from(mode.is_second_player(event.lane));
             if let Some(out) = &mut trace {
                 let reference = expected.get(index);
                 writeln!(
@@ -431,14 +431,15 @@ fn compare(req: &Request) -> Result<Value> {
                 )?;
             }
             if first_difference.is_none()
-                && expected.get(index).map(|r| r.value as usize) != Some(got)
+                && expected.get(index).is_none_or(|r| r.op != op || r.value as usize != got)
             {
                 first_difference = Some(json!({"index": index, "bmz_ms": ms, "bmz_judge": got,
+                    "bmz_op": op, "reference_op": expected.get(index).map(|r| r.op),
                     "reference_ms": expected.get(index).map(|r| r.ms), "reference_judge": expected.get(index).map(|r| r.value),
                     "lane": event.lane.index(), "note_id": event.note_id.map(|id| id.0), "delta_us": event.delta.0}));
             }
             counts[got] += 1;
-            sequence.push(got as i32);
+            sequence_len += 1;
         }
         if closed_at.is_some() {
             break;
@@ -450,24 +451,26 @@ fn compare(req: &Request) -> Result<Value> {
             None => oracle.finish(end_ms + 1, "end")?,
         }
     }
-    let sequence_equal = sequence.iter().copied().eq(expected.iter().map(|r| r.value));
     if let Some(out) = &mut trace {
-        for (index, reference) in expected.iter().enumerate().skip(sequence.len()) {
+        for (index, reference) in expected.iter().enumerate().skip(sequence_len) {
             writeln!(out, "{index},,{},,{},,,", reference.ms, reference.value)?;
         }
         out.flush()?;
     }
-    if first_difference.is_none() && sequence.len() < expected.len() {
-        let r = expected[sequence.len()];
-        first_difference = Some(json!({"index":sequence.len(), "bmz_judge":null,
-            "reference_ms":r.ms, "reference_judge":r.value}));
+    if first_difference.is_none() && sequence_len < expected.len() {
+        let r = expected[sequence_len];
+        first_difference = Some(json!({"index":sequence_len, "bmz_judge":null,
+            "reference_ms":r.ms, "reference_judge":r.value, "reference_op":r.op}));
     }
+    let sequence_equal = first_difference.is_none();
     let mines_equal = mine_hits.len() == expected_mines.len()
-        && mine_hits.iter().zip(&expected_mines).all(|(got, want)| got.2 as i32 == want.1);
+        && mine_hits.iter().zip(&expected_mines).all(|(got, want)| {
+            got.2 as i32 == want.value && 214 + u8::from(mode.is_second_player(got.1)) == want.op
+        });
     let mine_ms_deltas: Vec<i64> = mine_hits
         .iter()
         .zip(&expected_mines)
-        .map(|(got, want)| got.0 - i64::from(want.0))
+        .map(|(got, want)| got.0 - i64::from(want.ms))
         .collect();
     let status = if !complete {
         "incomplete_reference"
@@ -487,14 +490,16 @@ fn compare(req: &Request) -> Result<Value> {
         "sequence_equal":sequence_equal, "first_sequence_difference":first_difference,
         "chart_has_mines":has_mines, "bmz_mine_hits":mine_hits.len(), "reference_mine_hits":expected_mines.len(),
         "mine_hits_equal":mines_equal, "mine_hit_ms_deltas":mine_ms_deltas,
-        "bmz_mine_hit_list":mine_hits.iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(),
-        "reference_mine_hit_list":expected_mines.iter().map(|m| m.0).collect::<Vec<_>>(),
+        "bmz_mine_hit_list":mine_hits.iter().map(|h| (h.0, h.1.index())).collect::<Vec<_>>(),
+        "reference_mine_hit_list":expected_mines.iter().map(|m| m.ms).collect::<Vec<_>>(),
+        "reference_mine_ops":expected_mines.iter().map(|m| m.op).collect::<Vec<_>>(),
         "chart_mines":has_mines.then(|| chart.lane_notes.iter().flatten()
             .filter(|n| n.kind == NoteKind::Mine)
             .map(|n| (n.time.0, n.lane.index())).collect::<Vec<_>>()),
         "chart_notes":chart.total_notes, "reference_notes":reference_notes, "rank_percent":percent,
         "lr2_undefined":judge.legacy_read_past_lane_buffer(),
-        "arrange":arrange, "fixed_key":fixed_key, "seed":seed, "source_to_input_lanes":table, "import_warning_count":imported.warnings.len(),
+        "arrange":arrange, "arrange_2p":arrange_2p, "dpflip":flip, "fixed_key":fixed_key, "seed":seed,
+        "source_to_input_lanes":table, "import_warning_count":imported.warnings.len(),
         "model":"openlr2-sequential-timing-lane-polls-1ms", "full_session_verified":false}),
     )
 }
@@ -506,10 +511,10 @@ fn record_lane(
     ms: i64,
     lane: Lane,
     outcome: &bmz_gameplay::judge::model::JudgeOutcome,
-    mine_hits: &mut Vec<(i64, usize, f64)>,
+    mine_hits: &mut Vec<(i64, Lane, f64)>,
     events: &mut Vec<bmz_gameplay::judge::model::JudgementEvent>,
 ) -> Result<()> {
-    mine_hits.extend(outcome.mine_hits.iter().map(|h| (ms, lane.index(), h.damage)));
+    mine_hits.extend(outcome.mine_hits.iter().map(|h| (ms, lane, h.damage)));
     if let Some(oracle) = oracle {
         let mines: Vec<_> = outcome.mine_hits.iter().map(|h| (lane, h.damage)).collect();
         oracle.lane(ms, &outcome.events, &mines, |e| value(e.judge))?;
@@ -625,7 +630,7 @@ mod tests {
         for (text, inputs, expected_ex) in [
             (
                 "#BPM 120\n#RANK 3\n#PLAYER 3\n#00111:01\n#00129:01\n",
-                vec![(2000, 1, 1), (2000, 210, 5), (2000, 27, 1), (2000, 210, 5)],
+                vec![(2000, 1, 1), (2000, 210, 5), (2000, 27, 1), (2000, 211, 5)],
                 4,
             ),
             (
@@ -704,7 +709,7 @@ mod tests {
                 serde_json::from_str(&std::fs::read_to_string(case_dir.join("case.json")).unwrap())
                     .unwrap();
             let chart_path = case_dir.join(case["chart"].as_str().unwrap_or("chart.bms"));
-            // Optional per case: the LR2 seed and the 2P / scratch options of the replay header.
+            // Optional per case: the LR2 seed, second side, scratch options and DP FLIP.
             let optional = |key: &str, default: i64| case[key].as_i64().unwrap_or(default);
             let seed = optional("seed", 1);
             let imported = import_chart_with_assets(
@@ -723,7 +728,7 @@ mod tests {
                 (0, 202, 0),
                 (0, 204, 0),
                 (0, 205, 0),
-                (0, 206, 0),
+                (0, 206, optional("dpflip", 0)),
                 (0, 90, 0),
                 (0, 103, case["arrange"].as_i64().unwrap()),
                 (0, 200, seed),
@@ -780,6 +785,7 @@ mod tests {
         arrange_2p: i64,
         randsc_2p: i64,
         seed: i64,
+        flip: i64,
     ) -> Result<Value> {
         let imported = import_chart_with_assets(
             chart_path,
@@ -796,7 +802,7 @@ mod tests {
             (202, 0),
             (204, 0),
             (205, 0),
-            (206, 0),
+            (206, flip),
             (90, 0),
             (103, arrange),
             (200, seed),
@@ -841,12 +847,54 @@ mod tests {
     }
 
     #[test]
+    fn replay_flip_uses_the_destination_table_and_requires_double_play() {
+        let chart = case_chart("dp_flip_10k");
+        let flipped = analyze(&chart, 1, 0, 0, 391, 1).unwrap();
+        let notes = analyzed_notes(&flipped);
+        // 21 -> 11 -> 15 (MIRROR); 11 -> 21 (NORMAL); 26 -> 16.
+        assert_eq!(
+            &notes[..4],
+            &[
+                (Lane::Key5.index() as u64, 2_000_000),
+                (Lane::Key5.index() as u64, 2_500_000),
+                (Lane::Key8.index() as u64, 3_000_000),
+                (Lane::Scratch.index() as u64, 3_500_000),
+            ]
+        );
+        for flag in [-1, 2] {
+            let error = analyze(&chart, 0, 0, 0, 1, flag).unwrap_err();
+            assert!(error.to_string().contains("206="), "{error}");
+        }
+        let error = analyze(&case_chart("srandom_7k_seed7"), 0, 0, 0, 1, 1).unwrap_err();
+        assert!(error.to_string().contains("double chart"), "{error}");
+    }
+
+    #[test]
+    fn poll_headers_allow_only_the_flip_column_to_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trace.csv");
+        for (column, value) in [(31, "1"), (30, "1"), (31, "2"), (32, "1")] {
+            let mut row = ["0"; 33];
+            row[0] = "P";
+            row[19] = "chart";
+            row[column] = value;
+            std::fs::write(&path, format!("header\n{}\n", row.join(","))).unwrap();
+            let headers = captured::headers_from_trace(&path, "chart");
+            if column == 31 && value == "1" {
+                assert_eq!(headers.unwrap().iter().find(|r| r.op == 206).unwrap().value, 1);
+            } else {
+                assert!(headers.is_err());
+            }
+        }
+    }
+
+    #[test]
     fn a_single_play_replay_with_a_second_side_s_random_is_compared() {
         let chart = case_chart("srandom_7k_seed7");
         let results: Vec<_> = [(0, 0), (3, 0), (3, 1)]
             .into_iter()
             .map(|(arrange_2p, randsc_2p)| {
-                let result = analyze(&chart, 0, arrange_2p, randsc_2p, 7).unwrap();
+                let result = analyze(&chart, 0, arrange_2p, randsc_2p, 7, 0).unwrap();
                 assert_eq!(result["status"], "analysis_input");
                 assert_eq!(result["notes"].as_array().unwrap().len(), 9);
                 result["notes"].clone()
@@ -872,7 +920,7 @@ mod tests {
             (0, 3, [Lane::Key14, Lane::Key7, Lane::Key1]),
             (0, 0, [Lane::Key8, Lane::Key7, Lane::Key1]),
         ] {
-            let result = analyze(&path, arrange, arrange_2p, 0, 1).unwrap();
+            let result = analyze(&path, arrange, arrange_2p, 0, 1, 0).unwrap();
             assert_eq!(result["status"], "analysis_input");
             assert_eq!(
                 analyzed_notes(&result),
@@ -892,10 +940,10 @@ mod tests {
         let path = dir.path().join("second.bms");
         std::fs::write(&path, SECOND_SIDE_TEXT).unwrap();
         // A 2P RANDOM with `randSC` takes another number of draws before S-RANDOM.
-        assert!(analyze(&path, 3, 2, 1, 1).is_err());
+        assert!(analyze(&path, 3, 2, 1, 1, 0).is_err());
         // OpenLR2 draws for the 2P notes of an arrangement this runner does not know.
-        assert!(analyze(&path, 0, 4, 0, 1).is_err());
-        let result = analyze(&case_chart("srandom_7k_seed7"), 0, 4, 0, 1).unwrap();
+        assert!(analyze(&path, 0, 4, 0, 1, 0).is_err());
+        let result = analyze(&case_chart("srandom_7k_seed7"), 0, 4, 0, 1, 0).unwrap();
         assert_eq!(result["status"], "analysis_input");
         assert_eq!(result["notes"].as_array().unwrap().len(), 9);
     }
@@ -976,6 +1024,59 @@ mod tests {
         }
         let invalid = Request { md5: "0".repeat(32), ..req };
         assert!(compare(&invalid).unwrap_err().to_string().contains("MD5"));
+    }
+
+    #[test]
+    fn recorded_dp_judgements_and_mines_must_match_the_flipped_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart = dir.path().join("flip.bms");
+        std::fs::write(&chart, b"#PLAYER 3\n#BPM 120\n#00121:01\n#002D1:04\n#00311:01\n").unwrap();
+        let imported =
+            import_chart_with_assets(&chart, BmsRandomSource::Lr2Seed(1), AssetLookup::Declared)
+                .unwrap();
+        let path = dir.path().join("flip.lr2rep");
+        let req = Request {
+            chart_path: chart.to_string_lossy().into_owned(),
+            replay_path: path.to_string_lossy().into_owned(),
+            md5: imported.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect(),
+            ..Default::default()
+        };
+        for (first, mine, status) in
+            [(210, 215, "match"), (211, 215, "judgement_sequence_mismatch"), (210, 214, "mismatch")]
+        {
+            let mut bytes = Vec::new();
+            for (ms, op, val) in [
+                (0_i32, 105, 0),
+                (0, 106, 0),
+                (0, 107, 0),
+                (0, 201, 0),
+                (0, 202, 0),
+                (0, 204, 0),
+                (0, 205, 0),
+                (0, 206, 1),
+                (0, 90, 0),
+                (0, 103, 0),
+                (0, 157, 0),
+                (0, 200, 1),
+                (2000, 1, 1),
+                (2000, first, 5),
+                (2010, 1, 0),
+                (4000, 21, 1),
+                (4000, mine, 4),
+                (4010, 21, 0),
+                (6000, 21, 1),
+                (6000, 211, 5),
+            ] {
+                bytes.extend_from_slice(&ms.to_le_bytes());
+                bytes.extend_from_slice(&[op, 0, 0, 0]);
+                bytes.extend_from_slice(&i32::to_le_bytes(val));
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let result = compare(&req).unwrap();
+            assert_eq!(result["status"], status, "{result}");
+            assert_eq!(result["sequence_equal"], first == 210);
+            assert_eq!(result["mine_hits_equal"], mine == 215);
+        }
     }
 
     #[test]

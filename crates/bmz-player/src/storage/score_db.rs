@@ -45,6 +45,30 @@ pub(crate) struct Lr2PmsLayout {
     pub pattern: Option<Vec<u8>>,
 }
 
+/// Extra data that belongs to a single EX attempt. Its two options, applied
+/// double option and seed format already live in the parent history row.
+pub(crate) enum Lr2HistoryLayout {
+    Pms(Lr2PmsLayout),
+    Placement(Lr2BattleLayout),
+}
+
+/// Schema 55 stores the played mode, branches and lanes for S-RANDOM and fixed
+/// DP FLIP. The LR2 branch seed does not identify the per-note algorithm.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Lr2BattleLayout {
+    pub source_key_mode: bmz_core::lane::KeyMode,
+    pub lr2_seed: Option<u32>,
+    pub arrange_seed: Option<i64>,
+    pub arrange_seed_2p: Option<i64>,
+    pub s_random_scheme: String,
+    pub s_random_scheme_2p: Option<String>,
+    pub h_random_threshold_ms: Option<u32>,
+    pub lane_shuffle_pattern: Option<Vec<u8>>,
+    pub bms_random_choices: Vec<i32>,
+    pub bms_switch_choices: Vec<u64>,
+    pub bmz_chart_modifiers: Option<super::replay::RecordedBmzModifiers>,
+}
+
 mod database_replay;
 pub(super) use database_replay::CourseStageReplay;
 mod database_stats;
