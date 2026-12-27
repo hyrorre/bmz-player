@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::config::app_config::DifficultyTableSource;
-use crate::difficulty_table::{TableResponseLimit, TableUrlSet};
+use crate::difficulty_table::{TableResponseLimit, TableUrlSet, table_url_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TableListEntry {
@@ -83,23 +83,45 @@ pub(crate) fn compare_table_list_entries(
         .then_with(|| left.url.cmp(&right.url))
 }
 
-/// Appends the selected entries that are not configured yet, in the given
-/// order, and returns their URLs. A URL that appears in more than one selected
-/// row is added once.
+/// Appends the selected entries that are not configured yet, in the order of
+/// their first appearance, and returns their URLs. One row is added per table:
+/// when both the http and the https row of a table are selected, the https row
+/// is the one added.
 pub(crate) fn append_table_list_sources<'a>(
     selected: impl IntoIterator<Item = &'a TableListEntry>,
     sources: &mut Vec<DifficultyTableSource>,
 ) -> Vec<String> {
-    let mut configured = TableUrlSet::new(sources.iter().map(|source| source.url.as_str()));
-    let mut added = Vec::new();
+    let configured = TableUrlSet::new(sources.iter().map(|source| source.url.as_str()));
+    let mut chosen: Vec<&TableListEntry> = Vec::new();
+    let mut first_of: HashMap<String, usize> = HashMap::new();
     for entry in selected {
-        if !configured.insert(&entry.url) {
+        if configured.contains(&entry.url) {
             continue;
         }
+        // A URL that does not parse is keyed by itself, apart from parsed keys.
+        let key = table_url_key(&entry.url).unwrap_or_else(|| format!("raw:{}", entry.url));
+        match first_of.get(&key) {
+            Some(&index) => {
+                if is_https(&entry.url) && !is_https(&chosen[index].url) {
+                    chosen[index] = entry;
+                }
+            }
+            None => {
+                first_of.insert(key, chosen.len());
+                chosen.push(entry);
+            }
+        }
+    }
+    let mut added = Vec::new();
+    for entry in chosen {
         sources.push(DifficultyTableSource { url: entry.url.clone(), enabled: true });
         added.push(entry.url.clone());
     }
     added
+}
+
+fn is_https(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "https")
 }
 
 pub(crate) fn parse_table_list(json: &str) -> Result<TableListFetch> {
@@ -519,6 +541,39 @@ mod tests {
         assert_eq!(added, ["https://example.com/same/"]);
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].url, "https://example.com/same/");
+    }
+
+    #[test]
+    fn append_table_list_sources_prefers_https_when_both_variants_are_selected() {
+        let row = |url: &str| TableListEntry {
+            name: url.to_owned(),
+            symbol: String::new(),
+            url: url.to_owned(),
+            comment: String::new(),
+            tag1: None,
+            tag2: None,
+            tag_order: None,
+        };
+        let http_first = row("http://example.com/same/");
+        let https_second = row("https://example.com/same/");
+        let http_only = row("http://example.com/other/");
+        let mut sources = Vec::new();
+
+        let added =
+            append_table_list_sources([&http_first, &https_second, &http_only], &mut sources);
+
+        assert_eq!(added, ["https://example.com/same/", "http://example.com/other/"]);
+        assert_eq!(sources.len(), 2);
+
+        // An existing http registration stays, and an http-only selection is still added.
+        let mut sources = vec![DifficultyTableSource {
+            url: "http://example.com/same/".to_owned(),
+            enabled: true,
+        }];
+        let added = append_table_list_sources([&https_second, &http_only], &mut sources);
+
+        assert_eq!(added, ["http://example.com/other/"]);
+        assert_eq!(sources[0].url, "http://example.com/same/");
     }
 
     #[test]

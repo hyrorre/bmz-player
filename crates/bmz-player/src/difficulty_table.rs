@@ -638,7 +638,7 @@ impl TableUrlSet {
 
 /// The comparison form of a parsed table URL: without its fragment and, for
 /// http and https, without its scheme. `None` when `url` does not parse.
-fn table_url_key(url: &str) -> Option<String> {
+pub(crate) fn table_url_key(url: &str) -> Option<String> {
     let mut url = reqwest::Url::parse(url).ok()?;
     url.set_fragment(None);
     let serialized = url.as_str();
