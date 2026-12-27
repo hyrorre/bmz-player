@@ -66,6 +66,12 @@ fn unique_test_dir(name: &str) -> TestDir {
     TestDir::new(name)
 }
 
+fn wmii_skin_library() -> PathBuf {
+    std::env::var_os("BMZ_INSTALLED_SKIN_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins"))
+}
+
 #[derive(Default)]
 struct TestLuaMainState {
     screen_size: [u32; 2],

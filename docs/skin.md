@@ -2097,6 +2097,18 @@ module stateを保持します。callbackからは現在フレームの`main_sta
 draw=false、数値/文字列は未取得として扱います。runtime callbackを含むdocumentはVMをclone
 できないためdocument cacheとLua-to-JSON変換の対象外になります。
 
+#### Practiceの表示と共有モジュール
+
+Playの読み込み時にoption `1080` が渡された場合、Luaモジュールが公開する既存の真偽値
+`isPractice` にその値を反映します。`require` でモジュールを初期化した後、
+`main` を公開するモジュールが共有設定を初期化し直した場合も、呼び出し元が
+`main()` で表示先を組み立てる前に同期します。描画時に値を読むスキン向けに、
+スキン本体の実行後にも同期します。
+
+この処理は推論用VMと実行用VMの読み込み中に共通で、同期した場合はoption `1080` を
+読み込みの依存関係に記録します。未定義のフィールドや真偽値以外の値は変更しません。
+描画中の `require` では、スキン自身が更新した状態を保持します。
+
 #### Resultのパネル切り替え（BMZ拡張）
 
 通常・コースResult（type 7 / 15）で `resultPanel` を宣言すると、BMZが入力と表示状態を管理します。

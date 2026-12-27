@@ -767,6 +767,105 @@ fn lua_compat_mode_keeps_inferable_draw_in_runtime_vm() {
 }
 
 #[test]
+fn practice_is_visible_when_the_entry_builds_destinations() {
+    let root = TestDir::created("bmz-skin-practice-construction");
+    fs::write(root.join("settings.lua"), "return { isPractice = false }").unwrap();
+    fs::write(
+        root.join("layout.lua"),
+        r#"
+            local settings = require("settings")
+            settings.isPractice = false
+            local state = require("main_state")
+            return { main = function()
+                local practice = settings.isPractice
+                return { type = 0, destination = {{
+                    id = practice and "practice" or "normal",
+                    draw = function() return practice == state.option(1080) end,
+                    dst = {{x=0, y=0, w=1, h=1}}
+                }} }
+            end }
+        "#,
+    )
+    .unwrap();
+    let path = root.join("skin.luaskin");
+    fs::write(
+        &path,
+        r#"local layout = require("layout")
+        if skin_config then return layout.main() end
+        return {type=0}"#,
+    )
+    .unwrap();
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        for (practice, id) in [(false, "normal"), (true, "practice")] {
+            let options = BTreeMap::from([(1080, practice)]);
+            let mut loaded = load_lua_skin_with_runtime_state(
+                &path,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &LuaLoadRuntimeState {
+                    runtime_mode: mode,
+                    option_values: options.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(loaded.dependencies.option_values.get(&1080), Some(&practice));
+            assert_eq!(loaded.document.all_destinations(&[])[0].id, id, "{mode:?}");
+            if mode == LuaSkinRuntimeMode::Compat {
+                let live = TestLuaMainState { options, ..Default::default() };
+                assert!(loaded.lua_runtime.as_mut().unwrap().evaluate_draw(0, &live));
+            }
+        }
+    }
+}
+
+#[test]
+fn practice_sync_only_touches_existing_booleans_during_load() {
+    let root = TestDir::created("bmz-skin-practice-scope");
+    let path = root.join("skin.luaskin");
+    fs::write(
+        &path,
+        r#"
+            package.preload.missing = function() return {} end
+            package.preload.other = function() return {isPractice = "custom"} end
+            package.preload.settings = function() return {isPractice = false} end
+            package.preload.late = function() return {main = function() end} end
+            local missing, other = require("missing"), require("other")
+            local settings = require("settings")
+            local initial = settings.isPractice
+            return { type = 0, name = tostring(initial), destination = {{
+                id = "test", dst = {{x=0, y=0, w=1, h=1}},
+                draw = function()
+                    settings.isPractice = false
+                    require("late")
+                    return missing.isPractice == nil and other.isPractice == "custom"
+                        and not settings.isPractice
+                end
+            }} }
+        "#,
+    )
+    .unwrap();
+    for practice in [None, Some(true)] {
+        let mut loaded = load_lua_skin_with_runtime_state(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState {
+                runtime_mode: LuaSkinRuntimeMode::Compat,
+                option_values: practice.map(|value| (1080, value)).into_iter().collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(loaded.document.name, practice.unwrap_or(false).to_string());
+        assert_eq!(loaded.dependencies.option_values.get(&1080).copied(), practice);
+        assert!(
+            loaded.lua_runtime.as_mut().unwrap().evaluate_draw(0, &TestLuaMainState::default())
+        );
+    }
+}
+
+#[test]
 fn lua_scene_state_syncs_existing_module_practice_boolean() {
     let root = unique_test_dir("bmz-skin-scene-practice-state");
     fs::create_dir_all(&root).unwrap();
@@ -777,6 +876,8 @@ fn lua_scene_state_syncs_existing_module_practice_boolean() {
         r#"
             local main_state = require("main_state")
             local scene_state = require("scene_state")
+            -- A skin can reset the field while constructing its callbacks.
+            scene_state.isPractice = false
             local is_auto = main_state.option(33)
             local function is_course()
                 return main_state.option(290)
@@ -1186,8 +1287,9 @@ fn lua_option_branched_number_stays_runtime_instead_of_off_path_expr() {
 
 #[test]
 fn wmii_beatoraja_branch_next_rank_updates_when_available() {
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
-    if !library.join("WMII_FHD/play/play7ac.luaskin").is_file() {
+    let library = wmii_skin_library();
+    let play = library.join("WMII_FHD/play");
+    if !play.join("play7ac.luaskin").is_file() {
         return;
     }
     let root = unique_test_dir("bmz-skin-wmii-beatoraja-branch");
@@ -1207,7 +1309,11 @@ fn wmii_beatoraja_branch_next_rank_updates_when_available() {
             ),
         )
         .unwrap();
-        let context = SkinPathContext::new(&path, [root.to_path_buf(), library.clone()]).unwrap();
+        // The wrapper lives outside the skin. Resolve relative Judge assets
+        // from the same directory as the real entry, alongside skin/ aliases.
+        let context =
+            SkinPathContext::new(&path, [root.to_path_buf(), library.clone(), play.clone()])
+                .unwrap();
         for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
             for color in ["WHITE/RED", "WHITE ONLY"] {
                 let mut loaded = load_lua_skin_with_path_context(

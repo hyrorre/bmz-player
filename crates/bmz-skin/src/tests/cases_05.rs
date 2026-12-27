@@ -587,7 +587,7 @@ fn rm_skin_play7_convert_warnings_baseline() {
 
 #[test]
 fn wmii_fhd_play_lua_features_when_available() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/WMII_FHD/play");
+    let root = wmii_skin_library().join("WMII_FHD/play");
     let runtime_state = LuaLoadRuntimeState {
         option_values: BTreeMap::from([
             (32, true),
@@ -620,28 +620,7 @@ fn wmii_fhd_play_lua_features_when_available() {
             &runtime_state,
         )
         .unwrap();
-        let destinations = loaded.document.destination.iter().filter_map(|entry| match entry {
-            bmz_skin_document::DestinationListEntry::Single(destination) => Some(destination),
-            bmz_skin_document::DestinationListEntry::Conditional { .. } => None,
-        });
-        let stages = destinations
-            .filter(|destination| matches!(destination.id.as_str(), "extrastage" | "practice"))
-            .map(|destination| (destination.id.clone(), destination.draw.clone()))
-            .collect::<Vec<_>>();
-        assert_eq!(stages.len(), 2);
-        for ((id, draw), (expected_id, expected, visible)) in stages
-            .iter()
-            .zip([("extrastage", "!option(290)", true), ("practice", "number(0) < 0", false)])
-        {
-            assert_eq!(id, expected_id);
-            assert_compiled_or_runtime_draw(
-                &mut loaded,
-                draw,
-                expected,
-                visible,
-                &TestLuaMainState::default(),
-            );
-        }
+        assert_wmii_stage(&mut loaded, &runtime_state, "extrastage", name);
         assert_eq!(loaded.dependencies.option_values.get(&1080), Some(&false));
         let next_rank_draws = loaded
             .document
@@ -732,13 +711,58 @@ fn wmii_fhd_play_stage_draws_follow_scene_modes_14k() {
     check_wmii_stage_draws(["play14ac.luaskin", "play14wide.luaskin"]);
 }
 
+// Older versions use draw callbacks. Newer ones select the Practice banner
+// during construction and use signed op conditions for autoplay and courses.
+fn assert_wmii_stage(
+    loaded: &mut LoadedSkinDocument,
+    state: &LuaLoadRuntimeState,
+    expected: &str,
+    name: &str,
+) {
+    let enabled =
+        state.option_values.iter().filter_map(|(&id, &on)| on.then_some(id)).collect::<Vec<_>>();
+    let live = TestLuaMainState { options: state.option_values.clone(), ..Default::default() };
+    let mut visible = Vec::new();
+    for dst in loaded.document.all_destinations(&loaded.document.enabled_options()) {
+        if !matches!(
+            dst.id.as_str(),
+            "demoplay"
+                | "extrastage"
+                | "practice"
+                | "firststage"
+                | "secondstage"
+                | "thirdstage"
+                | "fourthstage"
+                | "finalstage"
+        ) || !bmz_skin_document::test_skin_dst_if(&dst.op, &enabled)
+        {
+            continue;
+        }
+        let draw = match dst.draw.as_str() {
+            "" => true,
+            "!option(290)" => !live.option(290),
+            "number(0) < 0" => live.number(0) < 0,
+            expr => {
+                let id = expr
+                    .strip_prefix(lua::LUA_DRAW_CALLBACK_PREFIX)
+                    .unwrap_or_else(|| panic!("{name}: unexpected stage expression {expr}"));
+                loaded.lua_runtime.as_mut().unwrap().evaluate_draw(id.parse().unwrap(), &live)
+            }
+        };
+        if draw {
+            visible.push(dst.id.as_str());
+        }
+    }
+    assert_eq!(visible, [expected], "{name}: {:?}", state.option_values);
+}
+
 fn check_wmii_stage_draws(names: [&str; 2]) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/WMII_FHD/play");
+    let root = wmii_skin_library().join("WMII_FHD/play");
     let modes = [
-        ("normal", false, false, false, ["number(0) < 0", "!option(290)", "number(0) < 0"]),
-        ("practice", true, false, false, ["number(0) < 0", "number(0) < 0", "!option(290)"]),
-        ("autoplay", false, true, false, ["!option(290)", "number(0) < 0", "number(0) < 0"]),
-        ("course", false, false, true, ["number(0) < 0", "!option(290)", "number(0) < 0"]),
+        ("normal", false, false, false, "extrastage"),
+        ("practice", true, false, false, "practice"),
+        ("autoplay", false, true, false, "demoplay"),
+        ("course", false, false, true, "secondstage"),
     ];
 
     for name in names {
@@ -753,6 +777,7 @@ fn check_wmii_stage_draws(names: [&str; 2]) {
                     (33, autoplay),
                     (82, !autoplay),
                     (84, false),
+                    (281, course),
                     (290, course),
                     (1080, practice),
                 ]),
@@ -765,34 +790,7 @@ fn check_wmii_stage_draws(names: [&str; 2]) {
                 &runtime_state,
             )
             .unwrap();
-            let stages = loaded
-                .document
-                .destination
-                .iter()
-                .filter_map(|entry| match entry {
-                    bmz_skin_document::DestinationListEntry::Single(destination)
-                        if matches!(
-                            destination.id.as_str(),
-                            "demoplay" | "extrastage" | "practice"
-                        ) =>
-                    {
-                        Some((destination.id.clone(), destination.draw.clone()))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(stages.len(), 3);
-            let state = TestLuaMainState {
-                options: runtime_state.option_values.clone(),
-                ..Default::default()
-            };
-            for (((id, draw), expected_id), expected) in
-                stages.iter().zip(["demoplay", "extrastage", "practice"]).zip(expected)
-            {
-                assert_eq!(id, expected_id);
-                let visible = expected == "!option(290)" && !course;
-                assert_compiled_or_runtime_draw(&mut loaded, draw, expected, visible, &state);
-            }
+            assert_wmii_stage(&mut loaded, &runtime_state, expected, name);
             assert_eq!(
                 loaded.dependencies.option_values.get(&1080),
                 Some(&practice),
@@ -804,8 +802,7 @@ fn check_wmii_stage_draws(names: [&str; 2]) {
 
 #[test]
 fn wmii_fhd_result_lua_skin_decodes_when_available() {
-    let skin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/skins/WMII_FHD/result/result.luaskin");
+    let skin_path = wmii_skin_library().join("WMII_FHD/result/result.luaskin");
     if !skin_path.is_file() {
         return;
     }

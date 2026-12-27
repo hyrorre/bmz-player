@@ -85,6 +85,14 @@ CLEAR演出は空POOR等の受付終了を含む結果の自然確定時に始�
 WMIIのステージ表示などで使う[option 280〜283・289・290](skin.md#コースの各曲リザルトとステージ表示)と
 [回帰テスト](../crates/bmz-player/src/app/tests/course.rs)を参照してください。
 
+WMII_FHDのPlayは、描画時にステージ名を選ぶ旧版と、読み込み時にPractice用の画像を選ぶ新版に対応します。
+[Practiceの同期](skin.md#practiceの表示と共有モジュール)と
+[通常・Practice・Autoplay・コースの表示テスト](../crates/bmz-skin/src/tests/cases_05.rs)、
+[ステージの組み立てと次ランク差のテスト](../crates/bmz-skin/src/tests/cases_06.rs)を参照してください。
+`cargo test -p bmz-skin --locked --lib -- wmii_fhd_play_ wmii_fhd_result_ wmii_beatoraja_branch` は、
+`BMZ_INSTALLED_SKIN_ROOT` に絶対パスで指定したフォルダー（既定はリポジトリの `data/skins`）直下の `WMII_FHD` を使います。
+外部素材がない場合は検査を省くため、版の比較時は各版の `play` に5・7・10・14鍵のAC版とWide版が揃っていることを確認します。
+
 Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`に対応します。
 WMII_FHDの画像（`ref = 90`）とKaleidのLuaテキスト（`main_state.event_index(90)`）は同じ譜面の登録状態を参照します。
 スキンにボタンがなくても選曲と共通のF8 / F9割り当てで操作できます。2状態・コース最終での制限は

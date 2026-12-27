@@ -273,7 +273,7 @@ pub(super) fn install_sandbox(
             && let Value::Function(loader) = preload.get::<Value>(module.as_str())?
         {
             let value = loader.call::<Value>((module.clone(), ":preload:"))?;
-            return finish_require(&loaded, &module, value);
+            return finish_require(lua, &loaded, &module, value);
         }
 
         let package_path = package.get::<String>("path")?;
@@ -299,7 +299,7 @@ pub(super) fn install_sandbox(
         let source = fs::read_to_string(&path).map_err(mlua::Error::external)?;
         let loader = compile_skin_source(lua, &source, &path.to_string_lossy())?;
         let value = loader.call::<Value>((module.clone(), path.to_string_lossy().to_string()))?;
-        finish_require(&loaded, &module, value)
+        finish_require(lua, &loaded, &module, value)
     })?;
     globals.set("require", require)?;
 
@@ -315,11 +315,14 @@ pub(super) fn install_sandbox(
 /// Lua 5.4 `require` bookkeeping after a loader ran: a non-nil result is
 /// cached, a loader may set `package.loaded[name]` itself, and otherwise the
 /// module is recorded as `true`.
-fn finish_require(loaded: &Table, module: &str, value: Value) -> mlua::Result<Value> {
+fn finish_require(lua: &Lua, loaded: &Table, module: &str, value: Value) -> mlua::Result<Value> {
     if !matches!(value, Value::Nil) {
         loaded.set(module, value)?;
     }
     let cached = loaded.get::<Value>(module)?;
+    if let Value::Table(table) = &cached {
+        sync_required_practice(lua, loaded, table)?;
+    }
     if !matches!(cached, Value::Nil) {
         return Ok(cached);
     }
