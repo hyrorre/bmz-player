@@ -43,6 +43,11 @@ struct PanelRelease {
 }
 
 impl OptionPanelSession {
+    pub(super) fn can_close_on_escape(&self) -> bool {
+        // A released E1 may still be waiting for its debounce deadline.
+        self.panel != 0 && (self.opened_by_click || self.pinned || self.pending_release.is_some())
+    }
+
     pub(super) fn toggle_lr2_panel(&mut self, panel: u8, current_panel: u8, e1: bool, e2: bool) {
         self.cancel(e1, e2);
         self.panel = if current_panel == panel { 0 } else { panel };
@@ -158,6 +163,12 @@ impl OptionPanelSession {
         }
     }
 
+    fn close(&mut self, e1: bool, e2: bool) {
+        // Closing the panel ends the gesture, but a bouncing E1 contact must
+        // still count as part of the same press until its release settles.
+        *self = Self { e1, e2, pending_release: self.pending_release.take(), ..Default::default() };
+    }
+
     fn cancel(&mut self, e1: bool, e2: bool) {
         *self = Self { e1, e2, ..Default::default() };
     }
@@ -212,8 +223,8 @@ impl WinitApp {
         self.update_select_option_panel();
     }
 
-    pub(super) fn close_clicked_select_panel(&mut self) {
-        self.select.option_session.cancel(self.input.start_held, self.input.select_held);
+    pub(super) fn close_select_option_panel(&mut self) {
+        self.select.option_session.close(self.input.start_held, self.input.select_held);
         self.update_select_option_panel();
     }
 

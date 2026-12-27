@@ -44,6 +44,7 @@ struct DetailOptionsCacheKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailInput {
     Move(i32),
+    Section(i32),
     Value(i32),
 }
 
@@ -60,6 +61,22 @@ impl DetailOptionsState {
 
     fn selected_item(&self) -> DetailOptionDef {
         self.items()[self.cursor]
+    }
+
+    // Treat each contiguous group in the skin's display order as a section.
+    fn section_step(&self, direction: i32) -> i32 {
+        let items = self.items();
+        let is_start = |i: usize| i == 0 || items[i].category != items[i - 1].category;
+        let count = items.len() as i32;
+        let cursor = self.cursor as i32;
+        if direction > 0 {
+            let next = (self.cursor + 1..items.len()).find(|&i| is_start(i));
+            return next.map_or(count, |i| i as i32) - cursor;
+        }
+        let current = (0..=self.cursor).rfind(|&i| is_start(i)).unwrap_or(0);
+        let end = if current == 0 { items.len() } else { current };
+        let previous = (0..end).rfind(|&i| is_start(i)).unwrap_or(0);
+        previous as i32 - cursor - if current == 0 { count } else { 0 }
     }
 
     fn set_order(&mut self, preferred: &[i64]) {
@@ -128,7 +145,7 @@ impl DetailOptionsState {
                 self.value_latched = true;
                 action
             }
-            Some(DetailInput::Move(_)) => {
+            Some(DetailInput::Move(_) | DetailInput::Section(_)) => {
                 self.value_latched = value_keys_held;
                 action
             }
@@ -360,7 +377,7 @@ impl WinitApp {
             return false;
         }
         let action = self.detail_input(input.scene()).filter(|action| {
-            !matches!(action, DetailInput::Move(_)) || !input.synthesized_analog_axis()
+            matches!(action, DetailInput::Value(_)) || !input.synthesized_analog_axis()
         });
         let held = self.detail_value_keys_held();
         if !input.pressed()
@@ -380,6 +397,10 @@ impl WinitApp {
                     SelectHoldMove::DetailOption(direction),
                     source.clone(),
                 );
+            }
+            Some(DetailInput::Section(direction)) => {
+                self.clear_select_hold();
+                self.move_detail_options(self.select.detail_options.section_step(direction));
             }
             Some(DetailInput::Value(direction)) => {
                 self.change_detail_options_value(direction);
@@ -529,6 +550,12 @@ impl WinitApp {
         }
         // Only synchronize the setting that changed; E1 options may have newer
         // transient values than the saved profile.
+        if item.setting == SettingsEntryId::AssistAutoScratch {
+            self.select.double_option = self
+                .select
+                .double_option
+                .with_auto_scratch(self.boot.profile_config.play.assist.auto_scratch);
+        }
         if item.effects == DetailEffects::GaugeBottom {
             self.select.bottom_shiftable_gauge_option =
                 self.boot.profile_config.play.bottom_shiftable_gauge;
@@ -668,7 +695,11 @@ fn detail_input_for_control(
     if control.is_scratch_down() {
         return Some(DetailInput::Move(1));
     }
-    detail_arrow_input(control.standard()?, kind)
+    match control.standard()? {
+        StandardKey::PageUp => Some(DetailInput::Section(-1)),
+        StandardKey::PageDown => Some(DetailInput::Section(1)),
+        key => detail_arrow_input(key, kind),
+    }
 }
 
 fn detail_arrow_input(key: StandardKey, kind: DetailValueKind) -> Option<DetailInput> {
@@ -683,10 +714,11 @@ fn detail_arrow_input(key: StandardKey, kind: DetailValueKind) -> Option<DetailI
     }
 }
 
-/// 9K: KEY3 / KEY7 select the previous / next item, KEY4 / KEY6 step the value
-/// down / up, and the other lanes are unassigned.
+/// 9K: KEY1 / KEY9 jump sections, KEY3 / KEY7 move items, KEY4 / KEY6 edit values.
 fn detail_nine_key_input(lane: Lane) -> Option<DetailInput> {
     match lane {
+        Lane::Key1 => Some(DetailInput::Section(-1)),
+        Lane::Key9 => Some(DetailInput::Section(1)),
         Lane::Key3 => Some(DetailInput::Move(-1)),
         Lane::Key7 => Some(DetailInput::Move(1)),
         Lane::Key4 => Some(DetailInput::Value(-1)),
@@ -721,6 +753,49 @@ mod tests {
     use crate::app::select_flow_mode_config::edit_mode_for_source;
     use crate::input::gamepad::GamepadSlotMap;
     use bmz_core::key_mode::SourceKeyMode;
+
+    #[test]
+    fn detail_sections_follow_visible_groups_and_wrap_in_the_requested_direction() {
+        let mut state = DetailOptionsState::default();
+        let jump = |state: &mut DetailOptionsState, direction, expected| {
+            let step = state.section_step(direction);
+            assert_eq!(step.signum(), direction);
+            state.move_cursor(step, Instant::now(), Duration::ZERO);
+            assert_eq!(state.selected_item().id, expected);
+        };
+        for id in [801, 509, 601, 401, 201, CATALOG[3].id, 701] {
+            jump(&mut state, -1, id);
+        }
+        state.move_cursor(-1, Instant::now(), Duration::ZERO);
+        assert_eq!(state.selected_item().id, 802);
+        jump(&mut state, -1, 509);
+        jump(&mut state, 1, 801);
+        jump(&mut state, 1, 701);
+        state.set_order(&[601, 509, 510, 701, 511]);
+        jump(&mut state, 1, 511);
+        jump(&mut state, -1, 701);
+        jump(&mut state, -1, 509);
+        jump(&mut state, -1, 601);
+    }
+
+    #[test]
+    fn detail_page_keys_jump_once_and_require_held_values_to_be_released() {
+        let mut profile = ProfileConfig::new_default("test", "Test", 0);
+        for nine in [false, true] {
+            if nine {
+                profile.input.select_input_mode = SelectInputModeConfig::Key9;
+            }
+            let keys = SceneInputResolver::from_profile(&profile.input);
+            for (key, direction) in [("PageUp", -1), ("PageDown", 1)] {
+                let action = detail_input_for_control(&kb(&keys, key), DetailValueKind::Bool);
+                assert_eq!(action, Some(DetailInput::Section(direction)));
+                let mut state = DetailOptionsState::default();
+                assert_eq!(state.input_edge(action, true, false, true), action);
+                assert_eq!(state.input_edge(action, true, true, true), None);
+                assert_eq!(state.input_edge(Some(DetailInput::Value(1)), true, false, true), None);
+            }
+        }
+    }
 
     #[test]
     fn reordered_detail_input_preserves_selected_id_and_moves_in_display_order() {
@@ -1141,6 +1216,74 @@ mod tests {
         app.update_select_option_panel();
         assert!(app.detail_options_active());
         app
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn detail_escape_closes_both_pinned_panels_and_saves_assist_changes() {
+        use bmz_gameplay::input::backend::DeviceTimestamp;
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        app.close_select_option_panel();
+        app.boot.profile_config.input.keyboard_release_bounce_ms = 0;
+        app.boot.profile_config.select.exit_hold_ms = 0;
+        let mut ms = 0u128;
+        let mut tap = |app: &mut WinitApp, code| {
+            for (state, repeat) in [
+                (ElementState::Pressed, false),
+                (ElementState::Pressed, true),
+                (ElementState::Released, false),
+            ] {
+                ms += 30;
+                app.route_keyboard_input(&Stroke {
+                    physical_key: PhysicalKey::Code(code),
+                    native: false,
+                    repeat,
+                    state,
+                    timestamp: DeviceTimestamp::MonotonicNs(ms * 1_000_000),
+                    text: None,
+                });
+            }
+        };
+        tap(&mut app, KeyCode::KeyQ);
+        assert_eq!(app.select.select_option_panel, 1);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(app.select.select_option_panel, 0);
+        assert!(!app.select.select_exit_requested);
+        tap(&mut app, KeyCode::KeyQ);
+        tap(&mut app, KeyCode::KeyW);
+        assert!(app.detail_options_active());
+        tap(&mut app, KeyCode::PageUp);
+        tap(&mut app, KeyCode::PageUp);
+        assert_eq!(app.select.detail_options.selected_item().id, 509);
+        assert!(!app.select.detail_options.dirty);
+        app.select.double_option = DoubleOption::Battle;
+        tap(&mut app, KeyCode::ArrowDown);
+        assert_eq!(app.select.double_option, DoubleOption::BattleAutoScratch);
+        for id in [510, 511, 512] {
+            let item = DetailOptionDef::by_id(id).unwrap();
+            assert!(app.adjust_detail_setting(item, 1));
+        }
+        assert!(app.select.detail_options.dirty);
+        tap(&mut app, KeyCode::Escape);
+        assert_eq!(app.select.select_option_panel, 0);
+        assert!(!app.select.detail_options.dirty);
+        assert!(!app.select.select_exit_requested);
+        assert!(app.select.select_exit_hold_started_at.is_none());
+        let saved = round_trip_profile(&app.boot.profile_config);
+        assert_eq!(
+            saved.play.double_option,
+            double_config_from_option(DoubleOption::BattleAutoScratch)
+        );
+        assert!(saved.play.assist.auto_scratch && saved.play.hide_auto_scratch_notes);
+        assert!(saved.play.show_hidden_notes && saved.play.show_replay_inputs);
+        tap(&mut app, KeyCode::KeyQ);
+        assert_eq!(app.select.select_option_panel, 1);
     }
 
     #[cfg(target_os = "windows")]
@@ -1604,7 +1747,7 @@ mod tests {
             crate::config::profile_config::SelectInputModeConfig::Key9;
         let bindings = SceneInputResolver::from_profile(&profile.input);
         for (key, lane, input) in [
-            ("Z", Lane::Key1, None),
+            ("Z", Lane::Key1, Some(DetailInput::Section(-1))),
             ("S", Lane::Key2, None),
             ("X", Lane::Key3, Some(DetailInput::Move(-1))),
             ("D", Lane::Key4, Some(DetailInput::Value(-1))),
@@ -1612,7 +1755,7 @@ mod tests {
             ("F", Lane::Key6, Some(DetailInput::Value(1))),
             ("V", Lane::Key7, Some(DetailInput::Move(1))),
             ("G", Lane::Key8, None),
-            ("B", Lane::Key9, None),
+            ("B", Lane::Key9, Some(DetailInput::Section(1))),
         ] {
             assert_eq!(kb(&bindings, key).nine_key_lane(), Some(lane));
             assert_eq!(detail_nine_key_input(lane), input);

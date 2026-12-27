@@ -68,7 +68,10 @@ const fn item(
             SettingsEntryId::VisualOffsetMs | SettingsEntryId::VisualOffsetAutoAdjust => {
                 DetailEffects::Timing
             }
-            SettingsEntryId::BgaMode => DetailEffects::Presentation,
+            SettingsEntryId::BgaMode
+            | SettingsEntryId::HideAutoScratchNotes
+            | SettingsEntryId::ShowHiddenNotes
+            | SettingsEntryId::ShowReplayInputs => DetailEffects::Presentation,
             SettingsEntryId::JudgeAlgorithm => DetailEffects::Judgement,
             SettingsEntryId::LnModePolicy | SettingsEntryId::RuleMode => {
                 DetailEffects::ScoreContext
@@ -116,12 +119,16 @@ pub const CATALOG: &[DetailOptionDef] = &[
     item(202, "gas-mode", 2, SettingsEntryId::GaugeAutoShift, false, 5),
     item(401, "ln-mode", 4, SettingsEntryId::LnModePolicy, false, 6),
     item(601, "bga", 6, SettingsEntryId::BgaMode, false, 3),
+    item(509, "auto-scratch", 5, SettingsEntryId::AssistAutoScratch, false, 0),
+    item(510, "hide-auto-scratch-notes", 5, SettingsEntryId::HideAutoScratchNotes, false, 0),
     item(501, "scroll-modifier", 5, SettingsEntryId::AssistScrollMode, false, 2),
     item(502, "ln-modifier", 5, SettingsEntryId::AssistLongNoteMode, false, 2),
     item(503, "mine-modifier", 5, SettingsEntryId::AssistMineMode, false, 2),
     item(504, "expand-judge", 5, SettingsEntryId::AssistExpandJudge, false, 0),
     item(505, "judge-area", 5, SettingsEntryId::AssistJudgeArea, false, 0),
     item(506, "mark-note", 5, SettingsEntryId::AssistMarkNote, false, 0),
+    item(511, "show-hidden-notes", 5, SettingsEntryId::ShowHiddenNotes, false, 0),
+    item(512, "show-replay-inputs", 5, SettingsEntryId::ShowReplayInputs, false, 0),
     item(507, "bpm-guide", 5, SettingsEntryId::AssistBpmGuide, false, 0),
     number(
         508,
@@ -242,7 +249,11 @@ impl DetailOptionDef {
             },
             AssistExpandJudge => i64::from(p.play.assist.expand_judge),
             AssistJudgeArea => i64::from(p.play.assist.judge_area),
+            AssistAutoScratch => i64::from(p.play.assist.auto_scratch),
+            HideAutoScratchNotes => i64::from(p.play.hide_auto_scratch_notes),
             AssistMarkNote => i64::from(p.play.assist.mark_note),
+            ShowHiddenNotes => i64::from(p.play.show_hidden_notes),
+            ShowReplayInputs => i64::from(p.play.show_replay_inputs),
             AssistBpmGuide => i64::from(p.play.assist.bpm_guide),
             Freq => i64::from(p.play.freq_semitones),
             RuleMode => {

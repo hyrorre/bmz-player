@@ -293,7 +293,7 @@ pub(super) fn menu_snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot 
 }
 
 #[test]
-#[ignore = "requires an offscreen GPU adapter; writes primary option previews"]
+#[ignore = "requires an offscreen GPU adapter; writes primary and assist option previews"]
 fn primary_detail_options_gpu_previews() {
     let temporary = unique_test_dir("bmz-primary-detail-preview");
     let output = std::env::var_os("BMZ_SKIN_PREVIEW_DIR")
@@ -310,7 +310,15 @@ fn primary_detail_options_gpu_previews() {
         renderer.set_default_font_search_paths(vec![test_app_paths().resource_dir.join("fonts")]);
         let (width, height) = (1920, 1080);
         renderer.attach_offscreen(bmz_render::renderer::SurfaceSize { width, height }).unwrap();
-        for id in [701, 801, 802] {
+        for (id, expected) in [
+            (701, "SCORE / IR"),
+            (801, "SCORE / IR"),
+            (802, "SCORE / IR"),
+            (509, "AUTO SCRATCH"),
+            (510, "HIDE AUTO SCRATCH NOTES"),
+            (511, "SHOW HIDDEN NOTES"),
+            (512, "SHOW REPLAY INPUTS"),
+        ] {
             let mut s = menu_snapshot(AppLocale::Ja, cursor_of(id));
             s.player_name = "BMZ Player".into();
             s.selected_title = "Sample song".into();
@@ -322,9 +330,13 @@ fn primary_detail_options_gpu_previews() {
             s.chart_count = 1;
             renderer.render_scene(AppSceneSnapshot::Select(s)).unwrap();
             assert!(
-                renderer.last_plan().unwrap().commands.iter().any(
-                    |cmd| matches!(cmd, DrawCommand::Text { text, .. } if text == "SCORE / IR")
-                )
+                renderer
+                    .last_plan()
+                    .unwrap()
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, DrawCommand::Text { text, .. } if text == expected)),
+                "{skin} should draw {expected}"
             );
             image::RgbaImage::from_raw(width, height, renderer.read_offscreen_rgba().unwrap())
                 .unwrap()
@@ -332,7 +344,7 @@ fn primary_detail_options_gpu_previews() {
                 .unwrap();
         }
     }
-    println!("Primary detail previews: {}", output.display());
+    println!("Primary and assist detail previews: {}", output.display());
 }
 
 pub(super) fn legacy_equivalent_event(event: i32) -> i32 {
