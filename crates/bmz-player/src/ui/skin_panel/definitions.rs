@@ -68,7 +68,7 @@ pub(super) fn build_scene_skin_defs(
     let defs = editor_defs.as_ref();
     let mut changed = false;
     let mut offsets_changed = false;
-    let editor = SkinEditorState::load(ui.ctx());
+    let query = SkinEditorState::load(ui.ctx()).query();
     ui.push_id(slot.defs_header_id(), |ui| {
         ui.strong(skin_scene_defs_label(slot, text));
         if defs.is_empty() {
@@ -87,26 +87,27 @@ pub(super) fn build_scene_skin_defs(
         changed |= fill_missing_skin_defaults_with_context(defs, path_context, options, files);
         let locale = text.locale();
         let random_label = tr!(text, "skin-file-random");
-        let property_matches = |prop: &SkinPropertyDef| {
-            editor.matches(&prop.name)
-                || editor.matches(defs.property_label(&prop.name, locale))
+        let match_all_files = query.exact(RANDOM_FILE_SELECTION) || query.exact(&random_label);
+        let properties = query.rows(&defs.property, |prop| {
+            query.matches(&prop.name)
+                || query.matches(defs.property_label(&prop.name, locale))
                 || prop.item.iter().any(|item| {
-                    editor.matches(&item.name)
-                        || editor.matches(defs.item_label(&prop.name, &item.name, locale))
+                    query.matches(&item.name)
+                        || query.matches(defs.item_label(&prop.name, &item.name, locale))
                 })
-        };
-        let filepath_matches = |filepath: &SkinFilepathDef, selected: &str| {
-            if editor.matches(&filepath.name)
-                || editor.matches(defs.filepath_label(&filepath.name, locale))
-                || editor.matches(RANDOM_FILE_SELECTION)
-                || editor.matches(&random_label)
+        });
+        let filepaths = query.rows(&defs.filepath, |filepath| {
+            if match_all_files
+                || query.matches(&filepath.name)
+                || query.matches(defs.filepath_label(&filepath.name, locale))
             {
                 return true;
             }
+            let selected = files.get(&filepath.name).map(String::as_str).unwrap_or_default();
             let candidates =
                 path_context.map(|context| context.choices(&filepath.path)).unwrap_or_default();
-            editor.matches(selected)
-                || editor.matches(&filepath_value_label(
+            query.matches(selected)
+                || query.matches(&filepath_value_label(
                     defs,
                     &filepath.name,
                     selected,
@@ -114,34 +115,29 @@ pub(super) fn build_scene_skin_defs(
                     text,
                 ))
                 || candidates.iter().any(|candidate| {
-                    editor.matches(candidate)
-                        || editor.matches(defs.filepath_item_label(
+                    query.matches(candidate)
+                        || query.matches(defs.filepath_item_label(
                             &filepath.name,
                             candidate,
                             locale,
                         ))
                 })
-        };
-        let offset_matches = |offset: &SkinOffsetDef| {
-            editor.matches(&format!("{} {}", offset.name, offset.category))
-                || editor.matches(defs.offset_label(&offset.name, locale))
-        };
-        let number_matches = |number: &SkinNumberDef| {
-            editor.matches(&number.name) || editor.matches(&number.category)
-        };
+        });
+        let offset_rows = query.rows(&defs.offset, |offset| {
+            query.matches(&format!("{} {}", offset.name, offset.category))
+                || query.matches(defs.offset_label(&offset.name, locale))
+        });
+        let numbers = query.rows(&defs.number, |number| {
+            query.matches(&number.name) || query.matches(&number.category)
+        });
         let center_label = tr!(text, "skin-notes-offset-center");
         let show_center = slot.has_notes_offset_center(defs)
-            && (editor.matches(&center_label) || editor.matches("Notes Offset Center"));
+            && (query.matches(&center_label) || query.matches("Notes Offset Center"));
         let any_match = show_center
-            || defs.number.iter().any(number_matches)
-            || defs.property.iter().any(property_matches)
-            || defs.filepath.iter().any(|file| {
-                filepath_matches(
-                    file,
-                    files.get(&file.name).map(String::as_str).unwrap_or_default(),
-                )
-            })
-            || defs.offset.iter().any(offset_matches);
+            || numbers.any()
+            || properties.any()
+            || filepaths.any()
+            || offset_rows.any();
         if !any_match {
             ui.label(tr!(text, "skin-no-matches"));
         }
@@ -155,10 +151,7 @@ pub(super) fn build_scene_skin_defs(
                 let row_height = ui.text_style_height(&egui::TextStyle::Body)
                     + ui.spacing().item_spacing.y
                     + ui.spacing().interact_size.y;
-                for (index, prop) in defs.property.iter().enumerate() {
-                    if !property_matches(prop) {
-                        continue;
-                    }
+                for (index, prop) in properties.iter() {
                     let item_labels: Vec<&str> = prop
                         .item
                         .iter()
@@ -228,13 +221,7 @@ pub(super) fn build_scene_skin_defs(
                 let row_height = ui.text_style_height(&egui::TextStyle::Body)
                     + ui.spacing().item_spacing.y
                     + ui.spacing().interact_size.y;
-                for (index, filepath) in defs.filepath.iter().enumerate() {
-                    if !filepath_matches(
-                        filepath,
-                        files.get(&filepath.name).map(String::as_str).unwrap_or_default(),
-                    ) {
-                        continue;
-                    }
+                for (index, filepath) in filepaths.iter() {
                     show_culled_skin_row(ui, (index, filepath.name.as_str()), row_height, |ui| {
                         let candidates = path_context
                             .map(|context| context.choices(&filepath.path))
@@ -332,10 +319,7 @@ pub(super) fn build_scene_skin_defs(
             let row_height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.spacing().item_spacing.y
                 + ui.spacing().interact_size.y;
-            for (index, number) in defs.number.iter().enumerate() {
-                if !number_matches(number) {
-                    continue;
-                }
+            for (index, number) in numbers.iter() {
                 show_culled_skin_row(ui, ("number", index, &number.name), row_height, |ui| {
                     ui.add(egui::Label::new(&number.name).truncate()).on_hover_text(&number.name);
                     let mut value = number.value(&numeric.number);
@@ -382,10 +366,7 @@ pub(super) fn build_scene_skin_defs(
             let row_height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.spacing().item_spacing.y
                 + ui.spacing().interact_size.y;
-            for (offset_index, offset_def) in defs.offset.iter().enumerate() {
-                if !offset_matches(offset_def) {
-                    continue;
-                }
+            for (offset_index, offset_def) in offset_rows.iter() {
                 show_culled_skin_row(
                     ui,
                     (offset_index, offset_def.id, offset_def.name.as_str()),
