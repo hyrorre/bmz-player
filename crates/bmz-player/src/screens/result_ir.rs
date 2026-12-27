@@ -102,6 +102,7 @@ pub struct ResultIrRankingEntry {
 #[derive(Debug, Clone)]
 pub struct ResultIrLoadedChartRanking {
     pub(crate) bms_ir_session: Option<crate::ir::bms_ir::RankingSession>,
+    pub(crate) bms_ir_filter: Option<crate::ir::ranking::BmsIrChartFilter>,
     pub chart_sha256_hex: String,
     pub ranking: ResultIrRanking,
 }
@@ -179,12 +180,12 @@ impl ResultIrTarget {
 }
 
 impl ResultIrTaskQuery {
-    // A score receipt can have the right chart and account but rank only one
-    // rule. Never mix its previous_rank with the Web selection.
+    // /score cannot request all_rules or its total_notes filter. Even a saved
+    // receipt with view metadata cannot establish the same previous_rank.
     fn accepts_included_ranking(&self, ranking: &IrRankingResult) -> bool {
         !crate::ir::bms_ir::is_bms_ir_provider(&self.provider)
-            || self.bms_ir_session.as_ref().and_then(|session| session.all_rules())
-                == Some(ranking.all_rules.is_some())
+            || (self.bms_ir_session.as_ref().and_then(|session| session.all_rules()) == Some(false)
+                && ranking.all_rules.is_none())
     }
 
     fn supports_scope(&self, scope: IrRankingScope) -> bool {
@@ -286,6 +287,22 @@ impl ResultIrState {
     }
 
     fn store_ranking(&mut self, scope: IrRankingScope, ranking: ResultIrRanking) {
+        // The two requests can straddle a change to the Web ranking settings.
+        // Keep Global authoritative regardless of which request finishes first.
+        if self.query.bms_ir_session.is_some() {
+            let mismatched = |other: &RankingLoadState| matches!(other, RankingLoadState::Loaded(value) if value.all_rules != ranking.all_rules);
+            let changed = || RankingLoadState::Failed("BMS-IR ranking settings changed".into());
+            match scope {
+                IrRankingScope::Global if mismatched(&self.self_and_rivals) => {
+                    self.self_and_rivals = changed();
+                }
+                IrRankingScope::SelfAndRivals if mismatched(&self.global) => {
+                    self.self_and_rivals = changed();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(slot) = self.scope_slot(scope) else {
             return;
         };
@@ -608,11 +625,36 @@ impl ResultIrState {
         &self,
         ranking: &ResultIrRanking,
     ) -> Option<ResultIrLoadedChartRanking> {
-        let ResultIrTarget::Chart { chart_sha256_hex, .. } = &self.query.target else {
+        let ResultIrTarget::Chart {
+            chart_sha256_hex,
+            chart_md5_hex,
+            total_notes,
+            ln_policy,
+            double_option,
+            rule_mode,
+            ..
+        } = &self.query.target
+        else {
             return None;
+        };
+        let bms_ir_filter = if self.query.bms_ir_session.is_some() {
+            Some(crate::ir::ranking::BmsIrChartFilter {
+                md5: chart_md5_hex
+                    .as_deref()
+                    .map(crate::storage::common::hex_to_hash::<16>)
+                    .transpose()
+                    .ok()?,
+                total_notes: *total_notes,
+                ln_policy: *ln_policy,
+                double_option: *double_option,
+                rule_mode: *rule_mode,
+            })
+        } else {
+            None
         };
         Some(ResultIrLoadedChartRanking {
             bms_ir_session: self.query.bms_ir_session.clone(),
+            bms_ir_filter,
             chart_sha256_hex: chart_sha256_hex.clone(),
             ranking: ranking.clone(),
         })
@@ -1266,6 +1308,27 @@ custom reason"
     }
 
     #[test]
+    fn bms_ir_result_keeps_global_when_rival_view_changes_in_either_order() {
+        for global_first in [true, false] {
+            let mut state = cached_state();
+            state.query.bms_ir_session = Some(Default::default());
+            let mut global = ranking_with_rank(IrRankingScope::Global, 5, 9);
+            global.all_rules = Some(serde_json::from_str(r#"{"applied":true}"#).unwrap());
+            let mut rivals = ranking_with_rank(IrRankingScope::SelfAndRivals, 1, 2);
+            rivals.all_rules = Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
+            let mut rows = [global, rivals];
+            if !global_first {
+                rows.reverse();
+            }
+            for row in rows {
+                state.store_ranking(row.scope, row);
+            }
+            assert!(matches!(state.global, RankingLoadState::Loaded(_)));
+            assert!(matches!(state.self_and_rivals, RankingLoadState::Failed(_)));
+        }
+    }
+
+    #[test]
     fn cached_result_shows_select_ranking_without_submitting() {
         use crate::screens::select_ir::SelectIrResultLookup;
         let mut state = cached_state();
@@ -1485,12 +1548,12 @@ custom reason"
         report.included_rankings.last_mut().unwrap().provider = query.provider.clone();
         assert!(included_global_ranking_for_query(&query, &report).is_none());
         let url = "https://result-ranking.test";
-        crate::ir::bms_ir::RankingSession::logged_in(url, 123, true);
+        crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, true);
         query.bms_ir_session = crate::ir::bms_ir::RankingSession::current(url, "123");
         assert!(included_global_ranking_for_query(&query, &report).is_none());
         report.included_rankings.last_mut().unwrap().ranking.all_rules =
             Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
-        assert!(included_global_ranking_for_query(&query, &report).is_some());
+        assert!(included_global_ranking_for_query(&query, &report).is_none());
     }
 
     #[test]
@@ -1547,7 +1610,7 @@ custom reason"
         query.provider = "bms-ir".into();
         let url = "https://stored-ranking.test";
         for all_rules in [true, false] {
-            crate::ir::bms_ir::RankingSession::logged_in(url, 123, all_rules);
+            crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, all_rules);
             query.bms_ir_session = crate::ir::bms_ir::RankingSession::current(url, "123");
             assert_eq!(
                 included_global_ranking_from_response(&query, &response).is_some(),

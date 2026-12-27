@@ -768,12 +768,31 @@ impl WinitApp {
         else {
             return;
         };
-        if crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
-            .is_some_and(|provider| {
-                crate::ir::kaleid::select_ranking_block_reason(provider, &chart.kaleid).is_some()
-            })
-        {
+        let Some(provider) =
+            crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
+        else {
             return;
+        };
+        if crate::ir::kaleid::select_ranking_block_reason(provider, &chart.kaleid).is_some() {
+            return;
+        }
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            // Keep known targets available to the skin at load time. When a
+            // branch or assist can change the count, wait for the prepared chart.
+            let key = self.play_skin_score_key_for_chart(&chart, options);
+            if ranking_needs_prepared_chart(options)
+                || !self.select.select_ir.matches_library_ranking(
+                    &self.boot.profile_config.ir,
+                    &chart,
+                    key,
+                    options
+                        .key_options()
+                        .resolve(chart.source_key_mode().unwrap_or(SourceKeyMode::K7))
+                        .conversion(),
+                )
+            {
+                return;
+            }
         }
         if let Some(target) = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,
@@ -902,6 +921,37 @@ impl WinitApp {
         snapshot.table_text_fallback = fallback;
         snapshot
     }
+}
+
+fn ranking_needs_prepared_chart(options: &PlayStartOptions) -> bool {
+    let mut assist = options.assist;
+    // Display-only overlays never change the ranking.
+    assist.judge_area = false;
+    assist.mark_note = false;
+    let mut arrangement = bmz_gameplay::session::AssistRuntime::default();
+    crate::assist::merge_arrange_assist_level(
+        &mut arrangement,
+        options.arrange,
+        options.arrange_2p,
+    );
+    assist.auto_scratch
+        || assist.any_enabled()
+        || !arrangement.score_update_enabled()
+        || options.beatoraja_replay_layout.is_some()
+        || options.replay_player.as_ref().is_some_and(|p| p.recorded_judge_assist)
+}
+
+#[test]
+fn ranking_target_can_be_loaded_early_with_display_only_assists() {
+    let mut options = PlayStartOptions::default();
+    options.assist.judge_area = true;
+    options.assist.mark_note = true;
+    assert!(!ranking_needs_prepared_chart(&options));
+    options.assist.auto_scratch = true;
+    assert!(ranking_needs_prepared_chart(&options));
+    options.assist.auto_scratch = false;
+    options.arrange = ArrangeOption::HRandom;
+    assert!(ranking_needs_prepared_chart(&options));
 }
 
 fn play_skin_score_key(

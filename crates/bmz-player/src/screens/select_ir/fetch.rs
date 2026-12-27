@@ -33,16 +33,14 @@ pub(super) fn spawn_fetch(
                         IrRankingScope::SelfAndRivals,
                         200,
                     )
-                    .await
-                    .ok();
+                    .await;
                     let rivals = crate::ir::ranking::fetch_ranking_with_limit(
                         &query,
                         IrRankingScope::Rivals,
                         200,
                     )
-                    .await
-                    .ok();
-                    (self_and_rivals, rivals)
+                    .await;
+                    (Some(self_and_rivals), Some(rivals))
                 };
             anyhow::Ok((global, self_and_rivals, rivals))
         }

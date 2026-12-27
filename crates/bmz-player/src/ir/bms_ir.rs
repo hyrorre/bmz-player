@@ -260,7 +260,7 @@ impl BmsIrClient {
     pub async fn login(&self, player_id: &str, game_token: &str) -> Result<IrAuthTokens> {
         let player_id = parse_player_id(player_id)?;
         let all_rules = self.check_login(player_id, game_token).await?;
-        RankingSession::logged_in(self.base_url.as_str(), player_id, all_rules);
+        RankingSession::logged_in(&self.base_url, player_id, all_rules);
         Ok(IrAuthTokens {
             provider_key: BMS_IR_PROVIDER.to_string(),
             access_token: game_token.to_string(),
@@ -636,6 +636,19 @@ fn validate_table_resources(resources: &[RianTableResource]) -> Result<()> {
 
 fn is_retryable_transport_error(error: &reqwest::Error) -> bool {
     error.is_timeout() || error.is_connect() || error.is_request()
+}
+
+/// Select only retries on re-selection, after the HTTP client's own retries.
+pub(crate) fn ranking_retry_delay(error: &anyhow::Error) -> Option<std::time::Duration> {
+    const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+    if status_code_from_error(error) == Some(StatusCode::REQUEST_TIMEOUT)
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|error| is_retryable_transport_error(error) || error.is_body())
+    {
+        return Some(COOLDOWN);
+    }
+    retry_delay_for_error(error, 0).map(|delay| delay.max(COOLDOWN))
 }
 
 fn fallback_retry_delay(attempt: usize) -> std::time::Duration {
@@ -1632,6 +1645,26 @@ mod tests {
 
         assert!(client.get_rivals("123", "token").await.is_err());
         assert_eq!(requests.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn select_retries_only_transient_ranking_errors_after_a_cooldown() {
+        let delay = |status, retry_after| {
+            ranking_retry_delay(&http_response_error("ranking", status, "", retry_after))
+        };
+        assert_eq!(
+            delay(StatusCode::TOO_MANY_REQUESTS, Some("30")),
+            Some(std::time::Duration::from_secs(30))
+        );
+        assert_eq!(delay(StatusCode::BAD_GATEWAY, None), Some(std::time::Duration::from_secs(10)));
+        assert_eq!(
+            delay(StatusCode::REQUEST_TIMEOUT, None),
+            Some(std::time::Duration::from_secs(10))
+        );
+        for status in [StatusCode::BAD_REQUEST, StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            assert_eq!(delay(status, None), None);
+        }
+        assert_eq!(ranking_retry_delay(&anyhow::anyhow!("invalid data")), None);
     }
 
     #[test]

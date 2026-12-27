@@ -8,6 +8,8 @@ pub mod device_key;
 pub mod download;
 mod http_error;
 pub use http_error::IrModerationCode;
+#[cfg(test)]
+pub(crate) use http_error::http_response_error_without_body;
 pub(crate) mod folder_privacy;
 pub mod kaleid;
 pub mod manual;

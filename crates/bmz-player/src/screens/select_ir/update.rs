@@ -7,11 +7,59 @@ fn ranking_session(config: &IrConfig) -> Option<RankingSession> {
 impl SelectIrRanking {
     fn update_context(&mut self, ir_config: &IrConfig, context: &str) {
         let session = ranking_session(ir_config);
-        if self.context != context || self.bms_ir_session != session {
-            self.context = context.to_string();
-            self.bms_ir_session = session;
+        if self.bms_ir_session != session || (session.is_none() && self.context != context) {
             self.clear();
+            self.bms_ir_session = session;
         }
+        if self.context != context {
+            // BMS-IR has per-entry filters. Keep its cooldowns across cursor moves,
+            // including course changes where the context contains the course hash.
+            self.context = context.to_string();
+            self.pending = None;
+            self.course_pending = None;
+        }
+        // Record failures while the cursor is on another kind of row, so the
+        // cooldown is already running when the player comes back.
+        self.drain_chart_fetches();
+        self.drain_course_fetches();
+    }
+
+    fn chart_key(&self, sha256: [u8; 32], filter: BmsIrChartFilter) -> ChartFetchKey {
+        ChartFetchKey { sha256, bms_ir_filter: self.bms_ir_session.as_ref().map(|_| filter) }
+    }
+
+    fn retry_delay(&self, error: &anyhow::Error) -> Option<Duration> {
+        self.bms_ir_session.as_ref()?;
+        crate::ir::bms_ir::ranking_retry_delay(error)
+    }
+
+    pub(crate) fn matches_library_ranking(
+        &self,
+        config: &IrConfig,
+        chart: &crate::storage::library_db::ChartListItem,
+        key: ScoreKey,
+        conversion: crate::config::profile_config::KeyModeConversionConfig,
+    ) -> bool {
+        let Some(total_notes) = crate::ir::ranking::library_total_notes(
+            chart,
+            key.ln_policy,
+            key.double_option,
+            conversion,
+        ) else {
+            return false;
+        };
+        let filter = BmsIrChartFilter {
+            md5: Some(chart.md5),
+            total_notes: Some(total_notes),
+            ln_policy: key.ln_policy,
+            double_option: key.double_option,
+            rule_mode: key.rule_mode,
+        };
+        self.bms_ir_session == ranking_session(config)
+            && self
+                .cache
+                .get(&chart.sha256)
+                .is_some_and(|entry| entry.bms_ir_filter == Some(filter))
     }
 
     /// 選択中のrianIRライバルだけを全曲キャッシュする。切り替え直後は
@@ -148,7 +196,7 @@ impl SelectIrRanking {
 
     /// 毎フレーム呼ぶ。取得完了の取り込みと、カーソル譜面の取得予約を行う。
     /// `context` は rule mode / 解決済み LN policy / DOUBLE など
-    /// ランキング条件を表す文字列。変わったらキャッシュを破棄する。
+    /// ランキング条件を表す文字列。BMS-IR は譜面ごとに取得条件を照合する。
     pub fn update(
         &mut self,
         ir_config: &IrConfig,
@@ -162,23 +210,49 @@ impl SelectIrRanking {
         total_notes: Option<u32>,
     ) {
         self.update_context(ir_config, context);
-        self.drain_chart_fetches();
+        self.last_course = None;
 
         let Some(provider) = enabled_provider(ir_config) else {
             return;
         };
         let Some(sha256) = selected else {
             self.pending = None;
+            self.last_chart = None;
             return;
         };
+        let key = self.chart_key(
+            sha256,
+            BmsIrChartFilter {
+                md5: selected_md5,
+                total_notes,
+                ln_policy,
+                double_option,
+                rule_mode,
+            },
+        );
+        let reselected = self.last_chart.replace(key) != Some(key);
+        if self.cache.get(&sha256).is_some_and(|entry| {
+            entry.bms_ir_filter != key.bms_ir_filter
+                || (reselected
+                    && entry.retry_after.is_some_and(|delay| entry.completed_at.elapsed() >= delay))
+        }) {
+            self.cache.remove(&sha256);
+        }
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(_, active, _)| active.sha256 == sha256 && *active != key)
+        {
+            self.in_flight = None;
+        }
         if self.cache.get(&sha256).is_some_and(|entry| entry.battle_entries_loaded)
-            || self.in_flight.as_ref().is_some_and(|(_, in_flight_sha, _)| *in_flight_sha == sha256)
+            || self.in_flight.as_ref().is_some_and(|(_, active, _)| *active == key)
         {
             self.pending = None;
             return;
         }
         match self.pending {
-            Some((pending_sha, since)) if pending_sha == sha256 => {
+            Some((pending_key, since)) if pending_key == key => {
                 if since.elapsed() >= FETCH_DEBOUNCE && self.in_flight.is_none() {
                     self.pending = None;
                     self.start_chart_fetch(
@@ -193,7 +267,7 @@ impl SelectIrRanking {
                     );
                 }
             }
-            _ => self.pending = Some((sha256, Instant::now())),
+            _ => self.pending = Some((key, Instant::now())),
         }
     }
 
@@ -224,7 +298,14 @@ impl SelectIrRanking {
         let Some(provider) = enabled_provider(ir_config) else {
             return SelectIrResultLookup::Unavailable;
         };
+        let key = self.chart_key(
+            sha256,
+            BmsIrChartFilter { md5, total_notes, ln_policy, double_option, rule_mode },
+        );
         if let Some(entry) = self.cache.get(&sha256) {
+            if entry.bms_ir_filter != key.bms_ir_filter {
+                return SelectIrResultLookup::Unavailable;
+            }
             return match &entry.global_ranking {
                 Some(global) => SelectIrResultLookup::Loaded(Box::new(SelectIrResultRankings {
                     global: global.clone(),
@@ -233,12 +314,21 @@ impl SelectIrRanking {
                 None => SelectIrResultLookup::Failed,
             };
         }
-        if self.in_flight.as_ref().is_some_and(|(_, in_flight_sha, _)| *in_flight_sha == sha256) {
-            return SelectIrResultLookup::Loading;
+        if self.pending.is_some_and(|(pending, _)| pending.sha256 == sha256 && pending != key) {
+            return SelectIrResultLookup::Unavailable;
+        }
+        if let Some((_, active, _)) = &self.in_flight
+            && active.sha256 == sha256
+        {
+            return if *active == key {
+                SelectIrResultLookup::Loading
+            } else {
+                SelectIrResultLookup::Unavailable
+            };
         }
         // 別譜面の取得中は、終わってから始める (取得枠は1つ)。
         if self.in_flight.is_none() {
-            if self.pending.is_some_and(|(pending_sha, _)| pending_sha == sha256) {
+            if self.pending.is_some_and(|(pending, _)| pending.sha256 == sha256) {
                 self.pending = None;
             }
             self.start_chart_fetch(
@@ -267,7 +357,11 @@ impl SelectIrRanking {
         total_notes: Option<u32>,
     ) {
         let requested_at = Instant::now();
-        self.in_flight = Some((self.context.clone(), sha256, requested_at));
+        let key = self.chart_key(
+            sha256,
+            BmsIrChartFilter { md5, total_notes, ln_policy, double_option, rule_mode },
+        );
+        self.in_flight = Some((self.context.clone(), key, requested_at));
         spawn_fetch(
             ResultIrQuery {
                 bms_ir_session: self.bms_ir_session.clone(),
@@ -292,25 +386,23 @@ impl SelectIrRanking {
     /// 完了した譜面ランキングの取得結果をキャッシュへ取り込む。
     fn drain_chart_fetches(&mut self) {
         while let Ok((result_context, sha256, requested_at, result)) = self.receiver.try_recv() {
-            let is_current = self.in_flight.as_ref().is_some_and(
-                |(context, in_flight_sha, in_flight_requested_at)| {
+            let Some((_, key, _)) =
+                self.in_flight.take_if(|(context, key, in_flight_requested_at)| {
                     context == &result_context
-                        && *in_flight_sha == sha256
+                        && key.sha256 == sha256
                         && *in_flight_requested_at == requested_at
-                },
-            );
-            if is_current {
-                self.in_flight = None;
-            }
-            if !is_current || result_context != self.context {
+                })
+            else {
                 tracing::debug!(
                     old_context = %result_context,
                     current_context = %self.context,
                     "discarding stale select IR ranking fetch"
                 );
                 continue;
-            }
-            if self.cache.get(&sha256).is_some_and(|entry| entry.completed_at >= requested_at) {
+            };
+            if (self.bms_ir_session.is_none() && result_context != self.context)
+                || self.cache.get(&sha256).is_some_and(|entry| entry.completed_at >= requested_at)
+            {
                 tracing::debug!("discarding stale select IR ranking fetch");
                 continue;
             }
@@ -318,10 +410,27 @@ impl SelectIrRanking {
             let session = self.bms_ir_session.as_ref();
             let entry = match result {
                 Ok((global, self_and_rivals, rivals)) => {
+                    let mut retry_after = None;
+                    let mut matching_scope = |scope: Option<ScopeResult>| match scope? {
+                        Ok(ranking)
+                            if session.is_none() || ranking.all_rules == global.all_rules =>
+                        {
+                            Some(ranking)
+                        }
+                        Ok(_) => None,
+                        Err(error) => {
+                            retry_after = retry_after.max(self.retry_delay(&error));
+                            None
+                        }
+                    };
+                    let self_and_rivals = matching_scope(self_and_rivals);
+                    let rivals = matching_scope(rivals);
                     let global_ranking = chart_ranking_to_result_ir_ranking(&global);
                     let self_and_rivals_ranking =
                         self_and_rivals.as_ref().map(chart_ranking_to_result_ir_ranking);
                     CachedChartIr {
+                        bms_ir_filter: key.bms_ir_filter,
+                        retry_after,
                         global: ranking_to_ir_snapshot(&global),
                         global_ranking: Some(global_ranking),
                         global_scroll_offset: 0,
@@ -350,6 +459,8 @@ impl SelectIrRanking {
                         SkinIrState::Failed
                     };
                     CachedChartIr {
+                        bms_ir_filter: key.bms_ir_filter,
+                        retry_after: self.retry_delay(&error),
                         global: ResultIrSnapshot { state, ..Default::default() },
                         global_ranking: None,
                         global_scroll_offset: 0,
@@ -370,15 +481,7 @@ impl SelectIrRanking {
         }
     }
 
-    /// コース行用のグローバルIRランキングをデバウンス付きで取得する。
-    pub fn update_course(
-        &mut self,
-        ir_config: &IrConfig,
-        profile_root: &Path,
-        context: &str,
-        selected: Option<SelectCourseIrTarget>,
-    ) {
-        self.update_context(ir_config, context);
+    fn drain_course_fetches(&mut self) {
         while let Ok((result_context, target, requested_at, result)) =
             self.course_receiver.try_recv()
         {
@@ -386,7 +489,7 @@ impl SelectIrRanking {
                 self.course_in_flight.as_ref().is_some_and(|(context, current, since)| {
                     context == &result_context && current == &target && *since == requested_at
                 });
-            if !is_current || result_context != self.context {
+            if !is_current || (self.bms_ir_session.is_none() && result_context != self.context) {
                 continue;
             }
             self.course_in_flight = None;
@@ -398,6 +501,7 @@ impl SelectIrRanking {
                 continue;
             }
             let completed_at = Instant::now();
+            let retry_after = result.as_ref().err().and_then(|error| self.retry_delay(error));
             let (ir, ranking) = match result {
                 Ok(ranking) => {
                     let ranking = course_ranking_to_result_ir_ranking(&ranking);
@@ -418,17 +522,39 @@ impl SelectIrRanking {
             {
                 self.course_cache.clear();
             }
-            self.course_cache
-                .insert(target, CachedCourseIr { ir, ranking, scroll_offset: 0, completed_at });
+            self.course_cache.insert(
+                target,
+                CachedCourseIr { ir, ranking, scroll_offset: 0, completed_at, retry_after },
+            );
         }
+    }
 
+    /// コース行用のグローバルIRランキングをデバウンス付きで取得する。
+    pub fn update_course(
+        &mut self,
+        ir_config: &IrConfig,
+        profile_root: &Path,
+        context: &str,
+        selected: Option<SelectCourseIrTarget>,
+    ) {
+        self.update_context(ir_config, context);
+        self.last_chart = None;
         let Some(provider) = enabled_provider(ir_config) else {
             return;
         };
         let Some(target) = selected else {
             self.course_pending = None;
+            self.last_course = None;
             return;
         };
+        if self.last_course.as_ref() != Some(&target) {
+            self.last_course = Some(target.clone());
+            if self.course_cache.get(&target).is_some_and(|entry| {
+                entry.retry_after.is_some_and(|delay| entry.completed_at.elapsed() >= delay)
+            }) {
+                self.course_cache.remove(&target);
+            }
+        }
         if self.course_cache.contains_key(&target)
             || self.course_in_flight.as_ref().is_some_and(|(_, current, _)| current == &target)
         {
@@ -463,30 +589,70 @@ impl SelectIrRanking {
         config: &IrConfig,
         loaded: crate::screens::result_ir::ResultIrLoadedChartRanking,
     ) {
-        if loaded.bms_ir_session != self.bms_ir_session
+        if loaded.ranking.scope != IrRankingScope::Global
+            || loaded.bms_ir_session != self.bms_ir_session
             || loaded.bms_ir_session != ranking_session(config)
         {
             return;
         }
-        self.cache_result_global_ranking(&loaded.chart_sha256_hex, &loaded.ranking);
+        let Ok(sha256) = hex_to_hash::<32>(&loaded.chart_sha256_hex) else {
+            return;
+        };
+        let key = ChartFetchKey { sha256, bms_ir_filter: loaded.bms_ir_filter };
+        if let Some(session) = &self.bms_ir_session {
+            let selected_filter = self
+                .cache
+                .get(&sha256)
+                .and_then(|entry| entry.bms_ir_filter)
+                .or_else(|| {
+                    self.in_flight
+                        .as_ref()
+                        .filter(|(_, active, _)| active.sha256 == sha256)
+                        .and_then(|(_, active, _)| active.bms_ir_filter)
+                })
+                .or_else(|| {
+                    self.pending
+                        .filter(|(pending, _)| pending.sha256 == sha256)
+                        .and_then(|(pending, _)| pending.bms_ir_filter)
+                });
+            let Some((selected, played)) = selected_filter.zip(key.bms_ir_filter) else {
+                return;
+            };
+            if session.all_rules() != Some(loaded.ranking.all_rules.is_some()) {
+                return;
+            }
+            if selected != played {
+                // The score can also change a less specific Select ranking.
+                // Refresh it with its own filter, never the Result's ranks.
+                if selected.rule_mode == played.rule_mode
+                    && selected.ln_policy == played.ln_policy
+                    && selected.double_option == played.double_option
+                {
+                    self.cache.remove(&sha256);
+                    self.in_flight.take_if(|(_, active, _)| active.sha256 == sha256);
+                    self.pending =
+                        Some((self.chart_key(sha256, selected), Instant::now() - FETCH_DEBOUNCE));
+                }
+                return;
+            }
+        }
+        self.cache_result_for(key, &loaded.ranking);
     }
 
-    /// Result 画面で取得した Global ranking を選曲キャッシュへ反映する。
+    #[cfg(test)]
     pub fn cache_result_global_ranking(
         &mut self,
         chart_sha256_hex: &str,
         ranking: &ResultIrRanking,
     ) {
-        if ranking.scope != IrRankingScope::Global {
-            return;
+        if let Ok(sha256) = hex_to_hash::<32>(chart_sha256_hex) {
+            self.cache_result_for(ChartFetchKey { sha256, bms_ir_filter: None }, ranking);
         }
-        let Ok(sha256) = hex_to_hash::<32>(chart_sha256_hex) else {
-            tracing::warn!(
-                chart = chart_sha256_hex,
-                "discarding IR ranking for invalid chart hash"
-            );
-            return;
-        };
+    }
+
+    /// Result 画面で取得した Global ranking を選曲キャッシュへ反映する。
+    fn cache_result_for(&mut self, key: ChartFetchKey, ranking: &ResultIrRanking) {
+        let sha256 = key.sha256;
         let (
             self_and_rivals,
             self_and_rivals_ranking,
@@ -497,6 +663,13 @@ impl SelectIrRanking {
         ) = self
             .cache
             .get(&sha256)
+            .filter(|entry| {
+                key.bms_ir_filter.is_none()
+                    || entry
+                        .global_ranking
+                        .as_ref()
+                        .is_some_and(|previous| previous.all_rules == ranking.all_rules)
+            })
             .map(|entry| {
                 (
                     entry.self_and_rivals.clone(),
@@ -511,6 +684,8 @@ impl SelectIrRanking {
         self.insert_entry(
             sha256,
             CachedChartIr {
+                bms_ir_filter: key.bms_ir_filter,
+                retry_after: None,
                 global: result_ir_ranking_to_skin_snapshot(ranking),
                 global_ranking: Some(ranking.clone()),
                 global_scroll_offset,
@@ -531,6 +706,6 @@ impl SelectIrRanking {
         );
         // プレイした譜面は既に選曲カーソルが安定しているため、通常のカーソル移動用
         // debounce を待たず、Select に戻った最初の update で再取得する。
-        self.pending = Some((sha256, Instant::now() - FETCH_DEBOUNCE));
+        self.pending = Some((key, Instant::now() - FETCH_DEBOUNCE));
     }
 }

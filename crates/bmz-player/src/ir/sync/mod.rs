@@ -398,10 +398,10 @@ mod tests {
         };
 
         assert!(!score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
-        crate::ir::bms_ir::RankingSession::logged_in(url, 123, false);
+        crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, false);
         assert!(score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
         assert!(!score_submission_includes_ranking(&config, crate::ir::rian_ir::RIAN_IR_PROVIDER));
-        crate::ir::bms_ir::RankingSession::logged_in(url, 123, true);
+        crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, true);
         assert!(!score_submission_includes_ranking(&config, crate::ir::bms_ir::BMS_IR_PROVIDER));
     }
 

@@ -98,7 +98,7 @@ impl SelectIrRanking {
                 let begin_ms = self
                     .in_flight
                     .as_ref()
-                    .filter(|(_, in_flight_sha, _)| *in_flight_sha == sha256)
+                    .filter(|(_, key, _)| key.sha256 == sha256)
                     .map(|(_, _, started_at)| elapsed_since_ms(*started_at));
                 ResultIrSnapshot {
                     state: if begin_ms.is_some() {
@@ -376,9 +376,11 @@ impl SelectIrRanking {
         self.cache.clear();
         self.in_flight = None;
         self.pending = None;
+        self.last_chart = None;
         self.course_cache.clear();
         self.course_in_flight = None;
         self.course_pending = None;
+        self.last_course = None;
         self.active_scope = SelectIrRankingScope::Global;
     }
 
@@ -387,10 +389,10 @@ impl SelectIrRanking {
             self.cache.clear();
         }
         self.cache.insert(sha256, entry);
-        if self.in_flight.as_ref().is_some_and(|(_, in_flight_sha, _)| *in_flight_sha == sha256) {
+        if self.in_flight.as_ref().is_some_and(|(_, key, _)| key.sha256 == sha256) {
             self.in_flight = None;
         }
-        if self.pending.as_ref().is_some_and(|(pending_sha, _)| *pending_sha == sha256) {
+        if self.pending.is_some_and(|(key, _)| key.sha256 == sha256) {
             self.pending = None;
         }
     }

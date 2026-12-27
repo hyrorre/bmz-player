@@ -56,6 +56,17 @@ pub(crate) fn play_total_notes(
     (assist.score_update_enabled() && assist.effective_mask == 0).then_some(scored_total_notes)
 }
 
+/// Parameters that must match within one BMS-IR login. The login's
+/// RankingSession fixes the all_rules mode, including during the first fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BmsIrChartFilter {
+    pub md5: Option<[u8; 16]>,
+    pub total_notes: Option<u32>,
+    pub ln_policy: LnScorePolicy,
+    pub double_option: DoubleOptionScoreBucket,
+    pub rule_mode: RuleMode,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
     pub(crate) bms_ir_session: Option<super::bms_ir::RankingSession>,
