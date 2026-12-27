@@ -278,26 +278,6 @@ pub(in crate::ui) fn ir_primary_provider_label(
     }
 }
 
-pub(in crate::ui) fn sync_ir_provider_roles(ir_config: &mut IrConfig) -> bool {
-    let mut changed = false;
-    let primary_provider = ir_config.primary_provider.trim();
-    for provider in &mut ir_config.providers {
-        let next_role = if !primary_provider.is_empty()
-            && crate::ir::provider_key::configured_provider_key(provider)
-                .is_some_and(|provider_key| provider_key == primary_provider)
-        {
-            IrProviderRoleConfig::Primary
-        } else {
-            IrProviderRoleConfig::SubmitOnly
-        };
-        if provider.role != next_role {
-            provider.role = next_role;
-            changed = true;
-        }
-    }
-    changed
-}
-
 pub(in crate::ui) fn format_optional_timestamp(value: Option<i64>) -> String {
     value.map(format_unix_local_timestamp).unwrap_or_else(|| "-".to_string())
 }

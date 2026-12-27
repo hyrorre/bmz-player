@@ -48,17 +48,21 @@ impl ProfileSettingsSnapshot {
 }
 
 impl WinitApp {
+    pub(super) fn sync_primary_ir_change(&mut self, before: Option<(String, String, String)>) {
+        if before != ir_primary_identity(&self.boot.profile_config) {
+            self.select.select_ir.clear();
+            self.jobs.startup_rival_sync =
+                RianRivalSyncRequest::from_profile(&self.boot.profile_config);
+        }
+    }
+
     pub(super) fn apply_profile_settings_changes(
         &mut self,
         before: &ProfileSettingsSnapshot,
         select_entry: Option<SettingsEntryId>,
     ) {
         let locale = self.boot.profile_config.ui.locale();
-        if before.ir_primary != ir_primary_identity(&self.boot.profile_config) {
-            self.select.select_ir.clear();
-            self.jobs.startup_rival_sync =
-                RianRivalSyncRequest::from_profile(&self.boot.profile_config);
-        }
+        self.sync_primary_ir_change(before.ir_primary.clone());
         if before.rival != self.boot.profile_config.rival {
             let target = crate::screens::select_ir::SelectRivalFetchTarget::from_profile(
                 &self.boot.profile_config,
@@ -152,7 +156,7 @@ impl WinitApp {
     }
 }
 
-fn ir_primary_identity(profile: &ProfileConfig) -> Option<(String, String, String)> {
+pub(super) fn ir_primary_identity(profile: &ProfileConfig) -> Option<(String, String, String)> {
     let primary = crate::ir::provider_key::primary_provider_config(&profile.ir)?;
     Some((primary.provider_key.clone(), primary.base_url.clone(), primary.account_id.clone()))
 }

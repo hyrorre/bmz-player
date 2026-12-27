@@ -204,7 +204,7 @@ pub(super) fn assert_frames_follow_categories(
             assert!((top - tops[3] - 24.0).abs() < 0.5, "item {id}, slot {slot}: tops {tops:?}");
         }
     }
-    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 4, 5, 6, 7]);
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [1, 2, 4, 5, 6, 7, 8]);
 }
 
 /// Display index of a stable item ID, so tests survive catalog reordering.
@@ -240,9 +240,16 @@ pub(super) fn cursor_of(id: i64) -> usize {
 }
 
 pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
-    let p = ProfileConfig::new_default("test", "Test", 0);
+    let mut p = ProfileConfig::new_default("test", "Test", 0);
+    p.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2Oraja;
+    for provider in &mut p.ir.providers {
+        provider.provider_key = provider.provider.clone();
+        provider.enabled = true;
+    }
+    p.ir.primary_provider = p.ir.providers[0].provider_key.clone();
     let text = Localizer::new(locale);
     SelectSnapshot {
+        rule_mode_index: crate::skin_extension::rule_mode_index(p.play.rule_mode),
         option_panel: 2,
         option_panel_time: TimeUs(500_000),
         detail_options: Some(std::sync::Arc::new(DetailOptionsSnapshot {
@@ -265,7 +272,7 @@ pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
                 })
                 .collect(),
             title: text.text("detail-options-title"),
-            scope_label: if CATALOG[cursor].mode_scoped {
+            scope_label: if CATALOG[cursor].mode_scoped || CATALOG[cursor].id == 801 {
                 "7K".into()
             } else {
                 text.text("detail-options-scope-global")
@@ -283,6 +290,49 @@ pub(super) fn menu_snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot 
         Some([7, 3]);
     snapshot.time = TimeUs(2_000_000);
     snapshot
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter; writes primary option previews"]
+fn primary_detail_options_gpu_previews() {
+    let temporary = unique_test_dir("bmz-primary-detail-preview");
+    let output = std::env::var_os("BMZ_SKIN_PREVIEW_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temporary.to_path_buf());
+    std::fs::create_dir_all(&output).unwrap();
+    for skin in ["mz-select", "Luxez-Flat"] {
+        let mut renderer = Renderer::default();
+        let path =
+            test_app_paths().resource_dir.join("skins").join(skin).join("music_select.luaskin");
+        let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+        install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+            .unwrap();
+        renderer.set_default_font_search_paths(vec![test_app_paths().resource_dir.join("fonts")]);
+        let (width, height) = (1920, 1080);
+        renderer.attach_offscreen(bmz_render::renderer::SurfaceSize { width, height }).unwrap();
+        for id in [701, 801, 802] {
+            let mut s = menu_snapshot(AppLocale::Ja, cursor_of(id));
+            s.player_name = "BMZ Player".into();
+            s.selected_title = "Sample song".into();
+            s.directory = "Sample folder > ".into();
+            s.rows = vec![bmz_render::scene::SelectRowSnapshot {
+                title: "Sample song".into(),
+                ..Default::default()
+            }];
+            s.chart_count = 1;
+            renderer.render_scene(AppSceneSnapshot::Select(s)).unwrap();
+            assert!(
+                renderer.last_plan().unwrap().commands.iter().any(
+                    |cmd| matches!(cmd, DrawCommand::Text { text, .. } if text == "SCORE / IR")
+                )
+            );
+            image::RgbaImage::from_raw(width, height, renderer.read_offscreen_rgba().unwrap())
+                .unwrap()
+                .save(output.join(format!("{skin}-{id}.png")))
+                .unwrap();
+        }
+    }
+    println!("Primary detail previews: {}", output.display());
 }
 
 pub(super) fn legacy_equivalent_event(event: i32) -> i32 {

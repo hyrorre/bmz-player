@@ -28,6 +28,7 @@ pub(super) struct DetailOptionsState {
 #[derive(PartialEq, Eq)]
 struct DetailOptionsCacheKey {
     values: [i64; CATALOG.len()],
+    ir_choices: u64,
     context: DetailContext,
     cursor: usize,
     locale: crate::i18n::AppLocale,
@@ -171,10 +172,10 @@ impl WinitApp {
                 Select => self.select_detail_options_index(index),
                 Choose
                     if row.editable
-                        && let Some(choice) = choice.filter(|&i| i < row.choices.len()) =>
+                        && let Some(choice) = choice.and_then(|i| row.choices.get(i)) =>
                 {
                     self.select_detail_options_index(index);
-                    self.apply_detail_setting(item, DetailValueEdit::Choice(choice));
+                    self.apply_detail_setting(item, DetailValueEdit::Choice(choice.value as usize));
                 }
                 Decrease | Increase
                     if row.editable && matches!(row.kind, DetailValueKind::Number { .. }) =>
@@ -202,13 +203,14 @@ impl WinitApp {
         if let Some((slot, choice, field)) = detail_options_choice_slot(id) {
             if field == 0
                 && choice < SKIN_DETAIL_OPTIONS_CHOICES
-                && let Some(index) =
-                    panel.row(slot).and_then(|row| self.detail_options_item_position(row.item_id))
-                && let Some(item) = self.select.detail_options.items().get(index).copied()
-                && (choice as i64) < item.choices
+                && let Some(row) = panel.row(slot)
+                && row.editable
+                && let Some(cell) = row.choices.get(choice)
+                && let Some(index) = self.detail_options_item_position(row.item_id)
             {
+                let item = self.select.detail_options.items()[index];
                 self.select_detail_options_index(index);
-                self.apply_detail_setting(item, DetailValueEdit::Choice(choice));
+                self.apply_detail_setting(item, DetailValueEdit::Choice(cell.value as usize));
             }
             return;
         }
@@ -509,6 +511,8 @@ impl WinitApp {
             self.boot.profile_config.play.gauge_auto_shift = self.select.gauge_auto_shift_option;
         }
         let before = SelectScoreContext::from_profile(&self.boot.profile_config);
+        let previous_ir = (item.effects == DetailEffects::PrimaryIr)
+            .then(|| crate::app::profile_settings::ir_primary_identity(&self.boot.profile_config));
         let changed = match edit {
             DetailValueEdit::Step(direction) => {
                 item.adjust(&mut self.boot.profile_config, mode, direction)
@@ -537,7 +541,14 @@ impl WinitApp {
         }
         self.boot.profile_config.updated_at = now_unix_seconds();
         self.select.detail_options.dirty = true;
-        if item.effects == DetailEffects::ScoreContext {
+        if let Some(previous) = previous_ir {
+            self.sync_primary_ir_change(previous);
+        } else if item.effects == DetailEffects::ScoreContext {
+            // LR2 can switch a DSC chart to 9K input. Refresh HS-FIX before
+            // another input in this same frame can close and save the panel.
+            if item.setting == SettingsEntryId::RuleMode {
+                self.sync_selected_play_mode();
+            }
             self.sync_changed_select_score_context(before);
         } else {
             self.invalidate_play_preload();
@@ -582,6 +593,7 @@ impl WinitApp {
         };
         let key = DetailOptionsCacheKey {
             values: std::array::from_fn(|index| CATALOG[index].value(p)),
+            ir_choices: crate::select_detail_options::ir_choices_signature(&p.ir),
             context,
             cursor: self.select.detail_options.cursor,
             locale: p.ui.locale(),
@@ -1411,6 +1423,61 @@ mod tests {
         assert_eq!(app.select.target_option, edited.target);
         assert_eq!(app.select.gauge_auto_shift_option, edited.gauge_auto_shift);
         assert_eq!(app.select.bottom_shiftable_gauge_option, edited.bottom_shiftable_gauge);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn primary_detail_clicks_use_presented_ir_values_and_save_dsc_input_on_immediate_close() {
+        use crate::config::profile_config::{HsFixConfig, IrProviderConfig};
+        use bmz_render::skin::DetailMenuAction;
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        let mut row = crate::app::tests::select_chart_row(1);
+        let chart = row.chart.as_mut().unwrap();
+        chart.mode = "10K".into();
+        chart.lr2_dsc = true;
+        app.select.select_items = vec![SelectItem::Chart(row)];
+        app.select.selected_index = 0;
+        app.boot.profile_config.activate_play_mode(InputKeyMode::K9);
+        app.boot.profile_config.play.hs_fix = HsFixConfig::MinBpm;
+        app.sync_selected_play_mode();
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K10);
+        app.boot.profile_config.ir.providers = (1..=10)
+            .map(|i| {
+                let mut p = IrProviderConfig::custom();
+                p.provider_key = format!("server-{i}");
+                p
+            })
+            .collect();
+        let index = app.detail_options_item_position(802).unwrap();
+        app.select.detail_options.cursor = index;
+        for menu in [false, true] {
+            app.boot.profile_config.ir.primary_provider = "server-10".into();
+            let mut panel = (*app.detail_options_snapshot(index).unwrap()).clone();
+            assert_eq!(panel.selected().unwrap().choices[0].value, 3);
+            let event = if menu {
+                panel.menu_geometry = Some([7, 3]);
+                DetailMenuAction::Choose.event(3, Some(0))
+            } else {
+                19500 + 3 * 64
+            };
+            app.execute_detail_options_panel_event(event, 1, &panel);
+            assert_eq!(app.boot.profile_config.ir.primary_provider, "server-3");
+        }
+        assert!(app.apply_detail_setting(
+            DetailOptionDef::by_id(801).unwrap(),
+            DetailValueEdit::Choice(3)
+        ));
+        assert_eq!(app.boot.profile_config.active_play_mode, InputKeyMode::K9);
+        app.select.option_session.panel = 0;
+        app.update_select_option_panel();
+        assert_eq!(app.boot.profile_config.play.hs_fix, HsFixConfig::MinBpm);
+        assert_eq!(app.boot.profile_config.play.rule_mode, bmz_gameplay::rule::RuleMode::Lr2);
+        assert!(!app.select.detail_options.dirty);
     }
 
     #[cfg(target_os = "windows")]

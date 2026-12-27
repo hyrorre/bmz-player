@@ -435,7 +435,7 @@ fn ecfn_detail_options_frames_follow_row_categories() {
     // Source x of each normal-panel frame: blue for LANE / HI-SPEED and JUDGE,
     // green GAUGE, orange LONG NOTE, red BGA, pink ASSIST / MODIFIER.
     let frame_x = |category| match category {
-        1 | 7 => 1563.0,
+        1 | 7 | 8 => 1563.0,
         2 => 1143.0,
         4 => 933.0,
         6 => 1773.0,
@@ -443,7 +443,7 @@ fn ecfn_detail_options_frames_follow_row_categories() {
         _ => panic!("unexpected category {category}"),
     };
     let mut renderer = renderer();
-    let mut cases: Vec<_> = [104, 201, 601, 501]
+    let mut cases: Vec<_> = [104, 201, 601, 501, 801]
         .map(|id| (id, snapshot(AppLocale::Ja, cursor_of(id))))
         .into_iter()
         .collect();

@@ -353,6 +353,10 @@ fn mz_detail_options_reuses_option_artwork_and_version_font() {
     for locale in [AppLocale::Ja, AppLocale::En] {
         let s = snapshot(locale, cursor_of(104));
         for row in s.detail_options.unwrap().items.iter() {
+            // SCORE / IR uses the outline font for localized and custom labels.
+            if row.category_id == 8 {
+                continue;
+            }
             for choice in row.choices.iter() {
                 for c in choice.label.chars() {
                     assert!(choices.glyphs.contains_key(&c), "missing {c} in {}", choice.label);
@@ -528,13 +532,13 @@ fn mz_detail_options_frames_follow_row_categories() {
     // panel3 green GAUGE, orange LONG NOTE, red BGA and pink ASSIST / MODIFIER.
     let rim_x = |category| match category {
         1 | 7 => 0.0,
-        2 => 260.0,
+        2 | 8 => 260.0,
         4 => 520.0,
         6 => 780.0,
         5 => 1040.0,
         _ => panic!("unexpected category {category}"),
     };
-    let mut cases: Vec<_> = [104, 201, 601, 501]
+    let mut cases: Vec<_> = [104, 201, 601, 501, 801]
         .map(|id| (id, snapshot(AppLocale::Ja, cursor_of(id))))
         .into_iter()
         .collect();

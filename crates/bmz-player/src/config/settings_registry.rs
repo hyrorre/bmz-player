@@ -270,6 +270,7 @@ impl SettingsEntryId {
             Self::FastSlowDisplayScope => "FAST/SLOW MODE",
             Self::FastSlowDisplayThresholdMs => "FAST/SLOW LIMIT",
             Self::RuleMode => "RULE MODE",
+            Self::PrimaryIr => "PRIMARY IR",
             Self::LnModePolicy => "LN MODE",
             Self::Gauge => "GAUGE",
             Self::GaugeAutoShift => "GAUGE SHIFT",
@@ -418,6 +419,7 @@ impl SettingsEntryId {
                 "settings-entry-description-fast-slow-display-threshold"
             }
             Self::RuleMode => "settings-entry-description-rule-mode",
+            Self::PrimaryIr => "settings-entry-description-primary-ir",
             Self::LnModePolicy => "settings-entry-description-ln-mode-policy",
             Self::Gauge => "settings-entry-description-gauge",
             Self::GaugeAutoShift => "settings-entry-description-gauge-auto-shift",
@@ -562,7 +564,7 @@ mod value;
 pub use adjust::eight_key_hispeed_lane;
 pub(crate) use entries::SettingsSnapshot;
 pub use entries::{SettingsEntryId, adjust_settings_value, format_settings_value};
-pub(crate) use support::{format_bottom_shiftable_gauge, format_hispeed_mode};
+pub(crate) use support::{RULE_MODES, format_bottom_shiftable_gauge, format_hispeed_mode};
 pub use value::settings_adjust_step;
 
 use support::*;

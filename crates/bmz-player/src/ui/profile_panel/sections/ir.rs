@@ -22,18 +22,8 @@ pub(in crate::ui::profile_panel) fn build_profile_ir_section(
                 section.save_clicked = true;
             }
             sync_ir_provider_roles(&mut profile.ir);
-            let primary_options: Vec<_> = profile
-                .ir
-                .providers
-                .iter()
-                .filter_map(|provider| {
-                    crate::ir::provider_key::configured_provider_key(provider).map(|provider_key| {
-                        (
-                            provider_key.to_string(),
-                            ir_primary_provider_label(provider, provider_key),
-                        )
-                    })
-                })
+            let primary_options: Vec<_> = crate::ir::provider_key::primary_candidates(&profile.ir)
+                .map(|(key, provider)| (key.to_owned(), ir_primary_provider_label(provider, key)))
                 .collect();
             let mut selected_primary = profile.ir.primary_provider.clone();
             let selected_primary_text = primary_options

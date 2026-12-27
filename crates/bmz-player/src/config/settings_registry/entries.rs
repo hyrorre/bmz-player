@@ -217,6 +217,24 @@ define_settings! {
             .is_some(),
         format: |profile| profile.play.rule_mode.display_name().to_string(),
     }
+    PrimaryIr(String) {
+        value: [access |p| p.ir.primary_provider.clone(), |p, key| {
+            p.ir.primary_provider.clone_from(key);
+            crate::ir::provider_key::sync_ir_provider_roles(&mut p.ir);
+        }],
+        adjust: |profile, delta| {
+            use crate::ir::provider_key::{primary_candidates, primary_index, select_primary};
+            let count = primary_candidates(&profile.ir).count() as i64 + 1;
+            let current = primary_index(&profile.ir);
+            let next = if current < 0 && delta < 0 {
+                count - 1
+            } else {
+                (current + i64::from(delta.signum())).rem_euclid(count)
+            };
+            select_primary(&mut profile.ir, next as usize)
+        },
+        format: |profile| profile.ir.primary_provider.clone(),
+    }
     LnModePolicy(LnPolicySetting) {
         value: [field play.ln_mode_policy],
         adjust: |profile, delta| {
