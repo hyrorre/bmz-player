@@ -906,13 +906,14 @@ fn kept_from_bmz(kind: NoteKind) -> bool {
 
 /// Whether the chart has BMZ's extension notes (POTION, FREE ZONE, dummy notes), which
 /// are not in OpenLR2's object list and stay on the lane they are written on.
-pub(super) fn has_bmz_extension_notes(chart: &PlayableChart) -> bool {
-    !chart.metadata.free_zones.is_empty()
-        || chart
-            .lane_notes
-            .iter()
-            .flatten()
-            .any(|n| kept_from_bmz(n.kind) && n.kind != NoteKind::Invisible)
+pub(super) fn has_bmz_extension_notes(chart: &PlayableChart, nine_keys: bool) -> bool {
+    // A scratch zone inferred before the DSC scan is discarded by rebuild().
+    (!nine_keys && !chart.metadata.free_zones.is_empty())
+        || chart.lane_notes.iter().flatten().any(|n| {
+            kept_from_bmz(n.kind)
+                && n.kind != NoteKind::Invisible
+                && !(nine_keys && n.kind == NoteKind::FreeZoneEnd)
+        })
 }
 
 /// Step 5: rebuilds `lane_notes` / `long_notes` / `total_notes` from the

@@ -58,6 +58,7 @@ python scripts/legacy-compare/compare.py --profile lightning_23k --md5 751738dea
 ## 対応範囲と比較の限界
 
 - PMS 9Kの入力・出力・レーン別集計は1Pの1～9鍵です。8・9鍵はDPの2P側の1・2鍵と区別します。1Pと2PのMIRROR・RANDOMは同じ表を順に更新します。PMSのRANDOMでは固定鍵を適用しません。
+- 9鍵のS-RANDOMは、Rustの `legacy_compare` で配置と判定を出力できます。1PをS-RANDOM（`arrange: 3`）にし、2Pは0～3、両側の `randsc` は0にします。抽選値10は消費して再抽選し、配置を決められない場合は `would_not_terminate` を返します。通常の比較先には範囲外アクセスの可能性があるため、9鍵のS-RANDOMを渡す自動比較は引き続き除外します。
 - SP 5K/7K・DP 10K/14K、NORMAL/MIRROR/RANDOM（randFixを含む）、標準LNと標準LNのスクラッチに対応します。RANDOMは記録seedとLR2乱数実装で復元し、正解判定からの配置推測はしません。DPはop 210/211を合わせて比較します。
 - 地雷は、BMZ LR2のレーン内処理で再計算し、OpenLR2が`ApplyJudgeMine`で記録した被弾（op 214/215、値はダメージ）と回数・ダメージを比較します。被弾数が違えば`mismatch`です。`mine_hit_ms_deltas`に各被弾の時刻差、`bmz_mine_hit_list`・`reference_mine_hit_list`・`chart_mines`に全件を出します。押しっぱなしの判定には、リプレイの押下・解放から求めた保持状態を使います。計測ログ（`--poll-trace`）では保持状態を照合できないため、地雷入り譜面は除外します。
 - S-RANDOMとS-RANDOM-EXは、譜面の読み込みでOpenLR2の配置を再現します（記録した`seed`、op 103 / 153、op 106 / 156を使います）。SPでもop 153 / 156のS-RANDOMを使い、譜面に残った2P側のオブジェクトを置きます。SPの2P RANDOM + `randSC`とS-RANDOMの併用、SPでop 153が4以上かつ2P側のノーツがある譜面は除外します。SPの2P側のMIRRORとRANDOMでは、残った2P側のノーツを動かしません（1P側の配置は同じです）。配置を終えられない譜面（OpenLR2が止まらない譜面）は`would_not_terminate`として除外します。DPフリップの併用、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。

@@ -933,7 +933,12 @@ pub(super) fn mybest_ghost_target(
         arrangement.packed_seed = None;
         arrangement.lr2_seed = Some(layout.seed);
         arrangement.arrange_pattern = layout.pattern;
-        crate::screens::play_session::preview_arrange_pattern(SourceKeyMode::K9, arrangement)?;
+        if arrangement.arrange == crate::select_options::ArrangeOption::SRandom {
+            // Only a successful LR2 placement has a PMS history row.
+            arrangement.s_random_scheme = crate::screens::play_session::SRandomScheme::OpenLr2V1;
+        } else {
+            crate::screens::play_session::preview_arrange_pattern(SourceKeyMode::K9, arrangement)?;
+        }
     }
     Some(BattleTarget {
         provider: "local".into(),

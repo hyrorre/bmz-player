@@ -3449,10 +3449,15 @@ mod openlr2_battle_placement_tests {
 
     #[test]
     fn pms_mybest_ghost_restores_the_ex_layout_without_a_replay() {
-        use ArrangeOption::{Mirror, Normal, Random};
-        for (first, second) in
-            [(Normal, Random), (Random, Normal), (Mirror, Normal), (Normal, Normal)]
-        {
+        use ArrangeOption::{Mirror, Normal, Random, SRandom};
+        for (first, second) in [
+            (Normal, Random),
+            (Random, Normal),
+            (Mirror, Normal),
+            (Normal, Normal),
+            (SRandom, Mirror),
+            (SRandom, Random),
+        ] {
             let (dir, library, id, listed) = imported(DSC_NINE);
             let played = started(
                 &library,
@@ -3460,6 +3465,7 @@ mod openlr2_battle_placement_tests {
                 listed,
                 PlayStartOptions {
                     arrange: first,
+                    lr2_placement: Lr2PlacementMode::Auto,
                     arrange_2p: second,
                     bms_random_seed: Some(313),
                     ..Default::default()
@@ -3475,6 +3481,9 @@ mod openlr2_battle_placement_tests {
             assert_eq!(arrangement.lr2_seed, Some(313));
             assert_eq!(arrangement.arrange_pattern, played.applied_arrange.pattern);
             assert_eq!((arrangement.arrange, arrangement.arrange_2p), (first, second));
+            if first == SRandom {
+                assert_eq!(arrangement.s_random_scheme, SRandomScheme::OpenLr2V1);
+            }
             let mut start = PlayStartOptions {
                 session_mode: SessionMode::GBattle,
                 battle_target: Some(target),
@@ -3568,6 +3577,69 @@ mod openlr2_battle_placement_tests {
                 crate::screens::play_start::apply_replay(&mut start, &mirrored_replay).unwrap();
                 assert_eq!(lanes(&started(&library, id, listed, start).unwrap().chart), expected);
             }
+        }
+    }
+
+    #[test]
+    fn pms_s_random_replay_retries_and_battle_replay_use_the_recorded_draws() {
+        use ArrangeOption::{Mirror, Normal, Random, SRandom};
+        for second in [Normal, Mirror, Random] {
+            let (dir, library, id, listed) = imported(DSC_NINE);
+            let fresh = PlayStartOptions {
+                arrange: SRandom,
+                arrange_2p: second,
+                bms_random_seed: Some(16),
+                arrange_seed: Some(35),
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, fresh).unwrap();
+            let applied = &played.applied_arrange;
+            let original = lanes(&played.chart);
+            assert_eq!(original.len(), 9);
+            assert_eq!(applied.s_random_scheme, SRandomScheme::OpenLr2V1);
+            assert_eq!(applied.arrange_2p, second);
+            let mut replay = saved_replay(dir.path(), &played);
+            assert_eq!(replay.arrange_option(), SRandom);
+            assert_eq!(replay.arrange_2p_option(), second);
+            assert_eq!(replay.lr2_seed, Some(16));
+            assert!(replay.lane_shuffle_pattern.is_none());
+            let mut next = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut next, &replay).unwrap();
+            assert_eq!(lanes(&started(&library, id, listed, next).unwrap().chart), original);
+            for retry in SAME_ARRANGE_ROUTES {
+                let mut next = PlayStartOptions::default();
+                retry(&mut next, applied);
+                let same = started(&library, id, listed, next).unwrap();
+                assert_eq!(lanes(&same.chart), original);
+                assert_eq!(same.applied_arrange.arrange_2p, second);
+            }
+            for retry in DIFFERENT_ARRANGE_ROUTES {
+                let mut next = PlayStartOptions {
+                    bms_random_seed: Some(313),
+                    arrange_2p: second,
+                    lr2_placement: Lr2PlacementMode::Auto,
+                    ..Default::default()
+                };
+                retry(&mut next, applied);
+                let different = started(&library, id, listed, next).unwrap();
+                assert_ne!(lanes(&different.chart), original);
+                assert_eq!(different.applied_arrange.lr2_seed, Some(313));
+                assert_eq!(different.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            }
+            check_battle_replay(&library, id, &mut replay).unwrap();
+            let (arrangement, opponent) = replay_opponent(replay);
+            let mut start =
+                g_battle_in(&arrangement, ChartReplicationModeConfig::RivalChart, KeyMode::K9);
+            start.battle_opponent = opponent;
+            let copied = prepare_play_chart(&library, id, &start, false).unwrap();
+            assert_eq!(lanes(&copied.chart), original);
+            assert_eq!(lanes(copied.opponent_chart.as_ref().unwrap()), original);
+            let battle_file = saved_replay(dir.path(), &copied);
+            assert_eq!(battle_file.arrange_2p_option(), second);
+            let mut next = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut next, &battle_file).unwrap();
+            assert_eq!(lanes(&started(&library, id, listed, next).unwrap().chart), original);
         }
     }
 

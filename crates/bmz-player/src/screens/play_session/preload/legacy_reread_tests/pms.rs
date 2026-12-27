@@ -281,6 +281,172 @@ fn pms_dynamic_branches_keep_clock_and_source_for_each_replay_revision() {
     }
 }
 
+fn pms_s_random(seed: u64, second: ArrangeOption) -> PlaySessionOptions {
+    PlaySessionOptions {
+        arrange: ArrangeOption::SRandom,
+        arrange_2p: second,
+        bms_random_seed: Some(seed),
+        arrange_seed: Some(93),
+        lr2_placement: Lr2PlacementMode::Auto,
+        ..no_assist_options(RuleMode::Lr2)
+    }
+}
+
+/// Destination keys sorted by time and lane. The reference draws again on 10,
+/// before reading the mark array. Each row has 2P NORMAL, MIRROR, RANDOM and
+/// S-RANDOM, respectively. The opening draw of seed 16 is 10.
+#[test]
+fn pms_s_random_draws_after_chart_choices_and_the_shared_table() {
+    use ArrangeOption::{Mirror, Normal, Random, SRandom};
+    for (name, text, rows) in [
+        (
+            "pms.pms",
+            "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#00111:01\n#00222:01\n#00325:01\n#00418:01\n#00519:01\n#00617:01\n",
+            [
+                ["912849", "198261", "319195", "912849"],
+                ["966576", "144534", "625462", "966576"],
+                ["854923", "256187", "763741", "854923"],
+            ],
+        ),
+        (
+            "held.pms",
+            "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#00151:01\n#00351:01\n#00112:01\n#00124:01\n#00213:01\n#00223:01\n#00314:01\n#00325:01\n#004D1:20\n#00416:01\n#00537:01\n#00517:01\n",
+            [
+                ["1294839255", "1681758581", "139126479", "1294839255"],
+                ["5696737683", "1453447273", "2462628697", "5696737683"],
+                ["4582935185", "256187592", "3671719574", "4582935185"],
+            ],
+        ),
+        (
+            "rand.pms",
+            "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 1\n#IF 1\n#00111:01\n#00224:01\n#00325:01\n#ENDIF\n#ENDRANDOM\n",
+            [
+                ["128", "982", "626", "128"],
+                ["966", "144", "215", "966"],
+                ["549", "561", "465", "549"],
+            ],
+        ),
+        (
+            "nine.bms",
+            "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00116:01\n#00211:01\n#00326:01\n#00417:01\n",
+            [
+                ["9128", "1982", "3191", "9128"],
+                ["9665", "1445", "6254", "9665"],
+                ["8549", "2561", "7637", "8549"],
+            ],
+        ),
+    ] {
+        for (seed, row) in [1, 16, 313].into_iter().zip(rows) {
+            for (second, expected) in [Normal, Mirror, Random, SRandom].into_iter().zip(row) {
+                let play = read_as(name, text, &pms_s_random(seed, second));
+                assert_eq!(play.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+                let mut heads: Vec<_> = play
+                    .chart
+                    .lane_notes
+                    .iter()
+                    .flatten()
+                    .filter(|n| {
+                        matches!(n.kind, NoteKind::Tap | NoteKind::LongStart | NoteKind::Mine)
+                    })
+                    .map(|n| (n.time, n.lane.index()))
+                    .collect();
+                heads.sort_unstable();
+                let keys: String =
+                    heads.iter().map(|&(_, lane)| char::from(b'0' + lane as u8)).collect();
+                assert_eq!(keys, expected, "{name}, {seed}, {second:?}");
+                assert_eq!(
+                    play.chart.total_notes as usize,
+                    heads.len() - usize::from(name == "held.pms")
+                );
+                if name == "held.pms" {
+                    assert_eq!(play.chart.long_notes.len(), 1);
+                    let lane = play.chart.long_notes[0].lane;
+                    assert!(
+                        play.chart
+                            .notes_for_lane(lane)
+                            .iter()
+                            .any(|n| n.time == TimeUs(6_000_000) && n.kind == NoteKind::LongEnd)
+                    );
+                    assert!(
+                        play.chart
+                            .notes_for_lane(Lane::Key9)
+                            .iter()
+                            .any(|n| n.kind == NoteKind::Invisible)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pms_s_random_is_independent_of_the_correction_and_seven_key_trainer() {
+    let primary = pms_s_random(16, ArrangeOption::Normal);
+    let expected = read_as("taps.pms", NINE_TAPS, &primary);
+    assert_eq!(tap_keys(&expected.chart)[0], 9);
+    for scheme in
+        [SRandomScheme::NoThresholdV1, SRandomScheme::Legacy40MsV1, SRandomScheme::Lm120HzV1]
+    {
+        let options = PlaySessionOptions {
+            random_trainer_seed: Some(7),
+            s_random_scheme: scheme,
+            ..primary.clone()
+        };
+        let new_play = read_as("taps.pms", NINE_TAPS, &options);
+        assert_eq!(new_play.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(tap_keys(&new_play.chart), tap_keys(&expected.chart));
+        for version in [Lr2ReadVersion::BeforeNineKeys, Lr2ReadVersion::Current] {
+            let bmz = read_as(
+                "taps.pms",
+                NINE_TAPS,
+                &PlaySessionOptions {
+                    lr2_read_version: version,
+                    lr2_placement: Lr2PlacementMode::Recorded,
+                    s_random_scheme: scheme,
+                    ..primary.clone()
+                },
+            );
+            assert_eq!(bmz.applied_arrange.s_random_scheme, scheme);
+            assert_eq!(bmz.applied_arrange.seed, Some(93));
+        }
+    }
+    let other = read_as(
+        "taps.pms",
+        NINE_TAPS,
+        &PlaySessionOptions { rule_mode: RuleMode::Beatoraja, ..primary },
+    );
+    assert_ne!(other.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+}
+
+#[test]
+fn pms_s_random_respects_dsc_after_the_seed_selects_an_ordinary_branch() {
+    let text = format!(
+        "{HEAD}#RANDOM 2\n#IF 1\n#FP/DSC\n#ENDIF\n#ENDRANDOM\n#00116:01\n#00211:01\n#00319:01\n"
+    );
+    for second in [ArrangeOption::Normal, ArrangeOption::Random, ArrangeOption::Mirror] {
+        let play = read(&text, &pms_s_random(313, second));
+        let keys = tap_keys(&play.chart);
+        assert_eq!(play.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], 9);
+        assert!(keys[1..].iter().all(|key| (1..=8).contains(key)));
+    }
+}
+
+#[test]
+fn pms_s_random_keeps_bmz_placement_for_dynamic_and_extended_charts() {
+    let opts = pms_s_random(16, ArrangeOption::Random);
+    for body in [
+        "#CONDITIONAL 1\n#WHEN AUTO==0\n#00112:01\n#DEFAULT\n#00113:01\n#ENDCONDITIONAL\n",
+        "#00111:01\n#002F1:01\n",
+    ] {
+        let text = format!("{HEAD}{body}");
+        let play = read_as("branch.pms", &text, &opts);
+        assert_ne!(play.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(play.applied_arrange.seed, Some(93));
+    }
+}
+
 #[test]
 fn pms_normal_gauge_uses_the_integer_prefix_of_total() {
     for (value, expected) in [("1e2", 0.5), ("160.5", 80.0)] {

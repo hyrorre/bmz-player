@@ -54,16 +54,16 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
     if table_sides == 1 && !(NORMAL..=SRANDOM).contains(&options.arrange[1]) {
         options.arrange[1] = NORMAL;
     }
-    let max_option = if key_mode == KeyMode::K9 { RANDOM } else { SRANDOM };
     for side in 0..table_sides {
         ensure!(
-            (NORMAL..=max_option).contains(&options.arrange[side]),
+            (NORMAL..=SRANDOM).contains(&options.arrange[side]),
             "unsupported arrangement {}",
             options.arrange[side]
         );
         // The scratch of RANDOM and MIRROR is not rebuilt here.
         ensure!(
-            options.randsc[side] == 0 || options.arrange[side] == SRANDOM,
+            options.randsc[side] == 0
+                || (key_mode != KeyMode::K9 && options.arrange[side] == SRANDOM),
             "unsupported randSC {} with arrangement {}",
             options.randsc[side],
             options.arrange[side]
@@ -123,12 +123,23 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
         }
     }
     // The note loop uses the side of each object.
-    let s_random = [options.arrange[0] == SRANDOM, options.arrange[1] == SRANDOM];
+    let s_random =
+        [options.arrange[0] == SRANDOM, key_mode != KeyMode::K9 && options.arrange[1] == SRANDOM];
+    let pms_table = (key_mode == KeyMode::K9 && s_random[0]).then(|| {
+        let inside = std::array::from_fn(|key| table[key]);
+        // The loop will use the table before recording each key's last object.
+        // Do not apply it a second time to the rebuilt chart.
+        for (key, lane) in table.iter_mut().enumerate() {
+            *lane = key;
+        }
+        inside
+    });
     let placement = (s_random[0] || s_random[1] || options.dp_flip).then(|| Lr2Placement {
         rng,
         s_random,
         scratch: [options.randsc[0] != 0 && s_random[0], options.randsc[1] != 0 && s_random[1]],
         dp_flip: options.dp_flip,
+        pms_table,
     });
     Ok(Prepared { table, placement })
 }
@@ -179,9 +190,33 @@ mod tests {
                 assert_eq!(result.table[1..=9], expected);
             }
         }
-        for (arrange, randsc) in [([0, -1], [0, 0]), ([0, 4], [0, 0]), ([0, 2], [0, 1])] {
+        for (arrange, randsc) in
+            [([0, -1], [0, 0]), ([0, 4], [0, 0]), ([0, 2], [0, 1]), ([3, 0], [1, 0])]
+        {
             let options = Options { arrange, randsc, ..Default::default() };
             assert!(prepare(Lr2Mt19937::new(1), KeyMode::K9, &options).is_err());
+        }
+    }
+
+    #[test]
+    fn pms_s_random_uses_the_shared_table_inside_the_draw_loop_only() {
+        for (first, second) in [(SRANDOM, MIRROR), (SRANDOM, RANDOM), (MIRROR, SRANDOM)] {
+            let options = Options { arrange: [first, second], ..Default::default() };
+            let prepared = prepare(Lr2Mt19937::new(1), KeyMode::K9, &options).unwrap();
+            if first == SRANDOM {
+                let placement = prepared.placement.unwrap();
+                assert_eq!(placement.s_random, [true, false]);
+                assert_eq!(prepared.table, (0..16).collect::<Vec<_>>());
+                let keys = if second == MIRROR {
+                    [9, 8, 7, 6, 5, 4, 3, 2, 1]
+                } else {
+                    [8, 9, 3, 4, 1, 7, 2, 6, 5]
+                };
+                assert_eq!(placement.pms_table.unwrap()[1..], keys);
+            } else {
+                assert!(prepared.placement.is_none());
+                assert_eq!(prepared.table[1..=9], [9, 8, 7, 6, 5, 4, 3, 2, 1]);
+            }
         }
     }
 

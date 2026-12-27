@@ -135,9 +135,9 @@ pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
     matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
 }
 
-/// The OpenLR2 arrangement of a play with an S-RANDOM side. `rng` is the LR2 sequence after the
-/// chart's `#RANDOM`. `None` when no side is S-RANDOM, when the key mode has no OpenLR2
-/// S-RANDOM here (9 keys and the others), or when a side uses an option OpenLR2 does not have.
+/// LR2's arrangement for S-RANDOM, continuing the sequence after the
+/// chart's `#RANDOM`. The nine-key table is needed inside the placement loop,
+/// because the next note tests the last object on a *drawn* key before mapping it.
 ///
 /// A single-play chart asks for the placement by its 1P side only, but the 2P option still takes
 /// draws. OpenLR2 draws the RANDOM table of the 2P side of a single play too (`ParseBmsFile` runs
@@ -150,6 +150,22 @@ pub(super) fn lr2_arrange_plan(
     arrange: ArrangeOption,
     arrange_2p: ArrangeOption,
 ) -> Option<Lr2ArrangePlan> {
+    if key_mode == KeyMode::K9 {
+        if arrange != ArrangeOption::SRandom || arrange_2p == ArrangeOption::RandomEx {
+            return None;
+        }
+        let table = pms_key_table(&mut rng, [arrange, arrange_2p]);
+        return Some(Lr2ArrangePlan {
+            pattern: None,
+            placement: Lr2Placement {
+                rng,
+                s_random: [true, false],
+                scratch: [false; 2],
+                dp_flip: false,
+                pms_table: Some(table),
+            },
+        });
+    }
     let sides = lr2_side_options(key_mode, arrange, arrange_2p)?;
     if !sides.iter().any(|&(_, arrange)| is_lr2_s_random(arrange)) {
         return None;
@@ -190,6 +206,7 @@ pub(super) fn lr2_arrange_plan(
             second(|a| a == ArrangeOption::SRandomEx),
         ],
         dp_flip: false,
+        pms_table: None,
     };
     let pattern = moved
         .then(|| pattern.into_iter().take(key_mode.pattern_len()).map(|lane| lane as u8).collect());
