@@ -537,7 +537,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pms_dump_mirrors_the_shared_table_on_either_side() {
+    fn pms_dump_uses_the_shared_table_once_for_fixed_and_per_note_options() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("outer.pms");
         std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00225:01\n").unwrap();
@@ -547,7 +547,16 @@ mod tests {
         let md5 =
             source.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let out = dir.path().join("notes.csv");
-        for (arrange, arrange_2p) in [(1, 0), (0, 1), (1, 1), (2, 1)] {
+        for (arrange, arrange_2p, keys) in [
+            (1, 0, [9, 1]),
+            (0, 1, [9, 1]),
+            (1, 1, [9, 1]),
+            (2, 1, [9, 1]),
+            (3, 0, [9, 1]),
+            (0, 3, [1, 9]),
+            (3, 1, [1, 9]),
+            (3, 2, [3, 1]),
+        ] {
             let result = compare(&Request {
                 chart_path: path.to_string_lossy().into_owned(),
                 md5: md5.clone(),
@@ -560,11 +569,16 @@ mod tests {
             .unwrap();
             assert_eq!(result["status"], "dumped");
             let dump = std::fs::read_to_string(&out).unwrap();
-            assert!(dump.lines().any(|l| l.starts_with("N,9,2000000,")), "{dump}");
-            assert!(dump.lines().any(|l| l.starts_with("N,1,4000000,")), "{dump}");
+            for (key, us) in keys.into_iter().zip([2_000_000, 4_000_000]) {
+                let expected = format!("N,{key},{us},");
+                assert!(
+                    dump.lines().any(|l| l.starts_with(&expected)),
+                    "{arrange}/{arrange_2p}: {dump}"
+                );
+            }
         }
         for (arrange, arrange_2p, dpflip) in
-            [(3, 0, false), (0, 3, false), (3, 4, false), (0, 0, true)]
+            [(4, 0, false), (0, 4, false), (3, 4, false), (0, 0, true)]
         {
             assert!(
                 compare(&Request {

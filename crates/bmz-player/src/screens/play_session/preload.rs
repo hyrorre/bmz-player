@@ -1406,7 +1406,7 @@ struct Lr2PlacementRequest {
 /// all take OpenLR2's placement. A change that keeps BMZ's S-RANDOM for some of them belongs here.
 /// In a DP play with RANDOM on one side and S-RANDOM on the other it then also changes the RANDOM
 /// side: the placement gives it LR2's lane table, while beside BMZ's S-RANDOM it is BMZ's RANDOM.
-fn new_play_takes_lr2_placement(options: &PlaySessionOptions) -> bool {
+fn new_play_takes_lr2_placement(options: &PlaySessionOptions, key_mode: KeyMode) -> bool {
     options.lr2_placement == Lr2PlacementMode::Auto
         && options.replay_player.is_none()
         && !options.reuse_applied_arrangement
@@ -1414,7 +1414,8 @@ fn new_play_takes_lr2_placement(options: &PlaySessionOptions) -> bool {
         && !options.legacy_arrange_seed
         && options.arrange_pattern.is_none()
         && options.lr2_seed.is_none()
-        && options.random_trainer_seed.is_none()
+        // The trainer seed is for 7K. It must not override a native PMS draw.
+        && (key_mode == KeyMode::K9 || options.random_trainer_seed.is_none())
 }
 
 /// Decides whether OpenLR2's S-RANDOM places this play, from the options and the key mode LR2 reads
@@ -1427,7 +1428,12 @@ fn lr2_placement_request(
     let double = key_mode.is_double();
     // The 2P option of a single play does not ask for the placement. Beside a placed 1P side it
     // takes draws: a RANDOM table first, S-RANDOM for the 2P notes the chart keeps.
-    let side_options = [options.arrange, options.arrange_2p];
+    let second = if key_mode == KeyMode::K9 && options.course_blocks_pms_second {
+        ArrangeOption::Normal
+    } else {
+        options.arrange_2p
+    };
+    let side_options = [options.arrange, second];
     let side_schemes =
         [options.s_random_scheme, options.s_random_scheme_2p.unwrap_or(options.s_random_scheme)];
     let is_s_random =
@@ -1443,7 +1449,7 @@ fn lr2_placement_request(
     let strict = asks_recorded && options.lr2_placement != Lr2PlacementMode::Copied;
     // A new play asks for the placement itself; anything that copies an arrangement or
     // continues one asks by its recorded scheme only.
-    if !asks_recorded && !new_play_takes_lr2_placement(options) {
+    if !asks_recorded && !new_play_takes_lr2_placement(options, key_mode) {
         return Ok(None);
     }
     let fail = |reason: &str| -> Result<Option<Lr2PlacementRequest>> {
@@ -2208,8 +2214,12 @@ fn transform_chart_for_play(
     let single_second_draws = shared_table
         || (placed_sides[0]
             && !source_key_mode.is_double()
-            && (options.arrange_2p == ArrangeOption::Random
-                || is_lr2_s_random(options.arrange_2p)));
+            && if source_key_mode == SourceKeyMode::K9 {
+                !options.course_blocks_pms_second
+                    && matches!(options.arrange_2p, ArrangeOption::Mirror | ArrangeOption::Random)
+            } else {
+                options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p)
+            });
     if single_second_draws {
         applied_arrange.draws_for_2p = true;
         applied_arrange.arrange_2p = options.arrange_2p;
@@ -3410,6 +3420,35 @@ mod lr2_placement_tests {
         };
         let old_read = read(TEXT, &old).unwrap();
         assert_eq!(old_read.applied_arrange.s_random_scheme, SRandomScheme::Lm120HzV1);
+    }
+
+    #[test]
+    fn pms_blocked_draw_discards_the_partial_result_and_rejects_a_strict_replay() {
+        let mut text = String::from("#BPM 120\n#WAV01 a.wav\n#FP/DSC\n");
+        for channel in [56, 51, 52, 53, 54, 55, 58, 59, 66] {
+            text.push_str(&format!("#001{channel}:01000001\n"));
+        }
+        text.push_str("#00111:00000100\n");
+        let options = PlaySessionOptions { arrange_seed: Some(7), ..fresh(ArrangeOption::SRandom) };
+        let blocked = read(&text, &options).unwrap();
+        assert_eq!(blocked.chart.source_key_mode(), SourceKeyMode::K9);
+        assert_eq!(blocked.chart.long_notes.len(), 9);
+        let bmz = read(
+            &text,
+            &PlaySessionOptions { lr2_placement: Lr2PlacementMode::Recorded, ..options.clone() },
+        )
+        .unwrap();
+        assert_ne!(blocked.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(blocked.applied_arrange.seed, bmz.applied_arrange.seed);
+        assert_eq!(lanes(&blocked.chart), lanes(&bmz.chart));
+        let strict = PlaySessionOptions {
+            lr2_seed: Some(1234),
+            lr2_placement: Lr2PlacementMode::Recorded,
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            ..options
+        };
+        let err = read(&text, &strict).err().expect("unavailable recorded placement");
+        assert!(err.to_string().contains("WouldNotTerminate"), "{err:#}");
     }
 
     #[test]

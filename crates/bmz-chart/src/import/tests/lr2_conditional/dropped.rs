@@ -820,6 +820,7 @@ fn d34_s_random_places_a_dropped_program_on_the_lanes_of_the_static_chart() {
             s_random: [true, false],
             scratch: [false; 2],
             dp_flip: false,
+            pms_table: None,
         };
         let outcome = crate::import::openlr2::apply_from_bytes_placed(
             &mut chart,

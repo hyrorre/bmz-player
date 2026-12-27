@@ -153,7 +153,11 @@ pub fn store_play_result(
     let pms_layout = if keep_replay
         && request.source_key_mode == Some(bmz_core::key_mode::SourceKeyMode::K9)
         && rule_mode == bmz_gameplay::rule::RuleMode::Lr2
-        && matches!(arrange, ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random)
+        && (matches!(
+            arrange,
+            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+        ) || (arrange == ArrangeOption::SRandom
+            && request.s_random_scheme == SRandomScheme::OpenLr2V1))
         && !arrange_2p.is_per_note()
     {
         request.lr2_seed.map(|seed| super::score_db::Lr2PmsLayout {

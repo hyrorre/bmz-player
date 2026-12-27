@@ -161,7 +161,7 @@ impl Lr2ReadVersion {
         let placement = placement.filter(|_| {
             rebuild_lanes
                 && super::openlr2_placement::supports_s_random(scanned_key_mode)
-                && !super::openlr2_objects::has_bmz_extension_notes(chart)
+                && !super::openlr2_objects::has_bmz_extension_notes(chart, nine_keys)
         });
         let (_, _, outcome) = apply(
             chart,
@@ -597,7 +597,8 @@ fn apply(
 ) -> Result<(Loaded, Vec<BgmKey>, PlacementOutcome), ImportError> {
     let mut loaded = super::openlr2_objects::load(text, source, pms);
     let key_mode = rebuild_mode.unwrap_or(KeyMode::K5);
-    if !pms && key_mode == KeyMode::K9 && !loaded.dsc {
+    let reserve_key_nine = !pms && key_mode == KeyMode::K9 && !loaded.dsc;
+    if reserve_key_nine {
         // The song scan reads #IF 1 even when the chosen branch omits #FP/DSC.
         // LR2 then reads the beat channels and moves the 1P scratch to key nine.
         for object in &mut loaded.objects {
@@ -609,18 +610,21 @@ fn apply(
     // The placement is decided before the chart changes, so a loop that would not end
     // leaves the NORMAL layout behind.
     let requested = placement.is_some();
-    let (placed, outcome) =
-        match super::openlr2_placement::place(&loaded.objects, key_mode, placement) {
-            Ok(placed) => (
-                placed,
-                if requested { PlacementOutcome::Placed } else { PlacementOutcome::NotPlaced },
-            ),
-            Err(super::openlr2_placement::WouldNotTerminate) => (
-                super::openlr2_placement::place(&loaded.objects, key_mode, None)
-                    .expect("NORMAL placement always ends"),
-                PlacementOutcome::WouldNotTerminate,
-            ),
-        };
+    let (placed, outcome) = match super::openlr2_placement::place(
+        &loaded.objects,
+        key_mode,
+        placement,
+        reserve_key_nine,
+    ) {
+        Ok(placed) => {
+            (placed, if requested { PlacementOutcome::Placed } else { PlacementOutcome::NotPlaced })
+        }
+        Err(super::openlr2_placement::WouldNotTerminate) => (
+            super::openlr2_placement::place(&loaded.objects, key_mode, None, false)
+                .expect("NORMAL placement always ends"),
+            PlacementOutcome::WouldNotTerminate,
+        ),
+    };
     if rebuild_mode.is_some() {
         chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
     }
@@ -1119,6 +1123,7 @@ mod tests {
             s_random: [true, false],
             scratch: [false; 2],
             dp_flip: false,
+            pms_table: None,
         };
         let outcome = apply_from_bytes_placed(
             &mut imported.chart,
