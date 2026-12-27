@@ -16,8 +16,12 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 - 不具合は設定・保存データ・非同期処理・入力・描画まで関連する経路を追います。
   検証結果は自動テスト、実機確認、未実施の確認を区別します。
 - `killall` による一括停止を避け、必要なプロセスを特定して扱います。
-- Gemini レビューを依頼された場合は `agy --sandbox --disable-slash-commands --model <model>` の順に指定します。
-  権限確認を無効にせず、送信内容はレビューに必要な差分と関連箇所に絞り、秘密情報や `.env` を含めません。
+- Gemini レビューを依頼された場合に限り、agy CLI 経由で Google Gemini に BMZ Player の
+  ソースコード、差分、関連ドキュメントのうちレビューに必要な箇所を送信できます。
+  送信前に内容を確認し、秘密情報、認証情報、`.env`、個人データを除外します。判断できない箇所は送信しません。
+  検査済みの内容を標準入力から NDJSON で渡し、レビューには提供した内容だけを使い、ツールを使わないよう指示します。
+  High は `agy --sandbox --disable-slash-commands --model gemini-4-neon-high --effort high --input-format stream-json --output-format stream-json --print-timeout 12m --print ''` を使います。
+  Extra High はモデルを `gemini-4-neon-xhigh`、effort を `xhigh` にします。引数を追加せず、agy の権限確認を維持します。
 
 ## 2. リポジトリ構成
 

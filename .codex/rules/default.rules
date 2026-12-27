@@ -19,8 +19,18 @@ prefix_rule(pattern = ["bun", "run", "test:i18n"], decision = "allow")
 prefix_rule(pattern = ["bunx", "vue-tsc"], decision = "allow")
 prefix_rule(pattern = ["bunx", "prettier", "--check"], decision = "allow")
 
-# Gemini への送信前に確認する。
-prefix_rule(pattern = ["agy", "--sandbox", "--disable-slash-commands", "--model"], decision = "prompt")
+# Google Gemini による BMZ Player のコードレビュー専用。送信範囲は AGENTS.md 参照。
+# 先頭一致では標準入力や追加引数を検査できない。
+prefix_rule(
+    pattern = [
+        "agy", "--sandbox", "--disable-slash-commands",
+        "--model", ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
+        "--effort", ["high", "xhigh"],
+        "--input-format", "stream-json", "--output-format", "stream-json",
+        "--print-timeout", "12m", "--print", "",
+    ],
+    decision = "allow",
+)
 
 # GitHub の参照。
 prefix_rule(pattern = ["gh", "pr", ["view", "list", "checks", "diff"]], decision = "allow")
