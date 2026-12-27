@@ -265,6 +265,8 @@ pub struct PlaySessionOptions {
     /// `NoGood` zeroes the good window, `NoGreat` zeroes great and good
     /// windows; the next judge band kicks in immediately.
     pub judge_constraint: bmz_core::course::CourseJudgeConstraint,
+    /// Suppress the second setting only when it would change the shared PMS table.
+    pub course_blocks_pms_second: bool,
     /// Course speed constraint. `NoSpeed` overrides the session-only lane
     /// presentation while preserving the player's saved lane settings.
     pub speed_constraint: bmz_core::course::CourseSpeedConstraint,
@@ -348,8 +350,8 @@ pub struct AppliedArrange {
     pub pattern: Option<Vec<u8>>,
     /// The lane pattern omits a DP side that was arranged per note.
     pub(crate) pattern_is_partial: bool,
-    /// `arrange_2p` of a single play is the 2P option OpenLR2 drew for while it placed the 1P
-    /// lanes, not an arrangement of notes on 2P: a record without it places other 1P lanes.
+    /// The second option of a single play affects the 1P lanes through RNG draws
+    /// or the shared PMS table. Keep it when saving a battle replay.
     pub(crate) draws_for_2p: bool,
     /// What the play asked for, where the fields below hold what was applied. The library can list
     /// other keys than LR2 reads, and a start is prepared and keyed by the listed ones: a retry
@@ -624,6 +626,7 @@ impl Default for PlaySessionOptions {
             initial_gauge_values: None,
             initial_course_combo: None,
             judge_constraint: bmz_core::course::CourseJudgeConstraint::Normal,
+            course_blocks_pms_second: false,
             speed_constraint: bmz_core::course::CourseSpeedConstraint::Free,
             ln_mode_override: None,
             ln_policy_setting: LnPolicySetting::AutoLn,

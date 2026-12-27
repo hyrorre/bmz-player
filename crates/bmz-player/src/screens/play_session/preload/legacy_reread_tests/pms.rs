@@ -52,6 +52,190 @@ fn pms_origin_and_margin_follow_the_reader_on_both_sides_of_revision_ten() {
     }
 }
 
+const NINE_TAPS: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00212:01\n#00313:01\n#00414:01\n#00515:01\n#00622:01\n#00723:01\n#00824:01\n#00925:01\n";
+
+fn tap_keys(chart: &PlayableChart) -> Vec<usize> {
+    let mut notes: Vec<_> = chart
+        .lane_notes
+        .iter()
+        .flatten()
+        .filter(|n| n.kind == NoteKind::Tap)
+        .map(|n| (n.time, n.lane.index()))
+        .collect();
+    notes.sort_unstable();
+    notes.into_iter().map(|(_, lane)| lane).collect()
+}
+
+#[test]
+fn pms_both_options_update_one_table_in_order() {
+    use ArrangeOption::{Mirror as M, Normal as N, Random as R};
+    let normal = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mirror = [9, 8, 7, 6, 5, 4, 3, 2, 1];
+    for (seed, random, mr, rr) in [
+        (1, [8, 9, 3, 4, 1, 7, 2, 6, 5], [2, 1, 7, 6, 9, 3, 8, 4, 5], [3, 5, 7, 4, 2, 8, 9, 1, 6]),
+        (
+            313,
+            [7, 5, 2, 8, 3, 1, 4, 6, 9],
+            [3, 5, 8, 2, 7, 9, 6, 4, 1],
+            [7, 6, 1, 8, 5, 3, 2, 9, 4],
+        ),
+    ] {
+        for (first, second, expected) in [
+            (N, N, normal),
+            (N, M, mirror),
+            (N, R, random),
+            (M, N, mirror),
+            (M, M, mirror),
+            (M, R, mr),
+            (R, N, random),
+            (R, M, mirror),
+            (R, R, rr),
+        ] {
+            let options = PlaySessionOptions {
+                arrange: first,
+                arrange_2p: second,
+                lr2_seed: Some(seed),
+                ..no_assist_options(RuleMode::Lr2)
+            };
+            let play = read_as("nine.pms", NINE_TAPS, &options);
+            assert_eq!(tap_keys(&play.chart), expected, "{first:?} {second:?}, seed {seed}");
+            let applied = &play.applied_arrange;
+            assert_eq!((applied.arrange, applied.arrange_2p), (first, second));
+            assert_eq!(applied.lr2_seed, Some(seed));
+            assert_eq!(applied.seed_2p, None);
+            assert!(!play.score_save_disabled);
+        }
+    }
+}
+
+#[test]
+fn pms_shared_table_follows_chart_draws_and_respects_old_replay_placement() {
+    use ArrangeOption::{Normal, Random};
+    let text = format!("#RANDOM 1\n#IF 1\n{NINE_TAPS}#ENDIF\n#ENDRANDOM\n");
+    let options = PlaySessionOptions {
+        arrange: Random,
+        arrange_2p: Random,
+        lr2_seed: Some(313),
+        ..no_assist_options(RuleMode::Lr2)
+    };
+    let play = read_as("draw.pms", &text, &options);
+    assert_eq!(tap_keys(&play.chart), [4, 6, 8, 5, 3, 2, 9, 1, 7]);
+    let old = read_as(
+        "draw.pms",
+        &text,
+        &PlaySessionOptions { lr2_read_version: Lr2ReadVersion::BeforeNineKeys, ..options.clone() },
+    );
+    assert_eq!(tap_keys(&old.chart), [5, 1, 8, 2, 6, 7, 3, 4, 9]);
+    let other_rule = |arrange_2p| {
+        read_as(
+            "draw.pms",
+            NINE_TAPS,
+            &PlaySessionOptions {
+                arrange: Normal,
+                arrange_2p,
+                ..no_assist_options(RuleMode::Beatoraja)
+            },
+        )
+    };
+    assert_eq!(tap_keys(&other_rule(Random).chart), tap_keys(&other_rule(Normal).chart));
+}
+
+#[test]
+fn pms_grade_checks_the_second_option_and_restores_the_played_layout_on_retry() {
+    use crate::screens::play_start::{
+        PlayStartOptions, apply_arrange_override, apply_course_constraints,
+        play_session_options_from_start,
+    };
+    use ArrangeOption::{Mirror, Normal, Random};
+    use bmz_core::course::{CourseClassConstraint::*, CourseConstraints};
+    let read_stage = |start| {
+        let mut options = play_session_options_from_start(&Default::default(), start);
+        options.rule_mode = RuleMode::Lr2;
+        read_as("grade.pms", NINE_TAPS, &options)
+    };
+    for (class, second, expected) in [
+        (Grade, Mirror, Normal),
+        (Grade, Random, Normal),
+        (GradeMirrorAllowed, Random, Normal),
+        (GradeMirrorAllowed, Mirror, Mirror),
+        (GradeRandomAllowed, Random, Random),
+    ] {
+        let mut start = PlayStartOptions {
+            arrange: Normal,
+            arrange_2p: second,
+            bms_random_seed: Some(313),
+            ..Default::default()
+        };
+        let constraints = CourseConstraints { class, ..Default::default() };
+        apply_course_constraints(&mut start, &constraints);
+        let played = read_stage(start);
+        assert_eq!(played.applied_arrange.arrange_2p, expected);
+        let keys = tap_keys(&played.chart);
+        assert_eq!(
+            keys[0],
+            match expected {
+                Mirror => 9,
+                Random => 7,
+                _ => 1,
+            }
+        );
+        let mut retry = PlayStartOptions { arrange_2p: Random, ..Default::default() };
+        apply_course_constraints(&mut retry, &constraints);
+        apply_arrange_override(&mut retry, &played.applied_arrange);
+        let again = read_stage(retry);
+        assert_eq!(tap_keys(&again.chart), keys);
+        assert_eq!(again.applied_arrange.arrange_2p, expected);
+    }
+}
+
+#[test]
+fn pms_second_setting_from_profile_moves_visible_notes_only() {
+    use crate::config::profile_config::{ProfileConfig, RandomOptionConfig};
+    let mut profile = ProfileConfig::new_default("pms", "Test", 1);
+    profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K9);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.random = RandomOptionConfig::Off;
+    profile.play.random2 = RandomOptionConfig::Mirror;
+    let options = crate::app::offline_play_options(&profile);
+    let text = format!("{HEAD}#00111:01\n#00231:01\n#00351:01\n#00451:01\n#005D1:20\n");
+    for random_trainer_seed in [None, Some(4321)] {
+        let settings = PlaySessionOptions { random_trainer_seed, ..options.clone() };
+        let play = read_as("settings.pms", &text, &settings);
+        assert_eq!(play.applied_arrange.arrange_2p, ArrangeOption::Mirror);
+        let chart = &play.chart;
+        assert_eq!(tap_keys(chart), [9]);
+        assert_eq!(chart.long_notes[0].lane, Lane::Key9);
+        assert!(chart.notes_for_lane(Lane::Key9).iter().any(|n| n.kind == NoteKind::Mine));
+        assert_eq!(chart.notes_for_lane(Lane::Key1).len(), 1);
+        assert_eq!(chart.notes_for_lane(Lane::Key1)[0].kind, NoteKind::Invisible);
+    }
+}
+
+#[test]
+fn pms_dsc_omitted_by_the_branch_keeps_the_scratch_on_key_nine() {
+    use ArrangeOption::{Mirror, Normal, Random};
+    let text = format!(
+        "{HEAD}#RANDOM 2\n#IF 1\n#FP/DSC\n#ENDIF\n#ENDRANDOM\n\
+        #00116:01\n#00211:01\n#00319:01\n"
+    );
+    for (first, second, expected) in
+        [(Normal, Random, [9, 5, 3]), (Mirror, Normal, [9, 1, 3]), (Normal, Mirror, [9, 1, 3])]
+    {
+        let play = read(
+            &text,
+            &PlaySessionOptions {
+                lr2_seed: Some(313),
+                arrange: first,
+                arrange_2p: second,
+                ..no_assist_options(RuleMode::Lr2)
+            },
+        );
+        assert_eq!(tap_keys(&play.chart), expected);
+        assert!(play.chart.notes_for_lane(Lane::Scratch).is_empty());
+        assert_eq!(play.chart.total_notes, 3);
+    }
+}
+
 #[test]
 fn pms_dynamic_branches_keep_clock_and_source_for_each_replay_revision() {
     use Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};

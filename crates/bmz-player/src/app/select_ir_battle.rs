@@ -909,12 +909,14 @@ async fn download_ir_battle_target(
     })
 }
 
-fn mybest_ghost_target(record: crate::storage::score_db::BestBattleGhost) -> Option<BattleTarget> {
+pub(super) fn mybest_ghost_target(
+    record: crate::storage::score_db::BestBattleGhost,
+) -> Option<BattleTarget> {
     let judges = crate::storage::score_db::decode_battle_ghost(&record.encoded).ok()?;
     if judges.len() != record.total_notes as usize {
         return None;
     }
-    let playback = BattleTargetPlayback::Seed {
+    let mut playback = BattleTargetPlayback::Seed {
         arrange: record.arrange,
         arrange_2p: record.arrange_2p,
         double_option: record.double_option,
@@ -922,6 +924,17 @@ fn mybest_ghost_target(record: crate::storage::score_db::BestBattleGhost) -> Opt
         seed_scheme: SeedScheme::from_ir_value(Some(&record.seed_scheme), SeedScheme::Unknown),
     }
     .with_ghost(judges, record.ex_score)?;
+    if let Some(layout) = record.lr2_pms_layout
+        && let BattleTargetPlayback::Ghost { arrangement, .. } = &mut playback
+    {
+        if layout.seed > bmz_chart::lr2_random::LR2_SEED_MAX {
+            return None;
+        }
+        arrangement.packed_seed = None;
+        arrangement.lr2_seed = Some(layout.seed);
+        arrangement.arrange_pattern = layout.pattern;
+        crate::screens::play_session::preview_arrange_pattern(SourceKeyMode::K9, arrangement)?;
+    }
     Some(BattleTarget {
         provider: "local".into(),
         score_id: String::new(),
@@ -1050,6 +1063,7 @@ mod tests {
             random_seed: Some(42),
             seed_scheme: "lr2".into(),
             encoded: encode_beatoraja_ghost(&[0, 1, 2, 3, 4]).unwrap(),
+            lr2_pms_layout: None,
         };
         let target = mybest_ghost_target(record(3, 5)).unwrap();
         assert_eq!(target.playback.arrangement().lr2_seed, Some(42));

@@ -979,6 +979,7 @@ fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues(
                 disabled: true,
                 ..Default::default()
             },
+            None,
         )
         .unwrap();
     let moved = data.paths.data_dir.join("Published.bms");
@@ -989,6 +990,7 @@ fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues(
             crate::storage::score_db::ScoreInsertMode::Full,
             None,
             &crate::ir::folder_privacy::PlayIrPrivacy { source: Some(moved), ..Default::default() },
+            None,
         )
         .unwrap();
     assert_eq!(scores.recent_history(10, 0).unwrap().len(), 2);

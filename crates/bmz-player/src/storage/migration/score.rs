@@ -1489,4 +1489,14 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration { version: 53, statements: &[include_str!("import_cleanup.sql")] },
+    Migration {
+        version: 54,
+        statements: &[
+            "CREATE TABLE score_history_lr2_pms (
+                score_history_id INTEGER PRIMARY KEY REFERENCES score_history(id) ON DELETE CASCADE,
+                lr2_seed INTEGER NOT NULL,
+                lane_shuffle_pattern BLOB
+             );",
+        ],
+    },
 ];

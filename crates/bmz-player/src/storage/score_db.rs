@@ -38,6 +38,13 @@ mod database_key_presses;
 mod database_query;
 pub(crate) mod delete_imports;
 pub(crate) use database_query::BestBattleGhost;
+
+/// LR2 replay data needed for a native nine-key MYBEST without a replay file.
+pub(crate) struct Lr2PmsLayout {
+    pub seed: u32,
+    pub pattern: Option<Vec<u8>>,
+}
+
 mod database_replay;
 pub(super) use database_replay::CourseStageReplay;
 mod database_stats;

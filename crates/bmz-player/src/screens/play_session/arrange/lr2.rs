@@ -3,10 +3,33 @@
 use super::*;
 use bmz_chart::{import::openlr2::Lr2Placement, lr2_random::Lr2Mt19937};
 
+/// LR2 uses a single source-to-destination table for both PMS options.
+/// MIRROR replaces the table, while RANDOM shuffles its current contents.
+fn pms_key_table(rng: &mut Lr2Mt19937, options: [ArrangeOption; 2]) -> [usize; 10] {
+    let mut table = std::array::from_fn(|key| key);
+    for option in options {
+        match option {
+            ArrangeOption::Mirror => table = [0, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+            ArrangeOption::Random => {
+                let order = rng.shuffle_key_table(9);
+                table = std::array::from_fn(|key| table[order[key]]);
+            }
+            _ => {}
+        }
+    }
+    table
+}
+
+pub(super) fn pms_shared_table(first: ArrangeOption, second: ArrangeOption) -> bool {
+    matches!(first, ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random)
+        && matches!(second, ArrangeOption::Mirror | ArrangeOption::Random)
+}
+
 /// The lane pattern LR2 gives `key_mode`, continuing `rng` on the 1P side and then the
 /// 2P side. Only RANDOM sides draw; MIRROR and NORMAL sides take their fixed lanes.
 ///
-/// `None` when no side is RANDOM, when the mode has no LR2 RANDOM, or when a side uses
+/// PMS also uses a pattern for a 2P MIRROR. Other layouts need a RANDOM side.
+/// Returns `None` when the mode has no LR2 RANDOM or when a side uses
 /// another option. S-RANDOM and the others keep BMZ's own arrangement, which a single
 /// pattern for both sides would override.
 pub(super) fn lr2_random_arrange_pattern(
@@ -15,6 +38,16 @@ pub(super) fn lr2_random_arrange_pattern(
     arrange: ArrangeOption,
     arrange_2p: ArrangeOption,
 ) -> Option<Vec<u8>> {
+    if key_mode == KeyMode::K9
+        && (pms_shared_table(arrange, arrange_2p) || arrange == ArrangeOption::Mirror)
+    {
+        let table = pms_key_table(rng, [arrange, arrange_2p]);
+        let mut pattern: Vec<_> = (0..key_mode.pattern_len() as u8).collect();
+        for (source, destination) in table.into_iter().enumerate().skip(1) {
+            pattern[destination] = source as u8;
+        }
+        return Some(pattern);
+    }
     let sides = match key_mode {
         KeyMode::K5 | KeyMode::K7 | KeyMode::K9 => vec![(ArrangeSide::P1, arrange)],
         KeyMode::K10 | KeyMode::K14 => {

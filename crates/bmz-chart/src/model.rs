@@ -74,6 +74,8 @@ pub struct ChartMetadata {
     /// LR2: OpenLR2's `song_runtime` (ms), the length its result graphs
     /// are sampled over.
     pub legacy_song_runtime_ms: Option<f64>,
+    /// A nine-key BMS branch without DSC reserves the last key for its scratch.
+    pub lr2_pms_scratch: bool,
     pub conditional_evaluation_times: Vec<TimeUs>,
     pub conditional_revision: usize,
     /// File syntax used to import the chart. Runtime transforms preserve this provenance.
@@ -203,6 +205,7 @@ impl Default for ChartMetadata {
             conditional_bgm_keys: Vec::new(),
             legacy_note_ms: None,
             legacy_song_runtime_ms: None,
+            lr2_pms_scratch: false,
             conditional_evaluation_times: Vec::new(),
             conditional_revision: 0,
             source_format: ChartSourceFormat::Unknown,

@@ -136,6 +136,11 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
 /// Moves every note and long note of the chart by `table`. Invisible notes stay where they are
 /// written: OpenLR2's placement moves the notes, LNs and mines only.
 pub fn apply_table(chart: &mut PlayableChart, table: &[usize]) {
+    let mut table = table.to_vec();
+    if chart.metadata.lr2_pms_scratch {
+        let source = table.iter().position(|&lane| lane == 9).expect("nine-key permutation");
+        table.swap(9, source);
+    }
     let mut lanes = std::array::from_fn(|_| Vec::new());
     for notes in &chart.lane_notes {
         for note in notes {

@@ -373,6 +373,8 @@ pub struct PlayStartOptions {
     /// Course judge constraint (e.g. NoGood / NoGreat).  Forwarded to the
     /// JudgeEngine via PlaySessionOptions::judge_constraint.
     pub judge_constraint: CourseJudgeConstraint,
+    /// The class restriction is known before each stage's effective key mode.
+    pub course_blocks_pms_second: bool,
     /// Course speed constraint. `NoSpeed` forces HS 1.0 with no lane covers
     /// for the duration of the course without changing the saved profile.
     pub speed_constraint: CourseSpeedConstraint,
@@ -578,6 +580,7 @@ pub fn play_session_options_from_start(
         initial_gauge_values: start_options.initial_gauge_values,
         initial_course_combo: start_options.initial_course_combo,
         judge_constraint: start_options.judge_constraint,
+        course_blocks_pms_second: start_options.course_blocks_pms_second,
         speed_constraint: start_options.speed_constraint,
         ln_mode_override: start_options.ln_mode_override,
         ln_policy_setting: start_options.replay_ln_setting.unwrap_or_default(),
@@ -847,6 +850,7 @@ pub fn apply_course_constraints(options: &mut PlayStartOptions, constraints: &Co
         CourseLnConstraint::Hcn => Some(LongNoteMode::Hcn),
     };
 
+    options.course_blocks_pms_second = false;
     let allowed: &[ArrangeOption] = match constraints.class {
         CourseClassConstraint::None => return,
         CourseClassConstraint::Grade => &[ArrangeOption::Normal],
@@ -862,6 +866,9 @@ pub fn apply_course_constraints(options: &mut PlayStartOptions, constraints: &Co
             ArrangeOption::Spiral,
         ],
     };
+    // A 2P option can change the 1P table on a native LR2 nine-key stage.
+    // Preserve the selection for other modes in a mixed course.
+    options.course_blocks_pms_second = !allowed.contains(&options.arrange_2p);
     if !allowed.contains(&options.arrange) {
         options.arrange = ArrangeOption::Normal;
         options.arrange_pattern = None;
@@ -898,6 +905,7 @@ pub fn apply_arrange_override(
     options.arrange_seed = arrange.seed;
     options.arrange_seed_2p = arrange.seed_2p;
     options.random_trainer_seed = None;
+    options.course_blocks_pms_second = false;
     options.legacy_arrange_seed = arrange.legacy_seed;
     options.s_random_scheme = arrange.s_random_scheme;
     options.s_random_scheme_2p = arrange.s_random_scheme_2p;
@@ -959,6 +967,7 @@ fn apply_replay_settings(
     // but never let a trainer layout or a new random draw replace the recording.
     (options.assist, options.bmz_modifier_seed) = replay.playback_assists(options.assist);
     options.random_trainer_seed = None;
+    options.course_blocks_pms_second = false;
     options.bms_random_seed = None;
     options.arrange = replay.arrange_option();
     options.arrange_2p = replay.arrange_2p_option();

@@ -175,6 +175,7 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         conditional_bgm_keys: Vec::new(),
         legacy_note_ms: None,
         legacy_song_runtime_ms: None,
+        lr2_pms_scratch: false,
         conditional_evaluation_times: Vec::new(),
         conditional_revision: 0,
         source_format: crate::model::ChartSourceFormat::Unknown,

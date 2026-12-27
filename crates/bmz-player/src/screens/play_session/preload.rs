@@ -1815,6 +1815,20 @@ fn transform_chart_import_with_source(
     Ok(result)
 }
 
+fn is_lr2_pms(chart: &PlayableChart, options: &PlaySessionOptions) -> bool {
+    use bmz_chart::{import::Lr2ReadVersion, model::ChartSourceFormat};
+    chart.source_key_mode() == SourceKeyMode::K9
+        && matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
+        && options.chart_rule() == RuleMode::Lr2
+        && options.lr2_read_version == Lr2ReadVersion::Current
+}
+
+fn uses_pms_table(chart: &PlayableChart, options: &PlaySessionOptions) -> bool {
+    is_lr2_pms(chart, options)
+        && !options.course_blocks_pms_second
+        && pms_shared_table(options.arrange, options.arrange_2p)
+}
+
 /// Resolves the LR2 lanes after the chart's `#RANDOM`, then applies those lanes through the
 /// ordinary beatoraja option seeds. The LR2 seed remains available for branch resolution.
 ///
@@ -1831,7 +1845,10 @@ fn resolve_lr2_arrangement(
     // A layout chosen in the Random Trainer wins over LR2's lane draw, as in
     // the other rule modes. The LR2 seed still decides `#RANDOM`, and the
     // applied layout is saved with the replay.
-    if options.random_trainer_seed.is_some() && options.arrange_pattern.is_none() {
+    if options.random_trainer_seed.is_some()
+        && options.arrange_pattern.is_none()
+        && !is_lr2_pms(&import.chart, options)
+    {
         return None;
     }
     let mut rng = import.lr2_random_state.take()?;
@@ -1842,13 +1859,23 @@ fn resolve_lr2_arrangement(
         return None;
     }
 
+    // Only current native PMS / DSC plays use the 2P setting on the 1P lanes.
+    // A pre-9K replay, a conversion and a BMSON chart keep their former arrangement.
+    let shared = uses_pms_table(&import.chart, options);
+    let reserved = import.chart.metadata.lr2_pms_scratch
+        && matches!(
+            options.arrange,
+            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+        );
+    let second =
+        if key_mode == KeyMode::K9 && !shared { ArrangeOption::Normal } else { options.arrange_2p };
     let mut resolved = options.clone();
     if resolved.arrange_pattern.is_none() {
         resolved.arrange_pattern = if placed_sides.contains(&true) {
             lr2_arrange_plan(rng.clone(), key_mode, options.arrange, options.arrange_2p)
                 .and_then(|plan| plan.pattern)
         } else {
-            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, options.arrange_2p)
+            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, second)
         };
         let draws_lanes = options.arrange == ArrangeOption::Random
             || (key_mode.is_double() && options.arrange_2p == ArrangeOption::Random);
@@ -1858,6 +1885,24 @@ fn resolve_lr2_arrangement(
                 "cannot reproduce LR2 RANDOM lanes here; using BMZ arrangement"
             );
         }
+    }
+    if (shared || reserved)
+        && let Some(pattern) = resolved.arrange_pattern.as_mut()
+        && checked_lane_pattern(key_mode, pattern).is_some()
+    {
+        if reserved && options.arrange_pattern.is_none() {
+            // LR2 swaps its scratch with key 9 after shuffling a branch without DSC.
+            // Keep the displaced key playable in the slot freed by that swap.
+            let slot = pattern.iter().position(|&lane| lane == 9).expect("checked permutation");
+            pattern.swap(9, slot);
+        }
+        // A pair of options need not be expressible by a single BMZ side seed.
+        // Keep the exact lanes, including for a same-arrangement retry.
+        if resolved.mirror_lr2_arrangement {
+            pattern[1..=9].reverse();
+        }
+        resolved.random_trainer_seed = None;
+        return Some(resolved);
     }
     if let Some(pattern) = resolved.arrange_pattern.as_deref() {
         // A placed side is NORMAL as far as the pattern goes.
@@ -2158,9 +2203,13 @@ fn transform_chart_for_play(
     // S-RANDOM for each 2P object the chart keeps. A replay needs the option to place the same
     // 1P lanes. H-RANDOM has no counterpart in LR2: it counts as NORMAL there, draws nothing and
     // is not recorded, like the 2P options that take no draws.
-    let single_second_draws = placed_sides[0]
-        && !source_key_mode.is_double()
-        && (options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p));
+    // The second PMS option also changes the first side when it replaces the table.
+    let shared_table = uses_pms_table(&chart, options) && options.arrange_pattern.is_some();
+    let single_second_draws = shared_table
+        || (placed_sides[0]
+            && !source_key_mode.is_double()
+            && (options.arrange_2p == ArrangeOption::Random
+                || is_lr2_s_random(options.arrange_2p)));
     if single_second_draws {
         applied_arrange.draws_for_2p = true;
         applied_arrange.arrange_2p = options.arrange_2p;
@@ -2192,7 +2241,7 @@ fn transform_chart_for_play(
         applied_arrange.seed_2p = applied_arrange.seed;
         applied_arrange.s_random_scheme_2p = Some(applied_arrange.s_random_scheme);
     }
-    // The 2P option of a single play does not change how the played side is placed.
+    // No separate 2P assist applies to a shared table or to draws on behalf of 1P.
     let assist_arrange_2p =
         if single_second_draws { ArrangeOption::Normal } else { applied_arrange.arrange_2p };
     crate::assist::merge_arrange_assist_level(

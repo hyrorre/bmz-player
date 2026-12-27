@@ -753,6 +753,9 @@ fn finish(
         chart.metadata.start_note_margin = times_sub.get(&(0, 0)).copied().unwrap_or(TimeUs(0));
     }
     if let Some(placed) = placed {
+        chart.metadata.lr2_pms_scratch = chart.source_key_mode().raw() == KeyMode::K9
+            && chart.metadata.source_format == ChartSourceFormat::Bms
+            && !loaded.dsc;
         super::openlr2_objects::rebuild(chart, source, loaded, shift_ticks, placed, ids);
     }
     chart.end_time =

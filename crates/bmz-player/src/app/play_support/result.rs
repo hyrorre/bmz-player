@@ -116,6 +116,7 @@ pub(in crate::app) fn preloaded_matches_start(
             == (options.freq_audio_mode, options.base_playback_rate_percent())
         && preloaded.session_options.arrange == options.arrange
         && preloaded.session_options.arrange_2p == options.arrange_2p
+        && preloaded.session_options.course_blocks_pms_second == options.course_blocks_pms_second
         && preloaded.session_options.double_option == options.double_option
         && preloaded.session_options.hs_fix == options.hs_fix
         && preloaded.session_options.arrange_seed == options.arrange_seed
