@@ -610,14 +610,29 @@ mod tests {
     }
 
     #[test]
-    fn old_ir_battle_needs_capability_and_explicit_ghost_availability() {
+    fn old_ir_battle_checks_ghost_and_seed_availability_independently() {
+        use crate::ir::types::IrRankingRecord;
+        use bmz_core::key_mode::SourceKeyMode;
+
         let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
         let url = "https://old-ir-battle.test";
         let score = &mut raw.ranking.entries[0].score;
         score.score_id = Some("old-ir:42".into());
         score.seed_scheme = Some("beatoraja".into());
         score.random_seed = Some(2239);
-        for ranking_all_rules in [false, true] {
+        // Only a legacy request and response can use a seed without an explicit flag.
+        for (ranking_all_rules, applied, implicit_seed) in [
+            (false, None, Some(2239)),
+            (false, Some(false), None),
+            (false, Some(true), None),
+            (true, None, None),
+            (true, Some(false), None),
+            (true, Some(true), None),
+        ] {
+            raw.all_rules = applied.map(|applied| {
+                serde_json::from_value(serde_json::json!({ "applied": applied })).unwrap()
+            });
+            let seed_cases = [(Some(true), Some(2239)), (Some(false), None), (None, implicit_seed)];
             for old_ir_ghost in [false, true] {
                 RankingSession::record_login(
                     &url.parse().unwrap(),
@@ -625,16 +640,23 @@ mod tests {
                     crate::ir::bms_ir::BmsIrCapabilities { ranking_all_rules, old_ir_ghost },
                 );
                 let session = RankingSession::current(url, "123").unwrap();
-                for available in [None, Some(false), Some(true)] {
-                    raw.ranking.entries[0].record = Some(crate::ir::types::IrRankingRecord {
-                        client_kind: "lr2".into(),
-                        rule_mode: "Lr2Oraja".into(),
-                        ghost_available: available,
-                        seed_replayable: Some(true),
-                    });
-                    let row = battle_entries(&raw, Some(&session)).remove(0);
-                    assert_eq!(row.ghost_available, old_ir_ghost && available == Some(true));
-                    assert_eq!(row.seed_for(bmz_core::key_mode::SourceKeyMode::K7), Some(2239));
+                for ghost_available in [None, Some(false), Some(true)] {
+                    let expected_ghost = old_ir_ghost && ghost_available == Some(true);
+                    for (seed_replayable, expected_seed) in seed_cases {
+                        raw.ranking.entries[0].record = Some(IrRankingRecord {
+                            client_kind: "lr2".into(),
+                            rule_mode: "Lr2Oraja".into(),
+                            ghost_available,
+                            seed_replayable,
+                        });
+                        let row = battle_entries(&raw, Some(&session)).remove(0);
+                        assert_eq!(
+                            (row.ghost_available, row.seed_for(SourceKeyMode::K7)),
+                            (expected_ghost, expected_seed),
+                            "session={session:?}, applied={applied:?}, record={:?}",
+                            raw.ranking.entries[0].record
+                        );
+                    }
                 }
             }
         }
