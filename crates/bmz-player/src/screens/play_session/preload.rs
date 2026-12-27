@@ -1017,6 +1017,9 @@ fn load_session_charts(
     }
     // Supply the opponent to the same transform that materializes later branches.
     let mut with_opponent = options.clone();
+    // NONE and RIVALOPTION keep the player's own draw.
+    with_opponent.battle_uses_stored_flip_seeds &=
+        options.lr2_placement == Lr2PlacementMode::Copied;
     with_opponent.opponent_chart = Some(Arc::clone(&opponent_chart));
     Ok((transform_loaded_chart(primary, &with_opponent)?, Some(opponent_chart)))
 }
@@ -1888,7 +1891,11 @@ fn resolve_lr2_arrangement(
     let second =
         if key_mode == KeyMode::K9 && !shared { ArrangeOption::Normal } else { options.arrange_2p };
     let mut resolved = options.clone();
-    if resolved.arrange_pattern.is_none() {
+    // An old MYBEST's branch uses the current seed. Drawing lanes from that
+    // seed too would overwrite the two lane seeds saved by the EX attempt.
+    let use_stored_seeds =
+        options.battle_uses_stored_flip_seeds && applied.double_option() == DoubleOption::Flip;
+    if resolved.arrange_pattern.is_none() && !use_stored_seeds {
         resolved.arrange_pattern = if placed_sides.contains(&true) {
             lr2_arrange_plan(rng.clone(), applied, options.arrange, options.arrange_2p)
                 .and_then(|plan| plan.pattern)

@@ -120,7 +120,7 @@ impl ScoreDatabase {
                     params![id, seed, pattern],
                 )?;
             }
-            Some(Lr2HistoryLayout::SRandom(layout)) => {
+            Some(Lr2HistoryLayout::Placement(layout)) => {
                 tx.execute(
                     "INSERT INTO score_history_lr2_s_random (score_history_id, layout_json)
                      VALUES (?1, ?2)",

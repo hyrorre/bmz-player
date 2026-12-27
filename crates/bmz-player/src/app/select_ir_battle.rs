@@ -924,8 +924,7 @@ async fn download_ir_battle_target(
     })
 }
 
-/// Resolve the EX attempt before adding its optional judgement stream. Bare
-/// seeds (including old scores and current IR rows) keep their original policy.
+/// Resolve the EX attempt before adding its optional judgement stream.
 pub(super) fn mybest_seed_playback(
     record: crate::storage::score_db::BestBattleGhost,
 ) -> Option<BattleTargetPlayback> {
@@ -939,7 +938,20 @@ pub(super) fn mybest_seed_playback(
         packed_seed: record.random_seed,
         seed_scheme: SeedScheme::from_ir_value(Some(&record.seed_scheme), SeedScheme::Unknown),
     };
-    let Some(layout) = record.lr2_layout else { return Some(seed) };
+    let fallback = || {
+        if record.local_lr2
+            && crate::screens::play_session::is_fixed_lr2_flip(
+                record.double_option,
+                record.arrange,
+                record.arrange_2p,
+            )
+        {
+            BattleTargetPlayback::RecordedSeed(seed.arrangement().with_lr2_flip_history())
+        } else {
+            seed.clone()
+        }
+    };
+    let Some(layout) = record.lr2_layout else { return Some(fallback()) };
     let mut arrangement = seed.arrangement();
     match layout {
         Lr2HistoryLayout::Pms(layout) => {
@@ -960,15 +972,15 @@ pub(super) fn mybest_seed_playback(
                 )?;
             }
         }
-        Lr2HistoryLayout::SRandom(layout) => {
+        Lr2HistoryLayout::Placement(layout) => {
             let legacy = match record.seed_scheme.as_str() {
                 SEED_SCHEME_BEATORAJA_24BIT_V1 => false,
                 SEED_SCHEME_LEGACY_SHARED_V3 => true,
-                _ => return Some(seed),
+                _ => return Some(fallback()),
             };
             let Some(recorded) = arrangement.with_lr2_layout(layout, legacy) else {
                 tracing::warn!("ignoring incomplete LR2 history layout");
-                return Some(seed);
+                return Some(fallback());
             };
             arrangement = recorded;
         }
@@ -1117,6 +1129,7 @@ mod tests {
             random_seed: Some(42),
             seed_scheme: "lr2".into(),
             encoded: encode_beatoraja_ghost(&[0, 1, 2, 3, 4]).unwrap(),
+            local_lr2: false,
             lr2_layout: None,
         };
         let target = mybest_ghost_target(record(3, 5)).unwrap();

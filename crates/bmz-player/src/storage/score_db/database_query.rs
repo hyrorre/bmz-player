@@ -12,6 +12,7 @@ pub(crate) struct BestBattleGhost {
     pub random_seed: Option<i64>,
     pub seed_scheme: String,
     pub encoded: String,
+    pub local_lr2: bool,
     pub lr2_layout: Option<Lr2HistoryLayout>,
 }
 
@@ -35,7 +36,7 @@ impl ScoreDatabase {
         {
             (
                 "p.lr2_seed, p.lane_shuffle_pattern",
-                "LEFT JOIN score_history_lr2_pms p ON p.score_history_id = h.id",
+                "LEFT JOIN score_history_lr2_pms p ON p.score_history_id = h.id AND h.source_kind = 'Local'",
             )
         } else {
             ("NULL, NULL", "")
@@ -43,7 +44,10 @@ impl ScoreDatabase {
         let (layout_column, layout_join) = if key.rule_mode == RuleMode::Lr2
             && crate::storage::migration::table_exists(&self.conn, "score_history_lr2_s_random")?
         {
-            ("s.layout_json", "LEFT JOIN score_history_lr2_s_random s ON s.score_history_id = h.id")
+            (
+                "s.layout_json",
+                "LEFT JOIN score_history_lr2_s_random s ON s.score_history_id = h.id AND h.source_kind = 'Local'",
+            )
         } else {
             ("NULL", "")
         };
@@ -52,7 +56,7 @@ impl ScoreDatabase {
                 &format!("SELECT b.ex_score, h.total_notes, h.gauge_type, h.arrange, h.arrange_2p,
                     h.applied_double_option, h.random_seed,
                     CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost,
-                    {pms_columns}, {layout_column}
+                    {pms_columns}, {layout_column}, h.source_kind IS 'Local'
              FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id
              {pms_join} {layout_join}
              WHERE b.chart_sha256 = ?1 AND b.ln_policy = ?2 AND b.double_option = ?3
@@ -78,9 +82,10 @@ impl ScoreDatabase {
                         random_seed: row.get(6)?,
                         seed_scheme: row.get(7)?,
                         encoded: row.get(8)?,
+                        local_lr2: key.rule_mode == RuleMode::Lr2 && row.get(12)?,
                         lr2_layout: match (row.get(9)?, row.get_ref(11)?.as_str().ok()) {
                             (_, Some(json)) => match serde_json::from_str(json) {
-                                Ok(layout) => Some(Lr2HistoryLayout::SRandom(layout)),
+                                Ok(layout) => Some(Lr2HistoryLayout::Placement(layout)),
                                 Err(error) => {
                                     tracing::warn!(%error, "ignoring unreadable LR2 history layout");
                                     None

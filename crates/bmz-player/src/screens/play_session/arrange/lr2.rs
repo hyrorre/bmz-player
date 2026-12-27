@@ -134,6 +134,18 @@ pub(crate) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
     matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
 }
 
+/// A recorded FLIP applies to both sides, even when the library lists the BMS as SP.
+pub(crate) fn is_fixed_lr2_flip(
+    double: DoubleOption,
+    first: ArrangeOption,
+    second: ArrangeOption,
+) -> bool {
+    double == DoubleOption::Flip
+        && [first, second].into_iter().all(|option| {
+            matches!(option, ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random)
+        })
+}
+
 /// LR2's arrangement for S-RANDOM, continuing the sequence after the
 /// chart's `#RANDOM`. The nine-key table is needed inside the placement loop,
 /// because the next note tests the last object on a *drawn* key before mapping it.

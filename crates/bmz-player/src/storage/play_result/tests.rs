@@ -341,7 +341,7 @@ fn save_manual_slot(
 }
 
 #[test]
-fn lr2_s_random_history_retains_each_attempt_independently_of_replay_saving() {
+fn lr2_battle_history_retains_each_attempt_independently_of_replay_saving() {
     use crate::config::profile_config::{AssistLongNoteMode, AssistOptionConfig};
     use crate::storage::replay::{RecordedBmzModifiers, SEED_SCHEME_BEATORAJA_24BIT_V1};
     use bmz_core::key_mode::SourceKeyMode;
@@ -383,6 +383,15 @@ fn lr2_s_random_history_retains_each_attempt_independently_of_replay_saving() {
             ArrangeOption::Normal,
             SRandomScheme::OpenLr2V1,
             DoubleOption::Off,
+            false,
+        ),
+        (
+            5,
+            SourceKeyMode::K14,
+            ArrangeOption::Mirror,
+            ArrangeOption::Random,
+            SRandomScheme::NoThresholdV1,
+            DoubleOption::Flip,
             false,
         ),
     ] {
@@ -430,7 +439,7 @@ fn lr2_s_random_history_retains_each_attempt_independently_of_replay_saving() {
                 [stored.score_history_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             ).unwrap();
-        let layout: Lr2SRandomLayout = serde_json::from_str(&json).unwrap();
+        let layout: Lr2BattleLayout = serde_json::from_str(&json).unwrap();
         assert_eq!(layout.source_key_mode, source.raw());
         assert_eq!(layout.lr2_seed, Some(0));
         assert_eq!(layout.arrange_seed, Some(31));
@@ -448,6 +457,28 @@ fn lr2_s_random_history_retains_each_attempt_independently_of_replay_saving() {
         assert_eq!(applied, flip.to_persistent_str());
         assert_eq!(bucket, DoubleOptionScoreBucket::Off.as_str());
     }
+}
+
+#[test]
+fn fixed_lr2_history_requires_a_native_dp_flip() {
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let mut request = StorePlayResultRequest {
+        source_key_mode: Some(SourceKeyMode::K10),
+        arrange: ArrangeOption::Normal,
+        arrange_2p: ArrangeOption::Mirror,
+        applied_double_option: DoubleOption::Flip,
+        ..manual_replay_request(1)
+    };
+    assert!(matches!(request.lr2_history_layout(), Some(Lr2HistoryLayout::Placement(_))));
+    request.applied_double_option = DoubleOption::Off;
+    assert!(request.lr2_history_layout().is_none());
+    request.applied_double_option = DoubleOption::Flip;
+    request.source_key_mode = Some(SourceKeyMode::K7);
+    assert!(request.lr2_history_layout().is_none());
+    request.source_key_mode = Some(SourceKeyMode::K14);
+    request.arrange_2p = ArrangeOption::RRandom;
+    assert!(request.lr2_history_layout().is_none());
 }
 
 #[test]

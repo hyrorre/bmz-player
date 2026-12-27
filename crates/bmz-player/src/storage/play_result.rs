@@ -10,7 +10,7 @@ use bmz_gameplay::result::PlayResult;
 use crate::config::profile_config::{ReplayConfig, ReplaySlotRule};
 use crate::ln_policy::LnScorePolicy;
 use crate::paths::ProfilePaths;
-use crate::screens::play_session::{SRandomScheme, is_lr2_s_random};
+use crate::screens::play_session::{SRandomScheme, is_fixed_lr2_flip, is_lr2_s_random};
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 use super::replay::{
@@ -18,8 +18,8 @@ use super::replay::{
     save_replay_with_hash_and_size, saved_replay_info,
 };
 use super::score_db::{
-    CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, Lr2HistoryLayout, Lr2PmsLayout,
-    Lr2SRandomLayout, ReplaySlotRecord, ScoreDatabase, ScoreInsertMode, ScoreRecord,
+    CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, Lr2BattleLayout,
+    Lr2HistoryLayout, Lr2PmsLayout, ReplaySlotRecord, ScoreDatabase, ScoreInsertMode, ScoreRecord,
     ScoreRecordMetadata,
 };
 
@@ -157,6 +157,8 @@ impl StorePlayResultRequest {
                 pattern: self.arrange_pattern.clone(),
             }));
         }
+        let fixed_flip = source.is_double()
+            && is_fixed_lr2_flip(self.applied_double_option, self.arrange, self.arrange_2p);
         if !matches!(
             source,
             SourceKeyMode::K5
@@ -165,12 +167,13 @@ impl StorePlayResultRequest {
                 | SourceKeyMode::K10
                 | SourceKeyMode::K14
         ) || self.applied_double_option.is_battle()
-            || !(is_lr2_s_random(self.arrange)
+            || !(fixed_flip
+                || is_lr2_s_random(self.arrange)
                 || (source.is_double() && is_lr2_s_random(self.arrange_2p)))
         {
             return None;
         }
-        Some(Lr2HistoryLayout::SRandom(Lr2SRandomLayout {
+        Some(Lr2HistoryLayout::Placement(Lr2BattleLayout {
             source_key_mode: source.raw(),
             lr2_seed: self.lr2_seed,
             arrange_seed: self.arrange_seed,

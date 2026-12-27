@@ -49,13 +49,13 @@ pub(crate) struct Lr2PmsLayout {
 /// double option and seed format already live in the parent history row.
 pub(crate) enum Lr2HistoryLayout {
     Pms(Lr2PmsLayout),
-    SRandom(Lr2SRandomLayout),
+    Placement(Lr2BattleLayout),
 }
 
-/// The LR2 branch seed does not identify the per-note algorithm. Even a play
-/// using BMZ's shuffle can have an LR2 seed in addition to its side seeds.
+/// Schema 55 stores the played mode, branches and lanes for S-RANDOM and fixed
+/// DP FLIP. The LR2 branch seed does not identify the per-note algorithm.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Lr2SRandomLayout {
+pub(crate) struct Lr2BattleLayout {
     pub source_key_mode: bmz_core::lane::KeyMode,
     pub lr2_seed: Option<u32>,
     pub arrange_seed: Option<i64>,
