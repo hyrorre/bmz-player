@@ -443,6 +443,71 @@ pub(super) fn stamp_new_legacy_timer(
     }
 }
 
+/// A lane timer represents at most one hold. Consult every HLN body and
+/// preview the HCN crossings using the same lane clocks as a normal poll.
+pub(super) fn next_legacy_hold_boundary(
+    session: &GameSession,
+    from: TimeUs,
+    until: TimeUs,
+) -> TimeUs {
+    let limit = session.judge.core.next_hln_tick(&session.chart, until).unwrap_or(until);
+    let mut timers = session.lane_hcn_timer;
+    let starts = legacy_hcn_starts(&timers, &session.lane_hcn_gauge_at, from, None);
+    hcn_ticks(&session.chart, &mut timers, &starts, limit).next().map_or(limit, |tick| tick.time)
+}
+
+/// During early exit there may be minutes of constant holds between two
+/// chart events. Opposing effects can repeat a cycle even if no individual
+/// tick is a no-op. Check all gauges and all signed counters in tick order.
+pub(super) fn skip_repeating_holds(session: &mut GameSession, from: TimeUs, to: TimeUs) -> bool {
+    if to <= from
+        || to.0.abs_diff(from.0) < (2 * INTERVAL_US) as u64
+        || session.last_hcn_gauge_at != Some(from)
+        || session.lane_hcn_gauge_at.iter().any(Option::is_some)
+        || session.display_only_lane_mask.contains(&true)
+    {
+        return false;
+    }
+
+    // At a tie next_hold_outcome emits HLN body ticks before the HCN
+    // on the same lane. Preserve this ordering with a stable sort.
+    let mut ticks = Vec::new();
+    let has_hln = session.judge.has_hln_after(&session.chart, from);
+    if has_hln && !session.judge.core.append_hln_cycle(&session.chart, from, to, &mut ticks) {
+        return false;
+    }
+    let mut timers = session.lane_hcn_timer;
+    let starts = [Some(from); LANE_COUNT];
+    let end = TimeUs(from.0 + INTERVAL_US);
+    ticks.extend(hcn_ticks(&session.chart, &mut timers, &starts, end));
+    if timers != session.lane_hcn_timer {
+        return false;
+    }
+    ticks.sort_by_key(|tick| (tick.time, tick.lane.index()));
+    let mut gauge = session.gauge.clone();
+    for tick in ticks {
+        if tick.increase {
+            gauge.apply_hcn_hold();
+        } else {
+            gauge.apply_hcn_drain();
+        }
+        if gauge.current_closes_play_on_zero() {
+            return false;
+        }
+    }
+    if gauge != session.gauge {
+        return false;
+    }
+    // Preserve the phase. Score any partial period at the next boundary.
+    let remaining = (to.0.abs_diff(from.0) % INTERVAL_US as u64) as i64;
+    let skipped = TimeUs(to.0 - remaining);
+    if has_hln {
+        session.judge.core.skip_hln_cycles(skipped);
+    }
+    session.last_hcn_gauge_at = Some(skipped);
+    true
+}
+
 /// LR2, at the start of a poll at `now`: integrates every lane up to `now`.
 /// A lane that an earlier edge of its own integrated beyond `now` waits.
 pub(super) fn apply_legacy_hcn_gauge(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::settings_registry::SettingsAvailability;
 use crate::select_detail_options::{CATALOG, DetailContext, DetailEffects, DetailOptionDef};
 use bmz_core::key_mode::InputKeyMode;
 use bmz_render::scene::detail_options::{
@@ -37,8 +38,8 @@ struct DetailOptionsCacheKey {
     source_mode: bmz_core::key_mode::SourceKeyMode,
     nine_key: bool,
     geometry: Option<[usize; 2]>,
-    /// 行の editable / 理由は他設定（主ルール等）から決まるため、値と別に持つ。
-    availability: [bool; CATALOG.len()],
+    /// 他の設定で変わる編集可否・補足・理由を値と別に持つ。
+    availability: [SettingsAvailability; CATALOG.len()],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

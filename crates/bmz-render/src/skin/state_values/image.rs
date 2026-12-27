@@ -430,7 +430,7 @@ pub(super) fn skin_point_score(state: &SkinDrawState) -> u32 {
         return 0;
     }
     let counts = state.judge_counts;
-    if state.rule_mode_index == crate::snapshot::LR2_RULE_MODE_INDEX {
+    if state.displayed_rule_mode_index() == crate::snapshot::LR2_RULE_MODE_INDEX {
         return lr2_rule_point_score(state, counts.pgreat, counts.great, counts.good, total_notes);
     }
     let numerator = match state.rule_key_mode() {

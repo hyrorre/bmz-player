@@ -208,12 +208,7 @@ pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub rule_mode: RuleMode,
     /// Explicit checkbox choices, including any choice masked by the current primary.
-    /// LR2 suspends comparisons without changing these choices.
-    #[serde(
-        default,
-        skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "deserialize_additional_rules"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_rules: Vec<RuleMode>,
     #[serde(default)]
     pub ln_mode_policy: LnPolicySetting,
@@ -340,15 +335,6 @@ impl DoubleOptionConfig {
             other => other,
         }
     }
-}
-
-fn deserialize_additional_rules<'de, D>(deserializer: D) -> Result<Vec<RuleMode>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let mut rules = Vec::<RuleMode>::deserialize(deserializer)?;
-    rules.retain(|rule| *rule != RuleMode::Lr2);
-    Ok(rules)
 }
 
 fn is_false(value: &bool) -> bool {

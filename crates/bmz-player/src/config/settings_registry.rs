@@ -24,21 +24,23 @@ use crate::i18n::AppLocale;
 use crate::ln_policy::LnPolicySetting;
 use crate::select_options::SessionMode;
 
-/// 現在のprofileでその設定が使われるか。使われない間は値を保持したまま変更を受け付けない。
+/// 一部のルールで使う設定は補足を表示し、どのルールでも使わない間だけ操作を止める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAvailability {
     Available,
+    AvailableWithNote { note_key: &'static str },
     Unavailable { reason_key: &'static str },
 }
 
 impl SettingsAvailability {
     pub const fn is_available(self) -> bool {
-        matches!(self, Self::Available)
+        !matches!(self, Self::Unavailable { .. })
     }
 
-    pub const fn reason_key(self) -> Option<&'static str> {
+    pub const fn message_key(self) -> Option<&'static str> {
         match self {
             Self::Available => None,
+            Self::AvailableWithNote { note_key } => Some(note_key),
             Self::Unavailable { reason_key } => Some(reason_key),
         }
     }
@@ -174,13 +176,21 @@ impl SettingsEntryId {
 
     /// 現在のprofileでその設定が使われるか。
     pub fn availability(self, profile: &ProfileConfig) -> SettingsAvailability {
-        match self {
-            Self::JudgeAlgorithm if profile.play.rule_mode == RuleMode::Lr2 => {
-                SettingsAvailability::Unavailable {
-                    reason_key: "settings-entry-unavailable-judge-algorithm-lr2",
-                }
+        if self != Self::JudgeAlgorithm {
+            return SettingsAvailability::Available;
+        }
+        let play = &profile.play;
+        let primary_lr2 = play.rule_mode == RuleMode::Lr2;
+        if primary_lr2 && play.additional_rules.iter().all(|&rule| rule == RuleMode::Lr2) {
+            SettingsAvailability::Unavailable {
+                reason_key: "settings-entry-unavailable-judge-algorithm-lr2",
             }
-            _ => SettingsAvailability::Available,
+        } else if primary_lr2 || play.additional_rules.contains(&RuleMode::Lr2) {
+            SettingsAvailability::AvailableWithNote {
+                note_key: "settings-entry-note-judge-algorithm-lr2",
+            }
+        } else {
+            SettingsAvailability::Available
         }
     }
 
@@ -628,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn judge_algorithm_is_unavailable_only_for_lr2_primary_rule() {
+    fn judge_algorithm_is_unavailable_only_for_lr2_alone() {
         let mut profile = ProfileConfig::new_default("default", "Default", 0);
         for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
             profile.play.rule_mode = rule;
@@ -650,6 +660,26 @@ mod tests {
                 assert_eq!(id.availability(&profile), SettingsAvailability::Available, "{id:?}");
             }
         }
+    }
+
+    #[test]
+    fn judge_algorithm_stays_editable_for_each_rule_paired_with_lr2() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        let id = SettingsEntryId::JudgeAlgorithm;
+        for other in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+            for (primary, comparison) in [(RuleMode::Lr2, other), (other, RuleMode::Lr2)] {
+                profile.play.rule_mode = primary;
+                profile.play.additional_rules = vec![comparison];
+                profile.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;
+                assert!(id.availability(&profile).is_available());
+                assert!(adjust_settings_value(&mut profile, id, 1));
+                assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+            }
+        }
+        profile.play.rule_mode = RuleMode::Lr2;
+        profile.play.additional_rules = vec![RuleMode::Lr2];
+        assert!(!adjust_settings_value(&mut profile, id, 1));
+        assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
     }
 
     #[test]
@@ -685,7 +715,7 @@ mod tests {
 
     #[test]
     fn judge_algorithm_adjusts_for_every_non_lr2_rule() {
-        for rule in RuleMode::ALL {
+        for rule in RuleMode::ALL.into_iter().filter(|&rule| rule != RuleMode::Lr2) {
             let mut profile = ProfileConfig::new_default("default", "Default", 0);
             profile.play.rule_mode = rule;
             profile.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;

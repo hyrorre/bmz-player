@@ -139,6 +139,17 @@ fn skin_state_number_maps_beatoraja_point_score() {
 
 const O12_RULES: [(usize, &str); 4] = [(0, "Beatoraja"), (1, "LR2oraja"), (2, "DX"), (3, "LR2")];
 
+#[test]
+fn switching_the_displayed_rule_changes_normal_score_and_preserves_ex_score() {
+    for (primary, comparison, expected) in [(0, 3, 100_000), (3, 0, 150_000)] {
+        let mut state = o12_state(primary, KeyMode::K7, 0, 1);
+        state.ex_score = 1;
+        state.skin_attempt.display_rule_index = Some(comparison);
+        assert_eq!(skin_state_number(100, &state), Some(expected));
+        assert_eq!(skin_state_number(101, &state), Some(1));
+    }
+}
+
 fn o12_state(rule: usize, key_mode: KeyMode, pgreat: u32, great: u32) -> SkinDrawState {
     SkinDrawState {
         skin_attempt: crate::snapshot::SkinAttemptState::resolved(

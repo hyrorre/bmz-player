@@ -441,3 +441,5 @@ mod performance;
 mod replay_speed;
 #[path = "tests/result_settlement.rs"]
 mod result_settlement;
+#[path = "tests/rule_comparison.rs"]
+mod rule_comparison;

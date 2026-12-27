@@ -116,7 +116,8 @@ impl LegacyPoll<'_> {
                 let t = (judge_time.0 / 1_000) as f64;
                 (t > ms, ms - t < great_us as f64 / 1_000.0)
             }
-            None => (now_us > note.time.0, note.time.0 < now_us + great_us),
+            // A comparison can finish a STOP at the last representable poll.
+            None => (now_us > note.time.0, note.time.0.saturating_sub(now_us) < great_us),
         };
         let hit = match key {
             LegacyLaneKey::Press => early_hit,
