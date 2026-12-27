@@ -8,7 +8,7 @@
 起動・通常再読込・プロファイル切替（新規作成・コピーの有効化を含む）は、
 同じ本体予約option生成を通してこのフラグを渡します。スキン独自設定には保存しません。
 表示順はユーザーの指定により、大分類のJUDGE、LANE / HI-SPEED、GAUGE、LONG NOTE、BGA、
-ASSIST / MODIFIERの順とします。使用頻度の実測に基づくものではありません。
+ASSIST / MODIFIER、SCORE / IRの順とします。初期位置はJUDGE AUTO ADJUSTです。
 
 ON時はE2 hold・E1+E2 holdによるパネル割当を使わず、
 E1で開閉、表示中のE2押下で通常 / 詳細を切り替えます。旧詳細の6設定は新カタログに含みます。
@@ -53,6 +53,12 @@ E1 hold=通常、E2 hold=Assist、E1+E2 hold=旧詳細で、短押し固定表�
 |18|506 / mark-note|ASSIST / MODIFIER|AssistMarkNote|OFF / ON|profile共通|
 |19|507 / bpm-guide|ASSIST / MODIFIER|AssistBpmGuide|OFF / ON|profile共通|
 |20|508 / freq|ASSIST / MODIFIER|Freq|-12..+12半音、刻み1（`+3 (119%)`のように再生速度を併記）|profile共通|
+|21|801 / primary-rule|SCORE / IR|RuleMode|beatoraja / LR2oraja / DX / LR2|元譜面のキー数|
+|22|802 / primary-ir|SCORE / IR|PrimaryIr|未設定 / 設定済みのIR|profile共通|
+
+PRIMARY RULEは7K→9K変換時なら7K、キー数混在コースなら7Kを編集します。比較用に選んだルールは保持します。
+PRIMARY IRの候補はBMZメニューのIR設定と共通です。未設定なら先頭の利用可能なIRを使います。
+各IRの有効・無効や送信条件は変更しません。接続先を削除した場合など、候補にない保存値も変更操作までは保持します。
 
 LANEとHI-SPEEDは1つの大分類にまとめ、CATEGORY_IDは1を使います。旧HI-SPEEDの3は欠番です。
 安定IDと保存先は変更していません。
@@ -66,6 +72,7 @@ LANEとHI-SPEEDは1つの大分類にまとめ、CATEGORY_IDは1を使います�
 |LONG NOTE|4|橙|橙|橙|
 |BGA|6|赤|赤|赤|
 |ASSIST / MODIFIER|5|ピンク|ピンク|紫|
+|SCORE / IR|8|緑|緑|緑|
 
 ADD系は今回は新E2の選択候補に含めません。`assist.rs`ではSCROLL ADD / MINE ADDは
 変換する一方、REMOVEと同じ実効Assist分類にはならず、LN ADDも追加結果に依存します。
@@ -164,7 +171,8 @@ mz-selectでは記号を使わず、表示窓中央の列枠も列本体と共�
 
 registryの変更関数を共用し、実際に変化した場合のみdirty・プリロード無効化を行います。
 モード別設定を有効化・同期し、GAS下限等は選曲の一時値とprofileを同時更新します。
-LN MODEは既存score context同期で一覧・replay・集計・ランキングと再利用cacheを更新します。
+LN MODEとPRIMARY RULEは既存score context同期で一覧・replay・集計・ランキングと再利用cacheを更新します。
+PRIMARY IRの実効接続先が変わると選曲のIR表示をクリアし、ライバル同期先を更新します。プレイのプリロードは維持します。
 HS計算は既存profile/session経路を利用し、パネル専用計算式を追加しません。
 保存は既存profile保存機構へ統合し、移動や描画で書き込みません。
 詳細から通常へ切り替えるかパネルを閉じると、dirtyの場合だけ既存保存の共通本体`save_play_options_for_mode`で保存し、次曲開始・終了時の
@@ -175,7 +183,7 @@ E2中の毎フレームのモード同期と閉鎖時の保存には同じ編集
 これにより未解決時の7K設定とHS-FIXを別モードへ誤転記しません。保存失敗時はdirtyを残します。
 Assist変更では変換済み再利用cacheも無効化し、旧固定Assistイベントも同じ扱いとします。
 LN MODEの既存event 308とGAS下限event 341は新E2と同じ変更経路を通します。
-音声再初期化・曲scanは行いません。LNのscore context変更に必要な一覧再読込は行います。
+音声再初期化・曲scanは行いません。LNや主ルールの変更に必要な一覧再読込は行います。
 
 `select_detail_options.rs`のカタログは安定ID、分類、registry key、型、候補数、
 スコープ、副作用分類を持ち、値表示・適用条件を同じadapterで解決します。
@@ -220,7 +228,7 @@ MARK NOTE、BPM GUIDE、NO MINEを切り替えます。旧名CONSTANTは表示�
 描画は同じ読み取り専用snapshotを使います。従来の v1 参照は7可視行と選択項目の情報を公開します。
 デフォルト選曲スキンでは、この7スロットを横並びの列として描画します。
 各列の下にその項目の全選択肢を縦並びで表示し、編集中の列は「▼」、設定中の値は「●」で
-区別します。20項目のうち選択項目と前後3項目が横へスクロールします。最初の4項目の順序は維持します。
+区別します。22項目のうち選択項目と前後3項目が横へスクロールします。最初の4項目の順序は維持します。
 列見出しのクリックで項目選択、選択肢のクリックで直接設定します。現在と同じ値はno-opとし、
 異なる値へ直接変更しても共通の設定変更処理と副作用は1回だけ通します。
 destination拡張`bmzDetailScroll: [dx,dy]`で同じ補間を適用し、クリック判定も移動後の位置を使います。
@@ -230,11 +238,13 @@ slot 7は選択項目の4つ前、slot 8は4つ後で、静止時にはマスク
 同じsnapshotとイベント経路を使い、見えている補助列もクリックできます。
 候補外の既存ADD値は選択肢へ追加せず、現在値を列内に補足します。
 選択肢ラベルはregistryのformatter / i18nから本体が供給します。スキン内にenum表は置きません。
-追加APIは19500..20075の選択肢セル（8枠/項目、現在の最大はLN MODEの6個）です。
+追加APIは19500..20075の選択肢セル（8枠/項目）です。
+PRIMARY IRは未設定を含めて9候補以上になると、選択中の値に合わせて8枠の表示範囲を動かします。
+valueとchoiceValueは全候補の通し番号、valueIndexは表示中の枠内の位置、choiceCountは表示件数です。
 補助列追加時に19470..19489、19948..20075、event 19317/19318を現行定数・resolver・
 LR2変換・beatoraja SkinPropertyと照合しました。同じ名前空間に既存定義はなく、
 custom timer上限19999や負のruntime event -20000帯とも意味を共有しません。
-新しいカタログ項目もこの枠を共用します。9個以上の候補を持つ項目を追加する場合は
+新しいカタログ項目もこの枠を共用します。9個以上の候補を同時表示する場合は
 セル容量と描画レイアウトの拡張が必要です。既存19300/19400帯を使う縦リストの対応スキンも維持します。
 実際のデフォルトは`data/skins/default/select.json`（1280×720）で、解像度別の別ファイルはありません。
 `_select_detail_{text,imageset,panel,destination}.json`をincludeし、全画面比率へ既存のcanvas
@@ -250,7 +260,8 @@ custom timer上限19999や負のruntime event -20000帯とも意味を共有し�
 本体のカタログ・snapshot・イベント・翻訳を共用します。
 宣言した7枠と補助2枠に、`detail-options.png` のカードの塗り・縁、246×50のボタンと発光カーソルを配置します。
 元のAssistパネル画像から、文字を避けた同じ切り出しと伸張を画像に定着させています。
-選択肢は左下のバージョン・IR表示と同じ`m_select_system` bitmap fontを使用します。
+SCORE / IRの選択肢には「未設定」や独自IRの名前を表示できるよう、既存のmgenplusを使います。
+その他の選択肢は左下のバージョン・IR表示と同じ`m_select_system` bitmap fontを使用します。
 元のfontにないLN MODEの括弧2文字だけは既存`m_select_profile_24`のglyphを補う
 `choices.fnt`を用意し、英数字・記号のglyphと画像ページは元のfontと同一にします。
 項目名・日本語の説明等は既存同梱mgenplusを使用します。
@@ -294,7 +305,7 @@ E2再オープン、フォーカス喪失、別モーダル・画面への遷移
 ### Luxez-Flat
 
 `select_skinparts/default_detailoptions/parts.lua`を`default_optionpanel`の後、シャッターの前に追加します。
-項目・入力・保存は本体の既存20項目と変更経路を共用し、Luaは`bmzDetailMenu`で描画レイヤーと操作を宣言します。
+項目・入力・保存は本体の22項目と変更経路を共用し、Luaは`bmzDetailMenu`で描画レイヤーと操作を宣言します。
 本体が宣言を展開します。表示順、7K fallback、GASの適用条件も共通です。
 
 7可視列＋補助2列を横に並べ、選択項目を中央へ循環・補間します。1920×1080のcanvas内に
@@ -334,7 +345,7 @@ E2再オープン、フォーカス喪失、別モーダル・画面への遷移
 構築中は配列をコピーして元データを変更せず、途中の失敗で旧Assistだけが消える状態を防ぎます。
 旧timer 22のdestinationとtimer 21の暗幕（`-110`）だけに`bmzLegacyAssist`を付け、
 本体が展開に成功した場合に除きます。基本表示拡張適用後の通常パネルと旧サブオプションの定義、
-固定event、ランク表示のruntime callbackは保持します。入力・保存・適用条件は共通20項目の本体処理を使います。
+固定event、ランク表示のruntime callbackは保持します。入力・保存・適用条件は共通22項目の本体処理を使います。
 先に独立ロードする`bmz_select_extensions.lua`は通常パネルの12種類の配置、動的キーモード名、
 FORCEバッジを提供し、experimental OFFでも有効です。一方の部品が欠落・失敗しても他方の拡張は維持します。
 

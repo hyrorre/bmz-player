@@ -31,6 +31,7 @@ use crate::config::app_config::{
 };
 use crate::config::key_config::{KeyBindingSlot, KeyBindingTarget};
 use crate::config::play::{TARGET_GREEN_NUMBER_MAX, TARGET_GREEN_NUMBER_MIN};
+use crate::config::profile_config::IrProviderRoleConfig;
 use crate::config::profile_config::{
     AssistLongNoteMode, AssistMineMode, AssistScrollMode, BUILTIN_IR_PROVIDER_COUNT,
     BgaExpandConfig, BgaModeConfig, BottomShiftableGaugeConfig, CLASSIC_HISPEED_STEP_MIN,
@@ -38,14 +39,14 @@ use crate::config::profile_config::{
     FastSlowDisplayScope, GaugeAutoShiftConfig, GaugeTypeConfig, HISPEED_CHANGE_RATIO_MAX,
     HISPEED_CHANGE_RATIO_MIN, HISPEED_CHANGE_RATIO_UNIT, HISPEED_STEP_MAX, HispeedChangeTypeConfig,
     HispeedConfigPreset, HsFixConfig, IrConfig, IrCredentialStoreConfig, IrProviderConfig,
-    IrProviderRoleConfig, IrSendPolicyConfig, JudgeAlgorithmConfig, ProfileConfig,
-    RELEASE_BOUNCE_MS_MAX, RandomOptionConfig, ReplaySlotRule, SkinConfig, SkinHistoryEntryConfig,
-    SkinOffsetConfig, SkinSlot, TargetOptionConfig, normalize_classic_hispeed_step,
-    normalized_ir_base_url,
+    IrSendPolicyConfig, JudgeAlgorithmConfig, ProfileConfig, RELEASE_BOUNCE_MS_MAX,
+    RandomOptionConfig, ReplaySlotRule, SkinConfig, SkinHistoryEntryConfig, SkinOffsetConfig,
+    SkinSlot, TargetOptionConfig, normalize_classic_hispeed_step, normalized_ir_base_url,
 };
 use crate::config::settings_registry::SettingsEntryId;
 use crate::distribution::{Distribution, DistributionKind, PackageDataLocation, UpdateMethod};
 use crate::i18n::{AppLocale, FluentArgs, Localizer};
+use crate::ir::provider_key::sync_ir_provider_roles;
 use crate::ln_policy::LnPolicySetting;
 use crate::logging::{LogBuffer, LogEntry, LogLevel as TracingLogLevel};
 use crate::paths::AppPaths;

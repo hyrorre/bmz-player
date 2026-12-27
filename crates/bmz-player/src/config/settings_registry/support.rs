@@ -371,10 +371,11 @@ pub(super) fn cycle_language(current: AppLocale, forward: bool) -> AppLocale {
     cycle_in_slice(&AppLocale::SUPPORTED, current, forward)
 }
 
+pub(crate) const RULE_MODES: [RuleMode; 4] =
+    [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2];
+
 pub(super) fn cycle_rule_mode(current: RuleMode, forward: bool) -> RuleMode {
-    const VALUES: [RuleMode; 4] =
-        [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2];
-    cycle_in_slice(&VALUES, current, forward)
+    cycle_in_slice(&RULE_MODES, current, forward)
 }
 
 pub(super) fn cycle_ln_mode_policy(current: LnPolicySetting, forward: bool) -> LnPolicySetting {

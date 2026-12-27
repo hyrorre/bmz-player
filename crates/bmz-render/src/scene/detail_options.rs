@@ -251,6 +251,7 @@ pub fn detail_options_category_caption(category_id: i64) -> &'static str {
         5 => "ASSIST / MODIFIER",
         6 => "BGA",
         7 => "JUDGE",
+        8 => "SCORE / IR",
         _ => "",
     }
 }

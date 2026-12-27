@@ -5,9 +5,12 @@ use bmz_render::scene::detail_options::{DetailOptionChoice, DetailOptionRow, Det
 use crate::config::play::{FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN};
 use crate::config::profile_config::*;
 use crate::config::settings_registry::{
-    SettingsEntryId, adjust_settings_value, format_settings_value,
+    RULE_MODES, SettingsEntryId, adjust_settings_value, format_settings_value,
 };
 use crate::i18n::Localizer;
+use crate::ir::provider_key::{
+    primary_candidates, primary_index, primary_provider_config, select_primary,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailContext {
@@ -39,6 +42,7 @@ pub enum DetailEffects {
     Presentation,
     Judgement,
     ScoreContext,
+    PrimaryIr,
     Assist,
 }
 
@@ -66,7 +70,10 @@ const fn item(
             }
             SettingsEntryId::BgaMode => DetailEffects::Presentation,
             SettingsEntryId::JudgeAlgorithm => DetailEffects::Judgement,
-            SettingsEntryId::LnModePolicy => DetailEffects::ScoreContext,
+            SettingsEntryId::LnModePolicy | SettingsEntryId::RuleMode => {
+                DetailEffects::ScoreContext
+            }
+            SettingsEntryId::PrimaryIr => DetailEffects::PrimaryIr,
             _ if mode_scoped => DetailEffects::Lane,
             _ => DetailEffects::Assist,
         },
@@ -124,6 +131,15 @@ pub const CATALOG: &[DetailOptionDef] = &[
         false,
         FREQ_SEMITONES_MIN as i64,
         FREQ_SEMITONES_MAX as i64,
+    ),
+    item(801, "primary-rule", 8, SettingsEntryId::RuleMode, false, RULE_MODES.len() as i64),
+    item(
+        802,
+        "primary-ir",
+        8,
+        SettingsEntryId::PrimaryIr,
+        false,
+        bmz_render::skin::SKIN_DETAIL_OPTIONS_CHOICES as i64,
     ),
 ];
 
@@ -229,6 +245,10 @@ impl DetailOptionDef {
             AssistMarkNote => i64::from(p.play.assist.mark_note),
             AssistBpmGuide => i64::from(p.play.assist.bpm_guide),
             Freq => i64::from(p.play.freq_semitones),
+            RuleMode => {
+                RULE_MODES.iter().position(|&rule| rule == p.play.rule_mode).unwrap() as i64
+            }
+            PrimaryIr => primary_index(&p.ir),
             _ => unreachable!("catalog entry needs a value reader"),
         }
     }
@@ -239,6 +259,9 @@ impl DetailOptionDef {
         }
         if self.mode_scoped {
             p.activate_input_mode(mode.expect("checked mode"));
+        }
+        if self.setting == SettingsEntryId::PrimaryIr {
+            return adjust_settings_value(p, self.setting, direction);
         }
         let current = self.value(p);
         let next = stepped_value(self.kind, current, self.choices, direction);
@@ -266,6 +289,9 @@ impl DetailOptionDef {
         mode: Option<InputKeyMode>,
         index: usize,
     ) -> bool {
+        if self.setting == SettingsEntryId::PrimaryIr {
+            return select_primary(&mut p.ir, index);
+        }
         if index >= self.choices as usize
             || matches!(self.kind, DetailValueKind::Number { .. })
             || (self.mode_scoped && mode.is_none())
@@ -304,7 +330,7 @@ impl DetailOptionDef {
                 return false;
             }
             if self.value(p) == next {
-                if self.mode_scoped {
+                if self.mode_scoped || self.effects == DetailEffects::ScoreContext {
                     p.sync_active_play_mode();
                 }
                 return true;
@@ -328,6 +354,7 @@ impl DetailOptionDef {
                 ["OFF", "CONTINUE", "HARD TO GROOVE", "BEST CLEAR", "SELECT TO UNDER"][index].into()
             }
             SettingsEntryId::BgaMode => ["ON", "AUTO", "OFF"][index].into(),
+            SettingsEntryId::RuleMode => RULE_MODES[index].display_name().into(),
             SettingsEntryId::JudgeAlgorithm => {
                 JudgeAlgorithmConfig::ORDER[index].beatoraja_name().to_uppercase()
             }
@@ -365,6 +392,15 @@ impl DetailOptionDef {
             Some("detail-options-no-mode")
         } else if let Some(key) = availability.reason_key() {
             Some(key)
+        } else if self.setting == SettingsEntryId::PrimaryIr
+            && !p.ir.primary_provider.trim().is_empty()
+            && primary_provider_config(&p.ir).is_none()
+        {
+            Some(if primary_index(&p.ir) < 0 {
+                "detail-options-ir-missing"
+            } else {
+                "detail-options-ir-disabled"
+            })
         } else if self.setting == SettingsEntryId::BottomShiftableGauge && course {
             Some("detail-options-gas-course")
         } else if self.setting == SettingsEntryId::BottomShiftableGauge
@@ -395,10 +431,21 @@ impl DetailOptionDef {
         } else {
             self.value(p)
         };
+        let choices: Vec<_> = if self.setting == SettingsEntryId::PrimaryIr {
+            primary_ir_choices(&p.ir, value, text)
+        } else {
+            (0..self.choices as usize)
+                .map(|index| DetailOptionChoice {
+                    value: index as i64,
+                    label: self.choice_label(index, text),
+                })
+                .collect()
+        };
+        let selected = choices.iter().position(|c| c.value == value);
         let value_label = if !mode_resolved {
             text.text("detail-options-unavailable")
-        } else if (0..self.choices).contains(&value) {
-            self.choice_label(value as usize, text)
+        } else if let Some(index) = selected {
+            choices[index].label.clone()
         } else if self.setting == SettingsEntryId::VisualOffsetMs && value > 0 {
             // Signed like the FAST / SLOW guidance: SLOW is corrected in the + direction.
             format!("+{}", format_settings_value(p, self.setting))
@@ -406,6 +453,8 @@ impl DetailOptionDef {
             format_settings_value(p, self.setting)
         };
         let auxiliary = match self.setting {
+            SettingsEntryId::RuleMode => p.active_source_mode.as_str().to_owned(),
+            SettingsEntryId::PrimaryIr => text.text("detail-options-scope-global"),
             _ if self.id == LANE_COVER_ID && mode_resolved => format!(
                 "{}: SUDDEN+ {} / HIDDEN+ {} / LIFT {} (/ 1000)",
                 text.text("detail-options-saved-amount"),
@@ -437,7 +486,10 @@ impl DetailOptionDef {
             ),
             _ => String::new(),
         };
-        let reason = if mode_resolved && self.kind == DetailValueKind::Enum && value >= self.choices
+        let reason = if mode_resolved
+            && self.kind == DetailValueKind::Enum
+            && selected.is_none()
+            && reason_key.is_none()
         {
             text.text("detail-options-external-value")
         } else {
@@ -452,6 +504,7 @@ impl DetailOptionDef {
                     | SettingsEntryId::BottomShiftableGauge
                     | SettingsEntryId::GaugeAutoShift
                     | SettingsEntryId::LnModePolicy
+                    | SettingsEntryId::RuleMode
             ) {
                 p.active_source_mode.as_str().trim_end_matches('K').parse().unwrap_or(-1)
             } else if self.mode_scoped {
@@ -460,14 +513,9 @@ impl DetailOptionDef {
                 0
             },
             value,
-            value_index: if (0..self.choices).contains(&value) { value } else { -1 },
-            choice_count: self.choices,
-            choices: (0..self.choices as usize)
-                .map(|index| DetailOptionChoice {
-                    value: index as i64,
-                    label: self.choice_label(index, text),
-                })
-                .collect(),
+            value_index: selected.map_or(-1, |index| index as i64),
+            choice_count: choices.len() as i64,
+            choices: choices.into(),
             kind: self.kind,
             label: text.text(&format!("detail-options-item-{}", self.key)),
             value_label,
@@ -494,6 +542,45 @@ impl DetailOptionDef {
     }
 }
 
+// A login can change keys and labels without changing the selected index.
+pub(crate) fn ir_choices_signature(ir: &IrConfig) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    ir.primary_provider.hash(&mut hash);
+    for p in &ir.providers {
+        (&p.provider_key, p.enabled, p.base_url.is_empty()).hash(&mut hash);
+    }
+    hash.finish()
+}
+
+// The skin exposes eight cells. Keep the selection in view, with clickable
+// neighbours on either side, and retain absolute values for delayed clicks.
+fn primary_ir_choices(ir: &IrConfig, value: i64, text: &Localizer) -> Vec<DetailOptionChoice> {
+    const LIMIT: usize = bmz_render::skin::SKIN_DETAIL_OPTIONS_CHOICES;
+    let count = primary_candidates(ir).count() + 1;
+    let start = (value.max(0) as usize).saturating_sub(LIMIT / 2).min(count.saturating_sub(LIMIT));
+    std::iter::once(None)
+        .chain(primary_candidates(ir).map(Some))
+        .enumerate()
+        .skip(start)
+        .take(LIMIT)
+        .map(|(index, provider)| {
+            let label = if let Some((key, _)) = provider {
+                match key {
+                    crate::ir::bmz_official::BMZ_IR_PROVIDER => "BMZ IR",
+                    crate::ir::bms_ir::BMS_IR_PROVIDER => "BMS-IR",
+                    crate::ir::rian_ir::RIAN_IR_PROVIDER => "rianIR",
+                    other => other,
+                }
+                .to_owned()
+            } else {
+                text.text("profile-ir-unset")
+            };
+            DetailOptionChoice { value: index as i64, label }
+        })
+        .collect()
+}
+
 /// 各行の適用可否。行キャッシュのキーに含め、主ルール変更などで行を作り直す。
 pub fn availability_signature(p: &ProfileConfig) -> [bool; CATALOG.len()] {
     std::array::from_fn(|index| CATALOG[index].setting.availability(p).is_available())
@@ -511,6 +598,13 @@ mod tests {
 
     fn profile() -> ProfileConfig {
         let mut p = ProfileConfig::new_default("detail-test", "Test", 0);
+        p.ir.providers = (1..=7)
+            .map(|i| {
+                let mut provider = IrProviderConfig::custom();
+                provider.provider_key = format!("server-{i}");
+                provider
+            })
+            .collect();
         p.normalize_play_mode_configs();
         p
     }
@@ -707,9 +801,145 @@ mod tests {
             course: false,
         };
         let text = Localizer::new(AppLocale::En);
-        for (id, scope) in [(701, 9), (702, 9), (703, 7), (201, 7), (202, 7), (401, 7), (601, 0)] {
+        for (id, scope) in [
+            (701, 9),
+            (702, 9),
+            (703, 7),
+            (201, 7),
+            (202, 7),
+            (401, 7),
+            (601, 0),
+            (801, 7),
+            (802, 0),
+        ] {
             assert_eq!(def(id).row(&p, context, &text).scope, scope);
         }
+    }
+
+    #[test]
+    fn primary_rule_uses_source_even_with_converted_input_and_preserves_comparison_rules() {
+        let mut p = profile();
+        let before = p.additional_rules_by_mode();
+        let rule = def(801);
+        p.activate_input_mode(InputKeyMode::K9);
+        assert!(rule.select_choice(&mut p, Some(InputKeyMode::K9), 2));
+        assert_eq!(p.play.rule_mode, RuleMode::Dx);
+        p.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(p.play.rule_mode, RuleMode::Beatoraja);
+        assert!(rule.select_choice(&mut p, Some(InputKeyMode::K9), 1));
+        p.activate_play_mode(InputKeyMode::K14);
+        assert_eq!(p.play.rule_mode, RuleMode::Beatoraja);
+        assert!(rule.adjust(&mut p, Some(InputKeyMode::K14), -1));
+        assert_eq!(p.play.rule_mode, RuleMode::Lr2);
+        assert!(!def(703).setting.availability(&p).is_available());
+        p.activate_play_mode(InputKeyMode::K9);
+        assert_eq!(p.play.rule_mode, RuleMode::Lr2Oraja);
+        p.activate_play_mode(InputKeyMode::K7);
+        assert_eq!(p.play.rule_mode, RuleMode::Dx);
+        assert_eq!(before, p.additional_rules_by_mode());
+    }
+
+    #[test]
+    fn primary_ir_scrolls_past_eight_cells_and_keeps_roles_and_submission_separate() {
+        let mut p = profile();
+        p.ir.providers.extend((8..=10).map(|i| {
+            let mut provider = IrProviderConfig::custom();
+            provider.provider_key = format!("server-{i}");
+            provider
+        }));
+        let ir = def(802);
+        let text = Localizer::new(AppLocale::En);
+        let context = DetailContext {
+            mode: None,
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        assert!(ir.adjust(&mut p, None, -1));
+        let row = ir.row(&p, context, &text);
+        assert_eq!((row.value, row.value_index, row.choice_count), (10, 7, 8));
+        assert_eq!(row.value_label, "server-10");
+        assert_eq!(row.choices[0].value, 3);
+        assert!(ir.select_choice(&mut p, None, row.choices[0].value as usize));
+        p.activate_play_mode(InputKeyMode::K14);
+        assert_eq!(p.ir.primary_provider, "server-3");
+        for provider in &p.ir.providers {
+            assert_eq!(
+                provider.role == IrProviderRoleConfig::Primary,
+                provider.provider_key == "server-3"
+            );
+            assert!(!provider.enabled);
+            assert_eq!(provider.send_policy, IrSendPolicyConfig::default());
+        }
+        assert!(ir.select_choice(&mut p, None, 0));
+        assert!(p.ir.primary_provider.is_empty());
+        assert!(p.ir.providers.iter().all(|p| p.role == IrProviderRoleConfig::SubmitOnly));
+        assert!(!ir.select_choice(&mut p, None, 11));
+    }
+
+    #[test]
+    fn primary_ir_cycles_unique_keys_and_reports_unusable_targets() {
+        let mut p = profile();
+        let mut first = IrProviderConfig::custom();
+        first.provider_key = "custom".into();
+        let mut enabled = first.clone();
+        enabled.base_url = "https://example.org".into();
+        enabled.enabled = true;
+        let mut last = IrProviderConfig::bms_ir();
+        last.provider_key = "bms-ir".into();
+        p.ir.providers = vec![first, enabled, last];
+        let ir = def(802);
+        let context = DetailContext {
+            mode: None,
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        let text = Localizer::new(AppLocale::En);
+        assert!(ir.adjust(&mut p, None, 1));
+        let row = ir.row(&p, context, &text);
+        assert_eq!(row.choice_count, 3);
+        assert_eq!(row.value_label, "custom");
+        assert!(row.effective);
+        assert!(primary_candidates(&p.ir).next().unwrap().1.enabled);
+        assert!(ir.adjust(&mut p, None, 1));
+        assert_eq!(p.ir.primary_provider, "bms-ir");
+        let disabled = ir.row(&p, context, &text);
+        assert!(disabled.editable && !disabled.effective && !disabled.reason.is_empty());
+        let old = ir_choices_signature(&p.ir);
+        p.ir.providers[2].enabled = true;
+        assert_ne!(old, ir_choices_signature(&p.ir));
+        assert!(ir.row(&p, context, &text).effective);
+        assert!(ir.adjust(&mut p, None, -1));
+        assert_eq!(p.ir.primary_provider, "custom");
+        assert!(ir.select_choice(&mut p, None, 2));
+        assert_eq!(p.ir.primary_provider, "bms-ir");
+    }
+
+    #[test]
+    fn primary_ir_handles_unconfigured_and_missing_providers_without_rewriting_on_read() {
+        let mut p = profile();
+        p.ir = IrConfig::default();
+        let ir = def(802);
+        assert!(!ir.adjust(&mut p, None, 1));
+        p.ir.primary_provider = "missing".into();
+        let context = DetailContext {
+            mode: None,
+            gas: GaugeAutoShiftConfig::Off,
+            practice: false,
+            course: false,
+        };
+        let row = ir.row(&p, context, &Localizer::new(AppLocale::En));
+        assert_eq!((row.value_index, row.choice_count), (-1, 1));
+        assert_eq!(p.ir.primary_provider, "missing");
+        assert!(!row.reason.is_empty());
+        let signature = ir_choices_signature(&p.ir);
+        p.ir.providers[0].provider_key = "bmz".into();
+        assert_ne!(signature, ir_choices_signature(&p.ir));
+        assert!(ir.adjust(&mut p, None, -1));
+        assert_eq!(p.ir.primary_provider, "bmz");
+        assert!(ir.adjust(&mut p, None, 1));
+        assert!(p.ir.primary_provider.is_empty());
     }
 
     #[test]
@@ -903,7 +1133,10 @@ mod tests {
     fn freq_is_a_profile_common_assist_number_with_semitones_and_rate() {
         let item = DetailOptionDef::for_setting(SettingsEntryId::Freq).unwrap();
         assert_eq!((item.id, item.key, item.category), (508, "freq", 5));
-        assert_eq!(CATALOG.last().unwrap().id, item.id);
+        assert_eq!(
+            CATALOG.iter().rev().take(3).map(|d| d.id).collect::<Vec<_>>(),
+            [802, 801, item.id]
+        );
         assert!(!item.mode_scoped);
         assert_eq!(item.effects, DetailEffects::Assist);
         assert_eq!(item.kind, DetailValueKind::Number { min: -12, max: 12, step: 1 });

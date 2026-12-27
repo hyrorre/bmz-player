@@ -1,4 +1,61 @@
-use crate::config::profile_config::{IrConfig, IrProviderConfig};
+use crate::config::profile_config::{IrConfig, IrProviderConfig, IrProviderRoleConfig};
+
+pub(crate) fn primary_candidates(ir: &IrConfig) -> impl Iterator<Item = (&str, &IrProviderConfig)> {
+    // A disabled row or a second login can share the same key. Keep the first
+    // position and use the actual ranking endpoint for its settings label.
+    ir.providers.iter().enumerate().filter_map(|(index, p)| {
+        let key = configured_provider_key(p)?;
+        if ir.providers[..index].iter().any(|other| configured_provider_key(other) == Some(key)) {
+            return None;
+        }
+        Some((key, provider_config_for_key(ir, key).unwrap_or(p)))
+    })
+}
+
+/// Index zero means automatic selection. Preserve a missing provider until the user edits it.
+pub(crate) fn primary_index(ir: &IrConfig) -> i64 {
+    let key = ir.primary_provider.trim();
+    if key.is_empty() {
+        return 0;
+    }
+    primary_candidates(ir).position(|(k, _)| k == key).map_or(-1, |i| i as i64 + 1)
+}
+
+pub(crate) fn select_primary(ir: &mut IrConfig, index: usize) -> bool {
+    let key = if index == 0 {
+        ""
+    } else if let Some((key, _)) = primary_candidates(ir).nth(index - 1) {
+        key
+    } else {
+        return false;
+    };
+    if ir.primary_provider == key {
+        return false;
+    }
+    ir.primary_provider = key.to_owned();
+    sync_ir_provider_roles(ir);
+    true
+}
+
+pub(crate) fn sync_ir_provider_roles(ir_config: &mut IrConfig) -> bool {
+    let mut changed = false;
+    let primary_provider = ir_config.primary_provider.trim();
+    for provider in &mut ir_config.providers {
+        let next_role = if !primary_provider.is_empty()
+            && configured_provider_key(provider)
+                .is_some_and(|provider_key| provider_key == primary_provider)
+        {
+            IrProviderRoleConfig::Primary
+        } else {
+            IrProviderRoleConfig::SubmitOnly
+        };
+        if provider.role != next_role {
+            provider.role = next_role;
+            changed = true;
+        }
+    }
+    changed
+}
 
 /// Retired keys must not fall back to the generic BMZ protocol.
 pub(crate) fn is_retired_provider(key: &str) -> bool {
