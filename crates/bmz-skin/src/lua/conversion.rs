@@ -245,8 +245,9 @@ pub(super) fn lua_table_to_json(
                 | "$.scratchangle"
                 | "$.scratchangle.player1"
                 | "$.scratchangle.player2"
-        ) || ["$.propertyLabels", "$.filepathLabels", "$.offsetLabels"].iter().any(|root| {
-            path == *root || path.strip_prefix(*root).is_some_and(|suffix| suffix.starts_with('.'))
+        ) || path.strip_prefix("$.").is_some_and(|field| {
+            let root = field.split_once('.').map_or(field, |(root, _)| root);
+            bmz_skin_document::SKIN_LABEL_FIELDS.contains(&root)
         }) {
             return Ok(JsonValue::Object(JsonMap::new()));
         }

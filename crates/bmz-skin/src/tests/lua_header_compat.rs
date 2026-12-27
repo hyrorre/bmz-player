@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn lua_header_labels_match_json_and_leave_runtime_selections_unchanged() {
+    let dir = TestDir::created("bmz-labels");
+    fs::create_dir(dir.join("indicator")).unwrap();
+    fs::write(dir.join("indicator/b.png"), []).unwrap();
+    let lua_path = dir.join("skin.luaskin");
+    fs::write(&lua_path, r#"
+        local header = {
+            type=5,w=640,h=480,
+            property={{name='judge_indicator',def='off',item={{name='off',op=984},{name='above',op=991}}}},
+            filepath={{name='indicator',path='indicator/*.png'}},
+            offset={{name='offset',id=101,x=true}},
+            propertyLabels={judge_indicator={name={en='Judgment',['zh-HK']=' ',['zh-TW']='Judgment TW'},
+                items={off={},above={en='Above',['zh-HK']='',['zh-TW']='Above TW'}}},empty={}},
+            filepathLabels={indicator={name={en='Picture',['zh-HK']=' ',['zh-TW']='Picture TW'},
+                items={['indicator/a.png']={en='Shared'},['indicator/b.png']={en='Shared',['zh-HK']='',['zh-TW']='Picture B TW'}}},empty={name={},items={}}},
+            offsetLabels={offset={en='Position X',['zh-HK']=' ',['zh-TW']='Position TW'},empty={}}
+        }
+        if not skin_config then return header end
+        assert(skin_config.option.judge_indicator == 991)
+        assert(skin_config.get_path('indicator/*.png'):match('b%.png$'))
+        assert(skin_config.offset.offset.x == 7)
+        return {type=5,w=640,h=480,property=header.property,filepath=header.filepath,offset=header.offset}
+    "#).unwrap();
+    let json_doc: SkinDocument = serde_json::from_value(serde_json::json!({
+        "propertyLabels": {"judge_indicator": {
+            "name": {"en": "Judgment", "zh-HK": " ", "zh-TW": "Judgment TW"},
+            "items": {"off": {}, "above": {"en": "Above", "zh-HK": "", "zh-TW": "Above TW"}}
+        }, "empty": {}},
+        "filepathLabels": {"indicator": {
+            "name": {"en": "Picture", "zh-HK": " ", "zh-TW": "Picture TW"},
+            "items": {"indicator/a.png": {"en": "Shared"}, "indicator/b.png": {
+                "en": "Shared", "zh-HK": "", "zh-TW": "Picture B TW"
+            }}
+        }, "empty": {"name": {}, "items": {}}},
+        "offsetLabels": {"offset": {"en": "Position X", "zh-HK": " ", "zh-TW": "Position TW"}, "empty": {}}
+    })).unwrap();
+    let lua_header = load_lua_skin_header_value(&lua_path).unwrap();
+    let lua_doc: SkinDocument = serde_json::from_value(lua_header.value).unwrap();
+    assert_eq!(lua_doc.property_labels, json_doc.property_labels);
+    assert_eq!(lua_doc.filepath_labels, json_doc.filepath_labels);
+    assert_eq!(lua_doc.offset_labels, json_doc.offset_labels);
+    let loaded = load_lua_skin_with_runtime_state(
+        &lua_path,
+        &BTreeMap::from([("judge_indicator".into(), "above".into())]),
+        &BTreeMap::from([("indicator".into(), "b.png".into())]),
+        &LuaLoadRuntimeState {
+            offset_values: BTreeMap::from([(
+                "offset".into(),
+                LuaSkinOffsetValue { x: 7, ..Default::default() },
+            )]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(loaded.document.property_labels, lua_doc.property_labels);
+    assert_eq!(loaded.document.filepath_labels, lua_doc.filepath_labels);
+    assert_eq!(loaded.document.offset_labels, lua_doc.offset_labels);
+}
+
+#[test]
 fn luaj_escapes_in_skin_entries_and_file_loaders() {
     let root = TestDir::created("bmz-luaj-escapes");
     let entry = root.join("result.luaskin");

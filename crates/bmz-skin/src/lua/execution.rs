@@ -195,7 +195,7 @@ pub(super) fn execute_lua_skin(
     if let JsonValue::Object(ref mut root) = json {
         // A skin may return only the generated objects on its second pass.
         // Keep the same declarations for the settings UI as for the two VMs.
-        for field in ["number", "propertyLabels", "filepathLabels", "offsetLabels"] {
+        for field in std::iter::once("number").chain(bmz_skin_document::SKIN_LABEL_FIELDS) {
             if let Some(value) = header_json.get_mut(field) {
                 root.insert(field.to_string(), value.take());
             }

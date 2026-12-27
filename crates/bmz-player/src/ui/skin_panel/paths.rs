@@ -193,14 +193,20 @@ pub(super) fn filepath_value_label(
     defs: &SceneSkinDefs,
     name: &str,
     selected: &str,
-    candidates: &[String],
+    candidates: impl FnOnce() -> std::sync::Arc<[String]>,
     text: Localizer,
 ) -> String {
     match selected {
         "" => tr!(text, "skin-file-none"),
         RANDOM_FILE_SELECTION => tr!(text, "skin-file-random"),
         value => {
-            let normalized = normalize_filepath_selection(value, candidates);
+            // Only legacy selections need a directory scan to find their label key.
+            let normalized = defs.filepath_labels.get(name).and_then(|labels| {
+                if labels.items.is_empty() || labels.items.contains_key(value) {
+                    return None;
+                }
+                normalize_filepath_selection(value, &candidates())
+            });
             defs.filepath_item_label(name, normalized.as_deref().unwrap_or(value), text.locale())
                 .to_owned()
         }

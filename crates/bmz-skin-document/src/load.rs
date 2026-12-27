@@ -425,6 +425,7 @@ pub fn expand_json_skin_value_with_context(
 
 const MAX_EXPANSION_FILES: usize = 4096;
 const MAX_EXPANSION_NODES: usize = 1_000_000;
+const MAX_EXPANSION_DEPTH: usize = 64;
 
 struct ExpansionBudget {
     files: usize,
@@ -432,6 +433,26 @@ struct ExpansionBudget {
 }
 
 impl ExpansionBudget {
+    // Literal label maps still count towards the same limits as expanded values.
+    fn count_literal(&mut self, value: &JsonValue, depth: usize) -> Result<()> {
+        check_expansion_depth(depth)?;
+        self.add_node()?;
+        match value {
+            JsonValue::Object(map) => {
+                for child in map.values() {
+                    self.count_literal(child, depth + 1)?;
+                }
+            }
+            JsonValue::Array(items) => {
+                for child in items {
+                    self.count_literal(child, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn add_node(&mut self) -> Result<()> {
         anyhow::ensure!(
             self.nodes < MAX_EXPANSION_NODES,
@@ -484,6 +505,14 @@ fn expand_include(
     result
 }
 
+fn check_expansion_depth(depth: usize) -> Result<()> {
+    anyhow::ensure!(
+        depth < MAX_EXPANSION_DEPTH,
+        "skin json expansion exceeds maximum depth ({MAX_EXPANSION_DEPTH})"
+    );
+    Ok(())
+}
+
 fn expand_json_skin_value_inner(
     value: JsonValue,
     current_dir: &Path,
@@ -495,7 +524,7 @@ fn expand_json_skin_value_inner(
 ) -> Result<JsonValue> {
     // Count each value's root when attaching it to its parent. This lets array
     // includes flatten without charging a node for the discarded array wrapper.
-    anyhow::ensure!(depth < 64, "skin json expansion exceeds maximum depth (64)");
+    check_expansion_depth(depth)?;
     match value {
         JsonValue::Array(items) => {
             let mut expanded = Vec::new();
@@ -609,6 +638,11 @@ fn expand_json_skin_value_inner(
             }
             let mut expanded = JsonMap::new();
             for (key, value) in object {
+                if crate::SKIN_LABEL_FIELDS.contains(&key.as_str()) {
+                    budget.count_literal(&value, depth + 1)?;
+                    expanded.insert(key, value);
+                    continue;
+                }
                 let value = expand_json_skin_value_inner(
                     value,
                     current_dir,
@@ -715,6 +749,49 @@ pub fn default_property_option(property: &JsonValue) -> Option<i32> {
 #[cfg(test)]
 mod include_tests {
     use super::*;
+
+    #[test]
+    fn label_keys_are_literal_even_in_an_included_skin() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("skin.json");
+        std::fs::write(&path, r#"{"include":"header.json"}"#)?;
+        let header = serde_json::json!({
+            "type": 5,
+            "propertyLabels": {"p": {"items": {"include": {"en": "Include"}}}},
+            "filepathLabels": {"if": {"name": {"ja": "条件"}}, "value": {"name": {"ja": "値"}}},
+            "offsetLabels": {"include": {"ja": "表示位置"}},
+            "name": {"if": [], "value": "Test"}
+        });
+        std::fs::write(root.path().join("header.json"), header.to_string())?;
+        let doc = crate::SkinDocument::load_typed_beatoraja_json(&path)?.unwrap();
+        assert_eq!(doc.name, "Test");
+        assert_eq!(doc.property_labels["p"].items["include"]["en"], "Include");
+        assert_eq!(doc.filepath_labels["if"].name["ja"], "条件");
+        assert_eq!(doc.filepath_labels["value"].name["ja"], "値");
+        assert_eq!(doc.offset_labels["include"]["ja"], "表示位置");
+        Ok(())
+    }
+
+    #[test]
+    fn literal_labels_share_the_expansion_limits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let context = SkinPathContext::for_directory(root.path())?;
+        let expand = |nodes, depth| {
+            expand_json_skin_value_inner(
+                serde_json::json!({"offsetLabels": {"include": {"ja": "位置"}}}),
+                root.path(),
+                &context,
+                &[],
+                &mut Vec::new(),
+                &mut ExpansionBudget { files: 1, nodes },
+                depth,
+            )
+        };
+        expand(MAX_EXPANSION_NODES - 3, MAX_EXPANSION_DEPTH - 4)?;
+        assert!(expand(MAX_EXPANSION_NODES - 2, 0).unwrap_err().to_string().contains("nodes"));
+        assert!(expand(0, MAX_EXPANSION_DEPTH - 3).unwrap_err().to_string().contains("depth"));
+        Ok(())
+    }
 
     #[test]
     fn resource_case_json_includes_use_each_files_directory() -> Result<()> {

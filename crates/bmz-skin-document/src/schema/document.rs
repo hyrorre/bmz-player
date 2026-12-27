@@ -868,6 +868,9 @@ impl SkinPropertyDef {
     }
 }
 
+/// Label maps contain arbitrary saved names, even keys used by loader directives.
+pub const SKIN_LABEL_FIELDS: [&str; 3] = ["propertyLabels", "filepathLabels", "offsetLabels"];
+
 /// Locale code (`ja`, `en`, ...) to display text for one property or filepath and its items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SkinPropertyLabels {

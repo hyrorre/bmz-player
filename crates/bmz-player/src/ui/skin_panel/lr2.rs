@@ -172,9 +172,8 @@ pub(crate) fn lr2_skin_items(
     text: Localizer,
 ) -> Vec<Lr2SkinItem> {
     let Lr2SkinSettings { path, options, files, numeric } = target.settings(skin);
-    let context = (!defs.filepath.is_empty())
-        .then(|| skin_root_path(app_paths, path, &skin.external_access))
-        .flatten();
+    let context =
+        std::cell::LazyCell::new(|| skin_root_path(app_paths, path, &skin.external_access));
     let locale = text.locale();
     let properties = defs.property.iter().map(|prop| {
         let value = property_selection_name(prop, options);
@@ -184,18 +183,15 @@ pub(crate) fn lr2_skin_items(
         }
     });
     let file_items = defs.filepath.iter().map(|filepath| {
-        let candidates = context.as_ref().map(|c| c.choices(&filepath.path)).unwrap_or_default();
-        let selected =
-            files.get(&filepath.name).cloned().or_else(|| filepath_default(filepath, &candidates));
+        let candidates = || context.as_ref().map(|c| c.choices(&filepath.path)).unwrap_or_default();
+        let selected = files
+            .get(&filepath.name)
+            .cloned()
+            .or_else(|| filepath_default(filepath, &candidates()))
+            .unwrap_or_default();
         Lr2SkinItem {
             name: defs.filepath_label(&filepath.name, locale).to_owned(),
-            value: filepath_value_label(
-                defs,
-                &filepath.name,
-                selected.as_deref().unwrap_or_default(),
-                &candidates,
-                text,
-            ),
+            value: filepath_value_label(defs, &filepath.name, &selected, candidates, text),
         }
     });
     let numbers = defs.number.iter().map(|number| Lr2SkinItem {

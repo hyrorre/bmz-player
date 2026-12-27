@@ -86,6 +86,7 @@ pub(super) fn build_scene_skin_defs(
         };
         changed |= fill_missing_skin_defaults_with_context(defs, path_context, options, files);
         let locale = text.locale();
+        let random_label = tr!(text, "skin-file-random");
         let property_matches = |prop: &SkinPropertyDef| {
             editor.matches(&prop.name)
                 || editor.matches(defs.property_label(&prop.name, locale))
@@ -97,6 +98,8 @@ pub(super) fn build_scene_skin_defs(
         let filepath_matches = |filepath: &SkinFilepathDef, selected: &str| {
             if editor.matches(&filepath.name)
                 || editor.matches(defs.filepath_label(&filepath.name, locale))
+                || editor.matches(RANDOM_FILE_SELECTION)
+                || editor.matches(&random_label)
             {
                 return true;
             }
@@ -107,7 +110,7 @@ pub(super) fn build_scene_skin_defs(
                     defs,
                     &filepath.name,
                     selected,
-                    &candidates,
+                    || candidates.clone(),
                     text,
                 ))
                 || candidates.iter().any(|candidate| {
@@ -258,11 +261,11 @@ pub(super) fn build_scene_skin_defs(
                                 defs,
                                 &filepath.name,
                                 &selected,
-                                &candidates,
+                                || candidates.clone(),
                                 text,
                             );
                             let mut combo_labels = vec![display.clone()];
-                            combo_labels.push(tr!(text, "skin-file-random"));
+                            combo_labels.push(random_label.clone());
                             combo_labels.extend(candidates.iter().map(|candidate| {
                                 defs.filepath_item_label(&filepath.name, candidate, locale)
                                     .to_string()
@@ -279,7 +282,7 @@ pub(super) fn build_scene_skin_defs(
                                     ui.selectable_value(
                                         &mut selected,
                                         RANDOM_FILE_SELECTION.to_string(),
-                                        tr!(text, "skin-file-random"),
+                                        &random_label,
                                     );
                                     if let Some(normalized) =
                                         normalize_filepath_selection(&selected, &candidates)
