@@ -1,0 +1,110 @@
+//! Opt-in JSON Lines adapter. The launcher listens; BMZ only connects to loopback.
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until, timeout};
+
+use super::WinitApp;
+use super::chart_query::{ChartInfo, Query, QueryError};
+use crate::storage::common::hex_to_hash;
+
+#[cfg(test)]
+mod tests;
+
+const MAX_LINE: u64 = 8192;
+const IO_TIMEOUT: Duration = Duration::from_secs(3);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+const MIN_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Selected { id: u64 },
+    Lookup { id: u64, sha256: String },
+}
+
+fn endpoint(config: &str) -> Option<(u16, &str)> {
+    let (port, token) = config.split_once(':')?;
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse().ok()?;
+    (port != 0 && token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((port, token))
+}
+
+pub(super) fn connect(app: &WinitApp) -> Option<JoinHandle<()>> {
+    if app.viewer_mode || app.viewer_resident {
+        return None;
+    }
+    let config = std::env::var("BMZ_COMPANION_V1").ok()?;
+    let (port, token) = endpoint(&config)?;
+    let token = token.to_owned();
+    let proxy = app.event_proxy.clone();
+    Some(tokio::spawn(async move {
+        let connect = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+        let Ok(Ok(stream)) = timeout(IO_TIMEOUT, connect).await else {
+            return;
+        };
+        let _ = exchange(stream, token, |query| query.execute(&proxy)).await;
+    }))
+}
+
+async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
+    stream: TcpStream,
+    token: String,
+    query: impl Fn(Query) -> F,
+) -> anyhow::Result<()> {
+    let mut io = BufReader::new(stream);
+    let mut event =
+        json!({"event":"hello","version":1,"token":token,"commands":["selected","lookup"]});
+    let mut buf = Vec::new();
+    let mut next_request = Instant::now();
+    loop {
+        let mut line = serde_json::to_vec(&event)?;
+        line.push(b'\n');
+        timeout(IO_TIMEOUT, io.get_mut().write_all(&line)).await??;
+
+        // Never queue work on the window thread faster than we can reply.
+        buf.clear();
+        (&mut io).take(MAX_LINE).read_until(b'\n', &mut buf).await?;
+        if !buf.ends_with(b"\n") {
+            return Ok(());
+        }
+        // A polling client must not wake the window once per buffered line
+        // in a burst, even when the current scene immediately returns busy.
+        if next_request > Instant::now() {
+            sleep_until(next_request).await;
+        }
+        next_request = Instant::now() + MIN_INTERVAL;
+        let (id, target) = match serde_json::from_slice(&buf) {
+            Ok(Command::Selected { id }) => (id, Query::Selected),
+            Ok(Command::Lookup { id, sha256 }) => {
+                let Ok(hash) = hex_to_hash(&sha256) else {
+                    event = json!({"event":"error","id":id,"code":"invalid"});
+                    continue;
+                };
+                (id, Query::Lookup(hash))
+            }
+            Err(_) => {
+                event = json!({"event":"error","id":null,"code":"invalid"});
+                continue;
+            }
+        };
+        // End the session on timeout. Retrying here could accumulate blocking
+        // jobs if the library is on an unresponsive drive.
+        event = match timeout(QUERY_TIMEOUT, query(target)).await? {
+            Ok(chart) => json!({
+                "event":"chart", "id":id, "sha256":chart.sha256, "title":chart.title,
+                "length_ms":chart.length_ms, "has_bms_random":chart.has_bms_random,
+            }),
+            Err(QueryError::Missing) => json!({"event":"error","id":id,"code":"missing"}),
+            Err(QueryError::Busy) => json!({"event":"error","id":id,"code":"busy"}),
+        };
+    }
+}

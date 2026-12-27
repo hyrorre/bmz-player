@@ -107,13 +107,22 @@ pub(crate) fn available_chart_id_for_hash(
     hash: &str,
     preferred: Option<i64>,
 ) -> Result<Option<i64>> {
+    Ok(available_chart_for_hash(conn, column, hash, preferred)?.map(|chart| chart.chart_id))
+}
+
+fn available_chart_for_hash(
+    conn: &Connection,
+    column: &str,
+    hash: &str,
+    preferred: Option<i64>,
+) -> Result<Option<ChartListItem>> {
     let roots = scope::SongRootScope::load(conn)?;
     let mut sources = sources_for_hash(conn, column, hash)?;
     sources.sort_by_key(|source| source.chart.chart_id != preferred.unwrap_or(-1));
     Ok(sources
         .into_iter()
         .find(|source| source.active(&roots) && source.readable())
-        .map(|source| source.chart.chart_id))
+        .map(|source| source.chart))
 }
 
 impl LibraryDatabase {
@@ -309,7 +318,15 @@ impl LibraryDatabase {
     }
 
     pub fn available_chart_id_by_sha256(&self, sha256: [u8; 32]) -> Result<Option<i64>> {
-        available_chart_id_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
+        Ok(self.available_chart_by_sha256(sha256)?.map(|chart| chart.chart_id))
+    }
+
+    /// Return the metadata of the same active, readable copy without a second lookup.
+    pub(crate) fn available_chart_by_sha256(
+        &self,
+        sha256: [u8; 32],
+    ) -> Result<Option<ChartListItem>> {
+        available_chart_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
     }
 
     pub fn available_chart_source(&self, chart_id: i64) -> Result<Option<ChartSource>> {

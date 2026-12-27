@@ -1,0 +1,125 @@
+use std::fs;
+use std::path::Path;
+
+use super::{QueryError, Snapshot, selected_hash};
+use crate::bootstrap::{BootstrappedApp, profile_tests::ProfileTestDir};
+use crate::config::app_config::PathEntry;
+use crate::config::save::save_app_config;
+use crate::storage::common::hash_to_hex;
+use crate::storage::import::import_chart_file;
+
+const CHART: &[u8] = b"#TITLE Example\n#BPM 120\n#00111:01\n";
+
+fn import(boot: &mut BootstrappedApp, dir: &Path) -> (Snapshot, i64) {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join("song.bms");
+    fs::write(&path, CHART).unwrap();
+    let imported = import_chart_file(&mut boot.library_db, &path, None, None, 1).unwrap();
+    let snapshot = Snapshot {
+        library_path: boot.app_paths.library_db.clone(),
+        profile_root: boot.profile_paths.root_dir.clone(),
+        blocked_roots: Vec::new(),
+        sha256: bmz_chart::hash::compute_chart_identity(CHART).file_sha256,
+    };
+    (snapshot, imported.chart.end_time.0 / 1_000)
+}
+
+#[test]
+fn selected_uses_only_the_installed_chart_in_a_stable_view() {
+    let mut row = crate::app::tests::select_chart_row(7);
+    row.entry_sha256 = Some([8; 32]);
+    assert_eq!(selected_hash(true, Some(&row)), Ok([7; 32]));
+    assert_eq!(selected_hash(false, Some(&row)), Err(QueryError::Busy));
+    assert_eq!(selected_hash(true, None), Err(QueryError::Missing));
+    row.chart = None;
+    assert_eq!(selected_hash(true, Some(&row)), Err(QueryError::Missing));
+}
+
+#[test]
+fn lookup_requires_an_available_source_with_the_requested_hash() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let dir = data.paths.data_dir.join("songs");
+    let (mut query, length_ms) = import(&mut boot, &dir);
+    let info = query.resolve().unwrap();
+    assert_eq!(info.sha256, hash_to_hex(&query.sha256));
+    assert_eq!(info.title, "Example");
+    assert_eq!(info.length_ms, length_ms);
+    assert!(!info.has_bms_random);
+
+    query.sha256[0] ^= 1;
+    assert!(query.resolve().is_none());
+    query.sha256[0] ^= 1;
+    fs::remove_file(dir.join("song.bms")).unwrap();
+    assert!(query.resolve().is_none());
+}
+
+#[test]
+fn lookup_does_not_create_a_missing_library() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let (mut query, _) = import(&mut boot, &data.paths.data_dir.join("songs"));
+    query.library_path = data.paths.data_dir.join("absent.db");
+    assert!(query.resolve().is_none());
+    assert!(!query.library_path.exists());
+}
+
+#[test]
+fn lookup_falls_back_to_another_readable_copy() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let first = data.paths.data_dir.join("first");
+    let second = data.paths.data_dir.join("second");
+    let (query, _) = import(&mut boot, &first);
+    import(&mut boot, &second);
+    fs::remove_file(first.join("song.bms")).unwrap();
+    let db = &boot.library_db;
+    let chart = db.available_chart_by_sha256(query.sha256).unwrap().unwrap();
+    assert_eq!(Some(chart.chart_id), db.available_chart_id_by_sha256(query.sha256).unwrap());
+    assert_eq!(chart.sha256, query.sha256);
+    assert_eq!(query.resolve().unwrap().title, chart.title);
+}
+
+#[test]
+fn lookup_respects_disabled_scan_roots() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let dir = data.paths.data_dir.join("songs");
+    let (query, _) = import(&mut boot, &dir);
+    let disabled = PathEntry {
+        path: dir.to_string_lossy().into_owned(),
+        enabled: false,
+        recursive: true,
+        disable_ir: false,
+    };
+    boot.library_db.set_configured_song_roots(&[disabled]).unwrap();
+    assert!(query.resolve().is_none());
+}
+
+#[test]
+fn lookup_hides_private_duplicates_and_fails_closed_on_invalid_settings() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let private = data.paths.data_dir.join("private");
+    let (mut query, _) = import(&mut boot, &data.paths.data_dir.join("public"));
+    import(&mut boot, &private);
+    assert!(query.resolve().is_some());
+
+    query.blocked_roots.push(PathEntry {
+        path: private.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: true,
+    });
+    assert!(query.resolve().is_none());
+    boot.app_config.songs.roots.clone_from(&query.blocked_roots);
+    save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    assert!(query.resolve().is_none());
+    query.blocked_roots.clear();
+    assert!(query.resolve().is_none());
+    boot.app_config.songs.roots.clear();
+    save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    assert!(query.resolve().is_some());
+    fs::write(&data.paths.config_toml, "[").unwrap();
+    assert!(query.resolve().is_none());
+}

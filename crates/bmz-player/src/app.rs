@@ -197,6 +197,8 @@ use startup_diagnostics::StartupPhase;
 mod background_jobs;
 mod bga_runtime;
 mod chart_assets;
+mod chart_query;
+mod companion;
 mod config_saver;
 #[path = "app/course_editor.rs"]
 mod course_editor;
@@ -451,6 +453,7 @@ const SAMPLE_PLAYABLE_TITLE: &str = "BMZ Sample Playable";
 type ShellOpenCompletion = Box<dyn FnOnce(&mut WinitApp) + Send>;
 
 enum AppUserEvent {
+    ChartQuery(chart_query::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
     SkinUpload {
@@ -642,6 +645,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         raw_input_bridge,
     )?;
     let phase = StartupPhase::begin(startup_started_at, "event_loop_handoff");
+    let companion = companion::connect(&app);
     app.restart_profile_ir_sync();
     phase.complete();
     tracing::info!(
@@ -649,6 +653,9 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         "starting winit event loop"
     );
     let result = event_loop.run_app(app.as_mut()).context("winit event loop failed");
+    if let Some(task) = companion {
+        task.abort();
+    }
     let startup_error = app.startup_error.take();
     let surface_error = app.surface_error.take();
     if let Some(obs) = app.integrations.obs_controller.take() {
