@@ -2,6 +2,8 @@ use super::*;
 
 use std::collections::HashSet;
 
+use egui::widget_style::WidgetState;
+
 use crate::difficulty_table::TableUrlSet;
 use crate::table_list::{
     TableListEntry, TableListFetch, TableListFilter, append_table_list_sources,
@@ -393,6 +395,21 @@ pub(in crate::ui) fn build_table_list_import(
     }
 }
 
+/// Preferred width of the list picker.
+const PICKER_WIDTH: f32 = 780.0;
+/// Space left between the picker and the edge of the window.
+const PICKER_WINDOW_SLACK: f32 = 8.0;
+
+/// The height the separator and the button row under the list take, so the
+/// list can leave room for them in a short window.
+fn bottom_controls_height(ui: &egui::Ui) -> f32 {
+    let spacing = &ui.spacing();
+    let separator = ui.style().separator_style(WidgetState::default()).spacing;
+    let button = ui.text_style_height(&egui::TextStyle::Button).max(spacing.interact_size.y)
+        + 2.0 * spacing.button_padding.y;
+    2.0 * spacing.item_spacing.y + separator + button
+}
+
 fn show_table_list_modal(
     ctx: &egui::Context,
     config: &mut AppConfig,
@@ -417,8 +434,23 @@ fn show_table_list_modal(
         TableUrlSet::new(config.tables.sources.iter().map(|source| source.url.as_str()));
     let configured: Vec<bool> =
         entries.iter().map(|entry| configured_urls.contains(&entry.url)).collect();
+    // The modal is centered but not sized by egui, so on a small or a highly
+    // scaled window its buttons would fall outside the viewport. Fit it to
+    // the window and give the list the height the rest leaves.
+    let window = ctx.content_rect();
     let response = egui::Modal::new(egui::Id::new("settings_table_list_picker")).show(ctx, |ui| {
-        ui.set_width(780.0);
+        let frame = egui::Frame::popup(ui.style());
+        ui.set_width(
+            (window.width() - frame.inner_margin.sum().x - PICKER_WINDOW_SLACK)
+                .clamp(320.0, PICKER_WIDTH),
+        );
+        ui.set_max_height(
+            (window.height()
+                - frame.inner_margin.sum().y
+                - 2.0 * frame.stroke.width
+                - PICKER_WINDOW_SLACK)
+                .max(120.0),
+        );
         ui.heading(tr!(text, "settings-tables-list-title"));
         ui.add_space(4.0);
         if *skipped > 0 {
@@ -470,10 +502,12 @@ fn show_table_list_modal(
             ));
         });
         ui.separator();
-        egui::ScrollArea::vertical()
-            .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
+        let list_height =
+            (ui.available_height() - bottom_controls_height(ui) - ui.spacing().item_spacing.y)
+                .clamp(0.0, SETTINGS_TABLES_LIST_MAX_HEIGHT);
+        egui::ScrollArea::vertical().max_height(list_height).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
                 if visible.is_empty() {
                     ui.label(tr!(text, "settings-tables-list-no-results"));
                     return;
@@ -530,7 +564,8 @@ fn show_table_list_modal(
                         }
                     });
                 }
-            });
+            },
+        );
         ui.separator();
         ui.horizontal(|ui| {
             if ui
@@ -1002,6 +1037,76 @@ mod tests {
 
         let configured_only = HashSet::from([2]);
         assert_eq!(count_new_tables(&configured_only, &entries, &configured), 0);
+    }
+
+    #[test]
+    fn the_picker_fits_the_window_at_high_ui_scale() {
+        // A 1280×720 window at 100%, 175% and 200% scale, in points.
+        for (width, height) in [(1280.0, 720.0), (731.0, 411.0), (640.0, 360.0)] {
+            let ctx = egui::Context::default();
+            let text = Localizer::new(AppLocale::En);
+            let mut config = AppConfig::default();
+            let entries: Vec<TableListEntry> = (0..80)
+                .map(|index| {
+                    test_entry(&format!("Table {index}"), &format!("https://example.com/{index}/"))
+                })
+                .collect();
+            let mut state = TableListPickerState {
+                choice: TableListSourceChoice::Custom,
+                custom_url: LIST_URL.to_owned(),
+                modal_open: true,
+                // A search opens every group, so the list is as long as it gets.
+                list: ready_list(
+                    LIST_URL,
+                    entries,
+                    ListView { search: "Table".to_owned(), ..Default::default() },
+                ),
+                ..Default::default()
+            };
+            let mut table_fetch_urls = Vec::new();
+            let mut save_clicked = false;
+
+            // The first pass sizes the modal, the second one places it.
+            for _ in 0..2 {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        build_table_list_import(
+                            ui,
+                            &mut config,
+                            &mut state,
+                            text,
+                            &mut table_fetch_urls,
+                            &mut save_clicked,
+                        );
+                    },
+                );
+            }
+
+            let modal = ctx
+                .memory(|memory| memory.area_rect(egui::Id::new("settings_table_list_picker")))
+                .unwrap();
+            assert!(
+                modal.min.x >= 0.0
+                    && modal.min.y >= 0.0
+                    && modal.max.x <= width
+                    && modal.max.y <= height,
+                "{width}×{height}: {modal:?}"
+            );
+            if height < 600.0 {
+                // A short window: the list gives way and the modal fills the height.
+                assert!(
+                    modal.height() >= height - 2.0 * PICKER_WINDOW_SLACK,
+                    "{width}×{height}: {modal:?}"
+                );
+            }
+        }
     }
 
     #[test]
