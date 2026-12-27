@@ -3514,6 +3514,7 @@ mod lr2_placement_tests {
     #[test]
     fn the_preview_does_not_give_a_fixed_pattern_for_s_random() {
         let arrangement = crate::screens::play_start::BattleTargetArrangement {
+            chart: None,
             arrange: ArrangeOption::SRandom,
             arrange_2p: ArrangeOption::Normal,
             double_option: DoubleOption::Off,

@@ -36,8 +36,10 @@ use crate::select_options::{
     ArrangeOption, DoubleOption, HsFixOption, ResolvedTarget, SessionMode, TargetOption,
 };
 use crate::storage::library_db::LibraryDatabase;
-use crate::storage::replay::{BeatorajaReplayLayout, RecordedGaugeAutoShift, ReplayFile};
-use crate::storage::score_db::ScoreDatabase;
+use crate::storage::replay::{
+    BeatorajaReplayLayout, RecordedBmzModifiers, RecordedGaugeAutoShift, ReplayFile,
+};
+use crate::storage::score_db::{Lr2SRandomLayout, ScoreDatabase};
 
 #[derive(Debug, Clone)]
 pub struct BattleTarget {
@@ -54,6 +56,8 @@ pub struct BattleTarget {
 #[derive(Debug, Clone)]
 pub enum BattleTargetPlayback {
     Replay(Box<ReplayFile>),
+    /// A seed with an explicit record of the layout, before attaching a ghost.
+    RecordedSeed(BattleTargetArrangement),
     Ghost {
         arrangement: BattleTargetArrangement,
         judges: std::sync::Arc<[bmz_core::judge::Judge]>,
@@ -106,8 +110,17 @@ impl SeedScheme {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct BattleChartData {
+    pub random: Option<Vec<i32>>,
+    pub switches: Option<Vec<u64>>,
+    pub modifiers: Option<RecordedBmzModifiers>,
+    pub lr2: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct BattleTargetArrangement {
+    pub(crate) chart: Option<Box<BattleChartData>>,
     pub(crate) arrange: ArrangeOption,
     pub(crate) arrange_2p: ArrangeOption,
     pub(crate) double_option: DoubleOption,
@@ -121,6 +134,99 @@ pub struct BattleTargetArrangement {
     pub(crate) s_random_scheme: SRandomScheme,
     pub(crate) s_random_scheme_2p: Option<SRandomScheme>,
     pub(crate) h_random_threshold_ms: Option<u32>,
+}
+
+impl BattleTargetArrangement {
+    /// A packed seed alone never identifies the per-note algorithm. Accept a
+    /// recorded layout as a unit, without filling gaps from the host's options.
+    pub(crate) fn with_lr2_layout(
+        mut self,
+        layout: Lr2SRandomLayout,
+        legacy_seed: bool,
+    ) -> Option<Self> {
+        // LR2 may play an SP chart even when an unselected branch makes the
+        // library list it as DP. Use the mode recorded after branch selection.
+        let mode = SourceKeyMode::new(layout.source_key_mode);
+        if !matches!(
+            mode,
+            SourceKeyMode::K5
+                | SourceKeyMode::K7
+                | SourceKeyMode::K9
+                | SourceKeyMode::K10
+                | SourceKeyMode::K14
+        ) || layout.lr2_seed.is_some_and(|s| s > bmz_chart::lr2_random::LR2_SEED_MAX)
+        {
+            return None;
+        }
+        if let Some(pattern) = layout.lane_shuffle_pattern.as_deref() {
+            super::play_session::checked_lane_pattern(mode.raw(), pattern)?;
+        }
+        if legacy_seed {
+            // The second side of a legacy shuffle derives from the first.
+            layout.arrange_seed?;
+        } else {
+            for seed in [layout.arrange_seed, layout.arrange_seed_2p].into_iter().flatten() {
+                crate::random_option_seed::RandomOptionSeed::new(u32::try_from(seed).ok()?)?;
+            }
+        }
+        let first = SRandomScheme::from_persistent_str(&layout.s_random_scheme).ok()?;
+        // Unlike replay compression, schema 55 records the second DP scheme
+        // even if it is identical to the first.
+        let second = match layout.s_random_scheme_2p.as_deref() {
+            Some(name) => SRandomScheme::from_persistent_str(name).ok()?,
+            None if mode.is_double() => return None,
+            None => first,
+        };
+        let mut openlr2 = None;
+        for (option, scheme, seed) in [
+            (self.arrange, first, layout.arrange_seed),
+            (self.arrange_2p, second, layout.arrange_seed_2p),
+        ]
+        .into_iter()
+        .take(if mode.is_double() { 2 } else { 1 })
+        {
+            if matches!(option, ArrangeOption::SRandom | ArrangeOption::SRandomEx) {
+                let placed = scheme == SRandomScheme::OpenLr2V1;
+                if openlr2.is_some_and(|prior| prior != placed)
+                    || (placed && layout.lr2_seed.is_none())
+                    || (!placed && seed.is_none())
+                {
+                    return None;
+                }
+                openlr2 = Some(placed);
+            } else if option.uses_seed()
+                && seed.is_none()
+                && (option.is_per_note() || layout.lane_shuffle_pattern.is_none())
+            {
+                return None;
+            }
+        }
+        if openlr2?
+            && !super::play_session::supports_lr2_s_random(
+                mode.raw(),
+                self.arrange,
+                self.arrange_2p,
+            )
+        {
+            return None;
+        }
+        self.packed_seed = None;
+        self.lr2_seed = layout.lr2_seed;
+        self.arrange_seed = layout.arrange_seed;
+        self.arrange_seed_2p = layout.arrange_seed_2p;
+        self.legacy_arrange_seed = legacy_seed;
+        self.arrange_pattern = layout.lane_shuffle_pattern;
+        self.s_random_scheme = first;
+        self.s_random_scheme_2p = Some(second);
+        self.h_random_threshold_ms = layout.h_random_threshold_ms;
+        self.chart = Some(Box::new(BattleChartData {
+            random: Some(layout.bms_random_choices),
+            switches: Some(layout.bms_switch_choices),
+            modifiers: layout.bmz_chart_modifiers,
+            lr2: true,
+        }));
+        Some(self)
+    }
 }
 
 impl BattleTargetPlayback {
@@ -140,7 +246,7 @@ impl BattleTargetPlayback {
                 _ => 0,
             })
             .sum();
-        if !matches!(self, Self::Seed { .. })
+        if !matches!(self, Self::Seed { .. } | Self::RecordedSeed(_))
             || !judges.iter().any(|judge| *judge != Judge::EmptyPoor)
             || ex != u64::from(expected_ex)
         {
@@ -151,8 +257,16 @@ impl BattleTargetPlayback {
 
     pub(crate) fn arrangement(&self) -> BattleTargetArrangement {
         match self {
-            Self::Ghost { arrangement, .. } => arrangement.clone(),
+            Self::Ghost { arrangement, .. } | Self::RecordedSeed(arrangement) => {
+                arrangement.clone()
+            }
             Self::Replay(replay) => BattleTargetArrangement {
+                chart: Some(Box::new(BattleChartData {
+                    random: replay.bms_random_choices.clone(),
+                    switches: replay.bms_switch_choices.clone(),
+                    modifiers: replay.bmz_chart_modifiers,
+                    lr2: replay.rule_mode == Some(RuleMode::Lr2),
+                })),
                 arrange: replay.arrange_option(),
                 arrange_2p: replay.arrange_2p_option(),
                 double_option: replay.double_option(),
@@ -176,6 +290,7 @@ impl BattleTargetPlayback {
                     .and_then(|seed| u64::try_from(seed).ok())
                     .and_then(|seed| RandomOptionSeeds::unpack(seed, true));
                 BattleTargetArrangement {
+                    chart: None,
                     arrange: *arrange,
                     arrange_2p: *arrange_2p,
                     double_option: if double_option.is_battle() {
@@ -482,32 +597,20 @@ pub fn play_session_options_from_start(
         {
             tracing::warn!(seed, "ignoring out-of-range LR2 battle target seed");
         }
-        let (replay_player, bms_random_choices, bms_switch_choices) = match &target.playback {
-            BattleTargetPlayback::Replay(replay) => (
-                Some(replay.player()),
-                replay.bms_random_choices.clone(),
-                replay.bms_switch_choices.clone(),
-            ),
-            BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => {
-                (None, None, None)
-            }
+        let replay = match &target.playback {
+            BattleTargetPlayback::Replay(replay) => Some(replay.as_ref()),
+            _ => None,
         };
+        let chart = arrangement.chart.map(|chart| *chart).unwrap_or_default();
         BattleOpponentOptions {
-            bmz_chart_modifiers: match &target.playback {
-                BattleTargetPlayback::Replay(replay) => replay.bmz_chart_modifiers,
-                _ => None,
-            },
+            bmz_chart_modifiers: chart.modifiers,
             ghost: match &target.playback {
                 BattleTargetPlayback::Ghost { judges, .. } => Some(judges.clone()),
                 _ => None,
             },
-            replay_player,
-            replay_judge_rate_percent: match &target.playback {
-                BattleTargetPlayback::Replay(replay) => {
-                    freq_playback_rate_percent(replay.recorded_freq_semitones())
-                }
-                BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => 100,
-            },
+            replay_player: replay.map(ReplayFile::player),
+            replay_judge_rate_percent: replay
+                .map_or(100, |replay| freq_playback_rate_percent(replay.recorded_freq_semitones())),
             gauge: target.gauge,
             arrange: arrangement.arrange,
             arrange_2p: arrangement.arrange_2p,
@@ -517,18 +620,13 @@ pub fn play_session_options_from_start(
             legacy_arrange_seed: arrangement.legacy_arrange_seed,
             packed_seed: arrangement.packed_seed,
             lr2_seed: arrangement.lr2_seed,
-            bms_random_choices,
-            bms_switch_choices,
+            bms_random_choices: chart.random,
+            bms_switch_choices: chart.switches,
             arrange_pattern: arrangement.arrange_pattern,
             s_random_scheme: arrangement.s_random_scheme,
             s_random_scheme_2p: arrangement.s_random_scheme_2p,
             h_random_threshold_ms: arrangement.h_random_threshold_ms,
-            lr2_read_version: match &target.playback {
-                BattleTargetPlayback::Replay(replay) => replay.lr2_read_version(),
-                BattleTargetPlayback::Ghost { .. } | BattleTargetPlayback::Seed { .. } => {
-                    Default::default()
-                }
-            },
+            lr2_read_version: replay.map(ReplayFile::lr2_read_version).unwrap_or_default(),
         }
     });
 
@@ -1562,6 +1660,7 @@ mod tests {
         };
         let ghost = BattleTargetPlayback::Ghost {
             arrangement: BattleTargetArrangement {
+                chart: None,
                 arrange: ArrangeOption::Normal,
                 arrange_2p: ArrangeOption::Normal,
                 double_option: DoubleOption::Off,

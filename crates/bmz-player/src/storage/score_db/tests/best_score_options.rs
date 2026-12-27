@@ -66,9 +66,10 @@ fn pms_ghost_layout_tracks_only_the_ex_history_across_migration() {
         DoubleOptionScoreBucket::Off,
         RuleMode::Lr2,
     );
-    assert!(db.best_battle_ghost(key).unwrap().unwrap().lr2_pms_layout.is_none());
-    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
-    assert!(db.best_battle_ghost(key).unwrap().unwrap().lr2_pms_layout.is_none());
+    assert!(db.best_battle_ghost(key).unwrap().unwrap().lr2_layout.is_none());
+    let v54 = SCORE_MIGRATIONS.partition_point(|migration| migration.version <= 54);
+    run_migrations(db.conn_mut(), &SCORE_MIGRATIONS[..v54]).unwrap();
+    assert!(db.best_battle_ghost(key).unwrap().unwrap().lr2_layout.is_none());
 
     for (ex, clear, seed) in [(20, ClearType::Normal, 313), (18, ClearType::Hard, 16)] {
         let mut played = record(ex, clear);
@@ -82,9 +83,17 @@ fn pms_ghost_layout_tracks_only_the_ex_history_across_migration() {
         )
         .unwrap();
     }
-    let ghost = db.best_battle_ghost(key).unwrap().unwrap();
-    assert_eq!(ghost.ex_score, 20);
-    assert_eq!(ghost.lr2_pms_layout.unwrap().seed, 313);
+    let check = |db: &ScoreDatabase| {
+        let ghost = db.best_battle_ghost(key).unwrap().unwrap();
+        assert_eq!(ghost.ex_score, 20);
+        assert!(matches!(
+            ghost.lr2_layout,
+            Some(Lr2HistoryLayout::Pms(Lr2PmsLayout { seed: 313, .. }))
+        ));
+    };
+    check(&db);
+    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    check(&db);
 }
 
 #[test]

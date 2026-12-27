@@ -4898,6 +4898,7 @@ IRは取得済みのランキング / ライバルスコアのメタデータを
 情報欠損をNORMALや新しい乱数seedで補完しません。固定配置のある
 NORMAL / MIRROR / RANDOM / R-RANDOM / RANDOM-EX / F-RANDOM / MF-RANDOMは
 実際の配置処理と同じ乱数規則を使い、S-RANDOM等のノートごとの変換は固定配置を出しません。
+DPで片側だけがノートごとの変換でも、両側を表す固定配置は出しません。各側の配置オプションは表示できます。
 
 mz-selectは左下の独立パネルで配置オプション、鍵盤順、既存の
 CHART REPLICATION設定（text 86）の値を表示します。

@@ -8,6 +8,11 @@ pub(crate) fn preview_arrange_pattern(
 ) -> Option<Vec<u8>> {
     let key_mode = source.raw();
     let is_double = source.is_double();
+    // A saved DP pattern may describe only the fixed side. The preview
+    // displays a full permutation and cannot represent a per-note side.
+    if arrangement.arrange.is_per_note() || (is_double && arrangement.arrange_2p.is_per_note()) {
+        return None;
+    }
     let mut pattern = if let Some(pattern) = &arrangement.arrange_pattern {
         checked_lane_pattern(key_mode, pattern)?
     } else if let Some(pattern) = arrangement.lr2_seed.and_then(|seed| {

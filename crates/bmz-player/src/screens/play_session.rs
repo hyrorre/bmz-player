@@ -714,7 +714,9 @@ pub use seven_to_six::{apply_seven_to_six, normalize_arrange_for_scratchless_con
 pub use sp_to_dp::apply_sp_to_dp;
 
 use arrange_algorithm::*;
+pub(crate) use arrange_lr2::supports_lr2_s_random;
 use arrange_lr2::*;
+pub(crate) use arrange_permutation::checked_lane_pattern;
 use arrange_permutation::*;
 use arrange_pipeline::*;
 use arrange_rng::*;

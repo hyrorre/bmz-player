@@ -313,7 +313,7 @@ pub(super) fn stored_pattern(mode: KeyMode, permutation: &[usize]) -> Vec<u8> {
     permutation[..mode.pattern_len()].iter().map(|&lane| lane as u8).collect()
 }
 
-pub(super) fn checked_lane_pattern(mode: KeyMode, pattern: &[u8]) -> Option<Vec<usize>> {
+pub(crate) fn checked_lane_pattern(mode: KeyMode, pattern: &[u8]) -> Option<Vec<usize>> {
     if pattern.len() != mode.pattern_len() {
         return None;
     }
