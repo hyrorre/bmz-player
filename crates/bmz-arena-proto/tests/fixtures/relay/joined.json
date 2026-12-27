@@ -1,0 +1,12 @@
+{
+  "name": "joined",
+  "direction": "from_relay",
+  "text": "{\"type\":\"joined\",\"seat\":2,\"name\":\"guest\",\"conn\":2,\"membership_id\":2}",
+  "args": {
+    "type": "joined",
+    "seat": 2,
+    "name": "guest",
+    "conn": 2,
+    "membership_id": 2
+  }
+}

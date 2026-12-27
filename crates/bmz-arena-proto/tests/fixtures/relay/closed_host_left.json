@@ -1,0 +1,9 @@
+{
+  "name": "closed_host_left",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"host_left\"}",
+  "args": {
+    "type": "closed",
+    "reason": "host_left"
+  }
+}

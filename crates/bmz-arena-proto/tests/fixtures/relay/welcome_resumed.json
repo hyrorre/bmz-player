@@ -1,0 +1,25 @@
+{
+  "name": "welcome_resumed",
+  "direction": "from_relay",
+  "text": "{\"type\":\"welcome\",\"seat\":2,\"conn\":5,\"membership_id\":4,\"token\":\"a1b2\",\"host\":1,\"capacity\":2,\"resumed\":true,\"seats\":[{\"seat\":1,\"name\":\"host \\\"a\\\" é\",\"conn\":3,\"membership_id\":1,\"down_ms\":1200,\"lapsed_conn\":2}]}",
+  "args": {
+    "type": "welcome",
+    "seat": 2,
+    "conn": 5,
+    "membership_id": 4,
+    "token": "a1b2",
+    "host": 1,
+    "capacity": 2,
+    "resumed": true,
+    "seats": [
+      {
+        "seat": 1,
+        "name": "host \"a\" é",
+        "conn": 3,
+        "membership_id": 1,
+        "down_ms": 1200,
+        "lapsed_conn": 2
+      }
+    ]
+  }
+}

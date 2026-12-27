@@ -1,0 +1,18 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "bmz-arena-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // No public entry: the relay has no authentication yet. Do not deploy (see README.md).
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "ROOM", "class_name": "ArenaRoom" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ArenaRoom"] }],
+  // `open-local` is only passed on the command line by `relay:dev`.
+  "vars": {
+    "ARENA_AUTH_MODE": "closed",
+  },
+}

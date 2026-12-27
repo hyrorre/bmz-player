@@ -1,0 +1,9 @@
+{
+  "name": "closed_left",
+  "direction": "from_relay",
+  "text": "{\"type\":\"closed\",\"reason\":\"left\"}",
+  "args": {
+    "type": "closed",
+    "reason": "left"
+  }
+}
