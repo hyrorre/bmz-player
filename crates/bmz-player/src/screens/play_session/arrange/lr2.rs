@@ -130,7 +130,7 @@ pub(crate) fn supports_lr2_s_random(
 }
 
 /// Whether a side's option is the S-RANDOM OpenLR2 places by itself.
-pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
+pub(crate) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
     matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
 }
 
@@ -145,10 +145,11 @@ pub(super) fn is_lr2_s_random(arrange: ArrangeOption) -> bool {
 /// keeps, and places it. A 2P RANDOM-EX has no such reproduction here and gives `None`.
 pub(super) fn lr2_arrange_plan(
     mut rng: Lr2Mt19937,
-    key_mode: KeyMode,
+    applied: crate::play_key_modes::ResolvedKeyOptions,
     arrange: ArrangeOption,
     arrange_2p: ArrangeOption,
 ) -> Option<Lr2ArrangePlan> {
+    let key_mode = applied.modes().source().raw();
     if !supports_lr2_s_random(key_mode, arrange, arrange_2p) {
         return None;
     }
@@ -196,7 +197,9 @@ pub(super) fn lr2_arrange_plan(
             side_is(0, |a| a == ArrangeOption::SRandomEx),
             second(|a| a == ArrangeOption::SRandomEx),
         ],
-        dp_flip: false,
+        // The tables belong to the destination sides. The loader flips each
+        // visible object before drawing from the shared random sequence.
+        dp_flip: applied.double_option() == DoubleOption::Flip,
         pms_table: None,
     };
     let pattern = moved

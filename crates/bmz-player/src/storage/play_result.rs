@@ -10,7 +10,7 @@ use bmz_gameplay::result::PlayResult;
 use crate::config::profile_config::{ReplayConfig, ReplaySlotRule};
 use crate::ln_policy::LnScorePolicy;
 use crate::paths::ProfilePaths;
-use crate::screens::play_session::SRandomScheme;
+use crate::screens::play_session::{SRandomScheme, is_lr2_s_random};
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 use super::replay::{
@@ -157,7 +157,6 @@ impl StorePlayResultRequest {
                 pattern: self.arrange_pattern.clone(),
             }));
         }
-        let s_random = |option| matches!(option, ArrangeOption::SRandom | ArrangeOption::SRandomEx);
         if !matches!(
             source,
             SourceKeyMode::K5
@@ -166,7 +165,8 @@ impl StorePlayResultRequest {
                 | SourceKeyMode::K10
                 | SourceKeyMode::K14
         ) || self.applied_double_option.is_battle()
-            || !(s_random(self.arrange) || (source.is_double() && s_random(self.arrange_2p)))
+            || !(is_lr2_s_random(self.arrange)
+                || (source.is_double() && is_lr2_s_random(self.arrange_2p)))
         {
             return None;
         }

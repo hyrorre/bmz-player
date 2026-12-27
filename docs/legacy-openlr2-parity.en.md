@@ -6,6 +6,8 @@ The Japanese original is [legacy-openlr2-parity.md](legacy-openlr2-parity.md). T
 
 ## Result
 
+The original results below are separate from the [DP FLIP comparison](#dp-flip-comparison).
+
 BMZ was compared with the unmodified OpenLR2 library at zero tolerance. Within the compared scope, no difference caused by BMZ was found. Conditions outside that scope have not been checked.
 
 | Comparison | Size | Equal | Different |
@@ -23,8 +25,8 @@ BMZ was compared with the unmodified OpenLR2 library at zero tolerance. Within t
 
 ### The OpenLR2 oracle
 
-The reference is a console program linked against the prebuilt OpenLR2 v261101 library (`OpenLR2Lib.lib`) as is (`scripts/legacy-compare/openlr2_oracle.cpp`).
-The OpenLR2 source is not modified. Without a window or audio, the oracle calls:
+Earlier comparisons linked the console program (`scripts/legacy-compare/openlr2_oracle.cpp`) directly against the prebuilt OpenLR2 v261101 library (`OpenLR2Lib.lib`).
+The [additional DP FLIP comparison](#dp-flip-comparison) used a Linux build of the loader and judgement code. Both builds call these functions without a window or audio.
 
 - `ParseBmsFile`: chart loading, arrangement, judge windows and gauge tables
 - `ProcNoteOnTiming`: every lane each millisecond, scratch first, then keys. Before it, as `ProcGame` does, the invisible notes earlier than the poll are passed and the lane's last keysound (`noteVal`) is recorded (no other object is processed)
@@ -93,6 +95,7 @@ An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed
 | Area | Covered |
 |---|---|
 | Keys | 5, 7, 10 and 14 keys (SP/DP) |
+| DP FLIP | All pairs of normal, MIRROR, RANDOM, S-RANDOM and S-RANDOM-EX on 10 and 14 keys with synthetic input and no fixed key |
 | Arrangement | normal, MIRROR, RANDOM (including a fixed key), S-RANDOM (SP and DP: one side, both sides, combined with RANDOM) and S-RANDOM-EX (the scratch is placed too, `randSC`) |
 | Gauges | GROOVE, HARD, DEATH, EASY |
 | Charts | BMS / BME / BML: LN channels, `#LNOBJ`, mines, invisible notes, `#RANDOM`, extended BPM, STOP, measure length |
@@ -100,7 +103,7 @@ An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed
 
 Not covered:
 
-- arrangements other than RANDOM and S-RANDOM (SPIRAL, H-RANDOM, ...), RANDOM-EX, DP flip (with S-RANDOM only the chart load is compared), assist options, battle, playback speed
+- other arrangements such as SPIRAL, H-RANDOM and RANDOM-EX, assist options, battle, playback speed
 - charts where OpenLR2 cannot finish its S-RANDOM placement (no lane is left for an object): OpenLR2 keeps redrawing and never ends, so BMZ detects them and does not use OpenLR2's placement. The comparison tools check that an oracle that does not finish in time and BMZ's detection correspond one to one
 - playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
 - courses, GAS, maniac options
@@ -116,6 +119,27 @@ What has been checked falls into three levels.
 | Checked by the comparison tools | The targets in the table above. The outputs of the oracle and the BMZ runner were compared at zero tolerance. The submission values are the ones `Lr2ScoreRecorder` of the comparison tools builds from the judgement events |
 | Checked down to the application's display and stored values | The clear type decided at the result (FULL COMBO on a full combo) and the normal SCORE passed to skins. Tests through the application's own path confirm the same values as OpenLR2's formulas (`CheckClear`, the score in `ApplyJudgeNote`). Other screen values and the score storage do not pass through the comparison tools and have not been compared with OpenLR2 one by one |
 | Kept as BMZ's own behaviour | Among the items not covered above: BMZ extensions, 24K / 48K, PMS, BMSON, battle, assist options, courses, the CB of the result and the score storage. The criterion is that they work as BMZ specifies; differences from OpenLR2 are not aligned. Only serious problems are fixed: a play that does not end, a note total that disagrees with the scored notes, or inconsistent judgements or gauges |
+
+## DP FLIP comparison
+
+We tested both FLIP settings on shared 10-key and 14-key charts. Each side used normal, MIRROR, RANDOM, S-RANDOM or S-RANDOM-EX.
+We ran all 100 configurations with LR2 seeds 1, 7, 391 and 32766. OpenLR2 and BMZ received the same chart, seed and input in each run.
+The comparison covered lane order and timing, long note ends, scratches, mines, judgements, gauges, EX score, combos, early failure time, clear type and CustomIR fields at zero tolerance.
+
+| Comparison | Runs | Equal | Different | Excluded |
+|---|---:|---:|---:|---:|
+| Shared charts, FLIP off | 200 | 200 | 0 | 0 |
+| Shared charts, FLIP on | 200 | 200 | 0 | 0 |
+| Additional generated DP charts, FLIP on | 200 | 134 | 0 | 66 |
+
+The 400 runs on the shared charts produced 3,318 judgements. Of the 200 runs with FLIP on, 128 used S-RANDOM or S-RANDOM-EX on at least one side.
+In 54 additional cases OpenLR2 timed out during placement and BMZ detected the blocked draw. Another 11 had nonfinite times at BPM 0.
+One case produced different judgements after an out-of-bounds lane read in OpenLR2. We excluded this undefined result from the match count.
+
+For this comparison we built OpenLR2 v261101's loader and judgement code on Linux. We linked the UCRT sort and enlarged the encoding buffer for long ASCII lines to match Windows behaviour.
+The inputs were synthetic. We also checked BMZ's own play preparation against the OpenLR2 lane tables for all 100 configurations.
+For each shared chart, BMZ's gameplay session with FLIP enabled also matched the reference judgements, mine hits, gauge, EX score, combo and clear type before assist restrictions.
+The [work notes](../notes/2026/2026-12-27-lr2-battle-dp-flip.md) give the setup and commands in Japanese.
 
 ## Known differences and undefined behaviour
 

@@ -50,6 +50,8 @@ LR2は従来のLR2系に近い単曲判定を選べるモードです。タイ�
 
 OpenLR2との読み込み・判定・ゲージ・CustomIRの送信値の一致は、[legacy-openlr2-parity.md](legacy-openlr2-parity.md)で検証の方法と結果をまとめています。
 
+10K・14Kの[DP FLIP](legacy-judge.md#dp-flip)では、左右を入れ替えた先の配置を使います。片側または両側のS-RANDOM・S-RANDOM-EXにも対応します。
+
 判定エンジンの構成、1ミリ秒ポーリングの処理順、入力の種類（手動、リプレイ、AUTO、G-BATTLE）ごとの扱い、譜面の読み込み、閉店、BMZ拡張（CN / HCN / HLN、FREE ZONE、POTION、動的な`#CONDITIONAL`、BPM反転）の判定は、[legacy-judge.md](legacy-judge.md)が定めます。この節は、判定幅、ゲージ、地雷の数値と規則を定めます。
 
 ### 読み込みと判定幅

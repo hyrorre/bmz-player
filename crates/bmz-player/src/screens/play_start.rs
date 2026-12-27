@@ -28,7 +28,7 @@ use crate::random_option_seed::RandomOptionSeeds;
 use crate::screens::play_session::{
     BattleOpponentOptions, Lr2PlacementMode, PlaySessionOptions, PreloadedPlaySession,
     PreparedPlaySession, SRandomScheme, build_practice_prepared_from_preloaded,
-    build_prepared_play_session_from_preloaded,
+    build_prepared_play_session_from_preloaded, is_lr2_s_random,
     load_prepared_play_session_for_chart_with_input_backend,
 };
 use crate::screens::practice::PracticeProperty;
@@ -185,7 +185,7 @@ impl BattleTargetArrangement {
         .into_iter()
         .take(if mode.is_double() { 2 } else { 1 })
         {
-            if matches!(option, ArrangeOption::SRandom | ArrangeOption::SRandomEx) {
+            if is_lr2_s_random(option) {
                 let placed = scheme == SRandomScheme::OpenLr2V1;
                 if openlr2.is_some_and(|prior| prior != placed)
                     || (placed && layout.lr2_seed.is_none())
@@ -265,7 +265,7 @@ impl BattleTargetPlayback {
                     random: replay.bms_random_choices.clone(),
                     switches: replay.bms_switch_choices.clone(),
                     modifiers: replay.bmz_chart_modifiers,
-                    lr2: replay.rule_mode == Some(RuleMode::Lr2),
+                    lr2: replay.playback_rule() == Some(RuleMode::Lr2),
                 })),
                 arrange: replay.arrange_option(),
                 arrange_2p: replay.arrange_2p_option(),
@@ -332,7 +332,7 @@ fn lr2_seed_from_ir(seed: i64) -> Option<u32> {
 pub(crate) fn openlr2_placed_sides(replay: &ReplayFile) -> [bool; 2] {
     let placed = |arrange, scheme| {
         replay.lr2_seed.is_some()
-            && matches!(arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
+            && is_lr2_s_random(arrange)
             && matches!(scheme, Ok(SRandomScheme::OpenLr2V1))
     };
     [
