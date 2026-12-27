@@ -101,8 +101,14 @@ pub struct SkinDocument {
     pub property_labels: HashMap<String, SkinPropertyLabels>,
     #[serde(default)]
     pub filepath: Vec<SkinFilepathDef>,
+    /// BMZ extension: display names keyed by filepath name and saved candidate value.
+    #[serde(default, rename = "filepathLabels")]
+    pub filepath_labels: HashMap<String, SkinPropertyLabels>,
     #[serde(default)]
     pub offset: Vec<SkinOffsetDef>,
+    /// BMZ extension: display names keyed by offset name, independent of its ID.
+    #[serde(default, rename = "offsetLabels")]
+    pub offset_labels: HashMap<String, HashMap<String, String>>,
     /// Editable integer options. Display digits use `value`, not this header.
     #[serde(default)]
     pub number: Vec<SkinNumberDef>,
@@ -862,12 +868,12 @@ impl SkinPropertyDef {
     }
 }
 
-/// Locale code (`ja`, `en`, ...) to display text for one property and its items.
+/// Locale code (`ja`, `en`, ...) to display text for one property or filepath and its items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct SkinPropertyLabels {
     #[serde(default)]
     pub name: HashMap<String, String>,
-    /// Item name to its localized display text.
+    /// Saved item name or normalized file selection value to its localized display text.
     #[serde(default)]
     pub items: HashMap<String, HashMap<String, String>>,
 }

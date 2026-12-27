@@ -294,6 +294,193 @@ mod tests {
     use super::*;
 
     #[test]
+    fn skin_setting_labels_keep_json_lua_and_saved_values_in_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("skins/demo");
+        fs::create_dir_all(dir.join("indicator")).unwrap();
+        for name in ["a.png", "b.png"] {
+            fs::write(dir.join("indicator").join(name), []).unwrap();
+        }
+        let json = serde_json::json!({
+            "type": 5, "w": 640, "h": 480,
+            "property": [{"name": "judge_indicator", "def": "off", "item": [
+                {"name": "off", "op": 984}, {"name": "above", "op": 991}
+            ]}],
+            "filepath": [{"name": "indicator", "path": "indicator/*.png"}],
+            "offset": [{"name": "offset", "id": 101, "x": true}],
+            "propertyLabels": {"judge_indicator": {
+                "name": {"en": "Judgment", "zh-HK": " ", "zh-TW": "Judgment TW"},
+                "items": {"off": {}, "above": {"en": "Above", "zh-HK": "", "zh-TW": "Above TW"}}
+            }, "empty": {}},
+            "filepathLabels": {"indicator": {
+                "name": {"en": "Picture", "zh-HK": " ", "zh-TW": "Picture TW"},
+                "items": {"indicator/a.png": {"en": "Shared"}, "indicator/b.png": {
+                    "en": "Shared", "zh-HK": "", "zh-TW": "Picture B TW"
+                }}
+            }, "empty": {"name": {}, "items": {}}},
+            "offsetLabels": {"offset": {"en": "Position X", "zh-HK": " ", "zh-TW": "Position TW"}, "empty": {}}
+        });
+        let json_path = dir.join("skin.json");
+        fs::write(&json_path, json.to_string()).unwrap();
+        let lua_path = dir.join("skin.luaskin");
+        fs::write(&lua_path, r#"
+            local header = {
+                type=5,w=640,h=480,
+                property={{name='judge_indicator',def='off',item={{name='off',op=984},{name='above',op=991}}}},
+                filepath={{name='indicator',path='indicator/*.png'}},
+                offset={{name='offset',id=101,x=true}},
+                propertyLabels={judge_indicator={name={en='Judgment',['zh-HK']=' ',['zh-TW']='Judgment TW'},
+                    items={off={},above={en='Above',['zh-HK']='',['zh-TW']='Above TW'}}},empty={}},
+                filepathLabels={indicator={name={en='Picture',['zh-HK']=' ',['zh-TW']='Picture TW'},
+                    items={['indicator/a.png']={en='Shared'},['indicator/b.png']={en='Shared',['zh-HK']='',['zh-TW']='Picture B TW'}}},empty={name={},items={}}},
+                offsetLabels={offset={en='Position X',['zh-HK']=' ',['zh-TW']='Position TW'},empty={}}
+            }
+            if not skin_config then return header end
+            assert(skin_config.option.judge_indicator == 991)
+            assert(skin_config.get_path('indicator/*.png'):match('b%.png$'))
+            assert(skin_config.offset.offset.x == 7)
+            return {type=5,w=640,h=480,property=header.property,filepath=header.filepath,offset=header.offset}
+        "#).unwrap();
+        let json_doc = SkinDocument::load_beatoraja_json(&json_path).unwrap();
+        let lua_header = bmz_skin::load_lua_skin_header_value(&lua_path).unwrap();
+        let lua_doc: SkinDocument = serde_json::from_value(lua_header.value).unwrap();
+        assert_eq!(lua_doc.property_labels, json_doc.property_labels);
+        assert_eq!(lua_doc.filepath_labels, json_doc.filepath_labels);
+        assert_eq!(lua_doc.offset_labels, json_doc.offset_labels);
+        let mut skin = SkinConfig {
+            select: "data:skins/demo/skin.luaskin".into(),
+            select_options: BTreeMap::from([("judge_indicator".into(), "above".into())]),
+            // Legacy basename remains saved, but uses the canonical candidate's label.
+            select_files: BTreeMap::from([("indicator".into(), "b.png".into())]),
+            select_offsets: vec![SkinOffsetConfig {
+                name: Some("offset".into()),
+                id: 101,
+                x: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let loaded = bmz_skin::load_lua_skin_with_runtime_state(
+            &lua_path,
+            &skin.select_options,
+            &skin.select_files,
+            &bmz_skin::LuaLoadRuntimeState {
+                offset_values: BTreeMap::from([(
+                    "offset".into(),
+                    bmz_skin::LuaSkinOffsetValue { x: 7, ..Default::default() },
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(loaded.document.property_labels, lua_doc.property_labels);
+        assert_eq!(loaded.document.filepath_labels, lua_doc.filepath_labels);
+        assert_eq!(loaded.document.offset_labels, lua_doc.offset_labels);
+
+        let defs = SceneSkinDefs::from_document(Some(&lua_doc));
+        assert_eq!(defs.item_label("judge_indicator", "off", AppLocale::En), "off");
+        assert_eq!(
+            defs.filepath_item_label("indicator", "indicator/missing.png", AppLocale::Ja),
+            "missing.png"
+        );
+        assert_eq!(defs.offset_label("offset", AppLocale::Ja), "offset");
+        let paths =
+            AppPaths::from_dirs(root.into(), root.into(), root.join("cache"), root.join("logs"));
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Skin);
+        let meta = SkinConfigMeta { select: defs.clone(), ..Default::default() };
+        let before = toml::to_string(&skin).unwrap();
+        let mut path_cache = SkinUiPathCache::default();
+        let mut frame = |locale, search: &str| {
+            SkinEditorState { slot: SkinSlot::Select, search: search.into() }.store(&ctx);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let actions = build_skin_panel(
+                        ui,
+                        &mut skin,
+                        &meta,
+                        &SkinCatalog::default(),
+                        &paths,
+                        &mut path_cache,
+                        Localizer::new(locale),
+                    );
+                    assert!(!actions.reload.any());
+                },
+            );
+            assert_eq!(toml::to_string(&skin).unwrap(), before);
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (locale, search, expected) in [
+            (AppLocale::En, "", vec!["Judgment", "Above", "Picture", "Shared", "Position X"]),
+            (
+                AppLocale::ZhHk,
+                "",
+                vec!["Judgment TW", "Above TW", "Picture TW", "Picture B TW", "Position TW"],
+            ),
+            (AppLocale::En, "judge_indicator", vec!["Judgment", "Above"]),
+            (AppLocale::En, "Above", vec!["Judgment", "Above"]),
+            (AppLocale::En, "indicator/b.png", vec!["Picture", "Shared"]),
+            (AppLocale::En, "Shared", vec!["Picture", "Shared"]),
+            (AppLocale::En, "Position X", vec!["Position X"]),
+            (AppLocale::En, "offset", vec!["Position X"]),
+        ] {
+            let labels = frame(locale, search);
+            assert!(
+                !labels.iter().any(|label| label == "No matching settings."),
+                "{search}: {labels:?}"
+            );
+            for label in expected {
+                assert!(
+                    labels.iter().any(|actual| actual == label),
+                    "{search}: missing {label:?} in {labels:?}"
+                );
+            }
+        }
+        let target = Lr2SkinTarget::from_button(175).unwrap();
+        let rows = |skin: &SkinConfig, locale| {
+            lr2_skin_items(target, &defs, skin, &paths, Localizer::new(locale))
+        };
+        let en = rows(&skin, AppLocale::En);
+        assert_eq!(en.len(), 2); // general offsets stay in F1, not LR2 navigation
+        assert_eq!((&*en[0].name, &*en[0].value), ("Judgment", "Above"));
+        assert_eq!((&*en[1].name, &*en[1].value), ("Picture", "Shared"));
+        let hk = rows(&skin, AppLocale::ZhHk);
+        assert_eq!((&*hk[0].name, &*hk[0].value), ("Judgment TW", "Above TW"));
+        assert_eq!((&*hk[1].name, &*hk[1].value), ("Picture TW", "Picture B TW"));
+        assert_eq!(toml::to_string(&skin).unwrap(), before);
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 0, 1));
+        assert_eq!(skin.select_options["judge_indicator"], "off");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], RANDOM_FILE_SELECTION);
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Random");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], "indicator/a.png");
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Shared");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], "indicator/b.png");
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Shared");
+        let saved: SkinConfig = toml::from_str(&toml::to_string(&skin).unwrap()).unwrap();
+        assert_eq!(saved.select_files, skin.select_files);
+        assert_eq!(saved.select_options, skin.select_options);
+        assert_eq!(saved.select_offsets, skin.select_offsets);
+    }
+
+    #[test]
     fn skin_option_edits_keep_settings_visible_across_frames() {
         let ctx = egui::Context::default();
         SettingsNavigation::select(&ctx, SettingsPage::Skin);

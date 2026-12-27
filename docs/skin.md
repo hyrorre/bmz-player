@@ -7,6 +7,77 @@ JSON / Lua / LR2 / Qwilight skinの対応範囲と残課題は[skin-compatibilit
 この文書ではIDや各機能の動作契約を管理します。
 KaleidBeat拡張のノーツの外観は[KaleidBeat拡張のノーツ](#kaleidbeat拡張のノーツ)を参照してください。
 
+## スキン設定の多言語表示名
+
+JSON / Luaスキンのヘッダに、BMZ独自拡張として設定項目の言語別表示名を指定できます。
+表示名を変更しても既存のプロファイル、`skin_config.option` / `get_path` / `offset`、
+既定値、描画のオプションIDやオフセットIDは変わりません。beatoraja用の通常のヘッダ定義はそのまま残します。
+
+| フィールド | 項目の表示名 | 選択肢の表示名 | 保存・参照に使う値 |
+| --- | --- | --- | --- |
+| `propertyLabels` | `[property.name].name` | `[property.name].items[item.name]` | 項目名・選択肢名 |
+| `filepathLabels` | `[filepath.name].name` | `[filepath.name].items[候補の保存値]` | 項目名・グロブ展開後の相対パス |
+| `offsetLabels` | `[offset.name]` | なし | オフセット名・ID・調整値 |
+
+各表示名はUI言語コードをキーにした文字列の表です（`ja`、`en`、`ko`、`zh-CN`、`zh-TW`、`zh-HK`）。
+未定義・空文字・空白のみの訳は[フォールバック](i18n.md#フォールバック)順で次の言語を探し、
+最後に内部名（ファイル候補はファイル名）を表示します。ファイル候補のキーには`indicator/standard.png`のように
+正規化済みの保存値を使います。表示名でファイルを解決することはなく、「ランダム」「未選択」は本体の翻訳を使います。
+
+BMZメニューのスキン設定では項目・選択肢・位置調整の表示名に反映し、内部名・保存値または表示名で検索できます。
+LR2選曲スキン内の設定欄は既存のオプションとファイル選択の行で同じ表示名を使用します（オフセット編集行は追加しません）。
+表示名が同じ選択肢も内部値で区別し、言語切り替えで選択や値を書き換えません。
+
+### Luaの例
+
+```lua
+header.property = {{name = "judge_indicator", def = "off", item = {
+    {name = "off", op = 984}, {name = "above", op = 991},
+}}}
+header.filepath = {{name = "indicator", path = "indicator/*.png", def = "standard"}}
+header.offset = {{name = "indicator_position", id = 101, x = true, y = true}}
+
+header.propertyLabels = {
+    judge_indicator = {
+        name = {ja = "判定インジケーター", en = "Judgment indicator"},
+        items = {off = {ja = "非表示", en = "Off"}, above = {ja = "判定文字の上", en = "Above judgment"}},
+    },
+}
+header.filepathLabels = {
+    indicator = {
+        name = {ja = "画像", en = "Image"},
+        items = {["indicator/standard.png"] = {ja = "標準", en = "Standard"}},
+    },
+}
+header.offsetLabels = {
+    indicator_position = {ja = "インジケーターの位置", en = "Indicator position"},
+}
+```
+
+### JSONの例
+
+通常の`property`、`filepath`、`offset`の各定義に、同じ内部名をキーにした次のフィールドを追加します。
+
+```json
+{
+  "propertyLabels": {
+    "judge_indicator": {
+      "name": {"ja": "判定インジケーター", "en": "Judgment indicator"},
+      "items": {"off": {"ja": "非表示", "en": "Off"}, "above": {"ja": "判定文字の上", "en": "Above judgment"}}
+    }
+  },
+  "filepathLabels": {
+    "indicator": {
+      "name": {"ja": "画像", "en": "Image"},
+      "items": {"indicator/standard.png": {"ja": "標準", "en": "Standard"}}
+    }
+  },
+  "offsetLabels": {
+    "indicator_position": {"ja": "インジケーターの位置", "en": "Indicator position"}
+  }
+}
+```
+
 ## Qwilightのプレイスキン
 
 試験対応として、`.yaml` / `.yml`を入口に同じパッケージのLuaとZIPを読み込みます。
@@ -153,8 +224,7 @@ AUTOPLAY、進行状況、レーン別FAST/SLOWを個別に切り替えます。
   `point`・`frame`・`alt-*`の値は隠れた項目を先頭の選択肢として計算します。
   式がLuaエラーになる場合は、保存値を戻せるよう項目を表示したままにします（Qwilightでは読み込み自体が失敗します）。
 
-`SkinDocument.propertyLabels`はこの表示名のためのBMZ拡張です。項目名をキーに、`name`と`items`へUI言語コード（`ja` / `ko` / `en`等）ごとの文字列を持ちます。
-設定画面は表示言語の[フォールバック](i18n.md#フォールバック)順に探し、なければ保存名を表示します。
+Qwilight変換では[スキン設定の多言語表示名](#スキン設定の多言語表示名)の`propertyLabels`を生成します。
 
 **位置・サイズの調整**
 

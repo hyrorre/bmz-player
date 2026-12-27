@@ -701,6 +701,11 @@ fn normalize_lua_skin_offset_map(value: JsonValue) -> JsonValue {
 }
 
 fn normalize_lua_skin_offset_map_for_key(key: Option<&str>, value: JsonValue) -> JsonValue {
+    // Label maps use arbitrary saved names, including "offset". They are
+    // presentation metadata, not geometry or offset definitions.
+    if matches!(key, Some("propertyLabels" | "filepathLabels" | "offsetLabels")) {
+        return value;
+    }
     match value {
         JsonValue::Array(values) => JsonValue::Array(
             values

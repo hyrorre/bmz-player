@@ -187,6 +187,26 @@ pub(in crate::ui) fn filepath_selection_label(value: &str) -> &str {
     }
 }
 
+/// Resolve a displayed selection through the existing path normalization only.
+/// The label never participates in choosing or saving a file.
+pub(super) fn filepath_value_label(
+    defs: &SceneSkinDefs,
+    name: &str,
+    selected: &str,
+    candidates: &[String],
+    text: Localizer,
+) -> String {
+    match selected {
+        "" => tr!(text, "skin-file-none"),
+        RANDOM_FILE_SELECTION => tr!(text, "skin-file-random"),
+        value => {
+            let normalized = normalize_filepath_selection(value, candidates);
+            defs.filepath_item_label(name, normalized.as_deref().unwrap_or(value), text.locale())
+                .to_owned()
+        }
+    }
+}
+
 fn filepath_selection_index(selected: &str, candidates: &[String]) -> Option<usize> {
     if selected == RANDOM_FILE_SELECTION {
         return Some(0);

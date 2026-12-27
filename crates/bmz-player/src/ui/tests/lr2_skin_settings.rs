@@ -152,7 +152,7 @@ fn lr2_skin_items_list_options_then_files_and_cycle_with_wraparound() {
     assert_eq!(skin.select_options.get("Lane").map(String::as_str), Some("Off"));
     // Files step through RANDOM and the matching files.
     assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 1, 1));
-    assert_eq!(rows(&skin)[1].1, "RANDOM");
+    assert_eq!(rows(&skin)[1].1, "ランダム");
     assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 1, 1));
     assert_eq!(rows(&skin)[1].1, "a.png");
     assert!(!lr2_cycle_skin_item(target, &defs, &mut skin, &app_paths, 5, 1));

@@ -245,7 +245,9 @@ pub(super) fn lua_table_to_json(
                 | "$.scratchangle"
                 | "$.scratchangle.player1"
                 | "$.scratchangle.player2"
-        ) {
+        ) || ["$.propertyLabels", "$.filepathLabels", "$.offsetLabels"].iter().any(|root| {
+            path == *root || path.strip_prefix(*root).is_some_and(|suffix| suffix.starts_with('.'))
+        }) {
             return Ok(JsonValue::Object(JsonMap::new()));
         }
         return Ok(JsonValue::Array(Vec::new()));
