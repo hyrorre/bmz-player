@@ -163,6 +163,12 @@ impl OptionPanelSession {
         }
     }
 
+    fn close(&mut self, e1: bool, e2: bool) {
+        // Closing the panel ends the gesture, but a bouncing E1 contact must
+        // still count as part of the same press until its release settles.
+        *self = Self { e1, e2, pending_release: self.pending_release.take(), ..Default::default() };
+    }
+
     fn cancel(&mut self, e1: bool, e2: bool) {
         *self = Self { e1, e2, ..Default::default() };
     }
@@ -218,7 +224,7 @@ impl WinitApp {
     }
 
     pub(super) fn close_select_option_panel(&mut self) {
-        self.select.option_session.cancel(self.input.start_held, self.input.select_held);
+        self.select.option_session.close(self.input.start_held, self.input.select_held);
         self.update_select_option_panel();
     }
 

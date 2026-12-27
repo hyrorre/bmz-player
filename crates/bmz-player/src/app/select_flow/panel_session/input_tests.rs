@@ -102,10 +102,17 @@ fn escape_can_close_a_released_panel_even_before_debounce_finishes() {
     assert!(!state.session.can_close_on_escape());
     state.button(50, "Button9", false);
     assert!(state.session.can_close_on_escape());
-    state.session.cancel(false, false);
-    state.frame(100);
+    state.session.close(false, false);
     assert_eq!(state.session.panel, 0);
     assert!(!state.session.can_close_on_escape());
+    assert!(!state.button(60, "Button9", true));
+    assert_eq!(state.session.panel, 0, "contact bounce must not reopen after Escape");
+    assert!(!state.button(65, "Button9", false));
+    state.frame(86);
+    assert_eq!(state.session.panel, 0);
+    assert!(!state.session.pinned);
+    assert!(state.button(120, "Button9", true));
+    assert_eq!(state.session.panel, 1, "a fresh press still opens the normal panel");
 }
 
 #[test]
