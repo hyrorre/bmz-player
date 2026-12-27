@@ -1855,7 +1855,9 @@ fn saved_replay_reproduces_judgements_without_modifying_score_database() {
         let mut simulation = fixture.simulation();
         assert!(simulation.prepared.play.session.replay_player.is_some());
         let replay = simulation.prepared.play.session.replay_player.as_ref().unwrap();
-        assert_eq!(replay.display_presses.is_some(), show_inputs);
+        assert!(replay.display_presses.is_some());
+        assert_eq!(simulation.prepared.play.session.show_replay_inputs, show_inputs);
+        let mut saw_press = false;
         let mut pcm = Vec::new();
         for frame in 0..=fps * 12 {
             simulation
@@ -1864,8 +1866,14 @@ fn saved_replay_reproduces_judgements_without_modifying_score_database() {
                     Ok(())
                 })
                 .unwrap();
+            let snapshot =
+                simulation.snapshot((frame * 1_000_000 / fps) as i64, &Default::default());
+            saw_press |= snapshot.visible_notes.iter().flatten().any(|note| {
+                matches!(note.kind, bmz_render::snapshot::NoteVisualKind::ReplayInput(_))
+            });
             simulation.acknowledge_frame();
         }
+        assert_eq!(saw_press, show_inputs);
         let expected =
             bmz_gameplay::score::scored_note_count(&simulation.prepared.play.session.chart) * 2;
         assert_eq!(simulation.prepared.play.session.score.ex_score(), expected);

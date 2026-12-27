@@ -195,6 +195,7 @@ fn speed_margin_aligns_replay_seconds_judge_area_and_constant_tail() {
     session.hispeed = 1.0;
     session.assist.judge_area = true;
     let now = TimeUs(1_000_000);
+    session.show_replay_inputs = true;
     session.replay_player = Some(ReplayPlayer {
         display_presses: Some(Arc::from([ReplayPress {
             lane: Lane::Key1,

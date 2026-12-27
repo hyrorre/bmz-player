@@ -36,6 +36,13 @@ pub(super) struct PlayfieldView<'a> {
     pub replay_presses: &'a [ReplayPress],
 }
 
+fn visible_replay_presses(session: &GameSession) -> Option<&Arc<[ReplayPress]>> {
+    if !session.show_replay_inputs {
+        return None;
+    }
+    session.replay_player.as_ref()?.display_presses.as_ref()
+}
+
 impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
     fn from(session: &'a GameSession) -> Self {
         Self {
@@ -58,11 +65,7 @@ impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
             constant_fade_ms: session.constant_fade_ms,
             target_green_number: session.target_green_number,
             practice_source_hidden_notes: session.practice_source_hidden_notes.as_deref(),
-            replay_presses: session
-                .replay_player
-                .as_ref()
-                .and_then(|player| player.display_presses.as_deref())
-                .unwrap_or_default(),
+            replay_presses: visible_replay_presses(session).map_or(&[], Arc::as_ref),
         }
     }
 }
@@ -182,8 +185,7 @@ impl PlayfieldProjection {
         self.constant_fade_ms = session.constant_fade_ms;
         self.target_green_number = session.target_green_number;
         self.practice_source_hidden_notes.clone_from(&session.practice_source_hidden_notes);
-        self.replay_presses =
-            session.replay_player.as_ref().and_then(|player| player.display_presses.clone());
+        self.replay_presses = visible_replay_presses(session).cloned();
         self.visual_offset_us = session.offsets.visual_offset_us;
         self.published_time = time;
         self.duration_lane_cover = if session.lane_cover_visible {
@@ -271,21 +273,7 @@ impl PlayfieldProjection {
             practice_source_hidden_notes: self.practice_source_hidden_notes.as_deref(),
             replay_presses: self.replay_presses.as_deref().unwrap_or_default(),
         };
-        for notes in snapshot.visible_notes.iter_mut() {
-            notes.clear();
-        }
-        for mines in snapshot.visible_mines.iter_mut() {
-            mines.clear();
-        }
-        for potions in snapshot.visible_potions.iter_mut() {
-            potions.clear();
-        }
-        snapshot.visible_free_zones.clear();
-        snapshot.visible_long_notes.clear();
-        snapshot.bar_lines.clear();
-        snapshot.bpm_lines.clear();
-        snapshot.stop_lines.clear();
-        snapshot.time_lines.clear();
+        super::build::visible::clear_visible_playfield(snapshot);
         apply_chart_text(snapshot, &self.chart, chart_now, self.chart_miss_text);
         snapshot.now_bpm = self.timing_map.bpm_at_time(lane_now);
         snapshot.playback_rate_percent = Some(self.playback_rate_percent);

@@ -167,6 +167,19 @@ fn replay_presses_follow_reflected_judgement_positions_but_expire_by_input_time(
         }])),
         ..Default::default()
     });
+    let hidden = build_render_snapshot(&session, TimeUs(800_000), &[], None);
+    assert_eq!(hidden.visible_notes[Lane::Key1.index()].len(), 1);
+    let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+    let mut prepared = hidden.clone();
+    session.hispeed = 1.5;
+    update_render_snapshot_play_options(&mut prepared, &session, TimeUs(800_000));
+    for enabled in [true, false, true] {
+        session.show_replay_inputs = enabled;
+        super::super::refresh_prepared_playfield(&mut prepared, &session, &cache);
+        let expected = build_render_snapshot(&session, TimeUs(800_000), &[], None);
+        assert_playfield_eq(&prepared, &expected);
+    }
+    session.hispeed = 1.0;
     let before = build_render_snapshot(&session, TimeUs(800_000), &[], None);
     let notes = &before.visible_notes[Lane::Key1.index()];
     assert_eq!(notes.len(), 2);

@@ -57,14 +57,14 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
 }
 
 #[test]
-fn replay_preload_only_prepares_enabled_player_presses_and_preserves_the_cursor() {
+fn replay_preload_prepares_presses_even_when_hidden_and_preserves_the_cursor() {
     use bmz_core::{input::InputKind, lane::Lane, replay::ReplayEvent, time::TimeUs};
     use bmz_gameplay::replay::ReplayPlayer;
 
     let data = ProfileTestDir::new();
     let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
     let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
-    for (enabled, replay) in [(false, true), (true, false), (true, true)] {
+    for (enabled, replay) in [(false, false), (false, true), (true, false), (true, true)] {
         boot.profile_config.play.show_replay_inputs = enabled;
         let options = PlaySessionOptions {
             replay_player: replay.then(|| {
@@ -96,10 +96,13 @@ fn replay_preload_only_prepares_enabled_player_presses_and_preserves_the_cursor(
         let player = result.session_options.replay_player.as_ref();
         assert_eq!(player.is_some(), replay);
         let marks = player.and_then(|p| p.display_presses.clone());
-        assert_eq!(marks.is_some(), replay && enabled);
+        assert_eq!(marks.is_some(), replay);
         if let Some(marks) = marks {
             assert_eq!(marks.len(), 1);
+            // The display preference can change on Decide while the worker loads.
+            boot.profile_config.play.show_replay_inputs = !enabled;
             let prepared = prepare_winit_play_session_from_preloaded(&boot.profile_config, result);
+            assert_eq!(prepared.prepared.session.show_replay_inputs, !enabled);
             let player = prepared.prepared.session.replay_player.unwrap();
             assert_eq!(player.next_index, 0);
             assert!(Arc::ptr_eq(&marks, &player.display_presses.unwrap()));

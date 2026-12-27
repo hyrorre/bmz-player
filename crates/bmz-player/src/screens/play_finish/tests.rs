@@ -2481,6 +2481,7 @@ pub(crate) fn session() -> GameSession {
         bga_stretch: 1,
         show_ln_tail_cap: false,
         show_hidden_notes: false,
+        show_replay_inputs: false,
         practice_source_hidden_notes: None,
         hide_auto_scratch_notes: false,
         auto_scratch_lanes: [false; bmz_core::lane::LANE_COUNT],

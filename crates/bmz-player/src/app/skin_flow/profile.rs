@@ -75,6 +75,16 @@ impl WinitApp {
     pub(super) fn sync_active_play_realtime_profile_settings(&mut self) {
         let pending_key_mode =
             self.play.pending_play_start.as_ref().map(|pending| pending.key_modes.input());
+        let refresh_inputs = self
+            .play
+            .active_play
+            .as_ref()
+            .and_then(|active| active.running.gameplay.prepared_session())
+            .is_some_and(|session| {
+                session.replay_player.is_some()
+                    && session.show_replay_inputs
+                        != self.boot.profile_config.play.show_replay_inputs
+            });
         let accepted = sync_play_realtime_profile_settings(
             self.play
                 .active_play
@@ -85,6 +95,16 @@ impl WinitApp {
             &self.boot.profile_config,
         );
         if accepted && let Some(active) = &self.play.active_play {
+            if refresh_inputs
+                && let Some(snapshot) = &mut self.play.last_play_snapshot
+                && let Some(session) = active.running.gameplay.prepared_session()
+            {
+                crate::screens::play_snapshot::refresh_prepared_playfield(
+                    snapshot,
+                    session,
+                    &active.running.render_snapshot_cache,
+                );
+            }
             active.running.audio.engine.set_chart_limiter_enabled(
                 self.boot.profile_config.audio_mix.normalize_chart_volume,
             );

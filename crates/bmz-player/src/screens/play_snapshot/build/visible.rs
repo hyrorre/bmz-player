@@ -2,6 +2,24 @@ use super::super::projection::PlayfieldView;
 use super::*;
 use bmz_gameplay::replay::ReplayPress;
 
+pub(in crate::screens::play_snapshot) fn clear_visible_playfield(snapshot: &mut RenderSnapshot) {
+    for notes in snapshot.visible_notes.iter_mut() {
+        notes.clear();
+    }
+    for mines in snapshot.visible_mines.iter_mut() {
+        mines.clear();
+    }
+    for potions in snapshot.visible_potions.iter_mut() {
+        potions.clear();
+    }
+    snapshot.visible_free_zones.clear();
+    snapshot.visible_long_notes.clear();
+    snapshot.bar_lines.clear();
+    snapshot.bpm_lines.clear();
+    snapshot.stop_lines.clear();
+    snapshot.time_lines.clear();
+}
+
 pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     snapshot: &mut RenderSnapshot,
     session: &PlayfieldView<'_>,

@@ -255,12 +255,11 @@ pub fn build_game_session_with_input_backend(
 }
 
 impl PlaySessionOptions {
-    pub(crate) fn needs_replay_presses(&self, profile: &ProfileConfig) -> bool {
-        profile.play.show_replay_inputs
-            && self
-                .replay_player
-                .as_ref()
-                .is_some_and(|player| !player.events.is_empty() && player.display_presses.is_none())
+    pub(crate) fn needs_replay_presses(&self) -> bool {
+        // The player may enable the overlay after playback has started.
+        self.replay_player
+            .as_ref()
+            .is_some_and(|player| !player.events.is_empty() && player.display_presses.is_none())
     }
 }
 
@@ -286,7 +285,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
     let primary = options.playback_rule(profile.play.rule_mode);
-    if options.needs_replay_presses(profile) {
+    if options.needs_replay_presses() {
         // Offline export and direct starts do not go through the preload worker.
         let presses = replay_press_preview(Arc::clone(&chart), profile, options.clone(), || false);
         options.replay_player.as_mut().unwrap().display_presses = presses;
@@ -398,9 +397,6 @@ fn build_rule_session(
             crate::assist::mark_expanded_judge(&mut assist);
         }
         player.apply_chart_start_margin(chart.metadata.start_note_margin);
-        if !profile.play.show_replay_inputs {
-            player.display_presses = None;
-        }
     }
     // Mixed courses share a scoring rule, but the judge algorithm follows each stage.
     let profile_judge_algorithm =
@@ -847,6 +843,7 @@ fn build_rule_session(
         bga_stretch: bga_stretch_from_profile(profile),
         show_ln_tail_cap: profile.play.show_ln_tail_cap,
         show_hidden_notes: profile.play.show_hidden_notes,
+        show_replay_inputs: profile.play.show_replay_inputs,
         practice_source_hidden_notes: None,
         hide_auto_scratch_notes: profile.play.hide_auto_scratch_notes,
         auto_scratch_lanes,

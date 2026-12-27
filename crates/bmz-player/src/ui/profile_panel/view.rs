@@ -279,7 +279,9 @@ mod tests {
         assert!(profile.play.show_hidden_notes);
 
         click_checkbox(&mut frame, &mut profile, "profile-display-show-replay-inputs");
-        assert!(!profile.play.show_replay_inputs, "replay inputs are prepared before play");
+        assert!(profile.play.show_replay_inputs);
+        click_checkbox(&mut frame, &mut profile, "profile-display-show-replay-inputs");
+        assert!(!profile.play.show_replay_inputs);
     }
 
     #[test]
