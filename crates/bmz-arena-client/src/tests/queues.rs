@@ -7,7 +7,7 @@ use bmz_arena_proto::{CloseReason, PlayId, Tick, ToRelay};
 use tokio::time::sleep;
 
 use super::fake::*;
-use crate::handle::{ArenaHandle, CommandError, EndReason, LinkStatus};
+use crate::handle::{ArenaHandle, CommandError, EndReason, EntryError, LinkStatus};
 use crate::timing::Timing;
 
 /// An operation that is refused at once, with an `ActionResult`.
@@ -110,4 +110,87 @@ async fn a_full_event_queue_while_disconnected_still_gives_the_seat_back() {
     let mut socket = relay.resume(2).await;
     socket.expect_leave().await;
     ended(&handle, EndReason::EventQueueFull).await;
+}
+
+fn a_tick() -> ArenaCommand {
+    ArenaCommand::Tick(Tick {
+        play_id: PlayId(1),
+        time_us: 0,
+        ex: 0,
+        combo: 0,
+        max_combo: 0,
+        past_notes: 0,
+        gauge: 0.0,
+        keys: 0,
+        gauge_type: None,
+    })
+}
+
+fn refused_as_stopped(handle: &ArenaHandle, command: ArenaCommand) {
+    assert_eq!(handle.command(command), Err(CommandError::Stopped));
+}
+
+fn leave_of(handle: &ArenaHandle, request_id: u64) -> ArenaCommand {
+    let expected_revision = handle.snapshot().unwrap().revision;
+    ArenaCommand::Action { request_id, expected_revision, action: Action::Leave }
+}
+
+/// The relay does not answer the `Leave`: the task stays for a while after the end is told.
+#[tokio::test]
+async fn no_command_is_taken_once_the_close_is_told() {
+    let timing = Timing { leave_flush: Duration::from_millis(500), ..timing() };
+    let (relay, mut handle, _dead) = entered(2, timing).await;
+    handle.command(leave_of(&handle, 1)).unwrap();
+    closed(&mut handle, CloseReason::Left).await;
+    refused_as_stopped(&handle, leave_of(&handle, 2));
+    refused_as_stopped(&handle, a_tick());
+    link_is(&handle, LinkStatus::Ended(EndReason::Closed(CloseReason::Left))).await;
+    assert!(handle.is_running());
+    refused_as_stopped(&handle, leave_of(&handle, 2));
+    refused_as_stopped(&handle, a_tick());
+    let mut socket = relay.resume(2).await;
+    socket.expect_leave().await;
+    ended(&handle, EndReason::Closed(CloseReason::Left)).await;
+    let answers: Vec<_> = std::iter::from_fn(|| handle.try_event()).map(|e| e.event).collect();
+    assert!(
+        matches!(answers[..], [ArenaEvent::ActionResult { request_id: 1, ok: true, .. }]),
+        "{answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_command_is_taken_once_the_entry_failed() {
+    let relay = FakeRelay::new().await;
+    let timing = Timing { join_wait: Duration::from_millis(100), ..timing() };
+    let handle = ArenaHandle::spawn_timed(GENERATION, options(&relay.url, join()), ids(), timing);
+    let mut socket = relay.accept().await;
+    socket.receive().await;
+    link_is(&handle, LinkStatus::Ended(EndReason::Entry(EntryError::NoResponse))).await;
+    assert!(handle.is_running());
+    refused_as_stopped(&handle, ArenaCommand::Sync);
+    refused_as_stopped(&handle, a_tick());
+}
+
+#[tokio::test]
+async fn no_command_is_taken_once_the_events_overflowed() {
+    let (_relay, handle, _dead) = entered(2, timing()).await;
+    for i in 0..300 {
+        // Fails once the task is ending.
+        let _ = handle.command(stale(i));
+        if i % 50 == 49 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+    link_is(&handle, LinkStatus::Ended(EndReason::EventQueueFull)).await;
+    assert!(handle.is_running());
+    refused_as_stopped(&handle, ArenaCommand::Sync);
+    refused_as_stopped(&handle, a_tick());
+}
+
+/// A guard: a task that goes on takes every command.
+#[tokio::test]
+async fn a_connected_task_takes_commands_and_ticks() {
+    let (_relay, handle, _socket) = entered(2, timing()).await;
+    assert_eq!(handle.command(ArenaCommand::Sync), Ok(()));
+    assert_eq!(handle.command(a_tick()), Ok(()));
 }

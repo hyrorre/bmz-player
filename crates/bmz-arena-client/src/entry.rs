@@ -1,15 +1,18 @@
 //! Entering a room: making it, `Join` and the wait for the answer.
 
+use bmz_arena::ArenaCommand;
 use bmz_arena::clean::clean_name;
 use bmz_arena_proto::{CloseReason, FromRelay, PROTOCOL, RoomId, ToRelay, Welcome};
 use futures_util::SinkExt;
 use serde::Deserialize;
-use tokio::time::timeout;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::{Error, Message};
 
 use crate::connection::{self, Socket};
 use crate::endpoint::{RelayUrl, is_room_id};
-use crate::handle::{ArenaOptions, EntryError, RoomTarget};
+use crate::handle::{ArenaOptions, ArenaStatus, EndReason, EntryError, LinkStatus, RoomTarget};
+use crate::task::{Down, give_back};
 use crate::timing::Timing;
 
 pub(crate) struct Entered {
@@ -69,48 +72,60 @@ async fn read_created(mut response: reqwest::Response) -> Result<Created, EntryE
     serde_json::from_slice(&body).map_err(|_| EntryError::BadResponse)
 }
 
-/// `dropped` tells whether the handle is gone, and `failed` is told of an entry that failed as
-/// soon as that is known. `None` when nothing was entered or the seat was given back.
+/// Tells the handle that the entry failed. The queue is closed first, so that no command is taken
+/// once the failure can be seen.
+fn failed(
+    commands: &mut mpsc::Receiver<ArenaCommand>,
+    status: &watch::Sender<ArenaStatus>,
+    error: EntryError,
+) {
+    commands.close();
+    status.send_modify(|s| s.link = LinkStatus::Ended(EndReason::Entry(error)));
+}
+
+/// `commands` is closed when the handle is gone; an entry that failed closes it and is put into
+/// `status` as soon as that is known. `None` when nothing was entered or the seat was given back.
 pub(crate) async fn enter(
     options: &ArenaOptions,
     timing: &Timing,
-    dropped: impl Fn() -> bool,
-    failed: impl Fn(EntryError),
+    commands: &mut mpsc::Receiver<ArenaCommand>,
+    status: &watch::Sender<ArenaStatus>,
 ) -> Option<Entered> {
-    let fail = |error| {
-        failed(error);
+    let fail = |commands: &mut _, error| {
+        failed(commands, status, error);
         None
     };
     let (room, ticket) = match &options.room {
         RoomTarget::Create { capacity } => match create(&options.relay, *capacity, timing).await {
             Ok((room, ticket)) => (room, Some(ticket)),
-            Err(error) => return fail(error),
+            Err(error) => return fail(commands, error),
         },
         RoomTarget::Join { room } => {
             let room = room.0.trim();
             if !is_room_id(room) {
-                return fail(EntryError::Refused(CloseReason::NotFound));
+                return fail(commands, EntryError::Refused(CloseReason::NotFound));
             }
             (room.to_string(), None)
         }
     };
-    if dropped() {
+    if commands.is_closed() {
         return None;
     }
     let mut socket = match connection::open(&options.relay.socket(&room), timing.connect).await {
         Ok(socket) => socket,
         Err(error) => {
-            return fail(match error.as_deref() {
+            let error = match error.as_deref() {
                 Some(Error::Http(response)) if response.status().as_u16() == 404 => {
                     EntryError::Refused(CloseReason::NotFound)
                 }
                 Some(Error::Http(_)) => EntryError::BadResponse,
                 _ => EntryError::Unreachable,
-            });
+            };
+            return fail(commands, error);
         }
     };
     // Before `Join` there is no seat to give back.
-    if dropped() {
+    if commands.is_closed() {
         return None;
     }
     let room = RoomId(room);
@@ -120,10 +135,12 @@ pub(crate) async fn enter(
         protocol: PROTOCOL,
         ticket,
     };
-    let Some(join) = connection::encode(&join) else { return fail(EntryError::BadResponse) };
+    let Some(join) = connection::encode(&join) else {
+        return fail(commands, EntryError::BadResponse);
+    };
     match timeout(timing.connect, socket.send(Message::Text(join))).await {
         Ok(Ok(())) => {}
-        _ => return fail(EntryError::Unreachable),
+        _ => return fail(commands, EntryError::Unreachable),
     }
     let mut late = false;
     let reply = {
@@ -133,15 +150,26 @@ pub(crate) async fn enter(
             Ok(reply) => reply,
             Err(_) => {
                 late = true;
-                failed(EntryError::NoResponse);
+                failed(commands, status, EntryError::NoResponse);
                 timeout(timing.late_welcome, &mut reply).await.ok().flatten()
             }
         }
     };
     match reply {
         Some(FromRelay::Welcome(welcome)) => {
-            if late || dropped() {
-                connection::leave(socket, timing.leave_flush).await;
+            if late || commands.is_closed() {
+                let resume = connection::encode(&ToRelay::Resume {
+                    room: room.clone(),
+                    seat: welcome.seat,
+                    token: welcome.token,
+                });
+                if !connection::leave(socket, timing.leave_flush).await
+                    && let Some(request) = resume
+                {
+                    let url = options.relay.socket(&room.0);
+                    let down = Down::new(Instant::now(), timing);
+                    give_back(url, request, welcome.seat, timing, down).await;
+                }
                 return None;
             }
             let mut name = clean_name(&options.name);
@@ -151,7 +179,7 @@ pub(crate) async fn enter(
             Some(Entered { socket, room, welcome, name })
         }
         _ if late => None,
-        Some(FromRelay::Closed { reason }) => fail(EntryError::Refused(reason)),
-        _ => fail(EntryError::BadResponse),
+        Some(FromRelay::Closed { reason }) => fail(commands, EntryError::Refused(reason)),
+        _ => fail(commands, EntryError::BadResponse),
     }
 }

@@ -33,6 +33,10 @@ pub struct PlayStart {
     pub extras: PlayExtras,
     #[serde(default, skip_serializing_if = "PlayedLn::is_no_ln")]
     pub played_ln: PlayedLn,
+    /// The sides the play uses, after the DOUBLE option and the key mode conversion: 1 = one
+    /// side, 2 = both 1P and 2P, 0 = not sent.
+    #[serde(default)]
+    pub sides: u8,
     pub end_time_us: i64,
     /// Lane count for display (max lane + 1).
     pub lane_count: u8,
@@ -61,6 +65,7 @@ impl PlayStart {
             srandom_algorithm: self.srandom_algorithm.clone(),
             constant: self.constant,
             extras: self.extras,
+            sides: self.sides,
         }
     }
 }

@@ -68,8 +68,8 @@
 
 `Loading` の検査は、全員の `PlayStart` がそろったときにホストが行います。次のどれかなら、解除の前に全員中止します。
 
-- 部屋の条件に反する選択（`rules_violation`。S-RANDOM の方式IDが無い場合を含む。CONSTANT は「自由」か「OFF に固定」だけで、型（`ConstantRule::Off`）でも ON 固定は作れません。JSON は `{"fixed": false}` のままで、`{"fixed": true}` は読めません。FREQ は部屋の条件に関係なく 0〜+12 だけで、範囲外は提案、準備OK、`PlayStart`、端末の予約のどれでも断ります）
-- 提案のときの予定値と、適用された値が違う（`options_mismatch`。S-RANDOM の方式は比べません。譜面の読み込みで別の方式に決まることがあるためです。方式を固定した部屋では、適用値が部屋の条件に反すると `rules_violation` です。FREQ は一致が必要です。キーモード変換は比べません（LR2 ルールは、ライブラリの表示と違うキー数を譜面から読むことがあり、そのときは変換が適用されないためです。表示には適用値を使います）。LR2 ルールが DP の譜面を片側だけと読む場合があるため、DOUBLE オプションと 2P の ARRANGE は、予定値が off 以外で適用値が off か空なら通します。アシストは、予定値が設定、適用値がその譜面で実際に効いたものなので、適用値が予定値に含まれていれば通します）
+- 部屋の条件に反する選択（`rules_violation`。S-RANDOM の方式IDが無い場合を含む。CONSTANT は「自由」か「OFF に固定」だけで、型（`ConstantRule::Off`）でも ON 固定は作れません。JSON は `{"fixed": false}` のままで、`{"fixed": true}` は読めません。FREQ は部屋の条件に関係なく 0〜+12 だけで、範囲外は提案、準備OK、`PlayStart`、端末の予約のどれでも断ります。ARRANGE を制限した部屋では、2P の ARRANGE が「無し」（空か off）のまま通るのは `sides` が 1 の演奏だけです。それ以外では、空は断り、off は制限に照らします。提案、準備OK、`PlayStart`、端末の予約で同じです）
+- 提案のときの予定値と、適用された値が違う（`options_mismatch`。S-RANDOM の方式は比べません。譜面の読み込みで別の方式に決まることがあるためです。方式を固定した部屋では、適用値が部屋の条件に反すると `rules_violation` です。FREQ は一致が必要です。キーモード変換は、予定した変換が適用されず OFF になった場合だけ通します（LR2 ルールは、ライブラリの表示と違うキー数を譜面から読むことがあり、そのときは変換が当てはまらないためです）。予定に無い変換が適用された場合と、別の変換に変わった場合は `options_mismatch` です。表示には適用値を使います。DOUBLE オプションと 2P の ARRANGE は、空と off を同じ「無し」として比べます。適用値の主ルールが LR2 で `PlayStart.sides` が 1 の演奏に限り（LR2 ルールは DP の譜面を片側だけと読む場合があります）、予定値が「無し」でなく適用値が「無し」でも通します。DOUBLE オプションは、予定値の `sides` が 1 のときは通しません（0（不明）は両側として扱います）。2P の ARRANGE は片側を予定した演奏でも通します（OpenLR2 の S-RANDOM 用に予定した値が、譜面によっては使われないためです）。両側が残る演奏と LR2 以外では `options_mismatch` です。「無し」は空か off（大文字小文字は区別しません）で、`Normal` や `NORMAL` は「無し」ではありません。`sides` の値そのものは比べません。アシストは、予定値が設定、適用値がその譜面で実際に効いたものなので、適用値が予定値に含まれていれば通します）
 - 同一配置を求める部屋で、配置のハッシュが違う（`layout_mismatch`）
 - 分岐のハッシュ（`branch_hash`）が違う、または小文字16進64桁でない（`branch_mismatch`。古い端末が送らなかった場合を含む）。違いを通すのは、主ルールが LR2 の席とそれ以外の席の組だけです（LR2 は分岐の決め方が違うため）。LR2 同士、LR2 以外の同士、同一配置を求める部屋では一致が必要です。欠落と形式の誤りは常に拒みます
 
@@ -78,6 +78,8 @@ SHA-256 に、`random` の個数（`u64` リトルエンディアン）、各値
 分岐の無い譜面と BMSON はどちらも空で、値は `374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb` です。
 
 制限: `#SETRANDOM` で値を固定した分岐は `branch_hash` に入りません。LR2 とほかのルールで残る行が違っても同じ値になり、分岐の違いとしては表示されません。
+
+本体は予定値（`PlayOptions`）を次のように作ります。DOUBLE オプションと 2P の ARRANGE は、登録のキー数で実際に効くものだけを予定値にします（SP の DOUBLE の FLIP は off、SP の 2P の ARRANGE は空か off です。OpenLR2 の S-RANDOM が片側の演奏でも 2P の抽選をする場合は、2P の値を入れます）。キーモード変換は、設定を登録のキー数に当てはめた結果を予定値にします（当てはまらない設定は off）。このため、予定した変換が読み込みで OFF になった演奏は通り、登録のキー数には当てはまらず読み込んだキー数に当てはまる変換が適用された演奏は、予定に無い追加として中止になります。
 
 解除の前に失敗した場合は全員が予約を捨てます。解除の後は巻き戻しません。
 部屋の条件（規則）は、開始手順の途中に変更すると、その試行が終わってから反映する予約になります。予約したあとに規則をすぐ反映できる段階で別の規則を指定したときは、予約していた規則を捨てて、最後に指定した規則だけが残ります。
@@ -118,7 +120,7 @@ SHA-256 に、`random` の個数（`u64` リトルエンディアン）、各値
 
 解除に至らなかった試行は出しません。確定通知で出し済みの試行は出し直しません。
 
-**通信の形の変更**: `RoundRecord.attempt_id` と `RoomState.last_settled` は第4回レビューの対応で足しました。第5回レビューの対応で、`Participant`、`AttemptView.participants`、`RoundRecord.participants`、`SettledRecord.participants`、`Welcome.membership_id` を足しました。`PROTOCOL` は 2 のままです（2はまだ配布していないため。すべて `#[serde(default)]` で読み、未知のフィールドは読み捨てるので、足す前の形とも読み取りは失敗しません）。第8回レビューの対応で、`AttemptView.picker`（試行を提案した席）を足しました。`#[serde(default)]` で読み、無ければ `RoomState.picker` を起点にします。`PROTOCOL` は 2 のままです。その後、`PlayExtras`（`Status`、`PlayOptions`、`PlayStart`、`SeatView`）と `SeatPlay`（`SeatView.play`、`SeatResult.play`）を足しました。演奏した LN の種別は `PlayStart.played_ln` と `SeatPlay.played_ln` です。`Status` の値はいまの設定、`PlayOptions` は決定時の予定値、`PlayStart` と `SeatPlay` は適用値です。`SeatPlay.branch` は分岐のハッシュが同じ演奏に同じ番号を付けたもので、同じ `State` か同じ記録の中でだけ比べます。すべて `#[serde(default)]` で読み、`PROTOCOL` は 2 のままです。
+**通信の形の変更**: `RoundRecord.attempt_id` と `RoomState.last_settled` は第4回レビューの対応で足しました。第5回レビューの対応で、`Participant`、`AttemptView.participants`、`RoundRecord.participants`、`SettledRecord.participants`、`Welcome.membership_id` を足しました。`PROTOCOL` は 2 のままです（2はまだ配布していないため。すべて `#[serde(default)]` で読み、未知のフィールドは読み捨てるので、足す前の形とも読み取りは失敗しません）。第8回レビューの対応で、`AttemptView.picker`（試行を提案した席）を足しました。`#[serde(default)]` で読み、無ければ `RoomState.picker` を起点にします。`PROTOCOL` は 2 のままです。その後、`PlayExtras`（`Status`、`PlayOptions`、`PlayStart`、`SeatView`）と `SeatPlay`（`SeatView.play`、`SeatResult.play`）を足しました。演奏した LN の種別は `PlayStart.played_ln` と `SeatPlay.played_ln` です。`Status` の値はいまの設定、`PlayOptions` は決定時の予定値、`PlayStart` と `SeatPlay` は適用値です。`SeatPlay.branch` は分岐のハッシュが同じ演奏に同じ番号を付けたもので、同じ `State` か同じ記録の中でだけ比べます。すべて `#[serde(default)]` で読み、`PROTOCOL` は 2 のままです。さらに後で、`PlayOptions.sides` と `PlayStart.sides`（DOUBLE とキーモード変換を当てた後、その演奏で使う側の数。1 = 片側、2 = 1P と 2P の両側、0 = 送られていない）を足しました。`#[serde(default)]` で読み、`PROTOCOL` は 2 のままです。
 
 制限: ホストが確定したものの、`State` も `Settled` もメンバーに届かないまま閉室したときは、メンバーは確定を知らないので、無効（`Disconnected`）になります（ホストだけが確定した内容を出します）。これは通信では解けません。`last_settled` は最新の1件だけです。`State` で解除を知った試行の `Settled` を受け取れないまま、次の試行まで確定して閉室した場合、`Decided` は `history` から引けますが、`Void` は引けないので無効（`Disconnected`）になります（`ReleaseStart` を出した試行も同じで、新しくできた制限ではありません）。ホストは `Settled` を `Beat` ごとに送り直すので、接続が続く限り起きません。`HostLeft`・`HostLost` 以外の理由（自分の退室、`Kicked`、`ResumeRefused`、`RelayError`）では `RoundFinished` を出しません。
 
@@ -316,26 +318,26 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 | `RelayUrl` | 中継の URL。`RelayUrl::parse` は `http://host[:port]` だけを読み、ホストが `localhost`・`127.0.0.1`・`[::1]` でなければ `NotLoopback` を返します |
 | `ArenaOptions`、`RoomTarget` | 中継、部屋を作る（`Create { capacity }`）か入る（`Join { room }`）か、表示名、版、ホストになるときの設定と条件 |
 | `ArenaHandle::spawn(link_generation, options)` | タスクを始めます。tokio のランタイムの中で呼びます。`spawn_with_ids` は乱数の源を渡すテスト用です |
-| `command(ArenaCommand)` | 命令を積みます。`Full` か `Stopped` なら、タスクは使えません。`Tick` は積まずに最新の1件を置き換えます |
+| `command(ArenaCommand)` | 命令を積みます。`Full` か `Stopped` なら、タスクは使えません。タスクが終わりに入ると（`Closed` のイベントを出す前、入室の失敗を `status()` に出す前から）、`Tick` を含めて `Stopped` を返します。`Tick` は積まずに最新の1件を置き換えます |
 | `try_event()` | 進行のイベントを順に1件取り出します |
 | `take_display_events()` | `Opponent*` のイベントを取り出します |
-| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です |
+| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です。`Connected` になった時点で、最初に送った `State` と同じ内容です |
 | `status()` | `ArenaStatus`。`link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` です |
 | `stalled_for()`、`is_running()` | タスクが最後にループを回ってからの時間（何も無くても1秒ごとに回ります）と、動いているか |
 | `shutdown(limit)` | ハンドルを捨て、席を返し終えるのを `limit` まで待ちます。超えたらタスクを打ち切ります。アプリの終了用です |
 
 どの呼び出しもネットワークを待ちません。`StateChanged` は積みません（`snapshot()` で代えます）。`ClientEvent` には `link_generation` が付きます。
 
-入室できなかったときは、イベントは出ず、`status()` が `Ended(Entry(…))` になります（`Unreachable`、`Refused(CloseReason)`、`NoResponse`、`BadResponse`）。入室した後の終わりは、`ArenaEvent::Closed` が出てから `Ended(Closed(…))` になります。自分の退室では、`Closed` の後にその操作の `ActionResult` が出ます。
+入室できなかったときは、イベントは出ず、`status()` が `Ended(Entry(…))` になります（`Unreachable`、`Refused(CloseReason)`、`NoResponse`、`BadResponse`）。入室した後の終わりは、`ArenaEvent::Closed` が出てから `Ended(Closed(…))` になります。自分の退室では、`Closed` の後にその操作の `ActionResult` が出ます。`Closed`（入室の失敗では `Ended`）の前に `Ok` で積んだ命令のうち、まだ処理されていなかったものは捨てます。`Closed` と `Ended` が、応答を待っている操作すべての終わりです。
 
-ハンドルを捨てると、タスクは `Leave` を送って席を返してから終わります。入室の応答を待っている間に捨てた場合も、後から来た `Welcome` に `Leave` を返します。接続が切れている間に退室したか捨てた場合は、`Leave` を送るためだけに `Resume` します。`Leave` を送ったあと、中継が閉じるのを2秒以内に確認できない場合も同じです。黙って切れた回線では、書けた `Leave` が届いていないことがあるからです（届いていた場合、中継は `Resume` を断ります）。確認とみなすのは中継の Close フレームで、番号が4000以上のもの（無通信などで中継が接続を手放したとき）は含めません。中継からの `Closed` で終わる場合は `Resume` しません。
+ハンドルを捨てると、タスクは `Leave` を送って席を返してから終わります。入室の応答を待っている間に捨てた場合も、後から来た `Welcome` に `Leave` を返します。この `Leave` と、`Join` の応答が遅れて取れた席の `Leave` も、確認できなければ同じように `Resume` します。`Welcome` を受け取る前に切れた場合は、席番号もトークンも無いので何もできず、中継が30秒後に席を空けます。接続が切れている間に退室したか捨てた場合は、`Leave` を送るためだけに `Resume` します。`Leave` を送ったあと、中継が閉じるのを2秒以内に確認できない場合も同じです。黙って切れた回線では、書けた `Leave` が届いていないことがあるからです（届いていた場合、中継は `Resume` を断ります）。確認とみなすのは中継の Close フレームで、番号が4000以上のもの（無通信などで中継が接続を手放したとき）は含めません。中継からの `Closed` で終わる場合は `Resume` しません。
 
 ### キュー
 
 | キュー | 上限 | あふれたとき |
 | --- | --- | --- |
 | 命令（本体 → タスク） | 256件 | `command` が `Full` を返す |
-| `Tick`（本体 → タスク） | 最新の1件。タスクは34ミリ秒より短い間隔では送りません | あふれない |
+| `Tick`（本体 → タスク） | 最新の1件。タスクは34ミリ秒より短い間隔では送りません。`PlayStarted` を渡した `play_id` の `Tick` だけを送ります。それより前に置かれた `Tick` は、同じ `play_id` の `PlayStarted` の直後に最新の1件を送ります。接続が切れている間に渡した `Tick` は送りません | あふれない |
 | 進行のイベント | 256件（ほかに、満杯に近くても `Closed` とその後の `ActionResult` が入るように2件分） | 捨てずに、`Closed { RelayError }` を最後に積んで退室する（`Ended(EventQueueFull)`） |
 | 表示のイベント | 4096件 | 古いものから捨てる |
 | ソケットへの書き込み | 512件、4 MiB | 接続を切って `Resume` する |

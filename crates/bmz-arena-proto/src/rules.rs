@@ -199,6 +199,10 @@ pub struct PlayOptions {
     pub constant: bool,
     #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
     pub extras: PlayExtras,
+    /// The sides the play uses, after the DOUBLE option and the key mode conversion: 1 = one
+    /// side, 2 = both 1P and 2P, 0 = not sent.
+    #[serde(default)]
+    pub sides: u8,
 }
 
 /// An item of the room rules.
@@ -233,8 +237,9 @@ impl PlayOptions {
 
 impl RoomRules {
     /// Checks `options` against the restrictions the host set. Items without a restriction are
-    /// not compared. `arrange_2p` follows the ARRANGE restriction when it is not empty;
-    /// `double_option` is never restricted. FREQ is limited in every room.
+    /// not compared. `arrange_2p` follows the ARRANGE restriction, except that a play of one side
+    /// (`sides == 1`) may send none (empty or `off`); with any other `sides` an empty one is
+    /// refused. `double_option` is never restricted. FREQ is limited in every room.
     pub fn check(&self, options: &PlayOptions) -> Result<(), RuleViolation> {
         let rules = &self.options;
         let violation = |item, actual: &str| RuleViolation { item, actual: actual.to_string() };
@@ -245,8 +250,15 @@ impl RoomRules {
             if !restriction.accepts(&options.arrange) {
                 return Err(violation(RuleItem::Arrange, &options.arrange));
             }
-            if !options.arrange_2p.is_empty() && !restriction.accepts(&options.arrange_2p) {
-                return Err(violation(RuleItem::Arrange, &options.arrange_2p));
+            let second = options.arrange_2p.trim();
+            let none = second.is_empty() || second.eq_ignore_ascii_case("off");
+            if !(options.sides == 1 && none) {
+                if second.is_empty() {
+                    return Err(violation(RuleItem::Arrange, ""));
+                }
+                if !restriction.accepts(second) {
+                    return Err(violation(RuleItem::Arrange, &options.arrange_2p));
+                }
             }
         }
         if let Some(restriction) = &rules.rule_mode

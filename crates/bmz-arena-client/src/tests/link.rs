@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::fake::*;
 use crate::connection::{self, Connection, Wire};
-use crate::handle::{EndReason, LinkStatus};
+use crate::handle::{ArenaHandle, EndReason, LinkStatus};
 use crate::timing::Timing;
 
 fn status(scene: Scene) -> ArenaCommand {
@@ -464,4 +464,37 @@ async fn the_first_ping_after_a_resume_is_due_a_whole_interval_later() {
     link_is(&handle, LinkStatus::Connected).await;
     next_ping(&mut socket).await;
     not_before(resumed, ping);
+}
+
+/// The other threads look as soon as the status says `Connected` again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_link_is_not_shown_before_its_snapshot() {
+    let (relay, handle, mut socket) = entered(2, timing()).await;
+    for round in 0..50 {
+        drop(socket);
+        link_is(&handle, LinkStatus::Reconnecting).await;
+        socket = relay.accept().await;
+        socket.expect_resume(2).await;
+        socket.send(&FromRelay::Welcome(welcome(2, true))).await;
+        // No wait between the two looks.
+        let since = Instant::now();
+        while handle.status().link != LinkStatus::Connected {
+            assert!(since.elapsed() < Duration::from_secs(20), "round {round}: not resumed");
+            std::hint::spin_loop();
+        }
+        assert!(!handle.snapshot().unwrap().reconnecting, "round {round}");
+    }
+}
+
+/// The first `Hello` does not fit the write queue: the entry starts out reconnecting.
+#[tokio::test]
+async fn a_connection_lost_by_the_first_poll_is_shown_as_reconnecting() {
+    let relay = FakeRelay::new().await;
+    let timing = Timing { write_bytes: 10, ..timing() };
+    let options = options(&relay.url, join());
+    let handle = ArenaHandle::spawn_timed(GENERATION, options, ids(), timing);
+    let _socket = relay.enter(1).await;
+    until("the room", || handle.status().room_id.is_some()).await;
+    assert_eq!(handle.status().link, LinkStatus::Reconnecting);
+    assert!(handle.snapshot().unwrap().reconnecting);
 }

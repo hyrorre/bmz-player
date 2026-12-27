@@ -48,6 +48,7 @@ fn free_room_accepts_different_options() {
         srandom_algorithm: None,
         constant: true,
         extras: Default::default(),
+        sides: 1,
     };
     let guest = PlayOptions {
         arrange: "off".into(),
@@ -417,12 +418,42 @@ fn a9_the_applied_assists_are_a_subset_of_the_planned_ones() {
 /// LR2 can read other keys than the library lists, so a planned conversion may not be applied.
 /// The results show the applied one.
 #[test]
-fn a10_the_key_mode_conversion_is_shown_as_applied_and_not_compared() {
+fn a10_a_planned_conversion_that_was_not_applied_is_shown_as_off() {
     let planned = extras(0, 0, KeyConversion::SevenToNine);
     let net = planned_and_applied(planned, PlayExtras::default());
     assert_eq!(net.phase(), Phase::Finished);
     let results = finished_results(&net, HOST);
     assert_eq!(results[1].1.play.extras.key_mode_conversion, KeyConversion::Off);
+}
+
+fn conversion(planned: KeyConversion, applied: KeyConversion) -> Net {
+    planned_and_applied(extras(0, 0, planned), extras(0, 0, applied))
+}
+
+#[test]
+fn r6_1_a_conversion_that_was_not_planned_is_refused() {
+    let net = conversion(KeyConversion::Off, KeyConversion::SevenToNineKeys9);
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "off to 9K");
+}
+
+#[test]
+fn r6_2_a_conversion_cannot_turn_into_another_one() {
+    let net = conversion(KeyConversion::SevenToNine, KeyConversion::SevenToNineKeys9);
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "7K judging to 9K judging");
+}
+
+#[test]
+fn r6_4_the_same_or_no_conversion_starts_and_an_unknown_one_is_not_off() {
+    for (planned, applied) in [
+        (KeyConversion::SpToDp, KeyConversion::SpToDp),
+        (KeyConversion::Unknown, KeyConversion::Unknown),
+        (KeyConversion::Unknown, KeyConversion::Off),
+    ] {
+        let net = conversion(planned, applied);
+        assert_eq!(net.phase(), Phase::Finished, "{planned:?} {applied:?}");
+    }
+    let net = conversion(KeyConversion::Off, KeyConversion::Unknown);
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "off to unknown");
 }
 
 fn seat_extras(net: &Net, seat: u8, of: u8) -> (PlayExtras, Option<SeatPlay>) {
@@ -585,35 +616,233 @@ fn g6_the_state_of_a_constant_off_room_is_read_back_by_every_device() {
     assert_eq!(net.snapshot(HOST).room.rules.options.constant, Some(ConstantRule::Off));
 }
 
-/// LR2 can read a chart listed as DP with one side only: the DOUBLE option and the 2P ARRANGE
-/// are then not applied. Nothing else may differ.
-#[test]
-fn a15_a_side_setting_may_be_dropped_but_not_changed() {
-    let run = |double: &str, arrange_2p: &str, edit: fn(&mut PlayStart)| {
-        let mut net = Net::duel();
-        net.sim(GUEST).options.double_option = double.into();
-        net.sim(GUEST).options.arrange_2p = arrange_2p.into();
-        net.sim(GUEST).edit_start = Some(edit);
-        run_start(net)
-    };
-    let net = run("flip", "random", |start| {
-        start.double_option = "off".into();
-        start.arrange_2p = "off".into();
-    });
-    assert_eq!(net.phase(), Phase::Finished);
-    let net = run("flip", "random", |start| start.arrange_2p = String::new());
-    assert_eq!(net.phase(), Phase::Finished);
+/// A duel of two players of `rule` whose plan has both sides (ARRANGE and 2P ARRANGE `arrange`,
+/// FLIP), in a room that fixes ARRANGE to `fixed`. The guest's `PlayStart` is changed by `edit`.
+fn two_sided(
+    rule: &str,
+    fixed: Option<&str>,
+    arrange: &str,
+    arrange_2p: &str,
+    sides: u8,
+    edit: fn(&mut PlayStart),
+) -> Net {
+    let mut net = Net::duel();
+    if let Some(fixed) = fixed {
+        let fixed = Restriction::Fixed(fixed.into());
+        net.act(HOST, rules(|o| o.arrange = Some(fixed))).expect("rules");
+    }
+    for seat in [HOST, GUEST] {
+        let options = PlayOptions {
+            arrange: arrange.into(),
+            arrange_2p: arrange_2p.into(),
+            double_option: "flip".into(),
+            rule_mode: rule.into(),
+            sides,
+            ..net.sim(seat).options.clone()
+        };
+        set_options(&mut net, seat, options);
+    }
+    net.sim(GUEST).edit_start = Some(edit);
+    run_start(net)
+}
 
+/// Both sides are still there, so the 2P ARRANGE of a restricted room cannot go away.
+#[test]
+fn r1_1_a_two_sided_play_cannot_leave_the_fixed_2p_arrange() {
+    let cases: [(fn(&mut PlayStart), ErrorCode); 3] = [
+        (
+            |s| {
+                s.double_option = "off".into();
+                s.arrange_2p = "off".into();
+            },
+            ErrorCode::RulesViolation,
+        ),
+        (
+            |s| {
+                s.double_option = "off".into();
+                s.arrange_2p = String::new();
+            },
+            ErrorCode::RulesViolation,
+        ),
+        (
+            |s| {
+                s.double_option = "off".into();
+                s.arrange_2p = String::new();
+                s.sides = 1;
+            },
+            ErrorCode::OptionsMismatch,
+        ),
+    ];
+    for (i, (edit, code)) in cases.into_iter().enumerate() {
+        let net = two_sided("beatoraja", Some("mirror"), "mirror", "mirror", 2, edit);
+        assert_aborted(&net, code, &format!("case {i}"));
+    }
+}
+
+#[test]
+fn r1_2_lr2_with_one_side_left_starts_in_a_restricted_room() {
+    let edits: [fn(&mut PlayStart); 2] = [
+        |s| {
+            s.sides = 1;
+            s.double_option = "off".into();
+            s.arrange_2p = String::new();
+        },
+        |s| {
+            s.sides = 1;
+            s.double_option = "off".into();
+            s.arrange_2p = "off".into();
+        },
+    ];
+    for edit in edits {
+        let net = two_sided("lr2", Some("mirror"), "mirror", "mirror", 2, edit);
+        assert!(net.aborts().is_empty(), "{:?}", net.aborts());
+        assert_eq!(net.phase(), Phase::Finished);
+    }
+}
+
+#[test]
+fn r1_3_lr2_with_two_sides_cannot_leave_the_fixed_2p_arrange() {
+    let edits: [fn(&mut PlayStart); 2] = [
+        |s| {
+            s.double_option = "off".into();
+            s.arrange_2p = String::new();
+        },
+        |s| {
+            s.sides = 0;
+            s.double_option = "off".into();
+            s.arrange_2p = String::new();
+        },
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        let net = two_sided("lr2", Some("mirror"), "mirror", "mirror", 2, edit);
+        assert_aborted(&net, ErrorCode::RulesViolation, &format!("case {i}"));
+    }
+}
+
+/// LR2 can read a chart listed as DP with one side only: the DOUBLE option and the 2P ARRANGE
+/// are then not applied.
+#[test]
+fn r1_4_lr2_may_drop_the_side_settings_only_with_one_side() {
+    let edits: [fn(&mut PlayStart); 2] = [
+        |s| {
+            s.sides = 1;
+            s.double_option = "off".into();
+            s.arrange_2p = "off".into();
+        },
+        |s| {
+            s.sides = 1;
+            s.double_option = "off".into();
+            s.arrange_2p = String::new();
+        },
+    ];
+    for edit in edits {
+        let net = two_sided("lr2", None, "off", "random", 2, edit);
+        assert_eq!(net.phase(), Phase::Finished);
+    }
+    let net = two_sided("lr2", None, "off", "random", 2, |s| {
+        s.double_option = "off".into();
+        s.arrange_2p = "off".into();
+    });
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "both sides remain");
+    let net = two_sided("lr2", None, "off", "random", 2, |s| {
+        s.sides = 0;
+        s.double_option = "off".into();
+        s.arrange_2p = "off".into();
+    });
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "the applied sides are not known");
+}
+
+/// A play planned with one side has no side to lose, so its DOUBLE option stays.
+#[test]
+fn r1_9_a_one_sided_plan_keeps_its_double_option() {
+    let net = two_sided("lr2", None, "off", "off", 1, |s| s.double_option = "off".into());
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "planned with one side");
+}
+
+/// The 2P ARRANGE of a one-sided play is planned for the S-RANDOM of OpenLR2, which may not
+/// place the chart after all.
+#[test]
+fn r1_10_a_one_sided_plan_may_lose_its_2p_arrange() {
+    let edits: [fn(&mut PlayStart); 2] =
+        [|s| s.arrange_2p = String::new(), |s| s.arrange_2p = "off".into()];
+    for edit in edits {
+        let net = two_sided("lr2", None, "off", "random", 1, edit);
+        assert!(net.aborts().is_empty(), "{:?}", net.aborts());
+        assert_eq!(net.phase(), Phase::Finished);
+    }
+}
+
+#[test]
+fn r1_5_other_rules_never_drop_the_side_settings() {
+    let net = two_sided("beatoraja", None, "off", "random", 2, |s| {
+        s.sides = 1;
+        s.double_option = "off".into();
+        s.arrange_2p = String::new();
+    });
+    assert_aborted(&net, ErrorCode::OptionsMismatch, "beatoraja");
+}
+
+/// Nothing but the dropping of a side setting is allowed: no adding and no changing. Also
+/// `r1_6`: the same for LR2 with one side.
+#[test]
+fn a15_a_side_setting_is_not_added_or_changed() {
     let refused: [(&str, &str, fn(&mut PlayStart)); 4] = [
         ("off", "off", |start| start.double_option = "flip".into()),
         ("off", "off", |start| start.arrange_2p = "random".into()),
         ("flip", "off", |start| start.double_option = "battle".into()),
         ("off", "random", |start| start.arrange_2p = "mirror".into()),
     ];
-    for (double, arrange_2p, edit) in refused {
-        let net = run(double, arrange_2p, edit);
-        assert_aborted(&net, ErrorCode::OptionsMismatch, &format!("{double} {arrange_2p}"));
+    for rule in ["beatoraja", "lr2"] {
+        for (double, arrange_2p, edit) in refused {
+            let mut net = Net::duel();
+            for seat in [HOST, GUEST] {
+                let options = PlayOptions {
+                    double_option: double.into(),
+                    arrange_2p: arrange_2p.into(),
+                    rule_mode: rule.into(),
+                    ..net.sim(seat).options.clone()
+                };
+                set_options(&mut net, seat, options);
+            }
+            net.sim(GUEST).edit_start = Some(edit);
+            let net = run_start(net);
+            let what = format!("{rule} {double} {arrange_2p}");
+            assert_aborted(&net, ErrorCode::OptionsMismatch, &what);
+        }
     }
+}
+
+/// An empty 2P ARRANGE and `off` are both none, whatever the sides.
+#[test]
+fn r1_7_empty_and_off_are_the_same_plan() {
+    let run = |fixed| {
+        two_sided("lr2", fixed, "mirror", "", 1, |s| {
+            s.sides = 2;
+            s.arrange_2p = "off".into();
+        })
+    };
+    assert_eq!(run(None).phase(), Phase::Finished);
+    assert_aborted(&run(Some("mirror")), ErrorCode::RulesViolation, "fixed");
+}
+
+/// The same check of an empty 2P ARRANGE when the play is proposed and accepted.
+#[test]
+fn r1_8_a_two_sided_plan_needs_a_2p_arrange_in_a_restricted_room() {
+    let mut net = Net::duel();
+    net.act(HOST, rules(|o| o.arrange = Some(Restriction::Fixed("off".into())))).expect("rules");
+    let good = net.sim(HOST).options.clone();
+    let bad = PlayOptions { sides: 2, ..good.clone() };
+    set_options(&mut net, HOST, bad.clone());
+    assert_eq!(net.propose(HOST, true), Err(ErrorCode::RulesViolation));
+    assert_eq!(net.phase(), Phase::Idle);
+    set_options(&mut net, HOST, good.clone());
+    net.propose(HOST, false).expect("propose with one side");
+    let attempt_id = net.attempt_id().expect("attempt");
+    let answer = net.act(GUEST, Action::Ready { attempt_id, ready: true, options: Some(bad) });
+    assert_eq!(answer, Err(ErrorCode::RulesViolation));
+    assert_eq!(net.phase(), Phase::Confirm);
+    net.act(GUEST, Action::Ready { attempt_id, ready: true, options: Some(good) })
+        .expect("one side passes");
 }
 
 #[test]

@@ -137,6 +137,7 @@ fn play_start() -> PlayStart {
         .collect();
     PlayStart {
         played_ln: Default::default(),
+        sides: 1,
         play_id: PlayId(1),
         chart: ChartInfo {
             sha256: "a".repeat(64),

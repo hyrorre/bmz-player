@@ -72,6 +72,7 @@ pub fn options() -> PlayOptions {
         srandom_algorithm: None,
         constant: false,
         extras: Default::default(),
+        sides: 1,
     }
 }
 
@@ -405,6 +406,7 @@ impl SimPlayer {
             .collect();
         let mut start = PlayStart {
             played_ln: self.played_ln,
+            sides: self.options.sides,
             play_id,
             chart,
             total_notes: self.total_notes,

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bmz_arena::{
     ArenaCommand, ArenaEvent, ArenaSnapshot, IdSource, Input, Output, Session, SessionConfig,
 };
-use bmz_arena_proto::{CloseReason, FromRelay, RoomId, Seat, ToRelay, Welcome};
+use bmz_arena_proto::{CloseReason, FromRelay, PlayId, RoomId, Seat, ToRelay, Welcome};
 use futures_util::{FutureExt, SinkExt};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -36,7 +36,7 @@ pub(crate) struct Channels {
 type Attempt = Pin<Box<dyn Future<Output = Option<(Socket, FromRelay)>> + Send>>;
 
 /// The connection is lost.
-struct Down {
+pub(crate) struct Down {
     since: Instant,
     failures: usize,
     next_try: Instant,
@@ -44,7 +44,7 @@ struct Down {
 }
 
 impl Down {
-    fn new(since: Instant, timing: &Timing) -> Self {
+    pub(crate) fn new(since: Instant, timing: &Timing) -> Self {
         Self { since, failures: 0, next_try: since + timing.backoff[0], trying: None }
     }
 
@@ -106,6 +106,40 @@ async fn while_alive<T>(alive: &Alive, timing: &Timing, future: impl Future<Outp
     }
 }
 
+/// The seat is to be given back and there is no connection to it: resumes it only to leave, as
+/// long as the relay may still keep it (`give_up` after `down.since`). `request` is the `Resume`
+/// of `seat`.
+pub(crate) async fn give_back(
+    url: String,
+    request: String,
+    seat: Seat,
+    timing: &Timing,
+    mut down: Down,
+) {
+    let _ = tokio::time::timeout_at(down.since + timing.give_up, async {
+        loop {
+            if down.trying.is_none() {
+                sleep_until(down.next_try).await;
+                down.start(url.clone(), request.clone(), timing);
+            }
+            let Some(trying) = down.trying.as_mut() else { return };
+            let answer = trying.await;
+            down.trying = None;
+            match answer {
+                Some((socket, FromRelay::Welcome(welcome))) if is_resume_of(&welcome, seat) => {
+                    if connection::leave(socket, timing.leave_flush).await {
+                        return;
+                    }
+                    down.failed(timing);
+                }
+                Some((_, FromRelay::Closed { .. })) => return,
+                _ => down.failed(timing),
+            }
+        }
+    })
+    .await;
+}
+
 pub(crate) async fn run(
     mut channels: Channels,
     options: ArenaOptions,
@@ -114,15 +148,7 @@ pub(crate) async fn run(
 ) {
     let entered = {
         let Channels { commands, status, alive, .. } = &mut channels;
-        let status = &*status;
-        let entering = enter(
-            &options,
-            &timing,
-            || commands.is_closed(),
-            |error| {
-                status.send_modify(|s| s.link = LinkStatus::Ended(EndReason::Entry(error)));
-            },
-        );
+        let entering = enter(&options, &timing, commands, status);
         while_alive(alive, &timing, entering).await
     };
     let Some(entered) = entered else { return };
@@ -153,6 +179,7 @@ pub(crate) async fn run(
         leave_owed: false,
         leave_sent: false,
         published: 0,
+        started: None,
         tick_open: true,
         tick_pending: false,
         tick_sent: None,
@@ -185,6 +212,8 @@ struct Task {
     leave_sent: bool,
     /// The revision of the snapshot last published.
     published: u64,
+    /// The play of the last `PlayStarted` given to the session: only its `Tick`s are passed on.
+    started: Option<PlayId>,
     tick_open: bool,
     tick_pending: bool,
     tick_sent: Option<Instant>,
@@ -197,11 +226,23 @@ struct Task {
 impl Task {
     async fn run(&mut self) {
         let room = self.room.clone();
-        self.publish_snapshot();
-        self.out.status.send_modify(|s| {
-            *s = ArenaStatus { link: LinkStatus::Connected, room_id: Some(room) };
-        });
+        // The first poll sends the host's first `State`: what is published is as new as that.
         self.poll();
+        if self.out.snapshot.borrow().is_none() {
+            self.out.snapshot.send_replace(Some(Arc::new(self.session.snapshot())));
+        }
+        // An entry that is already ending is told by `finish`.
+        let link = match (self.ending, &self.down) {
+            (Some(_), _) => None,
+            (None, Some(_)) => Some(LinkStatus::Reconnecting),
+            (None, None) => Some(LinkStatus::Connected),
+        };
+        self.out.status.send_modify(|s| {
+            s.room_id = Some(room);
+            if let Some(link) = link {
+                s.link = link;
+            }
+        });
         while self.ending.is_none() {
             self.out.alive.beat();
             // What is due comes before the queues, so that a busy queue cannot starve it.
@@ -317,7 +358,8 @@ impl Task {
     fn send_tick(&mut self) {
         self.tick_pending = false;
         let tick = self.out.tick.borrow_and_update().clone();
-        if let Some(tick) = tick {
+        // A `Tick` that is ahead of its `PlayStarted` stays where it is until that comes.
+        if let Some(tick) = tick.filter(|tick| Some(tick.play_id) == self.started) {
             self.tick_sent = Some(Instant::now());
             self.input(Input::Command(ArenaCommand::Tick(tick)));
         }
@@ -337,7 +379,16 @@ impl Task {
         if ends && (self.tick_pending || self.out.tick.has_changed().unwrap_or(false)) {
             self.send_tick();
         }
+        let started = match &command {
+            ArenaCommand::PlayStarted { play_id, .. } => Some(*play_id),
+            _ => None,
+        };
         self.input(Input::Command(command));
+        // A second `PlayStarted` of the same play does not send its `Tick` again.
+        if started.is_some() && started != self.started {
+            self.started = started;
+            self.tick_pending = true;
+        }
     }
 
     fn on_wire(&mut self, event: Wire) {
@@ -378,8 +429,12 @@ impl Task {
                 let (frames, bytes) = (self.timing.write_frames, self.timing.write_bytes);
                 self.connection = Some(Connection::new(socket, frames, bytes));
                 self.ping_at = Instant::now() + self.timing.ping;
-                self.out.status.send_modify(|s| s.link = LinkStatus::Connected);
+                // The snapshot first: whoever sees `Connected` finds it no longer reconnecting.
                 self.input(Input::Relay(FromRelay::Welcome(welcome)));
+                // Not when what followed lost the connection again or ended the entry.
+                if self.connection.is_some() && self.ending.is_none() {
+                    self.out.status.send_modify(|s| s.link = LinkStatus::Connected);
+                }
             }
             Some((_, closed @ FromRelay::Closed { .. })) => self.input(Input::Relay(closed)),
             // No answer, or a `Welcome` that is not the one asked for.
@@ -470,6 +525,8 @@ impl Task {
             event => {
                 if let ArenaEvent::Closed { reason } = &event {
                     self.ending = Some(EndReason::Closed(*reason));
+                    // No command is taken once the end can be seen.
+                    self.out.commands.close();
                     // The session sends `Leave` itself only while it is connected.
                     self.leave_owed = *reason == CloseReason::Left && self.connection.is_none();
                 } else if self.ending.is_none() && self.out.events.capacity() <= 2 {
@@ -488,6 +545,7 @@ impl Task {
     fn overflow(&mut self) {
         tracing::warn!("the arena events are not taken: leaving the room");
         self.ending = Some(EndReason::EventQueueFull);
+        self.out.commands.close();
         let closed = ArenaEvent::Closed { reason: CloseReason::RelayError };
         let _ = self.out.events.try_send(self.marked(closed));
         self.leave_owed = true;
@@ -521,36 +579,13 @@ impl Task {
         }
     }
 
-    /// The seat is to be given back and the connection is lost: resumes it only to leave, as long
-    /// as the relay may still keep it.
+    /// The seat is to be given back and the connection is lost: see [`give_back`].
     async fn resume_and_leave(&mut self, since: Instant) {
         // Not borrowed from the session over an await: a `Session` cannot be shared by threads.
         let Some(request) = connection::encode(&self.session.resume_request()) else { return };
-        let (timing, url) = (&self.timing, self.relay.socket(&self.room.0));
-        let seat = self.seat;
-        let mut down = self.down.take().unwrap_or_else(|| Down::new(since, timing));
-        let _ = tokio::time::timeout_at(since + timing.give_up, async {
-            loop {
-                if down.trying.is_none() {
-                    sleep_until(down.next_try).await;
-                    down.start(url.clone(), request.clone(), timing);
-                }
-                let Some(trying) = down.trying.as_mut() else { return };
-                let answer = trying.await;
-                down.trying = None;
-                match answer {
-                    Some((socket, FromRelay::Welcome(welcome))) if is_resume_of(&welcome, seat) => {
-                        if connection::leave(socket, timing.leave_flush).await {
-                            return;
-                        }
-                        down.failed(timing);
-                    }
-                    Some((_, FromRelay::Closed { .. })) => return,
-                    _ => down.failed(timing),
-                }
-            }
-        })
-        .await;
+        let url = self.relay.socket(&self.room.0);
+        let down = self.down.take().unwrap_or_else(|| Down::new(since, &self.timing));
+        give_back(url, request, self.seat, &self.timing, down).await;
     }
 }
 

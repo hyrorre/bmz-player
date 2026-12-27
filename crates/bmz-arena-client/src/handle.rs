@@ -96,7 +96,8 @@ pub struct ArenaStatus {
 pub enum CommandError {
     /// The task does not take the commands.
     Full,
-    /// The task has ended.
+    /// The task has ended, or is ending: `Closed`, or the failure of the entry, is the last word
+    /// for what is still waiting for an answer.
     Stopped,
 }
 
@@ -216,6 +217,9 @@ impl ArenaHandle {
     /// Queues a command. A `Tick` is not queued: the latest one replaces the one before.
     pub fn command(&self, command: ArenaCommand) -> Result<(), CommandError> {
         if let ArenaCommand::Tick(tick) = command {
+            if self.commands.is_closed() {
+                return Err(CommandError::Stopped);
+            }
             return self.tick.send(Some(tick)).map_err(|_| CommandError::Stopped);
         }
         self.commands.try_send(command).map_err(|error| match error {

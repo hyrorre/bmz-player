@@ -25,12 +25,14 @@ fn options() -> PlayOptions {
         srandom_algorithm: Some("normal".into()),
         constant: false,
         extras: Default::default(),
+        sides: 1,
     }
 }
 
 fn start() -> PlayStart {
     PlayStart {
         played_ln: Default::default(),
+        sides: 1,
         play_id: PlayId(7),
         chart: chart(),
         total_notes: 2,
@@ -538,4 +540,15 @@ fn p6_a_default_seat_play_is_not_written() {
     let play = SeatPlay { branch: 1, ..Default::default() };
     let json = serde_json::to_value(SeatResult { play, ..seat_result() }).expect("value");
     assert_eq!(json["play"], json!({"branch": 1}));
+}
+
+#[test]
+fn a_play_start_passes_its_sides_to_the_applied_options() {
+    let start = PlayStart { sides: 2, ..start() };
+    assert_eq!(start.applied_options().sides, 2);
+    let text = serde_json::to_string(&start).expect("text");
+    assert_eq!(serde_json::from_str::<PlayStart>(&text).expect("back"), start);
+    let mut value = serde_json::to_value(&start).expect("value");
+    value.as_object_mut().expect("object").remove("sides");
+    assert_eq!(serde_json::from_value::<PlayStart>(value).expect("old form").sides, 0);
 }

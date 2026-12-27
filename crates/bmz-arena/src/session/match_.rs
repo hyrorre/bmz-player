@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
-    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, MembershipId, Outcome,
-    Participant, PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, Recipient,
-    RoomRules, RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat, SeatLink, SeatResult,
-    SessionId, SettledRecord, StartStage,
+    AbortReason, AttemptBody, AttemptId, ChartInfo, ErrorCode, JudgeEvent, KeyConversion,
+    MembershipId, Outcome, Participant, PickMode, PlayEndReason, PlayId, PlayOptions, PlayResult,
+    PlayStart, Recipient, RoomRules, RoomSettings, RoundRecord, RuleOptions, Scene, Score, Seat,
+    SeatLink, SeatResult, SessionId, SettledRecord, StartStage,
 };
 
 use super::decide::{
@@ -1669,10 +1669,11 @@ fn same_text(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-/// A side setting as applied: the planned one, or none because the chart has no 2P side.
-fn kept_or_dropped(planned: &str, applied: &str) -> bool {
+/// A side setting as applied: the planned one, or none when `side_gone` (LR2 plays a chart listed
+/// as DP with one side). Empty and `off` are both none.
+fn side_setting(planned: &str, applied: &str, side_gone: bool) -> bool {
     let none = |value: &str| value.trim().is_empty() || same_text(value, "off");
-    same_text(planned, applied) || (!none(planned) && none(applied))
+    same_text(planned, applied) || (none(applied) && (none(planned) || side_gone))
 }
 
 fn is_lr2(rule_mode: &str) -> bool {
@@ -1683,18 +1684,27 @@ fn is_lr2(rule_mode: &str) -> bool {
 /// LN mode is resolved by the chart. The S-RANDOM algorithm is not compared: a player can fall
 /// back to another one while it loads the chart, and a room that fixes it checks the applied
 /// value against its rules. Of the assists only those in effect on the chart are applied, so
-/// they are a subset of the planned ones. The key mode conversion is not compared either: LR2
-/// can read other keys from a chart than the library lists, and then none is applied, nor are
-/// the DOUBLE option and the 2P ARRANGE of a chart listed as DP.
+/// they are a subset of the planned ones. A planned key mode conversion may end up OFF: LR2 can
+/// read other keys from a chart than the library lists, and then the conversion does not fit.
+/// One that was not planned, or another one, is refused. For the same reason LR2 can find one
+/// side only in a chart listed as DP: then (and only then) the DOUBLE option and the 2P ARRANGE
+/// may be dropped. A play planned with one side has no DOUBLE option to lose, but it can lose the
+/// 2P ARRANGE: that is planned for the S-RANDOM of OpenLR2, and a chart may not be placed by it.
+/// `sides` itself is not compared: a different reading of the keys changes it in an ordinary load.
 fn same_options(planned: &PlayOptions, applied: &PlayOptions) -> bool {
+    let one_side = is_lr2(&applied.rule_mode) && applied.sides == 1;
+    // A planned `sides` that was not sent counts as two.
+    let side_gone = one_side && planned.sides != 1;
+    let conversion = applied.extras.key_mode_conversion;
     same_text(&planned.arrange, &applied.arrange)
-        && kept_or_dropped(&planned.arrange_2p, &applied.arrange_2p)
-        && kept_or_dropped(&planned.double_option, &applied.double_option)
+        && side_setting(&planned.arrange_2p, &applied.arrange_2p, one_side)
+        && side_setting(&planned.double_option, &applied.double_option, side_gone)
         && same_text(&planned.rule_mode, &applied.rule_mode)
         && (same_text(&planned.ln_mode, "auto") || same_text(&planned.ln_mode, &applied.ln_mode))
         && planned.constant == applied.constant
         && planned.extras.freq == applied.extras.freq
         && applied.extras.assists & !planned.extras.assists == 0
+        && (conversion == KeyConversion::Off || conversion == planned.extras.key_mode_conversion)
 }
 
 /// The results shown while the seats of a released attempt end.
