@@ -7,6 +7,20 @@ struct Poll {
     expected: Vec<usize>,
 }
 
+/// Column 31 is the DP FLIP flag, between battle and pitch.
+fn checked_flip(row: &[impl AsRef<str>]) -> Result<i32> {
+    ensure!(row.len() >= 33, "capture metadata is missing");
+    for value in row[26..31].iter().chain(&row[32..33]) {
+        ensure!(
+            value.as_ref().parse::<i32>()? == 0,
+            "capture uses unsupported scratch/assist/battle/pitch options"
+        );
+    }
+    let flip = row[31].as_ref().parse()?;
+    ensure!(matches!(flip, 0 | 1), "invalid capture DP FLIP value");
+    Ok(flip)
+}
+
 pub(super) fn headers_from_trace(path: &Path, md5: &str) -> Result<Vec<Record>> {
     let text = std::fs::read_to_string(path)?;
     for line in text.lines().skip(1).filter(|line| line.starts_with("P,")) {
@@ -15,17 +29,11 @@ pub(super) fn headers_from_trace(path: &Path, md5: &str) -> Result<Vec<Record>> 
         if !row[19].is_empty() && !row[19].eq_ignore_ascii_case(md5) {
             continue;
         }
-        for value in &row[26..33] {
-            ensure!(
-                value.parse::<i32>()? == 0,
-                "capture uses unsupported scratch/assist/battle/flip/pitch options"
-            );
-        }
-        let mut headers = Vec::new();
+        let mut headers = vec![Record { ms: 0, op: 206, value: checked_flip(&row)? }];
         for (op, index) in [(103, 22), (153, 23), (105, 24), (155, 25), (200, 20)] {
             headers.push(Record { ms: 0, op, value: row[index].parse()? });
         }
-        for op in [106, 107, 156, 157, 201, 202, 204, 205, 206, 90] {
+        for op in [106, 107, 156, 157, 201, 202, 204, 205, 90] {
             headers.push(Record { ms: 0, op, value: 0 });
         }
         return Ok(headers);
@@ -51,6 +59,7 @@ pub(super) fn compare_poll_trace(
     path: &Path,
     md5: &str,
     seed: u32,
+    flip: i32,
 ) -> Result<Value> {
     let text = std::fs::read_to_string(path)?;
     let mut polls: BTreeMap<u64, Poll> = BTreeMap::new();
@@ -88,12 +97,7 @@ pub(super) fn compare_poll_trace(
             continue;
         }
         trace_hash_present &= !row[19].is_empty();
-        for value in &row[26..33] {
-            ensure!(
-                value.parse::<i32>()? == 0,
-                "capture uses unsupported scratch/assist/battle/flip/pitch options"
-            );
-        }
+        ensure!(checked_flip(&row)? == flip, "DP FLIP changed during capture");
         let timing: i64 = row[2].parse()?;
         let raw_lane: usize = row[3].parse()?;
         let Some(lane) = capture_lane(chart.layout_key_mode().raw(), raw_lane) else {
@@ -220,7 +224,7 @@ mod tests {
             let file = dir.path().join(format!("capture-{key_state}.csv"));
             std::fs::write(&file, content).unwrap();
             let mut judge = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
-            compare_poll_trace(&mut judge, &chart, &file, "testhash", 1).unwrap()
+            compare_poll_trace(&mut judge, &chart, &file, "testhash", 1, 0).unwrap()
         };
         let held = run(2);
         assert_eq!(held["status"], "match", "{held}");
@@ -253,7 +257,7 @@ mod tests {
             RuleMode::Lr2,
         );
         let mut judge = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
-        let result = compare_poll_trace(&mut judge, &chart, &file, "testhash", 1).unwrap();
+        let result = compare_poll_trace(&mut judge, &chart, &file, "testhash", 1, 0).unwrap();
         assert_eq!(result["status"], "match");
         assert_eq!(result["bmz_ex"], 2);
         assert_eq!(result["trace_hash_present"], true);
@@ -262,7 +266,7 @@ mod tests {
         // chart may still be checked, but the missing provenance stays visible.
         std::fs::write(&file, content.replace("testhash", "")).unwrap();
         let mut judge = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
-        let result = compare_poll_trace(&mut judge, &chart, &file, "testhash", 1).unwrap();
+        let result = compare_poll_trace(&mut judge, &chart, &file, "testhash", 1, 0).unwrap();
         assert_eq!(result["status"], "match");
         assert_eq!(result["trace_hash_present"], false);
         // Unsupported options must be rejected, never reported as a match.

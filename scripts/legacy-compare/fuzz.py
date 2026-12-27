@@ -10,7 +10,7 @@ mine hits and stray presses, with a random arrangement and gauge.
 Per case:
 1. load: the oracle (`end 0`) and the BMZ runner (`dump_path`) load the chart
    with the NORMAL arrangement; compared as in loader_vs_oracle.py.
-1b. s-random load: a case whose random arrangement has an S-RANDOM side is loaded again with it
+1b. arranged load: S-RANDOM, DP FLIP and every --dp-matrix case are loaded again
    (per side NORMAL / MIRROR / RANDOM / S-RANDOM, scratch randomisation `randSC`), compared lane by
    lane in order with exact times. A chart OpenLR2 never finishes placing (the oracle gives no
    result within `--hang-timeout`) must be reported by the runner as `would_not_terminate`, and the
@@ -23,6 +23,7 @@ Failing cases keep their chart, replay and both outputs in the output folder.
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import random
@@ -289,11 +290,12 @@ def gen_edges(rng: random.Random, notes: list[tuple], lanes: list[int]) -> list[
 
 
 def replay_bytes(edges, arrange: int, seed: int, gauge: int, fixed: int,
-                 arrange_2p: int | None = None, randsc: int = 0, randsc_2p: int = 0) -> bytes:
-    rows = [(0, op, 0) for op in (107, 201, 202, 204, 205, 206, 90, 157)]
+                 arrange_2p: int | None = None, randsc: int = 0, randsc_2p: int = 0,
+                 dpflip: int = 0) -> bytes:
+    rows = [(0, op, 0) for op in (107, 201, 202, 204, 205, 90, 157)]
     rows += [(0, 103, arrange), (0, 153, arrange if arrange_2p is None else arrange_2p),
              (0, 106, randsc), (0, 156, randsc_2p), (0, 105, fixed), (0, 155, fixed),
-             (0, 200, seed), (0, 101, gauge)]
+             (0, 206, dpflip), (0, 200, seed), (0, 101, gauge)]
     for ms, lane, press in edges:
         rows.append((ms, lane if lane < 10 else lane + 10, press))
     return b"".join(struct.pack("<iB3xi", *r) for r in rows)
@@ -325,9 +327,25 @@ def run_oracle(oracle: Path, text: str, hang_timeout: float | None = None) -> li
 
 
 def run_runner(runner: str, requests: list[dict]) -> list[dict]:
+    if not requests:
+        return []
     proc = subprocess.run([runner], input=("\n".join(json.dumps(r) for r in requests) + "\n").encode("utf-8"),
                           capture_output=True, timeout=36000)
-    return [json.loads(x) for x in proc.stdout.decode("utf-8", "replace").splitlines()]
+    results = [json.loads(x) for x in proc.stdout.decode("utf-8", "replace").splitlines()]
+    if proc.returncode or len(results) != len(requests):
+        raise RuntimeError(f"runner exit {proc.returncode}, {len(results)}/{len(requests)} responses: "
+                           f"{proc.stderr.decode('utf-8', 'replace')[:200]}")
+    return results
+
+
+def dp_matrix(seeds: list[int]):
+    """One hundred DP configurations per LR2 seed, including both scratch options."""
+    options = [(0, 0), (1, 0), (2, 0), (3, 0), (3, 1)]
+    for seed, mode, flip, (p1, sc1), (p2, sc2) in itertools.product(
+            seeds, (10, 14), (0, 1), options, options):
+        yield {"lr2_seed": seed, "keymode": mode, "dpflip": flip,
+               "arrange": p1, "arrange_2p": p2, "randsc": sc1, "randsc_2p": sc2,
+               "s_random": 3 in (p1, p2)}
 
 
 def main() -> int:
@@ -343,7 +361,13 @@ def main() -> int:
                         help="seconds after which an S-RANDOM load of the oracle counts as a hang")
     parser.add_argument("--s-random-share", type=float, default=0.5,
                         help="share of the cases that get an S-RANDOM side")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--dp-flip", action="store_true", help="flip every generated double chart")
+    group.add_argument("--dp-matrix", type=int, nargs="+", metavar="LR2_SEED",
+                       help="replace random charts and options with all 100 DP configurations per seed")
     args = parser.parse_args()
+    if args.dp_matrix and not all(1 <= seed <= 0x7ffe for seed in args.dp_matrix):
+        parser.error("--dp-matrix needs LR2 seeds from 1 to 32766")
     out = Path(args.output).resolve()
     if out.exists():
         shutil.rmtree(out)
@@ -353,17 +377,25 @@ def main() -> int:
     runner = str(Path(args.runner).resolve())
 
     cases = []
-    for i in range(args.count):
+    configurations = dp_matrix(args.dp_matrix) if args.dp_matrix else itertools.repeat(None, args.count)
+    for i, config in enumerate(configurations):
         rng = random.Random(args.seed * 1_000_003 + i)
-        keymode = rng.choice(args.keymodes)
-        text = gen_chart(rng, keymode).encode("ascii")
+        if config:
+            keymode = config["keymode"]
+            text = (Path(__file__).with_name("cases") / f"dp_flip_{keymode}k" / "chart.bms").read_bytes()
+        else:
+            keymode = rng.choice(args.keymodes)
+            text = gen_chart(rng, keymode).encode("ascii")
         suffix = ".pms" if keymode == 9 else ".bms"
         path = work / f"{i:05d}{suffix}"
         path.write_bytes(text)
         # The generator aims at `keymode`; LR2 decides it from the text.
         keymode = lr2_scan_keymode(text, suffix == ".pms")
+        if config and config["keymode"] != keymode:
+            raise ValueError(f"{path} was scanned as {keymode} keys")
         cases.append({"id": i, "rng": rng, "keymode": keymode, "path": str(path),
-                      "md5": hashlib.md5(text).hexdigest(), "lr2_seed": rng.randint(1, 0x7ffe)})
+                      "md5": hashlib.md5(text).hexdigest(),
+                      **(config or {"lr2_seed": rng.randint(1, 0x7ffe)})})
 
     # 1. Load with the NORMAL arrangement.
     chunks = [cases[j::args.jobs] for j in range(args.jobs)]
@@ -409,10 +441,13 @@ def main() -> int:
     with ThreadPoolExecutor(args.jobs) as pool:
         list(pool.map(load, cases))
 
-    # 1b. S-RANDOM load. The arrangement of each case is chosen here; the play uses the same one.
+    # 1b. Arrange the generated charts. A matrix case already has its options.
     for c in cases:
+        if args.dp_matrix:
+            continue
         rng = c["rng"]
         two_sides = c["keymode"] >= 10
+        c["dpflip"] = int(two_sides and args.dp_flip)
         if c["keymode"] == 9:
             # Exercise the shared table, avoiding the out-of-range S-RANDOM draw in LR2.
             arrange, arrange_2p = rng.randrange(3), rng.randrange(3)
@@ -430,8 +465,9 @@ def main() -> int:
         c["arrange"], c["arrange_2p"], c["randsc"], c["randsc_2p"] = arrange, arrange_2p, randsc, randsc_2p
         c["s_random"] = arrange == 3 or (two_sides and arrange_2p == 3)
 
-    s_cases = [c for c in cases if c["status"] == "loaded" and c["s_random"]]
-    chunks = [s_cases[j::args.jobs] for j in range(args.jobs)]
+    arranged_cases = [c for c in cases if c["status"] == "loaded" and
+                      (args.dp_matrix or c["s_random"] or c["dpflip"])]
+    chunks = [arranged_cases[j::args.jobs] for j in range(args.jobs)]
 
     def dump_s(chunk):
         reqs = []
@@ -439,7 +475,7 @@ def main() -> int:
             c["sdump"] = c["path"][:-4] + ".bmz-s-load.csv"
             reqs.append({"chart_path": c["path"], "replay_path": "", "md5": c["md5"], "seed": c["lr2_seed"],
                          "dump_path": c["sdump"], "arrange": c["arrange"], "arrange_2p": c["arrange_2p"],
-                         "randsc": c["randsc"], "randsc_2p": c["randsc_2p"]})
+                         "randsc": c["randsc"], "randsc_2p": c["randsc_2p"], "dpflip": bool(c["dpflip"])})
         for c, r in zip(chunk, run_runner(runner, reqs)):
             c["sdump_status"] = r
 
@@ -447,12 +483,14 @@ def main() -> int:
         list(pool.map(dump_s, chunks))
 
     def load_s(c):
-        config = (c["arrange"], c["arrange_2p"], c["randsc"], c["randsc_2p"], 0)
+        config = (c["arrange"], c["arrange_2p"], c["randsc"], c["randsc_2p"], c["dpflip"])
         try:
             lines = loader_oracle(oracle, {"path": c["path"], "keymode": c["keymode"]}, c["lr2_seed"], config,
                                   args.hang_timeout)
         except LoaderOracleHang:
-            if c["sdump_status"].get("status") == "would_not_terminate":
+            if not c["s_random"]:
+                c["status"], c["reason"] = "oracle_error", "timeout without S-RANDOM"
+            elif c["sdump_status"].get("status") == "would_not_terminate":
                 c["status"] = "wont_terminate"
             else:
                 c["status"] = "s_random_differs"
@@ -467,7 +505,8 @@ def main() -> int:
             c["status"] = "not_placed"
             return
         if status == "would_not_terminate":
-            c["status"], c["load_diffs"] = "s_random_differs", ["BMZ says would_not_terminate but the oracle finished"]
+            c["status"] = "s_random_differs" if c["s_random"] else "arrangement_differs"
+            c["load_diffs"] = ["BMZ says would_not_terminate but the oracle finished"]
             return
         if status != "dumped":
             c["status"], c["reason"] = "bmz_error", c["sdump_status"].get("reason")
@@ -475,10 +514,12 @@ def main() -> int:
         o, b = oracle_view(lines), bmz_view(Path(c["sdump"]))
         diffs = compare_load(o, b) + compare_order(o, b)
         if diffs:
-            c["status"], c["load_diffs"] = "s_random_differs", diffs[:8]
+            Path(c["path"][:-4] + ".oracle-s-load.csv").write_text("\n".join(lines), encoding="utf-8")
+            c["status"] = "s_random_differs" if c["s_random"] else "arrangement_differs"
+            c["load_diffs"] = diffs[:8]
 
     with ThreadPoolExecutor(args.jobs) as pool:
-        list(pool.map(load_s, s_cases))
+        list(pool.map(load_s, arranged_cases))
 
     # 2. Play with the chosen arrangement, gauge and key edges.
     # A chart with no notes is not played: OpenLR2 leaves its judge widths at 0,
@@ -491,8 +532,11 @@ def main() -> int:
         if c["keymode"] == 9:
             lanes = list(range(1, 10))
         c["gauge"] = rng.choice([0, 1, 2, 3])
-        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if c["keymode"] != 9 and 2 in (c["arrange"], c["arrange_2p"]) else 0
-        arranged = (c["arrange"], c["lr2_seed"], c["gauge"], fixed, c["arrange_2p"], c["randsc"], c["randsc_2p"])
+        # DP comparisons use the same fixed key (none) as both loader dumps.
+        can_fix = not (args.dp_matrix or c["dpflip"]) and c["keymode"] != 9
+        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if can_fix and 2 in (c["arrange"], c["arrange_2p"]) else 0
+        arranged = (c["arrange"], c["lr2_seed"], c["gauge"], fixed, c["arrange_2p"],
+                    c["randsc"], c["randsc_2p"], c["dpflip"])
         # Edges are generated against the arranged lanes, so ask the oracle where the notes are.
         replay = replay_bytes([], *arranged)
         try:
@@ -536,8 +580,8 @@ def main() -> int:
             c["status"], c["reason"] = "oracle_undefined" if undefined else "oracle_error", str(error)
             return
         Path(c["path"][:-4] + ".oracle-play.csv").write_text("\n".join(lines), encoding="utf-8")
-        if c["play_status"].get("status") == "unsupported_or_error":
-            reason = c["play_status"].get("reason") or ""
+        if not Path(c["bmz_play"]).is_file() or c["play_status"].get("status") == "unsupported_or_error":
+            reason = c["play_status"].get("reason") or c["play_status"].get("status") or "missing output"
             # Synthetic tempo extremes; the runner caps plays at one hour.
             c["status"] = "skipped_over_one_hour" if "one-hour" in reason else "bmz_play_error"
             c["reason"] = reason
@@ -554,9 +598,11 @@ def main() -> int:
         diff = compare_play(o, b, 0.0)
         c["judgements"] = len(o["J"])
         c["closed"] = bool(o["E"]) and o["E"][1] == "closed"
-        if not diff["equal"] and c["play_status"].get("lr2_undefined"):
+        if c["play_status"].get("lr2_undefined"):
             # OpenLR2 read past a lane buffer (see legacy/cap.rs): its result is undefined.
-            c["status"], c["play_diff"] = "oracle_undefined", {k: v for k, v in diff.items() if v}
+            c["status"] = "oracle_undefined"
+            if not diff["equal"]:
+                c["play_diff"] = {k: v for k, v in diff.items() if v}
         elif not diff["equal"]:
             c["status"] = "play_differs_mine_only_lane" if c["mine_only_lanes"] else "play_differs"
             c["play_diff"] = {k: v for k, v in diff.items() if v}
@@ -572,13 +618,17 @@ def main() -> int:
             c["status"] = "equal_no_notes"
         counts[c["status"]] = counts.get(c["status"], 0) + 1
         row = {k: c.get(k) for k in ("id", "keymode", "md5", "lr2_seed", "status", "reason", "load_diffs",
-                                     "gauge", "arrange", "arrange_2p", "randsc", "randsc_2p", "mine_only_lanes", "edges", "judgements", "closed", "play_diff")}
+                                     "gauge", "arrange", "arrange_2p", "randsc", "randsc_2p", "dpflip",
+                                     "mine_only_lanes", "edges", "judgements", "closed", "play_diff")}
         rows.append({k: v for k, v in row.items() if v not in (None, [])})
     for c in cases:  # keep only failing cases' files
         if c["status"] in ("equal", "equal_no_notes", "wont_terminate", "not_placed"):
             for f in work.glob(f"{c['id']:05d}.*"):
                 f.unlink()
+    s_cases = [c for c in arranged_cases if c["s_random"]]
     summary = {"cases": len(cases), "seed": args.seed, "statuses": counts,
+               "dp_flip_cases": sum(c["dpflip"] for c in cases),
+               "arranged_loads": len(arranged_cases),
                "s_random_cases": len(s_cases),
                "s_random_loads_compared": sum(1 for c in s_cases if "sdump_status" in c),
                "judgements": sum(c.get("judgements", 0) for c in cases),
