@@ -75,7 +75,11 @@ pub struct FinishedPlaySession {
 
 impl FinishedPlaySession {
     pub(crate) fn ranking_total_notes(&self) -> Option<u32> {
-        crate::ir::ranking::play_total_notes(&self.assist, self.result.total_notes)
+        crate::ir::ranking::play_total_notes(
+            &self.assist,
+            self.applied_arrange.key_mode_conversion,
+            self.result.total_notes,
+        )
     }
 
     pub(crate) fn summaries_mut(&mut self) -> impl Iterator<Item = &mut ResultSummary> {

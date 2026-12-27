@@ -2863,6 +2863,20 @@ fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
 }
 
 #[test]
+fn result_ir_omits_counts_for_conversions_that_can_drop_notes() {
+    use crate::config::profile_config::KeyModeConversionConfig;
+
+    let mut finished = debug_boot_finished_play_session();
+    finished.result.autoplay = true;
+    finished.result.total_notes = 12;
+    assert_eq!(finished.ranking_total_notes(), Some(12));
+    for conversion in [KeyModeConversionConfig::SevenToSix, KeyModeConversionConfig::SevenToEight] {
+        finished.applied_arrange.key_mode_conversion = conversion;
+        assert_eq!(finished.ranking_total_notes(), None);
+    }
+}
+
+#[test]
 fn cached_result_ir_covers_autoplay_and_replay_results() {
     use crate::app::result_support::cached_result_ir_applies;
     // オートプレイ・リプレイ再生 (コース中の単曲リザルトを含む)。

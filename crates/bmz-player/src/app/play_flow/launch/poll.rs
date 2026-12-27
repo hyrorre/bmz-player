@@ -596,39 +596,43 @@ impl WinitApp {
         {
             return;
         }
-        let (score_key, target, local_best_ex_score, chart, total_notes) = if let Some(active) =
-            &self.play.active_play
-        {
-            let session = &active.running.gameplay.session;
-            (
-                active.running.score_key,
-                active.running.target_option,
-                active.running.best_ex_score,
-                &session.chart,
-                crate::ir::ranking::play_total_notes(&session.assist, session.scored_total_notes),
-            )
-        } else if let Some(preloaded) = &self.play.preloaded_play_session {
-            let session = &preloaded.preloaded;
-            (
-                session.score_key,
-                preloaded.session_options.target,
-                self.boot.score_db.best_ex_score(session.score_key).ok().flatten(),
-                &session.chart,
-                crate::ir::ranking::play_total_notes(
-                    &session.assist_runtime,
-                    session.render_snapshot_cache.player_note_count,
+        let (score_key, target, local_best_ex_score, chart, total_notes) =
+            if let Some(active) = &self.play.active_play {
+                let session = &active.running.gameplay.session;
+                (
+                    active.running.score_key,
+                    active.running.target_option,
+                    active.running.best_ex_score,
+                    &session.chart,
+                    crate::ir::ranking::play_total_notes(
+                        &session.assist,
+                        active.running.applied_arrange.key_mode_conversion,
+                        session.scored_total_notes,
+                    ),
                 )
-                .filter(|_| {
-                    !preloaded
-                        .session_options
-                        .replay_player
-                        .as_ref()
-                        .is_some_and(|p| p.recorded_judge_assist)
-                }),
-            )
-        } else {
-            return;
-        };
+            } else if let Some(preloaded) = &self.play.preloaded_play_session {
+                let session = &preloaded.preloaded;
+                (
+                    session.score_key,
+                    preloaded.session_options.target,
+                    self.boot.score_db.best_ex_score(session.score_key).ok().flatten(),
+                    &session.chart,
+                    crate::ir::ranking::play_total_notes(
+                        &session.assist_runtime,
+                        session.applied_arrange.key_mode_conversion,
+                        session.render_snapshot_cache.player_note_count,
+                    )
+                    .filter(|_| {
+                        !preloaded
+                            .session_options
+                            .replay_player
+                            .as_ref()
+                            .is_some_and(|p| p.recorded_judge_assist)
+                    }),
+                )
+            } else {
+                return;
+            };
         if !target.uses_ir_ranking() {
             return;
         }

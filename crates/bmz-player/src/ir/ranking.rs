@@ -22,21 +22,22 @@ impl std::fmt::Display for LocalOnlyRule {
 
 impl std::error::Error for LocalOnlyRule {}
 
-/// The library cannot predict a branch, the scratches/wheels removed by
-/// BATTLE AS, or which 7K notes will move to BGM during conversion.
+/// These conversions can move notes to BGM. The ranking remains the original 7K chart's.
+fn moves_notes_to_bgm(conversion: KeyModeConversionConfig) -> bool {
+    matches!(
+        conversion,
+        KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
+    )
+}
+
+/// The library cannot predict a branch or the scratches/wheels removed by BATTLE AS.
 pub(crate) fn library_total_notes(
     chart: &ChartListItem,
     ln_policy: LnScorePolicy,
     double_option: DoubleOptionScoreBucket,
     conversion: KeyModeConversionConfig,
 ) -> Option<u32> {
-    if chart.has_bms_random
-        || chart.kaleid.source.conditional
-        || matches!(
-            conversion,
-            KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
-        )
-    {
+    if chart.has_bms_random || chart.kaleid.source.conditional || moves_notes_to_bgm(conversion) {
         return None;
     }
     let notes = chart.scored_total_notes(ln_policy);
@@ -47,13 +48,17 @@ pub(crate) fn library_total_notes(
     }
 }
 
-/// Effective assists can change the denominator without changing the requested ranking.
+/// Only report the played count if it represents the requested ranking.
 pub(crate) fn play_total_notes(
     assist: &bmz_gameplay::session::AssistRuntime,
+    applied_conversion: KeyModeConversionConfig,
     scored_total_notes: u32,
 ) -> Option<u32> {
     // AUTO SCRATCH raises the assist level without setting a mask bit.
-    (assist.score_update_enabled() && assist.effective_mask == 0).then_some(scored_total_notes)
+    (assist.score_update_enabled()
+        && assist.effective_mask == 0
+        && !moves_notes_to_bgm(applied_conversion))
+    .then_some(scored_total_notes)
 }
 
 /// Parameters that must match within one BMS-IR login. The login's

@@ -3582,13 +3582,18 @@ mod legacy_reread_tests {
 
         let text = "#BPM 120\n#WAV01 a.wav\n#00119:01\n#00116:01\n";
         let library = library_chart(text);
-        let resolved = |text: &str, options: &PlaySessionOptions| {
-            let prepared = read(text, options);
+        let ranking_count = |prepared: &TransformedPlayChart| {
             let cache = PlayRenderSnapshotCache::from_chart(&prepared.chart);
             let scored = bmz_gameplay::score::scored_note_count(&prepared.chart);
             assert_eq!(cache.player_note_count, scored);
-            play_total_notes(&prepared.assist_runtime, cache.player_note_count)
+            play_total_notes(
+                &prepared.assist_runtime,
+                prepared.applied_arrange.key_mode_conversion,
+                cache.player_note_count,
+            )
         };
+        let resolved =
+            |text: &str, options: &PlaySessionOptions| ranking_count(&read(text, options));
         for (double_option, selected, played) in [
             (DoubleOption::Off, Some(2), Some(2)),
             (DoubleOption::Battle, Some(4), Some(4)),
@@ -3628,20 +3633,23 @@ mod legacy_reread_tests {
         }
         let dense_chart = library_chart(&dense);
         assert_eq!(dense_chart.scored_total_notes(key.ln_policy), 16);
-        for conversion in
-            [KeyModeConversionConfig::SevenToSix, KeyModeConversionConfig::SevenToEight]
-        {
+        for (conversion, played, expected) in [
+            (KeyModeConversionConfig::SevenToSix, 12, None),
+            (KeyModeConversionConfig::SevenToEight, 15, None),
+            (KeyModeConversionConfig::SevenToNine, 16, Some(16)),
+            (KeyModeConversionConfig::SpToDp, 16, Some(16)),
+        ] {
             let converted =
                 PlaySessionOptions { key_mode_conversion: conversion, ..options.clone() };
             assert_eq!(
                 library_total_notes(&dense_chart, key.ln_policy, key.double_option, conversion),
-                None
-            );
-            assert_eq!(
-                resolved(&dense, &converted),
-                Some(if conversion == KeyModeConversionConfig::SevenToSix { 12 } else { 15 }),
+                expected,
                 "{conversion:?}"
             );
+            let prepared = read(&dense, &converted);
+            assert_eq!(prepared.applied_arrange.key_mode_conversion, conversion);
+            assert_eq!(bmz_gameplay::score::scored_note_count(&prepared.chart), played);
+            assert_eq!(ranking_count(&prepared), expected, "{conversion:?}");
         }
         options.assist.auto_scratch = true;
         assert_eq!(resolved(text, &options), None);
