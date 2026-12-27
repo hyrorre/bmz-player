@@ -638,17 +638,18 @@ fn is_retryable_transport_error(error: &reqwest::Error) -> bool {
     error.is_timeout() || error.is_connect() || error.is_request()
 }
 
+pub(crate) const RANKING_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Select only retries on re-selection, after the HTTP client's own retries.
 pub(crate) fn ranking_retry_delay(error: &anyhow::Error) -> Option<std::time::Duration> {
-    const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
     if status_code_from_error(error) == Some(StatusCode::REQUEST_TIMEOUT)
         || error
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|error| is_retryable_transport_error(error) || error.is_body())
     {
-        return Some(COOLDOWN);
+        return Some(RANKING_RETRY_COOLDOWN);
     }
-    retry_delay_for_error(error, 0).map(|delay| delay.max(COOLDOWN))
+    retry_delay_for_error(error, 0).map(|delay| delay.max(RANKING_RETRY_COOLDOWN))
 }
 
 fn fallback_retry_delay(attempt: usize) -> std::time::Duration {

@@ -396,7 +396,13 @@ impl SelectIrRanking {
                         {
                             Some(ranking)
                         }
-                        Ok(_) => None,
+                        Ok(_) => {
+                            // The Web filter changed between requests. Refresh all scopes
+                            // together on a later selection, respecting any longer Retry-After.
+                            retry_after =
+                                retry_after.max(Some(crate::ir::bms_ir::RANKING_RETRY_COOLDOWN));
+                            None
+                        }
                         Err(error) => {
                             retry_after = retry_after.max(self.retry_delay(&error));
                             None

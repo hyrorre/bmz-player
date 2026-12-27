@@ -1093,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn bms_ir_drops_incompatible_rivals_and_retries_only_transient_scope_errors() {
+    fn bms_ir_retries_mismatched_scopes_on_reselection_and_respects_retry_after() {
         let url = "https://select-scope.test";
         let config = bms_config(url);
         RankingSession::logged_in(&url.parse().unwrap(), 123, true);
@@ -1111,36 +1111,80 @@ mod tests {
                 None,
             );
         };
-        let mut select = SelectIrRanking::default();
-        update(&mut select, Some(sha));
-        let (key, since) = select.pending.take().unwrap();
-        select.in_flight = Some(("ctx".into(), key, since));
         let mut global = raw_global_ranking(sha, 2, 1500, 4);
         global.all_rules =
             Some(serde_json::from_str(r#"{"applied":true,"clients":["bmz"]}"#).unwrap());
         let mut friends = raw_self_and_rivals_ranking(sha, 1, 1500, 2);
         friends.all_rules =
             Some(serde_json::from_str(r#"{"applied":true,"clients":["lr2"]}"#).unwrap());
-        let busy = crate::ir::http_response_error_without_body(
-            "rivals",
-            reqwest::StatusCode::TOO_MANY_REQUESTS,
-            Some("20"),
-        );
-        select
-            .sender
-            .send(("ctx".into(), sha, since, Ok((global, Some(Ok(friends)), Some(Err(busy))))))
-            .unwrap();
-        update(&mut select, Some(sha));
-        let cached = select.cache.get_mut(&sha).unwrap();
-        assert_eq!(cached.global_ranking.as_ref().unwrap().self_rank, Some(2));
-        assert!(cached.self_and_rivals_ranking.is_none());
-        assert!(cached.self_and_rivals_battle_entries.is_empty());
-        assert!(cached.rival_targets.is_empty());
-        assert_eq!(cached.retry_after, Some(Duration::from_secs(20)));
-        cached.completed_at = Instant::now() - Duration::from_secs(21);
-        update(&mut select, None);
-        update(&mut select, Some(sha));
-        assert_eq!(select.pending.unwrap().0, key);
+        let busy = || {
+            crate::ir::http_response_error_without_body(
+                "rivals",
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                Some("20"),
+            )
+        };
+        let mut rivals = friends.clone();
+        rivals.ranking.scope = IrRankingScope::Rivals;
+        for (with_self, rivals_only, seconds) in [
+            (Some(Ok(friends.clone())), None, 10),
+            (None, Some(Ok(rivals.clone())), 10),
+            (Some(Ok(friends.clone())), Some(Err(busy())), 20),
+            (Some(Err(busy())), Some(Ok(rivals.clone())), 20),
+        ] {
+            let mut select = SelectIrRanking::default();
+            update(&mut select, Some(sha));
+            // The player selected the rival scope on an earlier row.
+            select.active_scope = SelectIrRankingScope::SelfAndRivals;
+            let (key, since) = select.pending.take().unwrap();
+            select.in_flight = Some(("ctx".into(), key, since));
+            select
+                .sender
+                .send(("ctx".into(), sha, since, Ok((global.clone(), with_self, rivals_only))))
+                .unwrap();
+            update(&mut select, Some(sha));
+            let cached = &select.cache[&sha];
+            assert_eq!(cached.global_ranking.as_ref().unwrap().self_rank, Some(2));
+            assert!(cached.self_and_rivals_ranking.is_none());
+            assert!(cached.self_and_rivals_battle_entries.is_empty());
+            assert!(cached.rival_targets.is_empty());
+            assert_eq!(cached.retry_after, Some(Duration::from_secs(seconds)));
+            assert_eq!(select.active_snapshot_for(&config, Some(sha)).scope, SkinIrScope::Global);
+            assert_eq!(select.battle_entries_for(Some(sha))[0].rank, 2);
+            update(&mut select, None);
+            update(&mut select, Some(sha));
+            assert!(select.pending.is_none());
+            select.cache.get_mut(&sha).unwrap().completed_at =
+                Instant::now() - Duration::from_secs(seconds + 1);
+            update(&mut select, Some(sha));
+            assert!(select.pending.is_none());
+            update(&mut select, None);
+            update(&mut select, Some(sha));
+            let (refresh, since) = select.pending.take().unwrap();
+            assert_eq!(refresh, key);
+
+            let mut current = global.clone();
+            current.all_rules = friends.all_rules.clone();
+            let mut no_friends = friends.clone();
+            no_friends.ranking.entries.clear();
+            select.in_flight = Some(("ctx".into(), refresh, since));
+            select
+                .sender
+                .send((
+                    "ctx".into(),
+                    sha,
+                    since,
+                    Ok((current, Some(Ok(no_friends)), Some(Ok(rivals.clone())))),
+                ))
+                .unwrap();
+            update(&mut select, Some(sha));
+            let cached = &select.cache[&sha];
+            assert!(cached.self_and_rivals_ranking.is_some());
+            assert!(!cached.rival_targets.is_empty());
+            assert_eq!(cached.retry_after, None);
+            assert_eq!(select.active_snapshot_for(&config, Some(sha)).scope, SkinIrScope::Rival);
+            assert!(select.battle_entries_for(Some(sha)).is_empty());
+        }
     }
 
     #[test]

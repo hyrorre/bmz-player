@@ -140,6 +140,12 @@ impl SelectIrRanking {
         };
         match self.active_scope {
             SelectIrRankingScope::Global => &entry.global_battle_entries,
+            // Match the displayed Global fallback. A loaded empty rival list stays empty.
+            SelectIrRankingScope::SelfAndRivals
+                if self.bms_ir_session.is_some() && entry.self_and_rivals.is_none() =>
+            {
+                &entry.global_battle_entries
+            }
             SelectIrRankingScope::SelfAndRivals => &entry.self_and_rivals_battle_entries,
         }
     }
