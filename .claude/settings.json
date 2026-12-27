@@ -68,6 +68,8 @@
       "PowerShell(Get-ChildItem *)"
     ],
     "ask": [
+      "Bash(agy --sandbox --disable-slash-commands --model *)",
+      "PowerShell(agy --sandbox --disable-slash-commands --model *)",
       "Bash(git push *)",
       "PowerShell(git push *)"
     ],
@@ -76,6 +78,7 @@
       "Bash(bun run deploy *)",
       "Bash(bun run db:migrate:remote *)",
       "Bash(bun run db:execute:remote *)",
+      "Bash(bun run db:execute:remote:exported *)",
       "Bash(bun run db:export:remote *)",
       "Bash(*wrangler deploy *)",
       "Bash(*wrangler d1 * --remote *)",
@@ -84,6 +87,7 @@
       "PowerShell(bun run deploy *)",
       "PowerShell(bun run db:migrate:remote *)",
       "PowerShell(bun run db:execute:remote *)",
+      "PowerShell(bun run db:execute:remote:exported *)",
       "PowerShell(bun run db:export:remote *)",
       "PowerShell(*wrangler deploy *)",
       "PowerShell(*wrangler d1 * --remote *)",

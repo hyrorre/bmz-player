@@ -9,11 +9,29 @@ prefix_rule(pattern = ["cargo", "test"], decision = "allow")
 prefix_rule(pattern = ["cargo", "build"], decision = "allow")
 prefix_rule(pattern = ["rg"], decision = "allow")
 prefix_rule(pattern = ["bun", "run", "test:ir"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:unit"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:submission"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:moderation"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:auth"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:ui"], decision = "allow")
+prefix_rule(pattern = ["bun", "run", "test:ir:replay"], decision = "allow")
 prefix_rule(pattern = ["bun", "run", "test:i18n"], decision = "allow")
 prefix_rule(pattern = ["bunx", "vue-tsc"], decision = "allow")
 prefix_rule(pattern = ["bunx", "prettier", "--check"], decision = "allow")
 
+# Gemini への送信前に確認する。
+prefix_rule(pattern = ["agy", "--sandbox", "--disable-slash-commands", "--model"], decision = "prompt")
+
+# GitHub の参照。
+prefix_rule(pattern = ["gh", "pr", ["view", "list", "checks", "diff"]], decision = "allow")
+prefix_rule(pattern = ["gh", "issue", ["view", "list"]], decision = "allow")
+prefix_rule(pattern = ["gh", "repo", "view"], decision = "allow")
+prefix_rule(pattern = ["gh", "search", "code"], decision = "allow")
+
 # Git の確認・ローカル変更コマンド。
+prefix_rule(pattern = ["git", "config", "--get"], decision = "allow")
+prefix_rule(pattern = ["git", ["rev-parse", "ls-files", "merge-base", "check-ignore"]], decision = "allow")
+prefix_rule(pattern = ["git", "cat-file", "-p"], decision = "allow")
 prefix_rule(pattern = ["git", "status"], decision = "allow")
 prefix_rule(pattern = ["git", "diff"], decision = "allow")
 prefix_rule(pattern = ["git", "log"], decision = "allow")
@@ -21,7 +39,7 @@ prefix_rule(pattern = ["git", "show"], decision = "allow")
 prefix_rule(pattern = ["git", "add"], decision = "allow")
 prefix_rule(pattern = ["git", "commit"], decision = "allow")
 
-# push は実行ごとに確認する。
+# --force-with-lease を含む push は実行ごとに確認する。
 prefix_rule(
     pattern = ["git", "push"],
     decision = "prompt",
@@ -40,6 +58,10 @@ prefix_rule(
     justification = "force push は禁止です。",
 )
 
+# 先頭一致のため、上記と下記以外の引数順は push の確認対象。
+prefix_rule(pattern = ["git", "push", "origin", ["--force", "-f"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", "origin", "main", ["--force", "-f"]], decision = "forbidden")
+
 # リモート環境の変更・データ操作は禁止する。
 prefix_rule(
     pattern = ["bun", "run", "deploy"],
@@ -52,7 +74,7 @@ prefix_rule(
     justification = "リモート DB の migration は禁止です。",
 )
 prefix_rule(
-    pattern = ["bun", "run", "db:execute:remote"],
+    pattern = ["bun", "run", ["db:execute:remote", "db:execute:remote:exported"]],
     decision = "forbidden",
     justification = "リモート DB の SQL 実行は禁止です。",
 )
@@ -71,3 +93,11 @@ prefix_rule(
     decision = "forbidden",
     justification = "Wrangler によるデプロイは禁止です。",
 )
+
+# package.json の D1 コマンドに合わせる。別の引数順や DB 名は対象外。
+prefix_rule(pattern = ["wrangler", "d1", ["execute", "export"], "DB", "--remote"], decision = "forbidden")
+prefix_rule(pattern = ["bunx", "wrangler", "d1", ["execute", "export"], "DB", "--remote"], decision = "forbidden")
+prefix_rule(pattern = ["wrangler", "d1", "migrations", "apply", "DB", "--remote"], decision = "forbidden")
+prefix_rule(pattern = ["bunx", "wrangler", "d1", "migrations", "apply", "DB", "--remote"], decision = "forbidden")
+prefix_rule(pattern = ["wrangler", "d1", "migrations", "apply", "DB", "--config", "wrangler.jsonc", "--remote"], decision = "forbidden")
+prefix_rule(pattern = ["bunx", "wrangler", "d1", "migrations", "apply", "DB", "--config", "wrangler.jsonc", "--remote"], decision = "forbidden")
