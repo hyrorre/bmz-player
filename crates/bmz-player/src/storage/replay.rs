@@ -865,48 +865,8 @@ fn write_replay_bytes(path: &Path, bytes: &[u8], sync_file: bool) -> Result<()> 
     if sync_file {
         tmp.as_file().sync_all()?;
     }
-    #[cfg(windows)]
-    let result = persist_replay(tmp, path, std::thread::sleep);
-    #[cfg(not(windows))]
-    let result = tmp.persist(path);
-    result.map_err(|error| error.error)?;
+    crate::atomic_file::persist(tmp, path).map_err(|error| error.error)?;
     Ok(())
-}
-
-#[cfg(windows)]
-fn persist_replay(
-    mut tmp: tempfile::NamedTempFile,
-    path: &Path,
-    mut wait: impl FnMut(std::time::Duration),
-) -> Result<std::fs::File, tempfile::PersistError> {
-    // A reader can briefly prevent MoveFileExW from replacing the old replay.
-    // Keep the completed temp file and never unlink the destination ourselves.
-    for delay_ms in [2, 4, 8, 16] {
-        match tmp.persist(path) {
-            Err(error) if replay_replace_busy(path, &error.error) => {
-                tmp = error.file;
-                wait(std::time::Duration::from_millis(delay_ms));
-            }
-            result => return result,
-        }
-    }
-    tmp.persist(path)
-}
-
-#[cfg(windows)]
-fn replay_replace_busy(path: &Path, error: &std::io::Error) -> bool {
-    use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-    };
-
-    match error.raw_os_error().map(|code| code as u32) {
-        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => true,
-        // Windows also reports access denied for open destinations. Skip obvious
-        // permanent failures such as a directory or a read-only file.
-        Some(ERROR_ACCESS_DENIED) => std::fs::symlink_metadata(path)
-            .is_ok_and(|meta| meta.is_file() && !meta.permissions().readonly()),
-        _ => false,
-    }
 }
 
 /// Route dropped files and bare CLI paths. The decoder detects gzip from the contents.
@@ -1215,73 +1175,6 @@ mod tests {
     use bmz_core::time::TimeUs;
 
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn replay_replace_retries_the_same_temp_file_after_a_reader_closes() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("slot.bmzreplay");
-        std::fs::write(&target, b"old").unwrap();
-        let mut reader = Some(
-            std::fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(&target).unwrap(),
-        );
-        let mut tmp = tempfile::NamedTempFile::new_in(root.path()).unwrap();
-        tmp.write_all(b"new").unwrap();
-        let pending = tmp.path().to_owned();
-
-        persist_replay(tmp, &target, |_| {
-            assert_eq!(std::fs::read(&target).unwrap(), b"old");
-            assert_eq!(std::fs::read(&pending).unwrap(), b"new");
-            drop(reader.take());
-        })
-        .unwrap();
-        assert!(reader.is_none());
-        assert!(!pending.exists());
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn replay_replace_does_not_wait_on_success_or_a_directory_target() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("slot.bmzreplay");
-        let persist = |path: &Path| {
-            let tmp = tempfile::NamedTempFile::new_in(root.path()).unwrap();
-            persist_replay(tmp, path, |_| panic!("unexpected retry for {path:?}"))
-        };
-        persist(&target).unwrap();
-        assert!(persist(root.path()).is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn replay_replace_limits_retries_to_possible_windows_lock_errors() {
-        use windows_sys::Win32::Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_DISK_FULL, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
-        };
-
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("slot.bmzreplay");
-        let busy = |code: u32| {
-            replay_replace_busy(&target, &std::io::Error::from_raw_os_error(code as i32))
-        };
-        assert!(!busy(ERROR_ACCESS_DENIED));
-        std::fs::write(&target, b"old").unwrap();
-        assert!(busy(ERROR_ACCESS_DENIED));
-        assert!(busy(ERROR_SHARING_VIOLATION));
-        assert!(busy(ERROR_LOCK_VIOLATION));
-        assert!(!busy(ERROR_DISK_FULL));
-
-        let original = target.metadata().unwrap().permissions();
-        let mut readonly = original.clone();
-        readonly.set_readonly(true);
-        std::fs::set_permissions(&target, readonly).unwrap();
-        assert!(!busy(ERROR_ACCESS_DENIED));
-        std::fs::set_permissions(&target, original).unwrap();
-    }
 
     #[test]
     fn failed_replay_rename_cleans_up_only_its_own_temp_file() {

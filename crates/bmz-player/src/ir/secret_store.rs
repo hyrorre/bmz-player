@@ -266,7 +266,7 @@ impl<'a> SecretSlot<'a> {
         }
         temp.write_all(secret.as_bytes())?;
         temp.as_file().sync_all()?;
-        temp.persist(&self.file_path).with_context(|| {
+        crate::atomic_file::persist(temp, &self.file_path).with_context(|| {
             format!("failed to replace IR secret: {}", self.file_path.display())
         })?;
         Ok(())
@@ -282,6 +282,27 @@ impl<'a> SecretSlot<'a> {
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_secret_survives_failed_replacement_without_leaving_a_temp_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("test.json");
+        let slot =
+            SecretSlot::new("ir", "test", root.path(), path.clone(), IrCredentialStoreConfig::File);
+        slot.save("old").unwrap();
+        let reader =
+            std::fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        assert!(slot.save("new").is_err());
+        assert_eq!(slot.load().unwrap().as_deref(), Some("old"));
+        assert_eq!(root.path().read_dir().unwrap().count(), 1);
+        drop(reader);
+        slot.save("new").unwrap();
+        assert_eq!(slot.load().unwrap().as_deref(), Some("new"));
+    }
 
     #[test]
     fn logout_distinguishes_an_unavailable_store_from_an_empty_one() {

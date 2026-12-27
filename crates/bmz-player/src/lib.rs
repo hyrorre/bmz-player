@@ -22,6 +22,7 @@ pub mod animated_bga;
 pub mod app;
 pub mod archive_resources;
 pub mod assist;
+mod atomic_file;
 pub mod audio;
 pub mod bootstrap;
 pub mod cache_cleanup;

@@ -175,6 +175,7 @@ GET    /api/v1/admin/moderation/audit-logs     # 管理者: 監査ログ（?targ
 | `File`（既定） | プロファイル配下のJSONファイル（unixでは0600） |
 | `Os` | OSのcredential store（Keychain / Credential Manager / Secret Service）。既存のファイルは初回のアクセス時に移します |
 
+- Windowsで既存の認証情報や署名鍵のファイルを置換するとき、共有違反・ロック違反、または読み取り専用属性のない通常ファイルへのアクセス拒否が発生した場合は、同じ一時ファイルで2、4、8、16ms後に順次再試行します。置換前に元のファイルは削除しません。
 - OSのcredential storeでは、serviceを`bmz.ir.<provider_key>`（token）と`bmz.ir-device-key.<provider_key>`（署名鍵）、userをプロファイルディレクトリの絶対パスにします。同じマシンの複数のプロファイルが衝突しないようにするためです。
 - 既定をファイルにしているのは、開発時にKeychainの許可ダイアログが出ないようにするためです。
 - LinuxのビルドはSecret Service用にlibdbusが必要です。
