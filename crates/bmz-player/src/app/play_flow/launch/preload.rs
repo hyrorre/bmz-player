@@ -3721,6 +3721,55 @@ mod openlr2_battle_placement_tests {
         "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00218:01\n#00319:01\n#00121:00\n";
 
     #[test]
+    fn lr2_fixed_battle_replays_keep_the_played_keys_without_flip() {
+        let five = "#BPM 120\n#WAV01 a.wav\n#00111:01010101\n#00118:00\n";
+        for (text, expected_list, played_mode, press, hold) in [
+            (five, SourceKeyMode::K5, SourceKeyMode::K7, Lane::Key6, Lane::Key7),
+            (LISTED_AS_SP, SourceKeyMode::K7, SourceKeyMode::K14, Lane::Key8, Lane::Scratch2),
+        ] {
+            let (dir, library, id, listed) = imported(text);
+            assert_eq!(listed, expected_list);
+            for arrange in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::Random] {
+                let start =
+                    PlayStartOptions { arrange, bms_random_seed: Some(1), ..Default::default() };
+                let played = started(&library, id, listed, start).unwrap();
+                assert_eq!(played.chart.source_key_mode(), played_mode);
+                let mut replay = saved_replay(dir.path(), &played);
+                assert_eq!(replay.double_option(), DoubleOption::Off);
+                assert_eq!(replay.arrange_option(), arrange);
+                assert_battle_input_kept(&library, id, replay.clone(), press, hold);
+                replay.lr2_seed = None;
+                assert_battle_input_kept(&library, id, replay.clone(), press, hold);
+                replay.version = 3;
+                replay.bms_random_choices = None;
+                replay.bms_switch_choices = None;
+                assert_battle_input_kept(&library, id, replay, press, hold);
+            }
+        }
+    }
+
+    #[test]
+    fn lr2_fixed_battle_replay_filters_display_inputs_on_a_double_listing() {
+        let (dir, library, id, listed) = imported(SECOND_SIDE_TEXT);
+        assert_eq!(listed, SourceKeyMode::K14);
+        let start = PlayStartOptions { bms_random_seed: Some(1), ..Default::default() };
+        let played = started(&library, id, listed, start).unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K7);
+        let mut replay = saved_replay(dir.path(), &played);
+        replay.events.push(bmz_core::replay::ReplayEvent { lane: Lane::Key8, ..replay.events[0] });
+        replay.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+            lane: Lane::Scratch2,
+            alternate_scratch: false,
+            started_at: bmz_core::time::TimeUs(0),
+            scratch_direction: None,
+        });
+        check_battle_replay(&library, id, &mut replay).unwrap();
+        assert_eq!(replay.events.len(), 1);
+        assert_eq!(replay.events[0].lane, Lane::Key1);
+        assert!(replay.ready_holds.is_empty());
+    }
+
+    #[test]
     fn a_recorded_dp_flip_survives_an_sp_listing_in_battle() {
         let (dir, library, id, listed) = imported(LISTED_AS_SP);
         assert_eq!(listed, SourceKeyMode::K7);
@@ -4195,25 +4244,32 @@ mod openlr2_battle_placement_tests {
     }
 
     #[test]
-    fn an_old_dsc_replay_with_bmz_s_random_keeps_the_imported_second_side() {
-        let text = "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#RANDOM 2\n#IF 2\n#00321:01\n#ENDIF\n\
-            #ENDRANDOM\n#00111:01\n#00216:01\n";
-        let (dir, library, id, _) = imported(text);
-        let old = PlaySessionOptions {
-            rule_mode: RuleMode::Lr2,
-            lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
-            bms_random_choices: Some(vec![2]),
-            arrange_2p: ArrangeOption::SRandom,
-            arrange_seed_2p: Some(109),
-            double_option: DoubleOption::Flip,
-            lr2_placement: Lr2PlacementMode::Recorded,
-            ..Default::default()
-        };
-        let played = prepare_play_chart(&library, id, &old, false).unwrap();
-        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K10);
-        let mut replay = saved_replay(dir.path(), &played);
-        replay.judge_revision = 9;
-        assert_battle_input_kept(&library, id, replay, Lane::Key8, Lane::Scratch2);
+    fn an_old_dsc_replay_keeps_the_second_side_of_the_recorded_branch() {
+        for (branch, arrange_2p, double_option) in [
+            (1, ArrangeOption::Normal, DoubleOption::Off),
+            (2, ArrangeOption::SRandom, DoubleOption::Flip),
+        ] {
+            let text = format!(
+                "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#RANDOM 2\n#IF {branch}\n#00321:01\n\
+                 #ENDIF\n#ENDRANDOM\n#00111:01\n#00216:01\n"
+            );
+            let (dir, library, id, _) = imported(&text);
+            let old = PlaySessionOptions {
+                rule_mode: RuleMode::Lr2,
+                lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
+                bms_random_choices: Some(vec![branch]),
+                arrange_2p,
+                arrange_seed_2p: Some(109),
+                double_option,
+                lr2_placement: Lr2PlacementMode::Recorded,
+                ..Default::default()
+            };
+            let played = prepare_play_chart(&library, id, &old, false).unwrap();
+            assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K10);
+            let mut replay = saved_replay(dir.path(), &played);
+            replay.judge_revision = 9;
+            assert_battle_input_kept(&library, id, replay, Lane::Key8, Lane::Scratch2);
+        }
     }
 
     #[test]

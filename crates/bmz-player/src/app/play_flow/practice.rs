@@ -245,8 +245,8 @@ pub(super) fn prepare_battle_replay(
 
 /// Validate the input in the mode the recorded chart used. An unselected
 /// branch can hide 2P notes, while an empty 2P channel can make LR2 play a
-/// chart listed as SP in DP. FLIP can put every input on that second side,
-/// and even BMZ's S-RANDOM can use keys 6 and 7 on a chart listed as 5K.
+/// chart listed as SP in DP. This also changes the input lanes for NORMAL,
+/// MIRROR and RANDOM, even if the recording did not use FLIP.
 fn battle_replay_key_mode(
     library_db: &crate::storage::library_db::LibraryDatabase,
     chart_id: i64,
@@ -257,22 +257,18 @@ fn battle_replay_key_mode(
 ) -> Result<SourceKeyMode> {
     use bmz_chart::import::BmsRandomSource;
     let placed = crate::screens::play_start::openlr2_placed_sides(replay).contains(&true);
-    let lr2_layout = rule == RuleMode::Lr2
-        && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms
-        && (replay.double_option() == DoubleOption::Flip
-            || [replay.arrange_option(), replay.arrange_2p_option()]
-                .into_iter()
-                .any(crate::screens::play_session::is_lr2_s_random));
-    let random = if let Some(seed) = replay.lr2_seed.filter(|_| placed || lr2_layout) {
+    let lr2_bms = rule == RuleMode::Lr2
+        && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms;
+    let random = if let Some(seed) = replay.lr2_seed.filter(|_| placed || lr2_bms) {
         BmsRandomSource::Lr2Seed(seed)
-    } else if lr2_layout
+    } else if lr2_bms
         && (replay.bms_random_choices.is_some() || replay.bms_switch_choices.is_some())
     {
         BmsRandomSource::Choices {
             random: replay.bms_random_choices.clone().unwrap_or_default(),
             switches: replay.bms_switch_choices.clone().unwrap_or_default(),
         }
-    } else if lr2_layout && replay.uses_legacy_seed_scheme() {
+    } else if lr2_bms && replay.uses_legacy_seed_scheme() {
         BmsRandomSource::Seed(replay.arrange_seed.map(|seed| seed as u64))
     } else {
         return Ok(crate::play_key_modes::playback_source_mode(
