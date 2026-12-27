@@ -26,6 +26,37 @@ fn egui_scene_name(scene_kind: AppSceneKind) -> &'static str {
     }
 }
 
+fn skin_settings_paths(
+    skin: &SkinConfig,
+    requested: Option<&str>,
+) -> [(String, bool, BTreeMap<String, String>); 17] {
+    // Only the requested path needs its slot options (Qwilight option visibility).
+    let slot = |kind: SkinSlot, path: &String, options: &BTreeMap<String, String>| {
+        let options =
+            if requested == Some(path.as_str()) { options.clone() } else { BTreeMap::new() };
+        (path.clone(), kind.is_play(), options)
+    };
+    [
+        slot(SkinSlot::Select, &skin.select, &skin.select_options),
+        slot(SkinSlot::Decide, &skin.decide, &skin.decide_options),
+        slot(SkinSlot::Result, &skin.result, &skin.result_options),
+        slot(SkinSlot::Play4, &skin.play4, &skin.play4_options),
+        slot(SkinSlot::Play5, &skin.play5, &skin.play5_options),
+        slot(SkinSlot::Play6, &skin.play6, &skin.play6_options),
+        slot(SkinSlot::Play7, &skin.play7, &skin.play7_options),
+        slot(SkinSlot::Play8, &skin.play8, &skin.play8_options),
+        slot(SkinSlot::Play9, &skin.play9, &skin.play9_options),
+        slot(SkinSlot::Play10, &skin.play10, &skin.play10_options),
+        slot(SkinSlot::Play14, &skin.play14, &skin.play14_options),
+        slot(SkinSlot::Play24, &skin.play24, &skin.play24_options),
+        slot(SkinSlot::Play48, &skin.play48, &skin.play48_options),
+        slot(SkinSlot::Battle5, &skin.battle5, &skin.battle5_options),
+        slot(SkinSlot::Battle7, &skin.battle7, &skin.battle7_options),
+        slot(SkinSlot::Battle24, &skin.battle24, &skin.battle24_options),
+        slot(SkinSlot::CourseResult, &skin.course_result, &skin.course_result_options),
+    ]
+}
+
 fn practice_panel_context(
     practice: Option<&mut PracticeSession>,
     media_ready: bool,
@@ -480,34 +511,7 @@ impl WinitApp {
         let skin = &self.boot.profile_config.skin;
         let requested =
             self.ui.egui.as_ref().and_then(|egui| egui.skin_settings_path(skin)).map(str::to_owned);
-        // Only the requested path needs its slot options (Qwilight option visibility).
-        let slot = |path: &String, play: bool, options: &BTreeMap<String, String>| {
-            let options = if requested.as_deref() == Some(path.as_str()) {
-                options.clone()
-            } else {
-                BTreeMap::new()
-            };
-            (path.clone(), play, options)
-        };
-        let paths = [
-            slot(&skin.select, false, &skin.select_options),
-            slot(&skin.decide, false, &skin.decide_options),
-            slot(&skin.result, false, &skin.result_options),
-            slot(&skin.play4, true, &skin.play4_options),
-            slot(&skin.play5, true, &skin.play5_options),
-            slot(&skin.play6, true, &skin.play6_options),
-            slot(&skin.play7, true, &skin.play7_options),
-            slot(&skin.play8, true, &skin.play8_options),
-            slot(&skin.play9, true, &skin.play9_options),
-            slot(&skin.play10, true, &skin.play10_options),
-            slot(&skin.play14, true, &skin.play14_options),
-            slot(&skin.play24, true, &skin.play24_options),
-            slot(&skin.play48, true, &skin.play48_options),
-            slot(&skin.battle5, true, &skin.battle5_options),
-            slot(&skin.battle7, true, &skin.battle7_options),
-            slot(&skin.battle24, true, &skin.battle24_options),
-            slot(&skin.course_result, true, &skin.course_result_options),
-        ];
+        let paths = skin_settings_paths(skin, requested.as_deref());
         let [
             select,
             decide,
@@ -1511,6 +1515,99 @@ fn select_ir_inputs_recheck_options_before_the_next_frame() {
     assert_eq!(app.select.ir_battle.cursor, 6);
     app.apply_select_scroll_slider(0.0);
     assert_eq!(app.select.ir_battle.cursor, 0);
+}
+
+#[cfg(test)]
+mod skin_settings_tests {
+    use super::*;
+    use crate::app::skin_catalog::skin_defs_from_path;
+
+    #[test]
+    fn skin_settings_classify_common_and_play_slots() {
+        let skin = SkinConfig {
+            select: "select".into(),
+            decide: "decide".into(),
+            result: "result".into(),
+            play4: "play4".into(),
+            play5: "play5".into(),
+            play6: "play6".into(),
+            play7: "play7".into(),
+            play8: "play8".into(),
+            play9: "play9".into(),
+            play10: "play10".into(),
+            play14: "play14".into(),
+            play24: "play24".into(),
+            play48: "play48".into(),
+            battle5: "battle5".into(),
+            battle7: "battle7".into(),
+            battle24: "battle24".into(),
+            course_result: "course_result".into(),
+            ..Default::default()
+        };
+        let paths = skin_settings_paths(&skin, None);
+        assert_eq!(
+            paths.each_ref().map(|(path, play, _)| (path.as_str(), *play)),
+            [
+                ("select", false),
+                ("decide", false),
+                ("result", false),
+                ("play4", true),
+                ("play5", true),
+                ("play6", true),
+                ("play7", true),
+                ("play8", true),
+                ("play9", true),
+                ("play10", true),
+                ("play14", true),
+                ("play24", true),
+                ("play48", true),
+                ("battle5", true),
+                ("battle7", true),
+                ("battle24", true),
+                ("course_result", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn course_result_settings_only_load_declared_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("skins")).unwrap();
+        let course = root.join("skins/course.json");
+        let play = root.join("skins/play.json");
+        std::fs::write(&course, r#"{"type":15,"w":640,"h":480}"#).unwrap();
+        std::fs::write(&play, r#"{"type":0,"w":640,"h":480}"#).unwrap();
+        let app_paths = crate::paths::AppPaths::from_dirs(
+            root.to_path_buf(),
+            root.to_path_buf(),
+            root.to_path_buf(),
+            root.to_path_buf(),
+        );
+        let skin = SkinConfig {
+            course_result: course.to_string_lossy().into_owned(),
+            play7: play.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let load = |requested: &str| {
+            let (path, play, options) = skin_settings_paths(&skin, Some(requested))
+                .into_iter()
+                .find(|(path, _, _)| path == requested)
+                .unwrap();
+            skin_defs_from_path(&app_paths, &skin, &path, play, Some(&options))
+        };
+        assert!(load(&skin.course_result).offset.is_empty());
+        std::fs::write(
+            &course,
+            r#"{"type":15,"w":640,"h":480,"offset":[{"name":"Course label","id":123,"x":true}]}"#,
+        )
+        .unwrap();
+        let offsets = load(&skin.course_result).offset;
+        assert_eq!(offsets.len(), 1);
+        assert_eq!((offsets[0].id, offsets[0].name.as_str()), (123, "Course label"));
+        assert!(offsets[0].x);
+        assert!(load(&skin.play7).offset.iter().any(|offset| offset.id == 10));
+    }
 }
 
 #[cfg(test)]
