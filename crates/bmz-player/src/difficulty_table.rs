@@ -206,6 +206,21 @@ fn json_header_url(source_url: &str) -> &str {
     }
 }
 
+/// Whether `url` names a JSON header by its path. The suffix is read from the
+/// parsed path so a fragment or a query does not hide it, as in
+/// `header.json#top` or `header.json?v=1`. A URL that does not parse is
+/// tested as a whole.
+fn is_json_header_url(url: &str) -> bool {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => has_json_suffix(parsed.path()),
+        Err(_) => has_json_suffix(url),
+    }
+}
+
+fn has_json_suffix(path: &str) -> bool {
+    path.get(path.len().saturating_sub(5)..).is_some_and(|tail| tail.eq_ignore_ascii_case(".json"))
+}
+
 /// Fetches and parses one difficulty table with an existing HTTP client.
 ///
 /// The caller can run multiple independent sources concurrently while keeping
@@ -215,7 +230,7 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     source_url: &str,
     fetched_at: i64,
 ) -> Result<FetchedDifficultyTable> {
-    let head_url = if source_url.ends_with(".json") {
+    let head_url = if is_json_header_url(source_url) {
         json_header_url(source_url).to_string()
     } else {
         let response = fetch_table_response(client, source_url, "HTML").await?;
@@ -719,6 +734,87 @@ mod tests {
         let tables = crate::config::app_config::AppConfig::default().tables;
         assert!(tables.sources.iter().any(|source| source.url == LN_HEADER_URL));
         assert!(!tables.sources.iter().any(|source| source.url == old));
+    }
+
+    #[test]
+    fn json_headers_are_recognized_by_their_path() {
+        for url in [
+            "https://example.com/table/header.json",
+            "https://example.com/table/header.json#top",
+            "https://example.com/table/header.json?v=1",
+            "https://example.com/table/HEADER.JSON#top",
+            "not a url.json",
+        ] {
+            assert!(is_json_header_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/table/",
+            "https://example.com/table.html?next=header.json",
+            "https://example.com/table.json/",
+            "https://example.com/table/header.jsonl",
+            "not a url",
+        ] {
+            assert!(!is_json_header_url(url), "{url}");
+        }
+    }
+
+    /// Serves the LN header and data files under `/table/` for `requests`
+    /// connections, whatever query string the request carries.
+    async fn serve_ln_table_files(requests: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                let body = match path.trim_start_matches('/') {
+                    path if path.starts_with("table/ln_header.json") => {
+                        include_str!("../../../bmz-ir-web/public/table/ln_header.json")
+                    }
+                    path if path.starts_with("table/ln_data.json") => {
+                        include_str!("../../../bmz-ir-web/public/table/ln_data.json")
+                    }
+                    _ => "",
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn a_json_header_is_fetched_as_json_with_a_fragment_or_query() {
+        // One header and one data request per source URL.
+        let server = serve_ln_table_files(6).await;
+        let client = build_difficulty_table_client().unwrap();
+        for suffix in ["", "#top", "?v=1"] {
+            let url = format!("{server}/table/ln_header.json{suffix}");
+            let table = fetch_difficulty_table_with_client(&client, &url, 0)
+                .await
+                .unwrap_or_else(|error| panic!("{url}: {error:#}"));
+            assert_eq!(table.source_url, url);
+            assert_eq!(table.head_url, url);
+            assert!(!table.entries.is_empty(), "{url}");
+        }
     }
 
     #[test]
