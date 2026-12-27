@@ -55,7 +55,8 @@ pub(crate) fn library_path_key(path: &Path) -> String {
 // Version 14 was used by development builds for nanosecond timestamps. Reserve it.
 // v15 refreshes cached preview selections and resource warnings after case fallback.
 // v16 keeps rank provenance and resolves rank commands in active branch order.
-pub const CHART_IMPORT_VERSION: i64 = 16;
+// v17 reads PMS rank and the LR2 DSC mode. Neither can be derived from the cached mode.
+pub const CHART_IMPORT_VERSION: i64 = 17;
 pub(super) const NANOSECOND_IMPORT_VERSION: i64 = 14;
 
 pub(super) fn metadata_version(version: i64) -> i64 {
@@ -120,6 +121,7 @@ pub struct ChartListItem {
     pub judge_rank: Option<i32>,
     pub judge_rank_kind: Option<bmz_chart::model::JudgeRankKind>,
     pub lr2_rank: Option<i32>,
+    pub lr2_dsc: bool,
     /// Effective BMS-scale TOTAL (`model.getTotal()` after BMSON normalization).
     /// Unset BMS charts store `0.0`.
     pub bms_total: f64,
@@ -134,8 +136,21 @@ impl ChartListItem {
         SourceKeyMode::from_str_opt(&self.mode)
     }
 
+    /// The original mode selects the rule and LN policy. Only then does LR2 interpret DSC.
+    pub(crate) fn mode_for_rule(
+        &self,
+        rule: bmz_gameplay::rule::RuleMode,
+    ) -> Option<SourceKeyMode> {
+        if self.lr2_dsc && rule == bmz_gameplay::rule::RuleMode::Lr2 {
+            Some(SourceKeyMode::K9)
+        } else {
+            self.source_key_mode()
+        }
+    }
+
     pub(crate) fn judge_percent(&self, rule: bmz_gameplay::rule::RuleMode) -> i32 {
-        let mode = PlayKeyModes::native(self.source_key_mode().unwrap_or(SourceKeyMode::K7)).rule();
+        let mode =
+            PlayKeyModes::native(self.mode_for_rule(rule).unwrap_or(SourceKeyMode::K7)).rule();
         self.judge_percent_for_key_mode(mode, rule)
     }
 

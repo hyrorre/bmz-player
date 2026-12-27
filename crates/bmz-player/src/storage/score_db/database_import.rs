@@ -80,7 +80,7 @@ impl ScoreDatabase {
         record: &ScoreRecord,
         mode: ScoreInsertMode,
     ) -> Result<i64> {
-        self.insert_score_with_origin(record, mode, false, None, None)
+        self.insert_score_with_origin(record, mode, false, None, None, None)
     }
 
     pub(crate) fn insert_play_score(
@@ -89,13 +89,14 @@ impl ScoreDatabase {
         mode: ScoreInsertMode,
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
         privacy: &crate::ir::folder_privacy::PlayIrPrivacy,
+        pms_layout: Option<Lr2PmsLayout>,
     ) -> Result<i64> {
-        self.insert_score_with_origin(record, mode, false, evidence, Some(privacy))
+        self.insert_score_with_origin(record, mode, false, evidence, Some(privacy), pms_layout)
     }
 
     /// A beatoraja-family score-table snapshot, not an individual attempt.
     pub fn insert_imported_aggregate_score(&mut self, record: &ScoreRecord) -> Result<i64> {
-        self.insert_score_with_origin(record, ScoreInsertMode::Full, true, None, None)
+        self.insert_score_with_origin(record, ScoreInsertMode::Full, true, None, None, None)
     }
 
     fn insert_score_with_origin(
@@ -105,11 +106,19 @@ impl ScoreDatabase {
         aggregate: bool,
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
         privacy: Option<&crate::ir::folder_privacy::PlayIrPrivacy>,
+        pms_layout: Option<Lr2PmsLayout>,
     ) -> Result<i64> {
         // Another connection can commit this play's key counts while we read
         // the previous best. A deferred WAL snapshot then cannot be upgraded.
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = Self::insert_score_rows(&tx, record, mode, aggregate, evidence)?;
+        if let Some(Lr2PmsLayout { seed, pattern }) = pms_layout {
+            tx.execute(
+                "INSERT INTO score_history_lr2_pms (score_history_id, lr2_seed, lane_shuffle_pattern)
+                 VALUES (?1, ?2, ?3)",
+                params![id, seed, pattern],
+            )?;
+        }
         if let Some(privacy) = privacy.filter(|privacy| {
             privacy.disabled || privacy.source.is_some() || !privacy.course.is_empty()
         }) {

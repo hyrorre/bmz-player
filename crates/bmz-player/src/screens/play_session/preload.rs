@@ -975,7 +975,7 @@ fn opponent_play_options(
     // A layout chosen in this player's Random Trainer is not the opponent's RANDOM.
     opponent_options.random_trainer_seed = None;
     opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
-    opponent_options.conditional_keeps_bmz_clock = opponent.conditional_keeps_bmz_clock;
+    opponent_options.lr2_read_version = opponent.lr2_read_version;
     opponent_options
 }
 
@@ -1331,7 +1331,7 @@ pub(super) struct LegacySourceKeys {
 pub(super) enum LegacySource {
     /// Not LR2: the chart is as the ordinary load reads it.
     NotLegacy,
-    /// LR2, but the chart keeps BMZ's clock (PMS, a replay of judge revision 7 or older with a
+    /// LR2, but the chart keeps BMZ's clock (old PMS replays, or a revision before 8 with a
     /// dynamic `#CONDITIONAL`) and was not re-read.
     KeepsBmzClock,
     /// LR2, re-read with OpenLR2's clock, with the values of the chart before the re-read.
@@ -1412,7 +1412,7 @@ struct Lr2PlacementRequest {
 /// all take OpenLR2's placement. A change that keeps BMZ's S-RANDOM for some of them belongs here.
 /// In a DP play with RANDOM on one side and S-RANDOM on the other it then also changes the RANDOM
 /// side: the placement gives it LR2's lane table, while beside BMZ's S-RANDOM it is BMZ's RANDOM.
-fn new_play_takes_lr2_placement(options: &PlaySessionOptions) -> bool {
+fn new_play_takes_lr2_placement(options: &PlaySessionOptions, key_mode: KeyMode) -> bool {
     options.lr2_placement == Lr2PlacementMode::Auto
         && options.replay_player.is_none()
         && !options.reuse_applied_arrangement
@@ -1420,7 +1420,8 @@ fn new_play_takes_lr2_placement(options: &PlaySessionOptions) -> bool {
         && !options.legacy_arrange_seed
         && options.arrange_pattern.is_none()
         && options.lr2_seed.is_none()
-        && options.random_trainer_seed.is_none()
+        // The trainer seed is for 7K. It must not override a native PMS draw.
+        && (key_mode == KeyMode::K9 || options.random_trainer_seed.is_none())
 }
 
 /// Decides whether OpenLR2's S-RANDOM places this play, from the options and the key mode LR2 reads
@@ -1433,7 +1434,12 @@ fn lr2_placement_request(
     let double = key_mode.is_double();
     // The 2P option of a single play does not ask for the placement. Beside a placed 1P side it
     // takes draws: a RANDOM table first, S-RANDOM for the 2P notes the chart keeps.
-    let side_options = [options.arrange, options.arrange_2p];
+    let second = if key_mode == KeyMode::K9 && options.course_blocks_pms_second {
+        ArrangeOption::Normal
+    } else {
+        options.arrange_2p
+    };
+    let side_options = [options.arrange, second];
     let side_schemes =
         [options.s_random_scheme, options.s_random_scheme_2p.unwrap_or(options.s_random_scheme)];
     let is_s_random =
@@ -1449,7 +1455,7 @@ fn lr2_placement_request(
     let strict = asks_recorded && options.lr2_placement != Lr2PlacementMode::Copied;
     // A new play asks for the placement itself; anything that copies an arrangement or
     // continues one asks by its recorded scheme only.
-    if !asks_recorded && !new_play_takes_lr2_placement(options) {
+    if !asks_recorded && !new_play_takes_lr2_placement(options, key_mode) {
         return Ok(None);
     }
     let fail = |reason: &str| -> Result<Option<Lr2PlacementRequest>> {
@@ -1518,7 +1524,7 @@ fn apply_legacy_source_timing(
             ln_profile: ChartLnProfile::from_chart(&import.chart),
             placed_sides: [false; 2],
         };
-        if options.conditional_keeps_bmz_clock && import.chart.metadata.conditional.is_some() {
+        if options.lr2_read_version.keeps_original_chart(&import.chart) {
             return Ok(LegacySource::KeepsBmzClock);
         }
         // Use the same revision that passed the first import's identity check.
@@ -1534,7 +1540,7 @@ fn apply_legacy_source_timing(
         // Only an S-RANDOM side asks for the placement; the key mode needs a read of the file.
         let mut request = if is_lr2_s_random(options.arrange) || is_lr2_s_random(options.arrange_2p)
         {
-            let key_mode = bmz_chart::import::openlr2::lr2_play_key_mode(
+            let key_mode = options.lr2_read_version.play_key_mode(
                 &import.chart,
                 &source.path,
                 bytes,
@@ -1552,7 +1558,7 @@ fn apply_legacy_source_timing(
                 "the recorded S-RANDOM placement of OpenLR2 (openlr2_v1) needs a chart without dynamic branches"
             );
         }
-        let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
+        let outcome = options.lr2_read_version.read_placed(
             &mut import.chart,
             &source.path,
             bytes,
@@ -1821,6 +1827,20 @@ fn transform_chart_import_with_source(
     Ok(result)
 }
 
+fn is_lr2_pms(chart: &PlayableChart, options: &PlaySessionOptions) -> bool {
+    use bmz_chart::{import::Lr2ReadVersion, model::ChartSourceFormat};
+    chart.source_key_mode() == SourceKeyMode::K9
+        && matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
+        && options.chart_rule() == RuleMode::Lr2
+        && options.lr2_read_version == Lr2ReadVersion::Current
+}
+
+fn uses_pms_table(chart: &PlayableChart, options: &PlaySessionOptions) -> bool {
+    is_lr2_pms(chart, options)
+        && !options.course_blocks_pms_second
+        && pms_shared_table(options.arrange, options.arrange_2p)
+}
+
 /// Resolves the LR2 lanes after the chart's `#RANDOM`, then applies those lanes through the
 /// ordinary beatoraja option seeds. The LR2 seed remains available for branch resolution.
 ///
@@ -1837,7 +1857,10 @@ fn resolve_lr2_arrangement(
     // A layout chosen in the Random Trainer wins over LR2's lane draw, as in
     // the other rule modes. The LR2 seed still decides `#RANDOM`, and the
     // applied layout is saved with the replay.
-    if options.random_trainer_seed.is_some() && options.arrange_pattern.is_none() {
+    if options.random_trainer_seed.is_some()
+        && options.arrange_pattern.is_none()
+        && !is_lr2_pms(&import.chart, options)
+    {
         return None;
     }
     let mut rng = import.lr2_random_state.take()?;
@@ -1848,13 +1871,23 @@ fn resolve_lr2_arrangement(
         return None;
     }
 
+    // Only current native PMS / DSC plays use the 2P setting on the 1P lanes.
+    // A pre-9K replay, a conversion and a BMSON chart keep their former arrangement.
+    let shared = uses_pms_table(&import.chart, options);
+    let reserved = import.chart.metadata.lr2_pms_scratch
+        && matches!(
+            options.arrange,
+            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+        );
+    let second =
+        if key_mode == KeyMode::K9 && !shared { ArrangeOption::Normal } else { options.arrange_2p };
     let mut resolved = options.clone();
     if resolved.arrange_pattern.is_none() {
         resolved.arrange_pattern = if placed_sides.contains(&true) {
             lr2_arrange_plan(rng.clone(), key_mode, options.arrange, options.arrange_2p)
                 .and_then(|plan| plan.pattern)
         } else {
-            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, options.arrange_2p)
+            lr2_random_arrange_pattern(&mut rng, key_mode, options.arrange, second)
         };
         let draws_lanes = options.arrange == ArrangeOption::Random
             || (key_mode.is_double() && options.arrange_2p == ArrangeOption::Random);
@@ -1864,6 +1897,24 @@ fn resolve_lr2_arrangement(
                 "cannot reproduce LR2 RANDOM lanes here; using BMZ arrangement"
             );
         }
+    }
+    if (shared || reserved)
+        && let Some(pattern) = resolved.arrange_pattern.as_mut()
+        && checked_lane_pattern(key_mode, pattern).is_some()
+    {
+        if reserved && options.arrange_pattern.is_none() {
+            // LR2 swaps its scratch with key 9 after shuffling a branch without DSC.
+            // Keep the displaced key playable in the slot freed by that swap.
+            let slot = pattern.iter().position(|&lane| lane == 9).expect("checked permutation");
+            pattern.swap(9, slot);
+        }
+        // A pair of options need not be expressible by a single BMZ side seed.
+        // Keep the exact lanes, including for a same-arrangement retry.
+        if resolved.mirror_lr2_arrangement {
+            pattern[1..=9].reverse();
+        }
+        resolved.random_trainer_seed = None;
+        return Some(resolved);
     }
     if let Some(pattern) = resolved.arrange_pattern.as_deref() {
         // A placed side is NORMAL as far as the pattern goes.
@@ -1975,7 +2026,10 @@ fn transform_chart_for_play(
     // LR2's re-read of a BMS chart has OpenLR2's clock and no margin.
     if add_margin
         && !(matches!(legacy_source, LegacySource::Reread(_))
-            && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms)
+            && matches!(
+                chart.metadata.source_format,
+                bmz_chart::model::ChartSourceFormat::Bms | bmz_chart::model::ChartSourceFormat::Pms
+            ))
     {
         apply_start_note_margin(&mut chart);
     }
@@ -1992,10 +2046,12 @@ fn transform_chart_for_play(
     let seven_to_eight = key_mode_conversion == KeyModeConversionConfig::SevenToEight;
     let seven_to_nine = key_mode_conversion == KeyModeConversionConfig::SevenToNine;
     let sp_to_dp = key_mode_conversion == KeyModeConversionConfig::SpToDp;
-    // The key's DOUBLE option is worked out from the key mode before the LR2 re-read, as the select
-    // screen does. A result is not saved when the option applied to the chart is in another bucket.
+    // Select knows the effective mode of a DSC chart. For other changes on reread, keep
+    // the library's DOUBLE bucket and block score saving if the actual option differs.
     let key_double_option = match legacy_source {
-        LegacySource::Reread(keys) if keys.key_mode != source_key_mode => {
+        LegacySource::Reread(keys)
+            if keys.key_mode != source_key_mode && source_key_mode != SourceKeyMode::K9 =>
+        {
             key_options.resolve(keys.key_mode).double_option()
         }
         _ => applied_double_option,
@@ -2159,9 +2215,17 @@ fn transform_chart_for_play(
     // S-RANDOM for each 2P object the chart keeps. A replay needs the option to place the same
     // 1P lanes. H-RANDOM has no counterpart in LR2: it counts as NORMAL there, draws nothing and
     // is not recorded, like the 2P options that take no draws.
-    let single_second_draws = placed_sides[0]
-        && !source_key_mode.is_double()
-        && (options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p));
+    // The second PMS option also changes the first side when it replaces the table.
+    let shared_table = uses_pms_table(&chart, options) && options.arrange_pattern.is_some();
+    let single_second_draws = shared_table
+        || (placed_sides[0]
+            && !source_key_mode.is_double()
+            && if source_key_mode == SourceKeyMode::K9 {
+                !options.course_blocks_pms_second
+                    && matches!(options.arrange_2p, ArrangeOption::Mirror | ArrangeOption::Random)
+            } else {
+                options.arrange_2p == ArrangeOption::Random || is_lr2_s_random(options.arrange_2p)
+            });
     if single_second_draws {
         applied_arrange.draws_for_2p = true;
         applied_arrange.arrange_2p = options.arrange_2p;
@@ -2193,7 +2257,7 @@ fn transform_chart_for_play(
         applied_arrange.seed_2p = applied_arrange.seed;
         applied_arrange.s_random_scheme_2p = Some(applied_arrange.s_random_scheme);
     }
-    // The 2P option of a single play does not change how the played side is placed.
+    // No separate 2P assist applies to a shared table or to draws on behalf of 1P.
     let assist_arrange_2p =
         if single_second_draws { ArrangeOption::Normal } else { applied_arrange.arrange_2p };
     crate::assist::merge_arrange_assist_level(
@@ -3365,6 +3429,35 @@ mod lr2_placement_tests {
     }
 
     #[test]
+    fn pms_blocked_draw_discards_the_partial_result_and_rejects_a_strict_replay() {
+        let mut text = String::from("#BPM 120\n#WAV01 a.wav\n#FP/DSC\n");
+        for channel in [56, 51, 52, 53, 54, 55, 58, 59, 66] {
+            text.push_str(&format!("#001{channel}:01000001\n"));
+        }
+        text.push_str("#00111:00000100\n");
+        let options = PlaySessionOptions { arrange_seed: Some(7), ..fresh(ArrangeOption::SRandom) };
+        let blocked = read(&text, &options).unwrap();
+        assert_eq!(blocked.chart.source_key_mode(), SourceKeyMode::K9);
+        assert_eq!(blocked.chart.long_notes.len(), 9);
+        let bmz = read(
+            &text,
+            &PlaySessionOptions { lr2_placement: Lr2PlacementMode::Recorded, ..options.clone() },
+        )
+        .unwrap();
+        assert_ne!(blocked.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+        assert_eq!(blocked.applied_arrange.seed, bmz.applied_arrange.seed);
+        assert_eq!(lanes(&blocked.chart), lanes(&bmz.chart));
+        let strict = PlaySessionOptions {
+            lr2_seed: Some(1234),
+            lr2_placement: Lr2PlacementMode::Recorded,
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            ..options
+        };
+        let err = read(&text, &strict).err().expect("unavailable recorded placement");
+        assert!(err.to_string().contains("WouldNotTerminate"), "{err:#}");
+    }
+
+    #[test]
     fn a_recorded_placement_that_cannot_be_reproduced_is_an_error() {
         let placed = read(TEXT, &fresh(ArrangeOption::SRandom)).unwrap();
         for (conversion, rule, reproduced) in [
@@ -3449,6 +3542,8 @@ mod legacy_reread_tests {
     use crate::storage::library_db::ChartListItem;
     use bmz_core::judge::Judge;
 
+    mod pms;
+
     #[test]
     fn lr2_reread_uses_verified_bytes_if_the_file_changes_during_preload() {
         use crate::storage::import::import_chart_file;
@@ -3482,11 +3577,15 @@ mod legacy_reread_tests {
     /// back with `load_chart_source_bytes`, then the production `apply_legacy_source_timing`
     /// (LR2 re-read) and `transform_chart_import_with_source` run on it.
     fn read(text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
+        read_as("legacy.bms", text, options)
+    }
+
+    fn read_as(name: &str, text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
         use crate::storage::import::import_chart_file;
         use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy.bms");
+        let path = dir.path().join(name);
         std::fs::write(&path, text).unwrap();
         let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
@@ -3669,7 +3768,7 @@ mod legacy_reread_tests {
     /// (the expression of `select_support::snapshot` and `select_flow::navigation`).
     fn select_key(text: &str, options: &PlaySessionOptions) -> ScoreKey {
         let chart = library_chart(text);
-        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let key_mode = chart.mode_for_rule(options.chart_rule()).unwrap_or(SourceKeyMode::K7);
         ScoreKey::with_options(
             chart.sha256,
             score_ln_policy(options.ln_policy_setting, chart.ln_profile),
@@ -3917,7 +4016,7 @@ mod legacy_reread_tests {
         let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
             #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
         let mut old = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
-        old.conditional_keeps_bmz_clock = true;
+        old.lr2_read_version = bmz_chart::import::Lr2ReadVersion::BeforeConditionalClock;
         let old_read = read(text, &old);
         let beatoraja = read(
             text,
@@ -3986,12 +4085,19 @@ mod legacy_reread_tests {
     fn d5c_a_g_battle_reads_each_chart_with_its_own_clock() {
         let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
             #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        let version = |keeps| {
+            if keeps {
+                bmz_chart::import::Lr2ReadVersion::BeforeConditionalClock
+            } else {
+                bmz_chart::import::Lr2ReadVersion::Current
+            }
+        };
         for (host_keeps, opponent_keeps) in [(false, true), (true, false)] {
             let mut host = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
-            host.conditional_keeps_bmz_clock = host_keeps;
+            host.lr2_read_version = version(host_keeps);
             let opponent = BattleOpponentOptions {
                 replay_player: None,
-                conditional_keeps_bmz_clock: opponent_keeps,
+                lr2_read_version: version(opponent_keeps),
                 ..battle_opponent_options()
             };
             let opponent_options =
@@ -4744,7 +4850,7 @@ mod legacy_reread_tests {
             s_random_scheme: SRandomScheme::default(),
             s_random_scheme_2p: None,
             h_random_threshold_ms: None,
-            conditional_keeps_bmz_clock: false,
+            lr2_read_version: Default::default(),
             bmz_chart_modifiers: None,
         }
     }

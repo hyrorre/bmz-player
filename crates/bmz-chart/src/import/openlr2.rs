@@ -11,13 +11,13 @@ use bmz_core::{
 use std::sync::Arc;
 
 use super::{
-    BmsRandomSource, BmsTextEncoding, bms_rs_adapter,
+    BmsRandomSource, BmsTextEncoding, Lr2ReadVersion, bms_rs_adapter,
     error::ImportError,
     intermediate::IntermediateChart,
     openlr2_objects::{self, Loaded, NoteIds, SequentialIds, SourcePos},
 };
 use crate::conditional::{BgmKey, DroppedProgramLines, LineOwner, OpenLr2Source};
-use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
+use crate::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec, PlayableChart, SoundEvent};
 
 pub use super::openlr2_placement::Lr2Placement;
 
@@ -63,62 +63,117 @@ pub fn apply_from_bytes_placed(
     encoding: Option<BmsTextEncoding>,
     placement: Option<&mut Lr2Placement>,
 ) -> Result<PlacementOutcome, ImportError> {
-    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
-        return Ok(PlacementOutcome::NotPlaced);
+    Lr2ReadVersion::Current.read_placed(chart, path, bytes, random_source, encoding, placement)
+}
+
+impl Lr2ReadVersion {
+    /// The cases which never went through the LR2 reader before the corresponding revision.
+    pub fn keeps_original_chart(self, chart: &PlayableChart) -> bool {
+        (self != Self::Current && chart.metadata.source_format == ChartSourceFormat::Pms)
+            || (self == Self::BeforeConditionalClock && chart.metadata.conditional.is_some())
     }
-    let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
-        path,
-        (bytes, encoding),
-        random_source,
-        &mut Vec::new(),
-        &mut Vec::new(),
-        &mut None,
-        &mut Vec::new(),
-    )?;
-    if intermediate.identity.file_sha256 != chart.identity.file_sha256 {
-        return Err(ImportError::InvalidChart {
-            message: "chart source changed while preparing LR2 timing".into(),
+
+    /// Use the recording's scan for a placement request as well as for the reread.
+    pub fn play_key_mode(
+        self,
+        chart: &PlayableChart,
+        path: &Path,
+        bytes: &[u8],
+        random_source: &BmsRandomSource,
+        encoding: Option<BmsTextEncoding>,
+    ) -> Result<KeyMode, ImportError> {
+        if self.keeps_original_chart(chart) {
+            return Ok(chart.source_key_mode().raw());
+        }
+        if !matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
+        {
+            return Ok(lr2_scan_key_mode(bytes));
+        }
+        Ok(lr2_text_and_key_mode(
+            chart,
+            path,
+            bytes,
+            random_source,
+            encoding,
+            self == Self::Current,
+        )?
+        .1)
+    }
+
+    /// Reproduce both the chart clock and the lane mapping used during recording.
+    pub fn read_placed(
+        self,
+        chart: &mut PlayableChart,
+        path: &Path,
+        bytes: &[u8],
+        random_source: &BmsRandomSource,
+        encoding: Option<BmsTextEncoding>,
+        placement: Option<&mut Lr2Placement>,
+    ) -> Result<PlacementOutcome, ImportError> {
+        if self.keeps_original_chart(chart) {
+            return Ok(PlacementOutcome::NotPlaced);
+        }
+        let reader = match chart.metadata.source_format {
+            ChartSourceFormat::Bms => bms_rs_adapter::import_bms_bytes_to_intermediate,
+            ChartSourceFormat::Pms => bms_rs_adapter::import_pms_bytes_to_intermediate,
+            _ => return Ok(PlacementOutcome::NotPlaced),
+        };
+        let intermediate = reader(
+            path,
+            (bytes, encoding),
+            random_source,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+            &mut Vec::new(),
+        )?;
+        if intermediate.identity.file_sha256 != chart.identity.file_sha256 {
+            return Err(ImportError::InvalidChart {
+                message: "chart source changed while preparing LR2 timing".into(),
+            });
+        }
+        if chart.metadata.conditional.as_ref().is_some_and(|program| program.uses_openlr2_clock()) {
+            // Already read.
+            return Ok(PlacementOutcome::NotPlaced);
+        }
+        let (resolved, scanned_key_mode) = lr2_text_and_key_mode(
+            chart,
+            path,
+            bytes,
+            random_source,
+            encoding,
+            self == Self::Current,
+        )?;
+        // In earlier recordings DSC had LR2 timing but kept the ordinary BMS lanes.
+        let pms = chart.metadata.source_format == ChartSourceFormat::Pms;
+        let nine_keys = self == Self::Current && scanned_key_mode == KeyMode::K9;
+        let rebuild_lanes = nine_keys
+            || !resolved.lines().any(|l| {
+                l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC"))
+            });
+        if chart.metadata.conditional.is_some() {
+            // A dynamic program uses BMZ placement. A recording that requires the LR2
+            // placement is rejected by the caller.
+            apply_dynamic(chart, &resolved, scanned_key_mode, pms, rebuild_lanes)?;
+            return Ok(PlacementOutcome::NotPlaced);
+        }
+        let text = bms_rs_adapter::blank_extension_lines(&resolved);
+        let placement = placement.filter(|_| {
+            rebuild_lanes
+                && super::openlr2_placement::supports_s_random(scanned_key_mode)
+                && !super::openlr2_objects::has_bmz_extension_notes(chart, nine_keys)
         });
+        let (_, _, outcome) = apply(
+            chart,
+            &intermediate,
+            &text,
+            pms,
+            rebuild_lanes.then_some(scanned_key_mode),
+            placement,
+            &mut SequentialIds::default(),
+        )?;
+        Ok(outcome)
     }
-    if chart.metadata.conditional.as_ref().is_some_and(|program| program.uses_openlr2_clock()) {
-        // Already read.
-        return Ok(PlacementOutcome::NotPlaced);
-    }
-    let (resolved, scanned_key_mode) =
-        lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?;
-    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
-    // channel layout is rebuilt with LR2's lane construction.
-    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
-    let dsc = resolved
-        .lines()
-        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
-    let rebuild_lanes = !pms && !dsc;
-    if chart.metadata.conditional.is_some() {
-        // A dynamic #CONDITIONAL is not placed as OpenLR2 places it: the caller falls back to
-        // BMZ's S-RANDOM (or fails, for a record that asks for the OpenLR2 placement).
-        apply_dynamic(chart, &resolved, bytes, pms, rebuild_lanes)?;
-        return Ok(PlacementOutcome::NotPlaced);
-    }
-    let text = bms_rs_adapter::blank_extension_lines(&resolved);
-    let placement = placement.filter(|_| {
-        rebuild_lanes
-            && super::openlr2_placement::supports_s_random(scanned_key_mode)
-            && !super::openlr2_objects::has_bmz_extension_notes(chart)
-    });
-    let (_, _, outcome) = apply(
-        chart,
-        &intermediate,
-        &text,
-        pms,
-        rebuild_lanes,
-        scanned_key_mode,
-        placement,
-        &mut SequentialIds::default(),
-    )?;
-    if rebuild_lanes {
-        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(scanned_key_mode);
-    }
-    Ok(outcome)
 }
 
 /// The key mode OpenLR2 plays `bytes` in: the one [`apply_from_bytes_placed`] places the notes on
@@ -131,10 +186,7 @@ pub fn lr2_play_key_mode(
     random_source: &BmsRandomSource,
     encoding: Option<BmsTextEncoding>,
 ) -> Result<KeyMode, ImportError> {
-    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
-        return Ok(lr2_scan_key_mode(bytes));
-    }
-    Ok(lr2_text_and_key_mode(chart, path, bytes, random_source, encoding)?.1)
+    Lr2ReadVersion::Current.play_key_mode(chart, path, bytes, random_source, encoding)
 }
 
 /// The text OpenLR2's steps read for `chart`, and the key mode of the play.
@@ -144,6 +196,7 @@ fn lr2_text_and_key_mode(
     bytes: &[u8],
     random_source: &BmsRandomSource,
     encoding: Option<BmsTextEncoding>,
+    detect_dsc: bool,
 ) -> Result<(String, KeyMode), ImportError> {
     // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
     // with a NUL or BOM byte instead of '#', so nothing is loaded.
@@ -169,8 +222,11 @@ fn lr2_text_and_key_mode(
     // The key mode OpenLR2's loop sees is the one its scan of the file gives, narrowed when the
     // import dropped the `#CONDITIONAL` program, so the notes are placed on the lanes in play.
     let scanned_key_mode = match (&scan_source, &decoded) {
-        (Some(source), Some(text)) => lr2_scan_key_mode(&dropped_scan_bytes(bytes, source, text)),
-        _ => lr2_scan_key_mode(bytes),
+        _ if chart.metadata.source_format == ChartSourceFormat::Pms => KeyMode::K9,
+        (Some(source), Some(text)) => {
+            scan_key_mode(&dropped_scan_bytes(bytes, source, text), detect_dsc)
+        }
+        _ => scan_key_mode(bytes, detect_dsc),
     };
     Ok((resolved, scanned_key_mode))
 }
@@ -322,7 +378,7 @@ fn dropped_scan_bytes(bytes: &[u8], resolved: &str, decoded: &str) -> Vec<u8> {
 fn apply_dynamic(
     chart: &mut PlayableChart,
     resolved: &str,
-    bytes: &[u8],
+    scanned_key_mode: KeyMode,
     pms: bool,
     rebuild_lanes: bool,
 ) -> Result<(), ImportError> {
@@ -342,8 +398,7 @@ fn apply_dynamic(
         owners.into_iter().zip(resolved.lines().map(Box::from)).collect();
     let default = program.intermediate(&[]);
     let base = program.note_id_base();
-    // The notes of every branch, to give each key an ID the same in every branch. A chart whose
-    // lanes OpenLR2 does not rebuild (#FP/DSC) has no use for them.
+    // Give each key the same ID in every branch. Older DSC recordings keep the imported IDs.
     let note_ids: BTreeMap<_, _> = if rebuild_lanes {
         let mut union = String::new();
         for (owner, line) in &lines {
@@ -353,8 +408,10 @@ fn apply_dynamic(
             }
         }
         let union = bms_rs_adapter::blank_extension_lines(&union);
-        let keys: std::collections::BTreeSet<_> =
-            openlr2_objects::load(&union, &default, pms).note_keys().into_iter().collect();
+        let keys: std::collections::BTreeSet<_> = openlr2_objects::load(&union, &default, pms)
+            .note_keys(scanned_key_mode == KeyMode::K9)
+            .into_iter()
+            .collect();
         keys.into_iter().zip(base..).collect()
     } else {
         BTreeMap::new()
@@ -363,8 +420,7 @@ fn apply_dynamic(
     let source = OpenLr2Source {
         lines,
         pms,
-        rebuild_lanes,
-        key_mode: rebuild_lanes.then(|| lr2_scan_key_mode(bytes)),
+        key_mode: rebuild_lanes.then_some(scanned_key_mode),
         note_ids,
         first_extra_id,
     };
@@ -389,19 +445,7 @@ pub(crate) fn apply_conditional(
         return Ok(());
     };
     let mut ids = openlr2_objects::KeyedIds::new(&lr2.note_ids, lr2.first_extra_id);
-    let (loaded, bgm_keys, _) = apply(
-        chart,
-        source,
-        &text,
-        lr2.pms,
-        lr2.rebuild_lanes,
-        lr2.key_mode.unwrap_or(KeyMode::K5),
-        None,
-        &mut ids,
-    )?;
-    if let Some(key_mode) = lr2.key_mode {
-        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
-    }
+    let (loaded, bgm_keys, _) = apply(chart, source, &text, lr2.pms, lr2.key_mode, None, &mut ids)?;
     // A block is evaluated where the text puts its position. A block at position 0 is evaluated
     // at 0, whether or not the origin shift moves the measures after it.
     let shift = if loaded.origin_shift { 1.0 } else { 0.0 };
@@ -442,13 +486,14 @@ pub(super) fn wide_text_bom(bytes: &[u8]) -> bool {
 /// chart that does not keep BMZ's clock. A dynamic `#CONDITIONAL` chart is one only after the
 /// re-read of [`apply_from_bytes`]; the library uses [`reads_lr2_headers_in_play`] instead.
 pub fn uses_lr2_headers(chart: &PlayableChart) -> bool {
-    chart.metadata.source_format == crate::model::ChartSourceFormat::Bms && !keeps_bmz_clock(chart)
+    matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
+        && !keeps_bmz_clock(chart)
 }
 
 /// Whether a play under LR2 reads the header values (`#RANK` and the like) the OpenLR2 way: true
 /// before the re-read too. The song list stores the LR2 rank by this.
 pub fn reads_lr2_headers_in_play(chart: &PlayableChart) -> bool {
-    chart.metadata.source_format == crate::model::ChartSourceFormat::Bms
+    matches!(chart.metadata.source_format, ChartSourceFormat::Bms | ChartSourceFormat::Pms)
         && chart
             .metadata
             .conditional
@@ -467,12 +512,24 @@ pub fn keeps_bmz_clock(chart: &PlayableChart) -> bool {
 /// which the play loader then uses. LR2 starts at 5 keys and raises the mode by
 /// the channel numbers of any data line, whatever its objects: channels 18 / 19
 /// make 7 keys and P2 channels make a double mode. Lines inside an `#IF` other
-/// than `#IF 1` are skipped. `.pms` and `#FP/DSC` are 9 keys and not handled here.
+/// than `#IF 1` are skipped. A recognized `#FP/DSC` is sticky. PMS is 9 keys by file format.
 pub(super) fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
+    scan_key_mode(bytes, true)
+}
+
+fn scan_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split(|&b| b == b'\n').flat_map(|l| l.chunks(LR2_FGETS_LIMIT))
+}
+
+pub(super) fn has_dsc_marker(bytes: &[u8]) -> bool {
+    scan_lines(bytes).any(|line| line.starts_with(b"#FP/DSC"))
+}
+
+fn scan_key_mode(bytes: &[u8], detect_dsc: bool) -> KeyMode {
     let mut mode = 5;
     let mut skip = false;
     // fgets pieces; a piece of a long line that does not start with '#' is ignored.
-    for line in bytes.split(|&b| b == b'\n').flat_map(|l| l.chunks(LR2_FGETS_LIMIT)) {
+    for line in scan_lines(bytes) {
         if line.starts_with(b"#IF") && !line.starts_with(b"#IF 1") {
             skip = true;
             continue;
@@ -480,6 +537,9 @@ pub(super) fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
         if line.starts_with(b"#ENDIF") {
             skip = false;
             continue;
+        }
+        if detect_dsc && !skip && line.starts_with(b"#FP/DSC") {
+            return KeyMode::K9;
         }
         if line.first() != Some(&b'#')
             || skip
@@ -531,28 +591,44 @@ fn apply(
     source: &IntermediateChart,
     text: &str,
     pms: bool,
-    rebuild_lanes: bool,
-    key_mode: KeyMode,
+    rebuild_mode: Option<KeyMode>,
     placement: Option<&mut Lr2Placement>,
     ids: &mut dyn NoteIds,
 ) -> Result<(Loaded, Vec<BgmKey>, PlacementOutcome), ImportError> {
-    let loaded = super::openlr2_objects::load(text, source, pms);
+    let mut loaded = super::openlr2_objects::load(text, source, pms);
+    let key_mode = rebuild_mode.unwrap_or(KeyMode::K5);
+    let reserve_key_nine = !pms && key_mode == KeyMode::K9 && !loaded.dsc;
+    if reserve_key_nine {
+        // The song scan reads #IF 1 even when the chosen branch omits #FP/DSC.
+        // LR2 then reads the beat channels and moves the 1P scratch to key nine.
+        for object in &mut loaded.objects {
+            if matches!(object.op, 10 | 30) {
+                object.op += 9;
+            }
+        }
+    }
     // The placement is decided before the chart changes, so a loop that would not end
     // leaves the NORMAL layout behind.
     let requested = placement.is_some();
-    let (placed, outcome) =
-        match super::openlr2_placement::place(&loaded.objects, key_mode, placement) {
-            Ok(placed) => (
-                placed,
-                if requested { PlacementOutcome::Placed } else { PlacementOutcome::NotPlaced },
-            ),
-            Err(super::openlr2_placement::WouldNotTerminate) => (
-                super::openlr2_placement::place(&loaded.objects, key_mode, None)
-                    .expect("NORMAL placement always ends"),
-                PlacementOutcome::WouldNotTerminate,
-            ),
-        };
-    let bgm_keys = finish(chart, source, text, &loaded, rebuild_lanes.then_some(&placed), ids)?;
+    let (placed, outcome) = match super::openlr2_placement::place(
+        &loaded.objects,
+        key_mode,
+        placement,
+        reserve_key_nine,
+    ) {
+        Ok(placed) => {
+            (placed, if requested { PlacementOutcome::Placed } else { PlacementOutcome::NotPlaced })
+        }
+        Err(super::openlr2_placement::WouldNotTerminate) => (
+            super::openlr2_placement::place(&loaded.objects, key_mode, None, false)
+                .expect("NORMAL placement always ends"),
+            PlacementOutcome::WouldNotTerminate,
+        ),
+    };
+    if rebuild_mode.is_some() {
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(key_mode);
+    }
+    let bgm_keys = finish(chart, source, text, &loaded, rebuild_mode.map(|_| &placed), ids)?;
     Ok((loaded, bgm_keys, outcome))
 }
 
@@ -648,6 +724,24 @@ fn finish(
         event.time = at_ext(event.tick, event.sub_tick, event.time);
         event.tick.0 = event.tick.0.saturating_add(shift_ticks);
     }
+    if chart.source_key_mode().raw() == KeyMode::K9 && placed.is_some() {
+        // The PMS layout chosen at import may have ended before the last mixed-format key.
+        let first_missing = chart.bar_lines.len();
+        for object in &loaded.objects {
+            if let (openlr2_objects::Origin::Measure(measure), Some(tick)) =
+                (object.origin, object.tick)
+                && measure as usize >= first_missing
+            {
+                chart.bar_lines.push(crate::model::BarLine {
+                    measure,
+                    tick: ChartTick(tick),
+                    sub_tick: object.sub_tick,
+                    time: floor_us(object.realtime),
+                });
+            }
+        }
+        chart.bar_lines[first_missing..].sort_by_key(|line| line.measure);
+    }
     for line in &mut chart.bar_lines {
         line.time = at_ext(line.tick, line.sub_tick, line.time);
         line.tick.0 = line.tick.0.saturating_add(shift_ticks);
@@ -663,6 +757,9 @@ fn finish(
         chart.metadata.start_note_margin = times_sub.get(&(0, 0)).copied().unwrap_or(TimeUs(0));
     }
     if let Some(placed) = placed {
+        chart.metadata.lr2_pms_scratch = chart.source_key_mode().raw() == KeyMode::K9
+            && chart.metadata.source_format == ChartSourceFormat::Bms
+            && !loaded.dsc;
         super::openlr2_objects::rebuild(chart, source, loaded, shift_ticks, placed, ids);
     }
     chart.end_time =
@@ -905,6 +1002,8 @@ mod tests {
     use crate::model::NoteKind;
     use bmz_core::lane::Lane;
 
+    mod pms;
+
     fn load(text: &str) -> PlayableChart {
         let path = Path::new("legacy.bms");
         let source = BmsRandomSource::Lr2Seed(1);
@@ -1024,6 +1123,7 @@ mod tests {
             s_random: [true, false],
             scratch: [false; 2],
             dp_flip: false,
+            pms_table: None,
         };
         let outcome = apply_from_bytes_placed(
             &mut imported.chart,
@@ -2336,9 +2436,9 @@ mod tests {
     /// start 1000 ms after the normal note (measure 1 starts at 2000 ms).
     const L14_BODY: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#001F1:0001\n#00117:0001\n";
 
-    /// L14: a `#FP/DSC` chart: the POTION and the FREE ZONE start 1000 ms after the normal note.
+    /// DSC has no scratch zones. Channel 17 after the first line is the ninth key.
     #[test]
-    fn l14_fp_dsc_potion_and_free_zone_start_1000_ms_after_the_normal_note() {
+    fn l14_fp_dsc_keeps_potions_and_reads_key_nine_once() {
         let chart = load_at("legacy.bms", &format!("#FP/DSC\n{L14_BODY}"));
         let time_of = |kind: NoteKind| {
             chart.lane_notes.iter().flatten().find(|n| n.kind == kind).map(|n| n.time.0)
@@ -2346,8 +2446,9 @@ mod tests {
         let normal = time_of(NoteKind::Tap).expect("normal");
         assert_eq!(normal, 2_000_000);
         assert_eq!(time_of(NoteKind::Potion), Some(normal + 1_000_000));
-        let zone = chart.metadata.free_zones.first().expect("zone");
-        assert_eq!(zone.start_time.0, normal + 1_000_000);
+        assert!(chart.metadata.free_zones.is_empty());
+        assert_eq!(chart.notes_for_lane(Lane::Key9)[0].time.0, normal + 1_000_000);
+        assert_eq!(chart.total_notes, 2);
     }
 
     /// L15: the L14 chart without `#FP/DSC`, and the same chart as `.pms`: every note has the same

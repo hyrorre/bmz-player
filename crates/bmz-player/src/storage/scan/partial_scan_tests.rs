@@ -430,6 +430,7 @@ fn qwilight_migration_refreshes_unchanged_loose_and_archived_charts_once() {
     db.conn().execute("UPDATE charts SET total_notes = 2 WHERE mode <> '7K'", []).unwrap();
     db.conn().pragma_update(None, "user_version", 51).unwrap();
     assert_eq!(rescan(&mut db).skipped, 4);
+    db.conn().execute("ALTER TABLE charts DROP COLUMN lr2_dsc", []).unwrap();
     run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
     let report = rescan(&mut db);
     assert_eq!((report.imported, report.skipped), (3, 1));

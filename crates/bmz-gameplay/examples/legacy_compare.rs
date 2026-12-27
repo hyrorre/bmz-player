@@ -113,6 +113,9 @@ fn value(j: Judge) -> usize {
 }
 
 fn input_lane(op: u8, keys: usize, sides: usize) -> Option<Lane> {
+    if keys == 9 {
+        return Lane::from_pms_key(op);
+    }
     if usize::from(op) <= keys {
         return Some(Lane::ALL[usize::from(op)]);
     }
@@ -123,6 +126,25 @@ fn input_lane(op: u8, keys: usize, sides: usize) -> Option<Lane> {
         return Some(Lane::ALL[usize::from(op) - 13]);
     }
     None
+}
+
+fn placement_key_mode(
+    chart: &bmz_chart::model::PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    seed: u32,
+) -> Result<KeyMode> {
+    // PMS is nine keys by format, even if the channels look like a double chart.
+    if chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Pms {
+        return Ok(KeyMode::K9);
+    }
+    Ok(bmz_chart::import::openlr2::lr2_play_key_mode(
+        chart,
+        path,
+        bytes,
+        &BmsRandomSource::Lr2Seed(seed),
+        None,
+    )?)
 }
 
 fn compare(req: &Request) -> Result<Value> {
@@ -185,13 +207,8 @@ fn compare(req: &Request) -> Result<Value> {
     // S-RANDOM is placed by the loader, with the random sequence after the tables.
     let mut prepared = None;
     if s_random {
-        let scanned = bmz_chart::import::openlr2::lr2_play_key_mode(
-            &imported.chart,
-            Path::new(&req.chart_path),
-            &chart_bytes,
-            &BmsRandomSource::Lr2Seed(seed),
-            None,
-        )?;
+        let scanned =
+            placement_key_mode(&imported.chart, Path::new(&req.chart_path), &chart_bytes, seed)?;
         let rng = imported.lr2_random_state.take().context("missing LR2 random state")?;
         prepared = Some(arrange::prepare(rng, scanned, &arrange_options)?);
         let outcome = bmz_chart::import::openlr2::apply_from_bytes_placed(
@@ -222,13 +239,8 @@ fn compare(req: &Request) -> Result<Value> {
         )?;
     }
     let chart = &mut imported.chart;
-    let (keys, sides) = match chart.layout_key_mode().raw() {
-        KeyMode::K5 => (5, 1),
-        KeyMode::K7 => (7, 1),
-        KeyMode::K10 => (5, 2),
-        KeyMode::K14 => (7, 2),
-        mode => bail!("unsupported key mode {mode:?}"),
-    };
+    let mode = chart.layout_key_mode().raw();
+    let (keys, sides) = arrange::key_layout(mode)?;
     // OpenLR2 draws for the 2P notes a single play keeps with any arrangement from S-RANDOM up;
     // the ones this runner does not know cannot be read as NORMAL then.
     let arrange_2p = optional(153);
@@ -237,6 +249,7 @@ fn compare(req: &Request) -> Result<Value> {
             || (0..=3).contains(&arrange_2p)
             || chart.lane_notes.iter().flatten().all(|note| {
                 note.kind == NoteKind::Invisible
+                    || (mode == KeyMode::K9 && matches!(note.lane, Lane::Key8 | Lane::Key9))
                     || !(Lane::Key8.index()..=Lane::Scratch2.index()).contains(&note.lane.index())
             }),
         "unsupported 2P arrangement {arrange_2p} on a single-play chart with 2P notes"
@@ -524,6 +537,80 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pms_dump_uses_the_shared_table_once_for_fixed_and_per_note_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("outer.pms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00225:01\n").unwrap();
+        let source =
+            import_chart_with_assets(&path, BmsRandomSource::Lr2Seed(1), AssetLookup::Declared)
+                .unwrap();
+        let md5 =
+            source.chart.identity.file_md5.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let out = dir.path().join("notes.csv");
+        for (arrange, arrange_2p, keys) in [
+            (1, 0, [9, 1]),
+            (0, 1, [9, 1]),
+            (1, 1, [9, 1]),
+            (2, 1, [9, 1]),
+            (3, 0, [9, 1]),
+            (0, 3, [1, 9]),
+            (3, 1, [1, 9]),
+            (3, 2, [3, 1]),
+        ] {
+            let result = compare(&Request {
+                chart_path: path.to_string_lossy().into_owned(),
+                md5: md5.clone(),
+                dump_path: Some(out.to_string_lossy().into_owned()),
+                seed: 1,
+                arrange,
+                arrange_2p,
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(result["status"], "dumped");
+            let dump = std::fs::read_to_string(&out).unwrap();
+            for (key, us) in keys.into_iter().zip([2_000_000, 4_000_000]) {
+                let expected = format!("N,{key},{us},");
+                assert!(
+                    dump.lines().any(|l| l.starts_with(&expected)),
+                    "{arrange}/{arrange_2p}: {dump}"
+                );
+            }
+        }
+        for (arrange, arrange_2p, dpflip) in
+            [(4, 0, false), (0, 4, false), (3, 4, false), (0, 0, true)]
+        {
+            assert!(
+                compare(&Request {
+                    chart_path: path.to_string_lossy().into_owned(),
+                    md5: md5.clone(),
+                    dump_path: Some(out.to_string_lossy().into_owned()),
+                    seed: 1,
+                    arrange,
+                    arrange_2p,
+                    dpflip,
+                    ..Default::default()
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn pms_recording_uses_nine_keys_without_a_scratch() {
+        for key in 1..=9 {
+            let lane = input_lane(key, 9, 1).unwrap();
+            assert_eq!(lr2_score::lr2_column(KeyMode::K9, lane), key as usize);
+            assert_eq!(captured::capture_lane(KeyMode::K9, key as usize), Some(lane));
+        }
+        for op in [0, 10, 20, 21, 22] {
+            assert_eq!(input_lane(op, 9, 1), None);
+        }
+        assert_eq!(lr2_score::lr2_column(KeyMode::K14, Lane::Key8), 11);
+        assert_eq!(captured::capture_lane(KeyMode::K14, 12), Some(Lane::Key9));
+    }
+
+    #[test]
     fn dp_replay_input_lanes_keep_both_scratches_and_keys() {
         assert_eq!(input_lane(20, 7, 2), Some(Lane::Scratch2));
         assert_eq!(input_lane(21, 7, 2), Some(Lane::Key8));
@@ -616,7 +703,7 @@ mod tests {
             let case: Value =
                 serde_json::from_str(&std::fs::read_to_string(case_dir.join("case.json")).unwrap())
                     .unwrap();
-            let chart_path = case_dir.join("chart.bms");
+            let chart_path = case_dir.join(case["chart"].as_str().unwrap_or("chart.bms"));
             // Optional per case: the LR2 seed and the 2P / scratch options of the replay header.
             let optional = |key: &str, default: i64| case[key].as_i64().unwrap_or(default);
             let seed = optional("seed", 1);

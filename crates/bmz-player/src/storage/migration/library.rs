@@ -1101,4 +1101,8 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
         // The old has_long_notes flag therefore cannot tell us which files to retry.
         statements: &["UPDATE charts SET import_version = -1 WHERE mode IN ('4K', '6K', '8K');"],
     },
+    Migration {
+        version: 53,
+        statements: &["ALTER TABLE charts ADD COLUMN lr2_dsc INTEGER NOT NULL DEFAULT 0;"],
+    },
 ];

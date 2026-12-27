@@ -451,7 +451,7 @@ fn upsert_chart_import_persists_ln_profile_and_pair_counts() {
 #[test]
 fn judge_rank_source_survives_insert_and_update() {
     use bmz_chart::model::{
-        ChartSourceFormat::{Bms, Bmson},
+        ChartSourceFormat::{Bms, Bmson, Pms},
         JudgeRankKind::*,
         JudgeRankSpec,
     };
@@ -464,13 +464,14 @@ fn judge_rank_source_survives_insert_and_update() {
         (Bms, BmsRank, 3, 100, 100),
         (Bms, DefExRank, 3, 2, 100),
         (Bms, DefExRank, 110, 82, 100),
+        (Pms, DefExRank, 110, 82, 100),
         (Bmson, BmsonJudgeRank, 110, 110, 110),
         (Bmson, BmsRank, 1, 50, 50),
     ] {
         chart.metadata.source_format = format;
         chart.metadata.judge_rank = Some(value);
         chart.metadata.judge_rank_spec = Some(JudgeRankSpec { value, kind });
-        chart.metadata.lr2_rank = (format == Bms).then_some(3);
+        chart.metadata.lr2_rank = matches!(format, Bms | Pms).then_some(3);
         let id = db
             .upsert_chart_import(&ChartImportRecord {
                 root_id: None,

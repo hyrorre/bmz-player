@@ -28,7 +28,7 @@
 use std::collections::HashMap;
 
 use bmz_core::ids::{NoteId, SoundId};
-use bmz_core::lane::Lane;
+use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::time::{ChartTick, TimeUs};
 
 use super::intermediate::{IntermediateChart, IntermediateObject, IntermediateObjectKind};
@@ -81,6 +81,8 @@ pub(crate) enum Lr2NoteKeyKind {
     End,
     /// The end of a long note that has no closing object, which plays at the start's own place.
     Synthetic,
+    /// A PMS keysound without a judgement.
+    Invisible,
 }
 
 /// The key of a note OpenLR2 builds from an object of the chart text. The same key is the same
@@ -202,6 +204,8 @@ pub(super) struct LrObject {
 /// `bmsobj` after the real-time loop and the second sort.
 pub(crate) struct Loaded {
     pub(super) objects: Vec<LrObject>,
+    /// Whether this branch actually read a DSC directive.
+    pub(super) dsc: bool,
     /// LR2 moved every object one measure later for a note at position 0.
     pub(crate) origin_shift: bool,
     /// LR2's clock between its objects, to time a place no object is at.
@@ -262,17 +266,26 @@ impl Loaded {
     /// The keys of every note the objects of the text can make: each object of a note channel as
     /// a note, as the end of a long note, and as the end of a long note without a closing object.
     /// Chart texts made of some of the lines have notes whose keys are among these.
-    pub(crate) fn note_keys(&self) -> Vec<Lr2NoteKey> {
+    pub(crate) fn note_keys(&self, nine_keys: bool) -> Vec<Lr2NoteKey> {
         let mut keys = Vec::new();
         for o in self.objects.iter().filter(|o| matches!(o.origin, Origin::Data)) {
             let Some(pos) = o.source else { continue };
             let (lane, mine) = match o.source_op {
                 10..=29 => (o.source_op - 10, false),
+                30..=39 if nine_keys => {
+                    keys.push(Lr2NoteKey {
+                        lane: if o.source_op == 30 { 9 } else { (o.source_op - 30) as u8 },
+                        mine: false,
+                        pos,
+                        kind: Lr2NoteKeyKind::Invisible,
+                    });
+                    continue;
+                }
                 50..=69 => (o.source_op - 50, false),
                 130..=148 => (o.source_op - 130, true),
                 _ => continue,
             };
-            let lane = lane as u8;
+            let lane = if nine_keys && lane == 0 { 9 } else { lane as u8 };
             for (kind, mine) in [
                 (Lr2NoteKeyKind::Start, mine),
                 (Lr2NoteKeyKind::End, false),
@@ -520,6 +533,7 @@ fn lr2_lines(text: &str) -> impl Iterator<Item = &str> {
 pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded {
     // `isPMS` and `is9key` of LR2: `isPMS` follows `is9key` after every data line, so a
     // `#FP/DSC` converts the lines after the next data line as PMS too.
+    let mut measures = std::borrow::Cow::Borrowed(source.measures.as_slice());
     let mut is_9key = pms;
     let mut pms = pms;
     let mut objects = Vec::new();
@@ -586,8 +600,27 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                     position_den: divisions as u32,
                     kind: IntermediateObjectKind::BarLine,
                 };
-                let import_tick = ((measure as usize) < source.measures.len())
-                    .then(|| object_to_tick(&object, &source.measures).ok())
+                // The first import selects one PMS layout. A key only present in the
+                // other layout may be the sole object in the final measures. Explicit
+                // lengths already extend the import, so the missing tail has unit bars.
+                if is_9key && measure as usize >= measures.len() {
+                    let bars = measures.to_mut();
+                    while bars.len() <= measure as usize {
+                        let start =
+                            bars.last().map_or(0, |m| m.start_tick.0.saturating_add(m.tick_len));
+                        bars.push(super::intermediate::MeasureInfo {
+                            index: bars.len() as u32,
+                            length: 1.0,
+                            length_ratio_num: 1,
+                            length_ratio_den: 1,
+                            start_tick: ChartTick(start),
+                            tick_len: u64::from(crate::timing::TICKS_PER_MEASURE)
+                                * crate::timing::IMPORT_TICK_SCALE,
+                        });
+                    }
+                }
+                let import_tick = ((measure as usize) < measures.len())
+                    .then(|| object_to_tick(&object, &measures).ok())
                     .flatten();
                 let scale = crate::timing::IMPORT_TICK_SCALE;
                 let tick = import_tick.map(|t| t.0 / scale);
@@ -673,13 +706,11 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
             op: 2,
             val: measure_length[measure as usize],
             origin: Origin::Measure(measure),
-            tick: source
-                .measures
+            tick: measures
                 .get(measure as usize)
                 .map(|m| m.start_tick.0 / crate::timing::IMPORT_TICK_SCALE),
             // The measure's own place in its tick: a short measure starts inside a tick.
-            sub_tick: source
-                .measures
+            sub_tick: measures
                 .get(measure as usize)
                 .map_or(0, |m| (m.start_tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32),
             wav_key: None,
@@ -824,14 +855,17 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
     }
     // Step 4.
     ucrt_qsort(&mut objects, cmp_real_timing);
-    Loaded { objects, origin_shift, clock }
+    Loaded { objects, dsc, origin_shift, clock }
 }
 
 /// `SINGLESLOTS`: slot keys 1..3844 are kept in either base.
 const SINGLE_SLOTS: i32 = 3844;
 
-/// LR2 lane number (0..=7 P1, 10..=17 P2) -> BMZ lane.
-fn lane_of(op: i32) -> Option<Lane> {
+/// PMS has just one set of keys (1..=9). Beat charts have P1 (0..=7) and P2 (10..=17).
+fn lane_of(op: i32, nine_keys: bool) -> Option<Lane> {
+    if nine_keys {
+        return Lane::from_pms_key(u8::try_from(op - 10).ok()?);
+    }
     match op - 10 {
         0 => Some(Lane::Scratch),
         lane @ 1..=7 => Some(Lane::ALL[lane as usize]),
@@ -872,13 +906,14 @@ fn kept_from_bmz(kind: NoteKind) -> bool {
 
 /// Whether the chart has BMZ's extension notes (POTION, FREE ZONE, dummy notes), which
 /// are not in OpenLR2's object list and stay on the lane they are written on.
-pub(super) fn has_bmz_extension_notes(chart: &PlayableChart) -> bool {
-    !chart.metadata.free_zones.is_empty()
-        || chart
-            .lane_notes
-            .iter()
-            .flatten()
-            .any(|n| kept_from_bmz(n.kind) && n.kind != NoteKind::Invisible)
+pub(super) fn has_bmz_extension_notes(chart: &PlayableChart, nine_keys: bool) -> bool {
+    // A scratch zone inferred before the DSC scan is discarded by rebuild().
+    (!nine_keys && !chart.metadata.free_zones.is_empty())
+        || chart.lane_notes.iter().flatten().any(|n| {
+            kept_from_bmz(n.kind)
+                && n.kind != NoteKind::Invisible
+                && !(nine_keys && n.kind == NoteKind::FreeZoneEnd)
+        })
 }
 
 /// Step 5: rebuilds `lane_notes` / `long_notes` / `total_notes` from the
@@ -912,6 +947,12 @@ pub(super) fn rebuild(
     // fold into one, the object that comes first in the source decides). The extension notes
     // (POTION, dummy notes, FREE ZONE) are not moved by the loader, so they stay.
     let key_mode = source.metadata.key_mode;
+    let nine_keys = chart.source_key_mode().raw() == KeyMode::K9;
+    if nine_keys {
+        // The ordinary BMS import can interpret channel 17 as a scratch zone before
+        // #FP/DSC is known. There are no scratch lanes on the nine-key chart.
+        chart.metadata.free_zones.clear();
+    }
     let scale = crate::timing::IMPORT_TICK_SCALE;
     let mut declared_lanes: HashMap<(Lane, u64, u32), Lane> = HashMap::new();
     for record in &source.qwilight_invisible_sources {
@@ -930,6 +971,9 @@ pub(super) fn rebuild(
     let mut kept: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] =
         std::array::from_fn(|_| Vec::new());
     for note in chart.lane_notes.iter().flatten().filter(|n| kept_from_bmz(n.kind)) {
+        if nine_keys && (note.kind == NoteKind::Invisible || !matches!(note.lane.index(), 1..=9)) {
+            continue;
+        }
         let mut note = note.clone();
         if note.kind == NoteKind::Invisible {
             let key = (note.lane, note.tick.0.saturating_sub(shift_ticks), note.sub_tick);
@@ -952,7 +996,7 @@ pub(super) fn rebuild(
     let bmz_modes: HashMap<(Lane, u64, u32), Option<LongNoteMode>> = chart
         .long_notes
         .iter()
-        .filter(|p| !kept_ids.contains(&p.start_note_id))
+        .filter(|p| !nine_keys && !kept_ids.contains(&p.start_note_id))
         .map(|p| ((p.lane, p.start_tick.0, p.start_sub_tick), p.mode))
         .collect();
     let mut lane_notes: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] =
@@ -961,7 +1005,7 @@ pub(super) fn rebuild(
     let mut exact_ms = HashMap::new();
     let note_count = placed.note_count;
     for (lane_index, kept_objects) in placed.lanes.iter().enumerate() {
-        let Some(lane) = lane_of(lane_index as i32 + 10) else {
+        let Some(lane) = lane_of(lane_index as i32 + 10, nine_keys) else {
             continue;
         };
         for &PlacedObject { index, source_op } in kept_objects {
@@ -1040,8 +1084,16 @@ pub(super) fn rebuild(
                     // A typed end names its kind; otherwise BMZ's reading of the
                     // same pair decides, and none leaves the kind undefined.
                     mode: o.end_mode.or_else(|| {
+                        // In PMS and DSC the original lane may identify a different
+                        // simultaneous pair. The converted end and #LNMODE are authoritative.
+                        if nine_keys {
+                            return source
+                                .metadata
+                                .long_note_mode_defined
+                                .then_some(source.metadata.long_note_mode);
+                        }
                         // The lane the object is written on, not the one S-RANDOM gave it.
-                        let written = lane_of(source_op).unwrap_or(lane);
+                        let written = lane_of(source_op, nine_keys).unwrap_or(lane);
                         let bmz_lane = super::bms_rs_adapter::qwilight_lane(key_mode, written);
                         bmz_modes.get(&(bmz_lane, tick.0, o.sub_tick)).copied().flatten()
                     }),
@@ -1082,7 +1134,33 @@ pub(super) fn rebuild(
         pair.start_note_id = mapped(pair.start_note_id);
         pair.end_note_id = mapped(pair.end_note_id);
     }
-    // Keep OpenLR2's lane order: the lane cursor judges objects in this order,
+    if nine_keys {
+        // A mixed PMS or DSC file can have hidden keysounds the first import discarded
+        // or assigned to a different key. They do not participate in note placement.
+        for o in objects.iter().filter(|o| (31..=39).contains(&o.op)) {
+            let (Some(tick), Some(pos)) = (o.tick, o.source) else { continue };
+            let key = (o.op - 30) as u8;
+            let Some(lane) = Lane::from_pms_key(key) else { continue };
+            let id = ids.lr2(Lr2NoteKey {
+                lane: key,
+                mine: false,
+                pos,
+                kind: Lr2NoteKeyKind::Invisible,
+            });
+            kept[lane.index()].push(NoteEvent {
+                id,
+                lane,
+                kind: NoteKind::Invisible,
+                tick: ChartTick(tick.saturating_add(shift_ticks)),
+                sub_tick: o.sub_tick,
+                time: floor_us(o.realtime),
+                sound: o.wav_key.and_then(|k| sound_of.get(&k).copied()),
+                layered_sounds: Vec::new(),
+                damage: None,
+            });
+        }
+    }
+    // Keep LR2's lane order: the lane cursor judges objects in this order,
     // which after the truncating real-time sort can be up to a few ms out of
     // time order. The notes kept from BMZ are not judged by the cursor; they
     // go in by time.

@@ -44,11 +44,13 @@ const BMZ_MODIFIERS_REPLAY_VERSION: u32 = 13;
 /// Revision 8 reads the branches of a dynamic `#CONDITIONAL` chart with OpenLR2's clock under
 /// LR2 (older replays play them on BMZ's clock).
 /// Revision 9 matches beatoraja 0.9.0 recovery precision, FiveKeys EX-HARD and GAUGE_LR2 damage.
-pub const REPLAY_JUDGE_REVISION: u32 = 9;
+/// Revision 10 uses LR2's nine-key chart reader for native PMS and DSC.
+pub const REPLAY_JUDGE_REVISION: u32 = 10;
+const LR2_NINE_KEY_REVISION: u32 = 10;
 
 /// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
 /// OpenLR2's clock under LR2.
-pub const CONDITIONAL_OPENLR2_CLOCK_REVISION: u32 = 8;
+pub const CONDITIONAL_LR2_CLOCK_REVISION: u32 = 8;
 pub const SEED_SCHEME_BEATORAJA_24BIT_V1: &str = "beatoraja_24bit_v1";
 pub const SEED_SCHEME_LEGACY_SHARED_V3: &str = "legacy_shared_v3";
 pub const S_RANDOM_SCHEME_LEGACY_40MS_V1: &str = SRandomScheme::LEGACY_40MS_V1;
@@ -341,9 +343,16 @@ impl ReplayFile {
         }
     }
 
-    /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
-    pub fn conditional_keeps_bmz_clock(&self) -> bool {
-        self.judge_revision < CONDITIONAL_OPENLR2_CLOCK_REVISION
+    /// See `PlaySessionOptions::lr2_read_version`.
+    pub fn lr2_read_version(&self) -> bmz_chart::import::Lr2ReadVersion {
+        use bmz_chart::import::Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};
+        if self.judge_revision < CONDITIONAL_LR2_CLOCK_REVISION {
+            BeforeConditionalClock
+        } else if self.judge_revision < LR2_NINE_KEY_REVISION {
+            BeforeNineKeys
+        } else {
+            Current
+        }
     }
 
     /// Old replay files without this field inherit the playback profile.
@@ -1171,17 +1180,18 @@ mod tests {
     fn conditional_clock_follows_the_judge_revision() {
         let mut replay =
             ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
-        assert!(!replay.conditional_keeps_bmz_clock());
-        for (revision, keeps) in [
-            (0, true),
-            (6, true),
-            (7, true),
-            (8, false),
-            (REPLAY_JUDGE_REVISION, false),
-            (9, false),
+        use bmz_chart::import::Lr2ReadVersion::{BeforeConditionalClock, BeforeNineKeys, Current};
+        assert_eq!(replay.lr2_read_version(), Current);
+        for (revision, expected) in [
+            (0, BeforeConditionalClock),
+            (6, BeforeConditionalClock),
+            (7, BeforeConditionalClock),
+            (8, BeforeNineKeys),
+            (9, BeforeNineKeys),
+            (REPLAY_JUDGE_REVISION, Current),
         ] {
             replay.judge_revision = revision;
-            assert_eq!(replay.conditional_keeps_bmz_clock(), keeps, "revision {revision}");
+            assert_eq!(replay.lr2_read_version(), expected, "revision {revision}");
         }
     }
 

@@ -143,6 +143,7 @@ impl WinitApp {
         let chart = self.selected_chart_row()?.chart.as_ref()?;
         let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
         let settings = self.boot.profile_config.source_options_for(key_mode);
+        let key_mode = chart.mode_for_rule(settings.rule_mode).unwrap_or(key_mode);
         Some(ScoreKey::with_options(
             chart.sha256,
             crate::ln_policy::score_ln_policy(settings.ln_mode_policy, chart.ln_profile),
@@ -277,7 +278,7 @@ impl WinitApp {
         crate::screens::play_start::apply_replay(&mut options, replay)?;
         // A dropped replay can be for a different mode than the current row.
         // The input preview worker clones the profile before entering Play.
-        self.activate_chart_profile(source, options.key_options().resolve(source).modes().input());
+        self.activate_chart_profile(source, self.play_skin_key_mode_for_chart(chart_id, &options));
         Ok(options)
     }
 
@@ -314,6 +315,11 @@ impl WinitApp {
         let sha = chart.identity.file_sha256;
         let key_mode = chart.source_key_mode();
         let settings = self.boot.profile_config.source_options_for(key_mode);
+        let key_mode = crate::play_key_modes::playback_source_mode(
+            &chart,
+            settings.rule_mode,
+            Default::default(),
+        );
         let key = crate::storage::score_db::ScoreKey::with_options(
             sha,
             crate::ln_policy::score_ln_policy_for_chart(settings.ln_mode_policy, &chart),

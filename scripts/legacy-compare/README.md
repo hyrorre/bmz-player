@@ -57,6 +57,8 @@ python scripts/legacy-compare/compare.py --profile lightning_23k --md5 751738dea
 
 ## 対応範囲と比較の限界
 
+- PMS 9Kの入力・出力・レーン別集計は1Pの1～9鍵です。8・9鍵はDPの2P側の1・2鍵と区別します。1Pと2PのMIRROR・RANDOMは同じ表を順に更新します。PMSのRANDOMでは固定鍵を適用しません。
+- 9鍵のS-RANDOMは、Rustの `legacy_compare` で配置と判定を出力できます。1PをS-RANDOM（`arrange: 3`）にし、2Pは0～3、両側の `randsc` は0にします。抽選値10は消費して再抽選し、配置を決められない場合は `would_not_terminate` を返します。通常の比較先には範囲外アクセスの可能性があるため、9鍵のS-RANDOMを渡す自動比較は引き続き除外します。
 - SP 5K/7K・DP 10K/14K、NORMAL/MIRROR/RANDOM（randFixを含む）、標準LNと標準LNのスクラッチに対応します。RANDOMは記録seedとLR2乱数実装で復元し、正解判定からの配置推測はしません。DPはop 210/211を合わせて比較します。
 - 地雷は、BMZ LR2のレーン内処理で再計算し、OpenLR2が`ApplyJudgeMine`で記録した被弾（op 214/215、値はダメージ）と回数・ダメージを比較します。被弾数が違えば`mismatch`です。`mine_hit_ms_deltas`に各被弾の時刻差、`bmz_mine_hit_list`・`reference_mine_hit_list`・`chart_mines`に全件を出します。押しっぱなしの判定には、リプレイの押下・解放から求めた保持状態を使います。計測ログ（`--poll-trace`）では保持状態を照合できないため、地雷入り譜面は除外します。
 - S-RANDOMとS-RANDOM-EXは、譜面の読み込みでOpenLR2の配置を再現します（記録した`seed`、op 103 / 153、op 106 / 156を使います）。SPでもop 153 / 156のS-RANDOMを使い、譜面に残った2P側のオブジェクトを置きます。SPの2P RANDOM + `randSC`とS-RANDOMの併用、SPでop 153が4以上かつ2P側のノーツがある譜面は除外します。SPの2P側のMIRRORとRANDOMでは、残った2P側のノーツを動かしません（1P側の配置は同じです）。配置を終えられない譜面（OpenLR2が止まらない譜面）は`would_not_terminate`として除外します。DPフリップの併用、ALL-SCRATCH、アシスト、EXTRA、ピッチ変更、動的判定変更などは理由を記録して除外します。
@@ -104,7 +106,7 @@ python scripts/legacy-compare/oracle_vs_bmz.py --results .local/legacy-compare -
 
 - オラクルは、`ProcGame`と同じく、ポーリングの時刻より前の不可視ノートを通過させ、レーンの最後のキー音（`noteVal`）を記録します。ほかのオブジェクトは処理しません。`cases/`に、譜面・入力・期待する判定の例があり、`test_oracle_cases.py`がオラクルで、`cargo test --package bmz-gameplay --example legacy_compare`がBMZのランナーで、同じ出力になることを確かめます。
 - `cases/<名前>/`は、オラクルとBMZのランナーで同じ出力になるべき1件の例です。次の3ファイルで構成します。
-  - `chart.bms`：譜面。
+  - 譜面のファイル名は既定で `chart.bms` です。PMSの場合は `case.json` に `"chart": "chart.pms"` を指定します。
   - `case.json`：入力。`keymode`は鍵数（5、7など）、`arrange`はリプレイが保存する配置（op 103）の値、`edges`はキーの操作の配列で、各要素は`[ms, レーン, 1|0]`（1が押下、0が解放。レーンはOpenLR2のレーン番号）です。
   - `expected.csv`：期待する出力。`J,ms,レーン,判定値`（判定）と`M,ms,レーン,ダメージ`（地雷）の行だけを比べます。
 - 入力はテキストで、譜面・鍵数・配置（RANDOM、seed、固定キー、皿配置、DPフリップ）・ゲージ・キーの押下/解放です。`replay_to_oracle.py`が`.lr2rep`から作ります。
@@ -160,6 +162,7 @@ OpenLR2は、置けるレーンが無い譜面でS-RANDOMの引き直しを終�
 `fuzz.py`は、乱数で作った譜面とプレイをオラクルとBMZのランナーに与え、読み込みとプレイの結果を比べます。
 
 - 譜面には、LR2の読み込みで扱いが変わる要素を混ぜます。BPM・拡張BPM・STOPの変化、小節長、細かい分割、LNチャンネル、`#LNOBJ`、地雷、不可視ノート、同じ位置のオブジェクト、`#RANDOM`、0小節目先頭のオブジェクト、範囲外の文字などです。
+- `--keymodes 9` で標準・BME・混在形式のPMSを生成します。既定の生成対象と乱数列は維持します。9KではLR2のS-RANDOMが範囲外を抽選し得るため、自動生成時は正規・MIRROR・RANDOMを両側別々に選びます。
 - キーモードは、LR2が曲を登録するときの規則をPythonで別に移植して決め、BMZの判定と比べます。
 - 同じ時刻の複数のノーツ、同じ鍵の通常ノートとLNの重なり、LNの途中のノーツ、1ms未満の間隔、14Kの皿と鍵の同時押しも混ぜます。
 - プレイは、正確な押下・早押し・遅押し・見逃し、LNの保持と早離し、地雷の被弾、無関係な押下を混ぜ、配置（正規・MIRROR・RANDOM・S-RANDOM。DPは両サイドを別々に選びます。皿の配置`randSC`も）とゲージも乱数で選びます。`--s-random-share`でS-RANDOMを含む件の割合を指定できます。

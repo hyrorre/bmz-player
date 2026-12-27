@@ -28,6 +28,9 @@ pub struct Lr2Placement {
     pub scratch: [bool; 2],
     /// OpenLR2's DP flip (10 / 14 keys): each object changes sides before the lane is chosen.
     pub dp_flip: bool,
+    /// PMS source-to-destination table, applied after each valid 1P draw.
+    /// A missing table is the identity permutation.
+    pub pms_table: Option<[usize; 10]>,
 }
 
 /// The loop would never end, as in OpenLR2 (an object whose draws are all refused).
@@ -53,7 +56,7 @@ pub(super) struct Placed {
 
 /// The key modes the loop is ported for.
 pub(super) fn supports_s_random(key_mode: KeyMode) -> bool {
-    matches!(key_mode, KeyMode::K5 | KeyMode::K7 | KeyMode::K10 | KeyMode::K14)
+    matches!(key_mode, KeyMode::K5 | KeyMode::K7 | KeyMode::K9 | KeyMode::K10 | KeyMode::K14)
 }
 
 /// Runs the loop. Without `placement` objects keep the lane they are written on
@@ -62,7 +65,23 @@ pub(super) fn place(
     objects: &[LrObject],
     key_mode: KeyMode,
     mut placement: Option<&mut Lr2Placement>,
+    reserve_key_nine: bool,
 ) -> Result<Placed, WouldNotTerminate> {
+    let mut pms_table =
+        placement.as_ref().and_then(|p| p.pms_table).filter(|_| key_mode == KeyMode::K9);
+    if let Some(table) = pms_table.as_mut() {
+        let mut sorted = *table;
+        sorted[1..].sort_unstable();
+        if sorted != [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+            return Err(WouldNotTerminate);
+        }
+        if reserve_key_nine {
+            // The selected branch has the scratch on key 9. Free its slot
+            // before drawing among the remaining keys.
+            let slot = table.iter().position(|&lane| lane == 9).ok_or(WouldNotTerminate)?;
+            table.swap(9, slot);
+        }
+    }
     let mut last: [Option<usize>; 20] = [None; 20];
     let mut lanes: Vec<Vec<PlacedObject>> = vec![Vec::new(); 20];
     let mut note_count: i64 = 0;
@@ -72,6 +91,11 @@ pub(super) fn place(
     let double = matches!(key_mode, KeyMode::K10 | KeyMode::K14);
     for (i, o) in objects.iter().enumerate() {
         if !(10..=29).contains(&o.op) {
+            continue;
+        }
+        // Nonstandard 2P and scratch objects have no input on a nine-key layout.
+        // Keep them in the clock, but never create a score denominator with unreachable notes.
+        if key_mode == KeyMode::K9 && !(11..=19).contains(&o.op) {
             continue;
         }
         let source_op = o.op;
@@ -91,7 +115,22 @@ pub(super) fn place(
             // (c)-(f)
             let side = usize::from(op > 19);
             if p.s_random[side] {
-                op = choose_lane(objects, &last, &mut map_added, key_mode, p, side, op, o)?;
+                op = choose_lane(
+                    objects,
+                    &last,
+                    &mut map_added,
+                    key_mode,
+                    p,
+                    side,
+                    op,
+                    o,
+                    reserve_key_nine,
+                )?;
+                // Marks and occupancy tests use the drawn key. LR2 inserts the
+                // object and tracks its LN end on the mapped key instead.
+                if let Some(table) = &pms_table {
+                    op = 10 + table[(op - 10) as usize] as i32;
+                }
             }
             // (g) 14 keys: a scratch takes the keys next to it for this time.
             if key_mode == KeyMode::K14 {
@@ -144,15 +183,19 @@ fn choose_lane(
     side: usize,
     op: i32,
     o: &LrObject,
+    reserve_key_nine: bool,
 ) -> Result<i32, WouldNotTerminate> {
     // (e) `randSC` makes the scratch one of the lanes.
-    let assist = i32::from(placement.scratch[side]);
+    let pms = key_mode == KeyMode::K9;
+    let assist = i32::from(!pms && placement.scratch[side]);
     let rand_lanes = match key_mode {
         KeyMode::K5 | KeyMode::K10 => 4 + assist,
+        KeyMode::K9 => 9,
         _ => 6 + assist,
     };
     let start = if side == 0 { 1 - assist } else { 11 - assist };
-    let end = start + rand_lanes;
+    // The draw includes 10 on PMS, but that value has no mark or target.
+    let end = if pms { 9 - i32::from(reserve_key_nine) } else { start + rand_lanes };
     let lane = op - 10;
     if !(start <= lane && lane <= end) {
         // The scratch of a play without `randSC`: it stays, and no number is drawn.
@@ -183,22 +226,25 @@ fn choose_lane(
     if !passes || (any_unmarked && !passes_and_unmarked) {
         return Err(WouldNotTerminate);
     }
-    let lane = loop {
+    let mut draws_left = 8192;
+    loop {
+        if pms {
+            if draws_left == 0 {
+                return Err(WouldNotTerminate);
+            }
+            draws_left -= 1;
+        }
         let lane = start + placement.rng.get_rand(i64::from(rand_lanes)) as i32;
-        if !free_of_last(lane) {
+        if lane > end || !free_of_last(lane) {
             continue;
         }
-        if !map_added[side][(lane - offset) as usize] {
-            break lane;
+        let marked = &mut map_added[side][(lane - offset) as usize];
+        if *marked && any_unmarked {
+            continue;
         }
-        // Marked: try again only while another lane of the side is unmarked.
-        let any_unmarked = (start..=end).any(|l| !map_added[side][(l - offset) as usize]);
-        if !any_unmarked {
-            break lane;
-        }
-    };
-    map_added[side][(lane - offset) as usize] = true;
-    Ok(lane + 10)
+        *marked = true;
+        return Ok(lane + 10);
+    }
 }
 
 #[cfg(test)]
@@ -244,7 +290,13 @@ mod tests {
     }
 
     fn s_random(seed: u32, s_random: [bool; 2], scratch: [bool; 2]) -> Lr2Placement {
-        Lr2Placement { rng: Lr2Mt19937::new(seed), s_random, scratch, dp_flip: false }
+        Lr2Placement {
+            rng: Lr2Mt19937::new(seed),
+            s_random,
+            scratch,
+            dp_flip: false,
+            pms_table: None,
+        }
     }
 
     /// The lane (0..20) each object of `objects` was kept on, `None` for a dropped one.
@@ -263,14 +315,72 @@ mod tests {
         key_mode: KeyMode,
         placement: &mut Lr2Placement,
     ) -> Vec<Option<usize>> {
-        let placed = place(objects, key_mode, Some(placement)).unwrap();
+        let placed = place(objects, key_mode, Some(placement), false).unwrap();
         lanes_of(&placed, objects.len())
+    }
+
+    #[test]
+    fn pms_rejects_ten_and_checks_the_full_chord_before_a_retry() {
+        let mut rng = Lr2Mt19937::new(16);
+        assert_eq!(1 + rng.get_rand(9), 10);
+        assert_eq!(1 + rng.get_rand(9), 9);
+        let mut p = s_random(16, [true, false], [false; 2]);
+        let mut chord: Vec<_> = (1..=9).map(|key| note(key, 10.0)).collect();
+        let lanes = run(&chord, KeyMode::K9, &mut p);
+        assert_eq!(lanes[0], Some(9));
+        let mut sorted = lanes;
+        sorted.sort_unstable();
+        assert_eq!(sorted, (1..=9).map(Some).collect::<Vec<_>>());
+
+        // Only a lane outside the keyboard would be left.
+        chord.push(note(1, 10.0));
+        let mut p = s_random(16, [true, false], [false; 2]);
+        assert_eq!(place(&chord, KeyMode::K9, Some(&mut p), false).err(), Some(WouldNotTerminate));
+    }
+
+    #[test]
+    fn pms_holds_all_nine_lanes_through_their_ends() {
+        for (time, blocked) in [(199.0, true), (200.0, true), (201.0, false)] {
+            let mut objects: Vec<_> = (1..=9).map(|key| long(key, 10.0, 200.0)).collect();
+            objects.push(mine(1, time));
+            let mut p = s_random(313, [true, false], [false; 2]);
+            let result = place(&objects, KeyMode::K9, Some(&mut p), false);
+            assert_eq!(result.is_err(), blocked, "{time}");
+            if let Ok(result) = result {
+                assert_eq!(result.note_count, 9);
+                assert_eq!(result.lanes.iter().map(Vec::len).sum::<usize>(), 10);
+            }
+        }
+    }
+
+    #[test]
+    fn pms_reserves_the_scanned_scratch_and_rejects_invalid_destination_tables() {
+        let mut p = s_random(16, [true, false], [false; 2]);
+        for last in [0, 8, 10, usize::MAX] {
+            p.pms_table = Some([0, 1, 2, 3, 4, 5, 6, 7, 8, last]);
+            assert!(place(&[note(1, 1.0)], KeyMode::K9, Some(&mut p), false).is_err());
+        }
+        p.pms_table = Some([0, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+        let mut chord = vec![long(9, 1.0, 50.0)];
+        chord.extend((1..=8).map(|key| note(key, 10.0)));
+        // A mirror marks one key and occupies another. A full chord runs
+        // out of candidates even though each key was initially available.
+        assert_eq!(place(&chord, KeyMode::K9, Some(&mut p), true).err(), Some(WouldNotTerminate));
+
+        // Swapping 1 and 9 back to reserve the scratch gives an identity
+        // table, so all eight remaining keys fit. Neither 9 nor 10 can draw.
+        let mut p = s_random(16, [true, false], [false; 2]);
+        p.pms_table = Some([0, 9, 2, 3, 4, 5, 6, 7, 8, 1]);
+        let placed = place(&chord, KeyMode::K9, Some(&mut p), true).unwrap();
+        assert_eq!(placed.lanes[9][0].index, 0);
+        assert!(placed.lanes[1..=9].iter().all(|lane| lane.len() == 1));
+        assert_eq!(placed.note_count, 9);
     }
 
     #[test]
     fn without_a_placement_the_lanes_stay() {
         let objects = [note(1, 2000.0), note(1, 2000.0), note(2, 2000.0), long(1, 3000.0, 4000.0)];
-        let placed = place(&objects, KeyMode::K7, None).unwrap();
+        let placed = place(&objects, KeyMode::K7, None, false).unwrap();
         assert_eq!(lanes_of(&placed, 4), [Some(1), None, Some(2), Some(1)]);
         assert_eq!(placed.note_count, 3);
     }
@@ -454,7 +564,7 @@ mod tests {
     fn t12_a_mine_draws_like_a_note_but_is_not_counted() {
         let objects = [mine(1, 1000.0), note(1, 2000.0)];
         let mut placement = s_random(2179, [true, false], [false; 2]);
-        let placed = place(&objects, KeyMode::K7, Some(&mut placement)).unwrap();
+        let placed = place(&objects, KeyMode::K7, Some(&mut placement), false).unwrap();
         // GetRand(6): 0, 4 -> 1, 5.
         assert_eq!(lanes_of(&placed, 2), [Some(1), Some(5)]);
         assert_eq!(placed.note_count, 1);
@@ -464,11 +574,11 @@ mod tests {
     fn t13_an_object_normal_drops_survives_on_another_lane() {
         // Lane 1 holds a long note; NORMAL drops the note inside it.
         let objects = [long(1, 1000.0, 5000.0), note(1, 3000.0)];
-        let normal = place(&objects, KeyMode::K7, None).unwrap();
+        let normal = place(&objects, KeyMode::K7, None, false).unwrap();
         assert_eq!(lanes_of(&normal, 2), [Some(1), None]);
         assert_eq!(normal.note_count, 1);
         let mut placement = s_random(2179, [true, false], [false; 2]);
-        let placed = place(&objects, KeyMode::K7, Some(&mut placement)).unwrap();
+        let placed = place(&objects, KeyMode::K7, Some(&mut placement), false).unwrap();
         assert_eq!(lanes_of(&placed, 2), [Some(1), Some(5)]);
         assert_eq!(placed.note_count, 2);
     }
@@ -477,7 +587,7 @@ mod tests {
     fn t15_an_invisible_object_does_not_move_or_draw() {
         let objects = [object(31, 1000.0, -1.0), note(1, 2000.0)];
         let mut placement = s_random(2179, [true, false], [false; 2]);
-        let placed = place(&objects, KeyMode::K7, Some(&mut placement)).unwrap();
+        let placed = place(&objects, KeyMode::K7, Some(&mut placement), false).unwrap();
         assert_eq!(lanes_of(&placed, 2), [None, Some(1)]);
         let mut reference = Lr2Mt19937::new(2179);
         reference.get_rand(6);
@@ -490,7 +600,7 @@ mod tests {
         let objects: Vec<_> = (0..8).map(|i| note(1 + i % 7, 2000.0)).collect();
         let mut placement = s_random(2179, [true, false], [false; 2]);
         assert_eq!(
-            place(&objects, KeyMode::K7, Some(&mut placement)).err(),
+            place(&objects, KeyMode::K7, Some(&mut placement), false).err(),
             Some(WouldNotTerminate)
         );
         // Condition B (14 keys): a long note holds lane 1, then a scratch and three keys at
@@ -506,7 +616,7 @@ mod tests {
         // Seed 391 draws lane 1 for the long note, so lane 1 is the held one.
         let mut placement = s_random(391, [true, false], [false; 2]);
         assert_eq!(
-            place(&objects, KeyMode::K14, Some(&mut placement)).err(),
+            place(&objects, KeyMode::K14, Some(&mut placement), false).err(),
             Some(WouldNotTerminate)
         );
     }
@@ -517,7 +627,7 @@ mod tests {
         // and keeps its end time.
         let objects = [long(1, 1000.0, 2000.0), object(51, 2000.0, -1.0)];
         let mut placement = s_random(2179, [true, false], [false; 2]);
-        let placed = place(&objects, KeyMode::K7, Some(&mut placement)).unwrap();
+        let placed = place(&objects, KeyMode::K7, Some(&mut placement), false).unwrap();
         assert_eq!(lanes_of(&placed, 2), [Some(1), None]);
     }
 

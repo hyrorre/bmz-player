@@ -44,7 +44,7 @@ from replay_to_oracle import oracle_input  # noqa: E402
 
 B36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # Visible note channels (second digit) per side for each key mode.
-KEYS = {5: "123456", 7: "12345689", 10: "123456", 14: "12345689"}
+KEYS = {5: "123456", 7: "12345689", 9: "123456789", 10: "123456", 14: "12345689"}
 DIVISIONS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 192, 7, 9, 13, 384, 1000]
 
 
@@ -54,6 +54,13 @@ def b36(n: int) -> str:
 
 def data(rng: random.Random, division: int, density: float, value) -> str:
     return "".join(value() if rng.random() < density else "00" for _ in range(division))
+
+
+def standard_pms_channel(line: str) -> str:
+    # BME keys 6/7/8/9 use x8/x9/x6/x7. Convert taps, hidden notes, LNs and mines alike.
+    if len(line) >= 7 and line[6] == ":" and line[4] in "135D" and line[5] in "6789":
+        return line[:4] + "246E"["135D".index(line[4])] + "4523"["6789".index(line[5])] + line[6:]
+    return line
 
 
 def gen_chart(rng: random.Random, keymode: int) -> str:
@@ -147,6 +154,12 @@ def gen_chart(rng: random.Random, keymode: int) -> str:
         body.append("#ENDIF")
         body.append("#ENDRANDOM")
     add_shapes(rng, body, lines, keymode, sides, measures, wavs)
+    if keymode == 9:
+        layout = rng.choice(("standard", "bme", "mixed"))
+        if layout == "standard":
+            body = [standard_pms_channel(line) for line in body]
+        elif layout == "mixed":
+            body = [standard_pms_channel(line) if rng.randrange(2) else line for line in body]
     rng.shuffle(body)
     if rng.random() < 0.1:
         body = [b.lower() if rng.random() < 0.3 else b for b in body]
@@ -193,9 +206,11 @@ def add_shapes(rng: random.Random, body: list[str], header: list[str], keymode: 
             body.append(f"#{m:03d}{lane(side, '1')}:{pattern}")
 
 
-def lr2_scan_keymode(data: bytes) -> int:
+def lr2_scan_keymode(data: bytes, pms: bool = False) -> int:
     """LR2's song.db key mode (ParseBMSMETA in LR2_songmanage.cpp), ported separately
     from BMZ so the two can be compared."""
+    if pms:
+        return 9
     mode, skip = 5, False
     for raw in data.split(b"\n"):
         for line in (raw[i:i + 102399] for i in range(0, max(len(raw), 1), 102399)):
@@ -205,6 +220,8 @@ def lr2_scan_keymode(data: bytes) -> int:
                 skip = False
             elif line[:1] != b"#" or skip:
                 pass
+            elif line.startswith(b"#FP/DSC"):
+                return 9
             elif len(line) > 5 and all(48 <= c <= 57 for c in line[1:6]):
                 ch = (line[4] - 48) * 10 + line[5] - 48
                 if 51 <= ch <= 69:
@@ -318,6 +335,7 @@ def main() -> int:
     parser.add_argument("--oracle", required=True)
     parser.add_argument("--runner", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--keymodes", type=int, choices=KEYS, nargs="+", default=[5, 7, 7, 7, 10, 14, 14])
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
@@ -337,12 +355,13 @@ def main() -> int:
     cases = []
     for i in range(args.count):
         rng = random.Random(args.seed * 1_000_003 + i)
-        keymode = rng.choice([5, 7, 7, 7, 10, 14, 14])
+        keymode = rng.choice(args.keymodes)
         text = gen_chart(rng, keymode).encode("ascii")
-        path = work / f"{i:05d}.bms"
+        suffix = ".pms" if keymode == 9 else ".bms"
+        path = work / f"{i:05d}{suffix}"
         path.write_bytes(text)
         # The generator aims at `keymode`; LR2 decides it from the text.
-        keymode = lr2_scan_keymode(text)
+        keymode = lr2_scan_keymode(text, suffix == ".pms")
         cases.append({"id": i, "rng": rng, "keymode": keymode, "path": str(path),
                       "md5": hashlib.md5(text).hexdigest(), "lr2_seed": rng.randint(1, 0x7ffe)})
 
@@ -377,7 +396,7 @@ def main() -> int:
             c["status"] = "oracle_unplayable"
             return
         b = bmz_view(Path(c["dump"]))
-        expected = {5: "K5", 7: "K7", 10: "K10", 14: "K14"}[c["keymode"]]
+        expected = {5: "K5", 7: "K7", 9: "K9", 10: "K10", 14: "K14"}[c["keymode"]]
         diffs = compare_load(oracle_view(lines), b)
         if b["header"].get("keymode") != expected:
             diffs.insert(0, f"keymode {expected} != {b['header'].get('keymode')}")
@@ -394,7 +413,10 @@ def main() -> int:
     for c in cases:
         rng = c["rng"]
         two_sides = c["keymode"] >= 10
-        if rng.random() < args.s_random_share:
+        if c["keymode"] == 9:
+            # Exercise the shared table, avoiding the out-of-range S-RANDOM draw in LR2.
+            arrange, arrange_2p = rng.randrange(3), rng.randrange(3)
+        elif rng.random() < args.s_random_share:
             arrange = 3 if two_sides and rng.random() < 0.3 else rng.choice([0, 1, 2, 3, 3])
             arrange_2p = rng.choice([0, 1, 2, 3, 3]) if two_sides else arrange
             if 3 not in (arrange, arrange_2p if two_sides else arrange):
@@ -466,8 +488,10 @@ def main() -> int:
         rng = c["rng"]
         keys = 7 if c["keymode"] in (7, 14) else 5
         lanes = list(range(0, keys + 1)) + (list(range(10, 11 + keys)) if c["keymode"] >= 10 else [])
+        if c["keymode"] == 9:
+            lanes = list(range(1, 10))
         c["gauge"] = rng.choice([0, 1, 2, 3])
-        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if 2 in (c["arrange"], c["arrange_2p"]) else 0
+        fixed = rng.choice([0] * 3 + list(range(1, keys + 1))) if c["keymode"] != 9 and 2 in (c["arrange"], c["arrange_2p"]) else 0
         arranged = (c["arrange"], c["lr2_seed"], c["gauge"], fixed, c["arrange_2p"], c["randsc"], c["randsc_2p"])
         # Edges are generated against the arranged lanes, so ask the oracle where the notes are.
         replay = replay_bytes([], *arranged)

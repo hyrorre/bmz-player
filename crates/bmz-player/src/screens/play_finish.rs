@@ -731,6 +731,7 @@ fn finish_session_snapshot_result(
                 &result,
                 StorePlayResultRequest {
                     ir_privacy: ir_privacy.clone(),
+                    source_key_mode: recorded_arrange.source_key_mode,
                     played_at,
                     playtime_seconds: snapshot.playtime_seconds,
                     ln_policy: score_key.ln_policy,

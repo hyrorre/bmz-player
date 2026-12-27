@@ -116,14 +116,14 @@ pub(in crate::app) fn preloaded_matches_start(
             == (options.freq_audio_mode, options.base_playback_rate_percent())
         && preloaded.session_options.arrange == options.arrange
         && preloaded.session_options.arrange_2p == options.arrange_2p
+        && preloaded.session_options.course_blocks_pms_second == options.course_blocks_pms_second
         && preloaded.session_options.double_option == options.double_option
         && preloaded.session_options.hs_fix == options.hs_fix
         && preloaded.session_options.arrange_seed == options.arrange_seed
         && preloaded.session_options.arrange_seed_2p == options.arrange_seed_2p
         && preloaded.session_options.random_trainer_seed == options.random_trainer_seed
         && preloaded.session_options.legacy_arrange_seed == options.legacy_arrange_seed
-        && preloaded.session_options.conditional_keeps_bmz_clock
-            == options.conditional_keeps_bmz_clock
+        && preloaded.session_options.lr2_read_version == options.lr2_read_version
         && preloaded.session_options.s_random_scheme == options.s_random_scheme
         && preloaded.session_options.s_random_scheme_2p == options.s_random_scheme_2p
         && preloaded.session_options.bms_random_seed == options.bms_random_seed

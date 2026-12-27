@@ -152,6 +152,26 @@ fn select_ir_context_separates_source_resolved_score_keys() {
     assert_ne!(auto_ln, auto_cn);
 }
 
+const FILTER_RULES: crate::config::profile_config::ScoreModes =
+    crate::config::profile_config::ScoreModes::Single(bmz_gameplay::rule::RuleMode::Beatoraja);
+
+#[test]
+fn dsc_uses_the_nine_key_filter_only_for_lr2() {
+    let mut row = select_chart_row(1);
+    let chart = row.chart.as_mut().unwrap();
+    chart.mode = "10K".into();
+    chart.lr2_dsc = true;
+    let items = vec![SelectItem::Chart(row)];
+    let lr2 = crate::config::profile_config::ScoreModes::Single(bmz_gameplay::rule::RuleMode::Lr2);
+    for (rules, key) in [(FILTER_RULES, SelectModeFilter::K10), (lr2, SelectModeFilter::K9)] {
+        for filter in [SelectModeFilter::K9, SelectModeFilter::K10] {
+            let mut list = items.clone();
+            apply_select_mode_filter(&mut list, filter, rules);
+            assert_eq!(!list.is_empty(), key == filter);
+        }
+    }
+}
+
 #[test]
 fn select_mode_filter_keeps_matching_chart_rows() {
     let mut k7 = select_chart_row(1);
@@ -169,7 +189,7 @@ fn select_mode_filter_keeps_matching_chart_rows() {
         SelectItem::Chart(k14),
     ];
 
-    apply_select_mode_filter(&mut items, SelectModeFilter::K14);
+    apply_select_mode_filter(&mut items, SelectModeFilter::K14, FILTER_RULES);
 
     assert_eq!(items.len(), 2);
     assert!(matches!(items[0], SelectItem::Folder { .. }));
@@ -180,7 +200,10 @@ fn select_mode_filter_keeps_matching_chart_rows() {
 fn resolve_mode_filter_keeps_mode_with_matching_charts() {
     let items = vec![chart_row_with_mode(1, "7K"), chart_row_with_mode(2, "5K")];
     // 7K のチャートがあるので据え置く。
-    assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::K7), SelectModeFilter::K7);
+    assert_eq!(
+        resolve_non_empty_mode_filter(&items, SelectModeFilter::K7, FILTER_RULES),
+        SelectModeFilter::K7
+    );
 }
 
 #[test]
@@ -188,7 +211,10 @@ fn resolve_mode_filter_advances_when_all_charts_mismatch() {
     // 5K しか無いフォルダで 7K フィルターを掛けると全消えになるため、
     // beatoraja 同様に前方向 (K7 -> K14 -> K9 -> K5) へ送って K5 で止まる。
     let items = vec![chart_row_with_mode(1, "5K"), chart_row_with_mode(2, "5K")];
-    assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::K7), SelectModeFilter::K5);
+    assert_eq!(
+        resolve_non_empty_mode_filter(&items, SelectModeFilter::K7, FILTER_RULES),
+        SelectModeFilter::K5
+    );
 }
 
 #[test]
@@ -203,25 +229,34 @@ fn resolve_mode_filter_does_not_advance_when_folder_remains() {
         },
         chart_row_with_mode(1, "5K"),
     ];
-    assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::K7), SelectModeFilter::K7);
+    assert_eq!(
+        resolve_non_empty_mode_filter(&items, SelectModeFilter::K7, FILTER_RULES),
+        SelectModeFilter::K7
+    );
 }
 
 #[test]
 fn resolve_mode_filter_keeps_all_filter() {
     let items = vec![chart_row_with_mode(1, "5K")];
-    assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::All), SelectModeFilter::All);
+    assert_eq!(
+        resolve_non_empty_mode_filter(&items, SelectModeFilter::All, FILTER_RULES),
+        SelectModeFilter::All
+    );
 }
 
 #[test]
 fn select_mode_filter_keeps_unknown_missing_charts_in_every_mode() {
     let items = vec![SelectItem::Chart(missing_select_chart_row("14K in the title"))];
     for filter in SelectModeFilter::ORDER {
-        assert_eq!(resolve_non_empty_mode_filter(&items, filter), filter);
+        assert_eq!(resolve_non_empty_mode_filter(&items, filter, FILTER_RULES), filter);
         let mut filtered = items.clone();
-        apply_select_mode_filter(&mut filtered, filter);
+        apply_select_mode_filter(&mut filtered, filter, FILTER_RULES);
         assert_eq!(filtered, items);
     }
-    assert_eq!(resolve_non_empty_mode_filter(&[], SelectModeFilter::K7), SelectModeFilter::K7);
+    assert_eq!(
+        resolve_non_empty_mode_filter(&[], SelectModeFilter::K7, FILTER_RULES),
+        SelectModeFilter::K7
+    );
 }
 
 #[test]
@@ -235,11 +270,14 @@ fn select_mode_filter_advances_for_known_missing_charts() {
         let mut row = missing_select_chart_row("Missing");
         row.table_mode = Some(table_mode.into());
         let mut items = vec![SelectItem::Chart(row)];
-        assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::K7), expected);
+        assert_eq!(
+            resolve_non_empty_mode_filter(&items, SelectModeFilter::K7, FILTER_RULES),
+            expected
+        );
         let mut filtered = items.clone();
-        apply_select_mode_filter(&mut filtered, expected);
+        apply_select_mode_filter(&mut filtered, expected, FILTER_RULES);
         assert_eq!(filtered, items);
-        apply_select_mode_filter(&mut items, SelectModeFilter::K7);
+        apply_select_mode_filter(&mut items, SelectModeFilter::K7, FILTER_RULES);
         assert_eq!(items.len(), usize::from(table_mode == "7K"));
     }
 }
@@ -285,16 +323,23 @@ fn select_extended_mode_filters_cycle_filter_and_restore() {
             chart_row_with_mode(5, "24K"),
             chart_row_with_mode(6, "48K"),
         ];
-        assert_eq!(resolve_non_empty_mode_filter(&items, filter), filter);
-        apply_select_mode_filter(&mut items, filter);
+        assert_eq!(resolve_non_empty_mode_filter(&items, filter, FILTER_RULES), filter);
+        apply_select_mode_filter(&mut items, filter, FILTER_RULES);
         assert_eq!(items.len(), 1);
         assert!(
             matches!(&items[0], SelectItem::Chart(row) if row.chart.as_ref().unwrap().mode == name)
         );
-        assert_eq!(resolve_non_empty_mode_filter(&items, SelectModeFilter::K10), filter);
+        assert_eq!(
+            resolve_non_empty_mode_filter(&items, SelectModeFilter::K10, FILTER_RULES),
+            filter
+        );
     }
     assert_eq!(
-        resolve_non_empty_mode_filter(&[chart_row_with_mode(1, "7K")], SelectModeFilter::K4),
+        resolve_non_empty_mode_filter(
+            &[chart_row_with_mode(1, "7K")],
+            SelectModeFilter::K4,
+            FILTER_RULES
+        ),
         SelectModeFilter::All
     );
 }

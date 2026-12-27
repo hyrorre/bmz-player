@@ -341,7 +341,7 @@ fn select_chart_snapshot(
         .map(|chart| chart.scored_total_notes_for_setting(options.ln_mode_policy))
         .unwrap_or(0);
     let distribution = chart.and_then(|chart| context.chart_distributions.get(&chart.chart_id));
-    let source_key_mode = chart.and_then(|chart| chart.source_key_mode());
+    let source_key_mode = chart.and_then(|chart| chart.mode_for_rule(options.rule_mode));
     let rival_score = context.select_ir.and_then(|(select_ir, double_option)| {
         let chart_sha256 = row.score_sha256()?;
         let ln_profile = chart.map(|chart| chart.ln_profile).unwrap_or_default();

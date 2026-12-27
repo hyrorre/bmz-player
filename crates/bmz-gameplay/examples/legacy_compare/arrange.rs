@@ -30,6 +30,7 @@ pub fn key_layout(key_mode: KeyMode) -> Result<(usize, usize)> {
     Ok(match key_mode {
         KeyMode::K5 => (5, 1),
         KeyMode::K7 => (7, 1),
+        KeyMode::K9 => (9, 1),
         KeyMode::K10 => (5, 2),
         KeyMode::K14 => (7, 2),
         mode => bail!("unsupported key mode {mode:?}"),
@@ -49,10 +50,11 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
     // On a single-play chart the 2P side counts for the draw of its RANDOM table and for the
     // S-RANDOM draws of the 2P objects the chart keeps.
     let mut options = *options;
-    if sides == 1 && !(NORMAL..=SRANDOM).contains(&options.arrange[1]) {
+    let table_sides = if key_mode == KeyMode::K9 { 2 } else { sides };
+    if table_sides == 1 && !(NORMAL..=SRANDOM).contains(&options.arrange[1]) {
         options.arrange[1] = NORMAL;
     }
-    for side in 0..sides {
+    for side in 0..table_sides {
         ensure!(
             (NORMAL..=SRANDOM).contains(&options.arrange[side]),
             "unsupported arrangement {}",
@@ -60,7 +62,8 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
         );
         // The scratch of RANDOM and MIRROR is not rebuilt here.
         ensure!(
-            options.randsc[side] == 0 || options.arrange[side] == SRANDOM,
+            options.randsc[side] == 0
+                || (key_mode != KeyMode::K9 && options.arrange[side] == SRANDOM),
             "unsupported randSC {} with arrangement {}",
             options.randsc[side],
             options.arrange[side]
@@ -79,33 +82,64 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
     ensure!(options.fixed_key <= keys, "invalid fixed key {}", options.fixed_key);
     ensure!(!options.dp_flip || sides == 2, "the DP flip needs a double chart");
     let mut table: Vec<usize> = (0..16).collect();
-    for side in 0..2 {
-        // The 2P table of a single-play chart is drawn too and then not used.
-        let draws = side < sides || options.arrange[side] == RANDOM;
-        let mut side_table: Vec<usize> = match options.arrange[side] {
-            MIRROR => std::iter::once(0).chain((1..=keys).rev()).collect(),
-            RANDOM if draws => rng.shuffle_key_table(keys),
-            _ => (0..=keys).collect(),
-        };
-        // OpenLR2 compares the 2P table values (11..) with the key number, so a 2P fixed key
-        // never matches and has no effect.
-        if options.arrange[side] == RANDOM && side == 0 && options.fixed_key > 0 {
-            let position = side_table.iter().position(|&key| key == options.fixed_key).unwrap();
-            side_table.swap(1, position);
+    if key_mode == KeyMode::K9 {
+        // Both options update the same table. MIRROR replaces any earlier draw.
+        for option in options.arrange {
+            match option {
+                MIRROR => {
+                    for (key, dest) in table.iter_mut().enumerate().take(10).skip(1) {
+                        *dest = 10 - key;
+                    }
+                }
+                RANDOM => {
+                    for key in 1..9 {
+                        let other = key + rng.get_rand((9 - key) as i64) as usize;
+                        table.swap(key, other);
+                    }
+                }
+                _ => {}
+            }
         }
-        if side < sides {
-            for key in 1..=keys {
-                table[side * 7 + key] = side * 7 + side_table[key];
+    } else {
+        for side in 0..2 {
+            // The 2P table of a single-play chart is drawn too and then not used.
+            let draws = side < sides || options.arrange[side] == RANDOM;
+            let mut side_table: Vec<usize> = match options.arrange[side] {
+                MIRROR => std::iter::once(0).chain((1..=keys).rev()).collect(),
+                RANDOM if draws => rng.shuffle_key_table(keys),
+                _ => (0..=keys).collect(),
+            };
+            // LR2 compares the 2P table values (11..) with the key number, so a 2P fixed key
+            // never matches and has no effect.
+            if options.arrange[side] == RANDOM && side == 0 && options.fixed_key > 0 {
+                let position = side_table.iter().position(|&key| key == options.fixed_key).unwrap();
+                side_table.swap(1, position);
+            }
+            if side < sides {
+                for key in 1..=keys {
+                    table[side * 7 + key] = side * 7 + side_table[key];
+                }
             }
         }
     }
-    // OpenLR2's note loop does not look at the key mode.
-    let s_random = [options.arrange[0] == SRANDOM, options.arrange[1] == SRANDOM];
+    // The note loop uses the side of each object.
+    let s_random =
+        [options.arrange[0] == SRANDOM, key_mode != KeyMode::K9 && options.arrange[1] == SRANDOM];
+    let pms_table = (key_mode == KeyMode::K9 && s_random[0]).then(|| {
+        let inside = std::array::from_fn(|key| table[key]);
+        // The loop will use the table before recording each key's last object.
+        // Do not apply it a second time to the rebuilt chart.
+        for (key, lane) in table.iter_mut().enumerate() {
+            *lane = key;
+        }
+        inside
+    });
     let placement = (s_random[0] || s_random[1] || options.dp_flip).then(|| Lr2Placement {
         rng,
         s_random,
         scratch: [options.randsc[0] != 0 && s_random[0], options.randsc[1] != 0 && s_random[1]],
         dp_flip: options.dp_flip,
+        pms_table,
     });
     Ok(Prepared { table, placement })
 }
@@ -113,6 +147,11 @@ pub fn prepare(mut rng: Lr2Mt19937, key_mode: KeyMode, options: &Options) -> Res
 /// Moves every note and long note of the chart by `table`. Invisible notes stay where they are
 /// written: OpenLR2's placement moves the notes, LNs and mines only.
 pub fn apply_table(chart: &mut PlayableChart, table: &[usize]) {
+    let mut table = table.to_vec();
+    if chart.metadata.lr2_pms_scratch {
+        let source = table.iter().position(|&lane| lane == 9).expect("nine-key permutation");
+        table.swap(9, source);
+    }
     let mut lanes = std::array::from_fn(|_| Vec::new());
     for notes in &chart.lane_notes {
         for note in notes {
@@ -136,6 +175,49 @@ mod tests {
     fn prepared(arrange: [i64; 2], randsc: [i64; 2]) -> Result<Prepared> {
         let options = Options { arrange, randsc, ..Default::default() };
         prepare(Lr2Mt19937::new(1), KeyMode::K7, &options)
+    }
+
+    #[test]
+    fn pms_validates_both_options_and_reuses_the_table_for_the_next_shuffle() {
+        for (arrange, expected) in [
+            ([RANDOM, NORMAL], [8, 9, 3, 4, 1, 7, 2, 6, 5]),
+            ([MIRROR, RANDOM], [2, 1, 7, 6, 9, 3, 8, 4, 5]),
+            ([RANDOM, RANDOM], [3, 5, 7, 4, 2, 8, 9, 1, 6]),
+        ] {
+            for fixed_key in [0, 4] {
+                let options = Options { arrange, fixed_key, ..Default::default() };
+                let result = prepare(Lr2Mt19937::new(1), KeyMode::K9, &options).unwrap();
+                assert_eq!(result.table[1..=9], expected);
+            }
+        }
+        for (arrange, randsc) in
+            [([0, -1], [0, 0]), ([0, 4], [0, 0]), ([0, 2], [0, 1]), ([3, 0], [1, 0])]
+        {
+            let options = Options { arrange, randsc, ..Default::default() };
+            assert!(prepare(Lr2Mt19937::new(1), KeyMode::K9, &options).is_err());
+        }
+    }
+
+    #[test]
+    fn pms_s_random_uses_the_shared_table_inside_the_draw_loop_only() {
+        for (first, second) in [(SRANDOM, MIRROR), (SRANDOM, RANDOM), (MIRROR, SRANDOM)] {
+            let options = Options { arrange: [first, second], ..Default::default() };
+            let prepared = prepare(Lr2Mt19937::new(1), KeyMode::K9, &options).unwrap();
+            if first == SRANDOM {
+                let placement = prepared.placement.unwrap();
+                assert_eq!(placement.s_random, [true, false]);
+                assert_eq!(prepared.table, (0..16).collect::<Vec<_>>());
+                let keys = if second == MIRROR {
+                    [9, 8, 7, 6, 5, 4, 3, 2, 1]
+                } else {
+                    [8, 9, 3, 4, 1, 7, 2, 6, 5]
+                };
+                assert_eq!(placement.pms_table.unwrap()[1..], keys);
+            } else {
+                assert!(prepared.placement.is_none());
+                assert_eq!(prepared.table[1..=9], [9, 8, 7, 6, 5, 4, 3, 2, 1]);
+            }
+        }
     }
 
     #[test]

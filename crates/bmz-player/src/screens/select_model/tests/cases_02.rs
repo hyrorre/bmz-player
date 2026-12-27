@@ -162,6 +162,7 @@ fn song_scan_path_from_context_reads_folder_and_chart() {
             judge_rank: None,
             judge_rank_kind: None,
             lr2_rank: None,
+            lr2_dsc: false,
             bms_total: 0.0,
             ln_profile: Default::default(),
             ln_counts: Default::default(),

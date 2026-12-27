@@ -33,7 +33,9 @@ impl WinitApp {
                     let key_mode = row
                         .chart
                         .as_ref()
-                        .and_then(|chart| chart.source_key_mode())
+                        .and_then(|chart| {
+                            chart.mode_for_rule(self.boot.profile_config.play.rule_mode)
+                        })
                         .unwrap_or(SourceKeyMode::K7);
                     self.select.select_ir.rival_snapshot_for(
                         ScoreKey::with_options(
@@ -160,7 +162,7 @@ impl WinitApp {
             Some(SelectItem::Chart(row)) if !in_settings_stack(&self.select.folder_stack) => row
                 .chart
                 .as_ref()
-                .and_then(|chart| chart.source_key_mode())
+                .and_then(|chart| chart.mode_for_rule(self.boot.profile_config.play.rule_mode))
                 .map(|mode| self.selected_key_options().resolve(mode)),
             _ => None,
         };

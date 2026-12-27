@@ -55,6 +55,7 @@ fn store_play_result_writes_replay_and_score() {
         &result,
         StorePlayResultRequest {
             ir_privacy: Default::default(),
+            source_key_mode: None,
             judge_algorithm: JudgeAlgorithm::Duration,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -209,6 +210,7 @@ fn store_play_result_skips_autoplay_replay_by_default() {
         &result,
         StorePlayResultRequest {
             ir_privacy: Default::default(),
+            source_key_mode: None,
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -273,6 +275,7 @@ fn manual_replay_fixture(root: &std::path::Path) -> (ProfilePaths, ScoreDatabase
 fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
     StorePlayResultRequest {
         ir_privacy: Default::default(),
+        source_key_mode: None,
         judge_algorithm: JudgeAlgorithm::Combo,
         ln_policy: LnScorePolicy::ForceLn,
         double_option: DoubleOptionScoreBucket::Off,
@@ -761,6 +764,7 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
         &result,
         StorePlayResultRequest {
             ir_privacy: Default::default(),
+            source_key_mode: None,
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -835,6 +839,7 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
         &result,
         StorePlayResultRequest {
             ir_privacy: Default::default(),
+            source_key_mode: None,
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -953,6 +958,7 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
     let result = play_result(false);
     let request = |played_at| StorePlayResultRequest {
         ir_privacy: Default::default(),
+        source_key_mode: None,
         judge_algorithm: JudgeAlgorithm::Combo,
         ln_policy: LnScorePolicy::ForceLn,
         double_option: DoubleOptionScoreBucket::Off,
@@ -1072,6 +1078,7 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
         &result,
         StorePlayResultRequest {
             ir_privacy: Default::default(),
+            source_key_mode: None,
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,

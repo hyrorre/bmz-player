@@ -577,7 +577,8 @@ fn folder_entry_checks_emptiness_after_mode_filter_fallback() {
         load(&boot, std::slice::from_ref(&folder_path), SelectModeFilter::All).unwrap();
     assert!(!all_items.is_empty());
     let start_mode = SelectModeFilter::K14;
-    let expected_mode = resolve_non_empty_mode_filter(&all_items, start_mode);
+    let expected_mode =
+        resolve_non_empty_mode_filter(&all_items, start_mode, boot.profile_config.score_modes());
     assert_ne!(expected_mode, start_mode);
     let prepared =
         prepare_select_list(&SelectListAction::Enter(folder_path), &[], &[], 0, None, |stack| {

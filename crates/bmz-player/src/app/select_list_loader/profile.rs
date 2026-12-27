@@ -14,7 +14,8 @@ fn profile_owned_key_modes() -> Result<()> {
     request.library_path = path.clone();
     request.app_config = config;
     let cache = OwnedKeyCache::default();
-    let mut expected = cache.modes(&path, roots.clone())?;
+    let rules = request.profile_config.score_modes();
+    let mut expected = cache.modes(&path, roots.clone(), rules)?;
     expected.sort();
     assert!(!expected.is_empty());
     let mut baseline = None;
@@ -24,9 +25,9 @@ fn profile_owned_key_modes() -> Result<()> {
         for _ in 0..7 {
             let start = Instant::now();
             let mut modes = if cached {
-                cache.modes(&path, roots.clone())?
+                cache.modes(&path, roots.clone(), rules)?
             } else {
-                LibraryDatabase::open_read_only(&path)?.chart_modes_in_song_roots(&roots)?
+                LibraryDatabase::open_read_only(&path)?.chart_modes_in_song_roots(&roots, rules)?
             };
             times.push(start.elapsed());
             modes.sort();

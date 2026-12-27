@@ -1186,9 +1186,11 @@ impl WinitApp {
             self.boot.profile_config.source_options_for(key_mode).ln_mode_policy,
             ln_profile,
         );
+        let rule_mode = self.boot.profile_config.source_options_for(key_mode).rule_mode;
+        let key_mode =
+            row.chart.as_ref().and_then(|chart| chart.mode_for_rule(rule_mode)).unwrap_or(key_mode);
         let double_option =
             self.select.double_option.normalize_for_key_mode(key_mode).score_bucket();
-        let rule_mode = self.boot.profile_config.source_options_for(key_mode).rule_mode;
         let current_bucket_key =
             ScoreKey::with_options(chart_sha256, ln_policy, double_option, rule_mode);
         let current_bucket_label =

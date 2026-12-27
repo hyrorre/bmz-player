@@ -235,8 +235,14 @@ fn score_saves_wait_for_the_key_press_writer_before_reading_previous_best() {
     let mut db = ScoreDatabase::open(&dir.path().join("score.db")).unwrap();
     run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
     db.hold_key_press_writer_until_next_write();
-    db.insert_play_score(&play(2000, 5, 3, 900), ScoreInsertMode::Full, None, &Default::default())
-        .unwrap();
+    db.insert_play_score(
+        &play(2000, 5, 3, 900),
+        ScoreInsertMode::Full,
+        None,
+        &Default::default(),
+        None,
+    )
+    .unwrap();
     assert_eq!(db.player_stats().unwrap().play_count, 1);
     assert_eq!(db.key_press_totals(20261221).unwrap().today[0][1], 1);
 

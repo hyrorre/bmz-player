@@ -12,6 +12,7 @@ pub(crate) struct BestBattleGhost {
     pub random_seed: Option<i64>,
     pub seed_scheme: String,
     pub encoded: String,
+    pub lr2_pms_layout: Option<Lr2PmsLayout>,
 }
 
 fn count_table(conn: &Connection) -> Result<&'static str> {
@@ -28,18 +29,29 @@ impl ScoreDatabase {
     /// histories in the normal select list or apply pacemaker padding here.
     pub(crate) fn best_battle_ghost(&self, key: ScoreKey) -> Result<Option<BestBattleGhost>> {
         use crate::select_options::{ArrangeOption, DoubleOption};
+        // A read-only profile can still be at the previous schema version.
+        let (columns, join) = if key.rule_mode == RuleMode::Lr2
+            && crate::storage::migration::table_exists(&self.conn, "score_history_lr2_pms")?
+        {
+            (
+                "p.lr2_seed, p.lane_shuffle_pattern",
+                "LEFT JOIN score_history_lr2_pms p ON p.score_history_id = h.id",
+            )
+        } else {
+            ("NULL, NULL", "")
+        };
         self.conn
             .query_row(
-                "SELECT b.ex_score, h.total_notes, h.gauge_type, h.arrange, h.arrange_2p,
+                &format!("SELECT b.ex_score, h.total_notes, h.gauge_type, h.arrange, h.arrange_2p,
                     h.applied_double_option, h.random_seed,
-                    CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost
-             FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id
+                    CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost, {columns}
+             FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id {join}
              WHERE b.chart_sha256 = ?1 AND b.ln_policy = ?2 AND b.double_option = ?3
                AND b.rule_mode = ?4 AND b.ghost <> '' AND b.replay_path = ''
                AND h.chart_sha256 = b.chart_sha256 AND h.ex_score = b.ex_score
                AND h.ln_policy = b.ln_policy AND h.double_option = b.double_option
                AND CASE h.rule_mode WHEN 'Lr2Oraja' THEN 'Lr2Oraja'
-                   WHEN 'Dx' THEN 'Dx' WHEN 'Lr2' THEN 'Lr2' ELSE 'Beatoraja' END = b.rule_mode",
+                   WHEN 'Dx' THEN 'Dx' WHEN 'Lr2' THEN 'Lr2' ELSE 'Beatoraja' END = b.rule_mode"),
                 params![
                     hash_to_hex(&key.chart_sha256),
                     key.ln_policy.as_str(),
@@ -57,6 +69,10 @@ impl ScoreDatabase {
                         random_seed: row.get(6)?,
                         seed_scheme: row.get(7)?,
                         encoded: row.get(8)?,
+                        lr2_pms_layout: match row.get(9)? {
+                            Some(seed) => Some(Lr2PmsLayout { seed, pattern: row.get(10)? }),
+                            None => None,
+                        },
                     })
                 },
             )

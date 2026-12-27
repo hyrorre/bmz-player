@@ -208,6 +208,7 @@ fn test_chart() -> ChartListItem {
         judge_rank: Some(100),
         judge_rank_kind: Some(bmz_chart::model::JudgeRankKind::BmsonJudgeRank),
         lr2_rank: None,
+        lr2_dsc: false,
         bms_total: 300.0,
         ln_profile: crate::ln_policy::ChartLnProfile {
             has_defined_hln: false,
@@ -978,6 +979,7 @@ fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues(
                 disabled: true,
                 ..Default::default()
             },
+            None,
         )
         .unwrap();
     let moved = data.paths.data_dir.join("Published.bms");
@@ -988,6 +990,7 @@ fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues(
             crate::storage::score_db::ScoreInsertMode::Full,
             None,
             &crate::ir::folder_privacy::PlayIrPrivacy { source: Some(moved), ..Default::default() },
+            None,
         )
         .unwrap();
     assert_eq!(scores.recent_history(10, 0).unwrap().len(), 2);

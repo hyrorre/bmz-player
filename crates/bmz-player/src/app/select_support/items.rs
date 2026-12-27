@@ -140,8 +140,9 @@ fn load_items_for_stack_with_startup(
             }
             return Ok((items, mode_filter));
         }
-        let resolved = resolve_non_empty_mode_filter(&items, mode_filter);
-        apply_select_mode_filter(&mut items, resolved);
+        let rules = boot.profile_config.score_modes();
+        let resolved = resolve_non_empty_mode_filter(&items, mode_filter, rules);
+        apply_select_mode_filter(&mut items, resolved, rules);
         apply_select_difficulty_filter(&mut items, difficulty_filter);
         apply_select_sort(&mut items, sort);
         // Favorite chart and song detail loaders already attach flags for their public callers.

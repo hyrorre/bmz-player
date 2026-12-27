@@ -42,6 +42,7 @@ pub struct StoredPlayResult {
 #[derive(Debug, Clone)]
 pub struct StorePlayResultRequest {
     pub(crate) ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy,
+    pub(crate) source_key_mode: Option<bmz_core::key_mode::SourceKeyMode>,
     pub played_at: i64,
     pub playtime_seconds: u32,
     pub ln_policy: LnScorePolicy,
@@ -147,6 +148,25 @@ pub fn store_play_result(
     let mut pending = None;
 
     let keep_replay = request.update_score && !result.autoplay;
+    // The shared PMS table (including a mirrored battle copy) need not have a
+    // corresponding 24-bit seed. Keep it with the EX history for MYBEST ghosts.
+    let pms_layout = if keep_replay
+        && request.source_key_mode == Some(bmz_core::key_mode::SourceKeyMode::K9)
+        && rule_mode == bmz_gameplay::rule::RuleMode::Lr2
+        && (matches!(
+            arrange,
+            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+        ) || (arrange == ArrangeOption::SRandom
+            && request.s_random_scheme == SRandomScheme::OpenLr2V1))
+        && !arrange_2p.is_per_note()
+    {
+        request.lr2_seed.map(|seed| super::score_db::Lr2PmsLayout {
+            seed,
+            pattern: request.arrange_pattern.clone(),
+        })
+    } else {
+        None
+    };
     let (replay_path, replay_sha256, replay_sizes) = if keep_replay {
         let mut replay = ReplayFile::new_with_policy(
             result.chart_sha256,
@@ -233,6 +253,7 @@ pub fn store_play_result(
             request.mode.score_insert_mode(),
             request.kaleid.as_ref(),
             &request.ir_privacy,
+            pms_layout,
         )?
     } else {
         score_db.update_score_clear_only(&record)?;

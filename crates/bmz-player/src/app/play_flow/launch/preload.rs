@@ -251,7 +251,11 @@ impl WinitApp {
         else {
             return;
         };
-        let key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let source = self
+            .boot
+            .profile_config
+            .source_options_for(chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
+        let key_mode = chart.mode_for_rule(source.rule_mode).unwrap_or(SourceKeyMode::K7);
         let replication = self.boot.profile_config.rival.chart_replication_mode;
 
         // KEY4 G-BATTLE target is an explicit per-play choice and must win over
@@ -269,7 +273,6 @@ impl WinitApp {
         {
             return;
         }
-        let source = self.boot.profile_config.source_options_for(key_mode);
         let policy = crate::ln_policy::score_ln_policy(source.ln_mode_policy, chart.ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(chart.ln_profile, policy);
         let double_option = options.double_option.normalize_for_key_mode(key_mode).score_bucket();
@@ -455,28 +458,47 @@ impl WinitApp {
     /// コース行から開始した譜面など select_items に Chart 行が無い場合は DB を参照し、
     /// 未知 / 見つからない場合だけデフォルトの 7K を返す。
     pub(super) fn key_mode_for_chart(&self, chart_id: i64) -> SourceKeyMode {
+        self.chart_modes_for_start(chart_id, None).0
+    }
+
+    /// The original mode selects profile settings. A DSC chart can use nine keys without
+    /// looking up the rule a second time in a different profile slot.
+    pub(super) fn chart_modes_for_start(
+        &self,
+        chart_id: i64,
+        options: Option<&PlayStartOptions>,
+    ) -> (SourceKeyMode, SourceKeyMode) {
+        let resolve = |chart: &ChartListItem| {
+            let source = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+            if !chart.lr2_dsc {
+                return (source, source);
+            }
+            let actual = if let Some(options) = options {
+                let (_, rule) = self.play_scoring_settings(options, source);
+                options.chart_mode(chart, rule)
+            } else {
+                chart.mode_for_rule(self.boot.profile_config.source_options_for(source).rule_mode)
+            };
+            (source, actual.unwrap_or(source))
+        };
         if self.select_viewer.is_none()
-            && let Some(key_mode) = self
-                .select
-                .select_items
-                .iter()
-                .find_map(|item| match item {
-                    SelectItem::Chart(row) => row.chart.as_ref().and_then(|chart| {
-                        (chart.chart_id == chart_id).then(|| chart.source_key_mode())
-                    }),
-                    _ => None,
-                })
-                .flatten()
+            && let Some(chart) = self.select.select_items.iter().find_map(|item| match item {
+                SelectItem::Chart(row) => row
+                    .chart
+                    .as_ref()
+                    .filter(|c| c.chart_id == chart_id && c.source_key_mode().is_some()),
+                _ => None,
+            })
         {
-            return key_mode;
+            return resolve(chart);
         }
         match self.play_library().list_charts_by_ids(&[chart_id]) {
-            Ok(mut charts) => {
-                charts.pop().and_then(|chart| chart.source_key_mode()).unwrap_or(SourceKeyMode::K7)
+            Ok(charts) => {
+                charts.last().map(resolve).unwrap_or((SourceKeyMode::K7, SourceKeyMode::K7))
             }
             Err(error) => {
                 tracing::warn!(chart_id, %error, "failed to load chart key_mode for play skin");
-                SourceKeyMode::K7
+                (SourceKeyMode::K7, SourceKeyMode::K7)
             }
         }
     }
@@ -570,18 +592,18 @@ impl WinitApp {
         chart: &ChartListItem,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let (ln_policy_setting, _) = self
+        let scoring = self
             .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
-        Self::planned_skin_attempt(chart, options, &self.boot.profile_config, ln_policy_setting)
+        Self::planned_skin_attempt(chart, options, &self.boot.profile_config, scoring)
     }
 
     fn planned_skin_attempt(
         chart: &ChartListItem,
         options: &PlayStartOptions,
         profile: &ProfileConfig,
-        ln_policy_setting: LnPolicySetting,
+        (ln_policy_setting, rule): (LnPolicySetting, RuleMode),
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let source_key_mode = match chart.source_key_mode() {
+        let source_key_mode = match options.chart_mode(chart, rule) {
             Some(mode) => mode,
             None => return bmz_render::snapshot::SkinAttemptState::default(),
         };
@@ -621,7 +643,9 @@ impl WinitApp {
             ),
             judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
                 crate::screens::play_session::judge_algorithm_from_config(
-                    profile.source_options_for(source_key_mode).judge_algorithm,
+                    profile
+                        .source_options_for(chart.source_key_mode().unwrap_or(source_key_mode))
+                        .judge_algorithm,
                 ),
             )),
             ln_mode_index: Some(crate::skin_extension::effective_ln_mode_index(
@@ -638,7 +662,7 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) -> bmz_core::key_mode::PlayKeyModes {
-        options.key_options().resolve(self.key_mode_for_chart(chart_id)).modes()
+        options.key_options().resolve(self.chart_modes_for_start(chart_id, Some(options)).1).modes()
     }
 
     pub(super) fn play_skin_key_mode_for_chart(
@@ -727,7 +751,7 @@ impl WinitApp {
     ) -> ScoreKey {
         let (ln_policy_setting, rule_mode) = self
             .play_scoring_settings(options, chart.source_key_mode().unwrap_or(SourceKeyMode::K7));
-        let source_key_mode = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+        let source_key_mode = options.chart_mode(chart, rule_mode).unwrap_or(SourceKeyMode::K7);
         play_skin_score_key(
             chart.sha256,
             chart.ln_profile,
@@ -817,7 +841,10 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        normalize_key_mode_conversion(self.key_mode_for_chart(chart_id), options);
+        normalize_key_mode_conversion(
+            self.chart_modes_for_start(chart_id, Some(options)).1,
+            options,
+        );
     }
 
     pub(super) fn open_prepared_winit_play_session(
@@ -987,7 +1014,7 @@ fn apply_planned_chart_metrics(
     options: &PlayStartOptions,
     score_key: ScoreKey,
 ) {
-    let source = chart.source_key_mode().unwrap_or(SourceKeyMode::K7);
+    let source = options.chart_mode(chart, score_key.rule_mode).unwrap_or(SourceKeyMode::K7);
     let applied = options.key_options().resolve(source);
     snapshot.total_notes =
         chart.scored_total_notes(score_key.ln_policy).saturating_mul(applied.note_multiplier());
@@ -2189,7 +2216,7 @@ mod first_play_score_key_tests {
                 &chart,
                 &options,
                 &boot.profile_config,
-                boot.profile_config.play.ln_mode_policy,
+                (boot.profile_config.play.ln_mode_policy, boot.profile_config.play.rule_mode),
             );
             let loaded = load_prepared_play_session_for_chart(
                 &boot.library_db,
@@ -2216,6 +2243,70 @@ mod first_play_score_key_tests {
                 planned.keys.effective_key_mode(),
                 loaded.skin_attempt.keys.effective_key_mode()
             );
+        }
+    }
+
+    #[test]
+    fn pms_dsc_decide_input_and_score_follow_the_rule_of_the_registered_mode() {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        use crate::screens::play_session::prepare_play_chart;
+        use crate::screens::play_start::play_session_options_from_start;
+        use bmz_chart::import::Lr2ReadVersion::{BeforeNineKeys, Current};
+        use bmz_core::key_mode::InputKeyMode;
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("dsc.bms");
+        std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00111:01\n#00216:01\n#00326:01\n")
+            .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        let row = boot.library_db.list_charts_by_ids(&[id]).unwrap().pop().unwrap();
+        let source = row.source_key_mode().unwrap();
+        assert_eq!(source, SourceKeyMode::K10);
+        let profile = &mut boot.profile_config;
+        profile.activate_play_mode(InputKeyMode::K9);
+        profile.play.rule_mode = RuleMode::Beatoraja;
+        profile.activate_chart_modes(source, InputKeyMode::K9);
+        for (rule, version, expected) in [
+            (RuleMode::Lr2, Current, KeyMode::K9),
+            (RuleMode::Lr2, BeforeNineKeys, KeyMode::K10),
+            (RuleMode::Beatoraja, Current, KeyMode::K10),
+        ] {
+            profile.play.rule_mode = rule;
+            let settings = profile.source_options_for(source);
+            let options = PlayStartOptions {
+                lr2_read_version: version,
+                double_option: DoubleOption::Flip,
+                replay_player: (version == BeforeNineKeys).then(Default::default),
+                ..Default::default()
+            };
+            let planned = WinitApp::planned_skin_attempt(
+                &row,
+                &options,
+                profile,
+                (settings.ln_mode_policy, settings.rule_mode),
+            );
+            let mode = options.chart_mode(&row, settings.rule_mode).unwrap();
+            let score = play_skin_score_key(
+                row.sha256,
+                row.ln_profile,
+                mode,
+                &options,
+                settings.ln_mode_policy,
+                settings.rule_mode,
+            );
+            let mut session = play_session_options_from_start(&boot.app_config, options);
+            session.rule_mode = settings.rule_mode;
+            session.ln_policy_setting = settings.ln_mode_policy;
+            let loaded = prepare_play_chart(&boot.library_db, id, &session, false).unwrap();
+            assert_eq!(planned.keys.effective_key_mode(), Some(expected));
+            assert_eq!(loaded.skin_attempt.keys.effective_key_mode(), Some(expected));
+            assert_eq!(loaded.chart.metadata.key_modes.input().raw(), expected);
+            assert_eq!(loaded.score_key, score);
+            assert_eq!(score.rule_mode, rule);
         }
     }
 
@@ -3211,6 +3302,15 @@ mod openlr2_battle_placement_tests {
         root: &std::path::Path,
         played: &crate::screens::play_session::PreparedPlayChart,
     ) -> crate::storage::replay::ReplayFile {
+        let (_, path) = store_played(root, played, true);
+        crate::storage::replay::load_replay(&root.join(path)).unwrap()
+    }
+
+    fn store_played(
+        root: &std::path::Path,
+        played: &crate::screens::play_session::PreparedPlayChart,
+        auto_save: bool,
+    ) -> (crate::storage::score_db::ScoreDatabase, String) {
         use crate::config::profile_config::{IrConfig, ReplayConfig};
         use crate::storage::migration::{NETWORK_MIGRATIONS, SCORE_MIGRATIONS, run_migrations};
         use crate::storage::network_db::NetworkDatabase;
@@ -3234,6 +3334,13 @@ mod openlr2_battle_placement_tests {
         let mut network_db = NetworkDatabase::from_connection(network);
         let mut session = crate::screens::play_finish::fixture_finished_session();
         session.chart = std::sync::Arc::clone(&played.chart);
+        if !auto_save {
+            let notes = bmz_gameplay::score::scored_note_count(&session.chart);
+            session.scored_total_notes = notes;
+            session.score.judges.fast_pgreat = notes;
+            session.score.past_notes = notes;
+            session.score.ghost = vec![0; notes as usize];
+        }
         session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         session.replay_recorder.record(bmz_core::input::InputEvent {
             lane: Lane::Key1,
@@ -3248,7 +3355,7 @@ mod openlr2_battle_placement_tests {
             &mut network_db,
             &paths,
             &ReplayConfig {
-                auto_save: true,
+                auto_save,
                 slot_rules: crate::config::profile_config::default_slot_rules(),
             },
             &IrConfig::default(),
@@ -3259,7 +3366,7 @@ mod openlr2_battle_placement_tests {
             false,
         )
         .unwrap();
-        crate::storage::replay::load_replay(&paths.root_dir.join(&stored.replay_path)).unwrap()
+        (score_db, stored.replay_path)
     }
 
     #[test]
@@ -3395,6 +3502,229 @@ mod openlr2_battle_placement_tests {
             replay,
             None,
         )
+    }
+
+    const DSC_NINE: &str = "#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00116:01\n#00211:01\n\
+        #00312:01\n#00413:01\n#00514:01\n#00615:01\n#00718:01\n#00819:01\n#00926:01\n";
+
+    #[test]
+    fn pms_mybest_ghost_restores_the_ex_layout_without_a_replay() {
+        use ArrangeOption::{Mirror, Normal, Random, SRandom};
+        for (first, second) in [
+            (Normal, Random),
+            (Random, Normal),
+            (Mirror, Normal),
+            (Normal, Normal),
+            (SRandom, Mirror),
+            (SRandom, Random),
+        ] {
+            let (dir, library, id, listed) = imported(DSC_NINE);
+            let played = started(
+                &library,
+                id,
+                listed,
+                PlayStartOptions {
+                    arrange: first,
+                    lr2_placement: Lr2PlacementMode::Auto,
+                    arrange_2p: second,
+                    bms_random_seed: Some(313),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (db, path) = store_played(dir.path(), &played, false);
+            assert!(path.is_empty());
+            let record = db.best_battle_ghost(played.score_key).unwrap().unwrap();
+            let target = crate::app::select_ir_battle::mybest_ghost_target(record).unwrap();
+            assert_eq!(target.ex_score, 18);
+            let arrangement = target.playback.arrangement();
+            assert_eq!(arrangement.lr2_seed, Some(313));
+            assert_eq!(arrangement.arrange_pattern, played.applied_arrange.pattern);
+            assert_eq!((arrangement.arrange, arrangement.arrange_2p), (first, second));
+            if first == SRandom {
+                assert_eq!(arrangement.s_random_scheme, SRandomScheme::OpenLr2V1);
+            }
+            let mut start = PlayStartOptions {
+                session_mode: SessionMode::GBattle,
+                battle_target: Some(target),
+                bms_random_seed: Some(1),
+                ..Default::default()
+            };
+            apply_battle_target_replication(
+                &mut start,
+                &arrangement,
+                ChartReplicationModeConfig::RivalChart,
+                SourceKeyMode::K9,
+            );
+            let copy = started(&library, id, listed, start).unwrap();
+            assert_eq!(lanes(&copy.chart), lanes(&played.chart));
+            assert_eq!(copy.applied_arrange.lr2_seed, Some(313));
+        }
+    }
+
+    #[test]
+    fn pms_both_options_survive_a_saved_replay_retries_and_battle_copy() {
+        use ArrangeOption::{Mirror, Normal, Random};
+        for (first, second) in [(Normal, Mirror), (Normal, Random), (Random, Random)] {
+            let (dir, library, id, listed) = imported(DSC_NINE);
+            let start = PlayStartOptions {
+                arrange: first,
+                arrange_2p: second,
+                bms_random_seed: Some(313),
+                arrange_seed: Some(91),
+                arrange_seed_2p: Some(17),
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, start).unwrap();
+            let applied = &played.applied_arrange;
+            let original = lanes(&played.chart);
+            assert_eq!(original.len(), 9);
+            assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K9);
+            let mut file = saved_replay(dir.path(), &played);
+            assert_eq!(file.arrange_option(), first);
+            assert_eq!(file.arrange_2p_option(), second);
+            assert_eq!(file.lr2_seed, Some(313));
+            assert_eq!((file.arrange_seed, file.arrange_seed_2p), (None, None));
+            assert!(file.lane_shuffle_pattern.is_some());
+            assert_eq!(file.lane_shuffle_pattern, applied.pattern);
+            let mut start = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut start, &file).unwrap();
+            assert_eq!(lanes(&started(&library, id, listed, start).unwrap().chart), original);
+            for again in SAME_ARRANGE_ROUTES {
+                let mut retry = PlayStartOptions::default();
+                again(&mut retry, applied);
+                let same = started(&library, id, listed, retry).unwrap();
+                assert_eq!(lanes(&same.chart), original);
+                assert_eq!(same.applied_arrange.arrange_2p, second);
+                assert_eq!(same.applied_arrange.pattern, applied.pattern);
+            }
+            for again in DIFFERENT_ARRANGE_ROUTES {
+                let mut retry = PlayStartOptions {
+                    arrange_2p: second,
+                    bms_random_seed: Some(1),
+                    ..Default::default()
+                };
+                again(&mut retry, applied);
+                let other = started(&library, id, listed, retry).unwrap();
+                assert_eq!(other.applied_arrange.lr2_seed, Some(1));
+                assert_eq!(lanes(&other.chart) == original, second == Mirror);
+            }
+            check_battle_replay(&library, id, &mut file).unwrap();
+            let (target, opponent) = replay_opponent(file);
+            let preview = crate::screens::play_session::preview_arrange_pattern;
+            assert_eq!(preview(SourceKeyMode::K9, &target), applied.pattern);
+            let mut seed_only = target.clone();
+            seed_only.arrange_pattern = None;
+            assert_eq!(preview(SourceKeyMode::K9, &seed_only), applied.pattern);
+            for (mode, reflected) in [
+                (ChartReplicationModeConfig::RivalChart, false),
+                (ChartReplicationModeConfig::RivalChartMirror, true),
+            ] {
+                let mut options = g_battle_in(&target, mode, KeyMode::K9);
+                options.battle_opponent = opponent.clone();
+                let copied = prepare_play_chart(&library, id, &options, false).unwrap();
+                assert_eq!(lanes(copied.opponent_chart.as_ref().unwrap()), original);
+                let mut expected = original.clone();
+                if reflected {
+                    for (lane, _) in &mut expected {
+                        *lane = 10 - *lane;
+                    }
+                    expected.sort_unstable();
+                }
+                assert_eq!(lanes(&copied.chart), expected);
+                let mirrored_replay = saved_replay(dir.path(), &copied);
+                let mut start = PlayStartOptions::default();
+                crate::screens::play_start::apply_replay(&mut start, &mirrored_replay).unwrap();
+                assert_eq!(lanes(&started(&library, id, listed, start).unwrap().chart), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn pms_s_random_replay_retries_and_battle_replay_use_the_recorded_draws() {
+        use ArrangeOption::{Mirror, Normal, Random, SRandom};
+        for second in [Normal, Mirror, Random] {
+            let (dir, library, id, listed) = imported(DSC_NINE);
+            let fresh = PlayStartOptions {
+                arrange: SRandom,
+                arrange_2p: second,
+                bms_random_seed: Some(16),
+                arrange_seed: Some(35),
+                lr2_placement: Lr2PlacementMode::Auto,
+                ..Default::default()
+            };
+            let played = started(&library, id, listed, fresh).unwrap();
+            let applied = &played.applied_arrange;
+            let original = lanes(&played.chart);
+            assert_eq!(original.len(), 9);
+            assert_eq!(applied.s_random_scheme, SRandomScheme::OpenLr2V1);
+            assert_eq!(applied.arrange_2p, second);
+            let mut replay = saved_replay(dir.path(), &played);
+            assert_eq!(replay.arrange_option(), SRandom);
+            assert_eq!(replay.arrange_2p_option(), second);
+            assert_eq!(replay.lr2_seed, Some(16));
+            assert!(replay.lane_shuffle_pattern.is_none());
+            let mut next = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut next, &replay).unwrap();
+            assert_eq!(lanes(&started(&library, id, listed, next).unwrap().chart), original);
+            for retry in SAME_ARRANGE_ROUTES {
+                let mut next = PlayStartOptions::default();
+                retry(&mut next, applied);
+                let same = started(&library, id, listed, next).unwrap();
+                assert_eq!(lanes(&same.chart), original);
+                assert_eq!(same.applied_arrange.arrange_2p, second);
+            }
+            for retry in DIFFERENT_ARRANGE_ROUTES {
+                let mut next = PlayStartOptions {
+                    bms_random_seed: Some(313),
+                    arrange_2p: second,
+                    lr2_placement: Lr2PlacementMode::Auto,
+                    ..Default::default()
+                };
+                retry(&mut next, applied);
+                let different = started(&library, id, listed, next).unwrap();
+                assert_ne!(lanes(&different.chart), original);
+                assert_eq!(different.applied_arrange.lr2_seed, Some(313));
+                assert_eq!(different.applied_arrange.s_random_scheme, SRandomScheme::OpenLr2V1);
+            }
+            check_battle_replay(&library, id, &mut replay).unwrap();
+            let (arrangement, opponent) = replay_opponent(replay);
+            let mut start =
+                g_battle_in(&arrangement, ChartReplicationModeConfig::RivalChart, KeyMode::K9);
+            start.battle_opponent = opponent;
+            let copied = prepare_play_chart(&library, id, &start, false).unwrap();
+            assert_eq!(lanes(&copied.chart), original);
+            assert_eq!(lanes(copied.opponent_chart.as_ref().unwrap()), original);
+            let battle_file = saved_replay(dir.path(), &copied);
+            assert_eq!(battle_file.arrange_2p_option(), second);
+            let mut next = PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut next, &battle_file).unwrap();
+            assert_eq!(lanes(&started(&library, id, listed, next).unwrap().chart), original);
+        }
+    }
+
+    #[test]
+    fn pms_dsc_battle_input_validation_uses_the_recorded_five_key_scan() {
+        let text = "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 2\n#IF 1\n#FP/DSC\n#ENDIF\n#IF 2\n#00321:01\n#ENDIF\n#ENDRANDOM\n#00111:01\n#00216:01\n";
+        let (dir, library, id, listed) = imported(text);
+        assert_eq!(listed, SourceKeyMode::K10);
+        let old = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
+            lr2_seed: Some(1),
+            arrange: ArrangeOption::SRandom,
+            arrange_2p: ArrangeOption::Random,
+            s_random_scheme: SRandomScheme::OpenLr2V1,
+            lr2_placement: Lr2PlacementMode::Recorded,
+            ..Default::default()
+        };
+        let played = prepare_play_chart(&library, id, &old, false).unwrap();
+        assert_eq!(played.chart.source_key_mode(), SourceKeyMode::K5);
+        let mut replay = saved_replay(dir.path(), &played);
+        replay.judge_revision = 9;
+        assert_eq!(replay.arrange_2p_option(), ArrangeOption::Random);
+        assert_eq!(replay.arrange_seed_2p, None);
+        check_battle_replay(&library, id, &mut replay).unwrap();
     }
 
     /// The library reads a 2P note under an unselected `#RANDOM` branch and lists the chart as

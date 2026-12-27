@@ -709,7 +709,7 @@ fn play_preload_reuse_checks_the_audio_mode_and_prepared_rate() {
     assert!(!preloaded_matches_start(&preloaded, chart_id, &different_rate));
 
     let different_clock = PlayStartOptions {
-        conditional_keeps_bmz_clock: !options.conditional_keeps_bmz_clock,
+        lr2_read_version: bmz_chart::import::Lr2ReadVersion::BeforeNineKeys,
         ..options
     };
     assert!(!preloaded_matches_start(&preloaded, chart_id, &different_clock));

@@ -46,6 +46,15 @@ impl ScoreModes {
         }
     }
 
+    /// The per-mode rule is chosen from the unmodified library metadata.
+    pub(crate) fn select_mode(self, source: Option<KeyMode>, lr2_dsc: bool) -> Option<KeyMode> {
+        if lr2_dsc && self.resolve(source, LnPolicySetting::AutoLn).1 == RuleMode::Lr2 {
+            Some(KeyMode::K9)
+        } else {
+            source
+        }
+    }
+
     pub(crate) fn rules(self) -> Vec<RuleMode> {
         match self {
             Self::Single(rule) => vec![rule],

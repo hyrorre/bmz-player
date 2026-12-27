@@ -38,33 +38,41 @@ struct OwnedKeyModes {
     roots: Vec<String>,
     version: i64,
     modes: Vec<String>,
+    rules: crate::config::profile_config::ScoreModes,
 }
 
 #[derive(Clone, Default)]
 struct OwnedKeyCache(Arc<Mutex<Option<OwnedKeyModes>>>);
 
 impl OwnedKeyCache {
-    fn modes(&self, path: &Path, roots: Vec<String>) -> Result<Vec<String>> {
+    fn modes(
+        &self,
+        path: &Path,
+        roots: Vec<String>,
+        rules: crate::config::profile_config::ScoreModes,
+    ) -> Result<Vec<String>> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = slot.as_mut().filter(|entry| entry.path == path) {
             let version =
                 entry.library.conn().query_row("PRAGMA data_version", [], |r| r.get(0))?;
-            if entry.roots != roots || entry.version != version {
-                entry.modes = entry.library.chart_modes_in_song_roots(&roots)?;
+            if entry.roots != roots || entry.version != version || entry.rules != rules {
+                entry.modes = entry.library.chart_modes_in_song_roots(&roots, rules)?;
                 entry.roots = roots;
+                entry.rules = rules;
                 entry.version = version;
             }
             return Ok(entry.modes.clone());
         }
         let library = LibraryDatabase::open_read_only(path)?;
         let version = library.conn().query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        let modes = library.chart_modes_in_song_roots(&roots)?;
+        let modes = library.chart_modes_in_song_roots(&roots, rules)?;
         *slot = Some(OwnedKeyModes {
             path: path.to_owned(),
             library,
             roots,
             version,
             modes: modes.clone(),
+            rules,
         });
         Ok(modes)
     }
@@ -96,9 +104,10 @@ impl SelectListLoader {
             self.owned_keys = Some(cache.clone());
             let path = boot.app_paths.library_db.clone();
             let roots = enabled_root_paths(&boot.app_config);
+            let rules = boot.profile_config.score_modes();
             // 先読み失敗時も通常の切り替え要求で再試行する。
             let _ = thread::Builder::new().name("select-owned-keys".into()).spawn(move || {
-                let _ = cache.modes(&path, roots);
+                let _ = cache.modes(&path, roots, rules);
             });
         }
     }
@@ -280,8 +289,11 @@ impl SelectListLoader {
                 if matches!(request.action, SelectListAction::Refresh)
                     && let Some(cache) = owned_keys
                 {
-                    let _ =
-                        cache.modes(&request.library_path, enabled_root_paths(&request.app_config));
+                    let _ = cache.modes(
+                        &request.library_path,
+                        enabled_root_paths(&request.app_config),
+                        request.profile_config.score_modes(),
+                    );
                 }
             }
         }) {
@@ -305,10 +317,11 @@ fn load_with_cache(
     };
     let mut databases = None;
     let mode = if let SelectListAction::CycleOwnedKeys(forward) = request.action {
-        let modes = cache
-            .cloned()
-            .unwrap_or_default()
-            .modes(&request.library_path, enabled_root_paths(&request.app_config))?;
+        let modes = cache.cloned().unwrap_or_default().modes(
+            &request.library_path,
+            enabled_root_paths(&request.app_config),
+            request.profile_config.score_modes(),
+        )?;
         request.mode.cycle_owned(forward, &modes)
     } else {
         request.mode
