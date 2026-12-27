@@ -42,7 +42,7 @@ fn qwilight_property_labels_follow_ui_locale_fallback() {
             {"name": "Left", "op": 1}, {"name": "Right", "op": 2}
         ]}],
         "propertyLabels": {"ギア": {
-            "name": {"en": "Gear", "ko": "기어"},
+            "name": {"en": "Gear", "ko": "기어", "zh-HK": " "},
             "items": {"Right": {"ko": "오른쪽", "en": ""}}
         }}
     }))

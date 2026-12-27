@@ -245,7 +245,10 @@ pub(super) fn lua_table_to_json(
                 | "$.scratchangle"
                 | "$.scratchangle.player1"
                 | "$.scratchangle.player2"
-        ) {
+        ) || path.strip_prefix("$.").is_some_and(|field| {
+            let root = field.split_once('.').map_or(field, |(root, _)| root);
+            bmz_skin_document::SKIN_LABEL_FIELDS.contains(&root)
+        }) {
             return Ok(JsonValue::Object(JsonMap::new()));
         }
         return Ok(JsonValue::Array(Vec::new()));

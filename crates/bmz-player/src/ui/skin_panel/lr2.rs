@@ -172,20 +172,27 @@ pub(crate) fn lr2_skin_items(
     text: Localizer,
 ) -> Vec<Lr2SkinItem> {
     let Lr2SkinSettings { path, options, files, numeric } = target.settings(skin);
-    let context = (!defs.filepath.is_empty())
-        .then(|| skin_root_path(app_paths, path, &skin.external_access))
-        .flatten();
-    let properties = defs.property.iter().map(|prop| Lr2SkinItem {
-        name: prop.name.clone(),
-        value: property_selection_name(prop, options),
+    let context =
+        std::cell::LazyCell::new(|| skin_root_path(app_paths, path, &skin.external_access));
+    let locale = text.locale();
+    let properties = defs.property.iter().map(|prop| {
+        let value = property_selection_name(prop, options);
+        Lr2SkinItem {
+            name: defs.property_label(&prop.name, locale).to_owned(),
+            value: defs.item_label(&prop.name, &value, locale).to_owned(),
+        }
     });
     let file_items = defs.filepath.iter().map(|filepath| {
-        let selected = files.get(&filepath.name).cloned().or_else(|| {
-            let candidates =
-                context.as_ref().map(|c| glob_candidates_for_skin(c, &filepath.path))?;
-            filepath_default(filepath, &candidates)
-        });
-        Lr2SkinItem { name: filepath.name.clone(), value: file_value_label(selected.as_deref()) }
+        let candidates = || context.as_ref().map(|c| c.choices(&filepath.path)).unwrap_or_default();
+        let selected = files
+            .get(&filepath.name)
+            .cloned()
+            .or_else(|| filepath_default(filepath, &candidates()))
+            .unwrap_or_default();
+        Lr2SkinItem {
+            name: defs.filepath_label(&filepath.name, locale).to_owned(),
+            value: filepath_value_label(defs, &filepath.name, &selected, candidates, text),
+        }
     });
     let numbers = defs.number.iter().map(|number| Lr2SkinItem {
         name: number.name.clone(),
@@ -196,14 +203,6 @@ pub(crate) fn lr2_skin_items(
         value: notes_offset_center_label(numeric.notes_offset_center, text),
     });
     properties.chain(file_items).chain(numbers).chain(anchor).collect()
-}
-
-fn file_value_label(selected: Option<&str>) -> String {
-    match selected {
-        None | Some("") => String::new(),
-        Some(RANDOM_FILE_SELECTION) => "RANDOM".to_string(),
-        Some(value) => filepath_selection_label(value).to_string(),
-    }
 }
 
 /// Steps the value of customize row `index`, wrapping around like LR2.

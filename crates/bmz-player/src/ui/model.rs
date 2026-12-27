@@ -67,8 +67,10 @@ pub struct SceneSkinDefs {
     /// Localized display text keyed by property name. Saved values keep the names.
     pub property_labels: HashMap<String, SkinPropertyLabels>,
     pub filepath: Vec<SkinFilepathDef>,
+    pub filepath_labels: HashMap<String, SkinPropertyLabels>,
     pub number: Vec<SkinNumberDef>,
     pub offset: Vec<SkinOffsetDef>,
+    pub offset_labels: HashMap<String, HashMap<String, String>>,
     /// Skin header name / author (LR2 text 50 / 51 in the embedded skin settings).
     pub name: String,
     pub author: String,
@@ -84,6 +86,7 @@ impl SceneSkinDefs {
                 property: doc.property.clone(),
                 property_labels: doc.property_labels.clone(),
                 filepath: doc.filepath.clone(),
+                filepath_labels: doc.filepath_labels.clone(),
                 number: {
                     // skin_config.number is keyed by name. The last declaration wins.
                     let mut seen = std::collections::HashSet::new();
@@ -98,6 +101,7 @@ impl SceneSkinDefs {
                     numbers
                 },
                 offset: doc.offset.clone(),
+                offset_labels: doc.offset_labels.clone(),
                 name: doc.name.clone(),
                 author: doc.author.clone(),
                 qwilight: false,
@@ -142,6 +146,34 @@ impl SceneSkinDefs {
             .and_then(|labels| labels.items.get(item))
             .and_then(|labels| localized_label(labels, locale))
             .unwrap_or(item)
+    }
+
+    pub fn filepath_label<'a>(&'a self, filepath: &'a str, locale: AppLocale) -> &'a str {
+        self.filepath_labels
+            .get(filepath)
+            .and_then(|labels| localized_label(&labels.name, locale))
+            .unwrap_or(filepath)
+    }
+
+    /// `value` is the normalized stored candidate, not just its basename.
+    pub fn filepath_item_label<'a>(
+        &'a self,
+        filepath: &str,
+        value: &'a str,
+        locale: AppLocale,
+    ) -> &'a str {
+        self.filepath_labels
+            .get(filepath)
+            .and_then(|labels| labels.items.get(value))
+            .and_then(|labels| localized_label(labels, locale))
+            .unwrap_or_else(|| skin_panel::filepath_selection_label(value))
+    }
+
+    pub fn offset_label<'a>(&'a self, offset: &'a str, locale: AppLocale) -> &'a str {
+        self.offset_labels
+            .get(offset)
+            .and_then(|labels| localized_label(labels, locale))
+            .unwrap_or(offset)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -223,12 +255,9 @@ impl SceneSkinDefs {
 const QWILIGHT_PLAY_COMMON_OFFSETS: [i32; 3] = [10, 30, 32];
 
 fn localized_label(labels: &HashMap<String, String>, locale: AppLocale) -> Option<&str> {
-    locale
-        .fallback_chain()
-        .iter()
-        .find_map(|locale| labels.get(locale.code()))
-        .map(String::as_str)
-        .filter(|label| !label.trim().is_empty())
+    locale.fallback_chain().iter().find_map(|locale| {
+        labels.get(locale.code()).map(String::as_str).filter(|label| !label.trim().is_empty())
+    })
 }
 
 fn play_notes_offset() -> SkinOffsetDef {

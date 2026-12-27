@@ -68,7 +68,7 @@ pub(super) fn build_scene_skin_defs(
     let defs = editor_defs.as_ref();
     let mut changed = false;
     let mut offsets_changed = false;
-    let editor = SkinEditorState::load(ui.ctx());
+    let query = SkinEditorState::load(ui.ctx()).query();
     ui.push_id(slot.defs_header_id(), |ui| {
         ui.strong(skin_scene_defs_label(slot, text));
         if defs.is_empty() {
@@ -86,23 +86,58 @@ pub(super) fn build_scene_skin_defs(
         };
         changed |= fill_missing_skin_defaults_with_context(defs, path_context, options, files);
         let locale = text.locale();
-        let property_matches = |prop: &SkinPropertyDef| {
-            editor.matches(&prop.name) || editor.matches(defs.property_label(&prop.name, locale))
-        };
-        let number_matches = |number: &SkinNumberDef| {
-            editor.matches(&number.name) || editor.matches(&number.category)
-        };
+        let random_label = tr!(text, "skin-file-random");
+        let match_all_files = query.exact(RANDOM_FILE_SELECTION) || query.exact(&random_label);
+        let properties = query.rows(&defs.property, |prop| {
+            query.matches(&prop.name)
+                || query.matches(defs.property_label(&prop.name, locale))
+                || prop.item.iter().any(|item| {
+                    query.matches(&item.name)
+                        || query.matches(defs.item_label(&prop.name, &item.name, locale))
+                })
+        });
+        let filepaths = query.rows(&defs.filepath, |filepath| {
+            if match_all_files
+                || query.matches(&filepath.name)
+                || query.matches(defs.filepath_label(&filepath.name, locale))
+            {
+                return true;
+            }
+            let selected = files.get(&filepath.name).map(String::as_str).unwrap_or_default();
+            let candidates =
+                path_context.map(|context| context.choices(&filepath.path)).unwrap_or_default();
+            query.matches(selected)
+                || query.matches(&filepath_value_label(
+                    defs,
+                    &filepath.name,
+                    selected,
+                    || candidates.clone(),
+                    text,
+                ))
+                || candidates.iter().any(|candidate| {
+                    query.matches(candidate)
+                        || query.matches(defs.filepath_item_label(
+                            &filepath.name,
+                            candidate,
+                            locale,
+                        ))
+                })
+        });
+        let offset_rows = query.rows(&defs.offset, |offset| {
+            query.matches(&format!("{} {}", offset.name, offset.category))
+                || query.matches(defs.offset_label(&offset.name, locale))
+        });
+        let numbers = query.rows(&defs.number, |number| {
+            query.matches(&number.name) || query.matches(&number.category)
+        });
         let center_label = tr!(text, "skin-notes-offset-center");
         let show_center = slot.has_notes_offset_center(defs)
-            && (editor.matches(&center_label) || editor.matches("Notes Offset Center"));
+            && (query.matches(&center_label) || query.matches("Notes Offset Center"));
         let any_match = show_center
-            || defs.number.iter().any(number_matches)
-            || defs.property.iter().any(property_matches)
-            || defs.filepath.iter().any(|file| editor.matches(&file.name))
-            || defs
-                .offset
-                .iter()
-                .any(|offset| editor.matches(&format!("{} {}", offset.name, offset.category)));
+            || numbers.any()
+            || properties.any()
+            || filepaths.any()
+            || offset_rows.any();
         if !any_match {
             ui.label(tr!(text, "skin-no-matches"));
         }
@@ -116,10 +151,7 @@ pub(super) fn build_scene_skin_defs(
                 let row_height = ui.text_style_height(&egui::TextStyle::Body)
                     + ui.spacing().item_spacing.y
                     + ui.spacing().interact_size.y;
-                for (index, prop) in defs.property.iter().enumerate() {
-                    if !property_matches(prop) {
-                        continue;
-                    }
+                for (index, prop) in properties.iter() {
                     let item_labels: Vec<&str> = prop
                         .item
                         .iter()
@@ -144,7 +176,7 @@ pub(super) fn build_scene_skin_defs(
                             let selected_label =
                                 defs.item_label(&prop.name, &selected, locale).to_string();
                             egui::ComboBox::from_id_salt("selection")
-                                .selected_text(selected_label)
+                                .selected_text(&selected_label)
                                 .width(combo_width)
                                 .truncate()
                                 .show_ui(ui, |ui| {
@@ -153,9 +185,12 @@ pub(super) fn build_scene_skin_defs(
                                             &mut selected,
                                             item.name.clone(),
                                             *label,
-                                        );
+                                        )
+                                        .on_hover_text(*label);
                                     }
-                                });
+                                })
+                                .response
+                                .on_hover_text(selected_label);
                             let next = next_property_selection(prop, &selected);
                             if ui
                                 .add_enabled(next.is_some(), egui::Button::new("▶"))
@@ -186,18 +221,15 @@ pub(super) fn build_scene_skin_defs(
                 let row_height = ui.text_style_height(&egui::TextStyle::Body)
                     + ui.spacing().item_spacing.y
                     + ui.spacing().interact_size.y;
-                for (index, filepath) in defs.filepath.iter().enumerate() {
-                    if !editor.matches(&filepath.name) {
-                        continue;
-                    }
+                for (index, filepath) in filepaths.iter() {
                     show_culled_skin_row(ui, (index, filepath.name.as_str()), row_height, |ui| {
                         let candidates = path_context
                             .map(|context| context.choices(&filepath.path))
                             .unwrap_or_default();
                         let mut selected = files.get(&filepath.name).cloned().unwrap_or_default();
                         let before = selected.clone();
-                        ui.add(egui::Label::new(&filepath.name).truncate())
-                            .on_hover_text(&filepath.name);
+                        let label = defs.filepath_label(&filepath.name, locale);
+                        ui.add(egui::Label::new(label).truncate()).on_hover_text(label);
                         ui.horizontal(|ui| {
                             let can_step = path_context.is_some() && !selected.is_empty();
                             if ui
@@ -212,24 +244,23 @@ pub(super) fn build_scene_skin_defs(
                             {
                                 selected = previous;
                             }
-                            let display = if selected.is_empty() {
-                                tr!(text, "skin-file-none")
-                            } else if selected == RANDOM_FILE_SELECTION {
-                                tr!(text, "skin-file-random")
-                            } else {
-                                filepath_selection_label(&selected).to_string()
-                            };
-                            let mut combo_labels = vec![display.clone()];
-                            combo_labels.push(tr!(text, "skin-file-random"));
-                            combo_labels.extend(
-                                candidates.iter().map(|candidate| {
-                                    filepath_selection_label(candidate).to_string()
-                                }),
+                            let display = filepath_value_label(
+                                defs,
+                                &filepath.name,
+                                &selected,
+                                || candidates.clone(),
+                                text,
                             );
+                            let mut combo_labels = vec![display.clone()];
+                            combo_labels.push(random_label.clone());
+                            combo_labels.extend(candidates.iter().map(|candidate| {
+                                defs.filepath_item_label(&filepath.name, candidate, locale)
+                                    .to_string()
+                            }));
                             let combo_width =
                                 combo_width_for_labels(ui, combo_labels.iter().map(String::as_str));
                             egui::ComboBox::from_id_salt("selection")
-                                .selected_text(display)
+                                .selected_text(&display)
                                 .width(combo_width)
                                 .truncate()
                                 .show_ui(ui, |ui| {
@@ -238,7 +269,7 @@ pub(super) fn build_scene_skin_defs(
                                     ui.selectable_value(
                                         &mut selected,
                                         RANDOM_FILE_SELECTION.to_string(),
-                                        tr!(text, "skin-file-random"),
+                                        &random_label,
                                     );
                                     if let Some(normalized) =
                                         normalize_filepath_selection(&selected, &candidates)
@@ -249,14 +280,21 @@ pub(super) fn build_scene_skin_defs(
                                         ui.label(tr!(text, "skin-file-no-candidates"));
                                     }
                                     for candidate in candidates.iter() {
-                                        let label = filepath_selection_label(candidate);
+                                        let label = defs.filepath_item_label(
+                                            &filepath.name,
+                                            candidate,
+                                            locale,
+                                        );
                                         ui.selectable_value(
                                             &mut selected,
                                             candidate.clone(),
                                             label,
-                                        );
+                                        )
+                                        .on_hover_text(label);
                                     }
-                                });
+                                })
+                                .response
+                                .on_hover_text(display);
                             if ui
                                 .add_enabled(can_step, egui::Button::new("▶"))
                                 .on_hover_text(tr!(text, "skin-option-next"))
@@ -281,10 +319,7 @@ pub(super) fn build_scene_skin_defs(
             let row_height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.spacing().item_spacing.y
                 + ui.spacing().interact_size.y;
-            for (index, number) in defs.number.iter().enumerate() {
-                if !number_matches(number) {
-                    continue;
-                }
+            for (index, number) in numbers.iter() {
                 show_culled_skin_row(ui, ("number", index, &number.name), row_height, |ui| {
                     ui.add(egui::Label::new(&number.name).truncate()).on_hover_text(&number.name);
                     let mut value = number.value(&numeric.number);
@@ -331,19 +366,15 @@ pub(super) fn build_scene_skin_defs(
             let row_height = ui.text_style_height(&egui::TextStyle::Body)
                 + ui.spacing().item_spacing.y
                 + ui.spacing().interact_size.y;
-            for (offset_index, offset_def) in defs.offset.iter().enumerate() {
-                if !editor.matches(&format!("{} {}", offset_def.name, offset_def.category)) {
-                    continue;
-                }
+            for (offset_index, offset_def) in offset_rows.iter() {
                 show_culled_skin_row(
                     ui,
                     (offset_index, offset_def.id, offset_def.name.as_str()),
                     row_height,
                     |ui| {
-                        ui.add(
-                            egui::Label::new(&offset_def.name)
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                        );
+                        let label = defs.offset_label(&offset_def.name, locale);
+                        ui.add(egui::Label::new(label).wrap_mode(egui::TextWrapMode::Extend))
+                            .on_hover_text(label);
                         let existing = offsets
                             .iter()
                             .find(|offset| {

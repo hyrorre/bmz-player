@@ -2,6 +2,13 @@ use super::*;
 use bmz_core::key_mode::InputKeyMode;
 
 impl WinitApp {
+    /// Header-only edits leave the profile and the LR2 snapshot key unchanged.
+    pub(super) fn clear_skin_header_caches(&mut self) {
+        self.skin.skin_defs_cache.clear();
+        self.skin.skin_header_checks.clear();
+        self.select.lr2_skin_settings.clear_cache();
+    }
+
     fn current_play_preload(&self) -> Option<&PendingPlayPreload> {
         self.play
             .pending_play_preload
@@ -16,9 +23,7 @@ impl WinitApp {
     pub(super) fn reload_skins(&mut self, mut request: SkinReloadRequest) {
         let skin = self.boot.profile_config.skin.clone();
         if self.skin.skin_pipeline.update_access(&skin.external_access) {
-            self.skin.skin_defs_cache.clear();
-            self.skin.skin_header_checks.clear();
-            self.select.lr2_skin_settings.clear_cache();
+            self.clear_skin_header_caches();
             self.skin.skin_video_sources.clear();
             self.audio.skin_lua_audio = Default::default();
             self.result.result_skin_audio = None;

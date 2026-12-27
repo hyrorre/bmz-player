@@ -20,8 +20,50 @@ impl SkinEditorState {
             data.insert_temp(egui::Id::new(("skin_preferences", self.slot)), self.search.clone())
         });
     }
-    pub(in crate::ui) fn matches(&self, name: &str) -> bool {
-        name.to_lowercase().contains(&self.search.trim().to_lowercase())
+
+    pub(super) fn query(&self) -> SkinSearch {
+        SkinSearch(self.search.trim().to_lowercase())
+    }
+}
+
+pub(super) struct SkinSearch(String);
+
+impl SkinSearch {
+    pub(super) fn matches(&self, name: &str) -> bool {
+        self.0.is_empty() || name.to_lowercase().contains(&self.0)
+    }
+
+    pub(super) fn exact(&self, name: &str) -> bool {
+        !self.0.is_empty() && name.to_lowercase() == self.0
+    }
+
+    // Keep original indices for widget IDs. Finish matching before the UI can edit
+    // selections, and skip both the allocation and the predicate for an empty query.
+    pub(super) fn rows<'a, T>(
+        &self,
+        rows: &'a [T],
+        matches: impl Fn(&T) -> bool,
+    ) -> FilteredRows<'a, T> {
+        let visible = (!self.0.is_empty()).then(|| rows.iter().map(matches).collect::<Vec<_>>());
+        FilteredRows { rows, visible }
+    }
+}
+
+pub(super) struct FilteredRows<'a, T> {
+    rows: &'a [T],
+    visible: Option<Vec<bool>>,
+}
+
+impl<T> FilteredRows<'_, T> {
+    pub(super) fn any(&self) -> bool {
+        self.visible.as_ref().map_or(!self.rows.is_empty(), |mask| mask.contains(&true))
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.visible.as_ref().is_none_or(|mask| mask[*index]))
     }
 }
 
@@ -293,6 +335,194 @@ use super::*;
 mod tests {
     use super::*;
 
+    fn labeled_skin(root: &Path) -> (SceneSkinDefs, SkinConfig, AppPaths) {
+        let dir = root.join("skins/demo");
+        fs::create_dir_all(dir.join("indicator")).unwrap();
+        for name in ["a.png", "b.png"] {
+            fs::write(dir.join("indicator").join(name), []).unwrap();
+        }
+        let json = serde_json::json!({
+            "type": 5, "w": 640, "h": 480,
+            "property": [{"name": "judge_indicator", "def": "off", "item": [
+                {"name": "off", "op": 984}, {"name": "above", "op": 991}
+            ]}],
+            "filepath": [{"name": "indicator", "path": "indicator/*.png"}],
+            "offset": [{"name": "offset", "id": 101, "x": true}],
+            "propertyLabels": {"judge_indicator": {
+                "name": {"en": "Judgment", "zh-HK": " ", "zh-TW": "Judgment TW"},
+                "items": {"off": {}, "above": {"en": "Above", "zh-HK": "", "zh-TW": "Above TW"}}
+            }, "empty": {}},
+            "filepathLabels": {"indicator": {
+                "name": {"en": "Picture", "zh-HK": " ", "zh-TW": "Picture TW"},
+                "items": {"indicator/a.png": {"en": "Shared"}, "indicator/b.png": {
+                    "en": "Shared", "zh-HK": "", "zh-TW": "Picture B TW"
+                }}
+            }, "empty": {"name": {}, "items": {}}},
+            "offsetLabels": {"offset": {"en": "Position X", "zh-HK": " ", "zh-TW": "Position TW"}, "empty": {}}
+        });
+        let json_path = dir.join("skin.json");
+        fs::write(&json_path, json.to_string()).unwrap();
+        let doc = SkinDocument::load_beatoraja_json(&json_path).unwrap();
+        let skin = SkinConfig {
+            select: "data:skins/demo/skin.json".into(),
+            select_options: BTreeMap::from([("judge_indicator".into(), "above".into())]),
+            // Legacy basename remains saved, but uses the canonical candidate's label.
+            select_files: BTreeMap::from([("indicator".into(), "b.png".into())]),
+            select_offsets: vec![SkinOffsetConfig {
+                name: Some("offset".into()),
+                id: 101,
+                x: 7,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let paths =
+            AppPaths::from_dirs(root.into(), root.into(), root.join("cache"), root.join("logs"));
+        (SceneSkinDefs::from_document(Some(&doc)), skin, paths)
+    }
+
+    #[test]
+    fn skin_panel_searches_labels_and_saved_values_without_editing_the_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut defs, mut skin, paths) = labeled_skin(temp.path());
+        assert_eq!(defs.item_label("judge_indicator", "off", AppLocale::En), "off");
+        assert_eq!(
+            defs.filepath_item_label("indicator", "indicator/missing.png", AppLocale::Ja),
+            "missing.png"
+        );
+        assert_eq!(defs.offset_label("offset", AppLocale::Ja), "offset");
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Skin);
+        let mut random_file = defs.filepath[0].clone();
+        random_file.name = "texture".into();
+        defs.filepath.push(random_file);
+        skin.select_files.insert("texture".into(), RANDOM_FILE_SELECTION.into());
+        let meta = SkinConfigMeta { select: defs, ..Default::default() };
+        let before = toml::to_string(&skin).unwrap();
+        let mut path_cache = SkinUiPathCache::default();
+        let mut frame = |locale, search: &str| {
+            SkinEditorState { slot: SkinSlot::Select, search: search.into() }.store(&ctx);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400.0, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let actions = build_skin_panel(
+                        ui,
+                        &mut skin,
+                        &meta,
+                        &SkinCatalog::default(),
+                        &paths,
+                        &mut path_cache,
+                        Localizer::new(locale),
+                    );
+                    assert!(!actions.reload.any());
+                },
+            );
+            assert_eq!(toml::to_string(&skin).unwrap(), before);
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (locale, search, expected) in [
+            (AppLocale::En, "", vec!["Judgment", "Above", "Picture", "Shared", "Position X"]),
+            (
+                AppLocale::ZhHk,
+                "",
+                vec!["Judgment TW", "Above TW", "Picture TW", "Picture B TW", "Position TW"],
+            ),
+            (AppLocale::En, "judge_indicator", vec!["Judgment", "Above"]),
+            (AppLocale::En, "Above", vec!["Judgment", "Above"]),
+            (AppLocale::En, "indicator/b.png", vec!["Picture", "Shared"]),
+            (AppLocale::Ja, "ランダム", vec!["indicator", "b.png", "texture"]),
+            (AppLocale::Ja, "  rAnDoM ", vec!["indicator", "b.png", "texture"]),
+            (AppLocale::En, "random", vec!["Picture", "Shared", "texture"]),
+            (AppLocale::En, "Shared", vec!["Picture", "Shared"]),
+            (AppLocale::En, "Position X", vec!["Position X"]),
+            (AppLocale::En, "offset", vec!["Position X"]),
+        ] {
+            let labels = frame(locale, search);
+            assert!(
+                !labels.iter().any(|label| label == "No matching settings."),
+                "{search}: {labels:?}"
+            );
+            for label in expected {
+                assert!(
+                    labels.iter().any(|actual| actual == label),
+                    "{search}: missing {label:?} in {labels:?}"
+                );
+            }
+        }
+        for search in ["ラン", "ン", "ran", "an", "do"] {
+            let labels = frame(AppLocale::Ja, search);
+            assert!(labels.iter().any(|s| s == "texture"), "{search}: {labels:?}");
+            assert!(!labels.iter().any(|s| s == "indicator"), "{search}: {labels:?}");
+        }
+        let labels = frame(AppLocale::En, "not-in-any-row");
+        assert!(labels.iter().any(|s| s == "No matching settings."), "{labels:?}");
+    }
+
+    #[test]
+    fn saved_file_labels_only_request_candidates_for_legacy_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let (defs, _, _) = labeled_skin(temp.path());
+        let text = Localizer::new(AppLocale::En);
+        let no_scan = || panic!("unexpected file enumeration");
+        for (name, value, expected) in [
+            ("indicator", RANDOM_FILE_SELECTION, "Random"),
+            ("indicator", "", "None"),
+            ("untranslated", "folder/b.png", "b.png"),
+            ("indicator", "indicator/b.png", "Shared"),
+        ] {
+            assert_eq!(filepath_value_label(&defs, name, value, no_scan, text), expected);
+        }
+        let candidates = || vec!["indicator/b.png".into()].into();
+        assert_eq!(filepath_value_label(&defs, "indicator", "b.png", candidates, text), "Shared");
+    }
+
+    #[test]
+    fn lr2_translated_rows_cycle_distinct_saved_values_with_the_same_label() {
+        let temp = tempfile::tempdir().unwrap();
+        let (defs, mut skin, paths) = labeled_skin(temp.path());
+        let before = toml::to_string(&skin).unwrap();
+        let target = Lr2SkinTarget::from_button(175).unwrap();
+        let rows = |skin: &SkinConfig, locale| {
+            lr2_skin_items(target, &defs, skin, &paths, Localizer::new(locale))
+        };
+        let en = rows(&skin, AppLocale::En);
+        assert_eq!(en.len(), 2); // general offsets stay in F1, not LR2 navigation
+        assert_eq!((&*en[0].name, &*en[0].value), ("Judgment", "Above"));
+        assert_eq!((&*en[1].name, &*en[1].value), ("Picture", "Shared"));
+        let hk = rows(&skin, AppLocale::ZhHk);
+        assert_eq!((&*hk[0].name, &*hk[0].value), ("Judgment TW", "Above TW"));
+        assert_eq!((&*hk[1].name, &*hk[1].value), ("Picture TW", "Picture B TW"));
+        assert_eq!(toml::to_string(&skin).unwrap(), before);
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 0, 1));
+        assert_eq!(skin.select_options["judge_indicator"], "off");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], RANDOM_FILE_SELECTION);
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Random");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], "indicator/a.png");
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Shared");
+        assert!(lr2_cycle_skin_item(target, &defs, &mut skin, &paths, 1, 1));
+        assert_eq!(skin.select_files["indicator"], "indicator/b.png");
+        assert_eq!(rows(&skin, AppLocale::En)[1].value, "Shared");
+        let saved: SkinConfig = toml::from_str(&toml::to_string(&skin).unwrap()).unwrap();
+        assert_eq!(saved.select_files, skin.select_files);
+        assert_eq!(saved.select_options, skin.select_options);
+        assert_eq!(saved.select_offsets, skin.select_offsets);
+    }
+
     #[test]
     fn skin_option_edits_keep_settings_visible_across_frames() {
         let ctx = egui::Context::default();
@@ -503,13 +733,29 @@ mod tests {
     }
 
     #[test]
+    fn skin_search_reuses_matches_and_keeps_original_row_indices() {
+        let rows = ["first", "second", "third"];
+        let empty = SkinEditorState::default().query();
+        assert_eq!(empty.rows(&rows, |_| panic!("empty search")).iter().count(), 3);
+        let query = SkinEditorState { search: "d".into(), ..Default::default() }.query();
+        let calls = std::cell::Cell::new(0);
+        let filtered = query.rows(&rows, |row| {
+            calls.set(calls.get() + 1);
+            query.matches(row)
+        });
+        assert!(filtered.any());
+        assert_eq!(filtered.iter().map(|(i, _)| i).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(calls.get(), rows.len());
+    }
+
+    #[test]
     fn skin_search_is_case_insensitive_and_supports_japanese() {
         let mut editor = SkinEditorState { search: " lane ".into(), ..Default::default() };
-        assert!(editor.matches("LANE Cover"));
-        assert!(!editor.matches("Background"));
+        assert!(editor.query().matches("LANE Cover"));
+        assert!(!editor.query().matches("Background"));
         editor.search = "判定".into();
-        assert!(editor.matches("判定文字"));
-        assert!(!editor.matches("背景"));
+        assert!(editor.query().matches("判定文字"));
+        assert!(!editor.query().matches("背景"));
     }
 
     #[test]
