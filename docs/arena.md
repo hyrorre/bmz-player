@@ -321,8 +321,8 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 | `command(ArenaCommand)` | 命令を積みます。`Full` か `Stopped` なら、タスクは使えません。タスクが終わりに入ると（`Closed` のイベントを出す前、入室の失敗を `status()` に出す前から）、`Tick` を含めて `Stopped` を返します。`Tick` は積まずに最新の1件を置き換えます |
 | `try_event()` | 進行のイベントを順に1件取り出します |
 | `take_display_events()` | `Opponent*` のイベントを取り出します |
-| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です。`Connected` になった時点で、最初に送った `State` と同じ内容です |
-| `status()` | `ArenaStatus`。`link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` です |
+| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です。`Connected` になった時点で、最初に送った `State` と同じ内容です。`status()` で `Reconnecting` が見えた時点では `reconnecting` が真です |
+| `status()` | `ArenaStatus`。`link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` です。`Connected` と `Reconnecting` は、対応する `snapshot()` を公開してから出します |
 | `stalled_for()`、`is_running()` | タスクが最後にループを回ってからの時間（何も無くても1秒ごとに回ります）と、動いているか |
 | `shutdown(limit)` | ハンドルを捨て、席を返し終えるのを `limit` まで待ちます。超えたらタスクを打ち切ります。アプリの終了用です |
 
@@ -337,7 +337,7 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 | キュー | 上限 | あふれたとき |
 | --- | --- | --- |
 | 命令（本体 → タスク） | 256件 | `command` が `Full` を返す |
-| `Tick`（本体 → タスク） | 最新の1件。タスクは34ミリ秒より短い間隔では送りません。`PlayStarted` を渡した `play_id` の `Tick` だけを送ります。それより前に置かれた `Tick` は、同じ `play_id` の `PlayStarted` の直後に最新の1件を送ります。接続が切れている間に渡した `Tick` は送りません | あふれない |
+| `Tick`（本体 → タスク） | 最新の1件。タスクは34ミリ秒より短い間隔では送りません。`Session` が `PlayStarted` を受け付けた演奏（前の演奏の遅れた通知などは数えません）の `play_id` の `Tick` だけを送ります。それより前に置かれた `Tick` は、同じ `play_id` の `PlayStarted` の直後に最新の1件を送ります。接続が切れている間に渡した `Tick` は、復帰後に持ち越しません（まだ開始していない演奏の `Tick` は残り、その `PlayStarted` が接続中に届けば、直後に送ります） | あふれない |
 | 進行のイベント | 256件（ほかに、満杯に近くても `Closed` とその後の `ActionResult` が入るように2件分） | 捨てずに、`Closed { RelayError }` を最後に積んで退室する（`Ended(EventQueueFull)`） |
 | 表示のイベント | 4096件 | 古いものから捨てる |
 | ソケットへの書き込み | 512件、4 MiB | 接続を切って `Resume` する |

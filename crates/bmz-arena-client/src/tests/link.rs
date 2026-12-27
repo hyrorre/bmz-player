@@ -498,3 +498,39 @@ async fn a_connection_lost_by_the_first_poll_is_shown_as_reconnecting() {
     assert_eq!(handle.status().link, LinkStatus::Reconnecting);
     assert!(handle.snapshot().unwrap().reconnecting);
 }
+
+/// Spins, without a wait, until the status says `Reconnecting`.
+fn spin_until_reconnecting(handle: &ArenaHandle, round: usize) {
+    let since = Instant::now();
+    while handle.status().link != LinkStatus::Reconnecting {
+        assert!(since.elapsed() < Duration::from_secs(20), "round {round}: not lost");
+        std::hint::spin_loop();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_link_is_not_shown_before_its_snapshot() {
+    let (relay, handle, mut socket) = entered(2, timing()).await;
+    for round in 0..50 {
+        drop(socket);
+        spin_until_reconnecting(&handle, round);
+        assert!(handle.snapshot().unwrap().reconnecting, "round {round}");
+        socket = relay.resume(2).await;
+        link_is(&handle, LinkStatus::Connected).await;
+    }
+}
+
+/// As [`a_connection_lost_by_the_first_poll_is_shown_as_reconnecting`], looking at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_lost_by_the_first_poll_is_shown_with_its_room_and_snapshot() {
+    for round in 0..50 {
+        let relay = FakeRelay::new().await;
+        let timing = Timing { write_bytes: 10, ..timing() };
+        let options = options(&relay.url, join());
+        let handle = ArenaHandle::spawn_timed(GENERATION, options, ids(), timing);
+        let _socket = relay.enter(1).await;
+        spin_until_reconnecting(&handle, round);
+        assert!(handle.status().room_id.is_some(), "round {round}");
+        assert!(handle.snapshot().unwrap().reconnecting, "round {round}");
+    }
+}

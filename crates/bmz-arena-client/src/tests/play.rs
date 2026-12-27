@@ -2,14 +2,15 @@
 
 use std::time::Duration;
 
-use bmz_arena::{ArenaCommand, ArenaEvent};
+use bmz_arena::{Action, ArenaCommand, ArenaEvent};
 use bmz_arena_proto::{
-    AttemptBody, AttemptId, ChartInfo, PeerMessage, PlayEndReason, PlayId, PlayStart, Tick, ToRelay,
+    AttemptBody, AttemptId, ChartInfo, CloseReason, FromRelay, PeerMessage, PlayEndReason, PlayId,
+    PlayStart, Tick, ToRelay,
 };
 use tokio::time::sleep;
 
 use super::fake::*;
-use crate::handle::ArenaHandle;
+use crate::handle::{ArenaHandle, EndReason, LinkStatus};
 use crate::timing::Timing;
 
 fn attempt_id() -> AttemptId {
@@ -18,10 +19,6 @@ fn attempt_id() -> AttemptId {
 
 fn play_id() -> PlayId {
     PlayId(1)
-}
-
-fn attempt(body: AttemptBody) -> PeerMessage {
-    PeerMessage::Attempt { attempt_id: attempt_id(), body }
 }
 
 fn tick(time_us: i64) -> Tick {
@@ -77,6 +74,13 @@ fn start() -> PlayStart {
 /// Takes the guest through its attempt until the release: the host prepares, loads and releases
 /// it, and the player application reports each step.
 async fn released(handle: &mut ArenaHandle, socket: &mut FakeSocket) {
+    released_as(handle, socket, 1).await;
+}
+
+/// [`released`] with `n` as the number of the attempt and of its play.
+async fn released_as(handle: &mut ArenaHandle, socket: &mut FakeSocket, n: u64) {
+    let (attempt_id, play_id) = (AttemptId(n), PlayId(n));
+    let attempt = |body| PeerMessage::Attempt { attempt_id, body };
     socket
         .host_says(attempt(AttemptBody::Prepare {
             sha256: "a".repeat(64),
@@ -87,9 +91,7 @@ async fn released(handle: &mut ArenaHandle, socket: &mut FakeSocket) {
         }))
         .await;
     while !matches!(next_event(handle).await, ArenaEvent::PrepareStart { .. }) {}
-    handle
-        .command(ArenaCommand::PrepareResult { attempt_id: attempt_id(), ok: true, error: None })
-        .unwrap();
+    handle.command(ArenaCommand::PrepareResult { attempt_id, ok: true, error: None }).unwrap();
     socket.host_says(attempt(AttemptBody::Load)).await;
     let start_id = loop {
         if let ArenaEvent::StartChart { start_id, .. } = next_event(handle).await {
@@ -97,17 +99,12 @@ async fn released(handle: &mut ArenaHandle, socket: &mut FakeSocket) {
         }
     };
     handle
-        .command(ArenaCommand::StartResult {
-            attempt_id: attempt_id(),
-            start_id,
-            ok: true,
-            error: None,
-        })
+        .command(ArenaCommand::StartResult { attempt_id, start_id, ok: true, error: None })
         .unwrap();
-    handle.command(ArenaCommand::PlayStart { attempt_id: attempt_id(), start: start() }).unwrap();
     handle
-        .command(ArenaCommand::StartReady { attempt_id: attempt_id(), play_id: play_id() })
+        .command(ArenaCommand::PlayStart { attempt_id, start: PlayStart { play_id, ..start() } })
         .unwrap();
+    handle.command(ArenaCommand::StartReady { attempt_id, play_id }).unwrap();
     socket.host_says(attempt(AttemptBody::Release { lead_ms: 0 })).await;
     while !matches!(next_event(handle).await, ArenaEvent::ReleaseStart { .. }) {}
 }
@@ -266,4 +263,110 @@ async fn a_second_play_started_does_not_send_the_tick_again() {
     sleep(Duration::from_millis(200)).await;
     handle.command(finished()).unwrap();
     assert_eq!(play_messages(&mut socket).await, ["end"]);
+}
+
+/// The session ignores a late `PlayStarted` of an earlier play, and so does the task.
+#[tokio::test]
+async fn a_late_play_started_of_an_earlier_play_does_not_stop_the_ticks() {
+    let (_relay, mut handle, mut socket) = entered(2, timing()).await;
+    released_as(&mut handle, &mut socket, 2).await;
+    handle
+        .command(ArenaCommand::PlayStarted { attempt_id: AttemptId(2), play_id: PlayId(2) })
+        .unwrap();
+    socket.receive_until(is_started).await;
+    handle.command(play_started()).unwrap();
+    // The command is taken before the `Tick` is given.
+    sleep(Duration::from_millis(50)).await;
+    handle.command(ArenaCommand::Tick(Tick { play_id: PlayId(2), ..tick(1000) })).unwrap();
+    let message = socket.receive_until(|m| sent_tick(m).is_some()).await;
+    assert_eq!(sent_tick(&message).unwrap().time_us, 1000);
+}
+
+/// Loses `socket` and returns the connection that waits for the answer to its `Resume`.
+async fn lost(relay: &FakeRelay, handle: &ArenaHandle, socket: FakeSocket) -> FakeSocket {
+    drop(socket);
+    link_is(handle, LinkStatus::Reconnecting).await;
+    let mut socket = relay.accept().await;
+    socket.expect_resume(2).await;
+    socket
+}
+
+async fn resumed(handle: &ArenaHandle, socket: &mut FakeSocket) {
+    socket.send(&FromRelay::Welcome(welcome(2, true))).await;
+    link_is(handle, LinkStatus::Connected).await;
+}
+
+#[tokio::test]
+async fn a_tick_given_while_disconnected_is_not_sent_after_the_resume() {
+    // Long, so that the `Tick` given while disconnected still waits for its turn at the resume.
+    let interval = Duration::from_millis(500);
+    let (relay, mut handle, mut socket) =
+        entered(2, Timing { tick_interval: interval, ..timing() }).await;
+    playing(&mut handle, &mut socket).await;
+    handle.command(ArenaCommand::Tick(tick(1000))).unwrap();
+    socket.receive_until(|m| sent_tick(m).is_some()).await;
+    drop(socket);
+    link_is(&handle, LinkStatus::Reconnecting).await;
+    handle.command(ArenaCommand::Tick(tick(2000))).unwrap();
+    let mut socket = relay.resume(2).await;
+    link_is(&handle, LinkStatus::Connected).await;
+    sleep(interval * 2).await;
+    handle.command(ArenaCommand::Tick(tick(3000))).unwrap();
+    let message = socket.receive_until(|m| sent_tick(m).is_some()).await;
+    assert_eq!(sent_tick(&message).unwrap().time_us, 3000);
+}
+
+/// A guard: a released play can start across a resume, and the `Tick` given ahead of it is kept.
+#[tokio::test]
+async fn a_tick_ahead_of_its_play_is_kept_over_a_resume() {
+    let (relay, mut handle, mut socket) = entered(2, timing()).await;
+    released(&mut handle, &mut socket).await;
+    handle.command(ArenaCommand::Tick(tick(1000))).unwrap();
+    sleep(Duration::from_millis(50)).await;
+    let mut socket = lost(&relay, &handle, socket).await;
+    resumed(&handle, &mut socket).await;
+    handle.command(play_started()).unwrap();
+    handle.command(finished()).unwrap();
+    assert_eq!(play_messages(&mut socket).await, ["started", "tick 1000", "end"]);
+}
+
+/// The wait for `PlayStarted` overflows the events in the same turn in which the connection is due
+/// to be taken as lost: the seat is still given back.
+#[tokio::test]
+async fn an_overflow_at_the_idle_deadline_still_gives_the_seat_back() {
+    // `stall` is long, so that the sleep below is not forgiven.
+    let mut timing =
+        Timing { idle: Duration::from_secs(3), stall: Duration::from_secs(60), ..timing() };
+    timing.session.started = Duration::from_secs(2);
+    let (relay, mut handle, mut socket) = entered(2, timing).await;
+    released(&mut handle, &mut socket).await;
+    // As many events as may wait: the next one is too many.
+    for request_id in 0..256 {
+        let action = Action::NextRound;
+        handle
+            .command(ArenaCommand::Action { request_id, expected_revision: 1000, action })
+            .unwrap();
+    }
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(handle.status().link, LinkStatus::Connected);
+    // The single thread of the test is the task's: both deadlines pass before it runs again.
+    std::thread::sleep(Duration::from_millis(3500));
+    link_is(&handle, LinkStatus::Ended(EndReason::EventQueueFull)).await;
+    loop {
+        match socket.try_receive().await {
+            Some(ToRelay::Leave) => break,
+            Some(_) => {}
+            None => {
+                let mut socket = relay.resume(2).await;
+                assert_eq!(socket.receive().await, ToRelay::Leave);
+                break;
+            }
+        }
+    }
+    // The overflow came from the deadline, after the refused actions.
+    for _ in 0..256 {
+        assert!(matches!(next_event(&mut handle).await, ArenaEvent::ActionResult { .. }));
+    }
+    let closed = ArenaEvent::Closed { reason: CloseReason::RelayError };
+    assert_eq!(next_event(&mut handle).await, closed);
 }

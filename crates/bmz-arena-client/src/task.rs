@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bmz_arena::{
     ArenaCommand, ArenaEvent, ArenaSnapshot, IdSource, Input, Output, Session, SessionConfig,
 };
-use bmz_arena_proto::{CloseReason, FromRelay, PlayId, RoomId, Seat, ToRelay, Welcome};
+use bmz_arena_proto::{CloseReason, FromRelay, RoomId, Seat, ToRelay, Welcome};
 use futures_util::{FutureExt, SinkExt};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep_until, timeout};
@@ -179,7 +179,6 @@ pub(crate) async fn run(
         leave_owed: false,
         leave_sent: false,
         published: 0,
-        started: None,
         tick_open: true,
         tick_pending: false,
         tick_sent: None,
@@ -212,8 +211,6 @@ struct Task {
     leave_sent: bool,
     /// The revision of the snapshot last published.
     published: u64,
-    /// The play of the last `PlayStarted` given to the session: only its `Tick`s are passed on.
-    started: Option<PlayId>,
     tick_open: bool,
     tick_pending: bool,
     tick_sent: Option<Instant>,
@@ -266,10 +263,15 @@ impl Task {
         while_alive(&alive, &timing, self.finish()).await;
     }
 
+    /// Stops at the step that ends the entry: nothing may write on the connection after that, or
+    /// drop it with the `Leave` still queued.
     fn run_due(&mut self) {
         let now = Instant::now();
         if self.session.next_deadline().is_some_and(|d| d <= now.into_std()) {
             self.poll();
+        }
+        if self.ending.is_some() {
+            return;
         }
         // A task that stood still asks before it takes the connection as lost.
         if now > self.wake + self.timing.stall
@@ -282,6 +284,9 @@ impl Task {
             self.ping_at = now + self.timing.ping;
             self.write("ping".to_string());
         }
+        if self.ending.is_some() {
+            return;
+        }
         if self.quiet_since(now) {
             // Bytes may be waiting when it was the task that did not look.
             match self.connection.as_mut().and_then(|c| c.next().now_or_never()) {
@@ -289,6 +294,9 @@ impl Task {
                 None if self.quiet_since(now) => self.lose(),
                 None => {}
             }
+        }
+        if self.ending.is_some() {
+            return;
         }
         if let Some(down) = self.down.as_mut() {
             if now >= down.since + self.timing.give_up {
@@ -300,6 +308,9 @@ impl Task {
             {
                 down.start(self.relay.socket(&self.room.0), request, &self.timing);
             }
+        }
+        if self.ending.is_some() {
+            return;
         }
         if self.tick_pending && self.tick_due().is_none_or(|at| now >= at) {
             self.send_tick();
@@ -359,8 +370,12 @@ impl Task {
         self.tick_pending = false;
         let tick = self.out.tick.borrow_and_update().clone();
         // A `Tick` that is ahead of its `PlayStarted` stays where it is until that comes.
-        if let Some(tick) = tick.filter(|tick| Some(tick.play_id) == self.started) {
-            self.tick_sent = Some(Instant::now());
+        let playing = self.session.playing();
+        if let Some(tick) = tick.filter(|tick| Some(tick.play_id) == playing) {
+            // Without a connection nothing goes out that the interval would count from.
+            if self.connection.is_some() {
+                self.tick_sent = Some(Instant::now());
+            }
             self.input(Input::Command(ArenaCommand::Tick(tick)));
         }
     }
@@ -379,14 +394,12 @@ impl Task {
         if ends && (self.tick_pending || self.out.tick.has_changed().unwrap_or(false)) {
             self.send_tick();
         }
-        let started = match &command {
-            ArenaCommand::PlayStarted { play_id, .. } => Some(*play_id),
-            _ => None,
-        };
+        let before = self.session.playing();
         self.input(Input::Command(command));
-        // A second `PlayStarted` of the same play does not send its `Tick` again.
-        if started.is_some() && started != self.started {
-            self.started = started;
+        // A play that started just now: its `Tick` may be waiting. Not for a `PlayStarted` the
+        // session did not take (a second one, or one of an earlier play).
+        let after = self.session.playing();
+        if after.is_some() && after != before {
             self.tick_pending = true;
         }
     }
@@ -429,6 +442,10 @@ impl Task {
                 let (frames, bytes) = (self.timing.write_frames, self.timing.write_bytes);
                 self.connection = Some(Connection::new(socket, frames, bytes));
                 self.ping_at = Instant::now() + self.timing.ping;
+                // A `Tick` given while disconnected is not sent late. It stays in the channel for
+                // a play that has not started yet.
+                self.out.tick.borrow_and_update();
+                self.tick_pending = false;
                 // The snapshot first: whoever sees `Connected` finds it no longer reconnecting.
                 self.input(Input::Relay(FromRelay::Welcome(welcome)));
                 // Not when what followed lost the connection again or ended the entry.
@@ -448,9 +465,23 @@ impl Task {
             return;
         }
         tracing::info!("lost the connection to the relay");
+        // A queued `Leave` may not have been written. The relay refuses the `Resume` if it was.
+        if self.leave_sent {
+            self.leave_owed = true;
+        }
         self.down = Some(Down::new(Instant::now(), &self.timing));
-        self.out.status.send_modify(|s| s.link = LinkStatus::Reconnecting);
         self.input(Input::LinkDown);
+        // The snapshot first: whoever sees `Reconnecting` finds it reconnecting.
+        if self.ending.is_none() && self.connection.is_none() {
+            self.out.status.send_if_modified(|s| {
+                // Before the room is shown, `run` shows both together.
+                let shown = s.room_id.is_some();
+                if shown {
+                    s.link = LinkStatus::Reconnecting;
+                }
+                shown
+            });
+        }
     }
 
     /// Queues a frame. A queue that is over its limit gives the connection up: nothing is

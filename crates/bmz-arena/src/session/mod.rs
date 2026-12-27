@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outcome,
-    PROTOCOL, Participant, PeerMessage, PlayExtras, Recipient, RoomRules, RoomState, RoundRecord,
-    Scene, Score, Seat, SessionId, StartStage, ToRelay, Welcome, cap,
+    PROTOCOL, Participant, PeerMessage, PlayExtras, PlayId, Recipient, RoomRules, RoomState,
+    RoundRecord, Scene, Score, Seat, SessionId, StartStage, ToRelay, Welcome, cap,
 };
 
 use crate::api::{
@@ -359,6 +359,15 @@ impl Session {
 
     pub fn is_host(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// The play this device runs: its `PlayStarted` was accepted and the session has not let go
+    /// of it (it may have ended already). A refused `PlayStarted` does not change this.
+    pub fn playing(&self) -> Option<PlayId> {
+        match &self.local {
+            LocalPlay::Playing { play, .. } => Some(*play),
+            _ => None,
+        }
     }
 
     /// The request that resumes this seat after the connection was lost.
