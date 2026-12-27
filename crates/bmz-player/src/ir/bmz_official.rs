@@ -996,7 +996,7 @@ mod tests {
             double_option: DoubleOptionScoreBucket::Battle,
             rule_mode: RuleMode::Lr2,
         };
-        let error = fetch_course_ranking(root, "bmz-test", &base, &target).await.unwrap_err();
+        let error = fetch_course_ranking(root, "bmz-test", &base, None, &target).await.unwrap_err();
         assert!(error.is::<LocalOnlyRule>());
         for rule in RuleMode::ALL {
             target.rule_mode = rule;
@@ -1014,7 +1014,7 @@ mod tests {
                 );
                 stream.write_all(reply.as_bytes()).await.unwrap();
             };
-            let fetch = fetch_course_ranking(root, "bmz-test", &base, &target);
+            let fetch = fetch_course_ranking(root, "bmz-test", &base, None, &target);
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 tokio::join!(fetch, serve)
             })

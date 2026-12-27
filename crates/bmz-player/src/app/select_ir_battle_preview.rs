@@ -119,9 +119,7 @@ impl WinitApp {
                     .iter()
                     .find(|rival| rival.id == self.boot.profile_config.rival.active_rival)
                     && let Some(entry) = self
-                        .select
-                        .select_ir
-                        .battle_entries_for(Some(chart.sha256))
+                        .selected_ir_battle_entries()
                         .iter()
                         .find(|entry| entry.player_id == rival.ir_user_id)
                 {
@@ -254,15 +252,7 @@ fn ranking_preview(
 ) -> SelectBattleSnapshot {
     let arrange = known_arrange(entry.arrange_1p.as_deref());
     let arrange_2p = known_arrange(entry.arrange_2p.as_deref());
-    let double_option = entry.double_option.as_deref().and_then(|value| {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" => Some(DoubleOption::Off),
-            "flip" => Some(DoubleOption::Flip),
-            "battle" => Some(DoubleOption::Battle),
-            "battle_auto_scratch" | "battle_assist" => Some(DoubleOption::BattleAutoScratch),
-            _ => None,
-        }
-    });
+    let double_option = entry.known_double_option();
     let mut preview = SelectBattleSnapshot {
         name: entry.player_name.clone(),
         key_mode,
@@ -278,7 +268,7 @@ fn ranking_preview(
             arrange,
             arrange_2p: arrange_2p.unwrap_or_default(),
             double_option: double_option.unwrap_or_default(),
-            packed_seed: entry.random_seed,
+            packed_seed: entry.seed_for(key_mode),
             seed_scheme: entry.seed_scheme,
         }
         .arrangement();
@@ -345,6 +335,7 @@ mod tests {
             player_id: "player".into(),
             player_name: "PLAYER".into(),
             score_id: Some("replay".into()),
+            ghost_available: true,
             ex_score: 1000,
             clear: "HARD".into(),
             bp: 1,
@@ -364,6 +355,15 @@ mod tests {
         assert!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.is_empty());
         entry.random_seed = Some(0);
         assert_eq!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.len(), 16);
+        entry.random_seed = Some(1 << 24);
+        assert!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.is_empty());
+        entry.arrange_2p = Some("random".into());
+        entry.double_option = Some("off".into());
+        assert_eq!(ranking_preview(&entry, SourceKeyMode::K14).lane_shuffle_pattern.len(), 16);
+        entry.double_option = Some("battle".into());
+        assert_eq!(ranking_preview(&entry, SourceKeyMode::K7).lane_shuffle_pattern.len(), 16);
+        entry.arrange_2p = None;
+        entry.double_option = None;
         // LR2 rows draw from a fresh LR2 sequence, assuming the chart has no #RANDOM.
         entry.seed_scheme = SeedScheme::Lr2;
         entry.random_seed = Some(2179);

@@ -78,6 +78,7 @@ pub enum ResultIrEvent {
 
 #[derive(Debug, Clone)]
 pub struct ResultIrRanking {
+    pub all_rules: Option<crate::ir::types::IrRankingView>,
     pub scope: IrRankingScope,
     pub entries: Vec<ResultIrRankingEntry>,
     pub clear_rate: Option<u32>,
@@ -89,6 +90,7 @@ pub struct ResultIrRanking {
 
 #[derive(Debug, Clone)]
 pub struct ResultIrRankingEntry {
+    pub origin: Option<String>,
     pub rank: u32,
     pub player_name: String,
     pub ex_score: u32,
@@ -99,6 +101,8 @@ pub struct ResultIrRankingEntry {
 
 #[derive(Debug, Clone)]
 pub struct ResultIrLoadedChartRanking {
+    pub(crate) bms_ir_session: Option<crate::ir::bms_ir::RankingSession>,
+    pub(crate) bms_ir_filter: Option<crate::ir::ranking::BmsIrChartFilter>,
     pub chart_sha256_hex: String,
     pub ranking: ResultIrRanking,
 }
@@ -112,6 +116,7 @@ pub enum ResultIrTarget {
         played_kaleid: Option<bmz_chart::kaleid::KaleidProvenance>,
         chart_sha256_hex: String,
         chart_md5_hex: Option<String>,
+        total_notes: Option<u32>,
         ln_policy: LnScorePolicy,
         double_option: DoubleOptionScoreBucket,
         rule_mode: RuleMode,
@@ -175,6 +180,14 @@ impl ResultIrTarget {
 }
 
 impl ResultIrTaskQuery {
+    // /score cannot request all_rules or its total_notes filter. Even a saved
+    // receipt with view metadata cannot establish the same previous_rank.
+    fn accepts_included_ranking(&self, ranking: &IrRankingResult) -> bool {
+        !crate::ir::bms_ir::is_bms_ir_provider(&self.provider)
+            || (self.bms_ir_session.as_ref().and_then(|session| session.all_rules()) == Some(false)
+                && ranking.all_rules.is_none())
+    }
+
     fn supports_scope(&self, scope: IrRankingScope) -> bool {
         // LR2 rankings are local only: nothing is requested, so nothing can fail.
         if self.target.rule_mode() == RuleMode::Lr2 {
@@ -188,6 +201,7 @@ impl ResultIrTaskQuery {
 
 #[derive(Debug, Clone)]
 struct ResultIrTaskQuery {
+    bms_ir_session: Option<crate::ir::bms_ir::RankingSession>,
     profile_root: PathBuf,
     provider: String,
     account_id: String,
@@ -273,6 +287,22 @@ impl ResultIrState {
     }
 
     fn store_ranking(&mut self, scope: IrRankingScope, ranking: ResultIrRanking) {
+        // The two requests can straddle a change to the Web ranking settings.
+        // Keep Global authoritative regardless of which request finishes first.
+        if self.query.bms_ir_session.is_some() {
+            let mismatched = |other: &RankingLoadState| matches!(other, RankingLoadState::Loaded(value) if value.all_rules != ranking.all_rules);
+            let changed = || RankingLoadState::Failed("BMS-IR ranking settings changed".into());
+            match scope {
+                IrRankingScope::Global if mismatched(&self.self_and_rivals) => {
+                    self.self_and_rivals = changed();
+                }
+                IrRankingScope::SelfAndRivals if mismatched(&self.global) => {
+                    self.self_and_rivals = changed();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(slot) = self.scope_slot(scope) else {
             return;
         };
@@ -595,10 +625,36 @@ impl ResultIrState {
         &self,
         ranking: &ResultIrRanking,
     ) -> Option<ResultIrLoadedChartRanking> {
-        let ResultIrTarget::Chart { chart_sha256_hex, .. } = &self.query.target else {
+        let ResultIrTarget::Chart {
+            chart_sha256_hex,
+            chart_md5_hex,
+            total_notes,
+            ln_policy,
+            double_option,
+            rule_mode,
+            ..
+        } = &self.query.target
+        else {
             return None;
         };
+        let bms_ir_filter = if self.query.bms_ir_session.is_some() {
+            Some(crate::ir::ranking::BmsIrChartFilter {
+                md5: chart_md5_hex
+                    .as_deref()
+                    .map(crate::storage::common::hex_to_hash::<16>)
+                    .transpose()
+                    .ok()?,
+                total_notes: *total_notes,
+                ln_policy: *ln_policy,
+                double_option: *double_option,
+                rule_mode: *rule_mode,
+            })
+        } else {
+            None
+        };
         Some(ResultIrLoadedChartRanking {
+            bms_ir_session: self.query.bms_ir_session.clone(),
+            bms_ir_filter,
             chart_sha256_hex: chart_sha256_hex.clone(),
             ranking: ranking.clone(),
         })
@@ -632,6 +688,7 @@ mod tests {
                 local_score_id: 1,
                 chart_sha256_hex: "chart".to_string(),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::AutoLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Lr2,
@@ -670,6 +727,7 @@ mod tests {
                 self_and_rivals_skin_scroll_offset: 0,
                 source: super::ResultIrSource::Submission,
                 query: ResultIrTaskQuery {
+                    bms_ir_session: None,
                     profile_root: PathBuf::new(),
                     provider: "bmz-official".to_string(),
                     account_id: "account-1".to_string(),
@@ -725,10 +783,13 @@ mod tests {
     #[test]
     fn ranking_snapshot_carries_skin_ranking_rows() {
         let ranking = IrRankingResult {
+            all_rules: None,
             chart: IrRankingChartRef { sha256: "abc".to_string() },
             ranking: IrRankingBody {
                 scope: IrRankingScope::Global,
                 entries: vec![IrRankingEntry {
+                    name_prefix: String::new(),
+                    record: None,
                     rank: 1,
                     scope_rank: None,
                     player: IrRankingPlayer {
@@ -781,11 +842,14 @@ mod tests {
     #[test]
     fn course_ranking_snapshot_uses_course_score_fields() {
         let ranking = IrCourseRankingResult {
+            all_rules: None,
             course: IrCourseRankingCourseRef { course_hash: "ab".repeat(32) },
             rule: None,
             ranking: IrCourseRankingBody {
                 scope: IrRankingScope::Global,
                 entries: vec![IrCourseRankingEntry {
+                    name_prefix: String::new(),
+                    record: None,
                     rank: 2,
                     player: IrRankingPlayer {
                         id: "player-2".to_string(),
@@ -818,19 +882,27 @@ mod tests {
         assert_eq!(display.entries[0].bp, 7);
 
         let mut ranking = ranking;
+        ranking.ranking.entries[0].name_prefix = "[N/s]".into();
+        ranking.ranking.entries[0].record = Some(
+            serde_json::from_str(r#"{"client_kind":"bmz-lr2","rule_mode":"Lr2Oraja"}"#).unwrap(),
+        );
         ranking.ranking.self_summary = Some(IrRankingSelfRef { rank: 31, score_id: None });
         ranking.ranking.pagination =
             Some(IrRankingPagination { limit: 20, offset: 0, total: Some(45), has_more: true });
         let display = course_ranking_to_result_ir_ranking(&ranking);
         assert_eq!((display.self_rank, display.total), (Some(31), Some(45)));
+        assert_eq!(display.entries[0].player_name, "[N/s]course-player");
+        assert_eq!(display.entries[0].origin.as_deref(), Some("BMZ / LR2oraja"));
     }
 
     #[test]
     fn ranking_snapshot_scrolls_the_ten_visible_skin_rows() {
         let ranking = ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: (1..=15)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("player-{rank}"),
                     ex_score: rank * 10,
@@ -858,9 +930,11 @@ mod tests {
     #[test]
     fn active_tab_uses_its_own_skin_rows_and_scroll_offset() {
         let ranking = |scope, first_rank, count| ResultIrRanking {
+            all_rules: None,
             scope,
             entries: (first_rank..first_rank + count)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("player-{rank}"),
                     ex_score: rank * 10,
@@ -913,6 +987,7 @@ mod tests {
             self_and_rivals_skin_scroll_offset: 1,
             source: super::ResultIrSource::Submission,
             query: ResultIrTaskQuery {
+                bms_ir_session: None,
                 profile_root: PathBuf::new(),
                 provider: "bmz-official".to_string(),
                 account_id: "account-1".to_string(),
@@ -922,6 +997,7 @@ mod tests {
                     local_score_id: 1,
                     chart_sha256_hex: "chart".to_string(),
                     chart_md5_hex: None,
+                    total_notes: None,
                     ln_policy: LnScorePolicy::AutoLn,
                     double_option: DoubleOptionScoreBucket::Off,
                     rule_mode: RuleMode::Beatoraja,
@@ -992,6 +1068,7 @@ mod tests {
                 provider: "bmz-official".to_string(),
                 scope: IrRankingScope::Global,
                 result: Ok(ResultIrRanking {
+                    all_rules: None,
                     self_rank: Some(100),
                     ..ranking(IrRankingScope::Global, 1, 100)
                 }),
@@ -1009,6 +1086,7 @@ mod tests {
                 provider: "bmz-official".to_string(),
                 scope: IrRankingScope::Global,
                 result: Ok(ResultIrRanking {
+                    all_rules: None,
                     self_rank: Some(50),
                     ..ranking(IrRankingScope::Global, 1, 100)
                 }),
@@ -1068,6 +1146,7 @@ mod tests {
             PathBuf::new(),
             &ir_config,
             "chart".to_string(),
+            None,
             None,
             LnScorePolicy::AutoLn,
             DoubleOptionScoreBucket::Off,
@@ -1207,9 +1286,11 @@ custom reason"
 
     fn ranking_with_rank(scope: IrRankingScope, rank: u32, count: u32) -> ResultIrRanking {
         ResultIrRanking {
+            all_rules: None,
             scope,
             entries: (1..=count)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("player-{rank}"),
                     ex_score: 1000 - rank,
@@ -1223,6 +1304,27 @@ custom reason"
             self_rank: Some(rank),
             previous_rank: None,
             total: Some(count),
+        }
+    }
+
+    #[test]
+    fn bms_ir_result_keeps_global_when_rival_view_changes_in_either_order() {
+        for global_first in [true, false] {
+            let mut state = cached_state();
+            state.query.bms_ir_session = Some(Default::default());
+            let mut global = ranking_with_rank(IrRankingScope::Global, 5, 9);
+            global.all_rules = Some(serde_json::from_str(r#"{"applied":true}"#).unwrap());
+            let mut rivals = ranking_with_rank(IrRankingScope::SelfAndRivals, 1, 2);
+            rivals.all_rules = Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
+            let mut rows = [global, rivals];
+            if !global_first {
+                rows.reverse();
+            }
+            for row in rows {
+                state.store_ranking(row.scope, row);
+            }
+            assert!(matches!(state.global, RankingLoadState::Loaded(_)));
+            assert!(matches!(state.self_and_rivals, RankingLoadState::Failed(_)));
         }
     }
 
@@ -1291,6 +1393,7 @@ custom reason"
                 &config,
                 "ab".repeat(32),
                 None,
+                None,
                 LnScorePolicy::AutoLn,
                 DoubleOptionScoreBucket::Off,
                 RuleMode::Beatoraja,
@@ -1345,6 +1448,7 @@ custom reason"
     #[test]
     fn included_global_ranking_uses_only_current_result_attempt() {
         let query = ResultIrTaskQuery {
+            bms_ir_session: None,
             profile_root: PathBuf::new(),
             provider: "bmz-official".to_string(),
             account_id: "account-1".to_string(),
@@ -1354,6 +1458,7 @@ custom reason"
                 local_score_id: 2,
                 chart_sha256_hex: "current".to_string(),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::AutoLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Beatoraja,
@@ -1375,6 +1480,7 @@ custom reason"
                     local_score_id: 1,
                     previous_rank: None,
                     ranking: IrRankingResult {
+                        all_rules: None,
                         chart: IrRankingChartRef { sha256: "current".to_string() },
                         ranking: IrRankingBody {
                             scope: IrRankingScope::Global,
@@ -1392,6 +1498,7 @@ custom reason"
                     local_score_id: 2,
                     previous_rank: None,
                     ranking: IrRankingResult {
+                        all_rules: None,
                         chart: IrRankingChartRef { sha256: "current".to_string() },
                         ranking: IrRankingBody {
                             scope: IrRankingScope::Global,
@@ -1409,6 +1516,7 @@ custom reason"
                     local_score_id: 2,
                     previous_rank: Some(9),
                     ranking: IrRankingResult {
+                        all_rules: None,
                         chart: IrRankingChartRef { sha256: "current".to_string() },
                         ranking: IrRankingBody {
                             scope: IrRankingScope::Global,
@@ -1433,11 +1541,25 @@ custom reason"
         assert_eq!(ranking.clear_rate, Some(75));
         assert_eq!(ranking.previous_rank, Some(9));
         assert_eq!(ranking.total, Some(2));
+
+        let mut query = query;
+        let mut report = report;
+        query.provider = "bms-ir".into();
+        report.included_rankings.last_mut().unwrap().provider = query.provider.clone();
+        assert!(included_global_ranking_for_query(&query, &report).is_none());
+        let url = "https://result-ranking.test";
+        crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        query.bms_ir_session = crate::ir::bms_ir::RankingSession::current(url, "123");
+        assert!(included_global_ranking_for_query(&query, &report).is_none());
+        report.included_rankings.last_mut().unwrap().ranking.all_rules =
+            Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
+        assert!(included_global_ranking_for_query(&query, &report).is_none());
     }
 
     #[test]
     fn stored_submission_response_restores_previous_rank_for_current_attempt() {
         let query = ResultIrTaskQuery {
+            bms_ir_session: None,
             profile_root: PathBuf::new(),
             provider: "bmz-official".to_string(),
             account_id: "account-1".to_string(),
@@ -1447,6 +1569,7 @@ custom reason"
                 local_score_id: 2,
                 chart_sha256_hex: "current".to_string(),
                 chart_md5_hex: None,
+                total_notes: None,
                 ln_policy: LnScorePolicy::AutoLn,
                 double_option: DoubleOptionScoreBucket::Off,
                 rule_mode: RuleMode::Beatoraja,
@@ -1463,6 +1586,7 @@ custom reason"
                     succeeded: true,
                     previous_rank: Some(9),
                     data: Some(IrRankingResult {
+                        all_rules: None,
                         chart: IrRankingChartRef { sha256: "current".to_string() },
                         ranking: IrRankingBody {
                             scope: IrRankingScope::Global,
@@ -1481,6 +1605,18 @@ custom reason"
 
         assert_eq!(ranking.previous_rank, Some(9));
         assert_eq!(ranking.clear_rate, Some(75));
+
+        let mut query = query;
+        query.provider = "bms-ir".into();
+        let url = "https://stored-ranking.test";
+        for all_rules in [true, false] {
+            crate::ir::bms_ir::RankingSession::logged_in(&url.parse().unwrap(), 123, all_rules);
+            query.bms_ir_session = crate::ir::bms_ir::RankingSession::current(url, "123");
+            assert_eq!(
+                included_global_ranking_from_response(&query, &response).is_some(),
+                !all_rules
+            );
+        }
     }
 
     #[test]
@@ -1490,6 +1626,7 @@ custom reason"
             local_score_id: 42,
             chart_sha256_hex: "same-chart".to_string(),
             chart_md5_hex: None,
+            total_notes: None,
             ln_policy: LnScorePolicy::AutoLn,
             double_option: DoubleOptionScoreBucket::Off,
             rule_mode: RuleMode::Beatoraja,

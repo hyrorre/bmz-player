@@ -1,6 +1,20 @@
 use super::*;
 
 impl SelectIrRanking {
+    /// Other charts may still finish in the background under their own BMS-IR filters.
+    fn view_key(&self, sha256: [u8; 32]) -> Option<ChartFetchKey> {
+        if self.bms_ir_session.is_some() {
+            self.last_chart.filter(|key| key.sha256 == sha256)
+        } else {
+            Some(ChartFetchKey { sha256, bms_ir_filter: None })
+        }
+    }
+
+    fn visible_entry(&self, sha256: [u8; 32]) -> Option<&CachedChartIr> {
+        let key = self.view_key(sha256)?;
+        self.cache.get(&sha256).filter(|entry| entry.bms_ir_filter == key.bms_ir_filter)
+    }
+
     /// 選択中譜面のスキン用 snapshot。IR 未設定なら Offline。
     pub fn snapshot_for(
         &self,
@@ -49,16 +63,14 @@ impl SelectIrRanking {
         let Some(sha256) = selected else {
             return snapshot_with_provider(ResultIrSnapshot::default(), ir_config);
         };
-        let scope = if requested_scope == SelectIrRankingScope::SelfAndRivals
-            && self.supports_scope(ir_config, Some(sha256), requested_scope)
-        {
+        let entry = self.visible_entry(sha256);
+        let rivals_available = entry.is_some_and(|entry| entry.self_and_rivals.is_some());
+        let scope = if requested_scope == SelectIrRankingScope::SelfAndRivals && rivals_available {
             requested_scope
         } else {
             SelectIrRankingScope::Global
         };
-        let mut snapshot = self
-            .cache
-            .get(&sha256)
+        let mut snapshot = entry
             .and_then(|entry| {
                 let mut snapshot = match scope {
                     SelectIrRankingScope::Global => entry
@@ -82,7 +94,6 @@ impl SelectIrRanking {
                         })
                         .or_else(|| entry.self_and_rivals.clone())?,
                 };
-                let entry = &self.cache[&sha256];
                 match snapshot.state {
                     SkinIrState::Loaded => {
                         snapshot.connect_success_ms = Some(elapsed_since_ms(entry.completed_at));
@@ -98,7 +109,7 @@ impl SelectIrRanking {
                 let begin_ms = self
                     .in_flight
                     .as_ref()
-                    .filter(|(_, in_flight_sha, _)| *in_flight_sha == sha256)
+                    .filter(|(_, key, _)| self.view_key(sha256) == Some(*key))
                     .map(|(_, _, started_at)| elapsed_since_ms(*started_at));
                 ResultIrSnapshot {
                     state: if begin_ms.is_some() {
@@ -115,8 +126,7 @@ impl SelectIrRanking {
             SelectIrRankingScope::SelfAndRivals => SkinIrScope::Rival,
         };
         snapshot.global_scope_supported = true;
-        snapshot.rival_scope_supported =
-            self.supports_scope(ir_config, Some(sha256), SelectIrRankingScope::SelfAndRivals);
+        snapshot.rival_scope_supported = rivals_available;
         snapshot_with_provider(snapshot, ir_config)
     }
 
@@ -125,11 +135,17 @@ impl SelectIrRanking {
     }
 
     pub fn battle_entries_for(&self, selected: Option<[u8; 32]>) -> &[SelectIrBattleEntry] {
-        let Some(entry) = selected.and_then(|sha256| self.cache.get(&sha256)) else {
+        let Some(entry) = selected.and_then(|sha256| self.visible_entry(sha256)) else {
             return &[];
         };
         match self.active_scope {
             SelectIrRankingScope::Global => &entry.global_battle_entries,
+            // Match the displayed Global fallback. A loaded empty rival list stays empty.
+            SelectIrRankingScope::SelfAndRivals
+                if self.bms_ir_session.is_some() && entry.self_and_rivals.is_none() =>
+            {
+                &entry.global_battle_entries
+            }
             SelectIrRankingScope::SelfAndRivals => &entry.self_and_rivals_battle_entries,
         }
     }
@@ -167,7 +183,7 @@ impl SelectIrRanking {
             && match scope {
                 SelectIrRankingScope::Global => selected.is_some(),
                 SelectIrRankingScope::SelfAndRivals => selected
-                    .and_then(|sha256| self.cache.get(&sha256))
+                    .and_then(|sha256| self.visible_entry(sha256))
                     .and_then(|entry| entry.self_and_rivals.as_ref())
                     .is_some(),
             }
@@ -192,10 +208,14 @@ impl SelectIrRanking {
             return;
         }
 
-        let Some(sha256) = selected_chart else {
+        let Some(key) = selected_chart.and_then(|sha256| self.view_key(sha256)) else {
             return;
         };
-        let Some(entry) = self.cache.get_mut(&sha256) else {
+        let Some(entry) = self
+            .cache
+            .get_mut(&key.sha256)
+            .filter(|entry| entry.bms_ir_filter == key.bms_ir_filter)
+        else {
             return;
         };
         let scope = match binding {
@@ -292,7 +312,7 @@ impl SelectIrRanking {
         {
             return None;
         }
-        self.cache.get(&selected?).and_then(|entry| entry.rival.clone())
+        self.visible_entry(selected?).and_then(|entry| entry.rival.clone())
     }
 
     pub fn active_rival_name(&self) -> Option<&str> {
@@ -341,8 +361,33 @@ impl SelectIrRanking {
         target: TargetOption,
         local_best_ex_score: Option<u32>,
     ) -> Option<ResolvedTarget> {
+        let key = self.view_key(selected?)?;
+        self.resolved_target_for_filter(
+            ir_config,
+            key.sha256,
+            key.bms_ir_filter,
+            target,
+            local_best_ex_score,
+        )
+    }
+
+    /// RANDOM SELECT and course starts know the actual chart, even when the cursor
+    /// is on a different row. Require its full filter instead of the cursor's.
+    pub(crate) fn resolved_target_for_filter(
+        &self,
+        ir_config: &IrConfig,
+        sha256: [u8; 32],
+        filter: Option<BmsIrChartFilter>,
+        target: TargetOption,
+        local_best_ex_score: Option<u32>,
+    ) -> Option<ResolvedTarget> {
         enabled_provider(ir_config)?;
-        let entry = self.cache.get(&selected?)?;
+        if self.bms_ir_session != ranking_session(ir_config)
+            || self.bms_ir_session.is_some() != filter.is_some()
+        {
+            return None;
+        }
+        let entry = self.cache.get(&sha256).filter(|entry| entry.bms_ir_filter == filter)?;
         match target {
             TargetOption::IrTop => entry.global_targets.first().cloned(),
             TargetOption::IrNext => {
@@ -376,9 +421,11 @@ impl SelectIrRanking {
         self.cache.clear();
         self.in_flight = None;
         self.pending = None;
+        self.last_chart = None;
         self.course_cache.clear();
         self.course_in_flight = None;
         self.course_pending = None;
+        self.last_course = None;
         self.active_scope = SelectIrRankingScope::Global;
     }
 
@@ -387,10 +434,10 @@ impl SelectIrRanking {
             self.cache.clear();
         }
         self.cache.insert(sha256, entry);
-        if self.in_flight.as_ref().is_some_and(|(_, in_flight_sha, _)| *in_flight_sha == sha256) {
+        if self.in_flight.as_ref().is_some_and(|(_, key, _)| key.sha256 == sha256) {
             self.in_flight = None;
         }
-        if self.pending.as_ref().is_some_and(|(pending_sha, _)| *pending_sha == sha256) {
+        if self.pending.is_some_and(|(key, _)| key.sha256 == sha256) {
             self.pending = None;
         }
     }

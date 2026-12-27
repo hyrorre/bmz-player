@@ -122,6 +122,7 @@ impl WinitApp {
             finished.stored.score_history_id,
             chart_sha256_hex,
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
+            finished.ranking_total_notes(),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,

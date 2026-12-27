@@ -18,7 +18,8 @@ use bmz_render::scene::{
 use crate::config::profile_config::{
     IrConfig, IrProviderConfig, ProfileConfig, RivalEntry, RivalSourceConfig,
 };
-use crate::ir::ranking::ChartRankingQuery as ResultIrQuery;
+use crate::ir::bms_ir::RankingSession;
+use crate::ir::ranking::{BmsIrChartFilter, ChartRankingQuery as ResultIrQuery};
 use crate::ir::types::{IrCourseRankingResult, IrRankingResult, IrRankingScope};
 use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_start::SeedScheme;
@@ -27,7 +28,7 @@ use crate::screens::result_ir::{
     ranking_to_ir_snapshot, result_ir_ranking_to_skin_snapshot,
     result_ir_ranking_to_skin_snapshot_at,
 };
-use crate::select_options::DoubleOptionScoreBucket;
+use crate::select_options::{DoubleOption, DoubleOptionScoreBucket};
 use crate::select_options::{ResolvedTarget, TargetOption};
 use crate::storage::common::{hash_to_hex, hex_to_hash};
 use crate::storage::network_db::{BmzRivalScoreIdentity, IrRivalScoreRecord};
@@ -41,6 +42,7 @@ pub struct SelectIrBattleEntry {
     pub player_id: String,
     pub player_name: String,
     pub score_id: Option<String>,
+    pub ghost_available: bool,
     pub ex_score: u32,
     pub clear: String,
     pub bp: u32,
@@ -54,17 +56,37 @@ pub struct SelectIrBattleEntry {
     pub double_option: Option<String>,
 }
 
+impl SelectIrBattleEntry {
+    pub(crate) fn known_double_option(&self) -> Option<DoubleOption> {
+        match self.double_option.as_deref()?.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" => Some(DoubleOption::Off),
+            "flip" => Some(DoubleOption::Flip),
+            "battle" => Some(DoubleOption::Battle),
+            "battle_auto_scratch" | "battle_assist" => Some(DoubleOption::BattleAutoScratch),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn seed_for(&self, key_mode: bmz_core::key_mode::SourceKeyMode) -> Option<i64> {
+        // D-BATTLE rows store both sides even when the source chart is SP.
+        let two_sides =
+            key_mode.is_double() || self.known_double_option().is_some_and(|v| v.is_battle());
+        self.random_seed.filter(|&seed| self.seed_scheme.accepts_seed(seed, two_sides))
+    }
+}
+
 /// カーソルがとどまってから取得を始めるまでの待ち時間。
 /// 連打スクロールで全行を取得しに行かないためのデバウンス。
 const FETCH_DEBOUNCE: Duration = Duration::from_millis(400);
 /// キャッシュ上限。超えたら全クリアして作り直す (LRU は持たない)。
 const CACHE_CAPACITY: usize = 256;
 
+type ScopeResult = anyhow::Result<IrRankingResult>;
 type FetchResult = (
     String,
     [u8; 32],
     Instant,
-    anyhow::Result<(IrRankingResult, Option<IrRankingResult>, Option<IrRankingResult>)>,
+    anyhow::Result<(IrRankingResult, Option<ScopeResult>, Option<ScopeResult>)>,
 );
 type CourseFetchResult =
     (String, SelectCourseIrTarget, Instant, anyhow::Result<IrCourseRankingResult>);
@@ -245,9 +267,21 @@ pub fn selectable_rival_ids(profile: &ProfileConfig) -> Vec<String> {
         .collect()
 }
 
+fn ranking_session(config: &IrConfig) -> Option<RankingSession> {
+    crate::ir::provider_key::primary_provider_config(config).and_then(RankingSession::for_provider)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChartFetchKey {
+    sha256: [u8; 32],
+    bms_ir_filter: Option<BmsIrChartFilter>,
+}
+
 /// カーソル譜面ごとのキャッシュ済み IR 表示データ。
 #[derive(Debug, Clone)]
 struct CachedChartIr {
+    bms_ir_filter: Option<BmsIrChartFilter>,
+    retry_after: Option<Duration>,
     global: ResultIrSnapshot,
     global_ranking: Option<ResultIrRanking>,
     global_scroll_offset: usize,
@@ -297,6 +331,7 @@ pub enum SelectIrResultLookup {
 
 #[derive(Debug, Clone)]
 struct CachedCourseIr {
+    retry_after: Option<Duration>,
     ir: ResultIrSnapshot,
     ranking: Option<ResultIrRanking>,
     scroll_offset: usize,
@@ -306,16 +341,20 @@ struct CachedCourseIr {
 pub struct SelectIrRanking {
     local_rival: local_rival::LocalRivalState,
     cache: HashMap<[u8; 32], CachedChartIr>,
-    in_flight: Option<(String, [u8; 32], Instant)>,
-    pending: Option<([u8; 32], Instant)>,
-    /// キャッシュが前提とするランキング条件 (rule mode / 解決済み score key)。
-    /// 変わったらキャッシュごと破棄する。
+    in_flight: Option<(String, ChartFetchKey, Instant)>,
+    pending: Option<(ChartFetchKey, Instant)>,
+    last_chart: Option<ChartFetchKey>,
+    /// BMS-IR keeps other charts' filters and cooldowns across context changes.
+    /// Other providers invalidate the cache when this context changes.
     context: String,
+    /// Shared by both caches. Each login fixes its own all_rules setting.
+    bms_ir_session: Option<RankingSession>,
     sender: Sender<FetchResult>,
     receiver: Receiver<FetchResult>,
     course_cache: HashMap<SelectCourseIrTarget, CachedCourseIr>,
     course_in_flight: Option<(String, SelectCourseIrTarget, Instant)>,
     course_pending: Option<(SelectCourseIrTarget, Instant)>,
+    last_course: Option<SelectCourseIrTarget>,
     course_sender: Sender<CourseFetchResult>,
     course_receiver: Receiver<CourseFetchResult>,
     active_scope: SelectIrRankingScope,
@@ -340,12 +379,15 @@ impl Default for SelectIrRanking {
             cache: HashMap::new(),
             in_flight: None,
             pending: None,
+            last_chart: None,
             context: String::new(),
+            bms_ir_session: None,
             sender,
             receiver,
             course_cache: HashMap::new(),
             course_in_flight: None,
             course_pending: None,
+            last_course: None,
             course_sender,
             course_receiver,
             active_scope: SelectIrRankingScope::Global,
@@ -381,6 +423,20 @@ mod tests {
     };
     use crate::screens::result_ir::ResultIrRankingEntry;
 
+    fn chart_key(sha256: [u8; 32]) -> ChartFetchKey {
+        ChartFetchKey { sha256, bms_ir_filter: None }
+    }
+
+    fn bms_filter(md5: Option<[u8; 16]>, total_notes: Option<u32>) -> BmsIrChartFilter {
+        BmsIrChartFilter {
+            md5,
+            total_notes,
+            ln_policy: LnScorePolicy::ForceLn,
+            double_option: DoubleOptionScoreBucket::Off,
+            rule_mode: RuleMode::Beatoraja,
+        }
+    }
+
     fn ir_config(enabled: bool) -> IrConfig {
         IrConfig {
             primary_provider: "bmz-official".to_string(),
@@ -402,8 +458,10 @@ mod tests {
 
     fn result_global_ranking(rank: u32, ex_score: u32, total: u32) -> ResultIrRanking {
         ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: vec![ResultIrRankingEntry {
+                origin: None,
                 rank,
                 player_name: "player".to_string(),
                 ex_score,
@@ -426,10 +484,13 @@ mod tests {
         total: u32,
     ) -> IrRankingResult {
         IrRankingResult {
+            all_rules: None,
             chart: IrRankingChartRef { sha256: hash_to_hex(&sha256) },
             ranking: IrRankingBody {
                 scope: IrRankingScope::Global,
                 entries: vec![IrRankingEntry {
+                    name_prefix: String::new(),
+                    record: None,
                     rank,
                     scope_rank: None,
                     player: IrRankingPlayer {
@@ -531,6 +592,62 @@ mod tests {
     }
 
     #[test]
+    fn bms_ir_prefix_is_used_once_for_rankings_targets_and_battle_without_changing_identity() {
+        let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
+        for prefix in ["", "[N]", "[O]", "[N/s]", "[O/s]", "[s]"] {
+            raw.ranking.entries[0].name_prefix = prefix.into();
+            let name = format!("{prefix}player");
+            let display = chart_ranking_to_result_ir_ranking(&raw);
+            assert_eq!(display.entries[0].player_name, name);
+            assert_eq!(ranking_to_ir_snapshot(&raw).entries[0].player_name.as_str(), name);
+            assert_eq!(top_rival_snapshot(&raw).unwrap().display_name, name);
+            assert_eq!(ranking_targets(&raw), result_ranking_targets(&display));
+            let entry = battle_entries(&raw, Some(&RankingSession::default())).remove(0);
+            assert_eq!(entry.player_name, name);
+            assert_eq!(entry.player_id, "player");
+            assert_eq!(raw.ranking.entries[0].player.display_name, "player");
+        }
+    }
+
+    #[test]
+    fn bms_ir_battle_entries_honor_ghost_and_seed_independently() {
+        let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
+        raw.ranking.entries[0].score.random_seed = Some(0);
+        raw.ranking.entries[0].score.seed_scheme = Some("beatoraja_24bit_v1".into());
+        let legacy = battle_entries(&raw, Some(&RankingSession::default())).remove(0);
+        assert!(legacy.ghost_available);
+        assert_eq!(legacy.random_seed, Some(0));
+        let url = "https://battle-ranking.test";
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        let session = RankingSession::current(url, "123").unwrap();
+        let battle = |raw: &IrRankingResult| battle_entries(raw, Some(&session)).remove(0);
+        assert!(!battle(&raw).ghost_available);
+        assert_eq!(battle(&raw).random_seed, None);
+        raw.all_rules = Some(serde_json::from_str(r#"{"applied":false}"#).unwrap());
+        assert!(!battle(&raw).ghost_available);
+        assert_eq!(battle(&raw).random_seed, None);
+        for ghost in [false, true] {
+            for seed in [false, true] {
+                raw.ranking.entries[0].record = Some(crate::ir::types::IrRankingRecord {
+                    client_kind: "bmz-lr2".into(),
+                    rule_mode: "Lr2Oraja".into(),
+                    ghost_available: Some(ghost),
+                    seed_replayable: Some(seed),
+                });
+                let entry = battle(&raw);
+                assert_eq!(entry.ghost_available, ghost);
+                assert_eq!(entry.random_seed, seed.then_some(0));
+                assert_eq!(entry.score_id.as_deref(), Some("score-1"));
+            }
+        }
+        for (scheme, seed) in [("future", 12), ("lr2", 0x7fff), ("beatoraja", -1)] {
+            raw.ranking.entries[0].score.seed_scheme = Some(scheme.into());
+            raw.ranking.entries[0].score.random_seed = Some(seed);
+            assert_eq!(battle(&raw).seed_for(bmz_core::key_mode::SourceKeyMode::K7), None);
+        }
+    }
+
+    #[test]
     fn resolved_targets_preserve_names_through_fetch_and_result_cache() {
         let sha = [7u8; 32];
         let mut raw = raw_global_ranking(sha, 1, 1800, 3);
@@ -614,6 +731,8 @@ mod tests {
         select_ir.cache.insert(
             sha,
             CachedChartIr {
+                bms_ir_filter: None,
+                retry_after: None,
                 global: ResultIrSnapshot {
                     state: SkinIrState::Loaded,
                     rank: Some(2),
@@ -713,9 +832,11 @@ mod tests {
         let mut select_ir = SelectIrRanking::default();
         let sha = [8u8; 32];
         let ranking = ResultIrRanking {
+            all_rules: None,
             scope: IrRankingScope::Global,
             entries: (1..=25)
                 .map(|rank| ResultIrRankingEntry {
+                    origin: None,
                     rank,
                     player_name: format!("Player{rank}"),
                     ex_score: 2000 - rank,
@@ -754,6 +875,490 @@ mod tests {
         assert_eq!(end.scroll_offset, 15);
         assert_eq!(end.entries[0].rank, Some(16));
         assert_eq!(end.entries[9].rank, Some(25));
+    }
+
+    fn bms_config(url: &str) -> IrConfig {
+        let mut config = ir_config(true);
+        let mut provider = IrProviderConfig::bms_ir();
+        provider.provider_key = provider.provider.clone();
+        provider.enabled = true;
+        provider.account_id = "123".into();
+        provider.base_url = url.into();
+        config.primary_provider = provider.provider_key.clone();
+        config.providers = vec![provider];
+        config
+    }
+
+    #[test]
+    fn bms_ir_filters_guard_pending_fetch_result_writeback_and_rivals() {
+        let url = "https://select-filters.test";
+        let config = bms_config(url);
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        let sha = [7; 32];
+        let old = bms_filter(Some([8; 16]), None);
+        let update = |select: &mut SelectIrRanking, filter: BmsIrChartFilter| {
+            select.update(
+                &config,
+                Path::new(""),
+                "ctx",
+                filter.ln_policy,
+                filter.double_option,
+                filter.rule_mode,
+                Some(sha),
+                filter.md5,
+                filter.total_notes,
+            );
+        };
+        let lookup = |select: &mut SelectIrRanking, filter: BmsIrChartFilter| {
+            select.result_chart_ranking(
+                &config,
+                Path::new(""),
+                "ctx",
+                filter.ln_policy,
+                filter.double_option,
+                filter.rule_mode,
+                sha,
+                filter.md5,
+                filter.total_notes,
+            )
+        };
+        let view: crate::ir::types::IrRankingView =
+            serde_json::from_str(r#"{"applied":true,"clients":["bmz"]}"#).unwrap();
+        for changed in [
+            bms_filter(None, None),
+            bms_filter(Some([9; 16]), None),
+            bms_filter(old.md5, Some(100)),
+            BmsIrChartFilter { double_option: DoubleOptionScoreBucket::Battle, ..old },
+        ] {
+            let mut select = SelectIrRanking::default();
+            update(&mut select, old);
+            assert!(matches!(lookup(&mut select, changed), SelectIrResultLookup::Unavailable));
+            let (key, started) = select.pending.take().unwrap();
+            select.in_flight = Some(("ctx".into(), key, started));
+            assert!(matches!(lookup(&mut select, old), SelectIrResultLookup::Loading));
+            assert!(matches!(lookup(&mut select, changed), SelectIrResultLookup::Unavailable));
+            let mut global = raw_global_ranking(sha, 2, 1500, 4);
+            global.all_rules = Some(view.clone());
+            let mut rivals = raw_self_and_rivals_ranking(sha, 1, 1500, 2);
+            rivals.all_rules = Some(view.clone());
+            select
+                .sender
+                .send((
+                    "ctx".into(),
+                    sha,
+                    started,
+                    Ok((global, Some(Ok(rivals.clone())), Some(Ok(rivals)))),
+                ))
+                .unwrap();
+            assert!(matches!(lookup(&mut select, changed), SelectIrResultLookup::Unavailable));
+            let SelectIrResultLookup::Loaded(loaded) = lookup(&mut select, old) else { panic!() };
+            assert_eq!(loaded.global.self_rank, Some(2));
+            assert_eq!(loaded.self_and_rivals.unwrap().self_rank, Some(1));
+            let mut result = crate::screens::result_ir::ResultIrLoadedChartRanking {
+                bms_ir_session: select.bms_ir_session.clone(),
+                bms_ir_filter: Some(changed),
+                chart_sha256_hex: hash_to_hex(&sha),
+                ranking: result_global_ranking(3, 1550, 4),
+            };
+            result.ranking.previous_rank = Some(5);
+            result.ranking.all_rules = Some(view.clone());
+            select.cache_loaded_result(&config, result.clone());
+            if changed.double_option == old.double_option {
+                assert!(!select.cache.contains_key(&sha));
+                let (refresh, since) = select.pending.take().unwrap();
+                assert_eq!(refresh, key);
+                assert!(since.elapsed() >= FETCH_DEBOUNCE);
+                select.in_flight = Some(("ctx".into(), refresh, since));
+                select.cache_loaded_result(&config, result.clone());
+                assert!(select.in_flight.is_none());
+                assert_eq!(select.pending.unwrap().0, key);
+                continue;
+            }
+            result.bms_ir_filter = Some(old);
+            result.ranking.all_rules = None;
+            select.cache_loaded_result(&config, result.clone());
+            let cached = select.cache[&sha].global_ranking.as_ref().unwrap();
+            assert_eq!((cached.self_rank, cached.previous_rank), (Some(2), None));
+            result.ranking.all_rules = Some(view.clone());
+            select.cache_loaded_result(&config, result.clone());
+            let cached = select.cache[&sha].global_ranking.as_ref().unwrap();
+            assert_eq!((cached.self_rank, cached.previous_rank), (Some(3), Some(5)));
+            assert!(select.cache[&sha].self_and_rivals_ranking.is_some());
+            result.ranking.all_rules.as_mut().unwrap().applied = false;
+            select.cache_loaded_result(&config, result);
+            assert!(select.cache[&sha].self_and_rivals_ranking.is_none());
+            assert!(select.cache[&sha].rival_targets.is_empty());
+            update(&mut select, changed);
+            assert!(!select.cache.contains_key(&sha));
+            assert_eq!(select.pending.unwrap().0.bms_ir_filter, Some(changed));
+
+            // A late answer to that request must not cancel or populate its replacement.
+            let (key, since) = select.pending.take().unwrap();
+            select.in_flight = Some(("ctx".into(), key, since));
+            update(&mut select, old);
+            assert!(select.in_flight.is_none());
+            let (replacement, _) = select.pending.take().unwrap();
+            select.in_flight = Some(("ctx".into(), replacement, since + Duration::from_millis(1)));
+            select.sender.send(("ctx".into(), sha, since, Err(anyhow::anyhow!("stale")))).unwrap();
+            update(&mut select, old);
+            assert_eq!(select.in_flight.as_ref().unwrap().1, replacement);
+            assert!(!select.cache.contains_key(&sha));
+        }
+    }
+
+    #[test]
+    fn bms_ir_views_recheck_the_selected_chart_and_options_before_the_next_frame() {
+        let url = "https://select-visible.test";
+        let config = bms_config(url);
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        let sha = [7; 32];
+        let other = [8; 32];
+        let filter = bms_filter(Some([9; 16]), Some(100));
+        let update = |select: &mut SelectIrRanking, context, chart, filter: BmsIrChartFilter| {
+            select.update(
+                &config,
+                Path::new(""),
+                context,
+                filter.ln_policy,
+                filter.double_option,
+                filter.rule_mode,
+                Some(chart),
+                filter.md5,
+                filter.total_notes,
+            );
+        };
+        let mut select = SelectIrRanking::default();
+        update(&mut select, "first", sha, filter);
+        let (key, since) = select.pending.take().unwrap();
+        select.in_flight = Some(("first".into(), key, since));
+        assert_eq!(select.snapshot_for(&config, Some(sha)).state, SkinIrState::Loading);
+
+        let changed = BmsIrChartFilter { rule_mode: RuleMode::Lr2Oraja, ..filter };
+        update(&mut select, "second", other, changed);
+        assert_eq!(select.snapshot_for(&config, Some(sha)).state, SkinIrState::Waiting);
+        let mut global = raw_global_ranking(sha, 2, 1500, 4);
+        global.all_rules = Some(serde_json::from_str(r#"{"applied":true}"#).unwrap());
+        let mut friends = raw_self_and_rivals_ranking(sha, 1, 1500, 2);
+        friends.all_rules = global.all_rules.clone();
+        select
+            .sender
+            .send(("first".into(), sha, since, Ok((global, Some(Ok(friends)), None))))
+            .unwrap();
+        update(&mut select, "second", other, changed);
+        assert!(select.cache.contains_key(&sha));
+        let scope = SelectIrRankingScope::SelfAndRivals;
+        let check_views = |select: &SelectIrRanking, visible| {
+            let snapshot = select.snapshot_for_scope(&config, Some(sha), scope);
+            assert_eq!(snapshot.state == SkinIrState::Loaded, visible);
+            assert_eq!(snapshot.rival_scope_supported, visible);
+            assert_eq!(select.supports_scope(&config, Some(sha), scope), visible);
+            assert_eq!(!select.battle_entries_for(Some(sha)).is_empty(), visible);
+            let target = select.resolved_target_for(&config, Some(sha), TargetOption::IrTop, None);
+            assert_eq!(target.is_some(), visible);
+        };
+        check_views(&select, false);
+        assert!(!select.matches_selection(&config, sha, filter));
+
+        // A RANDOM SELECT or course launch can request this exact chart off cursor.
+        let play_target = |select: &SelectIrRanking, filter| {
+            select.resolved_target_for_filter(&config, sha, filter, TargetOption::IrTop, None)
+        };
+        assert_eq!(play_target(&select, Some(filter)).unwrap().ex_score, 1500);
+        assert!(play_target(&select, Some(changed)).is_none());
+        assert!(play_target(&select, None).is_none());
+
+        // Returning under the same conditions can reuse that late response.
+        update(&mut select, "first", sha, filter);
+        assert!(select.pending.is_none());
+        assert!(select.matches_selection(&config, sha, filter));
+        check_views(&select, true);
+        for current in [
+            changed,
+            BmsIrChartFilter { ln_policy: LnScorePolicy::ForceCn, ..filter },
+            BmsIrChartFilter { double_option: DoubleOptionScoreBucket::Battle, ..filter },
+            BmsIrChartFilter { total_notes: None, ..filter },
+            BmsIrChartFilter { md5: None, ..filter },
+        ] {
+            // An option input can be followed by a G-BATTLE input before update().
+            assert!(!select.matches_selection(&config, sha, current));
+            assert!(play_target(&select, Some(current)).is_none());
+            // A stale entry for the same SHA must also fail the view's own filter check.
+            select.cache.get_mut(&sha).unwrap().bms_ir_filter = Some(current);
+            check_views(&select, false);
+            select.cache.get_mut(&sha).unwrap().bms_ir_filter = Some(filter);
+        }
+        RankingSession::logged_in(&url.parse().unwrap(), 123, false);
+        assert!(!select.matches_selection(&config, sha, filter));
+        assert!(play_target(&select, Some(filter)).is_none());
+    }
+
+    #[test]
+    fn bms_ir_retries_mismatched_scopes_on_reselection_and_respects_retry_after() {
+        let url = "https://select-scope.test";
+        let config = bms_config(url);
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        let sha = [7; 32];
+        let update = |select: &mut SelectIrRanking, selected| {
+            select.update(
+                &config,
+                Path::new(""),
+                "ctx",
+                LnScorePolicy::ForceLn,
+                Default::default(),
+                RuleMode::Beatoraja,
+                selected,
+                None,
+                None,
+            );
+        };
+        let mut global = raw_global_ranking(sha, 2, 1500, 4);
+        global.all_rules =
+            Some(serde_json::from_str(r#"{"applied":true,"clients":["bmz"]}"#).unwrap());
+        let mut friends = raw_self_and_rivals_ranking(sha, 1, 1500, 2);
+        friends.all_rules =
+            Some(serde_json::from_str(r#"{"applied":true,"clients":["lr2"]}"#).unwrap());
+        let busy = || {
+            crate::ir::http_response_error_without_body(
+                "rivals",
+                reqwest::StatusCode::TOO_MANY_REQUESTS,
+                Some("20"),
+            )
+        };
+        let mut rivals = friends.clone();
+        rivals.ranking.scope = IrRankingScope::Rivals;
+        for (with_self, rivals_only, seconds) in [
+            (Some(Ok(friends.clone())), None, 10),
+            (None, Some(Ok(rivals.clone())), 10),
+            (Some(Ok(friends.clone())), Some(Err(busy())), 20),
+            (Some(Err(busy())), Some(Ok(rivals.clone())), 20),
+        ] {
+            let mut select = SelectIrRanking::default();
+            update(&mut select, Some(sha));
+            // The player selected the rival scope on an earlier row.
+            select.active_scope = SelectIrRankingScope::SelfAndRivals;
+            let (key, since) = select.pending.take().unwrap();
+            select.in_flight = Some(("ctx".into(), key, since));
+            select
+                .sender
+                .send(("ctx".into(), sha, since, Ok((global.clone(), with_self, rivals_only))))
+                .unwrap();
+            update(&mut select, Some(sha));
+            let cached = &select.cache[&sha];
+            assert_eq!(cached.global_ranking.as_ref().unwrap().self_rank, Some(2));
+            assert!(cached.self_and_rivals_ranking.is_none());
+            assert!(cached.self_and_rivals_battle_entries.is_empty());
+            assert!(cached.rival_targets.is_empty());
+            assert_eq!(cached.retry_after, Some(Duration::from_secs(seconds)));
+            assert_eq!(select.active_snapshot_for(&config, Some(sha)).scope, SkinIrScope::Global);
+            assert_eq!(select.battle_entries_for(Some(sha))[0].rank, 2);
+            update(&mut select, None);
+            update(&mut select, Some(sha));
+            assert!(select.pending.is_none());
+            select.cache.get_mut(&sha).unwrap().completed_at =
+                Instant::now() - Duration::from_secs(seconds + 1);
+            update(&mut select, Some(sha));
+            assert!(select.pending.is_none());
+            update(&mut select, None);
+            update(&mut select, Some(sha));
+            let (refresh, since) = select.pending.take().unwrap();
+            assert_eq!(refresh, key);
+
+            let mut current = global.clone();
+            current.all_rules = friends.all_rules.clone();
+            let mut no_friends = friends.clone();
+            no_friends.ranking.entries.clear();
+            select.in_flight = Some(("ctx".into(), refresh, since));
+            select
+                .sender
+                .send((
+                    "ctx".into(),
+                    sha,
+                    since,
+                    Ok((current, Some(Ok(no_friends)), Some(Ok(rivals.clone())))),
+                ))
+                .unwrap();
+            update(&mut select, Some(sha));
+            let cached = &select.cache[&sha];
+            assert!(cached.self_and_rivals_ranking.is_some());
+            assert!(!cached.rival_targets.is_empty());
+            assert_eq!(cached.retry_after, None);
+            assert_eq!(select.active_snapshot_for(&config, Some(sha)).scope, SkinIrScope::Rival);
+            assert!(select.battle_entries_for(Some(sha)).is_empty());
+        }
+    }
+
+    #[test]
+    fn bms_ir_retries_transient_failures_only_on_reselection_after_cooldown() {
+        let config = bms_config("https://select-retry.test");
+        let sha = [7; 32];
+        let course = SelectCourseIrTarget {
+            library_course_id: None,
+            local_course_score_id: None,
+            course_hash: "course".into(),
+            rian_course_hash_v1: String::new(),
+            bms_ir_course_key: None,
+            double_option: Default::default(),
+            gauge: "Class".into(),
+            ln_policy: "ForceLn".into(),
+            rule_mode: RuleMode::Beatoraja,
+        };
+        let chart = |select: &mut SelectIrRanking| {
+            select.update(
+                &config,
+                Path::new(""),
+                "chart",
+                LnScorePolicy::ForceLn,
+                Default::default(),
+                RuleMode::Beatoraja,
+                Some(sha),
+                None,
+                None,
+            );
+        };
+        let select_course = |select: &mut SelectIrRanking| {
+            select.update_course(&config, Path::new(""), "course", Some(course.clone()));
+        };
+        let busy = || {
+            crate::ir::http_response_error_without_body(
+                "ranking",
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                Some("30"),
+            )
+        };
+        let mut select = SelectIrRanking::default();
+        chart(&mut select);
+        let (key, started) = select.pending.take().unwrap();
+        select.in_flight = Some(("chart".into(), key, started));
+        select.sender.send(("chart".into(), sha, started, Err(busy()))).unwrap();
+        select_course(&mut select);
+        assert_eq!(select.cache[&sha].global.state, SkinIrState::Failed);
+        assert_eq!(select.cache[&sha].retry_after, Some(Duration::from_secs(30)));
+        select_course(&mut select);
+        let (_, started) = select.course_pending.take().unwrap();
+        select.course_in_flight = Some(("course".into(), course.clone(), started));
+        select.course_sender.send(("course".into(), course.clone(), started, Err(busy()))).unwrap();
+        chart(&mut select);
+        assert_eq!(select.course_cache[&course].retry_after, Some(Duration::from_secs(30)));
+        chart(&mut select);
+        assert!(select.pending.is_none());
+        select_course(&mut select);
+        assert!(select.course_pending.is_none());
+        let expired = Instant::now() - Duration::from_secs(31);
+        select.course_cache.get_mut(&course).unwrap().completed_at = expired;
+        select_course(&mut select);
+        assert!(select.course_pending.is_none());
+        chart(&mut select);
+        select.cache.get_mut(&sha).unwrap().completed_at = expired;
+        chart(&mut select);
+        assert!(select.pending.is_none());
+        select_course(&mut select);
+        assert!(select.course_pending.is_some());
+        assert!(!select.course_cache.contains_key(&course));
+        chart(&mut select);
+        assert!(select.pending.is_some());
+        assert!(!select.cache.contains_key(&sha));
+
+        let (key, started) = select.pending.take().unwrap();
+        select.in_flight = Some(("chart".into(), key, started));
+        select
+            .sender
+            .send((
+                "chart".into(),
+                sha,
+                started,
+                Err(crate::ir::folder_privacy::FolderIrDisabled.into()),
+            ))
+            .unwrap();
+        chart(&mut select);
+        assert_eq!(select.cache[&sha].global.state, SkinIrState::Offline);
+        assert_eq!(select.cache[&sha].retry_after, None);
+        select_course(&mut select);
+        let (_, started) = select.course_pending.take().unwrap();
+        select.course_in_flight = Some(("course".into(), course.clone(), started));
+        select
+            .course_sender
+            .send((
+                "course".into(),
+                course.clone(),
+                started,
+                Err(crate::ir::ranking::LocalOnlyRule.into()),
+            ))
+            .unwrap();
+        select_course(&mut select);
+        assert_eq!(select.course_cache[&course].ir.state, SkinIrState::Offline);
+        assert_eq!(select.course_cache[&course].retry_after, None);
+    }
+
+    #[test]
+    fn bms_ir_mode_change_discards_old_chart_course_and_result_fetches() {
+        let url = "https://select-ranking.test";
+        let config = bms_config(url);
+        let sha = [7; 32];
+        let mut select = SelectIrRanking::default();
+        let root = Path::new("");
+        let update = |select: &mut SelectIrRanking| {
+            select.update(
+                &config,
+                root,
+                "ctx",
+                LnScorePolicy::ForceLn,
+                Default::default(),
+                RuleMode::Beatoraja,
+                None,
+                None,
+                None,
+            );
+        };
+        RankingSession::logged_in(&url.parse().unwrap(), 123, false);
+        update(&mut select);
+        let previous = select.bms_ir_session.clone().unwrap();
+        let ranking = result_global_ranking(1, 2000, 2);
+        select.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
+        update(&mut select);
+        assert!(select.cache.contains_key(&sha));
+        let started = Instant::now();
+        select.in_flight = Some(("ctx".into(), chart_key(sha), started));
+        select
+            .sender
+            .send((
+                "ctx".into(),
+                sha,
+                started,
+                Ok((raw_global_ranking(sha, 1, 2000, 2), None, None)),
+            ))
+            .unwrap();
+        let target = SelectCourseIrTarget {
+            library_course_id: None,
+            local_course_score_id: None,
+            course_hash: "course".into(),
+            rian_course_hash_v1: String::new(),
+            bms_ir_course_key: None,
+            double_option: Default::default(),
+            gauge: "Class".into(),
+            ln_policy: "ForceLn".into(),
+            rule_mode: RuleMode::Beatoraja,
+        };
+        select.course_in_flight = Some(("ctx".into(), target.clone(), started));
+        select
+            .course_sender
+            .send(("ctx".into(), target, started, Err(anyhow::anyhow!("old"))))
+            .unwrap();
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        select.update_course(&config, root, "ctx", None);
+        assert!(select.course_cache.is_empty());
+        assert!(select.cache.is_empty());
+        update(&mut select);
+        select.cache_loaded_result(
+            &config,
+            crate::screens::result_ir::ResultIrLoadedChartRanking {
+                bms_ir_session: Some(previous),
+                bms_ir_filter: Some(bms_filter(None, None)),
+                chart_sha256_hex: hash_to_hex(&sha),
+                ranking,
+            },
+        );
+        assert!(select.cache.is_empty());
+        assert_eq!(select.bms_ir_session.unwrap().all_rules(), Some(true));
     }
 
     #[test]
@@ -795,12 +1400,15 @@ mod tests {
                 target.clone(),
                 requested_at,
                 Ok(IrCourseRankingResult {
+                    all_rules: None,
                     course: IrCourseRankingCourseRef { course_hash: target.course_hash.clone() },
                     rule: None,
                     ranking: IrCourseRankingBody {
                         scope: IrRankingScope::Global,
                         entries: (1..=15)
                             .map(|rank| IrCourseRankingEntry {
+                                name_prefix: String::new(),
+                                record: None,
                                 rank,
                                 player: IrRankingPlayer {
                                     id: format!("player-{rank}"),
@@ -864,13 +1472,14 @@ mod tests {
     fn result_global_ranking_updates_cached_snapshot() {
         let mut select_ir = SelectIrRanking::default();
         let sha = [7u8; 32];
-        let old_global_battle_entries =
-            battle_entries(&raw_global_ranking(sha, 9, 1200, 10), SeedScheme::Beatoraja24);
+        let old_global_battle_entries = battle_entries(&raw_global_ranking(sha, 9, 1200, 10), None);
         let old_rival_battle_entries =
-            battle_entries(&raw_self_and_rivals_ranking(sha, 4, 1500, 5), SeedScheme::Beatoraja24);
+            battle_entries(&raw_self_and_rivals_ranking(sha, 4, 1500, 5), None);
         select_ir.cache.insert(
             sha,
             CachedChartIr {
+                bms_ir_filter: None,
+                retry_after: None,
                 global: ResultIrSnapshot {
                     state: SkinIrState::Loaded,
                     rank: Some(9),
@@ -924,7 +1533,7 @@ mod tests {
         assert!(cached.self_and_rivals_battle_entries.is_empty());
         assert!(!cached.battle_entries_loaded);
         let (pending_sha, pending_since) = select_ir.pending.unwrap();
-        assert_eq!(pending_sha, sha);
+        assert_eq!(pending_sha.sha256, sha);
         assert!(pending_since.elapsed() >= FETCH_DEBOUNCE);
     }
 
@@ -992,9 +1601,23 @@ mod tests {
         let mut select_ir = SelectIrRanking::default();
         let sha = [7; 32];
         let context = "bms-rival-cycle";
+        select_ir.update(
+            &profile.ir,
+            &root,
+            context,
+            LnScorePolicy::ForceLn,
+            DoubleOptionScoreBucket::Off,
+            profile.play.rule_mode,
+            None,
+            None,
+            None,
+        );
         let requested_at = Instant::now();
-        select_ir.context = context.to_string();
-        select_ir.in_flight = Some((context.to_string(), sha, requested_at));
+        select_ir.in_flight = Some((
+            context.to_string(),
+            ChartFetchKey { sha256: sha, bms_ir_filter: Some(bms_filter(None, None)) },
+            requested_at,
+        ));
         let mut rivals = raw_global_ranking(sha, 1, 1700, 1);
         rivals.ranking.scope = IrRankingScope::Rivals;
         select_ir
@@ -1003,7 +1626,7 @@ mod tests {
                 context.to_string(),
                 sha,
                 requested_at,
-                Ok((raw_global_ranking(sha, 1, 1700, 1), None, Some(rivals))),
+                Ok((raw_global_ranking(sha, 1, 1700, 1), None, Some(Ok(rivals)))),
             ))
             .unwrap();
         select_ir.update(
@@ -1014,6 +1637,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             profile.play.rule_mode,
             Some(sha),
+            None,
             None,
         );
         assert!(select_ir.active_rival_display_name().is_none());
@@ -1405,6 +2029,7 @@ mod tests {
                 RuleMode::Beatoraja,
                 sha,
                 None,
+                None,
             )
         };
 
@@ -1412,7 +2037,7 @@ mod tests {
 
         // 選曲で始めた取得がプレイ中に完了していても、Result で取り込める。
         let requested_at = Instant::now();
-        select_ir.in_flight = Some(("ctx".to_string(), sha, requested_at));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(sha), requested_at));
         assert!(matches!(lookup(&mut select_ir, "ctx"), SelectIrResultLookup::Loading));
         select_ir
             .sender
@@ -1422,7 +2047,7 @@ mod tests {
                 requested_at,
                 Ok((
                     raw_global_ranking(sha, 2, 1500, 4),
-                    Some(raw_self_and_rivals_ranking(sha, 1, 1500, 2)),
+                    Some(Ok(raw_self_and_rivals_ranking(sha, 1, 1500, 2))),
                     None,
                 )),
             ))
@@ -1444,7 +2069,7 @@ mod tests {
 
         let mut failed = SelectIrRanking {
             context: "ctx".to_string(),
-            in_flight: Some(("ctx".to_string(), sha, requested_at)),
+            in_flight: Some(("ctx".to_string(), chart_key(sha), requested_at)),
             ..Default::default()
         };
         failed
@@ -1464,6 +2089,7 @@ mod tests {
                 DoubleOptionScoreBucket::Off,
                 RuleMode::Beatoraja,
                 sha,
+                None,
                 None,
             ),
             SelectIrResultLookup::Unavailable
@@ -1487,20 +2113,21 @@ mod tests {
                 RuleMode::Beatoraja,
                 sha,
                 None,
+                None,
             )
         };
 
         // 別譜面の取得中は、その完了まで始めない。
         let other_requested_at = Instant::now();
-        select_ir.in_flight = Some(("ctx".to_string(), other_sha, other_requested_at));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(other_sha), other_requested_at));
         assert!(matches!(lookup(&mut select_ir), SelectIrResultLookup::Loading));
-        assert_eq!(select_ir.in_flight.as_ref().unwrap().1, other_sha);
+        assert_eq!(select_ir.in_flight.as_ref().unwrap().1.sha256, other_sha);
         select_ir.in_flight = None;
 
-        select_ir.pending = Some((sha, Instant::now()));
+        select_ir.pending = Some((chart_key(sha), Instant::now()));
         assert!(matches!(lookup(&mut select_ir), SelectIrResultLookup::Loading));
         let (context, in_flight_sha, requested_at) = select_ir.in_flight.clone().unwrap();
-        assert_eq!((context.as_str(), in_flight_sha), ("ctx", sha));
+        assert_eq!((context.as_str(), in_flight_sha.sha256), ("ctx", sha));
         assert!(select_ir.pending.is_none());
 
         // 取得中は次のフレームでも取り直さない。
@@ -1517,7 +2144,7 @@ mod tests {
         let sha = [7u8; 32];
         let config = ir_config(true);
         let (_temp, root) = missing_profile_root("lr2-chart");
-        select_ir.pending = Some((sha, Instant::now() - FETCH_DEBOUNCE * 2));
+        select_ir.pending = Some((chart_key(sha), Instant::now() - FETCH_DEBOUNCE * 2));
         let update = |select_ir: &mut SelectIrRanking| {
             select_ir.update(
                 &config,
@@ -1527,6 +2154,7 @@ mod tests {
                 DoubleOptionScoreBucket::Off,
                 RuleMode::Lr2,
                 Some(sha),
+                None,
                 None,
             );
         };
@@ -1592,12 +2220,13 @@ mod tests {
             RuleMode::Beatoraja,
             Some(sha),
             None,
+            None,
         );
         assert!(select_ir.in_flight.is_none());
         assert!(select_ir.pending.is_some());
         assert_eq!(select_ir.snapshot_for(&config, Some(sha)).state, SkinIrState::Waiting);
 
-        select_ir.in_flight = Some(("ctx".to_string(), sha, Instant::now()));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(sha), Instant::now()));
         assert_eq!(select_ir.snapshot_for(&config, Some(sha)).state, SkinIrState::Loading);
         select_ir.in_flight = None;
 
@@ -1609,6 +2238,7 @@ mod tests {
             LnScorePolicy::ForceLn,
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
+            None,
             None,
             None,
         );
@@ -1624,7 +2254,7 @@ mod tests {
         let requested_at = Instant::now();
 
         select_ir.context = "new".to_string();
-        select_ir.in_flight = Some(("old".to_string(), sha, requested_at));
+        select_ir.in_flight = Some(("old".to_string(), chart_key(sha), requested_at));
         select_ir
             .sender
             .send(("old".to_string(), sha, requested_at, Err(anyhow::anyhow!("stale"))))
@@ -1638,6 +2268,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
             Some(sha),
+            None,
             None,
         );
         assert!(!select_ir.cache.contains_key(&sha));
@@ -1653,11 +2284,11 @@ mod tests {
         let stale_requested_at = Instant::now();
 
         select_ir.context = "ctx".to_string();
-        select_ir.in_flight = Some(("ctx".to_string(), sha, stale_requested_at));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(sha), stale_requested_at));
         select_ir
             .cache_result_global_ranking(&hash_to_hex(&sha), &result_global_ranking(1, 2000, 3));
         let refresh_requested_at = Instant::now();
-        select_ir.in_flight = Some(("ctx".to_string(), sha, refresh_requested_at));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(sha), refresh_requested_at));
         select_ir
             .sender
             .send((
@@ -1677,6 +2308,7 @@ mod tests {
             RuleMode::Beatoraja,
             Some(sha),
             None,
+            None,
         );
 
         let snapshot = select_ir.snapshot_for(&ir_config(true), Some(sha));
@@ -1687,7 +2319,9 @@ mod tests {
         );
         assert!(select_ir.in_flight.as_ref().is_some_and(
             |(context, in_flight_sha, requested_at)| {
-                context == "ctx" && *in_flight_sha == sha && *requested_at == refresh_requested_at
+                context == "ctx"
+                    && in_flight_sha.sha256 == sha
+                    && *requested_at == refresh_requested_at
             }
         ));
     }
@@ -1703,7 +2337,7 @@ mod tests {
         select_ir
             .cache_result_global_ranking(&hash_to_hex(&sha), &result_global_ranking(1, 2000, 3));
         let requested_at = Instant::now();
-        select_ir.in_flight = Some(("ctx".to_string(), sha, requested_at));
+        select_ir.in_flight = Some(("ctx".to_string(), chart_key(sha), requested_at));
         select_ir
             .sender
             .send((
@@ -1722,6 +2356,7 @@ mod tests {
             DoubleOptionScoreBucket::Off,
             RuleMode::Beatoraja,
             Some(sha),
+            None,
             None,
         );
 

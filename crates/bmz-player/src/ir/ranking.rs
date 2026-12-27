@@ -2,8 +2,10 @@
 use super::bmz_official::{BmzOfficialIrClient, IrCourseRankingRequest, IrRankingRequest};
 use super::sync::ensure_fresh_credentials;
 use super::types::{IrCourseRankingResult, IrRankingResult, IrRankingScope};
+use crate::config::profile_config::KeyModeConversionConfig;
 use crate::ln_policy::LnScorePolicy;
 use crate::select_options::DoubleOptionScoreBucket;
+use crate::storage::library_db::ChartListItem;
 use bmz_gameplay::rule::RuleMode;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +22,59 @@ impl std::fmt::Display for LocalOnlyRule {
 
 impl std::error::Error for LocalOnlyRule {}
 
+/// These conversions can move notes to BGM. The ranking remains the original 7K chart's.
+fn moves_notes_to_bgm(conversion: KeyModeConversionConfig) -> bool {
+    matches!(
+        conversion,
+        KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
+    )
+}
+
+/// The library cannot predict a branch or the scratches/wheels removed by BATTLE AS.
+pub(crate) fn library_total_notes(
+    chart: &ChartListItem,
+    ln_policy: LnScorePolicy,
+    double_option: DoubleOptionScoreBucket,
+    conversion: KeyModeConversionConfig,
+) -> Option<u32> {
+    if chart.has_bms_random || chart.kaleid.source.conditional || moves_notes_to_bgm(conversion) {
+        return None;
+    }
+    let notes = chart.scored_total_notes(ln_policy);
+    match double_option {
+        DoubleOptionScoreBucket::Off => Some(notes),
+        DoubleOptionScoreBucket::Battle => notes.checked_mul(2),
+        DoubleOptionScoreBucket::BattleAutoScratch => None,
+    }
+}
+
+/// Only report the played count if it represents the requested ranking.
+pub(crate) fn play_total_notes(
+    assist: &bmz_gameplay::session::AssistRuntime,
+    applied_conversion: KeyModeConversionConfig,
+    scored_total_notes: u32,
+) -> Option<u32> {
+    // AUTO SCRATCH raises the assist level without setting a mask bit.
+    (assist.score_update_enabled()
+        && assist.effective_mask == 0
+        && !moves_notes_to_bgm(applied_conversion))
+    .then_some(scored_total_notes)
+}
+
+/// Parameters that must match within one BMS-IR login. The login's
+/// RankingSession fixes the all_rules mode, including during the first fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BmsIrChartFilter {
+    pub md5: Option<[u8; 16]>,
+    pub total_notes: Option<u32>,
+    pub ln_policy: LnScorePolicy,
+    pub double_option: DoubleOptionScoreBucket,
+    pub rule_mode: RuleMode,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
+    pub(crate) bms_ir_session: Option<super::bms_ir::RankingSession>,
     pub(crate) local_score_id: Option<i64>,
     pub profile_root: PathBuf,
     pub provider: String,
@@ -31,6 +84,7 @@ pub struct ChartRankingQuery {
     /// the file MD5 is unknown, e.g. a select row outside the library whose table
     /// data has no MD5.
     pub chart_md5_hex: Option<String>,
+    pub total_notes: Option<u32>,
     pub ln_policy: LnScorePolicy,
     pub double_option: DoubleOptionScoreBucket,
     pub rule_mode: RuleMode,
@@ -53,6 +107,7 @@ pub(crate) async fn fetch_course_ranking(
     profile_root: &Path,
     provider: &str,
     base_url: &str,
+    bms_ir_session: Option<&super::bms_ir::RankingSession>,
     target: &CourseRankingTarget,
 ) -> anyhow::Result<IrCourseRankingResult> {
     if target.rule_mode == RuleMode::Lr2 {
@@ -89,6 +144,11 @@ pub(crate) async fn fetch_course_ranking(
     };
     if crate::ir::bms_ir::is_bms_ir_provider(provider) {
         let credentials = ensure_fresh_credentials(profile_root, provider, base_url, now).await?;
+        super::bms_ir::RankingSession::check_current(
+            bms_ir_session,
+            base_url,
+            &credentials.account_id,
+        )?;
         return crate::ir::bms_ir::BmsIrClient::new(base_url)?
             .with_privacy(super::folder_privacy::RequestPrivacy::Course {
                 profile_root: profile_root.to_owned(),
@@ -166,11 +226,17 @@ pub(crate) async fn fetch_ranking_with_limit(
         let credentials =
             ensure_fresh_credentials(&query.profile_root, &query.provider, &query.base_url, now)
                 .await?;
+        super::bms_ir::RankingSession::check_current(
+            query.bms_ir_session.as_ref(),
+            &query.base_url,
+            &credentials.account_id,
+        )?;
         return crate::ir::bms_ir::BmsIrClient::new(&query.base_url)?
             .with_privacy(guard)
             .fetch_ranking(
                 &query.chart_sha256_hex,
                 query.chart_md5_hex.as_deref(),
+                query.total_notes,
                 &IrRankingRequest {
                     scope,
                     ln_policy: query.ln_policy.as_str().to_string(),

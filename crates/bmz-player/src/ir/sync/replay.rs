@@ -184,9 +184,16 @@ pub(super) fn provider_config<'a>(
 }
 
 pub(super) fn score_submission_includes_ranking(ir_config: &IrConfig, provider_key: &str) -> bool {
-    crate::ir::provider_key::primary_provider_config(ir_config)
-        .and_then(crate::ir::provider_key::configured_provider_key)
-        .is_some_and(|primary_key| primary_key == provider_key)
+    let Some(primary) = crate::ir::provider_key::primary_provider_config(ir_config) else {
+        return false;
+    };
+    // BMS-IR /score cannot opt into all_rules. Do not delay a submission
+    // for capability discovery or request a ranking Result cannot reuse.
+    crate::ir::provider_key::configured_provider_key(primary) == Some(provider_key)
+        && (!crate::ir::bms_ir::is_bms_ir_config(primary)
+            || crate::ir::bms_ir::RankingSession::for_provider(primary)
+                .and_then(|session| session.all_rules())
+                == Some(false))
 }
 
 pub(super) async fn submit_job_payload(

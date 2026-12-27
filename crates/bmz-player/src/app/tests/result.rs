@@ -2585,8 +2585,10 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         ..result_play_ending(Instant::now(), false, false, PlayEndingCompletion::Result)
     });
     let mut ranking = ResultIrRanking {
+        all_rules: None,
         scope: crate::ir::types::IrRankingScope::Global,
         entries: vec![ResultIrRankingEntry {
+            origin: None,
             rank: 1,
             player_name: String::new(),
             ex_score: 2,
@@ -2858,6 +2860,20 @@ fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
     app.prewarm_result_skin_for_finished_play(&finished);
     assert_eq!(app.skin.skin_pipeline.generation(SkinKind::Result), before);
     assert!(app.skin.result_skin_prewarm.is_none());
+}
+
+#[test]
+fn result_ir_omits_counts_for_conversions_that_can_drop_notes() {
+    use crate::config::profile_config::KeyModeConversionConfig;
+
+    let mut finished = debug_boot_finished_play_session();
+    finished.result.autoplay = true;
+    finished.result.total_notes = 12;
+    assert_eq!(finished.ranking_total_notes(), Some(12));
+    for conversion in [KeyModeConversionConfig::SevenToSix, KeyModeConversionConfig::SevenToEight] {
+        finished.applied_arrange.key_mode_conversion = conversion;
+        assert_eq!(finished.ranking_total_notes(), None);
+    }
 }
 
 #[test]

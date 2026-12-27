@@ -388,6 +388,8 @@ result-ir-loading = 正在載入排名...
 result-ir-load-failed = 無法載入排名
 result-ir-empty = 此條件下尚無成績
 result-ir-player = 玩家
+result-ir-clients = 包括的客戶端：{ $clients }
+result-ir-same-rule = 只顯示相同規則下的成績。
 result-ir-clear = 過關
 result-ir-self-rank = 我的排名：第 { $rank } 名
 

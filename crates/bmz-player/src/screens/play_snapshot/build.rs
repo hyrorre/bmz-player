@@ -27,7 +27,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     rule_mode: bmz_gameplay::rule::RuleMode,
 ) {
     let modes = chart.metadata.key_modes;
-    let total_notes = player_note_count(chart);
+    let total_notes = cache.player_note_count;
     snapshot.duration = chart.end_time;
     snapshot.skin_chart_length_ms = Some(cache.skin_chart.length_ms);
     snapshot.chart_md5 = Some(chart.identity.file_md5);

@@ -387,6 +387,8 @@ result-ir-loading = 랭킹 불러오는 중...
 result-ir-load-failed = 랭킹을 불러오지 못했습니다
 result-ir-empty = 이 조건에 맞는 점수가 아직 없습니다
 result-ir-player = 플레이어
+result-ir-clients = 대상 클라이언트: { $clients }
+result-ir-same-rule = 같은 규칙의 기록만 표시합니다.
 result-ir-clear = 클리어
 result-ir-self-rank = 내 순위: { $rank }위
 

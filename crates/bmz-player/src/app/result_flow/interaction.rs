@@ -594,7 +594,7 @@ impl WinitApp {
         }
         if !self.select.select_ir.select_scope(
             &self.boot.profile_config.ir,
-            self.selected_chart_sha256(),
+            self.selected_ranking_sha256(),
             scope,
         ) {
             return false;
@@ -613,7 +613,7 @@ impl WinitApp {
         if !self
             .select
             .select_ir
-            .toggle_scope(&self.boot.profile_config.ir, self.selected_chart_sha256())
+            .toggle_scope(&self.boot.profile_config.ir, self.selected_ranking_sha256())
         {
             return false;
         }

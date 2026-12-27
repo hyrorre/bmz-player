@@ -385,7 +385,7 @@ impl WinitApp {
         let changed = !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys);
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         snapshot.judge_rank = prepared.render_snapshot_cache.skin_chart.judge_rank;
-        snapshot.total_notes = crate::screens::play_snapshot::player_note_count(&prepared.chart);
+        snapshot.total_notes = prepared.render_snapshot_cache.player_note_count;
         snapshot.rule_mode_index =
             crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode);
         snapshot.ln_score_policy_index =
@@ -596,43 +596,50 @@ impl WinitApp {
         {
             return;
         }
-        let source = self
-            .play
-            .active_play
-            .as_ref()
-            .map(|active| {
+        let (score_key, target, local_best_ex_score, chart, total_notes) =
+            if let Some(active) = &self.play.active_play {
+                let session = &active.running.gameplay.session;
                 (
                     active.running.score_key,
                     active.running.target_option,
                     active.running.best_ex_score,
-                    active.running.gameplay.session.chart.metadata.kaleid.clone(),
-                    active.running.gameplay.session.chart.identity.file_md5,
+                    &session.chart,
+                    crate::ir::ranking::play_total_notes(
+                        &session.assist,
+                        active.running.applied_arrange.key_mode_conversion,
+                        session.scored_total_notes,
+                    ),
                 )
-            })
-            .or_else(|| {
-                self.play.preloaded_play_session.as_ref().map(|preloaded| {
-                    (
-                        preloaded.preloaded.score_key,
-                        preloaded.session_options.target,
-                        self.boot
-                            .score_db
-                            .best_ex_score(preloaded.preloaded.score_key)
-                            .ok()
-                            .flatten(),
-                        preloaded.preloaded.chart.metadata.kaleid.clone(),
-                        preloaded.preloaded.chart.identity.file_md5,
+            } else if let Some(preloaded) = &self.play.preloaded_play_session {
+                let session = &preloaded.preloaded;
+                (
+                    session.score_key,
+                    preloaded.session_options.target,
+                    self.boot.score_db.best_ex_score(session.score_key).ok().flatten(),
+                    &session.chart,
+                    crate::ir::ranking::play_total_notes(
+                        &session.assist_runtime,
+                        session.applied_arrange.key_mode_conversion,
+                        session.render_snapshot_cache.player_note_count,
                     )
-                })
-            });
-        let Some((score_key, target, local_best_ex_score, provenance, chart_md5)) = source else {
-            return;
-        };
+                    .filter(|_| {
+                        !preloaded
+                            .session_options
+                            .replay_player
+                            .as_ref()
+                            .is_some_and(|p| p.recorded_judge_assist)
+                    }),
+                )
+            } else {
+                return;
+            };
         if !target.uses_ir_ranking() {
             return;
         }
         if crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
             .is_some_and(|provider| {
-                crate::ir::kaleid::select_ranking_block_reason(provider, &provenance).is_some()
+                crate::ir::kaleid::select_ranking_block_reason(provider, &chart.metadata.kaleid)
+                    .is_some()
             })
         {
             return;
@@ -651,7 +658,8 @@ impl WinitApp {
             score_key.double_option,
             score_key.rule_mode,
             Some(score_key.chart_sha256),
-            Some(chart_md5),
+            Some(chart.identity.file_md5),
+            total_notes,
         );
         let resolved = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,
@@ -670,6 +678,7 @@ impl WinitApp {
             if let Some(decide) = &mut self.play.pending_decide
                 && decide.chart_id == preloaded.chart_id
             {
+                decide.options.resolved_target = Some(resolved.clone());
                 decide.snapshot.effective_target_name = Some(resolved.display_name().to_string());
             }
         }

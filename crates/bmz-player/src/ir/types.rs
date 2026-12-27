@@ -481,6 +481,65 @@ pub struct IrRivalProfile {
 pub struct IrRankingResult {
     pub chart: IrRankingChartRef,
     pub ranking: IrRankingBody,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_rules: Option<IrRankingView>,
+}
+
+fn empty_if_null<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Deserialize<'de> + Default,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// BMS-IR returns just `applied: false` when the chart must stay within a rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IrRankingView {
+    pub applied: bool,
+    pub client_view: Option<String>,
+    #[serde(default, deserialize_with = "empty_if_null")]
+    pub clients: Vec<String>,
+    pub ir_rank_view: Option<String>,
+}
+
+/// Origin of a BMS-IR record. Only chart rankings advertise battle support.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrRankingRecord {
+    pub client_kind: String,
+    pub rule_mode: String,
+    pub ghost_available: Option<bool>,
+    pub seed_replayable: Option<bool>,
+}
+
+fn ranking_client_name(kind: &str) -> &str {
+    match kind {
+        "lr2" => "LR2",
+        "openlr2" => "OpenLR2",
+        "lr2oraja" => "LR2oraja",
+        "lr2oraja-ed" => "LR2oraja ED",
+        "bmz-oraja" => "BMZ (beatoraja)",
+        "bmz-lr2" => "BMZ (LR2oraja)",
+        other => other,
+    }
+}
+
+impl IrRankingView {
+    pub fn client_names(&self) -> String {
+        self.clients.iter().map(|kind| ranking_client_name(kind)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+impl IrRankingRecord {
+    pub fn origin_label(&self) -> String {
+        let client = match self.client_kind.as_str() {
+            "bmz-oraja" | "bmz-lr2" => "BMZ",
+            other => ranking_client_name(other),
+        };
+        let rule = bmz_gameplay::rule::RuleMode::from_str_opt(&self.rule_mode)
+            .map_or(self.rule_mode.as_str(), |mode| mode.display_name());
+        format!("{client} / {rule}")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +550,8 @@ pub struct IrRankingChartRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrCourseRankingResult {
     pub course: IrCourseRankingCourseRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_rules: Option<IrRankingView>,
     #[serde(default)]
     pub rule: Option<IrCourseRankingRuleRef>,
     pub ranking: IrCourseRankingBody,
@@ -526,6 +587,10 @@ pub struct IrCourseRankingBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrCourseRankingEntry {
     pub rank: u32,
+    #[serde(default, deserialize_with = "empty_if_null", skip_serializing_if = "String::is_empty")]
+    pub name_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<IrRankingRecord>,
     pub player: IrRankingPlayer,
     pub score: IrCourseRankingScore,
 }
@@ -584,6 +649,10 @@ pub struct IrRankingSelfRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrRankingEntry {
     pub rank: u32,
+    #[serde(default, deserialize_with = "empty_if_null", skip_serializing_if = "String::is_empty")]
+    pub name_prefix: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<IrRankingRecord>,
     #[serde(default)]
     pub scope_rank: Option<u32>,
     pub player: IrRankingPlayer,
@@ -594,6 +663,23 @@ pub struct IrRankingEntry {
 pub struct IrRankingPlayer {
     pub id: String,
     pub display_name: String,
+}
+
+impl IrRankingPlayer {
+    pub fn ranking_name(&self, prefix: &str) -> String {
+        format!("{prefix}{}", self.display_name)
+    }
+}
+
+// A malformed optional arrangement must not hide a ranking or its usable ghost.
+fn ranking_seed<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(value) => value.parse().ok(),
+        serde_json::Value::Number(value) => value.as_i64(),
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -615,7 +701,7 @@ pub struct IrRankingScore {
     pub arrange_2p: Option<String>,
     /// Provider arrangement seed. rianIR uses the beatoraja-compatible packed
     /// 24-bit-per-side representation. BMS-IR states the format in `seed_scheme`.
-    #[serde(default, deserialize_with = "deserialize_optional_i64")]
+    #[serde(default, deserialize_with = "ranking_seed")]
     pub random_seed: Option<i64>,
     /// Seed format of `random_seed` ("beatoraja" / "lr2").
     /// Some providers do not send it.
@@ -636,6 +722,61 @@ pub struct IrRankingScore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_ranking_seeds_do_not_hide_the_ghost() {
+        for (raw, expected) in [
+            (serde_json::json!("0"), Some(0)),
+            (serde_json::json!(12), Some(12)),
+            (serde_json::json!("invalid"), None),
+            (serde_json::json!(""), None),
+            (serde_json::json!(u64::MAX), None),
+        ] {
+            let row: IrRankingEntry = serde_json::from_value(serde_json::json!({
+                "rank":1, "player":{"id":"1","display_name":"Alice"},
+                "record":{"client_kind":"bmz", "rule_mode":"Beatoraja", "ghost_available":true},
+                "score":{"score_id":"1","clear":"Hard","ex_score":1,"max_combo":1,
+                         "min_bp":0,"min_cb":0,"random_seed":raw}
+            }))
+            .unwrap();
+            assert_eq!(row.score.random_seed, expected);
+            assert_eq!(row.record.unwrap().ghost_available, Some(true));
+        }
+    }
+
+    #[test]
+    fn ranking_null_metadata_is_empty_but_invalid_types_are_rejected() {
+        let view: IrRankingView =
+            serde_json::from_str(r#"{"applied":false,"clients":null}"#).unwrap();
+        assert!(view.clients.is_empty());
+        assert!(
+            serde_json::from_str::<IrRankingView>(r#"{"applied":true,"clients":"bad"}"#).is_err()
+        );
+        let mut row = serde_json::json!({
+            "rank":1, "player":{"id":"1","display_name":"Alice"},
+            "score":{"course_score_id":"c","clear":"Hard","ex_score":2,"max_combo":1,
+                     "min_bp":0,"min_cb":0,"bp":0}
+        });
+        for prefix in [None, Some(serde_json::Value::Null)] {
+            if let Some(prefix) = prefix {
+                row["name_prefix"] = prefix;
+            }
+            assert!(
+                serde_json::from_value::<IrRankingEntry>(row.clone())
+                    .unwrap()
+                    .name_prefix
+                    .is_empty()
+            );
+            assert!(
+                serde_json::from_value::<IrCourseRankingEntry>(row.clone())
+                    .unwrap()
+                    .name_prefix
+                    .is_empty()
+            );
+        }
+        row["name_prefix"] = true.into();
+        assert!(serde_json::from_value::<IrRankingEntry>(row).is_err());
+    }
 
     #[test]
     fn submit_response_decodes_included_global_ranking() {

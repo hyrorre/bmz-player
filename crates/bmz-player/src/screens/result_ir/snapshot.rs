@@ -60,6 +60,7 @@ pub(super) fn chart_ranking_to_result_ir_ranking_with_previous(
     previous_rank: Option<u32>,
 ) -> ResultIrRanking {
     ResultIrRanking {
+        all_rules: ranking.all_rules.clone(),
         scope: ranking.ranking.scope,
         entries: ranking
             .ranking
@@ -67,7 +68,8 @@ pub(super) fn chart_ranking_to_result_ir_ranking_with_previous(
             .iter()
             .map(|entry| ResultIrRankingEntry {
                 rank: entry.rank,
-                player_name: entry.player.display_name.clone(),
+                player_name: entry.player.ranking_name(&entry.name_prefix),
+                origin: entry.record.as_ref().map(|record| record.origin_label()),
                 ex_score: entry.score.ex_score,
                 clear: entry.score.clear.clone(),
                 bp: entry.score.min_bp,
@@ -86,6 +88,7 @@ pub(crate) fn course_ranking_to_result_ir_ranking(
     ranking: &IrCourseRankingResult,
 ) -> ResultIrRanking {
     ResultIrRanking {
+        all_rules: ranking.all_rules.clone(),
         scope: ranking.ranking.scope,
         entries: ranking
             .ranking
@@ -93,7 +96,8 @@ pub(crate) fn course_ranking_to_result_ir_ranking(
             .iter()
             .map(|entry| ResultIrRankingEntry {
                 rank: entry.rank,
-                player_name: entry.player.display_name.clone(),
+                player_name: entry.player.ranking_name(&entry.name_prefix),
+                origin: entry.record.as_ref().map(|record| record.origin_label()),
                 ex_score: entry.score.ex_score,
                 clear: entry.score.clear.clone(),
                 bp: entry.score.bp,
@@ -156,9 +160,11 @@ mod initial_position_tests {
             (0, None, 0),
         ] {
             let ranking = ResultIrRanking {
+                all_rules: None,
                 scope: IrRankingScope::Global,
                 entries: (1..=count)
                     .map(|rank| ResultIrRankingEntry {
+                        origin: None,
                         rank,
                         player_name: format!("player-{rank}"),
                         ex_score: 0,

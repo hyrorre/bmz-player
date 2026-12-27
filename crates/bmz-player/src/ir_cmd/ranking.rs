@@ -60,17 +60,21 @@ pub(super) async fn ranking(
 ) -> Result<()> {
     let (rule_mode, chart) = ranking_chart(&app_paths.library_db, profile, sha256)?;
     let provider = primary_provider(profile)?;
+    let md5 = chart
+        .as_ref()
+        .filter(|_| crate::ir::bms_ir::is_bms_ir_config(provider))
+        .map(|chart| crate::storage::common::hash_to_hex(&chart.md5));
     let guard = crate::ir::folder_privacy::RequestPrivacy::Chart {
         local_score_id: None,
         profile_root: profile_paths.root_dir.clone(),
         sha256: Some(sha256.to_owned()),
-        md5: None,
+        md5: md5.clone(),
     };
     guard.check()?;
     if crate::ir::bms_ir::is_bms_ir_config(provider)
         || crate::ir::rian_ir::is_rian_ir_config(provider)
     {
-        let provenance = chart.map(|chart| chart.kaleid).unwrap_or_default();
+        let provenance = chart.as_ref().map(|chart| chart.kaleid.clone()).unwrap_or_default();
         if let Some(reason) = crate::ir::kaleid::block_reason(provider, &provenance) {
             bail!(reason);
         }
@@ -105,25 +109,33 @@ pub(super) async fn ranking(
         return Ok(());
     }
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
-        let provider_key = crate::ir::provider_key::configured_provider_key(provider)
-            .context("IR provider key is not set; log in again")?;
-        let credentials = ensure_fresh_credentials(
+        let credentials = crate::ir::sync::credentials_for_account(
             profile_paths.root_dir.as_path(),
-            provider_key,
-            &provider.base_url,
+            provider,
+            &provider.account_id,
             now,
         )
         .await?;
+        let double_option = crate::select_options::DoubleOptionScoreBucket::Off;
+        let total_notes =
+            crate::ln_policy::LnScorePolicy::from_str_opt(ln_policy).and_then(|policy| {
+                crate::ir::ranking::library_total_notes(
+                    chart.as_ref()?,
+                    policy,
+                    double_option,
+                    Default::default(),
+                )
+            });
         let result = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
             .with_privacy(guard)
             .fetch_ranking(
                 sha256,
-                // The CLI only receives a sha256, so there is no MD5 to forward.
-                None,
+                md5.as_deref(),
+                total_notes,
                 &IrRankingRequest {
                     scope,
                     ln_policy: ln_policy.to_string(),
-                    double_option: crate::select_options::DoubleOptionScoreBucket::Off,
+                    double_option,
                     rule_mode,
                     limit,
                     offset: 0,
@@ -167,26 +179,73 @@ pub(super) async fn ranking(
     Ok(())
 }
 
-fn print_ranking(
+fn ranking_header(
     result: &crate::ir::types::IrRankingResult,
     ln_policy: &str,
-    rule_mode: bmz_gameplay::rule::RuleMode,
-) {
-    println!("chart: {}", result.chart.sha256);
+    rule_mode: RuleMode,
+) -> String {
+    let mut header = format!("chart: {}", result.chart.sha256);
+    if let Some(view) = &result.all_rules {
+        if !view.applied {
+            header.push_str("\nsame rule only");
+        } else if !view.clients.is_empty() {
+            header.push_str("\nclients: ");
+            header.push_str(&view.client_names());
+        }
+    }
     if result.ranking.entries.is_empty() {
-        println!("no scores for ln_policy={ln_policy} rule_mode={}", rule_mode.display_name());
+        header.push_str(&format!("\nno scores for ln_policy={ln_policy}"));
+        if !result.all_rules.as_ref().is_some_and(|view| view.applied) {
+            header.push_str(" rule_mode=");
+            header.push_str(rule_mode.display_name());
+        }
+    }
+    header
+}
+
+#[test]
+fn empty_ranking_header_uses_the_applied_view() {
+    let mut result: crate::ir::types::IrRankingResult = serde_json::from_str(
+        r#"{
+        "chart":{"sha256":"abc"},"ranking":{"scope":"global","entries":[]},
+        "all_rules":{"applied":true,"clients":null}
+    }"#,
+    )
+    .unwrap();
+    let header = |result: &_| ranking_header(result, "ForceLn", RuleMode::Beatoraja);
+    assert_eq!(header(&result), "chart: abc\nno scores for ln_policy=ForceLn");
+    let view = result.all_rules.as_mut().unwrap();
+    view.clients.push("lr2".into());
+    assert_eq!(header(&result), "chart: abc\nclients: LR2\nno scores for ln_policy=ForceLn");
+    result.all_rules.as_mut().unwrap().applied = false;
+    assert_eq!(
+        header(&result),
+        "chart: abc\nsame rule only\nno scores for ln_policy=ForceLn rule_mode=beatoraja"
+    );
+    result.all_rules = None;
+    assert_eq!(header(&result), "chart: abc\nno scores for ln_policy=ForceLn rule_mode=beatoraja");
+}
+
+fn print_ranking(result: &crate::ir::types::IrRankingResult, ln_policy: &str, rule_mode: RuleMode) {
+    println!("{}", ranking_header(result, ln_policy, rule_mode));
+    if result.ranking.entries.is_empty() {
         return;
     }
     println!("{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}", "#", "player", "EX", "clear", "combo", "bp");
     for entry in &result.ranking.entries {
         println!(
-            "{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}",
+            "{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}{}",
             entry.rank,
-            entry.player.display_name,
+            entry.player.ranking_name(&entry.name_prefix),
             entry.score.ex_score,
             entry.score.clear,
             entry.score.max_combo,
             entry.score.min_bp,
+            entry
+                .record
+                .as_ref()
+                .map(|record| format!("  {}", record.origin_label()))
+                .unwrap_or_default(),
         );
     }
     if let Some(own) = &result.ranking.self_summary {

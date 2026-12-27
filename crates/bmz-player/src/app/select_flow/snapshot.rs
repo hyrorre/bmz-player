@@ -578,7 +578,7 @@ impl WinitApp {
                 || {
                     self.select.select_ir.snapshot_for_binding(
                         &self.boot.profile_config.ir,
-                        self.selected_chart_ir_sha256(),
+                        self.selected_ranking_sha256(),
                         select_ir_scope_binding,
                     )
                 },
@@ -615,19 +615,8 @@ impl WinitApp {
         }
     }
 
-    /// 選曲カーソルが曲行のときの chart SHA256。フォルダ / コース行は None。
-    pub(super) fn selected_chart_sha256(&self) -> Option<[u8; 32]> {
-        match self.select.select_items.get(self.select.selected_index)? {
-            SelectItem::Chart(row) => row.score_sha256(),
-            _ => None,
-        }
-    }
-
     pub(super) fn selected_chart_ir_sha256(&self) -> Option<[u8; 32]> {
-        let SelectItem::Chart(row) = self.select.select_items.get(self.select.selected_index)?
-        else {
-            return None;
-        };
+        let row = self.selected_chart_row()?;
         if let Some(provider) =
             crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
         {

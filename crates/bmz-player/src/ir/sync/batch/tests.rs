@@ -933,12 +933,14 @@ async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_prov
     let root = &harness.boot.profile_paths.root_dir;
     for provider in [harness.provider_key.as_str(), "bms-ir", "rian-ir"] {
         let query = ChartRankingQuery {
+            bms_ir_session: None,
             local_score_id: None,
             profile_root: root.clone(),
             provider: provider.into(),
             base_url: server.base_url.clone(),
             chart_sha256_hex: hash.clone(),
             chart_md5_hex: None,
+            total_notes: None,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: crate::select_options::DoubleOptionScoreBucket::Off,
             rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
@@ -956,8 +958,9 @@ async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_prov
             ln_policy: "ForceLn".into(),
             rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
         };
-        let error =
-            fetch_course_ranking(root, provider, &server.base_url, &target).await.unwrap_err();
+        let error = fetch_course_ranking(root, provider, &server.base_url, None, &target)
+            .await
+            .unwrap_err();
         assert!(error.is::<crate::ir::folder_privacy::FolderIrDisabled>(), "{provider}: {error:#}");
     }
     assert!(server.requests().is_empty());

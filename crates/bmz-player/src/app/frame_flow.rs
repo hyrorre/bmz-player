@@ -679,6 +679,7 @@ impl WinitApp {
             finished.stored.score_history_id,
             crate::storage::common::hash_to_hex(&finished.result.chart_sha256),
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
+            finished.ranking_total_notes(),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -706,6 +707,7 @@ impl WinitApp {
             &self.boot.profile_config.ir,
             chart_sha256_hex,
             finished.summary.chart_md5.as_ref().map(|md5| crate::storage::common::hash_to_hex(md5)),
+            finished.ranking_total_notes(),
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
@@ -758,15 +760,14 @@ impl WinitApp {
             rule_mode,
             sha256,
             md5,
+            finished.ranking_total_notes(),
         ))
     }
 
     fn poll_result_ir_into_select_cache(&mut self) {
         let rankings = self.result.result_ir.as_mut().map(|state| state.poll()).unwrap_or_default();
         for ranking in rankings {
-            self.select
-                .select_ir
-                .cache_result_global_ranking(&ranking.chart_sha256_hex, &ranking.ranking);
+            self.select.select_ir.cache_loaded_result(&self.boot.profile_config.ir, ranking);
         }
     }
 
@@ -878,36 +879,74 @@ impl WinitApp {
             return;
         }
 
-        let (selected, selected_md5, ln_profile, key_mode) =
-            match self.select.select_items.get(self.select.selected_index) {
-                Some(SelectItem::Chart(row)) => (
-                    self.selected_chart_ir_sha256(),
-                    row.score_md5(),
-                    row.chart.as_ref().map(|chart| chart.ln_profile).unwrap_or_default(),
-                    row.chart.as_ref().and_then(|chart| chart.source_key_mode()),
-                ),
-                _ => (None, None, crate::ln_policy::ChartLnProfile::default(), None),
-            };
-        let configured_ln_policy = self.boot.profile_config.play.ln_mode_policy;
-        let ln_policy = crate::ln_policy::score_ln_policy(configured_ln_policy, ln_profile);
-        let double_option = self
-            .select
-            .double_option
-            .normalize_for_key_mode(key_mode.unwrap_or(SourceKeyMode::K7))
-            .score_bucket();
-        let rule_mode = self.boot.profile_config.play.rule_mode;
-        let context =
-            select_ir_cache_context(configured_ln_policy, ln_policy, double_option, rule_mode);
+        let filter = self.selected_chart_ir_filter();
+        let context = select_ir_cache_context(
+            self.boot.profile_config.play.ln_mode_policy,
+            filter.ln_policy,
+            filter.double_option,
+            filter.rule_mode,
+        );
         self.select.select_ir.update(
             &ir_config,
             &self.boot.profile_paths.root_dir,
             &context,
+            filter.ln_policy,
+            filter.double_option,
+            filter.rule_mode,
+            self.selected_chart_ir_sha256(),
+            filter.md5,
+            filter.total_notes,
+        );
+    }
+
+    /// The cursor and play options can change between two egui frames.
+    pub(super) fn selected_ranking_sha256(&self) -> Option<[u8; 32]> {
+        let sha256 = self.selected_chart_ir_sha256()?;
+        self.select
+            .select_ir
+            .matches_selection(
+                &self.boot.profile_config.ir,
+                sha256,
+                self.selected_chart_ir_filter(),
+            )
+            .then_some(sha256)
+    }
+
+    fn selected_chart_ir_filter(&self) -> crate::ir::ranking::BmsIrChartFilter {
+        let row = self.selected_chart_row();
+        let chart = row.and_then(|row| row.chart.as_ref());
+        let ln_profile = chart.map(|chart| chart.ln_profile).unwrap_or_default();
+        let key_mode = chart.and_then(|chart| chart.source_key_mode());
+        let configured_ln_policy = self.boot.profile_config.play.ln_mode_policy;
+        let ln_policy = crate::ln_policy::score_ln_policy(configured_ln_policy, ln_profile);
+        let bms_ir = crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
+            .is_some_and(crate::ir::bms_ir::is_bms_ir_config);
+        let source = key_mode.unwrap_or(SourceKeyMode::K7);
+        let (double_option, conversion) = if bms_ir {
+            let auto_scratch = self.boot.profile_config.play.assist.auto_scratch
+                || self.boot.profile_config.cli_auto_scratch();
+            // Opening the opponent picker must keep the ranking it was opened from.
+            let resolved = crate::play_key_modes::PlayKeyOptions::for_profile(
+                self.select.session_mode,
+                false,
+                self.select.double_option.apply_auto_scratch_assist(auto_scratch),
+                self.boot.profile_config.play.key_mode_conversion,
+            )
+            .resolve(source);
+            (resolved.double_option(), resolved.conversion())
+        } else {
+            (self.select.double_option.normalize_for_key_mode(source), Default::default())
+        };
+        let double_option = double_option.score_bucket();
+        crate::ir::ranking::BmsIrChartFilter {
             ln_policy,
             double_option,
-            rule_mode,
-            selected,
-            selected_md5,
-        );
+            rule_mode: self.boot.profile_config.play.rule_mode,
+            md5: row.and_then(|row| row.score_md5()),
+            total_notes: chart.and_then(|chart| {
+                crate::ir::ranking::library_total_notes(chart, ln_policy, double_option, conversion)
+            }),
+        }
     }
 
     fn apply_egui_output(
@@ -1413,6 +1452,65 @@ fn frame_idle_control_flow(fps: u32, wayland_frame_callbacks: bool) -> ControlFl
         // while Wayland is withholding RedrawRequested until that callback.
         ControlFlow::Wait
     }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn select_ir_inputs_recheck_options_before_the_next_frame() {
+    use crate::config::profile_config::IrProviderConfig;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.ui.focused = true;
+    let mut provider = IrProviderConfig::bms_ir();
+    provider.provider_key = provider.provider.clone();
+    provider.enabled = true;
+    provider.base_url = "https://select-input.test".into();
+    provider.account_id = "123".into();
+    app.boot.profile_config.ir.primary_provider = provider.provider_key.clone();
+    app.boot.profile_config.ir.providers = vec![provider];
+    app.select.select_items = vec![SelectItem::Chart(super::tests::select_chart_row(1))];
+    app.select.selected_index = 0;
+    app.select.double_option = DoubleOption::Off;
+
+    // Only queue the first request. All following inputs precede the next frame.
+    app.update_egui_select_ir(AppSceneKind::Select);
+    assert_eq!(app.selected_ranking_sha256(), Some([1; 32]));
+    app.select.double_option = DoubleOption::Battle;
+    assert_eq!(app.selected_ranking_sha256(), None);
+    app.select.double_option = DoubleOption::Off;
+    app.boot.profile_config.play.key_mode_conversion = KeyModeConversionConfig::SevenToSix;
+    assert_eq!(app.selected_ranking_sha256(), None);
+    app.boot.profile_config.play.key_mode_conversion = KeyModeConversionConfig::Off;
+    assert!(app.open_select_ir_battle());
+    assert!(app.select.ir_battle.active);
+    assert_eq!(app.selected_ranking_sha256(), Some([1; 32]));
+    // Without an IR response the seven fixed choices still fill the whole slider.
+    app.apply_select_scroll_slider(1.0);
+    assert_eq!(app.select.ir_battle.cursor, 6);
+    app.apply_select_scroll_slider(0.0);
+    assert_eq!(app.select.ir_battle.cursor, 0);
 }
 
 #[cfg(test)]
