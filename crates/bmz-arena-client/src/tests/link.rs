@@ -106,6 +106,76 @@ async fn attempts_that_fail_are_tried_again() {
     link_is(&handle, LinkStatus::Connected).await;
 }
 
+/// Two `Resume`s on their way at once could arrive in the other order, and the relay would close
+/// the connection that was already resumed.
+#[tokio::test]
+async fn one_attempt_to_resume_ends_before_the_next_starts() {
+    let join_wait = Duration::from_millis(600);
+    let (relay, handle, socket) = entered(2, Timing { join_wait, ..timing() }).await;
+    drop(socket);
+    let mut first = relay.accept().await;
+    first.expect_resume(2).await;
+    let early = timeout(Duration::from_millis(400), relay.accept()).await;
+    assert!(early.is_err(), "a second attempt while the first waits for its answer");
+    let mut second = relay.resume(2).await;
+    assert!(first.try_receive().await.is_none(), "the first attempt is still open");
+    link_is(&handle, LinkStatus::Connected).await;
+    // The answer the first attempt waited for comes too late to count.
+    let late = serde_json::to_string(&FromRelay::Closed { reason: CloseReason::ResumeRefused });
+    let _ = first.socket.send(Message::Text(late.unwrap())).await;
+    handle.command(status(Scene::Select)).unwrap();
+    second.receive_until(is_status).await;
+    assert_eq!(handle.status().link, LinkStatus::Connected);
+}
+
+#[tokio::test]
+async fn what_becomes_of_the_old_connection_does_not_reach_the_new_one() {
+    let (relay, handle, mut old) = entered(2, timing()).await;
+    // Given up by the task: the relay's side of it stays open.
+    old.socket.send(Message::Binary(vec![0])).await.unwrap();
+    let mut new = relay.resume(2).await;
+    link_is(&handle, LinkStatus::Connected).await;
+    let closed = serde_json::to_string(&FromRelay::Closed { reason: CloseReason::Kicked });
+    let _ = old.socket.send(Message::Text(closed.unwrap())).await;
+    let _ = old.socket.close(None).await;
+    drop(old);
+    let again = timeout(Duration::from_millis(300), relay.accept()).await;
+    assert!(again.is_err(), "the task reconnected");
+    handle.command(status(Scene::Select)).unwrap();
+    new.receive_until(is_status).await;
+    assert_eq!(handle.status().link, LinkStatus::Connected);
+}
+
+/// The window thread loads a chart or a skin and does not look at the handle meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_blocked_thread_of_the_handle_does_not_stop_the_pings() {
+    let timing =
+        Timing { ping: Duration::from_millis(50), idle: Duration::from_millis(400), ..timing() };
+    let (_relay, handle, mut socket) = entered(2, timing).await;
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let relay = tokio::spawn(async move {
+        let mut pings = 0;
+        loop {
+            tokio::select! {
+                _ = &mut stopped => return pings,
+                message = socket.socket.next() => match message {
+                    Some(Ok(Message::Text(text))) if text == "ping" => {
+                        pings += 1;
+                        socket.send_text("pong").await;
+                    }
+                    Some(Ok(_)) => {}
+                    _ => return pings,
+                },
+            }
+        }
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(handle.status().link, LinkStatus::Connected);
+    stop.send(()).expect("the connection ended");
+    let pings = relay.await.unwrap();
+    assert!(pings >= 5, "{pings}");
+}
+
 #[tokio::test]
 async fn a_refused_resume_closes() {
     let (relay, mut handle, socket) = entered(2, timing()).await;
