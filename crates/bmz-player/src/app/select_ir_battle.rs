@@ -82,6 +82,14 @@ impl WinitApp {
         Some((key, mybest_ghost_target(record)?))
     }
 
+    pub(super) fn selected_ir_battle_entries(
+        &self,
+    ) -> &[crate::screens::select_ir::SelectIrBattleEntry] {
+        let source = self.select.ir_battle.source_sha256;
+        let selected = self.selected_ranking_sha256().filter(|sha256| Some(*sha256) == source);
+        self.select.select_ir.battle_entries_for(selected)
+    }
+
     pub(super) fn select_battle_choices(&self) -> Vec<SelectBattleChoice> {
         let row = self.selected_chart_row();
         let best_available = row.and_then(|row| row.best_score.as_ref()).is_some_and(|score| {
@@ -108,9 +116,7 @@ impl WinitApp {
             available: rival_name.is_some(),
         });
         choices.extend(
-            self.select
-                .select_ir
-                .battle_entries_for(self.select.ir_battle.source_sha256)
+            self.selected_ir_battle_entries()
                 .iter()
                 .cloned()
                 .map(Box::new)
@@ -673,9 +679,7 @@ impl WinitApp {
                 return false;
             };
             let Some(entry) = self
-                .select
-                .select_ir
-                .battle_entries_for(Some(chart.sha256))
+                .selected_ir_battle_entries()
                 .iter()
                 .find(|entry| entry.player_id == rival.ir_user_id)
                 .cloned()

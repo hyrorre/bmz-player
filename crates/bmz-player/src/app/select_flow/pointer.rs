@@ -404,7 +404,7 @@ impl WinitApp {
                     .select_skin_document()
                     .map(|document| document.select_ir_scope_binding)
                     .unwrap_or_default();
-                let selected_chart = self.selected_chart_sha256();
+                let selected_chart = self.selected_ranking_sha256();
                 let selected_course = self.selected_course_ir_target();
                 self.select.select_ir.set_skin_scroll_rate(
                     selected_chart,
@@ -457,8 +457,7 @@ impl WinitApp {
             if self.select.ir_battle.loading {
                 return;
             }
-            let len =
-                self.select.select_ir.battle_entries_for(self.select.ir_battle.source_sha256).len();
+            let len = self.select_battle_choices().len();
             let Some(next) = select_scroll_slider_index(value, len) else {
                 return;
             };

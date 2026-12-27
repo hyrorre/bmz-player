@@ -267,6 +267,10 @@ pub fn selectable_rival_ids(profile: &ProfileConfig) -> Vec<String> {
         .collect()
 }
 
+fn ranking_session(config: &IrConfig) -> Option<RankingSession> {
+    crate::ir::provider_key::primary_provider_config(config).and_then(RankingSession::for_provider)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ChartFetchKey {
     sha256: [u8; 32],
@@ -340,8 +344,8 @@ pub struct SelectIrRanking {
     in_flight: Option<(String, ChartFetchKey, Instant)>,
     pending: Option<(ChartFetchKey, Instant)>,
     last_chart: Option<ChartFetchKey>,
-    /// キャッシュが前提とするランキング条件 (rule mode / 解決済み score key)。
-    /// 変わったらキャッシュごと破棄する。
+    /// BMS-IR keeps other charts' filters and cooldowns across context changes.
+    /// Other providers invalidate the cache when this context changes.
     context: String,
     /// Shared by both caches. Each login fixes its own all_rules setting.
     bms_ir_session: Option<RankingSession>,
@@ -1000,6 +1004,92 @@ mod tests {
             assert_eq!(select.in_flight.as_ref().unwrap().1, replacement);
             assert!(!select.cache.contains_key(&sha));
         }
+    }
+
+    #[test]
+    fn bms_ir_views_recheck_the_selected_chart_and_options_before_the_next_frame() {
+        let url = "https://select-visible.test";
+        let config = bms_config(url);
+        RankingSession::logged_in(&url.parse().unwrap(), 123, true);
+        let sha = [7; 32];
+        let other = [8; 32];
+        let filter = bms_filter(Some([9; 16]), Some(100));
+        let update = |select: &mut SelectIrRanking, context, chart, filter: BmsIrChartFilter| {
+            select.update(
+                &config,
+                Path::new(""),
+                context,
+                filter.ln_policy,
+                filter.double_option,
+                filter.rule_mode,
+                Some(chart),
+                filter.md5,
+                filter.total_notes,
+            );
+        };
+        let mut select = SelectIrRanking::default();
+        update(&mut select, "first", sha, filter);
+        let (key, since) = select.pending.take().unwrap();
+        select.in_flight = Some(("first".into(), key, since));
+        assert_eq!(select.snapshot_for(&config, Some(sha)).state, SkinIrState::Loading);
+
+        let changed = BmsIrChartFilter { rule_mode: RuleMode::Lr2Oraja, ..filter };
+        update(&mut select, "second", other, changed);
+        assert_eq!(select.snapshot_for(&config, Some(sha)).state, SkinIrState::Waiting);
+        let mut global = raw_global_ranking(sha, 2, 1500, 4);
+        global.all_rules = Some(serde_json::from_str(r#"{"applied":true}"#).unwrap());
+        let mut friends = raw_self_and_rivals_ranking(sha, 1, 1500, 2);
+        friends.all_rules = global.all_rules.clone();
+        select
+            .sender
+            .send(("first".into(), sha, since, Ok((global, Some(Ok(friends)), None))))
+            .unwrap();
+        update(&mut select, "second", other, changed);
+        assert!(select.cache.contains_key(&sha));
+        let scope = SelectIrRankingScope::SelfAndRivals;
+        let check_views = |select: &SelectIrRanking, visible| {
+            let snapshot = select.snapshot_for_scope(&config, Some(sha), scope);
+            assert_eq!(snapshot.state == SkinIrState::Loaded, visible);
+            assert_eq!(snapshot.rival_scope_supported, visible);
+            assert_eq!(select.supports_scope(&config, Some(sha), scope), visible);
+            assert_eq!(!select.battle_entries_for(Some(sha)).is_empty(), visible);
+            let target = select.resolved_target_for(&config, Some(sha), TargetOption::IrTop, None);
+            assert_eq!(target.is_some(), visible);
+        };
+        check_views(&select, false);
+        assert!(!select.matches_selection(&config, sha, filter));
+
+        // A RANDOM SELECT or course launch can request this exact chart off cursor.
+        let play_target = |select: &SelectIrRanking, filter| {
+            select.resolved_target_for_filter(&config, sha, filter, TargetOption::IrTop, None)
+        };
+        assert_eq!(play_target(&select, Some(filter)).unwrap().ex_score, 1500);
+        assert!(play_target(&select, Some(changed)).is_none());
+        assert!(play_target(&select, None).is_none());
+
+        // Returning under the same conditions can reuse that late response.
+        update(&mut select, "first", sha, filter);
+        assert!(select.pending.is_none());
+        assert!(select.matches_selection(&config, sha, filter));
+        check_views(&select, true);
+        for current in [
+            changed,
+            BmsIrChartFilter { ln_policy: LnScorePolicy::ForceCn, ..filter },
+            BmsIrChartFilter { double_option: DoubleOptionScoreBucket::Battle, ..filter },
+            BmsIrChartFilter { total_notes: None, ..filter },
+            BmsIrChartFilter { md5: None, ..filter },
+        ] {
+            // An option input can be followed by a G-BATTLE input before update().
+            assert!(!select.matches_selection(&config, sha, current));
+            assert!(play_target(&select, Some(current)).is_none());
+            // A stale entry for the same SHA must also fail the view's own filter check.
+            select.cache.get_mut(&sha).unwrap().bms_ir_filter = Some(current);
+            check_views(&select, false);
+            select.cache.get_mut(&sha).unwrap().bms_ir_filter = Some(filter);
+        }
+        RankingSession::logged_in(&url.parse().unwrap(), 123, false);
+        assert!(!select.matches_selection(&config, sha, filter));
+        assert!(play_target(&select, Some(filter)).is_none());
     }
 
     #[test]

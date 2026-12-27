@@ -1,9 +1,5 @@
 use super::*;
 
-fn ranking_session(config: &IrConfig) -> Option<RankingSession> {
-    crate::ir::provider_key::primary_provider_config(config).and_then(RankingSession::for_provider)
-}
-
 impl SelectIrRanking {
     fn update_context(&mut self, ir_config: &IrConfig, context: &str) {
         let session = ranking_session(ir_config);
@@ -28,38 +24,21 @@ impl SelectIrRanking {
         ChartFetchKey { sha256, bms_ir_filter: self.bms_ir_session.as_ref().map(|_| filter) }
     }
 
+    /// Input can change the cursor or options before the next frame updates last_chart.
+    pub(crate) fn matches_selection(
+        &self,
+        config: &IrConfig,
+        sha256: [u8; 32],
+        filter: BmsIrChartFilter,
+    ) -> bool {
+        self.bms_ir_session == ranking_session(config)
+            && (self.bms_ir_session.is_none()
+                || self.last_chart == Some(self.chart_key(sha256, filter)))
+    }
+
     fn retry_delay(&self, error: &anyhow::Error) -> Option<Duration> {
         self.bms_ir_session.as_ref()?;
         crate::ir::bms_ir::ranking_retry_delay(error)
-    }
-
-    pub(crate) fn matches_library_ranking(
-        &self,
-        config: &IrConfig,
-        chart: &crate::storage::library_db::ChartListItem,
-        key: ScoreKey,
-        conversion: crate::config::profile_config::KeyModeConversionConfig,
-    ) -> bool {
-        let Some(total_notes) = crate::ir::ranking::library_total_notes(
-            chart,
-            key.ln_policy,
-            key.double_option,
-            conversion,
-        ) else {
-            return false;
-        };
-        let filter = BmsIrChartFilter {
-            md5: Some(chart.md5),
-            total_notes: Some(total_notes),
-            ln_policy: key.ln_policy,
-            double_option: key.double_option,
-            rule_mode: key.rule_mode,
-        };
-        self.bms_ir_session == ranking_session(config)
-            && self
-                .cache
-                .get(&chart.sha256)
-                .is_some_and(|entry| entry.bms_ir_filter == Some(filter))
     }
 
     /// 選択中のrianIRライバルだけを全曲キャッシュする。切り替え直後は

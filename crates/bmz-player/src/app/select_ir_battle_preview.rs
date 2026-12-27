@@ -119,9 +119,7 @@ impl WinitApp {
                     .iter()
                     .find(|rival| rival.id == self.boot.profile_config.rival.active_rival)
                     && let Some(entry) = self
-                        .select
-                        .select_ir
-                        .battle_entries_for(Some(chart.sha256))
+                        .selected_ir_battle_entries()
                         .iter()
                         .find(|entry| entry.player_id == rival.ir_user_id)
                 {
