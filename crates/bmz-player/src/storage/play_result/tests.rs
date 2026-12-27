@@ -341,6 +341,174 @@ fn save_manual_slot(
 }
 
 #[test]
+fn lr2_s_random_history_retains_each_attempt_independently_of_replay_saving() {
+    use crate::config::profile_config::{AssistLongNoteMode, AssistOptionConfig};
+    use crate::storage::replay::{RecordedBmzModifiers, SEED_SCHEME_BEATORAJA_24BIT_V1};
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    for (played_at, source, first, second, scheme, flip, auto_save) in [
+        (
+            1,
+            SourceKeyMode::K5,
+            ArrangeOption::SRandom,
+            ArrangeOption::Random,
+            SRandomScheme::OpenLr2V1,
+            DoubleOption::Off,
+            false,
+        ),
+        (
+            2,
+            SourceKeyMode::K14,
+            ArrangeOption::Random,
+            ArrangeOption::SRandom,
+            SRandomScheme::Lm120HzV1,
+            DoubleOption::Flip,
+            true,
+        ),
+        (
+            3,
+            SourceKeyMode::K10,
+            ArrangeOption::SRandom,
+            ArrangeOption::SRandom,
+            SRandomScheme::Legacy40MsV1,
+            DoubleOption::Flip,
+            false,
+        ),
+        (
+            4,
+            SourceKeyMode::K9,
+            ArrangeOption::SRandom,
+            ArrangeOption::Normal,
+            SRandomScheme::OpenLr2V1,
+            DoubleOption::Off,
+            false,
+        ),
+    ] {
+        let modifiers = (source == SourceKeyMode::K9).then(|| {
+            RecordedBmzModifiers::capture(
+                AssistOptionConfig {
+                    long_note_mode: AssistLongNoteMode::AddLn,
+                    long_note_rate: 1.0,
+                    ..Default::default()
+                },
+                1024,
+            )
+        });
+        let request = StorePlayResultRequest {
+            source_key_mode: Some(source),
+            rule_mode: "Lr2".into(),
+            arrange: first,
+            arrange_2p: second,
+            applied_double_option: flip,
+            lr2_seed: Some(0),
+            seed_scheme: SEED_SCHEME_BEATORAJA_24BIT_V1.into(),
+            arrange_seed: Some(31),
+            arrange_seed_2p: source.is_double().then_some(79),
+            s_random_scheme: scheme,
+            s_random_scheme_2p: source.is_double().then_some(SRandomScheme::NoThresholdV1),
+            bms_random_choices: vec![1, 2],
+            bms_switch_choices: vec![3],
+            bmz_chart_modifiers: modifiers,
+            ..manual_replay_request(played_at)
+        };
+        let stored = store_play_result(
+            &mut db,
+            &paths,
+            &ReplayConfig { auto_save, slot_rules: [ReplaySlotRule::Always; 4] },
+            &play_result(false),
+            request,
+        )
+        .unwrap();
+        assert_eq!(!stored.replay_path.is_empty(), auto_save);
+        let (json, p1, p2, applied, bucket): (String, String, String, String, String) =
+            db.conn().query_row(
+                "SELECT l.layout_json, h.arrange, h.arrange_2p, h.applied_double_option, h.double_option
+                 FROM score_history h JOIN score_history_lr2_s_random l ON l.score_history_id=h.id
+                 WHERE h.id=?1",
+                [stored.score_history_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            ).unwrap();
+        let layout: Lr2SRandomLayout = serde_json::from_str(&json).unwrap();
+        assert_eq!(layout.source_key_mode, source.raw());
+        assert_eq!(layout.lr2_seed, Some(0));
+        assert_eq!(layout.arrange_seed, Some(31));
+        assert_eq!(layout.arrange_seed_2p, source.is_double().then_some(79));
+        assert_eq!(layout.s_random_scheme, scheme.as_str());
+        assert_eq!(
+            layout.s_random_scheme_2p.as_deref(),
+            source.is_double().then_some("no_threshold_v1")
+        );
+        assert_eq!(layout.bms_random_choices, [1, 2]);
+        assert_eq!(layout.bms_switch_choices, [3]);
+        assert_eq!(layout.bmz_chart_modifiers, modifiers);
+        assert_eq!(p1, first.to_persistent_str());
+        assert_eq!(p2, second.to_persistent_str());
+        assert_eq!(applied, flip.to_persistent_str());
+        assert_eq!(bucket, DoubleOptionScoreBucket::Off.as_str());
+    }
+}
+
+#[test]
+fn lr2_s_random_history_is_atomic_and_does_not_backfill_old_scores() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 55);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    let mut db = ScoreDatabase::from_connection(conn);
+    let mut old = crate::storage::score_db::fixture_score_record(4, ClearType::Normal);
+    old.rule_mode = "Lr2".into();
+    old.arrange = "SRandom".into();
+    old.random_seed = Some(1);
+    let id = db.insert_score(&old).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO score_history_lr2_pms (score_history_id, lr2_seed) VALUES (?1, 313)",
+            [id],
+        )
+        .unwrap();
+    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    let counts = |db: &ScoreDatabase| -> (i64, i64, i64) {
+        db.conn()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM score_history),
+                    (SELECT COUNT(*) FROM score_history_lr2_pms WHERE lr2_seed=313),
+                    (SELECT COUNT(*) FROM score_history_lr2_s_random)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(counts(&db), (1, 1, 0));
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER broken_layout BEFORE INSERT ON score_history_lr2_s_random
+         BEGIN SELECT RAISE(ABORT, 'simulated layout failure'); END;",
+        )
+        .unwrap();
+    let request = StorePlayResultRequest {
+        source_key_mode: Some(bmz_core::key_mode::SourceKeyMode::K7),
+        rule_mode: "Lr2".into(),
+        arrange: ArrangeOption::SRandom,
+        lr2_seed: Some(1),
+        ..manual_replay_request(2)
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, _) = manual_replay_fixture(temp.path());
+    let err = store_play_result(
+        &mut db,
+        &paths,
+        &ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] },
+        &play_result(false),
+        request,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("simulated layout failure"), "{err:#}");
+    assert_eq!(counts(&db), (1, 1, 0));
+}
+
+#[test]
 fn freq_is_saved_with_scores_without_a_replay_file() {
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut db) = manual_replay_fixture(temp.path());

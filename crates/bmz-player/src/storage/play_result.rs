@@ -18,8 +18,9 @@ use super::replay::{
     save_replay_with_hash_and_size, saved_replay_info,
 };
 use super::score_db::{
-    CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, ReplaySlotRecord, ScoreDatabase,
-    ScoreInsertMode, ScoreRecord, ScoreRecordMetadata,
+    CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, Lr2HistoryLayout, Lr2PmsLayout,
+    Lr2SRandomLayout, ReplaySlotRecord, ScoreDatabase, ScoreInsertMode, ScoreRecord,
+    ScoreRecordMetadata,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -131,6 +132,60 @@ pub struct CandidateMetrics {
     pub clear_rank: u8,
 }
 
+impl StorePlayResultRequest {
+    /// Capture the resolved play, even if the player chose not to save input
+    /// replays. Do not include the display-only second side of a battle.
+    fn lr2_history_layout(&self) -> Option<Lr2HistoryLayout> {
+        use bmz_core::key_mode::SourceKeyMode;
+        let source = self.source_key_mode?;
+        let modifiers = self.bmz_chart_modifiers.filter(|m| m.active());
+        // Native nine-key tables (including mirrored copies) may have no
+        // equivalent 24-bit seed. A modified S-RANDOM needs more than the
+        // schema 54 seed and pattern to reconstruct its LN and mine placement.
+        if source == SourceKeyMode::K9
+            && (matches!(
+                self.arrange,
+                ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
+            ) || (self.arrange == ArrangeOption::SRandom
+                && self.s_random_scheme == SRandomScheme::OpenLr2V1
+                && modifiers.is_none()))
+            && !self.arrange_2p.is_per_note()
+            && let Some(seed) = self.lr2_seed
+        {
+            return Some(Lr2HistoryLayout::Pms(Lr2PmsLayout {
+                seed,
+                pattern: self.arrange_pattern.clone(),
+            }));
+        }
+        let s_random = |option| matches!(option, ArrangeOption::SRandom | ArrangeOption::SRandomEx);
+        if !matches!(
+            source,
+            SourceKeyMode::K5
+                | SourceKeyMode::K7
+                | SourceKeyMode::K9
+                | SourceKeyMode::K10
+                | SourceKeyMode::K14
+        ) || self.applied_double_option.is_battle()
+            || !(s_random(self.arrange) || (source.is_double() && s_random(self.arrange_2p)))
+        {
+            return None;
+        }
+        Some(Lr2HistoryLayout::SRandom(Lr2SRandomLayout {
+            source_key_mode: source.raw(),
+            lr2_seed: self.lr2_seed,
+            arrange_seed: self.arrange_seed,
+            arrange_seed_2p: self.arrange_seed_2p,
+            s_random_scheme: self.s_random_scheme.as_str().into(),
+            s_random_scheme_2p: self.s_random_scheme_2p.map(|scheme| scheme.as_str().into()),
+            h_random_threshold_ms: self.h_random_threshold_ms,
+            lane_shuffle_pattern: self.arrange_pattern.clone(),
+            bms_random_choices: self.bms_random_choices.clone(),
+            bms_switch_choices: self.bms_switch_choices.clone(),
+            bmz_chart_modifiers: modifiers,
+        }))
+    }
+}
+
 pub fn store_play_result(
     score_db: &mut ScoreDatabase,
     profile_paths: &ProfilePaths,
@@ -148,22 +203,8 @@ pub fn store_play_result(
     let mut pending = None;
 
     let keep_replay = request.update_score && !result.autoplay;
-    // The shared PMS table (including a mirrored battle copy) need not have a
-    // corresponding 24-bit seed. Keep it with the EX history for MYBEST ghosts.
-    let pms_layout = if keep_replay
-        && request.source_key_mode == Some(bmz_core::key_mode::SourceKeyMode::K9)
-        && rule_mode == bmz_gameplay::rule::RuleMode::Lr2
-        && (matches!(
-            arrange,
-            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random
-        ) || (arrange == ArrangeOption::SRandom
-            && request.s_random_scheme == SRandomScheme::OpenLr2V1))
-        && !arrange_2p.is_per_note()
-    {
-        request.lr2_seed.map(|seed| super::score_db::Lr2PmsLayout {
-            seed,
-            pattern: request.arrange_pattern.clone(),
-        })
+    let layout = if keep_replay && rule_mode == bmz_gameplay::rule::RuleMode::Lr2 {
+        request.lr2_history_layout()
     } else {
         None
     };
@@ -253,7 +294,7 @@ pub fn store_play_result(
             request.mode.score_insert_mode(),
             request.kaleid.as_ref(),
             &request.ir_privacy,
-            pms_layout,
+            layout,
         )?
     } else {
         score_db.update_score_clear_only(&record)?;

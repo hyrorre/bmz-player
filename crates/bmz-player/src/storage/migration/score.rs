@@ -1499,4 +1499,13 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              );",
         ],
     },
+    Migration {
+        version: 55,
+        statements: &[
+            "CREATE TABLE score_history_lr2_s_random (
+                score_history_id INTEGER PRIMARY KEY REFERENCES score_history(id) ON DELETE CASCADE,
+                layout_json TEXT NOT NULL
+             );",
+        ],
+    },
 ];

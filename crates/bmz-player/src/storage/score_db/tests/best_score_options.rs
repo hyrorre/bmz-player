@@ -78,7 +78,7 @@ fn pms_ghost_layout_tracks_only_the_ex_history_across_migration() {
             ScoreInsertMode::Full,
             None,
             &Default::default(),
-            Some(Lr2PmsLayout { seed, pattern: None }),
+            Some(Lr2HistoryLayout::Pms(Lr2PmsLayout { seed, pattern: None })),
         )
         .unwrap();
     }
