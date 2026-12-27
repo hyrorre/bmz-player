@@ -3,7 +3,11 @@ use bmz_core::judge::Judge;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{BmsIrClient, authenticated_request_value, parse_player_id};
+use super::{
+    BmsIrClient, RankingSession, authenticated_fields_value, is_old_ir_score, parse_player_id,
+    ranking_chart_fields,
+};
+use crate::ir::ranking::ChartRankingQuery;
 use crate::storage::score_db::{battle_ghost_judges, decode_battle_ghost};
 use crate::storage::score_import::decode_lr2_battle_ghost;
 
@@ -41,18 +45,38 @@ impl BmsIrClient {
     pub(crate) async fn fetch_battle_ghost(
         &self,
         score_id: &str,
+        query: &ChartRankingQuery,
         player_id: &str,
         game_token: &str,
     ) -> Result<Option<Vec<Judge>>> {
         if score_id.trim().is_empty() {
             bail!("BMS-IR battle score ID is empty");
         }
-        let request = authenticated_request_value(
-            parse_player_id(player_id)?,
-            game_token,
-            "score_id",
-            Value::String(score_id.to_owned()),
+        RankingSession::check_current(
+            query.bms_ir_session.as_ref(),
+            self.base_url.as_str(),
+            player_id,
         )?;
+        let mut fields = if is_old_ir_score(score_id) {
+            let session = query
+                .bms_ir_session
+                .as_ref()
+                .filter(|session| session.old_ir_ghost())
+                .context("BMS-IR old IR ghosts are not supported")?;
+            ranking_chart_fields(
+                &query.chart_sha256_hex,
+                query.chart_md5_hex.as_deref(),
+                query.total_notes,
+                query.ln_policy.as_str(),
+                query.double_option,
+                query.rule_mode,
+                session.all_rules() == Some(true),
+            )
+        } else {
+            serde_json::json!({})
+        };
+        fields["score_id"] = score_id.into();
+        let request = authenticated_fields_value(parse_player_id(player_id)?, game_token, fields)?;
         let mut response = self
             .http
             .post(self.endpoint("/api/bmz-player/v1/ghost")?)

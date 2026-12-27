@@ -347,7 +347,7 @@ pub struct SelectIrRanking {
     /// BMS-IR keeps other charts' filters and cooldowns across context changes.
     /// Other providers invalidate the cache when this context changes.
     context: String,
-    /// Shared by both caches. Each login fixes its own all_rules setting.
+    /// Shared by both caches. Each login fixes its ranking capabilities.
     bms_ir_session: Option<RankingSession>,
     sender: Sender<FetchResult>,
     receiver: Receiver<FetchResult>,
@@ -606,6 +606,37 @@ mod tests {
             assert_eq!(entry.player_name, name);
             assert_eq!(entry.player_id, "player");
             assert_eq!(raw.ranking.entries[0].player.display_name, "player");
+        }
+    }
+
+    #[test]
+    fn old_ir_battle_needs_capability_and_explicit_ghost_availability() {
+        let mut raw = raw_global_ranking([7; 32], 1, 1800, 3);
+        let url = "https://old-ir-battle.test";
+        let score = &mut raw.ranking.entries[0].score;
+        score.score_id = Some("old-ir:42".into());
+        score.seed_scheme = Some("beatoraja".into());
+        score.random_seed = Some(2239);
+        for ranking_all_rules in [false, true] {
+            for old_ir_ghost in [false, true] {
+                RankingSession::record_login(
+                    &url.parse().unwrap(),
+                    123,
+                    crate::ir::bms_ir::BmsIrCapabilities { ranking_all_rules, old_ir_ghost },
+                );
+                let session = RankingSession::current(url, "123").unwrap();
+                for available in [None, Some(false), Some(true)] {
+                    raw.ranking.entries[0].record = Some(crate::ir::types::IrRankingRecord {
+                        client_kind: "lr2".into(),
+                        rule_mode: "Lr2Oraja".into(),
+                        ghost_available: available,
+                        seed_replayable: Some(true),
+                    });
+                    let row = battle_entries(&raw, Some(&session)).remove(0);
+                    assert_eq!(row.ghost_available, old_ir_ghost && available == Some(true));
+                    assert_eq!(row.seed_for(bmz_core::key_mode::SourceKeyMode::K7), Some(2239));
+                }
+            }
         }
     }
 
@@ -1053,6 +1084,17 @@ mod tests {
             assert_eq!(snapshot.rival_scope_supported, visible);
             assert_eq!(select.supports_scope(&config, Some(sha), scope), visible);
             assert_eq!(!select.battle_entries_for(Some(sha)).is_empty(), visible);
+            let query = select.bms_ir_battle_query(&config, Path::new("profile"), sha);
+            assert_eq!(query.is_some(), visible);
+            if let Some(query) = query {
+                assert_eq!(query.chart_sha256_hex, hash_to_hex(&sha));
+                assert_eq!(query.chart_md5_hex, Some(hash_to_hex(&[9; 16])));
+                assert_eq!(query.total_notes, filter.total_notes);
+                assert_eq!(query.ln_policy, filter.ln_policy);
+                assert_eq!(query.double_option, filter.double_option);
+                assert_eq!(query.rule_mode, filter.rule_mode);
+                assert_eq!(query.bms_ir_session, select.bms_ir_session);
+            }
             let target = select.resolved_target_for(&config, Some(sha), TargetOption::IrTop, None);
             assert_eq!(target.is_some(), visible);
         };
@@ -1089,6 +1131,7 @@ mod tests {
         }
         RankingSession::logged_in(&url.parse().unwrap(), 123, false);
         assert!(!select.matches_selection(&config, sha, filter));
+        assert!(select.bms_ir_battle_query(&config, Path::new("profile"), sha).is_none());
         assert!(play_target(&select, Some(filter)).is_none());
     }
 
