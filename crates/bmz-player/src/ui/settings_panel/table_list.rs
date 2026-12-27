@@ -85,7 +85,11 @@ enum FetchedList {
         skipped: usize,
         view: ListView,
     },
-    Failed(String),
+    Failed {
+        /// URL the error belongs to.
+        source: String,
+        message: String,
+    },
 }
 
 #[derive(Default)]
@@ -103,12 +107,15 @@ impl TableListPickerState {
         self.receiver.is_some()
     }
 
-    /// Forgets the fetched list once the selected source no longer matches it,
-    /// so an old list cannot pass for the source shown in the dropdown.
+    /// Forgets the fetched list or its error once the selected source no
+    /// longer matches it, so an old list cannot pass for the source shown in
+    /// the dropdown and an old error cannot show under a new source.
     fn drop_stale_list(&mut self) {
         let stale = match &self.list {
-            FetchedList::Ready { source, .. } => source != &self.selected_list_url(),
-            _ => false,
+            FetchedList::Ready { source, .. } | FetchedList::Failed { source, .. } => {
+                source != &self.selected_list_url()
+            }
+            FetchedList::Nothing => false,
         };
         if stale {
             self.list = FetchedList::Nothing;
@@ -129,13 +136,14 @@ impl TableListPickerState {
             return;
         }
         self.list = match load.result {
-            Ok(fetch) if fetch.entries.is_empty() => {
-                FetchedList::Failed(tr!(text, "settings-tables-list-empty"))
-            }
+            Ok(fetch) if fetch.entries.is_empty() => FetchedList::Failed {
+                source: load.url,
+                message: tr!(text, "settings-tables-list-empty"),
+            },
             Ok(TableListFetch { entries, skipped }) => {
                 FetchedList::Ready { source: load.url, entries, skipped, view: ListView::default() }
             }
-            Err(error) => FetchedList::Failed(error),
+            Err(error) => FetchedList::Failed { source: load.url, message: error },
         };
         // The modal is shown through the context and would stay clickable in a
         // read-only panel, so wait for an editable one.
@@ -144,7 +152,10 @@ impl TableListPickerState {
 
     fn start_load(&mut self, url: String, text: Localizer) {
         if url.is_empty() {
-            self.list = FetchedList::Failed(tr!(text, "settings-tables-list-url-required"));
+            self.list = FetchedList::Failed {
+                source: url,
+                message: tr!(text, "settings-tables-list-url-required"),
+            };
             return;
         }
         // Whatever was shown belongs to an earlier fetch. The result of this
@@ -371,8 +382,8 @@ pub(in crate::ui) fn build_table_list_import(
             ui.label(tr!(text, "common-loading"));
         });
     }
-    if let FetchedList::Failed(error) = &state.list {
-        ui.colored_label(egui::Color32::RED, error.as_str());
+    if let FetchedList::Failed { message, .. } = &state.list {
+        ui.colored_label(egui::Color32::RED, message.as_str());
     }
     if let Some(url) = load_url {
         state.start_load(url, text);
@@ -604,10 +615,10 @@ mod tests {
 
     /// The error on screen. Panics when there is none.
     fn failure(state: &TableListPickerState) -> &str {
-        let FetchedList::Failed(error) = &state.list else {
+        let FetchedList::Failed { message, .. } = &state.list else {
             panic!("no error on screen: {:?}", state.list);
         };
-        error
+        message
     }
 
     /// A picker that asked for the custom `LIST_URL` and is waiting for it.
@@ -868,7 +879,7 @@ mod tests {
         // Switching the source must not bring the old rows back.
         state.custom_url = "https://example.com/other.json".to_owned();
         state.drop_stale_list();
-        assert!(matches!(state.list, FetchedList::Failed(_)));
+        assert!(matches!(state.list, FetchedList::Nothing));
         assert!(!state.modal_open);
 
         // A frame with nothing to reopen keeps the modal closed.
@@ -897,6 +908,42 @@ mod tests {
         );
         assert!(!state.modal_open);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn switching_the_source_clears_the_previous_sources_error() {
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            custom_url: "https://example.com/a.json".to_owned(),
+            list: FetchedList::Failed {
+                source: "https://example.com/a.json".to_owned(),
+                message: "The table list is empty".to_owned(),
+            },
+            ..Default::default()
+        };
+
+        // The same source keeps its error.
+        state.drop_stale_list();
+        assert!(matches!(state.list, FetchedList::Failed { .. }));
+
+        // Another source shows nothing until its own result arrives.
+        state.custom_url = "https://example.com/b.json".to_owned();
+        state.drop_stale_list();
+        assert!(matches!(state.list, FetchedList::Nothing));
+    }
+
+    #[test]
+    fn typing_a_url_clears_the_url_required_error() {
+        let mut state = TableListPickerState {
+            choice: TableListSourceChoice::Custom,
+            list: FetchedList::Failed { source: String::new(), message: "URL required".to_owned() },
+            ..Default::default()
+        };
+
+        state.custom_url = "https://example.com/a.json".to_owned();
+        state.drop_stale_list();
+
+        assert!(matches!(state.list, FetchedList::Nothing));
     }
 
     #[test]
