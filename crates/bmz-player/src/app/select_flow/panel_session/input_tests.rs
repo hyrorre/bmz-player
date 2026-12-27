@@ -96,6 +96,19 @@ impl PanelInput {
 }
 
 #[test]
+fn escape_can_close_a_released_panel_even_before_debounce_finishes() {
+    let mut state = PanelInput::new(20);
+    state.button(0, "Button9", true);
+    assert!(!state.session.can_close_on_escape());
+    state.button(50, "Button9", false);
+    assert!(state.session.can_close_on_escape());
+    state.session.cancel(false, false);
+    state.frame(100);
+    assert_eq!(state.session.panel, 0);
+    assert!(!state.session.can_close_on_escape());
+}
+
+#[test]
 fn suppressed_press_and_final_release_continue_the_original_hold() {
     let mut state = PanelInput::new(20);
     assert!(state.button(0, "Button9", true));

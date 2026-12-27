@@ -137,7 +137,7 @@ impl WinitApp {
             && (self.select.option_session.opened_by_click
                 || (self.owned_key_filter_active() && self.select.select_option_panel != 0))
         {
-            self.close_clicked_select_panel();
+            self.close_select_option_panel();
             return;
         }
         if self.detail_options_active() {

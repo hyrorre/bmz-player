@@ -443,6 +443,7 @@ EXTRA NOTE DEPTHは、BGMから配置できるノーツのうち曲全体で何�
   - 離した位置、READY中からの押しっぱなし、[採点が確定した後の空打ち](gameplay-runtime.md#リプレイの入力表示)は表示しません。
   - シークやリプレイの動画出力にも反映します。オートプレイとG-BATTLEの対戦相手には表示しません。再生前に判定を計算するため、特にLR2ルールで長い曲を再生すると、読み込みに時間がかかることがあります。プレイの判定・スコア・キー音とリプレイファイルの内容は変わりません。
 - 「選曲画面の 設定 → 表示」では、`CONSTANT FADE`の下に`HS ANIMATION`（HS変更時のアニメーション時間、10ms刻み）と`E2+KEY GREEN INVERT`があり、末尾に`SHOW HIDDEN NOTES`（不可視ノーツ表示）と`SHOW REPLAY INPUTS`（リプレイの入力表示）があります。
+- 実験的な詳細オプションの対応スキンでは、詳細パネルの「ASSIST / MODIFIER」で `MARK NOTE` の右にある `SHOW HIDDEN NOTES` と `SHOW REPLAY INPUTS` からも変更できます。
 - 「FAST/SLOW MODE」の `THRESHOLD` は、WMIIやECFNなどの判定詳細のFAST/SLOW文字にも適用します。PGREATは誤差の絶対値が `FAST/SLOW LIMIT` 以上で早い・遅いの方向がある場合に表示し、`AUTO` では表示しません。GREAT以下は方向があるときに表示します。
   閾値が0の場合、打鍵がノーツの時刻に一致したPGREATではFAST/SLOWの文字が消え、数値は0 msになります。
   同梱のRmz-skinは「Fast/Slow Threshold」が「Default」のときにこの設定を使い、ms表示では整数で0 msになる打鍵を隠します。改造LR2のFAST/SLOW表示（ref 210）にも適用します。
@@ -474,6 +475,7 @@ EXTRA NOTE DEPTHは、BGMから配置できるノーツのうち曲全体で何�
 ### AUTO SCRATCHのノーツ表示
 
 「BMZ メニュー → プレイ → アシスト」の「AUTO SCRATCHのノーツを非表示」、または「選曲画面の 設定 → PLAY → ASSIST」の`HIDE AUTO SCRATCH NOTES`で切り替えます。
+実験的な詳細オプションの対応スキンでは、詳細パネルの「ASSIST / MODIFIER」の先頭に `AUTO SCRATCH` と `HIDE AUTO SCRATCH NOTES` が並びます。どちらもプロファイル共通です。
 プロファイルごとに`play.hide_auto_scratch_notes`へ保存し、既定はOFFです。
 ONにすると、AUTO SCRATCHやBATTLE ASで自動演奏するスクラッチレーンのノーツを非表示にします。全体AUTOPLAY中も同じです。キー音は引き続き鳴ります。
 このレーンのノーツは設定にかかわらず判定・コンボ・総ノーツ数に含めません（[採点](score-persistence.md#auto-scratchの採点)）。

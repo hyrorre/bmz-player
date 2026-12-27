@@ -334,18 +334,20 @@ impl WinitApp {
             self.reset_detail_options_input();
             return;
         }
+        if standard == Some(StandardKey::Escape)
+            && pressed
+            && !repeat
+            && self.select.option_session.can_close_on_escape()
+        {
+            self.close_select_option_panel();
+            return;
+        }
         if self.route_detail_options_input(input) {
             return;
         }
         let clicked = self.select.option_session.opened_by_click;
-        if clicked {
-            if standard == Some(StandardKey::Escape) && pressed && !repeat {
-                self.close_clicked_select_panel();
-                return;
-            }
-            if self.select.select_option_panel != 1 && !self.owned_key_filter_active() {
-                return;
-            }
+        if clicked && self.select.select_option_panel != 1 && !self.owned_key_filter_active() {
+            return;
         }
         if (clicked || self.detail_options_enabled()) && self.select.select_option_panel == 1 {
             if pressed && !repeat {
