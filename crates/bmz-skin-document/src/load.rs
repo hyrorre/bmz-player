@@ -475,6 +475,23 @@ impl ExpansionBudget {
     }
 }
 
+fn resolve_include(
+    include: &JsonValue,
+    current_dir: &Path,
+    context: &SkinPathContext,
+    active: &[PathBuf],
+    budget: &mut ExpansionBudget,
+) -> Result<PathBuf> {
+    let path = load_included_json_with_context(include, current_dir, context)?;
+    anyhow::ensure!(!active.contains(&path), "cyclic skin json include: {}", path.display());
+    anyhow::ensure!(
+        budget.files < MAX_EXPANSION_FILES,
+        "skin json expansion exceeds maximum files ({MAX_EXPANSION_FILES})"
+    );
+    budget.files += 1;
+    Ok(path)
+}
+
 fn expand_include(
     include: &JsonValue,
     current_dir: &Path,
@@ -484,13 +501,7 @@ fn expand_include(
     budget: &mut ExpansionBudget,
     depth: usize,
 ) -> Result<JsonValue> {
-    let path = load_included_json_with_context(include, current_dir, context)?;
-    anyhow::ensure!(!active.contains(&path), "cyclic skin json include: {}", path.display());
-    anyhow::ensure!(
-        budget.files < MAX_EXPANSION_FILES,
-        "skin json expansion exceeds maximum files ({MAX_EXPANSION_FILES})"
-    );
-    budget.files += 1;
+    let path = resolve_include(include, current_dir, context, active, budget)?;
     active.push(path.clone());
     let result = expand_json_skin_value_inner(
         load_json_value(&path)?,
@@ -639,7 +650,19 @@ fn expand_json_skin_value_inner(
             let mut expanded = JsonMap::new();
             for (key, value) in object {
                 if crate::SKIN_LABEL_FIELDS.contains(&key.as_str()) {
-                    budget.count_literal(&value, depth + 1)?;
+                    // Only the whole dictionary can be external. An item named
+                    // "include" has an object value and remains a literal key.
+                    let (value, label_depth) = if let Some(map) = value.as_object()
+                        && map.len() == 1
+                        && let Some(include) = map.get("include").filter(|v| v.is_string())
+                    {
+                        check_expansion_depth(depth + 2)?;
+                        let path = resolve_include(include, current_dir, context, active, budget)?;
+                        (load_json_value(&path)?, depth + 2)
+                    } else {
+                        (value, depth + 1)
+                    };
+                    budget.count_literal(&value, label_depth)?;
                     expanded.insert(key, value);
                     continue;
                 }
@@ -769,6 +792,74 @@ mod include_tests {
         assert_eq!(doc.filepath_labels["if"].name["ja"], "条件");
         assert_eq!(doc.filepath_labels["value"].name["ja"], "値");
         assert_eq!(doc.offset_labels["include"]["ja"], "表示位置");
+        Ok(())
+    }
+
+    #[test]
+    fn label_dictionaries_include_relative_to_the_declaring_header() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parts = root.path().join("parts");
+        std::fs::create_dir(&parts)?;
+        let path = root.path().join("skin.json");
+        std::fs::write(&path, r#"{"include":"parts/header.json"}"#)?;
+        let header = serde_json::json!({
+            "type": 5,
+            "propertyLabels": {"include": "options.json"},
+            "filepathLabels": {"include": "files.json"},
+            "offsetLabels": {"include": "positions.json"}
+        });
+        std::fs::write(parts.join("header.json"), header.to_string())?;
+        std::fs::write(parts.join("options.json"), r#"{"include":{"name":{"en":"Option"}}}"#)?;
+        std::fs::write(
+            parts.join("files.json"),
+            r#"{"if":{"items":{"img/Blue.png":{"ja":"青"}}},"value":{"name":{"en":"Image"}}}"#,
+        )?;
+        std::fs::write(parts.join("positions.json"), r#"{"include":{"ja":"位置"}}"#)?;
+        let doc = crate::SkinDocument::load_typed_beatoraja_json(&path)?.unwrap();
+        assert_eq!(doc.property_labels["include"].name["en"], "Option");
+        assert_eq!(doc.filepath_labels["if"].items["img/Blue.png"]["ja"], "青");
+        assert_eq!(doc.filepath_labels["value"].name["en"], "Image");
+        assert_eq!(doc.offset_labels["include"]["ja"], "位置");
+        Ok(())
+    }
+
+    #[test]
+    fn label_includes_do_not_expand_nested_or_mixed_directives() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let literal = serde_json::json!({"include": "missing.json"});
+        std::fs::write(root.path().join("labels.json"), literal.to_string())?;
+        let raw = serde_json::json!({
+            "propertyLabels": {"include": "labels.json"},
+            "filepathLabels": {"include": "missing.json", "other": {}},
+            "offsetLabels": {"position": literal}
+        });
+        let expanded = expand_json_skin_value(raw.clone(), root.path(), root.path(), &[])?;
+        assert_eq!(expanded["propertyLabels"], literal);
+        assert_eq!(expanded["filepathLabels"], raw["filepathLabels"]);
+        assert_eq!(expanded["offsetLabels"], raw["offsetLabels"]);
+        Ok(())
+    }
+
+    #[test]
+    fn label_includes_share_the_file_depth_and_node_limits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("labels.json"), r#"{"include":{"ja":"位置"}}"#)?;
+        let context = SkinPathContext::for_directory(root.path())?;
+        let expand = |files, nodes, depth| {
+            expand_json_skin_value_inner(
+                serde_json::json!({"offsetLabels": {"include": "labels.json"}}),
+                root.path(),
+                &context,
+                &[],
+                &mut Vec::new(),
+                &mut ExpansionBudget { files, nodes },
+                depth,
+            )
+        };
+        expand(MAX_EXPANSION_FILES - 1, MAX_EXPANSION_NODES - 3, MAX_EXPANSION_DEPTH - 5)?;
+        assert!(expand(MAX_EXPANSION_FILES, 0, 0).unwrap_err().to_string().contains("files"));
+        assert!(expand(1, MAX_EXPANSION_NODES - 2, 0).unwrap_err().to_string().contains("nodes"));
+        assert!(expand(1, 0, MAX_EXPANSION_DEPTH - 4).unwrap_err().to_string().contains("depth"));
         Ok(())
     }
 
