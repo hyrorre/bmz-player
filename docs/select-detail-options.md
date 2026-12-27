@@ -72,7 +72,7 @@ LANEとHI-SPEEDは1つの大分類にまとめ、CATEGORY_IDは1を使います�
 |LONG NOTE|4|橙|橙|橙|
 |BGA|6|赤|赤|赤|
 |ASSIST / MODIFIER|5|ピンク|ピンク|紫|
-|SCORE / IR|8|スキン既定色|緑|緑|
+|SCORE / IR|8|緑|緑|緑|
 
 ADD系は今回は新E2の選択候補に含めません。`assist.rs`ではSCROLL ADD / MINE ADDは
 変換する一方、REMOVEと同じ実効Assist分類にはならず、LN ADDも追加結果に依存します。

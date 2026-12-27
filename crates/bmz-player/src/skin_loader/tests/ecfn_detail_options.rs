@@ -433,10 +433,10 @@ fn ecfn_detail_options_number_values_use_an_unselected_button() {
 #[ignore = "requires separately installed ADFX02/ECFN assets"]
 fn ecfn_detail_options_frames_follow_row_categories() {
     // Source x of each normal-panel frame: blue for LANE / HI-SPEED and JUDGE,
-    // green GAUGE, orange LONG NOTE, red BGA, pink ASSIST / MODIFIER.
+    // green GAUGE and SCORE / IR, orange LONG NOTE, red BGA, pink ASSIST / MODIFIER.
     let frame_x = |category| match category {
-        1 | 7 | 8 => 1563.0,
-        2 => 1143.0,
+        1 | 7 => 1563.0,
+        2 | 8 => 1143.0,
         4 => 933.0,
         6 => 1773.0,
         5 => 1353.0,
@@ -491,7 +491,10 @@ fn ecfn_detail_options_value_boxes_never_draw_baked_off_text() {
 #[test]
 #[ignore = "requires ADFX02/ECFN assets and a GPU; writes previews to a temporary directory"]
 fn ecfn_detail_options_gpu_previews() {
-    let output = unique_test_dir("bmz-ecfn-detail-preview");
+    let temporary = unique_test_dir("bmz-ecfn-detail-preview");
+    let output = std::env::var_os("BMZ_SKIN_PREVIEW_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temporary.to_path_buf());
     std::fs::create_dir_all(&output).unwrap();
     for (width, height) in [(1920, 1080), (1280, 720), (960, 540), (1024, 768), (2560, 1080)] {
         let mut renderer = renderer();
@@ -504,6 +507,8 @@ fn ecfn_detail_options_gpu_previews() {
             (AppLocale::Ja, cursor_of(201), 0.0),
             (AppLocale::Ja, cursor_of(304), 0.0),
             (AppLocale::Ja, cursor_of(702), 0.0),
+            (AppLocale::Ja, cursor_of(801), 0.0),
+            (AppLocale::Ja, cursor_of(802), 0.0),
             (AppLocale::En, cursor_of(702), 0.0),
             (AppLocale::En, cursor_of(501), -0.5),
         ] {
