@@ -356,6 +356,9 @@ LR2ルールでは、譜面の読み込み時にすべてのオブジェクト�
 - リプレイと同一配置リトライでは、実際に適用したFLIP、左右の配置方式、seed、分岐を引き継ぎます。
   以前のリプレイがBMZ方式でFLIPとS-RANDOMを併用していれば、記録したBMZ方式で再生します。
   FLIPの有無でスコアの集計区分は変わりません。
+- 入力リプレイがない`MYBEST`でも、正規・MIRROR・RANDOMを組み合わせたDP FLIPは
+  [EXの代表履歴](score-persistence.md#g-battleのゴースト)から復元します。
+  空の2Pチャンネルで一覧の7KをLR2が14Kと読む場合も、相手と`RIVALCHART`の両方にFLIPを適用します。
 
 比較した配置と判定の範囲は[DP FLIPの比較](legacy-openlr2-parity.md#dp-flipの比較)を参照してください。
 

@@ -1,27 +1,27 @@
 # LR2のS-RANDOM履歴とDP FLIPの再現
 
-2026-12-27。基点は `afbd178cb`。対象は [#365](https://github.com/hyrorre/bmz-player/issues/365) と [#367](https://github.com/hyrorre/bmz-player/issues/367)。
+2026-12-27。[PR #395](https://github.com/hyrorre/bmz-player/pull/395) で [#365](https://github.com/hyrorre/bmz-player/issues/365) と [#367](https://github.com/hyrorre/bmz-player/issues/367) に対応しました。基点は `afbd178cb` です。
 BMS-IRの受付・送信は [#8](https://github.com/hyrorre/bmz-player/issues/8) の範囲です。今回はIRの形式や送信可否を変えていません。
 
 ## 配置の保存と対戦
 
-1. `4c8e4653d` で [score.dbのスキーマ55](../../docs/score-persistence.md#鍵盤配置の保存と再生) を追加しました。
+1. [score.dbのスキーマ55](../../docs/score-persistence.md#鍵盤配置の保存と再生) に履歴ごとの配置記録を追加しました。
    EXの代表履歴をキーに、リプレイの自動保存を切っても配置方式、左右のseed、静的分岐、譜面変更を読み出せます。
    既存の9鍵の表で復元できる場合はそちらを使います。既存の行を推定で補完しません。
-2. `a26fc1ee7` で相手の配置と `RIVALCHART` の自分側の配置に同じ記録を渡しました。
+2. G-BATTLEの相手と `RIVALCHART` の自分側に同じ配置記録を渡しました。
    ルール名や `seed_scheme` からS-RANDOMの方式を決めると、LR2ルールでBMZ方式を使ったプレイが変わります。
-   配置記録がない旧履歴や外部IRでは、[従来の対戦条件](../../docs/score-persistence.md#g-battleのゴースト) を保ちます。
+   配置記録がない旧履歴や外部IRのS-RANDOMは、[従来の対戦条件](../../docs/score-persistence.md#g-battleのゴースト) を保ちます。
 
 同じプレイの入力リプレイ、配置記録のみ、配置記録とゴーストを使い、通常ノート、LN、地雷、不可視ノートをレーンごとに照合しました。
 この検証での「配置記録のみ」は、ゴーストを付ける前の配置情報から対戦譜面を作る経路です。
 選曲のMYBESTでは、入力リプレイがなければ従来どおり有効なゴーストが必要です。
 SPでの2P側の乱数消費、BMZ方式の静的分岐、相手側だけの譜面変更、破損した配置記録、`NONE` と `RIVALOPTION` もテストしました。
 スキーマ55の追加でローカルライバルの読み込みが旧DBを拒否することが全体テストで分かりました。
-ベスト一覧に新しい配置表は不要なため、`78e20b695` で参照に必要なバージョンは50に保ち、50〜55を読み取り専用でテストしました。
+ベスト一覧に新しい配置表は不要なため、ローカルライバルの参照に必要なバージョンは50に保ち、50〜55を読み取り専用でテストしました。
 
 ## DP FLIPの比較条件
 
-`ea98ad6b3` の [比較ツール](../../scripts/legacy-compare/README.md) でリプレイのop 206と計測ログの `dp_flip` を扱い、
+[比較ツール](../../scripts/legacy-compare/README.md) でリプレイのop 206と計測ログの `dp_flip` を扱い、
 通常の判定と地雷について記録された側も確認します。比較用の譜面・入力は合成したものです。
 BMZはRust 1.101.0のデバッグビルド、比較スクリプトはPython 3.12.14、実行環境はLinux x86-64です。
 
@@ -94,10 +94,22 @@ LR2のseedがなく静的分岐を記録した場合も、`RIVALCHART MIRROR` �
 FLIPなしで一覧の5KをLR2が7Kと読む場合も、BMZ方式のS-RANDOMで6・7鍵の入力を保持します。
 ルール欄がない旧リプレイは選曲時のルールをメモリ上で補います。判定リビジョン9のDSCが記録時にBMSの鍵数を維持した場合も、2Pの入力が残ります。
 
+## PRレビュー後の追加確認
+
+- FLIPもS-RANDOMも使わない正規・MIRROR・RANDOMでも、LR2で読み込んだ鍵数で対戦入力を検証しました。
+  空チャンネルで5Kから7K、7Kから14Kになる譜面と、逆に一覧の14Kを7Kでプレイする譜面を使いました。
+- 旧共有seed方式で2Pの値がなくても、1Pから両側を復元できました。左右独立の方式では、
+  固定側の配置表だけでノートごとに配置する側のseed不足を見逃さないようにしました。
+- 10K・14Kの正規・MIRROR・RANDOMとDP FLIPの組み合わせもスキーマ55に記録し、入力リプレイと
+  MYBESTの配置を照合しました。旧履歴では実際に適用したFLIPと左右のseedを使い、
+  元の分岐が分からない場合は対戦開始時に選んだ分岐を同一配置リトライでも使いました。
+  seedのないRANDOMは反転せず、インポート履歴にはローカルの配置情報を使わないことも確認しました。
+
 ## 検証結果
 
 - `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings` が通りました。
-- `cargo test --workspace --locked --no-fail-fast` は8,963件成功、失敗0件、既定で対象外170件でした。子プロセスの集計は重複するため除きました。
-- 既定で対象外のうち、[選曲の対戦入力テスト](../../docs/development.md) はXvfb上で単独実行して成功しました。
-- 比較ツールのRustテスト28件と、OpenLR2の比較用実行ファイルを指定したPythonテスト18件が通りました。
+- `cargo test --workspace --locked --no-fail-fast` は初回実装時に8,963件、PRレビュー後の修正時に8,971件成功しました。
+  いずれも失敗0件、既定で対象外170件でした。子プロセスの集計は重複するため除きました。
+- 既定で対象外のうち、[選曲の対戦入力テスト](../../docs/development.md#テストの一時リソースと並列実行) は修正後もXvfb上で単独実行して成功しました。
+- 初回実装時に、比較ツールのRustテスト28件と、OpenLR2の比較用実行ファイルを指定したPythonテスト18件が通りました。
 - 実機の入力・音声・GPU、Windows版の実プレイ記録と実際のIRでは確認していません。
