@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import csv
+import hashlib
 import io
 import json
 import sys
@@ -78,17 +79,35 @@ def row(**extra) -> dict:
             "arrange": "Normal", "arrange_2p": "Normal", "lr2_seed": "1", "excluded": "", "mine_only_lanes": ""} | extra
 
 
-def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | Exception) -> dict:
-    """`judge_case` with the oracle giving `lines` for a play of `presses`: (ms, lane)."""
-    request = {"id": "case", "chart": "chart.bms", "edges": sorted([ms, lane, 1] for ms, lane in presses)}
+CHART = b"#TITLE regression chart\n"
 
-    def run_oracle(*_):
-        if isinstance(lines, Exception):
-            raise lines
-        return lines
 
-    with mock.patch.object(svo, "run_oracle", run_oracle):
-        return svo.judge_case(ARGS, case_row, request, bmz)
+def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | Exception, *,
+          fill_sha: bool = True) -> dict:
+    """`judge_case` with the oracle giving `lines` for a play of `presses`: (ms, lane).
+
+    The chart is a small file of its own. The chart.sha256 of BMZ's export, and of its solo, is the
+    hash of that file unless the test gives one; `fill_sha=False` leaves an absent one absent. An
+    export without gauges gets the gauges that OpenLR2's HP in `lines` shows (`shown_gauges`).
+    """
+    with tempfile.TemporaryDirectory() as d:
+        chart = Path(d) / "chart.bms"
+        chart.write_bytes(CHART)
+        if bmz is not None and "error" not in bmz:
+            for play in filter(None, (bmz, bmz.get("solo"))):
+                if fill_sha:
+                    play["submission"]["chart"].setdefault("sha256", hashlib.sha256(CHART).hexdigest())
+                if not play.get("gauges"):
+                    play["gauges"] = shown_gauges(lines)["gauges"]
+        request = {"id": "case", "chart": str(chart), "edges": sorted([ms, lane, 1] for ms, lane in presses)}
+
+        def run_oracle(*_):
+            if isinstance(lines, Exception):
+                raise lines
+            return lines
+
+        with mock.patch.object(svo, "run_oracle", run_oracle):
+            return svo.judge_case(ARGS, case_row, request, bmz)
 
 
 def main_of(module, *argv) -> tuple[int, str]:
@@ -104,6 +123,64 @@ def write_hand(folder: Path) -> None:
 
 def item_names(result: dict) -> list[str]:
     return [item[0] for item in result["diffs"]]
+
+
+def exits(module, *argv) -> tuple[int | str | None, str]:
+    """The code of the SystemExit that `module.main` ends with (None if it did not exit), and what it
+    printed before."""
+    out = io.StringIO()
+    with mock.patch.object(sys, "argv", [module.__name__, *map(str, argv)]), contextlib.redirect_stdout(out):
+        try:
+            module.main()
+        except SystemExit as error:
+            return error.code, out.getvalue()
+    return None, out.getvalue()
+
+
+def manifest_rows(folder: Path) -> list[dict]:
+    with (folder / "manifest.csv").open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def case_files(folder: Path) -> dict:
+    """The name and bytes of each chart of a folder."""
+    return {path.name: path.read_bytes() for path in (folder / "cases").iterdir()}
+
+
+def sealed(export_dict: dict, chart: Path) -> dict:
+    """The export with the SHA-256 of the chart it was played from."""
+    export_dict["submission"]["chart"]["sha256"] = hashlib.sha256(chart.read_bytes()).hexdigest()
+    return export_dict
+
+
+GAUGE_TYPES = ("AssistEasy", "Easy", "Normal", "Hard", "ExHard", "Hazard")
+
+
+def gauges(*entries) -> dict:
+    """BMZ's gauges of a play: `entries` as (type, value, qualified); the others are at 0, not qualified."""
+    listed = {t: {"type": t, "value": v, "qualified": q} for t, v, q in entries}
+    return {"gauges": [listed.get(t, {"type": t, "value": 0.0, "qualified": False}) for t in GAUGE_TYPES]}
+
+
+def shown_gauges(lines) -> dict:
+    """BMZ's gauges at the end of a play that OpenLR2 ends with the HP of its `S` line: what
+    compare_values expects, so that the gauge values of the case do not differ."""
+    hp = [0.0] * 4
+    for line in lines if isinstance(lines, list) else []:
+        if line.startswith("S,"):
+            hp = [float(x) for x in line.split(",")[2:6]]
+    shown = {"Normal": hp[0], "Hard": hp[1] if hp[1] >= 2 else 0.0, "Hazard": hp[2] if hp[2] >= 2 else 0.0,
+             "Easy": hp[3]}
+    return gauges(*((name, value, False) for name, value in shown.items()))
+
+
+def hand_results(folder: Path, status: str = "equal") -> list[dict]:
+    """One result for each case of a hand folder, as `run` writes them."""
+    return [{"id": row["id"], "set": "hand", "status": status, "reason": ""} for row in svo.read_shard(folder)[0]]
+
+
+def write_results(folder: Path, items: list[dict]) -> None:
+    (folder / "results.jsonl").write_text("".join(json.dumps(item) + "\n" for item in items), encoding="utf-8")
 
 
 class OutputFolderTests(unittest.TestCase):
@@ -262,10 +339,10 @@ class KnownShapeTests(unittest.TestCase):
                 with self.subTest(undefined=undefined, lines=lines), tempfile.TemporaryDirectory() as d:
                     folder = Path(d)
                     write_hand(folder)
-                    ids = [r["id"] for r in svo.read_shard(folder)[0]]
+                    charts = {i: Path(r["chart"]) for i, r in svo.read_shard(folder)[1].items()}
                     (folder / "bmz.jsonl").write_text("".join(
-                        json.dumps(export([]) | {"id": i, "lr2_undefined": undefined}) + "\n" for i in ids),
-                        encoding="utf-8")
+                        json.dumps(sealed(export([]), charts[i]) | {"id": i, "lr2_undefined": undefined}) + "\n"
+                        for i in charts), encoding="utf-8")
                     with mock.patch.object(svo, "run_oracle", side_effect=crash if lines is crash else lambda *_: lines):
                         main_of(svo, "run", "--cases", folder, "--bmz", folder / "bmz.jsonl", "--oracle", "oracle")
                     results = svo.read_jsonl(folder / "results.jsonl")
@@ -340,6 +417,175 @@ class MissingOutputTests(unittest.TestCase):
         self.assertIn("totalnotes", out.getvalue())
         self.assertEqual(svo.judge_load(ARGS, case_row, {"chart": "chart.bms"},
                                         {"status": {"status": "error"}, "path": None})["status"], "error")
+
+
+class FullComboGasTests(unittest.TestCase):
+    def play(self, lamp: str, *, gauge: str = "Normal") -> dict:
+        """C5 (Continue from Normal) with one GOOD: OpenLR2 cleared FULL COMBO, ended on EASY, GROOVE HP 70."""
+        events = [[2010, 1, "good", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=5, hp=(70, 0, 0, 90), gauge=3)
+        case_row = row(set="C5", gauge="Normal", gas="Continue", bottom="AssistEasy")
+        return judge(case_row, export(events, clear=lamp, gauge=gauge), [(2010, 1)], lines)
+
+    def test_a_lower_lamp_after_a_full_combo_is_not_the_gas_mode(self):
+        result = self.play("Failed")
+        self.assertEqual(result["status"], "diff", result["diffs"])
+        self.assertIn("gas_lamp", item_names(result))
+
+    def test_a_full_combo_lamp_is_equal(self):
+        self.assertEqual(self.play("FullCombo")["status"], "equal")
+
+    def test_the_result_gauge_is_compared_with_the_rule_gauge(self):
+        for gauge, status in (("Normal", "equal"), ("Hard", "diff"), ("Hazard", "diff"), ("Easy", "diff")):
+            with self.subTest(gauge=gauge):
+                result = self.play("FullCombo", gauge=gauge)
+                self.assertEqual(result["status"], status, result["diffs"])
+                if status == "diff":
+                    self.assertIn("gauge", item_names(result))
+
+
+class ResultGaugeTests(unittest.TestCase):
+    def pick(self, mode: str, start: str, bottom: str, *entries) -> str:
+        return svo.gas_result_gauge(mode, start, bottom, gauges(*entries))
+
+    def test_continue_keeps_the_start_gauge(self):
+        self.assertEqual(self.pick("Continue", "Hard", "AssistEasy", ("Hard", 0.0, False), ("Normal", 50.0, True)),
+                         "Hard")
+
+    def test_hard_to_groove_goes_to_normal_only_from_an_empty_hard_or_hazard(self):
+        for start, value, expected in (("Hard", 0.0, "Normal"), ("Hard", 5.0, "Hard"), ("Hazard", 0.0, "Normal"),
+                                       ("Easy", 0.0, "Easy")):
+            with self.subTest(start=start, value=value):
+                self.assertEqual(self.pick("HardToGroove", start, "AssistEasy", (start, value, False)), expected)
+
+    def test_best_clear_takes_the_highest_qualified_gauge_at_or_above_the_low(self):
+        for start, bottom, entries, expected in (
+                ("Hard", "Easy", [("Hard", 50.0, False), ("Normal", 50.0, True), ("Easy", 50.0, True)], "Normal"),
+                ("Hard", "Easy", [("Hard", 50.0, True), ("Normal", 50.0, True)], "Hard"),
+                ("Hard", "Normal", [("Easy", 50.0, True)], "Normal"),
+                ("Hard", "Normal", [("Hard", 50.0, False)], "Normal"),
+                ("Easy", "Normal", [("Hard", 50.0, False)], "Easy"),
+                ("Hazard", "AssistEasy", [("Hazard", 0.0, False)], "AssistEasy")):
+            with self.subTest(start=start, bottom=bottom, entries=entries):
+                self.assertEqual(self.pick("BestClear", start, bottom, *entries), expected)
+
+    def test_select_to_under_does_not_take_a_qualified_gauge_above_the_start(self):
+        for start, bottom, entries, expected in (
+                ("Normal", "AssistEasy", [("Hard", 50.0, True), ("Easy", 50.0, True)], "Easy"),
+                ("Normal", "Normal", [("Hard", 50.0, True)], "Normal"),
+                ("Hard", "Normal", [("Hard", 50.0, False), ("Normal", 50.0, True)], "Normal"),
+                ("Hard", "AssistEasy", [("Hard", 50.0, True), ("Easy", 50.0, True)], "Hard")):
+            with self.subTest(start=start, bottom=bottom, entries=entries):
+                self.assertEqual(self.pick("SelectToUnder", start, bottom, *entries), expected)
+
+    def test_an_unknown_mode_is_a_value_error(self):
+        with self.assertRaises(ValueError):
+            self.pick("Bogus", "Normal", "AssistEasy")
+
+
+class ParityShardTests(unittest.TestCase):
+    def test_b1_shards_are_the_slices_of_the_whole_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for shard in (0, 1):
+                main_of(fuzz, "--parity", "B1", "--oracle", "oracle", "--output", root / f"s{shard}",
+                        "--count", 200, "--shard", shard)
+            main_of(fuzz, "--parity", "B1", "--oracle", "oracle", "--output", root / "whole", "--count", 400)
+            first, second = manifest_rows(root / "s0"), manifest_rows(root / "s1")
+            self.assertEqual((len(first), len(second)), (200, 124))
+            self.assertFalse({r["id"] for r in first} & {r["id"] for r in second})
+            self.assertEqual(first + second, manifest_rows(root / "whole"))
+            self.assertEqual(case_files(root / "s0") | case_files(root / "s1"), case_files(root / "whole"))
+
+    def test_a_hand_shard_continues_the_numbering(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            main_of(fuzz, "--parity", "hand", "--oracle", "oracle", "--output", root / "shard", "--count", 10,
+                    "--shard", 1)
+            main_of(fuzz, "--parity", "hand", "--oracle", "oracle", "--output", root / "whole")
+            shard = root / "shard"
+            self.assertEqual([r["id"] for r in manifest_rows(shard)], [f"hand-{i:05d}" for i in range(10, 18)])
+            whole = case_files(root / "whole")
+            self.assertEqual(case_files(shard), {name: whole[name] for name in case_files(shard)})
+
+    def test_a_shard_outside_the_set_is_refused_before_its_folder_is_made(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "shard2"
+            code, printed = exits(fuzz, "--parity", "B1", "--oracle", "oracle", "--output", out,
+                                  "--count", 200, "--shard", 2)
+            self.assertIsNotNone(code)
+            self.assertEqual(printed, "")
+            self.assertFalse(out.exists())
+
+
+class ParityIdTests(unittest.TestCase):
+    def test_the_first_case_of_each_b2_kind_has_its_own_id(self):
+        notes = [(1, 2000.0, 2000.0, 0)]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(fuzz, "arranged_notes", lambda *_: (notes, None)):
+            out = Path(d)
+            (out / "cases").mkdir()
+            ids = []
+            for kind in range(len(fuzz.B2_KINDS)):
+                args = Namespace(seed=1, total_kind=kind, jobs=1, oracle="oracle", hang_timeout=1.0)
+                row_of_case, _ = fuzz.parity_attempt(args, out, "B2", 0, 0)
+                ids.append(row_of_case["id"])
+        self.assertEqual(len(fuzz.B2_KINDS), 9)
+        self.assertEqual(ids, [f"B2-1-{kind}-00000" for kind in range(9)])
+
+
+class ChartHashTests(unittest.TestCase):
+    def test_a_chart_that_is_not_the_one_played_is_an_error(self):
+        other = export([])
+        other["submission"]["chart"]["sha256"] = "ab" * 32
+        other_solo = export([])
+        other_solo["submission"]["chart"]["sha256"] = "cd" * 32
+        lines = oracle_lines([], notes=[(1, 2000, 0)])
+        for name, bmz, case_row, fill in (
+                ("another chart", other, row(), True),
+                ("no sha256", export([]), row(), False),
+                ("solo of another chart", export([]) | {"solo": other_solo}, row(set="D"), True)):
+            with self.subTest(name=name):
+                result = judge(case_row, bmz, [], lines, fill_sha=fill)
+                self.assertEqual(result["status"], "error")
+                self.assertIn("sha256", result["reason"])
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        write_hand(self.folder)
+
+    def test_a_complete_set_of_equal_results_exits_0(self):
+        write_results(self.folder, hand_results(self.folder))
+        code, text = main_of(svo, "report", self.folder)
+        self.assertEqual(code, 0)
+        self.assertIn("hand", text)
+
+    def test_results_that_do_not_match_the_manifest_are_refused_before_any_line(self):
+        full = hand_results(self.folder)
+        for name, items, pattern in (
+                ("empty", [], "no result for 18 of 18"),
+                ("one result", full[:1], "no result for 17 of 18"),
+                ("same row twice", full[:1] * 2, "duplicate id"),
+                ("unknown id", full[:17] + [full[17] | {"id": "other"}], "other"),
+                ("unknown status", [item | {"status": "bogus"} if i == 0 else item for i, item in enumerate(full)],
+                 None)):
+            with self.subTest(name=name):
+                write_results(self.folder, items)
+                code, printed = exits(svo, "report", self.folder)
+                self.assertIsNotNone(code)
+                self.assertEqual(printed, "")
+                if pattern:
+                    self.assertRegex(str(code), pattern)
+
+    def test_the_same_folder_twice_is_refused(self):
+        write_results(self.folder, hand_results(self.folder))
+        code, printed = exits(svo, "report", self.folder, self.folder)
+        self.assertIsNotNone(code)
+        self.assertEqual(printed, "")
+        self.assertRegex(str(code), "duplicate")
 
 
 if __name__ == "__main__":

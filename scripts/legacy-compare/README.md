@@ -216,11 +216,17 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 | `D` | G-BATTLE。相手の配置4種 × CHART REPLICATION 4種 |
 | `hand` | 乱数ではまず作れない形（フルコンボ、閉店と重なる地雷、空POORだけの閉店など） |
 
+`--shard`は`--count`件ずつの区切りで、件数が固定の`B1`と`hand`にも効きます。`B1`は324件なので、既定の`--count`（200）では`--shard 0`と`1`に分かれます。範囲にケースがない`--shard`は、フォルダを作らずに失敗します。`B2`のidには`--total-kind`の番号が入ります（`B2-<seed>-<種類>-<番号>`）。
+
 `D`のRIVALCHART MIRRORで相手がRANDOMの場合、左右の反転はBMZ独自の指定なので、オラクルには反転前の配置と、左右を反転し戻した入力を与えます。
 
 `fuzz.py`の`--output`は、新しいフォルダか空のフォルダだけを受け付けます（`--parity`の有無によりません）。ファイルがあるフォルダやファイルを指定すると、何もせずに終了します。元からあるファイルは削除しないので、流し直すときは別のフォルダを指定するか、手で削除します。
 
 判定は`equal`、`known`、`diff`、`error`、`excluded`です。`error`は比較できなかったケース、`excluded`は比較する相手がないケースです。`run`と`report`は、`diff`か`error`が1件でもあれば、結果とレポートを書いたあと終了コード1で終わります。`bmz.jsonl`や`manifest.csv`のidの重複、`manifest.csv`にないid、壊れたJSONの行があると、その場で失敗します。
+
+`report`は、集計の前に各フォルダの`results.jsonl`を`manifest.csv`と照合します。結果の欠け、重複、`manifest.csv`にないid、不明な判定、指定したフォルダの間で重なるid（同じフォルダの2回指定を含みます）があると、レポートを出さずに失敗します。
+
+`run`は、BMZの送信値の`chart.sha256`（`D`は相手なしのプレイも）が譜面ファイルのSHA-256と違うか、ない場合は、別の譜面のプレイとして`error`にします。
 
 送信値に加えて、判定を1件ずつ突き合わせます。
 
@@ -235,9 +241,11 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 | `zero_offset_is_fast_in_bmz` | ずれ0msの押下を、BMZはFAST（`score.rs`の`ScoreState::apply`）、OpenLR2は遅い側（`Scene04_Play.cpp`の`isFast = offset < 0`）に数えます。LNの終点は始点のずれを引き継ぎます。上の突き合わせがすべて合った場合だけです |
 | `d2_full_combo_closed` | 最大コンボがノーツ数と同じで閉店したプレイ。OpenLR2の`CheckClear`はFULL COMBO、BMZはFAILEDを送った場合 |
 | `d4_more_processed_than_total` | 処理数がノーツ数を超える譜面。OpenLR2の`minbp`は負の残りノーツ数を足します。BMZの`min_bp`が、その項を除いた値と同じ場合 |
-| `gas_mode_limits_the_gauge` | `C3`〜`C6`でBMZのランプが低い場合。BMZのモードが終われるゲージ（`SelectToUnder`は開始ゲージから下限まで、`HardToGroove`は開始ゲージとGROOVE（開始がGROOVEより上のとき）、`Continue`は開始ゲージ、`BestClear`は下限以上）のうち、OpenLR2の最終HPで取れる最良のランプがBMZのランプで、OpenLR2の結果ゲージがその外にあるとき |
+| `gas_mode_limits_the_gauge` | `C3`〜`C6`でBMZのランプが低い場合。BMZのモードが終われるゲージ（`SelectToUnder`は開始ゲージから下限まで、`HardToGroove`は開始ゲージとGROOVE（開始がGROOVEより上のとき）、`Continue`は開始ゲージ、`BestClear`は下限以上）のうち、OpenLR2の最終HPで取れる最良のランプがBMZのランプで、OpenLR2の結果ゲージがその外にあるとき。OpenLR2がフルコンボなら説明しない（どちらもゲージよりフルコンボを優先する） |
 
 `C3`〜`C6`の低いランプは`gas_lamp`という差で、上の形で説明できなければ`diff`です。高いランプと、`C1`・`C2`のランプの違いは、常に`diff`です。
+
+`C1`〜`C6`では、BMZが送ったゲージ（`rule.gauge`）が、BMZのモードとプレイ終了時のゲージから決まる結果ゲージ（`gauge.rs`の`result_gauge`）と同じことも確かめます。違えば`diff`（`gauge`）です。
 
 オラクルに追加した指定と行は次のとおりです。指定しなければ、出力は追加前と同じです。
 

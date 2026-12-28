@@ -573,7 +573,9 @@ def parity_attempt(args, out: Path, name: str, index: int, attempt: int) -> tupl
         total = rng.choice(TOTAL_KINDS[total_kind])
         text = set_total(text, total)
     data_bytes = text.encode("cp932")
-    case_id = f"{name}-{args.seed}-{index:05d}"
+    # The B2 shards differ by the kind of writing, so it is part of their ids.
+    kind_part = f"-{args.total_kind}" if name == "B2" else ""
+    case_id = f"{name}-{args.seed}{kind_part}-{index:05d}"
     path = out / "cases" / f"{case_id}.bms"
     path.write_bytes(data_bytes)
     keymode = lr2_scan_keymode(data_bytes)
@@ -632,8 +634,8 @@ def new_output_folder(path: str) -> Path:
 
 def write_parity(args) -> int:
     out = new_output_folder(args.output)
-    (out / "cases").mkdir(parents=True)
     name = args.parity
+    first = args.shard * args.count
     results: list[tuple[dict, dict | None]] = []
     if name in ("B1", "hand"):
         if name == "B1":
@@ -643,7 +645,11 @@ def write_parity(args) -> int:
                      for notes in B1_NOTES for kind, lines in writings]
         else:
             items = hand_cases()
-        for index, item in enumerate(items[:args.count]):
+        part = items[first:first + args.count]
+        if not part:
+            raise SystemExit(f"{name} has {len(items)} cases: none in shard {args.shard}")
+        (out / "cases").mkdir(parents=True)
+        for index, item in enumerate(part, first):
             case_id = f"{name}-{index:05d}"
             data_bytes = item["text"].encode("cp932")
             path = out / "cases" / f"{case_id}.bms"
@@ -657,7 +663,7 @@ def write_parity(args) -> int:
                        "gauge": item["gauge"], "edges": item["edges"], "stop_ms": item["stop_ms"]}
             results.append((row, request))
     else:
-        first = args.shard * args.count
+        (out / "cases").mkdir(parents=True)
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(lambda i: parity_case(args, out, name, i), range(first, first + args.count)))
     with (out / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:

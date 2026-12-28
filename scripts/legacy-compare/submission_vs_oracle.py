@@ -45,6 +45,8 @@ BMZ_UNPLAYABLE = "chart_over_1_hour"
 GAUGE_RANK = {3: 1, 0: 2, 1: 3, 2: 5}
 GAUGE_LAMP = {3: (2, 80.0), 0: (3, 80.0), 1: (4, 2.0), 2: (4, 2.0)}
 BOTTOM_RANK = {"AssistEasy": 0, "Easy": 1, "Normal": 2}
+# BMZ's auto shift ranks by gauge name, lowest first (gauge/state.rs `auto_shift_result_rank`).
+BMZ_RANKS = ("AssistEasy", "Easy", "Normal", "Hard", "ExHard", "Hazard")
 
 # Differences that are expected from the source of both programs. A case is `known` when every
 # differing item is explained by a shape, with the values of that play (`explain`).
@@ -252,9 +254,27 @@ def gas_allowed_gauges(mode: str, start: int, bottom: str) -> set:
     raise ValueError(f"unknown gauge auto shift {mode}")
 
 
+def gas_result_gauge(mode: str, start: str, bottom: str, bmz: dict) -> str:
+    """The name of the gauge BMZ's mode ends this play on (gauge.rs `result_gauge`)."""
+    gauges = {g["type"]: g for g in bmz["gauges"]}
+    if mode == "Continue":
+        return start
+    if mode == "HardToGroove":
+        return "Normal" if start in ("Hard", "Hazard") and gauges[start]["value"] <= 0 else start
+    if mode not in ("BestClear", "SelectToUnder"):
+        raise ValueError(f"unknown gauge auto shift {mode}")
+    rank = BMZ_RANKS.index(start)
+    low = min(rank, BMZ_RANKS.index(bottom))
+    allowed = BMZ_RANKS[low:] if mode == "BestClear" else BMZ_RANKS[low:rank + 1]
+    return next((name for name in reversed(allowed) if gauges[name]["qualified"]), BMZ_RANKS[low])
+
+
 def gas_limit_explains(lamp: int, o: dict, row: dict) -> bool:
     """A lower lamp is BMZ's mode: it is the best one of the allowed gauges by OpenLR2's final HP,
-    and OpenLR2 ended on another gauge."""
+    and OpenLR2 ended on another gauge. Never for OpenLR2's FULL COMBO, which both programs rank
+    above the gauge (CheckClear, score.rs `compute_clear_type_for_rule`)."""
+    if o["clear"] == 5:
+        return False
     allowed = gas_allowed_gauges(row["gas"], GAUGE_SETTINGS[row["gauge"]], row["bottom"])
     best = max((GAUGE_LAMP[g][0] for g in allowed if o["R"]["hp"][g] >= GAUGE_LAMP[g][1]), default=1)
     return lamp == best and o["R"]["gas"][2] not in allowed
@@ -369,6 +389,10 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
     if "error" in bmz:
         return done("excluded" if bmz["error"] == BMZ_UNPLAYABLE else "error", f"bmz: {bmz['error']}")
     name = row["set"]
+    chart = hashlib.sha256(Path(request["chart"]).read_bytes()).hexdigest()
+    plays = [bmz, bmz["solo"]] if name == "D" and "solo" in bmz else [bmz]
+    if any(play["submission"]["chart"].get("sha256") != chart for play in plays):
+        return done("error", "bmz: played another chart (sha256)")
     gas = name.startswith("C")
     arrange, arrange_2p, seed = row["arrange"], row["arrange_2p"], int(row["lr2_seed"])
     mirrored = False
@@ -453,6 +477,12 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
             extra.append(["exhard_without_hard", True, False])
         if bmz["submission"]["result"]["clear"] == "AssistEasy" and o["clear"] != 1:
             extra.append(["assist_easy_but_not_failed", "AssistEasy", o["clear"]])
+        # The AutoShift gauge setting (C1) is BestClear from Hazard down to AssistEasy.
+        setting = (("BestClear", "Hazard", "AssistEasy") if row["gauge"] == "AutoShift"
+                   else (row["gas"], row["gauge"], row["bottom"]))
+        expected = gas_result_gauge(*setting, bmz)
+        if result["bmz_gauge"] != expected:
+            extra.append(["gauge", result["bmz_gauge"], expected])
         if extra:
             diffs += extra
             unexplained = True
@@ -590,6 +620,27 @@ def report(results: list[dict]) -> bool:
     return not any(r["status"] in ("diff", "error") for r in results)
 
 
+def read_results(folders: list) -> list[dict]:
+    """The results of the shards, which must be one for every case of their manifests."""
+    results: list[dict] = []
+    seen: set = set()
+    for folder in map(Path, folders):
+        rows, _ = read_shard(folder)
+        path = folder / "results.jsonl"
+        found = by_id(path, read_jsonl(path), {row["id"] for row in rows})
+        missing = [row["id"] for row in rows if row["id"] not in found]
+        if missing:
+            raise SystemExit(f"{path}: no result for {len(missing)} of {len(rows)} cases, first {missing[0]}")
+        for case_id, item in found.items():
+            if item.get("status") not in STATUSES:
+                raise SystemExit(f"{path}: id {case_id} has no known status: {item.get('status')!r}")
+            if case_id in seen:
+                raise SystemExit(f"{path}: duplicate id {case_id} across the folders")
+            seen.add(case_id)
+            results.append(item)
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -606,9 +657,7 @@ def main() -> int:
     if args.command == "run":
         results = run(args)
     else:
-        results = []
-        for folder in args.folders:
-            results += read_jsonl(Path(folder) / "results.jsonl")
+        results = read_results(args.folders)
     return 0 if report(results) else 1
 
 
