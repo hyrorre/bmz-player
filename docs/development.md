@@ -397,6 +397,10 @@ CIジョブ、IDEとターミナルなど、別のテストプロセスが同時
   （`[profile.dev.package."*"]`）。画像・フォントのdecode、Lua、SQLiteを使う実スキン・DBのテストが速くなります。
   debug buildのアプリでも依存crateは最適化されます。workspaceのcrateは最適化せず、デバッグと差分ビルドの速さを保ちます。
   `cargo build`と`cargo test`は同じ成果物を共有します。
+- ルートの`Cargo.toml`は、dev profileのworkspace crateを`debug = "line-tables-only"`で、
+  workspace外の依存crateを`debug = false`でビルドします。panicとbacktraceに必要な行情報は残しつつ、
+  変数・型のdebuginfoと依存crateのPDBを省いて、ビルド・リンク・テストバイナリの生成を速くします。
+  workspace crateの完全なdebuginfoが必要なときは`CARGO_PROFILE_DEV_DEBUG=2`を指定します。
 - テストごとの所要時間は、`--no-run`で作ったテストバイナリを直接実行し、
   `-Z unstable-options --report-time`（JSONなら`--format json`も）を渡すと確認できます。
   stableのlibtestでは、実行時に環境変数`RUSTC_BOOTSTRAP=1`が必要です。作業ディレクトリは
