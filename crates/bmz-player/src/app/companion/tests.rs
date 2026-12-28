@@ -48,6 +48,7 @@ async fn fragmented_requests_and_strict_chart_responses() {
             }
         },
         None,
+        None,
     ));
     assert_eq!(
         read_event(&mut peer).await,
@@ -88,10 +89,16 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
         "nonce".into(),
         |_| async { panic!("unexpected query") },
         None,
+        None,
     ));
     read_event(&mut peer).await;
     for invalid in [
         r#"{"cmd":"play","id":1}"#,
+        r#"{"cmd":"can_start","id":1}"#,
+        r#"{"cmd":"select","id":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        r#"{"cmd":"play","id":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+        r#"{"cmd":"release","id":1,"delay_ms":0}"#,
+        r#"{"cmd":"cancel","id":1}"#,
         r#"{"cmd":"selected","id":1,"path":"song.bms"}"#,
         r#"{"cmd":"lookup","id":1,"sha256":"x","extra":true}"#,
         r#"{"cmd":"selected","id":-1}"#,
@@ -110,11 +117,70 @@ async fn invalid_commands_and_partial_lines_never_reach_the_player() {
     timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
 }
 
+#[test]
+fn control_never_accepts_paths_modes_or_unbounded_delays() {
+    for invalid in [
+        json!({"cmd":"play","id":3,"path":"song.bms","sha256":"00".repeat(32)}),
+        json!({"cmd":"play","id":3,"sha256":"00".repeat(32),"hold":false}),
+        json!({"cmd":"play","id":3,"sha256":"00".repeat(32),"autoplay":true}),
+        json!({"cmd":"release","id":3,"delay_ms":-1}),
+    ] {
+        assert!(serde_json::from_value::<Command>(invalid).is_err());
+    }
+    for invalid in [
+        Command::Select { id: 3, sha256: "00".repeat(31) },
+        Command::Play { id: 3, sha256: "0g".repeat(32) },
+        Command::Release { id: 3, delay_ms: MAX_DELAY_MS + 1 },
+    ] {
+        assert!(matches!(control_action(invalid), Err(3)));
+    }
+    assert!(matches!(
+        control_action(Command::Release { id: 3, delay_ms: MAX_DELAY_MS }),
+        Ok((3, Action::Release(AttemptId(3), MAX_DELAY_MS)))
+    ));
+}
+
+#[tokio::test]
+async fn control_read_ahead_detects_eof_during_a_stalled_query() {
+    let (mut stream, mut peer) = connection().await;
+    let (read, _) = stream.split();
+    let (tx, mut rx) = mpsc::channel(2);
+    let watch = watch_connection(BufReader::new(read), tx);
+    let client = async {
+        peer.get_mut().write_all(b"first\nqueued\npartial").await.unwrap();
+        assert_eq!(rx.recv().await.unwrap(), b"first\n");
+        // No more reads from the queue while the application handles 'first'.
+        peer.get_mut().shutdown().await.unwrap();
+        rx.recv().await.unwrap()
+    };
+    let (result, queued) =
+        timeout(IO_TIMEOUT, async { tokio::join!(watch, client) }).await.unwrap();
+    result.unwrap();
+    assert_eq!(queued, b"queued\n");
+    assert!(rx.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn control_overflow_closes_the_link_without_blocking() {
+    let (mut stream, mut peer) = connection().await;
+    let (read, _) = stream.split();
+    let (tx, mut rx) = mpsc::channel(1);
+    peer.get_mut().write_all(b"a\nb\n").await.unwrap();
+    timeout(IO_TIMEOUT, watch_connection(BufReader::new(read), tx)).await.unwrap().unwrap();
+    assert_eq!(rx.recv().await.unwrap(), b"a\n");
+    assert!(rx.recv().await.is_none());
+}
+
 #[tokio::test]
 async fn pipelined_requests_are_paced_and_line_limit_includes_lf() {
     let (stream, mut peer) = connection().await;
-    let worker =
-        tokio::spawn(exchange(stream, "nonce".into(), |_| async { Err(QueryError::Busy) }, None));
+    let worker = tokio::spawn(exchange(
+        stream,
+        "nonce".into(),
+        |_| async { Err(QueryError::Busy) },
+        None,
+        None,
+    ));
     read_event(&mut peer).await;
     let mut batch = br#"{"cmd":"selected","id":1}"#.to_vec();
     batch.resize(MAX_LINE as usize - 1, b' ');
@@ -153,6 +219,7 @@ async fn playback_does_not_cancel_partial_lines_or_restart_pending_queries() {
             }
         },
         Some(rx),
+        None,
     ));
     assert_eq!(
         read_event(&mut peer).await,
@@ -184,6 +251,7 @@ async fn progress_reuses_the_output_buffer_without_leaking_fields_or_previous_by
         "nonce".into(),
         |_| async { Err(QueryError::Busy) },
         Some(rx),
+        None,
     ));
     read_event(&mut peer).await;
     for score in [123456, 1] {
@@ -226,6 +294,7 @@ async fn closing_playback_disconnects_even_with_an_unanswered_query() {
             std::future::pending()
         },
         Some(rx),
+        None,
     ));
     read_event(&mut peer).await;
     peer.get_mut().write_all(b"{\"cmd\":\"selected\",\"id\":1}\n").await.unwrap();

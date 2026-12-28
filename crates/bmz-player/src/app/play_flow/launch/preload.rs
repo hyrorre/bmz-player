@@ -434,6 +434,7 @@ impl WinitApp {
     }
 
     pub(super) fn invalidate_play_preload(&mut self) {
+        self.forget_controlled_launch();
         self.play.pending_practice_audio = None;
         if let Some(pending) = &self.play.pending_play_preload {
             pending.skin_chart_state.finish(Err("play preload cancelled".into()));

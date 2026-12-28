@@ -6,7 +6,7 @@ fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
     events.cancel();
     let (allow, check) = oneshot::channel();
     events.attempt = Some(Attempt {
-        chart: Chart { sha256: [0xab; 32], length_ms: 10_000, rule },
+        chart: Chart { sha256: [0xab; 32], length_ms: 10_000, rule, start: None },
         phase: Phase::Checking(check),
     });
     allow
@@ -28,6 +28,34 @@ fn result(rule: RuleMode, state: PlayState, manually_stopped: bool) -> FinishSes
 
 fn read(rx: &mut Receiver) -> Value {
     serde_json::to_value(rx.try_recv().expect("missing event").into_message()).unwrap()
+}
+
+#[tokio::test]
+async fn held_play_reports_one_ready_only_after_permission_and_can_be_withdrawn() {
+    let (mut events, mut rx) = channel();
+    let id = AttemptId(42);
+    let allow = prepare(&mut events, RuleMode::Lr2);
+    events.attempt.as_mut().unwrap().chart.start = Some((id, 1500));
+    assert_eq!(events.ready_for(id), Some(false));
+    assert_eq!(events.ready_for(AttemptId(43)), None);
+    events.observe(false, Instant::now(), |_| None);
+    assert!(rx.try_recv().is_err());
+    allow.send(()).unwrap();
+    for _ in 0..3 {
+        events.observe(false, Instant::now(), |_| None);
+    }
+    assert_eq!(events.ready_for(id), Some(true));
+    let ready = read(&mut rx);
+    assert_eq!(ready["request_id"], 42);
+    assert_eq!(ready["lead_ms"], 1500);
+    assert_eq!(ready["rule_mode"], "Lr2");
+    assert_eq!(ready["play_id"], 1);
+    events.cancel();
+    events.cancel_start(id);
+    assert_eq!(events.ready_for(id), None);
+    assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
+    assert_eq!(read(&mut rx), json!({"event":"cancelled","id":42}));
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]

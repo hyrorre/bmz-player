@@ -90,14 +90,30 @@ fn kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library() {
     assert_eq!(cycle(&request), SelectModeFilter::K5);
     request.mode = SelectModeFilter::K5;
     let path = same_folder_path(&root.to_string_lossy());
-    request.action = SelectListAction::EnterDifficulty { path: path.clone(), difficulty: 3 };
+    request.action = SelectListAction::EnterChart {
+        path: path.clone(),
+        target: SelectChartTarget::Difficulty(3),
+    };
     request.difficulty = SelectDifficultyFilter::Normal;
     let list = load(&request).unwrap().prepared.unwrap();
     assert_eq!(list.mode_filter, SelectModeFilter::K5);
     assert_eq!(list.items[list.selected_index].display_name(), "Harder");
     assert_eq!(list.selected_index_stack.len(), 1);
-    request.action = SelectListAction::EnterDifficulty { path, difficulty: 5 };
+    request.action =
+        SelectListAction::EnterChart { path, target: SelectChartTarget::Difficulty(5) };
     assert!(load(&request).unwrap().prepared.is_none());
+
+    // A hash jump reaches the other HYPER even with the NORMAL/5K parent filters.
+    let path = same_folder_path(&crate::paths::normalize_library_path(&root.to_string_lossy()));
+    let sha256 = Sha256::digest(std::fs::read(root.join("Hyper.bms")).unwrap()).into();
+    request.action =
+        SelectListAction::EnterChart { path, target: SelectChartTarget::Sha256(sha256) };
+    let list = load(&request).unwrap().prepared.unwrap();
+    assert_eq!(list.mode_filter, SelectModeFilter::K5);
+    assert_eq!(list.items[list.selected_index].display_name(), "Hyper");
+    let mut titles = Vec::new();
+    list.update_folder_titles(&request.action, &[], &mut titles);
+    assert_eq!(titles[0].as_deref(), Some("Hyper"));
 
     // 同じパス・同じ有効ルートのまま、別接続からスキャンして新しい鍵盤を追加。
     std::fs::write(root.join("dp.bms"), "#PLAYER 3\n#TITLE Added\n#BPM 120\n#00129:01\n").unwrap();

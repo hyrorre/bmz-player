@@ -35,7 +35,10 @@ impl WinitApp {
             );
         } else {
             let path = same_folder_path(folder);
-            self.change_select_list(SelectListAction::EnterDifficulty { path, difficulty });
+            self.change_select_list(SelectListAction::EnterChart {
+                path,
+                target: SelectChartTarget::Difficulty(difficulty),
+            });
         }
     }
 

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bmz_arena_proto::{PlayEndReason, PlayId, PlayResult, Tick};
+use bmz_arena_proto::{AttemptId, PlayEndReason, PlayId, PlayResult, Tick};
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::PlayState;
 use tokio::sync::{mpsc, oneshot};
@@ -39,6 +39,7 @@ pub(super) struct Chart {
     sha256: [u8; 32],
     length_ms: i64,
     rule: RuleMode,
+    start: Option<(AttemptId, u64)>,
 }
 
 struct Attempt {
@@ -64,7 +65,7 @@ enum Phase {
 impl WinitApp {
     /// Start the check at READY. Skin loading and held controls can delay it
     /// indefinitely after installation, while folder settings may still change.
-    pub(super) fn prepare_playback_events(&mut self) {
+    pub(super) fn prepare_playback_events(&mut self, start: Option<(AttemptId, u64)>) {
         let Some(events) = &mut self.integrations.playback else { return };
         let Some(active) = &self.play.active_play else { return };
         let running = &active.running;
@@ -87,6 +88,7 @@ impl WinitApp {
             sha256: session.chart.identity.file_sha256,
             length_ms: session.chart.end_time.0 / 1_000,
             rule: session.rule_mode,
+            start,
         };
         // Without the actual source, a different copy could authorize this play.
         let Some(source) = running.ir_privacy.source.as_deref() else { return };
@@ -191,8 +193,24 @@ async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
 }
 
 impl Publisher {
-    fn connected(&self) -> bool {
+    pub(super) fn connected(&self) -> bool {
         self.tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+
+    pub(super) fn ready_for(&self, id: AttemptId) -> Option<bool> {
+        let attempt = self.attempt.as_ref()?;
+        if attempt.chart.start?.0 != id {
+            return None;
+        }
+        match attempt.phase {
+            Phase::Checking(_) => Some(false),
+            Phase::Ready => Some(true),
+            Phase::Playing { .. } | Phase::Finishing { .. } => None,
+        }
+    }
+
+    pub(super) fn cancel_start(&mut self, id: AttemptId) {
+        self.send(Event::Cancelled(id));
     }
 
     fn send(&mut self, event: Event) {

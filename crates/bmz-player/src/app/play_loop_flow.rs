@@ -454,8 +454,6 @@ impl WinitApp {
                     return;
                 }
             }
-            self.draw_play_presentation(true);
-            let now = Instant::now();
             let cycle_us = if shows_ready_presentation {
                 self.play.presentation.playback.images.ready_us()
             } else {
@@ -463,6 +461,11 @@ impl WinitApp {
             };
             let skin_us = -self.play_skin_playstart_offset().0;
             let wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
+            if !self.permit_ready(wait_us, cycle_us > 0) {
+                return;
+            }
+            self.draw_play_presentation(true);
+            let now = Instant::now();
             // An explicit Viewer position starts immediately at that position;
             // unlike normal/Practice playback it has no built-in READY countdown.
             let direct_viewer_start =
@@ -470,7 +473,9 @@ impl WinitApp {
             self.play.presentation.extra_ready_hold_us =
                 if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - skin_us };
             self.play.play_ready_sound_started_at = Some(now);
-            self.prepare_playback_events();
+            if !self.control.reserved() {
+                self.prepare_playback_events(None);
+            }
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
                 && self.play.practice_session.is_none()
@@ -490,6 +495,9 @@ impl WinitApp {
         if self.play.play_ready_sound_started_at.is_some_and(|start| {
             start.elapsed().as_micros() < self.play.presentation.extra_ready_hold_us.max(0) as u128
         }) {
+            return;
+        }
+        if !self.commit_controlled_launch() {
             return;
         }
         let chart_zero_time = self

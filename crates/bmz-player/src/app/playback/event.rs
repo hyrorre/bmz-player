@@ -1,4 +1,4 @@
-use super::{Arc, Chart, Mutex, PlayEndReason, PlayId, PlayResult, RuleMode, Tick};
+use super::{Arc, AttemptId, Chart, Mutex, PlayEndReason, PlayId, PlayResult, RuleMode, Tick};
 use crate::storage::common::hash_to_hex;
 use serde::Serialize;
 
@@ -8,6 +8,7 @@ pub(in crate::app) enum Event {
     Progress(Arc<Mutex<Option<Tick>>>),
     Finished(PlayResult, PlayEndReason, RuleMode),
     Aborted(PlayId),
+    Cancelled(AttemptId),
 }
 
 // Serialize only these fields directly into the connection's output buffer.
@@ -16,6 +17,10 @@ pub(in crate::app) enum Event {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Message {
     Ready {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<AttemptId>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lead_ms: Option<u64>,
         play_id: PlayId,
         sha256: String,
         length_ms: i64,
@@ -43,12 +48,17 @@ enum Message {
     Aborted {
         play_id: PlayId,
     },
+    Cancelled {
+        id: AttemptId,
+    },
 }
 
 impl Event {
     pub(in crate::app) fn into_message(self) -> impl Serialize {
         match self {
             Self::Ready(play_id, chart) => Message::Ready {
+                request_id: chart.start.map(|(id, _)| id),
+                lead_ms: chart.start.map(|(_, lead)| lead),
                 play_id,
                 sha256: hash_to_hex(&chart.sha256),
                 length_ms: chart.length_ms,
@@ -79,6 +89,7 @@ impl Event {
                 clear: result.clear,
             },
             Self::Aborted(play_id) => Message::Aborted { play_id },
+            Self::Cancelled(id) => Message::Cancelled { id },
         }
     }
 }

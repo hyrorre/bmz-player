@@ -301,7 +301,7 @@ impl WinitApp {
             );
         }
         match action {
-            SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. } => {
+            SelectListAction::Enter(_) | SelectListAction::EnterChart { .. } => {
                 self.play_select_folder_feedback(SoundType::FolderOpen)
             }
             SelectListAction::CycleOwnedKeys(_) => {

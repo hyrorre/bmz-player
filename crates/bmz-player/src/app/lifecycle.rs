@@ -582,6 +582,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.advance_decide_transition();
                 self.advance_play_ending();
                 self.advance_result_exit();
+                self.poll_play_control();
                 let transition_us = instant_elapsed_us_u64(transition_start);
                 let egui_start = Instant::now();
                 let song_scan_status = self.active_song_scan_text();
@@ -683,6 +684,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::ChartQuery(request) => request.capture(self),
+            AppUserEvent::PlayControl(request) => request.dispatch(self),
             AppUserEvent::LatencyProbe(ticket) => {
                 self.update_event_loop_probe_context();
                 if let Some(probe) = &mut self.event_loop_probe {

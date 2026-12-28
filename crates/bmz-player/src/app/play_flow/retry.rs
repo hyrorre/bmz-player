@@ -383,7 +383,8 @@ impl WinitApp {
     /// Single normal play only: no course, practice, Autoplay, replay playback, Viewer
     /// or folder Autoplay.
     fn pre_start_rearrange_eligible(&self) -> bool {
-        self.play.active_course.is_none()
+        !self.control.reserved()
+            && self.play.active_course.is_none()
             && self.play.practice_session.is_none()
             && !self.result.last_play_session_mode.primary_autoplay()
             && !self.replay_playback_in_progress()

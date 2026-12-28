@@ -157,10 +157,17 @@ impl SelectListLoader {
         self.requested_action = None;
     }
 
+    pub(super) fn cancel_chart_jump(&mut self, hash: [u8; 32]) -> bool {
+        matches!(&self.requested_action, Some(SelectListAction::EnterChart {
+            target: SelectChartTarget::Sha256(current), ..
+        }) if *current == hash)
+            && self.cancel_folder_entry()
+    }
+
     pub(super) fn cancel_folder_entry(&mut self) -> bool {
         if !matches!(
             self.requested_action,
-            Some(SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. })
+            Some(SelectListAction::Enter(_) | SelectListAction::EnterChart { .. })
         ) {
             return false;
         }
@@ -326,7 +333,7 @@ fn load_with_cache(
     } else {
         request.mode
     };
-    let jump = matches!(request.action, SelectListAction::EnterDifficulty { .. });
+    let jump = matches!(request.action, SelectListAction::EnterChart { .. });
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();
@@ -382,7 +389,7 @@ fn load_with_cache(
                 request.sort,
             )
             .map(|(items, resolved)| {
-                // A direct difficulty jump opens a related-song view without
+                // A direct chart jump opens a related-song view without
                 // changing the filters saved for the parent list.
                 (items, if jump { mode } else { resolved })
             })
@@ -560,6 +567,23 @@ mod tests {
         assert!(loader.cancel_folder_entry());
         assert!(!loader.navigation_pending());
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
+    }
+
+    #[test]
+    fn registered_chart_jump_can_be_cancelled_while_loading() {
+        let mut loader = SelectListLoader::default();
+        let (_tx, rx) = mpsc::channel();
+        loader.active = Some(SelectListWorker::Query(0, rx));
+        loader.requested_action = Some(SelectListAction::EnterChart {
+            path: same_folder_path("song"),
+            target: SelectChartTarget::Sha256([1; 32]),
+        });
+        assert!(loader.navigation_pending());
+        assert!(!loader.cancel_chart_jump([2; 32]));
+        assert!(loader.navigation_pending());
+        assert!(loader.cancel_chart_jump([1; 32]));
+        assert!(!loader.navigation_pending());
+        assert!(!loader.loading());
     }
 
     #[test]
