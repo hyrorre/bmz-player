@@ -536,11 +536,8 @@ fn scored_heads(chart: &PlayableChart) -> i64 {
 fn ordered_lane(
     old: &[NoteEvent],
     new: Vec<NoteEvent>,
-    lane: Lane,
-    at: TimeUs,
     protected: &std::collections::HashSet<NoteId>,
-    removed: &std::collections::HashSet<NoteId>,
-    early_heads: &std::collections::HashSet<(Lane, TimeUs)>,
+    keep_new: impl Fn(&NoteEvent) -> bool,
 ) -> Vec<NoteEvent> {
     const MS: i128 = 1000;
     let old_protected: Vec<&NoteEvent> = old.iter().filter(|n| protected.contains(&n.id)).collect();
@@ -552,11 +549,7 @@ fn ordered_lane(
     for note in new {
         if old_ids.contains(&note.id) {
             anchors.insert(note.id, staying.len());
-        } else if !protected.contains(&note.id)
-            && !removed.contains(&note.id)
-            && note.time >= at
-            && !(note.kind.is_scored_head() && early_heads.contains(&(lane, note.time)))
-        {
+        } else if keep_new(&note) {
             staying.push(note);
         }
     }
@@ -705,26 +698,20 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
         !replaces_tap
     });
     for lane in Lane::ALL {
+        let keep_new = |note: &NoteEvent| {
+            if protected.contains(&note.id) || removed.contains(&note.id) || note.time < at {
+                return false;
+            }
+            !(note.kind.is_scored_head() && early_heads.contains(&(lane, note.time)))
+        };
         if ordered {
             let notes = std::mem::take(&mut new.lane_notes[lane.index()]);
-            new.lane_notes[lane.index()] = ordered_lane(
-                &old.lane_notes[lane.index()],
-                notes,
-                lane,
-                at,
-                &protected,
-                &removed,
-                &early_heads,
-            );
+            new.lane_notes[lane.index()] =
+                ordered_lane(&old.lane_notes[lane.index()], notes, &protected, keep_new);
             continue;
         }
         let notes = &mut new.lane_notes[lane.index()];
-        notes.retain(|n| {
-            !protected.contains(&n.id)
-                && !removed.contains(&n.id)
-                && n.time >= at
-                && !(n.kind.is_scored_head() && early_heads.contains(&(lane, n.time)))
-        });
+        notes.retain(keep_new);
         notes.extend(
             old.lane_notes[lane.index()].iter().filter(|n| protected.contains(&n.id)).cloned(),
         );

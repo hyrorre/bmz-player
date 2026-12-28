@@ -668,11 +668,11 @@ impl WinitApp {
 
     pub(super) fn record_viewer_seek_present(&mut self) {
         let Some(mut seek) = self.viewer_seeks.latency.take() else { return };
-        if !self
+        if self
             .play
             .active_play
             .as_ref()
-            .is_some_and(|play| play.input.generation() == seek.generation)
+            .is_none_or(|play| play.input.generation() != seek.generation)
         {
             return;
         }

@@ -178,7 +178,7 @@ impl LocalPlay {
     }
 
     pub fn on_time(self, cx: &mut Lcx) -> LocalPlay {
-        if !self.deadline().is_some_and(|d| cx.now >= d) {
+        if self.deadline().is_none_or(|d| cx.now < d) {
             return self;
         }
         match self {

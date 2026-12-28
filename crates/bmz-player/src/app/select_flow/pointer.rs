@@ -341,8 +341,8 @@ impl WinitApp {
                 }
             }
             (AppViewState::Select, SkinSliderDrag::Select(target))
-                if !self.detail_options_active()
-                    && !(self.detail_options_enabled() && self.select.select_option_panel == 1) =>
+                if !(self.detail_options_active()
+                    || (self.detail_options_enabled() && self.select.select_option_panel == 1)) =>
             {
                 let snapshot = self.select_snapshot();
                 let hit = match target {

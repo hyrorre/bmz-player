@@ -240,11 +240,12 @@ pub(super) fn inject_sparse_bms_message<T: KeyLayoutMapper>(
                     bms.bpm.bpm_defs.get(&obj_id).and_then(|sv| sv.value().as_ref().ok()).cloned()
                 {
                     bms.bpm.bpm_changes.insert(time, BpmChangeObj { time, bpm });
-                } else if !bms
+                } else if bms
                     .bpm
                     .bpm_defs
                     .get(&obj_id)
-                    .is_some_and(|def| super::signed_bpm::negative_bpm(def.raw()).is_some())
+                    .and_then(|def| super::signed_bpm::negative_bpm(def.raw()))
+                    .is_none()
                 {
                     warnings.push(ImportWarning::MissingBpmDefinition { key: obj_id.as_u16() });
                 }

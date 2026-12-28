@@ -347,7 +347,7 @@ pub fn resolve_song_scan_target(
         if !path.exists() {
             bail!("path does not exist: {target}");
         }
-        if !path.is_dir() && !(path.is_file() && crate::chart_source::is_archive_file(path)) {
+        if !(path.is_dir() || (path.is_file() && crate::chart_source::is_archive_file(path))) {
             bail!("path is not a directory or supported archive: {target}");
         }
         return Ok(vec![PathEntry {

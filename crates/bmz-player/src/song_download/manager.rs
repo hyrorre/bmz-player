@@ -292,11 +292,15 @@ impl ChartDownloadManager {
         let existing =
             keys.iter().filter_map(|key| self.transfers.get(key).copied()).find(|index| {
                 let task = &self.tasks[*index];
+                if matches!(task.state(), DownloadState::Failed | DownloadState::Cancelled) {
+                    return false;
+                }
+                // The user may have moved the base since this task completed.
+                if request.merge.enabled(&request) && task.state() == DownloadState::Completed {
+                    return false;
+                }
                 // A cancel takes effect at the next poll; never merge into it.
-                !matches!(task.state(), DownloadState::Failed | DownloadState::Cancelled)
-                    // The user may have moved the base since this task completed.
-                    && !(request.merge.enabled(&request) && task.state() == DownloadState::Completed)
-                    && !task.control.is_cancelled()
+                !task.control.is_cancelled()
                     && task.requests.iter().any(|other| requests_share_transfer(other, &request))
             });
         if let Some(index) = existing {

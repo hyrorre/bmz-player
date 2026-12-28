@@ -961,9 +961,9 @@ fn import_course_replay(
             _ => continue,
         };
         if file != name
-            && !file
+            && file
                 .strip_suffix(".toml")
-                .is_some_and(|stem| Some(stem) == name.strip_suffix(".bmzreplay"))
+                .is_none_or(|stem| Some(stem) != name.strip_suffix(".bmzreplay"))
         {
             continue;
         }

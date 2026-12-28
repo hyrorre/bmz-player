@@ -162,7 +162,7 @@ fn select_keyboard_prefers_custom_7k_bindings_over_default_14k_keys() {
     let keys = SceneInputResolver::from_profile(&profile.input);
     // N/L are also default 14K Key8/Key11. Preserve the selected 7K meaning.
     assert!(resolve_named(&keys, "N").select_lane().map(|lane| lane.lane) == Some(Lane::Key4));
-    assert!(!(resolve_named(&keys, "N").select_lane().map(|lane| lane.lane) == Some(Lane::Key8)));
+    assert_ne!(resolve_named(&keys, "N").select_lane().map(|lane| lane.lane), Some(Lane::Key8));
     assert_eq!(resolve_named(&keys, "N").ui_lane(), Some(Lane::Key4));
     assert!(resolve_named(&keys, "L").select_lane().map(|lane| lane.lane) == Some(Lane::Key7));
     assert!(!resolve_named(&keys, "L").is_ui_key(4));
