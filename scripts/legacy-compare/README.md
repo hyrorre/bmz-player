@@ -232,7 +232,7 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 
 - 書き出しは、スコアに数える判定を`judge_events`（`[ms, レーン, 判定, ずれms]`）に書きます。これから作り直した判定数が送信値と合わなければ`error`です（地雷の踏みはFASTの空POORに足します）。
 - オラクルには`columns 1`を指定し、`X`行の差分からレーンとmsごとの判定と早い・遅いを求めます。BMZ側は、ずれ0msの判定を遅い側に数えて比べます。合わなければ`diff`（`events`、最初に違うmsとレーン）です。合計が一致していても同じです。
-- ずれ0msの判定は、OpenLR2のノートでも確かめます。レーンごとに判定（空POORを除く）とノートを順番に対応させ、`int(realTiming)`のmsに押下があったことを確かめます。通常ノートはそのmsちょうどの判定だけを認めます。LNは始点から終点の次のポーリングまでを認めます。違えば`diff`（`zero_offset_without_note`）です。
+- ずれ0msの判定は、OpenLR2のノートでも確かめます。レーンごとに判定（空POORを除く）とノートを順番に対応させ、`int(realTiming)`のmsに押下があったことを確かめます。通常ノートはそのmsちょうどの判定だけを認めます。LNは始点から終点の次のポーリングまでを認めます。1ms未満のLNも区別できるよう、OpenLR2の`ProcNoteOnTiming`と同じく、時刻を整数にする前に`realTiming < realTiming_ln`を判定します。違えば`diff`（`zero_offset_without_note`）です。
 
 `known`は、両方のソースから説明できる次の形だけで、値もケースごとに確かめます。
 

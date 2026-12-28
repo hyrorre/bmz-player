@@ -139,7 +139,7 @@ def oracle_play(args, row: dict, request: dict, arrange: str, arrange_2p: str, s
         elif f[0] == "E":
             out["E"] = f[2]
         elif f[0] == "N":
-            out["N"].append((int(f[1]), int(float(f[3])), int(float(f[4])), int(f[5])))
+            out["N"].append((int(f[1]), float(f[3]), float(f[4]), int(f[5])))
         elif f[0] == "X":
             out["X"].append([int(x) for x in f[1:]])
         elif f[0] == "R" and f[1] in ("lr2ir", "total", "hp", "save", "mines", "gas"):
@@ -205,9 +205,11 @@ def unbacked_zero_events(events: list, o: dict, edges: list) -> list | None:
     its end."""
     pressed = {(ms, lane) for ms, lane, press in edges if press}
     notes: dict = {}
-    for lane, ms, end, mine in o["N"]:
+    for lane, head, end, mine in o["N"]:
         if mine <= 0:
-            notes.setdefault(lane, []).append((ms, end))
+            # ProcNoteOnTiming identifies an LN before truncating either time to whole ms.
+            last_poll = int(end) + 1 if end > head else int(head)
+            notes.setdefault(lane, []).append((int(head), last_poll))
     judged: Counter = Counter()
     for ms, lane, judge, offset in events:
         if judge == "empty_poor":
@@ -216,8 +218,11 @@ def unbacked_zero_events(events: list, o: dict, edges: list) -> list | None:
         judged[lane] += 1
         if offset != 0:
             continue
-        head, end = notes[lane][index] if index < len(notes.get(lane, [])) else (None, None)
-        if (head, lane) not in pressed or not (ms == head or (end > head and head < ms <= end + 1)):
+        lane_notes = notes.get(lane, ())
+        if index >= len(lane_notes):
+            return [ms, lane, judge]
+        head, last_poll = lane_notes[index]
+        if (head, lane) not in pressed or not head <= ms <= last_poll:
             return [ms, lane, judge]
     return None
 

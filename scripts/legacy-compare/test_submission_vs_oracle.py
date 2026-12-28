@@ -246,6 +246,14 @@ class FastSlowTests(unittest.TestCase):
                 if ms == 1:
                     self.assertIn("zero_offset_without_note", item_names(result))
 
+    def test_an_ln_within_one_millisecond_still_gets_the_next_poll(self):
+        # C3-1-00371: both times truncate to 0 ms, but OpenLR2 compares them before truncation.
+        for end, ms, status in ((0.27, 1, "known"), (0.27, 2, "diff"), (0.24, 1, "diff")):
+            with self.subTest(end=end, ms=ms):
+                events = [[ms, 3, "pgreat", 0]]
+                lines = oracle_lines(events, notes=[(3, 0.24, 0, end)])
+                self.assertEqual(judge(row(), export(events), [(0, 3)], lines)["status"], status)
+
     def test_an_ln_end_from_a_head_at_offset_0_is_known(self):
         events = [[3001, 1, "pgreat", 0]]
         for note, status in (((1, 2000, 0, 3000), "known"), ((1, 2000, 0), "diff"), ((1, 2000, 0, 2900), "diff")):
