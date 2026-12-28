@@ -1,0 +1,123 @@
+use super::*;
+use serde_json::Value;
+use tokio::net::TcpListener;
+
+#[test]
+fn endpoint_accepts_only_a_nonzero_port_and_a_nonce() {
+    let token = "af".repeat(32);
+    assert_eq!(endpoint(&format!("1234:{token}")), Some((1234, token.as_str())));
+    for port in ["", "0", "+1234", "65536", "localhost:1234", "other-host"] {
+        assert!(endpoint(&format!("{port}:{token}")).is_none());
+    }
+    assert!(endpoint("").is_none());
+    assert!(endpoint("1234:abcd").is_none());
+    assert!(endpoint(&format!("1234:{}", "zz".repeat(32))).is_none());
+}
+
+async fn read_event(peer: &mut BufReader<TcpStream>) -> Value {
+    let mut line = String::new();
+    timeout(IO_TIMEOUT, peer.read_line(&mut line)).await.unwrap().unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+async fn connection() -> (TcpStream, BufReader<TcpStream>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (peer, _) = listener.accept().await.unwrap();
+    (stream, BufReader::new(peer))
+}
+
+#[tokio::test]
+async fn fragmented_requests_and_strict_chart_responses() {
+    let (stream, mut peer) = connection().await;
+    let worker = tokio::spawn(exchange(stream, "nonce".into(), |query| async move {
+        match query {
+            Query::Selected => Err(QueryError::Busy),
+            Query::Lookup(hash) if hash == [0xab; 32] => Ok(ChartInfo {
+                sha256: "ab".repeat(32),
+                title: "曲名\n第二行".into(),
+                length_ms: 123,
+                has_bms_random: true,
+            }),
+            Query::Lookup(_) => Err(QueryError::Missing),
+        }
+    }));
+    assert_eq!(
+        read_event(&mut peer).await,
+        json!({
+            "event":"hello","version":1,"token":"nonce","commands":["selected","lookup"]
+        })
+    );
+    peer.get_mut().write_all(b"{\"cmd\":\"sel").await.unwrap();
+    peer.get_mut().write_all(b"ected\",\"id\":2}\n").await.unwrap();
+    assert_eq!(read_event(&mut peer).await, json!({"event":"error","id":2,"code":"busy"}));
+    for (id, hash, code) in [
+        (3, "ab".repeat(31), "invalid"),
+        (4, "gg".repeat(32), "invalid"),
+        (5, "00".repeat(32), "missing"),
+    ] {
+        let command = json!({"cmd":"lookup","id":id,"sha256":hash});
+        peer.get_mut().write_all(format!("{command}\n").as_bytes()).await.unwrap();
+        assert_eq!(read_event(&mut peer).await, json!({"event":"error","id":id,"code":code}));
+    }
+    let command = json!({"cmd":"lookup","id":6,"sha256":"AB".repeat(32)});
+    peer.get_mut().write_all(format!("{command}\n").as_bytes()).await.unwrap();
+    assert_eq!(
+        read_event(&mut peer).await,
+        json!({
+            "event":"chart","id":6,"sha256":"ab".repeat(32),"title":"曲名\n第二行",
+            "length_ms":123,"has_bms_random":true
+        })
+    );
+    drop(peer);
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn invalid_commands_and_partial_lines_never_reach_the_player() {
+    let (stream, mut peer) = connection().await;
+    let worker =
+        tokio::spawn(exchange(stream, "nonce".into(), |_| async { panic!("unexpected query") }));
+    read_event(&mut peer).await;
+    for invalid in [
+        r#"{"cmd":"play","id":1}"#,
+        r#"{"cmd":"selected","id":1,"path":"song.bms"}"#,
+        r#"{"cmd":"lookup","id":1,"sha256":"x","extra":true}"#,
+        r#"{"cmd":"selected","id":-1}"#,
+        r#"{"cmd":"selected","id":1,"id":2}"#,
+        r#"{"cmd":"selected","id":18446744073709551616}"#,
+        "not json",
+    ] {
+        peer.get_mut().write_all(format!("{invalid}\n").as_bytes()).await.unwrap();
+        assert_eq!(
+            read_event(&mut peer).await,
+            json!({"event":"error","id":null,"code":"invalid"})
+        );
+    }
+    peer.get_mut().write_all(br#"{"cmd":"selected","id":1}"#).await.unwrap();
+    peer.get_mut().shutdown().await.unwrap();
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn pipelined_requests_are_paced_and_line_limit_includes_lf() {
+    let (stream, mut peer) = connection().await;
+    let worker =
+        tokio::spawn(exchange(stream, "nonce".into(), |_| async { Err(QueryError::Busy) }));
+    read_event(&mut peer).await;
+    let mut batch = br#"{"cmd":"selected","id":1}"#.to_vec();
+    batch.resize(MAX_LINE as usize - 1, b' ');
+    batch.extend_from_slice(b"\n{\"cmd\":\"selected\",\"id\":2}\n");
+    let start = Instant::now();
+    peer.get_mut().write_all(&batch).await.unwrap();
+    for id in [1, 2] {
+        assert_eq!(read_event(&mut peer).await, json!({"event":"error","id":id,"code":"busy"}));
+    }
+    assert!(start.elapsed() >= MIN_INTERVAL);
+    // No LF in the allowed bytes. Close without dispatching the JSON prefix.
+    batch.truncate(MAX_LINE as usize - 1);
+    batch.push(b' ');
+    peer.get_mut().write_all(&batch).await.unwrap();
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+    assert_eq!(peer.read_u8().await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+}

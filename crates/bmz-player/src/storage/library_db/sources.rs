@@ -36,7 +36,7 @@ impl ChartSource {
         file_active(&self.path, self.root_id, roots)
     }
 
-    fn readable(&self) -> bool {
+    pub(crate) fn readable(&self) -> bool {
         file_readable(&self.path)
     }
 }
@@ -107,16 +107,48 @@ pub(crate) fn available_chart_id_for_hash(
     hash: &str,
     preferred: Option<i64>,
 ) -> Result<Option<i64>> {
+    Ok(available_chart_for_hash(conn, column, hash, preferred)?.map(|chart| chart.chart_id))
+}
+
+fn available_chart_for_hash(
+    conn: &Connection,
+    column: &str,
+    hash: &str,
+    preferred: Option<i64>,
+) -> Result<Option<ChartListItem>> {
     let roots = scope::SongRootScope::load(conn)?;
     let mut sources = sources_for_hash(conn, column, hash)?;
     sources.sort_by_key(|source| source.chart.chart_id != preferred.unwrap_or(-1));
     Ok(sources
         .into_iter()
         .find(|source| source.active(&roots) && source.readable())
-        .map(|source| source.chart.chart_id))
+        .map(|source| source.chart))
 }
 
 impl LibraryDatabase {
+    /// Capture candidates and IR exclusions from one scan generation. Leave
+    /// file and archive readability checks to the caller after committing.
+    pub(crate) fn chart_query_snapshot(
+        &self,
+        sha256: [u8; 32],
+    ) -> Result<(Vec<ChartSource>, Vec<PathBuf>)> {
+        let read = self.conn.unchecked_transaction()?;
+        let roots = scope::SongRootScope::load(&read)?;
+        let mut candidates = sources_for_hash(&read, "sha256", &hash_to_hex(&sha256))?;
+        // Disabled roots still count for IR privacy. Preserve the usual hash
+        // lookup order when narrowing the list of playable candidates.
+        let mut paths: Vec<_> = candidates.iter().map(|source| source.path.clone()).collect();
+        candidates.retain(|source| source.active(&roots));
+        let md5s: HashSet<_> = candidates.iter().map(|source| source.chart.md5).collect();
+        for md5 in md5s {
+            paths.extend(self.ir_chart_paths(None, Some(&hash_to_hex(&md5)))?);
+        }
+        read.commit()?;
+        paths.sort_unstable();
+        paths.dedup();
+        Ok((candidates, paths))
+    }
+
     pub(crate) fn ir_chart_paths(
         &self,
         sha256: Option<&str>,
@@ -309,7 +341,15 @@ impl LibraryDatabase {
     }
 
     pub fn available_chart_id_by_sha256(&self, sha256: [u8; 32]) -> Result<Option<i64>> {
-        available_chart_id_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
+        Ok(self.available_chart_by_sha256(sha256)?.map(|chart| chart.chart_id))
+    }
+
+    /// Return the metadata of the same active, readable copy without a second lookup.
+    pub(crate) fn available_chart_by_sha256(
+        &self,
+        sha256: [u8; 32],
+    ) -> Result<Option<ChartListItem>> {
+        available_chart_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
     }
 
     pub fn available_chart_source(&self, chart_id: i64) -> Result<Option<ChartSource>> {

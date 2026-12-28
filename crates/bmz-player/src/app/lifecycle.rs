@@ -681,6 +681,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
+            AppUserEvent::ChartQuery(request) => request.capture(self),
             AppUserEvent::LatencyProbe(ticket) => {
                 self.update_event_loop_probe_context();
                 if let Some(probe) = &mut self.event_loop_probe {
@@ -963,6 +964,10 @@ impl WinitApp {
 
 impl WinitApp {
     pub(super) fn can_open_select_drop(&self) -> bool {
+        self.select_scene_ready()
+    }
+
+    pub(super) fn select_scene_ready(&self) -> bool {
         select_drop_scene(
             self.view_state(),
             self.viewer_mode || self.viewer_waiting,

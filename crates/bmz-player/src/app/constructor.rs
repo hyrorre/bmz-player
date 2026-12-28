@@ -336,6 +336,7 @@ impl WinitApp {
                 None
             },
             event_proxy,
+            chart_queries: Default::default(),
             frame: FrameRuntime::new(now),
             deferred_boot: deferred_boot_action(boot_chart_id, &options),
             viewer_mode: options.viewer_play,

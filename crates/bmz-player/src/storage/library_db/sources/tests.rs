@@ -52,6 +52,39 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn chart_query_snapshot_keeps_disabled_and_md5_only_paths_and_defers_file_checks() {
+    let mut f = Fixture::new();
+    f.roots[2].enabled = false;
+    f.db.set_configured_song_roots(&f.roots).unwrap();
+    let active = f.id("active");
+    let sha = f.db.chart_sha256_by_chart_id(active).unwrap().unwrap();
+    // The old copy now matches only by MD5, and the disabled copy only by SHA-256.
+    f.db.conn
+        .execute(
+            "UPDATE charts SET sha256 = ?1 WHERE id = ?2",
+            rusqlite::params![hash_to_hex(&[0xaa; 32]), f.id("old")],
+        )
+        .unwrap();
+    f.db.conn
+        .execute(
+            "UPDATE charts SET md5 = ?1 WHERE id = ?2",
+            rusqlite::params![hash_to_hex(&[0xbb; 16]), f.id("disabled")],
+        )
+        .unwrap();
+    std::fs::remove_file(f.dir.join("active/song.bms")).unwrap();
+
+    let (candidates, paths) = f.db.chart_query_snapshot(sha).unwrap();
+    assert!(f.db.conn.is_autocommit());
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].chart.chart_id, active);
+    assert!(!candidates[0].readable());
+    assert_eq!(paths.len(), 3);
+    for suffix in ["active/song.bms", "disabled/song.bms", "old/song.bms"] {
+        assert!(paths.iter().any(|path| path.ends_with(suffix)));
+    }
+}
+
+#[test]
 fn partial_scans_do_not_reenable_disabled_roots_or_restore_removed_configured_roots() {
     let mut f = Fixture::new();
     f.roots[2].enabled = false;
