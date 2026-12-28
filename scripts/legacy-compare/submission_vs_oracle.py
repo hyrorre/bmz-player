@@ -217,7 +217,7 @@ def unbacked_zero_events(events: list, o: dict, edges: list) -> list | None:
         if offset != 0:
             continue
         head, end = notes[lane][index] if index < len(notes.get(lane, [])) else (None, None)
-        if (head, lane) not in pressed or not (ms == head or head < ms <= end + 1):
+        if (head, lane) not in pressed or not (ms == head or (end > head and head < ms <= end + 1)):
             return [ms, lane, judge]
     return None
 
@@ -266,7 +266,11 @@ def gas_result_gauge(mode: str, start: str, bottom: str, bmz: dict) -> str:
     rank = BMZ_RANKS.index(start)
     low = min(rank, BMZ_RANKS.index(bottom))
     allowed = BMZ_RANKS[low:] if mode == "BestClear" else BMZ_RANKS[low:rank + 1]
-    return next((name for name in reversed(allowed) if gauges[name]["qualified"]), BMZ_RANKS[low])
+    # result_gauge falls back to the current gauge. The first judgement or mine triggers auto shift.
+    current = BMZ_RANKS[low]
+    if not bmz["judge_events"] and not bmz["mine_hits"]:
+        current = "Hazard" if mode == "BestClear" else start
+    return next((name for name in reversed(allowed) if gauges[name]["qualified"]), current)
 
 
 def gas_limit_explains(lamp: int, o: dict, row: dict) -> bool:
@@ -475,8 +479,9 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
         extra = []
         if qualified.get("ExHard") and not qualified.get("Hard"):
             extra.append(["exhard_without_hard", True, False])
-        if bmz["submission"]["result"]["clear"] == "AssistEasy" and o["clear"] != 1:
-            extra.append(["assist_easy_but_not_failed", "AssistEasy", o["clear"]])
+        # Check BMZ's conversion independently of the gauge OpenLR2 could select.
+        if bmz["submission"]["result"]["clear"] == "LightAssistEasy" and bmz["sent_clear"] != "Failed":
+            extra.append(["assist_easy_but_not_failed", bmz["sent_clear"], "Failed"])
         # The AutoShift gauge setting (C1) is BestClear from Hazard down to AssistEasy.
         setting = (("BestClear", "Hazard", "AssistEasy") if row["gauge"] == "AutoShift"
                    else (row["gas"], row["gauge"], row["bottom"]))

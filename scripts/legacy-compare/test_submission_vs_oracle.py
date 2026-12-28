@@ -237,6 +237,15 @@ class FastSlowTests(unittest.TestCase):
         self.assertEqual((result["status"], result["reason"]), ("known", "zero_offset_is_fast_in_bmz"))
         self.assertEqual(item_names(result), ["fast_slow_zero_offset"])
 
+    def test_a_tap_at_zero_ms_has_no_extra_poll(self):
+        for end, ms, status in ((0, 0, "known"), (0, 1, "diff"), (-1, 1, "diff")):
+            with self.subTest(end=end, ms=ms):
+                events = [[ms, 1, "pgreat", 0]]
+                result = judge(row(), export(events), [(0, 1)], oracle_lines(events, notes=[(1, 0, 0, end)]))
+                self.assertEqual(result["status"], status)
+                if ms == 1:
+                    self.assertIn("zero_offset_without_note", item_names(result))
+
     def test_an_ln_end_from_a_head_at_offset_0_is_known(self):
         events = [[3001, 1, "pgreat", 0]]
         for note, status in (((1, 2000, 0, 3000), "known"), ((1, 2000, 0), "diff"), ((1, 2000, 0, 2900), "diff")):
@@ -296,6 +305,33 @@ class GasTests(unittest.TestCase):
     def test_a_higher_lamp_is_a_difference(self):
         result = self.case("Hard", 3, (90, 0, 0, 90), 0)
         self.assertEqual((result["status"], item_names(result)), ("diff", ["clear"]))
+
+    def test_assist_easy_must_send_failed_even_when_openlr2_clears_hard(self):
+        events = [[2150, 1, "bad", 150], [2401, 1, "pgreat", 1]]
+        presses = [(2150, 1), (2401, 1)]
+        lines = oracle_lines(events, notes=[(1, 2000, 0), (1, 2400, 0)], clear=4, hp=(61, 40.1, 0, 70.8),
+                             gauge=1, minbp=1)
+        case_row = row(set="C3", gauge="Normal", gas="SelectToUnder")
+        bmz = export(events, clear="LightAssistEasy", sent_clear="Failed", gauge="AssistEasy", min_bp=1,
+                     **gauges(("Hard", 40.1, True), ("Normal", 61, False), ("Easy", 70.8, False),
+                              ("AssistEasy", 70.8, True)))
+        result = judge(case_row, bmz, presses, lines)
+        self.assertEqual((result["status"], result["reason"]), ("known", "gas_mode_limits_the_gauge"))
+        # Sending HARD would agree with OpenLR2 but contradict BMZ's own lamp.
+        result = judge(case_row, bmz | {"sent_clear": "Hard"}, presses, lines)
+        self.assertEqual((result["status"], item_names(result)), ("diff", ["assist_easy_but_not_failed"]))
+
+    def test_only_a_closed_full_combo_explains_a_lower_lamp_in_c1_and_c2(self):
+        events = [[2010, 1, "pgreat", 10]]
+        for name, gauge, mode in (("C1", "AutoShift", "Off"), ("C2", "Normal", "BestClear")):
+            for closed, status in ((True, "known"), (False, "diff")):
+                with self.subTest(name=name, closed=closed):
+                    lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=5, hp=(20, 0, 0, 20), closed=closed)
+                    bmz = export(events, clear="Failed", gauge="AssistEasy", state="Failed" if closed else "Finished")
+                    result = judge(row(set=name, gauge=gauge, gas=mode), bmz, [(2010, 1)], lines)
+                    self.assertEqual(result["status"], status)
+                    if closed:
+                        self.assertEqual(result["reason"], "d2_full_combo_closed")
 
     def test_the_allowed_gauges_of_each_mode(self):
         # OpenLR2: 0 GROOVE, 1 HARD, 2 DEATH, 3 EASY.
@@ -446,7 +482,18 @@ class FullComboGasTests(unittest.TestCase):
 
 class ResultGaugeTests(unittest.TestCase):
     def pick(self, mode: str, start: str, bottom: str, *entries) -> str:
-        return svo.gas_result_gauge(mode, start, bottom, gauges(*entries))
+        bmz = gauges(*entries) | {"judge_events": [[2010, 1, "pgreat", 10]], "mine_hits": 0}
+        return svo.gas_result_gauge(mode, start, bottom, bmz)
+
+    def test_select_to_under_keeps_the_start_until_a_judgement_or_mine(self):
+        for start in ("Normal", "Easy"):
+            for events, mines, expected in (
+                    ([], 0, start), ([], 1, "AssistEasy"), ([[100, 1, "empty_poor", -200]], 0, "AssistEasy")):
+                with self.subTest(start=start, events=events, mines=mines):
+                    bmz = gauges(("Hard", 100, True), ("Normal", 20, False), ("Easy", 20, False),
+                                 ("AssistEasy", 20, False))
+                    bmz.update(judge_events=events, mine_hits=mines)
+                    self.assertEqual(svo.gas_result_gauge("SelectToUnder", start, "AssistEasy", bmz), expected)
 
     def test_continue_keeps_the_start_gauge(self):
         self.assertEqual(self.pick("Continue", "Hard", "AssistEasy", ("Hard", 0.0, False), ("Normal", 50.0, True)),
@@ -484,6 +531,16 @@ class ResultGaugeTests(unittest.TestCase):
 
 
 class ParityShardTests(unittest.TestCase):
+    def test_invalid_shard_or_count_is_refused_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as d:
+            for option, value in (("--shard", -2), ("--count", -1), ("--count", 0)):
+                with self.subTest(option=option, value=value), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    out = Path(d) / f"invalid{option}-{value}"
+                    code, _ = exits(fuzz, "--parity", "B1", "--oracle", "oracle", "--output", out, option, value)
+                    self.assertEqual(code, 2)
+                    self.assertIn(f"error: {option}", errors.getvalue())
+                    self.assertFalse(out.exists())
+
     def test_b1_shards_are_the_slices_of_the_whole_set(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

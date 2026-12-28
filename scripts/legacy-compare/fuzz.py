@@ -701,6 +701,10 @@ def main() -> int:
     if args.dp_matrix and not all(1 <= seed <= 0x7ffe for seed in args.dp_matrix):
         parser.error("--dp-matrix needs LR2 seeds from 1 to 32766")
     if args.parity:
+        if args.shard < 0:
+            parser.error("--shard must be non-negative")
+        if args.count <= 0:
+            parser.error("--count must be positive")
         return write_parity(args)
     if not args.runner:
         parser.error("--runner is required")
