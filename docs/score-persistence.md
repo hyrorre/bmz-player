@@ -241,7 +241,10 @@ BMZはプレイ終了時に次の順で保存可否を決めます。
    ローカルscoreを保存せず、リプレイとIRも生成しません。
 2. 上記に該当せず、実効アシストが`LightAssist`または`Assist`なら、クリア成立時の
    lampを`LightAssistEasy` / `AssistEasy`に制限し、clear-only更新だけを行います。
-3. 実効アシストが無ければ、履歴と数値ベストを更新します。自動保存がオンなら
+3. LR2ルールの単曲で、PGREAT / GREAT / GOODが1つも無いか、処理したノーツが0なら、
+   1と同じく何も保存せず送信もしません。OpenLR2がスコアを保存しないプレイです。
+   プレイ回数と統計も増えません。リザルトは表示します。コースの各曲は対象外です。
+4. 実効アシストが無ければ、履歴と数値ベストを更新します。自動保存がオンなら
    各スロットの保存条件を評価します。その後、providerと`send_policy`の条件を満たすIR jobをenqueueします。
 
 | プレイ条件 | ランプ・回数・全体統計 | 数値ベスト | 履歴 | replay | BMZ公式IR | rianIR | BMS-IR |
@@ -392,6 +395,9 @@ S-RANDOMは従来のBMZ既定方式で配置します。この場合、実際に
 | `LONGNOTE=ADD CN/HCN/ALL` | CN / HCNを実際に追加 | Assist | clear-only |
 | `MINE=ADD RANDOM/NEAR/BLANK` | Mineを追加 | なし | 通常保存 |
 | AUTO SCRATCH | 全譜面オプション適用後、自分側のスクラッチレーンに採点対象ノーツがある | Assist | clear-only |
+
+LR2ルールでは、開始時かプレイ中に一度でもCONSTANTがONだったプレイを、Light Assist以上として扱います。
+途中でOFFに戻しても変わりません。BPMが固定の譜面でも同じです。ほかのルールの扱いは変わりません。
 
 EXTRA NOTEは[BMZ独自の配置制限](extra-note.md)を使います。DEPTHが正でも追加ゼロなら通常保存・IR候補です。
 その場合は履歴のassist maskにもEXTRA NOTE bitを残しません。実際に追加された場合だけ
@@ -1079,8 +1085,27 @@ BMZのCB改善だけでも`UpdateScore`が送信候補になる点が差です�
 その後、provider固有条件を適用します。現行rianIR providerは`BATTLE` / `BATTLE AS`を
 除外し、譜面時間の妥当性も検査します。BMZ公式IRとBMS-IRはBATTLE bucketを表現できます。
 BMS-IRはBeatoraja/LR2oraja ruleと実効LN/CN/HCNも分離し、DXは送りません。
-LR2ルールのスコアとリプレイは、`RuleMode::Lr2`のキーでローカルにだけ保存します。
-どのIRにも送信せず、ランキングの照会とIRのバックフィルの対象にもしません。
+
+### LR2ルールのスコア
+
+LR2ルールのスコアは`RuleMode::Lr2`のキーでローカルに保存します。BMZ公式IRとrianIRには送りません。
+BMS-IRには、ログイン応答の`capabilities.lr2_rule_submit`が`true`の場合だけ、次の範囲のプレイを送ります。
+この値を確認できるまでは、ジョブも対象外の記録も作りません。LR2のランキングは照会しません。
+履歴の再送とバックフィルは、LR2の履歴からジョブを作りません。失敗したジョブの一括再送は、積んであるLR2のジョブも送り直します。
+
+- 単曲の通常プレイ（コース、練習、オートプレイ、リプレイ再生を除く）で、保存できるもの
+- アシストなし（CONSTANTを使っていない）、FREQ 0、DPのDOUBLEオプションなし、鍵数変換と譜面変更なし
+- 5 / 7 / 10 / 14鍵のBMSで、通常LNだけ
+- ASSIST EASY / EASY / NORMAL / HARD / EX-HARD / HAZARDゲージ
+- 正規 / MIRROR / RANDOM / S-RANDOMで、配置が記録したLR2のseedからOpenLR2の手順で作るものと同じ場合。
+  同一配置リトライ、`--seed`でシードを指定したプレイ、Random Trainer、反転してコピーした配置は送りません
+- SPは、2P側のレーンにノーツがある譜面を送りません。2P側のオプション設定はDPから残っていても送れます（送信値は`normal`）。
+  ただし1PがS-RANDOMで2PがRANDOMのプレイは、2Pの配置表の抽選が先に乱数を消費するため送りません
+- G-BATTLEは5 / 7鍵だけ
+- LR2に無い拡張（KaleidBeat、動的`#CONDITIONAL`、`#SCROLL`、`#SPEED`など）を含まない譜面
+
+送信の直前に確かめるのは、このログインで受け取った値です（取り直しません）。`true`でなければ、積んであるジョブはrejectedになります。
+GOOD以上が無いなどで記録しないLR2の単曲は、外部ヘルパーにもリザルトを通知しません。
 
 ## KaleidBeat拡張の結果
 
