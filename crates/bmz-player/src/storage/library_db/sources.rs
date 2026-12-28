@@ -36,7 +36,7 @@ impl ChartSource {
         file_active(&self.path, self.root_id, roots)
     }
 
-    fn readable(&self) -> bool {
+    pub(crate) fn readable(&self) -> bool {
         file_readable(&self.path)
     }
 }
@@ -126,6 +126,29 @@ fn available_chart_for_hash(
 }
 
 impl LibraryDatabase {
+    /// Capture candidates and IR exclusions from one scan generation. Leave
+    /// file and archive readability checks to the caller after committing.
+    pub(crate) fn chart_query_snapshot(
+        &self,
+        sha256: [u8; 32],
+    ) -> Result<(Vec<ChartSource>, Vec<PathBuf>)> {
+        let read = self.conn.unchecked_transaction()?;
+        let roots = scope::SongRootScope::load(&read)?;
+        let mut candidates = sources_for_hash(&read, "sha256", &hash_to_hex(&sha256))?;
+        // Disabled roots still count for IR privacy. Preserve the usual hash
+        // lookup order when narrowing the list of playable candidates.
+        let mut paths: Vec<_> = candidates.iter().map(|source| source.path.clone()).collect();
+        candidates.retain(|source| source.active(&roots));
+        let md5s: HashSet<_> = candidates.iter().map(|source| source.chart.md5).collect();
+        for md5 in md5s {
+            paths.extend(self.ir_chart_paths(None, Some(&hash_to_hex(&md5)))?);
+        }
+        read.commit()?;
+        paths.sort_unstable();
+        paths.dedup();
+        Ok((candidates, paths))
+    }
+
     pub(crate) fn ir_chart_paths(
         &self,
         sha256: Option<&str>,

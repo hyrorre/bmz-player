@@ -916,6 +916,7 @@ struct WinitApp {
     midi: crate::input::midi::MidiCapture,
     /// worker 完了時に main thread の redraw を起こすための winit user event proxy。
     event_proxy: EventLoopProxy<AppUserEvent>,
+    chart_queries: chart_query::Worker,
     event_loop_probe: Option<event_loop_probe::Probe>,
     /// frame pacing、確定FPS、scene別profile集計をまとめた描画runtime。
     frame: FrameRuntime,

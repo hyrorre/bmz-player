@@ -1,12 +1,15 @@
 use std::fs;
 use std::path::Path;
 
-use super::{QueryError, Snapshot, selected_hash};
+use super::{QueryError, Snapshot, Worker, selected_hash};
 use crate::bootstrap::{BootstrappedApp, profile_tests::ProfileTestDir};
 use crate::config::app_config::PathEntry;
 use crate::config::save::save_app_config;
 use crate::storage::common::hash_to_hex;
 use crate::storage::import::import_chart_file;
+
+#[cfg(unix)]
+mod stalled_read;
 
 const CHART: &[u8] = b"#TITLE Example\n#BPM 120\n#00111:01\n";
 
@@ -62,6 +65,28 @@ fn lookup_does_not_create_a_missing_library() {
     query.library_path = data.paths.data_dir.join("absent.db");
     assert!(query.resolve().is_none());
     assert!(!query.library_path.exists());
+}
+
+#[tokio::test]
+async fn worker_accepts_the_next_lookup_immediately_after_a_reply() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let (mut missing, _) = import(&mut boot, &data.paths.data_dir.join("songs"));
+    let (available, _) = import(&mut boot, &data.paths.data_dir.join("copy"));
+    missing.sha256[0] ^= 1;
+    let mut worker = Worker::default();
+    let mut lookup = |snapshot| {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        worker.submit(snapshot, reply);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+                .await
+                .expect("worker did not reply")
+                .expect("worker dropped the reply")
+        }
+    };
+    assert!(matches!(lookup(missing).await, Err(QueryError::Missing)));
+    assert_eq!(lookup(available).await.unwrap().title, "Example");
 }
 
 #[test]

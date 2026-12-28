@@ -1,8 +1,9 @@
 //! Read-only chart queries shared by player integrations.
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, mpsc};
 
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 use winit::event_loop::EventLoopProxy;
 
 use super::{AppUserEvent, WinitApp};
@@ -34,10 +35,11 @@ pub(super) struct ChartInfo {
     pub(super) has_bms_random: bool,
 }
 
-// Keep thread dispatch here so callers never perform library I/O on the window thread.
+type Reply = oneshot::Sender<Result<ChartInfo, QueryError>>;
+
 pub(super) struct Request {
     query: Query,
-    reply: oneshot::Sender<Result<Snapshot, QueryError>>,
+    reply: Reply,
 }
 
 impl Query {
@@ -49,18 +51,68 @@ impl Query {
         proxy
             .send_event(AppUserEvent::ChartQuery(Request { query: self, reply }))
             .map_err(|_| QueryError::Busy)?;
-        let snapshot = rx.await.map_err(|_| QueryError::Busy)??;
-        tokio::task::spawn_blocking(move || snapshot.resolve())
-            .await
-            .map_err(|_| QueryError::Busy)?
-            .ok_or(QueryError::Missing)
+        rx.await.map_err(|_| QueryError::Busy)?
     }
 }
 
 impl Request {
-    pub(super) fn capture(self, app: &WinitApp) {
-        if !self.reply.is_closed() {
-            let _ = self.reply.send(app.chart_query_snapshot(self.query));
+    pub(super) fn capture(self, app: &mut WinitApp) {
+        if self.reply.is_closed() {
+            return;
+        }
+        match app.chart_query_snapshot(self.query) {
+            Ok(snapshot) => app.chart_queries.submit(snapshot, self.reply),
+            Err(error) => {
+                let _ = self.reply.send(Err(error));
+            }
+        }
+    }
+}
+
+/// Start one thread on first use. Dropping the sender stops an idle worker.
+/// Never join it or use Tokio's blocking pool: a stalled drive must not hold
+/// up player shutdown, even after the caller has timed out.
+#[derive(Default)]
+pub(super) struct Worker {
+    jobs: Option<mpsc::SyncSender<Job>>,
+    slot: Arc<Mutex<()>>,
+}
+
+struct Job {
+    snapshot: Snapshot,
+    reply: Reply,
+    slot: OwnedMutexGuard<()>,
+}
+
+impl Worker {
+    fn submit(&mut self, snapshot: Snapshot, reply: Reply) {
+        // The job owns the slot until I/O ends, even if the receiver goes away.
+        let Ok(slot) = self.slot.clone().try_lock_owned() else {
+            let _ = reply.send(Err(QueryError::Busy));
+            return;
+        };
+        if self.jobs.is_none() {
+            let (tx, rx) = mpsc::sync_channel::<Job>(1);
+            let worker = std::thread::Builder::new().name("chart-query".into()).spawn(move || {
+                for Job { snapshot, reply, slot } in rx {
+                    if !reply.is_closed() {
+                        let result = snapshot.resolve().ok_or(QueryError::Missing);
+                        drop(slot);
+                        let _ = reply.send(result);
+                    }
+                }
+            });
+            if worker.is_err() {
+                let _ = reply.send(Err(QueryError::Busy));
+                return;
+            }
+            self.jobs = Some(tx);
+        }
+        if let Some(tx) = &self.jobs
+            && tx.try_send(Job { snapshot, reply, slot }).is_err()
+        {
+            // A dropped reply maps to Busy. Restart a failed worker on demand.
+            self.jobs = None;
         }
     }
 }
@@ -119,12 +171,13 @@ impl Snapshot {
     /// Run off the window thread. Fail closed on unreadable settings, database
     /// errors and excluded folders, without disclosing which case occurred.
     fn resolve(&self) -> Option<ChartInfo> {
-        let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
-        // A concurrent rescan must not change the set of paths between the
-        // availability and privacy checks. Both use the same read transaction.
-        let _read = db.conn().unchecked_transaction().ok()?;
-        let chart = db.available_chart_by_sha256(self.sha256).ok()??;
-        let sha256 = hash_to_hex(&self.sha256);
+        // Release the SQLite snapshot before touching songs, archives or
+        // settings. Slow file I/O must not pin a WAL reader during a rescan.
+        let (candidates, paths) = {
+            let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
+            db.chart_query_snapshot(self.sha256).ok()?
+        };
+        let chart = candidates.into_iter().find(|source| source.readable())?.chart;
         // An edit may still be waiting for the asynchronous config saver.
         // Check all registered copies, including those under disabled roots.
         let saved = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
@@ -135,11 +188,11 @@ impl Snapshot {
             roots.extend_from_slice(&self.blocked_roots);
             FolderPrivacy::new(&roots)
         };
-        if policy.blocks_chart(&db, None, Some(&sha256), Some(&hash_to_hex(&chart.md5))).ok()? {
+        if paths.iter().any(|path| policy.blocks_path(path)) {
             return None;
         }
         Some(ChartInfo {
-            sha256,
+            sha256: hash_to_hex(&self.sha256),
             title: chart.title.chars().take(512).collect(),
             length_ms: chart.length_ms,
             has_bms_random: chart.has_bms_random,
