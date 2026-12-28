@@ -672,12 +672,10 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
 }
 
 fn resolve_url(base: &str, path: &str) -> String {
-    if path.starts_with("http://") || path.starts_with("https://") {
+    let Ok(base) = reqwest::Url::parse(base) else {
         return path.to_string();
-    }
-    let path = path.strip_prefix("./").unwrap_or(path);
-    let base_dir = base.rfind('/').map(|i| &base[..=i]).unwrap_or(base);
-    format!("{base_dir}{path}")
+    };
+    base.join(path).map(|url| url.to_string()).unwrap_or_else(|_| path.to_string())
 }
 
 #[cfg(test)]
@@ -815,6 +813,64 @@ mod tests {
             assert_eq!(table.head_url, url);
             assert!(!table.entries.is_empty(), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn relative_data_urls_resolve_against_the_header_directory() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::clone(&requests);
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(path.clone());
+                let route = path.split('?').next().unwrap_or_default();
+                let body = match route {
+                    "/dir/header.json" => r#"{"name":"Test","symbol":"t","data_url":"data.json"}"#,
+                    "/dir/data.json" => {
+                        r#"[{"md5":"0123456789abcdef0123456789abcdef","level":1,"title":"T","artist":"A"}]"#
+                    }
+                    _ => "",
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let client = build_difficulty_table_client().unwrap();
+        for suffix in ["#/intro", "?ref=a/b"] {
+            let url = format!("http://{address}/dir/header.json{suffix}");
+            let table = fetch_difficulty_table_with_client(&client, &url, 0)
+                .await
+                .unwrap_or_else(|error| panic!("{url}: {error:#}"));
+            assert_eq!(table.source_url, url);
+            assert_eq!(table.entries.len(), 1);
+        }
+        assert_eq!(
+            *requests.lock().unwrap(),
+            ["/dir/header.json", "/dir/data.json", "/dir/header.json?ref=a/b", "/dir/data.json",]
+        );
     }
 
     #[test]
@@ -1064,6 +1120,20 @@ mod tests {
             resolve_url("https://example.com/table/index.html", "./header.json"),
             "https://example.com/table/header.json"
         );
+    }
+
+    #[test]
+    fn resolve_url_ignores_slashes_in_the_base_query_and_fragment() {
+        for base in [
+            "https://example.com/dir/header.json#/intro",
+            "https://example.com/dir/header.json?ref=a/b",
+        ] {
+            assert_eq!(
+                resolve_url(base, "data.json"),
+                "https://example.com/dir/data.json",
+                "{base}"
+            );
+        }
     }
 
     // Integration test: parse the full Stella header JSON exactly as it arrives
