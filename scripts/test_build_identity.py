@@ -172,6 +172,18 @@ class BuildIdentityTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), next_commit)
         self.assert_build(next_commit, fresh=False)
 
+    def test_unstaging_changes_keeps_build_fresh(self):
+        initial = self.init_git()
+        source = self.root / "crates/bmz-player/src/main.rs"
+        source.write_text(source.read_text() + "// local edit\n")
+        self.git("add", str(source))
+        self.assert_build(initial + "-dirty", fresh=False)
+        self.assert_build(initial + "-dirty", fresh=True)
+
+        self.git("reset")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assert_build(initial + "-dirty", fresh=True)
+
     def test_archive_tracks_manifest_and_override(self):
         manifest = self.root / "BUILD-COMMIT"
         manifest.write_text("archive-one\n")

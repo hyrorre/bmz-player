@@ -27,10 +27,8 @@ fn main() {
             .map(|output| output.trim().to_owned())
     };
     // Resolve metadata through Git: a linked worktree's .git is a file, and
-    // HEAD and shared refs can live in different directories. `logs/HEAD` is
-    // written for every commit and checkout in this worktree without tracking
-    // other branches.
-    for name in ["HEAD", "packed-refs", "logs/HEAD"] {
+    // HEAD and shared refs can live in different directories.
+    for name in ["HEAD", "packed-refs"] {
         if let Some(path) = git(&["rev-parse", "--git-path", name])
             && std::path::Path::new(&path).exists()
         {
