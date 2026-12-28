@@ -205,11 +205,15 @@ impl Connection {
     /// ended: the connection can no longer deliver everything and has to be given up.
     pub(crate) fn send(&mut self, text: String) -> bool {
         let length = text.len();
-        if self.writer.waiting.load(Ordering::Relaxed) + length > self.writer.max_bytes {
+        let waiting = self.writer.waiting.load(Ordering::Relaxed);
+        if waiting.saturating_add(length) > self.writer.max_bytes {
             return false;
         }
+        let Ok(slot) = self.writer.frames.try_reserve() else { return false };
+        // Count only accepted frames, before the writer can take them.
         self.writer.waiting.fetch_add(length, Ordering::Relaxed);
-        self.writer.frames.try_send(text).is_ok()
+        slot.send(text);
+        true
     }
 
     /// See [`Activity::deadline`].
@@ -250,5 +254,26 @@ impl Connection {
         })
         .await
         .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::fake::{FakeRelay, ROOM, timing, until};
+
+    #[tokio::test]
+    async fn a_rejected_frame_does_not_add_to_the_waiting_bytes() {
+        let relay = FakeRelay::new().await;
+        let url = relay.url.socket(ROOM);
+        let (socket, _peer) = tokio::join!(open(&url, timing().connect), relay.accept());
+        let mut connection = Connection::new(socket.unwrap(), 1, 8);
+
+        // Both fit the byte limit, but the writer cannot take the first frame until we yield.
+        assert!(connection.send("ping".into()));
+        assert!(!connection.send("ping".into()));
+        assert_eq!(connection.writer.waiting.load(Ordering::Relaxed), 4);
+        until("the queue to drain", || connection.writer.waiting.load(Ordering::Relaxed) == 0)
+            .await;
     }
 }
