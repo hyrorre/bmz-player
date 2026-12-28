@@ -1,0 +1,346 @@
+"""The verdicts of the LR2 IR submission comparison, with a faked oracle and BMZ export."""
+
+import contextlib
+import copy
+import csv
+import io
+import json
+import sys
+import tempfile
+import unittest
+from argparse import Namespace
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parent))
+import fuzz  # noqa: E402
+import submission_vs_oracle as svo  # noqa: E402
+
+ARGS = Namespace(oracle="oracle", hang_timeout=1.0)
+# Columns of an `X` line and of `R,total` (openlr2_oracle.cpp `print_stats_line`).
+COLUMNS = ("epg", "lpg", "egr", "lgr", "egd", "lgd", "ebd", "lbd", "epr", "lpr", "cb", "fast", "slow", "notes")
+COLUMN = {("pgreat", "fast"): 0, ("pgreat", "slow"): 1, ("great", "fast"): 2, ("great", "slow"): 3,
+          ("good", "fast"): 4, ("good", "slow"): 5, ("bad", "fast"): 6, ("bad", "slow"): 7,
+          ("empty_poor", ""): 8, ("poor", ""): 9}
+
+
+def side(judge: str, offset: int) -> str:
+    """OpenLR2's side of a press at `offset` (`isFast = offset < 0`)."""
+    return "" if judge in ("poor", "empty_poor") else "fast" if offset < 0 else "slow"
+
+
+def oracle_lines(judged: list, *, notes: list, clear: int = 3, closed: bool = False, hp=(100, 100, 100, 100),
+                 gauge: int = 0, note_current: int | None = None, totalnotes: int | None = None,
+                 minbp: int = 0) -> list[str]:
+    """The oracle's output for `judged`: (ms, lane, judge, offset) in the order OpenLR2 judged."""
+    counts = [[0] * len(COLUMNS) for _ in range(20)]
+    total = [0] * len(COLUMNS)
+    lines = [f"N,{lane},0,{ms},{end[0] if end else ms},{mine},0,1" for lane, ms, mine, *end in notes]
+    for ms, lane, judge, offset in judged:
+        column = COLUMN[judge, side(judge, offset)]
+        counts[lane][column] += 1
+        total[column] += 1
+        lines.append(f"X,{ms},{lane}," + ",".join(map(str, counts[lane])))
+    scored = sum(1 for j in judged if j[2] != "empty_poor")
+    note_current = scored if note_current is None else note_current
+    totalnotes = note_current if totalnotes is None else totalnotes
+    pg, gr, gd, bd = (sum(1 for j in judged if j[2] == name) for name in svo.JUDGES)
+    pr = sum(1 for j in judged if j[2] in ("poor", "empty_poor"))
+    combo = sum(1 for j in judged if j[2] in ("pgreat", "great", "good"))
+    lines += ["S,9000," + ",".join(map(str, (*hp, 0, 0))),
+              f"E,9000,{'closed' if closed else 'end'}",
+              "R,total," + ",".join(map(str, total + [totalnotes])),
+              "R,hp," + ",".join(map(str, (*hp, 0, 0))),
+              f"R,lr2ir,{clear},{2 * pg + gr},{pg},{gr},{gd},{bd},{pr},{combo},{minbp},{totalnotes},{note_current}",
+              "R,save,1", "R,mines,0", f"R,gas,{gauge},{gauge},{gauge},{clear}"]
+    return lines
+
+
+def export(events: list, *, clear: str = "Normal", min_bp: int = 0, totalnotes: int | None = None,
+           gauge: str = "Normal", **extra) -> dict:
+    """BMZ's export whose submitted values follow from `events` as score.rs counts them."""
+    judges = {s: {name: 0 for name in svo.ALL_JUDGES} for s in ("fast", "slow")}
+    for _, _, judge, offset in events:
+        judges[svo.side_of(judge, offset)][judge] += 1
+    both = {name: judges["fast"][name] + judges["slow"][name] for name in svo.ALL_JUDGES}
+    scored = sum(both[name] for name in svo.ALL_JUDGES[:-1])
+    combo = both["pgreat"] + both["great"] + both["good"]
+    notes = scored if totalnotes is None else totalnotes
+    result = {"clear": clear, "ex_score": 2 * both["pgreat"] + both["great"], "judges": judges, "min_bp": min_bp,
+              "min_cb": max(notes - scored, 0), "max_combo": combo, "notes": notes, "pass_notes": min(scored, notes)}
+    return {"id": "case", "submission": {"result": result, "rule": {"gauge": gauge}, "chart": {}, "play_options": {}},
+            "sent_clear": clear, "state": "Finished", "manually_stopped": False, "gauges": [], "mine_hits": 0,
+            "judge_events": events, "lr2_seed": 1} | extra
+
+
+def row(**extra) -> dict:
+    return {"id": "case", "set": "A", "keymode": "7", "gauge": "Normal", "gas": "Off", "bottom": "AssistEasy",
+            "arrange": "Normal", "arrange_2p": "Normal", "lr2_seed": "1", "excluded": "", "mine_only_lanes": ""} | extra
+
+
+def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | Exception) -> dict:
+    """`judge_case` with the oracle giving `lines` for a play of `presses`: (ms, lane)."""
+    request = {"id": "case", "chart": "chart.bms", "edges": sorted([ms, lane, 1] for ms, lane in presses)}
+
+    def run_oracle(*_):
+        if isinstance(lines, Exception):
+            raise lines
+        return lines
+
+    with mock.patch.object(svo, "run_oracle", run_oracle):
+        return svo.judge_case(ARGS, case_row, request, bmz)
+
+
+def main_of(module, *argv) -> tuple[int, str]:
+    out = io.StringIO()
+    with mock.patch.object(sys, "argv", [module.__name__, *map(str, argv)]), contextlib.redirect_stdout(out):
+        code = module.main()
+    return code, out.getvalue()
+
+
+def write_hand(folder: Path) -> None:
+    main_of(fuzz, "--parity", "hand", "--oracle", "oracle", "--output", folder)
+
+
+def item_names(result: dict) -> list[str]:
+    return [item[0] for item in result["diffs"]]
+
+
+class OutputFolderTests(unittest.TestCase):
+    def test_a_folder_with_files_is_refused_and_keeps_them(self):
+        for mode in (["--parity", "hand"], ["--runner", "runner"]):
+            for name in ("notes.txt", "manifest.csv"):
+                with self.subTest(mode=mode, name=name), tempfile.TemporaryDirectory() as d:
+                    kept = Path(d) / "cases" / name
+                    kept.parent.mkdir()
+                    kept.write_text("mine", encoding="utf-8")
+                    (Path(d) / name).write_text("mine", encoding="utf-8")
+                    before = sorted(Path(d).rglob("*"))
+                    with self.assertRaisesRegex(SystemExit, "empty folder"):
+                        main_of(fuzz, *mode, "--oracle", "oracle", "--output", d)
+                    self.assertEqual(sorted(Path(d).rglob("*")), before)
+                    self.assertEqual(kept.read_text(encoding="utf-8"), "mine")
+
+    def test_a_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "file"
+            path.write_text("mine", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                fuzz.new_output_folder(str(path))
+            self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+    def test_an_empty_or_new_folder_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            for folder in (Path(d), Path(d) / "new" / "shard"):
+                with self.subTest(folder=folder):
+                    write_hand(folder)
+                    self.assertTrue((folder / "manifest.csv").is_file())
+                    for path in sorted(folder.rglob("*"), reverse=True):
+                        path.unlink() if path.is_file() else path.rmdir()
+
+
+class FastSlowTests(unittest.TestCase):
+    def test_a_late_great_with_fast_and_slow_swapped_is_a_difference(self):
+        events = [[2030, 1, "great", 30]]
+        bmz = export(events)
+        judges = bmz["submission"]["result"]["judges"]
+        judges["fast"], judges["slow"] = judges["slow"], judges["fast"]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)])
+        self.assertEqual(judge(row(), bmz, [(2030, 1)], lines)["status"], "error")
+        # Events that agree with the swapped counts are not OpenLR2's.
+        early = export([[2030, 1, "great", -30]])
+        result = judge(row(), early, [(2030, 1)], lines)
+        self.assertEqual(result["status"], "diff")
+        self.assertIn(["events", 2030, 1, ["great fast"], ["great slow"]], result["diffs"])
+        self.assertIn("fast_slow", item_names(result))
+
+    def test_a_press_at_offset_0_is_known(self):
+        events = [[2000, 1, "pgreat", 0]]
+        result = judge(row(), export(events), [(2000, 1)], oracle_lines(events, notes=[(1, 2000, 0)]))
+        self.assertEqual((result["status"], result["reason"]), ("known", "zero_offset_is_fast_in_bmz"))
+        self.assertEqual(item_names(result), ["fast_slow_zero_offset"])
+
+    def test_an_ln_end_from_a_head_at_offset_0_is_known(self):
+        events = [[3001, 1, "pgreat", 0]]
+        for note, status in (((1, 2000, 0, 3000), "known"), ((1, 2000, 0), "diff"), ((1, 2000, 0, 2900), "diff")):
+            with self.subTest(note=note):
+                result = judge(row(), export(events), [(2000, 1)], oracle_lines(events, notes=[note]))
+                self.assertEqual(result["status"], status)
+
+    def test_an_ln_end_from_a_late_head_is_not_taken_as_zero(self):
+        head_late = [[3001, 1, "pgreat", 5]]
+        lines = oracle_lines(head_late, notes=[(1, 2000, 0, 3000)])
+        self.assertEqual(judge(row(), export(head_late), [(2005, 1)], lines)["status"], "equal")
+        result = judge(row(), export([[3001, 1, "pgreat", 0]]), [(2005, 1)], lines)
+        self.assertEqual(result["status"], "diff")
+        self.assertIn("zero_offset_without_note", item_names(result))
+
+    def test_equal_totals_with_other_events_are_a_difference(self):
+        events = [[2010, 1, "pgreat", 10], [2510, 2, "pgreat", -10]]
+        moved = [[2010, 2, "pgreat", 10], [2510, 1, "pgreat", -10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0), (2, 2520, 0)])
+        result = judge(row(), export(moved), [(2010, 1), (2510, 2)], lines)
+        self.assertEqual((result["status"], item_names(result)), ("diff", ["events"]))
+
+    def test_a_late_press_at_the_ms_of_the_next_note_is_not_at_offset_0(self):
+        lines = oracle_lines([[2030, 1, "great", 30]], notes=[(1, 2000, 0), (1, 2030, 0)], totalnotes=2)
+        bmz = export([[2030, 1, "great", 0]], totalnotes=2)
+        self.assertIn("zero_offset_without_note", item_names(judge(row(), bmz, [(2030, 1)], lines)))
+
+    def test_a_zero_event_without_a_note_at_that_ms_is_a_difference(self):
+        events = [[2000, 1, "pgreat", 0]]
+        lines = oracle_lines(events, notes=[(1, 1999, 0)])
+        result = judge(row(), export(events), [(2000, 1)], lines)
+        self.assertEqual(result["status"], "diff")
+        self.assertIn("zero_offset_without_note", item_names(result))
+        self.assertIn("fast_slow", item_names(result))
+
+
+class GasTests(unittest.TestCase):
+    def case(self, lamp: str, clear: int, hp: tuple, gauge: int) -> dict:
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=clear, hp=hp, gauge=gauge, totalnotes=2)
+        case_row = row(set="C6", gauge="Hard", gas="BestClear", bottom="Normal")
+        bmz = export(events, clear=lamp, totalnotes=2)
+        bmz["submission"]["result"]["min_cb"] = 1
+        return judge(case_row, bmz, [(2010, 1)], lines)
+
+    def test_a_lower_lamp_the_bottom_gauge_explains_is_known(self):
+        # OpenLR2 ends on EASY, below BMZ's bottom gauge.
+        result = self.case("Failed", 2, (70, 0, 0, 90), 3)
+        self.assertEqual((result["status"], result["reason"]), ("known", "gas_mode_limits_the_gauge"))
+        self.assertEqual(result["lamps"], ["lower"])
+
+    def test_a_lower_lamp_without_that_explanation_is_a_difference(self):
+        # GROOVE is allowed and cleared, so BMZ's FAILED is not the limit of its mode.
+        result = self.case("Failed", 3, (90, 0, 0, 90), 0)
+        self.assertEqual((result["status"], item_names(result)), ("diff", ["gas_lamp"]))
+
+    def test_a_higher_lamp_is_a_difference(self):
+        result = self.case("Hard", 3, (90, 0, 0, 90), 0)
+        self.assertEqual((result["status"], item_names(result)), ("diff", ["clear"]))
+
+    def test_the_allowed_gauges_of_each_mode(self):
+        # OpenLR2: 0 GROOVE, 1 HARD, 2 DEATH, 3 EASY.
+        for mode, start, bottom, allowed in (
+                ("SelectToUnder", 1, "AssistEasy", {3, 0, 1}), ("HardToGroove", 2, "AssistEasy", {2, 0}),
+                ("HardToGroove", 3, "AssistEasy", {3}), ("Continue", 1, "AssistEasy", {1}),
+                ("BestClear", 1, "Normal", {0, 1, 2}), ("BestClear", 0, "Easy", {3, 0, 1, 2})):
+            with self.subTest(mode=mode, start=start, bottom=bottom):
+                self.assertEqual(svo.gas_allowed_gauges(mode, start, bottom), allowed)
+
+
+class KnownShapeTests(unittest.TestCase):
+    def test_a_closed_full_combo_needs_bmz_to_send_failed(self):
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=5, closed=True)
+        for lamp, status in (("Failed", "known"), ("Easy", "diff")):
+            with self.subTest(lamp=lamp):
+                bmz = export(events, clear=lamp, state="Failed")
+                self.assertEqual(judge(row(), bmz, [(2010, 1)], lines)["status"], status)
+
+    def test_more_processed_than_total_needs_the_exact_min_bp(self):
+        events = [[2010, 1, "pgreat", 10], [2510, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0), (1, 2500, 0)], clear=1, totalnotes=1, minbp=-1)
+        for min_bp, status in ((0, "known"), (1, "diff")):
+            with self.subTest(min_bp=min_bp):
+                bmz = export(events, clear="Failed", min_bp=min_bp, totalnotes=1)
+                bmz["submission"]["result"]["max_combo"] = 2
+                result = judge(row(), bmz, [(2010, 1), (2510, 1)], lines)
+                self.assertEqual(result["status"], status, result["diffs"])
+
+    def test_a_chart_with_a_lane_of_mines_is_no_excuse_for_a_difference(self):
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events + [[2000, 3, "poor", 300]], notes=[(1, 2000, 0), (3, 2000, 1)])
+        self.assertEqual(judge(row(mine_only_lanes="3"), export(events), [(2010, 1)], lines)["status"], "diff")
+
+    def test_only_a_read_past_a_lane_buffer_found_by_bmz_is_undefined(self):
+        crash = RuntimeError("oracle exit 0xc0000005: ")
+        garbled = ["X,2000,1,1\ufffd"]
+        for undefined, status in ((True, "excluded"), (False, "error")):
+            for lines in (crash, garbled):
+                with self.subTest(undefined=undefined, lines=lines), tempfile.TemporaryDirectory() as d:
+                    folder = Path(d)
+                    write_hand(folder)
+                    ids = [r["id"] for r in svo.read_shard(folder)[0]]
+                    (folder / "bmz.jsonl").write_text("".join(
+                        json.dumps(export([]) | {"id": i, "lr2_undefined": undefined}) + "\n" for i in ids),
+                        encoding="utf-8")
+                    with mock.patch.object(svo, "run_oracle", side_effect=crash if lines is crash else lambda *_: lines):
+                        main_of(svo, "run", "--cases", folder, "--bmz", folder / "bmz.jsonl", "--oracle", "oracle")
+                    results = svo.read_jsonl(folder / "results.jsonl")
+                    self.assertEqual({r["status"] for r in results}, {status})
+
+
+class MissingOutputTests(unittest.TestCase):
+    def test_an_empty_export_of_hand_is_18_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            write_hand(folder)
+            (folder / "bmz.jsonl").write_text("", encoding="utf-8")
+            code, text = main_of(svo, "run", "--cases", folder, "--bmz", folder / "bmz.jsonl", "--oracle", "oracle")
+            self.assertEqual(code, 1)
+            self.assertIn('{"error": 18}', text)
+            self.assertEqual(main_of(svo, "report", folder)[0], 1)
+
+    def test_only_the_named_reasons_exclude_a_case(self):
+        over = {"id": "case", "error": "chart_over_1_hour"}
+        for case_row, bmz, status in (
+                (row(), over, "excluded"), (row(), {"id": "case", "error": "boom"}, "error"), (row(), None, "error"),
+                (row(excluded="no_notes"), None, "excluded"), (row(excluded="oracle_error: x"), None, "error")):
+            with self.subTest(row=case_row["excluded"], bmz=bmz):
+                result = judge(case_row, bmz, [], [])
+                self.assertEqual(result["status"], status)
+                self.assertTrue(result["reason"])
+
+    def test_an_oracle_failure_is_an_error(self):
+        for error in (RuntimeError("oracle exit 0xc0000374: "), fuzz.OracleHang("30 s"),
+                      RuntimeError("oracle exit 0x2: openlr2_oracle: unknown directive")):
+            with self.subTest(error=error):
+                self.assertEqual(judge(row(mine_only_lanes="3"), export([]), [], error)["status"], "error")
+
+    def test_duplicate_unknown_and_broken_lines_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            write_hand(folder)
+            bmz = folder / "bmz.jsonl"
+            args = ("run", "--cases", folder, "--bmz", bmz, "--oracle", "oracle")
+            for text, message in (('{"id": "hand-00000"}\n' * 2, "duplicate id"), ('{"id": "other"}\n', "manifest"),
+                                  ('{"id": "hand-00000"}\n{"id": \n', r"bmz\.jsonl:2: broken")):
+                with self.subTest(message=message):
+                    bmz.write_text(text, encoding="utf-8")
+                    with self.assertRaisesRegex(SystemExit, message):
+                        main_of(svo, *args)
+            bmz.write_text("", encoding="utf-8")
+            cases = (folder / "cases.jsonl").read_text(encoding="utf-8")
+            (folder / "cases.jsonl").write_text(cases + '{"id": "other"}\n', encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "manifest"):
+                main_of(svo, *args)
+            (folder / "cases.jsonl").write_text(cases, encoding="utf-8")
+            with (folder / "manifest.csv").open(encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            with (folder / "manifest.csv").open("a", encoding="utf-8", newline="") as handle:
+                csv.DictWriter(handle, list(rows[0])).writerow(rows[0])
+            with self.assertRaisesRegex(SystemExit, "duplicate id"):
+                main_of(svo, *args)
+
+    def test_a_load_difference_is_reported(self):
+        case_row = row(set="B1", total_kind="absent", label="notes_1")
+        dump = {"status": {"status": "dumped"}, "path": Path("dump.csv")}
+        header = {"header": {}}
+        with mock.patch.object(svo, "run_oracle", lambda *_: []), \
+                mock.patch.object(svo, "oracle_view", lambda _: copy.deepcopy(header)), \
+                mock.patch.object(svo, "bmz_view", lambda _: header), \
+                mock.patch.object(svo, "compare", lambda *_: ["totalnotes 1 != 2"]):
+            result = svo.judge_load(ARGS, case_row, {"chart": "chart.bms"}, dump)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            passed = svo.report([result])
+        self.assertFalse(passed)
+        self.assertIn("totalnotes", out.getvalue())
+        self.assertEqual(svo.judge_load(ARGS, case_row, {"chart": "chart.bms"},
+                                        {"status": {"status": "error"}, "path": None})["status"], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

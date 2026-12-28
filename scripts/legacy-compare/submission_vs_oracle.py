@@ -9,7 +9,9 @@ This script gives the same charts and key edges to the OpenLR2 oracle and compar
     submission_vs_oracle.py report <shard> [<shard> ...]
 
 `run` writes `<shard>/results.jsonl` and prints the report of that shard. A case is
-`equal`, `known` (a difference of a shape listed in KNOWN), `diff` or `excluded`.
+`equal`, `known` (a difference of a shape listed in KNOWN, proven on that case), `diff`, `error`
+(no comparison was made) or `excluded` (there is nothing to compare with). `run` and `report` exit
+with 1 when any case is `diff` or `error`.
 """
 
 import argparse
@@ -32,9 +34,20 @@ LAMPS = {"NoPlay": 0, "Failed": 1, "Easy": 2, "Normal": 3, "Hard": 4, "FullCombo
 GAUGE_NAMES = ("GROOVE", "HARD", "DEATH", "EASY", "PATTACK", "GATTACK")
 BMZ_GAUGE_OF = {0: "Normal", 1: "Hard", 2: "Hazard", 3: "Easy"}
 JUDGES = ("pgreat", "great", "good", "bad")
+ALL_JUDGES = (*JUDGES, "poor", "empty_poor")
+# The judgement counts an oracle `X` line starts with: (judge, side).
+X_COLUMNS = tuple((judge, side) for judge in JUDGES for side in ("fast", "slow")) + (("empty_poor", ""), ("poor", ""))
+# The only reasons of `fuzz.py` to leave a case out, and the only export error that does.
+UNPLAYABLE = ("oracle_hang", "oracle_unplayable", "no_notes", "over_600_s")
+BMZ_UNPLAYABLE = "chart_over_1_hour"
+# OPTION_GAUGE_* of the gauges both programs have, with BMZ's rank of them (gauge/state.rs),
+# the lamp of a play that ends on them and the HP it takes.
+GAUGE_RANK = {3: 1, 0: 2, 1: 3, 2: 5}
+GAUGE_LAMP = {3: (2, 80.0), 0: (3, 80.0), 1: (4, 2.0), 2: (4, 2.0)}
+BOTTOM_RANK = {"AssistEasy": 0, "Easy": 1, "Normal": 2}
 
 # Differences that are expected from the source of both programs. A case is `known` when every
-# differing item is covered by a shape it has.
+# differing item is explained by a shape, with the values of that play (`explain`).
 KNOWN = {
     # D-2: OpenLR2 CheckClear (v261101 LR2_statplay.cpp 163-192) gives FULL COMBO for
     # max_combo == totalnotes whatever the gauge; BMZ keeps a closed play (PlayState::Failed)
@@ -42,22 +55,51 @@ KNOWN = {
     "d2_full_combo_closed": {"clear"},
     # D-4: with note_current > totalnotes, OpenLR2's minbp (LR2_statplay.cpp 995-999) adds a
     # negative number of remaining notes; BMZ adds none.
-    "d4_more_processed_than_total": {"min_bp", "min_cb"},
+    "d4_more_processed_than_total": {"min_bp"},
     # A press at offset 0 ms is FAST in BMZ (score.rs `ScoreState::apply`) and late in OpenLR2
-    # (v261101 Scene04_Play.cpp, `isFast = offset < 0`); an LN end takes its head's side. Only the
-    # split differs, and only from BMZ's fast to OpenLR2's late (checked in `compare_values`).
+    # (v261101 Scene04_Play.cpp, `isFast = offset < 0`); an LN end takes its head's side. Proven
+    # from the judgements of both (`compare_events`).
     "zero_offset_is_fast_in_bmz": {"fast_slow_zero_offset"},
+    # OpenLR2's gauge auto shift may end on any gauge; BMZ's modes SelectToUnder, HardToGroove,
+    # Continue and a raised bottom gauge may not (gauge.rs).
+    "gas_mode_limits_the_gauge": {"gas_lamp"},
 }
 
 
+def read_jsonl(path: Path) -> list[dict]:
+    items = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+            item["id"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise SystemExit(f"{path}:{number}: broken JSON line ({error!r})") from error
+        items.append(item)
+    return items
+
+
+def by_id(path: Path, items: list[dict], known: set | None = None) -> dict:
+    out: dict = {}
+    for item in items:
+        if item["id"] in out:
+            raise SystemExit(f"{path}: duplicate id {item['id']}")
+        if known is not None and item["id"] not in known:
+            raise SystemExit(f"{path}: id {item['id']} is not in the manifest")
+        out[item["id"]] = item
+    return out
+
+
 def read_shard(folder: Path) -> tuple[list[dict], dict]:
-    with (folder / "manifest.csv").open(encoding="utf-8", newline="") as handle:
+    manifest = folder / "manifest.csv"
+    with manifest.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
-    requests = {}
-    for line in (folder / "cases.jsonl").read_text(encoding="utf-8").splitlines():
-        request = json.loads(line)
-        requests[request["id"]] = request
-    return rows, requests
+    if not rows:
+        raise SystemExit(f"{manifest}: no cases")
+    known = set(by_id(manifest, rows))
+    cases = folder / "cases.jsonl"
+    return rows, by_id(cases, read_jsonl(cases), known)
 
 
 def polled_edges(edges: list) -> list:
@@ -77,7 +119,7 @@ def oracle_play(args, row: dict, request: dict, arrange: str, arrange_2p: str, s
     stop = request.get("stop_ms") or request.get("exit_ms")
     lines = [f"chart {request['chart']}", f"keymode {row['keymode']}",
              f"random {ARRANGE_NAMES.index(arrange)} {ARRANGE_NAMES.index(arrange_2p)}", f"seed {seed}",
-             f"gauge {gauge}", "lr2ir 1"]
+             f"gauge {gauge}", "lr2ir 1", "columns 1"]
     if gas:
         lines.append("gas 1")
     if ghostbattle:
@@ -85,7 +127,7 @@ def oracle_play(args, row: dict, request: dict, arrange: str, arrange_2p: str, s
     if stop:
         lines.append(f"stop {stop}")
     lines += [f"e {ms} {lane} {press}" for ms, lane, press in polled_edges(request["edges"])]
-    out: dict = {"H": {}, "R": {}, "S": None, "E": None}
+    out: dict = {"H": {}, "R": {}, "S": None, "E": None, "N": [], "X": []}
     for line in run_oracle(Path(args.oracle).resolve(), "\n".join(lines) + "\n", args.hang_timeout):
         f = line.split(",")
         if f[0] == "H":
@@ -94,6 +136,10 @@ def oracle_play(args, row: dict, request: dict, arrange: str, arrange_2p: str, s
             out["S"] = [float(x) for x in f[2:8]]
         elif f[0] == "E":
             out["E"] = f[2]
+        elif f[0] == "N":
+            out["N"].append((int(f[1]), int(float(f[3])), int(float(f[4])), int(f[5])))
+        elif f[0] == "X":
+            out["X"].append([int(x) for x in f[1:]])
         elif f[0] == "R" and f[1] in ("lr2ir", "total", "hp", "save", "mines", "gas"):
             out["R"][f[1]] = [float(x) if f[1] == "hp" else int(float(x)) for x in f[2:]]
     names = ("clear", "ex", "pg", "gr", "gd", "bd", "pr", "maxcombo", "minbp", "totalnotes", "note_current")
@@ -109,7 +155,128 @@ def saved_by_openlr2(submission: dict) -> bool:
     return (result.get("pass_notes") or 0) != 0 and good_or_better != 0
 
 
-def compare_values(bmz: dict, o: dict, gas: bool) -> list[list]:
+def side_of(judge: str, offset) -> str:
+    """The side BMZ counts an event on (score.rs `ScoreState::apply`)."""
+    if offset == 0:
+        return "fast"
+    return "slow" if judge == "poor" or offset > 0 else "fast"
+
+
+def check_export(bmz: dict) -> str | None:
+    """Why BMZ's export does not add up: its events must give the judge counts it submits."""
+    if "judge_events" not in bmz:
+        return "no judge_events"
+    counts = Counter()
+    for ms, lane, judge, offset in bmz["judge_events"]:
+        if ms != int(ms) or judge not in ALL_JUDGES or (offset != int(offset) and judge != "poor"):
+            return f"judge event not in whole ms: {[ms, lane, judge, offset]}"
+        counts[side_of(judge, offset), judge] += 1
+    counts["fast", "empty_poor"] += bmz["mine_hits"]
+    judges = bmz["submission"]["result"]["judges"]
+    for side in ("fast", "slow"):
+        for judge in ALL_JUDGES:
+            if counts[side, judge] != judges[side][judge]:
+                return f"events give {counts[side, judge]} {side} {judge}, submitted {judges[side][judge]}"
+    return None
+
+
+def oracle_judgements(o: dict) -> Counter:
+    """OpenLR2's judgements by (ms, lane, judge, side), from the cumulative `X` lines of a lane."""
+    out: Counter = Counter()
+    last: dict = {}
+    for ms, lane, *values in o["X"]:
+        counts = values[: len(X_COLUMNS)]
+        for (judge, side), now, before in zip(X_COLUMNS, counts, last.get(lane, [0] * len(X_COLUMNS))):
+            if now != before:
+                out[int(ms), lane, judge, side] += now - before
+        last[lane] = counts
+    total = [sum(column) for column in zip(*last.values())] if last else [0] * len(X_COLUMNS)
+    if total != o["R"]["total"][: len(X_COLUMNS)]:
+        raise ValueError(f"the X lines add up to {total}, R,total is {o['R']['total']}")
+    return out
+
+
+def unbacked_zero_events(events: list, o: dict, edges: list) -> list | None:
+    """The first event at offset 0 that OpenLR2's own data does not back. The judgements of a lane
+    other than EMPTY POOR take its notes in order. The note of the event must be at a ms at which the
+    lane was given a press, and be judged at that very ms or, as a long note, up to the poll after
+    its end."""
+    pressed = {(ms, lane) for ms, lane, press in edges if press}
+    notes: dict = {}
+    for lane, ms, end, mine in o["N"]:
+        if mine <= 0:
+            notes.setdefault(lane, []).append((ms, end))
+    judged: Counter = Counter()
+    for ms, lane, judge, offset in events:
+        if judge == "empty_poor":
+            continue
+        index = judged[lane]
+        judged[lane] += 1
+        if offset != 0:
+            continue
+        head, end = notes[lane][index] if index < len(notes.get(lane, [])) else (None, None)
+        if (head, lane) not in pressed or not (ms == head or head < ms <= end + 1):
+            return [ms, lane, judge]
+    return None
+
+
+def compare_events(events: list, o: dict) -> list | None:
+    """The first (ms, lane) at which BMZ's judgements, with offset 0 counted late as OpenLR2 does,
+    are not OpenLR2's: [ms, lane, BMZ's, OpenLR2's]."""
+    mine: Counter = Counter()
+    for ms, lane, judge, offset in events:
+        side = "" if judge in ("poor", "empty_poor") else "slow" if offset == 0 else side_of(judge, offset)
+        mine[int(ms), lane, judge, side] += 1
+    theirs = oracle_judgements(o)
+    if mine == theirs:
+        return None
+    ms, lane = min(key[:2] for key in mine.keys() | theirs.keys() if mine[key] != theirs[key])
+    at = lambda counts: sorted(f"{j} {s}".strip() for (m, l, j, s), n in counts.items()
+                               if (m, l) == (ms, lane) for _ in range(n))
+    return [ms, lane, at(mine), at(theirs)]
+
+
+def gas_allowed_gauges(mode: str, start: int, bottom: str) -> set:
+    """The gauges BMZ's mode may end a play on (gauge.rs `result_gauge`)."""
+    rank = GAUGE_RANK[start]
+    if mode == "SelectToUnder":
+        low = min(rank, BOTTOM_RANK[bottom])
+        return {g for g, r in GAUGE_RANK.items() if low <= r <= rank}
+    if mode == "HardToGroove":
+        return {start, 0} if rank > GAUGE_RANK[0] else {start}
+    if mode == "Continue":
+        return {start}
+    if mode == "BestClear":
+        low = min(rank, BOTTOM_RANK[bottom])
+        return {g for g, r in GAUGE_RANK.items() if r >= low}
+    raise ValueError(f"unknown gauge auto shift {mode}")
+
+
+def gas_limit_explains(lamp: int, o: dict, row: dict) -> bool:
+    """A lower lamp is BMZ's mode: it is the best one of the allowed gauges by OpenLR2's final HP,
+    and OpenLR2 ended on another gauge."""
+    allowed = gas_allowed_gauges(row["gas"], GAUGE_SETTINGS[row["gauge"]], row["bottom"])
+    best = max((GAUGE_LAMP[g][0] for g in allowed if o["R"]["hp"][g] >= GAUGE_LAMP[g][1]), default=1)
+    return lamp == best and o["R"]["gas"][2] not in allowed
+
+
+def explain(item: str, bmz: dict, o: dict, row: dict) -> str | None:
+    """The shape that explains a difference of `item` in this play, if its values fit."""
+    result = bmz["submission"]["result"]
+    lamp = LAMPS.get(bmz["sent_clear"], -1)
+    if item == "fast_slow_zero_offset":
+        return "zero_offset_is_fast_in_bmz"
+    if item == "clear" and lamp == 1 and o["clear"] == 5 and o["E"] == "closed":
+        return "d2_full_combo_closed"
+    rest = o["note_current"] - o["totalnotes"]
+    if item == "min_bp" and rest > 0 and result["min_bp"] == o["minbp"] + rest:
+        return "d4_more_processed_than_total"
+    if item == "gas_lamp" and gas_limit_explains(lamp, o, row):
+        return "gas_mode_limits_the_gauge"
+    return None
+
+
+def compare_values(bmz: dict, o: dict, gas: bool, proven: bool) -> list[list]:
     """[item, BMZ value, OpenLR2 value] for every difference."""
     result = bmz["submission"]["result"]
     fast, slow = result["judges"]["fast"], result["judges"]["slow"]
@@ -139,7 +306,7 @@ def compare_values(bmz: dict, o: dict, gas: bool) -> list[list]:
         items.append(("gauge", bmz["submission"]["rule"]["gauge"], BMZ_GAUGE_OF[o["R"]["gas"][0]]))
     diffs = [list(item) for item in items if item[1] != item[2]]
     for item in diffs:
-        if item[0] == "fast_slow":
+        if item[0] == "fast_slow" and proven:
             moved = [b - o_ for b, o_ in zip(item[1][:4], item[2][:4])]
             if all(n >= 0 for n in moved) and [b + n for b, n in zip(item[1][4:], moved)] == item[2][4:]:
                 item[0] = "fast_slow_zero_offset"
@@ -153,25 +320,6 @@ def compare_values(bmz: dict, o: dict, gas: bool) -> list[list]:
         if name in values and abs(values[name] - expected) > 1e-3:
             diffs.append([f"gauge_value_{GAUGE_NAMES[index]}", values[name], expected])
     return diffs
-
-
-def classify(diffs: list, o: dict, row: dict) -> tuple[str, str]:
-    if not diffs:
-        return "equal", ""
-    shapes = []
-    if any(item[0] == "fast_slow_zero_offset" for item in diffs):
-        shapes.append("zero_offset_is_fast_in_bmz")
-    if o["clear"] == 5 and o["E"] == "closed":
-        shapes.append("d2_full_combo_closed")
-    if o["note_current"] > o["totalnotes"]:
-        shapes.append("d4_more_processed_than_total")
-    covered = set().union(*(KNOWN[s] for s in shapes)) if shapes else set()
-    if all(item[0] in covered for item in diffs):
-        return "known", " ".join(shapes)
-    # OpenLR2 judges the empty buffer slots after a lane of only mines (README).
-    if row.get("mine_only_lanes"):
-        return "known", "mine_only_lane"
-    return "diff", ""
 
 
 def category(row: dict, o: dict) -> str:
@@ -208,16 +356,28 @@ def without_session(output: dict) -> dict:
 def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
     keys = ("id", "set", "label", "total_kind", "gauge", "gas", "bottom", "battle_arrange", "replication")
     result = {k: row[k] for k in keys if row.get(k)}
-    if row.get("excluded") or request is None:
-        return result | {"status": "excluded", "reason": row.get("excluded") or "no request"}
-    if bmz is None or "error" in bmz:
-        return result | {"status": "excluded", "reason": f"bmz: {(bmz or {}).get('error', 'no output')}"}
+
+    def done(status: str, reason: str) -> dict:
+        return result | {"status": status, "reason": reason}
+
+    if row.get("excluded"):
+        return done("excluded" if row["excluded"] in UNPLAYABLE else "error", row["excluded"])
+    if request is None:
+        return done("error", "no request")
+    if bmz is None:
+        return done("error", "bmz: no output")
+    if "error" in bmz:
+        return done("excluded" if bmz["error"] == BMZ_UNPLAYABLE else "error", f"bmz: {bmz['error']}")
     name = row["set"]
     gas = name.startswith("C")
     arrange, arrange_2p, seed = row["arrange"], row["arrange_2p"], int(row["lr2_seed"])
+    mirrored = False
     if name == "D":
-        if "solo" in bmz:
-            result["same_as_solo"] = without_session(bmz) == without_session(bmz["solo"])
+        if "solo" not in bmz:
+            return done("error", "bmz: no solo play")
+        result["same_as_solo"] = without_session(bmz) == without_session(bmz["solo"])
+        if not result["same_as_solo"]:
+            return done("diff", "differs without the opponent") | {"diffs": [["same_as_solo", False, True]]}
         # What was applied to the own side is what OpenLR2 is given.
         arrange, arrange_2p = bmz["arrange"], "Normal"
         seed = bmz["lr2_seed"] if bmz["lr2_seed"] is not None else seed
@@ -225,72 +385,110 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
         # places. OpenLR2 gets the placement as it is and the presses mirrored back.
         # NORMAL and MIRROR are sent as each other, which OpenLR2 can place by itself.
         if row.get("replication") == "RIVALCHART MIRROR" and arrange == "Random":
+            mirrored = True
             edges = sorted(mirrored_edges(request["edges"], int(row["keymode"])), key=lambda e: (e[0], e[2]))
             request = request | {"edges": edges}
         if arrange not in ARRANGE_NAMES or (arrange == "SRandom" and bmz["s_random_scheme"] != "openlr2_v1"):
-            return result | {"status": "excluded", "reason": "bmz_own_arrangement"}
-    if name.startswith("C") and row.get("oracle_gauges"):
+            return done("excluded", "bmz_own_arrangement")
+    broken = check_export(bmz)
+    if broken:
+        return done("error", f"bmz export: {broken}")
+    if bmz.get("lr2_undefined"):
+        # OpenLR2 reads past a lane buffer in this play, as in fuzz.py: its result changes from run
+        # to run, and it may crash.
+        return done("excluded", "oracle_undefined")
+    events = bmz["judge_events"]
+    if mirrored:
+        lanes = mirrored_edges([(0, lane, 0) for _, lane, _, _ in events], int(row["keymode"]))
+        events = [[ms, moved[1], judge, offset] for (ms, _, judge, offset), moved in zip(events, lanes)]
+    if gas and row.get("oracle_gauges"):
         gauges = [int(x) for x in row["oracle_gauges"].split()]
     elif row["gauge"] == "AutoShift":
         gauges = [2, 1]
     else:
         gauges = [GAUGE_SETTINGS[row["gauge"]]]
     modes = [False, True] if name == "D" else [False]
-    diffs, o = [], None
+    diffs, shapes, o, unexplained = [], set(), None, False
     for gauge in gauges:
         for ghostbattle in modes:
             try:
                 play = oracle_play(args, row, request, arrange, arrange_2p, seed, gauge, gas, ghostbattle)
             except OracleHang:
-                return result | {"status": "excluded", "reason": "oracle_hang"}
-            except Exception as error:  # noqa: BLE001
-                return result | {"status": "excluded", "reason": f"oracle: {error}"}
+                return done("error", "oracle_hang")
+            except RuntimeError as error:
+                return done("error", f"oracle: {error}")
             o = o or play
-            for item in compare_values(bmz, play, gas):
-                if item not in diffs:
-                    diffs.append(item)
+            mismatch = compare_events(events, play)
+            unbacked = unbacked_zero_events(events, play, polled_edges(request["edges"]))
+            items = compare_values(bmz, play, gas, mismatch is None and unbacked is None)
+            if mismatch:
+                items.append(["events", *mismatch])
+            if unbacked:
+                items.append(["zero_offset_without_note", *unbacked])
             if gas:
                 lamp = LAMPS.get(bmz["sent_clear"], -1)
                 relation = "equal" if lamp == play["clear"] else "lower" if lamp < play["clear"] else "higher"
                 result.setdefault("lamps", []).append(relation)
-                if relation == "higher" or (relation == "lower" and name in ("C1", "C2")):
-                    diffs.append(["clear", lamp, play["clear"]])
+                if relation == "lower" and name not in ("C1", "C2"):
+                    d2 = explain("clear", bmz, play, row) is not None
+                    items.append(["clear" if d2 else "gas_lamp", lamp, play["clear"]])
+                elif relation != "equal":
+                    items.append(["clear", lamp, play["clear"]])
+            for item in items:
+                shape = explain(item[0], bmz, play, row)
+                if shape:
+                    shapes.add(shape)
+                else:
+                    unexplained = True
+                if item not in diffs:
+                    diffs.append(item)
     if gas:
         chosen = o["R"]["gas"][2]
         border = 80.0 if chosen in (0, 3) else 2.0
         result["openlr2_gauge"] = GAUGE_NAMES[chosen] if o["R"]["hp"][chosen] >= border else "none"
         result["bmz_gauge"] = bmz["submission"]["rule"]["gauge"]
         qualified = {g["type"]: g["qualified"] for g in bmz["gauges"]}
+        extra = []
         if qualified.get("ExHard") and not qualified.get("Hard"):
-            diffs.append(["exhard_without_hard", True, False])
+            extra.append(["exhard_without_hard", True, False])
         if bmz["submission"]["result"]["clear"] == "AssistEasy" and o["clear"] != 1:
-            diffs.append(["assist_easy_but_not_failed", "AssistEasy", o["clear"]])
-    status, reason = classify(diffs, o, row)
-    if result.get("same_as_solo") is False:
-        status, reason = "diff", "differs without the opponent"
-        diffs.append(["same_as_solo", False, True])
-    if status == "diff" and bmz.get("lr2_undefined"):
-        # OpenLR2 read past a lane buffer, as in fuzz.py: its result is not defined.
-        status, reason = "excluded", "oracle_undefined"
+            extra.append(["assist_easy_but_not_failed", "AssistEasy", o["clear"]])
+        if extra:
+            diffs += extra
+            unexplained = True
+    status, reason = "equal", ""
+    if unexplained:
+        status = "diff"
+    elif diffs:
+        status, reason = "known", " ".join(name for name in KNOWN if name in shapes)
     result.update(status=status, reason=reason, diffs=diffs, category=category(row, o), mine=mine_state(row, o),
+                  events=len(events), zero_offset_events=sum(1 for e in events if e[3] == 0),
                   openlr2_total=o["H"].get("total_from_groove"),
                   chart_total=bmz["submission"]["chart"].get("total"))
     return result
 
 
-def judge_load(args, row: dict, request: dict, dump: dict) -> dict:
+def judge_load(args, row: dict, request: dict | None, dump: dict | None) -> dict:
     """B1: what both programs load, as loader_vs_oracle.py compares it."""
     result = {k: row[k] for k in ("id", "set", "label", "total_kind", "total_lines") if row.get(k)}
+
+    def done(status: str, reason: str) -> dict:
+        return result | {"status": status, "reason": reason}
+
+    if row.get("excluded"):
+        return done("excluded" if row["excluded"] in UNPLAYABLE else "error", row["excluded"])
+    if request is None:
+        return done("error", "no request")
     text = f"chart {request['chart']}\nkeymode {row['keymode']}\nseed 1\ngauge 0\nobjects 1\nlr2ir 1\nend 0\n"
     try:
         o = oracle_view(run_oracle(Path(args.oracle).resolve(), text, args.hang_timeout))
+        if dump is None or dump["status"].get("status") != "dumped":
+            return done("error", f"bmz: {dump['status'] if dump else 'no output'}")
+        diffs = compare(o, bmz_view(dump["path"]))
     except Exception as error:  # noqa: BLE001
-        return result | {"status": "excluded", "reason": f"oracle: {error}"}
-    if dump["status"].get("status") != "dumped":
-        return result | {"status": "excluded", "reason": f"bmz: {dump['status']}"}
-    diffs = compare(o, bmz_view(dump["path"]))
-    return result | {"status": "diff" if diffs else "equal", "diffs": diffs,
-                     "openlr2_total": o["header"].get("total_from_groove")}
+        return done("error", f"{type(error).__name__}: {error}")
+    return done("diff" if diffs else "equal", "") | {"diffs": diffs,
+                                                    "openlr2_total": o["header"].get("total_from_groove")}
 
 
 def run(args) -> list[dict]:
@@ -308,22 +506,28 @@ def run(args) -> list[dict]:
         dumps = {r["id"]: {"status": s, "path": Path(r["chart"][:-4] + ".bmz-load.csv")}
                  for r, s in zip(requests.values(), statuses)}
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(lambda row: judge_load(args, row, requests[row["id"]], dumps[row["id"]]), rows))
+            results = list(pool.map(
+                lambda row: judge_load(args, row, requests.get(row["id"]), dumps.get(row["id"])), rows))
     else:
         if not args.bmz:
             raise SystemExit("--bmz is required")
-        exports = {}
-        for line in Path(args.bmz).read_text(encoding="utf-8").splitlines():
-            export = json.loads(line)
-            exports[export["id"]] = export
+        path = Path(args.bmz)
+        exports = by_id(path, read_jsonl(path), {row["id"] for row in rows})
+
+        def judge(row: dict) -> dict:
+            try:
+                return judge_case(args, row, requests.get(row["id"]), exports.get(row["id"]))
+            except Exception as error:  # noqa: BLE001
+                return {k: row[k] for k in ("id", "set", "label", "gauge") if row.get(k)} | {
+                    "status": "error", "reason": f"{type(error).__name__}: {error}"}
+
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(
-                lambda row: judge_case(args, row, requests.get(row["id"]), exports.get(row["id"])), rows))
+            results = list(pool.map(judge, rows))
     (folder / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in results), encoding="utf-8")
     return results
 
 
-STATUSES = ("equal", "known", "diff", "excluded")
+STATUSES = ("equal", "known", "diff", "error", "excluded")
 
 
 def table(title: str, results: list[dict], row_key, column_key=None) -> None:
@@ -342,14 +546,15 @@ def table(title: str, results: list[dict], row_key, column_key=None) -> None:
         print(f"| {name} | " + " | ".join(map(str, cells)) + " |")
 
 
-def report(results: list[dict]) -> None:
+def report(results: list[dict]) -> bool:
+    """Prints the report; whether no case is `diff` or `error`."""
     by_set: dict = {}
     for r in results:
         by_set.setdefault(r["set"], []).append(r)
     for name, items in by_set.items():
         print(f"\n# Set {name}: {len(items)} cases")
         print(json.dumps(Counter(r["status"] for r in items)))
-        reasons = Counter(f"{r['status']}: {r['reason']}" for r in items if r.get("reason"))
+        reasons = Counter(f"{r['status']}: {r.get('reason')}" for r in items if r.get("reason"))
         if reasons:
             print(json.dumps(reasons, ensure_ascii=False))
         judged = [r for r in items if "category" in r]
@@ -360,7 +565,8 @@ def report(results: list[dict]) -> None:
                   lambda r: r["bmz_gauge"])
             print("\nlamps (BMZ against OpenLR2):", json.dumps(Counter(x for r in judged for x in r["lamps"])))
         elif name == "D":
-            table("opponent x CHART REPLICATION", items, lambda r: f"{r['battle_arrange']} x {r['replication']}",
+            table("opponent x CHART REPLICATION", items,
+                  lambda r: f"{r.get('battle_arrange')} x {r.get('replication')}",
                   lambda r: {True: "same_as_solo", False: "differs_from_solo"}.get(r.get("same_as_solo"), "-"))
         elif judged:
             table("end of play x mines", judged, lambda r: r["category"], lambda r: r["mine"])
@@ -372,9 +578,16 @@ def report(results: list[dict]) -> None:
                 print(f"  {kind}, {openlr2}, {chart}, {count}")
         differing = [r for r in items if r["status"] == "diff"]
         if differing:
-            print(f"\ndiffering items: {json.dumps(Counter(str(d[0] if isinstance(d, list) else d.split()[0]) for r in differing for d in r['diffs']))}")
+            names = Counter(str(d[0] if isinstance(d, list) else d.split()[0]) for r in differing for d in r["diffs"])
+            print(f"\ndiffering items: {json.dumps(names)}")
             for r in differing[:20]:
-                print(f"  {r['id']} {r.get('label', '')} {r['reason']} {r['diffs'][:4]}")
+                print(f"  {r['id']} {r.get('label', '')} {r.get('reason', '')} {r['diffs'][:4]}")
+        errors = [r for r in items if r["status"] == "error"]
+        if errors:
+            print("\nerrors:")
+            for r in errors[:20]:
+                print(f"  {r['id']} {r.get('label', '')} {r.get('reason', '')}")
+    return not any(r["status"] in ("diff", "error") for r in results)
 
 
 def main() -> int:
@@ -391,14 +604,12 @@ def main() -> int:
     many.add_argument("folders", nargs="+")
     args = parser.parse_args()
     if args.command == "run":
-        report(run(args))
+        results = run(args)
     else:
         results = []
         for folder in args.folders:
-            text = (Path(folder) / "results.jsonl").read_text(encoding="utf-8")
-            results += [json.loads(line) for line in text.splitlines()]
-        report(results)
-    return 0
+            results += read_jsonl(Path(folder) / "results.jsonl")
+    return 0 if report(results) else 1
 
 
 if __name__ == "__main__":

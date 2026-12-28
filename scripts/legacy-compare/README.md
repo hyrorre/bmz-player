@@ -218,14 +218,26 @@ python scripts/legacy-compare/submission_vs_oracle.py run --cases .local/parity/
 
 `D`のRIVALCHART MIRRORで相手がRANDOMの場合、左右の反転はBMZ独自の指定なので、オラクルには反転前の配置と、左右を反転し戻した入力を与えます。
 
-判定は`equal`、`known`、`diff`、`excluded`です。`known`は、両方のソースから説明できる次の形だけです。
+`fuzz.py`の`--output`は、新しいフォルダか空のフォルダだけを受け付けます（`--parity`の有無によりません）。ファイルがあるフォルダやファイルを指定すると、何もせずに終了します。元からあるファイルは削除しないので、流し直すときは別のフォルダを指定するか、手で削除します。
+
+判定は`equal`、`known`、`diff`、`error`、`excluded`です。`error`は比較できなかったケース、`excluded`は比較する相手がないケースです。`run`と`report`は、`diff`か`error`が1件でもあれば、結果とレポートを書いたあと終了コード1で終わります。`bmz.jsonl`や`manifest.csv`のidの重複、`manifest.csv`にないid、壊れたJSONの行があると、その場で失敗します。
+
+送信値に加えて、判定を1件ずつ突き合わせます。
+
+- 書き出しは、スコアに数える判定を`judge_events`（`[ms, レーン, 判定, ずれms]`）に書きます。これから作り直した判定数が送信値と合わなければ`error`です（地雷の踏みはFASTの空POORに足します）。
+- オラクルには`columns 1`を指定し、`X`行の差分からレーンとmsごとの判定と早い・遅いを求めます。BMZ側は、ずれ0msの判定を遅い側に数えて比べます。合わなければ`diff`（`events`、最初に違うmsとレーン）です。合計が一致していても同じです。
+- ずれ0msの判定は、OpenLR2のノートでも確かめます。レーンの判定（空POORを除く）はノートと順番に対応するので、その順番のノートが、`int(realTiming)`のmsに押下を与えたもので、判定がそのmsちょうどか、LNの終わりまでにあることを求めます。違えば`diff`（`zero_offset_without_note`）です。
+
+`known`は、両方のソースから説明できる次の形だけで、値もケースごとに確かめます。
 
 | 形 | 内容 |
 |---|---|
-| `zero_offset_is_fast_in_bmz` | ずれ0msの押下を、BMZはFAST（`score.rs`の`ScoreState::apply`）、OpenLR2は遅い側（`Scene04_Play.cpp`の`isFast = offset < 0`）に数えます。LNの終点は始点の側を引き継ぎます。判定ごとの合計は同じで、BMZのFASTがOpenLR2の遅い側へ移る差だけを認めます |
-| `d2_full_combo_closed` | 最大コンボがノーツ数と同じで閉店したプレイ。OpenLR2の`CheckClear`はFULL COMBO、BMZはFAILED |
-| `d4_more_processed_than_total` | 処理数がノーツ数を超える譜面。OpenLR2の`minbp`は負の残りノーツ数を足します |
-| `mine_only_lane` | 地雷だけのレーンがある譜面。OpenLR2は空きスロットを判定します（下の説明） |
+| `zero_offset_is_fast_in_bmz` | ずれ0msの押下を、BMZはFAST（`score.rs`の`ScoreState::apply`）、OpenLR2は遅い側（`Scene04_Play.cpp`の`isFast = offset < 0`）に数えます。LNの終点は始点のずれを引き継ぎます。上の突き合わせがすべて合った場合だけです |
+| `d2_full_combo_closed` | 最大コンボがノーツ数と同じで閉店したプレイ。OpenLR2の`CheckClear`はFULL COMBO、BMZはFAILEDを送った場合 |
+| `d4_more_processed_than_total` | 処理数がノーツ数を超える譜面。OpenLR2の`minbp`は負の残りノーツ数を足します。BMZの`min_bp`が、その項を除いた値と同じ場合 |
+| `gas_mode_limits_the_gauge` | `C3`〜`C6`でBMZのランプが低い場合。BMZのモードが終われるゲージ（`SelectToUnder`は開始ゲージから下限まで、`HardToGroove`は開始ゲージとGROOVE（開始がGROOVEより上のとき）、`Continue`は開始ゲージ、`BestClear`は下限以上）のうち、OpenLR2の最終HPで取れる最良のランプがBMZのランプで、OpenLR2の結果ゲージがその外にあるとき |
+
+`C3`〜`C6`の低いランプは`gas_lamp`という差で、上の形で説明できなければ`diff`です。高いランプと、`C1`・`C2`のランプの違いは、常に`diff`です。
 
 オラクルに追加した指定と行は次のとおりです。指定しなければ、出力は追加前と同じです。
 
@@ -246,10 +258,12 @@ BMZ側とオラクル側の入力の与え方は、次の2点を揃えていま�
 - 書き出しは、記録済みの入力でセッションを進めます。この形のセッションは、時計が`ms`の更新で`ms - 1`のポーリングまでを行うので、先に`ms`の更新をしてから中断と退出を要求します。
 - OpenLR2はキーの状態をポーリングごとに1回読むので、皿を1msの中で離して押し直すと、離した状態は残りません。`submission_vs_oracle.py`は、この解放をオラクルの入力から除きます（BMZの`legacy_scratch_edges`と同じ扱いです）。
 
-次のケースは`excluded`に数えます。
+`excluded`は次の理由だけです。それ以外（BMZの出力がない、ほかのエラー、`manifest.csv`の`oracle_error`、比較中のオラクルの異常終了や打ち切り、`B1`の読み込み失敗）は`error`です。
 
+- `oracle_hang`、`oracle_unplayable`、`no_notes`、`over_600_s`：`fuzz.py`がプレイできる譜面を作れなかったケース。
 - `bmz: chart_over_1_hour`：譜面の終わりが1時間を超える譜面（`#BPM01 0`の後に不可視ノートがある譜面など）。
-- `oracle_undefined`：差があり、BMZがOpenLR2のレーンの配列の外の読み出し（`legacy_read_past_lane_buffer`）を検出したプレイ。
+- `bmz_own_arrangement`：BMZ独自の配置（OpenLR2で置けないもの）。
+- `oracle_undefined`：BMZがOpenLR2のレーンの配列の外の読み出し（`legacy_read_past_lane_buffer`）を検出したプレイ。OpenLR2の結果は実行のたびに変わり、異常終了することもあるので、比べません。
 
 この比較は、負のBPMの譜面を扱いません。OpenLR2の`Scene04_Play.cpp`は判定の時刻を折り返し、`song_runtime`でプレイを終えますが、オラクルにはどちらもないためです。生成する譜面では、負のBPMの符号を外します。
 

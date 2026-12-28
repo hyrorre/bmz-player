@@ -11,9 +11,11 @@
 use std::io::{BufRead as _, Write as _};
 
 use bmz_core::input::{InputDeviceKind, InputKind};
+use bmz_core::judge::Judge;
 use bmz_core::lane::Lane;
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::judge::model::JudgementEvent;
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::{GameSession, PlayState, advance_session_frame};
 use serde::Deserialize;
@@ -103,6 +105,28 @@ fn lane(index: usize) -> Lane {
     LANES[index]
 }
 
+/// `lane` の逆。8 と 9 は 9 鍵の番号なので、DP の `Key8` / `Key9` は 11 と 12 にする。
+fn lr2_lane(value: Lane) -> usize {
+    (0..8).chain(10..18).find(|&index| lane(index) == value).expect("a lane OpenLR2 has")
+}
+
+/// `[ms, OpenLR2 のレーン番号, 判定, ずれ ms]`。比較側が判定を 1 件ずつ突き合わせる。
+/// 1 ms 未満の端数は切り捨てず小数で書く (見逃し POOR のずれは端数を持つ)。
+fn judge_event(event: &JudgementEvent) -> Value {
+    let ms = |us: i64| {
+        if us % 1_000 == 0 { json!(us / 1_000) } else { json!(us as f64 / 1_000.0) }
+    };
+    let judge = match event.judge {
+        Judge::PGreat => "pgreat",
+        Judge::Great => "great",
+        Judge::Good => "good",
+        Judge::Bad => "bad",
+        Judge::Poor => "poor",
+        Judge::EmptyPoor => "empty_poor",
+    };
+    json!([ms(event.time.0), lr2_lane(event.lane), judge, ms(event.delta.0)])
+}
+
 fn replay_events(edges: &[Edge]) -> Vec<ReplayEvent> {
     edges
         .iter()
@@ -154,6 +178,8 @@ const MAX_CHART_END_US: i64 = 3_600 * 1_000_000;
 
 struct Played {
     mine_hits: usize,
+    /// スコアに数える判定を、処理された順に。
+    judge_events: Vec<Value>,
     stop_accepted: bool,
     exit_accepted: bool,
 }
@@ -165,11 +191,19 @@ fn play(case: &Case, session: &mut GameSession, edges: &[Edge]) -> Played {
         ..Default::default()
     });
     let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
-    let mut played = Played { mine_hits: 0, stop_accepted: false, exit_accepted: false };
+    let mut played = Played {
+        mine_hits: 0,
+        judge_events: Vec::new(),
+        stop_accepted: false,
+        exit_accepted: false,
+    };
     let end_ms = session.chart.end_time.0 / 1_000 + 15_000;
     let mut advance = |session: &mut GameSession, ms: i64, played: &mut Played| {
         session.audio_clock.pause_at(TimeUs(ms * 1_000));
-        played.mine_hits += advance_session_frame(session, &mut audio).mine_hits.len();
+        let frame = advance_session_frame(session, &mut audio);
+        played.mine_hits += frame.mine_hits.len();
+        let scored = frame.judgements.iter().filter(|event| event.affects_score);
+        played.judge_events.extend(scored.map(judge_event));
     };
     let mut ms = 0;
     // 記録済みの入力で進めるセッションは、時計が `ms` の更新で `ms - 1` のポーリングまでを
@@ -251,6 +285,7 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         "stop_accepted": played.stop_accepted,
         "exit_accepted": played.exit_accepted,
         "mine_hits": played.mine_hits,
+        "judge_events": played.judge_events,
         "gauges": gauges,
         "total_notes": session.scored_total_notes,
         "lr2_seed": applied.lr2_seed,
@@ -473,6 +508,32 @@ mod submission_tests {
         // A press at 0 ms is FAST in BMZ. OpenLR2 counts it late.
         let on_time = run(TEN, "Normal", &ten_presses(0), json!({}));
         assert_eq!(judges(&on_time, "pgreat"), (2, 8));
+    }
+
+    /// The exported judgements add up to the submitted ones, and the end of an LN held to its
+    /// end carries the offset of its head.
+    #[test]
+    fn the_judge_events_add_up_and_an_ln_end_has_the_head_offset() {
+        for late in [0, 30] {
+            let edges =
+                json!([[2000 + late, 1, 1], [2000 + late, 2, 1], [2050, 2, 0], [4100, 1, 0]]);
+            let output = run("#00151:0101\n#00112:01", "Normal", &[], json!({ "edges": edges }));
+            let events = output["judge_events"].as_array().unwrap();
+            assert_eq!(events.len(), 2);
+            for event in events {
+                assert_eq!(event[3], late, "{event}");
+            }
+            assert_eq!((&events[1][1], &events[1][2]), (&json!(1), &events[0][2]));
+            assert!(events[1][0].as_i64().unwrap() > 3_000);
+            let total: u64 = ["pgreat", "great", "good", "bad", "poor", "empty_poor"]
+                .iter()
+                .map(|name| {
+                    let (fast, slow) = judges(&output, name);
+                    fast + slow
+                })
+                .sum();
+            assert_eq!(total, events.len() as u64);
+        }
     }
 
     /// The opponent of a G-BATTLE changes nothing of the own play that is sent.

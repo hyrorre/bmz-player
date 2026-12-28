@@ -33,7 +33,6 @@ import json
 import math
 import random
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -623,12 +622,16 @@ def parity_attempt(args, out: Path, name: str, index: int, attempt: int) -> tupl
     return row, request
 
 
+def new_output_folder(path: str) -> Path:
+    """The output folder, which must be new or empty: files that were there are never deleted."""
+    out = Path(path).resolve()
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise SystemExit(f"{out} is not an empty folder; give a new or empty one, or remove it by hand")
+    return out
+
+
 def write_parity(args) -> int:
-    out = Path(args.output).resolve()
-    if out.exists() and any(out.iterdir()) and not (out / "manifest.csv").exists():
-        raise SystemExit(f"{out} is not a parity case folder; not removing it")
-    if out.exists():
-        shutil.rmtree(out)
+    out = new_output_folder(args.output)
     (out / "cases").mkdir(parents=True)
     name = args.parity
     results: list[tuple[dict, dict | None]] = []
@@ -695,9 +698,7 @@ def main() -> int:
         return write_parity(args)
     if not args.runner:
         parser.error("--runner is required")
-    out = Path(args.output).resolve()
-    if out.exists():
-        shutil.rmtree(out)
+    out = new_output_folder(args.output)
     work = out / "cases"
     work.mkdir(parents=True)
     oracle = Path(args.oracle).resolve()

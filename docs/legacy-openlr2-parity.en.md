@@ -97,31 +97,30 @@ The comparisons above do not go through `GameSession` or the code that assembles
 
 The oracle does not run `SaveResult`, which needs the database and the network, so `minbp`, the condition for saving a play and the result gauge with GAS are compared using copies of OpenLR2's expressions. The sources and the steps are in [scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md#lr2-irの送信値の比較) (Japanese). Charts with a negative BPM are not part of this comparison, because the oracle does not mirror the judging clock.
 
-Results for 11,242 cases (random, seed 1, including 18 made by hand). No difference is left without a known cause.
+Results for 11,242 cases (random, seed 1, including 18 made by hand). No difference is left without a known cause. Not only the totals but every judgement (time, lane, judgement, early / late) is compared.
 
 | Comparison | Cases | Equal | Known difference | Unexplained difference | Excluded |
 |---|---:|---:|---:|---:|---:|
-| Submission values (5 / 7 / 10 / 14 keys, with early exits and mines) | 4,000 | 2,819 | 1,180 | 0 | 1 |
+| Submission values (5 / 7 / 10 / 14 keys, with early exits and mines) | 4,000 | 2,819 | 1,178 | 0 | 3 |
 | Reading `#TOTAL` (9 note counts × 36 ways of writing) | 324 | 324 | 0 | 0 | 0 |
 | Plays for each way of writing `#TOTAL` | 2,700 | 1,807 | 893 | 0 | 0 |
-| GAS | 2,600 | 1,351 | 1,248 | 0 | 1 |
-| G-BATTLE (5 / 7 keys) | 1,600 | 1,086 | 413 | 0 | 101 |
+| GAS | 2,600 | 1,333 | 1,264 | 0 | 3 |
+| G-BATTLE (5 / 7 keys) | 1,600 | 1,086 | 412 | 0 | 102 |
 | Made by hand | 18 | 8 | 10 | 0 | 0 |
 
 The known differences have these forms. One play can show two of them.
 
 | Form | Cases | Difference |
 |---|---:|---|
-| A press at an offset of 0 ms | 3,717 | BMZ counts it as FAST, OpenLR2 as late. The total of each judgement is the same |
+| A press at an offset of 0 ms | 3,717 | BMZ counts it as FAST, OpenLR2 as late. The total of each judgement is the same. Each of these judgements was also checked to be a press at the very time of a note in OpenLR2 |
 | More notes processed than the chart has | 27 | BMZ's BP does not go below 0; OpenLR2's `minbp` can be negative |
 | A mine closes the play after a full combo | 2 | FAILED in BMZ, FULL COMBO in OpenLR2 |
-| A lane with mines only | 5 | OpenLR2 judges an empty slot (see the known differences below). The result can change from run to run, and the values of these 5 are not verified |
+| A gauge that BMZ's GAS setting cannot choose | 35 | SelectToUnder, HardToGroove, Continue and BestClear with a raised lower limit can end only on some gauges. BMZ's lamp is the best lamp among those gauges by OpenLR2's final HP |
 
-With GAS, BestClear gives the same lamp as OpenLR2 (with the lower limit set to EASY / NORMAL it was lower in 6 of 500 cases). SelectToUnder, HardToGroove and Continue give the same or a lower lamp, never a higher one.
+With GAS, BestClear gives the same lamp as OpenLR2. The lamp was lower in 6 of 500 cases for BestClear with the lower limit set to EASY / NORMAL, 4 of 500 for SelectToUnder, 11 of 300 for HardToGroove and 14 of 300 for Continue. It was never higher.
 Mine hits are added to OpenLR2's empty POOR before it is compared with BMZ's.
 
-The 103 excluded cases are 100 with an arrangement of BMZ's own, 2 where OpenLR2 read outside an array and 1 chart longer than an hour.
-The oracle can crash on one of the cases with a mines-only lane; that run then has one known difference fewer and one excluded case more.
+The 108 excluded cases are 100 with an arrangement of BMZ's own, 7 where OpenLR2 reads outside an array (see the known differences below) and 1 chart longer than an hour. A play that reads outside an array can change from run to run or crash, so it is excluded as soon as BMZ detects the read.
 OpenLR2 neither saves nor sends a play without a single GOOD or better, or without any processed note. BMZ has no such condition.
 
 ## Scope
