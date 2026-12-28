@@ -45,6 +45,9 @@ ASIOを省く場合は、SDKの準備を省略してCargoに`--no-default-featur
 通常checkoutとlinked worktreeのGit管理ファイルは`git rev-parse --git-path`で解決し、
 HEAD・参照先・既存のpacked-refsを監視します。packed branchにloose refがない場合は
 既存の親ディレクトリを監視し、次のcommitでのref作成も検知します。
+ビルド識別情報が監視しdirty判定に含めるのは、`bmz-player`が依存するworkspace crateと
+ルートの`Cargo.toml`・`Cargo.lock`です。`bmz-skin-convert`や対戦crateなど依存していないcrateの
+変更では再ビルドしません。
 
 Gitを含まないソースアーカイブでは、最初のビルド前にrootへ`BUILD-COMMIT`を用意します。
 `BMZ_BUILD_COMMIT_OVERRIDE`が指定されていればそれを優先します。

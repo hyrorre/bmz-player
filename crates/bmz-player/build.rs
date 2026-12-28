@@ -5,7 +5,31 @@ fn main() {
         println!("cargo:rerun-if-changed=../../BUILD-COMMIT");
     }
     println!("cargo:rerun-if-env-changed=BMZ_BUILD_COMMIT_OVERRIDE");
-    for path in ["../../crates", "../../Cargo.toml", "../../Cargo.lock"] {
+    // Only crates in bmz-player's dependency graph affect its build identity.
+    // Keep this list in sync with the path dependencies of
+    // crates/bmz-player/Cargo.toml. Unrelated workspace crates such as
+    // bmz-skin-convert and the arena crates are intentionally excluded.
+    const BUILD_INPUTS: &[&str] = &[
+        "../../crates/bmz-core",
+        "../../crates/bmz-chart",
+        "../../crates/bmz-audio",
+        "../../crates/bmz-ffmpeg",
+        "../../crates/bmz-font",
+        "../../crates/bmz-gameplay",
+        "../../crates/bmz-render",
+        "../../crates/bmz-skin",
+        "../../crates/bmz-skin-assets",
+        "../../crates/bmz-skin-document",
+        "../../crates/bmz-song-resource",
+        "../../crates/bmz-player",
+        "../../crates/bmz-updater",
+        "../../crates/bmz-video",
+        "../../Cargo.toml",
+        "../../Cargo.lock",
+    ];
+    let build_inputs: Vec<&str> =
+        BUILD_INPUTS.iter().copied().filter(|path| std::path::Path::new(path).exists()).collect();
+    for path in &build_inputs {
         println!("cargo:rerun-if-changed={path}");
     }
     let git = |args: &[&str]| {
@@ -38,18 +62,15 @@ fn main() {
         .ok()
         .or_else(|| {
             git(&["rev-parse", "HEAD"]).map(|mut hash| {
-                if git(&[
+                let mut args = vec![
                     "status",
                     "--porcelain",
                     "--untracked-files=normal",
                     "--ignore-submodules=all",
                     "--",
-                    "../../crates",
-                    "../../Cargo.toml",
-                    "../../Cargo.lock",
-                ])
-                .is_some_and(|changes| !changes.is_empty())
-                {
+                ];
+                args.extend(build_inputs.iter().copied());
+                if git(&args).is_some_and(|changes| !changes.is_empty()) {
                     hash.push_str("-dirty");
                 }
                 hash

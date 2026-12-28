@@ -155,6 +155,21 @@ class BuildIdentityTests(unittest.TestCase):
         self.assert_build("unknown", fresh=False)
         self.assert_build("unknown", fresh=True)
 
+    def test_unrelated_crate_does_not_invalidate_build(self):
+        initial = self.init_git()
+        self.assert_build(initial, fresh=False)
+        self.assert_build(initial, fresh=True)
+
+        unrelated = self.root / "crates/unrelated/src/lib.rs"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.write_text("pub fn value() {}\n")
+        self.assert_build(initial, fresh=True)
+
+        source = self.root / "crates/bmz-player/src/main.rs"
+        source.write_text(source.read_text() + "// local edit\n")
+        self.assert_build(initial + "-dirty", fresh=False)
+        self.assert_build(initial + "-dirty", fresh=True)
+
 
 if __name__ == "__main__":
     unittest.main()
