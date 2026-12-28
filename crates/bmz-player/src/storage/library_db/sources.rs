@@ -107,22 +107,13 @@ pub(crate) fn available_chart_id_for_hash(
     hash: &str,
     preferred: Option<i64>,
 ) -> Result<Option<i64>> {
-    Ok(available_chart_for_hash(conn, column, hash, preferred)?.map(|chart| chart.chart_id))
-}
-
-fn available_chart_for_hash(
-    conn: &Connection,
-    column: &str,
-    hash: &str,
-    preferred: Option<i64>,
-) -> Result<Option<ChartListItem>> {
     let roots = scope::SongRootScope::load(conn)?;
     let mut sources = sources_for_hash(conn, column, hash)?;
     sources.sort_by_key(|source| source.chart.chart_id != preferred.unwrap_or(-1));
     Ok(sources
         .into_iter()
         .find(|source| source.active(&roots) && source.readable())
-        .map(|source| source.chart))
+        .map(|source| source.chart.chart_id))
 }
 
 impl LibraryDatabase {
@@ -141,7 +132,7 @@ impl LibraryDatabase {
         candidates.retain(|source| source.active(&roots));
         let md5s: HashSet<_> = candidates.iter().map(|source| source.chart.md5).collect();
         for md5 in md5s {
-            paths.extend(self.ir_chart_paths(None, Some(&hash_to_hex(&md5)))?);
+            paths.extend(Self::ir_chart_paths_on(&read, None, Some(&hash_to_hex(&md5)))?);
         }
         read.commit()?;
         paths.sort_unstable();
@@ -154,6 +145,14 @@ impl LibraryDatabase {
         sha256: Option<&str>,
         md5: Option<&str>,
     ) -> Result<Vec<PathBuf>> {
+        Self::ir_chart_paths_on(&self.conn, sha256, md5)
+    }
+
+    fn ir_chart_paths_on(
+        conn: &Connection,
+        sha256: Option<&str>,
+        md5: Option<&str>,
+    ) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
         for (column, hash) in [("sha256", sha256), ("md5", md5)] {
             let Some(hash) = hash else { continue };
@@ -163,7 +162,7 @@ impl LibraryDatabase {
                  JOIN chart_files f ON f.id = l.chart_file_id
                  WHERE c.{column} = ?1"
             );
-            let mut statement = self.conn.prepare_cached(&sql)?;
+            let mut statement = conn.prepare_cached(&sql)?;
             let rows = statement.query_map([hash.to_ascii_lowercase()], |row| {
                 row.get::<_, String>(0).map(PathBuf::from)
             })?;
@@ -341,15 +340,7 @@ impl LibraryDatabase {
     }
 
     pub fn available_chart_id_by_sha256(&self, sha256: [u8; 32]) -> Result<Option<i64>> {
-        Ok(self.available_chart_by_sha256(sha256)?.map(|chart| chart.chart_id))
-    }
-
-    /// Return the metadata of the same active, readable copy without a second lookup.
-    pub(crate) fn available_chart_by_sha256(
-        &self,
-        sha256: [u8; 32],
-    ) -> Result<Option<ChartListItem>> {
-        available_chart_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
+        available_chart_id_for_hash(&self.conn, "sha256", &hash_to_hex(&sha256), None)
     }
 
     pub fn available_chart_source(&self, chart_id: i64) -> Result<Option<ChartSource>> {

@@ -96,8 +96,8 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
                 continue;
             }
         };
-        // End the session on timeout. Retrying here could accumulate blocking
-        // jobs if the library is on an unresponsive drive.
+        // End the session on timeout. The worker keeps its only slot until
+        // the pending I/O completes, even when the reply is dropped.
         event = match timeout(QUERY_TIMEOUT, query(target)).await? {
             Ok(chart) => json!({
                 "event":"chart", "id":id, "sha256":chart.sha256, "title":chart.title,

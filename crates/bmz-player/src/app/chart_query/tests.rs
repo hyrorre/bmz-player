@@ -97,12 +97,19 @@ fn lookup_falls_back_to_another_readable_copy() {
     let second = data.paths.data_dir.join("second");
     let (query, _) = import(&mut boot, &first);
     import(&mut boot, &second);
+    // With matching import versions the newer chart ID is tried first.
+    fs::remove_file(second.join("song.bms")).unwrap();
+    let mut tried = Vec::new();
+    let info = query.resolve_with(|source| {
+        tried.push(source.path.clone());
+        source.readable()
+    });
+    assert_eq!(tried.len(), 2);
+    assert!(tried[0].ends_with("second/song.bms"));
+    assert!(tried[1].ends_with("first/song.bms"));
+    assert_eq!(info.unwrap().title, "Example");
     fs::remove_file(first.join("song.bms")).unwrap();
-    let db = &boot.library_db;
-    let chart = db.available_chart_by_sha256(query.sha256).unwrap().unwrap();
-    assert_eq!(Some(chart.chart_id), db.available_chart_id_by_sha256(query.sha256).unwrap());
-    assert_eq!(chart.sha256, query.sha256);
-    assert_eq!(query.resolve().unwrap().title, chart.title);
+    assert!(query.resolve().is_none());
 }
 
 #[test]
@@ -136,15 +143,40 @@ fn lookup_hides_private_duplicates_and_fails_closed_on_invalid_settings() {
         recursive: true,
         disable_ir: true,
     });
-    assert!(query.resolve().is_none());
+    let assert_no_probe = |query: &Snapshot| {
+        assert!(query.resolve_with(|_| panic!("unexpected chart or archive access")).is_none());
+    };
+    assert_no_probe(&query);
     boot.app_config.songs.roots.clone_from(&query.blocked_roots);
     save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
-    assert!(query.resolve().is_none());
+    assert_no_probe(&query);
     query.blocked_roots.clear();
-    assert!(query.resolve().is_none());
+    assert_no_probe(&query);
     boot.app_config.songs.roots.clear();
     save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
     assert!(query.resolve().is_some());
     fs::write(&data.paths.config_toml, "[").unwrap();
-    assert!(query.resolve().is_none());
+    assert_no_probe(&query);
+}
+
+#[test]
+fn lookup_honors_exclusions_saved_during_the_readability_check() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let dir = data.paths.data_dir.join("songs");
+    let (query, _) = import(&mut boot, &dir);
+    let mut checked = false;
+    let result = query.resolve_with(|source| {
+        checked = true;
+        boot.app_config.songs.roots.push(PathEntry {
+            path: dir.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+            disable_ir: true,
+        });
+        save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+        source.readable()
+    });
+    assert!(checked);
+    assert!(result.is_none());
 }

@@ -11,7 +11,7 @@ use crate::config::app_config::PathEntry;
 use crate::ir::folder_privacy::FolderPrivacy;
 use crate::screens::select_model::SelectChartRow;
 use crate::storage::common::hash_to_hex;
-use crate::storage::library_db::LibraryDatabase;
+use crate::storage::library_db::{ChartSource, LibraryDatabase};
 
 #[cfg(test)]
 mod tests;
@@ -140,6 +140,7 @@ impl WinitApp {
             || self.deferred_boot.is_some()
             || self.jobs.profile_change.is_some()
             || self.shutdown_requested.load(Ordering::SeqCst)
+            || self.integrations.exit_prepared
         {
             return Err(QueryError::Busy);
         }
@@ -171,24 +172,29 @@ impl Snapshot {
     /// Run off the window thread. Fail closed on unreadable settings, database
     /// errors and excluded folders, without disclosing which case occurred.
     fn resolve(&self) -> Option<ChartInfo> {
+        self.resolve_with(ChartSource::readable)
+    }
+
+    fn resolve_with(&self, readable: impl FnMut(&ChartSource) -> bool) -> Option<ChartInfo> {
         // Release the SQLite snapshot before touching songs, archives or
         // settings. Slow file I/O must not pin a WAL reader during a rescan.
         let (candidates, paths) = {
             let db = LibraryDatabase::open_read_only(&self.library_path).ok()?;
             db.chart_query_snapshot(self.sha256).ok()?
         };
-        let chart = candidates.into_iter().find(|source| source.readable())?.chart;
+        if candidates.is_empty() {
+            return None;
+        }
         // An edit may still be waiting for the asynchronous config saver.
         // Check all registered copies, including those under disabled roots.
         let saved = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
-        let policy = if self.blocked_roots.is_empty() || self.blocked_roots == saved.as_ref() {
-            FolderPrivacy::new(&saved)
-        } else {
-            let mut roots = saved.to_vec();
-            roots.extend_from_slice(&self.blocked_roots);
-            FolderPrivacy::new(&roots)
-        };
-        if paths.iter().any(|path| policy.blocks_path(path)) {
+        if self.blocks_any_copy(&saved, &paths) {
+            return None;
+        }
+        let chart = candidates.into_iter().find(readable)?.chart;
+        // Exclusions may have changed while opening a slow archive.
+        let latest = FolderPrivacy::saved_roots(&self.profile_root).ok()?;
+        if latest != saved && self.blocks_any_copy(&latest, &paths) {
             return None;
         }
         Some(ChartInfo {
@@ -197,5 +203,16 @@ impl Snapshot {
             length_ms: chart.length_ms,
             has_bms_random: chart.has_bms_random,
         })
+    }
+
+    fn blocks_any_copy(&self, saved: &[PathEntry], paths: &[PathBuf]) -> bool {
+        let policy = if self.blocked_roots.is_empty() || self.blocked_roots == saved {
+            FolderPrivacy::new(saved)
+        } else {
+            let mut roots = saved.to_vec();
+            roots.extend_from_slice(&self.blocked_roots);
+            FolderPrivacy::new(&roots)
+        };
+        paths.iter().any(|path| policy.blocks_path(path))
     }
 }
