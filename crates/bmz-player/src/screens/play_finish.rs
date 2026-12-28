@@ -61,6 +61,9 @@ pub struct FinishedPlaySession {
     pub course_combo: u32,
     pub course_max_combo: u32,
     pub replay_playback: bool,
+    /// The gauge closed the play. A course ends there, whatever the lamp says: under LR2 a closed
+    /// full combo is FULL COMBO.
+    pub closed: bool,
     pub arrange: crate::select_options::ArrangeOption,
     pub applied_arrange: AppliedArrange,
     /// IR ランキング照会に使うスコア分離キー。
@@ -257,7 +260,7 @@ pub fn play_result_from_session(session: &GameSession) -> PlayResult {
         session.rule_mode,
     );
     if !matches!(result.clear_type, ClearType::NoPlay | ClearType::Failed) {
-        result.clear_type = match session.assist.level {
+        result.clear_type = match session.result_assist().level {
             AssistLevel::None => result.clear_type,
             AssistLevel::LightAssist => ClearType::LightAssistEasy,
             AssistLevel::Assist => ClearType::AssistEasy,
@@ -337,7 +340,7 @@ pub struct FinishSessionSnapshot {
     branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     reference_total: Option<u32>,
     kaleid: bmz_chart::kaleid::KaleidPlayEvidence,
-    replay_playback: bool,
+    pub(crate) replay_playback: bool,
     replay_lane_mask: bool,
     rule_mode: bmz_gameplay::rule::RuleMode,
     judge_percent: i32,
@@ -532,7 +535,7 @@ impl FinishSessionSnapshot {
             result_judgements: session.result_judgements.clone(),
             failed_gauge: (session.state == PlayState::Failed).then(|| session.gauge.clone()),
             manually_stopped: session.manually_stopped,
-            assist: session.assist,
+            assist: session.result_assist(),
             battle_opponent: crate::screens::play_snapshot::final_opponent_render_snapshot(session),
         }
     }
@@ -708,80 +711,83 @@ fn finish_session_snapshot_result(
     // オートプレイ / リプレイ再生 / プラクティス時はスコア・リプレイをDBに保存しない
     // （リザルト画面の表示のみ行う）。
     let full_autoplay = result.autoplay;
-    let score_data_changed =
-        !full_autoplay && !replay_playback && !practice_mode && !conversion_persistence_disabled;
-    let stored =
-        if full_autoplay || replay_playback || practice_mode || conversion_persistence_disabled {
-            StoredPlayResult {
-                score_history_id: 0,
+    let display_only = full_autoplay
+        || replay_playback
+        || practice_mode
+        || conversion_persistence_disabled
+        || lr2_play_is_unrecorded(snapshot, finish_mode);
+    let score_data_changed = !display_only;
+    let stored = if display_only {
+        StoredPlayResult {
+            score_history_id: 0,
+            played_at,
+            replay_path: String::new(),
+            replay_sha256: None,
+            replay_sizes: Default::default(),
+            replay_save_failed: false,
+            pending_replay: None,
+            slot_paths: [None, None, None, None],
+            device_type: InputDeviceKind::Keyboard,
+        }
+    } else {
+        let arrange = recorded_arrange.arrange;
+        let arrange_seed = recorded_arrange.seed;
+        let random_seed = recorded_arrange.packed_beatoraja_seed(snapshot.key_modes().rule());
+        let arrange_pattern = recorded_arrange.pattern.clone();
+        store_play_result(
+            score_db,
+            profile_paths,
+            replay_config,
+            &result,
+            StorePlayResultRequest {
+                ir_privacy: ir_privacy.clone(),
+                source_key_mode: recorded_arrange.source_key_mode,
                 played_at,
-                replay_path: String::new(),
-                replay_sha256: None,
-                replay_sizes: Default::default(),
-                replay_save_failed: false,
-                pending_replay: None,
-                slot_paths: [None, None, None, None],
-                device_type: InputDeviceKind::Keyboard,
-            }
-        } else {
-            let arrange = recorded_arrange.arrange;
-            let arrange_seed = recorded_arrange.seed;
-            let random_seed = recorded_arrange.packed_beatoraja_seed(snapshot.key_modes().rule());
-            let arrange_pattern = recorded_arrange.pattern.clone();
-            store_play_result(
-                score_db,
-                profile_paths,
-                replay_config,
-                &result,
-                StorePlayResultRequest {
-                    ir_privacy: ir_privacy.clone(),
-                    source_key_mode: recorded_arrange.source_key_mode,
-                    played_at,
-                    playtime_seconds: snapshot.playtime_seconds,
-                    ln_policy: score_key.ln_policy,
-                    double_option: score_key.double_option,
-                    applied_double_option: recorded_arrange.double_option,
-                    random_seed,
-                    gauge_option: String::new(),
-                    start_gauge: snapshot.start_gauge,
-                    gauge_auto_shift: snapshot.gauge_auto_shift,
-                    assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
-                    bmz_chart_modifiers: recorded_arrange.bmz_chart_modifiers,
-                    rule_mode: snapshot.rule_mode.as_str().to_string(),
-                    assist_mask: crate::assist::recorded_mask(snapshot.assist),
-                    replay_events: snapshot.replay_events.clone(),
-                    late_batch_starts: snapshot.late_batch_starts.clone(),
-                    input_grace: snapshot.input_grace.clone(),
-                    post_settlement_events: snapshot.post_settlement_events.clone(),
-                    ready_holds: snapshot.ready_holds.clone(),
-                    judge_algorithm: snapshot.judge_algorithm,
-                    judge_window_rates: snapshot.judge_window_rates,
-                    configured_judge_window_rates: snapshot.configured_judge_window_rates,
-                    branch_decisions: snapshot.branch_decisions.clone(),
-                    kaleid: Some(snapshot.kaleid.clone()),
-                    arrange,
-                    arrange_2p: recorded_arrange.arrange_2p,
-                    arrange_seed,
-                    arrange_seed_2p: recorded_arrange.seed_2p,
-                    lr2_seed: recorded_arrange.lr2_seed,
-                    bms_random_choices: recorded_arrange.bms_random_choices.clone(),
-                    bms_switch_choices: recorded_arrange.bms_switch_choices.clone(),
-                    seed_scheme: if recorded_arrange.legacy_seed {
-                        crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
-                    } else {
-                        crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
-                    },
-                    s_random_scheme: recorded_arrange.s_random_scheme,
-                    s_random_scheme_2p: recorded_arrange.s_random_scheme_2p,
-                    h_random_threshold_ms: recorded_arrange.h_random_threshold_ms,
-                    freq_semitones: recorded_arrange.freq_semitones,
-                    freq_audio_mode: recorded_arrange.freq_audio_mode,
-                    arrange_pattern,
-                    update_score: snapshot.assist.score_update_enabled(),
-                    mode: finish_mode.store_mode(),
+                playtime_seconds: snapshot.playtime_seconds,
+                ln_policy: score_key.ln_policy,
+                double_option: score_key.double_option,
+                applied_double_option: recorded_arrange.double_option,
+                random_seed,
+                gauge_option: String::new(),
+                start_gauge: snapshot.start_gauge,
+                gauge_auto_shift: snapshot.gauge_auto_shift,
+                assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
+                bmz_chart_modifiers: recorded_arrange.bmz_chart_modifiers,
+                rule_mode: snapshot.rule_mode.as_str().to_string(),
+                assist_mask: crate::assist::recorded_mask(snapshot.assist),
+                replay_events: snapshot.replay_events.clone(),
+                late_batch_starts: snapshot.late_batch_starts.clone(),
+                input_grace: snapshot.input_grace.clone(),
+                post_settlement_events: snapshot.post_settlement_events.clone(),
+                ready_holds: snapshot.ready_holds.clone(),
+                judge_algorithm: snapshot.judge_algorithm,
+                judge_window_rates: snapshot.judge_window_rates,
+                configured_judge_window_rates: snapshot.configured_judge_window_rates,
+                branch_decisions: snapshot.branch_decisions.clone(),
+                kaleid: Some(snapshot.kaleid.clone()),
+                arrange,
+                arrange_2p: recorded_arrange.arrange_2p,
+                arrange_seed,
+                arrange_seed_2p: recorded_arrange.seed_2p,
+                lr2_seed: recorded_arrange.lr2_seed,
+                bms_random_choices: recorded_arrange.bms_random_choices.clone(),
+                bms_switch_choices: recorded_arrange.bms_switch_choices.clone(),
+                seed_scheme: if recorded_arrange.legacy_seed {
+                    crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
+                } else {
+                    crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
                 },
-            )?
-        };
+                s_random_scheme: recorded_arrange.s_random_scheme,
+                s_random_scheme_2p: recorded_arrange.s_random_scheme_2p,
+                h_random_threshold_ms: recorded_arrange.h_random_threshold_ms,
+                freq_semitones: recorded_arrange.freq_semitones,
+                freq_audio_mode: recorded_arrange.freq_audio_mode,
+                arrange_pattern,
+                update_score: snapshot.assist.score_update_enabled(),
+                mode: finish_mode.store_mode(),
+            },
+        )?
+    };
     let mut summary = snapshot.summary(&stored, applied_arrange);
     summary.folder_ir_disabled = ir_privacy.disabled;
     summary.last_played_at =
@@ -840,6 +846,7 @@ fn finish_session_snapshot_result(
                 applied_arrange: &recorded_arrange,
                 source_ln_profile,
                 finish_mode,
+                practice_mode,
                 chart_length_ms,
                 play_duration_ms,
                 summary: &mut summary,
@@ -887,6 +894,7 @@ fn finish_session_snapshot_result(
         course_combo: snapshot.course_combo,
         course_max_combo: snapshot.course_max_combo,
         replay_playback,
+        closed: snapshot.failed_gauge.is_some(),
         arrange: recorded_arrange.arrange,
         applied_arrange: recorded_arrange,
         ln_policy: score_key.ln_policy,
@@ -896,6 +904,26 @@ fn finish_session_snapshot_result(
         score_data_changed,
         saved_best_score,
     })
+}
+
+/// OpenLR2 calls `SaveResult` only for a play with at least one GOOD or better: nothing else of the
+/// play is kept, not even a play count. Only single LR2 plays are dropped, not course stages.
+pub(crate) fn lr2_play_is_unrecorded(
+    snapshot: &FinishSessionSnapshot,
+    finish_mode: FinishResultMode,
+) -> bool {
+    if snapshot.rule_mode != RuleMode::Lr2 || finish_mode != FinishResultMode::Normal {
+        return false;
+    }
+    let score = &snapshot.result.score;
+    let judges = &score.judges;
+    let good_or_better = judges.fast_pgreat
+        + judges.slow_pgreat
+        + judges.fast_great
+        + judges.slow_great
+        + judges.fast_good
+        + judges.slow_good;
+    good_or_better == 0 || score.past_notes == 0
 }
 
 pub(crate) fn clear_type_from_name(name: &str) -> Option<ClearType> {
@@ -949,6 +977,21 @@ pub(crate) fn play_score_submission(
         replay_hash,
     } = request;
     let result = &snapshot.result;
+    // LR2 takes its one seed as it is, never BMZ's packed option seeds.
+    let lr2 = snapshot.rule_mode == RuleMode::Lr2;
+    let packed_seed = (!lr2)
+        .then(|| applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()))
+        .flatten();
+    let (random_seed, seed_scheme) = if lr2 {
+        match applied_arrange.lr2_seed {
+            Some(seed) => (Some(i64::from(seed)), "lr2"),
+            None => (None, ""),
+        }
+    } else if applied_arrange.legacy_seed {
+        (packed_seed, crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3)
+    } else {
+        (packed_seed, crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1)
+    };
     let mut payload = build_score_submission(
         &snapshot.chart,
         result,
@@ -962,20 +1005,21 @@ pub(crate) fn play_score_submission(
             device_type,
             idempotency_key,
             arrange: applied_arrange.arrange,
-            arrange_2p: if snapshot.replay_lane_mask {
+            // LR2 single plays send "normal": the 2P option left from a DP places nothing on 1P,
+            // and a play where it would is refused.
+            arrange_2p: if snapshot.replay_lane_mask
+                || (snapshot.rule_mode == RuleMode::Lr2
+                    && !snapshot.chart.source_key_mode().is_double())
+            {
                 crate::select_options::ArrangeOption::Normal
             } else {
                 applied_arrange.arrange_2p
             },
             double_option: score_key.double_option,
             applied_double_option: applied_arrange.double_option,
-            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            seed_scheme: if applied_arrange.legacy_seed {
-                crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
-            } else {
-                crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
-            },
+            arrange_seed: packed_seed,
+            random_seed,
+            seed_scheme: seed_scheme.to_string(),
             bms_random_choices: applied_arrange.bms_random_choices.clone(),
             bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
             rule_mode: snapshot.rule_mode.as_str().to_string(),
@@ -985,7 +1029,57 @@ pub(crate) fn play_score_submission(
     );
     // play_options is signed and persisted; `evidence` is reserved for the signature envelope.
     payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
+    if snapshot.rule_mode == RuleMode::Lr2 {
+        let options = [
+            ("freq_semitones", serde_json::json!(0)),
+            // A play with CONSTANT has no history row, so none is ever queued.
+            ("constant_used", serde_json::json!(false)),
+            ("g_battle", serde_json::json!(is_g_battle(snapshot))),
+            ("gauge_auto_shift", serde_json::json!(snapshot.gauge_auto_shift.mode.as_str())),
+        ];
+        payload.play_options.extend(options.map(|(key, value)| (key.to_string(), value)));
+    }
     payload
+}
+
+fn is_g_battle(snapshot: &FinishSessionSnapshot) -> bool {
+    let g_battle =
+        crate::skin_extension::session_mode_index(crate::select_options::SessionMode::GBattle);
+    snapshot.skin_attempt.session_mode_index == Some(g_battle)
+}
+
+/// Why BMS-IR does not get this LR2 rule play, or `None` when it does.
+pub(crate) fn lr2_refusal(
+    snapshot: &FinishSessionSnapshot,
+    applied_arrange: &AppliedArrange,
+    source_ln_profile: ChartLnProfile,
+    ln_policy: crate::ln_policy::LnScorePolicy,
+    finish_mode: FinishResultMode,
+    practice_mode: bool,
+) -> Option<&'static str> {
+    let judges = &snapshot.result.score.judges;
+    crate::ir::bms_ir::lr2_gate::lr2_submit_refusal(&crate::ir::bms_ir::lr2_gate::Lr2SubmitFacts {
+        normal_finish: finish_mode == FinishResultMode::Normal,
+        practice_mode,
+        autoplay: snapshot.result.autoplay,
+        replay_playback: snapshot.replay_playback,
+        persistence_disabled: applied_arrange.score_persistence_disabled(),
+        assist: snapshot.assist,
+        chart: &snapshot.chart,
+        source_ln_profile,
+        ln_policy,
+        applied_arrange,
+        start_gauge: snapshot.start_gauge,
+        result_gauge: snapshot.result.gauge_type,
+        g_battle: is_g_battle(snapshot),
+        good_or_better: judges.fast_pgreat
+            + judges.slow_pgreat
+            + judges.fast_great
+            + judges.slow_great
+            + judges.fast_good
+            + judges.slow_good,
+        past_notes: snapshot.result.score.past_notes,
+    })
 }
 
 struct EnqueueIrJobsRequest<'a> {
@@ -996,6 +1090,7 @@ struct EnqueueIrJobsRequest<'a> {
     applied_arrange: &'a AppliedArrange,
     source_ln_profile: ChartLnProfile,
     finish_mode: FinishResultMode,
+    practice_mode: bool,
     chart_length_ms: Option<u64>,
     play_duration_ms: Option<u64>,
     summary: &'a mut ResultSummary,
@@ -1015,20 +1110,27 @@ fn enqueue_ir_jobs(
         applied_arrange,
         source_ln_profile,
         finish_mode,
+        practice_mode,
         chart_length_ms,
         play_duration_ms,
         summary,
         previous_best,
     } = request;
-    if stored.score_history_id <= 0 || snapshot.rule_mode == RuleMode::Lr2 {
+    if stored.score_history_id <= 0 {
         return;
     }
+    let lr2 = snapshot.rule_mode == RuleMode::Lr2;
     let result = &snapshot.result;
     let enabled: Vec<_> = ir_config
         .providers
         .iter()
         .filter(|provider| {
             provider.enabled
+                // Until a BMS-IR login says it takes LR2 rule scores, nothing about an LR2
+                // play is queued or recorded.
+                && (!lr2
+                    || crate::ir::bms_ir::RankingSession::for_provider(provider)
+                        .is_some_and(|session| session.lr2_rule_submit()))
                 && should_send_ir_score(
                     provider.send_policy,
                     result,
@@ -1039,6 +1141,22 @@ fn enqueue_ir_jobs(
         })
         .collect();
     if enabled.is_empty() {
+        return;
+    }
+    if lr2
+        && let Some(reason) = lr2_refusal(
+            snapshot,
+            applied_arrange,
+            source_ln_profile,
+            score_key.ln_policy,
+            finish_mode,
+            practice_mode,
+        )
+    {
+        for provider in enabled {
+            record_ir_ineligible(summary, provider, reason.to_string());
+        }
+        tracing::info!(reason, "IR submission unavailable; local result retained");
         return;
     }
     let idempotency_key = match crate::ir::payload::new_score_idempotency_key() {
@@ -1446,6 +1564,6 @@ fn ensure_storable_session(session: &GameSession, readiness: FinishSessionReadin
 
 #[cfg(test)]
 #[path = "play_finish/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use tests::session as fixture_finished_session;

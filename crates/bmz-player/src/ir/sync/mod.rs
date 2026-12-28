@@ -21,6 +21,9 @@ use super::credentials::{
 };
 use crate::ir::types::{IrRankingResult, IrRankingScope, IrScoreSubmission, IrSubmitOptions};
 
+mod capability;
+pub(crate) use capability::run_bms_ir_capability_warmup;
+
 static CREDENTIAL_REFRESH_LOCK: Mutex<()> = Mutex::const_new(());
 
 #[derive(Debug, Default, Clone)]
@@ -633,6 +636,260 @@ mod tests {
         .to_string()
     }
 
+    /// A profile with queued LR2 rule scores for one BMS-IR account.
+    struct Lr2JobCase {
+        _dir: tempfile::TempDir,
+        profile_root: std::path::PathBuf,
+        logs_dir: std::path::PathBuf,
+        score_db_path: std::path::PathBuf,
+        ir_config: IrConfig,
+        net: NetworkDatabase,
+        job_ids: Vec<i64>,
+    }
+
+    impl Lr2JobCase {
+        fn new(base_url: &str, player_id: &str, jobs: i64) -> Self {
+            let base_url = base_url.to_string();
+            let dir = tempfile::tempdir().unwrap();
+            let profile_root = dir.path().join("profile");
+            let logs_dir = dir.path().join("logs");
+            std::fs::create_dir_all(&profile_root).unwrap();
+            std::fs::create_dir_all(&logs_dir).unwrap();
+            let score_db_path = profile_root.join("score.db");
+            {
+                let mut conn = rusqlite::Connection::open(&score_db_path).unwrap();
+                crate::storage::common::configure_connection(&conn).unwrap();
+                crate::storage::migration::run_migrations(
+                    &mut conn,
+                    crate::storage::migration::SCORE_MIGRATIONS,
+                )
+                .unwrap();
+            }
+            let mut conn = rusqlite::Connection::open(profile_root.join("network.db")).unwrap();
+            crate::storage::common::configure_connection(&conn).unwrap();
+            crate::storage::migration::run_migrations(
+                &mut conn,
+                crate::storage::migration::NETWORK_MIGRATIONS,
+            )
+            .unwrap();
+            let mut net = NetworkDatabase::from_connection(conn);
+
+            let mut provider = IrProviderConfig::bms_ir();
+            provider.provider_key = crate::ir::bms_ir::BMS_IR_PROVIDER.to_string();
+            provider.base_url = base_url.clone();
+            provider.account_id = player_id.to_string();
+            provider.enabled = true;
+            save_credentials(
+                &profile_root,
+                &IrStoredCredentials {
+                    provider: provider.provider_key.clone(),
+                    origin: credential_origin(&base_url).unwrap(),
+                    account_id: player_id.to_string(),
+                    display_name: String::new(),
+                    access_token: "game-token".into(),
+                    refresh_token: String::new(),
+                    expires_at: None,
+                },
+            )
+            .unwrap();
+
+            let sha = [0x33u8; 32];
+            let mut payload: IrScoreSubmission =
+                serde_json::from_str(&sample_score_submission_json(&"33".repeat(32), "idem-lr2"))
+                    .unwrap();
+            payload.chart.mode = "7K".into();
+            payload.chart.source_format = "bms".into();
+            payload.chart.ln_profile = Default::default();
+            payload.chart.kaleid = bmz_chart::kaleid::KaleidProvenance::imported();
+            payload.rule.rule_mode = "Lr2".into();
+            payload.rule.effective_ln_mode = crate::ir::types::IrEffectiveLnMode::Ln;
+            payload.rule.judge_algorithm = "bmz_v1".into();
+            payload.rule.scoring = "bms_ex_score_v1".into();
+            payload.rule.gauge = "Normal".into();
+            payload.result.clear = "Normal".into();
+            payload.result.judges.fast.pgreat = 1;
+            payload.result.pass_notes = Some(1);
+            for (key, value) in [
+                ("arrange_1p", serde_json::json!("normal")),
+                ("arrange_2p", serde_json::json!("normal")),
+                ("double_option", serde_json::json!("off")),
+                ("applied_double_option", serde_json::json!("off")),
+                ("freq_semitones", serde_json::json!(0)),
+                ("constant_used", serde_json::json!(false)),
+                ("g_battle", serde_json::json!(false)),
+            ] {
+                payload.play_options.insert(key.to_string(), value);
+            }
+            crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+            let job_ids = (101..101 + jobs)
+                .map(|local_score_id| {
+                    net.enqueue_ir_score_job(&NewIrScoreJob {
+                        provider: provider.provider_key.clone(),
+                        account_id: player_id.to_string(),
+                        kind: IrJobKind::Score,
+                        local_score_id,
+                        chart_sha256: sha,
+                        ln_policy: LnScorePolicy::ForceLn,
+                        payload_json: serde_json::to_string(&payload).unwrap(),
+                        now: 100,
+                    })
+                    .unwrap()
+                })
+                .collect();
+
+            let ir_config = IrConfig {
+                primary_provider: String::new(),
+                providers: vec![provider],
+                ..IrConfig::default()
+            };
+            Self { _dir: dir, profile_root, logs_dir, score_db_path, ir_config, net, job_ids }
+        }
+    }
+
+    /// A queued LR2 rule score goes only to a BMS-IR that says, at send time, that it takes them.
+    #[tokio::test]
+    async fn a_queued_lr2_score_is_sent_only_when_bms_ir_accepts_it() {
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // The login cache is shared by the whole process; each case has its own player.
+        for (accepts, player_id) in [(false, "7700101"), (true, "7700102")] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let requests: Arc<StdMutex<Vec<String>>> = Arc::default();
+            let seen = Arc::clone(&requests);
+            let login = format!(
+                r#"{{"ok":true,"player_id":{player_id},"capabilities":{{"lr2_rule_submit":{accepts}}}}}"#
+            );
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65_536];
+                    let read = stream.read(&mut buf).await.unwrap();
+                    let line = String::from_utf8_lossy(&buf[..read])
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned();
+                    let body = if line.contains("/login") {
+                        login.clone()
+                    } else {
+                        r#"{"accepted":true,"score_id":"remote-1","best_updated":true}"#.to_owned()
+                    };
+                    seen.lock().unwrap().push(line);
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+
+            let case = Lr2JobCase::new(&base_url, player_id, 1);
+            let (mut net, job_id) = (case.net, case.job_ids[0]);
+            let report = sync_pending_ir_jobs(
+                &mut net,
+                &case.score_db_path,
+                &case.profile_root,
+                &case.logs_dir,
+                &case.ir_config,
+                500,
+                10,
+                true,
+                IrSyncThrottle::none(),
+            )
+            .await
+            .unwrap();
+            server.abort();
+
+            let requests = requests.lock().unwrap();
+            let status: (String, Option<String>) = net
+                .conn()
+                .query_row(
+                    "SELECT status, last_error FROM ir_score_jobs WHERE id = ?1",
+                    [job_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert!(requests[0].contains("/api/bmz-player/v1/login"), "{requests:?}");
+            if accepts {
+                assert_eq!(report.submitted, 1, "{status:?} {requests:?}");
+                assert!(requests.len() > 1);
+            } else {
+                assert_eq!(report.submitted, 0);
+                assert_eq!(requests.len(), 1, "{requests:?}");
+                assert_eq!(
+                    status.1.as_deref(),
+                    Some("BMS-IR does not accept LR2 rule scores"),
+                    "{status:?}"
+                );
+            }
+        }
+    }
+
+    /// A failed capability lookup before an LR2 score is sent is handled like a failed send.
+    #[tokio::test]
+    async fn a_failed_capability_lookup_keeps_retry_after_and_account_restrictions() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (status, header, body, player_id) in [
+            ("429 Too Many Requests", "Retry-After: 4000\r\n", "{}", "7700103"),
+            ("403 Forbidden", "", r#"{"data":{"code":"ACCOUNT_BANNED"}}"#, "7700104"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buf = vec![0u8; 65_536];
+                    let _ = stream.read(&mut buf).await.unwrap();
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+            let case = Lr2JobCase::new(&base_url, player_id, 2);
+            let mut net = case.net;
+            let report = sync_pending_ir_jobs(
+                &mut net,
+                &case.score_db_path,
+                &case.profile_root,
+                &case.logs_dir,
+                &case.ir_config,
+                500,
+                10,
+                true,
+                IrSyncThrottle::none(),
+            )
+            .await
+            .unwrap();
+            server.abort();
+
+            let jobs: Vec<(String, i64)> = net
+                .conn()
+                .prepare("SELECT status, next_attempt_at FROM ir_score_jobs ORDER BY id")
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            if status.starts_with("429") {
+                assert_eq!(jobs[0], ("failed".to_string(), 500 + 4000), "{report:?}");
+            } else {
+                // A banned account: nothing of it is retried by itself, the second job included.
+                assert!(jobs.iter().all(|job| job.0 == "failed"), "{jobs:?} {report:?}");
+                assert!(
+                    jobs.iter()
+                        .all(|job| job.1 == crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT),
+                    "{jobs:?} {report:?}"
+                );
+                assert_eq!(report.failures.len(), 1, "{report:?}");
+            }
+        }
+    }
+
     async fn run_two_job_mid_batch_delete_case(confirm_delete: bool) {
         use std::sync::{Arc, Mutex as StdMutex};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1140,5 +1397,245 @@ mod tests {
     #[tokio::test]
     async fn attestation_paused_during_device_key_registration_is_released_and_never_submitted() {
         run_delete_during_device_key_registration_case(IrJobKind::Attestation, false).await;
+    }
+
+    /// Serves `/login` with `login` and every other request with `score`, recording each request line.
+    async fn spawn_bms_ir_server(
+        login: (&'static str, String),
+        score: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let seen = std::sync::Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 65_536];
+                let read = stream.read(&mut buf).await.unwrap();
+                let line = String::from_utf8_lossy(&buf[..read])
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                let (status, body) = if line.contains("/login") {
+                    (login.0, login.1.clone())
+                } else {
+                    ("200 OK", score.to_owned())
+                };
+                seen.lock().unwrap().push(line);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (base_url, requests, server)
+    }
+
+    /// A BMS-IR score of the given rule, valid for queueing and sending.
+    fn bms_ir_score_payload(rule_mode: &str) -> IrScoreSubmission {
+        let mut payload: IrScoreSubmission =
+            serde_json::from_str(&sample_score_submission_json(&"33".repeat(32), "idem-score"))
+                .unwrap();
+        payload.chart.mode = "7K".into();
+        payload.chart.source_format = "bms".into();
+        payload.chart.ln_profile = Default::default();
+        payload.chart.kaleid = bmz_chart::kaleid::KaleidProvenance::imported();
+        payload.rule.rule_mode = rule_mode.into();
+        payload.rule.effective_ln_mode = crate::ir::types::IrEffectiveLnMode::Ln;
+        payload.rule.judge_algorithm = "bmz_v1".into();
+        payload.rule.scoring = "bms_ex_score_v1".into();
+        payload.rule.gauge = "Normal".into();
+        payload.result.clear = "Normal".into();
+        payload.result.judges.fast.pgreat = 1;
+        payload.result.pass_notes = Some(1);
+        if rule_mode == "Lr2" {
+            for (key, value) in [
+                ("arrange_1p", serde_json::json!("normal")),
+                ("arrange_2p", serde_json::json!("normal")),
+                ("double_option", serde_json::json!("off")),
+                ("applied_double_option", serde_json::json!("off")),
+                ("freq_semitones", serde_json::json!(0)),
+                ("constant_used", serde_json::json!(false)),
+                ("g_battle", serde_json::json!(false)),
+            ] {
+                payload.play_options.insert(key.to_string(), value);
+            }
+        }
+        payload
+    }
+
+    /// Opens the score and network databases of a profile, as the sync reads them.
+    fn open_sync_databases(profile_root: &std::path::Path) -> NetworkDatabase {
+        {
+            let mut conn = rusqlite::Connection::open(profile_root.join("score.db")).unwrap();
+            crate::storage::common::configure_connection(&conn).unwrap();
+            crate::storage::migration::run_migrations(
+                &mut conn,
+                crate::storage::migration::SCORE_MIGRATIONS,
+            )
+            .unwrap();
+        }
+        let mut conn = rusqlite::Connection::open(profile_root.join("network.db")).unwrap();
+        crate::storage::common::configure_connection(&conn).unwrap();
+        crate::storage::migration::run_migrations(
+            &mut conn,
+            crate::storage::migration::NETWORK_MIGRATIONS,
+        )
+        .unwrap();
+        NetworkDatabase::from_connection(conn)
+    }
+
+    /// A saved BMS-IR login for `player_id` on `base_url`, and the config that sends to it.
+    fn save_bms_ir_login(
+        profile_root: &std::path::Path,
+        base_url: &str,
+        player_id: &str,
+    ) -> IrConfig {
+        let mut provider = IrProviderConfig::bms_ir();
+        provider.provider_key = crate::ir::bms_ir::BMS_IR_PROVIDER.to_string();
+        provider.base_url = base_url.to_string();
+        provider.account_id = player_id.to_string();
+        provider.enabled = true;
+        save_credentials(
+            profile_root,
+            &IrStoredCredentials {
+                provider: provider.provider_key.clone(),
+                origin: credential_origin(base_url).unwrap(),
+                account_id: player_id.to_string(),
+                display_name: String::new(),
+                access_token: "game-token".into(),
+                refresh_token: String::new(),
+                expires_at: None,
+            },
+        )
+        .unwrap();
+        IrConfig {
+            primary_provider: String::new(),
+            providers: vec![provider],
+            ..IrConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capability_lookup_failure_keeps_the_lr2_job_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile_root = dir.path().join("profile");
+        let logs_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&profile_root).unwrap();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let mut net = open_sync_databases(&profile_root);
+        let (base_url, requests, server) = spawn_bms_ir_server(
+            ("500 Internal Server Error", r#"{"ok":false}"#.to_owned()),
+            r#"{"accepted":true,"score_id":"remote-1","best_updated":true}"#,
+        )
+        .await;
+        let player_id = "7700301";
+        let ir_config = save_bms_ir_login(&profile_root, &base_url, player_id);
+        let payload = bms_ir_score_payload("Lr2");
+        crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+        let job_id = net
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: crate::ir::bms_ir::BMS_IR_PROVIDER.to_string(),
+                account_id: player_id.to_string(),
+                kind: IrJobKind::Score,
+                local_score_id: 101,
+                chart_sha256: [0x33u8; 32],
+                ln_policy: LnScorePolicy::ForceLn,
+                payload_json: serde_json::to_string(&payload).unwrap(),
+                now: 100,
+            })
+            .unwrap();
+
+        let report = sync_pending_ir_jobs(
+            &mut net,
+            &profile_root.join("score.db"),
+            &profile_root,
+            &logs_dir,
+            &ir_config,
+            500,
+            10,
+            true,
+            IrSyncThrottle::none(),
+        )
+        .await
+        .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap();
+        let (status, next_attempt_at): (String, i64) = net
+            .conn()
+            .query_row(
+                "SELECT status, next_attempt_at FROM ir_score_jobs WHERE id = ?1",
+                [job_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(report.submitted, 0);
+        // A rejected job is also stored as failed, but it is never retried on its own.
+        assert_eq!(status, "failed");
+        assert!(
+            next_attempt_at < crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT,
+            "{next_attempt_at}"
+        );
+        // Only the capability lookup was asked; the score itself was never sent.
+        assert!(!requests.is_empty());
+        assert!(requests.iter().all(|line| line.contains("/login")), "{requests:?}");
+    }
+
+    #[tokio::test]
+    async fn other_rule_jobs_are_sent_without_a_capability_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile_root = dir.path().join("profile");
+        let logs_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&profile_root).unwrap();
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let mut net = open_sync_databases(&profile_root);
+        // A login would fail, so a lookup made for this job would keep it from being sent.
+        let (base_url, requests, server) = spawn_bms_ir_server(
+            ("500 Internal Server Error", r#"{"ok":false}"#.to_owned()),
+            r#"{"accepted":true,"score_id":"remote-1","best_updated":true}"#,
+        )
+        .await;
+        let player_id = "7700302";
+        let ir_config = save_bms_ir_login(&profile_root, &base_url, player_id);
+        let payload = bms_ir_score_payload("Beatoraja");
+        net.enqueue_ir_score_job(&NewIrScoreJob {
+            provider: crate::ir::bms_ir::BMS_IR_PROVIDER.to_string(),
+            account_id: player_id.to_string(),
+            kind: IrJobKind::Score,
+            local_score_id: 102,
+            chart_sha256: [0x33u8; 32],
+            ln_policy: LnScorePolicy::ForceLn,
+            payload_json: serde_json::to_string(&payload).unwrap(),
+            now: 100,
+        })
+        .unwrap();
+
+        let report = sync_pending_ir_jobs(
+            &mut net,
+            &profile_root.join("score.db"),
+            &profile_root,
+            &logs_dir,
+            &ir_config,
+            500,
+            10,
+            true,
+            IrSyncThrottle::none(),
+        )
+        .await
+        .unwrap();
+        server.abort();
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(report.submitted, 1, "{requests:?}");
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert!(requests[0].contains("/api/bmz-player/v1/score"), "{requests:?}");
+        let session = crate::ir::bms_ir::RankingSession::current(&base_url, player_id).unwrap();
+        assert!(!session.is_known());
     }
 }

@@ -245,6 +245,7 @@ fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
         normal_hispeed_level: 18,
         target_green_number: 300,
         constant_enabled: false,
+        constant_used: false,
         constant_fade_ms: 100,
         guide_se_enabled: false,
         note_retention: false,
@@ -441,5 +442,34 @@ mod performance;
 mod replay_speed;
 #[path = "tests/result_settlement.rs"]
 mod result_settlement;
+
+#[test]
+fn constant_use_stays_recorded_after_it_is_turned_off() {
+    let mut session = session_with_autoplay(chart_with_keysound());
+    session.autoplay = None;
+    session.rule_mode = RuleMode::Lr2;
+    let mut comparison = session_with_autoplay(chart_with_keysound());
+    comparison.autoplay = None;
+    session.comparisons.push(RuleComparison::new(comparison));
+    assert_eq!(session.result_assist().level, AssistLevel::None);
+    session.set_constant_enabled(false);
+    assert!(!session.constant_used);
+    session.set_constant_enabled(true);
+    session.set_constant_enabled(false);
+    assert!(!session.constant_enabled);
+    assert!(session.constant_used);
+    assert!(session.comparisons[0].session.constant_used);
+    let assist = session.result_assist();
+    assert_eq!(assist.level, AssistLevel::LightAssist);
+    // CONSTANT is not the SCROLL REMOVE assist: no mask bit is set.
+    assert_eq!((assist.configured_mask, assist.effective_mask), (0, 0));
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        session.rule_mode = rule;
+        assert_eq!(session.result_assist().level, AssistLevel::None, "{rule:?}");
+    }
+    session.rule_mode = RuleMode::Lr2;
+    session.replay_player = Some(ReplayPlayer::default());
+    assert_eq!(session.result_assist().level, AssistLevel::None);
+}
 #[path = "tests/rule_comparison.rs"]
 mod rule_comparison;

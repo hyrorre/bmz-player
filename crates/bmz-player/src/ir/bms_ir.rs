@@ -30,6 +30,7 @@ use super::types::{
 };
 
 mod ghost;
+pub(crate) mod lr2_gate;
 mod ranking_session;
 pub(crate) use ranking_session::RankingSession;
 
@@ -76,7 +77,14 @@ struct BmsIrLoginResponse {
 pub(crate) struct BmsIrCapabilities {
     pub ranking_all_rules: bool,
     pub old_ir_ghost: bool,
+    /// The server takes LR2 rule scores.
+    pub lr2_rule_submit: bool,
+    /// The server answers LR2 rule rankings. Read for a later change.
+    pub lr2_rule_ranking: bool,
 }
+
+/// The message of a queued LR2 rule score the server no longer takes.
+pub(crate) const LR2_NOT_ACCEPTED: &str = "BMS-IR does not accept LR2 rule scores";
 
 pub(crate) fn is_old_ir_score(score_id: &str) -> bool {
     score_id.starts_with("old-ir:")
@@ -196,8 +204,7 @@ pub fn score_submission_supported(
 ///
 /// LR2 ルールの結果は、LR2 の記録と同じランプで送る (hyrorre/bmz-player#8 の合意)。LR2 にない
 /// ランプは、ExHard を Hard に、AssistEasy と LightAssistEasy を Failed にする。FullCombo 以上と
-/// ほかのルールの送信値は変えない。LR2 ルールの送信そのものは
-/// [`ensure_score_payload_supported`] が引き続き断る。
+/// ほかのルールの送信値は変えない。どの LR2 ルールの記録を送るかは [`lr2_gate`] が決める。
 pub(crate) fn score_as_sent(payload: &IrScoreSubmission) -> Cow<'_, IrScoreSubmission> {
     if payload.rule.rule_mode != RuleMode::Lr2.as_str() {
         return Cow::Borrowed(payload);
@@ -215,6 +222,9 @@ pub(crate) fn score_as_sent(payload: &IrScoreSubmission) -> Cow<'_, IrScoreSubmi
 pub fn ensure_score_payload_supported(payload: &IrScoreSubmission) -> Result<()> {
     if crate::ir::backfill::is_local_backfill_submission(payload) {
         bail!("BMS-IR local score backfill is disabled");
+    }
+    if payload.rule.rule_mode == RuleMode::Lr2.as_str() {
+        return lr2_gate::ensure_lr2_score_payload_supported(payload);
     }
     if let Some(reason) = super::kaleid::bms_ir_block_reason(&payload.chart.kaleid) {
         bail!(reason);
@@ -271,6 +281,11 @@ pub fn ensure_score_payload_supported(payload: &IrScoreSubmission) -> Result<()>
 
 impl BmsIrClient {
     pub fn new(base_url: &str) -> Result<Self> {
+        // Tests reach a mock server on this machine, never the real one.
+        #[cfg(test)]
+        if base_url.starts_with("http://127.0.0.1:") {
+            return Self::new_with_timeout(base_url, std::time::Duration::from_secs(5));
+        }
         let base_url = fixed_base_url(Some(base_url))?;
         Self::new_with_timeout(&base_url, std::time::Duration::from_secs(15))
     }
@@ -342,6 +357,11 @@ impl BmsIrClient {
         let player_id = parse_player_id(player_id)?;
         if game_token.trim().is_empty() {
             bail!("BMS-IR game token is empty");
+        }
+        if payload.rule.rule_mode == RuleMode::Lr2.as_str()
+            && !RankingSession::for_player(&self.base_url, player_id).lr2_rule_submit()
+        {
+            bail!(LR2_NOT_ACCEPTED);
         }
         let score = score_as_sent(payload);
         let request = score_request_value(player_id, game_token, score.as_ref(), include_ranking)?;
@@ -1110,6 +1130,12 @@ mod tests {
             // The conversion does not make LR2 scores sendable.
             assert!(ensure_score_payload_supported(&payload).is_err(), "{clear}");
         }
+    }
+
+    #[test]
+    fn login_capabilities_default_to_false() {
+        let caps: BmsIrCapabilities = serde_json::from_str("{}").unwrap();
+        assert!(!caps.lr2_rule_submit && !caps.lr2_rule_ranking);
     }
 
     #[test]
@@ -1960,5 +1986,41 @@ mod tests {
             Some("9999"),
         );
         assert_eq!(retry_delay_for_error(&excessive, 0), Some(std::time::Duration::from_secs(300)));
+    }
+
+    /// A valid LR2 rule score, as the queue holds it.
+    fn lr2_score_payload() -> IrScoreSubmission {
+        let mut payload = sample_score_payload();
+        payload.rule.rule_mode = "Lr2".to_string();
+        payload.rule.gauge = "Normal".to_string();
+        payload.result.clear = "Normal".to_string();
+        payload.result.pass_notes = Some(1);
+        payload.chart.ln_profile = IrChartLnProfile::default();
+        for (key, value) in [
+            ("arrange_1p", serde_json::json!("normal")),
+            ("arrange_2p", serde_json::json!("normal")),
+            ("double_option", serde_json::json!("off")),
+            ("freq_semitones", serde_json::json!(0)),
+            ("constant_used", serde_json::json!(false)),
+            ("g_battle", serde_json::json!(false)),
+            ("gauge_auto_shift", serde_json::json!("Off")),
+        ] {
+            payload.play_options.insert(key.to_string(), value);
+        }
+        payload
+    }
+
+    #[tokio::test]
+    async fn submit_score_refuses_lr2_without_the_capability() {
+        // Nothing has logged in to this server, so the capability is unknown and nothing is sent.
+        let (base_url, requests) = spawn_mock_server(Vec::new());
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        let payload = lr2_score_payload();
+        ensure_score_payload_supported(&payload).unwrap();
+
+        let error = client.submit_score(&payload, "123", "token", false).await.unwrap_err();
+        assert_eq!(error.to_string(), LR2_NOT_ACCEPTED);
+        assert_eq!(requests.try_iter().count(), 0);
     }
 }

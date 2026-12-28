@@ -28,7 +28,7 @@ impl RankingSession {
         (base_url.origin().ascii_serialization(), player_id)
     }
 
-    fn for_player(base_url: &Url, player_id: u64) -> Self {
+    pub(super) fn for_player(base_url: &Url, player_id: u64) -> Self {
         let key = Self::key(base_url, player_id);
         SESSIONS.lock().unwrap().entry(key).or_default().clone()
     }
@@ -55,6 +55,16 @@ impl RankingSession {
         self.0.get().is_some_and(|caps| caps.old_ir_ghost)
     }
 
+    /// Whether the capabilities have been learned from a login.
+    pub(crate) fn is_known(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// True only when a login said so; unknown is false and nothing is queued.
+    pub(crate) fn lr2_rule_submit(&self) -> bool {
+        self.0.get().is_some_and(|caps| caps.lr2_rule_submit)
+    }
+
     /// A background fetch can pick up different credentials after an account switch.
     pub(crate) fn check_current(
         expected: Option<&Self>,
@@ -76,6 +86,11 @@ impl RankingSession {
     }
 
     #[cfg(test)]
+    pub(crate) fn logged_in_with(base_url: &Url, player_id: u64, caps: BmsIrCapabilities) {
+        Self::record_login(base_url, player_id, caps);
+    }
+
+    #[cfg(test)]
     pub(crate) fn logged_in(base_url: &Url, player_id: u64, ranking_all_rules: bool) {
         Self::record_login(
             base_url,
@@ -86,7 +101,7 @@ impl RankingSession {
 }
 
 impl BmsIrClient {
-    pub(super) async fn ranking_capabilities(
+    pub(crate) async fn ranking_capabilities(
         &self,
         player_id: &str,
         game_token: &str,

@@ -81,6 +81,7 @@ pub(super) fn normal_applied_arrange(
     h_random_threshold_ms: Option<u32>,
 ) -> AppliedArrange {
     AppliedArrange {
+        lr2_placement: Default::default(),
         source_key_mode: None,
         arrange: ArrangeOption::Normal,
         arrange_2p: ArrangeOption::Normal,
@@ -143,6 +144,7 @@ pub(super) fn apply_arrange_internal(
     {
         apply_lane_permutation(chart, &perm);
         return AppliedArrange {
+            lr2_placement: Default::default(),
             source_key_mode: None,
             arrange,
             arrange_2p: ArrangeOption::Normal,
@@ -186,6 +188,7 @@ pub(super) fn apply_arrange_internal(
             let perm = mirror_permutation(key_mode);
             apply_lane_permutation(chart, &perm);
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange: ArrangeOption::Mirror,
                 arrange_2p: ArrangeOption::Normal,
@@ -217,6 +220,7 @@ pub(super) fn apply_arrange_internal(
             let perm = random_lane_permutation(used_seed, key_mode, false, legacy_seed);
             apply_lane_permutation(chart, &perm);
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange: ArrangeOption::Random,
                 arrange_2p: ArrangeOption::Normal,
@@ -248,6 +252,7 @@ pub(super) fn apply_arrange_internal(
             let perm = rotate_lane_permutation(used_seed, key_mode, false, legacy_seed);
             apply_lane_permutation(chart, &perm);
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange: ArrangeOption::RRandom,
                 arrange_2p: ArrangeOption::Normal,
@@ -279,6 +284,7 @@ pub(super) fn apply_arrange_internal(
             let perm = random_lane_permutation(used_seed, key_mode, true, legacy_seed);
             apply_lane_permutation(chart, &perm);
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange: ArrangeOption::RandomEx,
                 arrange_2p: ArrangeOption::Normal,
@@ -310,6 +316,7 @@ pub(super) fn apply_arrange_internal(
             let perm = f_random_lane_permutation(used_seed, key_mode, arrange, legacy_seed);
             apply_lane_permutation(chart, &perm);
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange,
                 arrange_2p: ArrangeOption::Normal,
@@ -351,6 +358,7 @@ pub(super) fn apply_arrange_internal(
                 h_random_threshold_ms,
             );
             AppliedArrange {
+                lr2_placement: Default::default(),
                 source_key_mode: None,
                 arrange,
                 arrange_2p: ArrangeOption::Normal,
@@ -461,6 +469,7 @@ pub fn apply_arrange_pair(
     }
 
     AppliedArrange {
+        lr2_placement: Default::default(),
         source_key_mode: None,
         arrange: arrange_1p,
         arrange_2p,

@@ -356,6 +356,8 @@ pub struct GameSession {
     pub normal_hispeed_level: u8,
     pub target_green_number: u32,
     pub constant_enabled: bool,
+    /// このプレイでCONSTANTが一度でもONだったか。OFFに戻しても false にしない。
+    pub constant_used: bool,
     pub constant_fade_ms: i32,
     pub guide_se_enabled: bool,
     /// 未処理の通常ノートを判定ラインへ滞留させる表示設定。
@@ -466,6 +468,28 @@ impl RuleComparison {
 }
 
 impl GameSession {
+    /// CONSTANTの表示設定を変える。ONにしたことは、比較用のセッションも含めて残す。
+    pub fn set_constant_enabled(&mut self, enabled: bool) {
+        self.constant_enabled = enabled;
+        if enabled {
+            self.constant_used = true;
+            for comparison in &mut self.comparisons {
+                comparison.session.constant_used = true;
+            }
+        }
+    }
+
+    /// 結果の保存に使うアシスト。LR2ルールでCONSTANTを使ったプレイはLight Assist以上にする。
+    /// 全レーンのリプレイ再生は、記録時ではなく今の表示設定なので対象外。
+    pub fn result_assist(&self) -> AssistRuntime {
+        let mut assist = self.assist;
+        let replay_playback = self.replay_player.is_some() && self.replay_lane_mask.is_none();
+        if self.rule_mode == RuleMode::Lr2 && self.constant_used && !replay_playback {
+            assist.level = assist.level.max(AssistLevel::LightAssist);
+        }
+        assist
+    }
+
     /// Read the resolved modes from the same chart the judge is advancing.
     pub fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
         self.chart.metadata.key_modes

@@ -1251,3 +1251,40 @@ fn legacy_scores_are_counted_as_their_own_skip_not_as_invalid() {
     assert_eq!((report.skipped_legacy, report.skipped_invalid), (1, 0));
     assert!(report.messages.is_empty(), "{:?}", report.messages);
 }
+
+#[test]
+fn lr2_history_is_never_backfilled_or_bulk_resent() {
+    let (mut score_db, library_db, ir_config, singles) = paging_fixture(1);
+    let record = crate::ir::download::score_record_from_ir_entry(&imported_score_entry(
+        test_playable_chart("paged-backfill").identity.file_sha256,
+    ))
+    .unwrap();
+    let legacy_id = score_db
+        .insert_score(&ScoreRecord {
+            rule_mode: bmz_gameplay::rule::RuleMode::Lr2.as_str().to_string(),
+            played_at: 5_000,
+            ..record
+        })
+        .unwrap();
+    for resend in [false, true] {
+        let mut network = test_network_db();
+        let options = IrLocalUploadOptions { resend, ..Default::default() };
+        let report = enqueue_local_score_jobs(
+            Path::new("."),
+            &ir_config,
+            &score_db,
+            &library_db,
+            &mut network,
+            &options,
+            10,
+        )
+        .unwrap();
+        assert_eq!((report.enqueued, report.skipped_legacy), (1, 1), "resend={resend}");
+        let jobs = network.pending_ir_score_jobs_ignoring_backoff(10, 10).unwrap();
+        assert_eq!(jobs.len(), 1, "resend={resend}");
+        assert_eq!(jobs[0].local_score_id, singles[0]);
+        assert!(
+            !network.has_ir_score_job("bmz", "account-a", IrJobKind::Score, legacy_id).unwrap()
+        );
+    }
+}

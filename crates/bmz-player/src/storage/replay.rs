@@ -209,7 +209,7 @@ impl RecordedBmzModifiers {
         assist.mine_mode = self.mine_mode;
     }
 
-    pub(super) fn active(self) -> bool {
+    pub(crate) fn active(self) -> bool {
         self.scroll_mode != AssistScrollMode::Off
             || self.long_note_mode != AssistLongNoteMode::Off
             || self.mine_mode != AssistMineMode::Off
