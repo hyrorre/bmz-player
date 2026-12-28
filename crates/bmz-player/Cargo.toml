@@ -91,6 +91,7 @@ semver = "1"
 
 [build-dependencies]
 cc = "1"
+toml = "0.8"
 winres = "0.1.12"
 
 [dev-dependencies]

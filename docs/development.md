@@ -48,9 +48,10 @@ packed branchにloose refがない場合も、次のcommitや別worktreeでのre
 参照先branchのreflogを使って新しいcommitを検知します。そのため、既存のpacked-refsを
 変更しない他のloose branchの作成や削除では再ビルドしません。branchのreflogが無い環境では
 既存の親ディレクトリを監視し、次のcommitで作られるloose refを検知します。
-ビルド識別情報が監視しdirty判定に含めるのは、`bmz-player`が依存するworkspace crateと
-ルートの`Cargo.toml`・`Cargo.lock`です。`bmz-skin-convert`や対戦crateなど依存していないcrateの
-変更では再ビルドしません。
+ビルド識別情報が監視しdirty判定に含めるのは、`bmz-player`の`Cargo.toml`からpath依存を
+辿ったworkspace crateとルートの`Cargo.toml`・`Cargo.lock`です。対象はビルド時に
+マニフェストから求めるため、依存を追加・削除しても`build.rs`の一覧を更新する必要はありません。
+`bmz-skin-convert`や対戦crateなど依存していないcrateの変更では再ビルドしません。
 
 Gitを含まないソースアーカイブでは、最初のビルド前にrootへ`BUILD-COMMIT`を用意します。
 `BMZ_BUILD_COMMIT_OVERRIDE`が指定されていればそれを優先します。
