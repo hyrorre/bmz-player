@@ -41,16 +41,31 @@ class BuildIdentityTests(unittest.TestCase):
         (self.root / "assets/app-icon/bmz-player.ico").touch()
         (self.root / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["crates/bmz-player"]\nresolver = "3"\n'
+            '[workspace.dependencies]\ndep-a = { path = "crates/dep-a" }\n'
         )
         dependencies = tomllib.loads(
             (REPO / "crates/bmz-player/Cargo.toml").read_text()
         )["build-dependencies"]
         (crate / "Cargo.toml").write_text(
             '[package]\nname = "build-identity-fixture"\nversion = "0.1.0"\n'
-            'edition = "2024"\n[build-dependencies]\n'
+            'edition = "2024"\n[dependencies]\ndep-a = { workspace = true }\n'
+            '[build-dependencies]\n'
             + "\n".join(f"{key} = {json.dumps(value)}" for key, value in dependencies.items())
             + "\n"
         )
+        dep_a = self.root / "crates/dep-a"
+        (dep_a / "src").mkdir(parents=True)
+        (dep_a / "Cargo.toml").write_text(
+            '[package]\nname = "dep-a"\nversion = "0.1.0"\nedition = "2024"\n'
+            '[dependencies]\ndep-b = { path = "../dep-b" }\n'
+        )
+        (dep_a / "src/lib.rs").write_text("pub fn value() {}\n")
+        dep_b = self.root / "crates/dep-b"
+        (dep_b / "src").mkdir(parents=True)
+        (dep_b / "Cargo.toml").write_text(
+            '[package]\nname = "dep-b"\nversion = "0.1.0"\nedition = "2024"\n'
+        )
+        (dep_b / "src/lib.rs").write_text("pub fn value() {}\n")
         shutil.copyfile(REPO / "crates/bmz-player/build.rs", crate / "build.rs")
         (crate / "src/main.rs").write_text(
             'fn main() { println!("{}", env!("BMZ_BUILD_COMMIT")); }\n'
@@ -109,6 +124,11 @@ class BuildIdentityTests(unittest.TestCase):
         self.git("pack-refs", "--all", "--prune")
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
+        # Other branches live in refs/heads but are not part of this HEAD.
+        self.git("branch", "unrelated", initial)
+        self.assert_build(next_commit, fresh=True)
+        self.git("branch", "-d", "unrelated")
+        self.assert_build(next_commit, fresh=True)
         next_commit = self.commit()
         self.assert_build(next_commit, fresh=False)
         self.assert_build(next_commit, fresh=True)
@@ -139,6 +159,31 @@ class BuildIdentityTests(unittest.TestCase):
         self.assert_build(detached_commit, fresh=False, root=worktree)
         self.assert_build(detached_commit, fresh=True, root=worktree)
 
+    def test_packed_branch_updated_from_another_worktree(self):
+        initial = self.init_git()
+        other = self.directory / "other"
+        self.git("worktree", "add", "-b", "other", str(other))
+        next_commit = self.commit(root=other)
+        self.git("pack-refs", "--all", "--prune")
+        self.assert_build(initial, fresh=False)
+        self.assert_build(initial, fresh=True)
+
+        self.git("update-ref", "refs/heads/main", next_commit, root=other)
+        self.assertEqual(self.git("rev-parse", "HEAD"), next_commit)
+        self.assert_build(next_commit, fresh=False)
+
+    def test_unstaging_changes_keeps_build_fresh(self):
+        initial = self.init_git()
+        source = self.root / "crates/bmz-player/src/main.rs"
+        source.write_text(source.read_text() + "// local edit\n")
+        self.git("add", str(source))
+        self.assert_build(initial + "-dirty", fresh=False)
+        self.assert_build(initial + "-dirty", fresh=True)
+
+        self.git("reset")
+        self.assertEqual(self.git("diff", "--cached", "--name-only"), "")
+        self.assert_build(initial + "-dirty", fresh=True)
+
     def test_archive_tracks_manifest_and_override(self):
         manifest = self.root / "BUILD-COMMIT"
         manifest.write_text("archive-one\n")
@@ -167,6 +212,16 @@ class BuildIdentityTests(unittest.TestCase):
 
         source = self.root / "crates/bmz-player/src/main.rs"
         source.write_text(source.read_text() + "// local edit\n")
+        self.assert_build(initial + "-dirty", fresh=False)
+        self.assert_build(initial + "-dirty", fresh=True)
+
+    def test_path_dependencies_are_discovered_from_manifests(self):
+        initial = self.init_git()
+        self.assert_build(initial, fresh=False)
+        self.assert_build(initial, fresh=True)
+
+        transitive = self.root / "crates/dep-b/src/lib.rs"
+        transitive.write_text(transitive.read_text() + "// local edit\n")
         self.assert_build(initial + "-dirty", fresh=False)
         self.assert_build(initial + "-dirty", fresh=True)
 
