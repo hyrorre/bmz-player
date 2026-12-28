@@ -1,0 +1,247 @@
+use super::*;
+use crate::screens::play_finish::fixture_finished_session;
+use serde_json::{Value, json};
+
+fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
+    events.cancel();
+    let (allow, check) = oneshot::channel();
+    events.attempt = Some(Attempt {
+        chart: Chart { sha256: [0xab; 32], length_ms: 10_000, rule },
+        phase: Phase::Checking(check),
+    });
+    allow
+}
+
+fn result(rule: RuleMode, state: PlayState, manually_stopped: bool) -> FinishSessionSnapshot {
+    let mut game = fixture_finished_session();
+    game.rule_mode = rule;
+    game.state = state;
+    game.manually_stopped = manually_stopped;
+    game.score.judges.fast_pgreat = 2;
+    game.score.judges.slow_pgreat = 1;
+    game.score.judges.slow_great = 2;
+    game.score.max_combo = 5;
+    game.scored_total_notes = 5;
+    game.score.past_notes = 5;
+    FinishSessionSnapshot::from_session(&game, Default::default(), &Default::default())
+}
+
+fn read(rx: &mut Receiver) -> Value {
+    rx.try_recv().expect("missing event").into_json()
+}
+
+#[tokio::test]
+async fn only_an_explicitly_successful_lookup_grants_permission() {
+    let (allow, permission) = oneshot::channel();
+    let mut replies = [Err(QueryError::Busy), Ok(())].into_iter();
+    check_permission(allow, PRIVACY_TIMEOUT, || std::future::ready(replies.next().unwrap())).await;
+    assert!(permission.await.is_ok());
+
+    let (allow, permission) = oneshot::channel();
+    let mut denial = Some(Err(QueryError::Missing));
+    check_permission(allow, PRIVACY_TIMEOUT, || std::future::ready(denial.take().unwrap())).await;
+    assert!(permission.await.is_err());
+
+    let (allow, permission) = oneshot::channel();
+    check_permission(allow, Duration::from_millis(1), std::future::pending).await;
+    assert!(permission.await.is_err());
+}
+
+#[tokio::test]
+async fn replacing_a_play_cancels_its_pending_check_without_waiting_for_io() {
+    let (allow, permission) = oneshot::channel();
+    drop(permission);
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        check_permission(allow, PRIVACY_TIMEOUT, std::future::pending),
+    )
+    .await
+    .unwrap();
+}
+
+fn tick(play_id: PlayId, step: u32) -> Tick {
+    Tick {
+        play_id,
+        time_us: i64::from(step) * 50_000 + 999,
+        ex: step * 2,
+        combo: step,
+        max_combo: step,
+        past_notes: step,
+        gauge: 50.0,
+        keys: u32::MAX,
+        gauge_type: Some("internal".into()),
+    }
+}
+
+#[test]
+fn no_events_or_id_gaps_for_denied_or_cancelled_lookups() {
+    let (mut events, mut rx) = channel();
+    let now = Instant::now();
+    let denied = prepare(&mut events, RuleMode::Dx);
+    events.observe(true, now, |_| unreachable!());
+    drop(denied);
+    events.observe(true, now, |_| unreachable!());
+    let stale = prepare(&mut events, RuleMode::Lr2);
+    let next = prepare(&mut events, RuleMode::Beatoraja);
+    assert!(stale.send(()).is_err());
+    next.send(()).unwrap();
+    assert!(rx.is_empty());
+    events.observe(false, now, |_| unreachable!());
+    assert_eq!(
+        read(&mut rx),
+        json!({
+            "event":"ready","play_id":1,"sha256":"ab".repeat(32),
+            "length_ms":10000,"rule_mode":"Beatoraja"
+        })
+    );
+    events.cancel();
+    events.cancel();
+    assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn settled_results_use_the_actual_rule_and_report_gauge_failure_once() {
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+        for (state, reason) in [(PlayState::Finished, "finished"), (PlayState::Failed, "failed")] {
+            let (mut events, mut rx) = channel();
+            prepare(&mut events, rule).send(()).unwrap();
+            events.observe(true, Instant::now(), |_| None);
+            let snapshot = result(rule, state, false);
+            events.finish(state, Some(&snapshot));
+            events.finish(state, Some(&snapshot));
+            events.cancel();
+            let ready = read(&mut rx);
+            assert_eq!(ready["rule_mode"], rule.as_str());
+            assert_eq!(read(&mut rx), json!({"event":"started","play_id":1}));
+            let end = read(&mut rx);
+            assert_eq!(end["event"], "finished");
+            assert_eq!(end["play_id"], ready["play_id"]);
+            assert_eq!(end["rule_mode"], ready["rule_mode"]);
+            assert_eq!(end["reason"], reason);
+            assert_eq!(end["ex_score"], 8);
+            assert_eq!(end["counts"], json!([3, 2, 0, 0, 0, 0]));
+            assert_eq!(end["max_combo"], 5);
+            assert!(rx.is_empty());
+        }
+    }
+}
+
+#[test]
+fn retry_and_manual_stop_cannot_leak_samples_into_a_new_play() {
+    let (mut events, mut rx) = channel();
+    let rule = RuleMode::Dx;
+    prepare(&mut events, rule).send(()).unwrap();
+    events.observe(true, Instant::now(), |id| Some(tick(id, 5)));
+    prepare(&mut events, rule).send(()).unwrap();
+    events.observe(true, Instant::now(), |id| Some(tick(id, 1)));
+    events.finish(PlayState::Failed, Some(&result(rule, PlayState::Failed, true)));
+    for (id, combo) in [(1, 5), (2, 1)] {
+        assert_eq!(read(&mut rx)["play_id"], id);
+        assert_eq!(read(&mut rx), json!({"event":"started","play_id":id}));
+        assert_eq!(read(&mut rx)["combo"], combo);
+        assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":id}));
+    }
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn failed_result_counts_unplayed_notes_in_bp_but_not_in_judgements() {
+    let mut game = fixture_finished_session();
+    game.state = PlayState::Failed;
+    game.rule_mode = RuleMode::Lr2;
+    game.gauge.set_initial_value(0.0);
+    game.scored_total_notes = 12;
+    game.score.past_notes = 5;
+    game.score.judges.fast_pgreat = 1;
+    game.score.judges.slow_great = 1;
+    game.score.judges.fast_good = 1;
+    game.score.judges.slow_bad = 1;
+    game.score.judges.fast_poor = 1;
+    game.score.judges.fast_empty_poor = 1;
+    game.score.judges.slow_empty_poor = 1;
+    let snapshot =
+        FinishSessionSnapshot::from_session(&game, Default::default(), &Default::default());
+    let (mut events, mut rx) = channel();
+    prepare(&mut events, game.rule_mode).send(()).unwrap();
+    events.observe(true, Instant::now(), |_| None);
+    events.finish(game.state, Some(&snapshot));
+    assert_eq!(read(&mut rx)["event"], "ready");
+    assert_eq!(read(&mut rx)["event"], "started");
+    assert_eq!(
+        read(&mut rx),
+        json!({
+            "event":"finished", "play_id":1, "rule_mode":"Lr2", "reason":"failed",
+            "ex_score":3, "max_combo":0, "clear":1, "bp":11, "counts":[1,1,1,1,1,2]
+        })
+    );
+}
+
+#[test]
+fn cancellation_before_publishing_an_approved_play_keeps_it_private() {
+    let (mut events, mut rx) = channel();
+    prepare(&mut events, RuleMode::Beatoraja).send(()).unwrap();
+    // An IR folder edit arrives after the lookup but before the next redraw.
+    events.cancel();
+    events.observe(true, Instant::now(), |_| unreachable!());
+    assert!(rx.is_empty());
+    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    events.observe(false, Instant::now(), |_| unreachable!());
+    assert_eq!(read(&mut rx)["play_id"], 1);
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn slow_peer_gets_one_latest_sample_before_the_final_result_and_no_keys() {
+    let (mut events, mut rx) = channel();
+    prepare(&mut events, RuleMode::Lr2).send(()).unwrap();
+    let start = Instant::now();
+    for step in 0..10_000 {
+        let now = start + INTERVAL * step;
+        events.observe(true, now, |id| Some(tick(id, step)));
+        events.observe(true, now + Duration::from_millis(49), |_| unreachable!());
+    }
+    let end = result(RuleMode::Lr2, PlayState::Finished, false);
+    events.finish(PlayState::Finished, Some(&end));
+    assert_eq!(rx.len(), 4);
+    assert_eq!(read(&mut rx)["event"], "ready");
+    assert_eq!(read(&mut rx)["event"], "started");
+    assert_eq!(
+        read(&mut rx),
+        json!({
+            "event":"progress","play_id":1,"time_ms":499950,"ex_score":19998,"combo":9999
+        })
+    );
+    assert_eq!(read(&mut rx)["event"], "finished");
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn a_busy_progress_slot_never_delays_a_terminal_event() {
+    let (mut events, mut rx) = channel();
+    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    let now = Instant::now();
+    events.observe(true, now, |id| Some(tick(id, 1)));
+    let _ = read(&mut rx);
+    let _ = read(&mut rx);
+    let Event::Progress(slot) = rx.try_recv().unwrap() else { panic!() };
+    let guard = slot.lock().unwrap();
+    events.observe(true, now + INTERVAL, |_| unreachable!());
+    events.cancel();
+    assert_eq!(read(&mut rx)["event"], "aborted");
+    drop(guard);
+}
+
+#[test]
+fn full_lifecycle_queue_closes_instead_of_delivering_a_partial_next_play() {
+    let (mut events, mut rx) = channel();
+    for _ in 0..CAPACITY {
+        prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+        events.observe(false, Instant::now(), |_| unreachable!());
+        events.cancel();
+    }
+    assert_eq!(rx.len(), CAPACITY);
+    assert!(!events.connected());
+    while rx.try_recv().is_ok() {}
+    assert!(rx.is_closed());
+}

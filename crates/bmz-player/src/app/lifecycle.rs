@@ -592,6 +592,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
                 let consume_active_play_start = Instant::now();
                 self.consume_active_play();
+                self.publish_playback_events();
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
                 let scene_profile = self.render_current_scene(song_scan_status.as_deref());
@@ -910,6 +911,7 @@ impl WinitApp {
             return;
         }
         self.integrations.exit_prepared = true;
+        self.integrations.playback = None;
         self.ui.video_export.shutdown();
         #[cfg(target_os = "linux")]
         {

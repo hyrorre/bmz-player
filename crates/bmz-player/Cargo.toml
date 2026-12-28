@@ -77,6 +77,7 @@ getrandom.workspace = true
 uuid.workspace = true
 tempfile = "3"
 
+bmz-arena-proto = { path = "../bmz-arena-proto" }
 bmz-core = { path = "../bmz-core" }
 bmz-chart = { path = "../bmz-chart" }
 bmz-audio = { path = "../bmz-audio" }

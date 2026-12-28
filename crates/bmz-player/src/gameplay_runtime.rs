@@ -314,6 +314,12 @@ impl GameplayClient {
         Some(frame)
     }
 
+    /// The last publication, before visual projection. Does not request a
+    /// new snapshot or acknowledge any rendering events.
+    pub(crate) fn published_snapshot(&self) -> Option<&RenderSnapshot> {
+        self.latest_frame.as_ref().map(|frame| &frame.render_snapshot)
+    }
+
     /// A direct consumer takes ownership of the events along with the frame.
     pub fn poll(&mut self) -> Option<FrameOutput<RenderSnapshot>> {
         let frame = self.poll_frame()?;

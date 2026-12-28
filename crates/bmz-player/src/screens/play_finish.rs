@@ -362,6 +362,14 @@ impl FinishSessionSnapshot {
         &self.result
     }
 
+    pub(crate) fn manually_stopped(&self) -> bool {
+        self.manually_stopped
+    }
+
+    pub(crate) fn rule_mode(&self) -> RuleMode {
+        self.rule_mode
+    }
+
     pub(crate) fn from_session(
         session: &GameSession,
         source_ln_profile: ChartLnProfile,

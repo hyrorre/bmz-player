@@ -470,6 +470,7 @@ impl WinitApp {
             self.play.presentation.extra_ready_hold_us =
                 if cycle_us > 0 && direct_viewer_start { wait_us } else { wait_us - skin_us };
             self.play.play_ready_sound_started_at = Some(now);
+            self.prepare_playback_events();
             if cycle_us > 0
                 // Practice already compensates its start position for its fixed rate.
                 && self.play.practice_session.is_none()
