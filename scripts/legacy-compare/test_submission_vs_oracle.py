@@ -329,17 +329,15 @@ class GasTests(unittest.TestCase):
         result = judge(case_row, bmz | {"sent_clear": "Hard"}, presses, lines)
         self.assertEqual((result["status"], item_names(result)), ("diff", ["assist_easy_but_not_failed"]))
 
-    def test_only_a_closed_full_combo_explains_a_lower_lamp_in_c1_and_c2(self):
+    def test_nothing_explains_a_lower_lamp_in_c1_and_c2(self):
         events = [[2010, 1, "pgreat", 10]]
         for name, gauge, mode in (("C1", "AutoShift", "Off"), ("C2", "Normal", "BestClear")):
-            for closed, status in ((True, "known"), (False, "diff")):
+            for closed in (True, False):
                 with self.subTest(name=name, closed=closed):
                     lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=5, hp=(20, 0, 0, 20), closed=closed)
                     bmz = export(events, clear="Failed", gauge="AssistEasy", state="Failed" if closed else "Finished")
                     result = judge(row(set=name, gauge=gauge, gas=mode), bmz, [(2010, 1)], lines)
-                    self.assertEqual(result["status"], status)
-                    if closed:
-                        self.assertEqual(result["reason"], "d2_full_combo_closed")
+                    self.assertEqual(result["status"], "diff")
 
     def test_the_allowed_gauges_of_each_mode(self):
         # OpenLR2: 0 GROOVE, 1 HARD, 2 DEATH, 3 EASY.
@@ -352,13 +350,29 @@ class GasTests(unittest.TestCase):
 
 
 class KnownShapeTests(unittest.TestCase):
-    def test_a_closed_full_combo_needs_bmz_to_send_failed(self):
+    def test_a_closed_full_combo_is_full_combo_in_both(self):
         events = [[2010, 1, "pgreat", 10]]
         lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=5, closed=True)
-        for lamp, status in (("Failed", "known"), ("Easy", "diff")):
+        for lamp, status in (("FullCombo", "equal"), ("Failed", "diff")):
             with self.subTest(lamp=lamp):
                 bmz = export(events, clear=lamp, state="Failed")
                 self.assertEqual(judge(row(), bmz, [(2010, 1)], lines)["status"], status)
+
+    def test_a_play_without_a_good_only_needs_bmz_to_keep_no_record(self):
+        events = [[2010, 1, "bad", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)], clear=1)
+        for recorded, status in ((False, "unrecorded"), (True, "diff")):
+            with self.subTest(recorded=recorded):
+                bmz = export(events, clear="Max", recorded=recorded, refusal="no GOOD")
+                if recorded:
+                    del bmz["refusal"]
+                self.assertEqual(judge(row(), bmz, [(2010, 1)], lines)["status"], status)
+
+    def test_a_refused_play_is_not_compared(self):
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)])
+        result = judge(row(), export(events, clear="Failed", refusal="FREQ"), [(2010, 1)], lines)
+        self.assertEqual((result["status"], result["reason"]), ("excluded", "refused: FREQ"))
 
     def test_more_processed_than_total_needs_the_exact_min_bp(self):
         events = [[2010, 1, "pgreat", 10], [2510, 1, "pgreat", 10]]
@@ -486,6 +500,22 @@ class FullComboGasTests(unittest.TestCase):
                 self.assertEqual(result["status"], status, result["diffs"])
                 if status == "diff":
                     self.assertIn("gauge", item_names(result))
+
+
+class GBattleTests(unittest.TestCase):
+    def test_only_the_g_battle_play_sends_g_battle(self):
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)])
+        for own, solo, status in ((True, False, "equal"), (False, False, "diff"), (True, True, "diff"),
+                                  (None, None, "diff")):
+            with self.subTest(own=own, solo=solo):
+                bmz, other = export(events), export(events)
+                bmz["submission"]["play_options"]["g_battle"] = own
+                other["submission"]["play_options"]["g_battle"] = solo
+                result = judge(row(set="D"), bmz | {"solo": other, "arrange": "Normal"}, [(2010, 1)], lines)
+                self.assertEqual(result["status"], status, result)
+                if status == "diff":
+                    self.assertEqual(item_names(result), ["g_battle"])
 
 
 class ResultGaugeTests(unittest.TestCase):
@@ -651,6 +681,22 @@ class ReportTests(unittest.TestCase):
         self.assertIsNotNone(code)
         self.assertEqual(printed, "")
         self.assertRegex(str(code), "duplicate")
+
+
+class SinglePlayWith2pOption(unittest.TestCase):
+    def test_only_2p_random_before_a_1p_s_random_is_refused(self):
+        def bmz(refusal, sent="normal"):
+            return {"refusal": refusal, "submission": {"play_options": {"arrange_2p": sent}}}
+
+        refused = "LR2 rule single play with a 2P option is not sent"
+        for arrange in fuzz.ARRANGE_NAMES:
+            for arrange_2p in fuzz.ARRANGE_NAMES:
+                expected = refused if (arrange, arrange_2p) == ("SRandom", "Random") else None
+                self.assertIsNone(svo.check_single_2p(bmz(expected), arrange, arrange_2p))
+        self.assertEqual(svo.check_single_2p(bmz(refused), "Random", "Mirror"), ("refusal", refused, None))
+        self.assertEqual(svo.check_single_2p(bmz(None), "SRandom", "Random"), ("refusal", None, refused))
+        self.assertEqual(svo.check_single_2p(bmz(None, "mirror"), "Random", "Mirror"),
+                         ("sent_arrange_2p", "mirror", "normal"))
 
 
 if __name__ == "__main__":

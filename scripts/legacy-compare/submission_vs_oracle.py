@@ -51,10 +51,6 @@ BMZ_RANKS = ("AssistEasy", "Easy", "Normal", "Hard", "ExHard", "Hazard")
 # Differences that are expected from the source of both programs. A case is `known` when every
 # differing item is explained by a shape, with the values of that play (`explain`).
 KNOWN = {
-    # D-2: OpenLR2 CheckClear (v261101 LR2_statplay.cpp 163-192) gives FULL COMBO for
-    # max_combo == totalnotes whatever the gauge; BMZ keeps a closed play (PlayState::Failed)
-    # FAILED (score.rs compute_clear_type_for_rule, test o12_1e_to_g).
-    "d2_full_combo_closed": {"clear"},
     # D-4: with note_current > totalnotes, OpenLR2's minbp (LR2_statplay.cpp 995-999) adds a
     # negative number of remaining notes; BMZ adds none.
     "d4_more_processed_than_total": {"min_bp"},
@@ -295,8 +291,6 @@ def explain(item: str, bmz: dict, o: dict, row: dict) -> str | None:
     lamp = LAMPS.get(bmz["sent_clear"], -1)
     if item == "fast_slow_zero_offset":
         return "zero_offset_is_fast_in_bmz"
-    if item == "clear" and lamp == 1 and o["clear"] == 5 and o["E"] == "closed":
-        return "d2_full_combo_closed"
     rest = o["note_current"] - o["totalnotes"]
     if item == "min_bp" and rest > 0 and result["min_bp"] == o["minbp"] + rest:
         return "d4_more_processed_than_total"
@@ -329,6 +323,8 @@ def compare_values(bmz: dict, o: dict, gas: bool, proven: bool) -> list[list]:
         ("pass_notes", result.get("pass_notes"), min(processed, total)),
         ("saved", saved_by_openlr2(bmz["submission"]), bool(o["R"]["save"][0])),
         ("closed", bmz["state"] == "Failed" and not bmz["manually_stopped"], o["E"] == "closed"),
+        # A play OpenLR2 records, BMZ records too.
+        ("recorded", bmz.get("recorded", True), True),
     ]
     if not gas:
         items.append(("clear", LAMPS.get(bmz["sent_clear"], -1), o["clear"]))
@@ -375,11 +371,25 @@ def without_session(output: dict) -> dict:
     out = json.loads(json.dumps({k: output[k] for k in ("submission", "sent_clear", "state", "gauges")}))
     options = out["submission"].get("play_options", {})
     # BMZ draws a new seed of its own in each run; LR2's seed is compared through lr2_seed.
-    for key in ("random_seed", "seed"):
+    # judge_case checks g_battle itself.
+    for key in ("random_seed", "seed", "g_battle"):
         options.pop(key, None)
     kaleid = options.get("kaleid", {})
     kaleid.get("options", {}).pop("session_mode", None)
     return out
+
+
+def check_single_2p(bmz: dict, arrange: str, arrange_2p: str) -> tuple | None:
+    """E: a single play with a 2P option is sent with "normal", and is refused only where the 2P
+    RANDOM table is drawn before a 1P S-RANDOM. (item, BMZ's value, the expected one)."""
+    refused = arrange == "SRandom" and arrange_2p == "Random"
+    expected = "LR2 rule single play with a 2P option is not sent" if refused else None
+    if bmz.get("refusal") != expected:
+        return "refusal", bmz.get("refusal"), expected
+    sent = bmz["submission"].get("play_options", {}).get("arrange_2p")
+    if not refused and sent != "normal":
+        return "sent_arrange_2p", sent, "normal"
+    return None
 
 
 def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
@@ -408,6 +418,9 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
     if name == "D":
         if "solo" not in bmz:
             return done("error", "bmz: no solo play")
+        flags = [play["submission"].get("play_options", {}).get("g_battle") for play in (bmz, bmz["solo"])]
+        if flags != [True, False]:
+            return done("diff", "wrong g_battle") | {"diffs": [["g_battle", flags, [True, False]]]}
         result["same_as_solo"] = without_session(bmz) == without_session(bmz["solo"])
         if not result["same_as_solo"]:
             return done("diff", "differs without the opponent") | {"diffs": [["same_as_solo", False, True]]}
@@ -441,6 +454,13 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
     else:
         gauges = [GAUGE_SETTINGS[row["gauge"]]]
     modes = [False, True] if name == "D" else [False]
+    if name == "E" and bmz.get("recorded", True):
+        broken = check_single_2p(bmz, arrange, arrange_2p)
+        if broken:
+            return done("diff", broken[0]) | {"diffs": [list(broken)]}
+    # A play BMZ does not send is not compared. An unrecorded one is still checked against OpenLR2.
+    if bmz.get("refusal") and bmz.get("recorded", True):
+        return done("excluded", f"refused: {bmz['refusal']}")
     diffs, shapes, o, unexplained = [], set(), None, False
     for gauge in gauges:
         for ghostbattle in modes:
@@ -451,6 +471,13 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
             except RuntimeError as error:
                 return done("error", f"oracle: {error}")
             o = o or play
+            # Without a processed note or a GOOD or better BMZ keeps no record, so there are
+            # no submitted values to compare.
+            if play["note_current"] == 0 or play["pg"] + play["gr"] + play["gd"] == 0:
+                if bmz.get("recorded") is False:
+                    return done("unrecorded", "")
+                return done("diff", "recorded without a GOOD or better") | {
+                    "diffs": [["recorded", bmz.get("recorded"), False]]}
             mismatch = compare_events(events, play)
             unbacked = unbacked_zero_events(events, play, polled_edges(request["edges"]))
             items = compare_values(bmz, play, gas, mismatch is None and unbacked is None)
@@ -463,8 +490,7 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
                 relation = "equal" if lamp == play["clear"] else "lower" if lamp < play["clear"] else "higher"
                 result.setdefault("lamps", []).append(relation)
                 if relation == "lower" and name not in ("C1", "C2"):
-                    d2 = explain("clear", bmz, play, row) is not None
-                    items.append(["clear" if d2 else "gas_lamp", lamp, play["clear"]])
+                    items.append(["gas_lamp", lamp, play["clear"]])
                 elif relation != "equal":
                     items.append(["clear", lamp, play["clear"]])
             for item in items:
@@ -567,7 +593,7 @@ def run(args) -> list[dict]:
     return results
 
 
-STATUSES = ("equal", "known", "diff", "error", "excluded")
+STATUSES = ("equal", "known", "unrecorded", "diff", "error", "excluded")
 
 
 def table(title: str, results: list[dict], row_key, column_key=None) -> None:
@@ -594,6 +620,9 @@ def report(results: list[dict]) -> bool:
     for name, items in by_set.items():
         print(f"\n# Set {name}: {len(items)} cases")
         print(json.dumps(Counter(r["status"] for r in items)))
+        refused = sum(str(r.get("reason", "")).startswith("refused: ") for r in items)
+        if refused:
+            print(f"not compared because BMZ does not send them: {refused}")
         reasons = Counter(f"{r['status']}: {r.get('reason')}" for r in items if r.get("reason"))
         if reasons:
             print(json.dumps(reasons, ensure_ascii=False))
