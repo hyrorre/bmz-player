@@ -402,6 +402,7 @@ pub(super) fn update_failed_state_from_gauge(session: &mut GameSession) {
     if session.conditional.legacy_polling {
         return;
     }
+    session.gauge.latch_dead_course_gauges();
     if session.state == PlayState::Playing && session.gauge.current_closes_play_on_zero() {
         session.state = PlayState::Failed;
     }

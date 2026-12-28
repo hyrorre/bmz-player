@@ -737,6 +737,44 @@ fn x13_a_mine_that_empties_the_gauge_closes_before_a_potion_in_the_same_poll() {
     assert_eq!(session.state, PlayState::Failed);
 }
 
+/// コースの GAS では、ポーリングの終わりに 2 未満のゲージは脱落し、後のポーリングの地雷で戻らない。
+#[test]
+fn lr2_course_gauge_that_dies_under_auto_shift_stays_dead_after_a_later_mine() {
+    use crate::gauge::{
+        GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeRules, GaugeState,
+        LegacyCourseType,
+    };
+    use crate::rule::RuleMode;
+    use bmz_core::key_mode::RuleKeyMode;
+
+    let mut chart = taps_chart(&[(Lane::Key1, 1_000_000), (Lane::Key1, 10_000_000)]);
+    push_note(&mut chart, Lane::Key1, NoteKind::Mine, 2_000_000, 100, Some(1.0));
+    let mut session = play(chart, vec![press_on(Lane::Key1, InputKind::Press, 1_500_000)]);
+    session.gauge = GaugeState::for_play(
+        GaugeType::Normal,
+        GaugeAutoShiftMode::Continue,
+        300.0,
+        500,
+        GaugeRules {
+            property: GaugeProperty::Lr2,
+            rule_mode: RuleMode::Lr2,
+            key_mode: RuleKeyMode::K7,
+            legacy_beatoraja_gauge: false,
+            assist_easy_equal_damage: false,
+            legacy_course: Some(LegacyCourseType::Other),
+        },
+    );
+    session.gauge.set_initial_values(&[GaugeCarryValue {
+        gauge_type: GaugeType::Normal,
+        value: 3.0,
+        legacy_hp: Some(3.0),
+    }]);
+    advance_at(&mut session, &mut TestAudio::default(), 2_100_000);
+    assert_eq!(session.score.bp(), 2, "the miss and the mine");
+    assert_eq!(session.gauge.current().legacy_hp, Some(0.0));
+    assert_eq!(session.state, PlayState::Playing);
+}
+
 /// 評価時刻 1000.5 ms の `#CONDITIONAL` の位置（小節 0 の 0.50025。2000ms の小節なので 1000.5ms）。
 const EVAL_1000_5_MS: &str = "0.50025";
 

@@ -45,8 +45,10 @@ const BMZ_MODIFIERS_REPLAY_VERSION: u32 = 13;
 /// LR2 (older replays play them on BMZ's clock).
 /// Revision 9 matches beatoraja 0.9.0 recovery precision, FiveKeys EX-HARD and GAUGE_LR2 damage.
 /// Revision 10 uses LR2's nine-key chart reader for native PMS and DSC.
-pub const REPLAY_JUDGE_REVISION: u32 = 10;
+/// Revision 11 scores LR2 courses with OpenLR2's course gauges.
+pub const REPLAY_JUDGE_REVISION: u32 = 11;
 const LR2_NINE_KEY_REVISION: u32 = 10;
+const LR2_COURSE_GAUGE_REVISION: u32 = 11;
 
 /// The first judge revision that reads the branches of a dynamic `#CONDITIONAL` chart with
 /// OpenLR2's clock under LR2.
@@ -386,6 +388,7 @@ impl ReplayFile {
             legacy_bmson_rank: self.judge_revision < 6 && !self.input_excludes_start_margin,
             legacy_rank_headers: self.judge_revision < 7 && !self.input_excludes_start_margin,
             legacy_beatoraja_gauge: self.judge_revision < 9,
+            legacy_lr2_course_gauge: self.judge_revision < LR2_COURSE_GAUGE_REVISION,
             assist_easy_equal_damage: self.assist_easy_equal_damage,
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
@@ -1136,6 +1139,17 @@ fn hex_digit(byte: u8) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replay_revision_selects_lr2_course_gauge() {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        assert!(!replay.player().legacy_lr2_course_gauge);
+        for (revision, legacy) in [(0, true), (10, true), (REPLAY_JUDGE_REVISION, false)] {
+            replay.judge_revision = revision;
+            assert_eq!(replay.player().legacy_lr2_course_gauge, legacy, "revision {revision}");
+        }
+    }
+
     #[test]
     fn conditional_clock_follows_the_judge_revision() {
         let mut replay =

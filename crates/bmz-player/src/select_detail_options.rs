@@ -17,7 +17,8 @@ pub struct DetailContext {
     pub mode: Option<InputKeyMode>,
     pub gas: GaugeAutoShiftConfig,
     pub practice: bool,
-    pub course: bool,
+    /// Set when a course is selected; true for a dan course.
+    pub course: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -412,7 +413,10 @@ impl DetailOptionDef {
             } else {
                 "detail-options-ir-disabled"
             })
-        } else if self.setting == SettingsEntryId::BottomShiftableGauge && course {
+        } else if self.setting == SettingsEntryId::BottomShiftableGauge
+            // Only an LR2 course other than a dan course has a GAS floor.
+            && course.is_some_and(|dan| dan || p.play.rule_mode != bmz_gameplay::rule::RuleMode::Lr2)
+        {
             Some("detail-options-gas-course")
         } else if self.setting == SettingsEntryId::BottomShiftableGauge
             && !matches!(gas, GaugeAutoShiftConfig::BestClear | GaugeAutoShiftConfig::SelectToUnder)
@@ -651,7 +655,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let mut p = profile();
         p.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
@@ -682,7 +686,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let index = CATALOG.iter().position(|item| item.id == 703).unwrap();
         let item = def(703);
@@ -762,7 +766,7 @@ mod tests {
             mode: Some(InputKeyMode::K14),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         let labels: Vec<_> =
@@ -809,7 +813,7 @@ mod tests {
             mode: Some(InputKeyMode::K9),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         for (id, scope) in [
@@ -864,7 +868,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         assert!(ir.adjust(&mut p, None, -1));
         let row = ir.row(&p, context, &text);
@@ -904,7 +908,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let text = Localizer::new(AppLocale::En);
         assert!(ir.adjust(&mut p, None, 1));
@@ -938,7 +942,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         let row = ir.row(&p, context, &Localizer::new(AppLocale::En));
         assert_eq!((row.value_index, row.choice_count), (-1, 1));
@@ -979,7 +983,7 @@ mod tests {
                     mode: None,
                     gas: GaugeAutoShiftConfig::Off,
                     practice: false,
-                    course: false,
+                    course: None,
                 },
                 &text,
             );
@@ -1009,7 +1013,7 @@ mod tests {
         ] {
             let row = item.row(
                 &p,
-                DetailContext { mode: None, gas, practice: false, course: false },
+                DetailContext { mode: None, gas, practice: false, course: None },
                 &Localizer::new(AppLocale::En),
             );
             assert!(row.editable);
@@ -1040,7 +1044,7 @@ mod tests {
                 mode: None,
                 gas: GaugeAutoShiftConfig::Off,
                 practice: false,
-                course: false,
+                course: None,
             },
             &Localizer::new(AppLocale::En),
         );
@@ -1079,7 +1083,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for item in CATALOG {
             assert!(item.choices as usize <= bmz_render::skin::SKIN_DETAIL_OPTIONS_CHOICES);
@@ -1131,7 +1135,7 @@ mod tests {
             mode: Some(InputKeyMode::K7),
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for (offset_ms, label) in [(12, "+12 ms"), (0, "0 ms"), (-7, "-7 ms")] {
             p.judge.visual_offset_us = offset_ms * 1000;
@@ -1158,7 +1162,7 @@ mod tests {
             mode: None,
             gas: GaugeAutoShiftConfig::Off,
             practice: false,
-            course: false,
+            course: None,
         };
         for (direction, semitones, label) in
             [(1, 1, "+1 (106%)"), (-1, 0, "0 (100%)"), (-1, -1, "-1 (94%)")]
@@ -1214,12 +1218,36 @@ mod tests {
                 mode: Some(InputKeyMode::K7),
                 gas: GaugeAutoShiftConfig::BestClear,
                 practice: false,
-                course: true,
+                course: Some(false),
             },
             &Localizer::new(AppLocale::En),
         );
         assert!(row.editable);
         assert!(!row.effective);
-        assert!(row.reason.contains("CLASS"));
+        assert!(row.reason.contains("course"));
+    }
+
+    #[test]
+    fn lr2_course_other_than_dan_has_a_gas_floor() {
+        let mut p = profile();
+        let effective = |p: &ProfileConfig, dan| {
+            def(201)
+                .row(
+                    p,
+                    DetailContext {
+                        mode: Some(InputKeyMode::K7),
+                        gas: GaugeAutoShiftConfig::BestClear,
+                        practice: false,
+                        course: Some(dan),
+                    },
+                    &Localizer::new(AppLocale::En),
+                )
+                .effective
+        };
+        p.play.rule_mode = RuleMode::Lr2;
+        assert!(effective(&p, false));
+        assert!(!effective(&p, true));
+        p.play.rule_mode = RuleMode::Lr2Oraja;
+        assert!(!effective(&p, false));
     }
 }

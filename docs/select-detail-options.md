@@ -105,8 +105,9 @@ DOUBLE OPTIONのBATTLE系、対戦対象がある場合は保存済み変換を�
 
 GAS下限はOFFでも編集できます。runtimeの`BestClear` / `SelectToUnder`の下限として
 利用します。`Off` / `Continue` / `HardToGroove`では非適用です。方式も新詳細で編集します。OFF時の旧3パネルではE1+E2操作を維持します。
-コースのCLASS系ゲージは通常ゲージより上のrankだけで推移するため、GAS下限は
-非適用と表示します。Practiceでは開始前のGAS方式を基準に表示します。後続のPractice設定で
+コースのCLASS系ゲージは通常ゲージより上のrankだけで推移し、LR2ルールの段位は
+下限が常にGROOVEのため、GAS下限は非適用と表示します。LR2ルールの段位以外のコースは
+下限が作用するため、通常どおり表示します（[コースのゲージ](rule.md#コースのゲージ)）。Practiceでは開始前のGAS方式を基準に表示します。後続のPractice設定で
 ゲージを変更する場合（旧AutoShiftからのBEST CLEAR移行を含む）は、そのruntime設定が優先します。
 HS AUTO ADJUSTと緑数字はFLOATING対応HS CONFIGで有効です。非適用でも次回用に編集・保持できます。ただしJUDGE ALGO（703）は、主ルールがLR2の間は編集不可・非適用で、保存値を表示します。CONSTANTはPracticeでは非適用です。
 その他のeffectiveはプロファイル側の設定を利用する条件を表し、譜面上の対象ノーツの存在や

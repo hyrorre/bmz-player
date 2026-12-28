@@ -659,3 +659,146 @@ fn random_lane_shuffle_matches_beatoraja_java_fixture() {
 
     assert_eq!(&perm[..7], &[1, 4, 5, 0, 2, 6, 3]);
 }
+
+fn lr2_course_start(
+    selected: crate::config::profile_config::GaugeTypeConfig,
+    class: bmz_core::course::CourseClassConstraint,
+) -> crate::screens::play_start::PlayStartOptions {
+    let mut start = crate::screens::play_start::PlayStartOptions {
+        gauge: Some(selected),
+        ..Default::default()
+    };
+    crate::screens::play_start::apply_course_constraints(
+        &mut start,
+        &bmz_core::course::CourseConstraints { class, ..Default::default() },
+    );
+    start
+}
+
+fn lr2_course_chart() -> PlayableChart {
+    let mut chart = chart();
+    chart.lane_notes[Lane::Key1.index()] = vec![note(1, Lane::Key1, 1_000_000)];
+    chart
+}
+
+fn lr2_course_session(
+    rule: RuleMode,
+    start: crate::screens::play_start::PlayStartOptions,
+) -> GameSession {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = rule;
+    let mut options =
+        crate::screens::play_start::play_session_options_from_start(&Default::default(), start);
+    options.rule_mode = rule;
+    build_game_session(Arc::new(lr2_course_chart()), &profile, options)
+}
+
+#[test]
+fn lr2_course_session_uses_openlr2_gauges() {
+    use crate::config::profile_config::GaugeTypeConfig;
+    use bmz_core::course::CourseClassConstraint;
+    use bmz_gameplay::gauge::LegacyCourseType;
+
+    for (class, selected, gauge, course) in [
+        (
+            CourseClassConstraint::Grade,
+            GaugeTypeConfig::Easy,
+            GaugeType::Normal,
+            LegacyCourseType::Grade,
+        ),
+        (
+            CourseClassConstraint::None,
+            GaugeTypeConfig::AssistEasy,
+            GaugeType::Easy,
+            LegacyCourseType::Other,
+        ),
+    ] {
+        let session = lr2_course_session(RuleMode::Lr2, lr2_course_start(selected, class));
+        assert_eq!(session.gauge.selected, gauge);
+        assert_eq!(session.gauge.legacy_course, Some(course));
+        assert_eq!(session.gauge.current().legacy_hp, Some(100.0));
+
+        // The placeholder shown while loading picks the same gauge.
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let options = crate::screens::play_start::play_session_options_from_start(
+            &Default::default(),
+            lr2_course_start(selected, class),
+        );
+        let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
+        apply_placeholder_session_visuals(
+            &mut snapshot,
+            &profile,
+            PlayKeyModes::native(bmz_core::key_mode::SourceKeyMode::K7),
+            &options,
+        );
+        assert_eq!(snapshot.gauge_type, gauge as i32);
+        assert_eq!((snapshot.gauge, snapshot.gauge_border), (100.0, 2.0));
+    }
+
+    for rule in [RuleMode::Lr2Oraja, RuleMode::Beatoraja, RuleMode::Dx] {
+        let start = lr2_course_start(GaugeTypeConfig::Easy, CourseClassConstraint::Grade);
+        let session = lr2_course_session(rule, start);
+        assert_eq!(session.gauge.selected, GaugeType::Class, "{rule:?}");
+        assert_eq!(session.gauge.legacy_course, None);
+    }
+}
+
+#[test]
+fn old_lr2_course_replay_keeps_class_gauge() {
+    use crate::config::profile_config::GaugeTypeConfig;
+    use crate::select_options::DoubleOption;
+    use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
+    use bmz_core::course::CourseClassConstraint;
+
+    for (revision, recorded, expected, legacy) in [
+        (10, GaugeType::ExClass, GaugeType::ExClass, false),
+        (0, GaugeType::ExHardClass, GaugeType::ExHardClass, false),
+        // Without a recorded class gauge, the old choice from the settings stays.
+        (10, GaugeType::Hard, GaugeType::Class, false),
+        (REPLAY_JUDGE_REVISION, GaugeType::Hard, GaugeType::Hard, true),
+        (REPLAY_JUDGE_REVISION, GaugeType::ExHard, GaugeType::Normal, true),
+    ] {
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![])
+                .with_playback_metadata(DoubleOption::Off, recorded, None);
+        replay.rule_mode = Some(RuleMode::Lr2);
+        replay.judge_revision = revision;
+        let mut start = lr2_course_start(GaugeTypeConfig::Normal, CourseClassConstraint::Grade);
+        crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+
+        let session = lr2_course_session(RuleMode::Lr2, start);
+
+        assert_eq!(session.gauge.selected, expected, "revision {revision} {recorded:?}");
+        assert_eq!(session.gauge.legacy_course.is_some(), legacy);
+        assert_eq!(session.gauge.current().legacy_hp.is_some(), legacy);
+    }
+}
+
+#[test]
+fn lr2_course_hp_is_carried_to_the_next_stage_as_a_double() {
+    use crate::config::profile_config::GaugeTypeConfig;
+    use bmz_core::course::CourseClassConstraint;
+    use bmz_core::judge::Judge;
+
+    let start = lr2_course_start(GaugeTypeConfig::Normal, CourseClassConstraint::Grade);
+    let mut first = lr2_course_session(RuleMode::Lr2, start.clone());
+    for _ in 0..32 {
+        first.gauge.apply_judge(Judge::Poor, 1.0);
+    }
+    for _ in 0..7 {
+        first.gauge.apply_judge(Judge::Good, 1.0);
+    }
+    let hp = first.gauge.current().legacy_hp.unwrap();
+    assert_ne!(hp, f64::from(hp as f32));
+
+    let mut next = start;
+    next.initial_gauge_values = Some(first.gauge.carry_values());
+    let mut second = lr2_course_session(RuleMode::Lr2, next);
+    assert_eq!(second.gauge.current().legacy_hp.map(f64::to_bits), Some(hp.to_bits()));
+
+    while !second.gauge.current_closes_play_on_zero() {
+        second.gauge.apply_judge(Judge::Bad, 1.0);
+    }
+    assert!(second.gauge.current().legacy_hp.unwrap() < 2.0);
+}

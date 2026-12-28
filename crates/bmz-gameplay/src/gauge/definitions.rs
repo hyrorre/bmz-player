@@ -29,6 +29,7 @@ pub fn gauge_definitions_for_rule_mode_and_keymode(
         key_mode,
         legacy_beatoraja_gauge: false,
         assist_easy_equal_damage: false,
+        legacy_course: None,
     }
     .definitions()
 }
@@ -46,7 +47,10 @@ impl GaugeRules {
             RuleMode::Beatoraja | RuleMode::Lr2Oraja => {
                 gauge_definition_table(self.property, GaugeModifier::ModifyDamage).to_vec()
             }
-            RuleMode::Lr2 => legacy_gauge_definitions(),
+            RuleMode::Lr2 => match self.legacy_course {
+                Some(course) => legacy_course_gauge_definitions(course),
+                None => legacy_gauge_definitions(),
+            },
             RuleMode::Dx if self.key_mode == RuleKeyMode::K9 => {
                 dx_pop_gauge_definition_table().to_vec()
             }
@@ -98,6 +102,45 @@ pub(super) fn legacy_gauge_definitions() -> Vec<GaugeDefinition> {
             definition.values = [0.0, 0.0, 0.0, -100.0, -100.0, 0.0];
         }
     }
+    definitions
+}
+
+/// OpenLR2 のコースゲージ。コースで使うゲージ（段位は GROOVE / HARD / HAZARD、
+/// その他は EASY を加えた4種）だけを返し、判定は `legacy_course_gauge_rule` が行う。
+/// `values` はノーツ0で `legacy` が作れない譜面向けの保険。
+fn legacy_course_gauge_definitions(course: LegacyCourseType) -> Vec<GaugeDefinition> {
+    let grade = course == LegacyCourseType::Grade;
+    let groove_bad = if grade { [-2.0, -3.0, -2.0] } else { [-1.5, -2.0, -1.5] };
+    let hard_good = if grade { 0.04 } else { 0.05 };
+    let hazard_clear = legacy_gauge_definitions()
+        .iter()
+        .find(|definition| definition.gauge_type == GaugeType::Hazard)
+        .and_then(|definition| definition.clear_type);
+    // `values` は PGREAT, GREAT, GOOD, BAD, POOR, EMPTY POOR の順。
+    let build = |gauge_type, clear_type, border, values| GaugeDefinition {
+        death: 2.0,
+        ..def(gauge_type, clear_type, GaugeModifier::None, 0.0, 100.0, 100.0, border, values, &[])
+    };
+    let groove = [0.1, 0.1, 0.04, groove_bad[0], groove_bad[1], groove_bad[2]];
+    let mut definitions = Vec::new();
+    if !grade {
+        definitions.push(build(
+            GaugeType::Easy,
+            Some(ClearType::Easy),
+            2.0,
+            [0.12, 0.12, 0.048, -1.2, -1.6, -1.2],
+        ));
+    }
+    definitions.extend([
+        build(GaugeType::Normal, Some(ClearType::Normal), 2.0, groove),
+        build(
+            GaugeType::Hard,
+            Some(ClearType::Hard),
+            0.0,
+            [0.1, 0.1, hard_good, -6.0, -10.0, -2.0],
+        ),
+        build(GaugeType::Hazard, hazard_clear, 0.0, [0.0, 0.0, 0.0, -100.0, -100.0, 0.0]),
+    ]);
     definitions
 }
 

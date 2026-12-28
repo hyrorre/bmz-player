@@ -23,7 +23,7 @@ use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::autoplay::AutoplayController;
 use bmz_gameplay::gauge::{
-    GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeState,
+    GaugeAutoShiftMode, GaugeCarryValue, GaugeProperty, GaugeState, LegacyCourseType,
     gauge_total_for_chart_and_rule_mode,
 };
 use bmz_gameplay::hit_error::HitErrorRing;
@@ -160,8 +160,19 @@ impl SRandomScheme {
     }
 }
 
+/// LR2ルールのコースで使うゲージ。ほかのルールでは無視する。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lr2CourseGauge {
+    pub course: LegacyCourseType,
+    pub gauge: GaugeType,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlaySessionOptions {
+    /// LR2 course gauge for this stage. Other rules ignore it.
+    pub lr2_course: Option<Lr2CourseGauge>,
+    /// Gauge recorded in the replay being played.
+    pub replay_gauge: Option<GaugeType>,
     pub compare_rules: bool,
     /// Preload workers read archive chart assets into memory. Other callers import only the
     /// chart, so the window thread never decodes an archive.
@@ -578,6 +589,8 @@ impl PlaySessionOptions {
 impl Default for PlaySessionOptions {
     fn default() -> Self {
         Self {
+            lr2_course: None,
+            replay_gauge: None,
             compare_rules: false,
             read_archive_assets: false,
             session_mode: SessionMode::Normal,

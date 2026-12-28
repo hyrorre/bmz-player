@@ -31,8 +31,13 @@ fn result_video_export_does_not_switch_to_another_copy_of_the_chart() {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let mut panel = VideoExportPanel::new(move || tx.send(()).unwrap());
-    let target =
-        VideoExportTarget::Result { play: &play, chart_id: Some(id), table: "", ready: true };
+    let target = VideoExportTarget::Result {
+        play: &play,
+        chart_id: Some(id),
+        table: "",
+        ready: true,
+        course_stage: None,
+    };
     panel.start(target, &boot.app_paths, &boot.profile_config, false).unwrap();
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let error = panel.poll(Localizer::new(crate::i18n::AppLocale::En)).unwrap();

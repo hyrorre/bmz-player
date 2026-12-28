@@ -2984,6 +2984,7 @@ fn assist_easy_equal_damage_preserves_lamp_and_ir_for_direct_and_gas_clear() {
                 key_mode: RuleKeyMode::K7,
                 legacy_beatoraja_gauge: false,
                 assist_easy_equal_damage: true,
+                legacy_course: None,
             },
         );
         for g in &mut gauge.gauges {

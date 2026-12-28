@@ -608,10 +608,10 @@ impl WinitApp {
         }
         let p = &self.boot.profile_config;
         let mode = Some(self.detail_options_mode());
-        let course = matches!(
-            self.select.select_items.get(self.select.selected_index),
-            Some(SelectItem::Course(_))
-        );
+        let course = match self.select.select_items.get(self.select.selected_index) {
+            Some(SelectItem::Course(row)) => Some(row.constraints.is_dan()),
+            _ => None,
+        };
         let context = DetailContext {
             mode,
             gas: self.select.gauge_auto_shift_option,
@@ -1101,7 +1101,7 @@ mod tests {
                 mode: Some(target),
                 gas: GaugeAutoShiftConfig::Off,
                 practice: false,
-                course: true,
+                course: Some(true),
             },
             &Localizer::new(crate::i18n::AppLocale::En),
         );

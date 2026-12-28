@@ -119,6 +119,8 @@ pub struct ReplayPlayer {
     pub dx_pop_judge_revision: DxPopJudgeRevision,
     /// Preserve BMZ's earlier recovery rounding and FiveKeys EX-HARD / GAUGE_LR2 damage.
     pub legacy_beatoraja_gauge: bool,
+    /// LR2 course stages recorded before revision 11 used the LR2oraja class gauges.
+    pub legacy_lr2_course_gauge: bool,
     /// The recorded beatoraja ASSIST EASY used EASY judgment deltas.
     pub assist_easy_equal_damage: bool,
     /// Older BMZ recordings interpreted BMSON rank indices as percentages.

@@ -8,7 +8,7 @@ use crate::{
     storage::{library_db::LibraryDatabase, play_result::StoredPlayResult, replay::ReplayFile},
     video_export::{
         ExportPublication, ensure_output_available,
-        queued::{QueuedExport, QueuedExportProfile, STAGED_OUTPUT, WORKER_ARG},
+        queued::{ExportCourseStage, QueuedExport, QueuedExportProfile, STAGED_OUTPUT, WORKER_ARG},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,13 @@ const RESULT_OUTPUT: &str = "{table} {title} {subtitle} {played_at}.mp4";
 #[derive(Clone, Copy)]
 pub(crate) enum VideoExportTarget<'a> {
     Select(&'a SelectChartRow),
-    Result { play: &'a FinishedPlaySession, chart_id: Option<i64>, table: &'a str, ready: bool },
+    Result {
+        play: &'a FinishedPlaySession,
+        chart_id: Option<i64>,
+        table: &'a str,
+        ready: bool,
+        course_stage: Option<&'a ExportCourseStage>,
+    },
 }
 
 impl VideoExportTarget<'_> {
@@ -347,7 +353,7 @@ impl VideoExportPanel {
                     None,
                 )
             }
-            VideoExportTarget::Result { play, chart_id, table, .. } => {
+            VideoExportTarget::Result { play, chart_id, table, course_stage, .. } => {
                 let source = ResultSource {
                     chart_id: chart_id.context("missing played chart")?,
                     stored: play.stored.clone(),
@@ -358,7 +364,11 @@ impl VideoExportPanel {
                     play.result.chart_sha256,
                     &play.summary.title,
                     table,
-                    Self::result_snapshot(profile, play)?,
+                    {
+                        let mut queued = Self::result_snapshot(profile, play)?;
+                        queued.course_stage = course_stage.cloned();
+                        queued
+                    },
                     Some(source),
                 )
             }
@@ -415,6 +425,7 @@ impl VideoExportPanel {
             ir_table_source_prefix,
             result_source_mode: None,
             result_replay: None,
+            course_stage: None,
         })
     }
 
@@ -775,7 +786,13 @@ mod tests {
         play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
         play.stored.played_at = 86400;
         fn target(play: &FinishedPlaySession) -> VideoExportTarget<'_> {
-            VideoExportTarget::Result { play, chart_id: Some(27), table: "sl1", ready: true }
+            VideoExportTarget::Result {
+                play,
+                chart_id: Some(27),
+                table: "sl1",
+                ready: true,
+                course_stage: None,
+            }
         }
         assert!(!target(&play).available());
         let file = ReplayFile::new([0; 32], 86400, None, play.arrange, Some(7), None, vec![]);
@@ -1066,6 +1083,7 @@ mod tests {
                 use_default_directory: true,
                 profile: QueuedExportProfile {
                     result_replay: None,
+                    course_stage: None,
                     result_source_mode: None,
                     profile_toml: String::new(),
                     ir_table_source_prefix: None,

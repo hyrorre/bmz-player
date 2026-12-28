@@ -140,7 +140,7 @@ Not covered:
 - other arrangements such as SPIRAL, H-RANDOM and RANDOM-EX, assist options, playback speed
 - charts where OpenLR2 cannot finish its S-RANDOM placement (no lane is left for an object): OpenLR2 keeps redrawing and never ends, so BMZ detects them and does not use OpenLR2's placement. The comparison tools check that an oracle that does not finish in time and BMZ's detection correspond one to one
 - playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
-- courses, maniac options, and all aspects of GAS and battle modes except the IR submission values listed above
+- the final lamp of a course, the gauge a grade course forces, maniac options, and all aspects of GAS and battle modes except the IR submission values listed above. The gauges of course stages are compared by `fuzz.py --course` ([Japanese section](legacy-openlr2-parity.md#コースのステージの比較))
 - PMS (9 keys), BMSON, CN / HCN of `#LNMODE`
 - BMZ extensions (dynamic `#CONDITIONAL`, POTION, FREE ZONE, HLN, `#CNOBJ` / `#HCNOBJ` / `#HLNOBJ`) and long notes that the LN setting turns into CN / HCN. OpenLR2 has no such features, so they are outside this comparison. Their LR2 behaviour is BMZ's own specification in [legacy-judge.md](legacy-judge.md) (Japanese), and BMZ's tests guarantee it. The same tests check that adding an extension to a chart does not change the times or judgements of its plain notes. For a chart with a dynamic `#CONDITIONAL`, BMZ's tests check that the times of its notes and events, the stored order of its lanes and its note count match the chart written statically with the branches chosen. A chart written statically is compared with OpenLR2 like any other chart
 
@@ -152,7 +152,7 @@ What has been checked falls into three levels.
 |---|---|
 | Checked by the comparison tools | The targets in the table above. The outputs of the oracle and the BMZ runner were compared at zero tolerance. The CustomIR fields are the ones `Lr2ScoreRecorder` of the comparison tools builds from the judgement events |
 | Checked down to the application's display and stored values | The clear type decided at the result (FULL COMBO on a full combo) and the normal SCORE passed to skins. Tests through the application's own path confirm the same values as OpenLR2's formulas (`CheckClear`, the score in `ApplyJudgeNote`). Other screen values and the score storage do not pass through the comparison tools and have not been compared with OpenLR2 one by one |
-| Kept as BMZ's own behaviour | BMZ extensions, 24K / 48K, PMS, BMSON, battle modes (except the IR submission values listed above), assist options, courses, the result CB and score storage follow BMZ's own specification. Only serious problems are fixed, such as a play that does not end, a note total that disagrees with the scored notes, or inconsistent judgements or gauges |
+| Kept as BMZ's own behaviour | BMZ extensions, 24K / 48K, PMS, BMSON, battle modes (except the IR submission values listed above), assist options, courses (except the gauges and clear conditions of the LR2 rule), the result CB and score storage follow BMZ's own specification. Only serious problems are fixed, such as a play that does not end, a note total that disagrees with the scored notes, or inconsistent judgements or gauges |
 
 ## DP FLIP comparison
 

@@ -1,7 +1,7 @@
 use super::*;
 use bmz_core::key_mode::InputKeyMode;
 use bmz_core::time::ChartTick;
-use bmz_gameplay::gauge::GaugeRules;
+use bmz_gameplay::gauge::{GaugeRules, LegacyCourseType};
 
 fn gauge_rules(
     key_mode: bmz_core::key_mode::RuleKeyMode,
@@ -9,6 +9,7 @@ fn gauge_rules(
     property: Option<GaugeProperty>,
     replay: Option<&ReplayPlayer>,
     assist_easy_equal_damage: bool,
+    legacy_course: Option<LegacyCourseType>,
 ) -> GaugeRules {
     GaugeRules {
         key_mode,
@@ -18,6 +19,40 @@ fn gauge_rules(
         // Replays (including old and imported ones) must not depend on today's profile.
         assist_easy_equal_damage: replay
             .map_or(assist_easy_equal_damage, |player| player.assist_easy_equal_damage),
+        legacy_course,
+    }
+}
+
+/// The starting gauge and, for an LR2 course, its course table. Call once the
+/// rule is known.
+fn resolve_gauge(
+    options: &PlaySessionOptions,
+    profile: &ProfileConfig,
+    rule_mode: RuleMode,
+    replay: Option<&ReplayPlayer>,
+) -> (GaugeType, Option<LegacyCourseType>) {
+    let selected =
+        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    let Some(lr2) = options.lr2_course.filter(|_| rule_mode == RuleMode::Lr2) else {
+        return (selected, None);
+    };
+    match replay {
+        // Old recordings keep the class gauge they were scored with.
+        Some(player) if player.legacy_lr2_course_gauge => {
+            let recorded = options.replay_gauge.filter(|gauge| {
+                matches!(gauge, GaugeType::Class | GaugeType::ExClass | GaugeType::ExHardClass)
+            });
+            (recorded.unwrap_or(selected), None)
+        }
+        Some(_) => {
+            let recorded = options.replay_gauge.filter(|gauge| match gauge {
+                GaugeType::Normal | GaugeType::Hard | GaugeType::Hazard => true,
+                GaugeType::Easy => lr2.course == LegacyCourseType::Other,
+                _ => false,
+            });
+            (recorded.unwrap_or(lr2.gauge), Some(lr2.course))
+        }
+        None => (lr2.gauge, Some(lr2.course)),
     }
 }
 
@@ -35,8 +70,9 @@ pub fn apply_placeholder_session_visuals(
     let input_mode = modes.input();
     let mode_config = profile.play_mode_config(input_mode);
     let hs_fix = options.hs_fix;
-    let gauge_type =
-        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    let rule_mode = options.playback_rule(profile.play.rule_mode);
+    let (gauge_type, legacy_course) =
+        resolve_gauge(options, profile, rule_mode, options.replay_player.as_ref());
     let gauge_auto_shift = if options.gauge_auto_shift != GaugeAutoShiftMode::Off {
         options.gauge_auto_shift
     } else if options.gauge_override.is_none() {
@@ -49,7 +85,6 @@ pub fn apply_placeholder_session_visuals(
     } else {
         bottom_shiftable_gauge_from_config(profile.play.bottom_shiftable_gauge)
     };
-    let rule_mode = options.playback_rule(profile.play.rule_mode);
     // TOTAL は譜面パース前で不明だが、init/max/border は TOTAL 非依存なので
     // ノーツ数由来のデフォルト TOTAL で代用して問題ない。
     let gauge_total = gauge_total_for_chart_and_rule_mode(None, snapshot.total_notes, rule_mode);
@@ -64,6 +99,7 @@ pub fn apply_placeholder_session_visuals(
             options.gauge_property,
             options.replay_player.as_ref(),
             profile.play.assist_easy_equal_damage,
+            legacy_course,
         ),
     );
     gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
@@ -324,6 +360,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
             judge_window_rates: if rule == RuleMode::Dx { None } else { player.judge_window_rates },
             dx_pop_judge_revision: player.dx_pop_judge_revision,
             legacy_beatoraja_gauge: player.legacy_beatoraja_gauge,
+            legacy_lr2_course_gauge: player.legacy_lr2_course_gauge,
             assist_easy_equal_damage: player.assist_easy_equal_damage,
             legacy_bmson_rank: player.legacy_bmson_rank,
             legacy_rank_headers: player.legacy_rank_headers,
@@ -373,8 +410,8 @@ fn build_rule_session(
             options.seven_to_nine_type,
         )
     });
-    let gauge_type =
-        options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
+    let (gauge_type, legacy_course) =
+        resolve_gauge(&options, profile, rule_mode, options.replay_player.as_ref());
     let gauge_auto_shift = if options.gauge_auto_shift != GaugeAutoShiftMode::Off {
         options.gauge_auto_shift
     } else if options.gauge_override.is_none() {
@@ -544,6 +581,7 @@ fn build_rule_session(
         options.gauge_property,
         replay_player.as_ref(),
         profile.play.assist_easy_equal_damage,
+        legacy_course,
     );
     let mut gauge = GaugeState::for_play(
         gauge_type,
@@ -678,6 +716,8 @@ fn build_rule_session(
                         options.gauge_property,
                         opponent.replay_player.as_ref(),
                         profile.play.assist_easy_equal_damage,
+                        // Courses have no opponent.
+                        None,
                     );
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played

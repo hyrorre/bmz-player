@@ -7,7 +7,7 @@ use bmz_core::course::{
 };
 use bmz_core::key_mode::SourceKeyMode;
 use bmz_core::time::TimeUs;
-use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty};
+use bmz_gameplay::gauge::{GaugeCarryValue, GaugeProperty, LegacyCourseType};
 use bmz_gameplay::input::backend::{InputBackend, NullInputBackend};
 use bmz_gameplay::replay::ReplayPlayer;
 use bmz_gameplay::rule::RuleMode;
@@ -26,10 +26,10 @@ use crate::input::gamepad::GamepadSlotMap;
 use crate::input::shared::SharedInputBackend;
 use crate::random_option_seed::RandomOptionSeeds;
 use crate::screens::play_session::{
-    BattleOpponentOptions, Lr2PlacementMode, PlaySessionOptions, PreloadedPlaySession,
-    PreparedPlaySession, SRandomScheme, build_practice_prepared_from_preloaded,
-    build_prepared_play_session_from_preloaded, is_lr2_s_random,
-    load_prepared_play_session_for_chart_with_input_backend,
+    BattleOpponentOptions, Lr2CourseGauge, Lr2PlacementMode, PlaySessionOptions,
+    PreloadedPlaySession, PreparedPlaySession, SRandomScheme,
+    build_practice_prepared_from_preloaded, build_prepared_play_session_from_preloaded,
+    is_lr2_s_random, load_prepared_play_session_for_chart_with_input_backend,
 };
 use crate::screens::practice::PracticeProperty;
 use crate::select_options::{
@@ -566,6 +566,8 @@ pub struct PlayStartOptions {
     /// selected gauge translates into a course-only class gauge; takes priority
     /// over `gauge`.
     pub course_gauge_override: Option<GaugeType>,
+    /// LR2ルールのコースで使うゲージ。`apply_course_constraints` が設定する。
+    pub lr2_course: Option<Lr2CourseGauge>,
     /// 段位ゲージの `GaugeProperty` 上書き。`apply_course_constraints` で
     /// `CourseGaugeConstraint::Lr2/Keys5/Keys7/Keys9/Keys24` を解釈して設定。
     /// `None` なら `PlaySessionOptions` 側でチャート由来の値が使われる。
@@ -696,6 +698,8 @@ pub fn play_session_options_from_start(
     });
 
     PlaySessionOptions {
+        lr2_course: start_options.lr2_course,
+        replay_gauge: start_options.replay_gauge_override,
         read_archive_assets: start_options.read_archive_assets,
         compare_rules: start_options.course_gauge_override.is_none()
             && start_options.session_mode == SessionMode::Normal
@@ -1003,6 +1007,13 @@ pub fn course_freq_semitones(kind: CourseKind, profile_semitones: i8) -> i8 {
 pub fn apply_course_constraints(options: &mut PlayStartOptions, constraints: &CourseConstraints) {
     let selected = options.gauge.unwrap_or(GaugeTypeConfig::Normal);
     options.course_gauge_override = Some(course_gauge_for(selected));
+    // The LR2 rule uses OpenLR2's course gauges instead. The rule is only known
+    // when the session is built, so both choices are carried until then.
+    let grade = constraints.is_dan();
+    options.lr2_course = Some(Lr2CourseGauge {
+        course: if grade { LegacyCourseType::Grade } else { LegacyCourseType::Other },
+        gauge: lr2_course_gauge_for(selected, grade),
+    });
     // beatoraja `GrooveGauge.create` の `case GAUGE_X` 分岐に対応。`Default` は
     // 選択ルールの既定値を使うため None のまま (play_session 側で導出)。
     options.course_gauge_property_override = match constraints.gauge {
@@ -1069,6 +1080,25 @@ pub(crate) fn course_gauge_for(gauge: GaugeTypeConfig) -> GaugeType {
         GaugeTypeConfig::ExHard | GaugeTypeConfig::Hazard | GaugeTypeConfig::AutoShift => {
             GaugeType::ExHardClass
         }
+    }
+}
+
+/// LR2ルールのコースのゲージ。OpenLR2 の段位は EASY を GROOVE にする。
+/// ASSIST EASY と EX-HARD は OpenLR2 にないので EASY と HARD として扱う。
+pub(crate) fn lr2_course_gauge_for(gauge: GaugeTypeConfig, grade: bool) -> GaugeType {
+    match gauge {
+        GaugeTypeConfig::AssistEasy | GaugeTypeConfig::Easy => {
+            if grade {
+                GaugeType::Normal
+            } else {
+                GaugeType::Easy
+            }
+        }
+        GaugeTypeConfig::Normal => GaugeType::Normal,
+        GaugeTypeConfig::Hard | GaugeTypeConfig::ExHard | GaugeTypeConfig::AutoShift => {
+            GaugeType::Hard
+        }
+        GaugeTypeConfig::Hazard => GaugeType::Hazard,
     }
 }
 
@@ -1832,6 +1862,42 @@ mod tests {
         assert_eq!(options.freq_semitones, 4);
         assert_eq!(options.playback_rate_percent, 126);
         assert_eq!(options.freq_audio_mode, FreqAudioMode::Speed);
+    }
+
+    #[test]
+    fn lr2_course_gauge_mapping() {
+        use GaugeType::{Easy, Hard, Hazard, Normal};
+        for (selected, grade, other) in [
+            (GaugeTypeConfig::AssistEasy, Normal, Easy),
+            (GaugeTypeConfig::Easy, Normal, Easy),
+            (GaugeTypeConfig::Normal, Normal, Normal),
+            (GaugeTypeConfig::Hard, Hard, Hard),
+            (GaugeTypeConfig::ExHard, Hard, Hard),
+            (GaugeTypeConfig::Hazard, Hazard, Hazard),
+            (GaugeTypeConfig::AutoShift, Hard, Hard),
+        ] {
+            assert_eq!(lr2_course_gauge_for(selected, true), grade, "{selected:?}");
+            assert_eq!(lr2_course_gauge_for(selected, false), other, "{selected:?}");
+        }
+    }
+
+    #[test]
+    fn course_constraints_set_lr2_course() {
+        for (class, course, gauge) in [
+            (CourseClassConstraint::Grade, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::GradeMirrorAllowed, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::GradeRandomAllowed, LegacyCourseType::Grade, GaugeType::Normal),
+            (CourseClassConstraint::None, LegacyCourseType::Other, GaugeType::Easy),
+        ] {
+            let mut options =
+                PlayStartOptions { gauge: Some(GaugeTypeConfig::Easy), ..Default::default() };
+            apply_course_constraints(
+                &mut options,
+                &CourseConstraints { class, ..default_constraints() },
+            );
+            assert_eq!(options.lr2_course, Some(Lr2CourseGauge { course, gauge }));
+            assert_eq!(options.course_gauge_override, Some(GaugeType::Class));
+        }
     }
 
     #[test]
