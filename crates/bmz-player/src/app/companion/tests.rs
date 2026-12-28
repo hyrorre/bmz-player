@@ -175,6 +175,43 @@ async fn playback_does_not_cancel_partial_lines_or_restart_pending_queries() {
 }
 
 #[tokio::test]
+async fn progress_reuses_the_output_buffer_without_leaking_fields_or_previous_bytes() {
+    let (stream, mut peer) = connection().await;
+    let (events, rx) = mpsc::channel(4);
+    let worker = tokio::spawn(exchange(
+        stream,
+        "nonce".into(),
+        |_| async { Err(QueryError::Busy) },
+        Some(rx),
+    ));
+    read_event(&mut peer).await;
+    for score in [123456, 1] {
+        let tick = bmz_arena_proto::Tick {
+            play_id: PlayId(1),
+            time_us: i64::from(score) * 1_000 + 999,
+            ex: score,
+            combo: score,
+            max_combo: 25,
+            past_notes: 20,
+            gauge: 75.0,
+            keys: u32::MAX,
+            gauge_type: Some("private".into()),
+        };
+        events
+            .send(playback::Event::Progress(std::sync::Mutex::new(Some(tick)).into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            read_event(&mut peer).await,
+            json!({"event":"progress","play_id":1,"time_ms":score,"ex_score":score,"combo":score})
+        );
+    }
+    drop(events);
+    timeout(IO_TIMEOUT, worker).await.unwrap().unwrap().unwrap();
+    assert_eq!(peer.read_u8().await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[tokio::test]
 async fn closing_playback_disconnects_even_with_an_unanswered_query() {
     let (stream, mut peer) = connection().await;
     let (events, rx) = mpsc::channel(8);

@@ -76,7 +76,9 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
     if events.is_some() {
         hello["events"] = json!(["ready", "started", "progress", "finished", "aborted"]);
     }
-    write_line(&mut write, hello).await?;
+    // A request may still own a partial input line while we send progress.
+    let mut line = Vec::with_capacity(256);
+    write_line(&mut write, &mut line, hello).await?;
     let mut buf = Vec::new();
     let mut next_request = Instant::now();
     loop {
@@ -91,7 +93,7 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
                     reply = &mut request => break reply?,
                     event = events.recv() => {
                         let Some(event) = event else { return Ok(()) };
-                        write_line(&mut write, event.into_json()).await?;
+                        write_line(&mut write, &mut line, event.into_message()).await?;
                     }
                 }
             }
@@ -99,15 +101,20 @@ async fn exchange<F: Future<Output = Result<ChartInfo, QueryError>> + Send>(
             request.await?
         };
         let Some(reply) = reply else { return Ok(()) };
-        write_line(&mut write, reply).await?;
+        write_line(&mut write, &mut line, reply).await?;
     }
 }
 
 // Only one writer. Never race a partially written JSON line against another message.
-async fn write_line(write: &mut WriteHalf<'_>, event: Value) -> anyhow::Result<()> {
-    let mut line = serde_json::to_vec(&event)?;
+async fn write_line(
+    write: &mut WriteHalf<'_>,
+    line: &mut Vec<u8>,
+    event: impl serde::Serialize,
+) -> anyhow::Result<()> {
+    line.clear();
+    serde_json::to_writer(&mut *line, &event)?;
     line.push(b'\n');
-    timeout(IO_TIMEOUT, write.write_all(&line)).await??;
+    timeout(IO_TIMEOUT, write.write_all(line)).await??;
     Ok(())
 }
 

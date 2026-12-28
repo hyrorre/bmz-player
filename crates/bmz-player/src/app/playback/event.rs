@@ -1,6 +1,6 @@
 use super::{Arc, Chart, Mutex, PlayEndReason, PlayId, PlayResult, RuleMode, Tick};
 use crate::storage::common::hash_to_hex;
-use serde_json::{Value, json};
+use serde::Serialize;
 
 pub(in crate::app) enum Event {
     Ready(PlayId, Chart),
@@ -10,33 +10,75 @@ pub(in crate::app) enum Event {
     Aborted(PlayId),
 }
 
+// Serialize only these fields directly into the connection's output buffer.
+// Arena's Tick also contains pressed lanes and must never go on the wire here.
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Message {
+    Ready {
+        play_id: PlayId,
+        sha256: String,
+        length_ms: i64,
+        rule_mode: &'static str,
+    },
+    Started {
+        play_id: PlayId,
+    },
+    Progress {
+        play_id: PlayId,
+        time_ms: i64,
+        ex_score: u32,
+        combo: u32,
+    },
+    Finished {
+        play_id: PlayId,
+        rule_mode: &'static str,
+        reason: PlayEndReason,
+        ex_score: u32,
+        max_combo: u32,
+        bp: u32,
+        counts: [u32; 6],
+        clear: u8,
+    },
+    Aborted {
+        play_id: PlayId,
+    },
+}
+
 impl Event {
-    // Keep the local API an explicit allow-list. In particular, Arena's Tick
-    // includes the pressed lanes and must never be serialized wholesale.
-    pub(in crate::app) fn into_json(self) -> Value {
+    pub(in crate::app) fn into_message(self) -> impl Serialize {
         match self {
-            Self::Ready(id, chart) => json!({
-                "event":"ready", "play_id":id, "sha256":hash_to_hex(&chart.sha256),
-                "length_ms":chart.length_ms, "rule_mode":chart.rule.as_str(),
-            }),
-            Self::Started(id) => json!({"event":"started","play_id":id}),
+            Self::Ready(play_id, chart) => Message::Ready {
+                play_id,
+                sha256: hash_to_hex(&chart.sha256),
+                length_ms: chart.length_ms,
+                rule_mode: chart.rule.as_str(),
+            },
+            Self::Started(play_id) => Message::Started { play_id },
             Self::Progress(latest) => {
                 let tick = latest
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .take()
                     .expect("one queued event per occupied progress slot");
-                json!({
-                    "event":"progress","play_id":tick.play_id, "time_ms":tick.time_us / 1_000,
-                    "ex_score":tick.ex, "combo":tick.combo,
-                })
+                Message::Progress {
+                    play_id: tick.play_id,
+                    time_ms: tick.time_us / 1_000,
+                    ex_score: tick.ex,
+                    combo: tick.combo,
+                }
             }
-            Self::Finished(result, reason, rule) => json!({
-                "event":"finished","play_id":result.play_id, "rule_mode":rule.as_str(),
-                "reason":reason, "ex_score":result.ex, "max_combo":result.max_combo,
-                "bp":result.bp, "counts":result.counts, "clear":result.clear,
-            }),
-            Self::Aborted(id) => json!({"event":"aborted","play_id":id}),
+            Self::Finished(result, reason, rule) => Message::Finished {
+                play_id: result.play_id,
+                rule_mode: rule.as_str(),
+                reason,
+                ex_score: result.ex,
+                max_combo: result.max_combo,
+                bp: result.bp,
+                counts: result.counts,
+                clear: result.clear,
+            },
+            Self::Aborted(play_id) => Message::Aborted { play_id },
         }
     }
 }

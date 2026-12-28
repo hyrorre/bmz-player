@@ -27,7 +27,7 @@ fn result(rule: RuleMode, state: PlayState, manually_stopped: bool) -> FinishSes
 }
 
 fn read(rx: &mut Receiver) -> Value {
-    rx.try_recv().expect("missing event").into_json()
+    serde_json::to_value(rx.try_recv().expect("missing event").into_message()).unwrap()
 }
 
 #[tokio::test]
@@ -230,6 +230,35 @@ fn a_busy_progress_slot_never_delays_a_terminal_event() {
     events.cancel();
     assert_eq!(read(&mut rx)["event"], "aborted");
     drop(guard);
+}
+
+#[test]
+fn a_full_queue_drops_only_the_current_sample_and_allows_the_next_one() {
+    let (mut events, mut rx) = channel();
+    let start = Instant::now();
+    // Leave exactly enough room for ready and started, but no progress.
+    for _ in 0..(CAPACITY - 2) / 2 {
+        prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+        events.observe(false, start, |_| unreachable!());
+        events.cancel();
+    }
+    prepare(&mut events, RuleMode::Dx).send(()).unwrap();
+    events.observe(true, start, |id| Some(tick(id, 1)));
+    assert_eq!(rx.len(), CAPACITY);
+    assert!(events.connected());
+    for _ in 0..CAPACITY - 2 {
+        rx.try_recv().unwrap();
+    }
+    let id = read(&mut rx)["play_id"].clone();
+    assert_eq!(read(&mut rx), json!({"event":"started","play_id":id}));
+    events.observe(true, start + INTERVAL, |id| Some(tick(id, 2)));
+    events.cancel();
+    assert_eq!(
+        read(&mut rx),
+        json!({"event":"progress","play_id":id,"time_ms":100,"ex_score":4,"combo":2})
+    );
+    assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":id}));
+    assert!(rx.is_empty());
 }
 
 #[test]

@@ -226,12 +226,17 @@ impl Publisher {
         // the terminal event or overwrite a different play's sample.
         let Ok(mut slot) = latest.try_lock() else { return };
         let Some(tick) = sample(self.last_id) else { return };
-        if slot.replace(tick).is_none()
-            && let Some(tx) = &self.tx
-            && tx.try_send(Event::Progress(Arc::clone(latest))).is_err()
-        {
-            *slot = None;
+        if slot.replace(tick).is_some() {
+            return;
         }
+        // Reserve without waiting, then release the sample before waking the
+        // reader. A full queue must not leave an unqueued sample in the slot.
+        let Some(permit) = self.tx.as_ref().and_then(|tx| tx.try_reserve().ok()) else {
+            *slot = None;
+            return;
+        };
+        drop(slot);
+        permit.send(Event::Progress(Arc::clone(latest)));
     }
 
     fn finish(&mut self, state: PlayState, snapshot: Option<&FinishSessionSnapshot>) {
