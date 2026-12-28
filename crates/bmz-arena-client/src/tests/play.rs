@@ -5,7 +5,7 @@ use std::time::Duration;
 use bmz_arena::{Action, ArenaCommand, ArenaEvent};
 use bmz_arena_proto::{
     AttemptBody, AttemptId, ChartInfo, CloseReason, FromRelay, PeerMessage, PlayEndReason, PlayId,
-    PlayStart, Tick, ToRelay,
+    PlayResult, PlayStart, Tick, ToRelay,
 };
 use tokio::time::sleep;
 
@@ -100,6 +100,19 @@ fn finished() -> ArenaCommand {
     ArenaCommand::PlayEnd { play_id: play_id(), reason: PlayEndReason::Finished }
 }
 
+fn result(play_id: PlayId) -> ArenaCommand {
+    ArenaCommand::Result(PlayResult {
+        play_id,
+        ex: 0,
+        max_combo: 0,
+        bp: 0,
+        counts: [0; 6],
+        clear: 0,
+        gauge: 0.0,
+        score_rate: 0.0,
+    })
+}
+
 fn is_started(message: &ToRelay) -> bool {
     matches!(
         message,
@@ -146,6 +159,13 @@ fn is_play_end(message: &ToRelay) -> bool {
     )
 }
 
+fn is_result(message: &ToRelay) -> bool {
+    matches!(
+        message,
+        ToRelay::Send { body: PeerMessage::Attempt { body: AttemptBody::Result(_), .. }, .. }
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tick_of_a_play_is_sent_to_the_room() {
     let (_relay, mut handle, mut socket) = entered(2, timing()).await;
@@ -180,6 +200,69 @@ async fn the_last_tick_goes_before_the_end_of_the_play() {
         }
     }
     assert_eq!(last, Some(2000));
+}
+
+/// A late end must leave the current play's pending sample in place until its own end.
+async fn check_tick_flush(end: impl Fn(PlayId) -> ArenaCommand) -> ToRelay {
+    let timing = Timing { tick_interval: Duration::from_secs(5), ..timing() };
+    let (_relay, mut handle, mut socket) = entered(2, timing).await;
+    playing(&mut handle, &mut socket).await;
+    handle.command(ArenaCommand::Tick(tick(1000))).unwrap();
+    assert_eq!(sent_tick(&socket.receive().await), Some(tick(1000)));
+
+    handle.command(ArenaCommand::Tick(tick(2000))).unwrap();
+    handle.command(end(PlayId(2))).unwrap();
+    // Sync goes through the same command queue. Any premature Tick would arrive before it.
+    handle.command(ArenaCommand::Sync).unwrap();
+    let next = socket.receive().await;
+    assert!(matches!(next, ToRelay::Send { body: PeerMessage::Sync { .. }, .. }), "{next:?}");
+
+    handle.command(end(play_id())).unwrap();
+    assert_eq!(sent_tick(&socket.receive().await), Some(tick(2000)));
+    socket.receive().await
+}
+
+#[tokio::test]
+async fn only_the_current_play_end_flushes_the_pending_tick() {
+    let end = check_tick_flush(|play_id| ArenaCommand::PlayEnd {
+        play_id,
+        reason: PlayEndReason::Finished,
+    })
+    .await;
+    assert!(is_play_end(&end), "{end:?}");
+}
+
+#[tokio::test]
+async fn only_the_current_result_flushes_the_pending_tick() {
+    let end = check_tick_flush(result).await;
+    assert!(is_result(&end), "{end:?}");
+}
+
+#[tokio::test]
+async fn shutdown_flushes_the_last_tick_before_play_end_or_result() {
+    for with_play_end in [false, true] {
+        let timing = Timing { tick_interval: Duration::from_secs(5), ..timing() };
+        let (_relay, mut handle, mut socket) = entered(2, timing).await;
+        playing(&mut handle, &mut socket).await;
+        handle.command(ArenaCommand::Tick(tick(1000))).unwrap();
+        assert_eq!(sent_tick(&socket.receive().await), Some(tick(1000)));
+
+        // Do not yield until shutdown has dropped both senders.
+        handle.command(ArenaCommand::Tick(tick(2000))).unwrap();
+        if with_play_end {
+            handle.command(finished()).unwrap();
+        }
+        handle.command(result(play_id())).unwrap();
+        let relay_side = async {
+            assert_eq!(sent_tick(&socket.receive().await), Some(tick(2000)));
+            if with_play_end {
+                assert!(is_play_end(&socket.receive().await));
+            }
+            assert!(is_result(&socket.receive().await));
+            socket.expect_leave().await;
+        };
+        tokio::join!(handle.shutdown(Duration::from_secs(20)), relay_side);
+    }
 }
 
 /// The task reads the `Tick` before it gets the `PlayStarted` of its play.

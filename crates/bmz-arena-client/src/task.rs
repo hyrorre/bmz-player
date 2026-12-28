@@ -89,6 +89,14 @@ fn push_dropping_oldest<T>(queue: &mut VecDeque<T>, limit: usize, event: T) {
     queue.push_back(event);
 }
 
+/// The latest value may be waiting for its turn after `changed()`, or still unread.
+fn take_latest<T: Clone>(values: &mut watch::Receiver<Option<T>>, pending: bool) -> Option<T> {
+    // Shutdown drops the sender. The borrowed value still reports unread changes
+    // when Receiver::has_changed() would only report that the channel is closed.
+    let latest = values.borrow_and_update();
+    if pending || latest.has_changed() { latest.clone() } else { None }
+}
+
 /// Whether `welcome` answers a `Resume` of `seat`.
 fn is_resume_of(welcome: &Welcome, seat: Seat) -> bool {
     welcome.resumed && welcome.seat == seat
@@ -367,8 +375,8 @@ impl Task {
     }
 
     fn send_tick(&mut self) {
+        let tick = take_latest(&mut self.out.tick, self.tick_pending);
         self.tick_pending = false;
-        let tick = self.out.tick.borrow_and_update().clone();
         // A `Tick` that is ahead of its `PlayStarted` stays where it is until that comes.
         let playing = self.session.playing();
         if let Some(tick) = tick.filter(|tick| Some(tick.play_id) == playing) {
@@ -389,12 +397,19 @@ impl Task {
             self.give_seat_back();
             return;
         };
-        // The last values of a play go before its end.
-        let ends = matches!(command, ArenaCommand::PlayEnd { .. } | ArenaCommand::Result(_));
-        if ends && (self.tick_pending || self.out.tick.has_changed().unwrap_or(false)) {
-            self.send_tick();
-        }
+        // Only the current play's own end can send its last tick ahead of the interval.
         let before = self.session.playing();
+        let ends_current = match &command {
+            ArenaCommand::PlayEnd { play_id, .. } => before == Some(*play_id),
+            ArenaCommand::Result(result) => before == Some(result.play_id),
+            _ => false,
+        };
+        if ends_current {
+            self.send_tick();
+            if self.ending.is_some() {
+                return;
+            }
+        }
         self.input(Input::Command(command));
         // A play that started just now: its `Tick` may be waiting. Not for a `PlayStarted` the
         // session did not take (a second one, or one of an earlier play).
@@ -623,6 +638,22 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_watch_yields_the_last_update_once() {
+        for pending in [false, true] {
+            let (sender, mut receiver) = watch::channel(None);
+            sender.send(Some(1)).unwrap();
+            sender.send(Some(2)).unwrap();
+            if pending {
+                // The task already received the notification, but the interval has not elapsed.
+                receiver.mark_unchanged();
+            }
+            drop(sender);
+            assert_eq!(take_latest(&mut receiver, pending), Some(2));
+            assert_eq!(take_latest(&mut receiver, false), None);
+        }
+    }
 
     #[test]
     fn the_oldest_display_events_are_dropped() {
