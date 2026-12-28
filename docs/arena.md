@@ -199,6 +199,7 @@ pub enum Output {
 - 再接続は、組み込み側がソケットをつなぎ直し、`Session::resume_request()` を送り、中継の応答（`Welcome` か `Closed`）を `Input::Relay` で渡します。
 - `Output::Disconnect` が出たら、接続を切り、`Input::LinkDown` を渡し、上の再接続を行います。
 - 再接続を諦めるときは `Input::Relay(FromRelay::Closed { reason: RelayError })` を渡します。
+- `Session::is_closed()` は `Closed` を出力した時点で真になります。以降の入力は無視します。
 
 | 入力 | 動作 |
 | --- | --- |
@@ -321,12 +322,18 @@ Close Code はログ用で、本体はどれも切断として扱います: 4000
 | `command(ArenaCommand)` | 命令を積みます。`Full` か `Stopped` なら、タスクは使えません。タスクが終わりに入ると（`Closed` のイベントを出す前、入室の失敗を `status()` に出す前から）、`Tick` を含めて `Stopped` を返します。`Tick` は積まずに最新の1件を置き換えます |
 | `try_event()` | 進行のイベントを順に1件取り出します |
 | `take_display_events()` | `Opponent*` のイベントを取り出します |
-| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です。`Connected` になった時点で、最初に送った `State` と同じ内容です。`status()` で `Reconnecting` が見えた時点では `reconnecting` が真です |
-| `status()` | `ArenaStatus`。`link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` です。`Connected` と `Reconnecting` は、対応する `snapshot()` を公開してから出します |
+| `snapshot()` | 最新の `ArenaSnapshot`。取り出したイベントより古くなることはありません。入室前は `None` です。最初のスナップショットには初回の `poll()` の処理結果が反映されます |
+| `status()` | `ArenaStatus`。接続状態 `link` は `Connecting`、`Connected`、`Reconnecting`、`Ended(EndReason)` のいずれかです |
 | `stalled_for()`、`is_running()` | タスクが最後にループを回ってからの時間（何も無くても1秒ごとに回ります）と、動いているか |
 | `shutdown(limit)` | ハンドルを捨て、席を返し終えるのを `limit` まで待ちます。超えたらタスクを打ち切ります。アプリの終了用です |
 
 どの呼び出しもネットワークを待ちません。`StateChanged` は積みません（`snapshot()` で代えます）。`ClientEvent` には `link_generation` が付きます。
+
+タスクは、切断や復帰をスナップショットに反映してから、対応する `Reconnecting` または `Connected` を公開します。
+退室時に `Leave` の送信が失敗しても、席を返すための再接続では新たに `Reconnecting` を公開しません。
+`status()` と `snapshot()` は別々に読み取るため、同じ時点の状態を取得できるとは限りません。
+復帰時には、`status().link` がまだ `Reconnecting` でも、スナップショットの `reconnecting` がすでに偽になっていることがあります。
+入室中の操作可否は `snapshot()` の `allowed` で判断し、操作を送るときは同じスナップショットの `revision` を `expected_revision` に指定します。
 
 入室できなかったときは、イベントは出ず、`status()` が `Ended(Entry(…))` になります（`Unreachable`、`Refused(CloseReason)`、`NoResponse`、`BadResponse`）。入室した後の終わりは、`ArenaEvent::Closed` が出てから `Ended(Closed(…))` になります。自分の退室では、`Closed` の後にその操作の `ActionResult` が出ます。`Closed`（入室の失敗では `Ended`）の前に `Ok` で積んだ命令のうち、まだ処理されていなかったものは捨てます。`Closed` と `Ended` が、応答を待っている操作すべての終わりです。
 

@@ -8,7 +8,7 @@
 //! `localhost` allows 1.5 seconds for a connection.
 
 mod entry;
-mod fake;
+pub(crate) mod fake;
 mod link;
 mod play;
 mod queues;

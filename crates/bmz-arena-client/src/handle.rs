@@ -119,7 +119,7 @@ pub(crate) struct Alive {
 }
 
 impl Alive {
-    fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self { since: Instant::now(), at_ms: AtomicU64::new(0) }
     }
 
@@ -243,11 +243,15 @@ impl ArenaHandle {
     }
 
     /// The latest state to show; `None` until the room is entered. It is at least as new as every
-    /// event that has been given.
+    /// event that has been given. Use `allowed` and `revision` from the same snapshot when
+    /// submitting an action.
     pub fn snapshot(&self) -> Option<Arc<ArenaSnapshot>> {
         self.snapshot.borrow().clone()
     }
 
+    /// The task publishes the corresponding [snapshot](Self::snapshot) before it reports
+    /// [Connected](LinkStatus::Connected) or [Reconnecting](LinkStatus::Reconnecting).
+    /// The two reads are separate, so the snapshot can already reflect the next transition.
     pub fn status(&self) -> ArenaStatus {
         self.status.borrow().clone()
     }

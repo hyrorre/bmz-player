@@ -148,19 +148,24 @@ pub(crate) async fn give_back(
     .await;
 }
 
-pub(crate) async fn run(
+pub(crate) async fn run(channels: Channels, options: ArenaOptions, ids: IdSource, timing: Timing) {
+    if let Some(mut task) = start(channels, options, ids, timing).await {
+        task.run().await;
+    }
+}
+
+async fn start(
     mut channels: Channels,
     options: ArenaOptions,
     ids: IdSource,
     timing: Timing,
-) {
+) -> Option<Task> {
     let entered = {
         let Channels { commands, status, alive, .. } = &mut channels;
         let entering = enter(&options, &timing, commands, status);
         while_alive(alive, &timing, entering).await
     };
-    let Some(entered) = entered else { return };
-    let Entered { socket, room, welcome, name } = entered;
+    let Entered { socket, room, welcome, name } = entered?;
     let now = Instant::now();
     let config = SessionConfig {
         room_id: room.clone(),
@@ -195,7 +200,8 @@ pub(crate) async fn run(
         wake: now,
         timing,
     };
-    task.run().await;
+    task.show_room();
+    Some(task)
 }
 
 struct Task {
@@ -229,7 +235,7 @@ struct Task {
 }
 
 impl Task {
-    async fn run(&mut self) {
+    fn show_room(&mut self) {
         let room = self.room.clone();
         // The first poll sends the host's first `State`: what is published is as new as that.
         self.poll();
@@ -248,6 +254,9 @@ impl Task {
                 s.link = link;
             }
         });
+    }
+
+    async fn run(&mut self) {
         while self.ending.is_none() {
             self.out.alive.beat();
             // What is due comes before the queues, so that a busy queue cannot starve it.
@@ -461,7 +470,7 @@ impl Task {
                 // a play that has not started yet.
                 self.out.tick.borrow_and_update();
                 self.tick_pending = false;
-                // The snapshot first: whoever sees `Connected` finds it no longer reconnecting.
+                // Publish the snapshot of the resumed connection before `Connected`.
                 self.input(Input::Relay(FromRelay::Welcome(welcome)));
                 // Not when what followed lost the connection again or ended the entry.
                 if self.connection.is_some() && self.ending.is_none() {
@@ -485,8 +494,13 @@ impl Task {
             self.leave_owed = true;
         }
         self.down = Some(Down::new(Instant::now(), &self.timing));
+        // A failed Leave can precede its Closed event in the output queue. Keep the loss
+        // time for giving the seat back, but the session is already over.
+        if self.session.is_closed() {
+            return;
+        }
         self.input(Input::LinkDown);
-        // The snapshot first: whoever sees `Reconnecting` finds it reconnecting.
+        // Publish the snapshot of the lost connection before `Reconnecting`.
         if self.ending.is_none() && self.connection.is_none() {
             self.out.status.send_if_modified(|s| {
                 // Before the room is shown, `run` shows both together.
@@ -638,6 +652,73 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::fake::{self, FakeRelay};
+    use bmz_arena::Action;
+    use bmz_arena_proto::PeerMessage;
+
+    #[tokio::test]
+    async fn a_full_queue_during_leave_returns_the_seat_without_showing_reconnecting() {
+        for seat in [1, 2] {
+            let relay = FakeRelay::new().await;
+            let timing = Timing { write_frames: 4, ..fake::timing() };
+            let (_commands, commands) = mpsc::channel(1);
+            let (_tick, tick) = watch::channel(None);
+            let (events, mut received) = mpsc::channel(4);
+            let (snapshot, view) = watch::channel(None);
+            let (status, mut link) =
+                watch::channel(ArenaStatus { link: LinkStatus::Connecting, room_id: None });
+            let channels = Channels {
+                link_generation: fake::GENERATION,
+                commands,
+                tick,
+                events,
+                display: Arc::new(Mutex::new(VecDeque::new())),
+                snapshot,
+                status,
+                alive: Arc::new(Alive::now()),
+            };
+            let starting =
+                start(channels, fake::options(&relay.url, fake::join()), fake::ids(), timing);
+            let (task, mut socket) = tokio::join!(starting, relay.enter(seat));
+            let mut task = task.unwrap();
+            // Drain the initial Hello and, on the host, its first State.
+            socket
+                .receive_until(|msg| match msg {
+                    ToRelay::Send { body: PeerMessage::State(_), .. } => seat == 1,
+                    ToRelay::Send { body: PeerMessage::Hello { .. }, .. } => seat == 2,
+                    _ => false,
+                })
+                .await;
+            assert_eq!(link.borrow_and_update().link, LinkStatus::Connected);
+
+            // On this single thread the writer cannot drain the queue until we yield.
+            for _ in 0..task.timing.write_frames {
+                task.write("ping".into());
+            }
+            assert!(task.connection.is_some());
+            task.on_command(Some(ArenaCommand::Action {
+                request_id: 1,
+                expected_revision: task.session.revision(),
+                action: Action::Leave,
+            }));
+            // Observe the interval before finish() publishes Ended, without racing the task.
+            assert!(task.connection.is_none());
+            assert!(task.session.is_closed());
+            assert!(!link.has_changed().unwrap());
+            let snapshot = view.borrow().clone().unwrap();
+            assert!(snapshot.leaving && !snapshot.reconnecting);
+            assert_eq!(
+                received.try_recv().unwrap().event,
+                ArenaEvent::Closed { reason: CloseReason::Left }
+            );
+            assert!(matches!(
+                received.try_recv().unwrap().event,
+                ArenaEvent::ActionResult { request_id: 1, ok: true, .. }
+            ));
+            tokio::join!(task.finish(), async { relay.resume(seat).await.expect_leave().await });
+            assert_eq!(link.borrow().link, LinkStatus::Ended(EndReason::Closed(CloseReason::Left)));
+        }
+    }
 
     #[test]
     fn a_closed_watch_yields_the_last_update_once() {

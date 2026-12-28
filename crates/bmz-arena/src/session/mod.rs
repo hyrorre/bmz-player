@@ -361,6 +361,11 @@ impl Session {
         self.host.is_some()
     }
 
+    /// Whether the session has emitted [`ArenaEvent::Closed`] and ignores further input.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     /// The play this device runs: its `PlayStarted` was accepted and the session has not let go
     /// of it (it may have ended already). A refused `PlayStarted` does not change this.
     pub fn playing(&self) -> Option<PlayId> {
