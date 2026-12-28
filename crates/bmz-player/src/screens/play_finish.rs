@@ -907,6 +907,79 @@ pub(crate) fn clear_type_from_name(name: &str) -> Option<ClearType> {
     }
 }
 
+/// 1 プレイの IR 送信値の組み立てに使う入力。
+pub(crate) struct PlayScoreSubmissionRequest<'a> {
+    pub(crate) snapshot: &'a FinishSessionSnapshot,
+    pub(crate) played_at: i64,
+    pub(crate) score_key: ScoreKey,
+    pub(crate) applied_arrange: &'a AppliedArrange,
+    pub(crate) source_ln_profile: ChartLnProfile,
+    pub(crate) finish_mode: FinishResultMode,
+    pub(crate) chart_length_ms: Option<u64>,
+    pub(crate) play_duration_ms: Option<u64>,
+    pub(crate) device_type: InputDeviceKind,
+    pub(crate) idempotency_key: String,
+    pub(crate) replay_hash: Option<String>,
+}
+
+/// 1 プレイの IR 送信値を組み立てる。OpenLR2 との比較 (`scripts/legacy-compare`) も
+/// この関数を通すので、比較する値は実際に queue へ入る値と同じになる。
+pub(crate) fn play_score_submission(
+    request: PlayScoreSubmissionRequest<'_>,
+) -> crate::ir::types::IrScoreSubmission {
+    let PlayScoreSubmissionRequest {
+        snapshot,
+        played_at,
+        score_key,
+        applied_arrange,
+        source_ln_profile,
+        finish_mode,
+        chart_length_ms,
+        play_duration_ms,
+        device_type,
+        idempotency_key,
+        replay_hash,
+    } = request;
+    let result = &snapshot.result;
+    let mut payload = build_score_submission(
+        &snapshot.chart,
+        result,
+        IrSubmissionContext {
+            played_at,
+            play_duration_ms,
+            chart_length_ms,
+            ln_policy: score_key.ln_policy,
+            source_ln_profile,
+            gauge_option: result.gauge_type.as_str().to_string(),
+            device_type,
+            idempotency_key,
+            arrange: applied_arrange.arrange,
+            arrange_2p: if snapshot.replay_lane_mask {
+                crate::select_options::ArrangeOption::Normal
+            } else {
+                applied_arrange.arrange_2p
+            },
+            double_option: score_key.double_option,
+            applied_double_option: applied_arrange.double_option,
+            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            seed_scheme: if applied_arrange.legacy_seed {
+                crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
+            } else {
+                crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
+            },
+            bms_random_choices: applied_arrange.bms_random_choices.clone(),
+            bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
+            rule_mode: snapshot.rule_mode.as_str().to_string(),
+            course_stage: finish_mode == FinishResultMode::CourseStage,
+            replay_hash,
+        },
+    );
+    // play_options is signed and persisted; `evidence` is reserved for the signature envelope.
+    payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
+    payload
+}
+
 struct EnqueueIrJobsRequest<'a> {
     snapshot: &'a FinishSessionSnapshot,
     stored: &'a StoredPlayResult,
@@ -979,42 +1052,19 @@ fn enqueue_ir_jobs(
             None
         }
     };
-    let mut payload = build_score_submission(
-        &snapshot.chart,
-        result,
-        IrSubmissionContext {
-            played_at,
-            play_duration_ms,
-            chart_length_ms,
-            ln_policy: score_key.ln_policy,
-            source_ln_profile,
-            gauge_option: result.gauge_type.as_str().to_string(),
-            device_type: stored.device_type,
-            idempotency_key,
-            arrange: applied_arrange.arrange,
-            arrange_2p: if snapshot.replay_lane_mask {
-                crate::select_options::ArrangeOption::Normal
-            } else {
-                applied_arrange.arrange_2p
-            },
-            double_option: score_key.double_option,
-            applied_double_option: applied_arrange.double_option,
-            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            seed_scheme: if applied_arrange.legacy_seed {
-                crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
-            } else {
-                crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
-            },
-            bms_random_choices: applied_arrange.bms_random_choices.clone(),
-            bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
-            rule_mode: snapshot.rule_mode.as_str().to_string(),
-            course_stage: finish_mode == FinishResultMode::CourseStage,
-            replay_hash,
-        },
-    );
-    // play_options is signed and persisted; `evidence` is reserved for the signature envelope.
-    payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
+    let payload = play_score_submission(PlayScoreSubmissionRequest {
+        snapshot,
+        played_at,
+        score_key,
+        applied_arrange,
+        source_ln_profile,
+        finish_mode,
+        chart_length_ms,
+        play_duration_ms,
+        device_type: stored.device_type,
+        idempotency_key,
+        replay_hash,
+    });
     let Ok(payload_json) = serde_json::to_string(&payload) else {
         summary.ir_last_error = Some("failed to serialize IR payload".to_string());
         return;
