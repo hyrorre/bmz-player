@@ -3,7 +3,7 @@
 use crate::Sha256Hex;
 use crate::chart::{ChartInfo, LayoutNote};
 use crate::ids::PlayId;
-use crate::rules::PlayOptions;
+use crate::rules::{PlayExtras, PlayOptions, PlayedLn};
 use serde::{Deserialize, Serialize};
 
 /// Start of a play: the values the play was registered with.
@@ -28,6 +28,15 @@ pub struct PlayStart {
     /// The applied value of CONSTANT.
     #[serde(default)]
     pub constant: bool,
+    /// The applied values: the assists are the ones in effect on this chart.
+    #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
+    pub extras: PlayExtras,
+    #[serde(default, skip_serializing_if = "PlayedLn::is_no_ln")]
+    pub played_ln: PlayedLn,
+    /// The sides the play uses, after the DOUBLE option and the key mode conversion: 1 = one
+    /// side, 2 = both 1P and 2P, 0 = not sent.
+    #[serde(default)]
+    pub sides: u8,
     pub end_time_us: i64,
     /// Lane count for display (max lane + 1).
     pub lane_count: u8,
@@ -55,6 +64,8 @@ impl PlayStart {
             ln_mode: self.ln_policy.clone(),
             srandom_algorithm: self.srandom_algorithm.clone(),
             constant: self.constant,
+            extras: self.extras,
+            sides: self.sides,
         }
     }
 }

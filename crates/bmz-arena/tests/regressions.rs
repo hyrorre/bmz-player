@@ -589,6 +589,48 @@ fn o2_srandom_room_aborts_a_missing_algorithm_at_play_start() {
     assert_eq!(notice.code, ErrorCode::RulesViolation);
 }
 
+/// The guest accepts with one S-RANDOM algorithm and plays with another, as when its chart
+/// cannot take the one it planned. The room lets the algorithm free.
+///
+/// Expected: both start.
+#[test]
+fn o2_free_room_starts_with_another_srandom_algorithm() {
+    let mut net = Net::duel();
+    let guest = &mut net.sim(GUEST).options;
+    guest.arrange = "s-random".into();
+    guest.srandom_algorithm = Some("x".into());
+    net.hold("load");
+    net.start_round();
+    net.sim(GUEST).options.srandom_algorithm = Some("y".into());
+    net.release_held();
+    net.advance_secs(34);
+    assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 2, "both seats start");
+}
+
+/// The same in a room that fixes the algorithm.
+///
+/// Expected: the applied value breaks the rules, and nobody starts.
+#[test]
+fn o2_srandom_room_aborts_another_algorithm_at_play_start() {
+    let mut net = Net::duel();
+    let rules = RuleOptions {
+        srandom_algorithm: Some(Restriction::Fixed("x".into())),
+        ..RuleOptions::default()
+    };
+    net.act(HOST, Action::SetRules { rules, require_same_layout: false }).expect("rules");
+    let guest = &mut net.sim(GUEST).options;
+    guest.arrange = "s-random".into();
+    guest.srandom_algorithm = Some("x".into());
+    net.hold("load");
+    net.start_round();
+    net.sim(GUEST).options.srandom_algorithm = Some("y".into());
+    net.release_held();
+    net.advance_secs(34);
+    assert_eq!(net.release_starts(HOST) + net.release_starts(GUEST), 0, "a seat started");
+    let notice = net.snapshot(HOST).room.notice.expect("no notice for the violation");
+    assert_eq!(notice.code, ErrorCode::RulesViolation);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Other 3: an EX above the maximum is taken
 // ---------------------------------------------------------------------------------------------
