@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use bmz_arena::{ArenaCommand, ArenaEvent};
+use bmz_arena::ArenaCommand;
 use bmz_arena_proto::{
     AttemptBody, AttemptId, ChartInfo, LayoutNote, PeerMessage, PlayId, PlayStart, ToRelay,
 };
@@ -172,27 +172,7 @@ fn play_start() -> PlayStart {
 /// The fake host leads the guest to the point where it sends its `PlayStart` of about 900 KB.
 async fn send_a_large_frame(handle: &mut ArenaHandle, socket: &mut FakeSocket) {
     let attempt_id = AttemptId(1);
-    let attempt = |body| PeerMessage::Attempt { attempt_id, body };
-    socket
-        .host_says(attempt(AttemptBody::Prepare {
-            sha256: "a".repeat(64),
-            rules_revision: 0,
-            players: vec![1, 2],
-            seed: 1,
-            bms_random_seed: 1,
-        }))
-        .await;
-    while !matches!(next_event(handle).await, ArenaEvent::PrepareStart { .. }) {}
-    handle.command(ArenaCommand::PrepareResult { attempt_id, ok: true, error: None }).unwrap();
-    socket.host_says(attempt(AttemptBody::Load)).await;
-    let start_id = loop {
-        if let ArenaEvent::StartChart { start_id, .. } = next_event(handle).await {
-            break start_id;
-        }
-    };
-    handle
-        .command(ArenaCommand::StartResult { attempt_id, start_id, ok: true, error: None })
-        .unwrap();
+    prepare_and_load(handle, socket, attempt_id).await;
     handle.command(ArenaCommand::PlayStart { attempt_id, start: play_start() }).unwrap();
 }
 

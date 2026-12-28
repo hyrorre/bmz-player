@@ -80,32 +80,15 @@ async fn released(handle: &mut ArenaHandle, socket: &mut FakeSocket) {
 /// [`released`] with `n` as the number of the attempt and of its play.
 async fn released_as(handle: &mut ArenaHandle, socket: &mut FakeSocket, n: u64) {
     let (attempt_id, play_id) = (AttemptId(n), PlayId(n));
-    let attempt = |body| PeerMessage::Attempt { attempt_id, body };
-    socket
-        .host_says(attempt(AttemptBody::Prepare {
-            sha256: "a".repeat(64),
-            rules_revision: 0,
-            players: vec![1, 2],
-            seed: 1,
-            bms_random_seed: 1,
-        }))
-        .await;
-    while !matches!(next_event(handle).await, ArenaEvent::PrepareStart { .. }) {}
-    handle.command(ArenaCommand::PrepareResult { attempt_id, ok: true, error: None }).unwrap();
-    socket.host_says(attempt(AttemptBody::Load)).await;
-    let start_id = loop {
-        if let ArenaEvent::StartChart { start_id, .. } = next_event(handle).await {
-            break start_id;
-        }
-    };
-    handle
-        .command(ArenaCommand::StartResult { attempt_id, start_id, ok: true, error: None })
-        .unwrap();
+    prepare_and_load(handle, socket, attempt_id).await;
     handle
         .command(ArenaCommand::PlayStart { attempt_id, start: PlayStart { play_id, ..start() } })
         .unwrap();
     handle.command(ArenaCommand::StartReady { attempt_id, play_id }).unwrap();
-    socket.host_says(attempt(AttemptBody::Release { lead_ms: 0 })).await;
+    socket.expect_report(attempt_id, AttemptBody::StartReady { play_id }).await;
+    socket
+        .host_says(PeerMessage::Attempt { attempt_id, body: AttemptBody::Release { lead_ms: 0 } })
+        .await;
     while !matches!(next_event(handle).await, ArenaEvent::ReleaseStart { .. }) {}
 }
 
@@ -163,7 +146,7 @@ fn is_play_end(message: &ToRelay) -> bool {
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tick_of_a_play_is_sent_to_the_room() {
     let (_relay, mut handle, mut socket) = entered(2, timing()).await;
     playing(&mut handle, &mut socket).await;

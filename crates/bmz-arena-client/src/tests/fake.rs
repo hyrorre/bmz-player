@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use bmz_arena::{ArenaEvent, IdSource};
+use bmz_arena::{ArenaCommand, ArenaEvent, IdSource};
 use bmz_arena_proto::{
-    CloseReason, Conn, FromRelay, MembershipId, PeerMessage, RoomId, RoomRules, RoomSettings, Seat,
-    SeatInfo, ToRelay, Welcome,
+    AttemptBody, AttemptId, CloseReason, Conn, FromRelay, MembershipId, PeerMessage, Recipient,
+    RoomId, RoomRules, RoomSettings, Seat, SeatInfo, ToRelay, Welcome,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -240,6 +240,49 @@ impl FakeSocket {
     pub async fn host_says(&mut self, body: PeerMessage) {
         self.send(&FromRelay::Msg { from: 1, conn: Conn(1), body }).await;
     }
+
+    /// Waits for the guest's report to the host for this attempt.
+    pub async fn expect_report(&mut self, attempt_id: AttemptId, body: AttemptBody) {
+        let body = PeerMessage::Attempt { attempt_id, body };
+        let report = ToRelay::Send { to: Recipient::Seat(1), body };
+        self.receive_until(|message| message == &report).await;
+    }
+}
+
+/// Takes the guest from the host's `Prepare` through the player's `StartResult`.
+pub async fn prepare_and_load(
+    handle: &mut ArenaHandle,
+    socket: &mut FakeSocket,
+    attempt_id: AttemptId,
+) {
+    let attempt = |body| PeerMessage::Attempt { attempt_id, body };
+    socket
+        .host_says(attempt(AttemptBody::Prepare {
+            sha256: "a".repeat(64),
+            rules_revision: 0,
+            players: vec![1, 2],
+            seed: 1,
+            bms_random_seed: 1,
+        }))
+        .await;
+    while !matches!(
+        next_event(handle).await,
+        ArenaEvent::PrepareStart { attempt_id: id, .. } if id == attempt_id
+    ) {}
+    handle.command(ArenaCommand::PrepareResult { attempt_id, ok: true, error: None }).unwrap();
+    // Queuing a command does not mean the task has processed it. Wait as the host would.
+    socket.expect_report(attempt_id, AttemptBody::Prepared).await;
+    socket.host_says(attempt(AttemptBody::Load)).await;
+    let start_id = loop {
+        if let ArenaEvent::StartChart { attempt_id: id, start_id, .. } = next_event(handle).await
+            && id == attempt_id
+        {
+            break start_id;
+        }
+    };
+    handle
+        .command(ArenaCommand::StartResult { attempt_id, start_id, ok: true, error: None })
+        .unwrap();
 }
 
 pub async fn until(what: &str, mut condition: impl FnMut() -> bool) {
