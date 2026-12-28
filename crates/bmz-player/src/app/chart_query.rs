@@ -1,5 +1,5 @@
 //! Read-only chart queries shared by player integrations.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 
@@ -19,6 +19,11 @@ mod tests;
 pub(super) enum Query {
     Selected,
     Lookup([u8; 32]),
+    /// Only the player knows the source loaded before READY.
+    Playback {
+        sha256: [u8; 32],
+        source: Arc<Path>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,6 +127,7 @@ struct Snapshot {
     profile_root: PathBuf,
     blocked_roots: Vec<PathEntry>,
     sha256: [u8; 32],
+    play_source: Option<Arc<Path>>,
 }
 
 // Table hints can refer to charts that are not installed.
@@ -144,12 +150,16 @@ impl WinitApp {
         {
             return Err(QueryError::Busy);
         }
-        let sha256 = match query {
-            Query::Lookup(hash) => hash,
-            Query::Selected => selected_hash(
-                self.select_scene_ready() && !self.search_text_active(),
-                self.selected_chart_row(),
-            )?,
+        let (sha256, play_source) = match query {
+            Query::Playback { sha256, source } => (sha256, Some(source)),
+            Query::Lookup(hash) => (hash, None),
+            Query::Selected => (
+                selected_hash(
+                    self.select_scene_ready() && !self.search_text_active(),
+                    self.selected_chart_row(),
+                )?,
+                None,
+            ),
         };
         Ok(Snapshot {
             library_path: self.boot.app_paths.library_db.clone(),
@@ -164,6 +174,7 @@ impl WinitApp {
                 .cloned()
                 .collect(),
             sha256,
+            play_source,
         })
     }
 }
@@ -213,6 +224,8 @@ impl Snapshot {
             roots.extend_from_slice(&self.blocked_roots);
             FolderPrivacy::new(&roots)
         };
-        paths.iter().any(|path| policy.blocks_path(path))
+        // A rescan can unlink the loaded source from its original hash.
+        self.play_source.as_deref().is_some_and(|source| policy.blocks_path(source))
+            || paths.iter().any(|path| policy.blocks_path(path))
     }
 }

@@ -49,7 +49,16 @@ struct Attempt {
 enum Phase {
     Checking(oneshot::Receiver<()>),
     Ready,
-    Playing { next: Instant, latest: Arc<Mutex<Option<Tick>>> },
+    Playing {
+        next: Instant,
+        latest: Arc<Mutex<Option<Tick>>>,
+    },
+    Finishing {
+        permission: oneshot::Receiver<()>,
+        result: PlayResult,
+        reason: PlayEndReason,
+        rule: RuleMode,
+    },
 }
 
 impl WinitApp {
@@ -79,34 +88,49 @@ impl WinitApp {
             length_ms: session.chart.end_time.0 / 1_000,
             rule: session.rule_mode,
         };
-        // The play's own IR flag only covers its source. Query::Lookup also
-        // checks every registered copy, including disabled song roots.
+        // Without the actual source, a different copy could authorize this play.
+        let Some(source) = running.ir_privacy.source.as_deref() else { return };
+        let source = Arc::<std::path::Path>::from(source);
         let (allow, permission) = oneshot::channel();
         events.attempt = Some(Attempt { chart, phase: Phase::Checking(permission) });
         let proxy = self.event_proxy.clone();
+        let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
         tokio::spawn(async move {
-            check_permission(allow, PRIVACY_TIMEOUT, || async {
-                Query::Lookup(chart.sha256).execute(&proxy).await.map(|_| ())
+            check_permission(allow, deadline, || async {
+                Query::Playback { sha256: chart.sha256, source: Arc::clone(&source) }
+                    .execute(&proxy)
+                    .await
+                    .map(|_| ())
             })
             .await;
         });
     }
 
     pub(super) fn publish_playback_events(&mut self) {
-        let Some(events) = &mut self.integrations.playback else { return };
-        if events.attempt.is_none() {
-            return;
-        }
-        let Some(active) = &self.play.active_play else {
-            events.cancel();
+        let Some(attempt) = self.integrations.playback.as_ref().and_then(|p| p.attempt.as_ref())
+        else {
             return;
         };
-        let running = &active.running;
-        if running.ir_privacy.disabled || self.viewer_mode || !events.connected() {
+        let finishing = matches!(attempt.phase, Phase::Finishing { .. });
+        // Library settings are editable on the result screen, before a debounced save.
+        let policy_changed = finishing && self.ir_folder_policy_changed();
+        let Some(events) = &mut self.integrations.playback else { return };
+        let active = self.play.active_play.as_ref();
+        if policy_changed
+            || self.viewer_mode
+            || !events.connected()
+            || active.is_some_and(|p| p.running.ir_privacy.disabled)
+        {
             events.cancel();
             return;
         }
-        let game = &running.gameplay;
+        // The result screen may have already released the active play.
+        if finishing {
+            events.poll_finished();
+            return;
+        }
+        let Some(active) = active else { return events.cancel() };
+        let game = &active.running.gameplay;
         let state = game.session.state;
         let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
         if self.play.play_ending.is_some() && !terminal {
@@ -138,7 +162,7 @@ impl WinitApp {
 // with other users of the shared worker, never a privacy denial or I/O error.
 async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
     mut allow: oneshot::Sender<()>,
-    limit: Duration,
+    deadline: tokio::time::Instant,
     mut lookup: impl FnMut() -> F,
 ) {
     let check = async {
@@ -157,8 +181,9 @@ async fn check_permission<F: Future<Output = Result<(), QueryError>>>(
     };
     tokio::select! {
         _ = allow.closed() => {}
-        checked = tokio::time::timeout(limit, check) => {
-            if matches!(checked, Ok(true)) {
+        checked = tokio::time::timeout_at(deadline, check) => {
+            // A delayed task can see both the reply and the timer ready together.
+            if matches!(checked, Ok(true)) && tokio::time::Instant::now() < deadline {
                 let _ = allow.send(());
             }
         }
@@ -241,19 +266,65 @@ impl Publisher {
 
     fn finish(&mut self, state: PlayState, snapshot: Option<&FinishSessionSnapshot>) {
         let Some(snapshot) = snapshot else { return self.cancel() };
-        if snapshot.manually_stopped()
-            || !matches!(self.attempt, Some(Attempt { phase: Phase::Playing { .. }, .. }))
-        {
+        if snapshot.manually_stopped() {
             return self.cancel();
         }
-        self.attempt = None;
         let reason = if state == PlayState::Failed {
             PlayEndReason::Failed
         } else {
             PlayEndReason::Finished
         };
-        let result = result_for_play(self.last_id, snapshot.helper_result());
-        self.send(Event::Finished(result, reason, snapshot.rule_mode()));
+        match self.attempt.take() {
+            Some(Attempt { chart, phase: Phase::Checking(permission) }) => {
+                // Keep the original check and deadline, not the session or its chart data.
+                // Commit the next id only after permission is granted.
+                let result = result_for_play(PlayId(self.last_id.0 + 1), snapshot.helper_result());
+                self.attempt = Some(Attempt {
+                    chart,
+                    phase: Phase::Finishing {
+                        permission,
+                        result,
+                        reason,
+                        rule: snapshot.rule_mode(),
+                    },
+                });
+            }
+            Some(Attempt { phase: Phase::Playing { .. }, .. }) => {
+                let result = result_for_play(self.last_id, snapshot.helper_result());
+                self.send(Event::Finished(result, reason, snapshot.rule_mode()));
+            }
+            Some(Attempt { phase: Phase::Ready, .. }) => self.send(Event::Aborted(self.last_id)),
+            other => self.attempt = other,
+        }
+    }
+
+    fn poll_finished(&mut self) {
+        let Some(Attempt { chart, phase: Phase::Finishing { permission, result, reason, rule } }) =
+            &mut self.attempt
+        else {
+            return;
+        };
+        match permission.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => return,
+            Err(oneshot::error::TryRecvError::Closed) => {}
+            Ok(()) => {
+                // Reserve the whole sequence before making this short play visible.
+                if let Some(permits) = self.tx.as_ref().and_then(|tx| tx.try_reserve_many(3).ok()) {
+                    self.last_id = result.play_id;
+                    let events = [
+                        Event::Ready(self.last_id, *chart),
+                        Event::Started(self.last_id),
+                        Event::Finished(result.clone(), *reason, *rule),
+                    ];
+                    for (permit, event) in permits.zip(events) {
+                        permit.send(event);
+                    }
+                } else {
+                    self.tx = None;
+                }
+            }
+        }
+        self.attempt = None;
     }
 }
 

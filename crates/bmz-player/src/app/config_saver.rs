@@ -204,7 +204,7 @@ impl WinitApp {
         Ok(())
     }
 
-    fn ir_folder_policy_changed(&self) -> bool {
+    pub(super) fn ir_folder_policy_changed(&self) -> bool {
         self.boot
             .app_config
             .songs

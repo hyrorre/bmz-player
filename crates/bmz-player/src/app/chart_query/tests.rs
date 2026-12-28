@@ -23,6 +23,7 @@ fn import(boot: &mut BootstrappedApp, dir: &Path) -> (Snapshot, i64) {
         profile_root: boot.profile_paths.root_dir.clone(),
         blocked_roots: Vec::new(),
         sha256: bmz_chart::hash::compute_chart_identity(CHART).file_sha256,
+        play_source: None,
     };
     (snapshot, imported.chart.end_time.0 / 1_000)
 }
@@ -157,6 +158,63 @@ fn lookup_hides_private_duplicates_and_fails_closed_on_invalid_settings() {
     assert!(query.resolve().is_some());
     fs::write(&data.paths.config_toml, "[").unwrap();
     assert_no_probe(&query);
+}
+
+#[test]
+fn playback_rechecks_the_loaded_source_after_a_rescan_changes_its_hash() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let original = data.paths.data_dir.join("original");
+    let path = original.join("song.bms");
+    let (mut play, _) = import(&mut boot, &original);
+    let (lookup, _) = import(&mut boot, &data.paths.data_dir.join("copy"));
+    play.play_source = Some(path.clone().into());
+    assert!(play.resolve().is_some());
+
+    // A title edit and reimport before READY leave only the other copy under
+    // the loaded hash. A plain lookup should still succeed for that copy.
+    fs::write(&path, b"#TITLE Changed\n#BPM 120\n#00111:01\n").unwrap();
+    import_chart_file(&mut boot.library_db, &path, None, None, 2).unwrap();
+    play.blocked_roots.push(PathEntry {
+        path: original.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: true,
+    });
+    assert!(play.resolve_with(|_| panic!("excluded by active settings")).is_none());
+
+    // An external process can also save the exclusion while the worker checks
+    // the readability of the remaining copy.
+    boot.app_config.songs.roots = std::mem::take(&mut play.blocked_roots);
+    let result = play.resolve_with(|source| {
+        assert!(source.path.ends_with("copy/song.bms"));
+        save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+        source.readable()
+    });
+    assert!(result.is_none());
+    assert!(lookup.resolve().is_some());
+    assert!(play.resolve_with(|_| panic!("excluded by saved settings")).is_none());
+}
+
+#[test]
+fn playback_still_checks_other_copies_when_the_loaded_source_is_public() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let public = data.paths.data_dir.join("public");
+    let private = data.paths.data_dir.join("private");
+    let (mut play, _) = import(&mut boot, &public);
+    import(&mut boot, &private);
+    play.play_source = Some(public.join("song.bms").into());
+    play.blocked_roots.push(PathEntry {
+        path: private.to_string_lossy().into_owned(),
+        enabled: false,
+        recursive: true,
+        disable_ir: true,
+    });
+    boot.library_db.set_configured_song_roots(&play.blocked_roots).unwrap();
+    assert!(play.resolve_with(|_| panic!("private copy in disabled root")).is_none());
+    play.blocked_roots.clear();
+    assert!(play.resolve().is_some());
 }
 
 #[test]

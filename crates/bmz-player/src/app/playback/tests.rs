@@ -32,18 +32,20 @@ fn read(rx: &mut Receiver) -> Value {
 
 #[tokio::test]
 async fn only_an_explicitly_successful_lookup_grants_permission() {
+    let deadline = tokio::time::Instant::now() + PRIVACY_TIMEOUT;
     let (allow, permission) = oneshot::channel();
     let mut replies = [Err(QueryError::Busy), Ok(())].into_iter();
-    check_permission(allow, PRIVACY_TIMEOUT, || std::future::ready(replies.next().unwrap())).await;
+    check_permission(allow, deadline, || std::future::ready(replies.next().unwrap())).await;
     assert!(permission.await.is_ok());
 
     let (allow, permission) = oneshot::channel();
     let mut denial = Some(Err(QueryError::Missing));
-    check_permission(allow, PRIVACY_TIMEOUT, || std::future::ready(denial.take().unwrap())).await;
+    check_permission(allow, deadline, || std::future::ready(denial.take().unwrap())).await;
     assert!(permission.await.is_err());
 
     let (allow, permission) = oneshot::channel();
-    check_permission(allow, Duration::from_millis(1), std::future::pending).await;
+    let soon = tokio::time::Instant::now() + Duration::from_millis(1);
+    check_permission(allow, soon, std::future::pending).await;
     assert!(permission.await.is_err());
 }
 
@@ -53,7 +55,11 @@ async fn replacing_a_play_cancels_its_pending_check_without_waiting_for_io() {
     drop(permission);
     tokio::time::timeout(
         Duration::from_secs(1),
-        check_permission(allow, PRIVACY_TIMEOUT, std::future::pending),
+        check_permission(
+            allow,
+            tokio::time::Instant::now() + PRIVACY_TIMEOUT,
+            std::future::pending,
+        ),
     )
     .await
     .unwrap();
@@ -125,6 +131,93 @@ fn settled_results_use_the_actual_rule_and_report_gauge_failure_once() {
             assert!(rx.is_empty());
         }
     }
+}
+
+#[test]
+fn short_play_keeps_its_result_until_permission_arrives() {
+    let (mut events, mut rx) = channel();
+    let rule = RuleMode::Lr2Oraja;
+    for (id, state, reason) in
+        [(1, PlayState::Failed, "failed"), (2, PlayState::Finished, "finished")]
+    {
+        let allow = prepare(&mut events, rule);
+        events.observe(true, Instant::now(), |_| unreachable!());
+        events.finish(state, Some(&result(rule, state, false)));
+        // No active play or published snapshot is needed on the result screen.
+        events.poll_finished();
+        assert!(rx.is_empty());
+        allow.send(()).unwrap();
+        events.poll_finished();
+        events.poll_finished();
+        let ready = read(&mut rx);
+        assert_eq!(ready["event"], "ready");
+        assert_eq!(ready["play_id"], id);
+        assert_eq!(ready["rule_mode"], rule.as_str());
+        assert_eq!(read(&mut rx), json!({"event":"started","play_id":id}));
+        let end = read(&mut rx);
+        assert_eq!(end["event"], "finished");
+        assert_eq!(end["play_id"], id);
+        assert_eq!(end["rule_mode"], ready["rule_mode"]);
+        assert_eq!(end["reason"], reason);
+        assert_eq!(end["ex_score"], 8);
+        assert_eq!(end["counts"], json!([3, 2, 0, 0, 0, 0]));
+        assert!(rx.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn denied_or_late_permission_discards_a_short_play_without_consuming_an_id() {
+    let (mut events, mut rx) = channel();
+    let rule = RuleMode::Dx;
+    let snapshot = result(rule, PlayState::Failed, false);
+    for (limit, reply) in [(PRIVACY_TIMEOUT, Err(QueryError::Missing)), (Duration::ZERO, Ok(()))] {
+        let deadline = tokio::time::Instant::now() + limit;
+        let allow = prepare(&mut events, rule);
+        events.observe(true, Instant::now(), |_| unreachable!());
+        events.finish(PlayState::Failed, Some(&snapshot));
+        let mut reply = Some(reply);
+        check_permission(allow, deadline, || std::future::ready(reply.take().unwrap())).await;
+        events.poll_finished();
+        assert!(events.attempt.is_none());
+        assert!(rx.is_empty());
+    }
+    prepare(&mut events, rule).send(()).unwrap();
+    events.observe(false, Instant::now(), |_| unreachable!());
+    assert_eq!(read(&mut rx)["play_id"], 1);
+}
+
+#[test]
+fn manual_stop_policy_change_and_retry_discard_unpublished_results() {
+    let (mut events, rx) = channel();
+    let rule = RuleMode::Dx;
+    let state = PlayState::Failed;
+    let stopped = prepare(&mut events, rule);
+    events.finish(state, Some(&result(rule, state, true)));
+    assert!(stopped.is_closed());
+    let approved = prepare(&mut events, rule);
+    events.finish(state, Some(&result(rule, state, false)));
+    approved.send(()).unwrap();
+    events.cancel();
+    events.poll_finished();
+    let stale = prepare(&mut events, rule);
+    events.finish(state, Some(&result(rule, state, false)));
+    let _next = prepare(&mut events, rule);
+    assert!(stale.is_closed());
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn a_short_play_needs_space_for_all_three_events() {
+    let (mut events, rx) = channel();
+    for _ in 0..CAPACITY - 2 {
+        events.send(Event::Aborted(PlayId(0)));
+    }
+    let allow = prepare(&mut events, RuleMode::Dx);
+    events.finish(PlayState::Failed, Some(&result(RuleMode::Dx, PlayState::Failed, false)));
+    allow.send(()).unwrap();
+    events.poll_finished();
+    assert_eq!(rx.len(), CAPACITY - 2);
+    assert!(rx.is_closed());
 }
 
 #[test]

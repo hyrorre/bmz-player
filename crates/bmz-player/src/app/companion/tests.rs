@@ -44,6 +44,7 @@ async fn fragmented_requests_and_strict_chart_responses() {
                     has_bms_random: true,
                 }),
                 Query::Lookup(_) => Err(QueryError::Missing),
+                Query::Playback { .. } => unreachable!("only the player can supply a play source"),
             }
         },
         None,
