@@ -246,12 +246,14 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
     let played = play(case, &mut loaded.session, edges);
     let session = &loaded.session;
     let applied = &loaded.applied_arrange;
-    let snapshot = FinishSessionSnapshot::from_session_with_graphs(
+    let mut snapshot = FinishSessionSnapshot::from_session_with_graphs(
         session,
         loaded.source_ln_profile,
         applied,
         &[],
     );
+    // 入力はリプレイの仕組みで与えているが、リプレイ再生ではなく新しいプレイとして扱う。
+    snapshot.replay_playback = false;
     let submission = play_score_submission(PlayScoreSubmissionRequest {
         snapshot: &snapshot,
         played_at: 0,
@@ -266,9 +268,6 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         replay_hash: None,
     });
     let sent = crate::ir::bms_ir::score_as_sent(&submission);
-    // 入力はリプレイの仕組みで与えているが、リプレイ再生ではなく新しいプレイとして扱う。
-    let mut snapshot = snapshot;
-    snapshot.replay_playback = false;
     let recorded = !lr2_play_is_unrecorded(&snapshot, FinishResultMode::Normal);
     let refusal = lr2_refusal(
         &snapshot,

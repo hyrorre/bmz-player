@@ -161,7 +161,8 @@ def side_of(judge: str, offset) -> str:
 
 
 def check_export(bmz: dict) -> str | None:
-    """Why BMZ's export does not add up: its events must give the judge counts it submits."""
+    """Why BMZ's export does not add up: its events must give the judge counts it submits, and a
+    play it does not refuse must have neither FREQ nor CONSTANT, which OpenLR2 is not given."""
     if "judge_events" not in bmz:
         return "no judge_events"
     counts = Counter()
@@ -175,6 +176,9 @@ def check_export(bmz: dict) -> str | None:
         for judge in ALL_JUDGES:
             if counts[side, judge] != judges[side][judge]:
                 return f"events give {counts[side, judge]} {side} {judge}, submitted {judges[side][judge]}"
+    options = bmz["submission"].get("play_options", {})
+    if not bmz.get("refusal") and (options.get("freq_semitones", 0) or options.get("constant_used")):
+        return "FREQ or CONSTANT in a play that is not refused"
     return None
 
 

@@ -179,6 +179,7 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         lr2_pms_scratch: false,
         conditional_evaluation_times: Vec::new(),
         conditional_revision: 0,
+        lr2_auto_scratch_assist: false,
         source_format: crate::model::ChartSourceFormat::Unknown,
         bmson_source: None,
         title: input.title.clone(),

@@ -399,6 +399,16 @@ class KnownShapeTests(unittest.TestCase):
                 result = judge(row(set="C1", gauge="AutoShift"), bmz, [(2010, 1)], (unsaved, unsaved))
                 self.assertEqual(result["status"], status)
 
+    def test_freq_and_constant_are_only_in_refused_plays(self):
+        events = [[2010, 1, "pgreat", 10]]
+        lines = oracle_lines(events, notes=[(1, 2000, 0)])
+        for options in ({"freq_semitones": 3}, {"constant_used": True}):
+            for refusal, status in ((None, "error"), ("FREQ", "excluded")):
+                with self.subTest(options=options, refusal=refusal):
+                    bmz = export(events, refusal=refusal)
+                    bmz["submission"]["play_options"] = options
+                    self.assertEqual(judge(row(), bmz, [(2010, 1)], lines)["status"], status)
+
     def test_a_refused_play_is_not_compared(self):
         events = [[2010, 1, "pgreat", 10]]
         lines = oracle_lines(events, notes=[(1, 2000, 0)])

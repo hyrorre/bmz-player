@@ -81,22 +81,30 @@ pub fn merge_arrange_assist_level(
 /// AUTO SCRATCH を実効アシストへ合成する。
 ///
 /// LR2oraja Endless Dream の `AutoplayModifier` と同じく、自動演奏するレーンに
-/// 採点対象ノーツが無ければアシスト扱いにしない。呼び出し側は全譜面オプション
-/// 適用後の譜面と、プレイヤーが判定されるスクラッチレーンを渡す。
+/// 採点対象ノーツが無ければアシスト扱いにしない。LR2ルールは採点対象外でもプレーに
+/// 影響する地雷・ポーション・フリーゾーンも数え、不可視ノーツは数えない。
+/// 呼び出し側は全譜面オプション適用後、ノーツを表示用に置き換える前の譜面と、
+/// プレイヤーが判定されるスクラッチレーンを渡す。アシスト扱いにしたら`true`。
 pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
     chart: &PlayableChart,
     scratch_lanes: &[Lane],
-) {
-    let has_scratch_notes = scratch_lanes.iter().any(|lane| {
-        chart
-            .lane_notes
-            .get(lane.index())
-            .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
-    });
-    if has_scratch_notes {
+    rule: RuleMode,
+) -> bool {
+    let takes_from_player = if rule == RuleMode::Lr2 {
+        has_auto_scratch_notes(chart, scratch_lanes)
+    } else {
+        scratch_lanes.iter().any(|lane| {
+            chart
+                .lane_notes
+                .get(lane.index())
+                .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
+        })
+    };
+    if takes_from_player {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
+    takes_from_player
 }
 
 /// Check all raw rates, including scratch rates that do not directly
@@ -1092,5 +1100,58 @@ mod tests {
             2,
         );
         assert_eq!(cn_runtime.level, AssistLevel::Assist);
+    }
+
+    #[test]
+    fn lr2_auto_scratch_counts_every_kind_that_affects_the_play() {
+        let merged = |chart: &PlayableChart, rule| {
+            let mut runtime = AssistRuntime::default();
+            merge_auto_scratch_assist_level(&mut runtime, chart, &[Lane::Scratch], rule);
+            runtime.level
+        };
+        let mut empty = chart();
+        empty.lane_notes[Lane::Scratch.index()].clear();
+        for rule in RuleMode::ALL {
+            assert_eq!(merged(&empty, rule), AssistLevel::None, "{rule:?} empty");
+        }
+        for kind in [
+            NoteKind::Tap,
+            NoteKind::LongStart,
+            NoteKind::LongEnd,
+            NoteKind::Mine,
+            NoteKind::Potion,
+            NoteKind::Invisible,
+            NoteKind::DummyTap,
+            NoteKind::DummyMine,
+        ] {
+            let mut chart = empty.clone();
+            let mut note = chart.lane_notes[Lane::Key1.index()][0].clone();
+            note.lane = Lane::Scratch;
+            note.kind = kind;
+            chart.lane_notes[Lane::Scratch.index()].push(note);
+            for rule in RuleMode::ALL {
+                let affects = if rule == RuleMode::Lr2 {
+                    !matches!(kind, NoteKind::Invisible | NoteKind::DummyTap | NoteKind::DummyMine)
+                } else {
+                    kind.is_scored_head()
+                };
+                let expected = if affects { AssistLevel::Assist } else { AssistLevel::None };
+                assert_eq!(merged(&chart, rule), expected, "{rule:?} {kind:?}");
+            }
+        }
+        let mut zone = empty;
+        zone.metadata.free_zones.push(bmz_chart::model::FreeZone {
+            lane: Lane::Scratch,
+            note_id: NoteId(9),
+            start_tick: ChartTick(0),
+            start_sub_tick: 0,
+            end_tick: ChartTick(960),
+            end_sub_tick: 0,
+            start_time: TimeUs(0),
+            end_time: TimeUs(1_000_000),
+            inner_notes: Vec::new(),
+        });
+        assert_eq!(merged(&zone, RuleMode::Lr2), AssistLevel::Assist);
+        assert_eq!(merged(&zone, RuleMode::Beatoraja), AssistLevel::None);
     }
 }

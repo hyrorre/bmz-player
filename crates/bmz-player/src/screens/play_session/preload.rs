@@ -298,6 +298,117 @@ mod conditional_tests {
 }
 
 #[cfg(test)]
+mod auto_scratch_rule_tests {
+    use super::*;
+    use bmz_gameplay::session::AssistLevel;
+
+    fn transform(text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
+        let text = format!("#BPM 120\n#WAV01 a.wav\n{text}");
+        let import = bmz_chart::import::import_chart_bytes_with_random_source(
+            std::path::Path::new("scratch.bms"),
+            text.as_bytes(),
+            bms_random_source_for_chart(options),
+            false,
+        )
+        .unwrap();
+        transform_chart_import_with_source(import, LegacySource::NotLegacy, options).unwrap()
+    }
+
+    fn options(rule_mode: RuleMode) -> PlaySessionOptions {
+        let mut options = PlaySessionOptions { rule_mode, ..Default::default() };
+        options.assist.auto_scratch = true;
+        options
+    }
+
+    #[test]
+    fn only_the_lr2_rule_counts_a_scratch_mine_as_an_assist() {
+        use AssistLevel::{Assist, None as Unassisted};
+        // (chart, LR2, the other rules)
+        for (text, lr2, others) in [
+            ("#00111:01\n", Unassisted, Unassisted),
+            ("#00116:01\n", Assist, Assist),
+            ("#00156:0101\n", Assist, Assist),
+            ("#00111:01\n#001D6:01\n", Assist, Unassisted),
+            ("#00111:01\n#00136:01\n", Unassisted, Unassisted),
+            ("#00111:01\n#001D1:01\n", Unassisted, Unassisted),
+        ] {
+            for rule in RuleMode::ALL {
+                let transformed = transform(text, &options(rule));
+                let expected = if rule == RuleMode::Lr2 { lr2 } else { others };
+                assert_eq!(transformed.assist_runtime.level, expected, "{rule:?} {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_arrangement_decides_whether_an_lr2_mine_is_on_the_scratch_lane() {
+        for text in ["#001D1:01\n", "#001D6:01\n"] {
+            let mut seen = [false; 2];
+            for seed in 0..64 {
+                let mut options = options(RuleMode::Lr2);
+                options.arrange = ArrangeOption::RandomEx;
+                options.arrange_seed = Some(seed);
+                let transformed = transform(text, &options);
+                let on_scratch = !transformed.chart.lane_notes[Lane::Scratch.index()].is_empty();
+                seen[usize::from(on_scratch)] = true;
+                // RANDOM-EX is a Light Assist by itself.
+                let expected =
+                    if on_scratch { AssistLevel::Assist } else { AssistLevel::LightAssist };
+                assert_eq!(transformed.assist_runtime.level, expected, "{text:?} {seed}");
+            }
+            assert_eq!(seen, [true; 2], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_adds_a_scratch_mine_raises_the_lr2_assist_and_its_comparisons() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("scratch.bmc");
+        std::fs::write(
+            &path,
+            "#BPM 120\n#WAV01 a.wav\n#00219:01\n#CONDITIONAL 0.99\n#WHEN SCORE>=0\n\
+             #001D6:01\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n",
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        for rule in RuleMode::ALL {
+            let other = if rule == RuleMode::Lr2 { RuleMode::Beatoraja } else { RuleMode::Lr2 };
+            boot.profile_config.play.rule_mode = rule;
+            boot.profile_config.play.additional_rules = vec![other];
+            boot.profile_config.play.assist.auto_scratch = true;
+            let mut session = load_prepared_play_session_for_chart(
+                &boot.library_db,
+                id,
+                &boot.profile_config,
+                PlaySessionOptions {
+                    assist: boot.profile_config.play.assist,
+                    compare_rules: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .session;
+            assert_eq!(session.comparisons.len(), 1);
+            assert_eq!(session.assist.level, AssistLevel::None);
+            session.audio_clock.pause_at(TimeUs(2_100_000));
+            bmz_gameplay::session::advance_session_frame(
+                &mut session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            assert_ne!(session.chart.metadata.conditional_revision, 0, "{rule:?}");
+            let expected =
+                if rule == RuleMode::Lr2 { AssistLevel::Assist } else { AssistLevel::None };
+            assert_eq!(session.result_assist().level, expected, "{rule:?}");
+            assert_eq!(session.comparisons[0].session.result_assist().level, expected, "{rule:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod lr2_tests {
     use super::*;
 
@@ -2449,11 +2560,14 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        crate::assist::merge_auto_scratch_assist_level(
+        let assisted = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
             &chart,
             auto_scratch_lanes,
+            options.chart_rule(),
         );
+        // Only the LR2 rule follows a branch that is read while the play runs.
+        chart.metadata.lr2_auto_scratch_assist = lr2 && assisted;
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;

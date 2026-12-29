@@ -341,6 +341,9 @@ pub struct FinishSessionSnapshot {
     reference_total: Option<u32>,
     kaleid: bmz_chart::kaleid::KaleidPlayEvidence,
     pub(crate) replay_playback: bool,
+    /// CONSTANT was on while the play was scored, even if it was turned off again. In a replay
+    /// playback this is the viewer's setting, not the recorded play's.
+    constant_used: bool,
     replay_lane_mask: bool,
     rule_mode: bmz_gameplay::rule::RuleMode,
     judge_percent: i32,
@@ -473,6 +476,7 @@ impl FinishSessionSnapshot {
                 has_bga: Some(session.chart.metadata.has_bga),
                 has_random_sequence: Some(session.chart.metadata.has_bms_random),
             },
+            constant_used: session.constant_used,
             result: play_result_from_session(session),
             auto_scratch_lanes: session.auto_scratch_lanes,
             replay_events: session.replay_recorder.events.clone(),
@@ -1031,9 +1035,13 @@ pub(crate) fn play_score_submission(
     payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
     if snapshot.rule_mode == RuleMode::Lr2 {
         let options = [
-            ("freq_semitones", serde_json::json!(0)),
-            // A play with CONSTANT has no history row, so none is ever queued.
-            ("constant_used", serde_json::json!(false)),
+            // A play with FREQ or CONSTANT is not queued. A caller that builds its submission
+            // without asking still shows both, and the payload check refuses them.
+            ("freq_semitones", serde_json::json!(applied_arrange.freq_semitones)),
+            (
+                "constant_used",
+                serde_json::json!(snapshot.constant_used && !snapshot.replay_playback),
+            ),
             ("g_battle", serde_json::json!(is_g_battle(snapshot))),
             ("gauge_auto_shift", serde_json::json!(snapshot.gauge_auto_shift.mode.as_str())),
         ];

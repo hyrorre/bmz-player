@@ -3811,6 +3811,43 @@ fn an_lr2_single_play_is_sent_with_a_normal_2p_option() {
     crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
 }
 
+/// A submission built without asking the queueing gate still says what the play used.
+#[test]
+fn an_lr2_payload_shows_freq_and_constant_and_is_refused_by_itself() {
+    let plain = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    let check = crate::ir::bms_ir::ensure_score_payload_supported;
+    let session = lr2_submit_session();
+    let payload = lr2_submission(&session, &plain);
+    assert_eq!(payload.play_options["freq_semitones"], serde_json::json!(0));
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(false));
+    check(&payload).unwrap();
+
+    for semitones in [3, -3] {
+        let applied = AppliedArrange { freq_semitones: semitones, ..plain.clone() };
+        let payload = lr2_submission(&session, &applied);
+        assert_eq!(payload.play_options["freq_semitones"], serde_json::json!(semitones));
+        assert_eq!(check(&payload).unwrap_err().to_string(), "LR2 rule FREQ scores are not sent");
+    }
+
+    let mut constant = lr2_submit_session();
+    constant.set_constant_enabled(true);
+    constant.set_constant_enabled(false);
+    let mut payload = lr2_submission(&constant, &plain);
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(true));
+    assert!(check(&payload).is_err());
+    // Even with a clear that any play can have, the flag alone refuses it.
+    payload.result.clear = "Normal".into();
+    assert_eq!(check(&payload).unwrap_err().to_string(), "LR2 rule assisted scores are not sent");
+
+    // The viewer's CONSTANT is not part of a replayed play.
+    constant.replay_player = Some(bmz_gameplay::replay::ReplayPlayer::default());
+    let payload = lr2_submission(&constant, &plain);
+    assert_eq!(payload.play_options["constant_used"], serde_json::json!(false));
+}
+
 /// JUDGE AREA and MARK NOTE only draw: the play is sent without an assist.
 #[test]
 fn an_lr2_play_with_display_only_assists_is_sent() {
@@ -3908,6 +3945,83 @@ fn finish_lr2(
     )
     .unwrap();
     (finished, score_db)
+}
+
+/// AUTO SCRATCH over an empty lane is a normal play; over a mine alone it is saved as a clear
+/// lamp only and not sent.
+#[test]
+fn an_lr2_auto_scratch_play_is_sent_only_when_the_scratch_lane_is_empty() {
+    use crate::ir::bms_ir::{BmsIrCapabilities, RankingSession};
+
+    let player_id = 7_700_003;
+    let mut config = all_ir_providers();
+    for provider in &mut config.providers {
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            provider.account_id = player_id.to_string();
+        }
+    }
+    let base_url = reqwest::Url::parse(&config.providers[2].base_url).unwrap();
+    RankingSession::logged_in_with(
+        &base_url,
+        player_id,
+        BmsIrCapabilities { lr2_rule_submit: true, ..Default::default() },
+    );
+    let applied = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    for scratch in [None, Some(NoteKind::Invisible), Some(NoteKind::Mine)] {
+        let mut session = lr2_submit_session();
+        let chart = Arc::make_mut(&mut session.chart);
+        if let Some(kind) = scratch {
+            let mut note = chart.lane_notes[Lane::Key1.index()][0].clone();
+            note.id = NoteId(9);
+            note.lane = Lane::Scratch;
+            note.kind = kind;
+            chart.lane_notes[Lane::Scratch.index()].push(note);
+        }
+        crate::assist::merge_auto_scratch_assist_level(
+            &mut session.assist,
+            chart,
+            &[Lane::Scratch],
+            session.rule_mode,
+        );
+        crate::assist::move_auto_scratch_notes_to_background(chart, &[Lane::Scratch]);
+        session.auto_scratch_lanes[Lane::Scratch.index()] = true;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut score_db = open_score_db();
+        let mut network_db = open_network_db();
+        let finished = finish_session_result(
+            &mut score_db,
+            &mut network_db,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &profile_paths(root.path()),
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &session,
+                source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 1_700_000_000,
+                applied_arrange: &applied,
+                target_ex_score: None,
+                score_key: score_key(&session),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+        let mine = scratch == Some(NoteKind::Mine);
+        let jobs = network_db.pending_ir_score_jobs(1_700_000_000, 10).unwrap();
+        assert_eq!(jobs.len(), usize::from(!mine), "{scratch:?}");
+        assert_eq!(finished.summary.clear_type == ClearType::AssistEasy, mine, "{scratch:?}");
+        assert_eq!(score_db.recent_history(10, 0).unwrap().is_empty(), mine, "{scratch:?}");
+    }
 }
 
 #[test]

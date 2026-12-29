@@ -1223,7 +1223,7 @@ payloadと署名は次のとおりです。
   - 読み込み完了後のDecide・Play・リザルトでは、分岐と配置を反映した自分の採点数を使います。通常プレイのAUTO SCRATCHなど、アシストが実際に効いたときは省略します。起動時の `--auto-scratch on` も、譜面を読み込んでからプレイ目標を決めます。
   - 7Kから6K・8Kへの変換を適用するときは、選曲時も読み込み後も省略します。配置できないノーツがBGMに移ることがあり、問い合わせる元の7K譜面と採点数が異なるためです。
 - 送信の対象は、Beatoraja / LR2orajaのルール、実際のLN / CN / HCN、Off / Flip / Battle / Battle ASの、4 / 5 / 6 / 7 / 8 / 9 / 10 / 14 / 24 / 48Kです。BattleとBattle ASは別の区分、G-BATTLEは通常の区分を使います。4 / 6 / 8KもBMS-IRの正規のキーモードとして送ります。
-- LR2ルールのスコアの `play_options` には、`freq_semitones`（整数の0）、`constant_used`（`false`）、`g_battle`、`gauge_auto_shift`（`Off` / `Continue` / `HardToGroove` / `BestClear` / `SelectToUnder`）を加えます。seedは`seed_scheme: "lr2"`とLR2のseed（10進数の文字列）で、配置にseedがなければ両方を省きます。`seed`は送りません。
+- LR2ルールのスコアの `play_options` には、`freq_semitones`（整数の半音値）、`constant_used`（採点中にCONSTANTを一度でもONにしたか）、`g_battle`、`gauge_auto_shift`（`Off` / `Continue` / `HardToGroove` / `BestClear` / `SelectToUnder`）を加えます。seedは`seed_scheme: "lr2"`とLR2のseed（10進数の文字列）で、配置にseedがなければ両方を省きます。`seed`は送りません。`freq_semitones`が0でない、または`constant_used`が`true`の送信内容は、キュー登録時と送信直前の確認で拒否します。
 - DX、full autoplay、リプレイ再生、プラクティス、実効アシスト、リプレイファイルの送受信、local backfillは対象外です。
 - クリアは`Failed` / `Easy` / `Normal` / `Hard` / `ExHard` / `FullCombo` / `Perfect` / `Max`と、`gauge`が`AssistEasy`の`LightAssistEasy`を送ります。後者はASSIST EASYゲージ（GASの最終ゲージを含む）のクリアで、実効アシストのプレイはqueueに入りません。実効Assistのランプである`AssistEasy`は送りません。ランプを`Easy`などへ置き換えて送ることもしません。
 - コース中の単曲のスコアには`course_stage=true`を付け、保存時と同じくNoPlay / FullCombo / Perfect / Maxへ丸めたランプを送ります。ゲージ枯渇や手動中断でNoPlayとなった曲も、送信するBP・CBと`UpdateScore`の比較値にはその曲の未処理ノーツを含めます。最後のコース / 段位のscoreは別のjobとして送ります。

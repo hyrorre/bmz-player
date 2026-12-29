@@ -394,7 +394,7 @@ S-RANDOMは従来のBMZ既定方式で配置します。この場合、実際に
 | `LONGNOTE=ADD LN` | 通常ノートをLNに変換 | なし | 通常保存 |
 | `LONGNOTE=ADD CN/HCN/ALL` | CN / HCNを実際に追加 | Assist | clear-only |
 | `MINE=ADD RANDOM/NEAR/BLANK` | Mineを追加 | なし | 通常保存 |
-| AUTO SCRATCH | 全譜面オプション適用後、自分側のスクラッチレーンに採点対象ノーツがある | Assist | clear-only |
+| AUTO SCRATCH | 全譜面オプション適用後、自分側のスクラッチレーンに採点対象ノーツがある。LR2ルールは地雷・ポーション・フリーゾーンも数える | Assist | clear-only |
 
 LR2ルールでは、開始時かプレイ中に一度でもCONSTANTがONだったプレイを、Light Assist以上として扱います。
 途中でOFFに戻しても変わりません。BPMが固定の譜面でも同じです。ほかのルールの扱いは変わりません。
@@ -410,6 +410,14 @@ AUTO SCRATCHはLR2 / LR2oraja Endless Dreamの同名オプションに合わせ�
 全体AUTOPLAYではもともと保存しません。DP OPTIONの`BATTLE`と併用した場合は`BATTLE AS`
 として専用bucketに通常保存し、アシスト扱いにしない（LR2もD-BATTLE中のAUTO SCRATCHを
 イージー扱いにしない）です。CLIの`--auto-scratch on`は従来どおりスコア・リプレイを保存しません。
+
+LR2ルールでは、OpenLR2はスクラッチレーンが空でもベストを更新しません。BMZはあえて実際の効果で
+判定します。全譜面オプション適用後の自分側のスクラッチレーンに通常ノーツ・LN・地雷（BMZの拡張の
+ポーションとフリーゾーンもプレーに影響しなくなるため含む）が1つでもあればAssistで、BMS-IRには
+送りません。空か不可視ノーツだけなら、ほかの条件を満たせば通常保存して送ります。プレー中に読む
+分岐（`#CONDITIONAL`）がこれらを追加した場合も、その時点からAssistです。BATTLE ASは変わりません。
+比較表示は主ルールのアシストを引き継ぎます。主ルールがLR2なら比較側もAssistになり、ほかのルールが
+主ルールなら、LR2の比較側も主ルールの判定のままです。
 
 ### AUTO SCRATCHの採点
 
