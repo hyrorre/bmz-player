@@ -81,9 +81,10 @@ pub struct ChartMetadata {
     pub lr2_pms_scratch: bool,
     pub conditional_evaluation_times: Vec<TimeUs>,
     pub conditional_revision: usize,
-    /// Set when the LR2 rule's AUTO SCRATCH took a note, mine, potion or free zone from the
-    /// player. A branch read during play raises the play's assist with it.
-    pub lr2_auto_scratch_assist: bool,
+    /// The time of the first note, mine, potion or free zone the LR2 rule's AUTO SCRATCH took
+    /// from the player in this chart. Undecided branches are in the chart as DEFAULT, so the
+    /// play counts it only once it is settled (`GameSession::lr2_auto_scratch_settled`).
+    pub lr2_auto_scratch_from: Option<TimeUs>,
     /// File syntax used to import the chart. Runtime transforms preserve this provenance.
     pub source_format: ChartSourceFormat,
     pub bmson_source: Option<std::sync::Arc<BmsonSource>>,
@@ -234,7 +235,7 @@ impl Default for ChartMetadata {
             lr2_pms_scratch: false,
             conditional_evaluation_times: Vec::new(),
             conditional_revision: 0,
-            lr2_auto_scratch_assist: false,
+            lr2_auto_scratch_from: None,
             source_format: ChartSourceFormat::Unknown,
             bmson_source: None,
             title: String::new(),

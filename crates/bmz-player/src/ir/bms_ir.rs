@@ -1357,6 +1357,43 @@ mod tests {
         assert_eq!(other_requests.try_iter().count(), 1);
     }
 
+    #[tokio::test]
+    async fn a_failed_login_by_hand_never_shortens_the_wait() {
+        let limited = |headers: &'static [(&'static str, &'static str)]| MockResponse {
+            status: "429 Too Many Requests",
+            headers,
+            body: "{}",
+        };
+        let (base_url, requests) = spawn_mock_server(vec![
+            limited(&[("Retry-After", "900")]),
+            limited(&[]),
+            limited(&[("Retry-After", "1800")]),
+            limited(&[("Retry-After", "30")]),
+            ok(r#"{"ok":true,"player_id":7700303}"#),
+        ]);
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        let start = tokio::time::Instant::now();
+        let waits = |seconds| {
+            let at = start + std::time::Duration::from_secs(seconds);
+            RankingSession::login_waits(&base_url, "7700303", at)
+        };
+        assert!(client.ranking_capabilities_at("7700303", "token", start).await.is_err());
+
+        // The default minute of a 429 without the header does not replace 900 s.
+        assert!(client.login("7700303", "token").await.is_err());
+        assert!(waits(120) && waits(899) && !waits(960));
+        // A longer wait does, and a shorter one after it does not.
+        assert!(client.login("7700303", "token").await.is_err());
+        assert!(waits(1799));
+        assert!(client.login("7700303", "token").await.is_err());
+        assert!(waits(1799) && !waits(1860));
+
+        client.login("7700303", "token").await.unwrap();
+        assert!(!waits(0));
+        assert_eq!(requests.try_iter().count(), 5);
+    }
+
     fn battle_query(base_url: &str) -> ChartRankingQuery {
         ChartRankingQuery {
             bms_ir_session: RankingSession::current(base_url, "123"),

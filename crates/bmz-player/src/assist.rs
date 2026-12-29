@@ -25,7 +25,9 @@ mod auto_scratch;
 pub(crate) mod beatoraja;
 mod extra_notes;
 
-pub use auto_scratch::{has_auto_scratch_notes, move_auto_scratch_notes_to_background};
+pub use auto_scratch::{
+    first_auto_scratch_time, has_auto_scratch_notes, move_auto_scratch_notes_to_background,
+};
 
 pub const EXPAND_JUDGE_MASK: u32 = 1 << 0;
 pub const CONSTANT_MASK: u32 = 1 << 1;

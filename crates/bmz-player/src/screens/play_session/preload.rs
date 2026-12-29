@@ -2560,14 +2560,20 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        let assisted = crate::assist::merge_auto_scratch_assist_level(
-            &mut assist_runtime,
+        // The LR2 rule keeps a chart with branches to be read apart: what its DEFAULT branches
+        // hold is not yet part of the play.
+        let mut provisional = assist_runtime;
+        let undecided = lr2 && chart.metadata.conditional.is_some();
+        crate::assist::merge_auto_scratch_assist_level(
+            if undecided { &mut provisional } else { &mut assist_runtime },
             &chart,
             auto_scratch_lanes,
             options.chart_rule(),
         );
-        // Only the LR2 rule follows a branch that is read while the play runs.
-        chart.metadata.lr2_auto_scratch_assist = lr2 && assisted;
+        if lr2 {
+            chart.metadata.lr2_auto_scratch_from =
+                crate::assist::first_auto_scratch_time(&chart, auto_scratch_lanes);
+        }
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;

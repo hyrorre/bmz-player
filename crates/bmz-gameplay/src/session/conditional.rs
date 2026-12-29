@@ -66,6 +66,19 @@ pub fn next_evaluation(session: &GameSession) -> Option<TimeUs> {
     next_evaluation_for(&session.chart, &session.conditional)
 }
 
+/// Records the LR2 AUTO SCRATCH assist once it is settled. The comparisons inherit the
+/// primary's, as at the start.
+pub(super) fn settle_auto_scratch(session: &mut GameSession) {
+    if !session.lr2_auto_scratch_settled() {
+        return;
+    }
+    session.assist.level = session.assist.level.max(AssistLevel::Assist);
+    for comparison in &mut session.comparisons {
+        let other = &mut comparison.session;
+        other.assist.level = other.assist.level.max(AssistLevel::Assist);
+    }
+}
+
 pub(super) fn uses_ordered_timeline(chart: &PlayableChart) -> bool {
     chart.metadata.conditional.is_some()
         || !chart.metadata.free_zones.is_empty()
@@ -405,15 +418,6 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
     let previous_chart = std::mem::replace(&mut session.chart, Arc::new(chart));
-    // The saved assist stays once any branch of the play needed it. The comparisons
-    // inherit the primary's, as at the start.
-    if session.chart.metadata.lr2_auto_scratch_assist {
-        session.assist.level = session.assist.level.max(AssistLevel::Assist);
-        for comparison in &mut session.comparisons {
-            let other = &mut comparison.session;
-            other.assist.level = other.assist.level.max(AssistLevel::Assist);
-        }
-    }
     let shared_index = session.judge.index_branch(&session.chart, None);
     session.timing_map = shared_index.timing_map().clone();
     for comparison in &mut session.comparisons {

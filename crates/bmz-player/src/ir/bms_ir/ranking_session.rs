@@ -133,7 +133,12 @@ impl RankingSession {
         };
         // A server can name any number of seconds; a day is past any retry that matters.
         let until = now + delay.min(Duration::from_secs(24 * 60 * 60));
-        LOGIN_WAITS.lock().unwrap().insert(Self::key(base_url, player_id), (until, status));
+        // A later failure, such as of a login by hand during the wait, never shortens it.
+        let mut waits = LOGIN_WAITS.lock().unwrap();
+        let wait = waits.entry(Self::key(base_url, player_id)).or_insert((until, status));
+        if until > wait.0 {
+            *wait = (until, status);
+        }
     }
 
     #[cfg(test)]

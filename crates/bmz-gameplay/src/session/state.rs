@@ -484,11 +484,25 @@ impl GameSession {
     /// 全レーンのリプレイ再生は、記録時ではなく今の表示設定なので対象外。
     pub fn result_assist(&self) -> AssistRuntime {
         let mut assist = self.assist;
+        if self.lr2_auto_scratch_settled() {
+            assist.level = assist.level.max(AssistLevel::Assist);
+        }
         let replay_playback = self.replay_player.is_some() && self.replay_lane_mask.is_none();
         if self.rule_mode == RuleMode::Lr2 && self.constant_used && !replay_playback {
             assist.level = assist.level.max(AssistLevel::LightAssist);
         }
         assist
+    }
+
+    /// Whether the LR2 rule's AUTO SCRATCH took something that is part of the play. A branch
+    /// changes nothing before its evaluation, so what comes before the earliest undecided one
+    /// stays. At the end of a play the DEFAULT branches left in the chart are what was played.
+    pub fn lr2_auto_scratch_settled(&self) -> bool {
+        self.rule_mode == RuleMode::Lr2
+            && self.chart.metadata.lr2_auto_scratch_from.is_some_and(|first| {
+                matches!(self.state, PlayState::Finished | PlayState::Failed)
+                    || super::conditional::next_evaluation(self).is_none_or(|at| first < at)
+            })
     }
 
     /// Read the resolved modes from the same chart the judge is advancing.

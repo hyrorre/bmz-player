@@ -4024,6 +4024,119 @@ fn an_lr2_auto_scratch_play_is_sent_only_when_the_scratch_lane_is_empty() {
     }
 }
 
+/// A scratch mine of a branch counts for LR2's AUTO SCRATCH only once the branch is part of the
+/// play: chosen, or left as the DEFAULT of a play that ended first.
+#[test]
+fn an_lr2_auto_scratch_play_counts_only_the_branches_it_played() {
+    use crate::screens::play_session::{PlaySessionOptions, load_prepared_play_session_for_chart};
+    use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+
+    const MINE: &str = "#005D6:01\n";
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.profile_config.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+    boot.profile_config.play.assist.auto_scratch = true;
+    // (common rows, chosen branch, DEFAULT, second block, stop before the choice,
+    //  assisted before the choice, assisted at the end)
+    let cases = [
+        ("", "", MINE, "", false, false, false),
+        ("", MINE, "", "", false, false, true),
+        ("#000D6:0001\n", "", "", "", false, true, true),
+        // A common mine behind an undecided block counts once the block is decided.
+        ("#005D6:01\n", "", "", "", false, false, true),
+        ("", "", MINE, "", true, false, true),
+        ("", "", "#005D6:00\n#00536:01\n", "", true, false, false),
+        (
+            "",
+            "",
+            "",
+            "#CONDITIONAL 3\n#WHEN SCORE>=0\n#DEFAULT\n#005D6:01\n#ENDCONDITIONAL\n",
+            false,
+            false,
+            false,
+        ),
+        (
+            "",
+            "",
+            "",
+            "#CONDITIONAL 3\n#WHEN SCORE>=0\n#005D6:01\n#DEFAULT\n#ENDCONDITIONAL\n",
+            false,
+            false,
+            true,
+        ),
+    ];
+    for (index, (common, chosen, default, second, stop, before, after)) in
+        cases.into_iter().enumerate()
+    {
+        let path = data.paths.data_dir.join(format!("scratch{index}.bmc"));
+        std::fs::write(
+            &path,
+            format!(
+                "#BPM 120\n#TITLE {index}\n#WAV01 a.wav\n#00619:01\n{common}#CONDITIONAL 0.99\n\
+                 #WHEN SCORE>=0\n#00211:01\n{chosen}#DEFAULT\n#00211:01\n{default}\
+                 #ENDCONDITIONAL\n{second}"
+            ),
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        let mut session = load_prepared_play_session_for_chart(
+            &boot.library_db,
+            id,
+            &boot.profile_config,
+            PlaySessionOptions { assist: boot.profile_config.play.assist, ..Default::default() },
+        )
+        .unwrap()
+        .session;
+        let advance = |session: &mut GameSession, at: i64| {
+            session.audio_clock.pause_at(TimeUs(at));
+            bmz_gameplay::session::advance_session_frame(
+                session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+        };
+        let assisted = |session: &GameSession| session.result_assist().level == AssistLevel::Assist;
+        advance(&mut session, 1_000_000);
+        assert_eq!(assisted(&session), before, "before {index}");
+        for (lane, at) in [(Lane::Key1, 4_000_000), (Lane::Key7, 12_000_000)] {
+            session.conditional.pending_inputs.push(InputEvent {
+                lane,
+                kind: InputKind::Press,
+                time: TimeUs(at),
+                source: InputSource::Human,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            });
+        }
+        if stop {
+            session.manually_stopped = true;
+            session.state = PlayState::Failed;
+            advance(&mut session, 1_100_000);
+        } else {
+            for at in (2_000_000..=30_000_000).step_by(500_000) {
+                advance(&mut session, at);
+            }
+        }
+        assert_eq!(assisted(&session), after, "after {index}");
+        if stop {
+            continue;
+        }
+        assert_eq!(session.state, PlayState::Finished, "{index}");
+        assert_eq!(session.score.ex_score(), 4, "{index}");
+        let (finished, score_db) = finish_lr2(&session, FinishResultMode::Normal);
+        let history = score_db.recent_history(10, 0).unwrap();
+        let best = score_db.best_scores_for_charts(&[score_key(&session)]).unwrap().pop().unwrap();
+        let expected = if after { (ClearType::AssistEasy, 0, 0) } else { (ClearType::Max, 1, 4) };
+        assert_eq!(
+            (finished.summary.clear_type, history.len(), best.ex_score),
+            expected,
+            "{index}"
+        );
+    }
+}
+
 #[test]
 fn an_lr2_play_with_constant_is_saved_as_light_assist() {
     let mut session = lr2_submit_session();
