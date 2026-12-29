@@ -139,6 +139,77 @@ impl HlnState {
 }
 
 impl JudgeCore {
+    /// Preview the next gauge crossing without advancing any body. An edge
+    /// can have integrated a body past the lane's last integer poll.
+    pub(crate) fn next_hln_tick(&self, chart: &PlayableChart, until: TimeUs) -> Option<TimeUs> {
+        self.hln
+            .bodies
+            .iter()
+            .filter(|body| !body.ended && body.activated.is_some())
+            .filter_map(|body| {
+                let pair = &chart.long_notes[body.pair_index];
+                if chart.is_free_zone_inner(pair.start_note_id) {
+                    return None;
+                }
+                let mut counter = body.counter;
+                integrate(&mut counter, body.held, body.last, until.min(pair.end_time))
+            })
+            .min()
+    }
+
+    /// Collect one repeating period in a quiet gap. Several HLNs may
+    /// overlap on one lane, so its display timer alone is insufficient.
+    pub(crate) fn append_hln_cycle(
+        &self,
+        chart: &PlayableChart,
+        from: TimeUs,
+        to: TimeUs,
+        ticks: &mut Vec<HoldGaugeEvent>,
+    ) -> bool {
+        if !self.hln.initialized {
+            return false;
+        }
+        for body in self.hln.bodies.iter().filter(|body| !body.ended) {
+            let pair = &chart.long_notes[body.pair_index];
+            if body.activated.is_none() && pair.start_time >= to {
+                continue;
+            }
+            if body.activated.is_none()
+                || body.last != from
+                || pair.end_time <= to
+                || body.active.is_some_and(|active| active.pending_release.is_some())
+            {
+                return false;
+            }
+            let mut counter = body.counter;
+            let end = TimeUs(from.0 + INTERVAL_US);
+            let Some(time) = integrate(&mut counter, body.held, from, end) else {
+                return false;
+            };
+            if counter != body.counter {
+                return false;
+            }
+            if !chart.is_free_zone_inner(pair.start_note_id) {
+                ticks.push(HoldGaugeEvent {
+                    start_note_id: pair.start_note_id,
+                    lane: pair.lane,
+                    time,
+                    increase: body.held,
+                });
+            }
+        }
+        true
+    }
+
+    /// Only after checking the complete cycle, including the other holds.
+    pub(crate) fn skip_hln_cycles(&mut self, to: TimeUs) {
+        for body in &mut self.hln.bodies {
+            if !body.ended && body.activated.is_some() {
+                body.last = to;
+            }
+        }
+    }
+
     /// Lane holds own LN/CN/HCN. Each HLN owns its pending grade separately.
     pub(crate) fn active_longs(&self, lane: Lane) -> impl Iterator<Item = &ActiveLongNote> {
         self.lanes[lane.index()].active_long.iter().chain(

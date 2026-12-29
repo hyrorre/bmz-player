@@ -790,6 +790,30 @@ fn replay_comparison_seeks_match_independent_playback_and_invalidate_changed_win
 }
 
 #[test]
+fn replay_seek_rebuilds_checkpoints_when_only_delivery_metadata_changes() {
+    use bmz_core::replay::ReplayScorePosition;
+
+    let mut template = replay_session(LongNoteMode::Ln, false);
+    let events = &mut template.replay_player.as_mut().unwrap().events;
+    events[4].applied_after = Some(TimeUs(1_560_000));
+    events[5].applied_after = Some(TimeUs(1_560_000));
+    let mut cache = ReplaySeekCache::with_layout(500_000, 4);
+    let mut prepare = |template: &GameSession, target, expected| {
+        let mut session = fresh_seek_session(template);
+        cache.prepare(&mut session, TimeUs(target));
+        assert_eq!(cache.checkpoint_count(), expected, "seek to {target}");
+    };
+    prepare(&template, 500_000, 1);
+    prepare(&template, 1_000_000, 2);
+    template.replay_player.as_mut().unwrap().late_batch_starts = vec![5];
+    prepare(&template, 1_500_000, 1);
+    prepare(&template, 2_000_000, 2);
+    template.replay_player.as_mut().unwrap().input_grace =
+        vec![ReplayScorePosition { input_count: 5, time: TimeUs(1_559_000) }];
+    prepare(&template, 2_500_000, 1);
+}
+
+#[test]
 fn replay_seek_invalidates_checkpoints_when_rank_compatibility_changes() {
     use bmz_chart::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec};
 

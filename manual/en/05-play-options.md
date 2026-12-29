@@ -136,6 +136,11 @@ The rule sets the timing windows, gauges, and score calculation together. Scores
 | DX | The same rules as DX MODE in LR2oraja Endless Dream |
 | LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved only on this computer and are not sent to any IR |
 
+Under **F1 → Play → Scoring rules**, you can select several rules, including LR2. After playing a single song manually or watching its replay, press **F7** on the results screen to switch rules.
+All rules use the chart loaded for the primary rule. Comparison scores are never saved.
+
+When you select only LR2, **Judgement algorithm** is locked. If you also select beatoraja, LR2oraja, or DX, you can change the setting. It applies only to those other rules.
+
 To see scores imported from LR2 or beatoraja, use the rule they were imported into.
 
 ## Assist

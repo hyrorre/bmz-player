@@ -3029,6 +3029,255 @@ fn replay_comparison_results_switch_without_saving_or_submitting_either_rule() {
     std::fs::remove_dir_all(paths.root_dir).unwrap();
 }
 
+fn finish_comparison_play(session: &mut GameSession, press: Option<TimeUs>) {
+    if let Some(time) = press {
+        session.conditional.pending_inputs.push(bmz_core::input::InputEvent {
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time,
+            source: InputSource::Human,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        });
+    }
+    let end = TimeUs(session.chart.end_time.0 + bmz_gameplay::session::SESSION_END_MARGIN_US + 1);
+    session.audio_clock.pause_at(end);
+    bmz_gameplay::session::advance_session_frame(
+        session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert_eq!(session.state, PlayState::Finished);
+}
+
+fn saved_primary_replay(live: &GameSession) -> crate::storage::replay::ReplayFile {
+    use crate::storage::replay::{load_replay, save_replay};
+
+    let root = tempfile::tempdir().unwrap();
+    let finished = finish_with_all_providers(
+        &mut open_score_db(),
+        &mut open_network_db(),
+        &profile_paths(root.path()),
+        live,
+        1_700_000_200,
+    );
+    let path = root.path().join("saved.bmzreplay");
+    save_replay(&path, finished.stored.pending_replay.as_ref().unwrap()).unwrap();
+    let replay = load_replay(&path).unwrap();
+    assert_eq!(replay.rule_mode, Some(live.rule_mode));
+    replay
+}
+
+#[test]
+fn lr2_replay_preserves_a_late_comparison_bad_outside_the_primary_input_stream() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+    chart.end_time = TimeUs(1_000_000);
+    let chart = Arc::new(chart);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+    let options = PlaySessionOptions {
+        rule_mode: RuleMode::Lr2,
+        gauge_override: Some(GaugeType::Normal),
+        compare_rules: true,
+        ..Default::default()
+    };
+    let mut live = build_game_session(chart.clone(), &profile, options.clone());
+    live.audio_clock.pause_at(TimeUs(1_201_000));
+    bmz_gameplay::session::advance_session_frame(
+        &mut live,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert!(live.scoring_closed_at.is_some());
+    assert!(live.comparisons[0].session.scoring_closed_at.is_none());
+    finish_comparison_play(&mut live, Some(TimeUs(1_205_000)));
+    assert_eq!(live.comparisons[0].session.score.judges.slow_bad, 1);
+
+    let saved = saved_primary_replay(&live);
+    assert!(saved.events.is_empty());
+    assert_eq!(saved.post_settlement_events.len(), 1);
+    assert_eq!(saved.post_settlement_events, live.replay_recorder.post_settlement_events);
+    let mut player = saved.player();
+    assert!(player.poll_until(TimeUs(3_000_000)).is_empty());
+    assert_eq!(player.next_post_settlement_index, 0);
+    let mut replay = build_game_session(
+        chart,
+        &profile,
+        PlaySessionOptions { replay_player: Some(player), ..options },
+    );
+    finish_comparison_play(&mut replay, None);
+    assert_eq!(replay.score.ghost, live.score.ghost);
+    assert_eq!(replay.comparisons[0].session.score.judges.slow_bad, 1);
+}
+
+#[test]
+fn dx_replays_preserve_configured_judge_window_rates_for_lr2_comparisons() {
+    use crate::config::profile_config::{AssistOptionConfig, ProfileConfig};
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.play.additional_rules = vec![RuleMode::Lr2];
+    for (rate, compare_live) in [(50, true), (50, false), (100, true)] {
+        let assist = AssistOptionConfig {
+            expand_judge: true,
+            key_pgreat_rate: rate,
+            key_great_rate: 100,
+            scratch_pgreat_rate: 100,
+            scratch_great_rate: 100,
+            ..Default::default()
+        };
+        let mut chart = chart();
+        chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+        chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+        chart.end_time = TimeUs(1_000_000);
+        let assist_runtime = crate::assist::apply_chart_assists(&mut chart, assist, 0);
+        assert!(assist_runtime.score_update_enabled());
+        let chart = Arc::new(chart);
+        let mut live = build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions {
+                assist,
+                assist_runtime,
+                compare_rules: compare_live,
+                ..Default::default()
+            },
+        );
+        // 12 ms is inside DX's fixed PGREAT and LR2's normal 18 ms, outside LR2's 50% window.
+        finish_comparison_play(&mut live, Some(TimeUs(1_012_000)));
+        assert_eq!(live.score.ex_score(), 2);
+        let expected = if rate == 50 { 1 } else { 2 };
+        if compare_live {
+            assert_eq!(live.comparisons[0].session.score.ex_score(), expected);
+        }
+
+        let saved = saved_primary_replay(&live);
+        assert_eq!(saved.judge_window_rates, Some(Default::default()));
+        assert_eq!(saved.configured_judge_window_rates.is_some(), rate != 100);
+        let mut replay = build_game_session(
+            chart,
+            &profile,
+            PlaySessionOptions {
+                replay_player: Some(saved.player()),
+                compare_rules: true,
+                ..Default::default()
+            },
+        );
+        finish_comparison_play(&mut replay, None);
+        assert_eq!(replay.score.ex_score(), live.score.ex_score());
+        assert_eq!(replay.comparisons[0].session.score.ex_score(), expected);
+    }
+}
+
+#[test]
+fn lr2_replays_preserve_assist_easy_equal_damage_for_beatoraja_comparisons() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.metadata.total = Some(88.0);
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+    let second = NoteEvent {
+        id: NoteId(2),
+        time: TimeUs(2_000_000),
+        ..chart.lane_notes[Lane::Key1.index()][0].clone()
+    };
+    chart.lane_notes[Lane::Key1.index()].push(second);
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(2_000_000);
+    let chart = Arc::new(chart);
+
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+    let result = |session: &GameSession| {
+        let result = play_result_from_session(session);
+        (result.gauge_value, result.clear_type)
+    };
+    for (enabled, compare_live) in [(true, true), (true, false), (false, true)] {
+        profile.play.assist_easy_equal_damage = enabled;
+        let options = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            gauge_override: Some(GaugeType::AssistEasy),
+            compare_rules: compare_live,
+            ..Default::default()
+        };
+        let mut live = build_game_session(chart.clone(), &profile, options.clone());
+        finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
+        assert_eq!(result(&live), (68.0, ClearType::LightAssistEasy));
+        let expected =
+            if enabled { (59.5, ClearType::Failed) } else { (61.0, ClearType::LightAssistEasy) };
+        assert_eq!(live.comparisons.len(), usize::from(compare_live));
+        if compare_live {
+            assert_eq!(result(&live.comparisons[0].session), expected);
+        }
+
+        let saved = saved_primary_replay(&live);
+        assert_eq!(saved.assist_easy_equal_damage, enabled);
+        profile.play.assist_easy_equal_damage = !enabled;
+        let mut replay = build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions {
+                replay_player: Some(saved.player()),
+                compare_rules: true,
+                ..options
+            },
+        );
+        finish_comparison_play(&mut replay, None);
+        assert_eq!(result(&replay), result(&live));
+        assert_eq!(result(&replay.comparisons[0].session), expected);
+    }
+}
+
+#[test]
+fn lr2_cross_rule_comparisons_never_persist_in_either_direction() {
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::RuleComparison;
+
+    for (primary_rule, comparison_rule) in
+        [(RuleMode::Lr2, RuleMode::Beatoraja), (RuleMode::Beatoraja, RuleMode::Lr2)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let paths = profile_paths(root.path());
+        let mut score = open_score_db();
+        let mut network = open_network_db();
+        let mut primary = assist_easy_session(assist_easy_gauge());
+        primary.rule_mode = primary_rule;
+        let mut other = session();
+        other.rule_mode = comparison_rule;
+        primary.comparisons.push(RuleComparison::new(other));
+        let mut finished =
+            finish_with_all_providers(&mut score, &mut network, &paths, &primary, 1_700_000_200);
+        assert!(finished.cycle_displayed_rule(0));
+        assert_eq!(finished.comparison().unwrap().rule, comparison_rule);
+        assert_eq!(finished.displayed_summary().score_history_id, 0);
+        assert_eq!(score.player_stats().unwrap().play_count, 1);
+        assert_eq!(score.recent_history(10, 0).unwrap().len(), 1);
+        let key = score_key(&primary);
+        assert_eq!(score.best_scores_for_charts(&[key]).unwrap().len(), 1);
+        assert!(
+            score
+                .best_scores_for_charts(&[key.with_rule_mode(comparison_rule)])
+                .unwrap()
+                .is_empty()
+        );
+        let jobs = network.pending_ir_score_jobs(1_700_000_200, 10).unwrap();
+        assert_eq!(jobs.is_empty(), primary_rule == RuleMode::Lr2);
+        for job in jobs {
+            let payload: crate::ir::types::IrScoreSubmission =
+                serde_json::from_str(&job.payload_json).unwrap();
+            assert_eq!(payload.rule.rule_mode, primary_rule.as_str());
+        }
+    }
+}
+
 #[test]
 fn compared_rules_only_store_and_submit_the_primary_attempt() {
     use bmz_gameplay::rule::RuleMode;
@@ -3329,5 +3578,142 @@ fn complete_song_policy_skips_manually_stopped_play() {
             "manually_stopped={manually_stopped}"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn saved_replay_preserves_two_lr2_repolls_at_one_conventional_scoring_time() {
+    use bmz_core::input::{InputEvent, ScratchDirection};
+
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.end_time = TimeUs(1_001_100);
+    chart.lane_notes[Lane::Key1.index()][0].time = chart.end_time;
+    let tap = chart.lane_notes[Lane::Key1.index()][0].clone();
+    for (id, time) in [(2, 999_000), (3, 1_000_000)] {
+        chart.lane_notes[Lane::Scratch.index()].push(NoteEvent {
+            id: NoteId(id),
+            lane: Lane::Scratch,
+            time: TimeUs(time),
+            ..tap.clone()
+        });
+    }
+    chart.total_notes = 3;
+    let chart = Arc::new(chart);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.play.additional_rules = vec![RuleMode::Lr2];
+    let options = PlaySessionOptions {
+        rule_mode: RuleMode::Beatoraja,
+        gauge_override: Some(GaugeType::Normal),
+        compare_rules: true,
+        ..Default::default()
+    };
+    let mut live = build_game_session(chart.clone(), &profile, options.clone());
+    live.offsets.input_offset_us = -5_000;
+    for (lane, direction, time, at) in [
+        (Lane::Key1, None, 1_001_100, 1_006_300),
+        (Lane::Scratch, Some(ScratchDirection::Up), 999_100, 1_006_700),
+        (Lane::Scratch, Some(ScratchDirection::Down), 999_500, 1_007_000),
+    ] {
+        live.conditional.pending_inputs.push(InputEvent {
+            lane,
+            kind: InputKind::Press,
+            time: TimeUs(time),
+            source: InputSource::Human,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: direction,
+        });
+        live.audio_clock.pause_at(TimeUs(at));
+        bmz_gameplay::session::advance_session_frame(
+            &mut live,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+    }
+    finish_comparison_play(&mut live, None);
+    assert_eq!(live.comparisons[0].session.score.ex_score(), 6);
+    let saved = saved_primary_replay(&live);
+    assert_eq!(saved.late_batch_starts, [2]);
+    assert_eq!(saved.input_grace.len(), 2);
+    assert_eq!(saved.input_grace, live.replay_recorder.input_grace);
+    assert_eq!(saved.events, live.replay_recorder.events);
+    assert_eq!(saved.events[1].applied_after, Some(TimeUs(1_001_100)));
+    assert_eq!(saved.events[2].applied_after, saved.events[1].applied_after);
+    let mut replay = build_game_session(
+        chart,
+        &profile,
+        PlaySessionOptions { replay_player: Some(saved.player()), ..options },
+    );
+    finish_comparison_play(&mut replay, None);
+    assert_eq!(replay.score.ghost, live.score.ghost);
+    assert_eq!(replay.comparisons[0].session.score.ex_score(), 6);
+    assert_eq!(replay.comparisons[0].session.gauge, live.comparisons[0].session.gauge);
+}
+
+#[test]
+fn saved_lr2_repoll_keeps_grace_on_the_reordered_late_edge() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use bmz_core::input::InputEvent;
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.end_time = TimeUs(1_000_000);
+    chart.lane_notes[Lane::Key1.index()][0].time = chart.end_time;
+    let chart = Arc::new(chart);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+    for compare_rules in [true, false] {
+        let options = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            gauge_override: Some(GaugeType::Normal),
+            compare_rules,
+            ..Default::default()
+        };
+        let mut live = build_game_session(chart.clone(), &profile, options.clone());
+        live.offsets.input_offset_us = -5_000;
+        for (lane, time, at) in
+            [(Lane::Key1, 1_000_800, 1_006_000), (Lane::Key2, 1_000_500, 1_006_500)]
+        {
+            live.conditional.pending_inputs.push(InputEvent {
+                lane,
+                kind: InputKind::Press,
+                time: TimeUs(time),
+                source: InputSource::Human,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            });
+            live.audio_clock.pause_at(TimeUs(at));
+            bmz_gameplay::session::advance_session_frame(
+                &mut live,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+        }
+        finish_comparison_play(&mut live, None);
+        assert_eq!(live.replay_recorder.events[0].applied_after, None);
+        assert_eq!(live.replay_recorder.events[1].applied_after, Some(TimeUs(1_000_000)));
+        let saved = saved_primary_replay(&live);
+        assert_eq!(saved.input_grace.len(), 1);
+        assert_eq!(saved.input_grace[0].time, TimeUs(998_000));
+        for grace in &saved.input_grace {
+            assert_eq!(saved.events[grace.input_count].lane, Lane::Key2);
+        }
+        let mut replay = build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions { replay_player: Some(saved.player()), ..options },
+        );
+        finish_comparison_play(&mut replay, None);
+        assert_eq!(replay.score.ghost, live.score.ghost);
+        if compare_rules {
+            assert_eq!(
+                replay.comparisons[0].session.score.ghost,
+                live.comparisons[0].session.score.ghost
+            );
+        }
     }
 }

@@ -162,6 +162,12 @@ pub struct GaugeRules {
     pub assist_easy_equal_damage: bool,
 }
 
+impl GaugeRules {
+    fn applies_assist_easy_equal_damage(self) -> bool {
+        self.rule_mode == RuleMode::Beatoraja && self.assist_easy_equal_damage
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GaugeState {
     pub selected: GaugeType,
@@ -169,6 +175,8 @@ pub struct GaugeState {
     pub auto_shift: bool,
     pub auto_shift_mode: GaugeAutoShiftMode,
     pub bottom_shiftable_gauge: GaugeType,
+    /// Preserve the setting for replays even when only a later comparison uses beatoraja.
+    pub configured_assist_easy_equal_damage: bool,
     /// Effective option for this rule, including the parallel ASSIST EASY gauge.
     pub assist_easy_equal_damage: bool,
     pub gauges: Vec<SingleGaugeState>,
@@ -361,8 +369,8 @@ impl GaugeState {
             auto_shift: mode != GaugeAutoShiftMode::Off,
             auto_shift_mode: mode,
             bottom_shiftable_gauge: GaugeType::AssistEasy,
-            assist_easy_equal_damage: rules.rule_mode == RuleMode::Beatoraja
-                && rules.assist_easy_equal_damage,
+            configured_assist_easy_equal_damage: rules.assist_easy_equal_damage,
+            assist_easy_equal_damage: rules.applies_assist_easy_equal_damage(),
             gauges,
         }
     }

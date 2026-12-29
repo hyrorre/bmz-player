@@ -16,8 +16,9 @@ pub struct KaleidPlayEvidence {
     pub branches: Vec<bmz_core::replay::BranchDecision>,
     pub evaluations: Vec<bmz_core::replay::BranchEvaluation>,
     pub ended_at: bmz_core::time::TimeUs,
-    /// Last completed scoring update before a manual stop or explicit completion.
-    /// Older recordings use the stop time itself.
+    /// Last scoring update before a manual stop or explicit completion, or
+    /// the primary gauge's failure time on a non-LR2 clock. Only the first
+    /// two cases stop playback. Older recordings omit the exact cutoff.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scored_through: Option<bmz_core::time::TimeUs>,
     pub manually_stopped: bool,

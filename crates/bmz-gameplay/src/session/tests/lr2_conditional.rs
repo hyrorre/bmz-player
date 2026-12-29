@@ -632,8 +632,83 @@ fn b10_a_rule_comparison_does_not_change_the_primary_result() {
     );
 }
 
+#[test]
+fn lr2_comparison_polls_both_sides_of_the_primarys_fractional_branch() {
+    // The key stays held over a potion in the evaluation's millisecond.
+    // Its release in the next millisecond must not erase that recovery.
+    let body = format!(
+        "{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n#00112:01\n#ENDCONDITIONAL",
+        line(0, "F1", &[(slot_of_ms(1500.6), "0A")]),
+    );
+    let chart = lr2_chart(&body);
+    let input = vec![
+        press_on(Lane::Key1, InputKind::Press, 1_500_100),
+        press_on(Lane::Key1, InputKind::Release, 1_501_000),
+        press_on(Lane::Key1, InputKind::Press, 2_000_000),
+    ];
+    let (_, expected) =
+        play_updates(normal_session(chart.clone(), chart.total_notes, input.clone()), &[2_500_000]);
+    for replay in [false, true] {
+        for updates in [&[2_500_000][..], &[1_500_200, 1_500_600, 1_501_000, 2_500_000]] {
+            let mut other = normal_session(chart.clone(), chart.total_notes, vec![]);
+            let mut primary = session_with_autoplay_chart(other.chart.clone());
+            primary.autoplay = None;
+            if replay {
+                primary.replay_player =
+                    Some(ReplayPlayer::new(expected.replay_recorder.events.clone()));
+                other.replay_player = Some(ReplayPlayer::default());
+            } else {
+                primary.conditional.pending_inputs.extend(input.clone());
+            }
+            primary.comparisons.push(RuleComparison::new(other));
+            drive(&mut primary, updates);
+            let compared = &primary.comparisons[0].session;
+            assert_eq!(compared.conditional.decisions, expected.conditional.decisions);
+            assert_eq!(compared.result_judgements, expected.result_judgements);
+            assert_eq!(compared.gauge, expected.gauge, "replay={replay} {updates:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // C: the cursors and the viewer seek.
+
+#[test]
+fn lr2_branch_holds_comparison_mines_until_the_next_input_is_delivered() {
+    use super::legacy_progression::add_standard_comparison;
+
+    for (offset, mine, release) in [(0, 1500.9, 1_500_700), (-5000, 1499.9, 1_499_700)] {
+        let body = format!(
+            "{}\n#CONDITIONAL 0.7503\n#WHEN SCORE>=0\n#00111:01\n#DEFAULT\n#00112:01\n#ENDCONDITIONAL",
+            line(0, "D1", &[(slot_of_ms(mine), "0A")]),
+        );
+        let chart = lr2_chart(&body);
+        let input = vec![press_on(Lane::Key1, InputKind::Press, 1_300_000)];
+        let mut live = normal_session(chart.clone(), chart.total_notes, input);
+        live.offsets.input_offset_us = offset;
+        add_standard_comparison(&mut live);
+        let start = live.comparisons[0].session.gauge.current().value;
+        if offset < 0 {
+            // The branch at 1500.6 ms only saw the poll at 1499 ms.
+            live.conditional.pending_inputs.push(press_on(Lane::Key3, InputKind::Press, 1_499_100));
+            drive(&mut live, &[1_504_100]);
+            let position = live.conditional.evaluations[0].score_position.unwrap();
+            assert_eq!((position.time, position.input_count), (TimeUs(1_499_000), 2));
+        }
+        live.conditional.pending_inputs.push(press_on(Lane::Key1, InputKind::Release, release));
+        drive(&mut live, &[release - offset, 1_600_000]);
+        assert_eq!(live.comparisons[0].session.gauge.current().value, start);
+        for updates in [&[1_600_000][..], &[1_500_600, 1_600_000]] {
+            let mut replay = replay_of(&chart, &live);
+            add_standard_comparison(&mut replay);
+            drive(&mut replay, updates);
+            assert_eq!(
+                replay.comparisons[0].session.gauge, live.comparisons[0].session.gauge,
+                "{offset} {updates:?}"
+            );
+        }
+    }
+}
 
 /// C1: a potion before the evaluation in its millisecond (1500.2 < B = 1500.6), held through, recovers
 /// once and matches the static chart.

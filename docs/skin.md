@@ -3250,7 +3250,7 @@ beatoraja 0.9.0 の [scoring_rule](https://github.com/exch-bms2/beatoraja/blob/1
 
 ### BMZ Rule Mode / LN Policy Refs
 
-単曲リザルトの ref 1987 と option 1988〜1991 は、判定内訳やグラフと同じく表示中の採点ルールに従います。比較表示中に主ルール名を表示するには text 1011 を使います。
+単曲リザルトの ref 1987 と option 1988〜1991 は、判定内訳やグラフと同じく表示中の採点ルールに従います。通常SCORE（数値 ref 100）の計算式も表示中のルールに合わせて切り替えます。比較表示中に主ルール名を表示するには text 1011 を使います。
 
 BMZの[比較成績](score-persistence.md)は主ルールとターゲットを共有します。互換スキンでは、比較ルールの表示中は主ルールのターゲットを比較に使いません。
 数値のターゲット・率・差分は非表示、text 1 / 3は空文字、グラフ114 / 115は0、比較条件336 / 1336 / 352..354はオフです。
@@ -3947,7 +3947,8 @@ textは空文字、正のoptionはfalseです。数値が0の設定と未取得�
 | 19303 / 19304 / 19305 | 値型bool / enum / number |
 
 editableは変更可能、effectiveは現在のモード・方式で利用する設定かを表します。
-主ルールがLR2の間、703（JUDGE ALGO）はeditable=false / effective=falseで、値は保存値のままです。
+LR2だけを選んだとき、703（JUDGE ALGORITHM）はeditable=false / effective=falseで、値は保存値のままです。
+LR2とほかのルールを選ぶと、どちらが主ルールでも編集でき、説明欄にLR2には設定が反映されないことを示します。
 OFF値、非適用、編集不可は独立します。effectiveは譜面に変換対象ノーツがあることや
 最終Assist判定、スコア送信資格を保証しません。負のoptionは通常の否定規則に従います。
 
@@ -4058,10 +4059,11 @@ beatoraja互換の選曲イベント`13` (`KEY CONFIG`)は、現在の選曲フ�
 (`ref=13`)に渡し、サブアーティスト (`ref=15`)は空にします。カテゴリ、`戻る`、`閉じる`
 には設定値や説明文を付加しません。
 
-現在の設定では使われない行（主ルールがLR2のときの`JUDGE ALGO`）は、JSON/Luaでは未所持譜面と同じ
+現在の設定では使われない行（LR2だけを選んだときの`JUDGE ALGO`）は、JSON/Luaでは未所持譜面と同じ
 image index 4 / text index 8、LR2スキンでは`SRC_BAR_BODY` 5を使います。サブタイトル (`ref=11`)に
 理由文、ジャンル (`ref=13`)に表示言語の「非適用」ラベル（ja: `[非適用]`、en: `[INACTIVE]`）を渡します。バーテキストとアーティスト (`ref=14`)は保存値のままです。
 この行は決定しても編集を始めません。
+LR2とほかのルールを組み合わせた場合は通常の編集できる行を使い、サブタイトルにLR2には設定が反映されないことを示します。
 
 BMZ対応select skinは`songlist`の配列末尾へ次の専用slotを追加できます。
 indexは0始まりです。`image`はsonglist用imagesetの`images`、
@@ -4331,7 +4333,7 @@ NumberProperty側の意味を優先します（例: Selectの`number(78)`はclea
 | 55 | HSFIX (`0=OFF`, `1=START`, `2=MAX`, `3=MAIN`, `4=MIN`) |
 | 78 | gauge auto shift (`0=OFF`, `1=CONTINUE`, `2=HARD TO GROOVE`, `3=BEST CLEAR`, `4=SELECT TO UNDER`) |
 | 308 | 実効LN種別 (`0=LN`, `1=CN`, `2=HCN`) |
-| 340 | judge algorithm (`0=COMBO`, `1=DURATION`, `2=LOWEST`)。主ルールがLR2の間、イベント340はno-opで、refは保存値を返す |
+| 340 | judge algorithm (`0=COMBO`, `1=DURATION`, `2=LOWEST`)。LR2だけを選んだときはイベント340を無視し、refは保存値を返す。ほかのルールと併用するときは変更できる |
 | 341 | bottom shiftable gauge (`0=OFF`, `1=EASY`, `2=NORMAL`) |
 
 譜面プロパティoptionもSelect / Decide / Play / Resultで同じ実効譜面を参照します。

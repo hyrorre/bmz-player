@@ -76,8 +76,12 @@ fn store_play_result_writes_replay_and_score() {
             assist_mask: 0,
             kaleid: Some(evidence.clone()),
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             branch_decisions: Some(decisions.clone()),
             ready_holds: Vec::new(),
+            late_batch_starts: Vec::new(),
+            input_grace: Vec::new(),
+            post_settlement_events: Vec::new(),
             replay_events: vec![ReplayEvent {
                 applied_after: None,
                 lane: Lane::Key1,
@@ -227,8 +231,12 @@ fn store_play_result_skips_autoplay_replay_by_default() {
             assist_mask: 0,
             kaleid: None,
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             branch_decisions: None,
             ready_holds: Vec::new(),
+            late_batch_starts: Vec::new(),
+            input_grace: Vec::new(),
+            post_settlement_events: Vec::new(),
             replay_events: Vec::new(),
             arrange: ArrangeOption::Normal,
             arrange_2p: ArrangeOption::Normal,
@@ -292,8 +300,12 @@ fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
         assist_mask: 0,
         kaleid: None,
         judge_window_rates: None,
+        configured_judge_window_rates: None,
         branch_decisions: None,
         ready_holds: Vec::new(),
+        late_batch_starts: Vec::new(),
+        input_grace: Vec::new(),
+        post_settlement_events: Vec::new(),
         replay_events: vec![ReplayEvent {
             applied_after: None,
             lane: Lane::Key1,
@@ -319,6 +331,68 @@ fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
         update_score: true,
         mode: StorePlayResultMode::Normal,
     }
+}
+
+#[test]
+fn replay_keeps_late_batches_at_the_same_scoring_time() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(root.path());
+    let mut request = manual_replay_request(1);
+    let first = request.replay_events[0];
+    let late = |time| ReplayEvent { applied_after: Some(first.time), time: TimeUs(time), ..first };
+    let events = vec![first, late(8), late(6), late(7), late(5)];
+    request.replay_events = events.clone();
+    let post = vec![late(4), late(3), late(2)];
+    request.post_settlement_events = post.clone();
+    request.late_batch_starts = vec![2, 4, 5, 7];
+    let grace = vec![2, 5]
+        .into_iter()
+        .map(|input_count| bmz_core::replay::ReplayScorePosition {
+            time: TimeUs(first.time.0 - 1),
+            input_count,
+        })
+        .collect::<Vec<_>>();
+    request.input_grace = grace.clone();
+    let config = ReplayConfig {
+        auto_save: true,
+        slot_rules: crate::config::profile_config::default_slot_rules(),
+    };
+    let stored = store_play_result(&mut db, &paths, &config, &play_result(false), request).unwrap();
+    let replay =
+        crate::storage::replay::load_replay(&root.path().join(stored.replay_path)).unwrap();
+    let player = replay.player();
+    assert_eq!(player.events, events);
+    assert_eq!(player.late_batch_starts, [2, 4, 5, 7]);
+    assert_eq!(player.input_grace, grace);
+    assert_eq!(player.post_settlement_events, post);
+}
+
+#[test]
+fn post_settlement_inputs_keep_delivery_order_and_do_not_change_the_recorded_device() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(root.path());
+    let mut request = manual_replay_request(1);
+    let primary = request.replay_events[0];
+    let press = |lane, time| ReplayEvent {
+        lane,
+        time: TimeUs(time),
+        device_kind: InputDeviceKind::Controller,
+        ..primary
+    };
+    let late = ReplayEvent { applied_after: Some(TimeUs(40)), ..press(Lane::Key4, 20) };
+    let first = press(Lane::Key3, 30);
+    let second = press(Lane::Key2, 30);
+    request.post_settlement_events = vec![late, first, second];
+    let config = ReplayConfig {
+        auto_save: true,
+        slot_rules: crate::config::profile_config::default_slot_rules(),
+    };
+    let stored = store_play_result(&mut db, &paths, &config, &play_result(false), request).unwrap();
+    let replay =
+        crate::storage::replay::load_replay(&root.path().join(stored.replay_path)).unwrap();
+    assert_eq!(replay.events, [primary]);
+    assert_eq!(replay.post_settlement_events, [first, second, late]);
+    assert_eq!(db.recent_history(1, 0).unwrap()[0].device_type, InputDeviceKind::Keyboard);
 }
 
 fn save_manual_slot(
@@ -980,8 +1054,12 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
             assist_mask: 0,
             kaleid: None,
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             branch_decisions: None,
             ready_holds: Vec::new(),
+            late_batch_starts: Vec::new(),
+            input_grace: Vec::new(),
+            post_settlement_events: Vec::new(),
             replay_events: Vec::new(),
             arrange: ArrangeOption::Normal,
             arrange_2p: ArrangeOption::Normal,
@@ -1055,8 +1133,12 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
             assist_mask: 0,
             kaleid: None,
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             branch_decisions: None,
             ready_holds: Vec::new(),
+            late_batch_starts: Vec::new(),
+            input_grace: Vec::new(),
+            post_settlement_events: Vec::new(),
             replay_events: Vec::new(),
             arrange: ArrangeOption::Normal,
             arrange_2p: ArrangeOption::Normal,
@@ -1174,8 +1256,12 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
         assist_mask: 0,
         kaleid: None,
         judge_window_rates: None,
+        configured_judge_window_rates: None,
         branch_decisions: None,
         ready_holds: Vec::new(),
+        late_batch_starts: Vec::new(),
+        input_grace: Vec::new(),
+        post_settlement_events: Vec::new(),
         replay_events: Vec::new(),
         arrange: ArrangeOption::Normal,
         arrange_2p: ArrangeOption::Normal,
@@ -1294,8 +1380,12 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
             assist_mask: 0,
             kaleid: None,
             judge_window_rates: None,
+            configured_judge_window_rates: None,
             branch_decisions: None,
             ready_holds: Vec::new(),
+            late_batch_starts: Vec::new(),
+            input_grace: Vec::new(),
+            post_settlement_events: Vec::new(),
             replay_events: Vec::new(),
             arrange: ArrangeOption::Normal,
             arrange_2p: ArrangeOption::Normal,

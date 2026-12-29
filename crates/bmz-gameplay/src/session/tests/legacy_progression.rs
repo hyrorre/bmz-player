@@ -399,6 +399,110 @@ fn x1_potion_and_a_press_in_the_same_millisecond_recover_once_and_judge_the_note
     assert!((recovered - 10.0).abs() < 1e-4, "recovered {recovered}");
 }
 
+pub(super) fn add_standard_comparison(primary: &mut GameSession) {
+    let mut other = session_with_autoplay_chart(primary.chart.clone());
+    other.autoplay = None;
+    other.replay_player = primary.replay_player.as_ref().map(|_| ReplayPlayer::default());
+    primary.comparisons.push(RuleComparison::new(other));
+}
+
+#[test]
+fn lr2_repoll_preserves_the_comparison_release_order_around_a_mine() {
+    use super::legacy_replay::{drive, replay_of};
+
+    // The release follows the mine, arrives late after a different lane
+    // took scoring past it, or precedes it on the second repoll of one ms.
+    for (mine, first, release, boundary, hit) in [
+        (1_000_250, None, 1_000_500, 1_000_000, true),
+        (1_000_500, Some(1_000_700), 1_000_300, 1_000_000, true),
+        (1_000_001, Some(1_000_000), 1_000_000, 1_000_001, false),
+    ] {
+        let mut chart = taps_chart(&[(Lane::Key1, 2_000_000)]);
+        push_note(&mut chart, Lane::Key2, NoteKind::Mine, mine, 2, Some(5.0));
+        let press = press_on(Lane::Key2, InputKind::Press, 900_000);
+        let mut live = play(chart.clone(), vec![press]);
+        let mut single = session_with_autoplay(chart.clone());
+        single.autoplay = None;
+        single.conditional.pending_inputs.push(press);
+        add_standard_comparison(&mut live);
+        let start = live.comparisons[0].session.gauge.current().value;
+        for session in [&mut live, &mut single] {
+            if first.is_none_or(|t| t == 1_000_000) {
+                drive(session, &[1_000_000]);
+            }
+            if let Some(time) = first {
+                session.conditional.pending_inputs.push(press_on(
+                    Lane::Key3,
+                    InputKind::Press,
+                    time,
+                ));
+                drive(session, &[time]);
+            }
+            session.conditional.pending_inputs.push(press_on(
+                Lane::Key2,
+                InputKind::Release,
+                release,
+            ));
+            drive(session, &[first.unwrap_or(release).max(release), 1_002_000]);
+        }
+        assert_eq!(
+            live.replay_recorder.events.last().unwrap().applied_after,
+            Some(TimeUs(boundary))
+        );
+        let reference = &live.comparisons[0].session.gauge;
+        assert_eq!(reference, &single.gauge);
+        assert_eq!(reference.current().value, if hit { start - 5.0 } else { start });
+        for updates in [&[1_002_000][..], &[1_000_000, 1_000_500, 1_001_000, 1_002_000]] {
+            let mut replay = replay_of(&chart, &live);
+            add_standard_comparison(&mut replay);
+            drive(&mut replay, updates);
+            assert_eq!(&replay.comparisons[0].session.gauge, reference, "{mine} {updates:?}");
+        }
+    }
+}
+
+#[test]
+fn lr2_comparison_repolls_a_recorded_branch_split_before_its_evaluation_time() {
+    use super::legacy_replay::drive;
+    let chart = imported_k7(&x14_body());
+    let mut live = session_with_autoplay(chart.clone());
+    live.autoplay = None;
+    live.offsets.input_offset_us = -1_000;
+    live.comparisons.push(RuleComparison::new(play(chart.clone(), vec![])));
+    for (lane, time) in [(Lane::Key1, 1_000_100), (Lane::Key2, 1_000_400)] {
+        live.conditional.pending_inputs.push(press_on(lane, InputKind::Press, time));
+        drive(&mut live, &[time + 1_000]);
+    }
+    let position = live.conditional.evaluations[0].score_position.unwrap();
+    assert_eq!((position.time, position.input_count), (TimeUs(1_000_100), 1));
+    drive(&mut live, &[2_500_000]);
+    let expected = [2, 0, 0, 0, 1, 0];
+    assert_eq!(judge_counts(&live.comparisons[0].session), expected);
+    let mut player = replay_with_branches(
+        live.replay_recorder.events.clone(),
+        live.conditional.evaluations.clone(),
+        live.conditional.decisions.clone(),
+    );
+    player.kaleid.as_mut().unwrap().ended_at = TimeUs(2_500_000);
+    for updates in [
+        &[2_500_000][..],
+        &[1_000_999, 2_500_000],
+        &[1_001_000, 2_500_000],
+        &[1_001_999, 2_500_000],
+    ] {
+        let mut primary = session_with_autoplay(chart.clone());
+        primary.autoplay = None;
+        primary.conditional =
+            super::super::conditional::ConditionalRuntime::from_player(Some(&player));
+        primary.replay_player = Some(player.clone());
+        let mut other = play(chart.clone(), vec![]);
+        other.replay_player = Some(ReplayPlayer::default());
+        primary.comparisons.push(RuleComparison::new(other));
+        drive(&mut primary, updates);
+        assert_eq!(judge_counts(&primary.comparisons[0].session), expected, "{updates:?}");
+    }
+}
+
 /// X2: X1 と同じ譜面。更新を 1000.0、1000.5 の順に行い、2 回目の更新で KEY2 の Press（1000.2）を届ける。
 #[test]
 fn x2_a_late_press_in_a_repolled_millisecond_recovers_the_potion_once() {

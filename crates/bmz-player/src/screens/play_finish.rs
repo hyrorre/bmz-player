@@ -327,9 +327,13 @@ pub struct FinishSessionSnapshot {
     result: PlayResult,
     auto_scratch_lanes: [bool; LANE_COUNT],
     replay_events: Vec<ReplayEvent>,
+    late_batch_starts: Vec<usize>,
+    input_grace: Vec<bmz_core::replay::ReplayScorePosition>,
+    post_settlement_events: Vec<ReplayEvent>,
     ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     judge_algorithm: JudgeAlgorithm,
     judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
+    configured_judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     reference_total: Option<u32>,
     kaleid: bmz_chart::kaleid::KaleidPlayEvidence,
@@ -404,16 +408,12 @@ impl FinishSessionSnapshot {
                         &result,
                         &StoredPlayResult::default(),
                         &other.chart,
-                        bmz_gameplay::session::skin_judge_percent(
-                            &other.chart,
-                            other.replay_player.as_ref(),
-                            other.rule_mode,
-                        ),
+                        other.skin_judge_percent(),
                     );
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
-                    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
-                        &other.chart.metadata,
-                        session.conditional.reference_total.unwrap_or(result.total_notes),
+                    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_comparison(
+                        &other.chart,
+                        other.conditional.reference_total.unwrap_or(result.total_notes),
                         other.rule_mode,
                     ) as f32;
                     summary.arrange = applied_arrange.arrange.as_str().to_owned();
@@ -473,9 +473,13 @@ impl FinishSessionSnapshot {
             result: play_result_from_session(session),
             auto_scratch_lanes: session.auto_scratch_lanes,
             replay_events: session.replay_recorder.events.clone(),
+            late_batch_starts: session.replay_recorder.late_batch_starts.clone(),
+            input_grace: session.replay_recorder.input_grace.clone(),
+            post_settlement_events: session.replay_recorder.post_settlement_events.clone(),
             ready_holds: session.replay_recorder.ready_holds.clone(),
             judge_algorithm: session.judge.core.algorithm,
             judge_window_rates: Some(session.judge.core.window_rates),
+            configured_judge_window_rates: session.replay_recorder.configured_judge_window_rates,
             branch_decisions: session
                 .chart
                 .metadata
@@ -514,11 +518,7 @@ impl FinishSessionSnapshot {
             replay_playback: session.replay_player.is_some() && session.replay_lane_mask.is_none(),
             replay_lane_mask: session.replay_lane_mask.is_some(),
             rule_mode: session.rule_mode,
-            judge_percent: bmz_gameplay::session::skin_judge_percent(
-                &session.chart,
-                session.replay_player.as_ref(),
-                session.rule_mode,
-            ),
+            judge_percent: session.skin_judge_percent(),
             note_judge_window: session.judge.core.window_set.note,
             gauge_carry: session.gauge.carry_values(),
             start_gauge: session.gauge.original,
@@ -526,7 +526,7 @@ impl FinishSessionSnapshot {
                 mode: session.gauge.auto_shift_mode,
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
-            assist_easy_equal_damage: session.gauge.assist_easy_equal_damage,
+            assist_easy_equal_damage: session.gauge.configured_assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
             result_judgements: session.result_judgements.clone(),
@@ -691,6 +691,10 @@ fn finish_session_snapshot_result(
         .then(|| score_db.best_scores_for_charts(&[score_key]).ok())
         .flatten()
         .and_then(|mut bests| bests.pop());
+    // 比較結果は表示専用。将来、複数ルールの同時保存に対応しても、
+    // LR2主→他ルール、他ルール主→LR2の比較成績は保存・IR送信の対象外とする。
+    // 主ルールの譜面を共有するため、比較側の単独プレイと時刻や配置が異なり得る。
+    // 主ルール自身の保存条件は比較ルールの有無に左右されない。
     let comparison_keys: Vec<_> =
         snapshot.comparisons.iter().map(|c| score_key.with_rule_mode(c.rule)).collect();
     let comparison_bests = if conversion_persistence_disabled || comparison_keys.is_empty() {
@@ -746,9 +750,13 @@ fn finish_session_snapshot_result(
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),
+                    late_batch_starts: snapshot.late_batch_starts.clone(),
+                    input_grace: snapshot.input_grace.clone(),
+                    post_settlement_events: snapshot.post_settlement_events.clone(),
                     ready_holds: snapshot.ready_holds.clone(),
                     judge_algorithm: snapshot.judge_algorithm,
                     judge_window_rates: snapshot.judge_window_rates,
+                    configured_judge_window_rates: snapshot.configured_judge_window_rates,
                     branch_decisions: snapshot.branch_decisions.clone(),
                     kaleid: Some(snapshot.kaleid.clone()),
                     arrange,

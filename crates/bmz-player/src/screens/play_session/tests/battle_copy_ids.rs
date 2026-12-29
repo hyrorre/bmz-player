@@ -641,6 +641,7 @@ fn a_replay_of_a_battle_with_a_branch_gives_the_recorded_result() {
                 branches: live.conditional.decisions.clone(),
                 ..Default::default()
             }),
+            ..Default::default()
         },
     )
     .with_branch_decisions(Some(live.conditional.decisions.clone()));

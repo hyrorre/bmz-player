@@ -226,12 +226,20 @@ pub fn apply_extra_note_assist(
 }
 
 pub fn judge_window_rates(
-    config: AssistOptionConfig,
+    mut config: AssistOptionConfig,
     rule_mode: RuleMode,
     constraint: CourseJudgeConstraint,
 ) -> JudgeWindowRates {
+    config.expand_judge &= rule_mode != RuleMode::Dx;
+    configured_judge_window_rates(config, constraint)
+}
+
+pub(crate) fn configured_judge_window_rates(
+    config: AssistOptionConfig,
+    constraint: CourseJudgeConstraint,
+) -> JudgeWindowRates {
     let mut rates = JudgeWindowRates::default();
-    if config.expand_judge && rule_mode != RuleMode::Dx {
+    if config.expand_judge {
         rates.keys = [config.key_pgreat_rate, config.key_great_rate, config.key_good_rate];
         // beatoraja/LR2oraja build the judging window from the key rates only, so
         // scratch notes and long scratch ends follow them as well.

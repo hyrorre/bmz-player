@@ -26,6 +26,8 @@ pub(super) fn build_metadata(bms: &Bms) -> IntermediateMetadata {
         judge_rank_spec,
         legacy_judge_rank_spec: judge_rank_spec,
         lr2_rank: None,
+        lr2_total: None,
+        lr2_branch_headers: None,
         initial_bpm,
         total,
         total_is_bmson_percent: false,

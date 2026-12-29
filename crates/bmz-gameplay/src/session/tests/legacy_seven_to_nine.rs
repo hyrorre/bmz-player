@@ -201,6 +201,43 @@ fn p3_alternating_with_the_release_and_press_split_inside_the_millisecond_is_the
     assert_eq!(judge_counts(&live)[4], 0);
 }
 
+#[test]
+fn cross_rule_replay_comparisons_project_each_scratch_edge_once() {
+    let (chart, input) = p2_chart_and_input(200, 700);
+    let setup = |rule| session_7to9(chart.clone(), true, 100.0, rule);
+    let mut live = setup(RuleMode::Lr2);
+    live.conditional.pending_inputs.extend(input);
+    drive(&mut live, &[END]);
+    let recording = ReplayPlayer::new(live.replay_recorder.events);
+    for (main, extra) in
+        [(RuleMode::Lr2, RuleMode::Beatoraja), (RuleMode::Beatoraja, RuleMode::Lr2)]
+    {
+        let mut single = setup(extra);
+        single.replay_player = Some(recording.clone());
+        drive(&mut single, &[1_551_000]);
+        let mut primary = setup(main);
+        primary.replay_player = Some(recording.clone());
+        let mut other = setup(extra);
+        other.replay_player = Some(ReplayPlayer::default());
+        primary.comparisons.push(RuleComparison::new(other));
+        drive(&mut primary, &[1_500_000, 1_500_400, 1_500_999, 1_551_000]);
+        // Compare while both sessions are scoring, before playback releases
+        // any unpaired keys for display at the end of the song.
+        for lane in [Lane::Key8, Lane::Key9] {
+            assert_eq!(
+                primary.comparisons[0].session.lane_key_hold[lane.index()].is_held(),
+                single.lane_key_hold[lane.index()].is_held(),
+                "{main:?} -> {extra:?}, {lane:?}"
+            );
+        }
+        drive(&mut single, &[END]);
+        drive(&mut primary, &[END]);
+        let compared = &primary.comparisons[0].session;
+        assert_eq!(compared.result_judgements, single.result_judgements, "{main:?}");
+        assert_eq!(compared.gauge, single.gauge);
+    }
+}
+
 /// S2 の譜面と入力: KEY8 に 1000〜2000 の LN、KEY9 に 1200 のノート。KEY8 を 1000 で Press、KEY9 を
 /// 1200 で Press して 1250 で Release、KEY8 を 2000 で Release。
 fn s2_chart_and_input(mode: LongNoteMode) -> (PlayableChart, Vec<InputEvent>) {

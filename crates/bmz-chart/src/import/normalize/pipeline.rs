@@ -165,6 +165,7 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
     ChartMetadata {
         kaleid: input.kaleid.clone(),
         key_modes: bmz_core::key_mode::PlayKeyModes::from_import(input.key_mode),
+        registered_key_mode: None,
         source_note_counts: None,
         battle_first_player_total: None,
         start_note_margin: TimeUs(0),
@@ -190,6 +191,9 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
         judge_rank_spec: input.judge_rank_spec,
         legacy_judge_rank_spec: input.legacy_judge_rank_spec,
         lr2_rank: input.lr2_rank,
+        lr2_total: input.lr2_total,
+        lr2_branch_headers: input.lr2_branch_headers,
+        pre_lr2_headers: None,
         lr2_dsc: false,
         play_level: input.play_level.clone(),
         initial_bpm: input.initial_bpm,

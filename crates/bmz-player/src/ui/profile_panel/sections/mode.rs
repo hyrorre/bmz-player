@@ -45,7 +45,7 @@ fn mode_editor(
                 egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
                     .selected_text(profile.play.rule_mode.display_name())
                     .show_ui(ui, |ui| {
-                        for rule in RuleMode::ALL.into_iter().chain([RuleMode::Lr2]) {
+                        for rule in RuleMode::ALL {
                             ui.selectable_value(
                                 &mut profile.play.rule_mode,
                                 rule,
@@ -55,12 +55,8 @@ fn mode_editor(
                     });
             });
 
-            if profile.play.rule_mode != RuleMode::Lr2 {
-                ui.horizontal_wrapped(|ui| super::play::scoring_rules(ui, &mut profile.play, text));
-            }
-            ui.add_enabled_ui(profile.play.rule_mode != RuleMode::Lr2, |ui| {
-                ui.horizontal_wrapped(|ui| super::core::judge_algorithm_row(ui, profile, text));
-            });
+            ui.horizontal_wrapped(|ui| super::play::scoring_rules(ui, &mut profile.play, text));
+            ui.horizontal_wrapped(|ui| super::core::judge_algorithm_row(ui, profile, text));
             ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::new("profile_ln_mode", tr!(text, "profile-play-ln-mode"))
                     .selected_text(profile.play.ln_mode_policy.display_label())
@@ -439,6 +435,97 @@ mod tests {
     use super::*;
     use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
+    fn editor_frame(
+        ctx: &egui::Context,
+        p: &mut ProfileConfig,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let text = Localizer::new(AppLocale::En);
+        PlayModeTab::observe(ctx, &p.id, Some(p.active_source_mode.raw()), None, false);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(740., 2200.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| mode_editor(ui, p, text, true),
+        )
+    }
+
+    fn label_center(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        output.shapes.iter().rev().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.job.text == label => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        })
+    }
+
+    fn click_label(ctx: &egui::Context, p: &mut ProfileConfig, label: &str) {
+        editor_frame(ctx, p, vec![]);
+        let output = editor_frame(ctx, p, vec![]);
+        let pos = label_center(&output, label).unwrap_or_else(|| panic!("missing {label}"));
+        for pressed in [true, false] {
+            editor_frame(
+                ctx,
+                p,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn judge_algorithm_clicks_and_notice_follow_the_selected_rules() {
+        let text = Localizer::new(AppLocale::En);
+        let reason = text.text("settings-entry-unavailable-judge-algorithm-lr2");
+        let note = text.text("settings-entry-note-judge-algorithm-lr2");
+        for (primary, comparison) in
+            [(RuleMode::Lr2, RuleMode::Lr2Oraja), (RuleMode::Dx, RuleMode::Lr2)]
+        {
+            let ctx = egui::Context::default();
+            let mut profile = ProfileConfig::new_default("test", "Test", 1);
+            profile.normalize_play_mode_configs();
+            profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+            profile.play.rule_mode = primary;
+            let click = |p: &mut ProfileConfig, label: &str| click_label(&ctx, p, label);
+            let frame = |p: &mut ProfileConfig| editor_frame(&ctx, p, vec![]);
+            frame(&mut profile);
+            let output = frame(&mut profile);
+            assert_eq!(label_center(&output, &reason).is_some(), primary == RuleMode::Lr2);
+            assert!(label_center(&output, &note).is_none());
+            if primary == RuleMode::Lr2 {
+                click(&mut profile, "DURATION");
+                assert!(label_center(&frame(&mut profile), "LOWEST").is_none());
+                assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
+            }
+
+            click(&mut profile, comparison.display_name());
+            let output = frame(&mut profile);
+            assert!(label_center(&output, &reason).is_none());
+            assert!(label_center(&output, &note).is_some());
+            click(&mut profile, "DURATION");
+            click(&mut profile, "LOWEST");
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+
+            click(&mut profile, comparison.display_name());
+            let output = frame(&mut profile);
+            assert_eq!(label_center(&output, &reason).is_some(), primary == RuleMode::Lr2);
+            assert!(label_center(&output, &note).is_none());
+            assert_eq!(profile.judge.judge_algorithm, JudgeAlgorithmConfig::Lowest);
+        }
+    }
+
     #[test]
     fn tabs_edit_an_independent_mode_and_copy_requires_confirmation() {
         let ctx = egui::Context::default();
@@ -449,49 +536,8 @@ mod tests {
         profile.play.rule_mode = RuleMode::Dx;
         profile.play.target = TargetOptionConfig::Max;
         profile.activate_play_mode(InputKeyMode::K7);
-        let frame = |p: &mut ProfileConfig, events| {
-            PlayModeTab::observe(&ctx, &p.id, Some(p.active_source_mode.raw()), None, false);
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(740., 2200.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| mode_editor(ui, p, text, true),
-            )
-        };
-        let click = |p: &mut ProfileConfig, label: &str| {
-            frame(p, vec![]);
-            let output = frame(p, vec![]);
-            let pos = output
-                .shapes
-                .iter()
-                .rev()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == label => {
-                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing {label}"));
-            for pressed in [true, false] {
-                frame(
-                    p,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        },
-                    ],
-                );
-            }
-        };
+        let frame = |p: &mut ProfileConfig, events| editor_frame(&ctx, p, events);
+        let click = |p: &mut ProfileConfig, label: &str| click_label(&ctx, p, label);
         let editing = || PlayModeTab::selected(&ctx);
         frame(&mut profile, vec![]);
         assert_eq!(editing(), KeyMode::K7);
