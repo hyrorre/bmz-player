@@ -3,6 +3,9 @@
 BMZのハイスピードは、基準方式のNormal / Classic / LR2と、表示時間を基準にする
 Floatingを組み合わせて扱います。HS-FIXはこれとは別にBPM基準を選択します。
 
+[LOCAL BATTLE](controls.md#local-battle)では、両者がそれぞれ5K / 7Kの設定を使います。
+左右のE1とE2の操作は、同じ側のHS、緑数字、SUDDEN+、LIFT、HIDDEN+に反映されます。
+
 ## 設定
 
 設定画面の`HS CONFIG`には次の6種類があります。

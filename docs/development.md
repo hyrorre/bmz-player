@@ -363,6 +363,14 @@ Winitの非公開platform fieldを持つキーイベントを1件取得するた
 RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib select_battle_input_and_snapshot_regressions -- --ignored --test-threads=1
 ```
 
+[LOCAL BATTLE](controls.md#local-battle) の選曲操作・2P設定と、リザルトからの再挑戦も、それぞれ別のプロセスで確認します。
+再挑戦のテストはオフスクリーン描画を使うため、wgpu が利用できる環境で実行します。
+
+```bash
+RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib local_battle_select_controls_and_guest_profile_lifecycle -- --ignored --test-threads=1
+RUST_MIN_STACK=33554432 xvfb-run -a cargo test -p bmz-player --locked --lib local_battle_result_retries_discard_incompatible_arrangements_and_persistence -- --ignored --test-threads=1
+```
+
 `cargo test`は1つのテストバイナリの中で全テストを並列に動かします。さらに別のworktree、
 CIジョブ、IDEとターミナルなど、別のテストプロセスが同時に動くことがあります。
 テスト同士・テストプロセス同士が干渉しないよう、次の規則に従います。

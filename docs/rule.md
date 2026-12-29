@@ -64,6 +64,8 @@ OpenLR2との読み込み・判定・ゲージ・CustomIRの送信値の一致�
 
 10K・14Kの[DP FLIP](legacy-judge.md#dp-flip)では、左右を入れ替えた先の配置を使います。片側または両側のS-RANDOM・S-RANDOM-EXにも対応します。
 
+[LOCAL BATTLE](controls.md#local-battle) では、両者とも元の5K・7Kの判定幅を使います。S-RANDOMの配置は、譜面の分岐が決まった後に左右それぞれに[BMZ方式で適用](legacy-judge.md#s-randomの配置)します。
+
 判定エンジンの構成、1ミリ秒ポーリングの処理順、入力の種類（手動、リプレイ、AUTO、G-BATTLE）ごとの扱い、譜面の読み込み、閉店、BMZ拡張（CN / HCN / HLN、FREE ZONE、POTION、動的な`#CONDITIONAL`、BPM反転）の判定は、[legacy-judge.md](legacy-judge.md)が定めます。この節は、判定幅、ゲージ、地雷の数値と規則を定めます。
 
 ### 読み込みと判定幅
