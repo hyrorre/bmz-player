@@ -144,10 +144,68 @@ fn permission_on_the_manual_stop_frame_keeps_the_play_private() {
     let snapshot = result(rule, PlayState::Failed, true);
     // Permission arrived during score saving, before the window published this frame.
     prepare(&mut events, rule).send(()).unwrap();
-    events.publish_frame(PlayState::Failed, true, Some(&frame), Some(&snapshot));
+    events.publish_frame(PlayState::Failed, true, || true, Some(&frame), Some(&snapshot));
     events.poll_finished();
     assert!(rx.is_empty());
     assert!(events.attempt.is_none());
+    assert_eq!(events.last_id, PlayId(0));
+}
+
+#[test]
+fn permission_while_waiting_for_manual_stop_does_not_publish_the_last_frame() {
+    let (mut events, rx) = channel();
+    let rule = RuleMode::Beatoraja;
+    let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
+    prepare(&mut events, rule).send(()).unwrap();
+    // Esc has requested a stop, but the window still sees the last Playing frame.
+    events.publish_frame(PlayState::Playing, false, || true, Some(&frame), None);
+    assert!(rx.is_empty());
+    assert_eq!(events.last_id, PlayId(0));
+    assert!(matches!(events.attempt, Some(Attempt { phase: Phase::Checking(_), .. })));
+
+    let snapshot = result(rule, PlayState::Failed, true);
+    events.publish_frame(PlayState::Failed, true, || true, Some(&frame), Some(&snapshot));
+    events.poll_finished();
+    assert!(rx.is_empty());
+    assert_eq!(events.last_id, PlayId(0));
+    assert!(events.attempt.is_none());
+}
+
+#[test]
+fn refused_stop_resumes_with_the_original_permission_and_latest_frame() {
+    let (mut events, mut rx) = channel();
+    let mut frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
+    prepare(&mut events, RuleMode::Lr2).send(()).unwrap();
+    events.publish_frame(PlayState::Playing, false, || true, Some(&frame), None);
+    assert!(rx.is_empty());
+    assert_eq!(events.last_id, PlayId(0));
+
+    // Scoring had already settled when the gameplay thread checked the request.
+    frame.ex_score = 4;
+    frame.combo = 2;
+    events.publish_frame(PlayState::Playing, false, || false, Some(&frame), None);
+    let ready = read(&mut rx);
+    assert_eq!(ready["event"], "ready");
+    assert_eq!(ready["play_id"], 1);
+    assert_eq!(read(&mut rx), json!({"event":"started","play_id":1}));
+    assert_eq!(
+        read(&mut rx),
+        json!({"event":"progress","play_id":1,"time_ms":0,"ex_score":4,"combo":2})
+    );
+    assert!(rx.is_empty());
+}
+
+#[tokio::test]
+async fn refused_stop_does_not_extend_an_expired_permission_check() {
+    let (mut events, rx) = channel();
+    let allow = prepare(&mut events, RuleMode::Dx);
+    let deadline = tokio::time::Instant::now();
+    events.publish_frame(PlayState::Playing, false, || true, None, None);
+    assert!(!allow.is_closed());
+    check_permission(allow, deadline, || std::future::ready(Ok(()))).await;
+    events.publish_frame(PlayState::Playing, false, || false, None, None);
+    assert!(events.attempt.is_none());
+    assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
 }
 
@@ -161,7 +219,7 @@ fn permission_on_the_terminal_frame_publishes_only_the_result_sequence() {
     {
         let snapshot = result(rule, state, false);
         prepare(&mut events, rule).send(()).unwrap();
-        events.publish_frame(state, true, Some(&frame), Some(&snapshot));
+        events.publish_frame(state, true, || false, Some(&frame), Some(&snapshot));
         events.poll_finished();
         for event in ["ready", "started", "finished"] {
             let message = read(&mut rx);

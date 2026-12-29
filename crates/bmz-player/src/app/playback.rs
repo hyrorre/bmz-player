@@ -135,6 +135,7 @@ impl WinitApp {
         events.publish_frame(
             game.session.state,
             self.play.play_ending.is_some(),
+            || game.end_request_active(),
             game.published_snapshot(),
             game.result.as_ref().map(|result| &result.snapshot),
         );
@@ -146,6 +147,7 @@ impl Publisher {
         &mut self,
         state: PlayState,
         ending: bool,
+        end_request_active: impl FnOnce() -> bool,
         frame: Option<&RenderSnapshot>,
         result: Option<&FinishSessionSnapshot>,
     ) {
@@ -153,10 +155,16 @@ impl Publisher {
         if ending && !terminal {
             return self.cancel();
         }
-        // Permission may have arrived while saving the score. Resolve the end
-        // before observe() can expose a stopped play or queue a progress sample.
-        if terminal && matches!(self.attempt, Some(Attempt { phase: Phase::Checking(_), .. })) {
-            return self.finish(state, result);
+        if matches!(self.attempt, Some(Attempt { phase: Phase::Checking(_), .. })) {
+            // Resolve the end before observe() can publish a score during shutdown.
+            if terminal {
+                return self.finish(state, result);
+            }
+            // The window may still see Playing after Esc. Keep the original check
+            // and deadline in case the gameplay thread refuses the request.
+            if end_request_active() {
+                return;
+            }
         }
         self.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
             frame.map(|snapshot| Tick {
