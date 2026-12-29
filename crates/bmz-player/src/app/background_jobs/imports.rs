@@ -94,12 +94,7 @@ impl WinitApp {
         {
             tracing::warn!(%error, "failed to refresh imported key press totals");
         }
-        self.refresh_player_stats_snapshot();
-        self.invalidate_select_folder_summaries();
-        self.select.details.get_mut().invalidate();
-        self.select.replay_slot_cache.replace(None);
-        *self.select.lr2_select_cache.get_mut() = Default::default();
-        self.reload_select_items();
+        self.refresh_select_after_score_change();
     }
 
     pub(in crate::app) fn import_external_scores(&mut self, request: ScoreImportRequest) {

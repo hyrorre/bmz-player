@@ -13,10 +13,7 @@ fn folder(path: &str) -> SelectItem {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-#[test]
-#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
-fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
-    use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
+fn score_deletion_app() -> (ProfileTestDir, EventLoop<AppUserEvent>, Box<WinitApp>) {
     #[cfg(target_os = "windows")]
     use winit::platform::windows::EventLoopBuilderExtWindows;
     #[cfg(target_os = "linux")]
@@ -45,6 +42,15 @@ fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
     .unwrap();
     app.select.select_items = vec![SelectItem::Chart(select_chart_row(7))];
     app.select.selected_index = 0;
+    (data, event_loop, app)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
+fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
+    use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
+    let (_data, _event_loop, mut app) = score_deletion_app();
     let play =
         crate::storage::score_db::fixture_score_record(120, bmz_core::clear::ClearType::Normal);
     let first = app.boot.score_db.insert_score(&play).unwrap();
@@ -64,6 +70,38 @@ fn delete_score_dialog_requires_reconfirmation_after_a_new_play() {
         app.select.delete_score_dialog.as_ref().unwrap().all_preview.normal_history_count,
         2
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
+fn deleting_imported_chart_scores_refreshes_select_stats_and_keeps_local_totals() {
+    use crate::storage::score_db::{ScoreSourceKind, fixture_score_record};
+    use crate::ui::{DeleteScoreDialogAction, DeleteScoreScopeChoice};
+
+    let (_data, _event_loop, mut app) = score_deletion_app();
+    let mut play = fixture_score_record(120, bmz_core::clear::ClearType::Normal);
+    app.boot.score_db.insert_score(&play).unwrap();
+    let local = app.boot.score_db.player_stats().unwrap();
+    assert_eq!(local.play_count, 1);
+    play.source_kind = ScoreSourceKind::Beatoraja;
+    play.played_at += 1;
+    app.boot.score_db.insert_score(&play).unwrap();
+    app.refresh_player_stats_snapshot();
+    assert_eq!(app.select.player_stats.play_count, 2);
+    app.select.player_stats.session_play_count = 1;
+
+    app.open_delete_score_dialog_for_selected();
+    let dialog = app.select.delete_score_dialog.as_mut().unwrap();
+    dialog.scope = DeleteScoreScopeChoice::AllBuckets;
+    assert_eq!(dialog.selected_preview().normal_history_count, 2);
+    let action = DeleteScoreDialogAction::Confirm(dialog.selected_scope());
+    app.handle_delete_score_dialog_action(action);
+
+    assert!(app.select.delete_score_dialog.is_none());
+    assert_eq!(app.boot.score_db.player_stats().unwrap().play_count, local.play_count);
+    assert_eq!(app.select.player_stats.play_count, local.play_count);
+    assert_eq!(app.select.player_stats.session_play_count, 1);
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
