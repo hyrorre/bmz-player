@@ -820,6 +820,8 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - プロフィールでは、切り替わりの選択肢を閲覧中のタイムゾーンの00:00〜23:30で表示し、その日のUTCとの差でJST基準の分に換算して保存します。保存値はタイムゾーン名を持たないため、夏時間のある地域では季節によって現地の切り替わりが1時間ずれます。切り替わりが閲覧者の現地日付で別の日になる場合は、成果日から何日前・何日後かを時刻に添えます。
 - 日次成果の日付は区間の名前として表示し、閲覧者のタイムゾーンでは変換しません。切り替わり時刻は、その日の区間の開始を閲覧者のタイムゾーンで、タイムゾーンの略称付きで表示します。
 - 難易度表は、運用側のallowlistを6時間ごとにD1へ世代単位で同期します。公開IDは [難易度表の定義](../bmz-ir-web/server/constants/difficulty_tables.ts) の `id` に `stella` や `satellite` のような短い値を指定します。公開IDを変更しても、取得元URLに紐付く既存の同期世代を利用します。日次API、譜面の一覧・詳細APIではMD5を優先し、SHA-256をfallbackとして`difficulty_labels`を返します。
+- 難易度表の一覧と譜面のラベルでは、Stella → Satellite → Supernova → Solar → [Starlight](https://stellabms.xyz/sr/table.html)（`starlight`）の順に並びます。
+  同期に成功した表はallowlistの順に表示優先度を更新します。取得に失敗した表は前回の同期世代と優先度を維持します。
 - `GET /api/v1/difficulty-tables`は、現在の同期世代に収録譜面がある難易度表の`id`、`name`、`symbol`、`levels`を返します。レベルには難易度表の定義順を使います。従来のハッシュIDを持つ表では、互換用に`legacy_id`も返します。分析の`table`と譜面一覧の`difficulty_table`には公開IDと従来のハッシュIDの両方を使えます。
 - 譜面一覧APIでは`difficulty_table`（`difficulty_labels[].table_id`）のみを指定すると、その表のバッジが付く公開譜面を全レベルから返します。`difficulty_level`（`difficulty_labels[].level`）を指定すると、そのレベルに絞り込みます。タイトル検索の`q`と組み合わせられます。
 - `GET /api/v1/analysis`は同期済みの難易度表の譜面をレベルごとに集計します。`player`を省略するとログイン中の本人、`table`を省略すると同期済みの優先順で先頭の表です。`mode=lamp`（既定値）は譜面ごとの最高クリア、`mode=score`は採点対象ノーツ数に基づく最高スコアランクです。どちらも通常のランキングと同じ`double_option=off`を対象にし、LN・RULEの区分をまたいで最高値を使います。該当する記録がない公開譜面とIR未登録譜面は、両方のモードで`NO PLAY`に集計します。非公開・ブロック済みの譜面は集計から除外します。
