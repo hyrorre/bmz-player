@@ -140,6 +140,22 @@ pub const SKIN_REF_BMZ_IR_SCOPE_TOTAL: i32 = 1969;
 /// BMZ extension: session mode (`0=NORMAL`, `1=PRACTICE`, `2=AUTOPLAY`,
 /// `3=AUTO BATTLE`, `4=G-BATTLE`).
 pub const SKIN_REF_BMZ_SELECT_SESSION_MODE: i32 = 1970;
+/// Local two-player battle. The original ref 1970 stays in its five-cell range.
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE: i32 = 20_700;
+pub const SKIN_TEXT_BMZ_PLAYER2_NAME: i32 = 20_701;
+pub const SKIN_REF_BMZ_SESSION_MODE: i32 = 20_702;
+pub const SKIN_OPTION_BMZ_PLAYER2_GUEST: i32 = 20_703;
+pub const SKIN_OPTION_BMZ_PLAYER2_CHANGING: i32 = 20_704;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_FAILED_1P: i32 = 20_705;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_FAILED_2P: i32 = 20_706;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_WIN: i32 = 20_707;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_LOSE: i32 = 20_708;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_DRAW: i32 = 20_709;
+pub const SKIN_REF_BMZ_PLAYER2_BASE: i32 = 20_710;
+pub const SKIN_REF_BMZ_PLAYER2_LAST: i32 = 20_728;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_ABORTED: i32 = 20_729;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_1P: i32 = 20_730;
+pub const SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_2P: i32 = 20_731;
 /// BMZ extension: the G-BATTLE opponent list is open (independent of session mode).
 pub const SKIN_OPTION_BMZ_SELECT_BATTLE_ACTIVE: i32 = 20_200;
 pub const SKIN_OPTION_BMZ_SELECT_BATTLE_OPTIONS: i32 = 20_201;
@@ -237,6 +253,7 @@ pub const SKIN_REF_BMZ_LR2_HISPEED: i32 = 19_171;
 pub const SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P: i32 = 19_172;
 pub const SKIN_REF_BMZ_LR2_GAUGE_TYPE_2P: i32 = 19_173;
 pub const SKIN_REF_BMZ_LR2_GAUGE_2P: i32 = 19_174;
+pub const SKIN_REF_BMZ_LR2_HISPEED_2P: i32 = 19_175;
 /// LR2 play refs 120..=136; separate from beatoraja's target-score refs.
 pub const SKIN_REF_BMZ_LR2_2P_BASE: i32 = 19_220;
 pub const SKIN_REF_BMZ_LR2_2P_LAST: i32 = 19_236;

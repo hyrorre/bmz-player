@@ -144,7 +144,8 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: InputKeyMode) -> Pla
 }
 
 /// Battle SessionMode では source 5K/7K/24K の専用スロットを使う。
-/// 専用スロットが未設定なら 5K/7K は通常スロット、24K は両側を表示する標準 BATTLE を使う。
+/// 専用スロットが未設定なら LOCAL BATTLE と 24K は両側を表示する標準 BATTLE を使う。
+/// 5K/7K の AUTOPLAY BATTLE と G-BATTLE は通常スロットへ戻る。
 /// それ以外のキーモードも通常スロットを使う。
 pub fn play_skin_selection_for_session(
     skin: &SkinConfig,
@@ -156,12 +157,16 @@ pub fn play_skin_selection_for_session(
     }
     match key_mode {
         InputKeyMode::K5 => {
-            if skin.battle5.trim().is_empty() {
+            if skin.battle5.trim().is_empty() && session_mode != SessionMode::LocalBattle {
                 play_skin_selection_for(skin, InputKeyMode::K5)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K5,
-                    path: skin.battle5.as_str(),
+                    path: if skin.battle5.trim().is_empty() {
+                        "resource:skins/default/battle5.json"
+                    } else {
+                        skin.battle5.as_str()
+                    },
                     options: &skin.battle5_options,
                     files: &skin.battle5_files,
                     offsets: &skin.battle5_offsets,
@@ -170,12 +175,16 @@ pub fn play_skin_selection_for_session(
             }
         }
         InputKeyMode::K7 => {
-            if skin.battle7.trim().is_empty() {
+            if skin.battle7.trim().is_empty() && session_mode != SessionMode::LocalBattle {
                 play_skin_selection_for(skin, InputKeyMode::K7)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K7,
-                    path: skin.battle7.as_str(),
+                    path: if skin.battle7.trim().is_empty() {
+                        "resource:skins/default/battle7.json"
+                    } else {
+                        skin.battle7.as_str()
+                    },
                     options: &skin.battle7_options,
                     files: &skin.battle7_files,
                     offsets: &skin.battle7_offsets,

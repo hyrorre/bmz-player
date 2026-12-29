@@ -139,6 +139,10 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         331 if state.select_owned_keys => i32::from(state.lift_enabled),
         332 if state.select_owned_keys => i32::from(state.hidden_enabled),
         40 => state.result_gauge_graph_type.unwrap_or(state.select_gauge_index as i32),
+        41 if let Some(player) = state.local_player() => player.gauge_type,
+        51 if let Some(player) = state.local_player() => {
+            player.skin_number(20714).unwrap_or_default()
+        }
         41 => state.select_target_index as i32,
         42 => arrange_ref_index(state) as i32,
         43 => arrange_2p_ref_index(state) as i32,
@@ -196,8 +200,10 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         }
         // Select-only key filter: other screens report "no index" instead of ALL.
         SKIN_REF_BMZ_SELECT_MODE_INDEX => -1,
-        SKIN_REF_BMZ_SELECT_SESSION_MODE => {
-            state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index) as i32
+        SKIN_REF_BMZ_SELECT_SESSION_MODE
+        | SKIN_REF_BMZ_SESSION_MODE
+        | SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST => {
+            skin_state_number(event_id, state).map_or(-1, |n| n as i32)
         }
         SKIN_REF_BMZ_SOURCE_KEY_MODE => state
             .skin_attempt
@@ -254,6 +260,7 @@ pub(in crate::skin) fn skin_state_float_number(ref_id: i32, state: &SkinDrawStat
         } else {
             0.0
         }),
+        5 if is_play && let Some(player) = state.local_player() => Some(player.effective_cover()),
         4 | 5 => Some(if is_play && state.lanecover_enabled {
             bmz_lane_cover_for_lift(state.lane_cover, state.lift)
         } else {

@@ -101,6 +101,9 @@ pub(in crate::app) fn preloaded_matches_start(
 ) -> bool {
     preloaded.chart_id == chart_id
         && preloaded.session_options.session_mode == options.session_mode
+        && preloaded.session_options.local_battle == options.local_battle
+        && (options.session_mode != SessionMode::LocalBattle
+            || preloaded.session_options.assist == options.assist)
         && preloaded.session_options.autoplay == options.autoplay
         && preloaded.session_options.key_mode_conversion == options.key_mode_conversion
         && preloaded.session_options.seven_to_nine_pattern == options.seven_to_nine_pattern

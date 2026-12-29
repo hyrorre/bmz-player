@@ -125,6 +125,10 @@ impl SkinKeyState {
                         buttons.index = 2;
                         buttons.auto_scratch = auto_scratch;
                     }
+                    KeyTransformation::LocalBattle { auto_scratch } => {
+                        buttons.index = 3;
+                        buttons.auto_scratch = auto_scratch;
+                    }
                     _ => {}
                 }
                 buttons

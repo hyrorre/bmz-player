@@ -71,13 +71,15 @@ macro_rules! skin_document_render_play_gauge_methods {
             let reverse_parts = skin_gauge_reverse_parts(frame);
             let rect = normalize_skin_frame_rect(frame, self.w, self.h);
             let parts = gauge_def.parts.max(1);
-            let (value, max, border, gauge_type) =
-                if self.gauge_2p.as_ref().is_some_and(|second| std::ptr::eq(gauge_def, second)) {
-                    let opponent = state.lr2_opponent.as_ref()?;
-                    (opponent.gauge, opponent.gauge_max, opponent.gauge_border, opponent.gauge_type)
-                } else {
-                    (state.gauge, state.gauge_max, state.gauge_border, state.gauge_type)
-                };
+            let (value, max, border, gauge_type) = if gauge_def.player == 1
+                && state.local_player().is_some()
+                || self.gauge_2p.as_ref().is_some_and(|second| std::ptr::eq(gauge_def, second))
+            {
+                let opponent = state.lr2_opponent.as_ref()?;
+                (opponent.gauge, opponent.gauge_max, opponent.gauge_border, opponent.gauge_type)
+            } else {
+                (state.gauge, state.gauge_max, state.gauge_border, state.gauge_type)
+            };
             let max = max.max(1.0);
             let notes = skin_gauge_notes_count(value, parts, max);
             let animation = skin_gauge_animation_index(gauge_def, state);

@@ -8,6 +8,10 @@ impl WinitApp {
         if self.arena_refuses_ordinary_play() {
             return;
         }
+        if self.select.session_mode == SessionMode::LocalBattle {
+            self.show_local_battle_unavailable();
+            return;
+        }
         let mut charts = match self.boot.library_db.list_all_charts() {
             Ok(charts) => charts,
             Err(error) => {

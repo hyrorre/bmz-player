@@ -90,6 +90,7 @@ fn preloaded_play_session(chart: PlayableChart) -> PreloadedPlaySession {
         score_save_disabled: false,
         opponent_chart: None,
         ir_source: None,
+        player2_assist: None,
         archive_resources: None,
     }
 }
@@ -330,6 +331,8 @@ mod extra_notes;
 mod key_lane_merging;
 #[path = "tests/keyboard.rs"]
 mod keyboard;
+#[path = "tests/local_battle.rs"]
+mod local_battle;
 #[path = "tests/mirror.rs"]
 mod mirror;
 #[path = "tests/optional_play_behaviors.rs"]

@@ -114,7 +114,45 @@ impl WinitApp {
                 self.toggle_select_ir_scope();
             }
             SKIN_EVENT_DAILY_STATISTICS_RESET => self.reset_daily_statistics(),
-            SKIN_EVENT_SELECT_SESSION_MODE => self.cycle_select_session_mode(arg),
+            SKIN_EVENT_SELECT_SESSION_MODE => {
+                let mode = self.select.session_mode;
+                if arg > 0 && matches!(mode, SessionMode::GBattle | SessionMode::LocalBattle) {
+                    self.set_session_mode(SessionMode::Normal);
+                } else if arg < 0 && matches!(mode, SessionMode::Normal | SessionMode::LocalBattle)
+                {
+                    self.set_session_mode(SessionMode::GBattle);
+                } else {
+                    self.cycle_select_session_mode(arg);
+                }
+            }
+            -10020 => self.cycle_select_session_mode(arg),
+            -10023 if arg != 0 => {
+                self.set_session_mode(if self.local_battle_selected() {
+                    SessionMode::Normal
+                } else {
+                    SessionMode::LocalBattle
+                });
+            }
+            -10021 => {
+                if let Some(egui) = self.ui.egui.as_mut() {
+                    egui.open_battle_profile();
+                }
+            }
+            -10022 | -10046..=-10030 => {
+                if self.change_player2_option(event_id, arg.signum()) {
+                    self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+                }
+            }
+            41 | 43 | 51 | 58 if self.local_battle_selected() => {
+                let action = match event_id {
+                    41 => -10030,
+                    43 => -10022,
+                    _ => event_id,
+                };
+                if self.change_player2_option(action, if arg < 0 { -1 } else { 1 }) {
+                    self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+                }
+            }
             // beatoraja EventFactory: open key configuration.
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
@@ -122,6 +160,7 @@ impl WinitApp {
                 // In an arena room `enter_or_play_selected` says why nothing starts: the
                 // session mode is left as it is.
                 if !self.arena_blocks_ordinary_play()
+                    && self.select.session_mode != SessionMode::LocalBattle
                     && (!self.owned_key_filter_active() || !self.select.session_mode.is_battle())
                 {
                     self.set_session_mode(SessionMode::Normal);
@@ -352,11 +391,19 @@ impl WinitApp {
 
     fn cycle_key_mode_convert(&mut self, arg: i32) {
         let buttons = self.select_conversion_buttons();
-        // Local two-player battle is not one of BMZ's DP options.
-        let next = cycle_u8(buttons.index, 3, arg >= 0);
-        let auto = buttons.auto_scratch;
+        // beatoraja 0.9.0 KEY MODE CONVERT: OFF, 7→9, DOUBLE MIRROR, BATTLE.
+        let next = cycle_u8(buttons.index, 4, arg >= 0);
+        let auto = if self.local_battle_selected() {
+            self.boot.profile_config.play.double_mirror_auto_scratch
+        } else {
+            buttons.auto_scratch
+        };
         self.boot.profile_config.play.double_mirror_auto_scratch = auto;
-        if next != 0 && self.select.session_mode.is_battle() {
+        if next == 3 {
+            self.set_session_mode(SessionMode::LocalBattle);
+        } else if self.local_battle_selected()
+            || (next != 0 && self.select.session_mode.is_battle())
+        {
             self.set_session_mode(SessionMode::Normal);
         }
         self.boot.profile_config.play.key_mode_conversion = if next == 1 {
@@ -373,6 +420,13 @@ impl WinitApp {
     }
 
     fn toggle_double_mirror_scratch(&mut self) {
+        if self.local_battle_selected() {
+            let enabled = !self.boot.profile_config.play.assist.auto_scratch;
+            self.boot.profile_config.play.set_auto_scratch(enabled);
+            self.local_battle.player.auto_scratch = enabled;
+            self.finish_skin_conversion_change();
+            return;
+        }
         let auto = !self.select_conversion_buttons().auto_scratch;
         self.boot.profile_config.play.double_mirror_auto_scratch = auto;
         self.select.double_option = self.select.double_option.with_auto_scratch(auto);

@@ -36,7 +36,7 @@ pub(super) fn adjust_f64_percent(value: &mut f64, delta: i32, min: f64, max: f64
     (*value - before).abs() > f64::EPSILON
 }
 
-pub(super) fn adjust_offset_ms(value: &mut i64, delta: i32) -> bool {
+pub(crate) fn adjust_offset_ms(value: &mut i64, delta: i32) -> bool {
     let before = *value;
     let ms = (*value / 1_000).saturating_add(delta as i64).clamp(-500, 500);
     *value = ms * 1_000;

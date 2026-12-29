@@ -114,6 +114,9 @@ impl WinitApp {
     /// Both controllers edit the player's arrangement in SP. Keep the physical
     /// side for DP and D-BATTLE; a battle session's ghost is not a second player.
     pub(super) fn selected_arrange_option_lane(&self, lane: Lane) -> Lane {
+        if self.local_battle_selected() {
+            return lane;
+        }
         let mode = self.selected_play_config_key_mode();
         select_arrange_option_lane(self.boot.profile_config.input.select_input_mode, mode, lane)
     }

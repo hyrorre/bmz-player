@@ -84,11 +84,15 @@ impl WinitApp {
         let boot_chart_id = resolve_boot_chart_id(&boot.library_db, &options);
         log_startup_options(&options);
 
-        let session_mode = initial_session_mode(
-            options.battle_on_start,
-            options.autoplay_on_start,
-            options.boot_practice,
-        );
+        let session_mode = if options.local_battle_on_start {
+            SessionMode::LocalBattle
+        } else {
+            initial_session_mode(
+                options.battle_on_start,
+                options.autoplay_on_start,
+                options.boot_practice,
+            )
+        };
         // CLIでmodeを指定しない起動は常にNormalとし、保存済みの旧auto_play値が
         // session構築時に再びautoplayを有効化しないようprocess内設定も同期する。
         boot.profile_config.play.session_mode = Some(session_mode);
@@ -319,6 +323,10 @@ impl WinitApp {
                     .simulate_device_loss_secs
                     .map(|seconds| Duration::from_secs(seconds.into())),
             ),
+            local_battle: Box::new(crate::local_battle::LocalBattleState::new(
+                &boot.app_paths,
+                &boot.profile_config,
+            )),
             boot,
             window: None,
             first_frame_startup_completed: false,
@@ -437,6 +445,7 @@ impl WinitApp {
                 last_started_chart_id: None,
                 replay_retry: None,
                 last_battle_target: None,
+                last_player2_profile_id: None,
                 play_table_text_primary: String::new(),
                 play_table_text_secondary: String::new(),
                 play_table_text_fallback: String::new(),
@@ -461,6 +470,7 @@ impl WinitApp {
                 play_backbmp_loaded: false,
                 last_play_start_press_at: None,
                 play_lane_target: PlayLaneTarget::Lift,
+                player2_controls: Default::default(),
                 decide_e1_held: false,
                 play_e1_held: false,
                 play_e2_held: false,
@@ -648,6 +658,10 @@ impl WinitApp {
             constructor_total_ms = constructor_started_at.elapsed().as_millis(),
             "startup constructor timings"
         );
+        if app.local_battle_selected() && app.local_battle.unavailable {
+            let text = Localizer::new(app.boot.profile_config.ui.locale());
+            app.show_left_overlay_toast(text.text("toast-local-battle-guest"));
+        }
         constructor_phase.complete();
         if let Some(report) = &mut app.boot.startup_scan
             && !report.removals.is_empty()

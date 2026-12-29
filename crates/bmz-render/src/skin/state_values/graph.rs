@@ -204,6 +204,10 @@ pub fn lr2_pitch_slider_semitones(progress: f32) -> i8 {
 pub(super) fn skin_slider_progress_by_type(slider_type: i32, state: &SkinDrawState) -> Option<f32> {
     match slider_type {
         1 => Some(state.select_scroll_progress.clamp(0.0, 1.0)),
+        5 if let Some(player) = state.local_player() => {
+            let cover = player.effective_cover();
+            (cover > 0.0).then_some(cover)
+        }
         4 | 5 => {
             let lane_cover = bmz_lane_cover_for_lift(state.lane_cover, state.lift);
             (lane_cover > 0.0).then_some(lane_cover)

@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "result_app.rs"]
+mod result_app;
+
 #[cfg(target_os = "windows")]
 #[path = "result_held_retry.rs"]
 mod held_retry;

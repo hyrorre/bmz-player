@@ -30,14 +30,22 @@ pub(super) fn clip_skin_cover_to_disappear_line(
     disappear_line: i32,
     link_lift: bool,
     state: &SkinDrawState,
+    destination: &SkinDestinationDef,
+) {
+    let lift = if link_lift { destination_lift_px(destination, frame, state) } else { 0 };
+    clip_skin_cover_with_lift(frame, uv, disappear_line, lift);
+}
+
+pub(super) fn clip_skin_cover_with_lift(
+    frame: &mut ResolvedSkinFrame,
+    uv: &mut TextureRegion,
+    disappear_line: i32,
+    lift: i32,
 ) {
     if disappear_line <= 0 || frame.h <= 0 {
         return;
     }
-    let mut disappear_y = disappear_line;
-    if link_lift {
-        disappear_y = disappear_y.saturating_add(state.offset_lift_px);
-    }
+    let disappear_y = disappear_line.saturating_add(lift);
     let bottom = frame.y;
     let top = bottom.saturating_add(frame.h);
     if top <= disappear_y {

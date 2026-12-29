@@ -1258,6 +1258,7 @@ mod tests {
                 score_save_disabled: true,
                 opponent_chart: None,
                 ir_source: None,
+                player2_assist: None,
                 archive_resources: None,
             },
             &profile,

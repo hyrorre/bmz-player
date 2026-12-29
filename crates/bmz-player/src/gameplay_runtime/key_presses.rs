@@ -187,6 +187,8 @@ pub(super) struct PlayKeyPressCounter {
 
 impl PlayKeyPressCounter {
     pub(super) fn advance(&mut self, session: &GameSession, frame: &SessionFrame, now: Instant) {
+        // This counter belongs to the host. A local battle's merged skin events also
+        // contain 2P lanes, which are outside the host's native SP chart.
         let mode = session.chart.layout_key_mode().raw();
         let mut presses = frame
             .skin_events

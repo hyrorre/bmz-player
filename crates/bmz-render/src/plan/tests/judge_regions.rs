@@ -90,6 +90,33 @@ fn battle_snapshot(source: KeyMode, time: i64, history: Vec<DisplayJudgement>) -
 }
 
 #[test]
+fn local_battle_keeps_both_judgements_in_skins_using_text_regions_only() {
+    for key_mode in [KeyMode::K5, KeyMode::K7] {
+        // The bundled skins use judgeRegion text, with no image judge definitions.
+        let skin = judge_skin(0);
+        let mut snapshot = battle_snapshot(
+            key_mode,
+            40_000,
+            vec![
+                judgement(Lane::Key1, Judge::Great, 7, 30_000),
+                judgement(Lane::Key8, Judge::PGreat, 160, 31_000),
+            ],
+        );
+        let modes = PlayKeyModes::try_new(
+            SourceKeyMode::new(key_mode),
+            KeyTransformation::LocalBattle { auto_scratch: false },
+        )
+        .unwrap();
+        snapshot.skin_attempt = crate::snapshot::SkinAttemptState::resolved(modes);
+        snapshot.opponent = Some(OpponentRenderSnapshot::for_local_player(Default::default()));
+        let state = build_play_skin_state(&snapshot, &skin, 40);
+        assert_eq!(state.judge_combo, [7, 160, 0]);
+        assert_eq!(state.judge_index, [Some(1), Some(0), None]);
+        assert_eq!(state.judge_ms, [Some(10), Some(9), None]);
+    }
+}
+
+#[test]
 fn native_dp_opponent_keeps_a_shared_judge_region() {
     for key_mode in [KeyMode::K10, KeyMode::K14, KeyMode::K48] {
         let right = if key_mode.is_keyboard() { Lane::WheelDown2 } else { Lane::Scratch2 };

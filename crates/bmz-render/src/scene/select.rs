@@ -29,6 +29,7 @@ impl Default for SelectBattleSnapshot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectSnapshot {
+    pub local_battle: Option<Box<crate::snapshot::LocalBattleSnapshot>>,
     /// Physical output dimensions injected by Renderer before skin evaluation.
     pub screen_size: [u32; 2],
     pub time: TimeUs,
@@ -311,6 +312,7 @@ impl SelectSnapshot {
 impl Default for SelectSnapshot {
     fn default() -> Self {
         Self {
+            local_battle: None,
             screen_size: [0, 0],
             time: TimeUs::default(),
             player_name: String::new(),

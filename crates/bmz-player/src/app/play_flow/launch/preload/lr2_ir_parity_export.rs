@@ -250,6 +250,7 @@ fn finish(case: &Case, mut loaded: PreparedPlaySession, edges: &[Edge]) -> Value
         loaded.source_ln_profile,
         applied,
         &[],
+        None,
     );
     let submission = play_score_submission(PlayScoreSubmissionRequest {
         snapshot: &snapshot,

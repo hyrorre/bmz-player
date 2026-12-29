@@ -94,7 +94,11 @@ pub(super) fn result_snapshot(summary: &ResultSummary, profile: &ProfileConfig) 
         assist_mine_mode: profile.play.assist.mine_mode as i64,
         assist_scroll_mode: profile.play.assist.scroll_mode as i64,
         assist_long_note_mode: profile.play.assist.long_note_mode as i64,
-        auto_scratch: profile.play.assist.auto_scratch,
+        auto_scratch: summary
+            .battle_opponent
+            .as_ref()
+            .and_then(|opponent| opponent.local.as_deref())
+            .map_or(profile.play.assist.auto_scratch, |player| player.primary_auto_scratch),
         score_history_id: summary.score_history_id,
         replay_saved: !summary.replay_path.is_empty()
             || summary.saved_replay_slots.iter().any(|saved| *saved),
@@ -811,5 +815,6 @@ pub(super) const fn playback_overlay_suffix(
         SessionMode::Autoplay => Some("AUTOPLAY"),
         SessionMode::AutoplayBattle => Some("AUTO BATTLE"),
         SessionMode::GBattle => Some("G-BATTLE"),
+        SessionMode::LocalBattle => Some("LOCAL BATTLE"),
     }
 }

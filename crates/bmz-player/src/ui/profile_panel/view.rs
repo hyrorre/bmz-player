@@ -59,7 +59,7 @@ pub(in crate::ui) fn build_profile_settings_panel(
     );
     build_profile_volume_section(ui, &mut section);
     build_mode_section(ui, &mut section);
-    build_profile_play_section(ui, &mut section);
+    build_profile_play_section(ui, app_paths, &mut section);
     build_profile_assist_section(ui, &mut section);
     build_profile_play_details_section(ui, &mut section);
     build_profile_display_section(ui, &mut section);

@@ -328,7 +328,7 @@ impl ProfileConfig {
         }
     }
 
-    fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
+    pub(crate) fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
         if let Some(judge) = config.judge {
             self.judge.input_offset_us = judge.input_offset_us;
             self.judge.visual_offset_auto_adjust = judge.visual_offset_auto_adjust;

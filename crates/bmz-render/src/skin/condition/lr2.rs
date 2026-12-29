@@ -49,14 +49,14 @@ pub(super) fn lr2_option(id: i32, state: &SkinDrawState) -> bool {
                         | SelectRowKind::Executable
                 )
         }
-        // LR2 Select uses the STYLE filter, not the selected chart's key mode, or a
-        // BATTLE that plays on both sides (D-BATTLE / SP-TO-DP). BMZ has no
-        // two-player BATTLE or course editor setting.
+        // STYLE filter, local BATTLE, or both play areas respectively.
         10 | 12 => {
             matches!(state.lr2_select_mode_index, 4..=6)
                 || matches!(state.lr2_select_battle_index, 2 | 3)
+                || (id == 12 && state.local_player().is_some())
         }
-        11 | 571 => false,
+        11 => state.local_player().is_some(),
+        571 => false,
         572 => true,
         // AUTO SCRATCH off / on for 1P (54 / 55) and 2P (56 / 57). Play shows the
         // scratch lanes actually played automatically; other scenes show the setting
@@ -65,6 +65,10 @@ pub(super) fn lr2_option(id: i32, state: &SkinDrawState) -> bool {
             let lane = if id < 56 { Lane::Scratch } else { Lane::Scratch2 };
             let on = if state.play_screen {
                 state.auto_note_lanes[lane.index()]
+            } else if id >= 56
+                && let Some(other) = state.local_player()
+            {
+                other.auto_scratch
             } else {
                 state.auto_scratch_setting
             };
@@ -126,6 +130,7 @@ pub(super) fn lr2_option(id: i32, state: &SkinDrawState) -> bool {
             _ => rank == i64::from(658 - id),
         }),
         // Win / lose / draw against the 2P player (the target ghost in single play).
+        352..=354 if state.local_player().is_some() => test_skin_op(id, &[], state),
         352..=354 => lr2_2p_ex(state).is_some_and(|other| {
             let ex = i64::from(state.ex_score);
             match id {
@@ -207,10 +212,11 @@ fn lr2_rival_rank(state: &SkinDrawState) -> Option<i64> {
 /// Autoplay and practice save nothing; H-RANDOM / ALL-SCR and constant speed are
 /// limited to EASY as LR2's irregular options.
 fn lr2_clear_lamp_challenge(state: &SkinDrawState) -> i64 {
-    // Session modes: PRACTICE / AUTOPLAY / AUTOPLAY BATTLE.
+    // Session modes: PRACTICE / AUTOPLAY / AUTOPLAY BATTLE / LOCAL BATTLE.
     // SP-TO-DP saves nothing in BMZ.
     if state.select_assist_index != 0
-        || matches!(state.select_session_mode_index, 1..=3)
+        || state.local_player().is_some()
+        || matches!(state.select_session_mode_index, 1..=3 | 5)
         || state.lr2_select_battle_index == 3
     {
         return 0;

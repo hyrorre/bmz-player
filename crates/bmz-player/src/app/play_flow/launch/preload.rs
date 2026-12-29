@@ -222,6 +222,13 @@ impl WinitApp {
             options.bottom_shiftable_gauge = settings.bottom_shiftable_gauge;
         }
         self.normalize_key_mode_conversion_options(chart_id, options);
+        if options.session_mode == SessionMode::LocalBattle {
+            // Changing the source slot can restore a solo IR target. The
+            // local opponent is already the target, regardless of the slot.
+            options.target = TargetOption::None;
+            options.resolved_target = None;
+            return;
+        }
         self.resolve_play_target_from_cache(chart_id, options);
         self.apply_rival_play_overrides(chart_id, options);
     }
@@ -373,6 +380,21 @@ impl WinitApp {
         };
         snapshot.difficulty_tables =
             decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
+        if let Some(player) = &options.local_battle {
+            let profile = &self.boot.profile_config;
+            let mode = profile.play_mode_config(play_skin_key_mode);
+            snapshot.arrange = options.arrange.as_str().to_owned();
+            snapshot.arrange_2p = options.arrange_2p.as_str().to_owned();
+            snapshot.gauge_type = crate::config::play::gauge_type_from_config(
+                options.gauge.unwrap_or(profile.play.gauge),
+            ) as i32;
+            snapshot.lanecover_enabled = mode.lane_effect.sudden_enabled();
+            snapshot.hidden_enabled = mode.lane_effect.hidden_enabled();
+            snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+            let player = player.snapshot(play_skin_key_mode, options.assist.auto_scratch);
+            snapshot.opponent =
+                Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
+        }
         // Only a branch, replay or mode change can replace the scanned rank.
         // Let the Decide decoder share Play's chart notification in those cases.
         let needs_chart_rank = chart_metadata.as_ref().is_none_or(|chart| chart.has_bms_random)

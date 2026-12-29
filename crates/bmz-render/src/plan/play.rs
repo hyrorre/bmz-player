@@ -63,7 +63,7 @@ fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usi
     // Battle presentation keeps both players even when a normal SP skin is used.
     // Reserve the opponent's region independently of the skin's visible judges.
     // Ordinary DP may intentionally share one region and keeps the skin's layout.
-    if snapshot.skin_attempt.keys.modes().is_some_and(|modes| modes.has_display_only_opponent()) {
+    if snapshot.skin_attempt.keys.modes().is_some_and(|modes| modes.has_opponent_lanes()) {
         2
     } else {
         skin.judge_region_count

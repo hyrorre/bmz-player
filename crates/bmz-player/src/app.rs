@@ -216,6 +216,7 @@ mod course_flow_start;
 #[path = "app/course_metrics_state.rs"]
 mod course_metrics_state;
 mod difficulty_table_memberships;
+mod local_battle;
 pub(crate) use difficulty_table_memberships::{
     ChartTableHashes, load_memberships as load_difficulty_table_memberships,
 };
@@ -457,6 +458,7 @@ enum AppUserEvent {
     ChartQuery(chart_query::Request),
     LatencyProbe(event_loop_probe::Ticket),
     ProfileChangeReady,
+    Player2SaveFailed,
     SkinUpload {
         sent_at: Instant,
     },
@@ -943,6 +945,7 @@ struct WinitApp {
     viewer_paused_play_elapsed: Option<TimeUs>,
     skip_result: bool,
     select: SelectRuntimeState,
+    local_battle: Box<crate::local_battle::LocalBattleState>,
     // The last play snapshot includes all lane buffers. Box it with the other play state once at startup.
     play: Box<PlayRuntimeState>,
     result: Box<ResultRuntimeState>,

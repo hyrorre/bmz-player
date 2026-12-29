@@ -440,6 +440,7 @@ fn assert_pending_chart_matches_session(
         PreparedTiming::BeforeEntry => {
             pending.rebase_lane_to_prepared_chart(
                 &chart,
+                None,
                 &mut snapshot,
                 profile,
                 &app_config,
@@ -458,6 +459,7 @@ fn assert_pending_chart_matches_session(
             );
             pending.rebase_lane_to_prepared_chart(
                 &chart,
+                None,
                 &mut snapshot,
                 profile,
                 &app_config,
@@ -473,6 +475,7 @@ fn assert_pending_chart_matches_session(
             );
             without_actions.rebase_lane_to_prepared_chart(
                 &chart,
+                None,
                 &mut snapshot.clone(),
                 profile,
                 &app_config,
@@ -758,6 +761,108 @@ fn pending_speed_uses_playstart_and_visual_offset_only_for_display() {
 }
 
 #[test]
+fn local_battle_pending_player2_uses_own_main_bpm_and_note_count_after_auto_scratch() {
+    use crate::config::profile_config::{HsFixConfig, LaneEffectConfig};
+    let mode = KeyMode::K7;
+    let host = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
+    let mut second = crate::local_battle::Player2Options::from_profile(&host, true);
+    second.gauge = crate::config::profile_config::GaugeTypeConfig::Normal;
+    second.shift_mut(InputKeyMode::K7).gauge_auto_shift =
+        crate::config::profile_config::GaugeAutoShiftConfig::BestClear;
+    second.mode7.hs_fix = HsFixConfig::MainBpm;
+    second.mode7.floating_policy = FloatingPolicyConfig::Locked;
+    second.mode7.lift_enabled = true;
+    second.mode7.lane_effect = LaneEffectConfig::HiddenSudden;
+    second.auto_scratch = true;
+    let mut primary = bpm_change_chart(mode);
+    let mut taps = std::mem::take(&mut primary.lane_notes[Lane::Key1.index()]);
+    let mut first = taps[0].clone();
+    first.id = bmz_core::ids::NoteId(4);
+    first.tick = bmz_core::time::ChartTick(24);
+    first.time = TimeUs(500_000);
+    primary.lane_notes[Lane::Key1.index()].push(first);
+    for tap in &mut taps {
+        tap.lane = Lane::Scratch;
+    }
+    primary.lane_notes[Lane::Scratch.index()] = taps;
+    primary.total_notes = 4;
+    let mut opponent = primary.clone();
+    opponent.lane_notes[Lane::Scratch.index()].clear();
+    opponent.total_notes = 1;
+    let app = AppConfig::default();
+    let options = PlayStartOptions {
+        hs_fix: HsFixOption::MainBpm,
+        session_mode: SessionMode::LocalBattle,
+        local_battle: Some(Box::new(second)),
+        ..Default::default()
+    };
+    let session =
+        crate::screens::play_start::play_session_options_from_start(&app, options.clone());
+    let mut snapshot = bmz_render::snapshot::RenderSnapshot {
+        now_bpm: 150.0,
+        main_bpm: 300.0,
+        min_bpm: 150.0,
+        max_bpm: 300.0,
+        total_notes: 4,
+        ..Default::default()
+    };
+    let mut pending = PendingPlayStart::from_snapshot(
+        1,
+        options,
+        &snapshot,
+        &host,
+        bmz_core::key_mode::PlayKeyModes::try_new(
+            bmz_core::key_mode::SourceKeyMode::K7,
+            bmz_core::key_mode::KeyTransformation::LocalBattle { auto_scratch: false },
+        )
+        .unwrap(),
+        Default::default(),
+    );
+    pending.initialize_player2(&mut snapshot, &host, &session);
+    let other = snapshot.opponent.as_ref().unwrap();
+    assert_eq!(other.gauge_type, bmz_core::clear::GaugeType::Hazard as i32);
+    assert_eq!(other.local.as_deref().unwrap().gauge_type, other.gauge_type);
+    assert!(!snapshot.auto_note_lanes[Lane::Scratch.index()]);
+    assert!(snapshot.auto_note_lanes[Lane::Scratch2.index()]);
+    // Even before installing the session, only the manual scratch lights up.
+    let visual = &mut pending.visual_input;
+    visual.binding.entries.clear();
+    for (key, lane) in [(KeyCode::KeyA, Lane::Scratch), (KeyCode::KeyL, Lane::Scratch2)] {
+        let press =
+            physical_key_to_device_input(PhysicalKey::Code(key), ElementState::Pressed, false)
+                .unwrap();
+        visual.binding.entries.push(bmz_gameplay::input::binding::BindingEntry {
+            device: None,
+            control: press.control.clone(),
+            lane,
+            scratch_direction: None,
+        });
+        visual.apply_event(&press, TimeUs(100_000));
+    }
+    assert_eq!(visual.lane_keyon_started_at[Lane::Scratch.index()], Some(TimeUs(100_000)));
+    assert_eq!(visual.lane_keyon_started_at[Lane::Scratch2.index()], None);
+    pending.rebase_lane_to_prepared_chart(
+        &primary,
+        Some(&opponent),
+        &mut snapshot,
+        &host,
+        &app,
+        false,
+    );
+    let lane = pending.local_lane.as_mut().unwrap();
+    assert_eq!(pending.lane.hsfix_base_bpm, 300.0);
+    assert_eq!(lane.lane.hsfix_base_bpm, 150.0);
+    let other = snapshot.opponent.as_ref().unwrap();
+    assert_eq!(other.total_notes, 1);
+    assert_eq!(other.local.as_ref().unwrap().display_hispeed, lane.lane.display_hispeed());
+    lane.actions.push(PlayLaneAction::ToggleLaneCoverVisibility);
+    lane.actions.push(PlayLaneAction::ToggleHispeedMode);
+    assert!(!lane.settings_edited());
+    lane.actions.push(PlayLaneAction::Hispeed(HispeedChange::Up));
+    assert!(lane.settings_edited());
+}
+
+#[test]
 fn pending_floating_ratio_change_matches_session_after_chart_is_prepared() {
     let mut profile = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
     profile.lane.floating_policy = FloatingPolicyConfig::Locked;
@@ -845,6 +950,7 @@ fn pending_lane_refresh_uses_the_resolved_visual_offset_even_when_editing_dp() {
         |pending: &mut PendingPlayStart, snapshot: &mut RenderSnapshot, profile: &ProfileConfig| {
             pending.rebase_lane_to_prepared_chart(
                 &chart,
+                None,
                 snapshot,
                 profile,
                 &AppConfig::default(),
@@ -895,14 +1001,14 @@ fn a_visual_offset_refresh_replays_hispeed_steps_for_the_resolved_input_mode() {
         Default::default(),
     );
     pending.lane_actions.push(PlayLaneAction::Hispeed(HispeedChange::Up));
-    pending.rebase_lane_to_prepared_chart(&chart, &mut snapshot, &profile, &config, false);
+    pending.rebase_lane_to_prepared_chart(&chart, None, &mut snapshot, &profile, &config, false);
     let expected = pending.lane.hispeed;
     assert_eq!(expected, 3.0);
 
     profile.judge.visual_offset_us = 12_000;
     profile.activate_input_mode(InputKeyMode::K14);
     assert!(!pending.prepared_lane_is_current(&profile, snapshot.time));
-    pending.rebase_lane_to_prepared_chart(&chart, &mut snapshot, &profile, &config, false);
+    pending.rebase_lane_to_prepared_chart(&chart, None, &mut snapshot, &profile, &config, false);
     assert_eq!(pending.lane.hispeed, expected);
 
     let mut session = crate::screens::play_session::build_game_session(

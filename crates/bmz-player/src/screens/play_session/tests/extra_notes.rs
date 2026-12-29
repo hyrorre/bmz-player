@@ -6,7 +6,7 @@ fn library() -> (std::path::PathBuf, LibraryDatabase, i64) {
     )
 }
 
-fn library_from_bms(body: &str) -> (std::path::PathBuf, LibraryDatabase, i64) {
+pub(super) fn library_from_bms(body: &str) -> (std::path::PathBuf, LibraryDatabase, i64) {
     let path = write_temp_bms(body);
     let imported = import_bms_chart(&path, None, true).unwrap();
     let mut conn = Connection::open_in_memory().unwrap();

@@ -680,11 +680,11 @@ fn lr2_play_bridges_keep_battle_values_and_gauge_display_separate() {
                 .unwrap();
         }
         let expected = if skin_type == 5 {
-            [SKIN_REF_BMZ_LR2_HISPEED, SKIN_REF_BMZ_LR2_HISPEED, 121, 127]
+            [SKIN_REF_BMZ_LR2_HISPEED, bmz_skin_document::SKIN_REF_BMZ_LR2_HISPEED_2P, 121, 127]
         } else {
             [
                 SKIN_REF_BMZ_LR2_HISPEED,
-                SKIN_REF_BMZ_LR2_HISPEED,
+                bmz_skin_document::SKIN_REF_BMZ_LR2_HISPEED_2P,
                 SKIN_REF_BMZ_LR2_2P_BASE + 1,
                 SKIN_REF_BMZ_LR2_GAUGE_2P,
             ]

@@ -257,6 +257,7 @@ impl WinitApp {
     ) -> Result<PlayStartOptions> {
         let play = &self.boot.profile_config.play;
         let mut options = PlayStartOptions {
+            local_battle: None,
             read_archive_assets: true,
             session_mode: SessionMode::Normal,
             key_mode_conversion: play.key_mode_conversion,
@@ -360,6 +361,10 @@ impl WinitApp {
 
     pub(super) fn start_replay_for_selected(&mut self, slot: u8) -> bool {
         if self.arena_refuses_ordinary_play() {
+            return false;
+        }
+        if self.select.session_mode == SessionMode::LocalBattle {
+            self.show_local_battle_unavailable();
             return false;
         }
         if self.select.course_builder.is_some() {

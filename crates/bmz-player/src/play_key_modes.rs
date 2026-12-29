@@ -11,6 +11,7 @@ use crate::select_options::{DoubleOption, SessionMode};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PlayKeyOptions {
     opponent: bool,
+    local: Option<bool>,
     double: DoubleOption,
     conversion: KeyModeConversionConfig,
     seven_to_nine_rule: SevenToNineRuleMode,
@@ -26,6 +27,7 @@ impl PlayKeyOptions {
     ) -> Self {
         Self {
             opponent: session.is_battle() || has_battle_target,
+            local: if matches!(session, SessionMode::LocalBattle) { Some(false) } else { None },
             double,
             conversion,
             seven_to_nine_rule,
@@ -53,7 +55,9 @@ impl PlayKeyOptions {
 
     pub(crate) const fn resolve(self, source: SourceKeyMode) -> ResolvedKeyOptions {
         let double = self.double.normalize_for_key_mode(source);
-        let requested = if self.opponent {
+        let requested = if let Some(auto_scratch) = self.local {
+            PlayKeyModes::try_new(source, KeyTransformation::LocalBattle { auto_scratch })
+        } else if self.opponent {
             PlayKeyModes::try_new(source, KeyTransformation::OpponentBattle)
         } else if double.is_battle() {
             PlayKeyModes::try_new(
@@ -75,6 +79,9 @@ impl PlayKeyOptions {
 
     /// A replay already records whether BATTLE used automatic scratches.
     const fn with_assist(mut self, auto_scratch: bool, replay: bool) -> Self {
+        if self.local.is_some() {
+            self.local = Some(auto_scratch);
+        }
         self.double = self.double.apply_auto_scratch_assist(auto_scratch && !replay);
         self
     }
@@ -147,6 +154,7 @@ impl ResolvedKeyOptions {
     pub(crate) const fn conversion(self) -> KeyModeConversionConfig {
         match self.modes.transformation() {
             KeyTransformation::Native
+            | KeyTransformation::LocalBattle { .. }
             | KeyTransformation::OpponentBattle
             | KeyTransformation::DoubleBattle { .. } => KeyModeConversionConfig::Off,
             KeyTransformation::SpToDp => KeyModeConversionConfig::SpToDp,

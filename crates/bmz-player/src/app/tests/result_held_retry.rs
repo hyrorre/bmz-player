@@ -1,39 +1,7 @@
+use super::result_app::{enter_result, show_result_fixture, with_result_app};
 use super::*;
 use crate::screens::play_finish::FinishResultMode;
 use bmz_gameplay::input::backend::DeviceTimestamp;
-use winit::platform::windows::EventLoopBuilderExtWindows;
-
-fn enter_result(app: &mut WinitApp, chart_id: i64) {
-    app.clear_pending_play_start();
-    show_result_fixture(app, chart_id);
-}
-
-fn show_result_fixture(app: &mut WinitApp, chart_id: i64) {
-    app.result.finished_play = Some(debug_boot_finished_play_session());
-    app.result.finished_play.as_mut().unwrap().applied_arrange.seed = Some(42);
-    app.result.finished_play.as_mut().unwrap().applied_arrange.arrange = ArrangeOption::Random;
-    // A replay recorded before thresholds were stored: SAME must keep it.
-    app.result.finished_play.as_mut().unwrap().applied_arrange.h_random_threshold_ms = None;
-    app.play.last_started_chart_id = Some(chart_id);
-    app.result.result_exit = None;
-    app.result.result_key5_held = false;
-    app.result.result_key7_held = false;
-    app.result.result_scene_started_at = Instant::now() - Duration::from_secs(2);
-    crate::skin_loader::set_decoded_skin_context(
-        &mut app.renderer,
-        SkinKind::Result,
-        default_skin_manifest(),
-        serde_json::from_value(serde_json::json!({
-            "type": 7, "input": 0, "scene": 0, "fadeout": 3000,
-            "destination": [{"id": "fade", "timer": 2,
-                "dst": [{"time": 0}, {"time": 1000}]}]
-        }))
-        .unwrap(),
-        None,
-        vec![],
-        false,
-    );
-}
 
 fn control_event(app: &mut WinitApp, control: PhysicalControl, pressed: bool) {
     let event = match &control {
@@ -59,35 +27,6 @@ fn control_event(app: &mut WinitApp, control: PhysicalControl, pressed: bool) {
     };
     app.input.track_control(&event);
     app.sync_result_lane_holds_from_pressed_controls();
-}
-
-fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
-    let event_loop =
-        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-    let (mut boot, path, _) = super::super::boot_chart::registered_charts(&data);
-    boot.app_config.input.gamepad_enabled = false;
-    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
-    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
-    let mut app = WinitApp::new(
-        boot,
-        AppOptions { viewer_play: true, ..Default::default() },
-        Instant::now(),
-        None,
-        None,
-        Arc::new(AtomicBool::new(false)),
-        event_loop.create_proxy(),
-        LogBuffer::default(),
-        maintenance_tx,
-        None,
-    )
-    .unwrap();
-    app.renderer
-        .attach_offscreen(bmz_render::renderer::SurfaceSize { width: 32, height: 32 })
-        .unwrap();
-    app.viewer_mode = false;
-    app.viewer_waiting = false;
-    test(app, chart_id, &path);
 }
 
 #[test]

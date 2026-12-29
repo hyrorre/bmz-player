@@ -291,7 +291,7 @@ impl WinitApp {
         else {
             return;
         };
-        let modes = prepared.chart.metadata.key_modes;
+        let modes = prepared.key_modes();
         let mode_changed = pending.key_modes != modes;
         let input_changed = pending.key_modes.input() != modes.input();
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
@@ -349,9 +349,17 @@ impl WinitApp {
                 pending.resolve_key_modes(modes, &self.boot.profile_config, gamepad_slots)
             {
                 self.play.play_option_input = Some(input);
+                if let Some(options) = &initialize {
+                    let actions = pending.local_lane.take().map(|lane| lane.actions);
+                    pending.initialize_player2(snapshot, &self.boot.profile_config, options);
+                    if let (Some(second), Some(actions)) = (&mut pending.local_lane, actions) {
+                        second.actions = actions;
+                    }
+                }
             }
             pending.rebase_lane_to_prepared_chart(
                 &prepared.chart,
+                prepared.opponent_chart.as_deref(),
                 snapshot,
                 &self.boot.profile_config,
                 &app_config,
@@ -439,6 +447,7 @@ impl WinitApp {
 
     /// Cancel the unstarted chart without discarding completed course stages.
     pub(super) fn clear_pending_play_start(&mut self) {
+        self.commit_player2_lane();
         if !self.commit_active_play_lane_state_to_profile() {
             self.commit_pending_play_lane_state_to_profile();
         }
@@ -565,6 +574,9 @@ impl WinitApp {
             lr2_placement: crate::screens::play_session::Lr2PlacementMode::Auto,
             ..Default::default()
         };
+        if options.session_mode == SessionMode::LocalBattle {
+            self.apply_local_battle_options(&mut options);
+        }
         options.assist.auto_scratch |= cli_auto_scratch;
         crate::screens::play_start::apply_freq_option(&mut options, freq_semitones);
         options.freq_audio_mode = self.boot.profile_config.play.freq_audio_mode;

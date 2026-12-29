@@ -73,6 +73,10 @@ impl SourceKeyMode {
     pub const fn supports_battle(self) -> bool {
         self.0.battle_mode().is_some()
     }
+
+    pub const fn supports_local_battle(self) -> bool {
+        matches!(self, Self::K5 | Self::K7)
+    }
 }
 
 impl Default for InputKeyMode {
@@ -82,6 +86,15 @@ impl Default for InputKeyMode {
 }
 
 impl InputKeyMode {
+    /// The two SP profiles share the host's physical DP bindings.
+    pub const fn local_battle_bindings(self) -> Self {
+        match self {
+            Self::K5 => Self::K10,
+            Self::K7 => Self::K14,
+            _ => self,
+        }
+    }
+
     pub fn active_lanes(self) -> &'static [Lane] {
         self.0.active_lanes()
     }
@@ -150,9 +163,17 @@ impl LayoutKeyMode {
 pub enum KeyTransformation {
     Native,
     OpponentBattle,
-    DoubleBattle { auto_scratch: bool },
+    /// Combined presentation and controls only. Each judge sees a native SP chart.
+    LocalBattle {
+        auto_scratch: bool,
+    },
+    DoubleBattle {
+        auto_scratch: bool,
+    },
     SpToDp,
-    SevenToNine { keep_seven_key_rules: bool },
+    SevenToNine {
+        keep_seven_key_rules: bool,
+    },
     SevenToSix,
     SevenToEight,
 }
@@ -162,7 +183,9 @@ impl KeyTransformation {
         match (self, source.raw()) {
             (Self::Native, mode) => Some(mode),
             (Self::OpponentBattle | Self::DoubleBattle { .. }, mode)
-            | (Self::SpToDp, mode @ (KeyMode::K5 | KeyMode::K7)) => mode.battle_mode(),
+            | (Self::SpToDp | Self::LocalBattle { .. }, mode @ (KeyMode::K5 | KeyMode::K7)) => {
+                mode.battle_mode()
+            }
             (Self::SevenToNine { .. }, KeyMode::K7) => Some(KeyMode::K9),
             (Self::SevenToSix, KeyMode::K7) => Some(KeyMode::K6),
             (Self::SevenToEight, KeyMode::K7) => Some(KeyMode::K8),
@@ -210,10 +233,18 @@ impl PlayKeyModes {
     }
 
     pub const fn input(self) -> InputKeyMode {
-        if self.has_display_only_opponent() {
+        if self.has_opponent_lanes() {
             InputKeyMode(self.source.raw())
         } else {
             InputKeyMode(self.layout().raw())
+        }
+    }
+
+    /// Device maps can span two human players, each with their own SP settings.
+    pub const fn bindings(self) -> InputKeyMode {
+        match self.transformation {
+            KeyTransformation::LocalBattle { .. } => self.input().local_battle_bindings(),
+            _ => self.input(),
         }
     }
 
@@ -234,6 +265,7 @@ impl PlayKeyModes {
                 LayoutKeyMode(self.source.raw())
             }
             KeyTransformation::Native
+            | KeyTransformation::LocalBattle { .. }
             | KeyTransformation::DoubleBattle { .. }
             | KeyTransformation::SpToDp
             | KeyTransformation::SevenToSix
@@ -241,9 +273,17 @@ impl PlayKeyModes {
         }
     }
 
-    /// Display-only lanes do not inherit the player's scratch assist.
+    /// Neither a ghost nor a second human inherits the player's scratch assist.
     pub const fn auto_scratch_lanes(self) -> &'static [Lane] {
-        self.layout().raw().auto_scratch_lanes(self.has_display_only_opponent())
+        self.layout().raw().auto_scratch_lanes(self.has_opponent_lanes())
+    }
+
+    /// The right lanes have their own judgements, unlike a single player's DP layout.
+    pub const fn has_opponent_lanes(self) -> bool {
+        matches!(
+            self.transformation,
+            KeyTransformation::OpponentBattle | KeyTransformation::LocalBattle { .. }
+        )
     }
 
     pub const fn has_display_only_opponent(self) -> bool {
@@ -256,6 +296,27 @@ mod tests {
     use super::*;
     use KeyMode::*;
     use KeyTransformation::*;
+
+    #[test]
+    fn local_battle_only_expands_bindings_and_presentation_for_five_and_seven_keys() {
+        for source in [K4, K5, K6, K7, K8, K9, K10, K14, K24, K48] {
+            let mode = SourceKeyMode::new(source);
+            let local = PlayKeyModes::try_new(mode, LocalBattle { auto_scratch: false });
+            assert_eq!(local.is_some(), mode.supports_local_battle());
+            if let Some(local) = local {
+                let dp = if source == K5 { K10 } else { K14 };
+                assert_eq!(local.layout().raw(), dp);
+                assert_eq!(local.arrangement_layout().raw(), dp);
+                assert_eq!(local.bindings().raw(), dp);
+                assert_eq!(local.rule().raw(), source);
+                assert_eq!(local.input().raw(), source);
+                assert!(local.has_opponent_lanes());
+                assert!(!local.has_display_only_opponent());
+            } else {
+                assert!(!matches!(source, K5 | K7));
+            }
+        }
+    }
 
     #[test]
     fn native_and_battle_matrix_includes_real_dp_and_keyboard() {

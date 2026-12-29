@@ -208,6 +208,10 @@ pub struct OpponentRuntime {
     pub score: Option<ScoreState>,
     pub gauge: Option<GaugeState>,
     pub independent: Option<BattleOpponentSession>,
+    /// A second human on this machine owns a full SP judge and lane settings.
+    pub local: Option<Box<LocalBattlePlayer>>,
+    /// The other human's judge has no nested opponent of its own.
+    pub local_secondary: bool,
     pub gauge_increase_started_at: Option<TimeUs>,
     pub gauge_max_started_at: Option<TimeUs>,
     pub full_combo_started_at: Option<TimeUs>,
@@ -225,6 +229,18 @@ pub struct OpponentDisplayState<'a> {
 
 impl OpponentRuntime {
     pub fn display_state(&self, primary_total_notes: u32) -> Option<OpponentDisplayState<'_>> {
+        if let Some(player) = &self.local {
+            let other = &player.session;
+            return Some(OpponentDisplayState {
+                score: &other.score,
+                gauge: &other.gauge,
+                total_notes: other.scored_total_notes,
+                gauge_increase_started_at: other.gauge_increase_started_at,
+                gauge_max_started_at: other.gauge_max_started_at,
+                full_combo_started_at: other.full_combo_started_at,
+                independent: true,
+            });
+        }
         if let Some(opponent) = &self.independent {
             return Some(OpponentDisplayState {
                 score: &opponent.score,

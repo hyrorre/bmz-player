@@ -85,7 +85,7 @@ fn loading_cover_steps_are_reapplied_for_the_resolved_g_battle_input() {
     pending.resolve_key_modes(chart.metadata.key_modes, &profile, Default::default()).unwrap();
     assert_eq!(pending.key_modes.input(), InputKeyMode::K7);
     let config = AppConfig::default();
-    pending.rebase_lane_to_prepared_chart(&chart, &mut snapshot, &profile, &config, false);
+    pending.rebase_lane_to_prepared_chart(&chart, None, &mut snapshot, &profile, &config, false);
     // 7Kの初期値200 + ↓10 + 微調整1 + ホイール5 + 微調整1。
     assert!((pending.lane.lane_cover - 0.217).abs() < 0.000_01, "{}", pending.lane.lane_cover);
 

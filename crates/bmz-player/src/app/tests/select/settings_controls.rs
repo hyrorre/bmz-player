@@ -57,12 +57,15 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
     for (arg, index, double) in [
         (0, 1, DoubleOption::Off),
         (1, 2, DoubleOption::BattleAutoScratch),
+        (1, 3, DoubleOption::Off),
         (1, 0, DoubleOption::Off),
+        (-1, 3, DoubleOption::Off),
         (-1, 2, DoubleOption::BattleAutoScratch),
     ] {
         app.execute_select_skin_event(355, arg);
         let attempt = app.select_snapshot().skin_attempt;
         assert_eq!(attempt.keys.buttons().index, index);
+        assert_eq!(app.select.session_mode == SessionMode::LocalBattle, index == 3);
         assert_eq!(app.select.double_option, double);
         assert_eq!(app.boot.profile_config.play.double_option, double_config_from_option(double));
         assert_eq!(app.boot.profile_config.play.seven_to_nine_pattern, pattern);
@@ -84,6 +87,8 @@ fn skin_conversion_video_and_panel_events_update_live_select_state() {
 
     // Ordinary AUTO SCRATCH also makes a manually selected DOUBLE MIRROR play as BATTLE AS.
     app.boot.profile_config.play.assist.auto_scratch = true;
+    app.execute_select_skin_event(355, -1);
+    assert!(app.local_battle_selected());
     app.execute_select_skin_event(355, -1);
     assert_eq!(app.select.double_option, DoubleOption::Battle);
     assert!(!app.select_snapshot().skin_attempt.keys.buttons().auto_scratch);
