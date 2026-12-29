@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { ref } from 'vue'
+import { useChartDeleteBucket } from '../app/composables/useChartDeleteBucket'
+import type { IrRuleMode, LnScorePolicy, SelfChartScoreDeleteSummary } from '../shared/types/ir'
 import {
   formatCourseArrange,
   formatRankingArrange,
@@ -47,6 +50,56 @@ test('includes the recorded course policies when chart metadata is incomplete', 
       ({ value }) => value,
     ),
   ).toEqual(['ALL', 'ForceLn', 'ForceCn', 'ForceHcn', 'ForceHln', 'AutoHcn'])
+})
+
+test('history with several LN policies needs a fresh choice for each deletion bucket', () => {
+  const common = {
+    scoring: 'bms_ex_score_v1',
+    rule_mode: 'Beatoraja',
+    double_option: 'battle',
+  } as const
+  const summary = ref<SelfChartScoreDeleteSummary | null>(null)
+  const filters = ref<{ rule_mode?: IrRuleMode; ln_policy?: LnScorePolicy }>({})
+  const hasLn = ref(false)
+  const dialog = useChartDeleteBucket(summary, filters, () => hasLn.value)
+  expect(dialog.available.value).toBe(false)
+  filters.value.rule_mode = 'Beatoraja'
+  expect(dialog.available.value).toBe(true)
+  expect(dialog.count.value).toBeNull()
+  summary.value = {
+    player_id: 'player',
+    chart_sha256: 'a'.repeat(64),
+    revision: 1,
+    total_count: 10,
+    buckets: [
+      { ...common, ln_policy: 'ForceLn', count: 1 },
+      { ...common, ln_policy: 'AutoLn', count: 2 },
+      { ...common, ln_policy: 'ForceLn', double_option: 'off', count: 3 },
+      { ...common, ln_policy: 'ForceLn', rule_mode: 'Dx', count: 4 },
+    ],
+  }
+  expect(dialog.count.value).toBe(3)
+  dialog.doubleOption.value = 'battle'
+  expect(dialog.candidates.value.map((b) => b.count)).toEqual([1, 2])
+  expect(dialog.target.value).toBeNull()
+  expect(dialog.count.value).toBeNull()
+  dialog.selectedLn.value = 'AutoLn'
+  expect(dialog.target.value?.ln_policy).toBe('AutoLn')
+  expect(dialog.count.value).toBe(2)
+  dialog.doubleOption.value = 'off'
+  dialog.doubleOption.value = 'battle'
+  expect(dialog.target.value).toBeNull()
+  dialog.selectedLn.value = 'ForceLn'
+  expect(dialog.count.value).toBe(1)
+  summary.value = { ...summary.value, revision: 2 }
+  expect(dialog.target.value).toBeNull()
+  hasLn.value = true
+  expect(dialog.available.value).toBe(false)
+  filters.value.ln_policy = 'ForceLn'
+  expect(dialog.count.value).toBe(1)
+  filters.value.ln_policy = 'AutoCn'
+  expect(dialog.target.value).toBeNull()
+  expect(dialog.count.value).toBe(0)
 })
 
 test('switching score tabs uses the selected attempt for time, device and signature', () => {

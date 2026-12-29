@@ -5,6 +5,9 @@ import { eq } from 'drizzle-orm'
 import { readdir, readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createApp, defineEventHandler, toNodeListener } from 'h3'
+import { ref } from 'vue'
+import { useChartDeleteBucket } from '../../../app/composables/useChartDeleteBucket'
+import { lnFilterItems } from '../../../app/utils/rankingDisplay'
 import requestBodyMiddleware from '../../middleware/00.request-body'
 import * as schema from '../../db/schema'
 import type { IrScoreSubmission } from '../../../shared/types/ir'
@@ -1393,6 +1396,42 @@ describe('BATTLE AS auto scratch scoring', () => {
 })
 
 describe('self score deletion and tombstones', () => {
+  test('the deletion dialog finds BATTLE-only scores on a chart without LN', async () => {
+    for (const i of [1, 2]) {
+      const play = submission()
+      play.idempotency_key = `battle-only-${i}`
+      play.play_options.double_option = 'battle'
+      play.play_options.applied_double_option = 'battle'
+      play.result.played_at += i
+      expect((await submitScore(user, validateScoreSubmission(play), [], 10)).accepted).toBe(true)
+    }
+    const { chart } = submission()
+    const filters = ref({ rule_mode: 'Beatoraja' as const })
+    const { ranking } = await getRanking(user, chart.sha256, parseRankingQuery(filters.value))
+    expect(ranking.self?.entry ?? null).toBeNull()
+    const summary = await getSelfChartScoreDeleteSummary(user, chart.sha256)
+    const dialog = useChartDeleteBucket(
+      ref(summary),
+      filters,
+      () => lnFilterItems(chart).length > 0,
+    )
+    expect(dialog.available.value).toBe(true)
+    expect(dialog.count.value).toBe(0)
+    dialog.doubleOption.value = 'battle'
+    expect(dialog.count.value).toBe(2)
+    const target = dialog.target.value
+    expect(target).toEqual({
+      rule_mode: 'Beatoraja',
+      ln_policy: 'ForceLn',
+      double_option: 'battle',
+      scoring: 'bms_ex_score_v1',
+    })
+    if (!target) throw new Error('missing BATTLE deletion target')
+    const deleted = await deleteSelfChartScores(user, summary, { scope: 'bucket', ...target })
+    expect(deleted.deleted_count).toBe(2)
+    expect((await getSelfChartScoreDeleteSummary(user, chart.sha256)).total_count).toBe(0)
+  })
+
   test('deleteSelfScoreById rebuilds independent bests, queues replay blob deletion, and blocks retries', async () => {
     const first = submission()
     first.idempotency_key = 'self-del-1'
