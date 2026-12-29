@@ -5,7 +5,7 @@
 //! 移動元ごとに配置が決まっているため、途中で止まっても移動済みの物は移動先にあり、
 //! 未移動の物は移動元に残る。再開と巻き戻しはこの対応を使う。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
@@ -59,6 +59,9 @@ pub(super) struct MigrationState {
     pub cache_source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs_source: Option<PathBuf>,
+    /// 複製時の旧AppData内の相対パスとSHA-256。記録のない旧版の移行では元を消さない。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub snapshot_hashes: BTreeMap<PathBuf, String>,
 }
 
 impl MigrationState {
@@ -81,6 +84,7 @@ impl MigrationState {
             appdata: appdata.to_path_buf(),
             cache_source,
             logs_source,
+            snapshot_hashes: BTreeMap::new(),
         }
     }
 }

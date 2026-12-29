@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use bmz_updater::manifest::reject_link;
+use bmz_updater::manifest::{hash_file, reject_link};
 use rusqlite::{Connection, OpenFlags};
 
 use super::rebase::{
@@ -696,7 +696,7 @@ fn migrate_appdata_with(
     }
     remove_file_if_exists(&appdata_dir.join(MARKER_FILE)).map_err(MigrationError::Failed)?;
 
-    let state = MigrationState::new(
+    let mut state = MigrationState::new(
         appdata_dir,
         auxiliary_source(appdata_dir, legacy_cache_dir, "cache").map_err(MigrationError::Failed)?,
         auxiliary_source(appdata_dir, legacy_logs_dir, "logs").map_err(MigrationError::Failed)?,
@@ -728,7 +728,7 @@ fn migrate_appdata_with(
         .and_then(|()| layout.write_state(&state))
         .and_then(|()| write_marker(appdata_dir, &marker_for(&layout, &state)))
         // 設定・DBの複製はまだ何も移していない段階で作る。失敗しても作業用ディレクトリを消すだけで済む。
-        .and_then(|()| prepare_snapshots(&layout, &state, sink));
+        .and_then(|()| prepare_snapshots(&layout, &mut state, sink));
     if let Err(error) = prepared {
         return Err(match discard_new_staging(&layout, &state) {
             Ok(()) => classify_and_record(appdata_dir, error),
@@ -836,7 +836,7 @@ fn resume_migration(
     sink: &mut dyn ProgressSink,
     options: TransferOptions,
 ) -> std::result::Result<MigrationOutcome, MigrationError> {
-    let state = layout.read_state().map_err(MigrationError::Incomplete)?;
+    let mut state = layout.read_state().map_err(MigrationError::Incomplete)?;
     if !same_path(&state.appdata, appdata_dir) {
         return Err(MigrationError::Incomplete(anyhow::anyhow!(
             "unfinished data migration in {} belongs to {}, not {}",
@@ -893,7 +893,7 @@ fn resume_migration(
         Phase::Moving => {
             // 元の設定・DBは移動元に残っているので、複製は作り直す。
             let prepared = preflight(layout, &state).and_then(|scan| {
-                prepare_snapshots(layout, &state, sink)?;
+                prepare_snapshots(layout, &mut state, sink)?;
                 Ok(scan)
             });
             match prepared {
@@ -1074,7 +1074,7 @@ fn finish_commit(
     // 作業用ディレクトリを消した後にする。先に消すと、再開した後片付けが他のインストールが
     // 新しく作った設定・DBまで消してしまう。
     let cleaned = (|| -> Result<()> {
-        remove_snapshot_sources(&state.appdata)?;
+        remove_snapshot_sources(state)?;
         if options.fail_cleanup {
             bail!("injected failure while cleaning up after switching to data/");
         }
@@ -1105,22 +1105,59 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
-fn remove_db_with_companions(db: &Path) -> Result<()> {
-    remove_file_if_exists(db)?;
+/// SQLiteの本体が同一でも、WALだけに新しい書き込みがある場合がある。
+fn sqlite_sources(db: &Path) -> Result<Vec<PathBuf>> {
+    let mut sources = vec![db.to_owned()];
     for suffix in SQLITE_COMPANION_SUFFIXES {
-        remove_file_if_exists(&sqlite_companion_path(db, suffix))?;
+        let companion = sqlite_companion_path(db, suffix);
+        reject_link(&companion)?;
+        if path_exists(&companion)? {
+            sources.push(companion);
+        }
+    }
+    Ok(sources)
+}
+
+/// 中断中に旧版や同期ソフトが保存したファイルを消さない。記録上のパスは照合にだけ使う。
+fn remove_unchanged_source(state: &MigrationState, path: &Path) -> Result<()> {
+    reject_link(path)?;
+    if !path_exists(path)? {
+        return Ok(());
+    }
+    let sqlite = path.extension().is_some_and(|ext| ext == "db");
+    let sources = if sqlite { sqlite_sources(path)? } else { vec![path.to_owned()] };
+    // 一式の照合が終わるまでどのファイルも消さない。
+    for source in &sources {
+        if let Some(expected) = state.snapshot_hashes.get(source.strip_prefix(&state.appdata)?)
+            && source.is_file()
+            && hash_file(source)? == *expected
+        {
+            continue;
+        }
+        crate::stdio::stderr_line(format_args!(
+            "Warning: kept new or changed legacy data at {}",
+            path.display()
+        ));
+        return Ok(());
+    }
+    if sqlite {
+        probe_unopened_sqlite_files(path)?;
+    }
+    for source in sources {
+        remove_file_if_exists(&source)?;
     }
     Ok(())
 }
 
 /// 複製を作った元の設定・DBを消す。`data`へ切り替えた後にだけ呼ぶ。
-fn remove_snapshot_sources(appdata_dir: &Path) -> Result<()> {
+fn remove_snapshot_sources(state: &MigrationState) -> Result<()> {
+    let appdata_dir = &state.appdata;
     if !path_exists(appdata_dir)? {
         return Ok(());
     }
-    remove_file_if_exists(&appdata_dir.join("config.toml"))?;
-    remove_db_with_companions(&appdata_dir.join("library.db"))?;
-    remove_file_if_exists(&appdata_dir.join(FAILURE_RECORD_FILE))?;
+    remove_unchanged_source(state, &appdata_dir.join("config.toml"))?;
+    remove_unchanged_source(state, &appdata_dir.join("library.db"))?;
+    remove_unchanged_source(state, &appdata_dir.join(FAILURE_RECORD_FILE))?;
     let profiles_dir = appdata_dir.join("profiles");
     reject_link(&profiles_dir)?;
     if profiles_dir.is_dir() {
@@ -1131,8 +1168,8 @@ fn remove_snapshot_sources(appdata_dir: &Path) -> Result<()> {
             if !profile_dir.is_dir() {
                 continue;
             }
-            remove_file_if_exists(&profile_dir.join("profile.toml"))?;
-            remove_db_with_companions(&profile_dir.join("collection.db"))?;
+            remove_unchanged_source(state, &profile_dir.join("profile.toml"))?;
+            remove_unchanged_source(state, &profile_dir.join("collection.db"))?;
             let _ = std::fs::remove_dir(&profile_dir);
         }
         let _ = std::fs::remove_dir(&profiles_dir);
@@ -1179,7 +1216,7 @@ fn remove_idle_lock_file(path: &Path) {
 /// パスを付け替える設定・DBの複製をステージングに作る。元は移動元に残す。
 fn prepare_snapshots(
     layout: &Layout,
-    state: &MigrationState,
+    state: &mut MigrationState,
     sink: &mut dyn ProgressSink,
 ) -> Result<()> {
     sink.update(ProgressUpdate {
@@ -1191,6 +1228,14 @@ fn prepare_snapshots(
     });
     let appdata = &state.appdata;
     let staging = &layout.staging_data;
+    // Movingから再開したときは複製を作り直す。Committingへの切り替えと一緒に記録する。
+    let hashes = &mut state.snapshot_hashes;
+    hashes.clear();
+    let failure = appdata.join(FAILURE_RECORD_FILE);
+    reject_link(&failure)?;
+    if failure.is_file() {
+        hashes.insert(FAILURE_RECORD_FILE.into(), hash_file(&failure)?);
+    }
     let destination = AppPaths::from_dirs(
         layout.install_root.join("resources"),
         layout.adjacent.clone(),
@@ -1207,6 +1252,7 @@ fn prepare_snapshots(
     if config_toml.is_file() {
         let dst = staging.join("config.toml");
         copy_small_file(&config_toml, &dst)?;
+        hashes.insert("config.toml".into(), hash_file(&dst)?);
         rebase_config_toml(&dst, &rebaser, &mut report, true)?;
     }
 
@@ -1214,7 +1260,7 @@ fn prepare_snapshots(
     reject_link(&library_db)?;
     if library_db.is_file() {
         let dst = staging.join("library.db");
-        snapshot_sqlite_database(&library_db, &dst)?;
+        hashes.extend(snapshot_sqlite_database(appdata, &library_db, &dst)?);
         rebase_library_db(&dst, &rebaser, &mut report, true)?;
     }
 
@@ -1234,13 +1280,14 @@ fn prepare_snapshots(
             if profile_toml.is_file() {
                 let dst = staged_profile.join("profile.toml");
                 copy_small_file(&profile_toml, &dst)?;
+                hashes.insert(profile_toml.strip_prefix(appdata)?.to_owned(), hash_file(&dst)?);
                 rebase_profile_toml(&dst, &rebaser, &mut report, true)?;
             }
             let collection_db = profile_dir.join("collection.db");
             reject_link(&collection_db)?;
             if collection_db.is_file() {
                 let dst = staged_profile.join("collection.db");
-                snapshot_sqlite_database(&collection_db, &dst)?;
+                hashes.extend(snapshot_sqlite_database(appdata, &collection_db, &dst)?);
                 rebase_collection_db(&dst, &rebaser, &mut report, true)?;
             }
         }
@@ -1337,7 +1384,11 @@ fn probe_file_exclusive_access(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn snapshot_sqlite_database(src: &Path, dst: &Path) -> Result<()> {
+fn snapshot_sqlite_database(
+    appdata: &Path,
+    src: &Path,
+    dst: &Path,
+) -> Result<Vec<(PathBuf, String)>> {
     probe_unopened_sqlite_files(src)?;
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1371,16 +1422,20 @@ fn snapshot_sqlite_database(src: &Path, dst: &Path) -> Result<()> {
     let dst_str = dst
         .to_str()
         .with_context(|| format!("non-UTF-8 migration destination path: {}", dst.display()))?;
-    let vacuum_result = conn.execute("VACUUM INTO ?1", [dst_str]).with_context(|| {
+    conn.execute("VACUUM INTO ?1", [dst_str]).with_context(|| {
         format!("failed to snapshot SQLite database {} to {}", src.display(), dst.display())
-    });
+    })?;
+    // VACUUMでページ配置が変わるため、排他ロック中の移行元の内容で照合する。
+    let mut hashes = Vec::new();
+    for source in sqlite_sources(src)? {
+        hashes.push((source.strip_prefix(appdata)?.to_owned(), hash_file(&source)?));
+    }
     let _ = conn.pragma_update(None, "locking_mode", "NORMAL");
     let _ = conn.execute_batch("SELECT 1;");
     drop(conn);
-    vacuum_result?;
 
     verify_sqlite_integrity(dst)?;
-    Ok(())
+    Ok(hashes)
 }
 
 #[cfg(test)]
@@ -2632,6 +2687,101 @@ roots = ["{external_norm}/ext-skin"]
         appdata: &Path,
     ) -> std::result::Result<MigrationOutcome, MigrationError> {
         migrate_appdata_with(install_root, appdata, None, None, &mut (), TransferOptions::default())
+    }
+
+    #[test]
+    fn resumed_commit_keeps_new_profiles_and_changed_snapshot_sources() {
+        let (_temp, root) = temporary_path_root("resume-changed-sources");
+        let install_root = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install_root).unwrap();
+        populate_bulk_appdata(&appdata);
+        let existing = appdata.join("profiles/default/collection.db");
+        create_wal_sqlite_db(&existing, "favorites", &[("old", "1")]);
+        interrupt_before_switch(&install_root, &appdata);
+
+        let changed = b"version = 2\n";
+        std::fs::write(appdata.join("config.toml"), changed).unwrap();
+        let restored = appdata.join("profiles/restored");
+        std::fs::create_dir_all(&restored).unwrap();
+        let profile = b"display_name = \"Restored\"\n";
+        std::fs::write(restored.join("profile.toml"), profile).unwrap();
+        let collection = restored.join("collection.db");
+        create_wal_sqlite_db(&collection, "favorites", &[("track", "1")]);
+        let restored_bytes = std::fs::read(&collection).unwrap();
+        Connection::open(&existing)
+            .unwrap()
+            .execute("INSERT INTO favorites VALUES ('new', '2')", [])
+            .unwrap();
+
+        assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
+        assert_eq!(std::fs::read(appdata.join("config.toml")).unwrap(), changed);
+        assert_eq!(std::fs::read(restored.join("profile.toml")).unwrap(), profile);
+        assert_eq!(std::fs::read(collection).unwrap(), restored_bytes);
+        let count = |db: &Path| {
+            Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap()
+                .query_row("SELECT count(*) FROM favorites", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(count(&existing), 3);
+        assert_eq!(count(&install_root.join("data/profiles/default/collection.db")), 2);
+        assert_bulk_data_in(&install_root.join("data"));
+        assert!(!appdata.join("library.db").exists());
+        assert!(!appdata.join(MARKER_FILE).exists());
+    }
+
+    #[test]
+    fn resumed_cleanup_keeps_a_database_with_new_wal_frames() {
+        let (_temp, root) = temporary_path_root("resume-changed-wal");
+        let install_root = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install_root).unwrap();
+        populate_bulk_appdata(&appdata);
+        interrupt_before_switch(&install_root, &appdata);
+        let layout = Layout::new(&install_root);
+        std::fs::rename(&layout.staging_data, &layout.adjacent).unwrap();
+
+        let db = appdata.join("library.db");
+        let original = std::fs::read(&db).unwrap();
+        let writer = Connection::open(&db).unwrap();
+        writer.execute("INSERT INTO items VALUES ('new', '2')", []).unwrap();
+        assert_eq!(std::fs::read(&db).unwrap(), original);
+        let wal = sqlite_companion_path(&db, "-wal");
+        let wal_bytes = std::fs::read(&wal).unwrap();
+        assert!(!wal_bytes.is_empty());
+
+        assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
+        assert_eq!(std::fs::read(&db).unwrap(), original);
+        assert_eq!(std::fs::read(wal).unwrap(), wal_bytes);
+        assert!(sqlite_companion_path(&db, "-shm").is_file());
+        drop(writer);
+        let count: i64 = Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 3);
+        assert_bulk_data_in(&layout.adjacent);
+    }
+
+    #[test]
+    fn legacy_commit_without_snapshot_hashes_never_removes_unverified_sources() {
+        let (_temp, root) = temporary_path_root("resume-legacy-state");
+        let install_root = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install_root).unwrap();
+        populate_bulk_appdata(&appdata);
+        interrupt_before_switch(&install_root, &appdata);
+        let layout = Layout::new(&install_root);
+        let mut state = layout.read_state().unwrap();
+        state.snapshot_hashes.clear();
+        layout.write_state(&state).unwrap();
+
+        assert_eq!(resume(&install_root, &appdata).unwrap(), MigrationOutcome::Migrated);
+        assert_eq!(std::fs::read(appdata.join("config.toml")).unwrap(), b"version = 1\n");
+        assert!(appdata.join("library.db").is_file());
+        assert!(!appdata.join(MARKER_FILE).exists());
+        assert_bulk_data_in(&layout.adjacent);
     }
 
     #[test]
