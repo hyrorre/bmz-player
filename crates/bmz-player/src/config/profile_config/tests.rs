@@ -50,15 +50,21 @@ fn explicit_scoring_choices_roundtrip_even_when_the_primary_is_checked() {
 }
 
 #[test]
-fn legacy_never_becomes_an_additional_rule() {
+fn lr2_can_be_selected_alongside_other_rules_once_per_key_mode() {
+    use bmz_core::key_mode::SourceKeyMode;
+
     let mut value =
         toml::Value::try_from(ProfileConfig::new_default("default", "Player", 0)).unwrap();
     value["play"].as_table_mut().unwrap().insert(
         "additional_rules".into(),
-        toml::Value::try_from(vec![RuleMode::Lr2, RuleMode::Dx]).unwrap(),
+        toml::Value::try_from(vec![RuleMode::Lr2, RuleMode::Dx, RuleMode::Lr2]).unwrap(),
     );
-    let decoded: ProfileConfig = value.try_into().unwrap();
-    assert_eq!(decoded.play.additional_rules, [RuleMode::Dx]);
+    let mut decoded: ProfileConfig = value.try_into().unwrap();
+    decoded.normalize_play_mode_configs();
+    let saved: ProfileConfig = toml::from_str(&toml::to_string(&decoded).unwrap()).unwrap();
+    for mode in [SourceKeyMode::K7, SourceKeyMode::K9] {
+        assert!(saved.additional_rules_for(mode).iter().eq([RuleMode::Dx, RuleMode::Lr2]));
+    }
 }
 
 #[test]

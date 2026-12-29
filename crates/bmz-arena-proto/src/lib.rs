@@ -24,7 +24,8 @@ pub use play::{PlayEndReason, PlayResult, PlayStart, Tick};
 pub use relay::{CloseReason, FromRelay, Recipient, SeatInfo, ToRelay, Welcome};
 pub use room::*;
 pub use rules::{
-    ConstantRule, PlayOptions, Restriction, RoomRules, RuleItem, RuleOptions, RuleViolation,
+    ConstantRule, FREQ_MAX, FREQ_MIN, KeyConversion, PlayExtras, PlayOptions, PlayedLn,
+    Restriction, RoomRules, RuleItem, RuleOptions, RuleViolation, assist,
 };
 pub use track::PlayTrack;
 
@@ -35,6 +36,9 @@ pub use track::PlayTrack;
 /// (Review 4), and `Participant`, the `participants` of `AttemptView`, `RoundRecord` and
 /// `SettledRecord`, and `Welcome.membership_id` after that (Review 5): 2 has not been released,
 /// the fields are all read with a default, and an older reader skips the fields it does not know.
+/// The same holds for `PlayExtras` (in `Status`, `PlayOptions`, `PlayStart`, `SeatView`) and
+/// `SeatPlay` (in `SeatView`, `SeatResult`), added after that.
+/// `sides` (in `PlayOptions`, `PlayStart`), added later still, is read with a default too.
 pub const PROTOCOL: u32 = 2;
 /// How long a seat that dropped during a play may take to come back, in milliseconds. A drop of
 /// this length or more is a forfeit. The relay and the devices use this one value: the relay

@@ -145,6 +145,61 @@ impl JudgeEngine {
         self.core.chart_index.as_ref()
     }
 
+    /// Branches replace the chart Arc. Reuse the primary's new index unless
+    /// this judge preserved a different history or needed a lane copy.
+    pub(crate) fn index_branch(
+        &mut self,
+        chart: &Arc<PlayableChart>,
+        shared: Option<&Arc<ChartIndex>>,
+    ) -> Arc<ChartIndex> {
+        if let Some(index) = self.chart_index().filter(|index| index.matches(chart)) {
+            return index.clone();
+        }
+        let index = shared
+            .filter(|index| index.matches(chart))
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ChartIndex::new(chart.clone())));
+        self.core.chart_index = Some(index.clone());
+        index
+    }
+
+    /// Conventional judges need the performed lanes in time order. OpenLR2
+    /// can reverse sub-millisecond ties or keep 2P objects in a 7K branch.
+    pub(crate) fn prepare_comparison_lanes(&mut self, chart: &mut Arc<PlayableChart>) {
+        if self.is_legacy() || chart.metadata.legacy_note_ms.is_none() {
+            return;
+        }
+        let lanes = chart.layout_key_mode().active_lanes();
+        // HLN and FREE ZONE advance independently of the lane cursors. Omit
+        // inactive objects from their lists as well as from the denominator.
+        let inactive = Lane::ALL
+            .iter()
+            .any(|lane| !chart.notes_for_lane(*lane).is_empty() && !lanes.contains(lane))
+            || chart.long_notes.iter().any(|pair| !lanes.contains(&pair.lane))
+            || chart.metadata.free_zones.iter().any(|zone| !lanes.contains(&zone.lane));
+        if inactive {
+            let copy = Arc::make_mut(chart);
+            for lane in Lane::ALL {
+                if !lanes.contains(&lane) {
+                    copy.lane_notes[lane.index()].clear();
+                }
+            }
+            copy.long_notes.retain(|pair| lanes.contains(&pair.lane));
+            copy.metadata.free_zones.retain(|zone| lanes.contains(&zone.lane));
+        }
+        let mut changed = inactive;
+        for &lane in lanes {
+            if !chart.notes_for_lane(lane).is_sorted_by_key(|note| note.time) {
+                // Leave the primary's lane order intact and preserve ties.
+                Arc::make_mut(chart).lane_notes[lane.index()].sort_by_key(|note| note.time);
+                changed = true;
+            }
+        }
+        if changed {
+            self.core.chart_index = Some(Arc::new(ChartIndex::new(Arc::clone(chart))));
+        }
+    }
+
     fn matching_index(&self, chart: &PlayableChart) -> Option<&ChartIndex> {
         self.core.chart_index.as_deref().filter(|index| index.matches(chart))
     }
@@ -270,6 +325,22 @@ impl JudgeEngine {
         if !passing {
             return;
         }
+        self.append_passage_boundaries(chart, previous, now, points);
+    }
+
+    /// Discrete events that can change the gauge when no more input arrives.
+    pub(crate) fn append_passage_boundaries(
+        &self,
+        chart: &PlayableChart,
+        previous: TimeUs,
+        now: TimeUs,
+        points: &mut Vec<TimeUs>,
+    ) {
+        let mut add = |at: TimeUs| {
+            if previous < at && at < now {
+                points.push(at);
+            }
+        };
         for &lane in chart.layout_key_mode().active_lanes() {
             let notes = chart.notes_for_lane(lane);
             if notes.is_empty() {

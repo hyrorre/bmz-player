@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena_proto::{
     AbortReason, AttemptBody, AttemptId, Conn, ErrorCode, FromRelay, MembershipId, Outcome,
-    PROTOCOL, Participant, PeerMessage, Recipient, RoomRules, RoomState, RoundRecord, Scene, Score,
-    Seat, SessionId, StartStage, ToRelay, Welcome, cap,
+    PROTOCOL, Participant, PeerMessage, PlayExtras, PlayId, Recipient, RoomRules, RoomState,
+    RoundRecord, Scene, Score, Seat, SessionId, StartStage, ToRelay, Welcome, cap,
 };
 
 use crate::api::{
@@ -253,7 +253,12 @@ impl Session {
             leaving: false,
             floor: AttemptId(0),
             settled: Settled::default(),
-            my_status: PlayerStatus { scene: Scene::Other, can_start: false, reason: None },
+            my_status: PlayerStatus {
+                scene: Scene::Other,
+                can_start: false,
+                reason: None,
+                extras: PlayExtras::default(),
+            },
             status_sent: None,
             status_given: false,
             local: LocalPlay::Idle,
@@ -354,6 +359,20 @@ impl Session {
 
     pub fn is_host(&self) -> bool {
         self.host.is_some()
+    }
+
+    /// Whether the session has emitted [`ArenaEvent::Closed`] and ignores further input.
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The play this device runs: its `PlayStarted` was accepted and the session has not let go
+    /// of it (it may have ended already). A refused `PlayStarted` does not change this.
+    pub fn playing(&self) -> Option<PlayId> {
+        match &self.local {
+            LocalPlay::Playing { play, .. } => Some(*play),
+            _ => None,
+        }
     }
 
     /// The request that resumes this seat after the connection was lost.
@@ -939,9 +958,9 @@ impl Session {
             PeerMessage::Hello { protocol, name, caps, .. } => {
                 self.on_hello(from, protocol, &name, &caps);
             }
-            PeerMessage::Status { scene, can_start, reason } => {
+            PeerMessage::Status { scene, can_start, reason, extras } => {
                 if let Some(entry) = self.seats.get_mut(&from) {
-                    entry.status = PlayerStatus { scene, can_start, reason };
+                    entry.status = PlayerStatus { scene, can_start, reason, extras };
                 }
                 self.match_event(Ev::Status { from });
             }
@@ -1443,6 +1462,7 @@ impl Session {
                     scene: status.scene,
                     can_start: status.can_start,
                     reason: status.reason,
+                    extras: status.extras,
                 },
             );
         }

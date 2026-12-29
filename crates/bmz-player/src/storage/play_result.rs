@@ -61,9 +61,13 @@ pub struct StorePlayResultRequest {
     pub rule_mode: String,
     pub assist_mask: u32,
     pub replay_events: Vec<ReplayEvent>,
+    pub late_batch_starts: Vec<usize>,
+    pub input_grace: Vec<bmz_core::replay::ReplayScorePosition>,
+    pub post_settlement_events: Vec<ReplayEvent>,
     pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub judge_algorithm: JudgeAlgorithm,
     pub judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
+    pub configured_judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     pub kaleid: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
     pub arrange: ArrangeOption,
@@ -224,6 +228,9 @@ pub fn store_play_result(
             request.arrange_pattern,
             ReplayInputs {
                 events: request.replay_events,
+                late_batch_starts: request.late_batch_starts,
+                input_grace: request.input_grace,
+                post_settlement_events: request.post_settlement_events,
                 ready_holds: request.ready_holds,
                 kaleid: request.kaleid.clone(),
             },
@@ -247,6 +254,7 @@ pub fn store_play_result(
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
         replay.rule_mode = Some(rule_mode);
+        replay.configured_judge_window_rates = request.configured_judge_window_rates;
         if let Some(modifiers) = request.bmz_chart_modifiers {
             replay = replay.with_bmz_modifiers(modifiers);
         }

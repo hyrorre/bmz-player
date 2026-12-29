@@ -8,7 +8,9 @@ use bmz_core::lane::Lane;
 use bmz_core::replay::ReplayEvent;
 
 use super::legacy::{advance_at, judge_counts, legacy_battle_host_with, taps_chart};
-use super::legacy_progression::{backend_play, play, press_on, push_long_note, push_note};
+use super::legacy_progression::{
+    add_standard_comparison, backend_play, play, press_on, push_long_note, push_note,
+};
 use super::legacy_replay::{drive, replay_of, update_modes};
 use super::*;
 
@@ -17,6 +19,156 @@ const END: i64 = 2_100_000;
 
 /// 閉店の値（BAD 1 回でゲージが 0 になる）。
 const INITIAL: f32 = 1.0;
+
+#[test]
+fn an_lr2_manual_stop_only_settles_the_recorded_scoring_prefix() {
+    for (last, stop) in [(1_000_000, 1_000_100), (1_000_500, 1_000_600), (1_199_000, 1_202_000)] {
+        let mut chart = taps_chart(&[(Lane::Key1, 1_000_000)]);
+        let mut inputs = vec![];
+        if last < 1_001_000 {
+            push_note(&mut chart, Lane::Key2, NoteKind::Mine, 1_000_250, 2, Some(5.0));
+            inputs.push(press_on(Lane::Key2, InputKind::Press, 900_000));
+        }
+        let mut live = play(chart.clone(), inputs);
+        add_standard_comparison(&mut live);
+        drive(&mut live, &[last]);
+        live.play_end.request(PlayEndRequest::ManualStop);
+        drive(&mut live, &[stop]);
+        let evidence = bmz_chart::kaleid::KaleidPlayEvidence {
+            manually_stopped: live.manually_stopped,
+            scored_through: live.replay_stop_scored_through(),
+            ended_at: live.result_settled_at().unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(evidence.scored_through, Some(TimeUs(last / 1000 * 1000)));
+        assert_eq!(evidence.ended_at, TimeUs(stop));
+        let mut replay = play(chart, vec![]);
+        replay.replay_player = Some(ReplayPlayer {
+            kaleid: Some(evidence),
+            ..ReplayPlayer::new(live.replay_recorder.events.clone())
+        });
+        add_standard_comparison(&mut replay);
+        drive(&mut replay, &[last, stop]);
+        assert!(replay.manually_stopped);
+        let reference = &live.comparisons[0];
+        assert!(reference.interrupted && replay.comparisons[0].interrupted);
+        let other = &replay.comparisons[0].session;
+        assert_eq!(other.gauge.current().value, reference.session.gauge.current().value);
+        assert_eq!(judge_counts(other), judge_counts(&reference.session));
+    }
+}
+
+#[test]
+fn comparison_settlement_uses_the_closing_poll_with_input_delay_applied_once() {
+    for (offset, close, last, interrupted) in
+        [(0, 1_110_000, 1_500_000, true), (-50_000, 1_253_500, 1_254_500, false)]
+    {
+        for updates in [&[last][..], &[close, last]] {
+            let chart = taps_chart(&[(Lane::Key1, 1_000_000)]);
+            let mut primary = closing_play(chart, vec![], INITIAL);
+            primary.offsets.input_offset_us = offset;
+            if offset == 0 {
+                primary.conditional.pending_inputs.push(press_on(
+                    Lane::Key1,
+                    InputKind::Press,
+                    close,
+                ));
+            }
+            add_standard_comparison(&mut primary);
+            drive(&mut primary, updates);
+            assert_eq!(primary.state, PlayState::Failed);
+            assert_eq!(primary.comparisons[0].interrupted, interrupted, "{updates:?}");
+        }
+    }
+}
+
+#[test]
+fn stopping_replay_flushes_the_last_partial_lr2_comparison_poll() {
+    use super::legacy::{legacy_replay_session, replay_event};
+    let chart = taps_chart(&[(Lane::Key1, 1_000_000), (Lane::Key2, 2_000_000)]);
+    let mut primary = session_with_autoplay(chart.clone());
+    primary.autoplay = None;
+    primary.replay_player =
+        Some(ReplayPlayer::new(vec![replay_event(Lane::Key1, InputKind::Press, 1000, None)]));
+    primary.comparisons.push(RuleComparison::new(legacy_replay_session(chart, vec![])));
+    drive(&mut primary, &[1_000_000]);
+    assert_eq!(primary.comparisons[0].inputs.len(), 1);
+    assert!(primary.request_manual_stop());
+    drive(&mut primary, &[1_000_500]);
+    assert!(primary.comparisons[0].inputs.is_empty());
+    assert_eq!(primary.comparisons[0].session.score.past_notes, 1);
+    assert!(primary.comparisons[0].interrupted);
+}
+
+#[test]
+fn explicit_finish_drains_lr2_misses_and_interleaved_mines_one_poll_at_a_time() {
+    for taps in [1, 2] {
+        let notes = [(Lane::Key1, 1_000_250), (Lane::Key1, 1_000_750)];
+        let mut chart = taps_chart(&notes[..taps]);
+        push_note(&mut chart, Lane::Key1, NoteKind::Mine, 1_000_500, 3, Some(5.0));
+        let run = |finish: bool| {
+            let mut primary = session_with_autoplay(chart.clone());
+            primary.autoplay = None;
+            primary.conditional.pending_inputs.push(press_on(
+                Lane::Key1,
+                InputKind::Press,
+                200_000,
+            ));
+            primary.comparisons.push(RuleComparison::new(play(chart.clone(), vec![])));
+            drive(&mut primary, &[1_190_000]);
+            assert!(primary.judge.is_exhausted(&primary.chart));
+            if finish {
+                assert!(primary.request_finish());
+                drive(&mut primary, &[1_191_000]);
+            } else {
+                drive(&mut primary, &[2_500_000]);
+            }
+            primary.comparisons.pop().unwrap().session
+        };
+        let early = run(true);
+        let natural = run(false);
+        assert_eq!(early.score.past_notes as usize, taps);
+        assert_eq!(early.state, PlayState::Finished);
+        assert_eq!(early.gauge, natural.gauge);
+        assert_eq!(early.result_judgements, natural.result_judgements);
+    }
+}
+
+#[test]
+fn finishing_with_an_unreachable_lr2_miss_stops_at_the_reflection() {
+    let mut chart = taps_chart(&[(Lane::Key1, 1_000_000)]);
+    // After the ordinary miss, but before LR2's 200 ms miss window expires.
+    super::legacy_progression::reflect_at(&mut chart, 1_150_000);
+    let mut primary = session_with_autoplay(chart.clone());
+    primary.autoplay = None;
+    primary.comparisons.push(RuleComparison::new(play(chart, vec![])));
+    drive(&mut primary, &[1_160_000]);
+    assert!(primary.judge.is_exhausted(&primary.chart));
+    assert!(primary.request_finish());
+    drive(&mut primary, &[1_161_000]);
+    let other = &primary.comparisons[0].session;
+    assert_eq!(other.score.past_notes, 0);
+    assert_eq!(other.state, PlayState::Failed);
+    assert_eq!(other.gauge.current().value, 0.0);
+}
+
+#[test]
+fn finishing_before_a_distant_held_mine_preserves_its_damage() {
+    let mut chart = taps_chart(&[(Lane::Key1, 1_000_000)]);
+    // A long STOP separates the last tap and an inline mine.
+    push_note(&mut chart, Lane::Key1, NoteKind::Mine, 1_000_000_000_000, 2, Some(5.0));
+    let mut primary = session_with_autoplay(chart.clone());
+    primary.autoplay = None;
+    primary.conditional.pending_inputs.push(press_on(Lane::Key1, InputKind::Press, 1_000_000));
+    primary.comparisons.push(RuleComparison::new(play(chart, vec![])));
+    drive(&mut primary, &[1_010_000]);
+    assert!(primary.judge.is_exhausted(&primary.chart));
+    assert!(primary.request_finish());
+    drive(&mut primary, &[1_011_000]);
+    let other = &primary.comparisons[0].session;
+    assert_eq!(other.state, PlayState::Finished);
+    assert_eq!(other.gauge.current().value, 95.0);
+}
 
 /// 判定の列（ノート ID、判定、時刻差、イベント時刻）。
 type Judgements = Vec<(Option<NoteId>, Judge, i64, i64)>;
@@ -107,6 +259,85 @@ fn d1_input() -> Vec<InputEvent> {
         press_on(Lane::Key2, InputKind::Press, 1_000_400),
         press_on(Lane::Key4, InputKind::Press, 1_001_000),
     ]
+}
+
+#[test]
+fn a_comparison_receives_the_entire_closing_lr2_poll_and_no_later_presses() {
+    let mut chart = d1_chart(None);
+    // KEY3 stays held, but this mine is after the last delivered press (1000.4).
+    push_note(&mut chart, Lane::Key3, NoteKind::Mine, 1_000_600, 100, Some(5.0));
+    let mut input = d1_input();
+    input.insert(0, press_on(Lane::Key3, InputKind::Press, 900_000));
+    let mut live = closing_play(chart.clone(), input, INITIAL);
+    add_standard_comparison(&mut live);
+    drive(&mut live, &[END]);
+    let reference = &live.comparisons[0];
+    assert!(reference.interrupted);
+    assert_eq!(live.replay_recorder.events.len(), 3);
+    // KEY1 is outside this judge's 120 ms BAD window. Both presses of
+    // the closing poll reach it, but only KEY2 consumes a note.
+    let held = |lane: Lane| reference.session.lane_key_hold[lane.index()].is_held();
+    assert!(held(Lane::Key1) && held(Lane::Key2) && !held(Lane::Key4));
+    assert_eq!(reference.session.score.past_notes, 1);
+    assert_eq!(judge_counts(&reference.session)[0], 1);
+    assert_eq!(reference.session.scoring_closed_at, Some(TimeUs(1_000_000)));
+    for updates in [&[END][..], &[1_000_000, 1_000_400, 1_000_999, END]] {
+        let mut replay = closing_replay(&chart, &live, INITIAL);
+        add_standard_comparison(&mut replay);
+        drive(&mut replay, updates);
+        let compared = &replay.comparisons[0];
+        assert!(compared.interrupted);
+        assert_eq!(compared.session.result_judgements, reference.session.result_judgements);
+        assert_eq!(compared.session.gauge, reference.session.gauge);
+        assert_eq!(compared.session.scoring_closed_at, reference.session.scoring_closed_at);
+    }
+}
+
+#[test]
+fn lr2_comparison_finishes_a_partial_replay_poll_at_the_primary_stop() {
+    use super::legacy::{legacy_replay_session, replay_event};
+
+    let chart = taps_chart(&[(Lane::Key1, 1_000_000), (Lane::Key2, 1_000_000)]);
+    let press = |lane, time| ReplayEvent {
+        time: TimeUs(time),
+        ..replay_event(lane, InputKind::Press, 1000, None)
+    };
+    for (stop, hits) in [(1_000_399, 0), (1_000_400, 1), (1_000_700, 2)] {
+        let mut primary = session_with_autoplay(chart.clone());
+        primary.autoplay = None;
+        primary.replay_player = Some(ReplayPlayer {
+            kaleid: Some(bmz_chart::kaleid::KaleidPlayEvidence {
+                manually_stopped: true,
+                scored_through: Some(TimeUs(stop)),
+                ended_at: TimeUs(1_050_000),
+                ..Default::default()
+            }),
+            ..ReplayPlayer::new(vec![press(Lane::Key1, 1_000_400), press(Lane::Key2, 1_000_700)])
+        });
+        let other = legacy_replay_session(chart.clone(), vec![]);
+        primary.comparisons.push(RuleComparison::new(other));
+        drive(&mut primary, &[1_000_000, stop, 1_050_000]);
+        let comparison = &primary.comparisons[0];
+        assert!(comparison.interrupted);
+        assert_eq!(judge_counts(&comparison.session), [hits, 0, 0, 0, 0, 0]);
+        assert_eq!(comparison.session.conditional.processed_time, Some(TimeUs(1_000_000)));
+    }
+}
+
+#[test]
+fn a_failed_lr2_comparison_freezes_while_the_primary_keeps_playing() {
+    let chart = d1_chart(None);
+    let mut primary = session_with_autoplay(chart.clone());
+    primary.autoplay = None;
+    primary.conditional.pending_inputs.extend(d1_input());
+    primary.comparisons.push(RuleComparison::new(closing_play(chart, vec![], INITIAL)));
+    drive(&mut primary, &[1_001_000, END]);
+    assert_eq!(primary.score.past_notes, 3);
+    assert_ne!(primary.state, PlayState::Failed);
+    let comparison = &primary.comparisons[0];
+    assert!(!comparison.interrupted);
+    assert_eq!(comparison.session.scoring_closed_at, Some(TimeUs(1_000_000)));
+    assert_eq!(judge_counts(&comparison.session), [1, 0, 0, 1, 0, 0]);
 }
 
 /// D1 の期待: BAD 1 / PGREAT 1。KEY4 のノートは判定しない。1000 のポーリングの後に閉店。
@@ -335,4 +566,29 @@ fn o6_c3d_a_poor_closing_stops_the_opponent_at_its_millisecond() {
             assert_eq!(c3_opponent_counts(&host), expected, "{replay} {updates:?}");
         }
     }
+}
+
+#[test]
+fn a_reflection_blocking_the_last_miss_cannot_force_polling_a_distant_mine() {
+    use crate::session::legacy_poll::LEGACY_POLL_COUNT;
+    let run = |end| {
+        let mut chart = taps_chart(&[(Lane::Key1, 1_000_000)]);
+        super::legacy_progression::reflect_at(&mut chart, 1_150_000);
+        push_note(&mut chart, Lane::Key2, NoteKind::Mine, end, 2, Some(5.0));
+        chart.end_time = TimeUs(end);
+        let mut primary = session_with_autoplay(chart.clone());
+        primary.autoplay = None;
+        primary.comparisons.push(RuleComparison::new(play(chart, vec![])));
+        drive(&mut primary, &[1_160_000]);
+        assert!(primary.judge.is_exhausted(&primary.chart));
+        assert!(primary.request_finish());
+        LEGACY_POLL_COUNT.set(0);
+        drive(&mut primary, &[1_161_000]);
+        let other = &primary.comparisons[0].session;
+        assert_eq!(other.score.past_notes, 0);
+        assert_eq!(other.state, PlayState::Failed);
+        assert_eq!(other.gauge.current().value, 0.0);
+        LEGACY_POLL_COUNT.get()
+    };
+    assert_eq!(run(3_000_000), run(8_000_000));
 }

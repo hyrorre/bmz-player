@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena::{ArenaCommand, ArenaEvent, PlayerStatus};
 use bmz_arena_proto::{
-    AttemptId, ChartInfo, ErrorCode, JudgeEvent, LayoutNote, PlayEndReason, PlayId, PlayOptions,
-    PlayResult, PlayStart, Scene, Seat, Tick,
+    AttemptId, ChartInfo, ErrorCode, JudgeEvent, LayoutNote, PlayEndReason, PlayExtras, PlayId,
+    PlayOptions, PlayResult, PlayStart, PlayedLn, Scene, Seat, Tick,
 };
 
 /// What to do with a request of the session.
@@ -71,6 +71,8 @@ pub fn options() -> PlayOptions {
         ln_mode: "auto".into(),
         srandom_algorithm: None,
         constant: false,
+        extras: Default::default(),
+        sides: 1,
     }
 }
 
@@ -109,6 +111,12 @@ pub struct SimPlayer {
     pub total_notes: u32,
     pub rule_mode: String,
     pub ln_policy: String,
+    /// The applied values put in `PlayStart`; `None` takes those of `options`.
+    pub extras: Option<PlayExtras>,
+    /// The long note kind put in `PlayStart`.
+    pub played_ln: PlayedLn,
+    /// A last change to the `PlayStart`: what the chart load applied otherwise than planned.
+    pub edit_start: Option<fn(&mut PlayStart)>,
     /// The values of a tick and of the result are NaN or infinite (a broken player).
     pub non_finite: bool,
     /// `None`: one `Tick` in the middle of the play. `Some(d)`: a `Tick` every `d` from the start
@@ -160,6 +168,9 @@ impl SimPlayer {
             total_notes: 200,
             rule_mode: "beatoraja".into(),
             ln_policy: "auto".into(),
+            extras: None,
+            played_ln: PlayedLn::NoLn,
+            edit_start: None,
             non_finite: false,
             tick_interval: None,
             ticks_made: 0,
@@ -180,7 +191,12 @@ impl SimPlayer {
     }
 
     pub fn status(&self) -> PlayerStatus {
-        PlayerStatus { scene: self.scene, can_start: self.can_start, reason: None }
+        PlayerStatus {
+            scene: self.scene,
+            can_start: self.can_start,
+            reason: None,
+            extras: self.options.extras,
+        }
     }
 
     pub fn status_command(&self) -> ArenaCommand {
@@ -388,7 +404,9 @@ impl SimPlayer {
                 end_time_us: 0,
             })
             .collect();
-        PlayStart {
+        let mut start = PlayStart {
+            played_ln: self.played_ln,
+            sides: self.options.sides,
             play_id,
             chart,
             total_notes: self.total_notes,
@@ -401,6 +419,7 @@ impl SimPlayer {
             gauge: "normal".into(),
             srandom_algorithm: self.options.srandom_algorithm.clone(),
             constant: self.options.constant,
+            extras: self.extras.unwrap_or(self.options.extras),
             end_time_us: i64::try_from(self.song.as_micros()).unwrap_or(i64::MAX),
             lane_count: 8,
             scratch_lanes: vec![0],
@@ -408,7 +427,11 @@ impl SimPlayer {
             lane_hash: self.lane_hash.clone(),
             branch_hash: self.branch_hash.clone(),
             notes,
+        };
+        if let Some(edit) = self.edit_start {
+            edit(&mut start);
         }
+        start
     }
 
     fn judge_events(from: u32, to: u32, ex: u32) -> Vec<JudgeEvent> {

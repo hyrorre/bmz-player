@@ -5,6 +5,47 @@ use bmz_core::replay::{ReplayEvent, ReplayReadyHold};
 use bmz_gameplay::replay::ReplayPress;
 use bmz_gameplay::session::{SkinRuntimeEventKind, advance_session_frame};
 
+#[test]
+fn stopping_replay_keeps_the_last_press_in_either_direction_of_an_lr2_comparison() {
+    use bmz_gameplay::session::PlayEndRequest;
+    for (primary, comparison, when, at) in [
+        (RuleMode::Beatoraja, RuleMode::Lr2, 1_000_000, 1_000_000),
+        (RuleMode::Lr2, RuleMode::Beatoraja, 1_000_500, 1_000_999),
+    ] {
+        let mut chart = chart();
+        chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+        chart.lane_notes[Lane::Key1.index()] =
+            vec![note(1, Lane::Key1, 1_000_000), note(2, Lane::Key1, 2_000_000)];
+        chart.total_notes = 2;
+        chart.end_time = TimeUs(2_000_000);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = primary;
+        profile.play.additional_rules = vec![comparison];
+        let replay = ReplayPlayer {
+            recorded_rule_mode: Some(primary),
+            ..ReplayPlayer::new(vec![press(Lane::Key1, when)])
+        };
+        let options = PlaySessionOptions {
+            sample_rate: 1_000_000,
+            compare_rules: true,
+            replay_player: Some(replay),
+            ..Default::default()
+        };
+        let mut s = build_game_session(Arc::new(chart), &profile, options);
+        let mut audio = bmz_audio::engine::AudioEngine::new(1_000_000);
+        s.audio_clock.pause_at(TimeUs(at));
+        advance_session_frame(&mut s, &mut audio);
+        assert_eq!(s.score.past_notes, 1);
+        s.play_end.request(PlayEndRequest::ManualStop);
+        s.audio_clock.pause_at(TimeUs(at + 1000));
+        advance_session_frame(&mut s, &mut audio);
+        let other = &s.comparisons[0];
+        assert_eq!(other.session.rule_mode, comparison);
+        assert!(other.interrupted);
+        assert_eq!(other.session.score.past_notes, 1, "{primary:?}");
+    }
+}
+
 pub(super) fn press(lane: Lane, time: i64) -> ReplayEvent {
     ReplayEvent {
         lane,
@@ -105,6 +146,81 @@ fn replay_comparison_uses_its_own_windows_and_matches_separate_playback() {
 }
 
 #[test]
+fn lr2_comparisons_replay_the_performed_chart_across_millisecond_boundaries() {
+    // The first LR2 miss and second head compete for a press inside the
+    // 1201 ms poll. Polling at 1201.0 before receiving the press changes it.
+    let mut chart = chart();
+    chart.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7);
+    chart.metadata.start_note_margin = TimeUs(500_000);
+    chart.lane_notes[Lane::Key1.index()] =
+        vec![note(1, Lane::Key1, 1_000_000), note(2, Lane::Key1, 1_201_100)];
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(1_201_100);
+    let chart = Arc::new(chart);
+    let setup = |primary, additional_rules: Vec<RuleMode>| {
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.additional_rules = additional_rules;
+        let replay = ReplayPlayer {
+            recorded_rule_mode: Some(primary),
+            input_excludes_start_margin: true,
+            ..ReplayPlayer::new(vec![
+                press(Lane::Key1, 701_500),
+                ReplayEvent {
+                    kind: InputKind::Release,
+                    applied_after: Some(TimeUs(702_100)),
+                    ..press(Lane::Key1, 701_700)
+                },
+            ])
+        };
+        build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions {
+                compare_rules: true,
+                replay_player: Some(replay),
+                ..Default::default()
+            },
+        )
+    };
+    let run = |mut play: GameSession, updates: &[i64]| {
+        for &time in updates {
+            play.audio_clock.pause_at(TimeUs(time));
+            advance_session_frame(&mut play, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+        }
+        play
+    };
+    let singles = RuleMode::ALL.map(|rule| run(setup(rule, vec![]), &[2_500_000]));
+    let single_for = |rule| singles.iter().find(|s| s.rule_mode == rule).unwrap();
+    assert_ne!(
+        single_for(RuleMode::Beatoraja).score.ex_score(),
+        single_for(RuleMode::Lr2).score.ex_score()
+    );
+    for primary in RuleMode::ALL {
+        for updates in [
+            &[2_500_000][..],
+            &[1_201_000, 1_201_499, 1_201_500, 1_201_999, 1_202_000, 1_203_000, 2_500_000],
+        ] {
+            let play = run(setup(primary, RuleMode::ALL.to_vec()), updates);
+            assert_eq!(play.comparisons.len(), RuleMode::ALL.len() - 1);
+            for comparison in &play.comparisons {
+                let other = &comparison.session;
+                let single = single_for(other.rule_mode);
+                assert!(Arc::ptr_eq(&play.chart, &other.chart));
+                assert_eq!(
+                    other.result_judgements, single.result_judgements,
+                    "{primary:?} -> {:?}",
+                    other.rule_mode
+                );
+                assert_eq!(other.score.ghost, single.score.ghost);
+                assert_eq!(other.gauge, single.gauge);
+                assert!(other.scoring_closed_at.is_some());
+                assert!(other.replay_recorder.events.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn replay_comparisons_keep_recorded_judge_assist_even_without_wider_key_windows() {
     use crate::screens::play_finish::play_result_from_session;
     use bmz_gameplay::session::{AssistLevel, PlayState};
@@ -176,7 +292,12 @@ fn replay_comparisons_respect_the_recorded_primary_source_mode_and_exclusions() 
     assert_eq!(session.comparisons.len(), 1);
     assert_eq!(session.comparisons[0].session.rule_mode, RuleMode::Beatoraja);
     assert!(run(RuleMode::Beatoraja, true).comparisons.is_empty());
-    assert!(run(RuleMode::Lr2, false).comparisons.is_empty());
+    let lr2 = run(RuleMode::Lr2, false);
+    assert_eq!(lr2.rule_mode, RuleMode::Lr2);
+    assert_eq!(lr2.comparisons.len(), 2);
+    assert_eq!(lr2.comparisons[0].session.rule_mode, RuleMode::Beatoraja);
+    assert_eq!(lr2.comparisons[1].session.rule_mode, RuleMode::Dx);
+    assert!(run(RuleMode::Lr2, true).comparisons.is_empty());
 }
 
 #[test]

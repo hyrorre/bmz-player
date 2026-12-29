@@ -5,7 +5,7 @@ use bmz_render::scene::detail_options::{DetailOptionChoice, DetailOptionRow, Det
 use crate::config::play::{FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN};
 use crate::config::profile_config::*;
 use crate::config::settings_registry::{
-    RULE_MODES, SettingsEntryId, adjust_settings_value, format_settings_value,
+    RULE_MODES, SettingsAvailability, SettingsEntryId, adjust_settings_value, format_settings_value,
 };
 use crate::i18n::Localizer;
 use crate::ir::provider_key::{
@@ -402,8 +402,8 @@ impl DetailOptionDef {
         let editable = mode_resolved && availability.is_available();
         let reason_key = if !mode_resolved {
             Some("detail-options-no-mode")
-        } else if let Some(key) = availability.reason_key() {
-            Some(key)
+        } else if let SettingsAvailability::Unavailable { reason_key } = availability {
+            Some(reason_key)
         } else if self.setting == SettingsEntryId::PrimaryIr
             && !p.ir.primary_provider.trim().is_empty()
             && primary_provider_config(&p.ir).is_none()
@@ -540,7 +540,10 @@ impl DetailOptionDef {
                 SettingsEntryId::AssistScrollMode => "detail-options-scroll-description",
                 SettingsEntryId::AssistLongNoteMode => "detail-options-ln-description",
                 SettingsEntryId::AssistMineMode => "detail-options-mine-description",
-                _ => self.setting.description_key(),
+                _ => match availability {
+                    SettingsAvailability::AvailableWithNote { note_key } => note_key,
+                    _ => self.setting.description_key(),
+                },
             }),
             reason,
             auxiliary,
@@ -596,9 +599,9 @@ fn primary_ir_choices(ir: &IrConfig, value: i64, text: &Localizer) -> Vec<Detail
         .collect()
 }
 
-/// 各行の適用可否。行キャッシュのキーに含め、主ルール変更などで行を作り直す。
-pub fn availability_signature(p: &ProfileConfig) -> [bool; CATALOG.len()] {
-    std::array::from_fn(|index| CATALOG[index].setting.availability(p).is_available())
+/// 編集可否が同じでも、比較ルールの変更で補足が変われば行を作り直す。
+pub fn availability_signature(p: &ProfileConfig) -> [SettingsAvailability; CATALOG.len()] {
+    std::array::from_fn(|index| CATALOG[index].setting.availability(p))
 }
 
 #[cfg(test)]
@@ -649,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn lr2_locks_judge_algorithm_row_but_shows_stored_value() {
+    fn lr2_alone_locks_judge_algorithm_row_but_shows_stored_value() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
             mode: Some(InputKeyMode::K7),
@@ -672,6 +675,15 @@ mod tests {
         assert!(!item.select_choice(&mut p, Some(InputKeyMode::K7), 2));
         assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Duration);
 
+        p.play.additional_rules.push(RuleMode::Lr2Oraja);
+        let row = item.row(&p, context, &text);
+        assert!(row.editable && row.effective);
+        assert!(row.status.is_empty() && row.reason.is_empty());
+        assert_eq!(row.description, text.text("settings-entry-note-judge-algorithm-lr2"));
+        assert!(item.select_choice(&mut p, Some(InputKeyMode::K7), 0));
+        assert_eq!(p.judge.judge_algorithm, JudgeAlgorithmConfig::Combo);
+
+        p.play.additional_rules.clear();
         p.play.rule_mode = RuleMode::Lr2Oraja;
         let row = item.row(&p, context, &text);
         assert!(row.editable && row.effective);
@@ -680,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn availability_signature_tracks_primary_rule_for_row_cache() {
+    fn availability_signature_tracks_primary_and_comparison_rules_for_row_cache() {
         let text = Localizer::new(AppLocale::En);
         let context = DetailContext {
             mode: Some(InputKeyMode::K7),
@@ -696,15 +708,25 @@ mod tests {
         p.play.rule_mode = RuleMode::Lr2Oraja;
         let open = availability_signature(&p);
         let open_row = item.row(&p, context, &text);
-        assert!(open[index]);
+        assert!(open[index].is_available());
         assert!(open_row.editable && open_row.reason.is_empty());
 
+        p.play.additional_rules.push(RuleMode::Lr2);
+        let mixed = availability_signature(&p);
+        let mixed_row = item.row(&p, context, &text);
+        assert_ne!(open, mixed);
+        assert!(mixed[index].is_available());
+        assert!(mixed_row.editable && mixed_row.effective && mixed_row.reason.is_empty());
+        assert_eq!(mixed_row.description, text.text("settings-entry-note-judge-algorithm-lr2"));
+        assert_ne!(open_row.description, mixed_row.description);
+
+        p.play.additional_rules.clear();
         p.play.rule_mode = RuleMode::Lr2;
         let locked = availability_signature(&p);
         let locked_row = item.row(&p, context, &text);
         // 値・カーソル・ロケールが同じでも、キーが変わって行が再構築される。
         assert_ne!(open, locked);
-        assert!(!locked[index]);
+        assert!(!locked[index].is_available());
         assert!(!locked_row.editable);
         assert!(!locked_row.reason.is_empty());
         assert_eq!(open_row.value, locked_row.value);

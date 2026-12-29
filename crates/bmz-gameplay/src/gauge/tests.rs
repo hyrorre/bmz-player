@@ -28,6 +28,7 @@ fn assist_easy_equal_damage_only_changes_beatoraja_assist_easy_deltas() {
             };
             let base = make(false);
             let mut expected = base.clone();
+            expected.configured_assist_easy_equal_damage = true;
             if rule_mode == RuleMode::Beatoraja {
                 let values = base
                     .gauges

@@ -182,6 +182,7 @@ fn import_stage_timing() {
             intermediate.metadata.miss_text = source_texts.miss_text;
             apply_rank_headers(&mut intermediate, source.judge_rank, &headers);
             intermediate.metadata.lr2_rank = source.lr2_rank;
+            intermediate.metadata.lr2_total = source.lr2_total;
             intermediate.metadata.source_url = bms
                 .metadata
                 .url

@@ -109,6 +109,80 @@ impl Default for RoomRules {
     }
 }
 
+/// Bits of [`PlayExtras::assists`]. Bits 0..=7 are those of the player's assist mask; bits 2
+/// and 4 (JUDGE AREA, MARK NOTE) only change the display and are never sent.
+pub mod assist {
+    pub const EXPAND_JUDGE: u32 = 1 << 0;
+    pub const SCROLL_REMOVE: u32 = 1 << 1;
+    pub const LONGNOTE_REMOVE: u32 = 1 << 3;
+    pub const BPM_GUIDE: u32 = 1 << 5;
+    pub const MINE_REMOVE: u32 = 1 << 6;
+    pub const EXTRA_NOTE: u32 = 1 << 7;
+    pub const AUTO_SCRATCH: u32 = 1 << 8;
+    pub const LONGNOTE_ADD: u32 = 1 << 9;
+}
+
+/// The key mode conversion of a play.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyConversion {
+    #[default]
+    Off,
+    SpToDp,
+    SevenToNine,
+    /// 7K to 9K judged by the 9K rule, so the windows differ.
+    SevenToNineKeys9,
+    SevenToSix,
+    SevenToEight,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The kind of long note a play had, after the LN MODE was resolved against its chart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayedLn {
+    /// The chart has no long note.
+    #[default]
+    NoLn,
+    Ln,
+    Cn,
+    Hcn,
+    Hln,
+    #[serde(other)]
+    Unknown,
+}
+
+impl PlayedLn {
+    pub fn is_no_ln(&self) -> bool {
+        *self == Self::NoLn
+    }
+}
+
+/// Lowest and highest FREQ (in semitones) of a room.
+pub const FREQ_MIN: i8 = 0;
+pub const FREQ_MAX: i8 = 12;
+
+/// Settings that change what a play asks of the player, shown to the opponent. Unknown bits and
+/// conversions are kept: they still make two plays differ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayExtras {
+    /// FREQ in semitones.
+    #[serde(default)]
+    pub freq: i8,
+    /// The bits of [`assist`].
+    #[serde(default)]
+    pub assists: u32,
+    #[serde(default)]
+    pub key_mode_conversion: KeyConversion,
+}
+
+impl PlayExtras {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The options a player plans to use (when deciding) or used (`PlayStart`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayOptions {
@@ -123,6 +197,12 @@ pub struct PlayOptions {
     pub srandom_algorithm: Option<String>,
     #[serde(default)]
     pub constant: bool,
+    #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
+    pub extras: PlayExtras,
+    /// The sides the play uses, after the DOUBLE option and the key mode conversion: 1 = one
+    /// side, 2 = both 1P and 2P, 0 = not sent.
+    #[serde(default)]
+    pub sides: u8,
 }
 
 /// An item of the room rules.
@@ -134,6 +214,7 @@ pub enum RuleItem {
     LnMode,
     SrandomAlgorithm,
     Constant,
+    Freq,
 }
 
 /// The first item of a player's options that the rules refuse.
@@ -156,17 +237,28 @@ impl PlayOptions {
 
 impl RoomRules {
     /// Checks `options` against the restrictions the host set. Items without a restriction are
-    /// not compared. `arrange_2p` follows the ARRANGE restriction when it is not empty;
-    /// `double_option` is never restricted.
+    /// not compared. `arrange_2p` follows the ARRANGE restriction, except that a play of one side
+    /// (`sides == 1`) may send none (empty or `off`); with any other `sides` an empty one is
+    /// refused. `double_option` is never restricted. FREQ is limited in every room.
     pub fn check(&self, options: &PlayOptions) -> Result<(), RuleViolation> {
         let rules = &self.options;
         let violation = |item, actual: &str| RuleViolation { item, actual: actual.to_string() };
+        if !(FREQ_MIN..=FREQ_MAX).contains(&options.extras.freq) {
+            return Err(violation(RuleItem::Freq, &options.extras.freq.to_string()));
+        }
         if let Some(restriction) = &rules.arrange {
             if !restriction.accepts(&options.arrange) {
                 return Err(violation(RuleItem::Arrange, &options.arrange));
             }
-            if !options.arrange_2p.is_empty() && !restriction.accepts(&options.arrange_2p) {
-                return Err(violation(RuleItem::Arrange, &options.arrange_2p));
+            let second = options.arrange_2p.trim();
+            let none = second.is_empty() || second.eq_ignore_ascii_case("off");
+            if !(options.sides == 1 && none) {
+                if second.is_empty() {
+                    return Err(violation(RuleItem::Arrange, ""));
+                }
+                if !restriction.accepts(second) {
+                    return Err(violation(RuleItem::Arrange, &options.arrange_2p));
+                }
             }
         }
         if let Some(restriction) = &rules.rule_mode

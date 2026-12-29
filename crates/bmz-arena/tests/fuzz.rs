@@ -40,7 +40,8 @@ use std::time::{Duration, Instant};
 
 use bmz_arena::{Action, ArenaCommand, ArenaEvent, CloseReason, Input};
 use bmz_arena_proto::{
-    AttemptId, ErrorCode, Outcome, Participant, Phase, Scene, Seat, SeatLink, SeatResult,
+    AttemptId, ErrorCode, KeyConversion, Outcome, Participant, Phase, PlayExtras, Scene, Seat,
+    SeatLink, SeatResult,
 };
 use common::*;
 
@@ -95,6 +96,8 @@ struct Run {
     cond: Cond,
     net: Net,
     rng: Rng,
+    /// The stream of [`vary`].
+    values: Rng,
     /// The seed plays with a steady stream of ticks.
     seed_ticks: bool,
     t0: Instant,
@@ -161,6 +164,21 @@ fn behave(sim: &mut SimPlayer, rng: &mut Rng) {
     };
 }
 
+/// The values a seat applies to its plays. They are drawn from their own stream, so that the
+/// seeds keep their runs.
+fn vary(sim: &mut SimPlayer, rng: &mut Rng) {
+    let rule = ["beatoraja", "lr2", "dx"][rng.range(0, 3) as usize];
+    sim.rule_mode = rule.into();
+    sim.options.rule_mode = rule.into();
+    sim.branch_hash = bmz_arena_proto::branch_hash(&[i32::from(rng.chance(0.25))], &[]);
+    sim.options.extras = PlayExtras {
+        freq: rng.range(0, 13) as i8,
+        assists: rng.range(0, 1 << 10) as u32,
+        key_mode_conversion: [KeyConversion::Off, KeyConversion::SevenToNine]
+            [rng.range(0, 2) as usize],
+    };
+}
+
 fn heal(sim: &mut SimPlayer) {
     sim.on_prepare = Resp::Accept;
     sim.on_start_chart = Resp::Accept;
@@ -168,6 +186,8 @@ fn heal(sim: &mut SimPlayer) {
     sim.on_release = OnRelease::Start;
     sim.play = Play::Finish { ex: 300 };
     sim.ack_cancel = true;
+    // Different choices under the same rule would abort the round that has to finish.
+    sim.branch_hash = bmz_arena_proto::branch_hash(&[], &[]);
 }
 
 impl Run {
@@ -176,6 +196,10 @@ impl Run {
         let mut rng = Rng(seed ^ 0xDEAD_BEEF);
         for seat in [HOST, GUEST] {
             behave(net.sim(seat), &mut rng);
+        }
+        let mut values = Rng(seed ^ 0x5EED_CAFE);
+        for seat in [HOST, GUEST] {
+            vary(net.sim(seat), &mut values);
         }
         // One seed in four plays with a steady stream of ticks (every 100 ms), the load a real
         // player makes. It takes nothing from the random stream, so the other seeds keep their runs.
@@ -198,6 +222,7 @@ impl Run {
             cond,
             net,
             rng,
+            values,
             t0,
             resume_at: BTreeMap::new(),
             archived: Vec::new(),
@@ -341,6 +366,7 @@ impl Run {
         self.birth.insert(GUEST, newest);
         self.seen_disconnects.insert(GUEST, 0);
         behave(self.net.sim(GUEST), &mut self.rng);
+        vary(self.net.sim(GUEST), &mut self.values);
         if self.seed_ticks {
             self.net.sim(GUEST).tick_interval = Some(Duration::from_millis(100));
         }
