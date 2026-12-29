@@ -3811,6 +3811,72 @@ fn an_lr2_single_play_is_sent_with_a_normal_2p_option() {
     crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
 }
 
+/// JUDGE AREA and MARK NOTE only draw: the play is sent without an assist.
+#[test]
+fn an_lr2_play_with_display_only_assists_is_sent() {
+    use crate::config::profile_config::AssistOptionConfig;
+    use crate::ir::bms_ir::{BmsIrCapabilities, RankingSession};
+
+    let player_id = 7_700_002;
+    let mut config = all_ir_providers();
+    for provider in &mut config.providers {
+        if crate::ir::bms_ir::is_bms_ir_config(provider) {
+            provider.account_id = player_id.to_string();
+        }
+    }
+    let base_url = reqwest::Url::parse(&config.providers[2].base_url).unwrap();
+    RankingSession::logged_in_with(
+        &base_url,
+        player_id,
+        BmsIrCapabilities { lr2_rule_submit: true, ..Default::default() },
+    );
+    let applied = AppliedArrange {
+        lr2_placement: crate::screens::play_session::Lr2PlacementOrigin::OpenLr2,
+        ..Default::default()
+    };
+    for (judge_area, mark_note, mask) in [(true, false, 4), (false, true, 16), (true, true, 20)] {
+        let mut session = lr2_submit_session();
+        let options = AssistOptionConfig { judge_area, mark_note, ..Default::default() };
+        session.assist =
+            crate::assist::apply_chart_assists(Arc::make_mut(&mut session.chart), options, 1);
+        let root = tempfile::tempdir().unwrap();
+        let mut score_db = open_score_db();
+        let mut network_db = open_network_db();
+        let finished = finish_session_result(
+            &mut score_db,
+            &mut network_db,
+            FinishSessionResultRequest {
+                ir_privacy: None,
+                profile_paths: &profile_paths(root.path()),
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &session,
+                source_ln_profile: ChartLnProfile::from_chart(&session.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                played_at: 1_700_000_000,
+                applied_arrange: &applied,
+                target_ex_score: None,
+                score_key: score_key(&session),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+
+        assert!(finished.summary.ir_ineligible.is_empty(), "{:?}", finished.summary.ir_ineligible);
+        let jobs = network_db.pending_ir_score_jobs(1_700_000_000, 10).unwrap();
+        assert_eq!(jobs.len(), 1, "mask {mask}");
+        let payload: crate::ir::types::IrScoreSubmission =
+            serde_json::from_str(&jobs[0].payload_json).unwrap();
+        crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
+        assert!(!payload.play_options.contains_key("assist_mask"));
+    }
+}
+
 fn finish_lr2(
     session: &GameSession,
     finish_mode: FinishResultMode,

@@ -8,9 +8,11 @@ use anyhow::{Result, bail};
 use bmz_chart::model::{ChartSourceFormat, LongNoteMode, PlayableChart};
 use bmz_core::clear::GaugeType;
 use bmz_core::key_mode::SourceKeyMode;
+use bmz_gameplay::judge::window::JudgeWindowRates;
 use bmz_gameplay::session::{AssistLevel, AssistRuntime};
 use serde_json::Value;
 
+use crate::assist::CONSTANT_MASK;
 use crate::ir::types::{IrEffectiveLnMode, IrScoreSubmission};
 use crate::ln_policy::{ChartLnProfile, LnScorePolicy, played_ln_mode};
 use crate::screens::play_session::{
@@ -28,6 +30,7 @@ pub(crate) struct Lr2SubmitFacts<'a> {
     pub(crate) replay_playback: bool,
     pub(crate) persistence_disabled: bool,
     pub(crate) assist: AssistRuntime,
+    pub(crate) judge_window_rates: JudgeWindowRates,
     pub(crate) chart: &'a PlayableChart,
     pub(crate) source_ln_profile: ChartLnProfile,
     pub(crate) ln_policy: LnScorePolicy,
@@ -73,9 +76,14 @@ pub(crate) fn lr2_submit_refusal(facts: &Lr2SubmitFacts<'_>) -> Option<&'static 
     if facts.practice_mode || facts.autoplay || facts.replay_playback {
         return Some("LR2 rule practice, autoplay and replay playback are not sent");
     }
+    // Judged by what reached the play, not by what is switched on: JUDGE AREA and MARK NOTE only
+    // draw, and BPM GUIDE, EXTRA NOTE, LEGACY NOTE, NO MINE and EXPAND JUDGE count only once they
+    // change something. CONSTANT rebuilds and retimes the chart even with nothing to remove.
+    // EXPAND JUDGE can also narrow the windows, which is no assist.
     if facts.assist.level != AssistLevel::None
-        || facts.assist.configured_mask != 0
         || facts.assist.effective_mask != 0
+        || facts.assist.configured_mask & CONSTANT_MASK != 0
+        || facts.judge_window_rates != JudgeWindowRates::default()
     {
         return Some("LR2 rule assisted scores are not sent");
     }
@@ -111,7 +119,7 @@ pub(crate) fn lr2_submit_refusal(facts: &Lr2SubmitFacts<'_>) -> Option<&'static 
     if applied.key_mode_converted() {
         return Some("LR2 rule key mode conversions are not sent");
     }
-    if applied.bmz_chart_modifiers.is_some_and(|modifiers| modifiers.active())
+    if applied.bmz_chart_modifiers.is_some_and(|modifiers| modifiers.changes_unassisted_chart())
         || applied.beatoraja_replay_layout.is_some()
     {
         return Some("LR2 rule changed charts are not sent");
@@ -298,6 +306,7 @@ mod tests {
             replay_playback: false,
             persistence_disabled: false,
             assist: AssistRuntime::default(),
+            judge_window_rates: Default::default(),
             chart,
             source_ln_profile: ChartLnProfile::default(),
             ln_policy: LnScorePolicy::ForceLn,
@@ -327,7 +336,9 @@ mod tests {
         refused(|f| f.replay_playback = true);
         refused(|f| f.persistence_disabled = true);
         refused(|f| f.assist.level = AssistLevel::LightAssist);
-        refused(|f| f.assist.configured_mask = 1);
+        refused(|f| f.assist.configured_mask = CONSTANT_MASK);
+        refused(|f| f.assist.effective_mask = 1);
+        refused(|f| f.judge_window_rates.keys = [50; 3]);
         refused(|f| f.source_ln_profile.has_defined_cn = true);
         refused(|f| {
             f.source_ln_profile.has_undefined_ln = true;
@@ -450,6 +461,7 @@ mod tests {
             replay_playback: false,
             persistence_disabled: false,
             assist: case.assist,
+            judge_window_rates: Default::default(),
             chart: &case.chart,
             source_ln_profile: case.source_ln_profile,
             ln_policy: LnScorePolicy::ForceLn,
@@ -460,6 +472,99 @@ mod tests {
             good_or_better: case.good_or_better,
             past_notes: case.past_notes,
         }
+    }
+
+    /// Every assist option, on a chart it has nothing to change and on one it changes.
+    #[test]
+    fn an_assist_option_is_refused_only_where_it_changes_the_play() {
+        use crate::config::profile_config::{
+            AssistLongNoteMode, AssistMineMode, AssistOptionConfig, AssistScrollMode,
+        };
+        use crate::storage::replay::RecordedBmzModifiers;
+
+        let off = AssistOptionConfig::default();
+        let expand = |rate| AssistOptionConfig {
+            expand_judge: true,
+            key_pgreat_rate: rate,
+            key_great_rate: rate,
+            key_good_rate: rate,
+            scratch_pgreat_rate: rate,
+            scratch_great_rate: rate,
+            scratch_good_rate: rate,
+            long_note_margin_rate: rate,
+            ..off
+        };
+        let cases = [
+            ("JUDGE AREA", AssistOptionConfig { judge_area: true, ..off }, true),
+            ("MARK NOTE", AssistOptionConfig { mark_note: true, ..off }, true),
+            ("both", AssistOptionConfig { judge_area: true, mark_note: true, ..off }, true),
+            ("BPM GUIDE", AssistOptionConfig { bpm_guide: true, ..off }, true),
+            (
+                "LEGACY NOTE",
+                AssistOptionConfig { long_note_mode: AssistLongNoteMode::Remove, ..off },
+                true,
+            ),
+            ("NO MINE", AssistOptionConfig { mine_mode: AssistMineMode::Remove, ..off }, true),
+            ("EXTRA NOTE", AssistOptionConfig { extra_note_depth: 3, ..off }, true),
+            ("EXPAND JUDGE at 100%", expand(100), true),
+            ("EXPAND JUDGE at 75%", expand(75), false),
+            ("EXPAND JUDGE at 150%", expand(150), false),
+            (
+                "CONSTANT",
+                AssistOptionConfig { scroll_mode: AssistScrollMode::Remove, ..off },
+                false,
+            ),
+        ];
+        let refusal = |mut chart: PlayableChart, config: AssistOptionConfig| {
+            let assist = crate::assist::apply_chart_assists(&mut chart, config, 1);
+            let applied = AppliedArrange {
+                bmz_chart_modifiers: Some(RecordedBmzModifiers::capture(config, 1)),
+                ..applied()
+            };
+            lr2_submit_refusal(&Lr2SubmitFacts {
+                assist,
+                judge_window_rates: crate::assist::judge_window_rates(
+                    config,
+                    bmz_gameplay::rule::RuleMode::Lr2,
+                    bmz_core::course::CourseJudgeConstraint::Normal,
+                ),
+                ..facts(&chart, &applied)
+            })
+        };
+
+        let mut plain = chart(KeyMode::K7);
+        plain.lane_notes.iter_mut().for_each(Vec::clear);
+        plain.long_notes.clear();
+        plain.timing_events.clear();
+        plain.bgm_events.clear();
+        for (name, config, sent) in cases {
+            assert_eq!(refusal(plain.clone(), config).is_none(), sent, "{name}");
+        }
+
+        // With a mine to remove or a BPM to guide, the same settings are assists.
+        let mut mined = plain.clone();
+        mined.lane_notes[bmz_core::lane::Lane::Key1.index()].push(bmz_chart::model::NoteEvent {
+            id: bmz_core::ids::NoteId(1),
+            lane: bmz_core::lane::Lane::Key1,
+            kind: bmz_chart::model::NoteKind::Mine,
+            tick: bmz_core::time::ChartTick(960),
+            sub_tick: 0,
+            time: bmz_core::time::TimeUs(1_000_000),
+            sound: None,
+            layered_sounds: Vec::new(),
+            damage: Some(1.0),
+        });
+        let no_mine = AssistOptionConfig { mine_mode: AssistMineMode::Remove, ..off };
+        assert!(refusal(mined, no_mine).is_some());
+        let mut variable = plain;
+        variable.metadata.initial_bpm = 120.0;
+        variable.timing_events.push(bmz_chart::model::TimingEvent {
+            tick: bmz_core::time::ChartTick(960),
+            sub_tick: 0,
+            time: bmz_core::time::TimeUs(1_000_000),
+            kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
+        });
+        assert!(refusal(variable, AssistOptionConfig { bpm_guide: true, ..off }).is_some());
     }
 
     #[test]

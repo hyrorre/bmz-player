@@ -469,12 +469,13 @@ impl RuleComparison {
 
 impl GameSession {
     /// CONSTANTの表示設定を変える。ONにしたことは、比較用のセッションも含めて残す。
+    /// 採点を終えたセッションの成績は変えない。比較側だけが判定を続けている間がこれに当たる。
     pub fn set_constant_enabled(&mut self, enabled: bool) {
         self.constant_enabled = enabled;
         if enabled {
-            self.constant_used = true;
+            self.constant_used |= self.scoring_closed_at.is_none();
             for comparison in &mut self.comparisons {
-                comparison.session.constant_used = true;
+                comparison.session.constant_used |= comparison.session.scoring_closed_at.is_none();
             }
         }
     }

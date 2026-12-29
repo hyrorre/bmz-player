@@ -54,6 +54,14 @@ impl CapabilityWarmup {
                 }
                 None => 0,
             };
+            // Another path was told to wait. Nothing is asked, so this is not a failure of ours.
+            if crate::ir::bms_ir::RankingSession::login_waits(
+                &provider.base_url,
+                &provider.account_id,
+                now,
+            ) {
+                continue;
+            }
             let unix_now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs() as i64);
@@ -65,9 +73,10 @@ impl CapabilityWarmup {
                 Ok(credentials) => {
                     let looked_up = async {
                         crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
-                            .ranking_capabilities(
+                            .ranking_capabilities_at(
                                 &credentials.account_id,
                                 &credentials.access_token,
+                                now,
                             )
                             .await
                     }
@@ -251,7 +260,8 @@ mod tests {
                 let early = now + Duration::from_secs(wait - 1);
                 warmup.step(root.path(), &config, early).await;
                 assert_eq!(logins.load(Ordering::SeqCst), tries + 1, "{status} {wait}");
-                now += Duration::from_secs(wait);
+                // The server's wait is counted from its answer, just after `now`.
+                now += Duration::from_secs(wait + 1);
                 warmup.step(root.path(), &config, now).await;
                 assert_eq!(logins.load(Ordering::SeqCst), tries + 2, "{status} {wait}");
             }

@@ -305,7 +305,13 @@ impl BmsIrClient {
         })
     }
 
-    async fn check_login(&self, player_id: u64, game_token: &str) -> Result<BmsIrCapabilities> {
+    /// Every `/login` goes through here, so that each one records or ends the account's wait.
+    async fn check_login(
+        &self,
+        player_id: u64,
+        game_token: &str,
+        at: tokio::time::Instant,
+    ) -> Result<BmsIrCapabilities> {
         if game_token.trim().is_empty() {
             bail!("BMS-IR game token is empty");
         }
@@ -322,16 +328,22 @@ impl BmsIrClient {
             .send()
             .await
             .context("failed to send BMS-IR login request")?;
-        let decoded: BmsIrLoginResponse = decode_response(response, "BMS-IR login").await?;
+        let decoded: BmsIrLoginResponse =
+            decode_response(response, "BMS-IR login").await.inspect_err(|error| {
+                let now = at.max(tokio::time::Instant::now());
+                RankingSession::record_login_failure(&self.base_url, player_id, error, now);
+            })?;
         if !decoded.ok || decoded.player_id != player_id {
             bail!("BMS-IR login response did not confirm the requested player ID");
         }
         Ok(decoded.capabilities.unwrap_or_default())
     }
 
+    /// A login the user asked for: it is sent even while automatic ones wait.
     pub async fn login(&self, player_id: &str, game_token: &str) -> Result<IrAuthTokens> {
         let player_id = parse_player_id(player_id)?;
-        let capabilities = self.check_login(player_id, game_token).await?;
+        let capabilities =
+            self.check_login(player_id, game_token, tokio::time::Instant::now()).await?;
         RankingSession::record_login(&self.base_url, player_id, capabilities);
         Ok(IrAuthTokens {
             provider_key: BMS_IR_PROVIDER.to_string(),
@@ -1305,6 +1317,44 @@ mod tests {
             assert!(caps.ranking_all_rules && caps.old_ir_ghost);
         }
         assert_eq!(requests.try_iter().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_login_wait_is_per_server_and_account_and_ends_with_a_login() {
+        let limited = || MockResponse {
+            status: "429 Too Many Requests",
+            headers: &[("Retry-After", "900")],
+            body: "{}",
+        };
+        let (base_url, requests) = spawn_mock_server(vec![
+            limited(),
+            ok(r#"{"ok":true,"player_id":7700302}"#),
+            ok(r#"{"ok":true,"player_id":7700301}"#),
+        ]);
+        let (other_url, other_requests) =
+            spawn_mock_server(vec![ok(r#"{"ok":true,"player_id":7700301}"#)]);
+        let client = |url: &str| {
+            BmsIrClient::new_with_timeout(url, std::time::Duration::from_secs(2)).unwrap()
+        };
+        let first = client(&base_url);
+        assert!(first.ranking_capabilities("7700301", "token").await.is_err());
+
+        // Another token does not end the wait, and the refusal keeps what is left of it.
+        let error = first.ranking_capabilities("7700301", "replaced").await.unwrap_err();
+        assert_eq!(status_code_from_error(&error), Some(StatusCode::TOO_MANY_REQUESTS));
+        assert!(matches!(retry_after_seconds_from_error(&error), Some(899 | 900)));
+
+        // Another account and another server are not held back.
+        first.ranking_capabilities("7700302", "token").await.unwrap();
+        client(&other_url).ranking_capabilities("7700301", "token").await.unwrap();
+
+        // A login by hand is sent during the wait, and its success ends it.
+        first.login("7700301", "token").await.unwrap();
+        let now = tokio::time::Instant::now();
+        assert!(!RankingSession::login_waits(&base_url, "7700301", now));
+        first.ranking_capabilities("7700301", "token").await.unwrap();
+        assert_eq!(requests.try_iter().count(), 3);
+        assert_eq!(other_requests.try_iter().count(), 1);
     }
 
     fn battle_query(base_url: &str) -> ChartRankingQuery {

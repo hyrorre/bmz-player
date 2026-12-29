@@ -82,13 +82,14 @@ def row(**extra) -> dict:
 CHART = b"#TITLE regression chart\n"
 
 
-def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | Exception, *,
+def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | tuple | Exception, *,
           fill_sha: bool = True) -> dict:
     """`judge_case` with the oracle giving `lines` for a play of `presses`: (ms, lane).
 
     The chart is a small file of its own. The chart.sha256 of BMZ's export, and of its solo, is the
     hash of that file unless the test gives one; `fill_sha=False` leaves an absent one absent. An
     export without gauges gets the gauges that OpenLR2's HP in `lines` shows (`shown_gauges`).
+    A tuple of outputs answers the oracle's runs in turn, one for each condition of the case.
     """
     with tempfile.TemporaryDirectory() as d:
         chart = Path(d) / "chart.bms"
@@ -101,7 +102,13 @@ def judge(case_row: dict, bmz: dict | None, presses: list, lines: list[str] | Ex
                     play["gauges"] = shown_gauges(lines)["gauges"]
         request = {"id": "case", "chart": str(chart), "edges": sorted([ms, lane, 1] for ms, lane in presses)}
 
+        answers = iter(lines) if isinstance(lines, tuple) else None
+        if answers:
+            lines = lines[0]
+
         def run_oracle(*_):
+            if answers:
+                return next(answers)
             if isinstance(lines, Exception):
                 raise lines
             return lines
@@ -367,6 +374,30 @@ class KnownShapeTests(unittest.TestCase):
                 if recorded:
                     del bmz["refusal"]
                 self.assertEqual(judge(row(), bmz, [(2010, 1)], lines)["status"], status)
+
+    def test_no_order_of_the_conditions_hides_a_difference(self):
+        # C1 compares two gauges. OpenLR2 records under one of them and not under the other.
+        events = [[2010, 1, "pgreat", 10]]
+        saved = oracle_lines(events, notes=[(1, 2000, 0)], clear=5)
+        unsaved = oracle_lines([[2010, 1, "bad", 10]], notes=[(1, 2000, 0)], clear=1)
+        for recorded in (False, True):
+            for order in ((saved, unsaved), (unsaved, saved)):
+                with self.subTest(recorded=recorded, saved_first=order[0] is saved):
+                    bmz = export(events, clear="FullCombo", recorded=recorded)
+                    bmz["submission"]["result"]["ex_score"] += 1
+                    result = judge(row(set="C1", gauge="AutoShift"), bmz, [(2010, 1)], order)
+                    self.assertEqual(result["status"], "diff")
+                    self.assertIn("ex_score", item_names(result))
+                    self.assertIn("recorded", item_names(result))
+
+    def test_a_case_is_unrecorded_only_when_every_condition_is(self):
+        events = [[2010, 1, "bad", 10]]
+        unsaved = oracle_lines(events, notes=[(1, 2000, 0)], clear=1)
+        for recorded, status in ((False, "unrecorded"), (True, "diff")):
+            with self.subTest(recorded=recorded):
+                bmz = export(events, clear="Failed", recorded=recorded)
+                result = judge(row(set="C1", gauge="AutoShift"), bmz, [(2010, 1)], (unsaved, unsaved))
+                self.assertEqual(result["status"], status)
 
     def test_a_refused_play_is_not_compared(self):
         events = [[2010, 1, "pgreat", 10]]

@@ -471,5 +471,30 @@ fn constant_use_stays_recorded_after_it_is_turned_off() {
     session.replay_player = Some(ReplayPlayer::default());
     assert_eq!(session.result_assist().level, AssistLevel::None);
 }
+
+#[test]
+fn constant_turned_on_after_scoring_closed_leaves_that_rule_alone() {
+    let mut session = session_with_autoplay(chart_with_keysound());
+    session.autoplay = None;
+    session.rule_mode = RuleMode::Lr2;
+    let mut comparison = session_with_autoplay(chart_with_keysound());
+    comparison.autoplay = None;
+    session.comparisons.push(RuleComparison::new(comparison));
+    // The primary has settled while the comparison still takes input.
+    session.scoring_closed_at = Some(TimeUs(1));
+    session.set_constant_enabled(true);
+    assert!(session.constant_enabled);
+    assert_eq!(session.result_assist().level, AssistLevel::None);
+    assert!(session.comparisons[0].session.constant_used);
+
+    // And the other way round: a settled comparison keeps its own result.
+    session.scoring_closed_at = None;
+    session.comparisons[0].session.constant_used = false;
+    session.comparisons[0].session.scoring_closed_at = Some(TimeUs(1));
+    session.set_constant_enabled(true);
+    assert_eq!(session.result_assist().level, AssistLevel::LightAssist);
+    assert!(!session.comparisons[0].session.constant_used);
+}
+
 #[path = "tests/rule_comparison.rs"]
 mod rule_comparison;

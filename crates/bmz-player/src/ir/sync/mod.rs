@@ -723,6 +723,8 @@ mod tests {
             crate::ir::bms_ir::ensure_score_payload_supported(&payload).unwrap();
             let job_ids = (101..101 + jobs)
                 .map(|local_score_id| {
+                    // Jobs with one idempotency key would be one job.
+                    payload.idempotency_key = format!("idem-lr2-{local_score_id}");
                     net.enqueue_ir_score_job(&NewIrScoreJob {
                         provider: provider.provider_key.clone(),
                         account_id: player_id.to_string(),
@@ -832,17 +834,22 @@ mod tests {
     async fn a_failed_capability_lookup_keeps_retry_after_and_account_restrictions() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        for (status, header, body, player_id) in [
-            ("429 Too Many Requests", "Retry-After: 4000\r\n", "{}", "7700103"),
-            ("403 Forbidden", "", r#"{"data":{"code":"ACCOUNT_BANNED"}}"#, "7700104"),
+        // With `Retry-After` the first job waits that long; without it the first backoff step.
+        for (status, header, body, wait, player_id) in [
+            ("429 Too Many Requests", "Retry-After: 4000\r\n", "{}", 4000, "7700103"),
+            ("429 Too Many Requests", "", "{}", 60, "7700106"),
+            ("403 Forbidden", "", r#"{"data":{"code":"ACCOUNT_BANNED"}}"#, 0, "7700104"),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let logins = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = std::sync::Arc::clone(&logins);
             let server = tokio::spawn(async move {
                 loop {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let mut buf = vec![0u8; 65_536];
                     let _ = stream.read(&mut buf).await.unwrap();
+                    seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let response = format!(
                         "HTTP/1.1 {status}\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
@@ -865,7 +872,6 @@ mod tests {
             )
             .await
             .unwrap();
-            server.abort();
 
             let jobs: Vec<(String, i64)> = net
                 .conn()
@@ -875,8 +881,31 @@ mod tests {
                 .unwrap()
                 .collect::<rusqlite::Result<_>>()
                 .unwrap();
+            let logged_in = || logins.load(std::sync::atomic::Ordering::SeqCst);
             if status.starts_with("429") {
-                assert_eq!(jobs[0], ("failed".to_string(), 500 + 4000), "{report:?}");
+                assert_eq!(logged_in(), 1, "{report:?}");
+                let deferred = ("failed".to_string(), 500 + wait);
+                assert_eq!(jobs, [deferred.clone(), deferred], "{report:?}");
+                // A wall clock that jumps ahead makes the jobs due, not the login.
+                for (now, expected) in [(100_000, 1), (200_000, 2)] {
+                    if expected == 2 {
+                        crate::ir::bms_ir::RankingSession::end_login_wait(&base_url, player_id);
+                    }
+                    sync_pending_ir_jobs(
+                        &mut net,
+                        &case.score_db_path,
+                        &case.profile_root,
+                        &case.logs_dir,
+                        &case.ir_config,
+                        now,
+                        10,
+                        false,
+                        IrSyncThrottle::none(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(logged_in(), expected, "now {now}");
+                }
             } else {
                 // A banned account: nothing of it is retried by itself, the second job included.
                 assert!(jobs.iter().all(|job| job.0 == "failed"), "{jobs:?} {report:?}");
@@ -885,8 +914,10 @@ mod tests {
                         .all(|job| job.1 == crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT),
                     "{jobs:?} {report:?}"
                 );
-                assert_eq!(report.failures.len(), 1, "{report:?}");
+                // The second job is rejected for the account without asking the server.
+                assert_eq!((report.failures.len(), logged_in()), (2, 1), "{report:?}");
             }
+            server.abort();
         }
     }
 

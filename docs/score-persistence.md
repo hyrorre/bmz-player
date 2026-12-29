@@ -398,6 +398,8 @@ S-RANDOMは従来のBMZ既定方式で配置します。この場合、実際に
 
 LR2ルールでは、開始時かプレイ中に一度でもCONSTANTがONだったプレイを、Light Assist以上として扱います。
 途中でOFFに戻しても変わりません。BPMが固定の譜面でも同じです。ほかのルールの扱いは変わりません。
+LR2の採点が終わったあとにONにした場合は、比較側の採点が続いていてもLR2の成績を変えません。
+リプレイ再生では、CONSTANTの設定をランプに反映しません。LR2を比較に使った場合も同じです。
 
 EXTRA NOTEは[BMZ独自の配置制限](extra-note.md)を使います。DEPTHが正でも追加ゼロなら通常保存・IR候補です。
 その場合は履歴のassist maskにもEXTRA NOTE bitを残しません。実際に追加された場合だけ
@@ -1094,7 +1096,7 @@ BMS-IRには、ログイン応答の`capabilities.lr2_rule_submit`が`true`の�
 履歴の再送とバックフィルは、LR2の履歴からジョブを作りません。失敗したジョブの一括再送は、積んであるLR2のジョブも送り直します。
 
 - 単曲の通常プレイ（コース、練習、オートプレイ、リプレイ再生を除く）で、保存できるもの
-- アシストなし（CONSTANTを使っていない）、FREQ 0、DPのDOUBLEオプションなし、鍵数変換と譜面変更なし
+- アシストなし（CONSTANTを使っていない）、FREQ 0、DPのDOUBLEオプションなし、鍵数変換と譜面変更なし。アシスト設定は[後述](#lr2ルールの送信とアシスト設定)のとおり、設定の有無ではなく実際の効果で判定します
 - 5 / 7 / 10 / 14鍵のBMSで、通常LNだけ
 - ASSIST EASY / EASY / NORMAL / HARD / EX-HARD / HAZARDゲージ
 - 正規 / MIRROR / RANDOM / S-RANDOMで、配置が記録したLR2のseedからOpenLR2の手順で作るものと同じ場合。
@@ -1103,6 +1105,21 @@ BMS-IRには、ログイン応答の`capabilities.lr2_rule_submit`が`true`の�
   ただし1PがS-RANDOMで2PがRANDOMのプレイは、2Pの配置表の抽選が先に乱数を消費するため送りません
 - G-BATTLEは5 / 7鍵だけ
 - LR2に無い拡張（KaleidBeat、動的`#CONDITIONAL`、`#SCROLL`、`#SPEED`など）を含まない譜面
+
+#### LR2ルールの送信とアシスト設定
+
+設定をONにしていても、ノート、判定、ゲージ、配置がOpenLR2と変わらないプレイは送ります。送信内容にアシストの印（`assist_mask`）は付けません。ローカルの履歴には、他のルールと同じく設定していた内容を記録します。
+
+| 設定 | 送る | 送らない |
+| --- | --- | --- |
+| JUDGE AREA / MARK NOTE | 常に（表示のみ） | — |
+| BPM GUIDE | BPMが固定の譜面 | 可変BPMの譜面 |
+| EXPAND JUDGE | 全ての倍率が100%と同じ判定幅になる場合 | 判定幅が広がる場合も狭まる場合も |
+| LEGACY NOTE（`LONGNOTE=REMOVE`） | 取り除くLNが無い場合 | LNを変換した場合 |
+| NO MINE（`MINE=REMOVE`） | 地雷が無い場合 | 地雷を除去した場合 |
+| EXTRA NOTE | 1つも追加しなかった場合 | 追加した場合 |
+| CONSTANT（`SCROLL=REMOVE`） | — | 常に（変化が無くても譜面の時間位置を作り直す） |
+| `SCROLL` / `LONGNOTE` / `MINE` のADD系 | — | 常に |
 
 送信の直前に確かめるのは、このログインで受け取った値です（取り直しません）。`true`でなければ、積んであるジョブはrejectedになります。
 GOOD以上が無いなどで記録しないLR2の単曲は、外部ヘルパーにもリザルトを通知しません。

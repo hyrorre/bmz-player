@@ -462,6 +462,9 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
     if bmz.get("refusal") and bmz.get("recorded", True):
         return done("excluded", f"refused: {bmz['refusal']}")
     diffs, shapes, o, unexplained = [], set(), None, False
+    # A condition under which OpenLR2 records nothing has no values to compare. The others are
+    # still compared, so that neither order of the conditions hides a difference.
+    stray = None
     for gauge in gauges:
         for ghostbattle in modes:
             try:
@@ -470,14 +473,13 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
                 return done("error", "oracle_hang")
             except RuntimeError as error:
                 return done("error", f"oracle: {error}")
-            o = o or play
             # Without a processed note or a GOOD or better BMZ keeps no record, so there are
             # no submitted values to compare.
             if play["note_current"] == 0 or play["pg"] + play["gr"] + play["gd"] == 0:
-                if bmz.get("recorded") is False:
-                    return done("unrecorded", "")
-                return done("diff", "recorded without a GOOD or better") | {
-                    "diffs": [["recorded", bmz.get("recorded"), False]]}
+                if bmz.get("recorded") is not False:
+                    stray = ["recorded", bmz.get("recorded"), False]
+                continue
+            o = o or play
             mismatch = compare_events(events, play)
             unbacked = unbacked_zero_events(events, play, polled_edges(request["edges"]))
             items = compare_values(bmz, play, gas, mismatch is None and unbacked is None)
@@ -501,6 +503,14 @@ def judge_case(args, row: dict, request: dict | None, bmz: dict | None) -> dict:
                     unexplained = True
                 if item not in diffs:
                     diffs.append(item)
+    if o is None:
+        # OpenLR2 recorded nothing under any condition.
+        if stray:
+            return done("diff", "recorded without a GOOD or better") | {"diffs": [stray]}
+        return done("unrecorded", "")
+    if stray:
+        diffs.append(stray)
+        unexplained = True
     if gas:
         chosen = o["R"]["gas"][2]
         border = 80.0 if chosen in (0, 3) else 2.0

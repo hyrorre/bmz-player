@@ -1065,6 +1065,7 @@ pub(crate) fn lr2_refusal(
         replay_playback: snapshot.replay_playback,
         persistence_disabled: applied_arrange.score_persistence_disabled(),
         assist: snapshot.assist,
+        judge_window_rates: snapshot.judge_window_rates.unwrap_or_default(),
         chart: &snapshot.chart,
         source_ln_profile,
         ln_policy,

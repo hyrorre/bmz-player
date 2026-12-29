@@ -48,11 +48,11 @@ LR2の読み込みで7鍵と判定した後、選んだ分岐に2P側のノー�
 | BAD消費 | 消費 (`PMS`だけ非消費) | 消費 | 9Kは非消費、それ以外は消費 | 消費 |
 | EmptyPoor combo break | 5K / 10K / 9Kだけbreak | 継続 | 9Kはbreak、それ以外は継続 | 継続 |
 | CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは165ms、それ以外は0 | 0 |
-| score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` | `rule_mode=Lr2`（ローカルだけに保存） |
+| score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` | `rule_mode=Lr2`（IRへは、条件を満たす単曲をBMS-IRにだけ送信） |
 
 DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。
 BMS-IRは対応rule modeの制約によりDXを送信対象にしません。
-LR2のスコアはローカルにのみ保存します。
+LR2のスコアはローカルに保存し、BMS-IRへは[IR送信条件](score-persistence.md#lr2ルールのスコア)の範囲だけを送ります。
 
 ## LR2
 
@@ -123,7 +123,7 @@ GROOVE / HARD / HAZARD / EASYのゲージは、OpenLR2の単曲ゲージ（`judg
 - 判定前のHPを整数に切り捨て、さらに偶数に切り下げた値が30以下なら、HARD / HAZARDのBAD・POOR・空POORのダメージは0.6倍です。
 - GROOVE / EASYは2未満になりません。HARD / HAZARDは2未満になると0と表示して閉店し、次の判定でHPが0に固定されます。地雷ではこの0.6倍と固定がありません。
 - 1回のポーリングでは、レーンを処理した順に判定と地雷をゲージへ反映し、全レーンの処理後に閉店を確認します。
-- クリアの判定には倍精度のHPを使います。LR2のスコアとリプレイは`rule_mode=Lr2`のキーでローカルに保存し、IRの送信やランキング照会の対象から外します。OpenLR2との比較では、比較ツールが対象にする範囲で差は見つかっていません。範囲外の条件は確認していません。対象の範囲は[legacy-openlr2-parity.md](legacy-openlr2-parity.md)を参照してください。
+- クリアの判定には倍精度のHPを使います。LR2のスコアとリプレイは`rule_mode=Lr2`のキーでローカルに保存します。BMS-IRへは[IR送信条件](score-persistence.md#lr2ルールのスコア)の範囲だけを送り、ほかのIRへの送信とランキング照会の対象からは外します。OpenLR2との比較では、比較ツールが対象にする範囲で差は見つかっていません。範囲外の条件は確認していません。対象の範囲は[legacy-openlr2-parity.md](legacy-openlr2-parity.md)を参照してください。
 
 ### LR2のBAD連続判定で次がLNになる場合
 
