@@ -143,8 +143,18 @@ pub struct ReplayImportProgress {
     pub total: usize,
 }
 
+const SLOT_GENERATION_LENGTH: usize = 12;
+
+struct PendingSlot {
+    record: ReplaySlotRecord,
+    staged: tempfile::TempPath,
+    superseded: Option<String>,
+}
+
+type PendingSlots = std::collections::HashMap<(ScoreKey, u8), PendingSlot>;
+
 enum ImportOneOutcome {
-    Imported { replaced: bool, record: ReplaySlotRecord, legacy_path: Option<String> },
+    Imported { replaced: bool, slot: Box<PendingSlot> },
     ImportedHistory { replaced: bool },
     ImportedCourse { replaced: bool },
     Unchanged,
@@ -207,8 +217,7 @@ pub fn import_beatoraja_replays_with_progress(
     let total = replay_paths.len();
     on_progress(ReplayImportProgress { done: 0, total });
     let mut report = ReplayImportReport { threshold_warning, ..Default::default() };
-    let mut pending_records = Vec::with_capacity(REPLAY_IMPORT_DB_BATCH_SIZE);
-    let mut legacy_paths = Vec::new();
+    let mut pending = PendingSlots::with_capacity(REPLAY_IMPORT_DB_BATCH_SIZE);
     let mut history_files = history::HistoryFiles::default();
     for path in replay_paths {
         if is_cancelled() {
@@ -226,11 +235,19 @@ pub fn import_beatoraja_replays_with_progress(
             &course_targets,
             &mut history_files,
         ) {
-            Ok(ImportOneOutcome::Imported { replaced, record, legacy_path }) => {
-                legacy_paths.extend(legacy_path);
+            Ok(ImportOneOutcome::Imported { replaced, slot }) => {
                 report.imported += 1;
                 report.replaced += usize::from(replaced);
-                pending_records.push(record);
+                // Last input wins for duplicate slots in a batch. Dropping the earlier
+                // TempPath discards only the uncommitted generation.
+                let record = &slot.record;
+                let key = ScoreKey::with_options(
+                    record.chart_sha256,
+                    record.ln_policy,
+                    record.double_option,
+                    record.rule_mode,
+                );
+                pending.insert((key, record.slot), *slot);
             }
             Ok(ImportOneOutcome::ImportedCourse { replaced }) => {
                 report.imported += 1;
@@ -292,13 +309,13 @@ pub fn import_beatoraja_replays_with_progress(
                 });
             }
         }
-        if pending_records.len() >= REPLAY_IMPORT_DB_BATCH_SIZE {
-            flush_slots(score_db, profile_paths, &mut pending_records, &mut legacy_paths)?;
+        if pending.len() >= REPLAY_IMPORT_DB_BATCH_SIZE {
+            flush_slots(score_db, profile_paths, &mut pending)?;
         }
         on_progress(ReplayImportProgress { done: report.scanned, total });
     }
-    if !pending_records.is_empty() {
-        flush_slots(score_db, profile_paths, &mut pending_records, &mut legacy_paths)?;
+    if !pending.is_empty() {
+        flush_slots(score_db, profile_paths, &mut pending)?;
     }
     report.elapsed_ms = started.elapsed().as_millis();
     Ok(report)
@@ -326,6 +343,28 @@ pub fn write_replay_import_details(
     let details = ReplayImportDetails { generated_at_unix_ms, source, report };
     fs::write(&path, serde_json::to_vec_pretty(&details)?)?;
     Ok(path)
+}
+
+/// Only exact names generated for this slot may be retired, including the old fixed names.
+fn imported_slot_path(row: &ReplaySlotRecord) -> bool {
+    let Some(name) = row.replay_path.strip_prefix("replay/") else { return false };
+    let expected = replay_slot_file_name(
+        row.chart_sha256,
+        row.ln_policy,
+        row.double_option,
+        row.rule_mode,
+        row.slot,
+    );
+    if name == expected || name == expected.replace(".bmzreplay", ".toml") {
+        return true;
+    }
+    name.strip_prefix("slot-import-").and_then(|rest| rest.split_once('-')).is_some_and(
+        |(generation, file)| {
+            generation.len() == SLOT_GENERATION_LENGTH
+                && generation.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && file == expected
+        },
+    )
 }
 
 fn obsolete_slots(
@@ -357,20 +396,9 @@ fn obsolete_slots(
                     Some("beatoraja-replay-v1" | "beatoraja-replay-v2" | REPLAY_IMPORT_CONVERSION)
                 ))
             && old.source_fingerprint.rsplit(':').next() == Some(digest)
+            && imported_slot_path(&old)
         {
-            let file_name = replay_slot_file_name(
-                key.chart_sha256,
-                key.ln_policy,
-                bucket,
-                key.rule_mode,
-                old.slot,
-            );
-            let current = format!("replay/{file_name}");
-            if old.replay_path == current
-                || old.replay_path == current.replace(".bmzreplay", ".toml")
-            {
-                obsolete.push(old);
-            }
+            obsolete.push(old);
         }
     }
     Ok(obsolete)
@@ -379,9 +407,16 @@ fn obsolete_slots(
 fn flush_slots(
     db: &mut ScoreDatabase,
     paths: &ProfilePaths,
-    records: &mut Vec<ReplaySlotRecord>,
-    legacy_paths: &mut Vec<String>,
+    pending: &mut PendingSlots,
 ) -> Result<()> {
+    let mut records = Vec::with_capacity(pending.len());
+    let mut staged = Vec::with_capacity(pending.len());
+    let mut superseded = Vec::new();
+    for (_, slot) in pending.drain() {
+        records.push(slot.record);
+        staged.push(slot.staged);
+        superseded.extend(slot.superseded);
+    }
     let mut obsolete = Vec::new();
     for record in records.iter().filter(|row| {
         row.source_fingerprint.split(':').take(2).any(|part| part == KEY_MODE_IMPORT_CONVERSION)
@@ -396,10 +431,14 @@ fn flush_slots(
             obsolete.extend(obsolete_slots(db, key, record.slot, &record.source_path, digest)?);
         }
     }
-    db.replace_replay_slots(records, &obsolete)?;
-    legacy_paths.extend(obsolete.into_iter().map(|old| old.replay_path));
-    records.clear();
-    for path in legacy_paths.drain(..) {
+    // Any error before commit drops only this batch's new files. Once committed,
+    // disarm their guards before attempting any fallible cleanup.
+    db.replace_replay_slots(&records, &obsolete)?;
+    for mut file in staged {
+        file.disable_cleanup(true);
+    }
+    superseded.extend(obsolete.into_iter().map(|old| old.replay_path));
+    for path in superseded {
         remove_superseded_replay(db, paths, &path);
     }
     Ok(())
@@ -619,13 +658,26 @@ fn import_one(
         conversion.device_kind.as_str(),
         defaults.h_random_threshold_ms
     );
-    if let Some(previous) = existing
-        && previous.source_fingerprint == source_fingerprint
-        && profile_paths.root_dir.join(&previous.replay_path).is_file()
-    {
+    let matching = existing.filter(|row| {
+        row.source_fingerprint == source_fingerprint
+            && profile_paths.root_dir.join(&row.replay_path).is_file()
+    });
+    if matching.is_some_and(|row| row.replay_path.starts_with("replay/slot-import-")) {
         return Ok(ImportOneOutcome::Unchanged);
     }
     let converted = replay.convert_with_devices(conversion, request.replace_device_kind, None)?;
+    // A failed legacy import could overwrite the fixed name without updating its
+    // fingerprint in SQLite. Only trust it if the saved bytes match this conversion.
+    if let Some(row) = matching
+        && imported_slot_path(row)
+        && super::replay::saved_replay_info(
+            &profile_paths.root_dir.join(&row.replay_path),
+            &converted,
+        )
+        .is_ok()
+    {
+        return Ok(ImportOneOutcome::Unchanged);
+    }
     validate_replay_chart(library_db, chart, &converted, ln_setting, None)?;
     if let Some(previous) = previous.as_ref()
         && previous.source_kind != ScoreSourceKind::Beatoraja
@@ -645,9 +697,16 @@ fn import_one(
         rule_mode,
         slot,
     );
-    let destination = profile_paths.replay_dir.join(&file_name);
-    let replay_path = format!("replay/{file_name}");
-    save_replay_for_import(&destination, &converted)?;
+    let staged = tempfile::Builder::new()
+        .prefix("slot-import-")
+        .rand_bytes(SLOT_GENERATION_LENGTH)
+        .suffix(&format!("-{file_name}"))
+        .tempfile_in(&profile_paths.replay_dir)?
+        .into_temp_path();
+    let name =
+        staged.file_name().and_then(|name| name.to_str()).context("invalid slot file name")?;
+    let replay_path = format!("replay/{name}");
+    save_replay_for_import(&staged, &converted)?;
     let record = ReplaySlotRecord {
         chart_sha256,
         ln_policy,
@@ -666,12 +725,12 @@ fn import_one(
         source_path: source_path_text,
         source_fingerprint,
     };
-    let legacy_path = previous.as_ref().and_then(|old| {
-        let legacy = record.replay_path.strip_suffix(".bmzreplay")?.to_owned() + ".toml";
-        (old.source_kind == ScoreSourceKind::Beatoraja && old.replay_path == legacy)
-            .then_some(legacy)
-    });
-    Ok(ImportOneOutcome::Imported { replaced: previous.is_some(), record, legacy_path })
+    let replaced = previous.is_some();
+    let superseded = previous
+        .filter(|old| old.source_kind == ScoreSourceKind::Beatoraja && imported_slot_path(old))
+        .map(|old| old.replay_path);
+    let slot = Box::new(PendingSlot { record, staged, superseded });
+    Ok(ImportOneOutcome::Imported { replaced, slot })
 }
 
 fn replay_course_targets(library_db: &LibraryDatabase) -> Result<Vec<CourseReplayTarget>> {
@@ -1485,6 +1544,10 @@ mod tests {
         assert_eq!(report.imported, 1, "{:?}", report.issues);
     }
 
+    fn current_slot_path(scores: &ScoreDatabase, paths: &ProfilePaths, key: ScoreKey) -> PathBuf {
+        paths.root_dir.join(scores.replay_slot(key, 0).unwrap().unwrap().replay_path)
+    }
+
     #[test]
     fn device_fallback_survives_legacy_fingerprints_but_does_not_leak_into_new_plays() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1500,29 +1563,141 @@ mod tests {
         request.device_kind = InputDeviceKind::Controller;
         assert_eq!(import(&mut scores, &request).imported, 1);
         let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
-        let path = paths.root_dir.join(&slot.replay_path);
-        let device = || load_replay(&path).unwrap().events[0].device_kind;
+        let device = |scores: &ScoreDatabase| {
+            load_replay(&current_slot_path(scores, &paths, key)).unwrap().events[0].device_kind
+        };
         slot.source_fingerprint = slot.source_fingerprint.rsplit(':').next().unwrap().to_owned();
         scores.upsert_replay_slot(&slot).unwrap();
         request.device_kind = InputDeviceKind::Keyboard;
         assert_eq!(import(&mut scores, &request).replaced, 1);
-        assert_eq!(device(), InputDeviceKind::Controller);
+        assert_eq!(device(&scores), InputDeviceKind::Controller);
         assert_eq!(import(&mut scores, &request).unchanged, 1);
 
         let mut value = replay_value();
         value["date"] = json!(1_700_000_222);
         fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
         assert_eq!(import(&mut scores, &request).replaced, 1);
-        assert_eq!(device(), InputDeviceKind::Keyboard);
+        assert_eq!(device(&scores), InputDeviceKind::Keyboard);
         value["controllerEventKeys"] = json!([0]);
         fs::write(&source, gzip(value.to_string().as_bytes())).unwrap();
         request.replace_device_kind = true;
         assert_eq!(import(&mut scores, &request).replaced, 1);
-        assert_eq!(device(), InputDeviceKind::Keyboard);
+        assert_eq!(device(&scores), InputDeviceKind::Keyboard);
         request.replace_device_kind = false;
         assert_eq!(import(&mut scores, &request).replaced, 1);
-        assert_eq!(device(), InputDeviceKind::Controller);
+        assert_eq!(device(&scores), InputDeviceKind::Controller);
         assert_eq!(import(&mut scores, &request).unchanged, 1);
+    }
+
+    #[test]
+    fn reimport_preserves_the_current_slot_and_its_file_when_the_batch_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(format!("{}.brd", "02".repeat(32)));
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        fs::write(&source, replay_bytes()).unwrap();
+        let first = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(first.imported, 1);
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let path = paths.root_dir.join(&slot.replay_path);
+        let bytes = fs::read(&path).unwrap();
+        let mut changed = replay_value();
+        changed["randomoption"] = json!(4);
+        changed["date"] = json!(1_700_000_777_i64);
+        fs::write(&source, gzip(changed.to_string().as_bytes())).unwrap();
+        scores.conn().execute_batch("PRAGMA query_only=ON").unwrap();
+        let error = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::ReadOnly)
+        );
+        assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+
+        scores.conn().execute_batch("PRAGMA query_only=OFF").unwrap();
+        fs::write(&source, replay_bytes()).unwrap();
+        let restore = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(restore.unchanged, 1);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        fs::write(&source, gzip(changed.to_string().as_bytes())).unwrap();
+        let retry = import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+        assert_eq!(retry.replaced, 1);
+        let updated = current_slot_path(&scores, &paths, key);
+        assert_ne!(updated, path);
+        assert_eq!(load_replay(&updated).unwrap().played_at, 1_700_000_777);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn duplicate_inputs_keep_only_the_last_generation_and_previously_shared_files() {
+        let root = tempfile::tempdir().unwrap();
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let request = ImportBeatorajaReplaysRequest::new(root.path());
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let source = root.path().join("a.brd");
+        fs::write(&source, replay_bytes()).unwrap();
+        assert_eq!(import(&mut scores).imported, 1);
+        let old = scores.replay_slot(key, 0).unwrap().unwrap();
+        let shared = paths.root_dir.join(&old.replay_path);
+        let bytes = fs::read(&shared).unwrap();
+        scores.upsert_replay_slot(&ReplaySlotRecord { slot: 1, ..old }).unwrap();
+
+        let mut changed = replay_value();
+        changed["date"] = json!(1_700_000_456_i64);
+        fs::write(&source, gzip(changed.to_string().as_bytes())).unwrap();
+        changed["date"] = json!(1_700_000_789_i64);
+        fs::write(root.path().join("b.brd"), gzip(changed.to_string().as_bytes())).unwrap();
+        assert_eq!(import(&mut scores).replaced, 2);
+        let current = current_slot_path(&scores, &paths, key);
+        assert_eq!(load_replay(&current).unwrap().played_at, 1_700_000_789);
+        assert_eq!(fs::read(shared).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn reimport_repairs_a_mismatched_fixed_name_even_when_the_fingerprint_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join(format!("{}.brd", "02".repeat(32)));
+        let (library, mut scores) = databases();
+        let paths = profile_paths(root.path());
+        let request = ImportBeatorajaReplaysRequest::new(&source);
+        let import = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library, scores, &paths, &request).unwrap()
+        };
+        fs::write(&source, replay_bytes()).unwrap();
+        assert_eq!(import(&mut scores).imported, 1);
+        let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+        let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+        let generated = paths.root_dir.join(&slot.replay_path);
+        let name = replay_slot_file_name(
+            key.chart_sha256,
+            key.ln_policy,
+            key.double_option,
+            key.rule_mode,
+            0,
+        );
+        slot.replay_path = format!("replay/{name}");
+        let fixed = paths.root_dir.join(&slot.replay_path);
+        fs::rename(&generated, &fixed).unwrap();
+        scores.upsert_replay_slot(&slot).unwrap();
+        assert_eq!(import(&mut scores).unchanged, 1);
+
+        let mut other = load_replay(&fixed).unwrap();
+        other.played_at += 1;
+        save_replay_for_import(&fixed, &other).unwrap();
+        assert_eq!(import(&mut scores).replaced, 1);
+        let repaired = current_slot_path(&scores, &paths, key);
+        assert_eq!(load_replay(&repaired).unwrap().played_at, slot.played_at);
+        assert!(!fixed.exists());
+        assert_eq!(import(&mut scores).unchanged, 1);
     }
 
     #[test]
@@ -1571,8 +1746,15 @@ mod tests {
         let mut legacy_slot = score_db.replay_slot(key, 0).unwrap().unwrap();
         let source_hash = legacy_slot.source_fingerprint.rsplit_once(':').unwrap().1;
         legacy_slot.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:{source_hash}");
-        let legacy_path = replay_path.with_extension("toml");
-        legacy_slot.replay_path = legacy_slot.replay_path.replace(".bmzreplay", ".toml");
+        let fixed = replay_slot_file_name(
+            key.chart_sha256,
+            key.ln_policy,
+            key.double_option,
+            key.rule_mode,
+            0,
+        );
+        legacy_slot.replay_path = format!("replay/{}", fixed.replace(".bmzreplay", ".toml"));
+        let legacy_path = paths.root_dir.join(&legacy_slot.replay_path);
         score_db.upsert_replay_slot(&legacy_slot).unwrap();
         converted.input_excludes_start_margin = false;
         fs::write(&legacy_path, toml::to_string(&converted).unwrap()).unwrap();
@@ -1589,24 +1771,27 @@ mod tests {
         assert_eq!(refreshed.imported, 1);
         assert_eq!(refreshed.replaced, 1);
         assert!(!legacy_path.exists());
-        assert!(load_replay(&replay_path).unwrap().input_excludes_start_margin);
+        let current =
+            |scores: &ScoreDatabase| load_replay(&current_slot_path(scores, &paths, key)).unwrap();
+        assert!(current(&score_db).input_excludes_start_margin);
 
         let mut request = ImportBeatorajaReplaysRequest::new(&player);
         request.device_kind = InputDeviceKind::Controller;
         request.replace_device_kind = true;
-        let mut reimport =
-            || import_beatoraja_replays(&library_db, &mut score_db, &paths, &request).unwrap();
-        assert_eq!(reimport().replaced, 1);
-        let controller = load_replay(&replay_path).unwrap();
+        let reimport = |scores: &mut ScoreDatabase| {
+            import_beatoraja_replays(&library_db, scores, &paths, &request).unwrap()
+        };
+        assert_eq!(reimport(&mut score_db).replaced, 1);
+        let controller = current(&score_db);
         assert!(!controller.events.is_empty());
         assert!(
             controller.events.iter().all(|event| event.device_kind == InputDeviceKind::Controller)
         );
-        assert_eq!(reimport().unchanged, 1);
+        assert_eq!(reimport(&mut score_db).unchanged, 1);
         fs::write(player.join("config_player.json"), br#"{"hranThresholdBPM":150}"#).unwrap();
-        assert_eq!(reimport().replaced, 1);
-        assert_eq!(load_replay(&replay_path).unwrap().h_random_threshold_ms, Some(100));
-        assert_eq!(reimport().unchanged, 1);
+        assert_eq!(reimport(&mut score_db).replaced, 1);
+        assert_eq!(current(&score_db).h_random_threshold_ms, Some(100));
+        assert_eq!(reimport(&mut score_db).unchanged, 1);
 
         fs::remove_dir_all(root).unwrap();
     }
@@ -1624,7 +1809,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn replay_replace_keeps_the_slot_and_bytes_when_reimport_stays_locked() {
+    fn reimport_can_switch_generations_while_the_old_file_is_locked() {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
@@ -1650,15 +1835,13 @@ mod tests {
         let reader =
             fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
         let report = import(&mut scores);
-        assert_eq!((report.unsupported, report.imported, report.replaced), (1, 0, 0), "{report:?}");
-        assert_eq!(scores.replay_slot(key, 0).unwrap().unwrap(), slot);
+        assert_eq!((report.unsupported, report.imported, report.replaced), (0, 1, 1), "{report:?}");
+        let updated = current_slot_path(&scores, &paths, key);
+        assert_ne!(updated, path);
+        assert_ne!(fs::read(updated).unwrap(), bytes);
         assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
-
         drop(reader);
-        let retry = import(&mut scores);
-        assert_eq!(retry.replaced, 1, "{retry:?}");
-        assert_ne!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(import(&mut scores).unchanged, 1);
     }
 
     #[test]
@@ -1713,7 +1896,7 @@ mod tests {
 
             let report = import(&mut scores);
             assert_eq!(report.replaced, 1, "upgrade option={option}, {report:?}");
-            let current = load_replay(&path).unwrap();
+            let current = load_replay(&current_slot_path(&scores, &paths, key)).unwrap();
             if option == 0 {
                 assert_eq!(current.conditional_branches, Some(vec![0]));
             } else {
@@ -1934,7 +2117,7 @@ mod tests {
         scores.upsert_replay_slot(&slot).unwrap();
 
         assert_eq!(import(&mut scores).replaced, 1);
-        let refreshed = load_replay(&path).unwrap();
+        let refreshed = load_replay(&current_slot_path(&scores, &paths, key)).unwrap();
         assert_eq!(refreshed.recorded_gauge_type(), Some(GaugeType::Hard));
         assert_eq!(
             refreshed.recorded_gauge_auto_shift(),
@@ -1969,7 +2152,7 @@ mod tests {
         slot.source_fingerprint = slot.source_fingerprint.replace(":judge-assist-v1:", ":");
         scores.upsert_replay_slot(&slot).unwrap();
         assert_eq!(import(&mut scores).replaced, 1);
-        let current = load_replay(&path).unwrap().player();
+        let current = load_replay(&current_slot_path(&scores, &paths, key)).unwrap().player();
         assert!(current.recorded_judge_assist);
         assert_eq!(current.judge_window_rates.unwrap(), Default::default());
         assert_eq!(import(&mut scores).unchanged, 1);
@@ -2024,6 +2207,7 @@ mod tests {
             scores.upsert_replay_slot(&slot).unwrap();
 
             assert_eq!(import(&mut scores).replaced, 1);
+            let path = current_slot_path(&scores, &paths, key);
             let current = load_replay(&path).unwrap();
             assert_eq!(current.judge_revision, super::super::replay::REPLAY_JUDGE_REVISION);
             assert_eq!(current.seven_to_nine.is_some(), previous == KEY_MODE_IMPORT_CONVERSION);
