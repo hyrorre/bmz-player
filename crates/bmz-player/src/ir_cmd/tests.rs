@@ -14,6 +14,14 @@ fn ir_rival(id: &str, name: &str) -> IrRivalEntry {
 }
 
 #[test]
+fn ir_logout_rejects_multiple_provider_arguments() {
+    assert!(
+        crate::cli::parse_command(["ir", "logout", "--provider", "bmz", "--provider", "other"])
+            .is_err()
+    );
+}
+
+#[test]
 fn ir_cli_provider_protocol_matches_builtin_aliases() {
     assert!(auth::same_provider_protocol("bmz", "bmz-official"));
     assert!(auth::same_provider_protocol("rianIR", "rian-ir"));

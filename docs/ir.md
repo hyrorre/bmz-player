@@ -161,6 +161,7 @@ GET    /api/v1/admin/moderation/audit-logs     # 管理者: 監査ログ（?targ
 - refresh tokenはrotation方式です。BMZ Player側はプロセス内のmutexでrefreshを直列化します。サーバーは直前に`rotated`になったtokenの再利用を並行retryとみなし、新しいtokenを含むsession全体の失効はしません。
 - BMZ IRのログインとrefreshの応答は`provider_key`を返します。BMZ Playerはこの値を、credentials・device key・`ir_score_jobs.provider`・`primary_provider`の識別子に使います。ローカルのIRは`bmz-dev`、本番のIRは`bmz`を返します。サーバー側では`NUXT_IR_PROVIDER_KEY`で明示的に変更できます。
 - 認証情報には接続先のorigin（scheme、host、port）を保存します。設定行のoriginが保存値と異なる場合、その行は未ログインとして扱います。ログアウトで別originの認証情報を削除することはありません。
+- `ir logout --provider KEY` は `ir status` に表示されるキーと完全に一致する設定を優先します。省略時は `bmz-official` です。組み込みの別名（`bmz` / `bmz-official`、`bms-ir` / `bmsir` / `bms_ir`、`rian-ir` / `rianir`）だけが代替候補です。該当する設定がない場合や候補が複数ある場合は、設定と認証情報を変更せずにエラーを返します。
 - CLIと設定画面では、ログイン・ログアウトの保存時に`profile.toml.lock`を取得し、読み込み後に別のプロセスが設定を変更していないか確認します。競合した場合は設定と認証情報を変更せずに終了します。最新のプロファイルを読み直してから操作をやり直してください。認証情報の保存・削除に失敗した場合は、元の`profile.toml`を復元します。
 - 通信中は設定ファイルのロックを保持しません。BMZ IRのCLIログアウトでは、ローカルの保存が成功した後に、削除したセッションだけをサーバーで失効させます。失効要求が失敗した場合は警告を表示します。設定画面のログアウトはローカルの認証情報のみを削除します。
 - `bmz` / `bmz-official`、`bms-ir`、`rian-ir` はそれぞれ組み込みの既定originで使います。有効な別の設定行と同じキーを異なるoriginで使うログインも拒否します。カスタムBMZ IRには組み込みと異なる`provider_key`を設定してください。
