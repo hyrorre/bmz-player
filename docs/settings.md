@@ -693,9 +693,7 @@ LN難易度表の既定URLは [BMZ IRの旧Mocha互換ヘッダー](https://bmz-
 「削除」で表を登録一覧から外します。「有効」のチェックを外すと、登録を残したまま選曲と起動時取得の対象から外せます。
 削除と無効化は次回起動後も反映されます。アップデートで初期表が増えた場合は、未登録の新しい表を一度だけ追加します。
 
-[Starlight](https://stellabms.xyz/sr/table.html) は、新規設定でも更新時でも Solar の直後に追加します。
-Solar が無効でも位置は同じです。Solar が一覧にない場合は末尾に追加します。
-Starlight を登録済みの場合は、位置と有効・無効を維持します。
+新規設定では、Stella → Satellite → Supernova → Solar → [Starlight](https://stellabms.xyz/sr/table.html)の順に並びます。
 
 未所持譜面のキー数には、データJSONのエントリにある有効な`mode`を使います。
 省略や無効な値の場合はヘッダーJSONの`mode`を使い、両方から得られない場合は不明として表示します。
@@ -712,21 +710,31 @@ Starlight を登録済みの場合は、位置と有効・無効を維持しま�
 
 `[tables].defaults_revision` は、設定に反映済みの初期表の版を表します。
 設定を読むときは、記録された版より新しい表を版番号順に追加します。
-Starlight を除き、追加先は登録一覧の末尾です。
+Starlightを除き、追加先は登録一覧の末尾です。
 版と一覧は、設定の自動保存や正常終了など、通常の設定保存で一緒に記録します。
+
+版3では、Starlightが未登録の場合に限り、次の順で追加位置を決めます。
+無効な表も判定に含め、各表の有効・無効を引き継ぎます。
+
+1. SolarとSupernovaがどちらの順でも隣り合っていれば、Supernova → Solar → Starlightの順にします。
+2. 隣り合っていなければ、Stella、Satellite、Supernova、Solarのうち、一覧で最後にある表の直後に追加します。
+3. 4表がすべて未登録なら、一覧の末尾に追加します。
+
+Starlightが登録済みなら、版3の処理では一覧を変更しません。
+版3の保存後に表を並べ替えたりStarlightを削除したりしても、次の起動時にこの処理は繰り返しません。
 
 旧設定に版が記録されていない場合は、次のように扱います。
 
 - `[tables]` または `sources` が省略されている場合は、現在の初期表を登録します。
 - `sources = []` が明示されている場合は、版 2 までの表がすべて削除されたものと扱います。
 - `sources` が空でなく、v0.1.7 から保存される `[discord]` の節がある場合は、版 2 を反映済みとみなします。
-- `[discord]` の節がない非空の一覧は版 1 とみなし、版 2 以降の未登録の表を補います。
+- `[discord]`の節がない非空の一覧は版1とみなし、版2以降の未登録の表を補います。
 
-[`DEFAULT_DIFFICULTY_TABLE_SOURCES`](../crates/bmz-player/src/config/app_config.rs) には、新規設定での表示順に初期表の版番号と URL を並べます。
+[`DEFAULT_DIFFICULTY_TABLE_SOURCES`](../crates/bmz-player/src/config/app_config.rs)には、新規設定での表示順に初期表の版番号とURLを並べます。
 新しい表には次の版番号を付け、同じ更新で追加する表には同じ版番号を使います。
-版 1 は v0.1.6 までの 18 件、版 2 は v0.1.7 で追加した 9 件、版 3 は Starlight の 1 件です。
+版1はv0.1.6までの18件、版2はv0.1.7で追加した9件、版3はStarlightの1件です。
 新しい版とその件数は `released_difficulty_table_default_revisions_keep_their_counts` に追記します。
-追加済みの表は採用時の版番号を維持します。経緯と検証は[初期表の版管理](../notes/2026/2026-11-30-difficulty-table-default-revisions.md)と[Starlight の追加](../notes/2026/2026-12-30-starlight-table.md)を参照してください。
+追加済みの表は採用時の版番号を維持します。経緯と検証は[初期表の版管理](../notes/2026/2026-11-30-difficulty-table-default-revisions.md)と[Starlightの追加](../notes/2026/2026-12-30-starlight-table.md)を参照してください。
 
 ## IR
 

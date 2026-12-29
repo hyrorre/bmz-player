@@ -699,6 +699,9 @@ impl Default for LoggingConfig {
     }
 }
 
+const STELLA_TABLE_URL: &str = "https://stellabms.xyz/st/table.html";
+const SATELLITE_TABLE_URL: &str = "https://stellabms.xyz/sl/table.html";
+const SUPERNOVA_TABLE_URL: &str = "https://stellabms.xyz/sn/table.html";
 const SOLAR_TABLE_URL: &str = "https://stellabms.xyz/so/table.html";
 const STARLIGHT_TABLE_URL: &str = "https://stellabms.xyz/sr/table.html";
 
@@ -710,11 +713,11 @@ pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCES: &[(usize, &str)] = &[
     (1, "https://rattoto10.jounin.jp/table.html"),
     (1, "https://rattoto10.jounin.jp/table_insane.html"),
     (1, "https://rattoto10.jounin.jp/table_overjoy.html"),
-    (1, "https://stellabms.xyz/st/table.html"),
-    (1, "https://stellabms.xyz/sl/table.html"),
+    (1, STELLA_TABLE_URL),
+    (1, SATELLITE_TABLE_URL),
+    (1, SUPERNOVA_TABLE_URL),
     (1, SOLAR_TABLE_URL),
     (3, STARLIGHT_TABLE_URL),
-    (1, "https://stellabms.xyz/sn/table.html"),
     (1, "https://mplwtch.github.io/Solomon/"),
     (2, "https://monibms.github.io/Dystopia/dystopia.html"),
     (1, crate::difficulty_table::LN_HEADER_URL),
@@ -964,8 +967,9 @@ impl DifficultyTablesConfig {
             .copied()
             .filter(|&(revision, _)| revision > self.defaults_revision)
             .collect();
-        // On upgrades, add older batches first so Starlight goes last if Solar was removed.
-        if self.defaults_revision > 0 {
+        // Keep fresh-install display order, but finish older migrations before placing Starlight.
+        let upgrading = self.defaults_revision > 0;
+        if upgrading {
             pending.sort_by_key(|&(revision, _)| revision);
         }
         for (revision, url) in pending {
@@ -974,14 +978,35 @@ impl DifficultyTablesConfig {
                 continue;
             }
             let source = DifficultyTableSource { url: url.to_owned(), enabled: true };
-            if url == STARLIGHT_TABLE_URL
-                && let Some(solar) = self.sources.iter().position(|s| s.url == SOLAR_TABLE_URL)
-            {
-                self.sources.insert(solar + 1, source);
+            if upgrading && url == STARLIGHT_TABLE_URL {
+                self.insert_starlight(source);
             } else {
                 self.sources.push(source);
             }
         }
+    }
+
+    fn insert_starlight(&mut self, source: DifficultyTableSource) {
+        let pair = self.sources.windows(2).position(|pair| {
+            matches!(
+                (pair[0].url.as_str(), pair[1].url.as_str()),
+                (SOLAR_TABLE_URL, SUPERNOVA_TABLE_URL) | (SUPERNOVA_TABLE_URL, SOLAR_TABLE_URL)
+            )
+        });
+        let index = if let Some(start) = pair {
+            if self.sources[start].url == SOLAR_TABLE_URL {
+                self.sources.swap(start, start + 1);
+            }
+            start + 2
+        } else {
+            let related =
+                [STELLA_TABLE_URL, SATELLITE_TABLE_URL, SUPERNOVA_TABLE_URL, SOLAR_TABLE_URL];
+            self.sources
+                .iter()
+                .rposition(|s| related.contains(&s.url.as_str()))
+                .map_or(self.sources.len(), |last| last + 1)
+        };
+        self.sources.insert(index, source);
     }
 }
 

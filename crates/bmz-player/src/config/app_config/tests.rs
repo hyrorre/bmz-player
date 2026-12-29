@@ -392,38 +392,81 @@ fn app_config_defaults_include_builtin_difficulty_tables() {
         DEFAULT_DIFFICULTY_TABLE_SOURCES.iter().map(|&(revision, _)| revision).max();
     assert_eq!(Some(config.tables.defaults_revision), latest_revision);
     assert!(config.tables.sources.iter().all(|source| source.enabled));
-    assert!(default_urls.windows(2).any(|pair| pair == [SOLAR_TABLE_URL, STARLIGHT_TABLE_URL]));
+    let stella_tables = [
+        "https://stellabms.xyz/st/table.html",
+        "https://stellabms.xyz/sl/table.html",
+        "https://stellabms.xyz/sn/table.html",
+        "https://stellabms.xyz/so/table.html",
+        "https://stellabms.xyz/sr/table.html",
+    ];
+    assert!(default_urls.windows(stella_tables.len()).any(|urls| urls == stella_tables));
     assert_eq!(
         config.tables.sources.iter().map(|source| source.url.as_str()).collect::<Vec<_>>(),
         default_urls,
     );
 }
 
+fn table_source(url: &str) -> DifficultyTableSource {
+    DifficultyTableSource { url: url.to_owned(), enabled: true }
+}
+
+fn migrate_starlight(sources: Vec<DifficultyTableSource>) -> DifficultyTablesConfig {
+    let mut tables =
+        DifficultyTablesConfig { sources, auto_fetch_on_startup: false, defaults_revision: 2 };
+    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    assert_eq!(tables.defaults_revision, 3);
+    tables
+}
+
 #[test]
-fn starlight_is_inserted_after_solar_once_without_moving_an_existing_registration() {
-    let solar = DifficultyTableSource { url: SOLAR_TABLE_URL.to_owned(), enabled: false };
-    let custom = DifficultyTableSource { url: "https://example.com/custom".into(), enabled: true };
-    let starlight = DifficultyTableSource { url: STARLIGHT_TABLE_URL.to_owned(), enabled: true };
-    let mut tables = DifficultyTablesConfig {
-        sources: vec![solar.clone(), custom.clone()],
-        auto_fetch_on_startup: false,
-        defaults_revision: 2,
-    };
+fn starlight_follows_the_adjacent_pair_in_either_order_and_keeps_disabled_sources() {
+    let solar = DifficultyTableSource { enabled: false, ..table_source(SOLAR_TABLE_URL) };
+    let supernova = table_source(SUPERNOVA_TABLE_URL);
+    let stella = table_source(STELLA_TABLE_URL);
+    let pairs = [(solar.clone(), supernova.clone()), (supernova.clone(), solar.clone())];
+    for (first, second) in pairs {
+        let tables = migrate_starlight(vec![first, second, stella.clone()]);
+        assert_eq!(
+            tables.sources,
+            [supernova.clone(), solar.clone(), table_source(STARLIGHT_TABLE_URL), stella.clone()]
+        );
+    }
+}
 
-    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
-    assert_eq!(tables.sources, [solar.clone(), starlight.clone(), custom.clone()]);
-    assert_eq!(tables.defaults_revision, 3);
+#[test]
+fn starlight_follows_the_last_related_table_without_moving_separated_tables() {
+    let custom = table_source("https://example.com/custom");
+    let tail = table_source("https://example.com/tail");
+    let starlight = table_source(STARLIGHT_TABLE_URL);
+    for (first, last) in [
+        (SOLAR_TABLE_URL, SUPERNOVA_TABLE_URL),
+        (SUPERNOVA_TABLE_URL, SOLAR_TABLE_URL),
+        (SOLAR_TABLE_URL, STELLA_TABLE_URL),
+        (STELLA_TABLE_URL, SATELLITE_TABLE_URL),
+    ] {
+        let saved = vec![table_source(first), custom.clone(), table_source(last), tail.clone()];
+        let mut expected = saved.clone();
+        expected.insert(3, starlight.clone());
+        assert_eq!(migrate_starlight(saved).sources, expected);
+    }
+    assert_eq!(migrate_starlight(vec![custom.clone()]).sources, [custom, starlight]);
+}
 
-    tables.sources.remove(1);
-    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
-    assert_eq!(tables.sources, [solar.clone(), custom.clone()]);
-
-    let saved = vec![DifficultyTableSource { enabled: false, ..starlight }, custom, solar];
-    tables.sources = saved.clone();
-    tables.defaults_revision = 2;
-    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+#[test]
+fn registered_starlight_skips_reordering_and_later_edits_survive_reload() {
+    let saved = vec![
+        DifficultyTableSource { enabled: false, ..table_source(STARLIGHT_TABLE_URL) },
+        table_source(SOLAR_TABLE_URL),
+        table_source(SUPERNOVA_TABLE_URL),
+    ];
+    let mut tables = migrate_starlight(saved.clone());
     assert_eq!(tables.sources, saved);
-    assert_eq!(tables.defaults_revision, 3);
+
+    tables.sources.remove(0);
+    let mut reloaded: DifficultyTablesConfig =
+        toml::from_str(&toml::to_string_pretty(&tables).unwrap()).unwrap();
+    reloaded.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    assert_eq!(reloaded, tables);
 }
 
 #[test]

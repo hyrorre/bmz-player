@@ -164,13 +164,13 @@ mod tests {
     }
 
     #[test]
-    fn updating_v016_without_solar_appends_starlight_after_the_v017_tables() {
+    fn updating_v016_without_stella_tables_appends_starlight_after_the_v017_tables() {
         let mut saved_sources: Vec<_> = DEFAULT_DIFFICULTY_TABLE_SOURCES
             .iter()
             .filter(|&&(revision, _)| revision == 1)
             .map(|&(_, url)| DifficultyTableSource { url: url.to_owned(), enabled: true })
             .collect();
-        saved_sources.retain(|source| source.url != "https://stellabms.xyz/so/table.html");
+        saved_sources.retain(|source| !source.url.starts_with("https://stellabms.xyz/"));
         saved_sources.reverse();
         saved_sources[0].enabled = false;
 

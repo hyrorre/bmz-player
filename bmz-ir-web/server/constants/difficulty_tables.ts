@@ -36,9 +36,9 @@ const SOURCE_CONFIGS: readonly DifficultyTableConfig[] = [
   },
   { id: 'stella', sourceUrl: 'https://stellabms.xyz/st/table.html' },
   { id: 'satellite', sourceUrl: 'https://stellabms.xyz/sl/table.html' },
+  { id: 'supernova', sourceUrl: 'https://stellabms.xyz/sn/table.html' },
   { id: 'solar', sourceUrl: 'https://stellabms.xyz/so/table.html' },
   { id: 'starlight', sourceUrl: 'https://stellabms.xyz/sr/table.html' },
-  { id: 'supernova', sourceUrl: 'https://stellabms.xyz/sn/table.html' },
   {
     id: 'solomon',
     sourceUrl: 'https://mplwtch.github.io/Solomon/',
