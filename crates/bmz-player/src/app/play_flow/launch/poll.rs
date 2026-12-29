@@ -492,6 +492,7 @@ impl WinitApp {
             return;
         }
         self.discard_cli_play_on_select();
+        self.reset_autoplay_session_mode_on_select();
         self.reload_select_items();
         self.reload_skin_for_scene_entry(SkinKind::Select);
         self.restart_select_scene_timers();
@@ -529,10 +530,11 @@ impl WinitApp {
         let random_trainer_seed = self.select.random_trainer.arrange_seed(option_seeds.p1);
         let seed = self.boot.profile_config.cli_seed();
         let cli_auto_scratch = self.boot.profile_config.cli_auto_scratch();
+        let session_mode = self.select.session_mode_once.unwrap_or(self.select.session_mode);
         let mut options = PlayStartOptions {
             score_save_disabled: cli_auto_scratch,
-            session_mode: self.select.session_mode,
-            autoplay: self.select.session_mode.primary_autoplay(),
+            session_mode,
+            autoplay: session_mode.primary_autoplay(),
             assist: self.boot.profile_config.play.assist,
             gauge: Some(self.select.gauge_option),
             gauge_auto_shift: self.select.gauge_auto_shift_option,

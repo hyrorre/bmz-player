@@ -537,24 +537,6 @@ pub(in crate::app) fn apply_same_arrange_retry(
     copy_requested_double_option(options, applied);
 }
 
-/// Keep the original session if switching to practice or battle would make the
-/// recorded OpenLR2 placement impossible to reproduce on a manual retry.
-pub(in crate::app) fn keep_session_of_openlr2_placement(
-    options: &mut PlayStartOptions,
-    applied: &AppliedArrange,
-    played: SessionMode,
-) {
-    use crate::screens::play_session::SRandomScheme::OpenLr2V1;
-    let placed =
-        applied.s_random_scheme == OpenLr2V1 || applied.s_random_scheme_2p == Some(OpenLr2V1);
-    let blocked = options.session_mode.is_practice()
-        || (options.session_mode.is_battle() && options.battle_target.is_none());
-    if placed && blocked {
-        options.session_mode = played;
-        options.autoplay = played.primary_autoplay();
-    }
-}
-
 /// The key options the play asked for. An imported beatoraja layout is played as it was applied.
 fn requested_keys(
     applied: &AppliedArrange,

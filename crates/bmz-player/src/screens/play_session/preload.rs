@@ -2743,10 +2743,7 @@ pub fn build_prepared_play_session_from_preloaded(
     let mut seek_options = (!options.session_mode.is_practice()
         && ((options.viewer_replay_seek && replay)
             || (profile.play.playback_seek_controls
-                && (replay
-                    || options.autoplay
-                    || profile.play.auto_play
-                    || options.session_mode.primary_autoplay()))))
+                && (replay || options.autoplay || options.session_mode.primary_autoplay()))))
     .then(|| Box::new(options.clone()));
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);

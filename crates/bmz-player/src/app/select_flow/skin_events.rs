@@ -131,14 +131,9 @@ impl WinitApp {
             16 | 315 if self.arena_blocks_ordinary_play() => {
                 self.arena_refuses_ordinary_play();
             }
-            16 => {
-                self.set_session_mode(SessionMode::Autoplay);
-                self.enter_or_play_selected();
-            }
-            315 => {
-                self.set_session_mode(SessionMode::Practice);
-                self.enter_or_play_selected();
-            }
+            // AUTO / PRACTICE apply to this start only: the SESSION MODE setting is kept.
+            16 => self.with_session_mode_once(SessionMode::Autoplay, Self::enter_or_play_selected),
+            315 => self.with_session_mode_once(SessionMode::Practice, Self::enter_or_play_selected),
             // beatoraja event 19 starts the currently selected replay slot.
             19 => {
                 if !self.start_selected_replay_slot() {

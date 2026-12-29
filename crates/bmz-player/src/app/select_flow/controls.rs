@@ -883,6 +883,46 @@ impl WinitApp {
         tracing::info!(session_mode = next.as_str(), "session mode changed");
     }
 
+    /// Runs `start` with `session_mode` in place of the SESSION MODE setting. Options built
+    /// inside use it; the setting and the profile are not written.
+    pub(super) fn with_session_mode_once<T>(
+        &mut self,
+        session_mode: SessionMode,
+        start: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = self.select.session_mode_once.replace(session_mode);
+        let result = start(self);
+        self.select.session_mode_once = previous;
+        result
+    }
+
+    /// Call where a play is decided from the select screen. Every such start goes through
+    /// Decide; retries and later course stages keep the mark of the first one.
+    pub(super) fn note_autoplay_start(&mut self, options: &PlayStartOptions) {
+        if starts_setting_autoplay(AutoplayStartFacts {
+            started: options.session_mode,
+            setting: self.select.session_mode,
+            once: self.select.session_mode_once.is_some(),
+            replay: options.replay_player.is_some(),
+            folder_autoplay: self.select.autoplay_folder.is_some(),
+            from_cli: self.select.autoplay_from_cli,
+            viewer: self.viewer_mode,
+        }) {
+            self.select.reset_autoplay_on_return = true;
+        }
+    }
+
+    /// Call on every return from a play to the select screen.
+    pub(super) fn reset_autoplay_session_mode_on_select(&mut self) {
+        if std::mem::take(&mut self.select.reset_autoplay_on_return)
+            && self.select.session_mode.primary_autoplay()
+        {
+            self.set_session_mode(SessionMode::Normal);
+            self.boot.profile_config.updated_at = now_unix_seconds();
+            self.queue_profile_config_save("autoplay session mode reset");
+        }
+    }
+
     pub(super) fn set_session_mode(&mut self, session_mode: SessionMode) {
         self.select.session_mode = session_mode;
         self.boot.profile_config.play.session_mode = Some(session_mode);

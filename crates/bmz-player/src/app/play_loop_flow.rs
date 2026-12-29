@@ -292,6 +292,7 @@ impl WinitApp {
                 self.play.active_play = None;
                 self.clear_play_meta_image_state();
                 self.play.last_play_snapshot = None;
+                self.reset_autoplay_session_mode_on_select();
             }
         }
         self.sync_profile_visual_offset_from_active_play();

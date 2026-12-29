@@ -1091,7 +1091,7 @@ pub(crate) fn offline_skin_load_state(
         ..Default::default()
     };
     let mut runtime =
-        lua_runtime_state_for_play(&options, false, best, &profile.display_name, play.skin_attempt);
+        lua_runtime_state_for_play(&options, best, &profile.display_name, play.skin_attempt);
     runtime
         .event_index_values
         .extend(bmz_render::snapshot::SkinDisplayOptions::default().button_indices());
