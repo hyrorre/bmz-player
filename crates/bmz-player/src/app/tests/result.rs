@@ -31,13 +31,8 @@ fn result_video_export_does_not_switch_to_another_copy_of_the_chart() {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let mut panel = VideoExportPanel::new(move || tx.send(()).unwrap());
-    let target = VideoExportTarget::Result {
-        play: &play,
-        chart_id: Some(id),
-        table: "",
-        ready: true,
-        course_stage: None,
-    };
+    let target =
+        VideoExportTarget::Result { play: &play, chart_id: Some(id), table: "", ready: true };
     panel.start(target, &boot.app_paths, &boot.profile_config, false).unwrap();
     rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let error = panel.poll(Localizer::new(crate::i18n::AppLocale::En)).unwrap();
@@ -1744,6 +1739,38 @@ fn result_gauge_graph_cycle_matches_beatoraja_order() {
         cycle_result_gauge_graph_type(GaugeType::ExHardClass as i32),
         GaugeType::Class as i32
     );
+}
+
+#[test]
+fn result_gauge_graph_cycle_skips_gauges_the_course_did_not_record() {
+    let points = |kinds: &[GaugeType]| {
+        kinds
+            .iter()
+            .map(|&kind| bmz_render::snapshot::ResultGaugeGraphPoint {
+                gauge_type: kind as i32,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>()
+    };
+    let next = |current: GaugeType, kinds: &[GaugeType]| {
+        cycle_recorded_result_gauge_graph_type(current as i32, &points(kinds))
+    };
+    use GaugeType::{AssistEasy, Class, Easy, ExClass, ExHard, ExHardClass, Hard, Hazard, Normal};
+    let grade = [Normal, Hard, Hazard];
+    assert_eq!(next(Normal, &grade), Hard as i32);
+    assert_eq!(next(Hard, &grade), Hazard as i32);
+    assert_eq!(next(Hazard, &grade), Normal as i32);
+    let other = [Easy, Normal, Hard, Hazard];
+    assert_eq!(next(Hazard, &other), Easy as i32);
+    assert_eq!(next(Easy, &other), Normal as i32);
+    // From a gauge that was not recorded.
+    assert_eq!(next(ExHard, &grade), Hazard as i32);
+    assert_eq!(next(Class, &grade), Normal as i32);
+    // Single songs and the class gauges of other rules cycle as before.
+    let single = [AssistEasy, Easy, Normal, Hard, ExHard, Hazard];
+    assert_eq!(next(Hard, &single), ExHard as i32);
+    assert_eq!(next(ExHardClass, &[Class, ExClass, ExHardClass]), Class as i32);
+    assert_eq!(next(Hard, &[]), ExHard as i32);
 }
 
 #[test]

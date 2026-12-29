@@ -1229,7 +1229,6 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
                 )
                 .unwrap(),
             )),
-            course_stage: None,
         },
         workspace: None,
     };
@@ -1825,7 +1824,6 @@ fn recorded_chart_modifiers_match_live_judgements_in_slots_courses_and_video() {
         result_source_mode: None,
         ir_table_source_prefix: None,
         result_replay: Some(Box::new(file)),
-        course_stage: None,
     };
     let inputs = prepare::load_inputs_with_profile(
         &fixture.options,

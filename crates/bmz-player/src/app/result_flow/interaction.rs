@@ -138,18 +138,11 @@ impl WinitApp {
 
     fn export_result_video(&mut self) {
         let Some(play) = self.result.finished_play.as_ref() else { return };
-        let course_stage = self
-            .play
-            .active_course
-            .as_ref()
-            .filter(|_| self.is_course_intermediate_result())
-            .and_then(crate::video_export::queued::ExportCourseStage::last_played);
         let target = crate::ui::chart_tools::VideoExportTarget::Result {
             play,
             chart_id: self.play.last_started_chart_id,
             table: &self.play.play_table_text_secondary,
             ready: true,
-            course_stage: course_stage.as_ref(),
         };
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let queued = self.ui.video_export.is_running();
@@ -636,8 +629,11 @@ impl WinitApp {
     }
 
     pub(super) fn cycle_result_gauge_graph_type(&mut self) {
+        let current = self.result.result_gauge_graph_type;
+        let points =
+            self.current_result_summary().map_or(&[][..], |summary| &summary.graph.gauge_points);
         self.result.result_gauge_graph_type =
-            cycle_result_gauge_graph_type(self.result.result_gauge_graph_type);
+            cycle_recorded_result_gauge_graph_type(current, points);
         self.refresh_result_skin_load_numbers();
         tracing::info!(
             gauge_type = self.result.result_gauge_graph_type,

@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use bmz_chart::kaleid::KaleidPlayEvidence;
 use bmz_core::clear::GaugeType;
 use bmz_core::replay::{ReplayEvent, ReplayScorePosition};
-use bmz_gameplay::gauge::GaugeAutoShiftMode;
+use bmz_gameplay::gauge::{GaugeAutoShiftMode, LegacyCourseType};
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::judge::window::DxPopJudgeRevision;
 use bmz_gameplay::replay::ReplayPlayer;
@@ -113,6 +113,10 @@ pub struct ReplayFile {
     /// Missing on older native and imported replays: preserve standard damage.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub assist_easy_equal_damage: bool,
+    /// Set when `gauge_type` was an LR2 course gauge: `grade` or `other`.
+    /// Readers that do not know the field or the value play the single gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lr2_course_gauge: Option<String>,
     /// beatoraja H-RANDOM/ALL-SCR key-lane threshold. The source `.brd`
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
@@ -411,6 +415,7 @@ impl ReplayFile {
             legacy_beatoraja_gauge: self.judge_revision < 9,
             legacy_lr2_course_gauge: self.judge_revision < LR2_COURSE_GAUGE_REVISION,
             assist_easy_equal_damage: self.assist_easy_equal_damage,
+            recorded_lr2_course: self.recorded_lr2_course(),
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,
@@ -526,6 +531,7 @@ impl ReplayFile {
             gauge_auto_shift: None,
             bottom_shiftable_gauge: None,
             assist_easy_equal_damage: false,
+            lr2_course_gauge: None,
             h_random_threshold_ms: None,
             seven_to_nine: None,
             beatoraja_chart_modifiers: None,
@@ -670,6 +676,26 @@ impl ReplayFile {
 
     pub fn recorded_gauge_type(&self) -> Option<GaugeType> {
         gauge_type_from_str(&self.gauge_type)
+    }
+
+    pub fn with_lr2_course_gauge(mut self, course: Option<LegacyCourseType>) -> Self {
+        self.lr2_course_gauge = course.map(|course| {
+            match course {
+                LegacyCourseType::Grade => "grade",
+                LegacyCourseType::Other => "other",
+            }
+            .to_string()
+        });
+        self
+    }
+
+    fn recorded_lr2_course(&self) -> Option<(LegacyCourseType, GaugeType)> {
+        let course = match self.lr2_course_gauge.as_deref()? {
+            "grade" => LegacyCourseType::Grade,
+            "other" => LegacyCourseType::Other,
+            _ => return None,
+        };
+        Some((course, self.recorded_gauge_type()?))
     }
 
     pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {

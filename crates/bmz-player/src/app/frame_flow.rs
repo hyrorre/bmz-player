@@ -304,7 +304,6 @@ impl WinitApp {
                     chart_id: self.play.last_started_chart_id,
                     table: &self.play.play_table_text_secondary,
                     ready,
-                    course_stage: None,
                 })
             }
             _ => None,

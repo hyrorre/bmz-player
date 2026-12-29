@@ -33,7 +33,14 @@ fn resolve_gauge(
 ) -> (GaugeType, Option<LegacyCourseType>) {
     let selected =
         options.gauge_override.unwrap_or_else(|| gauge_type_from_config(profile.play.gauge));
-    let Some(lr2) = options.lr2_course.filter(|_| rule_mode == RuleMode::Lr2) else {
+    // A course stage played as a single song brings its course gauge in the replay.
+    let recorded_course = || {
+        let (course, gauge) = replay?.recorded_lr2_course?;
+        Some(Lr2CourseGauge { course, gauge })
+    };
+    let Some(lr2) =
+        options.lr2_course.or_else(recorded_course).filter(|_| rule_mode == RuleMode::Lr2)
+    else {
         return (selected, None);
     };
     match replay {
@@ -364,6 +371,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
             legacy_beatoraja_gauge: player.legacy_beatoraja_gauge,
             legacy_lr2_course_gauge: player.legacy_lr2_course_gauge,
             assist_easy_equal_damage: player.assist_easy_equal_damage,
+            recorded_lr2_course: player.recorded_lr2_course,
             legacy_bmson_rank: player.legacy_bmson_rank,
             legacy_rank_headers: player.legacy_rank_headers,
             ..Default::default()
@@ -686,7 +694,14 @@ fn build_rule_session(
                         options.judge_constraint,
                     )
                 });
-            let gauge_type = opponent.gauge.unwrap_or(gauge_type);
+            // As above: an LR2 course stage keeps its course gauge as an opponent.
+            let course = opponent
+                .replay_player
+                .as_ref()
+                .and_then(|player| player.recorded_lr2_course)
+                .filter(|_| rule_mode == RuleMode::Lr2);
+            let gauge_type =
+                course.map(|(_, gauge)| gauge).or(opponent.gauge).unwrap_or(gauge_type);
             let gauge_total = bmz_gameplay::gauge::gauge_total_for_play(
                 &scored_chart.metadata,
                 scored_total_notes,
@@ -738,8 +753,8 @@ fn build_rule_session(
                         options.gauge_property,
                         opponent.replay_player.as_ref(),
                         profile.play.assist_easy_equal_damage,
-                        // Courses have no opponent.
-                        None,
+                        // Courses have no opponent, but a stage replay can be one.
+                        course.map(|(course, _)| course),
                     );
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played

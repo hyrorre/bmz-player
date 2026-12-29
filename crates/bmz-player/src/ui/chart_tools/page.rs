@@ -1000,7 +1000,6 @@ mod tests {
                 chart_id: Some(1),
                 table: "★1",
                 ready: true,
-                course_stage: None,
             };
             resolved_output(&paths, "", Some(target))
         };

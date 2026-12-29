@@ -2,12 +2,6 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{io, process::ExitCode};
 
-use crate::screens::course_session::ActiveCourseSession;
-use crate::screens::play_session::{Lr2CourseGauge, PlaySessionOptions};
-use bmz_core::clear::GaugeType;
-use bmz_gameplay::gauge::{GaugeCarryValue, LegacyCourseType};
-use bmz_gameplay::rule::RuleMode;
-
 pub(crate) const WORKER_ARG: &str = "--internal-queued-video-export";
 pub(crate) const STAGED_OUTPUT: &str = "ready.mp4";
 
@@ -26,57 +20,6 @@ pub(crate) struct QueuedExportProfile {
     /// a different branch than the one chosen for the recorded attempt.
     pub(crate) result_source_mode: Option<bmz_core::lane::KeyMode>,
     pub(crate) result_replay: Option<Box<crate::storage::replay::ReplayFile>>,
-    /// Set for an LR2 course stage, which the replay file alone does not describe.
-    #[serde(default)]
-    pub(crate) course_stage: Option<ExportCourseStage>,
-}
-
-/// An LR2 course stage as it was played: the course table and the gauges
-/// carried into it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ExportCourseStage {
-    grade: bool,
-    gauge: GaugeType,
-    /// Gauge, value bits and LR2 HP bits. JSON does not keep every double.
-    carried: Option<Vec<(GaugeType, u32, Option<u64>)>>,
-}
-
-impl ExportCourseStage {
-    /// The stage whose result is being shown: the last one of `course`.
-    pub(crate) fn last_played(course: &ActiveCourseSession) -> Option<Self> {
-        let index = course.entry_results.len().checked_sub(1)?;
-        let lr2 = course
-            .entry_start_options
-            .get(index)?
-            .lr2_course
-            .filter(|_| course.rule_mode == RuleMode::Lr2)?;
-        let carried = index.checked_sub(1).map(|previous| {
-            course.entry_results[previous]
-                .finished
-                .gauge_carry
-                .iter()
-                .map(|carry| {
-                    (carry.gauge_type, carry.value.to_bits(), carry.legacy_hp.map(f64::to_bits))
-                })
-                .collect()
-        });
-        Some(Self { grade: lr2.course == LegacyCourseType::Grade, gauge: lr2.gauge, carried })
-    }
-
-    pub(crate) fn apply(&self, options: &mut PlaySessionOptions) {
-        let course = if self.grade { LegacyCourseType::Grade } else { LegacyCourseType::Other };
-        options.lr2_course = Some(Lr2CourseGauge { course, gauge: self.gauge });
-        options.initial_gauge_values = self.carried.as_ref().map(|carried| {
-            carried
-                .iter()
-                .map(|&(gauge_type, value, legacy_hp)| GaugeCarryValue {
-                    gauge_type,
-                    value: f32::from_bits(value),
-                    legacy_hp: legacy_hp.map(f64::from_bits),
-                })
-                .collect()
-        });
-    }
 }
 
 impl QueuedExportProfile {

@@ -802,3 +802,75 @@ fn lr2_course_hp_is_carried_to_the_next_stage_as_a_double() {
     }
     assert!(second.gauge.current().legacy_hp.unwrap() < 2.0);
 }
+
+/// A grade stage replay, as the between-stage result saves it to a song slot.
+fn lr2_grade_stage_replay() -> crate::storage::replay::ReplayFile {
+    let mut replay = crate::storage::replay::ReplayFile::new(
+        [1; 32],
+        1,
+        None,
+        ArrangeOption::Normal,
+        None,
+        None,
+        vec![],
+    )
+    .with_playback_metadata(crate::select_options::DoubleOption::Off, GaugeType::Hard, None)
+    .with_lr2_course_gauge(Some(bmz_gameplay::gauge::LegacyCourseType::Grade));
+    replay.rule_mode = Some(RuleMode::Lr2);
+    replay
+}
+
+#[test]
+fn lr2_course_stage_replay_is_a_g_battle_opponent_on_its_course_gauge() {
+    use crate::screens::play_start::{
+        BattleTarget, BattleTargetPlayback, PlayStartOptions, play_session_options_from_start,
+    };
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let mut chart = lr2_course_chart();
+    chart.total_notes = 300;
+    let chart = Arc::new(chart);
+    let start = PlayStartOptions {
+        session_mode: SessionMode::GBattle,
+        battle_target: Some(BattleTarget {
+            provider: "local".to_string(),
+            score_id: String::new(),
+            player_id: String::new(),
+            player_name: "REPLAY 1".to_string(),
+            rank: 0,
+            ex_score: 0,
+            gauge: None,
+            playback: BattleTargetPlayback::Replay(Box::new(lr2_grade_stage_replay())),
+        }),
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::ExHard),
+        ..Default::default()
+    };
+    let mut options = play_session_options_from_start(&Default::default(), start);
+    options.opponent_chart = Some(chart.clone());
+
+    let session = build_game_session(chart, &profile, options);
+
+    let opponent = session.opponent.independent.as_ref().unwrap();
+    assert_eq!(opponent.gauge.legacy_course, Some(bmz_gameplay::gauge::LegacyCourseType::Grade));
+    assert_eq!(opponent.gauge.selected, GaugeType::Hard);
+    // The player's own gauge is the selected single gauge.
+    assert_eq!(session.gauge.legacy_course, None);
+    assert_eq!(session.gauge.selected, GaugeType::ExHard);
+}
+
+#[test]
+fn lr2_course_stage_replay_inside_a_course_uses_the_course_of_the_attempt() {
+    use crate::config::profile_config::GaugeTypeConfig;
+    use bmz_core::course::CourseClassConstraint;
+    use bmz_gameplay::gauge::LegacyCourseType;
+
+    let mut start = lr2_course_start(GaugeTypeConfig::Normal, CourseClassConstraint::Grade);
+    crate::screens::play_start::apply_replay(&mut start, &lr2_grade_stage_replay()).unwrap();
+
+    let session = lr2_course_session(RuleMode::Lr2, start);
+
+    assert_eq!(session.gauge.legacy_course, Some(LegacyCourseType::Grade));
+    assert_eq!(session.gauge.selected, GaugeType::Hard);
+    assert_eq!(session.gauge.current().legacy_hp, Some(100.0));
+}

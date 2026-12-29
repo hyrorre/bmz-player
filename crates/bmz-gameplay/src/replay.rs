@@ -201,6 +201,9 @@ pub struct ReplayPlayer {
     pub legacy_beatoraja_gauge: bool,
     /// LR2 course stages recorded before revision 11 used the LR2oraja class gauges.
     pub legacy_lr2_course_gauge: bool,
+    /// The course table and starting gauge of an LR2 course stage, so that the
+    /// stage is scored the same way when it is played as a single song.
+    pub recorded_lr2_course: Option<(crate::gauge::LegacyCourseType, bmz_core::clear::GaugeType)>,
     /// Recorded setting for beatoraja ASSIST EASY, including when used as a comparison.
     pub assist_easy_equal_damage: bool,
     /// Older BMZ recordings interpreted BMSON rank indices as percentages.

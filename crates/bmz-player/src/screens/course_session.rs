@@ -420,38 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn video_export_takes_the_lr2_course_stage_being_shown() {
-        use crate::video_export::queued::ExportCourseStage;
-        use bmz_gameplay::gauge::{GaugeCarryValue, LegacyCourseType};
-
-        let mut session = make_session(1, vec![(make_score(10, 0), 10), (make_score(10, 0), 10)]);
-        session.rule_mode = RuleMode::Lr2;
-        session.entry_start_options = vec![PlayStartOptions::default(); 2];
-        session.entry_start_options[1].lr2_course =
-            Some(crate::screens::play_session::Lr2CourseGauge {
-                course: LegacyCourseType::Grade,
-                gauge: GaugeType::Normal,
-            });
-        let carried = vec![GaugeCarryValue {
-            gauge_type: GaugeType::Normal,
-            value: 41.5,
-            legacy_hp: Some(41.500_000_000_000_014),
-        }];
-        session.entry_results[0].finished.gauge_carry = carried.clone();
-
-        let stage = ExportCourseStage::last_played(&session).unwrap();
-        let stage: ExportCourseStage =
-            serde_json::from_str(&serde_json::to_string(&stage).unwrap()).unwrap();
-        let mut options = crate::screens::play_session::PlaySessionOptions::default();
-        stage.apply(&mut options);
-        assert_eq!(options.lr2_course, session.entry_start_options[1].lr2_course);
-        assert_eq!(options.initial_gauge_values, Some(carried));
-
-        session.rule_mode = RuleMode::Lr2Oraja;
-        assert_eq!(ExportCourseStage::last_played(&session), None);
-    }
-
-    #[test]
     fn lr2_course_final_lamp_requires_hp_above_two() {
         use bmz_gameplay::gauge::GaugeCarryValue;
 

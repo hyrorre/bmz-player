@@ -1,4 +1,3 @@
-use super::queued::ExportCourseStage;
 use super::*;
 use crate::{
     config::{
@@ -61,7 +60,6 @@ pub(super) struct ExportInputs {
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
     replay: Option<ReplayFile>,
-    course_stage: Option<ExportCourseStage>,
     seed: u64,
 }
 
@@ -172,7 +170,6 @@ pub(super) fn load_inputs_with_seed(
     let mut profile = profile;
     let result_modes = profile.as_ref().and_then(queued::QueuedExportProfile::result_modes);
     let result_replay = profile.as_mut().and_then(|snapshot| snapshot.result_replay.take());
-    let course_stage = profile.as_mut().and_then(|snapshot| snapshot.course_stage.take());
     let (mut profile, ir_table_source_prefix) = match profile {
         Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
         None => {
@@ -301,14 +298,7 @@ pub(super) fn load_inputs_with_seed(
             profile.play.ln_mode_policy = setting;
         }
     }
-    let play_options = stage_play_options(
-        options,
-        &profile,
-        &imported.chart,
-        replay.as_ref(),
-        seed,
-        course_stage.as_ref(),
-    )?;
+    let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
     let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
     #[cfg(windows)]
     let sound_files = if prepared_chart.archive_resources.is_none() {
@@ -368,7 +358,6 @@ pub(super) fn load_inputs_with_seed(
         best,
         ghost,
         replay,
-        course_stage,
         seed,
     })
 }
@@ -377,22 +366,6 @@ fn export_library() -> Result<LibraryDatabase> {
     let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
     run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
     Ok(library)
-}
-
-/// [`play_options`] for a chart that may be a stage of an LR2 course.
-fn stage_play_options(
-    options: &VideoExportOptions,
-    profile: &ProfileConfig,
-    chart: &PlayableChart,
-    replay: Option<&ReplayFile>,
-    seed: u64,
-    course_stage: Option<&ExportCourseStage>,
-) -> Result<PlaySessionOptions> {
-    let mut play_options = play_options(options, profile, chart, replay, seed)?;
-    if let Some(stage) = course_stage {
-        stage.apply(&mut play_options);
-    }
-    Ok(play_options)
 }
 
 fn play_options(
@@ -606,7 +579,6 @@ pub(super) struct DirectInputs {
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
     replay: Option<ReplayFile>,
-    course_stage: Option<ExportCourseStage>,
     seed: u64,
 }
 
@@ -635,7 +607,6 @@ impl ExportInputs {
             best: self.best,
             ghost: self.ghost.clone(),
             replay: self.replay.clone(),
-            course_stage: self.course_stage.clone(),
             seed: self.seed,
         })
     }
@@ -658,7 +629,6 @@ impl DirectInputs {
             best,
             ghost,
             replay,
-            course_stage,
             seed,
         } = self;
         let mut profile: ProfileConfig = toml::from_str(&profile_toml)?;
@@ -685,14 +655,7 @@ impl DirectInputs {
         profile.active_source_mode = modes.source();
         profile.active_play_mode = modes.input();
         profile.set_cli_play(options.play_overrides.clone());
-        let play_options = stage_play_options(
-            options,
-            &profile,
-            &imported.chart,
-            replay.as_ref(),
-            seed,
-            course_stage.as_ref(),
-        )?;
+        let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
         let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
         ensure!(
             prepared_chart.archive_resources.as_ref().map(|r| r.generation())
@@ -714,7 +677,6 @@ impl DirectInputs {
             best,
             ghost,
             replay,
-            course_stage,
             seed,
         })
     }
@@ -817,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn export_of_an_lr2_course_stage_uses_its_course_gauges() {
+    fn export_of_an_lr2_course_stage_replay_uses_its_course_gauges() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stage.bms");
         std::fs::write(&path, "#BPM 120\n#WAV01 a.wav\n#00111:01\n").unwrap();
@@ -833,23 +795,11 @@ mod tests {
                 bmz_core::clear::GaugeType::Normal,
                 None,
             );
-        let hp = 41.500_000_000_000_014_f64;
-        let stage: ExportCourseStage = serde_json::from_value(serde_json::json!({
-            "grade": false,
-            "gauge": "Normal",
-            "carried": [["Normal", 41.5_f32.to_bits(), hp.to_bits()]],
-        }))
-        .unwrap();
+        let replay =
+            replay.with_lr2_course_gauge(Some(bmz_gameplay::gauge::LegacyCourseType::Other));
 
-        let play_options = stage_play_options(
-            &options(),
-            &profile,
-            &imported.chart,
-            Some(&replay),
-            1,
-            Some(&stage),
-        )
-        .unwrap();
+        let play_options =
+            play_options(&options(), &profile, &imported.chart, Some(&replay), 1).unwrap();
         let prepared =
             prepare_play_chart(&library, imported.chart_id, &play_options, false).unwrap();
         let session = crate::screens::play_session::build_game_session(
@@ -859,7 +809,7 @@ mod tests {
         );
 
         assert_eq!(session.gauge.legacy_course, Some(bmz_gameplay::gauge::LegacyCourseType::Other));
-        assert_eq!(session.gauge.current().legacy_hp.map(f64::to_bits), Some(hp.to_bits()));
+        assert_eq!(session.gauge.current().legacy_hp, Some(100.0));
     }
 
     #[test]

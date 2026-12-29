@@ -1186,6 +1186,41 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn result_gauge_graph_key_cycles_recorded_gauges_of_stage_and_course_results() {
+    use bmz_core::clear::GaugeType;
+
+    with_result_app(|mut app, _, _| {
+        let summary = |kinds: &[GaugeType]| {
+            let mut summary = debug_boot_finished_play_session().summary;
+            Arc::make_mut(&mut summary.graph).gauge_points = kinds
+                .iter()
+                .map(|&kind| bmz_render::snapshot::ResultGaugeGraphPoint {
+                    gauge_type: kind as i32,
+                    ..Default::default()
+                })
+                .collect();
+            summary
+        };
+        let pad6 = PhysicalControl::GamepadButton("Button6".into());
+        app.result.result_scene_started_at = Instant::now() - Duration::from_secs(10);
+        // The between-stage result of a grade.
+        let mut play = debug_boot_finished_play_session();
+        play.summary = summary(&[GaugeType::Normal, GaugeType::Hard, GaugeType::Hazard]);
+        app.result.finished_play = Some(play);
+        app.result.result_gauge_graph_type = GaugeType::Hazard as i32;
+        assert!(app.handle_result_control(&app.test_input(&pad6, true, false)));
+        assert_eq!(app.result.result_gauge_graph_type, GaugeType::Normal as i32);
+
+        // The total result shows the course graph, not the last stage's.
+        app.result.finished_course_skin_summary =
+            Some(Box::new(summary(&[GaugeType::Easy, GaugeType::Normal])));
+        assert!(app.handle_course_result_control(&app.test_input(&pad6, true, false)));
+        assert_eq!(app.result.result_gauge_graph_type, GaugeType::Easy as i32);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn result_rule_settings_keep_same_song_retry_media() {
     with_result_app(|mut app, chart_id, _| {
         app.play.play_media_cache = Some(PlayMediaCache {

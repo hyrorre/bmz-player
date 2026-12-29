@@ -346,6 +346,7 @@ pub struct FinishSessionSnapshot {
     /// Gauge selected for the play; `result.gauge_type` may differ after auto-shift.
     start_gauge: GaugeType,
     gauge_auto_shift: RecordedGaugeAutoShift,
+    lr2_course_gauge: Option<bmz_gameplay::gauge::LegacyCourseType>,
     assist_easy_equal_damage: bool,
     course_combo: u32,
     course_max_combo: u32,
@@ -526,6 +527,7 @@ impl FinishSessionSnapshot {
                 mode: session.gauge.auto_shift_mode,
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
+            lr2_course_gauge: session.gauge.legacy_course,
             assist_easy_equal_damage: session.gauge.configured_assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
@@ -745,6 +747,7 @@ fn finish_session_snapshot_result(
                     gauge_option: String::new(),
                     start_gauge: snapshot.start_gauge,
                     gauge_auto_shift: snapshot.gauge_auto_shift,
+                    lr2_course_gauge: snapshot.lr2_course_gauge,
                     assist_easy_equal_damage: snapshot.assist_easy_equal_damage,
                     bmz_chart_modifiers: recorded_arrange.bmz_chart_modifiers,
                     rule_mode: snapshot.rule_mode.as_str().to_string(),

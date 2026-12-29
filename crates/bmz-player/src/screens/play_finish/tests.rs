@@ -3718,3 +3718,88 @@ fn saved_lr2_repoll_keeps_grace_on_the_reordered_late_edge() {
         }
     }
 }
+
+#[test]
+fn lr2_course_stage_replay_keeps_its_course_gauge_as_a_single_song() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{Lr2CourseGauge, PlaySessionOptions, build_game_session};
+    use bmz_gameplay::gauge::LegacyCourseType;
+
+    let mut chart = chart();
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    chart.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+    chart.end_time = TimeUs(1_000_000);
+    let chart = Arc::new(chart);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+
+    for (course, kind, gauge) in [
+        (LegacyCourseType::Grade, "grade", GaugeType::Normal),
+        (LegacyCourseType::Other, "other", GaugeType::Easy),
+    ] {
+        let mut live = build_game_session(
+            chart.clone(),
+            &profile,
+            PlaySessionOptions {
+                lr2_course: Some(Lr2CourseGauge { course, gauge }),
+                ..Default::default()
+            },
+        );
+        finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
+        let saved = saved_primary_replay(&live);
+        assert_eq!(saved.lr2_course_gauge.as_deref(), Some(kind));
+        assert_eq!(saved.recorded_gauge_type(), Some(gauge));
+
+        let options = |rule_mode| {
+            let mut start = crate::screens::play_start::PlayStartOptions::default();
+            crate::screens::play_start::apply_replay(&mut start, &saved).unwrap();
+            let mut options = crate::screens::play_start::play_session_options_from_start(
+                &Default::default(),
+                start,
+            );
+            options.rule_mode = rule_mode;
+            options
+        };
+        let mut replay = build_game_session(chart.clone(), &profile, options(RuleMode::Lr2));
+        assert_eq!(replay.gauge.legacy_course, Some(course));
+        assert_eq!(replay.gauge.selected, gauge);
+        assert_eq!(replay.gauge.current().legacy_hp, Some(100.0));
+        // The course gauge belongs to LR2: another rule scores the single gauge.
+        let comparison = &replay.comparisons[0].session.gauge;
+        assert_eq!(comparison.legacy_course, None);
+        assert_eq!(comparison.selected, gauge);
+        finish_comparison_play(&mut replay, None);
+        assert_eq!(replay.gauge.current().value, live.gauge.current().value);
+
+        // With LR2 as the comparison rule of the same recording.
+        let mut beatoraja = profile.clone();
+        beatoraja.play.rule_mode = RuleMode::Beatoraja;
+        beatoraja.play.additional_rules = vec![RuleMode::Lr2];
+        let mut file = saved.clone();
+        file.rule_mode = Some(RuleMode::Beatoraja);
+        let compared = build_game_session(
+            chart.clone(),
+            &beatoraja,
+            PlaySessionOptions {
+                replay_player: Some(file.player()),
+                gauge_override: Some(gauge),
+                replay_gauge: Some(gauge),
+                compare_rules: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(compared.gauge.legacy_course, None);
+        assert_eq!(compared.comparisons[0].session.gauge.legacy_course, Some(course));
+
+        // A value written by another program leaves the replay readable.
+        let mut unknown = saved.clone();
+        unknown.lr2_course_gauge = Some("unknown".to_string());
+        assert_eq!(unknown.player().recorded_lr2_course, None);
+    }
+
+    // A single play records no course.
+    let mut live = build_game_session(chart, &profile, Default::default());
+    finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
+    assert_eq!(saved_primary_replay(&live).lr2_course_gauge, None);
+}
