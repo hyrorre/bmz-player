@@ -167,6 +167,9 @@ impl WinitApp {
         control: InputSource,
         short_action: Option<SelectAction>,
     ) -> bool {
+        if self.arena_blocks_ordinary_play() {
+            return false;
+        }
         if !self.select_ir_battle_is_available() {
             return false;
         }
@@ -316,6 +319,9 @@ impl WinitApp {
     }
 
     pub(super) fn open_select_ir_battle(&mut self) -> bool {
+        if self.arena_refuses_ordinary_play() {
+            return true;
+        }
         if !self.select_ir_battle_is_available() {
             let text = Localizer::new(self.boot.profile_config.ui.locale());
             self.show_left_overlay_toast(text.text("toast-ir-battle-unavailable"));
@@ -398,6 +404,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_selected_battle(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if self.select.ir_battle.loading {
             return;
         }
@@ -741,6 +750,9 @@ impl WinitApp {
         chart_id: i64,
         target: crate::screens::play_start::BattleTarget,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let mut options = self.play_start_options();
         options.battle_target = Some(target);
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
@@ -759,6 +771,10 @@ impl WinitApp {
     }
 
     pub(super) fn poll_select_ir_battle_replay(&mut self) {
+        // Starts a play without any input: entering a room cancels what was being fetched.
+        if self.arena_blocks_ordinary_play() {
+            return;
+        }
         let result = match self.select.ir_battle.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(result)) => result,
             Some(Err(TryRecvError::Empty)) | None => return,

@@ -33,6 +33,10 @@ impl ProfileSettingsSnapshot {
         }
     }
 
+    pub(super) fn freq_semitones(&self) -> i8 {
+        self.play.freq_semitones
+    }
+
     fn select_play_options(
         &self,
         current: CurrentPlayOptions,

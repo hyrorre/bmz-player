@@ -526,6 +526,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_autoplay_folder_selected(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return;
@@ -577,6 +580,10 @@ impl WinitApp {
     }
 
     pub(super) fn advance_autoplay_folder(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            self.abort_pending_play_start();
+            return;
+        }
         let Some(chart_id) = self.next_autoplay_folder_chart() else {
             self.abort_pending_play_start();
             return;
@@ -667,6 +674,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_random_select(&mut self, chart_ids: &[i64]) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if let Some(chart_id) = choose_random_chart_id(chart_ids) {
             let policy = self.chart_play_source_policy_for_select(None);
             self.start_chart_with_policy(chart_id, policy);
@@ -681,6 +691,8 @@ impl WinitApp {
             Some(SelectItem::Chart(row)) => {
                 if self.select.course_builder.is_some() {
                     self.add_chart_to_select_course(&row);
+                } else if row.in_library() && self.arena_blocks_ordinary_play() {
+                    self.show_arena_battle_unavailable();
                 } else if row.in_library() {
                     let policy = self.chart_play_source_policy_for_select(Some(&row));
                     self.start_chart_with_policy(

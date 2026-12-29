@@ -4,6 +4,7 @@ use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
+pub(crate) mod arena_options;
 #[cfg(test)]
 mod replay_tests;
 

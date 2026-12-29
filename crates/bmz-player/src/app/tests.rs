@@ -476,6 +476,9 @@ impl WinitApp {
     }
 }
 
+#[cfg(windows)]
+#[path = "tests/arena.rs"]
+mod arena;
 #[path = "tests/autoplay_folder.rs"]
 mod autoplay_folder;
 #[path = "tests/boot_chart.rs"]

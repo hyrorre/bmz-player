@@ -13,6 +13,8 @@ pub struct EguiRunContext<'a> {
     pub practice: Option<PracticePanelContext<'a>>,
     pub update_dialog: Option<UpdateDialog<'a>>,
     pub(crate) chart_tools: EguiChartTools<'a>,
+    /// `None` はアリーナのページを出さない。
+    pub(crate) arena: Option<ArenaUiView>,
 }
 
 pub struct EguiSettingsInput<'a> {
@@ -186,6 +188,7 @@ pub struct EguiSceneActions {
     pub removal_action: Option<RemovalAction>,
     pub open_delete_score_dialog: bool,
     pub delete_score_dialog: Option<DeleteScoreDialogAction>,
+    pub(crate) arena: Vec<ArenaUiAction>,
 }
 
 impl EguiSceneActions {

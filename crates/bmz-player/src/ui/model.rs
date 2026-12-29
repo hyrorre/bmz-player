@@ -427,6 +427,16 @@ pub enum ProfileManagerAction {
     Copy { source_id: String, id: String, display_name: Option<String>, activate: bool },
 }
 
+impl ProfileManagerAction {
+    /// Whether the action makes another profile the active one.
+    pub fn activates(&self) -> bool {
+        match self {
+            Self::Switch(_) => true,
+            Self::Create { activate, .. } | Self::Copy { activate, .. } => *activate,
+        }
+    }
+}
+
 pub struct SelectCourseBuilderData<'a> {
     pub definition: &'a mut bmz_core::course::CourseDefinition,
     pub chart_titles: &'a ChartTitles,
@@ -603,6 +613,7 @@ pub struct EguiLayer {
     pub(super) license_notice_text: Option<String>,
     pub(super) update_dialog_active: bool,
     pub(super) select_modal_dialog_active: bool,
+    pub(super) arena_panel: super::ArenaPanelState,
     pub(super) library_settings: LibrarySettingsState,
     /// 本体設定パネル: 出力デバイス選択用の列挙キャッシュ。
     pub(super) audio_device_picker: AudioDevicePickerState,

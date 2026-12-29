@@ -521,6 +521,7 @@ impl WinitApp {
             system_message = label;
         }
         OverlaySnapshot {
+            arena_lines: self.arena_overlay_lines(),
             system_message,
             play_notice: toast
                 .filter(|toast| view == AppViewState::Play && toast.visible_during_play)

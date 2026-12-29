@@ -9,6 +9,11 @@ impl EguiLayer {
         self.profile_manager.available = available && !self.profile_operations_busy();
     }
 
+    /// The active profile cannot be changed; creating and copying still work.
+    pub(crate) fn set_profile_switch_locked(&mut self, locked: bool) {
+        self.profile_manager.switch_locked = locked;
+    }
+
     pub(crate) fn profile_change_started(&mut self) {
         self.profile_manager.busy = true;
         self.profile_manager.error.clear();

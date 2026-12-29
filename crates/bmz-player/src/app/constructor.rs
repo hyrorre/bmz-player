@@ -610,6 +610,9 @@ impl WinitApp {
                 cursor_visible: None,
             },
             course_editor_cache: course_editor::CourseEditorDataCache::default(),
+            arena: arena_flow::state::ArenaState::new(arena_flow::state::ArenaRelay::from_env(
+                std::env::var_os(arena_flow::state::RELAY_URL_ENV),
+            )),
             meta_animations: Default::default(),
         });
         phase.complete();
