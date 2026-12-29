@@ -476,8 +476,18 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     Ok(())
 }
 
+/// Which start procedure of an arena room a play belongs to. In a room only a play with the tag
+/// of the current procedure is loaded or installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArenaPlayTag {
+    pub link_generation: u64,
+    pub attempt_id: u64,
+    pub start_id: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PlayStartOptions {
+    pub arena: Option<ArenaPlayTag>,
     pub read_archive_assets: bool,
     pub session_mode: SessionMode,
     pub autoplay: bool,
@@ -1257,6 +1267,7 @@ mod tests {
 
         let mut options = PlayStartOptions::default();
         let arrange = AppliedArrange {
+            auto_scratch_applied: false,
             source_key_mode: None,
             arrange: ArrangeOption::Random,
             arrange_2p: ArrangeOption::Mirror,

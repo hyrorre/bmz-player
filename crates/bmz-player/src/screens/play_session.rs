@@ -357,6 +357,8 @@ pub struct AppliedArrange {
     /// The second option of a single play affects the 1P lanes through RNG draws
     /// or the shared PMS table. Keep it when saving a battle replay.
     pub(crate) draws_for_2p: bool,
+    /// AUTO SCRATCH played notes of this chart. Told to an arena room; not part of the replay.
+    pub(crate) auto_scratch_applied: bool,
     /// What the play asked for, where the fields below hold what was applied. The library can list
     /// other keys than LR2 reads, and a start is prepared and keyed by the listed ones: a retry
     /// asks for the same again. A replay's own start is in here, not the selection behind it.
@@ -570,7 +572,7 @@ impl PlaySessionOptions {
         self.replay_player.as_ref().and_then(|p| p.recorded_rule_mode).unwrap_or(selected)
     }
 
-    fn chart_rule(&self) -> RuleMode {
+    pub(crate) fn chart_rule(&self) -> RuleMode {
         self.playback_rule(self.rule_mode)
     }
 }

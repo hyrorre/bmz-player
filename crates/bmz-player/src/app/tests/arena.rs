@@ -1,15 +1,19 @@
 //! App-level checks of the arena room: what does not start while in one, leaving it and the
 //! answers to the network task. The task is replaced by [`FakePort`]; nothing is sent anywhere.
 
-use bmz_arena::{ArenaCommand, ArenaEvent};
-use bmz_arena_proto::{CloseReason, ErrorCode};
+use bmz_arena::{Action, ArenaCommand, ArenaEvent};
+use bmz_arena_proto::{
+    AbortReason, AttemptId, CloseReason, ErrorCode, Phase, PlayEndReason, PlayId,
+};
+use bmz_gameplay::session::{PlayState, advance_session_frame};
 use winit::event::ElementState;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 use super::*;
+use crate::app::arena_flow::battle::{LivePlay, Reservation, StartRun};
 use crate::app::arena_flow::state::{ArenaPhase, ArenaPort, ArenaRuntime};
-use crate::app::arena_flow::tests::FakePort;
+use crate::app::arena_flow::tests::{FakePort, room_snapshot};
 use crate::app::input_runtime::ControlInputEvent;
 
 fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
@@ -42,7 +46,7 @@ fn with_select_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
     test(app, chart_id, &path);
 }
 
-fn join(app: &mut WinitApp) -> FakePort {
+pub(super) fn join(app: &mut WinitApp) -> FakePort {
     let port = FakePort::default();
     let mut session = ArenaRuntime::new(Box::new(port.clone()), 1);
     session.phase = ArenaPhase::Joined;
@@ -81,8 +85,8 @@ fn no_entry_starts_a_play_in_a_room() {
         join(&mut app);
         let blocked =
             Localizer::new(app.boot.profile_config.ui.locale()).text("toast-arena-play-blocked");
-        let unavailable = Localizer::new(app.boot.profile_config.ui.locale())
-            .text("toast-arena-battle-unavailable");
+        let unavailable =
+            Localizer::new(app.boot.profile_config.ui.locale()).text("arena-error-unsupported");
         type Entry = (&'static str, Box<dyn Fn(&mut WinitApp)>);
         let replay =
             || ReplayFile::new([0; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
@@ -166,7 +170,17 @@ fn no_entry_starts_a_play_in_a_room() {
                     move |app| app.open_dropped_file(&path)
                 }),
             ),
+            ("retry", Box::new(|app| app.retry_last_chart_with_mode(ResultRetryMode::SameArrange))),
+            (
+                "course retry",
+                Box::new(|app| app.retry_course_with_mode(ResultRetryMode::SameArrange)),
+            ),
+            (
+                "result click retry",
+                Box::new(|app| app.apply_result_action(ResultAction::Retry, false)),
+            ),
         ];
+        app.play.last_started_chart_id = Some(chart_id);
         for (name, entry) in &entries {
             app.smoke.left_overlay_toast = None;
             entry(&mut app);
@@ -195,6 +209,25 @@ fn no_entry_starts_a_play_in_a_room() {
         app.poll_arena();
         assert!(!app.arena.refused_start);
         assert_nothing_started(&app);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_result_is_left_with_key5_and_key7_held() {
+    with_select_app(|mut app, chart_id, _| {
+        join(&mut app);
+        app.result.finished_play = Some(debug_boot_finished_play_session());
+        app.play.last_started_chart_id = Some(chart_id);
+        app.begin_result_exit(ResultExitAction::HeldLanes);
+        app.result.result_key5_held = true;
+        app.result.result_key7_held = true;
+        app.result.result_exit.as_mut().unwrap().started_at =
+            Instant::now() - Duration::from_secs(60);
+        app.advance_result_exit();
+        assert!(app.result.finished_play.is_none(), "the result is left");
+        assert_nothing_started(&app);
+        assert!(!app.arena.refused_start);
     });
 }
 
@@ -246,7 +279,7 @@ fn the_app_answers_the_network_task_every_frame() {
         let port = join(&mut app);
         app.poll_arena();
         assert!(matches!(port.all_commands().as_slice(), [ArenaCommand::Status(status)]
-                if !status.can_start && status.reason == Some(ErrorCode::Unsupported)));
+                if status.can_start && status.reason.is_none()));
         port.push(
             1,
             ArenaEvent::PrepareStart {
@@ -259,7 +292,7 @@ fn the_app_answers_the_network_task_every_frame() {
         app.poll_arena();
         assert!(matches!(
             port.commands().as_slice(),
-            [ArenaCommand::PrepareResult { ok: false, error: Some(ErrorCode::Unsupported), .. }]
+            [ArenaCommand::PrepareResult { ok: false, error: Some(ErrorCode::ChartMismatch), .. }]
         ));
         assert!(app.smoke.left_overlay_toast.is_some());
         port.stop();
@@ -326,8 +359,8 @@ fn silent_and_in_play_entries_are_closed_in_a_room() {
         join(&mut app);
         let blocked =
             Localizer::new(app.boot.profile_config.ui.locale()).text("toast-arena-play-blocked");
-        let unavailable = Localizer::new(app.boot.profile_config.ui.locale())
-            .text("toast-arena-battle-unavailable");
+        let unavailable =
+            Localizer::new(app.boot.profile_config.ui.locale()).text("arena-error-unsupported");
 
         // Skin events. None of them changes the session mode: 15 would otherwise set it to
         // normal play.
@@ -644,5 +677,491 @@ fn the_freq_messages_fit_what_was_done_and_show_the_value_that_is_used() {
         let lines = app.arena_overlay_lines();
         assert_eq!(lines.iter().filter(|line| line.contains("-12")).count(), 2, "{lines:?}");
         assert!(!lines.iter().any(|line| line.contains("-20")), "{lines:?}");
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_decision_locks_the_select_and_an_abort_drops_the_load() {
+    one_attempt_until_dropped(false);
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_room_closed_during_a_start_drops_the_load() {
+    one_attempt_until_dropped(true);
+}
+
+/// The way of one attempt through the application: deciding proposes and locks, the start loads
+/// the chart with the tag of the start, and an abort or a closed room drops the load.
+fn one_attempt_until_dropped(closed: bool) {
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let mut snapshot = room_snapshot(&["me", "friend"]);
+        snapshot.allowed.propose = Ok(());
+        port.set_snapshot(snapshot.clone());
+        app.arena.session.as_mut().unwrap().snapshot = port.snapshot();
+        let chart = app.boot.library_db.list_charts_by_ids(&[chart_id]).unwrap().remove(0);
+        let mut row = select_chart_row(1);
+        row.chart = Some(chart);
+        app.select.select_items = vec![SelectItem::Chart(row.clone()), SelectItem::Chart(row)];
+        app.select.selected_index = 0;
+
+        app.enter_or_play_selected();
+        let commands = port.commands();
+        let [ArenaCommand::Action { request_id, action: Action::Propose { .. }, .. }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert!(app.arena_select_locked());
+        assert_nothing_started(&app);
+        app.apply_select_action(SelectAction::Move(SelectMove::Next), None);
+        app.enter_or_play_selected();
+        assert_eq!(app.select.selected_index, 0);
+        assert!(port.commands().is_empty(), "nothing more is sent while locked");
+
+        snapshot.locked = true;
+        port.set_snapshot(snapshot.clone());
+        let ok = ArenaEvent::ActionResult {
+            request_id: *request_id,
+            revision: 7,
+            ok: true,
+            error: None,
+        };
+        port.push(1, ok);
+        let attempt_id = AttemptId(3);
+        let sha256 = app.arena.session.as_ref().unwrap().battle.reservation.as_ref().unwrap();
+        let sha256 = sha256.sha256.clone();
+        port.push(
+            1,
+            ArenaEvent::PrepareStart {
+                attempt_id,
+                sha256: sha256.as_str().into(),
+                rules: Default::default(),
+            },
+        );
+        app.poll_arena();
+        assert_eq!(
+            port.commands(),
+            [ArenaCommand::PrepareResult { attempt_id, ok: true, error: None }]
+        );
+        port.push(
+            1,
+            ArenaEvent::StartChart {
+                attempt_id,
+                start_id: 9,
+                sha256: sha256.as_str().into(),
+                md5: None,
+                hold: true,
+                seed: 0,
+                bms_random_seed: 5,
+            },
+        );
+        app.poll_arena();
+        assert_eq!(
+            port.commands(),
+            [ArenaCommand::StartResult { attempt_id, start_id: 9, ok: true, error: None }]
+        );
+        let decide = app.play.pending_decide.as_ref().expect("the chart is being loaded");
+        let tag = decide.options.arena.expect("the load is tagged");
+        assert_eq!((tag.link_generation, tag.attempt_id, tag.start_id), (1, 3, 9));
+        assert_eq!(decide.options.bms_random_seed, Some(5));
+        assert!(app.arena_admits_play(Some(tag)));
+        assert!(!app.arena_admits_play(None));
+
+        if closed {
+            port.push(1, ArenaEvent::Closed { reason: CloseReason::HostLeft });
+        } else {
+            port.push(
+                1,
+                ArenaEvent::AbortStart {
+                    attempt_id,
+                    reason: AbortReason { code: ErrorCode::Cancelled, seat: Some(2), stage: None },
+                },
+            );
+        }
+        app.poll_arena();
+        assert!(app.play.pending_decide.as_ref().is_none_or(|decide| decide.cancel));
+        if !closed {
+            assert_eq!(port.commands(), [ArenaCommand::StartCancelled { attempt_id }]);
+        }
+    });
+}
+
+/// A proposal moves the cursor to the chart, also out of the list shown, and its end brings the
+/// cursor back.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn the_cursor_follows_a_proposal_and_returns() {
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let chart = app.boot.library_db.list_charts_by_ids(&[chart_id]).unwrap().remove(0);
+        let sha256 = crate::storage::common::hash_to_hex(&chart.sha256);
+        let stack = app.select.folder_stack.clone();
+        let index = app.select.selected_index;
+        let on_chart = |app: &WinitApp| {
+            matches!(app.select.select_items.get(app.select.selected_index),
+                Some(SelectItem::Chart(row)) if row.score_sha256() == Some(chart.sha256))
+        };
+        assert!(!on_chart(&app), "the test starts somewhere else");
+
+        let mut snapshot = room_snapshot(&["me", "friend"]);
+        snapshot.room.phase = Phase::Proposed;
+        let attempt_id = AttemptId(3);
+        let info =
+            bmz_arena_proto::ChartInfo { sha256: sha256.as_str().into(), ..Default::default() };
+        snapshot.room.attempt = Some(bmz_arena_proto::AttemptView {
+            attempt_id,
+            chart: info.clone(),
+            rules_revision: 0,
+            stage: None,
+            players: vec![1, 2],
+            outcome: None,
+            participants: vec![],
+            picker: Some(2),
+        });
+        port.set_snapshot(snapshot.clone());
+        port.push(1, ArenaEvent::QueryChart { attempt_id, chart: info });
+        // A load that is dropped before it finishes is asked for again.
+        let drop_load = |app: &mut WinitApp| {
+            app.poll_arena();
+            assert!(app.select_navigation_pending(), "no load to drop");
+            app.select.list_loader.cancel();
+        };
+        let settle = |app: &mut WinitApp| {
+            let limit = Instant::now() + std::time::Duration::from_secs(20);
+            app.poll_arena();
+            while app.select_navigation_pending() {
+                assert!(Instant::now() < limit, "the list did not load");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.poll_select_list();
+            }
+        };
+        drop_load(&mut app);
+        settle(&mut app);
+        assert!(port.commands().contains(&ArenaCommand::ChartStatus {
+            attempt_id,
+            available: true,
+            reason: None
+        }));
+        assert!(on_chart(&app), "not on the proposed chart: {:?}", app.select.folder_stack);
+        assert_ne!(app.select.folder_stack, stack);
+
+        snapshot.room.phase = Phase::Idle;
+        snapshot.room.attempt = None;
+        port.set_snapshot(snapshot);
+        drop_load(&mut app);
+        settle(&mut app);
+        assert_eq!(app.select.folder_stack, stack);
+        assert_eq!(app.select.selected_index, index);
+    });
+}
+
+/// Every room numbers its attempts from the start: a proposal of the next room is another one.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_proposal_of_another_room_with_the_same_number_moves_the_cursor() {
+    with_select_app(|mut app, chart_id, path| {
+        let other_id = import_long_chart(&mut app, path);
+        let charts = app.boot.library_db.list_charts_by_ids(&[chart_id, other_id]).unwrap();
+        let attempt_id = AttemptId(1);
+        for (generation, chart) in (1..).zip(charts) {
+            let port = FakePort::default();
+            let mut snapshot = room_snapshot(&["me", "friend"]);
+            snapshot.room.phase = Phase::Proposed;
+            let sha256 = crate::storage::common::hash_to_hex(&chart.sha256);
+            let info = bmz_arena_proto::ChartInfo { sha256, ..Default::default() };
+            snapshot.room.attempt = Some(bmz_arena_proto::AttemptView {
+                attempt_id,
+                chart: info.clone(),
+                rules_revision: 0,
+                stage: None,
+                players: vec![1, 2],
+                outcome: None,
+                participants: vec![],
+                picker: Some(2),
+            });
+            port.set_snapshot(snapshot);
+            let mut session = ArenaRuntime::new(Box::new(port.clone()), generation);
+            session.phase = ArenaPhase::Joined;
+            session.snapshot = port.snapshot();
+            app.arena.session = Some(session);
+            port.push(generation, ArenaEvent::QueryChart { attempt_id, chart: info });
+            let limit = Instant::now() + std::time::Duration::from_secs(20);
+            app.poll_arena();
+            while app.select_navigation_pending() {
+                assert!(Instant::now() < limit, "the list did not load");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                app.poll_select_list();
+            }
+            assert!(
+                matches!(app.select.select_items.get(app.select.selected_index),
+                    Some(SelectItem::Chart(row)) if row.score_sha256() == Some(chart.sha256)),
+                "room {generation}"
+            );
+        }
+    });
+}
+
+/// A chart with a note at the start and one long after it.
+fn import_long_chart(app: &mut WinitApp, beside: &std::path::Path) -> i64 {
+    let path = beside.with_file_name("long.bms");
+    std::fs::write(&path, "#TITLE Long\n#BPM 120\n#00011:01\n#10011:01\n").unwrap();
+    crate::storage::import::import_chart_file(&mut app.boot.library_db, &path, None, None, 0)
+        .unwrap()
+        .chart_id
+}
+
+/// Opens a play of `chart_id` as the loading path leaves it before READY.
+fn open_play(app: &mut WinitApp, audio: &AudioRuntime, chart_id: i64, options: PlayStartOptions) {
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &app.boot.library_db,
+        &app.boot.app_config,
+        &app.boot.profile_config,
+        chart_id,
+        options,
+    )
+    .unwrap();
+    let started = open_prepared_winit_play_session(&app.boot.score_db, audio, prepared).unwrap();
+    app.play.active_play = Some(started);
+}
+
+fn start_run(app: &mut WinitApp, chart_id: i64) -> &mut StartRun {
+    let battle = &mut app.arena.session.as_mut().unwrap().battle;
+    battle.start.insert(StartRun::new(AttemptId(3), 9, chart_id))
+}
+
+/// The host's deadline for the results counts real time.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn a_slowed_play_is_announced_with_the_time_it_takes() {
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        let options = PlayStartOptions { playback_rate_percent: 50, ..Default::default() };
+        app.arena.session.as_mut().unwrap().battle.reservation = Some(Reservation {
+            chart_id,
+            sha256: String::new(),
+            options: Box::new(options.clone()),
+            planned: Default::default(),
+            attempt_id: Some(AttemptId(3)),
+        });
+        start_run(&mut app, chart_id);
+        open_play(&mut app, &audio, chart_id, options);
+        let chart_end = app.play.active_play.as_ref().unwrap().running.session.chart.end_time.0;
+        assert!(chart_end > 0);
+        app.arena_announce_play();
+        let commands = port.commands();
+        let [ArenaCommand::PlayStart { start, .. }] = commands.as_slice() else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(start.sides, 1, "the sides of the loaded chart");
+        assert_eq!(start.end_time_us, chart_end * 2);
+    });
+}
+
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn the_room_is_left_over_a_play_only_while_reconnecting() {
+    use crate::app::arena_flow::state::ArenaRelay;
+    use bmz_arena_client::LinkStatus;
+
+    with_select_app(|mut app, _, path| {
+        app.arena.relay = ArenaRelay::from_env(Some("http://127.0.0.1:1".into()));
+        let chart_id = import_long_chart(&mut app, path);
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        open_play(&mut app, &audio, chart_id, PlayStartOptions::default());
+
+        let show = |app: &mut WinitApp, reconnecting: bool| {
+            let mut snapshot = crate::app::arena_flow::tests::room_snapshot(&["host", "me"]);
+            snapshot.reconnecting = reconnecting;
+            port.set_snapshot(snapshot);
+            port.set_link(if reconnecting {
+                LinkStatus::Reconnecting
+            } else {
+                LinkStatus::Connected
+            });
+            app.poll_arena();
+            port.all_commands();
+            let view = app.arena_ui_view().unwrap();
+            let crate::ui::ArenaRoomView::Joined(joined) = view.room else {
+                panic!("not in the room");
+            };
+            app.apply_arena_ui_action(crate::ui::ArenaUiAction::Leave);
+            (joined.leave_blocked, port.commands())
+        };
+        let (blocked, commands) = show(&mut app, false);
+        assert_eq!(blocked, Some("arena-leave-select-only"));
+        assert!(commands.is_empty(), "{commands:?}");
+        let (blocked, commands) = show(&mut app, true);
+        assert_eq!(blocked, None);
+        assert!(
+            matches!(
+                commands.as_slice(),
+                [ArenaCommand::Action { action: bmz_arena::Action::Leave, .. }]
+            ),
+            "{commands:?}"
+        );
+    });
+}
+
+/// The screen is one gameplay wake old when the player stops: what the gameplay settled decides
+/// how the play ended.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn a_stop_by_hand_ends_the_play_as_the_gameplay_settled_it() {
+    with_select_app(|mut app, _, path| {
+        let chart_id = import_long_chart(&mut app, path);
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        // The gauge ran out before the stop arrived, or not.
+        for gauge_ran_out in [true, false] {
+            open_play(&mut app, &audio, chart_id, PlayStartOptions::default());
+            app.play.play_ending = None;
+            let running = &mut app.play.active_play.as_mut().unwrap().running;
+            running.gameplay.configure_prepared(|session| {
+                let note = session.chart.lane_notes.iter().flatten().next().unwrap().time;
+                session.audio_clock.pause_at(note);
+                advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+                assert_eq!(session.state, PlayState::Playing);
+                session.audio_clock.running = true;
+            });
+            running.start_gameplay_runtime(None, 0).unwrap();
+            app.arena.session.as_mut().unwrap().battle.play = Some(LivePlay::new(PlayId(1)));
+            if gauge_ran_out {
+                let running = &mut app.play.active_play.as_mut().unwrap().running;
+                assert!(running.gameplay.edit(|session| session.state = PlayState::Failed));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(app.stop_play_like_escape("test"));
+            let mut sent = Vec::new();
+            let limit = Instant::now() + std::time::Duration::from_secs(5);
+            while !sent.iter().any(|c| matches!(c, ArenaCommand::PlayEnd { .. })) {
+                assert!(Instant::now() < limit, "no PlayEnd: {sent:?}");
+                sent.extend(port.commands());
+                app.consume_active_play();
+                app.arena_check_play_end();
+                std::thread::yield_now();
+                sent.extend(port.commands());
+            }
+            let expected =
+                if gauge_ran_out { PlayEndReason::Failed } else { PlayEndReason::Aborted };
+            assert!(
+                sent.contains(&ArenaCommand::PlayEnd { play_id: PlayId(1), reason: expected }),
+                "gauge ran out {gauge_ran_out}: {sent:?}"
+            );
+            let results = sent.iter().filter(|c| matches!(c, ArenaCommand::Result(_))).count();
+            assert_eq!(results, usize::from(gauge_ran_out), "{sent:?}");
+        }
+    });
+}
+
+/// READY of an animated STAGEFILE does not begin while the room has not released the start.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn an_animated_stagefile_waits_for_the_release_before_ready() {
+    use bmz_render::assets::{AnimatedImage, RgbaImageAsset};
+
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        start_run(&mut app, chart_id).play_id = Some(PlayId(1));
+        open_play(&mut app, &audio, chart_id, PlayStartOptions::default());
+        let frames = [[255, 0, 0, 255], [0, 0, 255, 255]]
+            .map(|color| {
+                let frame = RgbaImageAsset { width: 2, height: 1, pixels: color.repeat(2) };
+                (frame, std::time::Duration::from_millis(20))
+            })
+            .into();
+        let animation = Arc::new(AnimatedImage::new(frames, None).unwrap());
+        app.play.presentation.playback = crate::play_presentation::PresentationPlayback::new(
+            crate::play_presentation::PresentationImages::from_stagefile(Some(animation)),
+        );
+        for _ in 0..3 {
+            app.maybe_start_ready_phase();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            matches!(port.commands().as_slice(), [ArenaCommand::StartReady { .. }]),
+            "the start did not reach the gate"
+        );
+        assert!(app.play.play_ready_sound_started_at.is_none());
+        assert!(!app.play.presentation.playback.ready_complete(i64::MAX / 2), "READY was drawn");
+
+        let battle = &mut app.arena.session.as_mut().unwrap().battle;
+        battle.start.as_mut().unwrap().release(Instant::now(), 0);
+        app.maybe_start_ready_phase();
+        assert!(app.play.play_ready_sound_started_at.is_some());
+        assert!(app.play.presentation.playback.ready_complete(i64::MAX / 2));
+    });
+}
+
+/// A negative FREQ is not sent to the room, and in the room no UI moves FREQ below 0. The
+/// profile is only written by what the player does.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_negative_freq_is_not_decided_and_a_room_does_not_lower_it() {
+    use crate::config::settings_registry::SettingsEntryId;
+    use crate::select_detail_options::DetailOptionDef;
+
+    with_select_app(|mut app, chart_id, _| {
+        app.boot.profile_config.play.freq_semitones = -3;
+        let port = join(&mut app);
+        let mut snapshot = room_snapshot(&["me", "friend"]);
+        snapshot.allowed.propose = Ok(());
+        port.set_snapshot(snapshot);
+        app.arena.session.as_mut().unwrap().snapshot = port.snapshot();
+        let chart = app.boot.library_db.list_charts_by_ids(&[chart_id]).unwrap().remove(0);
+        let mut row = select_chart_row(1);
+        row.chart = Some(chart);
+        app.select.select_items = vec![SelectItem::Chart(row)];
+        app.select.selected_index = 0;
+
+        app.smoke.left_overlay_toast = None;
+        app.enter_or_play_selected();
+        assert!(port.commands().is_empty());
+        let battle = &app.arena.session.as_ref().unwrap().battle;
+        assert!(battle.pending.is_none() && battle.reservation.is_none());
+        assert!(!app.arena_select_locked());
+        let toast = app.smoke.left_overlay_toast.take().expect("says why").message;
+        assert!(toast.contains("-3"), "{toast}");
+        assert_eq!(app.boot.profile_config.play.freq_semitones, -3);
+
+        // The writers of FREQ on the select screen: the panel, the LR2 slider and the settings
+        // folder. The BMZ menu is not run here.
+        let freq = DetailOptionDef::for_setting(SettingsEntryId::Freq).unwrap();
+        app.adjust_detail_setting(freq, -1);
+        app.set_freq_from_lr2_pitch_slider(0.0);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, -3);
+        app.begin_settings_edit(SettingsEntryId::Freq);
+        app.adjust_settings_edit(-1);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, -3);
+        app.adjust_settings_edit(1);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, -2);
+        app.set_freq_from_lr2_pitch_slider(0.5);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, 0);
+        app.adjust_settings_edit(-1);
+        app.adjust_detail_setting(freq, -1);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, 0);
+        app.select.settings_edit = None;
+
+        app.enter_or_play_selected();
+        let commands = port.commands();
+        let [ArenaCommand::Action { action: Action::Propose { options, .. }, .. }] =
+            commands.as_slice()
+        else {
+            panic!("{commands:?}");
+        };
+        assert_eq!(options.extras.freq, 0);
+        assert!(app.arena_select_locked());
+
+        port.push(1, ArenaEvent::Closed { reason: CloseReason::Left });
+        app.poll_arena();
+        assert!(app.arena.session.is_none());
+        assert_eq!(app.boot.profile_config.play.freq_semitones, 0);
+        app.adjust_detail_setting(freq, -1);
+        assert_eq!(app.boot.profile_config.play.freq_semitones, -1, "outside a room");
     });
 }

@@ -17,7 +17,8 @@ use bmz_arena_client::{
 };
 use bmz_arena_proto::{CloseReason, ErrorCode, PlayExtras, RoomId, RoomRules, RoomSettings, Scene};
 
-use crate::app::pending_state::AppSceneKind;
+use super::battle::Battle;
+use crate::app::pending_state::{AppSceneKind, ResultExitAction};
 
 /// The name shown to the others when the profile has none.
 const DEFAULT_PLAYER_NAME: &str = "Player";
@@ -185,6 +186,7 @@ pub(in crate::app) struct ArenaRuntime {
     pub sent_status: Option<(PlayerStatus, Instant)>,
     pub next_request_id: u64,
     pub leaving: Option<LeaveRequest>,
+    pub battle: Battle,
     pub reconnecting_since: Option<Instant>,
     /// Since when the frames follow each other, and the last of them.
     watched_since: Option<Instant>,
@@ -202,6 +204,7 @@ impl ArenaRuntime {
             sent_status: None,
             next_request_id: 1,
             leaving: None,
+            battle: Battle::default(),
             reconnecting_since: None,
             watched_since: None,
             last_poll: None,
@@ -274,6 +277,10 @@ pub(in crate::app) struct ArenaState {
     /// them.
     pub closing: Vec<JoinHandle<()>>,
     pub health: super::health::HealthProbe,
+    /// The last number given to a play. It does not start over in another room.
+    pub last_play_id: u64,
+    /// The cursor move to a proposed chart. It outlives the room, to be taken back.
+    pub cursor: Option<super::select::ProposalCursor>,
 }
 
 impl ArenaState {
@@ -312,16 +319,12 @@ pub(in crate::app) fn player_status(
         AppSceneKind::Play => Scene::Play,
         AppSceneKind::Result => Scene::Result,
     };
-    // This version cannot start a battle. A host that can would otherwise have its proposal
-    // accepted and then cancelled.
     let reason = if scene != Scene::Select {
-        ErrorCode::NotInSelect
-    } else if busy {
-        ErrorCode::Busy
+        Some(ErrorCode::NotInSelect)
     } else {
-        ErrorCode::Unsupported
+        busy.then_some(ErrorCode::Busy)
     };
-    PlayerStatus { scene, can_start: false, reason: Some(reason), extras }
+    PlayerStatus { scene, can_start: reason.is_none(), reason, extras }
 }
 
 /// Whether `current` is to be sent now: it differs from what was sent, and not too soon after.
@@ -345,6 +348,20 @@ pub(in crate::app) fn leave_block(
         Some("arena-leave-refused")
     } else {
         None
+    }
+}
+
+/// A result screen in a room only leaves: a single retry would break the round. KEY5 / KEY7
+/// held would otherwise turn leaving into a retry.
+pub(in crate::app) fn without_retry(action: ResultExitAction) -> ResultExitAction {
+    match action {
+        ResultExitAction::Retry(_)
+        | ResultExitAction::HeldLanes
+        | ResultExitAction::HeldCourseLanes
+        | ResultExitAction::RetryCourseSameArrange => ResultExitAction::Leave,
+        action @ (ResultExitAction::Leave
+        | ResultExitAction::AdvanceCourse
+        | ResultExitAction::FinishCourse) => action,
     }
 }
 

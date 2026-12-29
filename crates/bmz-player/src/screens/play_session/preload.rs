@@ -4,7 +4,12 @@ use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
+/// The options of an arena play, as the room compares them.
 pub(crate) mod arena_options;
+
+#[cfg(test)]
+mod arena_options_tests;
+
 #[cfg(test)]
 mod replay_tests;
 
@@ -2332,7 +2337,7 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        crate::assist::merge_auto_scratch_assist_level(
+        applied_arrange.auto_scratch_applied = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
             &chart,
             auto_scratch_lanes,

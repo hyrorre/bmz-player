@@ -358,6 +358,16 @@ pub struct FinishSessionSnapshot {
 }
 
 impl FinishSessionSnapshot {
+    /// The settled values, for showing them elsewhere. Saving goes through the finish request.
+    pub(crate) fn play_result(&self) -> &PlayResult {
+        &self.result
+    }
+
+    /// Whether the player stopped the play before every note was handled.
+    pub(crate) fn manually_stopped(&self) -> bool {
+        self.manually_stopped
+    }
+
     fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
         self.chart.metadata.key_modes
     }

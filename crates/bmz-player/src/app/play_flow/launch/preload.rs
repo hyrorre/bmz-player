@@ -223,7 +223,10 @@ impl WinitApp {
         }
         self.normalize_key_mode_conversion_options(chart_id, options);
         self.resolve_play_target_from_cache(chart_id, options);
-        self.apply_rival_play_overrides(chart_id, options);
+        // A play of an arena room keeps the lanes decided for it.
+        if options.arena.is_none() {
+            self.apply_rival_play_overrides(chart_id, options);
+        }
     }
 
     fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {

@@ -131,6 +131,12 @@ impl WinitApp {
 
         let advance_outcome =
             consume_running_play_snapshot(&mut active_play.running, play_elapsed_time);
+        if let Ok(frame) = &advance_outcome {
+            self.arena_observe_play(&frame.render_snapshot);
+        }
+        let Some(active_play) = &mut self.play.active_play else {
+            return;
+        };
         match advance_outcome {
             Ok(frame)
                 if !matches!(
@@ -454,14 +460,25 @@ impl WinitApp {
                     return;
                 }
             }
+            let skin_us = -self.play_skin_playstart_offset().0;
+            let ready_cycle_us = |app: &Self| {
+                if shows_ready_presentation {
+                    app.play.presentation.playback.images.ready_us()
+                } else {
+                    0
+                }
+            };
+            // An arena play begins READY only when the room releases it. Nothing of READY is
+            // drawn before: the first draw starts the clock of an animated STAGEFILE.
+            let ready_length =
+                crate::play_presentation::ready_wait_us(skin_us, ready_cycle_us(self));
+            if !self.arena_ready_may_begin(Duration::from_micros(ready_length.max(0) as u64)) {
+                self.update_pending_play_snapshot_timers();
+                return;
+            }
             self.draw_play_presentation(true);
             let now = Instant::now();
-            let cycle_us = if shows_ready_presentation {
-                self.play.presentation.playback.images.ready_us()
-            } else {
-                0
-            };
-            let skin_us = -self.play_skin_playstart_offset().0;
+            let cycle_us = ready_cycle_us(self);
             let wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
             // An explicit Viewer position starts immediately at that position;
             // unlike normal/Practice playback it has no built-in READY countdown.
@@ -559,6 +576,8 @@ impl WinitApp {
             tracing::error!(%error, "failed to start gameplay runtime");
             self.abort_pending_play_start();
             self.show_play_load_error(&format!("{error:#}"));
+        } else {
+            self.arena_play_started();
         }
     }
 

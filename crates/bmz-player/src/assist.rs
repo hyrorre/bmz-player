@@ -87,7 +87,7 @@ pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
     chart: &PlayableChart,
     scratch_lanes: &[Lane],
-) {
+) -> bool {
     let has_scratch_notes = scratch_lanes.iter().any(|lane| {
         chart
             .lane_notes
@@ -97,6 +97,7 @@ pub fn merge_auto_scratch_assist_level(
     if has_scratch_notes {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
+    has_scratch_notes
 }
 
 /// Check all raw rates, including scratch rates that do not directly

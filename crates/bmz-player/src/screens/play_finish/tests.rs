@@ -562,6 +562,7 @@ fn finish_session_result_returns_summary() {
     session.gauge.bottom_shiftable_gauge = bmz_core::clear::GaugeType::Easy;
     let lane_shuffle_pattern = vec![0, 6, 4, 2, 7, 5, 3, 1, 8, 9, 10, 11, 12, 13, 14, 15];
     let applied_arrange = AppliedArrange {
+        auto_scratch_applied: false,
         source_key_mode: None,
         arrange: crate::select_options::ArrangeOption::Random,
         arrange_2p: crate::select_options::ArrangeOption::Mirror,

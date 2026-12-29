@@ -164,6 +164,7 @@ impl WinitApp {
             || self.select.ir_battle.active
             || self.select.key_config_edit.is_some()
             || self.viewer_waiting
+            || self.arena_select_locked()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false));
         let panel = if unavailable {
             self.reset_option_session_for_modal();
@@ -649,6 +650,9 @@ impl WinitApp {
     }
 
     pub(super) fn route_settings_control(&mut self, input: &ResolvedInput) -> bool {
+        if self.arena_select_locked() {
+            return true;
+        }
         let control = input.scene();
         let bindings = control.settings_input();
 
@@ -987,6 +991,12 @@ impl WinitApp {
         if self.jobs.profile_change.is_some() || self.select_navigation_pending() {
             return;
         }
+        if self.arena_select_locked() {
+            if action == SelectAction::ExitFolder {
+                self.arena_take_back();
+            }
+            return;
+        }
         if self.select.ir_battle.active {
             match action {
                 SelectAction::EnterOrPlay => self.start_selected_battle(),
@@ -1098,6 +1108,10 @@ impl WinitApp {
     }
 
     pub(super) fn apply_result_action(&mut self, action: ResultAction, course_result: bool) {
+        // A single retry is not offered in an arena room.
+        if action == ResultAction::Retry && self.arena_refuses_ordinary_play() {
+            return;
+        }
         match (course_result, action) {
             (false, ResultAction::Retry) => {
                 self.begin_result_exit(ResultExitAction::Retry(ResultRetryMode::SameArrange))

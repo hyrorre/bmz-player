@@ -21,6 +21,9 @@ fn take_replay_retry(
 
 impl WinitApp {
     pub(super) fn retry_last_chart_with_mode(&mut self, mode: ResultRetryMode) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("no previous chart is available to retry");
             return;
@@ -80,6 +83,9 @@ impl WinitApp {
     }
 
     pub(super) fn retry_course_with_mode(&mut self, mode: ResultRetryMode) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some(course) = self.result.finished_course.as_ref() else {
             tracing::warn!("no finished course is available to retry");
             return;
@@ -262,6 +268,10 @@ impl WinitApp {
     }
 
     pub(super) fn handle_quick_retry_control(&mut self, input: &ResolvedInput) -> bool {
+        // No single retry in an arena room: the ending goes on as it is.
+        if self.arena_blocks_ordinary_play() {
+            return false;
+        }
         let Some(ending) = &self.play.play_ending else {
             return false;
         };
@@ -383,7 +393,8 @@ impl WinitApp {
     /// Single normal play only: no course, practice, Autoplay, replay playback, Viewer
     /// or folder Autoplay.
     fn pre_start_rearrange_eligible(&self) -> bool {
-        self.play.active_course.is_none()
+        !self.arena_blocks_ordinary_play()
+            && self.play.active_course.is_none()
             && self.play.practice_session.is_none()
             && !self.result.last_play_session_mode.primary_autoplay()
             && !self.replay_playback_in_progress()
@@ -449,6 +460,9 @@ impl WinitApp {
         mode: ResultRetryMode,
         origin: QuickRetryOrigin,
     ) -> bool {
+        if self.arena_blocks_ordinary_play() {
+            return false;
+        }
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("quick retry ignored without previous chart id");
             return false;

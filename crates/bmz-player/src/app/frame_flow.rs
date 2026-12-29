@@ -981,6 +981,7 @@ impl WinitApp {
             self.cancel_select_option_session();
             self.reload_skins(SkinReloadRequest { select: true, ..Default::default() });
         }
+        self.arena_limit_freq(profile_before.settings.freq_semitones());
         self.apply_profile_settings_changes(&profile_before.settings, None);
         self.apply_egui_input_config(window, &profile_before.app_input);
         self.renderer.set_egui_frame(frame);

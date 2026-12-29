@@ -8,6 +8,9 @@ impl WinitApp {
     /// Executes an LR2 select button. LR2 options cycle the BMZ value in LR2 order;
     /// options without a BMZ counterpart are ignored and never open a BMZ window.
     pub(super) fn execute_lr2_select_button(&mut self, button: i32, direction: i32) {
+        if self.arena_select_locked() {
+            return;
+        }
         let direction = lr2_select_button_direction(button, direction);
         match lr2_select_button_action(button) {
             Lr2SelectButtonAction::TogglePanel(panel) => {
