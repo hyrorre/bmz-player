@@ -1631,6 +1631,7 @@ toast-delete-score-chart-required = 譜面を選択してから /deletescore を
 toast-delete-score-succeeded = 選択中の譜面のローカルスコアを削除しました
 toast-delete-score-ir-sync-warning = ローカルスコアは削除しましたが、一部の未送信IRジョブの取り消しに失敗しました（次回IR同期前に自動で取り消されます）
 toast-delete-score-failed = ローカルスコアの削除に失敗しました
+toast-delete-score-changed = スコアが更新されたため、削除を中止しました。もう一度、削除範囲を確認してください。
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

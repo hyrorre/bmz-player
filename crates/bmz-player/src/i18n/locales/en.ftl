@@ -1643,6 +1643,7 @@ toast-delete-score-chart-required = Select a chart before running /deletescore
 toast-delete-score-succeeded = Deleted local score for the selected chart
 toast-delete-score-ir-sync-warning = Deleted local score, but failed to cancel some unsent IR jobs; they will be cancelled before the next IR sync
 toast-delete-score-failed = Failed to delete local score
+toast-delete-score-changed = Scores changed. Nothing was deleted. Review the selection again.
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player

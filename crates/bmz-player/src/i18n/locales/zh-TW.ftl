@@ -1632,6 +1632,7 @@ toast-delete-score-chart-required = 請先選擇譜面再執行 /deletescore
 toast-delete-score-succeeded = 已刪除目前譜面的本地成績
 toast-delete-score-ir-sync-warning = 已刪除本地成績，但部分未傳送的 IR 工作取消失敗（將在下次 IR 同步前自動取消）
 toast-delete-score-failed = 刪除本地成績失敗
+toast-delete-score-changed = 成績已更新，已取消刪除。請重新確認刪除範圍。
 
 # 旧AppDataからの保存データ移動（起動前に表示）
 data-migration-title = BMZ Player
