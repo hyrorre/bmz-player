@@ -67,7 +67,7 @@ fn ir_worker_finishing_a_send(
     let task = runtime.spawn(async move {
         let _ = finished.await;
     });
-    (IrSyncWorker { stop, task }, finish)
+    (IrSyncWorker { stop, lr2_rule: tokio::sync::watch::channel(false).0, task }, finish)
 }
 
 fn poll_until_no_profile_change(app: &mut WinitApp) {

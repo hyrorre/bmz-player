@@ -14,6 +14,19 @@ pub enum GaugeAutoShiftMode {
     SelectToUnder,
 }
 
+impl GaugeAutoShiftMode {
+    /// The name BMS-IR receives.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Continue => "Continue",
+            Self::HardToGroove => "HardToGroove",
+            Self::BestClear => "BestClear",
+            Self::SelectToUnder => "SelectToUnder",
+        }
+    }
+}
+
 /// beatoraja `GaugeProperty` 相当。キーモード別に通常・段位ゲージの係数を選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

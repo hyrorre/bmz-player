@@ -819,3 +819,76 @@ fn lane_cover_wheel_step_uses_profile_value_and_e2_fine_step() {
     input.lane_cover_wheel_step = 5_000;
     assert_eq!(lane_cover_wheel_step_units(&input, false), 1_000);
 }
+
+#[test]
+fn a_mid_play_profile_change_marks_constant_used() {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let before = profile.lane.clone();
+    let mut edited = profile.lane.clone();
+    edited.constant_enabled = true;
+    let mut session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(app_test_chart()),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+    assert!(!session.constant_used);
+
+    assert!(apply_profile_lane_settings_to_session(
+        &mut session,
+        &before,
+        profile.play.lane_effect,
+        &edited,
+        profile.play.lane_effect,
+        false,
+        false,
+    ));
+    assert!(session.constant_enabled);
+    assert!(session.constant_used);
+    assert_eq!(session.result_assist().level, bmz_gameplay::session::AssistLevel::LightAssist);
+
+    // Turning it off again keeps the play marked.
+    let mut off = edited.clone();
+    off.constant_enabled = false;
+    assert!(apply_profile_lane_settings_to_session(
+        &mut session,
+        &edited,
+        profile.play.lane_effect,
+        &off,
+        profile.play.lane_effect,
+        false,
+        false,
+    ));
+    assert!(!session.constant_enabled);
+    assert!(session.constant_used);
+}
+
+#[test]
+fn practice_never_marks_constant_used() {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let before = profile.lane.clone();
+    let mut edited = profile.lane.clone();
+    edited.constant_enabled = true;
+    let mut session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(app_test_chart()),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions {
+            session_mode: SessionMode::Practice,
+            ..Default::default()
+        },
+    );
+    session.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+
+    assert!(apply_profile_lane_settings_to_session(
+        &mut session,
+        &before,
+        profile.play.lane_effect,
+        &edited,
+        profile.play.lane_effect,
+        false,
+        true,
+    ));
+    assert!(!session.constant_enabled);
+    assert!(!session.constant_used);
+    assert_eq!(session.result_assist().level, bmz_gameplay::session::AssistLevel::None);
+}

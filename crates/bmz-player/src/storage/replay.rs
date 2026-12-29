@@ -209,7 +209,15 @@ impl RecordedBmzModifiers {
         assist.mine_mode = self.mine_mode;
     }
 
-    pub(super) fn active(self) -> bool {
+    /// Whether a setting here rebuilds the chart even where it has nothing to do. LN and mine
+    /// removal leave a chart without them as it was, and count as an assist where they do not.
+    pub(crate) fn changes_unassisted_chart(self) -> bool {
+        self.scroll_mode != AssistScrollMode::Off
+            || !matches!(self.long_note_mode, AssistLongNoteMode::Off | AssistLongNoteMode::Remove)
+            || !matches!(self.mine_mode, AssistMineMode::Off | AssistMineMode::Remove)
+    }
+
+    pub(crate) fn active(self) -> bool {
         self.scroll_mode != AssistScrollMode::Off
             || self.long_note_mode != AssistLongNoteMode::Off
             || self.mine_mode != AssistMineMode::Off
