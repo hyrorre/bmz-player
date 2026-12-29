@@ -289,6 +289,54 @@ fn screen_dimensions_invalidate_only_documents_with_load_time_reads() {
 }
 
 #[test]
+fn play_audio_mixer_invalidates_only_load_time_reads() {
+    let root = unique_test_dir("lua-mixer-cache");
+    fs::create_dir_all(&root).unwrap();
+    for (name, source, dependent) in [
+        (
+            "profile",
+            "local s=require('main_state'); return {type=5,name=tostring(s.effect_supported())..s.equalizer_gain(0)}",
+            true,
+        ),
+        (
+            "static",
+            "local s=require('main_state'); return {type=5,name=tostring(s.equalizer_bands())}",
+            false,
+        ),
+    ] {
+        let path = root.join(format!("{name}.lua"));
+        fs::write(&path, source).unwrap();
+        let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+        let decode = |state: &LuaLoadRuntimeState| {
+            decode_beatoraja_skin_with_options_and_runtime_state_and_caches(
+                &path,
+                SkinKind::Select,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                state,
+                Some(cache.clone()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let mut state = LuaLoadRuntimeState::default();
+        assert_eq!(decode(&state).load_dependencies.mixer.is_some(), dependent);
+        assert_eq!(decode(&state).stats.document_cache_hits, 1);
+        state.mixer_supported = true;
+        assert_eq!(decode(&state).stats.document_cache_hits, usize::from(!dependent));
+        state.mixer.gains[0] = -3;
+        let changed = decode(&state);
+        assert_eq!(changed.stats.document_cache_hits, usize::from(!dependent));
+        if dependent {
+            assert_eq!(changed.document.name, "true-3");
+        }
+    }
+}
+
+#[test]
 fn lr2_transparency_separates_source_and_texture_caches() {
     let root = unique_test_dir("lr2-color-key-cache");
     std::fs::create_dir_all(&root).unwrap();

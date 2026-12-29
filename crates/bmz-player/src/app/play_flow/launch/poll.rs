@@ -295,7 +295,15 @@ impl WinitApp {
         let mode_changed = pending.key_modes != modes;
         let input_changed = pending.key_modes.input() != modes.input();
         let skin_changed = self.play.last_play_snapshot.as_ref().is_some_and(|snapshot| {
+            // A #RANDOM branch can resolve a different LN score bucket without
+            // changing the key layout. Refresh the entry best in that case too.
             !snapshot.skin_attempt.keys.matches_play(prepared.skin_attempt.keys)
+                || snapshot.ln_score_policy_index
+                    != Some(crate::skin_extension::ln_score_policy_index(
+                        prepared.score_key.ln_policy,
+                    ))
+                || snapshot.rule_mode_index
+                    != crate::skin_extension::rule_mode_index(prepared.score_key.rule_mode)
         });
         if !mode_changed
             && !skin_changed
@@ -323,6 +331,7 @@ impl WinitApp {
         };
         snapshot.time = playstart;
         if let Some((attempt, best_ex_score)) = refreshed {
+            snapshot.skin_attempt.chart_records = attempt.chart_records;
             snapshot.skin_attempt.best_score_options = attempt.best_score_options;
             snapshot.best_ex_score = best_ex_score;
             snapshot.projected_best_ex_score = snapshot.best_ex_score.map(|_| 0);

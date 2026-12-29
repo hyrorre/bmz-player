@@ -311,8 +311,8 @@ impl LuaSkinRuntime {
         self.pending_frame_start = true;
         self.pending_timer_frame_start = true;
         self.pending_event_frame_start = true;
-        // The app applied last frame's `set_volume_*`; read it from the state.
-        self.events.clear_volumes();
+        // Last frame's audio changes now come from the current profile.
+        self.events.clear_audio_overrides();
     }
 
     /// Run a clicked Lua `act` with its event arguments (beatoraja `loadEvent`).
@@ -469,7 +469,7 @@ impl LuaSkinRuntime {
                     }
                 };
                 if fire && events.is_due(id, now_us) {
-                    events.execute(id, 0, 0, now_us);
+                    events.execute(id, 0, 0, state);
                 }
             }));
             if result.is_err() {
@@ -896,6 +896,7 @@ impl LuaRuntimeStateScope {
         let _key_press_totals = key_log::bind(&self.lua, state.key_press_totals());
         let neutral_input = Default::default();
         let input = state.skin_input().unwrap_or(&neutral_input);
+        let pending_panel = || state.select_mixer_panel().then(|| self.events.mixer()).flatten();
         self.lua.scope(|scope| {
             let dispatch = scope.create_function(
                 |lua, (operation, argument, second, third): (u8, Value, Value, Value)| {
@@ -913,13 +914,34 @@ impl LuaRuntimeStateScope {
                             },
                         )),
                         1 => Value::Integer(
-                            lua_property_id(lua, &argument, PropertyFamily::Integer)?
-                                .map_or(0, |id| state.number(id)),
+                            lua_property_id(lua, &argument, PropertyFamily::Integer)?.map_or(
+                                0,
+                                |id| {
+                                    // 54 and 55 retain DP option and HS-FIX semantics.
+                                    if matches!(id, 50..=53 | 56 | 60..=65)
+                                        && let Some(mix) = pending_panel()
+                                        && let Some(n) = bmz_skin_document::mixer::number(&mix, id)
+                                    {
+                                        return n;
+                                    }
+                                    state.number(id)
+                                },
+                            ),
                         ),
                         2 => Value::Integer(state.exscore()),
                         3 | 4 => Value::Number(
-                            lua_property_id(lua, &argument, PropertyFamily::Float)?
-                                .map_or(0.0, |id| state.float(id)),
+                            lua_property_id(lua, &argument, PropertyFamily::Float)?.map_or(
+                                0.0,
+                                |id| {
+                                    if matches!(id, 10..=16 | 20..=25)
+                                        && let Some(mix) = pending_panel()
+                                        && let Some(v) = bmz_skin_document::mixer::slider(&mix, id)
+                                    {
+                                        return f64::from(v);
+                                    }
+                                    state.float(id)
+                                },
+                            ),
                         ),
                         5 => Value::String(
                             lua.create_string(
@@ -944,7 +966,18 @@ impl LuaRuntimeStateScope {
                             };
                             Value::Integer(start.unwrap_or(i64::from(TIMER_OFF_VALUE)))
                         }
-                        7 => Value::Integer(i64::from(state.event_index(id()?))),
+                        7 => {
+                            let id = id()?;
+                            let value = if (20..=29).contains(&id)
+                                && let Some(mix) = pending_panel()
+                                && let Some(v) = bmz_skin_document::mixer::button(&mix, id)
+                            {
+                                v
+                            } else {
+                                state.event_index(id)
+                            };
+                            Value::Integer(i64::from(value))
+                        }
                         8 => Value::Integer(i64::from(state.gauge_type())),
                         9 => Value::Integer(state.time_us_i64()),
                         10 => Value::Integer(state.judge(id()?)),
@@ -969,7 +1002,7 @@ impl LuaRuntimeStateScope {
                                 lua_to_int(&argument),
                                 lua_to_int(&second),
                                 lua_to_int(&third),
-                                state.time_us_i64(),
+                                state,
                             );
                             Value::Boolean(true)
                         }
@@ -1084,6 +1117,14 @@ impl LuaRuntimeStateScope {
                             )
                         }
                         44 | 45 => Value::Number(input.mouse_position[usize::from(operation - 44)]),
+                        play_audio_api::FIRST..=play_audio_api::LAST => play_audio_api::dispatch(
+                            operation,
+                            state,
+                            &self.events,
+                            &argument,
+                            &second,
+                            &third,
+                        )?,
                         RESULT_PANEL => {
                             Value::String(lua.create_string(match state.result_panel() {
                                 Some(1) => "ranking",
@@ -1213,6 +1254,7 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
     }
     main_state.set("e1_pressed", main_state.get::<Function>("start_pressed")?)?;
     main_state.set("e2_pressed", main_state.get::<Function>("select_pressed")?)?;
+    play_audio_api::bind(lua, &main_state, &dispatch_slot)?;
     let timer_dispatch = dispatch_slot.clone();
     main_state.set(
         "set_timer",

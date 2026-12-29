@@ -328,10 +328,16 @@ pub(super) fn create_timer_util_module(
                 }
                 return create_observed_timer(lua, observed);
             }
-            let values = probe_for_observe
-                .lock()
-                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?
-                .save_values();
+            // This inference can run inside main(), before the general callback
+            // pass. Never fold a live mixer or record read into a load-time constant.
+            let values = {
+                let mut probe = probe_for_observe
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+                let values = probe.save_values();
+                probe.inferring = true;
+                values
+            };
             let specialized = infer_is_gauge_iidx_global_observe(lua, &observed);
             let observe = specialized
                 .clone()

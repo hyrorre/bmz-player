@@ -841,20 +841,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
     )?;
     let score_key = prepared.score_key;
     let mut running = open_prepared_play_audio(runtime, prepared, score_key)?;
-    // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
-    let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
-    running.best_ex_score = best.as_ref().map(|best| best.ex_score);
-    let lamp = best
-        .as_ref()
-        .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
-        .unwrap_or(0);
-    running.set_preplay_lamp_from_score(lamp);
-    running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
-    if !running.score_save_disabled {
-        running.best_ghost =
-            score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
-    }
-    resolve_local_play_target(&mut running);
+    apply_play_entry_scores(&mut running, score_db);
     running.start(chart_zero_time)?;
     Ok(running)
 }
@@ -915,21 +902,24 @@ pub fn open_prepared_winit_play_session(
 ) -> Result<StartedInputPlaySession> {
     let score_key = prepared.prepared.score_key;
     let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key)?;
+    apply_play_entry_scores(&mut running, score_db);
+    Ok(StartedInputPlaySession { running, input: prepared.input })
+}
+
+fn apply_play_entry_scores(running: &mut RunningPlaySession, score_db: &ScoreDatabase) {
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
+    let score_key = running.score_key;
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
-    let lamp = best
-        .as_ref()
-        .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
-        .unwrap_or(0);
-    running.set_preplay_lamp_from_score(lamp);
+    running.skin_attempt.chart_records =
+        best.as_ref().map(|best| best.skin_chart_records()).unwrap_or_default();
+    running.set_preplay_lamp_from_score(running.skin_attempt.chart_records.clear);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_play_target(&mut running);
-    Ok(StartedInputPlaySession { running, input: prepared.input })
+    resolve_local_play_target(running);
 }
 
 fn resolve_local_play_target(running: &mut RunningPlaySession) {

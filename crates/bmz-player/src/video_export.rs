@@ -224,6 +224,7 @@ fn run_attempt(
         prepared.mode,
     );
     runtime_state.screen_size = renderer.render_target_size();
+    runtime_state.mixer = prepared.profile.audio_mix.mixer;
     let context = paths.skin_path_context(&prepared.profile.skin, &skin_path)?;
     let library_roots = context.policy().root_paths();
     let mut decoded = crate::skin_loader::decode_beatoraja_skin_request(

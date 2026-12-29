@@ -445,6 +445,11 @@ impl RunningPlaySession {
 }
 
 impl AudioRuntime {
+    #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+    pub(crate) fn applied_mixer(&self) -> bmz_core::audio_mixer::MixerSettings {
+        self.applied_mixer.get()
+    }
+
     pub fn set_mixer(&self, settings: bmz_core::audio_mixer::MixerSettings) {
         if self.applied_mixer.replace(settings) != settings {
             self.output.set_mixer(settings);

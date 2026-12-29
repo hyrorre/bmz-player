@@ -419,7 +419,7 @@ impl WinitApp {
                     hit.slider_type,
                     hit.value,
                 ) {
-                    self.apply_skin_mixer_change();
+                    self.apply_skin_mixer_change(None);
                 }
             }
             17 => self.set_skin_volume(bmz_render::skin::SkinVolumeChannel::System, hit.value),

@@ -74,6 +74,9 @@ fn wmii_skin_library() -> PathBuf {
 
 #[derive(Default)]
 struct TestLuaMainState {
+    records: Option<crate::SkinChartRecords>,
+    mixer: Option<bmz_skin_document::mixer::MixerSettings>,
+    select_panel: bool,
     screen_size: [u32; 2],
     options: BTreeMap<i32, bool>,
     numbers: BTreeMap<i32, i64>,
@@ -92,6 +95,22 @@ struct TestLuaMainState {
 }
 
 impl LuaMainState for TestLuaMainState {
+    fn chart_records(&self) -> Option<crate::SkinChartRecords> {
+        self.records
+    }
+
+    fn mixer(&self) -> bmz_skin_document::mixer::MixerSettings {
+        self.mixer.unwrap_or_default()
+    }
+
+    fn select_mixer_panel(&self) -> bool {
+        self.select_panel
+    }
+
+    fn mixer_supported(&self) -> bool {
+        self.mixer.is_some()
+    }
+
     fn screen_size(&self) -> [u32; 2] {
         self.screen_size
     }

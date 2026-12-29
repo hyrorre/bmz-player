@@ -33,13 +33,23 @@ impl SkinLuaAudio {
 }
 
 impl WinitApp {
-    /// Apply what the shown skin's Lua `act` / `customEvents` requested while
-    /// the renderer prepared this frame.
+    /// Apply the active skin's queued effects after all frame callbacks finish.
     pub(super) fn apply_skin_lua_effects(&mut self, scene_kind: AppSceneKind) {
+        let effects = self.renderer.take_skin_lua_effects(skin_runtime_scene(scene_kind));
+        self.apply_skin_lua_effect_batch(scene_kind, effects);
+    }
+
+    fn apply_skin_lua_effect_batch(
+        &mut self,
+        scene_kind: AppSceneKind,
+        effects: Vec<SkinLuaEffect>,
+    ) {
         let scene = skin_runtime_scene(scene_kind);
         self.track_skin_lua_audio_scene(scene);
         let mut audio_started = false;
-        for effect in self.renderer.take_skin_lua_effects(scene) {
+        let mixer_before = self.boot.profile_config.audio_mix.mixer;
+        let mut mixer_edited = false;
+        for effect in effects {
             match effect {
                 SkinLuaEffect::Event { id, arg1, arg2: _ } => {
                     self.execute_skin_lua_event(scene, id, arg1)
@@ -48,7 +58,18 @@ impl WinitApp {
                     audio_started |= self.run_skin_lua_audio(scene, &action);
                 }
                 SkinLuaEffect::SetVolume { channel, value } => self.set_skin_volume(channel, value),
+                SkinLuaEffect::Mixer(edit) => {
+                    edit.apply(&mut self.boot.profile_config.audio_mix.mixer);
+                    mixer_edited = true;
+                }
             }
+        }
+        if self.boot.profile_config.audio_mix.mixer != mixer_before {
+            self.apply_skin_mixer_change(Some(scene_kind));
+        } else if mixer_edited && let Some(runtime) = &self.audio.audio_runtime {
+            // An intervening volume or panel event may have sent an intermediate
+            // mixer to the device even if the final settings are unchanged.
+            runtime.set_mixer(mixer_before);
         }
         if audio_started {
             self.start_audio_output_stream();
@@ -145,4 +166,71 @@ pub(crate) fn set_audio_mix_volume(
         SkinVolumeChannel::Bgm => &mut mix.bgm_volume,
     };
     std::mem::replace(volume, value) != value
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[test]
+#[ignore = "requires an isolated Winit event loop and a CPAL output device; run alone"]
+fn play_audio_lua_syncs_the_final_mixer_without_saving_transient_viewer_edits() {
+    use bmz_render::skin::mixer::MixerEdit;
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let path = boot.profile_paths.profile_toml.clone();
+    let before = std::fs::read(&path).unwrap();
+    let output = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    output.play().unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        Some(output.clone()),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    assert!(app.viewer_mode && !app.viewer_resident);
+    let edit = |change| SkinLuaEffect::Mixer(change);
+    app.apply_skin_lua_effect_batch(AppSceneKind::Play, vec![edit(MixerEdit::Gain(0, 6))]);
+    assert_eq!(output.applied_mixer().gains[0], 6);
+    app.apply_skin_lua_effect_batch(
+        AppSceneKind::Play,
+        vec![
+            edit(MixerEdit::Equalizer(true)),
+            SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::System, value: 0.25 },
+            edit(MixerEdit::Equalizer(false)),
+        ],
+    );
+    assert!(!output.applied_mixer().eq_enabled);
+    assert_eq!(output.applied_mixer(), app.boot.profile_config.audio_mix.mixer);
+    assert!(app.select.detail_options.mixer_changed_at.is_none());
+    app.flush_select_slider_saves();
+    app.jobs.config_saver.flush();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    let scene = app.current_scene_kind();
+    app.apply_skin_lua_effect_batch(scene, vec![edit(MixerEdit::Param(2, 1, 94))]);
+    assert_eq!(output.applied_mixer().slots[2].params[1], 94);
+    let (at, origin) = app.select.detail_options.mixer_changed_at.as_mut().unwrap();
+    assert_eq!(*origin, Some(scene));
+    *at -= Duration::from_secs(1);
+    app.flush_select_slider_saves();
+    app.jobs.config_saver.flush();
+    let saved = crate::config::load::load_profile_config(&path).unwrap();
+    assert_eq!(saved.audio_mix.mixer, output.applied_mixer());
+    app.prepare_for_process_exit(false, "Lua mixer test");
 }

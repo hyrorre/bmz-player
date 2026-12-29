@@ -535,6 +535,20 @@ pub struct BestScoreSummary {
     pub replay_path: String,
 }
 
+impl BestScoreSummary {
+    pub(crate) fn skin_chart_records(&self) -> bmz_skin::SkinChartRecords {
+        bmz_skin::SkinChartRecords {
+            clear: bmz_core::clear::ClearType::rank_from_label(&self.clear_type),
+            min_bp: self.numeric_score_available.then_some(self.bp),
+            // ScoreDataProperty.setChartRecords exposes zero combo for a saved
+            // clear-only row. Only a missing row has no combo at all.
+            max_combo: Some(self.max_combo),
+            play_count: self.play_count,
+            clear_count: self.clear_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScoreRepresentativeRank {
     ex_score: u32,

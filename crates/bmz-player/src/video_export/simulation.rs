@@ -217,12 +217,14 @@ impl Simulation {
             summary.best_ex_score = self.prepared.best;
             summary.best_clear_type =
                 crate::screens::play_finish::clear_type_from_name(&best.clear);
-            summary.best_max_combo = best.max_combo;
-            summary.best_bp = best.bp;
+            // Result excludes numeric placeholders from clear-only rows.
+            summary.best_max_combo =
+                best.records.max_combo.filter(|_| best.numeric_score_available);
+            summary.best_bp = best.records.min_bp;
             summary.previous_best_ex_score = summary.best_ex_score;
             summary.previous_best_clear_type = summary.best_clear_type;
-            summary.previous_best_max_combo = best.max_combo;
-            summary.previous_best_bp = best.bp;
+            summary.previous_best_max_combo = summary.best_max_combo;
+            summary.previous_best_bp = summary.best_bp;
         }
         let lanes = finished.lane_details(&play.applied_arrange);
         let (mut snapshot, runtime) = crate::app::offline_result_state(
@@ -446,6 +448,10 @@ impl Simulation {
                         self.sync_audio_mix();
                     }
                 }
+                // Mirror configuration for Lua only. Exported audio bypasses EQ and FX.
+                SkinLuaEffect::Mixer(edit) => {
+                    edit.apply(&mut self.prepared.profile.audio_mix.mixer)
+                }
                 // Play has no built-in event for a Lua event action, as in live play.
                 SkinLuaEffect::Event { .. } => {}
             }
@@ -475,6 +481,7 @@ impl Simulation {
         );
         snapshot.difficulty_tables = self.prepared.difficulty_tables.clone();
         snapshot.play_elapsed_time = TimeUs(scene_us);
+        snapshot.skin_input.mixer = self.prepared.profile.audio_mix.mixer;
         snapshot.skin_input.freq_semitones = play.applied_arrange.freq_semitones;
         snapshot.audio_spectrum = play.audio.spectrum().bands();
         snapshot.play_note_graphs.clone_from(&self.note_graphs);

@@ -76,6 +76,7 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
     Ok(SkinDocumentDependencyFingerprint {
         lr2_continue_assets: runtime_state.lr2_continue_assets.clone(),
         screen_size: None,
+        mixer: None,
         lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode::Auto,
         number_values: BTreeMap::new(),
         text_values: BTreeMap::new(),
@@ -151,6 +152,7 @@ pub(in crate::skin_loader) fn document_dependency_fingerprint(
     Some(SkinDocumentDependencyFingerprint {
         lr2_continue_assets: Default::default(),
         screen_size: dependencies.screen_size.map(|_| runtime_state.screen_size),
+        mixer: dependencies.mixer.map(|_| (runtime_state.mixer, runtime_state.mixer_supported)),
         lua_runtime_mode: runtime_state.runtime_mode,
         number_values,
         text_values,

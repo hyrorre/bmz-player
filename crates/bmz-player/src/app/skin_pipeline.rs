@@ -495,7 +495,7 @@ impl SkinPipelineRuntime {
     pub(super) fn result_load_numbers_need_refresh(
         &mut self,
         previous: &mut bmz_skin::LuaLoadRuntimeState,
-        current: bmz_skin::LuaLoadRuntimeState,
+        mut current: bmz_skin::LuaLoadRuntimeState,
     ) -> bool {
         let pending = self.is_pending(SkinKind::Result);
         let pending_refresh =
@@ -505,6 +505,11 @@ impl SkinPipelineRuntime {
         if pending && !pending_refresh {
             return false;
         }
+        // Mixer writes are live. They must neither restart the current VM nor
+        // supersede an in-flight IR refresh. Keep the actual load's mixer in
+        // the signature so a later scene entry can still see the change.
+        current.mixer = previous.mixer;
+        current.mixer_supported = previous.mixer_supported;
         if *previous == current {
             return false;
         }

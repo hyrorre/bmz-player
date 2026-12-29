@@ -1,6 +1,52 @@
 //! ID mapping shared by the LR2 and beatoraja Select panels. Button and
 //! number IDs overlap, so keep their lookups independent.
-use bmz_core::audio_mixer::{Bus, Effect, MixerSettings};
+pub use bmz_core::audio_mixer::{Bus, Effect, FREQUENCIES, MixerSettings};
+
+/// Apply only the edited field so intervening panel edits and bypass are preserved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixerEdit {
+    Equalizer(bool),
+    Gain(usize, i8),
+    ResetGains,
+    Enabled(usize, bool),
+    Type(usize, Effect),
+    Target(usize, Bus),
+    Param(usize, usize, u8),
+}
+
+impl MixerEdit {
+    pub fn apply(self, mix: &mut MixerSettings) {
+        match self {
+            Self::Equalizer(enabled) => mix.eq_enabled = enabled,
+            Self::Gain(band, gain) => {
+                if let Some(db) = mix.gains.get_mut(band) {
+                    *db = gain.clamp(-12, 12);
+                }
+            }
+            Self::ResetGains => mix.gains.fill(0),
+            Self::Enabled(i, enabled) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.enabled = enabled;
+                }
+            }
+            Self::Type(i, effect) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.effect = effect;
+                }
+            }
+            Self::Target(i, target) => {
+                if let Some(slot) = mix.slots.get_mut(i) {
+                    slot.target = target;
+                }
+            }
+            Self::Param(i, param, value) => {
+                if let Some(p) = mix.slots.get_mut(i).and_then(|s| s.params.get_mut(param)) {
+                    *p = value.min(100);
+                }
+            }
+        }
+    }
+}
 
 pub fn button(mix: &MixerSettings, id: i32) -> Option<i32> {
     match id {

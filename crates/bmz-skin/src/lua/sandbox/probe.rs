@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(super) struct MainStateProbe {
     pub(super) screen_size: [u32; 2],
+    pub(super) mixer: bmz_skin_document::mixer::MixerSettings,
+    pub(super) mixer_supported: bool,
     pub(super) mode: MainStateProbeMode,
     pub(super) inferring: bool,
     pub(super) clean_runtime: bool,
@@ -63,6 +65,8 @@ impl Default for MainStateProbe {
     fn default() -> Self {
         Self {
             screen_size: [0, 0],
+            mixer: Default::default(),
+            mixer_supported: false,
             mode: MainStateProbeMode::default(),
             inferring: false,
             clean_runtime: false,

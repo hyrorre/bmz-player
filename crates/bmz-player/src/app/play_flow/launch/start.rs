@@ -266,6 +266,8 @@ impl WinitApp {
         }
         let previous_best = self.play_entry_best(score_key);
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
+        snapshot.skin_attempt.chart_records =
+            previous_best.as_ref().map(|best| best.skin_chart_records()).unwrap_or_default();
         snapshot.skin_attempt.best_score_options = previous_best.and_then(|best| best.play_options);
         snapshot.best_ex_score = previous_best_ex_score;
         snapshot.projected_best_ex_score = previous_best_ex_score.map(|_| 0);

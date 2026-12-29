@@ -680,6 +680,45 @@ fn save_perfect_ghost(fixture: &Fixture, notes: u32) {
 }
 
 #[test]
+fn play_audio_export_reads_records_without_result_and_accepts_older_profiles() {
+    use crate::storage::migration::{SCORE_MIGRATIONS, run_migrations};
+    use crate::storage::score_db::ScoreDatabase;
+    let mut fixture = Fixture::new();
+    fixture.options.skip_result = true;
+    save_perfect_ghost(&fixture, 3);
+    let snapshot = fixture.simulation().snapshot(0, &Default::default());
+    assert_eq!(snapshot.skin_attempt.chart_records.play_count, 1);
+    assert_eq!(snapshot.skin_attempt.chart_records.clear, 10);
+
+    let mut legacy = Fixture::new();
+    legacy.options.skip_result = true;
+    let key =
+        prepare::prepare(&legacy.options, &legacy.paths, Some("default")).unwrap().play.score_key;
+    {
+        let mut db = ScoreDatabase::open(&legacy.root.join("profiles/default/score.db")).unwrap();
+        run_migrations(db.conn_mut(), &SCORE_MIGRATIONS[..15]).unwrap();
+        db.conn().execute(
+            "INSERT INTO score_best (
+                chart_sha256, ln_policy, double_option, rule_mode, clear_type, gauge_type, gauge_value,
+                ex_score, bp, cb, max_combo, fast_pgreat, slow_pgreat, fast_great, slow_great,
+                fast_good, slow_good, fast_bad, slow_bad, fast_poor, slow_poor, fast_empty_poor,
+                slow_empty_poor, played_at, replay_path, play_count, clear_count
+             ) VALUES (?1, ?2, ?3, ?4, 'Normal', 'Normal', 100, 6, 0, 0, 3,
+                       3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 123, '', 4, 2)",
+            rusqlite::params![
+                crate::storage::common::hash_to_hex(&key.chart_sha256),
+                key.ln_policy.as_str(), key.double_option.as_str(), key.rule_mode.as_str(),
+            ],
+        ).unwrap();
+    }
+    let old = prepare::prepare(&legacy.options, &legacy.paths, Some("default")).unwrap();
+    assert_eq!(old.best, Some(6));
+    let records = old.play.skin_attempt.chart_records;
+    assert_eq!((records.play_count, records.clear_count), (4, 2));
+    assert_eq!((records.min_bp, records.max_combo), (Some(0), Some(3)));
+}
+
+#[test]
 fn battle_export_uses_the_primary_total_for_mybest_and_rank_targets() {
     let mut fixture = Fixture::new();
     let notes = 3;
@@ -998,6 +1037,8 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
             0 => vec![
                 SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Key, value: 0.0 },
                 SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Bgm, value: 0.0 },
+                SkinLuaEffect::Mixer(bmz_render::skin::mixer::MixerEdit::Gain(0, -8)),
+                SkinLuaEffect::Mixer(bmz_render::skin::mixer::MixerEdit::Equalizer(true)),
             ],
             500 => vec![audio(SkinAudioActionKind::Loop)],
             800 => vec![audio(SkinAudioActionKind::Stop)],
@@ -1021,6 +1062,10 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
         }
         assert_eq!(simulation.prepared.profile.audio_mix.key_volume, 0);
         assert_eq!(simulation.prepared.play.session.audio_mix.key_volume, 0.0);
+        let input = simulation.snapshot(1_500_000, &Default::default()).skin_input;
+        assert!(!input.mixer_supported);
+        assert!(input.mixer.eq_enabled);
+        assert_eq!(input.mixer.gains[0], -8);
         let window = |from_ms: usize, to_ms: usize| &pcm[from_ms * 96..to_ms * 96];
         let silent = |samples: &[f32]| samples.iter().all(|value| value.abs() < 1e-6);
         let audible = |samples: &[f32]| samples.iter().all(|value| value.abs() > 0.01);

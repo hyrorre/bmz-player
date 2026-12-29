@@ -95,6 +95,7 @@ pub(super) fn create_main_state_stub(
         )?;
     }
     table.set("timer_off_value", i32::MIN)?;
+    play_audio_api::install(lua, &table, &probe)?;
     key_log::install(lua, &table, &probe)?;
     key_density::install(lua, &table, &probe)?;
     table.set(
