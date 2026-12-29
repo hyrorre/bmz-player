@@ -161,6 +161,123 @@ fn ok_check(_: &Path, _: &str) -> Result<()> {
     Ok(())
 }
 
+fn interrupt_during_check(fixture: &Fixture) -> WorkDir {
+    let root = &fixture.root;
+    let work = prepared(fixture);
+    let result = std::panic::catch_unwind(|| {
+        apply(root, &work.path, |_, _| panic!("simulated crash"), |_| Ok(()))
+    });
+    assert!(result.is_err());
+    assert_eq!(apply::pending_complete(root).unwrap(), Some(false));
+    work
+}
+
+fn recovery_dir(work: &Path) -> PathBuf {
+    work.with_file_name(format!("recovered-{}", work.file_name().unwrap().to_str().unwrap()))
+}
+
+#[test]
+fn rollback_restores_files_added_after_the_new_package_was_installed() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let extra = "resources/skins/after-crash.json";
+    fs::write(root.join(extra), b"added while stopped").unwrap();
+    fs::write(root.join("share/notes.txt"), b"notes").unwrap();
+    fs::write(root.join("resources/skins/mine/skin.json"), b"edited user skin").unwrap();
+
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, extra), b"added while stopped");
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"edited user skin");
+    assert_eq!(read(root, "share/notes.txt"), b"notes");
+    assert!(!root.join("share/doc.txt").exists());
+    assert!(!work.path.exists());
+}
+
+#[test]
+fn rollback_keeps_edits_and_collisions_outside_the_disposable_stage() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let before = snapshot(root);
+    let work = interrupt_during_check(&fixture);
+    let edited = "resources/skins/default/skin.json";
+    let collision = "resources/skins/default/old.png";
+    fs::write(root.join(edited), b"my edits").unwrap();
+    fs::write(root.join(collision), b"my replacement").unwrap();
+    fs::write(root.join("README.md"), b"updated notes").unwrap();
+
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(snapshot(root), before);
+    drop(work.lease);
+    let kept = recovery_dir(&work.path);
+    assert!(!work.path.exists());
+    age(&kept);
+    prune_stale_jobs(root).unwrap();
+    assert_eq!(read(&kept, edited), b"my edits");
+    assert_eq!(read(&kept, collision), b"my replacement");
+    assert_eq!(read(&kept, "README.md"), b"updated notes");
+    assert!(!kept.join("bin/bmz-player").exists());
+    assert_eq!(recover(root).unwrap(), None);
+}
+
+#[test]
+fn rollback_keeps_unverifiable_files_when_the_new_manifest_was_modified() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let before = snapshot(root);
+    let work = interrupt_during_check(&fixture);
+    let extra = "resources/skins/after-crash.json";
+    fs::write(root.join(extra), b"my skin").unwrap();
+    fs::write(root.join(MANIFEST), b"modified").unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(snapshot(root), before);
+    let kept = recovery_dir(&work.path);
+    assert_eq!(read(&kept, extra), b"my skin");
+    assert_eq!(read(&kept, MANIFEST), b"modified");
+}
+
+#[test]
+fn rollback_never_moves_carried_files_through_a_replaced_parent() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let external = fixture._temp.path().join("external");
+    fs::create_dir_all(external.join("mine")).unwrap();
+    fs::write(external.join("mine/skin.json"), b"other copy").unwrap();
+    let skins = root.join("resources/skins");
+    fs::rename(&skins, root.join("resources/saved-skins")).unwrap();
+    std::os::unix::fs::symlink(&external, &skins).unwrap();
+
+    let error = recover(root).unwrap_err();
+    assert!(error.to_string().contains("parent directory"), "{error:#}");
+    assert!(pending_update(root).unwrap());
+    assert_eq!(read(&external, "mine/skin.json"), b"other copy");
+    let staged = work.path.join("stage").join(package_dir_name("1.1.0")).join("resources");
+    assert_eq!(read(&staged, "saved-skins/mine/skin.json"), b"user skin");
+    fs::remove_file(staged.join("skins")).unwrap();
+    fs::rename(staged.join("saved-skins"), staged.join("skins")).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+}
+
+#[test]
+fn rollback_can_resume_after_restoring_the_old_top_level_files() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    // Simulate a second interruption after the old manifest was put back.
+    fs::create_dir(work.path.join("displaced")).unwrap();
+    fs::rename(root.join(MANIFEST), work.path.join("displaced").join(MANIFEST)).unwrap();
+    fs::rename(work.path.join("backup").join(MANIFEST), root.join(MANIFEST)).unwrap();
+    let extra = "resources/skins/after-crash.json";
+    fs::write(root.join(extra), b"added while stopped").unwrap();
+
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert_eq!(read(root, extra), b"added while stopped");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!work.path.exists());
+}
+
 fn read(root: &Path, path: &str) -> Vec<u8> {
     fs::read(root.join(path)).unwrap()
 }

@@ -689,9 +689,96 @@ fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The new manifest moves back with the package. Trust it for cleanup only if it
+/// still matches the manifest extracted from the signed archive.
+fn rollback_manifest(work: &Path, stage: &Path, journal: &Journal) -> Result<BuildManifest> {
+    let prepared = read_json::<Prepared>(&work.join(PREPARED))?;
+    ensure!(
+        prepared.schema == 2 && prepared.from == journal.from && prepared.to == journal.to,
+        "prepared update does not match the journal"
+    );
+    let manifest = BuildManifest::read(stage)?;
+    ensure!(
+        manifest.version == journal.to
+            && crate::manifest::hash_file(&stage.join(MANIFEST))? == prepared.manifest_sha256,
+        "the new build manifest changed during the update"
+    );
+    Ok(manifest)
+}
+
+/// A new directory can correspond to a file or symlink in the old release.
+/// Never restore through it. The entry itself can still be a symlink.
+fn plain_parents(root: &Path, relative: &Path) -> Result<bool> {
+    let mut parent = root.to_owned();
+    for component in relative.parent().context("missing parent")?.components() {
+        parent.push(component);
+        match fs::symlink_metadata(&parent) {
+            Ok(meta) if !meta.is_dir() => return Ok(false),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+fn available_destination(root: &Path, relative: &Path) -> Result<bool> {
+    Ok(plain_parents(root, relative)? && !exists(&root.join(relative)))
+}
+
+/// The journal only knows the user's entries at planning time. After undoing
+/// the recorded moves, check everything that would be discarded with stage/.
+fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) -> Result<PathBuf> {
+    // Even an older player running after rollback may prune job-* directories.
+    let recovered = root.join(crate::WORK_DIR).join(format!("recovered-{}", journal.directory));
+    reject_link(&recovered)?;
+    let manifest = rollback_manifest(work, stage, journal).ok();
+    let mut dirs = manifest.as_ref().map(BuildManifest::directories).unwrap_or_default();
+    dirs.extend(journal.carry.iter().flat_map(|path| super::ancestors(path)));
+    let mut pending = vec![PathBuf::new()];
+    while let Some(parent) = pending.pop() {
+        for item in fs::read_dir(stage.join(&parent))? {
+            let item = item?;
+            let relative = parent.join(item.file_name());
+            if let Some(new) = &manifest
+                && let Some(path) = relative.to_str()
+            {
+                if path == MANIFEST {
+                    continue;
+                }
+                if dirs.contains(path) && item.file_type()?.is_dir() {
+                    pending.push(relative);
+                    continue;
+                }
+                if let Some(expected) = new.files.runtime.get(path) {
+                    if super::same_entry(&item.path(), expected).unwrap_or(false) {
+                        continue;
+                    }
+                } else if !dirs.contains(path)
+                    && !parent.as_os_str().is_empty()
+                    && available_destination(root, &relative)?
+                {
+                    restore_user_entry(&item.path(), &root.join(&relative))?;
+                    continue;
+                }
+            }
+            // Edited package files, collisions and anything we could not check stay
+            // outside both the restored package and the disposable staging tree.
+            ensure!(
+                available_destination(&recovered, &relative)?,
+                "recovery conflict: {}",
+                relative.display()
+            );
+            restore_user_entry(&item.path(), &recovered.join(relative))?;
+        }
+    }
+    Ok(recovered)
+}
+
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
 /// committed. The caller holds the update and instance locks exclusively.
 pub fn recover(root: &Path) -> Result<Option<Recovered>> {
+    reject_link(&root.join(crate::WORK_DIR))?;
     if !pending_update(root)? {
         return Ok(None);
     }
@@ -704,11 +791,16 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
     }
     let stage = work.join(STAGE).join(&journal.top);
     let backup = work.join(BACKUP);
+    let displaced = work.join("displaced");
+    for dir in [work.join(STAGE), stage.clone(), backup.clone(), displaced.clone()] {
+        reject_link(&dir)?;
+    }
     for swap in journal.swaps.iter().rev() {
         let live = root.join(&swap.name);
         let staged = stage.join(&swap.name);
         let saved = backup.join(&swap.name);
         if swap.replace {
+            let copy = displaced.join(&swap.name);
             if exists(&staged) {
                 // Not replaced yet: the backup is a second name of the file in place.
                 if exists(&saved) {
@@ -719,8 +811,18 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
                     }
                 }
             } else if exists(&saved) {
-                // One rename puts the old file back over the new one.
+                // Keep the new file for comparison, including the manifest. Use a
+                // separate name until the old one is back: staged + saved means
+                // the forward replacement hasn't happened yet, even on a retry.
+                if exists(&live) {
+                    fs::create_dir_all(&displaced)?;
+                    preserve(&live, &copy)?;
+                }
                 durable_rename(&saved, &live)?;
+            }
+            if exists(&copy) {
+                ensure!(!exists(&staged), "duplicate displaced file: {}", staged.display());
+                durable_rename(&copy, &staged)?;
             }
             continue;
         }
@@ -736,15 +838,23 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
         }
     }
     for path in journal.carry.iter().rev() {
+        ensure!(
+            plain_parents(&stage, Path::new(path))? && plain_parents(root, Path::new(path))?,
+            "cannot restore {path}: a parent directory has been replaced"
+        );
         let live = root.join(path);
         let staged = stage.join(path);
         restore_user_entry(&staged, &live).with_context(|| {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
     }
+    let recovered = recover_changes(root, &work, &stage, &journal)?;
     fs::remove_file(active_path(root))?;
-    // Nothing refers to the work directory any more; a later start prunes what remains.
     let _ = fs::remove_dir_all(&work);
+    let mut message = "The update was interrupted and has been undone.".to_owned();
+    if exists(&recovered) {
+        message.push_str(&format!(" Files were saved in {}.", recovered.display()));
+    }
     // The player shows it at the next start. A helper that reports its own error replaces it.
     let _ = super::locks::write_notice(
         root,
@@ -752,7 +862,7 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
             kind: super::NoticeKind::Failed,
             from: journal.from,
             to: journal.to,
-            message: "The update was interrupted and has been undone.".into(),
+            message,
         },
     );
     Ok(Some(Recovered::RolledBack))
