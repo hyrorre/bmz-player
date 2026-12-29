@@ -75,6 +75,8 @@ pub(super) struct ProfileManagerUiState {
     pub(super) selected_id: String,
     pub(super) available: bool,
     pub(super) busy: bool,
+    /// In an arena room: no action that makes another profile active.
+    pub(super) switch_locked: bool,
     pub(super) create_id: String,
     pub(super) create_display_name: String,
     pub(super) create_activate: bool,

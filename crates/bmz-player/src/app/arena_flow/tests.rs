@@ -514,12 +514,50 @@ fn the_escape_that_left_counts_until_released() {
 #[test]
 fn leaving_waits_while_the_room_cannot_take_it() {
     let mut snapshot = room_snapshot(&["host"]);
-    assert_eq!(leave_block(Some(&snapshot), false, false), None);
-    assert_eq!(leave_block(Some(&snapshot), true, false), Some("arena-leave-reconnecting"));
-    assert_eq!(leave_block(Some(&snapshot), false, true), Some("arena-leaving"));
-    assert_eq!(leave_block(None, false, false), Some("arena-leave-refused"));
+    assert_eq!(leave_block(Some(&snapshot), false), None);
+    assert_eq!(leave_block(Some(&snapshot), true), Some("arena-leaving"));
+    assert_eq!(leave_block(None, false), Some("arena-leave-refused"));
     snapshot.allowed.leave = Err(ErrorCode::Busy);
-    assert_eq!(leave_block(Some(&snapshot), false, false), Some("arena-leave-refused"));
+    assert_eq!(leave_block(Some(&snapshot), false), Some("arena-leave-refused"));
+}
+
+/// A lost connection alone does not keep the player in the room.
+#[test]
+fn leaving_is_asked_once_while_reconnecting_and_only_when_the_room_allows_it() {
+    for allowed in [true, false] {
+        let (mut state, port) = state_in(ArenaPhase::Joined);
+        let mut snapshot = room_snapshot(&["host", "me"]);
+        snapshot.reconnecting = true;
+        if !allowed {
+            snapshot.allowed.leave = Err(ErrorCode::Decided);
+        }
+        port.set_snapshot(snapshot);
+        port.set_link(LinkStatus::Reconnecting);
+        let press = &mut Press::default();
+        poll(&mut state, press);
+        port.all_commands();
+        assert!(state.session.as_ref().unwrap().is_reconnecting());
+        let first = state.request_leave(press.exit());
+        let second = state.request_leave(press.exit());
+        if !allowed {
+            let refused = [ArenaEffect::Toast("arena-leave-refused")];
+            assert_eq!(first, refused);
+            assert_eq!(second, refused);
+            assert!(port.commands().is_empty());
+            continue;
+        }
+        assert!(first.is_empty(), "{first:?}");
+        assert_eq!(second, [ArenaEffect::Toast("arena-leaving")]);
+        assert!(matches!(
+            port.commands().as_slice(),
+            [ArenaCommand::Action { action: Action::Leave, .. }]
+        ));
+        // The task answers at once and goes on to give the seat back.
+        port.push(1, ArenaEvent::Closed { reason: CloseReason::Left });
+        poll(&mut state, press);
+        assert!(state.session.is_none());
+        assert_eq!(state.notice, Some("arena-end-left"));
+    }
 }
 
 #[test]

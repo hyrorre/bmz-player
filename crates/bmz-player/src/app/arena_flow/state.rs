@@ -337,13 +337,10 @@ pub(in crate::app) fn status_due(
 /// Why the room cannot be left now, as an i18n key.
 pub(in crate::app) fn leave_block(
     snapshot: Option<&ArenaSnapshot>,
-    reconnecting: bool,
     leaving: bool,
 ) -> Option<&'static str> {
     if leaving || snapshot.is_some_and(|snapshot| snapshot.leaving) {
         Some("arena-leaving")
-    } else if reconnecting {
-        Some("arena-leave-reconnecting")
     } else if snapshot.is_none_or(|snapshot| snapshot.allowed.leave.is_err()) {
         Some("arena-leave-refused")
     } else {

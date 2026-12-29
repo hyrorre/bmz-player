@@ -42,6 +42,11 @@ pub(super) struct PendingProfileChange {
 }
 
 impl PendingProfileChange {
+    /// Whether the active profile is still going to change.
+    pub(super) fn switches_profile(&self) -> bool {
+        self.action.activates()
+    }
+
     fn new(action: ProfileManagerAction, stage: ProfileChangeStage) -> Self {
         Self { action, stage, cancelled: false }
     }
@@ -230,6 +235,14 @@ impl WinitApp {
         }
         if matches!(&action, ProfileManagerAction::Switch(id) if id == &self.boot.profile_config.id)
         {
+            return;
+        }
+        // The room keeps the profile it was entered with: a switch would change the settings it is
+        // told, also past the FREQ limit.
+        if action.activates() && self.arena.session.is_some() {
+            let message = Localizer::new(self.boot.profile_config.ui.locale())
+                .text("profile-manager-arena-locked");
+            self.finish_profile_change(&action, Err(anyhow::anyhow!(message)));
             return;
         }
         // debounce中の編集も旧profileへ保存する。CLIの一時上書きは既存save APIが除く。

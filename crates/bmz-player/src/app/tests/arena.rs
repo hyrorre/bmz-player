@@ -496,3 +496,153 @@ fn a_login_finishing_with_the_change_saves_the_limited_freq() {
         assert_eq!(saved.play.freq_semitones, 0);
     });
 }
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_room_left_while_reconnecting_frees_play_and_another_entry() {
+    use crate::app::arena_flow::state::ArenaRelay;
+    use bmz_arena_client::LinkStatus;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    with_select_app(|mut app, _, _| {
+        app.arena.relay = ArenaRelay::from_env(Some("http://127.0.0.1:1".into()));
+        let port = join(&mut app);
+        let mut snapshot = crate::app::arena_flow::tests::room_snapshot(&["host", "me"]);
+        snapshot.reconnecting = true;
+        port.set_snapshot(snapshot);
+        port.set_link(LinkStatus::Reconnecting);
+        app.poll_arena();
+        port.all_commands();
+        // The long press at the root of the song select, twice.
+        for _ in 0..2 {
+            app.select.select_exit_requested = true;
+            assert!(!app.should_exit_app_via_select_hold());
+        }
+        assert!(matches!(
+            port.commands().as_slice(),
+            [ArenaCommand::Action { action: bmz_arena::Action::Leave, .. }]
+        ));
+        port.push(1, ArenaEvent::Closed { reason: CloseReason::Left });
+        app.poll_arena();
+        assert!(!app.arena_blocks_ordinary_play());
+        assert!(!app.arena_refuses_ordinary_play());
+        // The task of the room that was left may still be giving its seat back.
+        app.apply_arena_ui_action(crate::ui::ArenaUiAction::Join { room: "ABCD2345".into() });
+        let session = app.arena.session.as_ref().expect("another room is entered");
+        assert_eq!(session.phase, ArenaPhase::Entering);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn the_active_profile_is_fixed_from_the_entry_until_the_room_is_left() {
+    use crate::app::arena_flow::state::{ArenaRelay, LeaveRequest};
+    use crate::ui::ProfileManagerAction;
+
+    with_select_app(|mut app, _, _| {
+        app.first_frame_startup_completed = true;
+        app.arena.relay = ArenaRelay::from_env(Some("http://127.0.0.1:1".into()));
+        let paths = app.boot.app_paths.clone();
+        crate::profile_cmd::create_profile(&paths, "next", None, false).unwrap();
+        let exists = |id: &str| {
+            crate::profile_cmd::profile_summaries(&paths).unwrap().iter().any(|p| p.id == id)
+        };
+        let finish = |app: &mut WinitApp| {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while app.jobs.profile_change.is_some() {
+                assert!(Instant::now() < limit);
+                app.poll_profile_change();
+                std::thread::yield_now();
+            }
+        };
+        let switch = || ProfileManagerAction::Switch("next".into());
+        for (number, phase) in ["entering", "joined", "leaving"].into_iter().enumerate() {
+            join(&mut app);
+            let session = app.arena.session.as_mut().unwrap();
+            match phase {
+                "entering" => session.phase = ArenaPhase::Entering,
+                "leaving" => {
+                    session.leaving = Some(LeaveRequest { request_id: 1, retried: false });
+                }
+                _ => {}
+            }
+            assert!(app.profile_change_allowed(), "{phase}");
+            let refused = [
+                switch(),
+                ProfileManagerAction::Create {
+                    id: "active".into(),
+                    display_name: None,
+                    activate: true,
+                },
+                ProfileManagerAction::Copy {
+                    source_id: "default".into(),
+                    id: "active".into(),
+                    display_name: None,
+                    activate: true,
+                },
+            ];
+            for action in refused {
+                app.request_profile_change(action);
+                assert!(app.jobs.profile_change.is_none(), "{phase}");
+                assert!(!exists("active"), "{phase}");
+            }
+            let created = format!("new{number}");
+            let copied = format!("copy{number}");
+            app.request_profile_change(ProfileManagerAction::Create {
+                id: created.clone(),
+                display_name: None,
+                activate: false,
+            });
+            assert!(app.jobs.profile_change.is_some(), "{phase}");
+            // Nothing switches: an entry is not cancelled for it.
+            assert!(app.arena_ui_view().unwrap().can_enter, "{phase}");
+            finish(&mut app);
+            app.request_profile_change(ProfileManagerAction::Copy {
+                source_id: "default".into(),
+                id: copied.clone(),
+                display_name: None,
+                activate: false,
+            });
+            finish(&mut app);
+            assert!(exists(&created) && exists(&copied), "{phase}");
+            assert_eq!(app.boot.profile_config.id, "default");
+            app.arena.session = None;
+        }
+        app.request_profile_change(switch());
+        assert!(app.jobs.profile_change.is_some(), "allowed after leaving");
+        // A switch in progress still blocks an entry.
+        assert!(!app.arena_ui_view().unwrap().can_enter);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn the_freq_messages_fit_what_was_done_and_show_the_value_that_is_used() {
+    use crate::app::profile_settings::ProfileSettingsSnapshot;
+
+    with_select_app(|mut app, _, _| {
+        let port = join(&mut app);
+        let text = Localizer::new(app.boot.profile_config.ui.locale());
+        let change = |app: &mut WinitApp, from: i8, to: i8| {
+            app.boot.profile_config.play.freq_semitones = from;
+            let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+            app.boot.profile_config.play.freq_semitones = to;
+            app.finish_egui_profile_edits(&before, |_, _, _| false);
+            app.smoke.left_overlay_toast.take().map(|toast| toast.message)
+        };
+        assert_eq!(change(&mut app, 0, -1), Some(text.text("arena-error-freq-below-zero")));
+        let toast = change(&mut app, -20, -30).unwrap();
+        assert!(toast.contains("-12") && !toast.contains("-20"), "{toast}");
+
+        // A value edited by hand is shown as it is used, in every line.
+        app.boot.profile_config.play.freq_semitones = -20;
+        let mut snapshot = crate::app::arena_flow::tests::room_snapshot(&["me"]);
+        snapshot.room.seats[0].extras.freq = -12;
+        port.set_snapshot(snapshot);
+        app.poll_arena();
+        let lines = app.arena_overlay_lines();
+        assert_eq!(lines.iter().filter(|line| line.contains("-12")).count(), 2, "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("-20")), "{lines:?}");
+    });
+}

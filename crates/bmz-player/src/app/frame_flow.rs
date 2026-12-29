@@ -241,6 +241,7 @@ impl WinitApp {
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
+            egui.set_profile_switch_locked(self.arena.session.is_some());
         }
         let Some(window) = self.window.clone() else {
             return;

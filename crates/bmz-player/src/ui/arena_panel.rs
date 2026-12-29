@@ -340,8 +340,8 @@ mod tests {
         assert!(shown.contains(&text.text("arena-leave-confirm-host")), "{shown}");
         assert!(actions.is_empty(), "nothing is left without the second click");
         // A reason not to leave takes the confirmation away.
-        let (shown, _) = render(&joined(Some("arena-leave-reconnecting")), &mut state);
-        assert!(shown.contains(&text.text("arena-leave-reconnecting")), "{shown}");
+        let (shown, _) = render(&joined(Some("arena-leave-refused")), &mut state);
+        assert!(shown.contains(&text.text("arena-leave-refused")), "{shown}");
         assert!(!state.confirm_leave);
     }
 

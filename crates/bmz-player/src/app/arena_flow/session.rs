@@ -236,10 +236,7 @@ impl ArenaState {
             return effects;
         }
         let snapshot = session.port.snapshot();
-        let reconnecting = session.is_reconnecting();
-        if let Some(reason) =
-            leave_block(snapshot.as_deref(), reconnecting, session.leaving.is_some())
-        {
+        if let Some(reason) = leave_block(snapshot.as_deref(), session.leaving.is_some()) {
             effects.push(ArenaEffect::Toast(reason));
             return effects;
         }

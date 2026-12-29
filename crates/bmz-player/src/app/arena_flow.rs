@@ -60,9 +60,14 @@ impl WinitApp {
         }
         self.boot.profile_config.play.freq_semitones = limited;
         let text = Localizer::new(self.boot.profile_config.ui.locale());
-        let mut args = crate::i18n::FluentArgs::new();
-        args.set("freq", limited.to_string());
-        self.show_left_overlay_toast(text.format("arena-error-freq-negative", &args));
+        let message = if limited == 0 {
+            text.text("arena-error-freq-below-zero")
+        } else {
+            let mut args = crate::i18n::FluentArgs::new();
+            args.set("freq", clamp_freq_semitones(limited).to_string());
+            text.format("arena-error-freq-negative", &args)
+        };
+        self.show_left_overlay_toast(message);
         true
     }
 
@@ -100,7 +105,7 @@ impl WinitApp {
             && self.view_state() == AppViewState::Select
             && self.current_scene_kind() == AppSceneKind::Select
             && self.deferred_boot.is_none()
-            && self.jobs.profile_change.is_none()
+            && !self.jobs.profile_change.as_ref().is_some_and(|change| change.switches_profile())
             && self.play.pending_play_preload.is_none()
             && self.play.practice_session.is_none()
             && self.play.active_course.is_none()
@@ -239,7 +244,7 @@ impl WinitApp {
             text,
             &ArenaLineInput {
                 snapshot: session.snapshot.as_deref().filter(|_| joined),
-                own_freq: self.boot.profile_config.play.freq_semitones,
+                own_freq: clamp_freq_semitones(self.boot.profile_config.play.freq_semitones),
                 reconnecting: session.is_reconnecting(),
                 leaving: session.leaving.is_some(),
                 leave_progress,
@@ -260,9 +265,7 @@ impl WinitApp {
             Some(session) => match (session.phase, session.snapshot.as_deref()) {
                 (ArenaPhase::Joined, Some(snapshot)) => {
                     let room = &snapshot.room;
-                    let reconnecting = session.is_reconnecting();
-                    let leave =
-                        leave_block(Some(snapshot), reconnecting, session.leaving.is_some());
+                    let leave = leave_block(Some(snapshot), session.leaving.is_some());
                     ArenaRoomView::Joined(Box::new(ArenaJoinedView {
                         room_id: snapshot.room_id.0.clone(),
                         is_host: snapshot.is_host,
