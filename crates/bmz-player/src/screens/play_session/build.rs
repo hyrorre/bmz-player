@@ -759,10 +759,16 @@ fn build_rule_session(
                     // An LR2 opponent stops after the poll that closes its
                     // gauge, so it takes the GAS setting a replay is played
                     // with: a play that GAS continued is scored to its end.
-                    let mode = if rule_mode == RuleMode::Lr2 {
-                        gauge_auto_shift
-                    } else {
-                        GaugeAutoShiftMode::Off
+                    // A course stage replay brings that setting with it.
+                    let recorded = course.and_then(|_| {
+                        opponent.replay_player.as_ref()?.recorded_lr2_course_auto_shift
+                    });
+                    let (mode, bottom) = match recorded {
+                        Some(recorded) => recorded,
+                        None if rule_mode == RuleMode::Lr2 => {
+                            (gauge_auto_shift, bottom_shiftable_gauge)
+                        }
+                        None => (GaugeAutoShiftMode::Off, bottom_shiftable_gauge),
                     };
                     let mut gauge = GaugeState::for_play(
                         gauge_type,
@@ -772,7 +778,7 @@ fn build_rule_session(
                         rules,
                     );
                     if mode != GaugeAutoShiftMode::Off {
-                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
+                        gauge.set_bottom_shiftable_gauge(bottom);
                     }
                     gauge
                 },

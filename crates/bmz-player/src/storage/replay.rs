@@ -416,6 +416,10 @@ impl ReplayFile {
             legacy_lr2_course_gauge: self.judge_revision < LR2_COURSE_GAUGE_REVISION,
             assist_easy_equal_damage: self.assist_easy_equal_damage,
             recorded_lr2_course: self.recorded_lr2_course(),
+            recorded_lr2_course_auto_shift: self
+                .recorded_lr2_course()
+                .and_then(|_| self.recorded_gauge_auto_shift())
+                .map(|recorded| (recorded.mode, recorded.bottom_shiftable_gauge)),
             dx_pop_judge_revision: match self.judge_revision {
                 0 => DxPopJudgeRevision::Legacy,
                 1..=4 => DxPopJudgeRevision::V1ToV4,

@@ -874,3 +874,171 @@ fn lr2_course_stage_replay_inside_a_course_uses_the_course_of_the_attempt() {
     assert_eq!(session.gauge.selected, GaugeType::Hard);
     assert_eq!(session.gauge.current().legacy_hp, Some(100.0));
 }
+
+/// Play the same course stage replay normally and as a G-BATTLE opponent of a
+/// player on NORMAL with GAS off. Returns both as EX score, gauge, value and
+/// BAD count.
+fn lr2_stage_replay_played_and_as_opponent(
+    chart: PlayableChart,
+    gauge: GaugeType,
+    mode: GaugeAutoShiftMode,
+    bottom: GaugeType,
+    inputs: &[(Lane, InputKind, i64)],
+) -> [(u32, GaugeType, f32, u32); 2] {
+    use crate::screens::play_start::{
+        BattleTarget, BattleTargetPlayback, PlayStartOptions, apply_replay,
+        play_session_options_from_start,
+    };
+    use crate::storage::replay::RecordedGaugeAutoShift;
+
+    let events = inputs
+        .iter()
+        .map(|&(lane, kind, time)| bmz_core::replay::ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        })
+        .collect();
+    let mut replay = crate::storage::replay::ReplayFile::new(
+        [1; 32],
+        1,
+        None,
+        ArrangeOption::Normal,
+        None,
+        None,
+        events,
+    )
+    .with_playback_metadata(crate::select_options::DoubleOption::Off, gauge, None)
+    .with_gauge_auto_shift(RecordedGaugeAutoShift { mode, bottom_shiftable_gauge: bottom })
+    .with_lr2_course_gauge(Some(bmz_gameplay::gauge::LegacyCourseType::Other));
+    replay.rule_mode = Some(RuleMode::Lr2);
+    replay.judge_revision = crate::storage::replay::REPLAY_JUDGE_REVISION;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let chart = Arc::new(chart);
+    let advance = |session: &mut bmz_gameplay::session::GameSession| {
+        let mut queue = bmz_audio::queue::ScheduledSoundQueue::new();
+        for time in (0..=20_000_000).step_by(16_000) {
+            session.audio_clock.pause_at(TimeUs(time));
+            bmz_gameplay::session::advance_session_frame(session, &mut queue);
+        }
+    };
+
+    let mut start = PlayStartOptions::default();
+    apply_replay(&mut start, &replay).unwrap();
+    let options = play_session_options_from_start(&Default::default(), start);
+    let mut played = build_game_session(chart.clone(), &profile, options);
+    advance(&mut played);
+
+    let start = PlayStartOptions {
+        session_mode: SessionMode::GBattle,
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        battle_target: Some(BattleTarget {
+            provider: "local".to_string(),
+            score_id: String::new(),
+            player_id: String::new(),
+            player_name: "REPLAY 1".to_string(),
+            rank: 0,
+            ex_score: 0,
+            gauge: None,
+            playback: BattleTargetPlayback::Replay(Box::new(replay)),
+        }),
+        ..Default::default()
+    };
+    let mut options = play_session_options_from_start(&Default::default(), start);
+    options.opponent_chart = Some(chart.clone());
+    let mut battle = build_game_session(chart, &profile, options);
+    advance(&mut battle);
+
+    let opponent = battle.opponent.independent.as_ref().unwrap();
+    [
+        (
+            played.score.ex_score(),
+            played.gauge.selected,
+            played.gauge.current().value,
+            played.score.judges.fast_bad + played.score.judges.slow_bad,
+        ),
+        (
+            opponent.score.ex_score(),
+            opponent.gauge.selected,
+            opponent.gauge.current().value,
+            opponent.score.judges.fast_bad + opponent.score.judges.slow_bad,
+        ),
+    ]
+}
+
+/// `count` notes on KEY1, one every 250 ms (wider than the LR2 BAD window) from 1 s.
+fn lr2_stream_chart(count: u32) -> PlayableChart {
+    let mut chart = lr2_course_chart();
+    chart.lane_notes[Lane::Key1.index()] =
+        (0..count).map(|i| note(i + 1, Lane::Key1, 1_000_000 + i64::from(i) * 250_000)).collect();
+    chart.total_notes = count;
+    chart.end_time = TimeUs(18_000_000);
+    chart
+}
+
+fn with_mine(mut chart: PlayableChart, time: i64) -> PlayableChart {
+    let mut mine = note(1000, Lane::Key2, time);
+    mine.kind = NoteKind::Mine;
+    mine.damage = Some(1.0);
+    chart.lane_notes[Lane::Key2.index()] = vec![mine];
+    chart
+}
+
+#[test]
+fn lr2_stage_replay_opponent_keeps_the_recorded_hard_to_groove() {
+    let presses: Vec<_> = (20..30)
+        .flat_map(|i| {
+            let time = 1_000_000 + i * 250_000;
+            [(Lane::Key1, InputKind::Press, time), (Lane::Key1, InputKind::Release, time + 40_000)]
+        })
+        .collect();
+
+    let [played, opponent] = lr2_stage_replay_played_and_as_opponent(
+        lr2_stream_chart(30),
+        GaugeType::Hard,
+        GaugeAutoShiftMode::HardToGroove,
+        GaugeType::AssistEasy,
+        &presses,
+    );
+
+    assert_eq!((played.0, played.1), (20, GaugeType::Normal));
+    assert_eq!(opponent, played);
+}
+
+#[test]
+fn lr2_stage_replay_opponent_keeps_a_dead_course_gauge_dead() {
+    // 59 misses leave GROOVE below 2 and EASY alive; the mine comes later.
+    let [played, opponent] = lr2_stage_replay_played_and_as_opponent(
+        with_mine(lr2_stream_chart(59), 17_000_000),
+        GaugeType::Normal,
+        GaugeAutoShiftMode::BestClear,
+        GaugeType::Easy,
+        &[(Lane::Key2, InputKind::Press, 16_900_000)],
+    );
+
+    assert_eq!(played.1, GaugeType::Easy);
+    assert_eq!(opponent, played);
+}
+
+#[test]
+fn lr2_stage_replay_opponent_keeps_a_mine_of_the_killing_poll() {
+    // 58 misses leave GROOVE above 2. The last note's BAD takes it below, and
+    // the mine of the same poll lifts it back to 2.
+    let chart = with_mine(lr2_stream_chart(59), 15_649_000);
+
+    let [played, opponent] = lr2_stage_replay_played_and_as_opponent(
+        chart,
+        GaugeType::Normal,
+        GaugeAutoShiftMode::BestClear,
+        GaugeType::Easy,
+        &[(Lane::Key2, InputKind::Press, 15_300_000), (Lane::Key1, InputKind::Press, 15_650_000)],
+    );
+
+    assert_eq!((played.1, played.2, played.3), (GaugeType::Normal, 2.0, 1));
+    assert_eq!(opponent, played);
+}

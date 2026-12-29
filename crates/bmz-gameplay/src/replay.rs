@@ -204,6 +204,10 @@ pub struct ReplayPlayer {
     /// The course table and starting gauge of an LR2 course stage, so that the
     /// stage is scored the same way when it is played as a single song.
     pub recorded_lr2_course: Option<(crate::gauge::LegacyCourseType, bmz_core::clear::GaugeType)>,
+    /// The gauge auto-shift mode and lower limit of that stage, for scoring it
+    /// as an opponent.
+    pub recorded_lr2_course_auto_shift:
+        Option<(crate::gauge::GaugeAutoShiftMode, bmz_core::clear::GaugeType)>,
     /// Recorded setting for beatoraja ASSIST EASY, including when used as a comparison.
     pub assist_easy_equal_damage: bool,
     /// Older BMZ recordings interpreted BMSON rank indices as percentages.
