@@ -261,12 +261,12 @@ pub(super) fn build_library_settings_sections(
                     .max_height(SETTINGS_TABLES_LIST_MAX_HEIGHT)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        for index in 0..table_len {
+                        for (index, source) in config.tables.sources.iter_mut().enumerate() {
                             let (action, fetch_url) = render_table_source_row(
                                 ui,
                                 index,
                                 table_len,
-                                &mut config.tables.sources[index],
+                                source,
                                 library.difficulty_tables,
                                 text,
                             );
