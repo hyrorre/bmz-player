@@ -246,7 +246,7 @@ fn the_app_answers_the_network_task_every_frame() {
         let port = join(&mut app);
         app.poll_arena();
         assert!(matches!(port.all_commands().as_slice(), [ArenaCommand::Status(status)]
-                if status.can_start));
+                if !status.can_start && status.reason == Some(ErrorCode::Unsupported)));
         port.push(
             1,
             ArenaEvent::PrepareStart {
@@ -461,7 +461,38 @@ fn the_bmz_menu_does_not_lower_freq_in_a_room() {
         join(&mut app);
         let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
         app.boot.profile_config.play.freq_semitones = -5;
-        app.apply_egui_profile_changes(&before);
+        app.finish_egui_profile_edits(&before, |_, _, _| false);
         assert_eq!(app.boot.profile_config.play.freq_semitones, 0);
+    });
+}
+
+/// An IR login that finishes in the frame of the change saves the profile by itself.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_login_finishing_with_the_change_saves_the_limited_freq() {
+    use crate::app::profile_settings::ProfileSettingsSnapshot;
+    use crate::ir::credentials::{IrStoredCredentials, commit_login};
+
+    with_select_app(|mut app, _, _| {
+        join(&mut app);
+        let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+        app.boot.profile_config.play.freq_semitones = -5;
+        let credentials = IrStoredCredentials {
+            provider: "bmz".into(),
+            origin: "https://ir.invalid".into(),
+            account_id: "test".into(),
+            display_name: "test".into(),
+            access_token: "test".into(),
+            refresh_token: "test".into(),
+            expires_at: None,
+        };
+        assert!(app.finish_egui_profile_edits(&before, |profile, paths, flush| {
+            flush();
+            commit_login(paths, profile, &credentials).unwrap();
+            true
+        }));
+        let saved =
+            crate::config::load::load_profile_config(&app.boot.profile_paths.profile_toml).unwrap();
+        assert_eq!(saved.play.freq_semitones, 0);
     });
 }

@@ -1719,6 +1719,7 @@ arena-end-not-in-select = Entry was cancelled because you were not on the song s
 arena-end-stopped = The connection task stopped
 arena-line-title = Arena
 arena-line-count = { $count }/{ $capacity } players
+arena-line-count-joined = Players: { $count }
 arena-line-picker = Picker { $name }
 arena-line-members = Players { $names }
 arena-line-waiting-peer = Waiting for the other player

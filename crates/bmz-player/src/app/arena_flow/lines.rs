@@ -141,8 +141,15 @@ fn room_lines(lines: &mut Vec<String>, text: Localizer, snapshot: &ArenaSnapshot
     }
     let mut args = FluentArgs::new();
     args.set("count", room.seats.len() as i64);
-    args.set("capacity", i64::from(ROOM_CAPACITY));
-    let count = text.format("arena-line-count", &args);
+    // Only the host knows the number of seats: it made the room. A room joined by ID can have
+    // more, and the snapshot does not tell how many.
+    let count_key = if snapshot.is_host {
+        args.set("capacity", i64::from(ROOM_CAPACITY));
+        "arena-line-count"
+    } else {
+        "arena-line-count-joined"
+    };
+    let count = text.format(count_key, &args);
     lines.push(format!("{title}  {}  {count}  {round}", snapshot.room_id.0));
     let you = text.text("arena-seat-you");
     let name_of = |seat| {

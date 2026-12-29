@@ -1708,6 +1708,7 @@ arena-end-not-in-select = 目前不在選曲畫面，已取消進入房間
 arena-end-stopped = 通訊已停止
 arena-line-title = 競技場
 arena-line-count = { $count }/{ $capacity } 人
+arena-line-count-joined = { $count } 人
 arena-line-picker = 選曲者 { $name }
 arena-line-members = 參加者 { $names }
 arena-line-waiting-peer = 正在等待對手加入

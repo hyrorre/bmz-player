@@ -1707,6 +1707,7 @@ arena-end-not-in-select = 선곡 화면이 아니어서 입장을 취소했습�
 arena-end-stopped = 통신이 중단되었습니다
 arena-line-title = 아레나
 arena-line-count = { $count }/{ $capacity }명
+arena-line-count-joined = { $count }명
 arena-line-picker = 선곡자 { $name }
 arena-line-members = 참가자 { $names }
 arena-line-waiting-peer = 상대의 참가를 기다리는 중

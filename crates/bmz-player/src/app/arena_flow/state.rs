@@ -312,12 +312,16 @@ pub(in crate::app) fn player_status(
         AppSceneKind::Play => Scene::Play,
         AppSceneKind::Result => Scene::Result,
     };
+    // This version cannot start a battle. A host that can would otherwise have its proposal
+    // accepted and then cancelled.
     let reason = if scene != Scene::Select {
-        Some(ErrorCode::NotInSelect)
+        ErrorCode::NotInSelect
+    } else if busy {
+        ErrorCode::Busy
     } else {
-        busy.then_some(ErrorCode::Busy)
+        ErrorCode::Unsupported
     };
-    PlayerStatus { scene, can_start: reason.is_none(), reason, extras }
+    PlayerStatus { scene, can_start: false, reason: Some(reason), extras }
 }
 
 /// Whether `current` is to be sent now: it differs from what was sent, and not too soon after.

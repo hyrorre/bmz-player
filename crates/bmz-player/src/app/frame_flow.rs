@@ -430,8 +430,8 @@ impl WinitApp {
                 },
             },
         );
-        if egui.finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, || {
-            self.jobs.config_saver.flush();
+        if self.finish_egui_profile_edits(&profile_before.settings, |profile, paths, flush| {
+            egui.finish_ir_auth(profile, paths, flush)
         }) {
             // The auth commit already saved this frame's profile edits.
             output.settings.save_profile = false;
@@ -954,10 +954,16 @@ impl WinitApp {
         }
     }
 
-    /// What the BMZ menu changed in the profile during this frame.
-    pub(super) fn apply_egui_profile_changes(&mut self, before: &ProfileSettingsSnapshot) {
+    /// Runs as soon as the BMZ menu has taken this frame's input. An IR login or logout that
+    /// finishes now writes the profile to disk by itself, so the arena's FREQ limit comes first.
+    pub(super) fn finish_egui_profile_edits(
+        &mut self,
+        before: &ProfileSettingsSnapshot,
+        finish_ir_auth: impl FnOnce(&mut ProfileConfig, &crate::paths::ProfilePaths, &dyn Fn()) -> bool,
+    ) -> bool {
         self.arena_limit_freq(before.freq_semitones());
-        self.apply_profile_settings_changes(before, None);
+        let saver = &self.jobs.config_saver;
+        finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, &|| saver.flush())
     }
 
     fn apply_egui_output(
@@ -974,7 +980,7 @@ impl WinitApp {
             self.cancel_select_option_session();
             self.reload_skins(SkinReloadRequest { select: true, ..Default::default() });
         }
-        self.apply_egui_profile_changes(&profile_before.settings);
+        self.apply_profile_settings_changes(&profile_before.settings, None);
         self.apply_egui_input_config(window, &profile_before.app_input);
         self.renderer.set_egui_frame(frame);
         if let Some(action) = settings.devices.key_config {

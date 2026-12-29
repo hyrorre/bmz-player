@@ -489,7 +489,9 @@ fn status_is_sent_on_changes_only_and_not_too_often() {
     let select = player_status(AppSceneKind::Select, false, Default::default());
     let busy = player_status(AppSceneKind::Select, true, Default::default());
     let play = player_status(AppSceneKind::Play, true, Default::default());
-    assert!(select.can_start && select.reason.is_none());
+    // No battle can be started yet, even when idle in the song select.
+    assert!(!select.can_start && !busy.can_start && !play.can_start);
+    assert_eq!(select.reason, Some(ErrorCode::Unsupported));
     assert_eq!(busy.reason, Some(ErrorCode::Busy));
     assert_eq!(play.reason, Some(ErrorCode::NotInSelect));
     let start = Instant::now();
@@ -559,6 +561,15 @@ fn the_lines_show_the_room() {
     assert_eq!(select[2], text.text("arena-not-yet"));
     let alone = lines(Some(&room_snapshot(&["me"])), None);
     assert_eq!(alone.last(), Some(&text.text("arena-line-waiting-peer")));
+    let plain = |line: &str| line.replace(['\u{2068}', '\u{2069}'], "");
+    assert!(plain(&select[0]).contains("2/2 players"), "{select:?}");
+    // A room joined by ID can have more seats than one made here.
+    let mut joined = room_snapshot(&["host", "me", "third"]);
+    joined.is_host = false;
+    joined.my_seat = 2;
+    let joined = lines(Some(&joined), None);
+    assert!(plain(&joined[0]).contains("Players: 3"), "{joined:?}");
+    assert!(!joined[0].contains('/'), "{joined:?}");
 }
 
 /// `Stopped` says that the task is ending: its `Closed` is what says why.
