@@ -66,7 +66,7 @@ pub fn has_auto_scratch_notes(chart: &PlayableChart, lanes: &[Lane]) -> bool {
 }
 
 /// The time of the first object [`has_auto_scratch_notes`] finds.
-pub fn first_auto_scratch_time(chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
+pub(super) fn first_auto_scratch_time(chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
     let zones = chart
         .metadata
         .free_zones

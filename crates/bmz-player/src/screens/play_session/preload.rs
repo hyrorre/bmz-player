@@ -341,6 +341,16 @@ mod auto_scratch_rule_tests {
     }
 
     #[test]
+    fn lr2_auto_scratch_records_the_mine_between_an_invisible_note_and_a_tap() {
+        for rule in RuleMode::ALL {
+            let play = transform("#00036:01\n#001D6:01\n#00216:01\n", &options(rule));
+            let first = (rule == RuleMode::Lr2).then_some(TimeUs(2_000_000));
+            assert_eq!(play.chart.metadata.lr2_auto_scratch_from, first, "{rule:?}");
+            assert_eq!(play.assist_runtime.level, AssistLevel::Assist, "{rule:?}");
+        }
+    }
+
+    #[test]
     fn an_arrangement_decides_whether_an_lr2_mine_is_on_the_scratch_lane() {
         for text in ["#001D1:01\n", "#001D6:01\n"] {
             let mut seen = [false; 2];
@@ -2560,20 +2570,12 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        // The LR2 rule keeps a chart with branches to be read apart: what its DEFAULT branches
-        // hold is not yet part of the play.
-        let mut provisional = assist_runtime;
-        let undecided = lr2 && chart.metadata.conditional.is_some();
         crate::assist::merge_auto_scratch_assist_level(
-            if undecided { &mut provisional } else { &mut assist_runtime },
-            &chart,
+            &mut assist_runtime,
+            &mut chart,
             auto_scratch_lanes,
             options.chart_rule(),
         );
-        if lr2 {
-            chart.metadata.lr2_auto_scratch_from =
-                crate::assist::first_auto_scratch_time(&chart, auto_scratch_lanes);
-        }
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;

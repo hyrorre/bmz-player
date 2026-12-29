@@ -25,9 +25,7 @@ mod auto_scratch;
 pub(crate) mod beatoraja;
 mod extra_notes;
 
-pub use auto_scratch::{
-    first_auto_scratch_time, has_auto_scratch_notes, move_auto_scratch_notes_to_background,
-};
+pub use auto_scratch::{has_auto_scratch_notes, move_auto_scratch_notes_to_background};
 
 pub const EXPAND_JUDGE_MASK: u32 = 1 << 0;
 pub const CONSTANT_MASK: u32 = 1 << 1;
@@ -86,15 +84,18 @@ pub fn merge_arrange_assist_level(
 /// 採点対象ノーツが無ければアシスト扱いにしない。LR2ルールは採点対象外でもプレーに
 /// 影響する地雷・ポーション・フリーゾーンも数え、不可視ノーツは数えない。
 /// 呼び出し側は全譜面オプション適用後、ノーツを表示用に置き換える前の譜面と、
-/// プレイヤーが判定されるスクラッチレーンを渡す。アシスト扱いにしたら`true`。
+/// プレイヤーが判定されるスクラッチレーンを渡す。
 pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
-    chart: &PlayableChart,
+    chart: &mut PlayableChart,
     scratch_lanes: &[Lane],
     rule: RuleMode,
-) -> bool {
-    let takes_from_player = if rule == RuleMode::Lr2 {
-        has_auto_scratch_notes(chart, scratch_lanes)
+) {
+    let apply_now = if rule == RuleMode::Lr2 {
+        let first = auto_scratch::first_auto_scratch_time(chart, scratch_lanes);
+        chart.metadata.lr2_auto_scratch_from = first;
+        // 未確定の DEFAULT にだけあるノーツを数えないよう、分岐譜面の判定はプレイ中に行う。
+        first.is_some() && chart.metadata.conditional.is_none()
     } else {
         scratch_lanes.iter().any(|lane| {
             chart
@@ -103,10 +104,9 @@ pub fn merge_auto_scratch_assist_level(
                 .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
         })
     };
-    if takes_from_player {
+    if apply_now {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
-    takes_from_player
 }
 
 /// Check all raw rates, including scratch rates that do not directly
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn lr2_auto_scratch_counts_every_kind_that_affects_the_play() {
-        let merged = |chart: &PlayableChart, rule| {
+        let merged = |chart: &mut PlayableChart, rule| {
             let mut runtime = AssistRuntime::default();
             merge_auto_scratch_assist_level(&mut runtime, chart, &[Lane::Scratch], rule);
             runtime.level
@@ -1114,7 +1114,7 @@ mod tests {
         let mut empty = chart();
         empty.lane_notes[Lane::Scratch.index()].clear();
         for rule in RuleMode::ALL {
-            assert_eq!(merged(&empty, rule), AssistLevel::None, "{rule:?} empty");
+            assert_eq!(merged(&mut empty, rule), AssistLevel::None, "{rule:?} empty");
         }
         for kind in [
             NoteKind::Tap,
@@ -1138,7 +1138,7 @@ mod tests {
                     kind.is_scored_head()
                 };
                 let expected = if affects { AssistLevel::Assist } else { AssistLevel::None };
-                assert_eq!(merged(&chart, rule), expected, "{rule:?} {kind:?}");
+                assert_eq!(merged(&mut chart, rule), expected, "{rule:?} {kind:?}");
             }
         }
         let mut zone = empty;
@@ -1153,7 +1153,7 @@ mod tests {
             end_time: TimeUs(1_000_000),
             inner_notes: Vec::new(),
         });
-        assert_eq!(merged(&zone, RuleMode::Lr2), AssistLevel::Assist);
-        assert_eq!(merged(&zone, RuleMode::Beatoraja), AssistLevel::None);
+        assert_eq!(merged(&mut zone, RuleMode::Lr2), AssistLevel::Assist);
+        assert_eq!(merged(&mut zone, RuleMode::Beatoraja), AssistLevel::None);
     }
 }
