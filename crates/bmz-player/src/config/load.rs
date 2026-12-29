@@ -164,13 +164,13 @@ mod tests {
     }
 
     #[test]
-    fn updating_v016_appends_only_newer_defaults_to_saved_sources() {
+    fn updating_v016_without_solar_appends_starlight_after_the_v017_tables() {
         let mut saved_sources: Vec<_> = DEFAULT_DIFFICULTY_TABLE_SOURCES
             .iter()
             .filter(|&&(revision, _)| revision == 1)
             .map(|&(_, url)| DifficultyTableSource { url: url.to_owned(), enabled: true })
             .collect();
-        saved_sources.remove(0);
+        saved_sources.retain(|source| source.url != "https://stellabms.xyz/so/table.html");
         saved_sources.reverse();
         saved_sources[0].enabled = false;
 
@@ -190,9 +190,10 @@ mod tests {
             let expected = DEFAULT_DIFFICULTY_TABLE_SOURCES
                 .iter()
                 .filter(|&&(revision, url)| {
-                    revision > 1 && !saved_sources.iter().any(|source| source.url == url)
+                    revision == 2 && !saved_sources.iter().any(|source| source.url == url)
                 })
-                .map(|&(_, url)| url);
+                .map(|&(_, url)| url)
+                .chain(["https://stellabms.xyz/sr/table.html"]);
             assert!(appended.iter().all(|source| source.enabled));
             assert!(appended.iter().map(|source| source.url.as_str()).eq(expected));
             assert_eq!(loaded.defaults_revision, AppConfig::default().tables.defaults_revision);

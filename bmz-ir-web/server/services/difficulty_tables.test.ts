@@ -304,6 +304,15 @@ describe('difficulty table synchronization', () => {
     for (const id of ids) expect(id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   })
 
+  test('gives Starlight the priority immediately after Solar', () => {
+    const solar = DIFFICULTY_TABLE_SOURCES.find(({ id }) => id === 'solar')!
+    expect(DIFFICULTY_TABLE_SOURCES[solar.priority + 1]).toMatchObject({
+      id: 'starlight',
+      sourceUrl: 'https://stellabms.xyz/sr/table.html',
+      priority: solar.priority + 1,
+    })
+  })
+
   test('rejects non-allowlisted sources before fetching', async () => {
     let fetched = false
     const fetchImpl = async () => {

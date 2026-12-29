@@ -392,6 +392,7 @@ fn app_config_defaults_include_builtin_difficulty_tables() {
         DEFAULT_DIFFICULTY_TABLE_SOURCES.iter().map(|&(revision, _)| revision).max();
     assert_eq!(Some(config.tables.defaults_revision), latest_revision);
     assert!(config.tables.sources.iter().all(|source| source.enabled));
+    assert!(default_urls.windows(2).any(|pair| pair == [SOLAR_TABLE_URL, STARLIGHT_TABLE_URL]));
     assert_eq!(
         config.tables.sources.iter().map(|source| source.url.as_str()).collect::<Vec<_>>(),
         default_urls,
@@ -399,8 +400,35 @@ fn app_config_defaults_include_builtin_difficulty_tables() {
 }
 
 #[test]
+fn starlight_is_inserted_after_solar_once_without_moving_an_existing_registration() {
+    let solar = DifficultyTableSource { url: SOLAR_TABLE_URL.to_owned(), enabled: false };
+    let custom = DifficultyTableSource { url: "https://example.com/custom".into(), enabled: true };
+    let starlight = DifficultyTableSource { url: STARLIGHT_TABLE_URL.to_owned(), enabled: true };
+    let mut tables = DifficultyTablesConfig {
+        sources: vec![solar.clone(), custom.clone()],
+        auto_fetch_on_startup: false,
+        defaults_revision: 2,
+    };
+
+    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    assert_eq!(tables.sources, [solar.clone(), starlight.clone(), custom.clone()]);
+    assert_eq!(tables.defaults_revision, 3);
+
+    tables.sources.remove(1);
+    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    assert_eq!(tables.sources, [solar.clone(), custom.clone()]);
+
+    let saved = vec![DifficultyTableSource { enabled: false, ..starlight }, custom, solar];
+    tables.sources = saved.clone();
+    tables.defaults_revision = 2;
+    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    assert_eq!(tables.sources, saved);
+    assert_eq!(tables.defaults_revision, 3);
+}
+
+#[test]
 fn released_difficulty_table_default_revisions_keep_their_counts() {
-    for (released_revision, count) in [(1, 18), (2, 9)] {
+    for (released_revision, count) in [(1, 18), (2, 9), (3, 1)] {
         assert_eq!(
             DEFAULT_DIFFICULTY_TABLE_SOURCES
                 .iter()
