@@ -699,7 +699,11 @@ impl ReplayFile {
             "other" => LegacyCourseType::Other,
             _ => return None,
         };
-        Some((course, self.recorded_gauge_type()?))
+        let gauge = self.recorded_gauge_type()?;
+        // A course has no other gauges; ignore an inconsistent (edited) file.
+        let offered = matches!(gauge, GaugeType::Normal | GaugeType::Hard | GaugeType::Hazard)
+            || (gauge == GaugeType::Easy && course == LegacyCourseType::Other);
+        offered.then_some((course, gauge))
     }
 
     pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {
@@ -1296,6 +1300,35 @@ fn hex_digit(byte: u8) -> Result<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lr2_course_gauge_is_restored_only_with_a_gauge_of_that_course() {
+        use GaugeType as G;
+        let replay = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        for gauge in [
+            G::AssistEasy,
+            G::Easy,
+            G::Normal,
+            G::Hard,
+            G::ExHard,
+            G::Hazard,
+            G::Class,
+            G::ExClass,
+            G::ExHardClass,
+        ] {
+            for course in [LegacyCourseType::Grade, LegacyCourseType::Other] {
+                let recorded = replay
+                    .clone()
+                    .with_playback_metadata(DoubleOption::Off, gauge, None)
+                    .with_lr2_course_gauge(Some(course))
+                    .player()
+                    .recorded_lr2_course;
+                let offered = matches!(gauge, G::Normal | G::Hard | G::Hazard)
+                    || (gauge == G::Easy && course == LegacyCourseType::Other);
+                assert_eq!(recorded, offered.then_some((course, gauge)), "{course:?} {gauge:?}");
+            }
+        }
+    }
+
     #[test]
     fn replay_revision_selects_lr2_course_gauge() {
         let mut replay =

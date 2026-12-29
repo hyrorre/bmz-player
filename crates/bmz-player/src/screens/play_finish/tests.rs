@@ -3803,3 +3803,199 @@ fn lr2_course_stage_replay_keeps_its_course_gauge_as_a_single_song() {
     finish_comparison_play(&mut live, Some(TimeUs(1_000_000)));
     assert_eq!(saved_primary_replay(&live).lr2_course_gauge, None);
 }
+
+/// Plays `inputs` on an LR2 grade stage (NORMAL, gauge auto shift CONTINUE),
+/// finishes it, and puts it first in a course of two stages.
+fn finished_lr2_grade_stage(
+    mut chart: PlayableChart,
+    inputs: &[(Lane, InputKind, i64)],
+    mines: &[(i64, f64)],
+) -> (FinishedPlaySession, GameSession, crate::screens::course_session::ActiveCourseSession) {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::build_game_session;
+    use crate::storage::replay::RecordedGaugeAutoShift;
+    use bmz_gameplay::rule::RuleMode;
+
+    chart.metadata.key_modes =
+        bmz_core::key_mode::PlayKeyModes::from_import(bmz_core::lane::KeyMode::K7);
+    // A last mine that no input reaches: LR2 judges a press on a lane with no
+    // objects left as a POOR.
+    let end = chart.end_time.0;
+    chart.lane_notes[Lane::Key2.index()] = mines
+        .iter()
+        .copied()
+        .chain([(end - 100_000, 0.0)])
+        .zip(1000..)
+        .map(|((time, damage), id)| NoteEvent {
+            id: NoteId(id),
+            lane: Lane::Key2,
+            kind: NoteKind::Mine,
+            tick: ChartTick(bmz_chart::timing::us_to_ticks(time, 120.0)),
+            sub_tick: 0,
+            time: TimeUs(time),
+            sound: None,
+            layered_sounds: Vec::new(),
+            damage: Some(damage),
+        })
+        .collect();
+    let events = inputs
+        .iter()
+        .map(|&(lane, kind, time)| bmz_core::replay::ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        })
+        .collect();
+    let mut replay = crate::storage::replay::ReplayFile::new(
+        [1; 32],
+        1,
+        None,
+        crate::select_options::ArrangeOption::Normal,
+        None,
+        None,
+        events,
+    )
+    .with_playback_metadata(crate::select_options::DoubleOption::Off, GaugeType::Normal, None)
+    .with_gauge_auto_shift(RecordedGaugeAutoShift {
+        mode: bmz_gameplay::gauge::GaugeAutoShiftMode::Continue,
+        bottom_shiftable_gauge: GaugeType::AssistEasy,
+    })
+    .with_lr2_course_gauge(Some(bmz_gameplay::gauge::LegacyCourseType::Grade));
+    replay.rule_mode = Some(RuleMode::Lr2);
+    replay.judge_revision = crate::storage::replay::REPLAY_JUDGE_REVISION;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let mut start = crate::screens::play_start::PlayStartOptions::default();
+    crate::screens::play_start::apply_replay(&mut start, &replay).unwrap();
+    let options =
+        crate::screens::play_start::play_session_options_from_start(&Default::default(), start);
+    let mut session = build_game_session(Arc::new(chart), &profile, options);
+    let mut queue = bmz_audio::queue::ScheduledSoundQueue::new();
+    for time in (0..=end + 2_000_000).step_by(16_000) {
+        session.audio_clock.pause_at(TimeUs(time));
+        bmz_gameplay::session::advance_session_frame(&mut session, &mut queue);
+    }
+    // Auto shift played on; the song has run out.
+    assert_ne!(session.state, PlayState::Failed);
+    session.state = PlayState::Finished;
+
+    let root = make_temp_dir("lr2-course-progress");
+    let finished = finish_with_all_providers(
+        &mut open_score_db(),
+        &mut open_network_db(),
+        &profile_paths(&root),
+        &session,
+        1_700_000_000,
+    );
+    let mut course = crate::screens::course_session::tests::make_partial_session(2, Vec::new());
+    course.rule_mode = RuleMode::Lr2;
+    course.course_total_notes = session.chart.total_notes;
+    course.current_index = 1;
+    course.entry_start_options = vec![Default::default(); 2];
+    course.entry_results.push(crate::screens::course_session::CourseEntryResult {
+        chart_id: 1,
+        finished: finished.clone(),
+    });
+    (finished, session, course)
+}
+
+fn key1_note(id: u32, time: i64) -> NoteEvent {
+    NoteEvent {
+        id: NoteId(id),
+        lane: Lane::Key1,
+        kind: NoteKind::Tap,
+        tick: ChartTick(bmz_chart::timing::us_to_ticks(time, 120.0)),
+        sub_tick: 0,
+        time: TimeUs(time),
+        sound: None,
+        layered_sounds: Vec::new(),
+        damage: None,
+    }
+}
+
+#[test]
+fn lr2_course_stops_on_a_dead_gauge_even_on_a_full_combo() {
+    // 100 GOODs, then an empty POOR and a PGREAT on the last note.
+    let mut notes: Vec<_> =
+        (0..100).map(|i| key1_note(i + 1, 1_000_000 + i64::from(i) * 250_000)).collect();
+    notes.push(key1_note(101, 28_000_000));
+    let mut inputs =
+        vec![(Lane::Key2, InputKind::Press, 400_000), (Lane::Key2, InputKind::Release, 600_000)];
+    for note in &notes[..100] {
+        inputs.push((Lane::Key1, InputKind::Press, note.time.0 + 70_000));
+        inputs.push((Lane::Key1, InputKind::Release, note.time.0 + 110_000));
+    }
+    inputs.extend([
+        (Lane::Key2, InputKind::Press, 26_400_000),
+        (Lane::Key2, InputKind::Release, 26_600_000),
+        (Lane::Key1, InputKind::Press, 27_500_000),
+        (Lane::Key1, InputKind::Release, 27_540_000),
+        (Lane::Key1, InputKind::Press, 28_000_000),
+    ]);
+    let mut chart = chart();
+    chart.lane_notes[Lane::Key1.index()] = notes;
+    chart.total_notes = 101;
+    chart.end_time = TimeUs(29_000_000);
+
+    let (finished, session, course) =
+        finished_lr2_grade_stage(chart, &inputs, &[(500_000, 50.0), (26_500_000, 51.0)]);
+
+    let judges = &session.score.judges;
+    assert_eq!(judges.fast_good + judges.slow_good, 100);
+    // LR2 counts a hit mine here too.
+    assert_eq!(judges.fast_empty_poor + judges.slow_empty_poor, 3);
+    assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 1);
+    assert!(session.gauge.gauges.iter().all(|gauge| gauge.legacy_hp == Some(0.0)));
+    // The stage keeps its full combo.
+    assert_eq!(finished.result.clear_type, ClearType::FullCombo);
+    assert!(finished.ends_course());
+    assert!(course.next_stage_start().is_none());
+    let result = course.into_result();
+    assert_eq!((result.played_entries, result.total_entries), (1, 2));
+    assert_eq!(result.final_clear_type, ClearType::Failed);
+    assert!(result.course_failed && !result.course_clear);
+}
+
+#[test]
+fn lr2_course_goes_on_at_exactly_hp_two() {
+    // A mine leaves GROOVE at exactly 2. With a second note, an early press on
+    // it then takes the gauge below 2.
+    for (early_press, hp, goes_on) in [(false, 2.0, true), (true, 0.0, false)] {
+        let mut chart = chart();
+        chart.lane_notes[Lane::Key1.index()] = vec![key1_note(1, 1_000_000)];
+        chart.total_notes = 1;
+        chart.end_time = TimeUs(6_000_000);
+        let mut inputs = vec![
+            (Lane::Key1, InputKind::Press, 1_000_000),
+            (Lane::Key1, InputKind::Release, 1_040_000),
+            (Lane::Key2, InputKind::Press, 1_900_000),
+            (Lane::Key2, InputKind::Release, 2_200_000),
+        ];
+        if early_press {
+            chart.lane_notes[Lane::Key1.index()].push(key1_note(2, 5_000_000));
+            chart.total_notes = 2;
+            inputs.extend([
+                (Lane::Key1, InputKind::Press, 4_500_000),
+                (Lane::Key1, InputKind::Release, 4_540_000),
+                (Lane::Key1, InputKind::Press, 5_000_000),
+            ]);
+        }
+
+        let (finished, session, course) =
+            finished_lr2_grade_stage(chart, &inputs, &[(2_000_000, 98.0)]);
+
+        assert_eq!(session.gauge.current().legacy_hp, Some(hp), "{early_press}");
+        // Only PGREATs: the stage is a full combo either way.
+        assert!(
+            matches!(finished.result.clear_type, ClearType::FullCombo | ClearType::Max),
+            "{early_press}: {:?}",
+            finished.result.clear_type
+        );
+        assert_eq!(!finished.ends_course(), goes_on, "{early_press}");
+        assert_eq!(course.next_stage_start().is_some(), goes_on, "{early_press}");
+    }
+}

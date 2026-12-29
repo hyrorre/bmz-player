@@ -316,6 +316,7 @@ pub(super) fn debug_boot_finished_play_session() -> FinishedPlaySession {
         },
         summary,
         gauge_carry: Vec::new(),
+        lr2_course_hp_dead: false,
         course_combo: 0,
         course_max_combo,
         replay_playback: false,

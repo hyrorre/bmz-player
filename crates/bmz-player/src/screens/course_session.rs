@@ -153,11 +153,10 @@ impl ActiveCourseSession {
     /// 中間リザルト後に開始する次ステージの確定済み開始条件を返す。
     ///
     /// コース開始時に固定した arrange/replay 条件へ、直前ステージの gauge と
-    /// combo を一度だけ重ねる。Failed 後や未解決 entry では先読みしない。
+    /// combo を一度だけ重ねる。コースを終える結果の後や未解決 entry では先読みしない。
     pub fn next_stage_start(&self) -> Option<(usize, i64, PlayStartOptions)> {
         let previous = self.entry_results.last();
-        if previous.is_some_and(|previous| previous.finished.result.clear_type == ClearType::Failed)
-        {
+        if previous.is_some_and(|previous| previous.finished.ends_course()) {
             return None;
         }
         let entry_index = self.current_index;
@@ -406,7 +405,7 @@ fn stage_charts_from_results(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bmz_core::course::{CourseConstraints, CourseEntry, CourseTrophy};
     use bmz_gameplay::result::PlayResult;
@@ -587,6 +586,7 @@ mod tests {
                             75,
                         ),
                         gauge_carry: Vec::new(),
+                        lr2_course_hp_dead: false,
                         course_combo,
                         course_max_combo,
                         replay_playback: false,
@@ -772,7 +772,7 @@ mod tests {
 
     /// Build a session of `entry_count` entries, but only fill `played` of them
     /// with results.  Used to simulate a course that was aborted by a Failed.
-    fn make_partial_session(
+    pub(crate) fn make_partial_session(
         entry_count: usize,
         played: Vec<(ScoreState, u32, bmz_core::clear::ClearType)>,
     ) -> ActiveCourseSession {
@@ -825,6 +825,7 @@ mod tests {
                         stored,
                         summary,
                         gauge_carry: Vec::new(),
+                        lr2_course_hp_dead: false,
                         course_combo,
                         course_max_combo,
                         replay_playback: false,

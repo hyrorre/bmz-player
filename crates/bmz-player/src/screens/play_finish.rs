@@ -58,6 +58,9 @@ pub struct FinishedPlaySession {
     pub summary: ResultSummary,
     pub lane_details: Option<Arc<ResultLaneDetails>>,
     pub gauge_carry: Vec<GaugeCarryValue>,
+    /// LR2 courses only: the gauge in play ended below HP 2, which auto shift
+    /// plays on past. See [`Self::ends_course`].
+    pub lr2_course_hp_dead: bool,
     pub course_combo: u32,
     pub course_max_combo: u32,
     pub replay_playback: bool,
@@ -74,6 +77,13 @@ pub struct FinishedPlaySession {
 }
 
 impl FinishedPlaySession {
+    /// No further course stage is played. A stage that is Failed ends the
+    /// course; so does an LR2 course gauge below 2, even on a full combo, as
+    /// OpenLR2 checks the raw HP of the gauge in play before the next stage.
+    pub fn ends_course(&self) -> bool {
+        self.result.clear_type == ClearType::Failed || self.lr2_course_hp_dead
+    }
+
     pub(crate) fn ranking_total_notes(&self) -> Option<u32> {
         crate::ir::ranking::play_total_notes(
             &self.assist,
@@ -347,6 +357,7 @@ pub struct FinishSessionSnapshot {
     start_gauge: GaugeType,
     gauge_auto_shift: RecordedGaugeAutoShift,
     lr2_course_gauge: Option<bmz_gameplay::gauge::LegacyCourseType>,
+    lr2_course_hp_dead: bool,
     assist_easy_equal_damage: bool,
     course_combo: u32,
     course_max_combo: u32,
@@ -528,6 +539,8 @@ impl FinishSessionSnapshot {
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
             lr2_course_gauge: session.gauge.legacy_course,
+            lr2_course_hp_dead: session.gauge.legacy_course.is_some()
+                && session.gauge.current().legacy_hp.is_some_and(|hp| hp < 2.0),
             assist_easy_equal_damage: session.gauge.configured_assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
@@ -887,6 +900,7 @@ fn finish_session_snapshot_result(
         summary,
         lane_details: Some(Arc::new(lane_details)),
         gauge_carry: snapshot.gauge_carry.clone(),
+        lr2_course_hp_dead: snapshot.lr2_course_hp_dead,
         course_combo: snapshot.course_combo,
         course_max_combo: snapshot.course_max_combo,
         replay_playback,
