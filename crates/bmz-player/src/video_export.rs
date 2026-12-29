@@ -189,6 +189,12 @@ fn run_attempt(
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };
     let mut renderer = Renderer::default();
+    // The direct NVENC worker can only consume a DX12 target. The parent
+    // retries with normal backend selection and readback on DirectFailure.
+    #[cfg(windows)]
+    if allow_direct {
+        renderer.set_backend(bmz_render::renderer::WgpuBackend::Dx12);
+    }
     timing::ExportTiming::measure(&mut phases.device, || {
         renderer.attach_offscreen_for_video(
             SurfaceSize { width: options.width, height: options.height },
