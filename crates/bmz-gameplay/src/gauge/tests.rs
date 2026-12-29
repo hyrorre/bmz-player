@@ -1463,21 +1463,23 @@ fn legacy_course_damage_tables_match_openlr2() {
         let grade = [-2.0, -3.0, -2.0, 0.04, 0.1, 0.1];
         assert_eq!(
             legacy_course_judge_damage(GRADE, total, notes),
-            Some([grade, hard(0.04), death, grade])
+            [grade, hard(0.04), death, grade]
         );
         assert_eq!(
             legacy_course_judge_damage(OTHER, total, notes),
-            Some([
+            [
                 [-1.5, -2.0, -1.5, 0.04, 0.1, 0.1],
                 hard(0.05),
                 death,
                 [-1.2, -1.6, -1.2, 0.048, 0.12, 0.12],
-            ])
+            ]
         );
     }
     let hard = legacy_course_gauge_rule(GaugeType::Hard, GRADE, 200.0, 300).unwrap();
     assert_eq!(hard.damage[..3], [-5.6, -28.0, -16.799999999999997]);
-    assert_eq!(legacy_course_judge_damage(GRADE, 300.0, 0), None);
+    assert_eq!(legacy_course_judge_damage(GRADE, 300.0, 0), [[0.0; 6]; 4]);
+    // A single song without notes still has no table.
+    assert_eq!(legacy_judge_damage(300.0, 0), None);
     assert_eq!(legacy_course_gauge_rule(GaugeType::Class, GRADE, 300.0, 100), None);
 }
 
@@ -1732,5 +1734,29 @@ fn only_lr2_course_best_clear_keeps_its_floor_above_the_selected_gauge() {
         gauge.auto_shift_if_needed();
         assert_eq!(gauge.selected, GaugeType::Normal);
         assert_eq!(gauge.result_gauge().definition.gauge_type, expected, "{course:?}");
+    }
+}
+
+#[test]
+fn legacy_course_stage_without_notes_keeps_the_exact_hp() {
+    for course in [GRADE, OTHER] {
+        for hp in [2.0, 2.000000001, 57.3] {
+            let mut gauge =
+                lr2_course(GaugeType::Normal, course, 300.0, 0, GaugeAutoShiftMode::Off);
+            let carried: Vec<_> = gauge
+                .carry_values()
+                .into_iter()
+                .map(|value| GaugeCarryValue { legacy_hp: Some(hp), value: hp as f32, ..value })
+                .collect();
+            gauge.set_initial_values(&carried);
+            // Judgements don't move the gauge, as in OpenLR2.
+            for judge in [Judge::EmptyPoor, Judge::Poor, Judge::PGreat] {
+                gauge.apply_judge(judge, 1.0);
+            }
+            assert_eq!(gauge.carry_values(), carried, "{course:?} {hp}");
+            // Mines do, and GROOVE stops at 2.
+            gauge.apply_mine(100.0);
+            assert_eq!(gauge.current().legacy_hp, Some(2.0), "{course:?} {hp}");
+        }
     }
 }

@@ -86,7 +86,7 @@ pub fn legacy_course_gauge_rule(
     total: f64,
     total_notes: u32,
 ) -> Option<LegacyGaugeRule> {
-    let table = legacy_course_judge_damage(course, total, total_notes)?;
+    let table = legacy_course_judge_damage(course, total, total_notes);
     let (index, mine_floor_two) = match gauge_type {
         GaugeType::Normal => (0, true),
         GaugeType::Hard => (1, false),
@@ -99,18 +99,19 @@ pub fn legacy_course_gauge_rule(
 
 /// OpenLR2 `judge_damage` for a course stage. Rows are GROOVE, HARD, DEATH,
 /// EASY; judges are in LR2 order. TOTAL and the note count only scale HARD's
-/// damage. `None` without notes, like [`legacy_judge_damage`].
+/// damage. Without notes the table is all 0: `ParseBmsFile` skips it, over the
+/// zeroes of the new stage's `PLAYERSTATUS`. The gauge keeps its exact HP.
 pub fn legacy_course_judge_damage(
     course: LegacyCourseType,
     total: f64,
     total_notes: u32,
-) -> Option<[[f64; 6]; 4]> {
+) -> [[f64; 6]; 4] {
     if total_notes == 0 {
-        return None;
+        return [[0.0; 6]; 4];
     }
     let dmg = legacy_hard_damage(total, total_notes);
     let death = [0.0, -100.0, -100.0, 0.0, 0.0, 0.0];
-    Some(match course {
+    match course {
         LegacyCourseType::Grade => [
             [-2.0, -3.0, -2.0, 0.04, 0.1, 0.1],
             [dmg * -2.0, dmg * -10.0, dmg * -6.0, 0.04, 0.1, 0.1],
@@ -123,7 +124,7 @@ pub fn legacy_course_judge_damage(
             death,
             [-1.2, -1.6, -1.2, 0.048, 0.12, 0.12],
         ],
-    })
+    }
 }
 
 /// OpenLR2's whole `judge_damage[gauge][judge]` table for a single song.

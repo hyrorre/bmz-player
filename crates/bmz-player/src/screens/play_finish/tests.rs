@@ -4083,3 +4083,70 @@ fn lr2_course_best_clear_judges_the_last_stage_with_its_floor() {
         }
     }
 }
+
+#[test]
+fn lr2_course_stage_without_notes_keeps_the_exact_hp() {
+    use bmz_core::course::CourseClassConstraint;
+
+    let start = || crate::screens::play_start::PlayStartOptions {
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        ..Default::default()
+    };
+    // PGREAT, a missed note, then a mine that leaves GROOVE just at or above 2.
+    for (damage, hp, clear) in
+        [(96.0, 2.0, ClearType::Failed), (95.999999999, 2.000000001, ClearType::Normal)]
+    {
+        let mut first = chart();
+        first.lane_notes[Lane::Key1.index()] =
+            vec![key1_note(1, 1_000_000), key1_note(2, 1_500_000)];
+        first.total_notes = 2;
+        first.end_time = TimeUs(3_000_000);
+        let inputs = [
+            (Lane::Key1, InputKind::Press, 1_000_000),
+            (Lane::Key1, InputKind::Release, 1_040_000),
+            (Lane::Key2, InputKind::Press, 1_900_000),
+        ];
+        let mut bgm_only = chart();
+        bgm_only.lane_notes[Lane::Key1.index()] = Vec::new();
+        bgm_only.total_notes = 0;
+        bgm_only.end_time = TimeUs(3_000_000);
+
+        // The stage without notes as the last one, then as a middle one.
+        for stages in [2, 3] {
+            let (_, _, mut course) = finished_lr2_stage(
+                first.clone(),
+                &inputs,
+                &[(2_000_000, damage)],
+                CourseClassConstraint::None,
+                start(),
+                stages,
+            );
+            let (_, _, options) = course.next_stage_start().unwrap();
+            let (finished, _, _) = finished_lr2_stage(
+                bgm_only.clone(),
+                &[],
+                &[],
+                CourseClassConstraint::None,
+                options,
+                stages,
+            );
+            course
+                .entry_results
+                .push(crate::screens::course_session::CourseEntryResult { chart_id: 2, finished });
+            course.current_index = 2;
+
+            if stages == 2 {
+                assert_eq!(course.into_result().final_clear_type, clear, "{hp}");
+            } else {
+                let (_, _, options) = course.next_stage_start().unwrap();
+                let groove = options
+                    .initial_gauge_values
+                    .unwrap()
+                    .into_iter()
+                    .find(|value| value.gauge_type == GaugeType::Normal)
+                    .unwrap();
+                assert!((groove.legacy_hp.unwrap() - hp).abs() < 1e-12, "{hp}: {groove:?}");
+            }
+        }
+    }
+}

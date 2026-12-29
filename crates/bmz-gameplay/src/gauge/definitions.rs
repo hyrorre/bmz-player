@@ -107,7 +107,7 @@ pub(super) fn legacy_gauge_definitions() -> Vec<GaugeDefinition> {
 
 /// OpenLR2 のコースゲージ。コースで使うゲージ（段位は GROOVE / HARD / HAZARD、
 /// その他は EASY を加えた4種）だけを返し、判定は `legacy_course_gauge_rule` が行う。
-/// `values` はノーツ0で `legacy` が作れない譜面向けの保険。
+/// `values` は定義の形を埋めるだけで、判定は常に `legacy` の表を使う。
 fn legacy_course_gauge_definitions(course: LegacyCourseType) -> Vec<GaugeDefinition> {
     let grade = course == LegacyCourseType::Grade;
     let groove_bad = if grade { [-2.0, -3.0, -2.0] } else { [-1.5, -2.0, -1.5] };
