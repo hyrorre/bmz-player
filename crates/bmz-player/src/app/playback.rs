@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use bmz_arena_proto::{PlayEndReason, PlayId, PlayResult, Tick};
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::PlayState;
+use bmz_render::snapshot::RenderSnapshot;
 use tokio::sync::{mpsc, oneshot};
 
 use super::WinitApp;
@@ -131,14 +132,33 @@ impl WinitApp {
         }
         let Some(active) = active else { return events.cancel() };
         let game = &active.running.gameplay;
-        let state = game.session.state;
+        events.publish_frame(
+            game.session.state,
+            self.play.play_ending.is_some(),
+            game.published_snapshot(),
+            game.result.as_ref().map(|result| &result.snapshot),
+        );
+    }
+}
+
+impl Publisher {
+    fn publish_frame(
+        &mut self,
+        state: PlayState,
+        ending: bool,
+        frame: Option<&RenderSnapshot>,
+        result: Option<&FinishSessionSnapshot>,
+    ) {
         let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
-        if self.play.play_ending.is_some() && !terminal {
-            events.cancel();
-            return;
+        if ending && !terminal {
+            return self.cancel();
         }
-        let frame = game.published_snapshot();
-        events.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
+        // Permission may have arrived while saving the score. Resolve the end
+        // before observe() can expose a stopped play or queue a progress sample.
+        if terminal && matches!(self.attempt, Some(Attempt { phase: Phase::Checking(_), .. })) {
+            return self.finish(state, result);
+        }
+        self.observe(frame.is_some_and(|snapshot| snapshot.time.0 >= 0), Instant::now(), |id| {
             frame.map(|snapshot| Tick {
                 play_id: id,
                 time_us: snapshot.time.0,
@@ -153,7 +173,7 @@ impl WinitApp {
         });
         // Scores can settle during the outro, before the play really ends.
         if terminal {
-            events.finish(state, game.result.as_ref().map(|result| &result.snapshot));
+            self.finish(state, result);
         }
     }
 }

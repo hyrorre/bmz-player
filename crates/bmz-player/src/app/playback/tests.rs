@@ -2,6 +2,9 @@ use super::*;
 use crate::screens::play_finish::fixture_finished_session;
 use serde_json::{Value, json};
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod retry;
+
 fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
     events.cancel();
     let (allow, check) = oneshot::channel();
@@ -130,6 +133,46 @@ fn settled_results_use_the_actual_rule_and_report_gauge_failure_once() {
             assert_eq!(end["max_combo"], 5);
             assert!(rx.is_empty());
         }
+    }
+}
+
+#[test]
+fn permission_on_the_manual_stop_frame_keeps_the_play_private() {
+    let (mut events, rx) = channel();
+    let rule = RuleMode::Dx;
+    let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
+    let snapshot = result(rule, PlayState::Failed, true);
+    // Permission arrived during score saving, before the window published this frame.
+    prepare(&mut events, rule).send(()).unwrap();
+    events.publish_frame(PlayState::Failed, true, Some(&frame), Some(&snapshot));
+    events.poll_finished();
+    assert!(rx.is_empty());
+    assert!(events.attempt.is_none());
+    assert_eq!(events.last_id, PlayId(0));
+}
+
+#[test]
+fn permission_on_the_terminal_frame_publishes_only_the_result_sequence() {
+    let (mut events, mut rx) = channel();
+    let rule = RuleMode::Dx;
+    let frame = RenderSnapshot { ex_score: 8, combo: 5, ..Default::default() };
+    for (id, state, reason) in
+        [(1, PlayState::Failed, "failed"), (2, PlayState::Finished, "finished")]
+    {
+        let snapshot = result(rule, state, false);
+        prepare(&mut events, rule).send(()).unwrap();
+        events.publish_frame(state, true, Some(&frame), Some(&snapshot));
+        events.poll_finished();
+        for event in ["ready", "started", "finished"] {
+            let message = read(&mut rx);
+            assert_eq!(message["event"], event);
+            assert_eq!(message["play_id"], id);
+            if event == "finished" {
+                assert_eq!(message["reason"], reason);
+                assert_eq!(message["ex_score"], 8);
+            }
+        }
+        assert!(rx.is_empty());
     }
 }
 
