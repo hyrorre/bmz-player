@@ -10,6 +10,7 @@ use crate::{
         build_prepared_play_session_from_preloaded, preload_prepared_play_chart,
         prepare_play_chart,
     },
+    screens::select_model::ReplaySlotSelection,
     storage::{
         library_db::LibraryDatabase,
         migration::{LIBRARY_MIGRATIONS, run_migrations},
@@ -153,6 +154,33 @@ pub(super) fn load_inputs_with_profile(
     load_inputs_with_seed(options, paths, profile_id, profile, seed)
 }
 
+/// A CLI export has no Select snapshot. Match the file contents first and
+/// prefer the registered path if copies were scanned with different branches.
+pub(crate) fn registered_slot_selection(
+    paths: &AppPaths,
+    chart_path: &Path,
+    sha256: [u8; 32],
+    profile: &ProfileConfig,
+) -> Result<Option<ReplaySlotSelection>> {
+    if !paths.library_db.is_file() {
+        return Ok(None);
+    }
+    let db = LibraryDatabase::open_read_only(&paths.library_db)?;
+    let charts = db.list_charts_by_sha256(sha256)?;
+    let Some(mut chart) = charts.first() else { return Ok(None) };
+    if charts.len() > 1
+        && let Some(id) = db.chart_id_by_chart_file_path(chart_path)?
+        && let Some(matching) = charts.iter().find(|row| row.chart_id == id)
+    {
+        chart = matching;
+    }
+    Ok(Some(ReplaySlotSelection::for_chart(
+        chart,
+        profile,
+        crate::app::offline_play_options(profile).double_option,
+    )))
+}
+
 pub(super) fn load_inputs_with_seed(
     options: &VideoExportOptions,
     paths: &AppPaths,
@@ -168,7 +196,8 @@ pub(super) fn load_inputs_with_seed(
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
     let mut profile = profile;
-    let result_modes = profile.as_ref().and_then(queued::QueuedExportProfile::result_modes);
+    let result_mode = profile.as_ref().and_then(|snapshot| snapshot.result_source_mode);
+    let queued_slot = profile.as_ref().and_then(|snapshot| snapshot.slot_selection);
     let result_replay = profile.as_mut().and_then(|snapshot| snapshot.result_replay.take());
     let (mut profile, ir_table_source_prefix) = match profile {
         Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
@@ -231,7 +260,22 @@ pub(super) fn load_inputs_with_seed(
             Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
-    let modes = result_modes.unwrap_or(imported.chart.metadata.key_modes);
+    let sha256 = imported.chart.identity.file_sha256;
+    let slot_selection = if let Some(slot) = queued_slot {
+        ensure!(
+            options.replay_slot.is_some() && slot.key.chart_sha256 == sha256,
+            "replay slot chart changed"
+        );
+        Some(slot)
+    } else if options.replay_slot.is_some() {
+        registered_slot_selection(paths, &chart_path, sha256, &profile)?
+    } else {
+        None
+    };
+    let modes = result_mode
+        .or_else(|| slot_selection.map(|slot| slot.source_mode))
+        .map(bmz_core::key_mode::PlayKeyModes::from_import)
+        .unwrap_or(imported.chart.metadata.key_modes);
     profile.activate_chart_modes(modes.source(), modes.input());
     profile.set_cli_play(options.play_overrides.clone());
     let scores = profile_paths
@@ -253,22 +297,27 @@ pub(super) fn load_inputs_with_seed(
         // Export options retain the 1-based CLI / chart tools selection,
         // including when serialized for the video worker. DB rows start at 0.
         ensure!((1..=4).contains(&slot), "replay slot must be 1..4");
-        let key = crate::storage::score_db::ScoreKey::with_options(
-            imported.chart.identity.file_sha256,
-            crate::ln_policy::score_ln_policy_for_chart(
-                profile.play.ln_mode_policy,
-                &imported.chart,
-            ),
-            crate::app::offline_play_options(&profile)
-                .double_option
-                .normalize_for_key_mode(crate::play_key_modes::playback_source_mode(
+        let key = if let Some(selection) = slot_selection {
+            selection.key
+        } else {
+            // Unregistered files have only the layout of this import.
+            crate::storage::score_db::ScoreKey::with_options(
+                sha256,
+                crate::ln_policy::score_ln_policy_for_chart(
+                    profile.play.ln_mode_policy,
                     &imported.chart,
-                    profile.play.rule_mode,
-                    Default::default(),
-                ))
-                .score_bucket(),
-            profile.play.rule_mode,
-        );
+                ),
+                crate::app::offline_play_options(&profile)
+                    .double_option
+                    .normalize_for_key_mode(crate::play_key_modes::playback_source_mode(
+                        &imported.chart,
+                        profile.play.rule_mode,
+                        Default::default(),
+                    ))
+                    .score_bucket(),
+                profile.play.rule_mode,
+            )
+        };
         let record = scores
             .as_ref()
             .context("profile has no score database")?
@@ -281,7 +330,7 @@ pub(super) fn load_inputs_with_seed(
     };
     // Result exports have already frozen the source slot and copied the played HS-FIX.
     // A new import can select another branch and must not overwrite that slot.
-    if result_modes.is_none() && imported.chart.metadata.lr2_dsc {
+    if result_mode.is_none() && imported.chart.metadata.lr2_dsc {
         let rule =
             replay.as_ref().and_then(ReplayFile::playback_rule).unwrap_or(profile.play.rule_mode);
         let version = replay.as_ref().map(ReplayFile::lr2_read_version).unwrap_or_default();

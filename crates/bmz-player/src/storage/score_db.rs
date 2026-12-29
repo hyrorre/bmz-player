@@ -232,7 +232,7 @@ pub struct ChartUpdateTimes {
     pub score: Vec<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScoreKey {
     pub chart_sha256: [u8; 32],
     pub ln_policy: LnScorePolicy,

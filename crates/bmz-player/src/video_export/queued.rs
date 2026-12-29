@@ -1,4 +1,5 @@
 use super::*;
+use crate::screens::select_model::ReplaySlotSelection;
 use serde::{Deserialize, Serialize};
 use std::{io, process::ExitCode};
 
@@ -16,6 +17,7 @@ pub(crate) struct QueuedExport {
 pub(crate) struct QueuedExportProfile {
     pub(crate) profile_toml: String,
     pub(crate) ir_table_source_prefix: Option<String>,
+    pub(crate) slot_selection: Option<ReplaySlotSelection>,
     /// Frozen before restoring the K7 mirror. The worker can initially import
     /// a different branch than the one chosen for the recorded attempt.
     pub(crate) result_source_mode: Option<bmz_core::lane::KeyMode>,
@@ -23,8 +25,10 @@ pub(crate) struct QueuedExportProfile {
 }
 
 impl QueuedExportProfile {
-    pub(super) fn result_modes(&self) -> Option<bmz_core::key_mode::PlayKeyModes> {
-        self.result_source_mode.map(bmz_core::key_mode::PlayKeyModes::from_import)
+    pub(super) fn frozen_modes(&self) -> Option<bmz_core::key_mode::PlayKeyModes> {
+        self.result_source_mode
+            .or_else(|| self.slot_selection.map(|selection| selection.source_mode))
+            .map(bmz_core::key_mode::PlayKeyModes::from_import)
     }
 }
 
@@ -55,7 +59,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
                 profile_id,
                 Some(toml::from_str(&request.profile.profile_toml)?),
                 request.profile.result_replay.as_deref(),
-                request.profile.result_modes(),
+                request.profile.frozen_modes(),
             );
         }
         let _logging = initialize_worker_logging(&paths)?;

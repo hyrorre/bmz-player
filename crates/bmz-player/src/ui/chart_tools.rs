@@ -343,7 +343,7 @@ impl VideoExportPanel {
                     chart.sha256,
                     &chart.title,
                     row.table_text.table_level.as_str(),
-                    self.export_profile(paths, profile)?,
+                    self.export_profile(paths, profile, Some(chart))?,
                     None,
                 )
             }
@@ -381,6 +381,7 @@ impl VideoExportPanel {
         &self,
         paths: &AppPaths,
         current: &ProfileConfig,
+        chart: Option<&crate::storage::library_db::ChartListItem>,
     ) -> Result<QueuedExportProfile> {
         let profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
             let root = crate::paths::resolve_profile_paths(paths, id)?;
@@ -389,7 +390,9 @@ impl VideoExportPanel {
         } else {
             current.clone()
         };
-        Self::snapshot(profile)
+        let slot_chart = chart
+            .filter(|_| self.values.get("--replay-slot").is_some_and(|s| !s.trim().is_empty()));
+        Self::snapshot(profile, slot_chart)
     }
 
     pub(crate) fn result_snapshot(
@@ -398,12 +401,22 @@ impl VideoExportPanel {
     ) -> Result<QueuedExportProfile> {
         let snapshot = crate::app::result_video_export_profile(profile, play);
         let source = snapshot.active_source_mode;
-        let mut queued = Self::snapshot(snapshot)?;
+        let mut queued = Self::snapshot(snapshot, None)?;
         queued.result_source_mode = Some(source.raw());
         Ok(queued)
     }
 
-    fn snapshot(mut profile: ProfileConfig) -> Result<QueuedExportProfile> {
+    pub(crate) fn snapshot(
+        mut profile: ProfileConfig,
+        slot_chart: Option<&crate::storage::library_db::ChartListItem>,
+    ) -> Result<QueuedExportProfile> {
+        let slot_selection = slot_chart.map(|chart| {
+            crate::screens::select_model::ReplaySlotSelection::for_chart(
+                chart,
+                &profile,
+                crate::app::offline_play_options(&profile).double_option,
+            )
+        });
         // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
         profile.sync_active_play_mode();
         profile.activate_play_mode(bmz_core::key_mode::InputKeyMode::K7);
@@ -413,6 +426,7 @@ impl VideoExportPanel {
         Ok(QueuedExportProfile {
             profile_toml: toml::to_string(&profile)?,
             ir_table_source_prefix,
+            slot_selection,
             result_source_mode: None,
             result_replay: None,
         })
@@ -744,7 +758,7 @@ mod tests {
                 PlayKeyModes::try_new(SourceKeyMode::K7, transformation).unwrap(),
             );
             let snapshot = crate::app::result_video_export_profile(&profile, &play);
-            let queued = VideoExportPanel::snapshot(snapshot).unwrap();
+            let queued = VideoExportPanel::snapshot(snapshot, None).unwrap();
             let export: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
             assert_eq!(
                 export.play_mode_config(bmz_core::key_mode::InputKeyMode::K7).hs_fix,
@@ -951,6 +965,52 @@ mod tests {
     }
 
     #[test]
+    fn video_export_queue_uses_the_chosen_profiles_rule_for_replay_slots() {
+        use crate::screens::select_model::{SelectItem, load_select_items_in_folder};
+        use bmz_core::key_mode::InputKeyMode;
+        use bmz_gameplay::rule::RuleMode;
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("slot.bms");
+        std::fs::write(&path, "#TITLE Slot\n#BPM 120\n#00119:01\n").unwrap();
+        let imported =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+                .unwrap();
+        let sha256 = imported.chart.identity.file_sha256;
+        let items = load_select_items_in_folder(
+            &boot.library_db,
+            &boot.score_db,
+            data.paths.data_dir.to_str().unwrap(),
+            crate::ln_policy::LnPolicySetting::AutoLn,
+        )
+        .unwrap();
+        let [SelectItem::Chart(row)] = items.as_slice() else { panic!("expected chart row") };
+        let mut current = boot.profile_config.clone();
+        current.activate_play_mode(InputKeyMode::K7);
+        current.play.rule_mode = RuleMode::Beatoraja;
+        let mut other = current.clone();
+        other.id = "other".into();
+        other.play.rule_mode = RuleMode::Dx;
+        let paths = crate::paths::resolve_profile_paths(&data.paths, &other.id).unwrap();
+        crate::config::save::save_profile_config(&paths.profile_toml, &other).unwrap();
+
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256, title: "Busy".into(), inspect: false }),
+            ..Default::default()
+        };
+        panel.values.insert("--replay-slot", "1".into());
+        for (id, rule) in [(None, RuleMode::Beatoraja), (Some(other.id), RuleMode::Dx)] {
+            panel.profile = id;
+            panel.start(VideoExportTarget::Select(row), &data.paths, &current, false).unwrap();
+            let queued = panel.pending.pop_front().unwrap();
+            let key = queued.profile.slot_selection.unwrap().key;
+            assert_eq!(key.chart_sha256, sha256);
+            assert_eq!(key.rule_mode, rule);
+        }
+    }
+
+    #[test]
     fn video_export_queue_preserves_the_selected_profiles_ir_table_memberships() {
         use crate::config::{profile_config::IrProviderConfig, save::save_profile_config};
         use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
@@ -1066,6 +1126,7 @@ mod tests {
                 use_default_directory: true,
                 profile: QueuedExportProfile {
                     result_replay: None,
+                    slot_selection: None,
                     result_source_mode: None,
                     profile_toml: String::new(),
                     ir_table_source_prefix: None,
@@ -1203,7 +1264,7 @@ mod tests {
                 output: output.clone(),
                 use_default_directory: false,
                 args: panel.args("default", output, false, false),
-                profile: panel.export_profile(&paths, &profile).unwrap(),
+                profile: panel.export_profile(&paths, &profile, None).unwrap(),
             });
         }
         assert_eq!(panel.pending.len(), 1);
@@ -1328,7 +1389,7 @@ mod tests {
                     output: output.clone(),
                     use_default_directory,
                     args: panel.args("default", output, false, false),
-                    profile: panel.export_profile(&paths, &snapshot).unwrap(),
+                    profile: panel.export_profile(&paths, &snapshot, None).unwrap(),
                 });
             }
             assert_eq!(panel.pending.len(), 1);

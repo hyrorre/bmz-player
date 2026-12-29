@@ -1222,6 +1222,7 @@ fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
             profile_toml: fs::read_to_string(fixture.root.join("profiles/default/profile.toml"))
                 .unwrap(),
             ir_table_source_prefix: None,
+            slot_selection: None,
             result_source_mode: None,
             result_replay: Some(Box::new(
                 crate::storage::replay::load_replay(
@@ -1311,6 +1312,159 @@ fn result_worker_uses_original_score_slot_and_played_hs_fix() {
         assert_eq!(prepared.profile.play.hs_fix, HsFixConfig::MaxBpm);
         assert_eq!(prepared.play.session.hsfix_index, 2); // MAX BPM
     }
+}
+
+fn registered_random_slot() -> (Fixture, ProfileConfig, crate::storage::library_db::ChartListItem) {
+    use crate::config::{load::load_profile_config, save::save_profile_config};
+    use crate::storage::library_db::LibraryDatabase;
+    use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+    let mut fixture = Fixture::new();
+    fs::write(
+        &fixture.options.chart,
+        "#BPM 120\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n",
+    )
+    .unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = load_profile_config(&path).unwrap();
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    save_profile_config(&path, &profile).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+    let imported = crate::storage::import::import_chart_file(
+        &mut db,
+        &fixture.options.chart,
+        None,
+        Some(0),
+        0,
+    )
+    .unwrap();
+    assert_eq!(imported.chart.source_key_mode(), SourceKeyMode::K7);
+    let row = db.list_charts_by_ids(&[imported.chart_id]).unwrap().pop().unwrap();
+    drop(db);
+    fixture.options.seed = Some(0);
+    fixture.save_replay();
+    (fixture, profile, row)
+}
+
+#[test]
+fn replay_slot_uses_the_registered_layout_independent_of_the_import_seed() {
+    use bmz_core::key_mode::SourceKeyMode;
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, _, _) = registered_random_slot();
+    for seed in [0, 4096] {
+        let prepared = prepare::load_inputs_with_seed(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            None,
+            seed,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.play.score_key.rule_mode, RuleMode::Beatoraja);
+        assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+    }
+}
+
+#[test]
+fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_gameplay::rule::RuleMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let copy = fixture.root.join("copy.bms");
+    fs::copy(&fixture.options.chart, &copy).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let other = import_chart_file(&mut db, &copy, None, Some(4096), 1).unwrap();
+    assert_ne!(row.chart_id, other.chart_id);
+    drop(db);
+    for (path, rule) in [(&fixture.options.chart, RuleMode::Beatoraja), (&copy, RuleMode::Dx)] {
+        let selection =
+            prepare::registered_slot_selection(&fixture.paths, path, row.sha256, &profile)
+                .unwrap()
+                .unwrap();
+        assert_eq!(selection.key.rule_mode, rule);
+    }
+}
+
+#[test]
+fn queued_slot_keeps_the_selected_rule_when_a_rescan_finds_a_different_layout() {
+    use crate::storage::{library_db::LibraryDatabase, score_db::ScoreDatabase};
+    use crate::ui::chart_tools::VideoExportPanel;
+    use bmz_core::key_mode::SourceKeyMode;
+    use bmz_gameplay::rule::RuleMode;
+
+    let (mut fixture, profile, row) = registered_random_slot();
+    let queued = VideoExportPanel::snapshot(profile, Some(&row)).unwrap();
+    let key = queued.slot_selection.unwrap().key;
+    let bytes = serde_json::to_vec(&queued).unwrap();
+    let root = fixture.root.join("profiles/default");
+    let mut scores = ScoreDatabase::open(&root.join("score.db")).unwrap();
+    let mut seven = scores.replay_slot(key, 0).unwrap().unwrap();
+    fs::rename(root.join(&seven.replay_path), root.join("replay/seven.json")).unwrap();
+    seven.replay_path = "replay/seven.json".into();
+    scores.upsert_replay_slot(&seven).unwrap();
+    drop(scores);
+    // The same slot number now also exists for the five-key DX rule.
+    fixture.options.replay_slot = None;
+    fixture.options.seed = Some(4096);
+    fixture.save_replay();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let updated = crate::storage::import::import_chart_file(
+        &mut db,
+        &fixture.options.chart,
+        None,
+        Some(4096),
+        1,
+    )
+    .unwrap();
+    assert_eq!(updated.chart.source_key_mode(), SourceKeyMode::K5);
+    drop(db);
+
+    for (snapshot, seed, source, rule, branch) in [
+        (None, 0, SourceKeyMode::K5, RuleMode::Dx, 1),
+        (
+            Some(serde_json::from_slice(&bytes).unwrap()),
+            4096,
+            SourceKeyMode::K7,
+            RuleMode::Beatoraja,
+            2,
+        ),
+    ] {
+        let prepared = prepare::load_inputs_with_seed(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            snapshot,
+            seed,
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        assert_eq!(prepared.profile.active_source_mode, source);
+        assert_eq!(prepared.play.score_key.rule_mode, rule);
+        assert_eq!(prepared.play.applied_arrange.bms_random_choices, [branch]);
+    }
+
+    fs::write(&fixture.options.chart, "#BPM 120\n#00111:01\n").unwrap();
+    let err = prepare::load_inputs_with_seed(
+        &fixture.options,
+        &fixture.paths,
+        Some("default"),
+        Some(queued),
+        0,
+    )
+    .err()
+    .expect("a replacement chart cannot use the queued slot");
+    assert!(err.to_string().contains("replay slot chart changed"));
 }
 
 #[test]
@@ -1821,6 +1975,7 @@ fn recorded_chart_modifiers_match_live_judgements_in_slots_courses_and_video() {
     fixture.options.seed = None;
     let snapshot = queued::QueuedExportProfile {
         profile_toml: toml::to_string(&profile).unwrap(),
+        slot_selection: None,
         result_source_mode: None,
         ir_table_source_prefix: None,
         result_replay: Some(Box::new(file)),

@@ -237,7 +237,7 @@ pub(crate) fn print_effective_with_profile(
     profile_id: Option<&str>,
     profile: Option<ProfileConfig>,
     result_replay: Option<&crate::storage::replay::ReplayFile>,
-    result_modes: Option<bmz_core::key_mode::PlayKeyModes>,
+    frozen_modes: Option<bmz_core::key_mode::PlayKeyModes>,
 ) -> Result<()> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
@@ -275,15 +275,29 @@ pub(crate) fn print_effective_with_profile(
         };
         let mut db = LibraryDatabase::open(std::path::Path::new(":memory:"))?;
         run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS)?;
+        let chart_path = crate::chart_asset::canonical_chart_path(path)?;
         let imported = crate::storage::import::import_chart_file_with_encoding_source(
             &mut db,
-            &crate::chart_asset::canonical_chart_path(path)?,
+            &chart_path,
             None,
             play.seed,
             0,
             Some(&paths.library_db),
         )?;
-        let modes = result_modes.unwrap_or(imported.chart.metadata.key_modes);
+        let modes = if let Some(modes) = frozen_modes {
+            modes
+        } else if matches!(command, super::Command::Export(o) if o.replay_slot.is_some()) {
+            crate::video_export::registered_slot_selection(
+                paths,
+                &chart_path,
+                imported.chart.identity.file_sha256,
+                &profile,
+            )?
+            .map(|slot| bmz_core::key_mode::PlayKeyModes::from_import(slot.source_mode))
+            .unwrap_or(imported.chart.metadata.key_modes)
+        } else {
+            imported.chart.metadata.key_modes
+        };
         profile.activate_chart_modes(modes.source(), modes.input());
     }
     profile.set_cli_play(play.clone());

@@ -106,7 +106,7 @@ bmz-player export video "chart.bms" -o "out.mp4" --codec h265 --encoder auto --b
 | `--codec h264\|h265\|av1` | 映像コーデックです。既定は `h264`。`hevc` は `h265` と同義 |
 | `--encoder MODE` | 既定は `auto`。`software`、`nvenc`、`qsv`、`amf`、`videotoolbox`、`vaapi` を選択可能 |
 | `--bitrate KBPS` | 映像の目標ビットレートを1〜1,000,000 kbpsで指定します。省略時は選択エンコーダーの既定の画質またはビットレート設定 |
-| `--replay-slot 1..4` | 選曲画面と同じ1〜4番を指定します。現在のScoreKeyの保存スロットを使います。未指定ならオートプレイです |
+| `--replay-slot 1..4` | 選曲画面と同じ1〜4番を指定します。ライブラリに登録された譜面の鍵数とLN情報から保存区分を決めます。未指定ならオートプレイです |
 | `--skip-decide` | 決定画面を省略します |
 | `--skip-result` | リザルト画面を省略します |
 | `-B` / `--battle` | 5K・7K・24K譜面をBATTLEスキンでオートプレイ出力します。リプレイスロットとの併用は不可 |
@@ -117,6 +117,10 @@ bmz-player export video "chart.bms" -o "out.mp4" --codec h265 --encoder auto --b
 | `--ffmpeg-mux-args ARGS` | 最後の MP4 結合の追加引数 |
 | `--overwrite` | 既存の動画を上書きします。`--metadata` 指定時はメタデータも上書きします。 |
 | `--metadata` | 動画と一緒に `.export.json` を保存します。既定はオフ |
+
+選曲画面では、キューに追加した時点の譜面と出力用プロファイルからリプレイの保存区分を決めます。
+CLIでは同じ内容の登録譜面を優先し、未登録なら出力時に読み込んだ譜面を使います。
+`#RANDOM` で鍵数が変わる場合も、スロットを特定した後にリプレイの分岐を再現します。
 
 ファイル名の `{table}` は難易度表の記号とレベル（例 `sl1`）、`{title}` は曲名、`{subtitle}` はサブタイトルに置換します。
 選曲画面から出力すると、選択行の難易度表を使います。CLIでは有効な難易度表の順番に従って参照します。
