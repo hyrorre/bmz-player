@@ -27,6 +27,7 @@ fn assist_easy_equal_damage_only_changes_beatoraja_assist_easy_deltas() {
             };
             let base = make(false);
             let mut expected = base.clone();
+            expected.configured_assist_easy_equal_damage = true;
             if rule_mode == RuleMode::Beatoraja {
                 let values = base
                     .gauges
@@ -1294,4 +1295,117 @@ fn legacy_potion_recovery_survives_the_next_judgement() {
     let hp = legacy_hp(&gauge, GaugeType::Normal);
     assert!((hp - 30.4).abs() < 1e-6, "{hp}");
     assert_eq!(gauge.current().value, hp as f32);
+}
+
+/// The HARD damage factor uses `int recover = (int)((TOTAL - 80) * 0.125 / 2)`, raised to 1.
+/// It is 1 up to TOTAL 111 and 2 from 112, so small TOTALs play alike.
+#[test]
+fn legacy_hard_damage_changes_where_lr2_int_recover_changes() {
+    let damage = |total| legacy_gauge_rule(GaugeType::Hard, total, 300).unwrap().damage;
+    assert_eq!(damage(1.0), damage(95.0));
+    assert_eq!(damage(95.0), damage(96.0));
+    assert_eq!(damage(96.0), damage(111.0));
+    assert_eq!(damage(111.0)[..3], [-20.0, -100.0, -60.0]);
+    assert_eq!(damage(112.0)[..3], [-10.0, -50.0, -30.0]);
+}
+
+/// The boundaries of OpenLR2's default TOTAL, with the values the oracle's GROOVE table gives.
+#[test]
+fn legacy_default_total_at_its_note_count_boundaries() {
+    for (notes, total) in [
+        (1, 160.0),
+        (2, 160.0),
+        (399, 223.0),
+        (400, 224.0),
+        (401, 224.0),
+        (599, 287.0),
+        (600, 288.0),
+        (601, 288.0),
+        (2000, 512.0),
+    ] {
+        assert_eq!(openlr2_default_gauge_total(notes), total, "{notes}");
+    }
+}
+
+/// With the LR2 rule, the result of BEST CLEAR is the highest gauge OpenLR2 would take with GAS
+/// (`GetBestClearedGauge`: DEATH, HARD, then GROOVE and EASY at 80%), or ExHard above HARD, which
+/// is sent as HARD. SELECT TO UNDER and a raised bottom gauge never give a higher one, and a
+/// qualified ExHard always comes with a qualified HARD.
+#[test]
+fn legacy_auto_shift_results_never_exceed_openlr2_gas() {
+    // 4 DEATH, 3 HARD (and ExHard), 2 GROOVE, 1 EASY, 0 not an OpenLR2 lamp.
+    fn rank(gauge: &SingleGaugeState) -> u8 {
+        if !gauge.is_qualified() {
+            return 0;
+        }
+        match gauge.definition.gauge_type {
+            GaugeType::Hazard => 4,
+            GaugeType::Hard | GaugeType::ExHard => 3,
+            GaugeType::Normal => 2,
+            GaugeType::Easy => 1,
+            _ => 0,
+        }
+    }
+    fn openlr2_rank(gauge: &GaugeState) -> u8 {
+        let hp = |gauge_type| legacy_hp(gauge, gauge_type);
+        match () {
+            _ if hp(GaugeType::Hazard) >= 2.0 => 4,
+            _ if hp(GaugeType::Hard) >= 2.0 => 3,
+            _ if hp(GaugeType::Normal) >= 80.0 => 2,
+            _ if hp(GaugeType::Easy) >= 80.0 => 1,
+            _ => 0,
+        }
+    }
+    let mut state = 1_u64;
+    let mut random = move |limit: u64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (state >> 33) % limit
+    };
+    let starts = [GaugeType::Hazard, GaugeType::ExHard, GaugeType::Hard, GaugeType::Normal];
+    for _ in 0..400 {
+        let selected = starts[random(starts.len() as u64) as usize];
+        let notes = 20 + random(600) as u32;
+        let total = f64::from(100 + random(500) as u32);
+        let new = |mode, bottom| {
+            let mut gauge = GaugeState::new_with_auto_shift_property_and_rule_mode(
+                selected,
+                mode,
+                total,
+                notes,
+                GaugeProperty::Lr2,
+                RuleMode::Lr2,
+            );
+            gauge.set_bottom_shiftable_gauge(bottom);
+            gauge
+        };
+        let mut gauges = [
+            new(GaugeAutoShiftMode::BestClear, GaugeType::AssistEasy),
+            new(GaugeAutoShiftMode::SelectToUnder, GaugeType::AssistEasy),
+            new(GaugeAutoShiftMode::BestClear, GaugeType::Easy),
+            new(GaugeAutoShiftMode::BestClear, GaugeType::Normal),
+        ];
+        // Most judgements are good ones, so that some plays clear.
+        let misses = 1 + random(40);
+        for _ in 0..notes {
+            let roll = random(100);
+            let judge = match () {
+                _ if roll >= misses => [Judge::PGreat, Judge::Great][random(2) as usize],
+                _ => [Judge::Good, Judge::Bad, Judge::Poor, Judge::EmptyPoor][random(4) as usize],
+            };
+            let mine = random(200) == 0;
+            for gauge in &mut gauges {
+                gauge.apply_judge(judge, 1.0);
+                if mine {
+                    gauge.apply_mine(2.0);
+                }
+            }
+            let qualified = |gauge_type| gauges[0].gauge(gauge_type).unwrap().is_qualified();
+            assert!(!qualified(GaugeType::ExHard) || qualified(GaugeType::Hard));
+        }
+        let openlr2 = openlr2_rank(&gauges[0]);
+        assert_eq!(rank(gauges[0].result_gauge()), openlr2, "{selected:?} {total} {notes}");
+        for gauge in &gauges[1..] {
+            assert!(rank(gauge.result_gauge()) <= openlr2, "{selected:?} {total} {notes}");
+        }
+    }
 }

@@ -4,6 +4,7 @@ use bmz_core::key_mode::SourceKeyMode;
 use std::collections::HashSet;
 use std::time::Instant;
 
+pub(crate) mod arena_options;
 #[cfg(test)]
 mod replay_tests;
 
@@ -1513,6 +1514,22 @@ fn without_unplaced_openlr2_scheme(
 /// Re-reads the chart with OpenLR2's clock under LR2. Returns what was done, and the
 /// pre-re-read key values when the chart was re-read.
 fn apply_legacy_source_timing(
+    library_db: &LibraryDatabase,
+    source: &crate::storage::library_db::ChartSource,
+    import: &mut ImportResult,
+    options: &PlaySessionOptions,
+    verified_bytes: Option<&[u8]>,
+) -> Result<LegacySource> {
+    let registered = source.chart.source_key_mode().unwrap_or(import.chart.source_key_mode());
+    let legacy = read_legacy_source(library_db, source, import, options, verified_bytes)?;
+    // Use the profile tab selected in the library even when the chosen
+    // branch or the LR2 reader changed the playable key count.
+    import.chart.metadata.registered_key_mode =
+        (registered != import.chart.source_key_mode()).then_some(registered);
+    Ok(legacy)
+}
+
+fn read_legacy_source(
     library_db: &LibraryDatabase,
     source: &crate::storage::library_db::ChartSource,
     import: &mut ImportResult,

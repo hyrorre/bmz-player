@@ -6,7 +6,7 @@ use crate::chart::{ChartInfo, JudgeEvent};
 use crate::ids::{AttemptId, PlayId, Seat, SessionId};
 use crate::play::{PlayEndReason, PlayResult, PlayStart, Tick};
 use crate::room::{AbortReason, ErrorCode, RoomState, RoundRecord, Scene, StartStage};
-use crate::rules::PlayOptions;
+use crate::rules::{PlayExtras, PlayOptions};
 use serde::{Deserialize, Serialize};
 
 /// A message between two devices of a room.
@@ -32,6 +32,9 @@ pub enum PeerMessage {
         can_start: bool,
         #[serde(default)]
         reason: Option<ErrorCode>,
+        /// The member's settings as they are now, before anything is decided.
+        #[serde(default, skip_serializing_if = "PlayExtras::is_default")]
+        extras: PlayExtras,
     },
     /// The room state the host generated (host -> everyone or one seat).
     State(RoomState),

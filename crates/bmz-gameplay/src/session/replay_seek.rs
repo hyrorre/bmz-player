@@ -22,6 +22,11 @@ impl ReplaySeekCache {
         Self { replay: None, layout: Some((interval_us, capacity)), disable_hcn_batch: true }
     }
 
+    #[cfg(test)]
+    pub(super) fn checkpoint_count(&self) -> usize {
+        self.replay.as_ref().map_or(0, |replay| replay.checkpoints.len())
+    }
+
     /// Prepare a freshly built session at the requested chart time.
     pub fn prepare(&mut self, session: &mut GameSession, target: TimeUs) {
         prepare_viewer_seek_inner(session, target, Some(self));
@@ -51,15 +56,19 @@ impl ReplaySeekCache {
             return;
         }
         let Some(rules) = Rules::from_session(session) else { return };
-        let events = &session.replay_player.as_ref().unwrap().events;
+        let player = session.replay_player.as_ref().unwrap();
         if !self.replay.as_ref().is_some_and(|replay| {
             Arc::ptr_eq(&replay.chart, &session.chart)
                 && replay.rules == rules
-                && replay.events == *events
+                && replay.events == player.events
+                && replay.late_batch_starts == player.late_batch_starts
+                && replay.input_grace == player.input_grace
         }) {
             self.replay = Some(Box::new(CachedReplay {
                 chart: Arc::clone(&session.chart),
-                events: events.clone(),
+                events: player.events.clone(),
+                late_batch_starts: player.late_batch_starts.clone(),
+                input_grace: player.input_grace.clone(),
                 rules,
                 checkpoints: Vec::new(),
             }));
@@ -92,6 +101,8 @@ impl ReplaySeekCache {
 struct CachedReplay {
     chart: Arc<PlayableChart>,
     events: Vec<bmz_core::replay::ReplayEvent>,
+    late_batch_starts: Vec<usize>,
+    input_grace: Vec<bmz_core::replay::ReplayScorePosition>,
     rules: Rules,
     checkpoints: Vec<(TimeUs, Box<ScoringState>)>,
 }

@@ -54,7 +54,7 @@ impl GaugeRules {
         };
         // Keep ASSIST EASY's own border, lamp, starting value and other
         // metadata. Only the judgment deltas follow EASY's property table.
-        if self.rule_mode == RuleMode::Beatoraja && self.assist_easy_equal_damage {
+        if self.applies_assist_easy_equal_damage() {
             let easy =
                 definitions.iter().find(|def| def.gauge_type == GaugeType::Easy).unwrap().values;
             definitions

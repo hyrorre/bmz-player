@@ -329,32 +329,153 @@ pub(super) fn collect_player_inputs(session: &mut GameSession) {
 
 fn take_due_player_inputs(session: &mut GameSession, now: TimeUs) -> Vec<InputEvent> {
     collect_player_inputs(session);
+    // Preserve later strokes only while another rule can still judge them.
+    // The primary's input cursor, replay and branch positions stay frozen.
+    // A pending stroke may lead the last complete poll. Later, backdated
+    // inputs must stay behind the prefix already delivered by the primary.
+    let delivered = session.conditional.processed_time.max(
+        session.replay_recorder.post_settlement_events.last().map(|event| event.delivery_time()),
+    );
+    let previous_clock = delivered.max(session.replay_recorder.previous_passive);
+    let mut open =
+        session.comparisons.iter().filter(|c| c.session.scoring_closed_at.is_none()).peekable();
+    // A comparison can accept input before its first poll has run.
+    let has_open_comparison = open.peek().is_some();
+    let last = open
+        .filter_map(|c| {
+            let at = c.session.conditional.processed_time?;
+            if !uses_legacy_poll(&c.session) {
+                return Some(at);
+            }
+            // A branch can force a partial poll. Until the end of that
+            // millisecond, later strokes still wait for one shared repoll.
+            if let Some(before) = previous_clock.filter(|t| t.0 < at.0.saturating_add(999)) {
+                return Some(before.max(at));
+            }
+            // The next late batch follows the *whole* polled millisecond.
+            // Keep separate repolls distinct even if only LR2 is still open.
+            let boundary = super::legacy_poll::next_repoll_boundary(
+                at,
+                c.session.conditional.legacy_last_boundary,
+            );
+            Some(TimeUs(boundary.0.saturating_add(999)))
+        })
+        .max()
+        .max(delivered);
+    let start =
+        session.replay_recorder.events.len() + session.replay_recorder.post_settlement_events.len();
     let inputs: Vec<_> = session
         .conditional
         .pending_inputs
-        .take_due(now, None)
+        .take_due(now, last)
         .into_iter()
         .map(|edge| {
             update_lane_edge(session, edge.input, edge.analog, true);
+            if has_open_comparison {
+                record_human_edge(session, edge);
+                queue_post_settlement_edge(&mut session.comparisons, edge);
+            }
             edge.input
         })
         .collect();
-    // After primary settlement each remaining rule owns its delivery boundary.
-    for comparison in &mut session.comparisons {
-        if comparison.session.scoring_closed_at.is_none() {
-            let processed = comparison.session.conditional.processed_time;
-            comparison.inputs.extend(inputs.iter().map(|&input| TimedInput::new(input, processed)));
-        }
-    }
+    session.replay_recorder.finish_input_batch(start);
     update_recent_inputs(session, &inputs, now);
     inputs
+}
+
+/// A conventional judge may already have scored part of the next millisecond.
+/// Only a *complete* millisecond can be repolled on LR2. A branch may have
+/// forced an earlier poll even before all its inputs arrived.
+fn set_comparison_repoll(edge: &mut TimedInput, comparison: &RuleComparison) {
+    let polled = comparison.session.conditional.processed_time;
+    let last = edge.applied_after.map(|at| TimeUs(at.0.saturating_sub(999)));
+    // A backdated release must wait for the preceding press in its lane.
+    // Waiting for an ordinary poll does not create a repoll. In particular,
+    // the press's microseconds must not replace the order of later repolls.
+    let previous = comparison.inputs.iter().rev().find(|p| p.input.lane == edge.input.lane);
+    if let Some(previous) = previous {
+        edge.poll_due = edge.poll_due.max(previous.poll_due);
+    }
+    let ms = edge.poll_due.0.div_euclid(1000);
+    let pending = previous.and_then(|p| p.applied_after.map(|at| (at, p.late_batch)));
+    let completed = last.max(polled).map(|at| {
+        // A branch can force a partial poll. Its remaining strokes wait
+        // together until the millisecond is complete, in live play and on
+        // replay. Subsequent deliveries each trigger their own repoll.
+        let batch = if last == Some(at) { edge.late_batch.saturating_add(1) } else { 0 };
+        (at, batch)
+    });
+    let repoll = completed.max(pending).filter(|(at, _)| at.0 >= 0 && ms <= at.0 / 1000);
+    edge.applied_after = repoll.map(|(at, _)| at);
+    edge.late_batch = repoll.map_or(0, |(_, batch)| batch);
+}
+
+fn queue_post_settlement_edge(comparisons: &mut [RuleComparison], mut edge: TimedInput) {
+    edge.collected_at = None;
+    for comparison in comparisons {
+        if comparison.session.scoring_closed_at.is_none()
+            && edge.input.source == InputSource::Replay
+            && !edge.continues_late_batch
+            && let Some(at) = edge.applied_after
+        {
+            super::comparison::settle_before_repoll(comparison, at, edge.passive_before);
+        }
+        if comparison.session.scoring_closed_at.is_none() {
+            let mut edge = edge;
+            if uses_legacy_poll(&comparison.session) {
+                set_comparison_repoll(&mut edge, comparison);
+            }
+            comparison.inputs.push(edge);
+        }
+    }
+}
+
+/// A replay frame can span the primary's natural settlement. Deliver its
+/// remaining input by timestamp even when the main judge is still open.
+pub(super) fn replay_post_settlement_inputs(session: &mut GameSession, through: TimeUs) {
+    if !session.comparisons.is_empty()
+        && session.replay_lane_mask.is_none()
+        // Primary settlement requires the final branch decision. Its last
+        // poll can share a timestamp with a later comparison-only stroke.
+        && super::conditional::next_evaluation(session).is_none()
+        && let Some(player) = &mut session.replay_player
+        && player.next_post_settlement_index < player.post_settlement_events.len()
+    {
+        // The main replay may be waiting for a complete LR2 poll or a
+        // branch. Keep the whole pending poll ahead of the later stream,
+        // even when a repoll's fractional suffix only expresses order.
+        let through = if let Some(next) = player.events.get(player.next_index) {
+            let mut first = next.delivery_time().0;
+            if session.judge.is_legacy() {
+                first = first.saturating_sub(first.rem_euclid(1000));
+            }
+            let Some(before) = first.checked_sub(1) else { return };
+            through.min(TimeUs(before))
+        } else {
+            through
+        };
+        for edge in player.poll_post_settlement_until(through) {
+            queue_post_settlement_edge(&mut session.comparisons, edge);
+        }
+    }
 }
 
 pub fn process_human_inputs(session: &mut GameSession) -> Vec<JudgementEvent> {
     let now = session.audio_clock.now();
     collect_player_inputs(session);
     let inputs = take_human_scoring_inputs(session, now);
-    apply_timed_inputs(session, inputs, now)
+    apply_primary_inputs(session, inputs, now)
+}
+
+fn apply_primary_inputs(
+    session: &mut GameSession,
+    inputs: Vec<TimedInput>,
+    now: TimeUs,
+) -> Vec<JudgementEvent> {
+    let start = session.replay_recorder.events.len();
+    let events = apply_timed_inputs(session, inputs, now);
+    session.replay_recorder.finish_input_batch(start);
+    events
 }
 
 /// Whether the non-LR2 rules need inputs and passage in time order.
@@ -369,7 +490,7 @@ pub(super) fn uses_legacy_poll(session: &GameSession) -> bool {
     session.judge.is_legacy()
 }
 
-/// 採点を閉じた後の入力を、判定・リプレイ記録・ゲージへ渡さずに表示とキー音へ反映する。
+/// 採点を閉じた後の入力を、主ルールの判定・記録・ゲージへ渡さずに表示とキー音へ反映する。
 ///
 /// 自然確定後の入力は判定窓の外にあるため、通常の処理でも対象ノーツを持たない。
 /// その場合と同じく、キービーム・skin入力イベント・押鍵時のfallbackキー音だけを扱う。
@@ -392,7 +513,7 @@ pub fn present_inputs_after_scoring_closed(session: &mut GameSession, audio_now:
         for timed in inputs {
             // A wider rule may still judge this edge. For the settled primary
             // only a release ending an existing hold can affect the display.
-            queue_comparison_input(session, timed);
+            queue_comparison_inputs(session, std::slice::from_ref(&timed));
             let mut input = timed.input;
             if input.kind != InputKind::Release {
                 continue;
@@ -976,7 +1097,7 @@ pub(super) fn process_timed_inputs(
     let events = if legacy {
         process_legacy_timed_inputs(session, inputs, now)
     } else {
-        apply_timed_inputs(session, inputs, now)
+        apply_primary_inputs(session, inputs, now)
     };
     if session.autoplay.is_some() {
         apply_auto_key_release(session, now);
@@ -998,7 +1119,16 @@ pub(super) fn record_human_edge(session: &mut GameSession, timed: TimedInput) {
         .as_ref()
         .map_or(Some(input.lane), |p| p.record_to_source[input.lane.index()]);
     if let Some(lane) = lane {
-        session.replay_recorder.record_after(InputEvent { lane, ..input }, timed.applied_after);
+        let recorded = InputEvent { lane, ..input };
+        if session.scoring_closed_at.is_some() {
+            session.replay_recorder.record_post_settlement(recorded, timed.applied_after);
+        } else {
+            session.replay_recorder.record_after(
+                recorded,
+                timed.applied_after,
+                session.judge.is_legacy(),
+            );
+        }
     }
 }
 
@@ -1101,7 +1231,7 @@ impl InputScoring for GameSession {
     }
 
     fn judge_edge(&mut self, timed: TimedInput, now: TimeUs) -> (InputEvent, EvaluatedInput) {
-        queue_comparison_input(self, timed);
+        queue_comparison_inputs(self, std::slice::from_ref(&timed));
         record_human_edge(self, timed);
         let mut input = timed.input;
         if input.source == InputSource::Replay {
@@ -1137,13 +1267,52 @@ impl InputScoring for GameSession {
         }
     }
 }
-fn queue_comparison_input(session: &mut GameSession, timed: TimedInput) {
+
+pub(super) fn queue_comparison_inputs(session: &mut GameSession, group: &[TimedInput]) {
+    if group.is_empty() {
+        return;
+    }
     for comparison in &mut session.comparisons {
-        if comparison.session.scoring_closed_at.is_none() {
-            comparison.inputs.push(TimedInput { collected_at: None, ..timed });
+        let other = &comparison.session;
+        if other.scoring_closed_at.is_some() {
+            continue;
+        }
+        // A replay can deliver several completed updates together. Respect
+        // the earlier settlement of each rule, even with multiple comparisons.
+        // Keep one boundary for the whole group of simultaneous edges.
+        let legacy = other.judge.is_legacy();
+        let processed = other.conditional.processed_time;
+        let previous = processed.max(comparison.inputs.last().map(TimedInput::delivery_time));
+        if group[0].input.source == InputSource::Replay
+            && !group[0].continues_late_batch
+            && let Some(at) = group[0].applied_after
+        {
+            let through = if session.judge.is_legacy() && !legacy {
+                let poll = TimeUs(at.0.div_euclid(1000) * 1000);
+                previous.map_or(poll, |t| t.max(poll))
+            } else {
+                at
+            };
+            super::comparison::settle_before_repoll(comparison, through, group[0].passive_before);
+            if comparison.session.scoring_closed_at.is_some() {
+                continue;
+            }
+        }
+        for &timed in group {
+            let mut edge = TimedInput { collected_at: None, ..timed };
+            if session.judge.is_legacy() {
+                // LR2 encodes repeated polls as ms+0, ms+1, ... . The suffix
+                // gives their order, not elapsed microseconds on this judge.
+                let poll = edge.applied_after.map(|at| TimeUs(at.0.div_euclid(1000) * 1000));
+                edge.applied_after = previous.max(poll).filter(|&at| at >= edge.input.time);
+            } else if legacy {
+                set_comparison_repoll(&mut edge, comparison);
+            }
+            comparison.inputs.push(edge);
         }
     }
 }
+
 pub(super) fn process_session_input(
     session: &mut GameSession,
     input: InputEvent,

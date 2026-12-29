@@ -1,7 +1,17 @@
 use super::*;
+use crate::app::arena_flow::session::ExitPress;
 
 impl WinitApp {
     pub(super) fn should_exit_via_select_hold(&mut self) -> bool {
+        // The Escape that left an arena room has to be released first.
+        let exit = ExitPress {
+            escape_held: self.input.keyboard_key_held("Escape"),
+            requested: &mut self.select.select_exit_requested,
+            started_at: &mut self.select.select_exit_hold_started_at,
+        };
+        if self.arena.swallows_exit(exit) {
+            return false;
+        }
         let view = self.view_state();
         select_exit_due(
             &mut self.select.select_exit_requested,
@@ -16,9 +26,12 @@ impl WinitApp {
 
     pub(super) fn select_exit_hold_snapshot(&self) -> ExitHoldSnapshot {
         ExitHoldSnapshot {
+            // In an arena room the press does not close the application: the room lines show
+            // its progress.
             elapsed_ms: self
                 .select
                 .select_exit_hold_started_at
+                .filter(|_| !self.arena_blocks_ordinary_play())
                 .map(|started| started.elapsed().as_millis().min(i32::MAX as u128) as i32),
             duration_ms: self.boot.profile_config.select.exit_hold_ms.min(i32::MAX as u32) as i32,
         }
@@ -508,6 +521,14 @@ impl WinitApp {
         };
         if !changed {
             return;
+        }
+        if let Some(before) = &before {
+            let freq_before = before.freq_semitones();
+            if self.arena_limit_freq(freq_before)
+                && self.boot.profile_config.play.freq_semitones == freq_before
+            {
+                return;
+            }
         }
         if let Some(entry_id) = profile_entry {
             self.apply_profile_settings_changes(

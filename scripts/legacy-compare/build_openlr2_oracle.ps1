@@ -17,9 +17,10 @@ if ($OutputDirectory.StartsWith($sourceRoot.TrimEnd('\') + '\', [StringCompariso
     throw 'Output must be separate from the original OpenLR2 source and build tree'
 }
 $buildRoot = Join-Path $sourceRoot 'out\windows-vs-x64'
-# The isolated RianMod integration test is a console program linked against
-# OpenLR2Lib; reuse its exact include paths and link inputs.
-[xml]$projectXml = Get-Content -LiteralPath (Join-Path $buildRoot 'RianModIntegration.vcxproj') -Raw
+# The game executable is linked against OpenLR2Lib and exists in every
+# configured tree, including an unmodified release; reuse its include paths and
+# link inputs. Only OpenLR2Lib (and its dependencies) has to be built.
+[xml]$projectXml = Get-Content -LiteralPath (Join-Path $buildRoot 'OpenLR2.vcxproj') -Raw
 $group = @($projectXml.Project.ItemDefinitionGroup | Where-Object { $_.Condition -like '*RelWithDebInfo|x64*' })[0]
 if (-not $group) { throw 'RelWithDebInfo x64 build metadata is required' }
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
@@ -63,7 +64,9 @@ try {
     }
     & link.exe @link
     if ($LASTEXITCODE -ne 0) { throw 'Oracle link failed' }
+    # Only the executable targets copy fmod.dll next to the libraries.
     $fmod = Join-Path $buildRoot 'RelWithDebInfo\fmod.dll'
+    if (-not (Test-Path -LiteralPath $fmod)) { $fmod = Join-Path $sourceRoot 'dep\FMOD\bin64\fmod.dll' }
     if (Test-Path -LiteralPath $fmod) { Copy-Item -LiteralPath $fmod -Destination $OutputDirectory -Force }
     Get-Item -LiteralPath (Join-Path $OutputDirectory 'openlr2_oracle.exe') | Select-Object FullName, Length
 } finally { Pop-Location }

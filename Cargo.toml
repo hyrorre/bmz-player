@@ -11,6 +11,7 @@ members = [
     "crates/bmz-song-resource",
     "crates/bmz-arena-proto",
     "crates/bmz-arena",
+    "crates/bmz-arena-client",
     "crates/bmz-player",
     "crates/bmz-skin-convert",
     "crates/bmz-video",

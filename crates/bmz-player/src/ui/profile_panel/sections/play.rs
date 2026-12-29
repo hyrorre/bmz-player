@@ -7,10 +7,8 @@ use crate::config::profile_config::{
 };
 
 pub(super) fn scoring_rules(ui: &mut egui::Ui, play: &mut PlayDefaultsConfig, text: Localizer) {
-    if play.rule_mode == RuleMode::Lr2 {
-        return;
-    }
-    ui.label(tr!(text, "profile-play-score-rules"));
+    ui.label(tr!(text, "profile-play-score-rules"))
+        .on_hover_text(tr!(text, "profile-play-score-rules-help"));
     for rule in RuleMode::ALL {
         let primary = play.rule_mode == rule;
         let mut checked = primary || play.additional_rules.contains(&rule);
@@ -497,12 +495,12 @@ fn primary_checkbox_masks_but_never_changes_the_manual_choice() {
 }
 
 #[test]
-fn scoring_rules_hide_comparisons_only_for_lr2() {
+fn scoring_rules_offer_all_four_rules_for_every_primary() {
     let ctx = egui::Context::default();
     let text = Localizer::new(AppLocale::En);
     let mut play = ProfileConfig::new_default("test", "Test", 1).play;
     play.additional_rules.push(RuleMode::Dx);
-    for primary in [RuleMode::Beatoraja, RuleMode::Lr2, RuleMode::Dx, RuleMode::Lr2Oraja] {
+    for primary in RuleMode::ALL {
         play.rule_mode = primary;
         let output = ctx.run_ui(Default::default(), |ui| scoring_rules(ui, &mut play, text));
         let visible = |label: &str| {
@@ -511,9 +509,9 @@ fn scoring_rules_hide_comparisons_only_for_lr2() {
             )
         };
         // This group contains only comparisons, the primary selector is above it.
-        assert_eq!(visible(&text.text("profile-play-score-rules")), primary != RuleMode::Lr2);
+        assert!(visible(&text.text("profile-play-score-rules")));
         for rule in RuleMode::ALL {
-            assert_eq!(visible(rule.display_name()), primary != RuleMode::Lr2);
+            assert!(visible(rule.display_name()));
         }
         assert_eq!(play.additional_rules, [RuleMode::Dx]);
     }

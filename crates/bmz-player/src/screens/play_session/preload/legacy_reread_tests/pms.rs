@@ -1,8 +1,299 @@
 use super::*;
 use bmz_chart::import::Lr2ReadVersion;
+use bmz_core::input::InputKind;
+use bmz_core::replay::ReplayEvent;
 use bmz_gameplay::gauge::{gauge_total_for_play, legacy_gauge_rule};
+use bmz_gameplay::session::advance_session_frame;
 
 const HEAD: &str = "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n";
+
+fn edge(lane: Lane, kind: InputKind, time: i64) -> ReplayEvent {
+    ReplayEvent {
+        applied_after: None,
+        lane,
+        kind,
+        time: TimeUs(time),
+        device_kind: Default::default(),
+        scratch_direction: None,
+    }
+}
+
+fn comparison_session(
+    text: &str,
+    mut options: PlaySessionOptions,
+    player: ReplayPlayer,
+) -> GameSession {
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = options.rule_mode;
+    profile.play.additional_rules = RuleMode::ALL.to_vec();
+    options.compare_rules = true;
+    options.gauge_override = Some(GaugeType::Normal);
+    let chart = read(text, &options).chart;
+    options.replay_player = Some(player);
+    build_game_session(Arc::new(chart), &profile, options)
+}
+
+fn comparison_for(session: &GameSession, rule: RuleMode) -> &GameSession {
+    &session.comparisons.iter().find(|c| c.session.rule_mode == rule).unwrap().session
+}
+
+fn advance_to(session: &mut GameSession, time: i64) {
+    session.audio_clock.pause_at(TimeUs(time));
+    advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+}
+
+#[test]
+fn comparisons_score_the_shared_heads_and_charge_ends_beyond_the_lr2_cap() {
+    use crate::screens::play_finish::play_result_from_session;
+    use LnPolicySetting::{AutoCn, AutoHcn, AutoLn};
+    // The mine at the LN start subtracts one from LR2's total only.
+    let text = format!("#TOTAL 60.5\n{M_TEXT}");
+    for (policy, notes) in [(AutoLn, 2), (AutoCn, 3), (AutoHcn, 3)] {
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.ln_policy_setting = policy;
+        let player = ReplayPlayer::new(vec![
+            edge(Lane::Key1, InputKind::Press, 2_500_000),
+            edge(Lane::Key1, InputKind::Release, 3_000_000),
+            edge(Lane::Key2, InputKind::Press, 4_000_000),
+        ]);
+        let mut session = comparison_session(&text, options, player);
+        assert_eq!(session.scored_total_notes, notes - 1);
+        assert_eq!(session.comparisons.len(), 3);
+        advance_to(&mut session, 5_500_000);
+        if policy == AutoLn {
+            assert_eq!((session.score.past_notes, session.score.ex_score()), (1, 2));
+        }
+        for comparison in &session.comparisons {
+            let other = &comparison.session;
+            let result = play_result_from_session(other);
+            assert_eq!((result.total_notes, result.score.past_notes), (notes, notes));
+            assert_eq!((result.score.ex_score(), result.score.max_combo), (2 * notes, notes));
+            if other.rule_mode != RuleMode::Dx {
+                assert_eq!(other.gauge.current().definition.values[0], 60.5 / notes as f32);
+            }
+        }
+    }
+}
+
+#[test]
+fn comparisons_count_only_active_lanes_on_the_lr2_layout() {
+    // The scan skips #IF 2 and chooses 7K. The selected branch keeps the 2P CN.
+    let text = format!("{HEAD}#RANDOM 2\n#IF 2\n#00161:0101\n#ENDIF\n#ENDRANDOM\n#00219:01\n");
+    let options = PlaySessionOptions {
+        lr2_seed: Some(1),
+        ln_policy_setting: LnPolicySetting::AutoCn,
+        ..no_assist_options(RuleMode::Lr2)
+    };
+    let mut session = comparison_session(&text, options, ReplayPlayer::default());
+    assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K7);
+    assert_eq!(session.scored_total_notes, 3);
+    advance_to(&mut session, 5_000_000);
+    for c in &session.comparisons {
+        assert_eq!((c.session.scored_total_notes, c.session.score.past_notes), (1, 1));
+    }
+}
+
+#[test]
+fn comparisons_recount_shared_branches_but_keep_the_default_gauge() {
+    let text = format!(
+        "#TOTAL 60.5\n{M_TEXT}#CONDITIONAL 1\n#WHEN AUTO==0\n#00313:01\n#DEFAULT\n#ENDCONDITIONAL\n"
+    );
+    let replay = ReplayPlayer { conditional_branches: Some(vec![0]), ..Default::default() };
+    let mut session = comparison_session(&text, no_assist_options(RuleMode::Lr2), replay);
+    assert_eq!(session.scored_total_notes, 1);
+    advance_to(&mut session, 6_500_000);
+    assert_eq!(session.conditional.decisions[0].branch, 0);
+    assert_eq!(session.scored_total_notes, 2);
+    for comparison in &session.comparisons {
+        let other = &comparison.session;
+        assert!(Arc::ptr_eq(&other.chart, &session.chart));
+        assert_eq!(other.conditional.reference_total, Some(2));
+        assert_eq!((other.scored_total_notes, other.score.past_notes), (3, 3));
+        if other.rule_mode != RuleMode::Dx {
+            assert_eq!(other.gauge.current().definition.values[0], 30.25);
+        }
+    }
+}
+
+#[test]
+fn comparisons_keep_the_effective_rank_across_lr2_rereads_and_branches() {
+    let branch =
+        "#CONDITIONAL 1\n#WHEN SCORE>=1\n#00212:01\n#DEFAULT\n#00213:01\n#ENDCONDITIONAL\n";
+    for (legacy, ranks, suffix) in [
+        (false, "#RANK 0\n#DEFEXRANK 100", branch),
+        // Pre-revision 7 used the last raw DEFEXRANK regardless of order.
+        (true, "#DEFEXRANK 100\n#RANK 0", ""),
+    ] {
+        let text = format!("{HEAD}{ranks}\n#00111:01\n#00219:01\n{suffix}");
+        let mut options = no_assist_options(RuleMode::Lr2);
+        if legacy {
+            options.lr2_read_version = Lr2ReadVersion::BeforeConditionalClock;
+        }
+        let mut player = ReplayPlayer::new(vec![edge(Lane::Key1, InputKind::Press, 2_012_000)]);
+        player.legacy_rank_headers = legacy;
+        let mut session = comparison_session(&text, options, player);
+        let check = |s: &GameSession, ex| {
+            assert_eq!(s.skin_judge_percent(), 25);
+            let dx = comparison_for(s, RuleMode::Dx);
+            assert_eq!(dx.skin_judge_percent(), if legacy { 25 } else { 75 });
+            for (rule, width) in [(RuleMode::Beatoraja, 15_000), (RuleMode::Lr2Oraja, 18_000)] {
+                let other = comparison_for(s, rule);
+                assert_eq!(other.skin_judge_percent(), 75);
+                assert_eq!(other.judge.core.window_set.note.pgreat_us, width);
+                assert_eq!(other.score.ex_score(), ex);
+            }
+        };
+        check(&session, 0);
+        advance_to(&mut session, 2_112_000);
+        assert_eq!(session.conditional.decisions.len(), usize::from(!legacy));
+        check(&session, 2);
+        assert_eq!(session.score.ex_score(), 1);
+    }
+}
+
+#[test]
+fn lr2_comparison_reads_the_integer_total_from_the_selected_branch() {
+    for (header, total) in [
+        ("#TOTAL 1e2\n", 1.0),
+        ("\u{feff}#TOTAL 88\n", 160.0),
+        ("#TOTAL 42\n#RANDOM 1\n#IF 2\n#TOTAL 99\n#ENDIF\n#ENDRANDOM\n", 42.0),
+    ] {
+        let text = format!("{header}{HEAD}#00111:01\n#00219:01\n");
+        let options = no_assist_options(RuleMode::Beatoraja);
+        let session = comparison_session(&text, options, ReplayPlayer::default());
+        let gauge = &comparison_for(&session, RuleMode::Lr2).gauge.current().definition;
+        assert_eq!(gauge.legacy.unwrap().damage[5], total / 2.0);
+    }
+}
+
+#[test]
+fn lr2_comparison_uses_bmz_totals_when_the_lr2_reader_cannot_read_the_chart() {
+    use bmz_gameplay::gauge::gauge_total_for_comparison;
+
+    let options = no_assist_options(RuleMode::Beatoraja);
+    // The BOM hides #CONDITIONAL. BMZ reads 1e2 as 100, OpenLR2 would read 1.
+    let text = format!(
+        "\u{feff}#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n\
+         {HEAD}#TOTAL 1e2\n#00111:01\n"
+    );
+    let chart = read(&text, &options).chart;
+    assert_eq!(gauge_total_for_comparison(&chart, 2, RuleMode::Lr2), 100.0);
+
+    // BMSON specifies a percentage of the rule's default TOTAL.
+    let bmson = r#"{"version":"1.0.0","info":{"title":"Test","artist":"","genre":"",
+        "level":1,"init_bpm":120,"total":150},"sound_channels":[
+        {"name":"k.wav","notes":[{"x":1,"y":240,"l":0,"c":false}]}]}"#;
+    let chart = read_as("test.bmson", bmson, &options).chart;
+    assert_eq!(gauge_total_for_comparison(&chart, 1, RuleMode::Lr2), 240.0);
+}
+
+#[test]
+fn lr2_comparison_uses_the_same_rank_before_play_during_play_and_on_result() {
+    let branch =
+        "#CONDITIONAL 1\n#WHEN SCORE>=1\n#00211:01\n#DEFAULT\n#00212:01\n#ENDCONDITIONAL\n";
+    for (name, text, percent, width, ex) in [
+        ("rank.pms", format!("{HEAD}#RANK 0\n#DEFEXRANK 100\n#00111:01\n"), 25, 8_000, 1),
+        ("normal.bms", format!("{HEAD}#DEFEXRANK 25\n#00111:01\n"), 75, 18_000, 2),
+        // The BOM hides only the first line from OpenLR2. A hidden
+        // #CONDITIONAL retains BMZ's headers, a hidden #RANK stays absent.
+        ("hidden.bms", format!("\u{feff}{branch}{HEAD}#DEFEXRANK 67\n#00111:01\n"), 50, 15_000, 2),
+        ("hidden-rank.bms", format!("\u{feff}#RANK 1\n{HEAD}#00111:01\n{branch}"), 75, 18_000, 2),
+    ] {
+        for primary in [RuleMode::Lr2, RuleMode::Beatoraja] {
+            let mut profile = ProfileConfig::new_default("test", "Test", 1);
+            profile.play.rule_mode = primary;
+            profile.play.additional_rules = vec![RuleMode::Lr2, RuleMode::Beatoraja];
+            let mut options = no_assist_options(primary);
+            options.compare_rules = true;
+            let chart = read_as(name, &text, &options).chart;
+            let time = TimeUs(chart.notes_for_lane(Lane::Key1)[0].time.0 + 12_000);
+            options.replay_player =
+                Some(ReplayPlayer::new(vec![edge(Lane::Key1, InputKind::Press, time.0)]));
+            let mut session = build_game_session(Arc::new(chart), &profile, options);
+            let check = |session: &GameSession| {
+                let lr2 = if primary == RuleMode::Lr2 {
+                    session
+                } else {
+                    &session.comparisons[0].session
+                };
+                assert_eq!(lr2.rule_mode, RuleMode::Lr2);
+                assert_eq!(lr2.skin_judge_percent(), percent, "{name} {primary:?}");
+                assert_eq!(lr2.judge.core.window_set.note.pgreat_us, width, "{name} {primary:?}");
+                lr2.score.ex_score()
+            };
+            assert_eq!(check(&session), 0);
+            advance_to(&mut session, time.0 + 100_000);
+            if text.contains("#CONDITIONAL") {
+                assert_eq!(session.conditional.decisions.len(), 1);
+            }
+            assert_eq!(check(&session), ex, "{name} {primary:?}");
+        }
+    }
+}
+
+#[test]
+fn comparisons_and_judge_algorithm_follow_the_library_mode_across_an_lr2_reread() {
+    use bmz_core::key_mode::InputKeyMode;
+    let source = library_chart(DSC).source_key_mode().unwrap();
+    assert_eq!(source, SourceKeyMode::K10);
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(InputKeyMode::K9);
+    profile.play.additional_rules.clear();
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+    profile.activate_chart_modes(source, InputKeyMode::K9);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Dx];
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Combo;
+    for replay in [false, true] {
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.compare_rules = true;
+        if replay {
+            options.replay_player = Some(ReplayPlayer {
+                judge_algorithm: Some(JudgeAlgorithm::Duration),
+                ..Default::default()
+            });
+        }
+        let chart = read_as("dsc.bms", DSC, &options).chart;
+        assert_eq!(chart.source_key_mode(), SourceKeyMode::K9);
+        let session = build_game_session(Arc::new(chart), &profile, options);
+        assert_eq!(session.rule_mode, RuleMode::Lr2);
+        assert_eq!(session.comparisons.len(), 1);
+        let other = &session.comparisons[0].session;
+        assert_eq!(other.rule_mode, RuleMode::Dx);
+        let expected = if replay { JudgeAlgorithm::Duration } else { JudgeAlgorithm::Combo };
+        assert_eq!(session.judge.core.algorithm, expected);
+        assert_eq!(other.judge.core.algorithm, expected);
+    }
+}
+
+#[test]
+fn a_five_key_random_branch_keeps_the_seven_key_lr2_comparison() {
+    use bmz_core::key_mode::InputKeyMode;
+    // The library's default seed selects branch 2. Play branch 1.
+    let text =
+        "#BPM 120\n#WAV01 a.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00118:01\n#ENDIF\n#ENDRANDOM\n";
+    assert_eq!(library_chart(text).source_key_mode(), Some(SourceKeyMode::K7));
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.additional_rules.clear();
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    profile.play.additional_rules = vec![RuleMode::Lr2];
+    let options = PlaySessionOptions {
+        bms_random_choices: Some(vec![1]),
+        compare_rules: true,
+        ..no_assist_options(RuleMode::Beatoraja)
+    };
+    let chart = read(text, &options).chart;
+    assert_eq!(chart.profile_key_mode(), SourceKeyMode::K7);
+    assert_eq!(chart.source_key_mode(), SourceKeyMode::K5);
+    let session = build_game_session(Arc::new(chart), &profile, options);
+    assert_eq!(session.comparisons.len(), 1);
+    assert_eq!(session.comparisons[0].session.rule_mode, RuleMode::Lr2);
+}
+
 const DSC: &str = "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00111:01\n#00216:01\n#00326:01\n";
 
 #[test]
@@ -541,6 +832,118 @@ fn pms_dsc_preserves_the_library_source_and_resolves_a_nine_key_play_and_score()
         assert_eq!(old.chart.source_key_mode(), SourceKeyMode::K10);
         for lane in [Lane::Key1, Lane::Scratch, Lane::Scratch2] {
             assert_eq!(old.chart.notes_for_lane(lane).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn bom_random_uses_only_the_headers_of_the_played_branch_for_lr2_comparison() {
+    use bmz_gameplay::gauge::gauge_total_for_comparison;
+    let text = format!(
+        "\u{feff}#RANDOM 2\n#IF 1\n#RANK 0\n#TOTAL 42\n#00111:01\n#ENDIF\n\
+         #IF 2\n#RANK 3\n#TOTAL 86\n#00112:01\n#ENDIF\n#ENDRANDOM\n{HEAD}#00219:01\n"
+    );
+    let options = PlaySessionOptions {
+        bms_random_choices: Some(vec![1]),
+        ..no_assist_options(RuleMode::Beatoraja)
+    };
+    let session = comparison_session(&text, options, ReplayPlayer::default());
+    let lr2 = comparison_for(&session, RuleMode::Lr2);
+    assert_eq!(session.chart.notes_for_lane(Lane::Key1).len(), 1);
+    assert_eq!(session.chart.notes_for_lane(Lane::Key2).len(), 0);
+    assert_eq!(session.skin_judge_percent(), 25);
+    assert_eq!(session.chart.metadata.total, Some(42.0));
+    assert_eq!(
+        (lr2.skin_judge_percent(), gauge_total_for_comparison(&lr2.chart, 2, RuleMode::Lr2)),
+        (25, 42.0)
+    );
+}
+
+#[test]
+fn bom_random_uses_only_the_headers_of_the_played_branch_for_conventional_comparison() {
+    use bmz_gameplay::gauge::{gauge_total_for_chart, gauge_total_for_comparison};
+    // OpenLR2 never sees the first #RANDOM. Neither #IF arm is played.
+    let text = format!(
+        "\u{feff}#RANDOM 2\n#IF 1\n#RANK 0\n#TOTAL 42\n#00111:01\n#ENDIF\n\
+         #IF 2\n#RANK 3\n#TOTAL 86\n#00112:01\n#ENDIF\n#ENDRANDOM\n{HEAD}#00219:01\n"
+    );
+    let options = PlaySessionOptions { lr2_seed: Some(1), ..no_assist_options(RuleMode::Lr2) };
+    let session = comparison_session(&text, options, ReplayPlayer::default());
+    let beat = comparison_for(&session, RuleMode::Beatoraja);
+    assert!(session.chart.notes_for_lane(Lane::Key1).is_empty());
+    assert!(session.chart.notes_for_lane(Lane::Key2).is_empty());
+    assert_eq!(session.skin_judge_percent(), 75);
+    assert_eq!(session.chart.metadata.total, None);
+    assert_eq!(
+        (
+            beat.skin_judge_percent(),
+            gauge_total_for_comparison(&beat.chart, 1, RuleMode::Beatoraja)
+        ),
+        (75, gauge_total_for_chart(None, 1))
+    );
+}
+
+#[test]
+fn conventional_comparisons_share_one_chronological_copy_of_an_lr2_lane() {
+    let text = format!("{HEAD}#00102:0.001\n#00111:00000101\n");
+    let session =
+        comparison_session(&text, no_assist_options(RuleMode::Lr2), ReplayPlayer::default());
+    let original = session.chart.notes_for_lane(Lane::Key1);
+    assert!(original[0].time > original[1].time);
+    let first = comparison_for(&session, RuleMode::Beatoraja);
+    assert_eq!(session.comparisons.len(), 3);
+    for comparison in &session.comparisons {
+        let other = &comparison.session;
+        let ordered = other.chart.notes_for_lane(Lane::Key1);
+        assert_eq!((ordered[0].id, ordered[1].id), (original[1].id, original[0].id));
+        assert!(Arc::ptr_eq(&first.chart, &other.chart));
+        let index = other.judge.chart_index().unwrap();
+        assert!(index.matches(&other.chart));
+        assert!(Arc::ptr_eq(first.judge.chart_index().unwrap(), index));
+    }
+}
+
+#[test]
+fn comparisons_ignore_inactive_hln_on_the_lr2_layout() {
+    let text =
+        format!("{HEAD}#HLNOBJ ZZ\n#RANDOM 2\n#IF 2\n#00121:01ZZ\n#ENDIF\n#ENDRANDOM\n#00219:01\n");
+    let options = PlaySessionOptions { lr2_seed: Some(1), ..no_assist_options(RuleMode::Lr2) };
+    let mut session = comparison_session(&text, options, ReplayPlayer::default());
+    assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K7);
+    assert!(session.chart.long_notes.iter().any(|pair| {
+        !session.chart.layout_key_mode().active_lanes().contains(&pair.lane)
+            && pair.mode.unwrap_or(session.chart.metadata.long_note_mode)
+                == bmz_chart::model::LongNoteMode::Hln
+    }));
+    advance_to(&mut session, 3_500_000);
+    for c in &session.comparisons {
+        assert_eq!(c.session.scored_total_notes, 1);
+        assert_eq!(c.session.score.past_notes, 0, "{:?}", c.session.rule_mode);
+    }
+    advance_to(&mut session, 5_000_000);
+    for c in &session.comparisons {
+        assert_eq!((c.session.scored_total_notes, c.session.score.past_notes), (1, 1));
+    }
+}
+
+#[test]
+fn comparisons_ignore_inactive_free_zones_on_the_lr2_layout() {
+    for scratch in ["#00126:01\n", ""] {
+        let text =
+            format!("{HEAD}#001SH:01\n#RANDOM 2\n#IF 2\n{scratch}#ENDIF\n#ENDRANDOM\n#00219:01\n");
+        let options = PlaySessionOptions { lr2_seed: Some(1), ..no_assist_options(RuleMode::Lr2) };
+        let player = ReplayPlayer::new(vec![edge(Lane::Key7, InputKind::Press, 4_000_000)]);
+        let mut session = comparison_session(&text, options, player);
+        assert_eq!(session.chart.layout_key_mode().raw(), KeyMode::K7);
+        let zone = session.chart.metadata.free_zones.first().expect("2P zone");
+        assert_eq!(zone.lane, Lane::Scratch2);
+        assert_eq!(zone.inner_notes.len(), usize::from(!scratch.is_empty()));
+        advance_to(&mut session, 5_000_000);
+        for c in &session.comparisons {
+            let other = &c.session;
+            assert_eq!((other.scored_total_notes, other.score.past_notes), (1, 1), "{scratch:?}");
+            assert_eq!(other.score.ex_score(), 2);
+            assert!(other.judge.is_exhausted(&other.chart), "{scratch:?}");
         }
     }
 }

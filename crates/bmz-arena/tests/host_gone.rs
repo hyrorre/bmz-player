@@ -929,3 +929,29 @@ fn g3_a_device_that_took_the_seat_over_is_not_given_the_round() {
         "it is told the room closed"
     );
 }
+
+/// The host is lost right after its last `State`: the round the guest keeps from it has the same
+/// applied values and branch numbers as the host's.
+#[test]
+fn a12_a_round_kept_at_closing_has_the_applied_values() {
+    let mut net = Net::duel();
+    net.sim(HOST).options.rule_mode = "lr2".into();
+    net.sim(HOST).rule_mode = "lr2".into();
+    net.sim(GUEST).branch_hash = bmz_arena_proto::branch_hash(&[2], &[]);
+    net.sim(GUEST).options.extras.freq = 3;
+    net.hold_between(HOST, GUEST, "settled");
+    net.start_round();
+    net.advance_secs(40);
+    assert_eq!(round_outcomes(&net, GUEST), vec![], "precondition: no `Settled` reached it");
+    net.disconnect(HOST);
+    net.advance_secs(31);
+    net.resume(HOST);
+    assert!(closed(&net, HOST) && closed(&net, GUEST), "precondition: the room is closed");
+    let host = rounds(&net, HOST);
+    let guest = rounds(&net, GUEST);
+    assert_eq!(guest.len(), 1, "{guest:?}");
+    assert_eq!(guest[0].1, host[0].1);
+    let play_of = |seat: u8| guest[0].1.iter().find(|(s, _)| *s == seat).expect("result").1.play;
+    assert_eq!((play_of(HOST).branch, play_of(GUEST).branch), (0, 1));
+    assert_eq!(play_of(GUEST).extras.freq, 3);
+}

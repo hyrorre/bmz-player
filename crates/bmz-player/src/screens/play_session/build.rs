@@ -271,9 +271,8 @@ pub(crate) fn replay_press_preview(
     options: PlaySessionOptions,
     cancelled: impl Fn() -> bool,
 ) -> Option<Arc<[bmz_gameplay::replay::ReplayPress]>> {
-    let primary = options.playback_rule(profile.play.rule_mode);
     let mut preview =
-        build_rule_session(chart, profile, options, Box::new(NullInputBackend), None, primary);
+        build_rule_session(chart, profile, options, Box::new(NullInputBackend), None, None);
     bmz_gameplay::session::collect_replay_presses(&mut preview, cancelled)
 }
 
@@ -290,19 +289,18 @@ pub(crate) fn build_game_session_reusing_chart_index(
         let presses = replay_press_preview(Arc::clone(&chart), profile, options.clone(), || false);
         options.replay_player.as_mut().unwrap().display_presses = presses;
     }
-    // LR2 plays the chart rebuilt by OpenLR2's loader on its own polling
-    // clock; the other rules would judge that chart, not the one they load.
-    let compare = primary != RuleMode::Lr2
-        && options.compare_rules
+    // Compare the performed chart, including the primary's loader, start margin,
+    // arrangement and branch choices. Only the judge and gauge change rules.
+    let compare = options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
         && (!profile.play.auto_play || options.replay_player.is_some())
         && options.battle_opponent.is_none()
         && !options.viewer_replay_seek;
-    let additional = profile.additional_rules_for(chart.metadata.key_modes.source());
+    let additional = profile.additional_rules_for(chart.profile_key_mode());
     let mut comparisons = additional.iter().filter(|&rule| rule != primary).peekable();
     if !compare || comparisons.peek().is_none() {
-        return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
+        return build_rule_session(chart, profile, options, input_backend, reusable_index, None);
     }
     // Only the primary reads the recording. RuleComparison receives its timed
     // inputs and branch choices from that session, just as it does in live play.
@@ -313,7 +311,7 @@ pub(crate) fn build_game_session_reusing_chart_index(
         PlaySessionOptions { replay_player, ..options.clone() },
         input_backend,
         reusable_index,
-        primary,
+        None,
     );
     for rule in comparisons {
         let replay_player = session.replay_player.as_ref().map(|player| ReplayPlayer {
@@ -321,7 +319,11 @@ pub(crate) fn build_game_session_reusing_chart_index(
             // this rule's own windows instead of copying the primary's evidence.
             judge_algorithm: player.judge_algorithm,
             recorded_judge_assist: player.recorded_judge_assist,
-            judge_window_rates: if rule == RuleMode::Dx { None } else { player.judge_window_rates },
+            judge_window_rates: if rule == RuleMode::Dx {
+                None
+            } else {
+                player.configured_judge_window_rates.or(player.judge_window_rates)
+            },
             dx_pop_judge_revision: player.dx_pop_judge_revision,
             legacy_beatoraja_gauge: player.legacy_beatoraja_gauge,
             assist_easy_equal_damage: player.assist_easy_equal_damage,
@@ -329,13 +331,20 @@ pub(crate) fn build_game_session_reusing_chart_index(
             legacy_rank_headers: player.legacy_rank_headers,
             ..Default::default()
         });
+        // When LR2's lane order or inactive objects required a copy, all other
+        // judges can reuse that copy and its index at the start of play.
+        let source = session
+            .comparisons
+            .first()
+            .filter(|_| primary == RuleMode::Lr2)
+            .map_or(&session, |comparison| &comparison.session);
         let secondary = build_rule_session(
-            session.chart.clone(),
+            source.chart.clone(),
             profile,
             PlaySessionOptions { replay_player, ..options.clone() },
             Box::new(NullInputBackend),
-            session.judge.chart_index(),
-            rule,
+            source.judge.chart_index(),
+            Some(rule),
         );
         session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
     }
@@ -348,8 +357,10 @@ fn build_rule_session(
     options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
-    rule_mode: RuleMode,
+    comparison_rule: Option<RuleMode>,
 ) -> GameSession {
+    let rule_mode =
+        comparison_rule.unwrap_or_else(|| options.playback_rule(profile.play.rule_mode));
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
@@ -399,8 +410,9 @@ fn build_rule_session(
         player.apply_chart_start_margin(chart.metadata.start_note_margin);
     }
     // Mixed courses share a scoring rule, but the judge algorithm follows each stage.
-    let profile_judge_algorithm =
-        judge_algorithm_from_config(profile.source_options_for(modes.source()).judge_algorithm);
+    let profile_judge_algorithm = judge_algorithm_from_config(
+        profile.source_options_for(chart.profile_key_mode()).judge_algorithm,
+    );
     let judge_algorithm = replay_player
         .as_ref()
         .and_then(|player| player.judge_algorithm)
@@ -526,6 +538,13 @@ fn build_rule_session(
         replay_player.as_ref().and_then(|player| player.judge_window_rates).unwrap_or_else(|| {
             crate::assist::judge_window_rates(options.assist, rule_mode, options.judge_constraint)
         });
+    // DX keeps fixed windows. A later comparison can use the original EXPAND JUDGE settings
+    // even if no other rule was selected when this recording was made.
+    let configured_judge_window_rates = (!is_replay && rule_mode == RuleMode::Dx)
+        .then(|| {
+            crate::assist::configured_judge_window_rates(options.assist, options.judge_constraint)
+        })
+        .filter(|&rates| rates != window_rates);
     let base_judge_windows = replay_player
         .as_ref()
         .and_then(|player| player.kaleid.as_ref())
@@ -534,8 +553,11 @@ fn build_rule_session(
         .unwrap_or(base_judge_windows);
     let base_judge_window = base_judge_windows.note;
 
-    let gauge_total =
-        bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode);
+    let gauge_total = if comparison_rule.is_some() {
+        bmz_gameplay::gauge::gauge_total_for_comparison(&chart, scored_total_notes, rule_mode)
+    } else {
+        bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, scored_total_notes, rule_mode)
+    };
     // 単曲時はチャートのキーモードから GaugeProperty を導出、コース時は
     // `apply_course_constraints` が CourseGaugeConstraint から決めた値を使う。
     let primary_gauge_rules = gauge_rules(
@@ -775,7 +797,7 @@ fn build_rule_session(
         course_combo_carry: initial_course_combo,
         course_combo_carry_active: initial_course_combo > 0,
         course_max_combo: initial_course_combo,
-        replay_recorder: ReplayRecorder::default(),
+        replay_recorder: ReplayRecorder { configured_judge_window_rates, ..Default::default() },
         replay_player,
         replay_judge_rate_percent: options.playback_rate_percent,
         replay_lane_projection,

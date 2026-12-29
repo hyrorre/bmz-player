@@ -695,6 +695,7 @@ pub(crate) use build::{
     beatoraja_chart_last_time, build_game_session_reusing_chart_index, judge_algorithm_from_config,
     main_bpm_for_chart,
 };
+pub(crate) use preload::arena_options;
 pub use preload::{
     ScoredChartMetrics, build_audio_engine_for_chart, build_practice_prepared_from_preloaded,
     build_prepared_play_session_from_preloaded, load_game_session_for_chart,

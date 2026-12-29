@@ -4,9 +4,11 @@
 //! module owns only BMS-IR authentication, eligibility, request wrapping, and
 //! response decoding.
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result, bail};
 use bmz_chart::model::ChartSourceFormat;
-use bmz_core::clear::GaugeType;
+use bmz_core::clear::{ClearType, GaugeType};
 use bmz_gameplay::rule::RuleMode;
 use reqwest::{StatusCode, Url};
 use serde::Serialize;
@@ -190,6 +192,26 @@ pub fn score_submission_supported(
         )
 }
 
+/// BMS-IR へ送る形の送信値。
+///
+/// LR2 ルールの結果は、LR2 の記録と同じランプで送る (hyrorre/bmz-player#8 の合意)。LR2 にない
+/// ランプは、ExHard を Hard に、AssistEasy と LightAssistEasy を Failed にする。FullCombo 以上と
+/// ほかのルールの送信値は変えない。LR2 ルールの送信そのものは
+/// [`ensure_score_payload_supported`] が引き続き断る。
+pub(crate) fn score_as_sent(payload: &IrScoreSubmission) -> Cow<'_, IrScoreSubmission> {
+    if payload.rule.rule_mode != RuleMode::Lr2.as_str() {
+        return Cow::Borrowed(payload);
+    }
+    let clear = match payload.result.clear.as_str() {
+        "ExHard" => ClearType::Hard,
+        "AssistEasy" | "LightAssistEasy" => ClearType::Failed,
+        _ => return Cow::Borrowed(payload),
+    };
+    let mut sent = payload.clone();
+    sent.result.clear = clear.as_str().to_string();
+    Cow::Owned(sent)
+}
+
 pub fn ensure_score_payload_supported(payload: &IrScoreSubmission) -> Result<()> {
     if crate::ir::backfill::is_local_backfill_submission(payload) {
         bail!("BMS-IR local score backfill is disabled");
@@ -321,7 +343,8 @@ impl BmsIrClient {
         if game_token.trim().is_empty() {
             bail!("BMS-IR game token is empty");
         }
-        let request = score_request_value(player_id, game_token, payload, include_ranking)?;
+        let score = score_as_sent(payload);
+        let request = score_request_value(player_id, game_token, score.as_ref(), include_ranking)?;
         let redacted_request_json = redacted_score_request_json(&request)?;
         let response = self
             .http
@@ -1059,6 +1082,34 @@ mod tests {
         let mut assisted = assist_easy_gauge_payload();
         assisted.play_options.insert("assist_mask".to_string(), serde_json::json!(1));
         assert!(ensure_score_payload_supported(&assisted).is_err());
+    }
+
+    #[test]
+    fn lr2_plays_are_sent_with_the_lamps_lr2_has() {
+        for (clear, sent) in [
+            ("NoPlay", "NoPlay"),
+            ("Failed", "Failed"),
+            ("AssistEasy", "Failed"),
+            ("LightAssistEasy", "Failed"),
+            ("Easy", "Easy"),
+            ("Normal", "Normal"),
+            ("Hard", "Hard"),
+            ("ExHard", "Hard"),
+            ("FullCombo", "FullCombo"),
+            ("Perfect", "Perfect"),
+            ("Max", "Max"),
+        ] {
+            let mut payload = sample_score_payload();
+            payload.result.clear = clear.to_string();
+            for rule in ["Beatoraja", "Lr2Oraja", "Dx"] {
+                payload.rule.rule_mode = rule.to_string();
+                assert_eq!(score_as_sent(&payload).result.clear, clear, "{rule}");
+            }
+            payload.rule.rule_mode = "Lr2".to_string();
+            assert_eq!(score_as_sent(&payload).result.clear, sent, "{clear}");
+            // The conversion does not make LR2 scores sendable.
+            assert!(ensure_score_payload_supported(&payload).is_err(), "{clear}");
+        }
     }
 
     #[test]

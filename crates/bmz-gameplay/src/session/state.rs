@@ -457,6 +457,10 @@ impl RuleComparison {
         session.comparison_only = true;
         session.state = PlayState::Playing;
         session.input_offset_auto_adjust = None;
+        session.judge.prepare_comparison_lanes(&mut session.chart);
+        // A batched replay can reach the first late input before this
+        // comparison has advanced on its own clock.
+        super::frame::sync_judge_windows(&mut session, TimeUs(0));
         Self { session, frame_judgements: Vec::new(), inputs: Vec::new(), interrupted: false }
     }
 }
@@ -467,11 +471,16 @@ impl GameSession {
         self.chart.metadata.key_modes
     }
 
-    /// Inclusive replay cutoff when the user ends play. Input compensation can
-    /// leave scoring behind the audio clock even at an explicit completion.
+    /// Inclusive cutoff of the primary. A replay can discover a fatal miss
+    /// earlier than the live update that delivered it to the gauge.
     pub fn replay_stop_scored_through(&self) -> Option<TimeUs> {
-        (self.manually_stopped || self.finished_early)
-            .then(|| self.conditional.processed_time.unwrap_or(TimeUs(-1)))
+        if self.manually_stopped || self.finished_early {
+            Some(self.conditional.processed_time.unwrap_or(TimeUs(-1)))
+        } else if self.state == PlayState::Failed && !self.judge.is_legacy() {
+            self.gauge.current().death_point.map(|point| point.time)
+        } else {
+            None
+        }
     }
 
     /// 採用する結果の確定時刻。採点を閉じていない `Playing` の間は `None`。

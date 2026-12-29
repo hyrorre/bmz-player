@@ -327,9 +327,13 @@ pub struct FinishSessionSnapshot {
     result: PlayResult,
     auto_scratch_lanes: [bool; LANE_COUNT],
     replay_events: Vec<ReplayEvent>,
+    late_batch_starts: Vec<usize>,
+    input_grace: Vec<bmz_core::replay::ReplayScorePosition>,
+    post_settlement_events: Vec<ReplayEvent>,
     ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     judge_algorithm: JudgeAlgorithm,
     judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
+    configured_judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
     reference_total: Option<u32>,
     kaleid: bmz_chart::kaleid::KaleidPlayEvidence,
@@ -412,16 +416,12 @@ impl FinishSessionSnapshot {
                         &result,
                         &StoredPlayResult::default(),
                         &other.chart,
-                        bmz_gameplay::session::skin_judge_percent(
-                            &other.chart,
-                            other.replay_player.as_ref(),
-                            other.rule_mode,
-                        ),
+                        other.skin_judge_percent(),
                     );
                     summary.note_judge_window = Some(other.judge.core.window_set.note);
-                    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
-                        &other.chart.metadata,
-                        session.conditional.reference_total.unwrap_or(result.total_notes),
+                    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_comparison(
+                        &other.chart,
+                        other.conditional.reference_total.unwrap_or(result.total_notes),
                         other.rule_mode,
                     ) as f32;
                     summary.arrange = applied_arrange.arrange.as_str().to_owned();
@@ -481,9 +481,13 @@ impl FinishSessionSnapshot {
             result: play_result_from_session(session),
             auto_scratch_lanes: session.auto_scratch_lanes,
             replay_events: session.replay_recorder.events.clone(),
+            late_batch_starts: session.replay_recorder.late_batch_starts.clone(),
+            input_grace: session.replay_recorder.input_grace.clone(),
+            post_settlement_events: session.replay_recorder.post_settlement_events.clone(),
             ready_holds: session.replay_recorder.ready_holds.clone(),
             judge_algorithm: session.judge.core.algorithm,
             judge_window_rates: Some(session.judge.core.window_rates),
+            configured_judge_window_rates: session.replay_recorder.configured_judge_window_rates,
             branch_decisions: session
                 .chart
                 .metadata
@@ -522,11 +526,7 @@ impl FinishSessionSnapshot {
             replay_playback: session.replay_player.is_some() && session.replay_lane_mask.is_none(),
             replay_lane_mask: session.replay_lane_mask.is_some(),
             rule_mode: session.rule_mode,
-            judge_percent: bmz_gameplay::session::skin_judge_percent(
-                &session.chart,
-                session.replay_player.as_ref(),
-                session.rule_mode,
-            ),
+            judge_percent: session.skin_judge_percent(),
             note_judge_window: session.judge.core.window_set.note,
             gauge_carry: session.gauge.carry_values(),
             start_gauge: session.gauge.original,
@@ -534,7 +534,7 @@ impl FinishSessionSnapshot {
                 mode: session.gauge.auto_shift_mode,
                 bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
             },
-            assist_easy_equal_damage: session.gauge.assist_easy_equal_damage,
+            assist_easy_equal_damage: session.gauge.configured_assist_easy_equal_damage,
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
             result_judgements: session.result_judgements.clone(),
@@ -699,6 +699,10 @@ fn finish_session_snapshot_result(
         .then(|| score_db.best_scores_for_charts(&[score_key]).ok())
         .flatten()
         .and_then(|mut bests| bests.pop());
+    // 比較結果は表示専用。将来、複数ルールの同時保存に対応しても、
+    // LR2主→他ルール、他ルール主→LR2の比較成績は保存・IR送信の対象外とする。
+    // 主ルールの譜面を共有するため、比較側の単独プレイと時刻や配置が異なり得る。
+    // 主ルール自身の保存条件は比較ルールの有無に左右されない。
     let comparison_keys: Vec<_> =
         snapshot.comparisons.iter().map(|c| score_key.with_rule_mode(c.rule)).collect();
     let comparison_bests = if conversion_persistence_disabled || comparison_keys.is_empty() {
@@ -754,9 +758,13 @@ fn finish_session_snapshot_result(
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),
+                    late_batch_starts: snapshot.late_batch_starts.clone(),
+                    input_grace: snapshot.input_grace.clone(),
+                    post_settlement_events: snapshot.post_settlement_events.clone(),
                     ready_holds: snapshot.ready_holds.clone(),
                     judge_algorithm: snapshot.judge_algorithm,
                     judge_window_rates: snapshot.judge_window_rates,
+                    configured_judge_window_rates: snapshot.configured_judge_window_rates,
                     branch_decisions: snapshot.branch_decisions.clone(),
                     kaleid: Some(snapshot.kaleid.clone()),
                     arrange,
@@ -915,6 +923,79 @@ pub(crate) fn clear_type_from_name(name: &str) -> Option<ClearType> {
     }
 }
 
+/// 1 プレイの IR 送信値の組み立てに使う入力。
+pub(crate) struct PlayScoreSubmissionRequest<'a> {
+    pub(crate) snapshot: &'a FinishSessionSnapshot,
+    pub(crate) played_at: i64,
+    pub(crate) score_key: ScoreKey,
+    pub(crate) applied_arrange: &'a AppliedArrange,
+    pub(crate) source_ln_profile: ChartLnProfile,
+    pub(crate) finish_mode: FinishResultMode,
+    pub(crate) chart_length_ms: Option<u64>,
+    pub(crate) play_duration_ms: Option<u64>,
+    pub(crate) device_type: InputDeviceKind,
+    pub(crate) idempotency_key: String,
+    pub(crate) replay_hash: Option<String>,
+}
+
+/// 1 プレイの IR 送信値を組み立てる。OpenLR2 との比較 (`scripts/legacy-compare`) も
+/// この関数を通すので、比較する値は実際に queue へ入る値と同じになる。
+pub(crate) fn play_score_submission(
+    request: PlayScoreSubmissionRequest<'_>,
+) -> crate::ir::types::IrScoreSubmission {
+    let PlayScoreSubmissionRequest {
+        snapshot,
+        played_at,
+        score_key,
+        applied_arrange,
+        source_ln_profile,
+        finish_mode,
+        chart_length_ms,
+        play_duration_ms,
+        device_type,
+        idempotency_key,
+        replay_hash,
+    } = request;
+    let result = &snapshot.result;
+    let mut payload = build_score_submission(
+        &snapshot.chart,
+        result,
+        IrSubmissionContext {
+            played_at,
+            play_duration_ms,
+            chart_length_ms,
+            ln_policy: score_key.ln_policy,
+            source_ln_profile,
+            gauge_option: result.gauge_type.as_str().to_string(),
+            device_type,
+            idempotency_key,
+            arrange: applied_arrange.arrange,
+            arrange_2p: if snapshot.replay_lane_mask {
+                crate::select_options::ArrangeOption::Normal
+            } else {
+                applied_arrange.arrange_2p
+            },
+            double_option: score_key.double_option,
+            applied_double_option: applied_arrange.double_option,
+            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
+            seed_scheme: if applied_arrange.legacy_seed {
+                crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
+            } else {
+                crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
+            },
+            bms_random_choices: applied_arrange.bms_random_choices.clone(),
+            bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
+            rule_mode: snapshot.rule_mode.as_str().to_string(),
+            course_stage: finish_mode == FinishResultMode::CourseStage,
+            replay_hash,
+        },
+    );
+    // play_options is signed and persisted; `evidence` is reserved for the signature envelope.
+    payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
+    payload
+}
+
 struct EnqueueIrJobsRequest<'a> {
     snapshot: &'a FinishSessionSnapshot,
     stored: &'a StoredPlayResult,
@@ -987,42 +1068,19 @@ fn enqueue_ir_jobs(
             None
         }
     };
-    let mut payload = build_score_submission(
-        &snapshot.chart,
-        result,
-        IrSubmissionContext {
-            played_at,
-            play_duration_ms,
-            chart_length_ms,
-            ln_policy: score_key.ln_policy,
-            source_ln_profile,
-            gauge_option: result.gauge_type.as_str().to_string(),
-            device_type: stored.device_type,
-            idempotency_key,
-            arrange: applied_arrange.arrange,
-            arrange_2p: if snapshot.replay_lane_mask {
-                crate::select_options::ArrangeOption::Normal
-            } else {
-                applied_arrange.arrange_2p
-            },
-            double_option: score_key.double_option,
-            applied_double_option: applied_arrange.double_option,
-            arrange_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            random_seed: applied_arrange.packed_beatoraja_seed(snapshot.key_modes().rule()),
-            seed_scheme: if applied_arrange.legacy_seed {
-                crate::storage::replay::SEED_SCHEME_LEGACY_SHARED_V3.to_string()
-            } else {
-                crate::storage::replay::SEED_SCHEME_BEATORAJA_24BIT_V1.to_string()
-            },
-            bms_random_choices: applied_arrange.bms_random_choices.clone(),
-            bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
-            rule_mode: snapshot.rule_mode.as_str().to_string(),
-            course_stage: finish_mode == FinishResultMode::CourseStage,
-            replay_hash,
-        },
-    );
-    // play_options is signed and persisted; `evidence` is reserved for the signature envelope.
-    payload.play_options.insert("kaleid".into(), serde_json::json!(snapshot.kaleid));
+    let payload = play_score_submission(PlayScoreSubmissionRequest {
+        snapshot,
+        played_at,
+        score_key,
+        applied_arrange,
+        source_ln_profile,
+        finish_mode,
+        chart_length_ms,
+        play_duration_ms,
+        device_type: stored.device_type,
+        idempotency_key,
+        replay_hash,
+    });
     let Ok(payload_json) = serde_json::to_string(&payload) else {
         summary.ir_last_error = Some("failed to serialize IR payload".to_string());
         return;

@@ -236,7 +236,7 @@ fn lr2_play_point_score(
     good: u32,
     total_notes: u32,
 ) -> i64 {
-    if state.rule_mode_index == crate::snapshot::LR2_RULE_MODE_INDEX {
+    if state.displayed_rule_mode_index() == crate::snapshot::LR2_RULE_MODE_INDEX {
         return i64::from(lr2_rule_point_score(state, pgreat, great, good, total_notes));
     }
     lr2_point_score(pgreat, great, good, total_notes, state.rule_key_mode())

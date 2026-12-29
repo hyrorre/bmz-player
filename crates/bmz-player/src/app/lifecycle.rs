@@ -576,6 +576,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.poll_select_list();
                 self.poll_select_ir_battle_replay();
                 self.poll_dropped_replay();
+                self.poll_arena();
                 self.poll_select_battle_preview();
                 let background_us = instant_elapsed_us_u64(background_start);
                 let transition_start = Instant::now();
@@ -668,7 +669,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         "skin reload redraw timings"
                     );
                 }
-                if self.should_exit_via_select_hold() {
+                // In an arena room the same long press leaves the room.
+                if self.should_exit_app_via_select_hold() {
                     tracing::info!("select escape exit requested; exiting app");
                     self.save_configs_for_exit(self.active_hispeed(), "select exit hold");
                     event_loop.exit();
@@ -966,7 +968,7 @@ impl WinitApp {
 
 impl WinitApp {
     pub(super) fn can_open_select_drop(&self) -> bool {
-        self.select_scene_ready()
+        !self.arena_blocks_ordinary_play() && self.select_scene_ready()
     }
 
     pub(super) fn select_scene_ready(&self) -> bool {
@@ -999,6 +1001,9 @@ impl WinitApp {
     }
 
     pub(super) fn open_dropped_file(&mut self, path: &Path) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if crate::storage::replay::is_replay_file_path(path) {
             if self.can_open_select_drop() {
                 self.open_external_replay(path);

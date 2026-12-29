@@ -59,6 +59,7 @@ impl EguiLayer {
             license_notice_text: None,
             update_dialog_active: false,
             select_modal_dialog_active: false,
+            arena_panel: Default::default(),
             library_settings: LibrarySettingsState::default(),
             audio_device_picker: AudioDevicePickerState::default(),
             obs_scene_picker: ObsScenePickerState::default(),
@@ -97,6 +98,12 @@ impl EguiLayer {
         self.last_menu_page = None;
         self.profile_manager.summaries.invalidate();
         self.settings_diff.clear();
+    }
+
+    pub(crate) fn close_menu(&mut self) {
+        if self.visible {
+            self.toggle();
+        }
     }
 
     /// BMZ メニューの表示状態を反転する (F1)。
@@ -529,6 +536,7 @@ impl EguiLayer {
             mut practice,
             update_dialog,
             chart_tools,
+            arena,
         } = context;
         let font_coverage = profile_config.ui.locale().font_coverage();
         if font_coverage != self.font_coverage {
@@ -560,6 +568,8 @@ impl EguiLayer {
             });
         }
         let settings_editable = !result.course_stage && !scene_restricts_settings(info.scene);
+        SettingsNavigation::show_arena(&ctx, arena.is_some());
+        let arena_panel = &mut self.arena_panel;
         let visible_flag = &mut self.visible;
         let ir_login = &mut self.ir_login;
         let directory_open_status = &mut self.directory_open_status;
@@ -712,6 +722,17 @@ impl EguiLayer {
                         }
                         SettingsPage::RandomTrainer => {
                             build_random_trainer_page(ui, select.random_trainer, text);
+                        }
+                        SettingsPage::Arena => {
+                            if let Some(view) = &arena {
+                                super::arena_panel::build_arena_page(
+                                    ui,
+                                    arena_panel,
+                                    view,
+                                    text,
+                                    &mut scene.arena,
+                                );
+                            }
                         }
                         SettingsPage::Debug => build_debug_page(
                             ui,

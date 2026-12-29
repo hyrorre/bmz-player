@@ -203,6 +203,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_external_replay(&mut self, result: Result<ReplayFile>) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let replay_file = match result {
             Ok(file) => file,
@@ -288,6 +291,9 @@ impl WinitApp {
         options: PlayStartOptions,
         show_decide: bool,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if show_decide {
             self.begin_decide_for_chart(chart_id, options);
         } else {
@@ -301,6 +307,9 @@ impl WinitApp {
         slot: u8,
         show_decide: bool,
     ) -> bool {
+        if self.arena_refuses_ordinary_play() {
+            return false;
+        }
         let chart = match crate::screens::play_session::load_source_chart_for_chart(
             &self.boot.library_db,
             chart_id,
@@ -350,6 +359,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_replay_for_selected(&mut self, slot: u8) -> bool {
+        if self.arena_refuses_ordinary_play() {
+            return false;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return false;

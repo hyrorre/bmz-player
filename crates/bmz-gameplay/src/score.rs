@@ -52,7 +52,18 @@ pub fn scored_note_count_for_play(
     display_only: &[bool; LANE_COUNT],
     independent_opponent: bool,
 ) -> u32 {
-    if rule == RuleMode::Lr2 && chart.metadata.key_modes.has_display_only_opponent() {
+    if rule != RuleMode::Lr2 && chart.metadata.legacy_note_ms.is_some() {
+        // OpenLR2 can subtract a replaced mine from its cap or keep 2P notes
+        // on a single-player layout. Other judges score the active lanes.
+        let counts = scored_notes_by_lane(chart);
+        chart
+            .layout_key_mode()
+            .active_lanes()
+            .iter()
+            .filter(|lane| !display_only[lane.index()])
+            .map(|lane| counts[lane.index()])
+            .sum()
+    } else if rule == RuleMode::Lr2 && chart.metadata.key_modes.has_display_only_opponent() {
         let primary = if independent_opponent {
             chart.total_notes
         } else {

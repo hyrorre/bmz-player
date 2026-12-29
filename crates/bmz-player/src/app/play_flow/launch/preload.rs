@@ -1326,6 +1326,10 @@ fn key_mode_conversion_for_replay_playback(options: &PlayStartOptions) -> KeyMod
 }
 
 #[cfg(test)]
+#[path = "preload/lr2_ir_parity_export.rs"]
+mod lr2_ir_parity_export;
+
+#[cfg(test)]
 mod replay_key_mode_conversion_tests {
     use super::*;
     use crate::config::profile_config::SevenToNineRuleMode;

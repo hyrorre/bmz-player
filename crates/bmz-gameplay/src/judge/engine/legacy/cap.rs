@@ -161,7 +161,7 @@ impl LegacyPoll<'_> {
         let (slots, _) = self.lane_buffer(chart, lane);
         let windows = press_window(self.core.window_set, self.core.scratch_lane_mask[lane.index()]);
         // `timing - (int)realTiming` with realTiming == -1.
-        let delta_us = (judge_time.0 / 1_000 + 1) * 1_000;
+        let delta_us = (judge_time.0 / 1_000 + 1).saturating_mul(1_000);
         let mut outcome = JudgeOutcome::default();
         loop {
             if self.legacy.capped(chart, lane, pending + legacy_scored(&outcome)) {

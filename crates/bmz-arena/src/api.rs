@@ -2,8 +2,9 @@
 
 use bmz_arena_proto::{
     AbortReason, AttemptId, ChartInfo, ErrorCode, FromRelay, JudgeEvent, MembershipId, Participant,
-    PlayEndReason, PlayId, PlayOptions, PlayResult, PlayStart, RoomId, RoomRules, RoomSettings,
-    RoomState, RuleOptions, Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay, Welcome,
+    PlayEndReason, PlayExtras, PlayId, PlayOptions, PlayResult, PlayStart, RoomId, RoomRules,
+    RoomSettings, RoomState, RuleOptions, Scene, Seat, SeatResult, Sha256Hex, Tick, ToRelay,
+    Welcome,
 };
 pub use bmz_arena_proto::{CloseReason, Recipient};
 use std::time::Duration;
@@ -121,6 +122,7 @@ pub struct PlayerStatus {
     pub scene: Scene,
     pub can_start: bool,
     pub reason: Option<ErrorCode>,
+    pub extras: PlayExtras,
 }
 
 /// An operation of the local player on the room.

@@ -130,7 +130,12 @@ fn a_status_of_an_old_connection_changes_nothing() {
         HOST,
         GUEST,
         OLD,
-        PeerMessage::Status { scene: Scene::Other, can_start: false, reason: None },
+        PeerMessage::Status {
+            scene: Scene::Other,
+            can_start: false,
+            reason: None,
+            extras: Default::default(),
+        },
     );
     let seat = net.snapshot(HOST).room.seats.into_iter().find(|s| s.seat == GUEST).expect("seat");
     assert_eq!(seat.scene, Scene::Select);

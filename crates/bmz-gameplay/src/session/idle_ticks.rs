@@ -23,6 +23,12 @@ impl IdleTicks {
             || session.autoplay.is_some()
             || super::input::uses_ordered_inputs(session)
             || super::input::uses_legacy_poll(session)
+            || session.comparisons.iter().any(|c| super::input::uses_legacy_poll(&c.session))
+            || (!session.comparisons.is_empty()
+                && session
+                    .replay_player
+                    .as_ref()
+                    .is_some_and(|p| !p.post_settlement_events.is_empty()))
             || !chart.metadata.free_zones.is_empty()
             || chart.metadata.kaleid.effective.hln
             || session.judge.has_hln(chart)
