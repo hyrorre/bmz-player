@@ -1098,6 +1098,140 @@ fn an_animated_stagefile_waits_for_the_release_before_ready() {
     });
 }
 
+/// The room waits for both sides after `StartReady`: the lane cover can be moved, but
+/// neither holding E1 nor the second after it holds READY back.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn a_held_lane_cover_does_not_delay_a_released_arena_start() {
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        for let_go in [false, true] {
+            start_run(&mut app, chart_id).play_id = Some(PlayId(1));
+            app.play.active_play = None;
+            app.play.play_ready_sound_started_at = None;
+            app.play.play_ready_last_control_hold_at = None;
+            open_play(&mut app, &audio, chart_id, PlayStartOptions::default());
+            app.play.play_option_input =
+                Some(play_option_input_for(&app.boot.profile_config.input, KeyMode::K7));
+            app.maybe_start_ready_phase();
+            assert!(matches!(port.commands().as_slice(), [ArenaCommand::StartReady { .. }]));
+
+            let e1 = |app: &mut WinitApp, state| {
+                let key = PhysicalKey::Code(KeyCode::KeyQ);
+                let event = ControlInputEvent::keyboard_parts(key, state, false);
+                app.input.track_control(&event);
+                app.sync_play_control_holds_from_pressed_controls();
+            };
+            e1(&mut app, ElementState::Pressed);
+            assert!(app.play.play_e1_held);
+            if let_go {
+                e1(&mut app, ElementState::Released);
+            }
+            let battle = &mut app.arena.session.as_mut().unwrap().battle;
+            battle.start.as_mut().unwrap().release(Instant::now(), 0);
+            app.maybe_start_ready_phase();
+            assert!(app.play.play_ready_sound_started_at.is_some(), "let go: {let_go}");
+            assert_eq!(app.play.play_e1_held, !let_go);
+            e1(&mut app, ElementState::Released);
+            port.commands();
+        }
+    });
+}
+
+/// A READY longer than the lead of the release is cut, so that every side reaches the chart's
+/// time 0 together: both a long `playstart` of the skin and a long STAGEFILE animation.
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn a_long_ready_ends_at_the_time_the_room_agreed_on() {
+    use bmz_render::assets::{AnimatedImage, RgbaImageAsset};
+    use bmz_render::skin::{SkinContext, default_skin_manifest};
+
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+        for animated in [false, true] {
+            start_run(&mut app, chart_id).play_id = Some(PlayId(1));
+            app.play.active_play = None;
+            app.play.play_ready_sound_started_at = None;
+            app.play.presentation = Default::default();
+            open_play(&mut app, &audio, chart_id, PlayStartOptions::default());
+            let playstart = if animated { 0 } else { 5_000 };
+            let document = serde_json::from_value(serde_json::json!({
+                "type": 0, "w": 100, "h": 100, "playstart": playstart,
+            }))
+            .unwrap();
+            app.renderer.set_play_skin_context(
+                SkinContext::from_manifest_and_document(
+                    default_skin_manifest(),
+                    document,
+                    Vec::new(),
+                ),
+                false,
+            );
+            if animated {
+                let frame = RgbaImageAsset { width: 2, height: 1, pixels: [255; 8].into() };
+                let delay = std::time::Duration::from_millis(2_500);
+                let frames = vec![(frame.clone(), delay), (frame, delay)];
+                let animation = Arc::new(AnimatedImage::new(frames, None).unwrap());
+                app.play.presentation.playback =
+                    crate::play_presentation::PresentationPlayback::new(
+                        crate::play_presentation::PresentationImages::from_stagefile(Some(
+                            animation,
+                        )),
+                    );
+                // Loading plays its cycle before READY.
+                app.play.presentation.playback.join_existing_scene();
+                app.play.play_scene_started_at =
+                    Instant::now() - std::time::Duration::from_secs(10);
+            }
+            app.maybe_start_ready_phase();
+            port.commands();
+            let battle = &mut app.arena.session.as_mut().unwrap().battle;
+            battle.start.as_mut().unwrap().release(Instant::now(), 2_000);
+            app.maybe_start_ready_phase();
+            assert!(app.play.play_ready_sound_started_at.is_some());
+            if animated {
+                assert_eq!(app.play.presentation.extra_ready_hold_us, 2_000_000);
+            } else {
+                assert_eq!(app.play.presentation.extra_ready_hold_us, 0);
+                let running = &app.play.active_play.as_ref().unwrap().running;
+                assert!(running.gameplay.is_running());
+                assert_eq!(running.gameplay.session.audio_clock.chart_zero_time_us, -2_000_000);
+            }
+        }
+    });
+}
+
+/// The room's notice about a failed load does not cover the reason of this machine.
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn the_reason_of_a_failed_load_stays_on_screen() {
+    with_select_app(|mut app, chart_id, _| {
+        let port = join(&mut app);
+        for told_first in [false, true] {
+            start_run(&mut app, chart_id);
+            app.show_play_load_error("the audio device is gone");
+            let toast =
+                |app: &WinitApp| app.smoke.left_overlay_toast.as_ref().unwrap().message.clone();
+            let abort = ArenaEvent::AbortStart {
+                attempt_id: AttemptId(3),
+                reason: AbortReason { code: ErrorCode::LoadFailed, seat: None, stage: None },
+            };
+            if told_first {
+                port.push(1, abort.clone());
+            }
+            app.poll_arena();
+            assert!(toast(&app).contains("the audio device is gone"), "{}", toast(&app));
+            if !told_first {
+                port.push(1, abort);
+                app.poll_arena();
+                assert!(toast(&app).contains("the audio device is gone"), "{}", toast(&app));
+            }
+        }
+    });
+}
+
 /// A negative FREQ is not sent to the room, and in the room no UI moves FREQ below 0. The
 /// profile is only written by what the player does.
 #[test]

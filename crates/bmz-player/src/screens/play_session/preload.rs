@@ -2337,11 +2337,12 @@ fn transform_chart_for_play(
     // スクラッチへ移ったノーツも自動演奏の対象として数える。
     let auto_scratch_lanes = auto_scratch_chart_lanes(options, applied.modes());
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
-        applied_arrange.auto_scratch_applied = crate::assist::merge_auto_scratch_assist_level(
+        let assisted = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
             &chart,
             auto_scratch_lanes,
         );
+        applied_arrange.auto_scratch_applied = assisted;
     }
     applied_arrange.double_option = applied_double_option;
     applied_arrange.bms_random_choices = import.bms_random_choices;

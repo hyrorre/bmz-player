@@ -421,15 +421,25 @@ impl WinitApp {
         let now = Instant::now();
         if shows_ready_presentation && self.play.play_ready_sound_started_at.is_none() {
             self.sync_play_control_holds_from_pressed_controls();
-            if play_ready_blocked_by_control_holds(self.play.play_e1_held, self.play.play_e2_held) {
+            // An arena play that told the room it is at READY starts when the room says: the
+            // lane cover can still be moved, but it no longer holds READY back.
+            let holds_wait = !self.arena_start_ready_sent();
+            if holds_wait
+                && play_ready_blocked_by_control_holds(
+                    self.play.play_e1_held,
+                    self.play.play_e2_held,
+                )
+            {
                 self.play.play_ready_last_control_hold_at = Some(now);
                 self.update_pending_play_snapshot_timers();
                 return;
             }
-            if play_ready_blocked_by_recent_control_hold(
-                self.play.play_ready_last_control_hold_at,
-                now,
-            ) {
+            if holds_wait
+                && play_ready_blocked_by_recent_control_hold(
+                    self.play.play_ready_last_control_hold_at,
+                    now,
+                )
+            {
                 self.update_pending_play_snapshot_timers();
                 return;
             }
@@ -480,6 +490,15 @@ impl WinitApp {
             let now = Instant::now();
             let cycle_us = ready_cycle_us(self);
             let wait_us = crate::play_presentation::ready_wait_us(skin_us, cycle_us);
+            // A READY of an arena play that is longer than the lead of the release is cut: its
+            // end, not its start, is what the sides share.
+            let limit_us = self
+                .arena_ready_limit()
+                .map(|limit| i64::try_from(limit.as_micros()).unwrap_or(i64::MAX))
+                .filter(|limit_us| *limit_us < wait_us);
+            let wait_us = limit_us.unwrap_or(wait_us);
+            let skin_us = skin_us.min(wait_us);
+            self.play.presentation.chart_lead_limit_us = limit_us.map(|_| skin_us);
             // An explicit Viewer position starts immediately at that position;
             // unlike normal/Practice playback it has no built-in READY countdown.
             let direct_viewer_start =
@@ -508,11 +527,14 @@ impl WinitApp {
         }) {
             return;
         }
-        let chart_zero_time = self
+        let mut chart_zero_time = self
             .play
             .practice_chart_zero_time
             .take()
             .unwrap_or_else(|| self.play_skin_playstart_offset());
+        if let Some(limit_us) = self.play.presentation.chart_lead_limit_us {
+            chart_zero_time = TimeUs(chart_zero_time.0.max(-limit_us));
+        }
         let play_elapsed_time = self.play_elapsed_time();
         let Some(active_play) = &mut self.play.active_play else {
             return;

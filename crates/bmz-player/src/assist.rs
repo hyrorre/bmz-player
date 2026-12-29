@@ -82,22 +82,22 @@ pub fn merge_arrange_assist_level(
 ///
 /// LR2oraja Endless Dream の `AutoplayModifier` と同じく、自動演奏するレーンに
 /// 採点対象ノーツが無ければアシスト扱いにしない。呼び出し側は全譜面オプション
-/// 適用後の譜面と、プレイヤーが判定されるスクラッチレーンを渡す。
+/// 適用後の譜面と、プレイヤーが判定されるスクラッチレーンを渡す。アシスト扱いにしたら`true`。
 pub fn merge_auto_scratch_assist_level(
     runtime: &mut AssistRuntime,
     chart: &PlayableChart,
     scratch_lanes: &[Lane],
 ) -> bool {
-    let has_scratch_notes = scratch_lanes.iter().any(|lane| {
+    let takes_from_player = scratch_lanes.iter().any(|lane| {
         chart
             .lane_notes
             .get(lane.index())
             .is_some_and(|notes| notes.iter().any(|note| note.kind.is_scored_head()))
     });
-    if has_scratch_notes {
+    if takes_from_player {
         runtime.level = runtime.level.max(AssistLevel::Assist);
     }
-    has_scratch_notes
+    takes_from_player
 }
 
 /// Check all raw rates, including scratch rates that do not directly

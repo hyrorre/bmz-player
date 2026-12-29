@@ -317,6 +317,19 @@ impl WinitApp {
         false
     }
 
+    /// Whether this play has told the room that it is at READY. From then on nothing of this
+    /// machine may hold READY back.
+    pub(in crate::app) fn arena_start_ready_sent(&mut self) -> bool {
+        self.arena_start_run().is_some_and(|start| start.ready_sent)
+    }
+
+    /// The longest READY of an arena play: the lead of the release, at the end of which every
+    /// side starts. `None` outside a start procedure.
+    pub(in crate::app) fn arena_ready_limit(&mut self) -> Option<Duration> {
+        let (_, lead_ms) = self.arena_start_run()?.release?;
+        Some(Duration::from_millis(u64::from(lead_ms)))
+    }
+
     /// The audio and the gameplay of the play have started.
     pub(in crate::app) fn arena_play_started(&mut self) {
         let Some(session) = self.arena.session.as_mut() else { return };
@@ -413,9 +426,13 @@ impl WinitApp {
         let Some(session) = self.arena.session.as_mut() else { return };
         let Some(start) = session.battle.start.take() else { return };
         session.battle.reservation = None;
+        // A failed load has said why in detail (`show_play_load_error`): that stays on screen.
+        session.battle.load_failure_shown = start.load_failed.then_some(start.attempt_id);
         let error = if start.load_failed { ErrorCode::LoadFailed } else { ErrorCode::Interrupted };
         self.arena_send(ArenaCommand::StartFailed { attempt_id: start.attempt_id, error });
-        self.show_arena_toast(refusal_key(Some(error)));
+        if !start.load_failed {
+            self.show_arena_toast(refusal_key(Some(error)));
+        }
     }
 
     fn arena_abort_start(&mut self, attempt_id: AttemptId, reason: AbortReason) {
@@ -425,6 +442,9 @@ impl WinitApp {
             return;
         }
         let started = session.battle.start.take_if(|start| start.attempt_id == attempt_id);
+        let load_failure_shown =
+            session.battle.load_failure_shown.take_if(|shown| *shown == attempt_id).is_some()
+                || started.as_ref().is_some_and(|start| start.load_failed);
         session
             .battle
             .reservation
@@ -444,7 +464,9 @@ impl WinitApp {
             ErrorCode::ChartNotFound if mine => "arena-error-chart-missing-here",
             code => refusal_key(Some(code)),
         };
-        self.show_arena_toast(key);
+        if !load_failure_shown {
+            self.show_arena_toast(key);
+        }
     }
 
     /// Drops the load of a start procedure that will not happen and returns to the song select.

@@ -192,6 +192,9 @@ pub(in crate::app) struct Battle {
     pub pending: Option<Pending>,
     pub reservation: Option<Reservation>,
     pub start: Option<StartRun>,
+    /// The attempt whose failed load is told on screen, so that the room's notice about it
+    /// does not cover that.
+    pub load_failure_shown: Option<AttemptId>,
     pub play: Option<LivePlay>,
     /// The proposal last seen, so that the decide key is armed once per proposal.
     seen_proposal: Option<AttemptId>,
