@@ -1704,3 +1704,33 @@ fn legacy_course_auto_shift_uses_course_gauges() {
     }
     assert_eq!(hard_to_groove.selected, GaugeType::Normal);
 }
+
+#[test]
+fn only_lr2_course_best_clear_keeps_its_floor_above_the_selected_gauge() {
+    for (course, expected) in
+        [(Some(LegacyCourseType::Other), GaugeType::Normal), (None, GaugeType::Easy)]
+    {
+        let rules = GaugeRules {
+            property: GaugeProperty::default(),
+            rule_mode: RuleMode::Lr2,
+            key_mode: RuleKeyMode::K7,
+            legacy_beatoraja_gauge: false,
+            assist_easy_equal_damage: false,
+            legacy_course: course,
+        };
+        let mut gauge =
+            GaugeState::for_play(GaugeType::Easy, GaugeAutoShiftMode::BestClear, 200.0, 100, rules);
+        gauge.set_bottom_shiftable_gauge(GaugeType::Normal);
+        // Only EASY is above its border in either set of gauges.
+        for single in &mut gauge.gauges {
+            let value = if single.definition.gauge_type == GaugeType::Easy { 90.0 } else { 0.0 };
+            single.value = value;
+            if single.legacy_hp.is_some() {
+                single.legacy_hp = Some(f64::from(value));
+            }
+        }
+        gauge.auto_shift_if_needed();
+        assert_eq!(gauge.selected, GaugeType::Normal);
+        assert_eq!(gauge.result_gauge().definition.gauge_type, expected, "{course:?}");
+    }
+}

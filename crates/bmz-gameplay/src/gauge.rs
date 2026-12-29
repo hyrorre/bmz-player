@@ -574,8 +574,16 @@ impl GaugeState {
 
     fn best_auto_shift_clear_gauge(&self) -> Option<&SingleGaugeState> {
         let order = auto_shift_result_order(self.original, self.legacy_course);
-        let bottom_rank = auto_shift_result_rank(self.original)
-            .min(auto_shift_result_rank(self.bottom_shiftable_gauge));
+        let configured_rank = auto_shift_result_rank(self.bottom_shiftable_gauge);
+        // LR2 course BEST CLEAR judges with the floor it plays with, so that the last
+        // stage can't clear on a gauge the stages before it end the course without.
+        let bottom_rank = if self.legacy_course.is_some()
+            && self.auto_shift_mode == GaugeAutoShiftMode::BestClear
+        {
+            configured_rank
+        } else {
+            auto_shift_result_rank(self.original).min(configured_rank)
+        };
         order.iter().find_map(|gauge_type| {
             if auto_shift_result_rank(*gauge_type) < bottom_rank {
                 return None;
