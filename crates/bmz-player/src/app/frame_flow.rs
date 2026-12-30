@@ -279,6 +279,17 @@ impl WinitApp {
         // request, and completion handling moving while the hidden menu uses an idle frame.
         self.update_egui_select_ir(scene_kind);
         self.update_egui_course_editor_data(scene_kind);
+        // A failed window setup or a direct launch into Play/Result may never reach Select.
+        // Check before choosing an idle frame so the notice itself can request a full frame.
+        #[cfg(target_os = "linux")]
+        if self.jobs.updates.linux_notice_pending
+            && self.smoke.first_present_logged
+            && self.ui.egui.is_some()
+            && self.select_maintenance_allowed()
+        {
+            self.jobs.updates.linux_notice_pending = false;
+            self.show_linux_tar_update_notice();
+        }
         if self.run_idle_egui_frame_if_available(&window, scene_kind, scene) {
             return;
         }
