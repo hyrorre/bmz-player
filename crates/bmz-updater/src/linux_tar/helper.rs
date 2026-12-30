@@ -57,7 +57,7 @@ const STEP_DELAY_ENV: &str = "BMZ_UPDATE_TEST_STEP_DELAY_MS";
 pub fn start(request: &Request, command: impl FnOnce(&Path) -> Command) -> Result<Handoff> {
     let root = request.root.canonicalize()?;
     let work = request.work.canonicalize()?;
-    apply::check_prepared(&root, &work, None)?;
+    apply::preflight(&root, &work)?;
     let helper = install_helper(&root, &BuildManifest::read(&root)?)?;
     let request_path = work.join(REQUEST);
     atomic_json(&request_path, request)?;
@@ -197,7 +197,7 @@ pub fn apply_command(path: &Path) -> i32 {
             !apply::pending_update(&root)?,
             "an interrupted update must be finished first; start BMZ Player again"
         );
-        let (prepared, _, _) = apply::check_prepared(&root, &work, None)?;
+        let prepared = apply::preflight(&root, &work)?;
         Ok((Request { root, work, ..request }, locks, prepared))
     });
     let (request, locks, prepared) = match checked {

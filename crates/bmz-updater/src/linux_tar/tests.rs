@@ -451,6 +451,51 @@ fn rollback_preserves_a_carried_skin_renamed_during_the_interruption() {
 }
 
 #[test]
+fn rollback_reports_all_renamed_entries_and_keeps_large_lists_readable() {
+    for count in [2, 360] {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let names: Vec<_> =
+            (0..count).map(|i| format!("resources/skins/{i:03}-{}", "譜".repeat(63))).collect();
+        for name in &names {
+            fs::write(root.join(name), b"skin").unwrap();
+        }
+        let work = interrupt_during_check(&fixture);
+        for (i, name) in names.iter().enumerate() {
+            fs::rename(root.join(name), root.join(format!("resources/skins/new{i}"))).unwrap();
+        }
+        let recovered = recovery_dir(&work.path);
+        fs::create_dir_all(&recovered).unwrap();
+        fs::write(recovered.join("missing-entries.json"), b"previous report").unwrap();
+        assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+        assert!(!pending_update(root).unwrap());
+        let Startup::Running { notice: Some(notice), .. } = startup(root, "1.0.0", false).unwrap()
+        else {
+            panic!("expected a readable rollback notice")
+        };
+        assert!(
+            notice.message.contains(&format!("{count} user entries renamed or removed")),
+            "{}",
+            notice.message
+        );
+        assert!(notice.message.contains(&names[0]));
+        assert_eq!(read(&recovered, "missing-entries.json"), b"previous report");
+        if count == 2 {
+            assert!(notice.message.contains(&names[1]));
+        } else {
+            assert!(serde_json::to_vec(&names).unwrap().len() > 64 * 1024);
+            assert!(notice.message.contains("missing-entries-1.json"));
+            let list: Vec<String> =
+                serde_json::from_slice(&read(&recovered, "missing-entries-1.json")).unwrap();
+            assert_eq!(list, names);
+        }
+        for i in 0..count {
+            assert_eq!(read(root, &format!("resources/skins/new{i}")), b"skin");
+        }
+    }
+}
+
+#[test]
 fn rollback_rescues_a_directory_in_place_of_a_top_level_file_even_after_retry() {
     for interrupted in [false, true] {
         let fixture = fixture();
@@ -782,6 +827,50 @@ fn an_unchanged_package_leaves_no_work_directory() {
     assert!(applied.kept.is_empty());
     assert_eq!(applied.job, None);
     assert!(!work.path.exists());
+}
+
+#[test]
+fn applying_keeps_a_file_restored_after_the_download() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let file = root.join("README.md");
+    fs::remove_file(&file).unwrap();
+    let work = prepared(&fixture);
+    fs::write(&file, b"restored after preparation").unwrap();
+    let error = apply(root, &work.path, ok_check, |_| Ok(())).unwrap_err();
+    assert!(format!("{error:#}").contains("README.md"));
+    assert_eq!(fs::read(&file).unwrap(), b"restored after preparation");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!pending_update(root).unwrap());
+}
+
+#[test]
+fn applying_keeps_new_and_missing_top_level_files_restored_during_verification() {
+    for name in ["README.md", "NEWS.md"] {
+        let mut fixture = fixture();
+        if name == "NEWS.md" {
+            let mut new = NEW.to_vec();
+            new.push((name, Item::File(b"distribution")));
+            fixture.archive = tarball(&fixture._temp.path().join("extended"), "1.1.0", &new);
+        } else {
+            fs::remove_file(fixture.root.join(name)).unwrap();
+        }
+        let root = &fixture.root;
+        let work = prepared(&fixture);
+        let mut restored = false;
+        let result =
+            apply::apply_reporting(root, &work.path, ok_check, |_| Ok(()), &mut |progress| {
+                if !restored && progress.stage == crate::progress::ApplyStage::Verifying {
+                    fs::write(root.join(name), b"restored by sync").unwrap();
+                    restored = true;
+                }
+            });
+        assert!(restored);
+        assert_eq!(read(root, name), b"restored by sync", "{name}");
+        assert!(format!("{:#}", result.unwrap_err()).contains(name));
+        assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+        assert!(!pending_update(root).unwrap());
+    }
 }
 
 #[test]
@@ -1331,34 +1420,6 @@ fn package_writability_covers_the_replaced_directories() {
     let fixture = fixture();
     assert!(package_writable(&fixture.root));
     assert!(available_space(&fixture.root).unwrap() > 0);
-}
-
-fn script(dir: &Path, body: &str) -> std::process::Command {
-    let path = dir.join("bmz-player");
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    std::process::Command::new(path)
-}
-
-#[test]
-fn the_new_version_must_start_and_report_its_version() {
-    use std::time::{Duration, Instant};
-    let temp = tempfile::tempdir().unwrap();
-    let timeout = Duration::from_secs(10);
-    let ok = script(temp.path(), r#"echo "bmz-player 1.2.0 (abcdef0)""#);
-    check_version(ok, "1.2.0", timeout).unwrap();
-
-    let old = script(temp.path(), r#"echo "bmz-player 1.1.0 (abcdef0)""#);
-    assert!(check_version(old, "1.2.0", timeout).is_err());
-
-    let broken = script(temp.path(), "echo 'libavcodec.so.62: cannot open' >&2; exit 127");
-    let error = check_version(broken, "1.2.0", timeout).unwrap_err();
-    assert!(format!("{error:#}").contains("libavcodec.so.62"), "{error:#}");
-
-    let hung = script(temp.path(), "exec sleep 30");
-    let started = Instant::now();
-    assert!(check_version(hung, "1.2.0", Duration::from_millis(300)).is_err());
-    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

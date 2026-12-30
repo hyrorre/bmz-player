@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, TryLockError},
     io::{self, Read},
     os::unix::fs::MetadataExt,
@@ -38,6 +38,9 @@ pub(super) struct Prepared {
     pub to: String,
     /// SHA-256 of the staged `build-manifest.json` as extracted from the signed archive.
     pub manifest_sha256: String,
+    /// A restored path must not become a replaceable part of the old package.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    vacant: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -167,7 +170,7 @@ pub fn prepare(
     ensure!(super::available_space(work)? >= needed, "insufficient disk space for the update");
     let extracted = super::extract(archive, &work.join(STAGE), version, &mut checkpoint)?;
     ensure!(extracted.manifest.target == old.target, "update target mismatch");
-    plan(root, &old, &extracted.manifest)?;
+    let plan = plan(root, &old, &extracted.manifest, || Ok(()))?;
     // Even a clean package can gain files during the new version's startup check.
     check_restore_support(work, rename_no_replace)?;
     atomic_json(
@@ -177,19 +180,33 @@ pub fn prepare(
             from: old.version,
             to: version.to_owned(),
             manifest_sha256: extracted.manifest_sha256,
+            vacant: plan.vacant().collect(),
         },
     )
+}
+
+/// Persist newly vacant names both before starting the helper and before
+/// READY. The next check can then distinguish a restored file from an
+/// ordinary modification to a file that shipped with the previous version.
+pub(super) fn preflight(root: &Path, work: &Path) -> Result<Prepared> {
+    let (mut prepared, plan) = check_prepared(root, work, None)?;
+    let before = prepared.vacant.len();
+    prepared.vacant.extend(plan.vacant());
+    if prepared.vacant.len() != before {
+        atomic_json(&work.join(PREPARED), &prepared)?;
+    }
+    Ok(prepared)
 }
 
 /// The prepared update in `work`, checked again against the installed package: the staged
 /// manifest is the one extracted from the signed archive, and the plan still holds. With
 /// `full`, every staged entry is hashed again and compared with that manifest, and `full`
 /// gets the bytes hashed so far and the total.
-pub(super) fn check_prepared(
+fn check_prepared(
     root: &Path,
     work: &Path,
     full: Option<&mut dyn FnMut(u64, u64)>,
-) -> Result<(Prepared, BuildManifest, BuildManifest)> {
+) -> Result<(Prepared, Plan)> {
     ensure!(
         work.parent() == Some(root.join(crate::WORK_DIR).as_path())
             && work
@@ -219,17 +236,24 @@ pub(super) fn check_prepared(
         "this update needs a newer updater (protocol {}); update from the release page",
         new.min_updater_protocol
     );
-    if let Some(report) = full {
+    let plan = plan(root, &old, &new, || {
+        let Some(report) = full else { return Ok(()) };
         let total = new.total_size();
         let mut done = 0;
         report(done, total);
         super::verify_tree(&stage, &new, "the prepared update", &mut |bytes| {
             done += bytes;
             report(done, total);
-        })?;
+        })
+    })?;
+    for swap in &plan.swaps {
+        ensure!(
+            !swap.existed || !prepared.vacant.contains(&swap.name),
+            "{} appeared while waiting to apply the update; move it outside the package and retry",
+            root.join(&swap.name).display()
+        );
     }
-    plan(root, &old, &new)?;
-    Ok((prepared, old, new))
+    Ok((prepared, plan))
 }
 
 #[derive(Debug)]
@@ -238,7 +262,18 @@ struct Plan {
     swaps: Vec<Swap>,
 }
 
-fn plan(root: &Path, old: &BuildManifest, new: &BuildManifest) -> Result<Plan> {
+impl Plan {
+    fn vacant(&self) -> impl Iterator<Item = String> {
+        self.swaps.iter().filter(|swap| !swap.existed).map(|swap| swap.name.clone())
+    }
+}
+
+fn plan(
+    root: &Path,
+    old: &BuildManifest,
+    new: &BuildManifest,
+    verify: impl FnOnce() -> Result<()>,
+) -> Result<Plan> {
     let old_top = old.top_level();
     let new_top = new.top_level();
     let old_dirs = old.directories();
@@ -249,10 +284,26 @@ fn plan(root: &Path, old: &BuildManifest, new: &BuildManifest) -> Result<Plan> {
             "the new version adds {name}, which already exists in the package directory"
         );
     }
-    let mut carry = Vec::new();
+    // Record the old package's top-level entries once, before hashing the
+    // staged files and walking user directories. A path that appears later
+    // must still go through RENAME_NOREPLACE, never an exchange.
+    let mut present = BTreeMap::new();
     for name in &old_top {
         let path = root.join(name);
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                present.insert(name, meta);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot inspect {}", path.display()));
+            }
+        }
+    }
+    verify()?;
+    let mut carry = Vec::new();
+    for (&name, meta) in &present {
+        let path = root.join(name);
         if old_dirs.contains(name.as_str()) {
             ensure!(
                 meta.is_dir() && !meta.file_type().is_symlink(),
@@ -283,7 +334,7 @@ fn plan(root: &Path, old: &BuildManifest, new: &BuildManifest) -> Result<Plan> {
     let mut swaps: Vec<Swap> = names
         .into_iter()
         .map(|name| {
-            let live = fs::symlink_metadata(root.join(name)).ok();
+            let live = present.get(name);
             let new_file = new_top.contains(name) && !new_dirs.contains(name.as_str());
             Swap {
                 name: name.clone(),
@@ -375,14 +426,13 @@ pub fn apply_reporting(
     report: &mut dyn FnMut(ApplyProgress),
 ) -> Result<Applied> {
     ensure!(!pending_update(root)?, "an interrupted update must be recovered first");
-    let (prepared, old, new) = check_prepared(
+    let (prepared, plan) = check_prepared(
         root,
         work,
         Some(&mut |done, total| {
             report(ApplyProgress { stage: ApplyStage::Verifying, done, total });
         }),
     )?;
-    let plan = plan(root, &old, &new)?;
     // Recheck before creating the backup or publishing a journal that might need rollback.
     check_restore_support(work, rename_no_replace)?;
     let directory = work
@@ -413,15 +463,12 @@ pub fn apply_reporting(
         atomic_json(&active_path(root), &journal)
     });
     if let Err(error) = result {
-        recover(root).context(
+        let mut details = String::new();
+        recover_with_details(root, &mut details).context(
             "the update failed and the previous version could not be fully restored; \
              start BMZ Player again to retry",
         )?;
-        let message = rollback_message(
-            root,
-            &journal,
-            "the update failed and the previous version was restored",
-        );
+        let message = format!("the update failed and the previous version was restored{details}");
         return Err(error.context(message));
     }
     Ok(finalize(root, work, &journal, &mut counted, report))
@@ -800,14 +847,37 @@ fn recovery_directory(root: &Path, journal: &Journal) -> PathBuf {
     root.join(crate::WORK_DIR).join(format!("recovered-{}", journal.directory))
 }
 
-fn rollback_message(root: &Path, journal: &Journal, summary: &str) -> String {
-    let recovered = recovery_directory(root, journal);
-    let mut message = summary.to_owned();
-    if exists(&recovered) {
-        message.push_str(&format!(" (files saved in {})", recovered.display()));
-    }
-    if let Some(missing) = journal.carry.iter().find(|path| !exists(&root.join(path))) {
-        message.push_str(&format!(" (user entry renamed or removed: {missing})"));
+fn rollback_details(root: &Path, work: &Path, recovered: &Path, journal: &Journal) -> String {
+    let mut message = format!(" (files saved in {})", recovered.display());
+    let missing: Vec<_> =
+        journal.carry.iter().filter(|path| !exists(&root.join(path))).map(String::as_str).collect();
+    let count = missing.len();
+    // The player discards notices over 64 KiB. Keep even JSON-escaped
+    // names short, and retain a full list outside the disposable job.
+    match missing.as_slice() {
+        [] => {}
+        [name] => message.push_str(&format!(" (user entry renamed or removed: {name})")),
+        names if names.iter().map(|s| s.len() + 2).sum::<usize>() <= 2048 => {
+            message.push_str(&format!(
+                " ({count} user entries renamed or removed: {})",
+                names.join(", ")
+            ));
+        }
+        names => {
+            let report = work.join("missing-entries.json");
+            let saved = atomic_json(&report, &names)
+                .and_then(|()| save_entry(&report, recovered, "missing-entries", ".json"));
+            message.push_str(&format!(
+                " ({count} user entries renamed or removed, including {}",
+                names[0]
+            ));
+            match saved {
+                Ok(file) => message.push_str(&format!(", see {file})")),
+                Err(error) => {
+                    message.push_str(&format!(", could not save the full list: {error})"))
+                }
+            }
+        }
     }
     message
 }
@@ -873,11 +943,22 @@ fn recover_changes(root: &Path, work: &Path, recovered: &Path, journal: &Journal
 }
 
 fn save_tree(staging: &Path, recovered: &Path, base: &str) -> Result<()> {
+    save_entry(staging, recovered, base, "").map(drop)
+}
+
+fn save_entry(staging: &Path, recovered: &Path, base: &str, extension: &str) -> Result<String> {
     for index in 0_u64.. {
-        let name = if index == 0 { base.to_owned() } else { format!("{base}-{index}") };
-        let target = recovered.join(name);
+        let name = if index == 0 {
+            format!("{base}{extension}")
+        } else {
+            format!("{base}-{index}{extension}")
+        };
+        let target = recovered.join(&name);
         match move_user_entry(staging, &target) {
-            Ok(()) => return sync_user_entry_move(staging, &target),
+            Ok(()) => {
+                sync_user_entry_move(staging, &target)?;
+                return Ok(name);
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -892,6 +973,10 @@ fn save_tree(staging: &Path, recovered: &Path, base: &str) -> Result<()> {
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
 /// committed. The caller holds the update and instance locks exclusively.
 pub fn recover(root: &Path) -> Result<Option<Recovered>> {
+    recover_with_details(root, &mut String::new())
+}
+
+fn recover_with_details(root: &Path, details: &mut String) -> Result<Option<Recovered>> {
     reject_link(&root.join(crate::WORK_DIR))?;
     if !pending_update(root)? {
         return Ok(None);
@@ -922,10 +1007,10 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
     } else {
         ensure!(recovered.is_dir(), "missing update staging tree: {}", staging.display());
     }
+    *details = rollback_details(root, &work, &recovered, &journal);
     fs::remove_file(active_path(root))?;
     let _ = fs::remove_dir_all(&work);
-    let message =
-        rollback_message(root, &journal, "The update was interrupted and has been undone") + ".";
+    let message = format!("The update was interrupted and has been undone{details}.");
     // The player shows it at the next start. A helper that reports its own error replaces it.
     let _ = super::locks::write_notice(
         root,

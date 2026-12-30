@@ -357,6 +357,45 @@ fn a_failed_update_reports_it_and_the_previous_version_says_when_it_is_up() {
 }
 
 #[test]
+fn a_file_restored_before_or_after_ready_stays_in_the_live_package() {
+    for before_ready in [true, false] {
+        let fixture = fixture();
+        let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");
+        let work = fixture.prepare(&archive);
+        let file = fixture.root.join("README.md");
+        let request = fixture.request(&work.path);
+        if before_ready {
+            // Missing at player preflight, restored before helper preflight.
+            fs::remove_file(&file).unwrap();
+            let Err(error) = linux_tar::start(&request, |helper| {
+                fs::write(&file, b"restored by sync").unwrap();
+                helper_command(None)(helper)
+            }) else {
+                panic!("helper accepted a restored file");
+            };
+            assert!(format!("{error:#}").contains("README.md"));
+        } else {
+            // Missing only at helper preflight, restored between READY and APPLY.
+            let mut handoff = linux_tar::start(&request, |helper| {
+                fs::remove_file(&file).unwrap();
+                helper_command(None)(helper)
+            })
+            .unwrap();
+            let output = handoff.take_output().unwrap();
+            fs::write(&file, b"restored by sync").unwrap();
+            handoff.commit().unwrap();
+            assert_reports(&reports(output), Outcome::Failed);
+            let log = fs::read_to_string(fixture.root.join("updater/update.log")).unwrap();
+            assert!(log.contains("README.md"), "{log}");
+            assert!(fixture.runs().contains("1.0.0 --profile p1"));
+        }
+        assert_eq!(fs::read(&file).unwrap(), b"restored by sync");
+        assert_eq!(fixture.version(), "1.0.0");
+        assert!(!linux_tar::pending_update(&fixture.root).unwrap());
+    }
+}
+
+#[test]
 fn rollback_keeps_the_helper_error_log_after_the_job_is_removed() {
     let fixture = fixture();
     // Simulate a file edited while the new app tries to start.
