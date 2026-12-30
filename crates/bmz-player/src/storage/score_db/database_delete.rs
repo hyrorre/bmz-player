@@ -30,6 +30,13 @@ pub enum ChartScoreDeleteScope {
 }
 
 impl ChartScoreDeleteScope {
+    fn bucket(self) -> Option<ScoreKey> {
+        match self {
+            Self::CurrentBucket(key) => Some(key),
+            Self::AllBuckets { .. } => None,
+        }
+    }
+
     pub fn chart_sha256(self) -> [u8; 32] {
         match self {
             Self::CurrentBucket(key) => key.chart_sha256,
@@ -512,135 +519,72 @@ impl ScoreDatabase {
         let mut preview = ChartScoreDeletePreview::default();
         let sha_hex = hash_to_hex(&scope.chart_sha256());
 
-        match scope {
-            ChartScoreDeleteScope::CurrentBucket(key) => {
-                let ln = key.ln_policy.as_str();
-                let dbl = key.double_option.as_str();
-                let rule = key.rule_mode.as_str();
+        let bucket = scope.bucket();
+        let key = params![
+            sha_hex,
+            bucket.map(|k| k.ln_policy.as_str()),
+            bucket.map(|k| k.double_option.as_str()),
+            bucket.map(|k| k.rule_mode.as_str())
+        ];
+        const FILTER: &str = "chart_sha256=?1 AND
+            (?2 IS NULL OR (ln_policy=?2 AND double_option=?3 AND rule_mode=?4))";
 
-                let mut stmt = self.conn.prepare(
-                    "SELECT clear_type, ex_score, play_count
-                     FROM score_best
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                )?;
-                let best_rows = stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
-                })?;
-                for row in best_rows {
-                    let (clear_str, ex_score, play_count) = row?;
-                    preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
-                    let ex = ex_score.max(0) as u32;
-                    preview.best_ex_score =
-                        Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
-                    if let Some(clear) = ClearType::from_label(&clear_str) {
-                        preview.best_clear_type = Some(match preview.best_clear_type {
-                            Some(current) if (current as u8) >= (clear as u8) => current,
-                            _ => clear,
-                        });
-                    }
-                    preview.total_play_count =
-                        preview.total_play_count.saturating_add(play_count.max(0) as u32);
-                }
-
-                let mut hist_stmt = self.conn.prepare(&format!(
-                    "SELECT id, course_score_id FROM score_history WHERE {} ORDER BY id",
-                    chart_history_filter()
-                ))?;
-                let hist_rows = hist_stmt.query_map(params![sha_hex, ln, dbl, rule], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?;
-                for row in hist_rows {
-                    let (id, course_score_id) = row?;
-                    if course_score_id.is_some() {
-                        preview.course_stage_history_count =
-                            preview.course_stage_history_count.saturating_add(1);
-                    } else {
-                        preview.normal_history_ids.push(id);
-                    }
-                }
-                preview.normal_history_count = preview.normal_history_ids.len() as u32;
-
-                preview.replay_slot_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM replay_slots
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                    params![sha_hex, ln, dbl, rule],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
-
-                preview.unrecorded_play_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM score_unrecorded_plays
-                     WHERE chart_sha256 = ?1
-                       AND ln_policy = ?2
-                       AND double_option = ?3
-                       AND rule_mode = ?4",
-                    params![sha_hex, ln, dbl, rule],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
+        // One imported history row may represent multiple plays. Match select's
+        // totals without losing the best if its count cache entry is missing.
+        let counts = super::database_query::count_table(&self.conn)?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT b.clear_type, b.ex_score, COALESCE(c.play_count, b.play_count)
+             FROM score_best b LEFT JOIN {counts} c
+             USING (chart_sha256, ln_policy, double_option, rule_mode)
+             WHERE {FILTER}"
+        ))?;
+        let best_rows = stmt.query_map(key, |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })?;
+        for row in best_rows {
+            let (clear_str, ex_score, play_count) = row?;
+            preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
+            let ex = ex_score.max(0) as u32;
+            preview.best_ex_score =
+                Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
+            if let Some(clear) = ClearType::from_label(&clear_str) {
+                preview.best_clear_type = Some(match preview.best_clear_type {
+                    Some(current) if (current as u8) >= (clear as u8) => current,
+                    _ => clear,
+                });
             }
-            ChartScoreDeleteScope::AllBuckets { .. } => {
-                let mut stmt = self.conn.prepare(
-                    "SELECT clear_type, ex_score, play_count
-                     FROM score_best
-                     WHERE chart_sha256 = ?1",
-                )?;
-                let best_rows = stmt.query_map(params![sha_hex], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
-                })?;
-                for row in best_rows {
-                    let (clear_str, ex_score, play_count) = row?;
-                    preview.best_bucket_count = preview.best_bucket_count.saturating_add(1);
-                    let ex = ex_score.max(0) as u32;
-                    preview.best_ex_score =
-                        Some(preview.best_ex_score.map_or(ex, |current| current.max(ex)));
-                    if let Some(clear) = ClearType::from_label(&clear_str) {
-                        preview.best_clear_type = Some(match preview.best_clear_type {
-                            Some(current) if (current as u8) >= (clear as u8) => current,
-                            _ => clear,
-                        });
-                    }
-                    preview.total_play_count =
-                        preview.total_play_count.saturating_add(play_count.max(0) as u32);
-                }
+            preview.total_play_count = preview
+                .total_play_count
+                .saturating_add(play_count.clamp(0, u32::MAX as i64) as u32);
+        }
 
-                let mut hist_stmt = self.conn.prepare(
-                    "SELECT id, course_score_id
-                     FROM score_history
-                     WHERE chart_sha256 = ?1
-                     ORDER BY id",
-                )?;
-                let hist_rows = hist_stmt.query_map(params![sha_hex], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
-                })?;
-                for row in hist_rows {
-                    let (id, course_score_id) = row?;
-                    if course_score_id.is_some() {
-                        preview.course_stage_history_count =
-                            preview.course_stage_history_count.saturating_add(1);
-                    } else {
-                        preview.normal_history_ids.push(id);
-                    }
-                }
-                preview.normal_history_count = preview.normal_history_ids.len() as u32;
-
-                preview.replay_slot_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM replay_slots WHERE chart_sha256 = ?1",
-                    params![sha_hex],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
-
-                preview.unrecorded_play_count = self.conn.query_row(
-                    "SELECT COUNT(*) FROM score_unrecorded_plays WHERE chart_sha256 = ?1",
-                    params![sha_hex],
-                    |row| row.get::<_, i64>(0),
-                )? as u32;
+        let mut hist_stmt = self.conn.prepare(&format!(
+            "SELECT id, course_score_id FROM score_history WHERE {} ORDER BY id",
+            chart_history_filter()
+        ))?;
+        let hist_rows = hist_stmt
+            .query_map(key, |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))?;
+        for row in hist_rows {
+            let (id, course_score_id) = row?;
+            if course_score_id.is_some() {
+                preview.course_stage_history_count =
+                    preview.course_stage_history_count.saturating_add(1);
+            } else {
+                preview.normal_history_ids.push(id);
             }
         }
+        preview.normal_history_count = preview.normal_history_ids.len() as u32;
+
+        preview.replay_slot_count = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM replay_slots WHERE {FILTER}"),
+            key,
+            |row| row.get(0),
+        )?;
+        preview.unrecorded_play_count = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM score_unrecorded_plays WHERE {FILTER}"),
+            key,
+            |row| row.get(0),
+        )?;
 
         Ok(preview)
     }
@@ -676,10 +620,7 @@ impl ScoreDatabase {
         let mut replay_candidates = HashSet::new();
         let mut deleted_history_ids = Vec::new();
 
-        let bucket = match scope {
-            ChartScoreDeleteScope::CurrentBucket(key) => Some(key),
-            ChartScoreDeleteScope::AllBuckets { .. } => None,
-        };
+        let bucket = scope.bucket();
         let history_filter = chart_history_filter();
         let key = params![
             sha_hex,
