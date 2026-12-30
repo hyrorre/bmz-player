@@ -2,7 +2,7 @@ use super::{BuildManifest, MANIFEST, exists, package_dir_name};
 use crate::{
     manifest::reject_link,
     progress::{ApplyProgress, ApplyStage},
-    transaction::{atomic_json, durable_rename},
+    transaction::atomic_json,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -445,7 +445,7 @@ fn run(
         checkpoint(0)?;
         let target = stage.join(path);
         fs::create_dir_all(target.parent().context("missing parent")?)?;
-        durable_rename(&root.join(path), &target)?;
+        move_to_vacant_path(&root.join(path), &target)?;
     }
     for swap in &journal.swaps {
         let live = root.join(&swap.name);
@@ -460,11 +460,13 @@ fn run(
             continue;
         }
         if swap.existed {
-            durable_rename(&live, &saved)?;
+            move_to_vacant_path(&live, &saved)?;
         }
         checkpoint(0)?;
         if swap.install {
-            durable_rename(&staged, &live)?;
+            // A synchronizer may have filled a missing path or recreated a
+            // directory in the gap after it moved into the backup.
+            move_to_vacant_path(&staged, &live)?;
         }
     }
     report(replacing.next().unwrap());
@@ -499,8 +501,7 @@ fn exchange(work: &Path, name: &str, source: &Path, live: &Path, installing: boo
 }
 
 fn finish_exchange(work: &Path, source: &Path, target: &Path) -> Result<()> {
-    rename_no_replace(source, target)?;
-    sync_user_entry_move(source, target)?;
+    move_to_vacant_path(source, target)?;
     clear_exchange(work)
 }
 
@@ -723,6 +724,12 @@ fn sync_user_entry_move(staged: &Path, live: &Path) -> Result<()> {
     File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
     File::open(live.parent().context("missing parent")?)?.sync_all()?;
     Ok(())
+}
+
+fn move_to_vacant_path(source: &Path, target: &Path) -> Result<()> {
+    rename_no_replace(source, target)
+        .with_context(|| format!("cannot move {} to {}", source.display(), target.display()))?;
+    sync_user_entry_move(source, target)
 }
 
 fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
@@ -973,8 +980,12 @@ fn undo_install(root: &Path, work: &Path, recovered: &Path, journal: &Journal) -
             sync_user_entry_move(&live, &staged)?;
         }
         if swap.existed && exists(&saved) {
-            ensure!(!exists(&live), "cannot restore {}: it exists", live.display());
-            durable_rename(&saved, &live)?;
+            if exists(&live) {
+                // The staged package has not been published here. Retain the
+                // concurrent addition separately from both package versions.
+                save_tree(&live, recovered, &swap.name)?;
+            }
+            move_to_vacant_path(&saved, &live)?;
         }
     }
     for path in journal.carry.iter().rev() {

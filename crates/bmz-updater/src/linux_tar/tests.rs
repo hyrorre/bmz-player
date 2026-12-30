@@ -785,6 +785,57 @@ fn an_unchanged_package_leaves_no_work_directory() {
 }
 
 #[test]
+fn applying_never_replaces_a_top_level_file_restored_after_planning() {
+    for name in ["NEWS.md", "README.md"] {
+        let mut fixture = fixture();
+        let root = &fixture.root;
+        if name == "NEWS.md" {
+            let mut new = NEW.to_vec();
+            new.push((name, Item::File(b"distribution")));
+            fixture.archive = tarball(&fixture._temp.path().join("extended"), "1.1.0", &new);
+        } else {
+            fs::remove_file(root.join(name)).unwrap();
+        }
+        let work = prepared(&fixture);
+        let mut restored = false;
+        let result = apply(root, &work.path, ok_check, |_| {
+            if !restored && root.join("resources/skins/default/new.png").exists() {
+                fs::write(root.join(name), b"restored by sync")?;
+                restored = true;
+            }
+            Ok(())
+        });
+        assert!(restored);
+        assert_eq!(read(root, name), b"restored by sync", "{name}");
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains(name), "{error:#}");
+        assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+        assert!(!pending_update(root).unwrap());
+    }
+}
+
+#[test]
+fn applying_keeps_a_directory_recreated_before_its_replacement() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let mut restored = false;
+    let result = apply(root, &work.path, ok_check, |_| {
+        if !restored && !root.join("resources").exists() {
+            fs::create_dir(root.join("resources"))?;
+            fs::write(root.join("resources/new.txt"), b"restored by sync")?;
+            restored = true;
+        }
+        Ok(())
+    });
+    assert!(restored && result.is_err());
+    assert!(!pending_update(root).unwrap());
+    assert_eq!(read(root, "resources/skins/default/skin.json"), b"old skin");
+    assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+    assert_eq!(read(&recovery_dir(&work.path), "resources/new.txt"), b"restored by sync");
+}
+
+#[test]
 fn a_user_file_where_the_new_version_adds_one_stops_before_any_change() {
     let fixture = fixture();
     fs::write(fixture.root.join("resources/skins/default/new.png"), b"user image").unwrap();
