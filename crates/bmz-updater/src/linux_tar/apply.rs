@@ -464,7 +464,7 @@ pub fn apply_reporting(
     });
     if let Err(error) = result {
         let mut details = String::new();
-        recover_with_details(root, &mut details).context(
+        recover_with_details(root, &mut details, fs::remove_file).context(
             "the update failed and the previous version could not be fully restored; \
              start BMZ Player again to retry",
         )?;
@@ -973,10 +973,14 @@ fn save_entry(staging: &Path, recovered: &Path, base: &str, extension: &str) -> 
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
 /// committed. The caller holds the update and instance locks exclusively.
 pub fn recover(root: &Path) -> Result<Option<Recovered>> {
-    recover_with_details(root, &mut String::new())
+    recover_with_details(root, &mut String::new(), fs::remove_file)
 }
 
-fn recover_with_details(root: &Path, details: &mut String) -> Result<Option<Recovered>> {
+pub(super) fn recover_with_details(
+    root: &Path,
+    details: &mut String,
+    clear_journal: impl FnOnce(PathBuf) -> io::Result<()>,
+) -> Result<Option<Recovered>> {
     reject_link(&root.join(crate::WORK_DIR))?;
     if !pending_update(root)? {
         return Ok(None);
@@ -1008,10 +1012,10 @@ fn recover_with_details(root: &Path, details: &mut String) -> Result<Option<Reco
         ensure!(recovered.is_dir(), "missing update staging tree: {}", staging.display());
     }
     *details = rollback_details(root, &work, &recovered, &journal);
-    fs::remove_file(active_path(root))?;
-    let _ = fs::remove_dir_all(&work);
     let message = format!("The update was interrupted and has been undone{details}.");
-    // The player shows it at the next start. A helper that reports its own error replaces it.
+    // Publish the rescue location before clearing the last retry marker.
+    // A stop before publication retries recovery, a stop after it leaves the
+    // notice for startup. The helper can replace it with its detailed error.
     let _ = super::locks::write_notice(
         root,
         &super::Notice {
@@ -1021,6 +1025,8 @@ fn recover_with_details(root: &Path, details: &mut String) -> Result<Option<Reco
             message,
         },
     );
+    clear_journal(active_path(root))?;
+    let _ = fs::remove_dir_all(&work);
     Ok(Some(Recovered::RolledBack))
 }
 

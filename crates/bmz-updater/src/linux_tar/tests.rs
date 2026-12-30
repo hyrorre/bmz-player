@@ -451,6 +451,35 @@ fn rollback_preserves_a_carried_skin_renamed_during_the_interruption() {
 }
 
 #[test]
+fn the_recovery_notice_survives_a_second_stop_when_the_journal_is_removed() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let recovered = recovery_dir(&work.path);
+    fs::write(root.join("README.md"), b"edited while stopped").unwrap();
+    fs::rename(root.join("resources/skins/mine"), root.join("resources/skins/renamed")).unwrap();
+    let interrupted = std::panic::catch_unwind(|| {
+        apply::recover_with_details(root, &mut String::new(), |journal| {
+            fs::remove_file(journal)?;
+            panic!("stopped immediately after clearing active.json")
+        })
+    });
+    assert!(interrupted.is_err());
+    assert!(!pending_update(root).unwrap());
+    drop(work.lease);
+    assert_eq!(recover(root).unwrap(), None);
+    let Startup::Running { notice: Some(notice), .. } = startup(root, "1.0.0", false).unwrap()
+    else {
+        panic!("missing recovery notice after a second stop");
+    };
+    assert_eq!(notice.kind, NoticeKind::Failed);
+    assert!(notice.message.contains(&recovered.display().to_string()));
+    assert!(notice.message.contains("resources/skins/mine"));
+    assert_eq!(read(&recovered, "README.md"), b"edited while stopped");
+    assert_eq!(read(root, "resources/skins/renamed/skin.json"), b"user skin");
+}
+
+#[test]
 fn rollback_reports_all_renamed_entries_and_keeps_large_lists_readable() {
     for count in [2, 360] {
         let fixture = fixture();
