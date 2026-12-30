@@ -233,6 +233,99 @@ fn simple_scroll_time_line_range_handles_stop_tick_boundaries() {
 }
 
 #[test]
+fn local_battle_fast_slow_uses_each_profile_for_the_played_key_count() {
+    use crate::config::profile_config::FastSlowDisplayScope::{Auto, ThresholdMs};
+    use crate::local_battle::Player2Options;
+    let mut host = ProfileConfig::new_default("host", "Host", 1);
+    let mut player = Player2Options::from_profile(&host, true);
+    let mut source = chart();
+    source.metadata.key_modes = bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K5);
+    let game = build_game_session(
+        Arc::new(source),
+        &host,
+        PlaySessionOptions {
+            session_mode: SessionMode::LocalBattle,
+            local_battle: Some(Box::new(player.clone())),
+            ..Default::default()
+        },
+    );
+    for (left, right, hidden) in [
+        ((Auto, 0), (ThresholdMs, 0), [true, false]),
+        ((ThresholdMs, 0), (Auto, 0), [false, true]),
+        ((ThresholdMs, 5), (ThresholdMs, 6), [false, true]),
+        ((ThresholdMs, 6), (ThresholdMs, 5), [true, false]),
+    ] {
+        host.judge.fast_slow_display_scope = left.0;
+        host.judge.fast_slow_display_threshold_ms = left.1;
+        let judge = player.mode5.judge.as_mut().unwrap();
+        judge.fast_slow_display_scope = right.0;
+        judge.fast_slow_display_threshold_ms = right.1;
+        let mut snapshot = build_render_snapshot(&game, TimeUs(0), &[], None);
+        for lane in [Lane::Key1, Lane::Key8] {
+            snapshot.recent_judgements.push(display_judgement(
+                &JudgementEvent {
+                    note_id: Some(NoteId(1)),
+                    lane,
+                    judge: Judge::PGreat,
+                    side: TimingSide::Slow,
+                    delta: TimeUs(5_000),
+                    time: TimeUs(0),
+                    affects_score: true,
+                    advances_score: true,
+                },
+                1,
+                TimeUs(0),
+                false,
+            ));
+        }
+        apply_player_fast_slow_display_filter(&mut snapshot, &host, &player);
+        for (index, hit) in snapshot.recent_judgements.iter().enumerate() {
+            assert_eq!(hit.side.is_none(), hidden[index]);
+            assert_eq!(
+                hit.timing_ms_suppressed,
+                hidden[index] && [left.0, right.0][index] == ThresholdMs
+            );
+        }
+        assert_eq!(snapshot.fast_slow_threshold_enabled, left.0 == ThresholdMs);
+        assert_eq!(
+            snapshot.opponent.unwrap().local.unwrap().fast_slow_threshold_enabled,
+            right.0 == ThresholdMs
+        );
+    }
+}
+
+#[test]
+fn local_battle_ready_options_preserve_projected_lines_and_refresh_without_duplicates() {
+    let profile = ProfileConfig::new_default("host", "Host", 1);
+    let mut source = chart();
+    source.bar_lines.push(BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) });
+    let mut game = build_game_session(
+        Arc::new(source),
+        &profile,
+        PlaySessionOptions { session_mode: SessionMode::LocalBattle, ..Default::default() },
+    );
+    game.assist.judge_area = true;
+    let cache = PlayRenderSnapshotCache::from_chart(&game.chart);
+    let mut snapshot = build_render_snapshot(&game, TimeUs(0), &[], None);
+    let right = snapshot.opponent.as_ref().unwrap().local.as_ref().unwrap();
+    let initial = right.judge_area_key_y;
+    assert_ne!(initial, [0.0; 5]);
+    assert_eq!(right.bar_lines.len(), 1);
+    game.local_player_mut().unwrap().hispeed = 3.25;
+    update_render_snapshot_play_options(&mut snapshot, &game, TimeUs(0));
+    let right = snapshot.opponent.as_ref().unwrap().local.as_ref().unwrap();
+    assert_eq!(right.hispeed, 3.25);
+    assert_eq!(right.bar_lines.len(), 1);
+    assert_eq!(right.judge_area_key_y, initial);
+    for _ in 0..2 {
+        refresh_prepared_playfield(&mut snapshot, &game, &cache);
+        let right = snapshot.opponent.as_ref().unwrap().local.as_ref().unwrap();
+        assert_eq!(right.bar_lines.len(), 1);
+        assert_ne!(right.judge_area_key_y, initial);
+    }
+}
+
+#[test]
 fn fast_slow_filter_applies_threshold_only_to_pgreat() {
     use crate::config::profile_config::FastSlowDisplayScope;
     let judgement = |judge, side, delta_us| {

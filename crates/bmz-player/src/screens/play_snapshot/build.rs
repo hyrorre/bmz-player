@@ -301,7 +301,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         .collect();
     let opponent = session.opponent.display_state(session.scored_total_notes).map(|opponent| {
         OpponentRenderSnapshot {
-            local: super::display::local_battle_snapshot(session, chart_now),
+            local: super::display::local_battle_snapshot(session, chart_now, None),
             full_combo_elapsed_ms: opponent.full_combo_elapsed_ms(chart_now),
             // The full snapshot and the projected view each have a second
             // chart cache. The common state has only the 1P chart here.
@@ -736,7 +736,8 @@ pub fn update_render_snapshot_play_options(
     if let Some(opponent) = &mut snapshot.opponent
         && session.local_player().is_some()
     {
-        opponent.local = super::display::local_battle_snapshot(session, chart_now);
+        opponent.local =
+            super::display::local_battle_snapshot(session, chart_now, opponent.local.take());
     }
 }
 

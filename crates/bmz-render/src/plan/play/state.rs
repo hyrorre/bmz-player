@@ -367,7 +367,8 @@ pub(in crate::plan) fn build_play_skin_state(
         rival_ex_score: snapshot.opponent.as_ref().map(|opponent| i64::from(opponent.ex_score)),
         rival_max_combo: snapshot.opponent.as_ref().map(|opponent| i64::from(opponent.max_combo)),
         rival_bp: snapshot.opponent.as_ref().map(|opponent| {
-            i64::from(opponent.judge_counts.bad.saturating_add(opponent.judge_counts.poor))
+            let counts = &opponent.judge_counts;
+            i64::from(counts.bad) + i64::from(counts.poor) + i64::from(counts.empty_poor)
         }),
         rival_judge_counts: snapshot.opponent.as_ref().map(|opponent| {
             [

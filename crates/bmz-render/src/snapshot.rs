@@ -392,6 +392,7 @@ impl Default for SkinLogicalInputSnapshot {
 pub struct LocalBattleSnapshot {
     pub name: String,
     pub guest: bool,
+    pub fast_slow_threshold_enabled: bool,
     pub gauge_type: i32,
     pub gauge_auto_shift: i32,
     pub bottom_shiftable_gauge: i32,

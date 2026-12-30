@@ -486,10 +486,10 @@ impl WinitApp {
     /// FAST/SLOW 表示モード (Auto / ThresholdMs) を snapshot へ適用する。
     /// プレイ snapshot を `last_play_snapshot` に入れる全パスで呼ぶこと。
     pub(super) fn apply_profile_fast_slow_filter(&self, snapshot: &mut RenderSnapshot) {
-        apply_fast_slow_display_filter(
+        apply_player_fast_slow_display_filter(
             snapshot,
-            self.boot.profile_config.judge.fast_slow_display_threshold_ms,
-            self.boot.profile_config.judge.fast_slow_display_scope,
+            &self.boot.profile_config,
+            &self.local_battle.player,
         );
     }
 

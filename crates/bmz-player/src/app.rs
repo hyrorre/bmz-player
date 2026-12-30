@@ -103,8 +103,9 @@ use crate::screens::play_loop::{
 };
 use crate::screens::play_session::{AppliedArrange, PreparedPlayChart};
 use crate::screens::play_snapshot::{
-    BgaFrameCatalog, apply_fast_slow_display_filter, apply_prepared_chart_to_render_snapshot,
-    bga_texture_id, build_render_snapshot_with_target_and_bga_frames_cached, display_bga_frame,
+    BgaFrameCatalog, apply_player_fast_slow_display_filter,
+    apply_prepared_chart_to_render_snapshot, bga_texture_id,
+    build_render_snapshot_with_target_and_bga_frames_cached, display_bga_frame,
 };
 use crate::screens::play_start::{
     PlayStartOptions, PreloadedInputPlaySession, PreparedInputPlaySession, StartedInputPlaySession,

@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn local_battle_explicit_builtin_selection_keeps_ghost_and_auto_on_their_normal_skins() {
+    let skin = SkinConfig {
+        play5: "skin5.json".into(),
+        play7: "skin7.json".into(),
+        battle5: "resource:skins/default/battle5.json".into(),
+        battle7: "resource:skins/default/battle7.json".into(),
+        ..Default::default()
+    };
+    for (mode, battle, normal) in [
+        (InputKeyMode::K5, &skin.battle5, &skin.play5),
+        (InputKeyMode::K7, &skin.battle7, &skin.play7),
+    ] {
+        let select = |session| play_skin_selection_for_session(&skin, mode, session).path;
+        assert_eq!(select(SessionMode::LocalBattle), battle);
+        assert_eq!(select(SessionMode::AutoplayBattle), normal);
+        assert_eq!(select(SessionMode::GBattle), normal);
+    }
+}
+
+#[test]
 fn local_battle_default_panel_routes_only_visible_options_and_loads_two_meters() {
     use bmz_render::skin::SkinClickTarget;
     let paths = test_app_paths();

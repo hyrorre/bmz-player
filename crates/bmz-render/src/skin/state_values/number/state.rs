@@ -593,7 +593,7 @@ pub(in crate::skin) fn skin_number_with_window(
             }
         }
         285..=289 => {
-            let notes = state.select_total_notes.max(state.total_notes);
+            let notes = state.rival_note_count();
             let count = state.rival_judge_counts?[(ref_id - 285) as usize];
             judge_rate_int(count, notes)
         }

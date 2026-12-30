@@ -41,12 +41,14 @@ pub(super) fn opponent_render_snapshot(
 pub(super) fn local_battle_snapshot(
     session: &GameSession,
     chart_now: TimeUs,
+    previous: Option<Box<bmz_render::snapshot::LocalBattleSnapshot>>,
 ) -> Option<Box<bmz_render::snapshot::LocalBattleSnapshot>> {
     let player = session.opponent.local.as_ref()?;
     let other = &player.session;
     let lane_now = lane_render_time(other, chart_now);
     let now_bpm = other.timing_map.bpm_at_time(lane_now);
-    Some(Box::new(bmz_render::snapshot::LocalBattleSnapshot {
+    let mut local = previous.unwrap_or_default();
+    *local = bmz_render::snapshot::LocalBattleSnapshot {
         name: player.name.clone(),
         guest: player.guest,
         gauge_type: other.gauge.current().definition.gauge_type as i32,
@@ -85,8 +87,11 @@ pub(super) fn local_battle_snapshot(
         failed: other.gauge.current_closes_play_on_zero()
             || other.state == bmz_gameplay::session::PlayState::Failed,
         aborted: session.manually_stopped || other.manually_stopped,
-        ..Default::default()
-    }))
+        // READY option changes leave the existing playfield projection in
+        // place, just like the primary side, until the next projection.
+        ..*local
+    };
+    Some(local)
 }
 
 pub(super) fn ghost_ex_score_at_progress(ghost: &[u8], past_notes: u32) -> u32 {
@@ -153,12 +158,48 @@ pub fn apply_fast_slow_display_filter(
     threshold_ms: u32,
     scope: crate::config::profile_config::FastSlowDisplayScope,
 ) {
+    filter_judgements(snapshot, threshold_ms, scope, None);
+}
+
+pub(crate) fn apply_player_fast_slow_display_filter(
+    snapshot: &mut RenderSnapshot,
+    profile: &crate::config::profile_config::ProfileConfig,
+    second: &crate::local_battle::Player2Options,
+) {
+    let other = snapshot.opponent.as_ref().and_then(|o| o.local.as_ref()).and_then(|_| {
+        let mode =
+            snapshot.skin_attempt.keys.modes().map_or(profile.active_play_mode, |m| m.input());
+        second.mode(mode).judge
+    });
+    filter_judgements(
+        snapshot,
+        profile.judge.fast_slow_display_threshold_ms,
+        profile.judge.fast_slow_display_scope,
+        other,
+    );
+}
+
+fn filter_judgements(
+    snapshot: &mut RenderSnapshot,
+    threshold_ms: u32,
+    scope: crate::config::profile_config::FastSlowDisplayScope,
+    second: Option<crate::config::profile_config::ModeJudgeConfig>,
+) {
     use crate::config::profile_config::FastSlowDisplayScope;
     snapshot.fast_slow_threshold_enabled = scope == FastSlowDisplayScope::ThresholdMs;
+    if let Some(local) = snapshot.opponent.as_mut().and_then(|o| o.local.as_deref_mut()) {
+        local.fast_slow_threshold_enabled = second.map_or(scope, |j| j.fast_slow_display_scope)
+            == FastSlowDisplayScope::ThresholdMs;
+    }
     for judgement in &mut snapshot.recent_judgements {
         if snapshot.battle_ghost_lanes[judgement.lane.index()] {
             continue;
         }
+        let (threshold_ms, scope) = second
+            .filter(|_| bmz_core::lane::KeyMode::K14.is_second_player(judgement.lane))
+            .map_or((threshold_ms, scope), |j| {
+                (j.fast_slow_display_threshold_ms, j.fast_slow_display_scope)
+            });
         let suppress = match scope {
             FastSlowDisplayScope::Auto => judgement.judge == Judge::PGreat,
             FastSlowDisplayScope::ThresholdMs => {

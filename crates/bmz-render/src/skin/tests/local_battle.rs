@@ -20,6 +20,58 @@ fn battle_state() -> SkinDrawState {
 }
 
 #[test]
+fn local_battle_select_target_and_second_gauge_use_distinct_indices() {
+    let mut state = battle_state();
+    state.select_screen = true;
+    state.select_target_index = 0;
+    for gauge in 0..6 {
+        state.lr2_opponent.as_mut().unwrap().local.as_mut().unwrap().gauge_type = gauge;
+        assert_eq!(skin_state_event_index(41, &state), 0);
+        assert_eq!(skin_image_ref_number(41, &state), Some(0));
+        assert_eq!(skin_state_event_index(20710, &state), gauge);
+    }
+}
+
+#[test]
+fn local_battle_judge_rates_use_the_opponents_own_note_count_even_when_zero() {
+    let mut state = battle_state();
+    state.play_screen = true;
+    state.total_notes = 24;
+    state.rival_judge_counts = Some([28, 17, 7, 1, 0]);
+    state.lr2_opponent.as_mut().unwrap().total_notes = 28;
+    for (id, count) in (285..=289).zip([28, 17, 7, 1, 0]) {
+        assert_eq!(skin_state_number(id, &state), Some(count * 100 / 28));
+        assert_eq!(skin_state_float_number(id, &state), Some(count as f32 / 28.0));
+    }
+    state.lr2_opponent.as_mut().unwrap().total_notes = 0;
+    assert_eq!(skin_state_number(285, &state), None);
+    assert_eq!(skin_state_float_number(285, &state), None);
+    state.play_screen = false;
+    state.select_screen = true;
+    state.select_total_notes = 56;
+    assert_eq!(skin_state_number(285, &state), Some(50));
+}
+
+#[test]
+fn local_battle_judge_detail_conditions_use_each_players_threshold_mode() {
+    let mut state = battle_state();
+    for right in [false, true] {
+        state.fast_slow_threshold_enabled = !right;
+        state.lr2_opponent.as_mut().unwrap().local.as_mut().unwrap().fast_slow_threshold_enabled =
+            right;
+        for (region, timer, op) in [(0, 46, 1242), (1, 47, 1262)] {
+            state.judge_index[region] = Some(0);
+            state.judge_timing_sign[region] = Some(1);
+            let detail: SkinDestinationDef = serde_json::from_value(serde_json::json!({
+                "timer": timer, "offset": 33, "op": [op]
+            }))
+            .unwrap();
+            assert_eq!(destination_ops_match(&detail, &[], &state), right == (region == 1));
+        }
+    }
+}
+
+#[test]
 fn local_battle_scratch_options_track_each_side_for_skin_drawing() {
     let flags = |state: &SkinDrawState| [20730, 20731].map(|id| test_skin_op(id, &[], state));
     assert_eq!(flags(&SkinDrawState::default()), [false; 2]);

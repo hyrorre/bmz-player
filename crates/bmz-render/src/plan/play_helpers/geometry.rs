@@ -100,19 +100,12 @@ pub(super) fn push_play_aux_lines(
     skin: &SkinContext,
     skin_state: &crate::skin::SkinDrawState,
     snapshot: &RenderSnapshot,
-    key_mode: LayoutKeyMode,
-    board: Rect,
-    lift: f32,
-    skin_offsets: &SkinOffsetValues,
+    mut board: Rect,
+    notes: Option<&crate::skin::PreparedNoteLayout<'_>>,
 ) {
-    let mut board = board;
+    let key_mode = snapshot.layout_key_mode();
+    let skin_offsets = &snapshot.skin_offsets;
     let player = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref());
-    if player.is_some() {
-        board.width *= 0.5;
-        if skin_state.second_guide_lines {
-            board.x += board.width;
-        }
-    }
     let second = player.filter(|_| skin_state.second_guide_lines);
     if snapshot.practice_preview {
         for line in second.map_or(&snapshot.time_lines, |p| &p.time_lines) {
@@ -124,17 +117,31 @@ pub(super) fn push_play_aux_lines(
     let show_timing_guides =
         snapshot.practice_preview || (snapshot.bpm_guide && !snapshot.practice_mode);
     if show_timing_guides {
+        let area = player.and_then(|_| notes?.guide_area(skin_state.second_guide_lines));
+        if let Some(area) = area {
+            board = area;
+        } else {
+            if player.is_some() {
+                board.width *= 0.5;
+                if skin_state.second_guide_lines {
+                    board.x += board.width;
+                }
+            }
+            let lift = second.map_or(snapshot.lift, |p| p.lift);
+            board.height = judge_line_y(board, lift) - board.y;
+        }
+        let layout = area.map(|_| (skin, skin_state));
         for line in second.map_or(&snapshot.bpm_lines, |p| &p.bpm_lines) {
             push_play_aux_line(commands, skin, skin_state, line, skin_offsets, |skin, y| {
                 skin.document_bpm_line_items(y, key_mode, skin_state)
             });
-            push_bpm_guide_label(commands, board, lift, line, Color::rgb(0.0, 0.75, 0.0));
+            push_bpm_guide_label(commands, board, layout, line, Color::rgb(0.0, 0.75, 0.0));
         }
         for line in second.map_or(&snapshot.stop_lines, |p| &p.stop_lines) {
             push_play_aux_line(commands, skin, skin_state, line, skin_offsets, |skin, y| {
                 skin.document_stop_line_items(y, key_mode, skin_state)
             });
-            push_bpm_guide_label(commands, board, lift, line, Color::rgb(0.75, 0.75, 0.0));
+            push_bpm_guide_label(commands, board, layout, line, Color::rgb(0.75, 0.75, 0.0));
         }
     }
 }
@@ -142,16 +149,22 @@ pub(super) fn push_play_aux_lines(
 fn push_bpm_guide_label(
     commands: &mut Vec<DrawCommand>,
     board: Rect,
-    lift: f32,
+    layout: Option<(&SkinContext, &crate::skin::SkinDrawState)>,
     line: &crate::snapshot::VisibleBarLine,
     color: Color,
 ) {
     if line.label.is_empty() {
         return;
     }
-    commands.push(DrawCommand::Text {
+    let progress = line.y.clamp(0.0, 1.0);
+    let origin = if layout.is_some_and(|(_, state)| state.lr2_horizontal) {
+        Point { x: board.x + progress * board.width + 0.004, y: board.y + 0.003 }
+    } else {
+        Point { x: board.x + 0.004, y: board.y + (1.0 - progress) * board.height - 0.003 }
+    };
+    let item = SkinRenderItem::Text {
         blend: BlendMode::Normal,
-        origin: Point { x: board.x + 0.004, y: play_object_y(board, lift, line.y) - 0.003 },
+        origin,
         text: line.label.clone(),
         style: TextStyle {
             gradient: None,
@@ -171,7 +184,12 @@ fn push_bpm_guide_label(
         },
         caret: None,
         post_scale: Point { x: 1.0, y: 1.0 },
-    });
+    };
+    let item = match layout {
+        Some((skin, state)) => skin.apply_play_skin_global_offset_to_item(item, state),
+        None => item,
+    };
+    append_skin_render_item(commands, &item);
     let start = commands.len() - 1;
     apply_draw_command_alpha(&mut commands[start..], line.alpha);
 }
@@ -435,10 +453,8 @@ mod tests {
             &SkinContext::default(),
             &crate::skin::SkinDrawState::default(),
             snapshot,
-            LayoutKeyMode::K7,
             Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
-            0.0,
-            &SkinOffsetValues::default(),
+            None,
         );
         commands
     }

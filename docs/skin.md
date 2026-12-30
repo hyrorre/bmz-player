@@ -2686,7 +2686,8 @@ timerと判定refは別に解決します。たとえば1510はtimerとしては
 `SessionMode::LocalBattle` では、5Kはtype 13、7Kはtype 12を使います。
 `skin.battle5` / `skin.battle7` が空なら、左右両方を表示する標準の `battle5.json` / `battle7.json` を使います。
 `SessionMode::AutoplayBattle` / `SessionMode::GBattle`では、5Kはtype 13、7Kはtype 12、24Kはtype 18の専用スロットを優先します。
-`skin.battle5` / `skin.battle7` が空なら同じ譜面モードの通常スロットを使い、`skin.battle24` が空なら標準の `battle24.json` を使います。
+`skin.battle5` / `skin.battle7` が空か、同梱のLOCAL BATTLE専用スキンを指定している場合は、同じ譜面モードの通常スロットを使います。
+`skin.battle24` が空なら標準の `battle24.json` を使います。
 その他のG-BATTLEでは通常のプレイスキンを使います。
 
 SessionModeの対戦は選曲上のモードとスキン選択を5K / 7K / 24Kに保ち、Playで2P側の表示用レーンと相手の成績を公開します。
@@ -2712,6 +2713,8 @@ DP OPTIONのD-BATTLEでは10K / 14K / 48Kのスキンを使い、両側を操作
 
 対戦側の進行中EX score / max combo / BP / judge countsは、beatorajaのrival number
 ref `271`, `275`, `276`, `280..284`に公開し、judge rateは`285..289`に公開します。
+演奏中の2PのBPはBAD、POOR、空POORの合計です。判定率の分母には2Pの総ノーツ数を使い、0のときは値を返しません。
+LOCAL BATTLEでは、FAST/SLOWの表示条件を左右別に適用します。BPM GUIDEのBPM・STOPラベルも左右のレーン位置とLIFTに合わせます。
 G-BATTLEの相手判定は表示専用で、1P側のスコア、ゲージ、キー音、保存用リプレイには混ぜません。
 
 相手が[ゴースト](controls.md#g-battle)の場合も、同じ2P用の判定・コンボ・ゲージ・EXを使います。
@@ -3122,6 +3125,7 @@ ADFX02/ECFNのBMZ拡張版も通常パネルの1P/2P選択枠に344/345を使い
 
 [1台のPCで2人が演奏するモード](controls.md#local-battle)です。
 BMZのJSON / Luaでは`op=20700`で2P用の操作を表示します。
+選曲画面のTARGET SCOREは対戦中は無効です。`event_index(41)`と画像のref `41`はTARGET SCORE用で、2Pのゲージには`20710`を使います。
 アプリ側のプロファイル選択画面を開けます。スキンには表示名とプレイ設定だけを渡します。
 IDやファイル名を指定して別のプロファイルへ書き込む機能はありません。
 

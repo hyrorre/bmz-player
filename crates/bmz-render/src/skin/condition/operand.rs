@@ -139,7 +139,11 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         331 if state.select_owned_keys => i32::from(state.lift_enabled),
         332 if state.select_owned_keys => i32::from(state.hidden_enabled),
         40 => state.result_gauge_graph_type.unwrap_or(state.select_gauge_index as i32),
-        41 if let Some(player) = state.local_player() => player.gauge_type,
+        41 if !state.select_screen
+            && let Some(player) = state.local_player() =>
+        {
+            player.gauge_type
+        }
         51 if let Some(player) = state.local_player() => {
             player.skin_number(20714).unwrap_or_default()
         }
@@ -292,7 +296,7 @@ pub(in crate::skin) fn skin_state_float_number(ref_id: i32, state: &SkinDrawStat
         183 => Some(graph_value(113, state)),
         122 | 135 | 157 => Some(graph_value(115, state)),
         285..=289 => {
-            let notes = state.select_total_notes.max(state.total_notes);
+            let notes = state.rival_note_count();
             let count = state.rival_judge_counts?[usize::try_from(ref_id - 285).ok()?];
             (notes > 0).then(|| judge_rate(count, notes))
         }

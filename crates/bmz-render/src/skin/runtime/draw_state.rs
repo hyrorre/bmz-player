@@ -558,6 +558,17 @@ impl SkinDrawState {
         self.lr2_opponent.as_ref()?.local.as_deref()
     }
 
+    pub(in crate::skin) fn rival_note_count(&self) -> u32 {
+        // Select also has an opponent for the option panel, unrelated to its
+        // recorded rival score. In Play the two AUTO SCRATCH masks can differ.
+        if self.play_screen
+            && let Some(other) = &self.lr2_opponent
+        {
+            return other.total_notes;
+        }
+        self.select_total_notes.max(self.total_notes)
+    }
+
     pub(in crate::skin) fn displayed_rule_mode_index(&self) -> usize {
         self.skin_attempt.display_rule_index.unwrap_or(self.rule_mode_index)
     }

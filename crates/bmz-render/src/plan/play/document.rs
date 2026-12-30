@@ -85,16 +85,7 @@ pub(super) fn push_document_playfield(
             &snapshot.skin_offsets,
         );
     }
-    push_play_aux_lines(
-        commands,
-        skin,
-        skin_state,
-        snapshot,
-        snapshot.layout_key_mode(),
-        layout.board,
-        snapshot.lift,
-        &snapshot.skin_offsets,
-    );
+    push_play_aux_lines(commands, skin, skin_state, snapshot, layout.board, Some(&notes));
     if let Some(player) = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref()) {
         let mut second = skin_state.clone();
         second.second_guide_lines = true;
@@ -112,16 +103,7 @@ pub(super) fn push_document_playfield(
                 &snapshot.skin_offsets,
             );
         }
-        push_play_aux_lines(
-            commands,
-            skin,
-            &second,
-            snapshot,
-            snapshot.layout_key_mode(),
-            layout.board,
-            player.lift,
-            &snapshot.skin_offsets,
-        );
+        push_play_aux_lines(commands, skin, &second, snapshot, layout.board, Some(&notes));
     }
     push_document_judge_area(commands, snapshot, skin, skin_state, &notes, layout.active_lanes);
     if let Some(lanes) = notes.ordered_lanes(layout.active_lanes) {

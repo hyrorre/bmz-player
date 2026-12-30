@@ -18,6 +18,14 @@ pub(in crate::screens::play_snapshot) fn clear_visible_playfield(snapshot: &mut 
     snapshot.bpm_lines.clear();
     snapshot.stop_lines.clear();
     snapshot.time_lines.clear();
+    if let Some(local) = snapshot.opponent.as_mut().and_then(|o| o.local.as_deref_mut()) {
+        local.bar_lines.clear();
+        local.bpm_lines.clear();
+        local.stop_lines.clear();
+        local.time_lines.clear();
+        local.judge_area_key_y = [0.0; 5];
+        local.judge_area_scratch_y = [0.0; 5];
+    }
 }
 
 pub(in crate::screens::play_snapshot) fn populate_visible_playfield(

@@ -63,6 +63,7 @@ pub(crate) use build::{
 };
 pub use cache::{PlayRenderSnapshotCache, PlaySkinChartFacts};
 pub use display::apply_fast_slow_display_filter;
+pub(crate) use display::apply_player_fast_slow_display_filter;
 
 /// The battle opponent's final score and gauge for the Result (AUTO BATTLE / G-BATTLE).
 pub(crate) fn final_opponent_render_snapshot(
@@ -70,7 +71,7 @@ pub(crate) fn final_opponent_render_snapshot(
 ) -> Option<OpponentRenderSnapshot> {
     session.opponent.display_state(session.scored_total_notes).map(|opponent| {
         OpponentRenderSnapshot {
-            local: display::local_battle_snapshot(session, session.audio_clock.now()),
+            local: display::local_battle_snapshot(session, session.audio_clock.now(), None),
             ..display::opponent_render_snapshot(&opponent)
         }
     })

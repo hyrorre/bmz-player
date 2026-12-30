@@ -425,6 +425,29 @@ impl PreparedNoteLayout<'_> {
         Some(self.offset.body(Rect { x: area.x, y: top, width: area.width, height: bottom - top }))
     }
 
+    /// Use the same travel as the guide lines (Key1 / Key8), but span the
+    /// entire field, including a scratch on either edge of the keys.
+    pub(crate) fn guide_area(&self, second: bool) -> Option<Rect> {
+        let reference = if second { Lane::Key8 } else { Lane::Key1 };
+        let mut field = self.judge_area_rect(reference, 0.0, 1.0)?;
+        for &lane in self.key_mode.active_lanes() {
+            if self.key_mode.is_second_player(lane) != second {
+                continue;
+            }
+            let Some(area) = self.judge_area_rect(lane, 0.0, 1.0) else { continue };
+            if self.horizontal {
+                let end = (field.y + field.height).max(area.y + area.height);
+                field.y = field.y.min(area.y);
+                field.height = end - field.y;
+            } else {
+                let end = (field.x + field.width).max(area.x + area.width);
+                field.x = field.x.min(area.x);
+                field.width = end - field.x;
+            }
+        }
+        Some(field)
+    }
+
     /// beatoraja `LaneRenderer.JudgeAreaOverlay` の1帯。レーン領域の幅で、
     /// ノーツ下端が進捗 `near`〜`far` にある範囲を覆う。
     ///

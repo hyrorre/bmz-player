@@ -59,16 +59,21 @@ fn test_judge_detail_or_skin_op(
     enabled_options: &[i32],
     state: &SkinDrawState,
 ) -> bool {
-    if state.fast_slow_threshold_enabled {
-        if destination.lr2_fast_slow && op.unsigned_abs() == 242 && state.judge_index[0] == Some(0)
-        {
-            return state.judge_timing_sign[0].is_some() ^ (op < 0);
-        }
-        if let Some((region, sign)) = destination.judge_detail_direction(op)
-            && state.judge_index[region] == Some(0)
-        {
-            return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
-        }
+    if state.fast_slow_threshold_enabled
+        && destination.lr2_fast_slow
+        && op.unsigned_abs() == 242
+        && state.judge_index[0] == Some(0)
+    {
+        return state.judge_timing_sign[0].is_some() ^ (op < 0);
+    }
+    if let Some((region, sign)) = destination.judge_detail_direction(op)
+        && state.judge_index[region] == Some(0)
+        && state
+            .local_player()
+            .filter(|_| region == 1)
+            .map_or(state.fast_slow_threshold_enabled, |p| p.fast_slow_threshold_enabled)
+    {
+        return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
     }
     test_skin_op(op, enabled_options, state)
 }

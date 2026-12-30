@@ -145,7 +145,8 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: InputKeyMode) -> Pla
 
 /// Battle SessionMode では source 5K/7K/24K の専用スロットを使う。
 /// 専用スロットが未設定なら LOCAL BATTLE と 24K は両側を表示する標準 BATTLE を使う。
-/// 5K/7K の AUTOPLAY BATTLE と G-BATTLE は通常スロットへ戻る。
+/// 5K/7K の AUTOPLAY BATTLE と G-BATTLE は、同梱の LOCAL 専用スキンを
+/// 明示的に選んだ場合も未設定時と同様に通常スロットへ戻る。
 /// それ以外のキーモードも通常スロットを使う。
 pub fn play_skin_selection_for_session(
     skin: &SkinConfig,
@@ -155,15 +156,20 @@ pub fn play_skin_selection_for_session(
     if !session_mode.uses_battle_skin() {
         return play_skin_selection_for(skin, key_mode);
     }
+    const LOCAL_5: &str = "resource:skins/default/battle5.json";
+    const LOCAL_7: &str = "resource:skins/default/battle7.json";
+    let local_only = |path: &str| {
+        session_mode != SessionMode::LocalBattle && matches!(path.trim(), "" | LOCAL_5 | LOCAL_7)
+    };
     match key_mode {
         InputKeyMode::K5 => {
-            if skin.battle5.trim().is_empty() && session_mode != SessionMode::LocalBattle {
+            if local_only(&skin.battle5) {
                 play_skin_selection_for(skin, InputKeyMode::K5)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K5,
                     path: if skin.battle5.trim().is_empty() {
-                        "resource:skins/default/battle5.json"
+                        LOCAL_5
                     } else {
                         skin.battle5.as_str()
                     },
@@ -175,13 +181,13 @@ pub fn play_skin_selection_for_session(
             }
         }
         InputKeyMode::K7 => {
-            if skin.battle7.trim().is_empty() && session_mode != SessionMode::LocalBattle {
+            if local_only(&skin.battle7) {
                 play_skin_selection_for(skin, InputKeyMode::K7)
             } else {
                 PlaySkinSelection {
                     key_mode: InputKeyMode::K7,
                     path: if skin.battle7.trim().is_empty() {
-                        "resource:skins/default/battle7.json"
+                        LOCAL_7
                     } else {
                         skin.battle7.as_str()
                     },

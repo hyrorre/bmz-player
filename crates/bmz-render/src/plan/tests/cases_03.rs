@@ -50,6 +50,7 @@ fn lr2_battle_state_projects_live_opponent_without_a_target_score() {
     let state = crate::plan::play::build_play_skin_state(&snapshot, &skin, 100_000);
     assert_eq!(state.ex_score, 456);
     assert_eq!(state.rival_ex_score, Some(789));
+    assert_eq!(crate::skin::lua_main_state_number(276, &state), 13);
     assert_eq!(state.target_ex_score, None);
     assert_eq!(state.opponent_gauge, Some(38.0));
     assert_eq!(state.opponent_gauge_type, Some(1));
@@ -76,6 +77,87 @@ fn lr2_battle_state_projects_live_opponent_without_a_target_score() {
             &state,
         );
         assert_eq!(value, expected, "LR2 ref {ref_id}");
+    }
+}
+
+#[test]
+fn local_battle_bp_includes_empty_poor_without_counting_it_as_a_miss() {
+    let mut opponent =
+        crate::snapshot::OpponentRenderSnapshot::for_local_player(Default::default());
+    opponent.total_notes = 28;
+    opponent.judge_counts.pgreat = 28;
+    opponent.judge_counts.empty_poor = 1;
+    let snapshot =
+        RenderSnapshot { total_notes: 24, opponent: Some(opponent), ..Default::default() };
+    let state = crate::plan::play::build_play_skin_state(&snapshot, &SkinContext::default(), 0);
+    assert_eq!(crate::skin::lua_main_state_number(276, &state), 1);
+    assert_eq!(crate::skin::lua_main_state_number(285, &state), 100);
+    assert_eq!(crate::skin::lua_main_state_number(289, &state), 0);
+}
+
+#[test]
+fn local_battle_guide_labels_follow_each_skins_lanes_and_lift() {
+    use crate::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot, SkinAttemptState};
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+
+    for (mode, lanes, left, right) in [(KeyMode::K5, 6, 140, 10), (KeyMode::K7, 8, 10, 140)] {
+        let modes = PlayKeyModes::try_new(
+            SourceKeyMode::new(mode),
+            KeyTransformation::LocalBattle { auto_scratch: false },
+        )
+        .unwrap();
+        // A gap for the score, a mirrored five-key layout and the first scratch
+        // before the keys in screen space, but last in the skin's note array.
+        let mut dst = Vec::new();
+        for (start, scratch_left) in [(left, true), (right, false)] {
+            for i in 0..lanes {
+                let column = if scratch_left { (i + 1) % lanes } else { i };
+                dst.push(serde_json::json!({"x": start + 4 * column, "y": 10, "w": 4, "h": 80}));
+            }
+        }
+        let document = serde_json::from_value(serde_json::json!({
+            "w": 200, "h": 100, "note": { "dst": dst }
+        }))
+        .unwrap();
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), document, []);
+        let line = |label: &str| VisibleBarLine {
+            time: TimeUs(1_000_000),
+            y: 0.5,
+            alpha: 1.0,
+            label: label.into(),
+        };
+        let snapshot = RenderSnapshot {
+            skin_attempt: SkinAttemptState::resolved(modes),
+            bpm_guide: true,
+            bpm_lines: vec![line("BPM180")],
+            opponent: Some(OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot {
+                lift_enabled: true,
+                lift: 0.25,
+                stop_lines: vec![line("STOP")],
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let plan = DrawPlan::from_scene_with_skin(
+            &AppSceneSnapshot::Play(snapshot),
+            &skin,
+            &mut crate::skin::DynamicTimerRuntime::default(),
+        );
+        for (label, x, y) in [("BPM180", left, 0.5), ("STOP", right, 0.4)] {
+            let (origin, width) = plan
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    DrawCommand::Text { text, origin, style, .. } if text == label => {
+                        Some((origin, style.max_width))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(approx_eq(origin.x, x as f32 / 200.0 + 0.004), "{mode:?} {label} {origin:?}");
+            assert!(approx_eq(origin.y, y - 0.003), "{mode:?} {label} {origin:?}");
+            assert!(width <= 4.0 * lanes as f32 / 200.0 + 0.0001);
+        }
     }
 }
 
