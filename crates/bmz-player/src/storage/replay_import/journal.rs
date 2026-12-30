@@ -8,6 +8,7 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Seek, Write};
 use std::path::Path;
 
 use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 
 use super::{
     ProfilePaths, SLOT_GENERATION_LENGTH, ScoreDatabase, imported_course_replay_file_name,
@@ -123,7 +124,12 @@ impl Journal {
         if valid_path(path) {
             writeln!(self.log(paths)?, "{path}")?;
         } else if let Some(Some(hash)) = self.originals.get(path).cloned() {
-            writeln!(self.log(paths)?, "{path}\t{hash}")?;
+            // Allocate the recovery name before committing. A crash during
+            // the second read must not leave an unidentifiable recording.
+            let mut id = [0; 16];
+            getrandom::getrandom(&mut id)
+                .map_err(|error| anyhow::anyhow!("replay retirement ID: {error}"))?;
+            writeln!(self.log(paths)?, "{path}\t{hash}\t{}", hash_to_hex(&id))?;
         }
         Ok(())
     }
@@ -139,10 +145,58 @@ impl Journal {
     }
 }
 
-fn legacy_hash(path: &Path) -> Result<Option<String>> {
+// Hash the identity and bytes of the same open file. An older writer
+// can publish an identical replacement before committing its slot in SQLite.
+// The stamp must survive a rename, so it cannot include Unix ctime.
+#[cfg(unix)]
+fn legacy_stamp(file: &File) -> io::Result<[u64; 4]> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok([meta.dev(), meta.ino(), meta.mtime() as u64, meta.mtime_nsec() as u64])
+}
+
+#[cfg(windows)]
+fn legacy_stamp(file: &File) -> io::Result<[u64; 4]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file stays open and info points to writable output of the expected type.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let combine = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let created = info.ftCreationTime;
+    let modified = info.ftLastWriteTime;
+    Ok([
+        u64::from(info.dwVolumeSerialNumber),
+        combine(info.nFileIndexHigh, info.nFileIndexLow),
+        combine(created.dwHighDateTime, created.dwLowDateTime),
+        combine(modified.dwHighDateTime, modified.dwLowDateTime),
+    ])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn legacy_stamp(_: &File) -> io::Result<[u64; 4]> {
+    Err(ErrorKind::Unsupported.into())
+}
+
+pub(super) fn legacy_hash(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && !is_link_or_reparse_point(&meta) => {
-            Ok(Some(bmz_updater::manifest::hash_file(path)?))
+            let mut file = File::open(path)?;
+            let stamp = legacy_stamp(&file)?;
+            if stamp[1] == 0 {
+                return Ok(None);
+            }
+            let mut hash = Sha256::new();
+            for word in stamp {
+                hash.update(word.to_le_bytes());
+            }
+            io::copy(&mut file, &mut hash)?;
+            ensure!(legacy_stamp(&file)? == stamp, "legacy replay changed during verification");
+            Ok(Some(format!("{:x}", hash.finalize())))
         }
         Ok(_) => Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -264,6 +318,12 @@ fn collect(db: &ScoreDatabase, paths: &ProfilePaths, file: &mut File) -> Result<
     collect_with(db, paths, file, legacy_hash)
 }
 
+struct LegacyRetirement {
+    expected: String,
+    held: String,
+    moved: bool,
+}
+
 pub(super) fn collect_with(
     db: &ScoreDatabase,
     paths: &ProfilePaths,
@@ -275,26 +335,41 @@ pub(super) fn collect_with(
     ensure!(lines.next().transpose()?.as_deref() == Some(HEADER), "invalid import journal");
     let mut candidates = HashSet::new();
     let mut legacy = HashMap::new();
+    let mut ready = HashMap::new();
     for line in lines {
         let line = line?;
         if valid_path(&line) {
             candidates.insert(line);
-        } else if let Some((name, hash)) = line.split_once('\t')
+        } else if let Some((name, details)) = line.split_once('\t')
             && legacy_slot(name)
+            && let Some((hash, id)) = details.split_once('\t')
             && hex_to_hash::<32>(hash).is_ok()
+            && hex_to_hash::<16>(id).is_ok()
         {
-            legacy.insert(name.to_owned(), hash.to_owned());
-            candidates.insert(name.to_owned());
+            let held = format!("replay/.bmz-retired-{id}");
+            let moved = match fs::symlink_metadata(paths.root_dir.join(&held)) {
+                Ok(meta) if meta.is_file() && !is_link_or_reparse_point(&meta) => true,
+                Ok(_) => continue,
+                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            let job = LegacyRetirement { expected: hash.to_owned(), held, moved };
+            if moved {
+                // Resume the second check even if the original name is now referenced.
+                ready.insert(name.to_owned(), job);
+            } else {
+                candidates.insert(name.to_owned());
+                legacy.insert(name.to_owned(), job);
+            }
         }
     }
     let mut result = Ok(());
-    let mut verified = HashSet::new();
     let mut generations = HashSet::new();
     for relative in db.unreferenced_replay_paths(candidates)? {
         let path = paths.root_dir.join(&relative);
-        if let Some(hash) = legacy.get(&relative) {
-            if hash_file(&path)?.as_ref() == Some(hash) {
-                verified.insert(relative);
+        if let Some(job) = legacy.remove(&relative) {
+            if hash_file(&path)?.as_ref() == Some(&job.expected) {
+                ready.insert(relative, job);
             }
             continue;
         }
@@ -322,35 +397,63 @@ pub(super) fn collect_with(
             result = Err(error.into());
         }
     }
-    if !verified.is_empty() {
-        // A legacy writer can commit a new reference during the first read,
-        // even if it saved exactly the same bytes. Check again under the lock.
-        let tx = rusqlite::Transaction::new_unchecked(
-            db.conn(),
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        for relative in db.unreferenced_replay_paths(verified)? {
-            retire_legacy(&paths.root_dir.join(&relative), &legacy[&relative])?;
-        }
-        tx.commit()?;
+    if !ready.is_empty() {
+        retire_legacy(db, paths, ready)?;
     }
     result
 }
 
-fn retire_legacy(path: &Path, expected: &str) -> Result<()> {
+fn retire_legacy(
+    db: &ScoreDatabase,
+    paths: &ProfilePaths,
+    ready: HashMap<String, LegacyRetirement>,
+) -> Result<()> {
+    // A legacy writer can commit a new reference during the first read,
+    // even if it saved exactly the same bytes. Check again under the lock.
+    let tx =
+        rusqlite::Transaction::new_unchecked(db.conn(), rusqlite::TransactionBehavior::Immediate)?;
+    let names = ready.iter().flat_map(|(name, job)| [name.clone(), job.held.clone()]).collect();
+    let free: HashSet<_> = db.unreferenced_replay_paths(names)?.into_iter().collect();
+    for (relative, job) in ready {
+        let path = paths.root_dir.join(&relative);
+        let held_path = paths.root_dir.join(&job.held);
+        if !free.contains(&job.held) {
+            continue;
+        }
+        if !job.moved {
+            if !free.contains(&relative) {
+                continue;
+            }
+            // Only this locked journal owns the random recovery name.
+            match fs::symlink_metadata(&held_path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Ok(_) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            match fs::rename(&path, &held_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        finish_retirement(&path, &held_path, &job.expected, free.contains(&relative))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn finish_retirement(
+    path: &Path,
+    held_path: &Path,
+    expected: &str,
+    unreferenced: bool,
+) -> Result<()> {
     // A file save may publish a new name before it takes the DB lock.
     // Verify and unlink only the file we actually moved, never the reused name.
-    let mut held = tempfile::Builder::new()
-        .prefix(".bmz-retired-")
-        .tempfile_in(path.parent().unwrap())?
-        .into_temp_path();
-    match fs::rename(path, &held) {
-        Ok(()) => held.disable_cleanup(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
+    let mut held = tempfile::TempPath::try_from_path(held_path)?;
+    held.disable_cleanup(true);
     let result = match legacy_hash(&held) {
-        Ok(Some(hash)) if hash == expected => match fs::remove_file(&held) {
+        Ok(Some(hash)) if unreferenced && hash == expected => match fs::remove_file(&held) {
             Ok(()) => return Ok(()),
             Err(error) => Err(error.into()),
         },
@@ -359,6 +462,9 @@ fn retire_legacy(path: &Path, expected: &str) -> Result<()> {
     };
     if let Err(error) = held.persist_noclobber(path) {
         tracing::warn!(?path, recovery = ?error.path, "kept changed replay in recovery file");
+        if error.error.kind() == ErrorKind::AlreadyExists {
+            return Ok(());
+        }
         return Err(error.error.into());
     }
     result

@@ -2237,7 +2237,7 @@ mod tests {
 
     #[test]
     fn fixed_name_replaced_during_cleanup_keeps_the_new_recording() {
-        for referenced in [true, false] {
+        for (referenced, replacement) in [(true, b"old"), (false, b"new"), (false, b"old")] {
             let tmp = tempfile::tempdir().unwrap();
             let (library, mut scores) = databases();
             let paths = profile_paths(tmp.path());
@@ -2265,10 +2265,9 @@ mod tests {
             let mut file = fs::File::open(pending).unwrap();
             // A writer can replace the name while the reader still holds
             // a handle to the old contents, even with identical bytes.
-            let replacement = if referenced { b"old" } else { b"new" };
             let mut replaced = false;
             journal::collect_with(&scores, &paths, &mut file, |original| {
-                let hash = bmz_updater::manifest::hash_file(original)?;
+                let hash = journal::legacy_hash(original)?;
                 let other = tmp.path().join("new");
                 fs::write(&other, replacement)?;
                 fs::rename(other, &path)?;
@@ -2276,11 +2275,92 @@ mod tests {
                     scores.conn().execute("UPDATE replay_slots SET replay_path=?1", [&relative])?;
                 }
                 replaced = true;
-                Ok(Some(hash))
+                Ok(hash)
             })
             .unwrap();
             assert!(replaced);
             assert_eq!(fs::read(&path).unwrap(), replacement);
+        }
+    }
+
+    #[test]
+    fn a_legacy_save_of_identical_bytes_waiting_for_the_db_is_not_retired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, scores) = databases();
+        let paths = profile_paths(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let name = format!("replay/{}-ForceLn-slot0.bmzreplay", "02".repeat(32));
+        let path = paths.root_dir.join(&name);
+        let mut log = journal::Journal::default();
+        fs::write(&path, b"same recording").unwrap();
+        log.remember_original(&paths, &name);
+        log.record(&paths, &name).unwrap();
+        drop(log);
+        // An older version publishes the fixed name before its database batch commits.
+        let replacement = tmp.path().join("staged");
+        fs::copy(&path, &replacement).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        journal::recover(&scores, &paths).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"same recording");
+    }
+
+    #[test]
+    fn recovery_finishes_an_interrupted_legacy_retirement_without_clobbering_a_later_save() {
+        for (changed, occupied, referenced) in
+            [(false, false, false), (true, false, false), (true, true, false), (false, false, true)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let (library, mut scores) = databases();
+            let paths = profile_paths(tmp.path());
+            paths.ensure_dirs().unwrap();
+            if referenced {
+                let input = tmp.path().join("a_0.brd");
+                fs::write(&input, replay_bytes()).unwrap();
+                let request = ImportBeatorajaReplaysRequest::new(&input);
+                import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+            }
+            let name = format!("replay/{}-ForceLn-slot0.bmzreplay", "02".repeat(32));
+            let path = paths.root_dir.join(&name);
+            fs::write(&path, b"old recording").unwrap();
+            let mut log = journal::Journal::default();
+            log.remember_original(&paths, &name);
+            log.record(&paths, &name).unwrap();
+            drop(log);
+            let pending = fs::read_dir(&paths.root_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|ext| ext == "pending"))
+                .unwrap();
+            let text = fs::read_to_string(&pending).unwrap();
+            let id = text.lines().last().unwrap().rsplit('\t').next().unwrap();
+            let held = paths.replay_dir.join(format!(".bmz-retired-{id}"));
+            // Stop just after moving the fixed name, before the second check.
+            fs::rename(&path, &held).unwrap();
+            if changed {
+                fs::write(&held, b"changed").unwrap();
+            }
+            if occupied {
+                fs::write(&path, b"later save").unwrap();
+            }
+            if referenced {
+                // The original name came back into use while the importer was down.
+                scores.conn().execute("UPDATE replay_slots SET replay_path=?1", [&name]).unwrap();
+            }
+            journal::recover(&scores, &paths).unwrap();
+            if occupied {
+                assert_eq!(fs::read(&path).unwrap(), b"later save");
+                assert_eq!(fs::read(&held).unwrap(), b"changed");
+            } else {
+                assert!(!held.exists());
+                if changed {
+                    assert_eq!(fs::read(&path).unwrap(), b"changed");
+                } else if referenced {
+                    assert_eq!(fs::read(&path).unwrap(), b"old recording");
+                } else {
+                    assert!(!path.exists());
+                }
+            }
+            assert!(!pending.exists());
         }
     }
 
