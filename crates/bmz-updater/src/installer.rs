@@ -669,37 +669,75 @@ pub fn open_for_verified_removal(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Mark a verified group for deletion on close. Cancel earlier marks if any member fails.
+/// Mark a verified group for deletion on close. Returns false if the OS cannot
+/// remove a read-only member safely and the whole group was retained.
 #[cfg(windows)]
-pub fn mark_verified_files_for_removal(files: &[(PathBuf, File)]) -> Result<()> {
+pub fn mark_verified_files_for_removal(files: &[(PathBuf, File)]) -> Result<bool> {
+    mark_verified_with(files, mark_read_only)
+}
+
+#[cfg(windows)]
+fn mark_verified_with(
+    files: &[(PathBuf, File)],
+    mark_read_only: impl Fn(&File) -> std::io::Result<()>,
+) -> Result<bool> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    crate::windows_path::try_mark_files_for_removal(files, |file, delete| {
+        if !delete || !file.metadata()?.permissions().readonly() {
+            crate::windows_path::set_delete_disposition(file, delete)?;
+            return Ok(true);
+        }
+        // Windows 8.1 and some file systems lack FileDispositionInfoEx or
+        // reject its read-only flag. Leave the attributes and all links alone.
+        match mark_read_only(file) {
+            Ok(()) => Ok(true),
+            Err(error)
+                if matches!(
+                    error.raw_os_error().map(|e| e as u32),
+                    Some(
+                        ERROR_INVALID_PARAMETER
+                            | ERROR_INVALID_FUNCTION
+                            | ERROR_NOT_SUPPORTED
+                            | ERROR_CALL_NOT_IMPLEMENTED
+                            | ERROR_ACCESS_DENIED
+                    )
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn mark_read_only(file: &File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
         FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx, SetFileInformationByHandle,
     };
 
-    crate::windows_path::mark_files_for_removal(files, |file, delete| {
-        if !delete || !file.metadata()?.permissions().readonly() {
-            return crate::windows_path::set_delete_disposition(file, delete);
-        }
-        // A read-only config may have been copied successfully. Keep its attributes intact
-        // if the rest of the group cannot be removed.
-        let disposition = FILE_DISPOSITION_INFO_EX {
-            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-        };
-        if unsafe {
-            SetFileInformationByHandle(
-                file.as_raw_handle(),
-                FileDispositionInfoEx,
-                (&raw const disposition).cast(),
-                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-            )
-        } == 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
-    })
+    // A read-only config may have been copied successfully. Keep its attributes intact
+    // if the rest of the group cannot be removed.
+    let disposition = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn finish_purge(failures: Vec<String>) -> Result<()> {
@@ -951,6 +989,35 @@ mod tests {
 
     fn sha256_hex(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verified_cleanup_keeps_the_group_if_read_only_disposition_is_unavailable() {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED};
+        for error in [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED] {
+            let temp = tempfile::tempdir().unwrap();
+            let db = temp.path().join("library.db");
+            let wal = temp.path().join("library.db-wal");
+            fs::write(&db, b"read-only").unwrap();
+            fs::write(&wal, b"committed").unwrap();
+            let mut permissions = fs::metadata(&db).unwrap().permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(&db, permissions).unwrap();
+            let files = [wal.clone(), db.clone()].map(|path| {
+                let handle = open_for_verified_removal(&path).unwrap();
+                (path, handle)
+            });
+            let removed = mark_verified_with(&files, |_| {
+                Err(std::io::Error::from_raw_os_error(error as i32))
+            })
+            .unwrap();
+            assert!(!removed);
+            drop(files);
+            assert_eq!(fs::read(&db).unwrap(), b"read-only");
+            assert!(fs::metadata(&db).unwrap().permissions().readonly());
+            assert_eq!(fs::read(&wal).unwrap(), b"committed");
+        }
     }
 
     #[test]

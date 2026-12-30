@@ -29,20 +29,36 @@ pub(crate) fn mark_files_for_removal(
     files: &[(PathBuf, File)],
     mut set_disposition: impl FnMut(&File, bool) -> io::Result<()>,
 ) -> Result<()> {
-    for (index, (path, file)) in files.iter().enumerate() {
-        if let Err(error) = set_disposition(file, true) {
-            for (previous_path, previous) in &files[..index] {
-                if let Err(rollback) = set_disposition(previous, false) {
-                    return Err(error).context(format!(
-                        "could not mark {} for removal, and could not cancel removal of {}: {rollback}",
-                        path.display(), previous_path.display()
-                    ));
-                }
-            }
-            return Err(error).with_context(|| format!("mark {} for removal", path.display()));
-        }
-    }
+    try_mark_files_for_removal(files, |file, delete| set_disposition(file, delete).map(|()| true))?;
     Ok(())
+}
+
+/// A request can decline removal of the entire group (e.g. on older Windows).
+/// Only report it as retained after cancelling every earlier deletion.
+pub(crate) fn try_mark_files_for_removal(
+    files: &[(PathBuf, File)],
+    mut set_disposition: impl FnMut(&File, bool) -> io::Result<bool>,
+) -> Result<bool> {
+    for (index, (path, file)) in files.iter().enumerate() {
+        let marked = set_disposition(file, true);
+        if matches!(marked, Ok(true)) {
+            continue;
+        }
+        let mut cancellation = Ok(());
+        for (previous_path, previous) in &files[..index] {
+            let result = set_disposition(previous, false).and_then(|cancelled| {
+                if cancelled { Ok(()) } else { Err(io::Error::other("cancellation declined")) }
+            });
+            if let Err(error) = result {
+                cancellation = Err(error).with_context(|| {
+                    format!("could not cancel removal of {}", previous_path.display())
+                });
+            }
+        }
+        cancellation?;
+        return marked.with_context(|| format!("mark {} for removal", path.display()));
+    }
+    Ok(true)
 }
 
 pub(crate) fn set_delete_disposition(file: &File, delete: bool) -> io::Result<()> {

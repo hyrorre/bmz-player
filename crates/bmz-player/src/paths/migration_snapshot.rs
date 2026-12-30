@@ -160,7 +160,9 @@ pub(super) fn remove_verified(
     // Mark and close the database last, after all companions.
     files.reverse();
     #[cfg(windows)]
-    bmz_updater::installer::mark_verified_files_for_removal(&files)?;
+    if !bmz_updater::installer::mark_verified_files_for_removal(&files)? {
+        return Ok(false);
+    }
     for (_source, file) in files {
         drop(file);
         #[cfg(not(windows))]

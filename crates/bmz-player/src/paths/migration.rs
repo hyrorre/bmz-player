@@ -1139,7 +1139,7 @@ fn remove_unchanged_source_with(
     let sqlite = path.extension().is_some_and(|ext| ext == "db");
     if !snapshot::remove_verified(state, path, sqlite, after_verification)? {
         crate::stdio::stderr_line(format_args!(
-            "Warning: kept new or changed legacy data at {}",
+            "Warning: kept new, changed or read-only legacy data at {}",
             path.display()
         ));
     }
@@ -3804,6 +3804,36 @@ roots = ["{external_norm}/ext-skin"]
     }
 
     #[test]
+    fn migrating_a_read_only_library_finishes_cleanup_even_if_the_original_must_be_kept() {
+        let (_temp, root) = temporary_path_root("read-only-library");
+        let install = root.join("installed");
+        let appdata = root.join("appdata");
+        let library = appdata.join("library.db");
+        std::fs::create_dir_all(&install).unwrap();
+        create_wal_sqlite_db(&library, "items", &[("a", "library")]);
+        set_read_only(&library, true);
+
+        let outcome = migrate_appdata_with(
+            &install,
+            &appdata,
+            None,
+            None,
+            &mut (),
+            TransferOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(outcome, MigrationOutcome::Migrated);
+        assert_eq!(item_value(&install.join("data/library.db")), "library");
+        assert!(!install.join(transfer::STAGING_DIR_NAME).exists());
+        assert!(!appdata.join(MARKER_FILE).exists());
+        if library.exists() {
+            assert!(std::fs::metadata(&library).unwrap().permissions().readonly());
+            assert_eq!(item_value(&library), "library");
+            set_read_only(&library, false);
+        }
+    }
+
+    #[test]
     fn migrate_appdata_moves_read_only_settings_and_databases() {
         for force_copy in [false, true] {
             let (_temp, root) = temporary_path_root("read-only");
@@ -3856,7 +3886,18 @@ roots = ["{external_norm}/ext-skin"]
                 .unwrap();
             assert_eq!(value, "from_wal");
             drop(score);
-            assert!(!appdata.exists());
+            assert!(!appdata.join(MARKER_FILE).exists());
+            assert!(!install_root.join(transfer::STAGING_DIR_NAME).exists());
+            for original in ["config.toml", "profiles/default/profile.toml"] {
+                let path = appdata.join(original);
+                if cfg!(windows) && path.exists() {
+                    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+                    set_read_only(&path, false);
+                } else {
+                    assert!(!path.exists());
+                }
+            }
+            assert!(!appdata.join("profiles/default/score.db").exists());
             if data.join("profiles/default/score.db").exists() {
                 set_read_only(&data.join("profiles/default/score.db"), false);
             }
