@@ -56,6 +56,8 @@ pub struct StorePlayResultRequest {
     /// Gauge the play started with. The result gauge differs after auto-shift.
     pub start_gauge: GaugeType,
     pub gauge_auto_shift: RecordedGaugeAutoShift,
+    /// Set when the play used an LR2 course gauge.
+    pub lr2_course_gauge: Option<bmz_gameplay::gauge::LegacyCourseType>,
     pub assist_easy_equal_damage: bool,
     pub bmz_chart_modifiers: Option<super::replay::RecordedBmzModifiers>,
     pub rule_mode: String,
@@ -250,6 +252,7 @@ pub fn store_play_result(
             request.h_random_threshold_ms,
         )
         .with_gauge_auto_shift(request.gauge_auto_shift)
+        .with_lr2_course_gauge(request.lr2_course_gauge)
         .with_assist_easy_equal_damage(request.assist_easy_equal_damage)
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;

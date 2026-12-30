@@ -12,8 +12,34 @@ pub(super) const AUTO_SHIFT_RESULT_ORDER: &[GaugeType] = &[
 pub(super) const COURSE_AUTO_SHIFT_RESULT_ORDER: &[GaugeType] =
     &[GaugeType::ExHardClass, GaugeType::ExClass, GaugeType::Class];
 
-pub(super) fn auto_shift_result_order(original: GaugeType) -> &'static [GaugeType] {
-    if is_course_gauge(original) { COURSE_AUTO_SHIFT_RESULT_ORDER } else { AUTO_SHIFT_RESULT_ORDER }
+const LR2_GRADE_AUTO_SHIFT_RESULT_ORDER: &[GaugeType] =
+    &[GaugeType::Hazard, GaugeType::Hard, GaugeType::Normal];
+
+const LR2_COURSE_AUTO_SHIFT_RESULT_ORDER: &[GaugeType] =
+    &[GaugeType::Hazard, GaugeType::Hard, GaugeType::Normal, GaugeType::Easy];
+
+pub(super) fn auto_shift_result_order(
+    original: GaugeType,
+    legacy_course: Option<LegacyCourseType>,
+) -> &'static [GaugeType] {
+    match legacy_course {
+        Some(LegacyCourseType::Grade) => LR2_GRADE_AUTO_SHIFT_RESULT_ORDER,
+        Some(LegacyCourseType::Other) => LR2_COURSE_AUTO_SHIFT_RESULT_ORDER,
+        None if is_course_gauge(original) => COURSE_AUTO_SHIFT_RESULT_ORDER,
+        None => AUTO_SHIFT_RESULT_ORDER,
+    }
+}
+
+/// An LR2 course has no ASSIST EASY, and a dan course no EASY either.
+pub(super) fn course_bottom_shiftable_gauge(
+    gauge_type: GaugeType,
+    legacy_course: Option<LegacyCourseType>,
+) -> GaugeType {
+    match legacy_course {
+        Some(LegacyCourseType::Grade) => GaugeType::Normal,
+        Some(LegacyCourseType::Other) if gauge_type != GaugeType::Normal => GaugeType::Easy,
+        _ => gauge_type,
+    }
 }
 
 pub(super) fn auto_shift_result_rank(gauge_type: GaugeType) -> u8 {
@@ -84,6 +110,9 @@ pub(super) fn gauge_closes_play_on_zero(gauge_type: GaugeType) -> bool {
 
 impl SingleGaugeState {
     pub fn apply(&mut self, index: GaugeJudgeIndex, rate: f32) {
+        if self.latched_dead {
+            return;
+        }
         if let (Some(rule), Some(hp)) = (self.definition.legacy, self.legacy_hp) {
             // ApplyJudgeNote: the 0.6 scale and the death lock both use the HP
             // before this judgement, truncated and floored to an even integer.
@@ -138,7 +167,7 @@ impl SingleGaugeState {
 
     /// LR2: store the exact HP. A closing gauge below 2 is shown as 0,
     /// matching LR2, which stops play once HP < 2.
-    fn set_legacy_hp(&mut self, rule: LegacyGaugeRule, hp: f64) {
+    pub(super) fn set_legacy_hp(&mut self, rule: LegacyGaugeRule, hp: f64) {
         self.legacy_hp = Some(hp);
         self.value = if !rule.floor_two && hp < 2.0 { self.definition.min } else { hp as f32 };
     }
@@ -146,11 +175,14 @@ impl SingleGaugeState {
     /// Mine 用の直接減算（beatoraja は `Gauge.addValue(-damage)` 相当）。
     /// 通常の `apply` と違って guts 補正を入れず、min..=max にだけクランプする。
     pub fn apply_mine(&mut self, damage: f64) {
+        if self.latched_dead {
+            return;
+        }
         if let (Some(rule), Some(hp)) = (self.definition.legacy, self.legacy_hp) {
             // ApplyJudgeMine: no 0.6 scale and no death lock; GROOVE / EASY
             // stop at 2 even in a course.
             let mut next = hp - damage;
-            if rule.floor_two && next <= 2.0 {
+            if rule.mine_floor_two && next <= 2.0 {
                 next = 2.0;
             }
             // LR2: >= 100 becomes 100, then < 0 becomes 0.

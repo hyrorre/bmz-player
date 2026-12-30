@@ -414,6 +414,10 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         &session.display_only_lane_mask,
         session.opponent.independent.is_some(),
     );
+    session.gauge.enable_course_judgements(session.scored_total_notes);
+    if let Some(gauge) = &mut session.opponent.gauge {
+        gauge.enable_course_judgements(session.scored_total_notes);
+    }
     if session.result_wait_end_time.is_some() {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
@@ -448,6 +452,7 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
             &other.display_only_lane_mask,
             other.opponent.independent.is_some(),
         );
+        other.gauge.enable_course_judgements(other.scored_total_notes);
         other.judge.rebind_chart(&other.chart, &chart);
         cursors.restore(&mut other.judge, &chart, at);
         other.chart = chart;
@@ -469,6 +474,7 @@ pub(super) fn evaluate_opponent(opponent: &mut BattleOpponentSession, at: TimeUs
         input_count,
     ) {
         opponent.scored_total_notes = crate::score::scored_note_count(&chart);
+        opponent.gauge.enable_course_judgements(opponent.scored_total_notes);
         opponent.chart = Arc::new(chart);
     }
 }

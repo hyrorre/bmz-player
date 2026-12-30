@@ -22,6 +22,7 @@ fn assist_easy_equal_damage_only_changes_beatoraja_assist_easy_deltas() {
                         key_mode,
                         legacy_beatoraja_gauge: false,
                         assist_easy_equal_damage: enabled,
+                        legacy_course: None,
                     },
                 )
             };
@@ -76,6 +77,7 @@ fn assist_easy_equal_damage_applies_before_gas_selects_result_gauge() {
                     key_mode: RuleKeyMode::K7,
                     legacy_beatoraja_gauge: false,
                     assist_easy_equal_damage: enabled,
+                    legacy_course: None,
                 },
             );
             for g in &mut gauge.gauges {
@@ -124,8 +126,8 @@ fn kaleid_death_points_survive_auto_shift_and_exclude_carried_zero() {
 
     let mut stage = GaugeState::new(GaugeType::Class, 260.0, 500);
     stage.set_initial_values(&[
-        GaugeCarryValue { gauge_type: GaugeType::Class, value: 0.0 },
-        GaugeCarryValue { gauge_type: GaugeType::ExClass, value: 0.1 },
+        GaugeCarryValue { gauge_type: GaugeType::Class, value: 0.0, legacy_hp: None },
+        GaugeCarryValue { gauge_type: GaugeType::ExClass, value: 0.1, legacy_hp: None },
     ]);
     stage.apply_hcn_drain_at(point(10));
     stage.apply_mine_at(200.0, point(12));
@@ -217,6 +219,7 @@ fn beatoraja_recovery_rounds_after_division_and_preserves_legacy_clears() {
                 property: GaugeProperty::SevenKeys,
                 legacy_beatoraja_gauge,
                 assist_easy_equal_damage: false,
+                legacy_course: None,
             },
         );
         for _ in 0..12 {
@@ -260,6 +263,7 @@ fn five_keys_exhard_damage_stays_fixed_but_replays_keep_the_old_scale() {
                 property: GaugeProperty::FiveKeys,
                 legacy_beatoraja_gauge: true,
                 assist_easy_equal_damage: false,
+                legacy_course: None,
             },
         );
         assert_eq!(legacy.current().definition.values[GaugeJudgeIndex::Bd as usize], expected);
@@ -318,6 +322,7 @@ fn beatoraja_revision_does_not_change_other_rules_or_their_course_overrides() {
                         property,
                         legacy_beatoraja_gauge,
                         assist_easy_equal_damage: false,
+                        legacy_course: None,
                     },
                 )
             };
@@ -976,9 +981,9 @@ fn set_initial_values_carries_auto_shift_gauges_independently() {
     );
 
     gauge.set_initial_values(&[
-        GaugeCarryValue { gauge_type: GaugeType::ExHardClass, value: 0.0 },
-        GaugeCarryValue { gauge_type: GaugeType::ExClass, value: 72.0 },
-        GaugeCarryValue { gauge_type: GaugeType::Class, value: 91.0 },
+        GaugeCarryValue { gauge_type: GaugeType::ExHardClass, value: 0.0, legacy_hp: None },
+        GaugeCarryValue { gauge_type: GaugeType::ExClass, value: 72.0, legacy_hp: None },
+        GaugeCarryValue { gauge_type: GaugeType::Class, value: 91.0, legacy_hp: None },
     ]);
 
     assert_eq!(gauge.gauge(GaugeType::ExHardClass).map(|gauge| gauge.value), Some(0.0));
@@ -1406,6 +1411,352 @@ fn legacy_auto_shift_results_never_exceed_openlr2_gas() {
         assert_eq!(rank(gauges[0].result_gauge()), openlr2, "{selected:?} {total} {notes}");
         for gauge in &gauges[1..] {
             assert!(rank(gauge.result_gauge()) <= openlr2, "{selected:?} {total} {notes}");
+        }
+    }
+}
+
+fn lr2_course(
+    gauge_type: GaugeType,
+    course: LegacyCourseType,
+    total: f64,
+    notes: u32,
+    mode: GaugeAutoShiftMode,
+) -> GaugeState {
+    GaugeState::for_play(
+        gauge_type,
+        mode,
+        total,
+        notes,
+        GaugeRules {
+            property: GaugeProperty::Lr2,
+            rule_mode: RuleMode::Lr2,
+            key_mode: RuleKeyMode::K7,
+            legacy_beatoraja_gauge: false,
+            assist_easy_equal_damage: false,
+            legacy_course: Some(course),
+        },
+    )
+}
+
+fn set_hp(gauge: &mut GaugeState, gauge_type: GaugeType, hp: f64) {
+    gauge.set_initial_values(&[GaugeCarryValue {
+        gauge_type,
+        value: hp as f32,
+        legacy_hp: Some(hp),
+    }]);
+}
+
+const GRADE: LegacyCourseType = LegacyCourseType::Grade;
+const OTHER: LegacyCourseType = LegacyCourseType::Other;
+
+#[test]
+fn legacy_course_damage_tables_match_openlr2() {
+    let death = [0.0, -100.0, -100.0, 0.0, 0.0, 0.0];
+    let cases = [
+        (200.0, 300, (2.8_f64 * 10.0).max(100.0 / 7.0) / 10.0),
+        (300.0, 1200, 1.0),
+        (160.0, 2000, 2.0),
+        (480.0, 619, (2.0_f64 - 119.0 / 500.0) * 10.0 / 10.0),
+    ];
+    for (total, notes, dmg) in cases {
+        let hard = |good| [dmg * -2.0, dmg * -10.0, dmg * -6.0, good, 0.1, 0.1];
+        let grade = [-2.0, -3.0, -2.0, 0.04, 0.1, 0.1];
+        assert_eq!(
+            legacy_course_judge_damage(GRADE, total, notes),
+            [grade, hard(0.04), death, grade]
+        );
+        assert_eq!(
+            legacy_course_judge_damage(OTHER, total, notes),
+            [
+                [-1.5, -2.0, -1.5, 0.04, 0.1, 0.1],
+                hard(0.05),
+                death,
+                [-1.2, -1.6, -1.2, 0.048, 0.12, 0.12],
+            ]
+        );
+    }
+    let hard = legacy_course_gauge_rule(GaugeType::Hard, GRADE, 200.0, 300).unwrap();
+    assert_eq!(hard.damage[..3], [-5.6, -28.0, -16.799999999999997]);
+    assert_eq!(legacy_course_judge_damage(GRADE, 300.0, 0), [[0.0; 6]; 4]);
+    // A single song without notes still has no table.
+    assert_eq!(legacy_judge_damage(300.0, 0), None);
+    assert_eq!(legacy_course_gauge_rule(GaugeType::Class, GRADE, 300.0, 100), None);
+}
+
+#[test]
+fn legacy_course_starts_every_gauge_at_100() {
+    for (course, expected) in [
+        (GRADE, &[GaugeType::Normal, GaugeType::Hard, GaugeType::Hazard][..]),
+        (OTHER, &[GaugeType::Easy, GaugeType::Normal, GaugeType::Hard, GaugeType::Hazard][..]),
+    ] {
+        let gauge = lr2_course(GaugeType::Normal, course, 300.0, 500, GaugeAutoShiftMode::Off);
+        let types: Vec<_> = gauge.gauges.iter().map(|g| g.definition.gauge_type).collect();
+        assert_eq!(types, expected);
+        assert!(gauge.gauges.iter().all(|g| g.legacy_hp == Some(100.0) && g.value == 100.0));
+    }
+}
+
+#[test]
+fn legacy_course_groove_good_is_0_04() {
+    let mut gauge = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut gauge, GaugeType::Normal, 50.0);
+    let mut expected = 50.0_f64;
+    for _ in 0..100 {
+        gauge.apply_judge(Judge::Good, 1.0);
+        expected += 0.04;
+    }
+    assert_eq!(expected, 53.999999999999915);
+    assert_eq!(legacy_hp(&gauge, GaugeType::Normal), expected);
+}
+
+#[test]
+fn legacy_course_guts_apply_to_groove_and_easy() {
+    let mut grade = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut grade, GaugeType::Normal, 31.9);
+    grade.apply_judge(Judge::Bad, 1.0);
+    assert_eq!(legacy_hp(&grade, GaugeType::Normal), 31.9 + -2.0 * 0.6);
+    set_hp(&mut grade, GaugeType::Normal, 32.0);
+    grade.apply_judge(Judge::Bad, 1.0);
+    assert_eq!(legacy_hp(&grade, GaugeType::Normal), 30.0);
+
+    let mut other = lr2_course(GaugeType::Easy, OTHER, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut other, GaugeType::Easy, 30.0);
+    other.apply_judge(Judge::Poor, 1.0);
+    assert_eq!(legacy_hp(&other, GaugeType::Easy), 30.0 + -1.6 * 0.6);
+
+    let mut single = legacy_gauge(GaugeType::Normal, 300.0, 500);
+    set_hp(&mut single, GaugeType::Normal, 31.9);
+    single.apply_judge(Judge::Bad, 1.0);
+    assert_eq!(legacy_hp(&single, GaugeType::Normal), 31.9 + -4.0);
+}
+
+#[test]
+fn legacy_course_groove_has_no_floor_and_closes() {
+    let mut gauge = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut gauge, GaugeType::Normal, 3.0);
+    gauge.apply_judge(Judge::Poor, 1.0);
+    assert_eq!(legacy_hp(&gauge, GaugeType::Normal), 1.2000000000000002);
+    assert_eq!(gauge.current().value, 0.0);
+    assert!(gauge.current_closes_play_on_zero());
+    gauge.apply_judge(Judge::PGreat, 1.0);
+    assert_eq!(legacy_hp(&gauge, GaugeType::Normal), 0.0);
+
+    let mut single = legacy_gauge(GaugeType::Normal, 300.0, 500);
+    set_hp(&mut single, GaugeType::Normal, 3.0);
+    single.apply_judge(Judge::Poor, 1.0);
+    assert_eq!(legacy_hp(&single, GaugeType::Normal), 2.0);
+    assert!(!single.current_closes_play_on_zero());
+}
+
+#[test]
+fn legacy_course_mine_keeps_groove_at_two() {
+    let mut gauge = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    for (start, damage) in [(3.0, 5.0), (1.2, 1.0)] {
+        set_hp(&mut gauge, GaugeType::Normal, start);
+        gauge.apply_mine(damage);
+        assert_eq!(legacy_hp(&gauge, GaugeType::Normal), 2.0);
+        assert!(!gauge.current_closes_play_on_zero());
+    }
+    let mut hard = lr2_course(GaugeType::Hard, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut hard, GaugeType::Hard, 3.0);
+    hard.apply_mine(5.0);
+    assert_eq!(legacy_hp(&hard, GaugeType::Hard), 0.0);
+    assert!(hard.current_closes_play_on_zero());
+}
+
+#[test]
+fn legacy_course_clear_border_is_two() {
+    for (course, gauge_type, clear) in [
+        (OTHER, GaugeType::Easy, ClearType::Easy),
+        (GRADE, GaugeType::Normal, ClearType::Normal),
+        (GRADE, GaugeType::Hard, ClearType::Hard),
+    ] {
+        let mut gauge = lr2_course(gauge_type, course, 300.0, 500, GaugeAutoShiftMode::Off);
+        set_hp(&mut gauge, gauge_type, 2.0);
+        assert!(gauge.current().is_qualified(), "{gauge_type:?}");
+        assert_eq!(gauge.current_clear_type(), Some(clear));
+        set_hp(&mut gauge, gauge_type, 1.9999999999999998);
+        assert!(!gauge.current().is_qualified(), "{gauge_type:?}");
+    }
+}
+
+#[test]
+fn legacy_course_carry_keeps_the_double_hp() {
+    let mut first = lr2_course(GaugeType::Normal, GRADE, 200.0, 300, GaugeAutoShiftMode::Off);
+    set_hp(&mut first, GaugeType::Normal, 50.0);
+    for _ in 0..7 {
+        first.apply_judge(Judge::Good, 1.0);
+    }
+    let carry = first.carry_values();
+    let mut second = lr2_course(GaugeType::Normal, GRADE, 300.0, 1200, GaugeAutoShiftMode::Off);
+    second.set_initial_values(&carry);
+    for gauge in &first.gauges {
+        let gauge_type = gauge.definition.gauge_type;
+        assert_eq!(
+            legacy_hp(&second, gauge_type).to_bits(),
+            legacy_hp(&first, gauge_type).to_bits()
+        );
+    }
+    assert_ne!(
+        f64::from(second.current().value),
+        legacy_hp(&second, GaugeType::Normal),
+        "f32 could not have carried this value"
+    );
+    for (gauge, damage) in [(&mut first, 28.0), (&mut second, 10.0)] {
+        let before = legacy_hp(gauge, GaugeType::Hard);
+        gauge.apply_judge(Judge::Poor, 1.0);
+        assert!((before - legacy_hp(gauge, GaugeType::Hard) - damage).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn legacy_course_dead_gauge_stays_dead_after_carry() {
+    let mut first = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut first, GaugeType::Hard, 0.0);
+    set_hp(&mut first, GaugeType::Normal, 50.0);
+    let mut second = lr2_course(GaugeType::Normal, GRADE, 300.0, 500, GaugeAutoShiftMode::Off);
+    second.set_initial_values(&first.carry_values());
+    second.apply_judge(Judge::PGreat, 1.0);
+    assert_eq!(legacy_hp(&second, GaugeType::Hard), 0.0);
+    assert_eq!(legacy_hp(&second, GaugeType::Normal), 50.1);
+}
+
+#[test]
+fn legacy_course_gauge_lifted_back_in_the_same_poll_has_no_death_point() {
+    let at = GaugeDeathPoint { time: bmz_core::time::TimeUs(1_000), past_notes: 1 };
+    for mode in [GaugeAutoShiftMode::Off, GaugeAutoShiftMode::Continue] {
+        let mut gauge = lr2_course(GaugeType::Normal, OTHER, 300.0, 500, mode);
+        set_hp(&mut gauge, GaugeType::Normal, 3.0);
+        gauge.apply_judge_at(Judge::Poor, 1.0, Some(at));
+        gauge.apply_mine_at(1.0, Some(at));
+        gauge.latch_dead_course_gauges();
+        assert_eq!(gauge.gauge(GaugeType::Normal).unwrap().death_point, None, "{mode:?}");
+
+        gauge.apply_judge_at(Judge::Poor, 1.0, Some(at));
+        gauge.latch_dead_course_gauges();
+        assert_eq!(gauge.gauge(GaugeType::Normal).unwrap().death_point, Some(at), "{mode:?}");
+    }
+}
+
+#[test]
+fn legacy_course_auto_shift_latches_a_dead_gauge() {
+    for mode in [GaugeAutoShiftMode::Continue, GaugeAutoShiftMode::BestClear] {
+        let mut first = lr2_course(GaugeType::Normal, OTHER, 300.0, 500, mode);
+        set_hp(&mut first, GaugeType::Normal, 3.0);
+        first.apply_judge(Judge::Poor, 1.0);
+        assert_eq!(first.gauge(GaugeType::Normal).unwrap().value, 0.0, "{mode:?}");
+        // A later mine of the same poll lifts it back to 2, as in OpenLR2.
+        first.apply_mine(1.0);
+        first.latch_dead_course_gauges();
+        assert_eq!(legacy_hp(&first, GaugeType::Normal), 2.0, "{mode:?}");
+
+        first.apply_judge(Judge::Poor, 1.0);
+        first.latch_dead_course_gauges();
+        first.apply_mine(1.0);
+        first.apply_potion(10.0);
+        first.apply_judge(Judge::PGreat, 1.0);
+        assert_eq!(legacy_hp(&first, GaugeType::Normal), 0.0, "{mode:?}");
+        assert!(!first.gauge(GaugeType::Normal).unwrap().is_qualified());
+        if mode == GaugeAutoShiftMode::BestClear {
+            assert_ne!(first.result_gauge().definition.gauge_type, GaugeType::Normal);
+        }
+
+        let mut second = lr2_course(GaugeType::Normal, OTHER, 300.0, 500, mode);
+        second.set_initial_values(&first.carry_values());
+        second.apply_mine(1.0);
+        second.latch_dead_course_gauges();
+        assert_eq!(legacy_hp(&second, GaugeType::Normal), 0.0, "{mode:?}");
+    }
+
+    let mut off = lr2_course(GaugeType::Normal, OTHER, 300.0, 500, GaugeAutoShiftMode::Off);
+    set_hp(&mut off, GaugeType::Normal, 3.0);
+    off.apply_judge(Judge::Poor, 1.0);
+    off.latch_dead_course_gauges();
+    off.apply_mine(1.0);
+    assert_eq!(legacy_hp(&off, GaugeType::Normal), 2.0);
+}
+
+#[test]
+fn legacy_course_auto_shift_uses_course_gauges() {
+    for (course, expected, bottom) in [
+        (OTHER, &[GaugeType::Hazard, GaugeType::Hard, GaugeType::Normal, GaugeType::Easy][..], {
+            GaugeType::Easy
+        }),
+        (GRADE, &[GaugeType::Hazard, GaugeType::Hard, GaugeType::Normal][..], GaugeType::Normal),
+    ] {
+        let mut gauge =
+            lr2_course(GaugeType::Hard, course, 200.0, 300, GaugeAutoShiftMode::BestClear);
+        assert_eq!(gauge.bottom_shiftable_gauge, bottom);
+        gauge.set_bottom_shiftable_gauge(GaugeType::AssistEasy);
+        assert_eq!(gauge.bottom_shiftable_gauge, bottom);
+        let mut visited = vec![gauge.selected];
+        for _ in 0..100 {
+            gauge.apply_judge(Judge::Poor, 1.0);
+            if visited.last() != Some(&gauge.selected) {
+                visited.push(gauge.selected);
+            }
+        }
+        assert_eq!(visited, expected);
+        assert_eq!(gauge.result_gauge().definition.gauge_type, gauge.selected);
+    }
+    let mut hard_to_groove =
+        lr2_course(GaugeType::Hard, GRADE, 200.0, 300, GaugeAutoShiftMode::HardToGroove);
+    for _ in 0..5 {
+        hard_to_groove.apply_judge(Judge::Poor, 1.0);
+    }
+    assert_eq!(hard_to_groove.selected, GaugeType::Normal);
+}
+
+#[test]
+fn only_lr2_course_best_clear_keeps_its_floor_above_the_selected_gauge() {
+    for (course, expected) in
+        [(Some(LegacyCourseType::Other), GaugeType::Normal), (None, GaugeType::Easy)]
+    {
+        let rules = GaugeRules {
+            property: GaugeProperty::default(),
+            rule_mode: RuleMode::Lr2,
+            key_mode: RuleKeyMode::K7,
+            legacy_beatoraja_gauge: false,
+            assist_easy_equal_damage: false,
+            legacy_course: course,
+        };
+        let mut gauge =
+            GaugeState::for_play(GaugeType::Easy, GaugeAutoShiftMode::BestClear, 200.0, 100, rules);
+        gauge.set_bottom_shiftable_gauge(GaugeType::Normal);
+        // Only EASY is above its border in either set of gauges.
+        for single in &mut gauge.gauges {
+            let value = if single.definition.gauge_type == GaugeType::Easy { 90.0 } else { 0.0 };
+            single.value = value;
+            if single.legacy_hp.is_some() {
+                single.legacy_hp = Some(f64::from(value));
+            }
+        }
+        gauge.auto_shift_if_needed();
+        assert_eq!(gauge.selected, GaugeType::Normal);
+        assert_eq!(gauge.result_gauge().definition.gauge_type, expected, "{course:?}");
+    }
+}
+
+#[test]
+fn legacy_course_stage_without_notes_keeps_the_exact_hp() {
+    for course in [GRADE, OTHER] {
+        for hp in [2.0, 2.000000001, 57.3] {
+            let mut gauge =
+                lr2_course(GaugeType::Normal, course, 300.0, 0, GaugeAutoShiftMode::Off);
+            let carried: Vec<_> = gauge
+                .carry_values()
+                .into_iter()
+                .map(|value| GaugeCarryValue { legacy_hp: Some(hp), value: hp as f32, ..value })
+                .collect();
+            gauge.set_initial_values(&carried);
+            // Judgements don't move the gauge, as in OpenLR2.
+            for judge in [Judge::EmptyPoor, Judge::Poor, Judge::PGreat] {
+                gauge.apply_judge(judge, 1.0);
+            }
+            assert_eq!(gauge.carry_values(), carried, "{course:?} {hp}");
+            // Mines do, and GROOVE stops at 2.
+            gauge.apply_mine(100.0);
+            assert_eq!(gauge.current().legacy_hp, Some(2.0), "{course:?} {hp}");
         }
     }
 }

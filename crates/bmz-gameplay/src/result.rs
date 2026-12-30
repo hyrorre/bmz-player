@@ -573,8 +573,10 @@ mod tests {
             bottom_shiftable_gauge: GaugeType::AssistEasy,
             configured_assist_easy_equal_damage: false,
             assist_easy_equal_damage: false,
+            legacy_course: None,
             gauges: vec![SingleGaugeState {
                 death_point: None,
+                latched_dead: false,
                 definition: GaugeRuntimeDefinition {
                     gauge_type: GaugeType::Normal,
                     clear_type: Some(ClearType::Normal),

@@ -39,7 +39,7 @@ LR2の読み込みで7鍵と判定した後、選んだ分岐に2P側のノー�
 | --- | --- | --- | --- | --- |
 | 主な参照 | beatoraja | LR2oraja | LR2oraja Endless Dream DX MODE | OpenLR2 |
 | 判定property | key mode別`JudgeProperty` | `JudgeProperty.LR2` | 9K（PMS 5K含む）は`JudgeProperty.POP`、それ以外は`IIDX` | OpenLR2のRANK別の4段階（[LR2](#lr2)） |
-| ゲージproperty | key mode別`GaugeProperty` | 既定は`GaugeProperty.LR2`、コース・Practiceの明示指定を優先 | 9K（PMS 5K含む）はPOP用、それ以外はIIDX用gauge | OpenLR2の単曲ゲージ |
+| ゲージproperty | key mode別`GaugeProperty` | 既定は`GaugeProperty.LR2`、コース・Practiceの明示指定を優先 | 9K（PMS 5K含む）はPOP用、それ以外はIIDX用gauge | OpenLR2の単曲ゲージとコースゲージ |
 | `#RANK`未指定 | 75%（PMSは70%） | 75% (`#RANK 2`相当) | 固定窓のため無視 | `#RANK 2`相当 |
 | `#RANK 4` | 125% (`PMS`は133%) | 75% (`#RANK 2`相当) | 固定窓のため無視 | `#RANK 2`相当 |
 | `#EXRANKxx` / chA0 | importはするがruntimeでは無視 | importはするがruntimeでは無視 | 固定窓のため無視 | 無視 |
@@ -116,7 +116,7 @@ OpenLR2の処理済みノート数（`note_current`）の上限と、レーン�
 
 ### ゲージ
 
-GROOVE / HARD / HAZARD / EASYのゲージは、OpenLR2の単曲ゲージ（`judge_damage`と`ApplyJudgeNote` / `ApplyJudgeMine`）と同じ式・同じ順序で、倍精度で計算します。HAZARDはOpenLR2のDEATHにあたります。ASSIST EASY / EX-HARD / 段位系はOpenLR2にないBMZのゲージで、LR2oraja方式のままです。
+GROOVE / HARD / HAZARD / EASYのゲージは、OpenLR2の単曲ゲージ（`judge_damage`と`ApplyJudgeNote` / `ApplyJudgeMine`）と同じ式・同じ順序で、倍精度で計算します。HAZARDはOpenLR2のDEATHにあたります。単曲のASSIST EASY / EX-HARDはOpenLR2にないBMZのゲージで、LR2oraja方式のままです。コース（段位を含む）のゲージは[コースのゲージ](#コースのゲージ)を参照してください。
 
 - TOTALはOpenLR2と同じく整数です。`#TOTAL`は`atol`と同じ読み方で小数点以下を捨て、1未満または未指定ならOpenLR2の既定式の値を整数に切り捨てて使います。
 - PGREAT〜GOODの増加量は`TOTAL / ノーツ数`を単精度で割った値です（EASYはその1.2倍）。HARDの減少倍率はOpenLR2の式（ノーツ数による値と`100 / int((TOTAL - 80) / 16)`の大きいほう）です。
@@ -124,6 +124,48 @@ GROOVE / HARD / HAZARD / EASYのゲージは、OpenLR2の単曲ゲージ（`judg
 - GROOVE / EASYは2未満になりません。HARD / HAZARDは2未満になると0と表示して閉店し、次の判定でHPが0に固定されます。地雷ではこの0.6倍と固定がありません。
 - 1回のポーリングでは、レーンを処理した順に判定と地雷をゲージへ反映し、全レーンの処理後に閉店を確認します。
 - クリアの判定には倍精度のHPを使います。LR2のスコアとリプレイは`rule_mode=Lr2`のキーでローカルに保存します。BMS-IRへは[IR送信条件](score-persistence.md#lr2ルールのスコア)の範囲だけを送り、ほかのIRへの送信とランキング照会の対象からは外します。OpenLR2との比較では、比較ツールが対象にする範囲で差は見つかっていません。範囲外の条件は確認していません。対象の範囲は[legacy-openlr2-parity.md](legacy-openlr2-parity.md)を参照してください。
+
+#### コースのゲージ
+
+LR2ルールのコースは、OpenLR2のコースゲージで採点します。段位ゲージ（CLASS / EXCLASS / EXHARDCLASS）は使いません。`CourseKind::Dan`（`grade` / `grade_mirror` / `grade_random`）はOpenLR2の段位（`courseType == 2`）、それ以外のコースはOpenLR2のコース（`courseType == 0`）にあたります。
+
+| 選択ゲージ | 段位 | その他のコース |
+| --- | --- | --- |
+| ASSIST EASY / EASY | GROOVE | EASY |
+| NORMAL | GROOVE | GROOVE |
+| HARD / EX-HARD / GAS | HARD | HARD |
+| HAZARD | HAZARD | HAZARD |
+
+1判定の増減量は次のとおりです。順は空POOR、POOR、BAD、GOOD、GREAT、PGREATです。HARDの `dmg` は単曲と同じ式で、ステージごとのTOTALとノーツ数から決まります。GROOVE・EASY・HAZARDの値はTOTALとノーツ数によりません。
+
+| ゲージ | 段位 | その他のコース |
+| --- | --- | --- |
+| GROOVE | -2, -3, -2, 0.04, 0.1, 0.1 | -1.5, -2, -1.5, 0.04, 0.1, 0.1 |
+| HARD | dmg×-2, dmg×-10, dmg×-6, 0.04, 0.1, 0.1 | dmg×-2, dmg×-10, dmg×-6, 0.05, 0.1, 0.1 |
+| HAZARD | 0, -100, -100, 0, 0, 0 | 段位と同じ |
+| EASY | なし | -1.2, -1.6, -1.2, 0.048, 0.12, 0.12 |
+
+- 1曲目は全ゲージが100で始まります。
+- 判定前のHPの偶数切り下げが30以下なら、GROOVEとEASYを含む全ゲージのBAD・POOR・空POORが0.6倍です。
+- 判定では下限がなく、GROOVEとEASYも2未満で閉店します。地雷だけは、GROOVEとEASYが2で止まります。
+- ステージのクリアはHPが2以上です。コースの最終ランプは、全コンボでなければHPが2より大きい必要があります。ちょうど2で完走し、全コンボでない場合はFAILEDです。
+- コースのステージのリプレイは、ゲージがLR2のコースゲージであることと種類（段位・その他）を `lr2_course_gauge` に記録します。曲間リザルトで単曲のスロットへ保存したものを単曲として再生しても、同じコースゲージで採点します（通常の再生、再生のやり直し、シーク、動画出力、G-BATTLEの対戦相手）。開始値は全ゲージ100で、2曲目以降の持ち越しHPは復元しません。コースのリプレイとして再生する場合は、そのコースの種類を使います。
+- G-BATTLEの対戦相手にしたステージのリプレイは、開始ゲージに加えてGASのモードと下限も記録した値を使います（ほかのリプレイの対戦相手は自分のGAS設定です）。脱落の確定も通常の再生と同じく、対戦相手の各ポーリングの終わりに行います。
+- コースゲージはLR2ルールにだけ使います。同じリプレイをほかのルールで比較するゲージは、記録した種類の単曲ゲージです。
+- 段位にないゲージなど、`lr2_course_gauge` と記録したゲージの組が合わないリプレイは、単曲のゲージで再生します。
+- リザルトのゲージグラフの切り替え（KEY6）は、記録したゲージだけを巡回します。
+- LR2リザルトスキンのゲージグラフは、コースのGROOVE / EASYを80%で色分けしません（曲間、総合、単曲として再生したステージのリプレイ）。
+- 次のステージへは、全ゲージのHPを倍精度のまま持ち越します。
+- 採点ノーツが0のステージは、OpenLR2と同じく判定の増減がすべて0です。増減するのは地雷と、BMZ独自のポーション（回復）だけで、HPは倍精度のまま持ち越して総合判定に使います。開始時が0でも、動的分岐で採点ノーツが現れた場合は、そこから判定で増減します。このときのHARDの `dmg` は1です（ゲージは開始時のノーツ数で作り、分岐では作り直さないため）。
+- コース制約の `gauge_lr2` / `gauge_5k` / `gauge_7k` / `gauge_9k` / `gauge_24k` は、LR2ルールではゲージの数値に影響しません。
+- GASの候補は段位がHAZARD・HARD・GROOVE、その他のコースがそれにEASYを加えた4種です。下限は段位が常にGROOVE、その他のコースはASSIST EASY / EASYならEASYです。GASの各モードはBMZの仕様のままです。ただしLR2コースのBEST CLEARは、結果の判定でもこの下限より下のゲージを使いません（単曲は選んだゲージと下限の易しい方まで）。SELECT UNDERは選んだゲージより上へは移らないため、選んだゲージが下限より下なら、どの曲でもそのゲージで判定します。
+- GASがOFFでないときは閉店しないため、ポーリングの終わりに2未満のゲージは脱落します。0のままになり、回復せず、クリアにも選択にも使わず、次のステージへも0で持ち越します。同じポーリングの後の地雷で2に戻る場合は、OpenLR2と同じく脱落しません。OpenLR2では選択していないゲージが後で2に戻ることがあり、その点が異なります。
+- コースの最終ランプは、HPが2未満なら全コンボでもFAILEDです（地雷でHARDが尽きた場合など）。
+- [判定の版](score-persistence.md#判定リビジョンと処理済み数)が11より前のLR2コースのリプレイは、記録した段位ゲージで再生します。
+
+次のステージへ進むには、ステージの終わりに使っているゲージ（GASの切り替え後。曲間リザルトに表示するゲージとは限りません）の倍精度のHPが2以上である必要があります。偶数への切り下げはしません。GASではゲージが脱落してもフルコンボになることがあり、その場合もステージはフルコンボのまま、次曲を先読み・開始せずに総合リザルトへ進みます。残りの曲があるコースはFAILEDです。
+
+OpenLR2と違い、BMZはステージがFAILEDになるとコースを終えます（OpenLR2はHPが2以上なら次へ進みます）。
 
 ### LR2のBAD連続判定で次がLNになる場合
 
@@ -575,6 +617,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 コースリザルトも同じcourse hashでbeatoraja / LR2oraja / DX / LR2を別スコアとして保存します。
 コースの集計キーは`(course_hash, ln_policy, rule_mode)`とし、`ln_policy`には
 全譜面の`ChartLnProfile`とコースLN constraintから正規化した`LnScorePolicy`を保存します。
+LR2ルールのコース記録の `gauge_type` は、判定の版11から `Normal` / `Easy` / `Hard` / `Hazard` です。それより前の記録は `Class` / `ExClass` / `ExHardClass` で、移行せず同じ集計キーに並びます。
 
 ### 9K DX ゲージ補正と過去の記録
 
