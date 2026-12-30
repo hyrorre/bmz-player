@@ -398,10 +398,6 @@ impl FinishSessionSnapshot {
         self.assist.score_update_enabled()
     }
 
-    pub(crate) fn manually_stopped(&self) -> bool {
-        self.manually_stopped
-    }
-
     pub(crate) fn rule_mode(&self) -> RuleMode {
         self.rule_mode
     }
