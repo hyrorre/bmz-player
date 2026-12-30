@@ -23,7 +23,7 @@ pub(crate) use encoder::ExportPublication;
 pub(crate) mod job;
 mod media;
 mod prepare;
-pub(crate) use prepare::{autoplay_input_mode, registered_slot_selection};
+pub(crate) use prepare::{activate_autoplay_input, registered_slot_selection};
 pub(crate) mod queued;
 mod scenes;
 mod simulation;

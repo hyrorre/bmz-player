@@ -277,6 +277,10 @@ pub(crate) fn effective_options(
         }
     };
     profile.skin.migrate_lr2_play_offsets(paths);
+    let seed = match command {
+        super::Command::Export(o) => o.seed,
+        _ => play.seed,
+    };
     let imported_chart = if let Some(path) = &chart {
         use crate::storage::{
             library_db::LibraryDatabase,
@@ -293,7 +297,7 @@ pub(crate) fn effective_options(
             &mut db,
             &chart_path,
             None,
-            play.seed,
+            seed,
             0,
             Some(&paths.library_db),
         )?;
@@ -315,24 +319,22 @@ pub(crate) fn effective_options(
             imported.chart.metadata.key_modes
         };
         profile.activate_chart_modes(modes.source(), modes.input());
-        Some(imported.chart)
+        Some((db, imported))
     } else {
         None
     };
     profile.set_cli_play(play.clone());
-    // Replay inspection deliberately precedes recorded options. For autoplay
-    // the input layout is already known, including CLI BATTLE and DOUBLE.
-    if let (super::Command::Export(options), Some(chart)) = (command, imported_chart)
+    // Only autoplay can resolve the played branch before loading a replay.
+    if let (super::Command::Export(options), Some((db, imported))) = (command, imported_chart)
         && options.replay_slot.is_none()
         && !queued.is_some_and(|q| q.result_replay.is_some() || q.frozen_modes().is_some())
     {
-        let input = crate::video_export::autoplay_input_mode(options, &profile, &chart)?;
-        profile.activate_input_mode(input);
+        crate::video_export::activate_autoplay_input(options, &mut profile, &db, &imported)?;
     }
     window.apply(&mut app)?;
     let mut value = json!({"profile": id, "chart": chart, "export": export,
         "window": app.video, "play": profile.play, "lane": profile.lane,
-        "cli_play": play, "cli_window": window, "seed": play.seed,
+        "cli_play": play, "cli_window": window, "seed": seed,
         "source": "profile settings with listed CLI overrides; replay metadata is applied when loading the replay"});
     if let super::Command::Export(options) = command {
         value["skip_decide"] = options.skip_decide.into();

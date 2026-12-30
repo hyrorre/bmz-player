@@ -12,6 +12,7 @@ use crate::{
     },
     screens::select_model::ReplaySlotSelection,
     storage::{
+        import::ImportedChart,
         library_db::LibraryDatabase,
         migration::{LIBRARY_MIGRATIONS, run_migrations},
         replay::ReplayFile,
@@ -362,12 +363,7 @@ pub(super) fn load_inputs_with_seed(
     // Result exports have already frozen the source slot and copied the played HS-FIX.
     // A new import can select another branch and must not overwrite that slot.
     if result_mode.is_none() {
-        let rule =
-            replay.as_ref().and_then(ReplayFile::playback_rule).unwrap_or(profile.play.rule_mode);
-        let version = replay.as_ref().map(ReplayFile::lr2_read_version).unwrap_or_default();
-        if crate::play_key_modes::uses_lr2_dsc_layout(&imported.chart, rule, version) {
-            profile.activate_input_mode(bmz_core::key_mode::InputKeyMode::K9);
-        }
+        activate_dsc_input(&mut profile, &imported.chart, replay.as_ref());
     }
     // The export profile is a private copy. Keep chart loading, judgement
     // and skin queries on the same rule even for an externally opened replay.
@@ -379,8 +375,8 @@ pub(super) fn load_inputs_with_seed(
             profile.play.ln_mode_policy = setting;
         }
     }
-    let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
-    let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+    let (play_options, prepared_chart) =
+        prepare_export_chart(options, &profile, &library, &imported, replay.as_ref(), seed)?;
     #[cfg(windows)]
     let sound_files = if prepared_chart.archive_resources.is_none() {
         sound_files(&prepared_chart.chart)?
@@ -449,15 +445,61 @@ fn export_library() -> Result<LibraryDatabase> {
     Ok(library)
 }
 
-pub(crate) fn autoplay_input_mode(
+fn activate_dsc_input(
+    profile: &mut ProfileConfig,
+    chart: &PlayableChart,
+    replay: Option<&ReplayFile>,
+) {
+    let rule = replay.and_then(ReplayFile::playback_rule).unwrap_or(profile.play.rule_mode);
+    let version = replay.map(ReplayFile::lr2_read_version).unwrap_or_default();
+    if crate::play_key_modes::uses_lr2_dsc_layout(chart, rule, version) {
+        profile.activate_input_mode(bmz_core::key_mode::InputKeyMode::K9);
+    }
+}
+
+pub(crate) fn activate_autoplay_input(
+    options: &VideoExportOptions,
+    profile: &mut ProfileConfig,
+    library: &LibraryDatabase,
+    imported: &ImportedChart,
+) -> Result<()> {
+    activate_dsc_input(profile, &imported.chart, None);
+    let (_, prepared) = prepare_export_chart(
+        options,
+        profile,
+        library,
+        imported,
+        None,
+        options.seed.unwrap_or_default(),
+    )?;
+    profile.activate_input_mode(prepared.chart.metadata.key_modes.input());
+    Ok(())
+}
+
+fn prepare_export_chart(
     options: &VideoExportOptions,
     profile: &ProfileConfig,
-    chart: &PlayableChart,
-) -> Result<bmz_core::key_mode::InputKeyMode> {
-    let play = play_options(options, profile, chart, None, options.seed.unwrap_or_default())?;
-    let source =
-        crate::play_key_modes::playback_source_mode(chart, play.rule_mode, play.lr2_read_version);
-    Ok(play.key_options().resolve(source).modes().input())
+    library: &LibraryDatabase,
+    imported: &ImportedChart,
+    replay: Option<&ReplayFile>,
+    seed: u64,
+) -> Result<(PlaySessionOptions, PreparedPlayChart)> {
+    let play = play_options(options, profile, &imported.chart, replay, seed)?;
+    let prepared = prepare_play_chart(library, imported.chart_id, &play, false)?;
+    // LR2 can select a different #RANDOM branch from the first import,
+    // including a switch between SP and DP. Check the actual source.
+    if options.battle {
+        check_battle_source(&prepared.chart)?;
+    }
+    Ok((play, prepared))
+}
+
+fn check_battle_source(chart: &PlayableChart) -> Result<()> {
+    ensure!(
+        chart.source_key_mode().supports_battle(),
+        "--battle for video export requires a 5K, 7K or 24K chart"
+    );
+    Ok(())
 }
 
 fn play_options(
@@ -469,15 +511,6 @@ fn play_options(
 ) -> Result<PlaySessionOptions> {
     let mut play_options = crate::app::offline_play_options(profile);
     if options.battle {
-        let source = crate::play_key_modes::playback_source_mode(
-            chart,
-            profile.play.rule_mode,
-            Default::default(),
-        );
-        ensure!(
-            source.supports_battle(),
-            "--battle for video export requires a 5K, 7K or 24K chart"
-        );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
     }
     play_options.read_archive_assets = true;
@@ -753,8 +786,8 @@ impl DirectInputs {
         profile.active_play_mode =
             bmz_core::key_mode::PlayKeyModes::from_import(input_mode).input();
         profile.set_cli_play(options.play_overrides.clone());
-        let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
-        let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+        let (play_options, prepared_chart) =
+            prepare_export_chart(options, &profile, &library, &imported, replay.as_ref(), seed)?;
         ensure!(
             prepared_chart.archive_resources.as_ref().map(|r| r.generation())
                 == archive_generation.as_deref(),
@@ -1086,7 +1119,8 @@ mod tests {
             play.key_options().resolve(expanded.source_key_mode()).modes().input().raw(),
             expanded.source_key_mode().raw()
         );
-        assert!(play_options(&options, &profile, &dp, None, 1).is_err());
+        check_battle_source(&expanded).unwrap();
+        assert!(check_battle_source(&dp).is_err());
     }
 
     #[test]

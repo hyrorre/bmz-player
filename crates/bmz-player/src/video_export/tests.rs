@@ -786,6 +786,45 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
     }
 }
 
+fn checked_autoplay_export(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    queued: bool,
+) -> prepare::Prepared {
+    let snapshot = queued.then(|| queued::QueuedExportProfile {
+        chart_sha256: bmz_chart::hash::compute_chart_identity(&fs::read(&options.chart).unwrap())
+            .file_sha256,
+        profile_toml: fs::read_to_string(
+            crate::paths::resolve_profile_paths(paths, "default").unwrap().profile_toml,
+        )
+        .unwrap(),
+        ir_table_source_prefix: None,
+        slot_selection: None,
+        result_source_mode: None,
+        result_replay: None,
+    });
+    let inspected = crate::cli::effective_options(
+        &crate::cli::Command::Export(options.clone()),
+        paths,
+        Some("default"),
+        snapshot.as_ref(),
+    )
+    .unwrap();
+    let inputs =
+        prepare::load_inputs_with_profile(options, paths, Some("default"), snapshot).unwrap();
+    let check = |prepared: &prepare::Prepared| {
+        let metadata = prepared.metadata_profile();
+        assert_eq!(inspected["play"]["rule_mode"], serde_json::json!(metadata.play.rule_mode));
+        assert_eq!(inspected["play"]["hs_fix"], serde_json::json!(metadata.play.hs_fix));
+        assert_eq!(inspected["lane"]["classic_hispeed"], serde_json::json!(metadata.lane.hispeed));
+    };
+    #[cfg(windows)]
+    check(&inputs.direct_inputs().unwrap().prepare(options).unwrap().start().unwrap());
+    let prepared = inputs.start().unwrap();
+    check(&prepared);
+    prepared
+}
+
 #[test]
 fn converted_autoplay_inspection_matches_direct_and_queued_export_metadata() {
     use crate::config::profile_config::{
@@ -810,31 +849,9 @@ fn converted_autoplay_inspection_matches_direct_and_queued_export_metadata() {
     profile.lane.hispeed = 4.0;
     crate::config::save::save_profile_config(&path, &profile).unwrap();
     let check = |options: &VideoExportOptions, queued: bool, fix: HsFixConfig, speed: f32| {
-        let snapshot = queued.then(|| queued::QueuedExportProfile {
-            chart_sha256: bmz_chart::hash::compute_chart_identity(bytes).file_sha256,
-            profile_toml: fs::read_to_string(&path).unwrap(),
-            ir_table_source_prefix: None,
-            slot_selection: None,
-            result_source_mode: None,
-            result_replay: None,
-        });
-        let inspected = crate::cli::effective_options(
-            &crate::cli::Command::Export(options.clone()),
-            &fixture.paths,
-            Some("default"),
-            snapshot.as_ref(),
-        )
-        .unwrap();
-        let prepared =
-            prepare::load_inputs_with_profile(options, &fixture.paths, Some("default"), snapshot)
-                .unwrap()
-                .start()
-                .unwrap();
-        let metadata = prepared.metadata_profile();
+        let metadata = checked_autoplay_export(options, &fixture.paths, queued).metadata_profile();
         assert_eq!(metadata.play.hs_fix, fix);
         assert_eq!(metadata.lane.hispeed, speed);
-        assert_eq!(inspected["play"]["hs_fix"], serde_json::json!(metadata.play.hs_fix));
-        assert_eq!(inspected["lane"]["classic_hispeed"], serde_json::json!(metadata.lane.hispeed));
     };
     let options = &mut fixture.options;
     check(options, false, HsFixConfig::MainBpm, 3.5);
@@ -861,6 +878,80 @@ fn converted_autoplay_inspection_matches_direct_and_queued_export_metadata() {
     .unwrap();
     assert_eq!(slot["play"]["hs_fix"], "Off");
     assert_eq!(slot["lane"]["classic_hispeed"], 2.0);
+}
+
+#[test]
+fn autoplay_inspection_uses_the_lr2_branch_selected_for_export() {
+    use crate::config::profile_config::HsFixConfig;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+
+    let mut fixture = Fixture::new();
+    let bytes = b"#TITLE Test\n#BPM 180\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF 2\n#00219:01\n#ENDIF\n#ENDRANDOM\n";
+    fs::write(&fixture.options.chart, bytes).unwrap();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.hs_fix = HsFixConfig::Off;
+    profile.lane.hispeed = 2.0;
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.play.rule_mode = RuleMode::Dx;
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    profile.lane.hispeed = 3.0;
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+
+    // With seed 0 the normal import sees #IF 2 (7K), LR2 plays #IF 1 (5K).
+    fixture.options.seed = Some(0);
+    fixture.options.play_overrides.seed = Some(0);
+    for queued in [false, true] {
+        let prepared = checked_autoplay_export(&fixture.options, &fixture.paths, queued);
+        assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+        assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K5);
+        let metadata = prepared.metadata_profile();
+        assert_eq!(metadata.play.rule_mode, RuleMode::Lr2);
+        assert_eq!(metadata.play.hs_fix, HsFixConfig::MaxBpm);
+        assert_eq!(metadata.lane.hispeed, 3.0);
+    }
+}
+
+#[test]
+fn battle_eligibility_uses_the_played_lr2_branch_in_both_directions() {
+    use bmz_core::key_mode::InputKeyMode;
+    use bmz_gameplay::rule::RuleMode;
+
+    let mut fixture = Fixture::new();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    for mode in [InputKeyMode::K5, InputKeyMode::K10] {
+        profile.activate_play_mode(mode);
+        profile.play.rule_mode = RuleMode::Lr2;
+    }
+    crate::config::save::save_profile_config(&path, &profile).unwrap();
+    fixture.options.battle = true;
+    fixture.options.seed = Some(0);
+    fixture.options.play_overrides.seed = Some(0);
+    for branch in [1, 2] {
+        fs::write(&fixture.options.chart, format!(
+            "#TITLE Test\n#BPM 180\n#WAV01 click.wav\n#00111:01\n#RANDOM 2\n#IF {branch}\n#00221:01\n#ENDIF\n#ENDRANDOM\n"
+        )).unwrap();
+        let inspected = crate::cli::effective_options(
+            &crate::cli::Command::Export(fixture.options.clone()),
+            &fixture.paths,
+            Some("default"),
+            None,
+        );
+        let export = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default"));
+        if branch == 1 {
+            // LR2 plays the 10K branch even though the initial import saw 5K.
+            assert!(inspected.unwrap_err().to_string().contains("--battle"));
+            assert!(export.err().unwrap().to_string().contains("--battle"));
+        } else {
+            inspected.unwrap();
+            let prepared = export.unwrap().start().unwrap();
+            assert!(prepared.play.session.key_modes().has_display_only_opponent());
+            assert_eq!(prepared.play.session.key_modes().input(), InputKeyMode::K5);
+        }
+    }
 }
 
 #[test]
