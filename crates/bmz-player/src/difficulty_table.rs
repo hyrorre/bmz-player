@@ -230,17 +230,29 @@ pub(crate) async fn fetch_difficulty_table_with_client(
     source_url: &str,
     fetched_at: i64,
 ) -> Result<FetchedDifficultyTable> {
-    let head_url = if is_json_header_url(source_url) {
-        json_header_url(source_url).to_string()
+    let (head_url, header) = if is_json_header_url(source_url) {
+        let head_url = json_header_url(source_url).to_string();
+        let response = fetch_table_response(client, &head_url, "header").await?;
+        let header = response.parse_json()?;
+        (head_url, header)
     } else {
         let response = fetch_table_response(client, source_url, "HTML").await?;
-        let rel = find_bmstable_meta(&response.body)
-            .with_context(|| format!("no <meta name=\"bmstable\">: {}", response.diagnostic()))?;
-        resolve_url(source_url, &rel)
+        // A non-`.json` path can still return a header directly, as in
+        // `/dir/get?file=header.json`; only fall back to HTML when it is not.
+        match response.parse_json() {
+            Ok(header) => (source_url.to_string(), header),
+            Err(_) => {
+                let rel = find_bmstable_meta(&response.body).with_context(|| {
+                    format!("no <meta name=\"bmstable\">: {}", response.diagnostic())
+                })?;
+                let head_url = resolve_url(source_url, &rel);
+                let response = fetch_table_response(client, &head_url, "header").await?;
+                let header = response.parse_json()?;
+                (head_url, header)
+            }
+        }
     };
 
-    let response = fetch_table_response(client, &head_url, "header").await?;
-    let header: HeaderJson = response.parse_json()?;
     let symbol = table_level_symbol(&header);
 
     let data_urls: Vec<String> =
@@ -870,6 +882,85 @@ mod tests {
         assert_eq!(
             *requests.lock().unwrap(),
             ["/dir/header.json", "/dir/data.json", "/dir/header.json?ref=a/b", "/dir/data.json",]
+        );
+    }
+
+    #[tokio::test]
+    async fn query_url_json_headers_and_html_pages_are_both_fetched() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::clone(&requests);
+        tokio::spawn(async move {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 1024];
+                let read = stream.read(&mut request).await.unwrap();
+                let path = String::from_utf8_lossy(&request[..read])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                recorded.lock().unwrap().push(path.clone());
+                let (content_type, body) = match path.as_str() {
+                    "/dir/get?file=header.json" | "/dir/header.json" => (
+                        "application/json",
+                        r#"{"name":"Test","symbol":"T","data_url":"data.json"}"#,
+                    ),
+                    "/dir/table.html?next=header.json" => (
+                        "text/html",
+                        r#"<html><head><meta name="bmstable" content="header.json"></head></html>"#,
+                    ),
+                    "/dir/data.json" => (
+                        "application/json",
+                        r#"[{"md5":"0123456789abcdef0123456789abcdef","level":1,"title":"T","artist":"A"}]"#,
+                    ),
+                    _ => ("text/plain", ""),
+                };
+                let response = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let client = build_difficulty_table_client().unwrap();
+        let query_header = format!("http://{address}/dir/get?file=header.json");
+        let table = fetch_difficulty_table_with_client(&client, &query_header, 0)
+            .await
+            .unwrap_or_else(|error| panic!("{query_header}: {error:#}"));
+        assert_eq!(table.source_url, query_header);
+        assert_eq!(table.head_url, query_header);
+        assert_eq!(table.entries.len(), 1);
+
+        let html_page = format!("http://{address}/dir/table.html?next=header.json");
+        let table = fetch_difficulty_table_with_client(&client, &html_page, 0)
+            .await
+            .unwrap_or_else(|error| panic!("{html_page}: {error:#}"));
+        assert_eq!(table.source_url, html_page);
+        assert_eq!(table.head_url, format!("http://{address}/dir/header.json"));
+        assert_eq!(table.entries.len(), 1);
+
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/dir/get?file=header.json",
+                "/dir/data.json",
+                "/dir/table.html?next=header.json",
+                "/dir/header.json",
+                "/dir/data.json",
+            ]
         );
     }
 
