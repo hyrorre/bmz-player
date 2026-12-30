@@ -1209,7 +1209,7 @@ impl WinitApp {
             format!("{} / {} / {}", ln_policy.as_str(), double_option.as_str(), rule_mode.as_str());
 
         let plan = match crate::storage::score_db::ChartScoreDeletion::preview(
-            &self.boot.profile_paths.score_db,
+            &self.boot.profile_paths,
             current_bucket_key,
         ) {
             Ok(plan) => plan,

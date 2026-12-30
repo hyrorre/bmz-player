@@ -8,7 +8,9 @@ use bmz_core::clear::ClearType;
 use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
 
 use super::{HISTORY_RULE_SQL, ScoreDatabase, ScoreKey, data_version, hash_to_hex};
+use crate::paths::ProfilePaths;
 use crate::storage::network_db::NetworkDatabase;
+use crate::storage::replay_import::LocalSlotCleanup;
 
 pub(crate) const LOCAL_SCORE_DELETE_LOCK_FILE: &str = ".local-score-delete.lock";
 
@@ -62,6 +64,8 @@ impl ChartScoreDeletePreview {
 /// while the dialog is open. Even writes from the player's usual connection invalidate it.
 pub(crate) struct ChartScoreDeletion {
     db: ScoreDatabase,
+    paths: ProfilePaths,
+    cleanup: LocalSlotCleanup,
     version: i64,
     key: ScoreKey,
     pub current: ChartScoreDeletePreview,
@@ -78,16 +82,29 @@ impl std::fmt::Display for ChartScoreDeletionChanged {
 }
 
 impl ChartScoreDeletion {
-    pub fn preview(path: &Path, key: ScoreKey) -> Result<Self> {
-        let db = ScoreDatabase::open(path)?;
+    pub fn preview(paths: &ProfilePaths, key: ScoreKey) -> Result<Self> {
+        let db = ScoreDatabase::open(&paths.score_db)?;
         let tx = db.conn.unchecked_transaction()?;
         let version = data_version(&tx)?;
         let current = db.preview_chart_score_deletion(ChartScoreDeleteScope::CurrentBucket(key))?;
         let all = db.preview_chart_score_deletion(ChartScoreDeleteScope::AllBuckets {
             chart_sha256: key.chart_sha256,
         })?;
+        let mut cleanup = LocalSlotCleanup::default();
+        if all.replay_slot_count != 0 {
+            let mut stmt = tx.prepare(
+                "SELECT chart_sha256, ln_policy, double_option, rule_mode, slot, rule, replay_path,
+                        played_at, ex_score, bp, cb, max_combo, clear_rank, source_kind, source_path, source_fingerprint
+                 FROM replay_slots WHERE chart_sha256=?1 AND source_kind='Beatoraja'",
+            )?;
+            let rows = stmt
+                .query_map([hash_to_hex(&key.chart_sha256)], super::replay_slot_record_from_row)?;
+            for row in rows {
+                cleanup.preview_deletion(paths, &row?);
+            }
+        }
         tx.commit()?;
-        Ok(Self { db, version, key, current, all })
+        Ok(Self { db, paths: paths.clone(), cleanup, version, key, current, all })
     }
 
     pub fn execute(
@@ -104,14 +121,20 @@ impl ChartScoreDeletion {
             }
             _ => anyhow::bail!("score deletion scope does not match the preview"),
         };
-        execute_local_chart_score_deletion_inner(
+        let mut outcome = execute_local_chart_score_deletion_inner(
             &mut self.db,
             network,
             scope,
             Some((self.version, &preview.normal_history_ids)),
             || {},
             || {},
-        )
+        )?;
+        std::mem::take(&mut self.cleanup).finish_deletion(
+            &self.db,
+            &self.paths,
+            &mut outcome.result.unreferenced_replay_paths,
+        );
+        Ok(outcome)
     }
 }
 
@@ -999,14 +1022,14 @@ mod tests {
     #[test]
     fn confirmation_does_not_delete_plays_added_after_preview() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("score.db");
-        let mut writer = open_score_db_at(&path);
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
         let mut net = open_network_db_at(&dir.path().join("network.db"));
         let play = crate::storage::score_db::fixture_score_record(120, ClearType::Normal);
         let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
         let scope = ChartScoreDeleteScope::AllBuckets { chart_sha256: play.chart_sha256 };
         let first = writer.insert_score(&play).unwrap();
-        let mut plan = ChartScoreDeletion::preview(&path, key).unwrap();
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
         assert_eq!(plan.all.normal_history_ids, [first]);
         let second = writer.insert_score(&play).unwrap();
 
@@ -1019,7 +1042,7 @@ mod tests {
         assert!(!net.is_local_score_deleted(second).unwrap());
         assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
 
-        let mut refreshed = ChartScoreDeletion::preview(&path, key).unwrap();
+        let mut refreshed = ChartScoreDeletion::preview(&paths, key).unwrap();
         let outcome = refreshed.execute(&mut net, scope).unwrap();
         assert_eq!(outcome.result.deleted_history_ids, [first, second]);
         assert!(net.is_local_score_deleted(second).unwrap());
@@ -1028,14 +1051,14 @@ mod tests {
     #[test]
     fn confirmation_rejects_a_replaced_slot_even_when_the_summary_is_identical() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("score.db");
-        let mut writer = open_score_db_at(&path);
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
         let mut net = open_network_db();
         let mut slot = crate::storage::score_db::fixture_replay_slot(0, 120);
         let key = ScoreKey::new(slot.chart_sha256, slot.ln_policy);
         let scope = ChartScoreDeleteScope::CurrentBucket(key);
         writer.upsert_replay_slot(&slot).unwrap();
-        let mut plan = ChartScoreDeletion::preview(&path, key).unwrap();
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
         assert_eq!(plan.current.replay_slot_count, 1);
         slot.replay_path = "replay/new.bmzreplay".to_owned();
         writer.upsert_replay_slot(&slot).unwrap();
@@ -1048,8 +1071,8 @@ mod tests {
     #[test]
     fn change_after_ir_pause_aborts_deletion_and_releases_the_pause() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("score.db");
-        let mut writer = open_score_db_at(&path);
+        let paths = ProfilePaths::from_root(dir.path().to_owned());
+        let mut writer = open_score_db_at(&paths.score_db);
         let net_path = dir.path().join("network.db");
         let mut net = open_network_db_at(&net_path);
         let observer = open_network_db_at(&net_path);
@@ -1057,7 +1080,7 @@ mod tests {
         let first = writer.insert_score(&play).unwrap();
         let key = ScoreKey::new(play.chart_sha256, play.ln_policy);
         let scope = ChartScoreDeleteScope::CurrentBucket(key);
-        let mut plan = ChartScoreDeletion::preview(&path, key).unwrap();
+        let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
         assert_eq!(plan.current.normal_history_ids, [first]);
         net.conn().execute(
             "INSERT INTO ir_score_jobs (

@@ -63,10 +63,10 @@ impl PreparedProfile {
         if config.id != id {
             bail!("profile id mismatch: expected {id}, found {}", config.id);
         }
-        Self::open(config, paths)
+        Self::open(config, paths, true)
     }
 
-    fn open(config: ProfileConfig, paths: ProfilePaths) -> Result<Self> {
+    fn open(config: ProfileConfig, paths: ProfilePaths, recover_replays: bool) -> Result<Self> {
         paths.ensure_dirs()?;
         crate::storage::migration::migrate_collection_db(&paths.collection_db)?;
         crate::storage::migration::migrate_score_db(&paths.score_db)?;
@@ -74,6 +74,14 @@ impl PreparedProfile {
         let collection_db = CollectionDatabase::open(&paths.collection_db)?;
         let score_db = ScoreDatabase::open(&paths.score_db)?;
         let network_db = NetworkDatabase::open(&paths.network_db)?;
+        // GUI imports use a second connection. Retry before opening it so
+        // the legacy writer check can succeed without weakening the lock.
+        if recover_replays
+            && let Err(error) =
+                crate::storage::replay_import::recover_replay_imports(&score_db, &paths)
+        {
+            tracing::warn!(%error, "could not finish replay cleanup while opening profile");
+        }
         Ok(Self { config, paths, collection_db, score_db, network_db })
     }
 }
@@ -313,7 +321,8 @@ pub(crate) fn bootstrap_with_paths_mode(
     }
     let library_migration_ms = migration_started_at.elapsed().as_millis();
     let profile_started_at = Instant::now();
-    let profile = PreparedProfile::open(profile_config, profile_paths)?;
+    let profile =
+        PreparedProfile::open(profile_config, profile_paths, scan_mode != StartupScan::Disabled)?;
     tracing::info!(
         library_migration_ms,
         profile_migration_ms = profile_started_at.elapsed().as_millis(),

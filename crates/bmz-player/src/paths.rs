@@ -221,14 +221,7 @@ fn resolve_app_paths_from(
 pub fn resolve_profile_paths(app: &AppPaths, profile_id: &str) -> Result<ProfilePaths> {
     validate_profile_id(profile_id)?;
     let root_dir = app.profiles_dir.join(profile_id);
-    Ok(ProfilePaths {
-        profile_toml: root_dir.join("profile.toml"),
-        collection_db: root_dir.join("collection.db"),
-        score_db: root_dir.join("score.db"),
-        network_db: root_dir.join("network.db"),
-        replay_dir: root_dir.join("replay"),
-        root_dir,
-    })
+    Ok(ProfilePaths::from_root(root_dir))
 }
 
 pub fn validate_profile_id(profile_id: &str) -> Result<()> {
@@ -354,6 +347,17 @@ impl AppPaths {
 }
 
 impl ProfilePaths {
+    pub(crate) fn from_root(root_dir: PathBuf) -> Self {
+        Self {
+            profile_toml: root_dir.join("profile.toml"),
+            collection_db: root_dir.join("collection.db"),
+            score_db: root_dir.join("score.db"),
+            network_db: root_dir.join("network.db"),
+            replay_dir: root_dir.join("replay"),
+            root_dir,
+        }
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root_dir)?;
         std::fs::create_dir_all(&self.replay_dir)?;

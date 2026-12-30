@@ -11,8 +11,8 @@ use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
 use super::{
-    ProfilePaths, ReplaySlotRecord, SLOT_GENERATION_LENGTH, ScoreDatabase,
-    imported_course_replay_file_name, replay_slot_file_name,
+    InputDeviceKind, ProfilePaths, ReplayFile, ReplaySlotRecord, SLOT_GENERATION_LENGTH,
+    ScoreDatabase, ScoreKey, imported_course_replay_file_name, replay_slot_file_name,
 };
 use crate::ln_policy::LnScorePolicy;
 use crate::paths::is_link_or_reparse_point;
@@ -27,8 +27,16 @@ const HEADER: &str = "BMZ replay slot import 1";
 #[derive(Default)]
 pub(super) struct Journal {
     file: Option<tempfile::NamedTempFile>,
-    // None means the initial file was absent or could not be verified against the row.
-    originals: HashMap<String, Option<String>>,
+    // Keep the first observation across all batches, including an alias
+    // seen before the original BRD. None means it could not be verified.
+    originals: HashMap<String, Option<Original>>,
+}
+
+struct Original {
+    hash: String,
+    // A single-chart recording may be shared. Only reuse a device for
+    // a matching play, even if several rows have the same file name.
+    device: Option<(ScoreKey, i64, InputDeviceKind)>,
 }
 
 impl Journal {
@@ -125,19 +133,40 @@ impl Journal {
         row: Option<&ReplaySlotRecord>,
     ) {
         if legacy_slot(path) && !self.originals.contains_key(path) {
-            let hash =
-                checked_legacy_hash(&paths.root_dir.join(path), row).unwrap_or_else(|error| {
-                    tracing::warn!(%error, path, "kept unverifiable legacy replay");
-                    None
-                });
-            self.originals.insert(path.to_owned(), hash);
+            let original = read_original(&paths.root_dir.join(path), row).unwrap_or_else(|error| {
+                tracing::warn!(%error, path, "kept unverifiable legacy replay");
+                None
+            });
+            self.originals.insert(path.to_owned(), original);
         }
+    }
+
+    pub(super) fn slot_device(
+        &self,
+        paths: &ProfilePaths,
+        row: &ReplaySlotRecord,
+    ) -> Option<InputDeviceKind> {
+        if let Some(kind) = super::fingerprint_device(&row.source_fingerprint) {
+            return Some(kind);
+        }
+        if let Some(original) = self.originals.get(&row.replay_path) {
+            // Do not reopen a reusable name. It may now contain the next
+            // play of an older importer that has not committed to SQLite.
+            let (key, played_at, device) = original.as_ref()?.device?;
+            return (key == row.score_key() && played_at == row.played_at).then_some(device);
+        }
+        let file = super::recorded_replay(paths, &row.replay_path, row.chart_sha256)?;
+        if !matches_slot(&file, row).ok()? {
+            return None;
+        }
+        Some(file.events.first()?.device_kind)
     }
 
     pub(super) fn record(&mut self, paths: &ProfilePaths, path: &str) -> Result<()> {
         if valid_path(path) {
             writeln!(self.log(paths)?, "{path}")?;
-        } else if let Some(Some(hash)) = self.originals.get(path).cloned() {
+        } else if let Some(Some(original)) = self.originals.get(path) {
+            let hash = original.hash.clone();
             // Allocate the recovery name before committing. A crash during
             // the second read must not leave an unidentifiable recording.
             let mut id = [0; 16];
@@ -149,7 +178,6 @@ impl Journal {
     }
 
     pub(super) fn finish(&mut self, db: &ScoreDatabase, paths: &ProfilePaths) {
-        self.originals.clear();
         if let Some(mut file) = self.file.take() {
             match collect(db, paths, file.as_file_mut()) {
                 Ok(()) => file.disable_cleanup(false),
@@ -197,14 +225,13 @@ fn legacy_stamp(_: &File) -> io::Result<[u64; 4]> {
 }
 
 pub(super) fn legacy_hash(path: &Path) -> Result<Option<String>> {
-    checked_legacy_hash(path, None)
+    Ok(read_original(path, None)?.map(|original| original.hash))
 }
 
 // A legacy importer can publish a replacement *before* our first read
 // and commit its DB batch after ours. Check the old row against the same
 // open file that we fingerprint, before authorizing any cleanup.
-fn matches_slot(file: &mut File, row: &ReplaySlotRecord) -> Result<bool> {
-    let replay = crate::storage::replay::load_replay_from(file)?;
+fn matches_slot(replay: &ReplayFile, row: &ReplaySlotRecord) -> Result<bool> {
     if replay.chart_sha256_bytes()? != row.chart_sha256
         || replay.played_at != row.played_at
         || replay.double_option_bucket() != row.double_option
@@ -229,7 +256,7 @@ fn matches_slot(file: &mut File, row: &ReplaySlotRecord) -> Result<bool> {
     Ok(fingerprint.split(':').count() <= 2)
 }
 
-fn checked_legacy_hash(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Option<String>> {
+fn read_original(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Option<Original>> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && !is_link_or_reparse_point(&meta) => {
             let mut file = File::open(path)?;
@@ -237,10 +264,16 @@ fn checked_legacy_hash(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Op
             if stamp[1] == 0 {
                 return Ok(None);
             }
+            let mut device = None;
             if let Some(row) = row {
-                if !matches_slot(&mut file, row)? {
+                let replay = crate::storage::replay::load_replay_from(&mut file)?;
+                if !matches_slot(&replay, row)? {
                     return Ok(None);
                 }
+                device = replay
+                    .events
+                    .first()
+                    .map(|event| (row.score_key(), row.played_at, event.device_kind));
                 file.rewind()?;
             }
             let mut hash = Sha256::new();
@@ -249,7 +282,7 @@ fn checked_legacy_hash(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Op
             }
             io::copy(&mut file, &mut hash)?;
             ensure!(legacy_stamp(&file)? == stamp, "legacy replay changed during verification");
-            Ok(Some(format!("{:x}", hash.finalize())))
+            Ok(Some(Original { hash: format!("{:x}", hash.finalize()), device }))
         }
         Ok(_) => Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -257,7 +290,7 @@ fn checked_legacy_hash(path: &Path, row: Option<&ReplaySlotRecord>) -> Result<Op
     }
 }
 
-fn legacy_slot(path: &str) -> bool {
+pub(super) fn legacy_slot(path: &str) -> bool {
     let Some(name) = path.strip_prefix("replay/") else { return false };
     if name.starts_with("course-") {
         return course_name(name);
@@ -337,7 +370,7 @@ fn valid_id(id: &str) -> bool {
     id.len() == SLOT_GENERATION_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-pub(super) fn recover(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
+pub(crate) fn recover(db: &ScoreDatabase, paths: &ProfilePaths) -> Result<()> {
     if let Err(error) = recover_legacy_overwrites(db, paths) {
         tracing::debug!(%error, "could not finish cleanup after legacy imports");
     }
