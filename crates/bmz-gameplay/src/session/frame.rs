@@ -278,6 +278,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             super::conditional::finalize_defaults(&rival.chart, &mut rival.conditional, end);
         }
     }
+    super::conditional::settle_auto_scratch(session);
 
     let mine_hits = std::mem::take(&mut session.pending_mine_hits);
     let keysound_volumes = std::mem::take(&mut session.pending_keysound_volumes);

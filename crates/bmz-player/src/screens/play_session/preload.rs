@@ -303,6 +303,130 @@ mod conditional_tests {
 }
 
 #[cfg(test)]
+mod auto_scratch_rule_tests {
+    use super::*;
+    use bmz_gameplay::session::AssistLevel;
+
+    fn transform(text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
+        let text = format!("#BPM 120\n#WAV01 a.wav\n{text}");
+        let import = bmz_chart::import::import_chart_bytes_with_random_source(
+            std::path::Path::new("scratch.bms"),
+            text.as_bytes(),
+            bms_random_source_for_chart(options),
+            false,
+        )
+        .unwrap();
+        transform_chart_import_with_source(import, LegacySource::NotLegacy, options).unwrap()
+    }
+
+    fn options(rule_mode: RuleMode) -> PlaySessionOptions {
+        let mut options = PlaySessionOptions { rule_mode, ..Default::default() };
+        options.assist.auto_scratch = true;
+        options
+    }
+
+    #[test]
+    fn only_the_lr2_rule_counts_a_scratch_mine_as_an_assist() {
+        use AssistLevel::{Assist, None as Unassisted};
+        // (chart, LR2, the other rules)
+        for (text, lr2, others) in [
+            ("#00111:01\n", Unassisted, Unassisted),
+            ("#00116:01\n", Assist, Assist),
+            ("#00156:0101\n", Assist, Assist),
+            ("#00111:01\n#001D6:01\n", Assist, Unassisted),
+            ("#00111:01\n#00136:01\n", Unassisted, Unassisted),
+            ("#00111:01\n#001D1:01\n", Unassisted, Unassisted),
+        ] {
+            for rule in RuleMode::ALL {
+                let transformed = transform(text, &options(rule));
+                let expected = if rule == RuleMode::Lr2 { lr2 } else { others };
+                assert_eq!(transformed.assist_runtime.level, expected, "{rule:?} {text:?}");
+                // What an arena room is told the play applied.
+                let applied = transformed.applied_arrange.auto_scratch_applied;
+                assert_eq!(applied, expected == Assist, "{rule:?} {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lr2_auto_scratch_records_the_mine_between_an_invisible_note_and_a_tap() {
+        for rule in RuleMode::ALL {
+            let play = transform("#00036:01\n#001D6:01\n#00216:01\n", &options(rule));
+            let first = (rule == RuleMode::Lr2).then_some(TimeUs(2_000_000));
+            assert_eq!(play.chart.metadata.lr2_auto_scratch_from, first, "{rule:?}");
+            assert_eq!(play.assist_runtime.level, AssistLevel::Assist, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn an_arrangement_decides_whether_an_lr2_mine_is_on_the_scratch_lane() {
+        for text in ["#001D1:01\n", "#001D6:01\n"] {
+            let mut seen = [false; 2];
+            for seed in 0..64 {
+                let mut options = options(RuleMode::Lr2);
+                options.arrange = ArrangeOption::RandomEx;
+                options.arrange_seed = Some(seed);
+                let transformed = transform(text, &options);
+                let on_scratch = !transformed.chart.lane_notes[Lane::Scratch.index()].is_empty();
+                seen[usize::from(on_scratch)] = true;
+                // RANDOM-EX is a Light Assist by itself.
+                let expected =
+                    if on_scratch { AssistLevel::Assist } else { AssistLevel::LightAssist };
+                assert_eq!(transformed.assist_runtime.level, expected, "{text:?} {seed}");
+            }
+            assert_eq!(seen, [true; 2], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_adds_a_scratch_mine_raises_the_lr2_assist_and_its_comparisons() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = data.paths.data_dir.join("scratch.bmc");
+        std::fs::write(
+            &path,
+            "#BPM 120\n#WAV01 a.wav\n#00219:01\n#CONDITIONAL 0.99\n#WHEN SCORE>=0\n\
+             #001D6:01\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n",
+        )
+        .unwrap();
+        let id =
+            crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+                .unwrap()
+                .chart_id;
+        for rule in RuleMode::ALL {
+            let other = if rule == RuleMode::Lr2 { RuleMode::Beatoraja } else { RuleMode::Lr2 };
+            boot.profile_config.play.rule_mode = rule;
+            boot.profile_config.play.additional_rules = vec![other];
+            boot.profile_config.play.assist.auto_scratch = true;
+            let mut session = load_prepared_play_session_for_chart(
+                &boot.library_db,
+                id,
+                &boot.profile_config,
+                PlaySessionOptions {
+                    assist: boot.profile_config.play.assist,
+                    compare_rules: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .session;
+            assert_eq!(session.comparisons.len(), 1);
+            assert_eq!(session.assist.level, AssistLevel::None);
+            session.audio_clock.pause_at(TimeUs(2_100_000));
+            bmz_gameplay::session::advance_session_frame(
+                &mut session,
+                &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+            );
+            assert_ne!(session.chart.metadata.conditional_revision, 0, "{rule:?}");
+            let expected =
+                if rule == RuleMode::Lr2 { AssistLevel::Assist } else { AssistLevel::None };
+            assert_eq!(session.result_assist().level, expected, "{rule:?}");
+            assert_eq!(session.comparisons[0].session.result_assist().level, expected, "{rule:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod lr2_tests {
     use super::*;
 
@@ -1739,6 +1863,13 @@ fn transform_chart_import_with_source(
     let placed_sides = legacy_source.placed_sides();
     let unplaced_options = without_unplaced_openlr2_scheme(options, placed_sides);
     let options = unplaced_options.as_ref().unwrap_or(options);
+    // Kept to check the applied lanes against OpenLR2's draws (`lr2_placement_origin`).
+    let lr2_rng = import.lr2_random_state.clone();
+    let second_side_notes = import.chart.lane_notes.iter().enumerate().any(|(index, notes)| {
+        KeyMode::K14.is_second_player(Lane::ALL[index])
+            && notes.iter().any(|note| note.kind != NoteKind::Invisible)
+    });
+    let requested = options;
     let lr2_options = resolve_lr2_arrangement(&mut import, options, placed_sides);
     let options = lr2_options.as_ref().unwrap_or(options);
     if options.require_recorded_arrangement {
@@ -1822,6 +1953,16 @@ fn transform_chart_import_with_source(
     }
     let mut result = transform_chart_for_play(import, options, true, legacy_source);
     result.applied_arrange.lr2_seed = lr2_seed;
+    // Dynamic branches rebuild the chart while it is played.
+    if result.chart.metadata.conditional.is_none() {
+        result.applied_arrange.lr2_placement = lr2_placement_origin(
+            requested,
+            &result.applied_arrange,
+            legacy_source,
+            lr2_rng,
+            second_side_notes,
+        );
+    }
     // An explicit LR2-derived pattern that could not be converted overrides all side seeds.
     if lr2_seed.is_some() && options.arrange_pattern.is_some() {
         result.applied_arrange.seed = None;
@@ -1852,6 +1993,106 @@ fn transform_chart_import_with_source(
         result.chart.metadata.conditional = Some(Arc::new(program));
     }
     Ok(result)
+}
+
+/// Whether the lanes applied to this play are those OpenLR2 draws from the recorded seed.
+///
+/// `requested` are the options before [`resolve_lr2_arrangement`], `rng` the sequence after the
+/// chart's `#RANDOM`. A replay, a same-arrangement retry, a seed fixed from the command line, a
+/// mirrored copy and the Random Trainer
+/// are not new OpenLR2 plays. A copied rival arrangement is one only if it lands on the same lanes.
+fn lr2_placement_origin(
+    requested: &PlaySessionOptions,
+    applied: &AppliedArrange,
+    legacy_source: LegacySource,
+    rng: Option<bmz_chart::lr2_random::Lr2Mt19937>,
+    second_side_notes: bool,
+) -> Lr2PlacementOrigin {
+    let (Some(rng), Some(_), LegacySource::Reread(keys), Some(source)) =
+        (rng, applied.lr2_seed, legacy_source, applied.source_key_mode)
+    else {
+        return Lr2PlacementOrigin::Unproven;
+    };
+    let key_mode = source.raw();
+    if !matches!(key_mode, KeyMode::K5 | KeyMode::K7 | KeyMode::K10 | KeyMode::K14) {
+        return Lr2PlacementOrigin::Unproven;
+    }
+    let double = key_mode.is_double();
+    // OpenLR2 draws the 1P RANDOM table, then the 2P one, then places S-RANDOM. A 2P RANDOM
+    // that a DP left behind therefore moves only a 1P S-RANDOM, which the seed and the sent
+    // options (2P "normal") would not reproduce.
+    if !double && is_lr2_s_random(applied.arrange) && requested.arrange_2p == ArrangeOption::Random
+    {
+        return Lr2PlacementOrigin::SingleSecondOption;
+    }
+    if !double && second_side_notes {
+        return Lr2PlacementOrigin::SingleSecondNotes;
+    }
+    if requested.replay_player.is_some()
+        || requested.reuse_applied_arrangement
+        || requested.require_recorded_arrangement
+        || requested.mirror_lr2_arrangement
+        || requested.mirrored_copy
+        || requested.seed_fixed
+        || requested.battle_uses_stored_flip_seeds
+        || requested.random_trainer_seed.is_some()
+        || requested.legacy_arrange_seed
+        || applied.legacy_seed
+        || applied.double_option != DoubleOption::Off
+        || applied.key_mode_converted()
+    {
+        return Lr2PlacementOrigin::Unproven;
+    }
+    let sides = [
+        (ArrangeSide::P1, applied.arrange, Some(applied.s_random_scheme)),
+        (ArrangeSide::P2, applied.arrange_2p, applied.s_random_scheme_2p),
+    ];
+    let sides = &sides[..if double { 2 } else { 1 }];
+    let mut s_random = false;
+    for (index, &(_, arrange, scheme)) in sides.iter().enumerate() {
+        match arrange {
+            ArrangeOption::Normal | ArrangeOption::Mirror | ArrangeOption::Random => {}
+            ArrangeOption::SRandom
+                if keys.placed_sides[index] && scheme == Some(SRandomScheme::OpenLr2V1) =>
+            {
+                s_random = true;
+            }
+            _ => return Lr2PlacementOrigin::Unproven,
+        }
+    }
+    let arrange_2p = if double { applied.arrange_2p } else { ArrangeOption::Normal };
+    let mut rng = rng;
+    let expected = if s_random {
+        let resolved = requested.key_options().resolve(source);
+        match lr2_arrange_plan(rng, resolved, applied.arrange, arrange_2p) {
+            Some(plan) => plan.pattern,
+            None => return Lr2PlacementOrigin::Unproven,
+        }
+    } else if sides.iter().any(|&(_, arrange, _)| arrange == ArrangeOption::Random) {
+        match lr2_random_arrange_pattern(&mut rng, key_mode, applied.arrange, arrange_2p) {
+            Some(pattern) => Some(pattern),
+            None => return Lr2PlacementOrigin::Unproven,
+        }
+    } else {
+        let mut pattern: Vec<usize> = (0..LANE_COUNT).collect();
+        for &(side, arrange, _) in sides {
+            if arrange == ArrangeOption::Mirror {
+                merge_lane_permutation(
+                    &mut pattern,
+                    &mirror_lane_permutation_for_side(key_mode, side),
+                );
+            }
+        }
+        Some(pattern.into_iter().take(key_mode.pattern_len()).map(|lane| lane as u8).collect())
+    };
+    let lanes = |pattern: Option<&[u8]>| match pattern {
+        Some(pattern) => checked_lane_pattern(key_mode, pattern),
+        None => Some((0..LANE_COUNT).collect()),
+    };
+    match (lanes(applied.pattern.as_deref()), lanes(expected.as_deref())) {
+        (Some(applied), Some(expected)) if applied == expected => Lr2PlacementOrigin::OpenLr2,
+        _ => Lr2PlacementOrigin::Unproven,
+    }
 }
 
 fn is_lr2_pms(chart: &PlayableChart, options: &PlaySessionOptions) -> bool {
@@ -2339,8 +2580,9 @@ fn transform_chart_for_play(
     if !applied_double_option.is_battle() && !auto_scratch_lanes.is_empty() {
         let assisted = crate::assist::merge_auto_scratch_assist_level(
             &mut assist_runtime,
-            &chart,
+            &mut chart,
             auto_scratch_lanes,
+            options.chart_rule(),
         );
         applied_arrange.auto_scratch_applied = assisted;
     }
@@ -2949,6 +3191,130 @@ mod lr2_placement_tests {
             lr2_seed: applied.lr2_seed,
             ..Default::default()
         }
+    }
+
+    /// What a submission may trust: only lanes OpenLR2 itself would draw from the recorded seed.
+    #[test]
+    fn only_a_placement_openlr2_draws_from_the_seed_is_marked_openlr2() {
+        let origin = |text: &str, options: &PlaySessionOptions| {
+            read(text, options).unwrap().applied_arrange.lr2_placement
+        };
+        for arrange in [
+            ArrangeOption::Normal,
+            ArrangeOption::Mirror,
+            ArrangeOption::Random,
+            ArrangeOption::SRandom,
+        ] {
+            assert_eq!(origin(TEXT, &fresh(arrange)), Lr2PlacementOrigin::OpenLr2, "{arrange:?}");
+            let double = PlaySessionOptions { arrange_2p: arrange, ..fresh(arrange) };
+            assert_eq!(origin(DP_TEXT, &double), Lr2PlacementOrigin::OpenLr2, "DP {arrange:?}");
+        }
+
+        let random = fresh(ArrangeOption::Random);
+        let applied = read(TEXT, &random).unwrap().applied_arrange;
+        // A copy that lands on the same lanes is OpenLR2's; a mirrored one is not.
+        for (options, expected) in [
+            (
+                PlaySessionOptions { mirrored_copy: true, ..random.clone() },
+                Lr2PlacementOrigin::Unproven,
+            ),
+            (
+                PlaySessionOptions { seed_fixed: true, ..random.clone() },
+                Lr2PlacementOrigin::Unproven,
+            ),
+            (
+                PlaySessionOptions { reuse_applied_arrangement: true, ..random.clone() },
+                Lr2PlacementOrigin::Unproven,
+            ),
+            (
+                PlaySessionOptions { random_trainer_seed: Some(1), ..random.clone() },
+                Lr2PlacementOrigin::Unproven,
+            ),
+            (
+                PlaySessionOptions { arrange_pattern: applied.pattern.clone(), ..random.clone() },
+                Lr2PlacementOrigin::OpenLr2,
+            ),
+            (
+                PlaySessionOptions { arrange_2p: ArrangeOption::Mirror, ..random.clone() },
+                Lr2PlacementOrigin::OpenLr2,
+            ),
+            // The 2P RANDOM table is drawn before S-RANDOM places the notes.
+            (
+                PlaySessionOptions {
+                    arrange_2p: ArrangeOption::Random,
+                    ..fresh(ArrangeOption::SRandom)
+                },
+                Lr2PlacementOrigin::SingleSecondOption,
+            ),
+            (
+                PlaySessionOptions {
+                    arrange_2p: ArrangeOption::Mirror,
+                    ..fresh(ArrangeOption::SRandom)
+                },
+                Lr2PlacementOrigin::OpenLr2,
+            ),
+        ] {
+            assert_eq!(origin(TEXT, &options), expected);
+        }
+        let second_side = format!("{TEXT}#00221:01\n#00321:01\n");
+        let marked = read(&second_side, &random).unwrap();
+        if marked.applied_arrange.source_key_mode.map(SourceKeyMode::raw) == Some(KeyMode::K7) {
+            assert_eq!(marked.applied_arrange.lr2_placement, Lr2PlacementOrigin::SingleSecondNotes);
+        }
+        let beatoraja = PlaySessionOptions { rule_mode: RuleMode::Beatoraja, ..random };
+        assert_eq!(origin(TEXT, &beatoraja), Lr2PlacementOrigin::Unproven);
+    }
+
+    /// OpenLR2 draws the 1P table before the 2P one, so the 2P option a DP left behind does not
+    /// change what a single play gets on 1P.
+    #[test]
+    fn the_2p_option_does_not_change_the_1p_lanes_of_a_single_play() {
+        for arrange in [ArrangeOption::Normal, ArrangeOption::Mirror, ArrangeOption::Random] {
+            for seed in [1, 1234, 32_767] {
+                let options = |arrange_2p| PlaySessionOptions {
+                    arrange_2p,
+                    bms_random_seed: Some(seed),
+                    ..fresh(arrange)
+                };
+                let base = read(TEXT, &options(ArrangeOption::Normal)).unwrap();
+                for second in [
+                    ArrangeOption::Mirror,
+                    ArrangeOption::Random,
+                    ArrangeOption::SRandom,
+                    ArrangeOption::RandomEx,
+                ] {
+                    let played = read(TEXT, &options(second)).unwrap();
+                    let case = format!("{arrange:?} {second:?} {seed}");
+                    assert_eq!(lanes(&played.chart), lanes(&base.chart), "{case}");
+                    assert_eq!(
+                        played.applied_arrange.lr2_placement,
+                        Lr2PlacementOrigin::OpenLr2,
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `--seed` chooses the placement, as a same-layout retry does.
+    #[test]
+    fn a_seed_fixed_from_the_command_line_is_not_a_new_openlr2_play() {
+        use crate::config::app_config::AppConfig;
+        use crate::screens::play_start::{PlayStartOptions, play_session_options_from_start};
+
+        let mut start = PlayStartOptions {
+            arrange: ArrangeOption::Random,
+            lr2_placement: Lr2PlacementMode::Auto,
+            ..Default::default()
+        };
+        start.fix_seed(42);
+        let options = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            ..play_session_options_from_start(&AppConfig::default(), start)
+        };
+        let applied = read(TEXT, &options).unwrap().applied_arrange;
+        assert_eq!(applied.lr2_seed, Some(42));
+        assert_eq!(applied.lr2_placement, Lr2PlacementOrigin::Unproven);
     }
 
     #[test]

@@ -374,7 +374,7 @@ GAUGE_SETTINGS = {"Normal": 0, "Hard": 1, "Hazard": 2, "Easy": 3}
 ARRANGE_NAMES = ("Normal", "Mirror", "Random", "SRandom")
 REPLICATIONS = ("RIVALCHART", "RIVALCHART MIRROR", "RIVALOPTION", "NONE")
 PARITY_ATTEMPTS = 8
-PARITY_SETS = ("A", "B1", "B2", "C1", "C2", "C3", "C4", "C5", "C6", "D", "hand")
+PARITY_SETS = ("A", "B1", "B2", "C1", "C2", "C3", "C4", "C5", "C6", "D", "E", "hand")
 B2_KINDS = tuple(TOTAL_KINDS)
 MANIFEST = ("id", "set", "label", "keymode", "total_kind", "total_lines", "end_kind", "stop_ms", "exit_ms",
             "mine_chart", "gauge", "gas", "bottom", "arrange", "arrange_2p", "lr2_seed", "oracle_gauges",
@@ -492,6 +492,9 @@ def shard_config(name: str, index: int, rng: random.Random) -> dict:
                        bottom=("Easy", "Normal")[(index // 2) % 2])
     elif name == "D":
         cfg.update(keymodes=[5, 7], mine=None, ends=(("full", 0.8), ("stop", 0.2)))
+    elif name == "E":
+        cfg.update(keymodes=[(5, 7)[(index // 16) % 2]], mine=rng.random() < 0.5,
+                   gauge=("Normal", "Hard", "Hazard", "Easy")[(index // 32) % 4])
     return cfg
 
 
@@ -583,6 +586,9 @@ def parity_attempt(args, out: Path, name: str, index: int, attempt: int) -> tupl
     seed = rng.randint(1, 0x7ffe)
     arrange = rng.choice(cfg["arranges"])
     arrange_2p = rng.choice(cfg["arranges"]) if keymode >= 10 else "Normal"
+    if name == "E":
+        # Every 1P option with every 2P option a single play may have left from a DP.
+        arrange, arrange_2p = ARRANGE_NAMES[index % 4], ARRANGE_NAMES[(index // 4) % 4]
     row = {"id": case_id, "set": name, "keymode": keymode, "total_kind": total_kind,
            "total_lines": " | ".join(total_lines), "gauge": cfg["gauge"], "gas": cfg["gas"], "bottom": cfg["bottom"],
            "arrange": arrange, "arrange_2p": arrange_2p, "lr2_seed": seed,

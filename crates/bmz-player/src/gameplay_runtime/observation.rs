@@ -12,6 +12,8 @@ pub struct PlaySessionObservation {
     pub chart: Arc<PlayableChart>,
     pub scored_total_notes: u32,
     pub assist: AssistRuntime,
+    /// What the result will be saved with (`GameSession::result_assist`).
+    pub result_assist: AssistRuntime,
     pub audio_clock: AudioClock,
     pub recent_judgements: Vec<JudgementEvent>,
     pub offsets: PlayOffsets,
@@ -61,6 +63,7 @@ impl PlaySessionObservation {
             chart: session.chart.clone(),
             scored_total_notes: session.scored_total_notes,
             assist: session.assist,
+            result_assist: session.result_assist(),
             audio_clock: session.audio_clock.clone(),
             recent_judgements: session.recent_judgements.clone(),
             offsets: session.offsets,
