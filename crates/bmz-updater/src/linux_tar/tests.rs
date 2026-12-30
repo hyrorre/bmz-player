@@ -549,6 +549,29 @@ fn unsupported_no_replace_is_reported_without_leaving_probe_files() {
 }
 
 #[test]
+fn rollback_support_is_required_even_without_user_files_at_planning_time() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    fs::remove_dir_all(root.join("resources/skins/mine")).unwrap();
+    let before = snapshot(root);
+    for during_prepare in [true, false] {
+        let work = if during_prepare { new_work_dir(root).unwrap() } else { prepared(&fixture) };
+        // Simulate a failed no-replace probe. A file could be edited during
+        // the startup check even though no user entries need carrying now.
+        fs::create_dir(work.path.join("restore-probe-moved")).unwrap();
+        let error = if during_prepare {
+            prepare(root, &fixture.archive, &work.path, "1.1.0", || Ok(())).unwrap_err()
+        } else {
+            apply(root, &work.path, ok_check, |_| panic!("started moving files")).unwrap_err()
+        };
+        assert!(format!("{error:#}").contains("RENAME_NOREPLACE"), "{error:#}");
+        assert!(!work.path.join("backup").exists());
+        assert!(!pending_update(root).unwrap());
+        assert_eq!(snapshot(root), before);
+    }
+}
+
+#[test]
 fn failed_restore_probe_stops_before_the_journal_or_the_first_move() {
     let fixture = fixture();
     let root = &fixture.root;

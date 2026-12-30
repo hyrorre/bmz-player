@@ -165,9 +165,9 @@ pub fn prepare(
     ensure!(super::available_space(work)? >= needed, "insufficient disk space for the update");
     let extracted = super::extract(archive, &work.join(STAGE), version, &mut checkpoint)?;
     ensure!(extracted.manifest.target == old.target, "update target mismatch");
-    if !plan(root, &old, &extracted.manifest)?.carry.is_empty() {
-        check_restore_support(work, rename_no_replace)?;
-    }
+    plan(root, &old, &extracted.manifest)?;
+    // Even a clean package can gain files during the new version's startup check.
+    check_restore_support(work, rename_no_replace)?;
     atomic_json(
         &work.join(PREPARED),
         &Prepared {
@@ -381,11 +381,8 @@ pub fn apply_reporting(
         }),
     )?;
     let plan = plan(root, &old, &new)?;
-    // User files may have appeared after the download. Do this before even
-    // creating the backup or publishing a journal that might need a rollback.
-    if !plan.carry.is_empty() {
-        check_restore_support(work, rename_no_replace)?;
-    }
+    // Recheck before creating the backup or publishing a journal that might need rollback.
+    check_restore_support(work, rename_no_replace)?;
     let directory = work
         .file_name()
         .and_then(|name| name.to_str())
@@ -418,7 +415,12 @@ pub fn apply_reporting(
             "the update failed and the previous version could not be fully restored; \
              start BMZ Player again to retry",
         )?;
-        return Err(error.context("the update failed; the previous version was restored"));
+        let message = rollback_message(
+            root,
+            &journal,
+            "the update failed and the previous version was restored",
+        );
+        return Err(error.context(message));
     }
     Ok(finalize(root, work, &journal, &mut counted, report))
 }
@@ -726,11 +728,24 @@ fn available_destination(root: &Path, relative: &Path) -> Result<bool> {
     Ok(plain_parents(root, relative)? && !exists(&root.join(relative)))
 }
 
+fn recovery_directory(root: &Path, journal: &Journal) -> PathBuf {
+    // Even an older player running after rollback may prune job-* directories.
+    root.join(crate::WORK_DIR).join(format!("recovered-{}", journal.directory))
+}
+
+fn rollback_message(root: &Path, journal: &Journal, summary: &str) -> String {
+    let recovered = recovery_directory(root, journal);
+    if exists(&recovered) {
+        format!("{summary} (files saved in {})", recovered.display())
+    } else {
+        summary.to_owned()
+    }
+}
+
 /// The journal only knows the user's entries at planning time. After undoing
 /// the recorded moves, check everything that would be discarded with stage/.
-fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) -> Result<PathBuf> {
-    // Even an older player running after rollback may prune job-* directories.
-    let recovered = root.join(crate::WORK_DIR).join(format!("recovered-{}", journal.directory));
+fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) -> Result<()> {
+    let recovered = recovery_directory(root, journal);
     reject_link(&recovered)?;
     let manifest = rollback_manifest(work, stage, journal).ok();
     let mut dirs = manifest.as_ref().map(BuildManifest::directories).unwrap_or_default();
@@ -772,7 +787,7 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
             restore_user_entry(&item.path(), &recovered.join(relative))?;
         }
     }
-    Ok(recovered)
+    Ok(())
 }
 
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
@@ -848,13 +863,11 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
     }
-    let recovered = recover_changes(root, &work, &stage, &journal)?;
+    recover_changes(root, &work, &stage, &journal)?;
     fs::remove_file(active_path(root))?;
     let _ = fs::remove_dir_all(&work);
-    let mut message = "The update was interrupted and has been undone.".to_owned();
-    if exists(&recovered) {
-        message.push_str(&format!(" Files were saved in {}.", recovered.display()));
-    }
+    let message =
+        rollback_message(root, &journal, "The update was interrupted and has been undone") + ".";
     // The player shows it at the next start. A helper that reports its own error replaces it.
     let _ = super::locks::write_notice(
         root,

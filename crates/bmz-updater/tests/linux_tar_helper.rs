@@ -32,11 +32,19 @@ fn launcher() -> Vec<u8> {
 /// pipe from the helper that its window is up. A version that does not `start` fails even
 /// to print its version.
 fn app(version: &str, start: bool) -> Vec<u8> {
-    let broken = if start { "" } else { "exit 1\n" };
+    let broken = if start {
+        ""
+    } else {
+        r#"if [ -f "$here/../data/edited.md" ]; then
+    cp "$here/../data/edited.md" "$here/../README.md"
+fi
+exit 1
+"#
+    };
     format!(
         r#"#!/bin/sh
-{broken}here=$(dirname "$0")
-if [ "$(cat "$here/../lib/libbmz.so.1" 2>/dev/null)" != "{version}" ]; then
+here=$(dirname "$0")
+{broken}if [ "$(cat "$here/../lib/libbmz.so.1" 2>/dev/null)" != "{version}" ]; then
     echo "libbmz.so.1: cannot open shared object file" >&2
     exit 127
 fi
@@ -350,6 +358,8 @@ fn a_failed_update_reports_it_and_the_previous_version_says_when_it_is_up() {
 #[test]
 fn rollback_keeps_the_helper_error_log_after_the_job_is_removed() {
     let fixture = fixture();
+    // Simulate a file edited while the new app tries to start.
+    fs::write(fixture.root.join("data/edited.md"), "edited during startup").unwrap();
     let archive = tarball_starting(&fixture.temp.path().join("download"), "1.0.1", false);
     let work = fixture.prepare(&archive);
     let mut handoff = linux_tar::start(&fixture.request(&work.path), helper_command(None)).unwrap();
@@ -361,6 +371,20 @@ fn rollback_keeps_the_helper_error_log_after_the_job_is_removed() {
     let log = fs::read_to_string(fixture.root.join("updater/update.log")).unwrap();
     assert!(log.contains("1.0.0") && log.contains("1.0.1"), "{log}");
     assert!(log.contains("previous version was restored"), "{log}");
+    let kept = fixture
+        .root
+        .join("updater")
+        .join(format!("recovered-{}", work.path.file_name().unwrap().to_string_lossy()));
+    assert_eq!(fs::read_to_string(kept.join("README.md")).unwrap(), "edited during startup");
+    let Startup::Running { notice: Some(notice), .. } =
+        linux_tar::startup(&fixture.root, "1.0.0", false).unwrap()
+    else {
+        panic!("missing rollback notice");
+    };
+    for message in [&notice.message, &log] {
+        assert!(message.contains(&kept.display().to_string()), "{message}");
+        assert!(message.contains("failed to start"), "{message}");
+    }
 }
 
 #[test]
