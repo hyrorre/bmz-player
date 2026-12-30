@@ -1383,6 +1383,55 @@ fn replay_slot_uses_the_registered_layout_independent_of_the_import_seed() {
 }
 
 #[test]
+fn legacy_replay_uses_the_registered_judge_algorithm_in_both_export_paths() {
+    use crate::config::{profile_config::JudgeAlgorithmConfig, save::save_profile_config};
+    use crate::storage::replay::{load_replay, save_replay};
+    use crate::ui::chart_tools::VideoExportPanel;
+    use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
+    use bmz_gameplay::rule::RuleMode;
+    let (fixture, mut profile, row) = registered_random_slot();
+    let path = fixture.root.join("profiles/default/replay/fixture.json");
+    let mut file = load_replay(&path).unwrap();
+    file.version = 8;
+    file.judge_algorithm = None;
+    save_replay(&path, &file).unwrap();
+    profile.activate_play_mode(InputKeyMode::K5);
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Lowest;
+    profile.activate_play_mode(InputKeyMode::K7);
+    profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
+    save_profile_config(&fixture.root.join("profiles/default/profile.toml"), &profile).unwrap();
+    for queued in [false, true] {
+        for seed in [0, 4096] {
+            let snapshot =
+                queued.then(|| VideoExportPanel::snapshot(profile.clone(), Some(&row)).unwrap());
+            let inputs = prepare::load_inputs_with_seed(
+                &fixture.options,
+                &fixture.paths,
+                Some("default"),
+                snapshot,
+                seed,
+            )
+            .unwrap();
+            let request = serde_json::to_vec(&inputs.direct_inputs().unwrap()).unwrap();
+            let worker: prepare::DirectInputs = serde_json::from_slice(&request).unwrap();
+            for (direct, prepared) in [
+                (false, inputs.start().unwrap()),
+                (true, worker.prepare(&fixture.options).unwrap().start().unwrap()),
+            ] {
+                assert_eq!(prepared.profile.active_source_mode, SourceKeyMode::K7);
+                assert_eq!(prepared.play.score_key.rule_mode, RuleMode::Beatoraja);
+                assert_eq!(prepared.play.applied_arrange.bms_random_choices, [2]);
+                assert_eq!(
+                    prepared.play.session.judge.core.algorithm,
+                    bmz_gameplay::judge::model::JudgeAlgorithm::Duration,
+                    "queued={queued}, direct={direct}, seed={seed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn replay_slot_reads_the_registered_layout_before_the_first_v53_library_migration() {
     use crate::storage::library_db::LibraryDatabase;
     use bmz_core::key_mode::SourceKeyMode;
@@ -1509,6 +1558,31 @@ fn replay_slot_prefers_the_matching_path_for_identical_chart_files() {
                 .unwrap();
         assert_eq!(selection.key.rule_mode, rule);
     }
+}
+
+#[test]
+fn replay_slot_does_not_reuse_a_registered_bms_for_identical_pms_bytes() {
+    use crate::storage::{import::import_chart_file, library_db::LibraryDatabase};
+    use bmz_core::key_mode::SourceKeyMode;
+
+    let (fixture, profile, row) = registered_random_slot();
+    let pms = fixture.root.join("copy.pms");
+    fs::copy(&fixture.options.chart, &pms).unwrap();
+    let selection = |path: &Path| {
+        prepare::registered_slot_selection(&fixture.paths, path, row.sha256, &profile).unwrap()
+    };
+    assert!(selection(&pms).is_none());
+    assert!(selection(Path::new("package.zip!/chart.PMS")).is_none());
+    assert_eq!(selection(Path::new("copy.bme")).unwrap().source_mode, SourceKeyMode::K7.raw());
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let other = import_chart_file(&mut db, &pms, None, Some(0), 1).unwrap();
+    assert_eq!(other.chart.source_key_mode(), SourceKeyMode::K9);
+    drop(db);
+    assert_eq!(selection(&pms).unwrap().source_mode, SourceKeyMode::K9.raw());
+    assert_eq!(
+        selection(Path::new("package.zip!/chart.PMS")).unwrap().source_mode,
+        SourceKeyMode::K9.raw()
+    );
 }
 
 #[test]

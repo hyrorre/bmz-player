@@ -76,6 +76,15 @@ pub(super) fn prepare(
 impl ExportInputs {
     pub fn start(mut self) -> Result<Prepared> {
         let started_at = Instant::now();
+        // Both export backends import into a private library. Its first #RANDOM
+        // draw can differ from the registered chart used to select the profile.
+        // Keep that profile for settings absent from an older replay.
+        let registered = self.profile.active_source_mode;
+        if self.prepared_chart.chart.profile_key_mode() != registered {
+            let chart = std::sync::Arc::make_mut(&mut self.prepared_chart.chart);
+            chart.metadata.registered_key_mode =
+                (registered != chart.source_key_mode()).then_some(registered);
+        }
         if let Some(resources) = &self.prepared_chart.archive_resources {
             crate::archive_resources::load_deferred_chart_assets(
                 resources.clone(),
@@ -154,8 +163,9 @@ pub(super) fn load_inputs_with_profile(
     load_inputs_with_seed(options, paths, profile_id, profile, seed)
 }
 
-/// A CLI export has no Select snapshot. Match the file contents first and
-/// prefer the registered path if copies were scanned with different branches.
+/// A CLI export has no Select snapshot. Prefer the registered path when
+/// copies were scanned with different branches. Identical bytes can have
+/// different layouts in BMS and PMS, including inside song archives.
 pub(crate) fn registered_slot_selection(
     paths: &AppPaths,
     chart_path: &Path,
@@ -167,13 +177,23 @@ pub(crate) fn registered_slot_selection(
     }
     let db = LibraryDatabase::open_read_only(&paths.library_db)?;
     let charts = db.export_charts_by_sha256(sha256)?;
-    let Some(mut chart) = charts.first() else { return Ok(None) };
-    if charts.len() > 1
-        && let Some(id) = db.chart_id_by_chart_file_path(chart_path)?
-        && let Some(matching) = charts.iter().find(|row| row.chart_id == id)
-    {
-        chart = matching;
+    if charts.is_empty() {
+        return Ok(None);
     }
+    let exact = db.chart_id_by_chart_file_path(chart_path)?;
+    let format = bmz_chart::import::chart_source_format(chart_path);
+    let mut chart = charts.iter().find(|row| Some(row.chart_id) == exact);
+    if chart.is_none() {
+        for row in &charts {
+            if let Some(path) = db.primary_chart_file_path(row.chart_id)?
+                && bmz_chart::import::chart_source_format(Path::new(&path)) == format
+            {
+                chart = Some(row);
+                break;
+            }
+        }
+    }
+    let Some(chart) = chart else { return Ok(None) };
     Ok(Some(ReplaySlotSelection::for_chart(
         chart,
         profile,

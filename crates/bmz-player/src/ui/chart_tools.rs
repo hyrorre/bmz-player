@@ -54,7 +54,6 @@ impl VideoExportTarget<'_> {
 }
 
 struct ResultSource {
-    chart_id: i64,
     stored: StoredPlayResult,
     ln_policy: crate::ln_policy::LnScorePolicy,
     double_option: crate::select_options::DoubleOptionScoreBucket,
@@ -116,6 +115,7 @@ struct ActiveExport {
 }
 
 struct ExportRequest {
+    chart_id: i64,
     chart: ActiveExport,
     result: Option<ResultSource>,
     paths: AppPaths,
@@ -124,6 +124,22 @@ struct ExportRequest {
     use_default_directory: bool,
     args: Vec<String>,
     profile: QueuedExportProfile,
+}
+
+impl ExportRequest {
+    fn chart_source(
+        &self,
+        db: &LibraryDatabase,
+    ) -> Result<crate::storage::library_db::ChartSource> {
+        let source = db.verified_chart_source(self.chart_id)?;
+        // Byte-identical files can have different source formats, keysounds or BGA.
+        ensure!(
+            source.chart.chart_id == self.chart_id,
+            "the selected chart is no longer available at its original location"
+        );
+        ensure!(source.chart.sha256 == self.chart.sha256, "chart changed in the library");
+        Ok(source)
+    }
 }
 
 #[derive(Default)]
@@ -336,10 +352,11 @@ impl VideoExportPanel {
             inspect,
             matches!(target, VideoExportTarget::Result { .. }),
         );
-        let (sha256, title, table, profile, result) = match target {
+        let (chart_id, sha256, title, table, profile, result) = match target {
             VideoExportTarget::Select(row) => {
                 let chart = row.chart.as_ref().context("select a chart to export")?;
                 (
+                    chart.chart_id,
                     chart.sha256,
                     &chart.title,
                     row.table_text.table_level.as_str(),
@@ -349,12 +366,12 @@ impl VideoExportPanel {
             }
             VideoExportTarget::Result { play, chart_id, table, .. } => {
                 let source = ResultSource {
-                    chart_id: chart_id.context("missing played chart")?,
                     stored: play.stored.clone(),
                     ln_policy: play.ln_policy,
                     double_option: play.double_option,
                 };
                 (
+                    chart_id.context("missing played chart")?,
                     play.result.chart_sha256,
                     &play.summary.title,
                     table,
@@ -364,6 +381,7 @@ impl VideoExportPanel {
             }
         };
         let request = ExportRequest {
+            chart_id,
             chart: ActiveExport { sha256, title: title.clone(), inspect },
             result,
             paths: paths.clone(),
@@ -453,19 +471,7 @@ impl VideoExportPanel {
         let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
             let result = (|| {
                 let db = LibraryDatabase::open_read_only(&request.paths.library_db)?;
-                let chart_id = match &request.result {
-                    Some(result) => result.chart_id,
-                    None => db
-                        .chart_id_by_sha256(sha256)?
-                        .context("chart is no longer in the library")?,
-                };
-                let source = db.verified_chart_source(chart_id)?;
-                // A byte-identical chart in another folder can have different keysounds or BGA.
-                ensure!(
-                    request.result.is_none() || source.chart.chart_id == chart_id,
-                    "the played chart is no longer available at its original location"
-                );
-                ensure!(source.chart.sha256 == sha256, "chart changed in the library");
+                let source = request.chart_source(&db)?;
                 let path = crate::chart_asset::canonical_chart_path(&source.path)?;
                 let stamp = play_stamp(request.result.as_ref().map(|r| r.stored.played_at));
                 let output = cli::resolve_video_output_with_stamp(
@@ -841,7 +847,7 @@ mod tests {
         drop(play);
         let mut request = panel.pending.pop_front().unwrap();
         assert_eq!(request.table, "sl1");
-        assert_eq!(request.result.as_ref().unwrap().chart_id, 27);
+        assert_eq!(request.chart_id, 27);
         assert!(request.output.ends_with(RESULT_OUTPUT));
         request.args.push("chart.bms".into());
         let invocation = cli::parse_cli_command(request.args).unwrap();
@@ -870,7 +876,6 @@ mod tests {
             Some(crate::storage::replay::save_replay_with_hash(&path, &file).unwrap());
         let load = || {
             ResultSource {
-                chart_id: 3,
                 stored: play.stored.clone(),
                 ln_policy: play.ln_policy,
                 double_option: play.double_option,
@@ -962,6 +967,52 @@ mod tests {
         assert!(!options.overwrite);
         form.values.insert("--seed", "42".into());
         assert!(parse(&form).is_err());
+    }
+
+    #[test]
+    fn video_export_queue_uses_the_selected_chart_when_bms_and_pms_have_the_same_hash() {
+        use crate::screens::select_model::{SelectItem, load_select_items_in_folder};
+        use crate::storage::import::import_chart_file;
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let contents = "#TITLE SharedDP\n#BPM 240\n#WAV01 click.wav\n#00122:01\n";
+        let first = data.paths.data_dir.join("a.bms");
+        let folder = data.paths.data_dir.join("pms");
+        std::fs::create_dir_all(&folder).unwrap();
+        let selected = folder.join("a.pms");
+        std::fs::write(&first, contents).unwrap();
+        std::fs::write(&selected, contents).unwrap();
+        let bms = import_chart_file(&mut boot.library_db, &first, None, None, 0).unwrap();
+        let pms = import_chart_file(&mut boot.library_db, &selected, None, None, 0).unwrap();
+        let sha256 = pms.chart.identity.file_sha256;
+        assert_eq!(sha256, bms.chart.identity.file_sha256);
+        assert_ne!(pms.chart.source_key_mode(), bms.chart.source_key_mode());
+        let items = load_select_items_in_folder(
+            &boot.library_db,
+            &boot.score_db,
+            folder.to_str().unwrap(),
+            crate::ln_policy::LnPolicySetting::AutoLn,
+        )
+        .unwrap();
+        let [SelectItem::Chart(row)] = items.as_slice() else { panic!("expected chart row") };
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256, title: "Busy".into(), inspect: false }),
+            ..Default::default()
+        };
+        panel.values.insert("--replay-slot", "1".into());
+        panel
+            .start(VideoExportTarget::Select(row), &data.paths, &boot.profile_config, false)
+            .unwrap();
+        let queued = panel.pending.pop_front().unwrap();
+        let source = queued.chart_source(&boot.library_db).unwrap();
+        assert_eq!(source.chart.chart_id, pms.chart_id);
+        assert_eq!(
+            source.chart.source_key_mode().unwrap().raw(),
+            queued.profile.slot_selection.unwrap().source_mode
+        );
+        std::fs::remove_file(&selected).unwrap();
+        assert!(queued.chart_source(&boot.library_db).is_err());
     }
 
     #[test]
@@ -1117,6 +1168,7 @@ mod tests {
             let output = PathBuf::from(output);
             form.values.insert("--ffmpeg-mux-args", format!(r#"-metadata title="{profile} take""#));
             form.enqueue(ExportRequest {
+                chart_id: i64::from(index),
                 result: None,
                 chart: ActiveExport { sha256: [index; 32], title: profile.into(), inspect: false },
                 paths: data.paths.clone(),
@@ -1232,7 +1284,7 @@ mod tests {
         use std::fs;
 
         let temp = tempfile::tempdir().unwrap();
-        let (paths, profile, sha256) = export_queue_fixture(temp.path());
+        let (paths, profile, chart_id, sha256) = export_queue_fixture(temp.path());
         let executable = PathBuf::from(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
         let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1257,6 +1309,7 @@ mod tests {
             panel.values.insert("--ffmpeg-video-args", video_args.into());
             panel.values.insert("--ffmpeg-mux-args", format!("-metadata title={title}"));
             panel.enqueue(ExportRequest {
+                chart_id,
                 result: None,
                 chart: ActiveExport { sha256, title: title.into(), inspect: false },
                 paths: paths.clone(),
@@ -1289,7 +1342,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn export_queue_fixture(root: &Path) -> (AppPaths, ProfileConfig, [u8; 32]) {
+    fn export_queue_fixture(root: &Path) -> (AppPaths, ProfileConfig, i64, [u8; 32]) {
         use crate::{
             config::{profile_config::ProfileConfig, save::save_profile_config},
             storage::{
@@ -1317,7 +1370,7 @@ mod tests {
         let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
         run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
         let imported = import_chart_file(&mut db, &chart, None, Some(42), 0).unwrap();
-        (paths, profile, imported.chart.identity.file_sha256)
+        (paths, profile, imported.chart_id, imported.chart.identity.file_sha256)
     }
 
     #[cfg(windows)]
@@ -1333,7 +1386,7 @@ mod tests {
         let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let (paths, profile, sha256) = export_queue_fixture(root);
+        let (paths, profile, chart_id, sha256) = export_queue_fixture(root);
         let profile_path = paths.data_dir.join("profiles/default/profile.toml");
         for &(fault, expected_trace) in cases {
             let trace = root.join(format!("{fault}.log"));
@@ -1382,6 +1435,7 @@ mod tests {
                 snapshot.play.assist.long_note_rate = 0.9602786670950857;
                 snapshot.lane.hispeed = 2.5;
                 panel.enqueue(ExportRequest {
+                    chart_id,
                     result: None,
                     chart: ActiveExport { sha256, title: title.into(), inspect: false },
                     paths: paths.clone(),
