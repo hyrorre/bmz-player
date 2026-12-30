@@ -13,28 +13,6 @@ pub(super) fn path_key(path: &Path) -> String {
     to_folder_key(&path_to_string(path))
 }
 
-// Keep directory aliases registered by a scan. Only a link immediately
-// followed by ".." must be resolved to know which parent it refers to.
-fn without_parent_components(path: &Path) -> Option<PathBuf> {
-    use std::path::Component;
-
-    if !path.components().any(|part| part == Component::ParentDir) {
-        return None;
-    }
-    let mut resolved = PathBuf::new();
-    for part in std::path::absolute(path).ok()?.components() {
-        if part == Component::ParentDir {
-            if resolved.symlink_metadata().ok()?.is_symlink() {
-                resolved = resolved.canonicalize().ok()?;
-            }
-            resolved.pop();
-        } else {
-            resolved.push(part);
-        }
-    }
-    Some(resolved)
-}
-
 pub(super) fn chart_file_path_candidates(path: &Path, follow_links: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |value: String| {
@@ -55,7 +33,7 @@ pub(super) fn chart_file_path_candidates(path: &Path, follow_links: bool) -> Vec
         if let Ok(absolute) = std::path::absolute(path) {
             push(path_key(&with_entry(absolute)));
         }
-        if let Some(alias) = without_parent_components(path) {
+        if let Some(alias) = crate::paths::without_parent_components(path) {
             push(path_key(&with_entry(alias)));
         }
         if !follow_links {

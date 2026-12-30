@@ -668,6 +668,26 @@ fn path_to_slash(path: &Path) -> String {
         .join("/")
 }
 
+// Keep directory aliases registered by a scan. Only a link immediately
+// followed by ".." must be resolved to know which parent it refers to.
+pub(crate) fn without_parent_components(path: &Path) -> Option<PathBuf> {
+    if !path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut resolved = PathBuf::new();
+    for part in std::path::absolute(path).ok()?.components() {
+        if part == Component::ParentDir {
+            if resolved.symlink_metadata().ok()?.is_symlink() {
+                resolved = resolved.canonicalize().ok()?;
+            }
+            resolved.pop();
+        } else {
+            resolved.push(part);
+        }
+    }
+    Some(resolved)
+}
+
 /// ファイルシステムに触れずに `.` / `..` を畳み込む。
 ///
 /// `..` がルートを越える場合は畳み込まずにそのまま残す。参照キー化の前に
