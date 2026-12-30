@@ -164,6 +164,10 @@ pub(super) fn course_by_id(conn: &Connection, course_id: i64) -> Result<Option<S
         )
         .optional()?;
     if let Some(course) = &mut course {
+        #[cfg(test)]
+        if let Some(reimport) = tests::AFTER_HEADER.take() {
+            reimport();
+        }
         course.definition.entries =
             list_course_entries(conn, course.id)?.into_iter().map(|entry| entry.entry).collect();
     }
@@ -576,6 +580,42 @@ mod tests {
             }],
             release: true,
         }
+    }
+
+    thread_local! {
+        pub(super) static AFTER_HEADER: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_concurrent_reimport_cannot_combine_a_public_header_and_private_entries() {
+        use crate::storage::library_db::LibraryDatabase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        db.conn().pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut writer = LibraryDatabase::open(&path).unwrap();
+        let public = course();
+        let id = writer.upsert_course("test", &public, 0, 1).unwrap();
+        let mut private = course();
+        private.release = false;
+        private.entries[0].sha256 = Some("bb".repeat(32));
+        private.entries[0].md5 = None;
+        let replacement = private.clone();
+        AFTER_HEADER.set(Some(Box::new(move || {
+            assert_eq!(writer.upsert_course("test", &replacement, 0, 2).unwrap(), id);
+        })));
+
+        assert_eq!(db.course_by_id(id).unwrap().unwrap().definition, public);
+        assert!(db.conn().is_autocommit());
+        let tx = db.conn().unchecked_transaction().unwrap();
+        assert_eq!(db.course_by_id(id).unwrap().unwrap().definition, private);
+        assert!(!db.conn().is_autocommit());
+        tx.commit().unwrap();
+        assert!(db.course_by_id(i64::MAX).unwrap().is_none());
+        assert!(db.conn().is_autocommit());
     }
 
     #[test]

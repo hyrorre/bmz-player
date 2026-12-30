@@ -278,7 +278,23 @@ impl LibraryDatabase {
     }
 
     pub fn course_by_id(&self, course_id: i64) -> Result<Option<StoredCourse>> {
-        super::super::course_db::course_by_id(&self.conn, course_id)
+        self.with_course_by_id(course_id, std::convert::identity)
+    }
+
+    /// Keep the header, entries and any chart lookups on the same version,
+    /// including when a caller already has a transaction in progress.
+    pub(crate) fn with_course_by_id<T>(
+        &self,
+        course_id: i64,
+        select: impl FnOnce(StoredCourse) -> T,
+    ) -> Result<Option<T>> {
+        let read =
+            self.conn.is_autocommit().then(|| self.conn.unchecked_transaction()).transpose()?;
+        let result = super::super::course_db::course_by_id(&self.conn, course_id)?.map(select);
+        if let Some(read) = read {
+            read.commit()?;
+        }
+        Ok(result)
     }
 
     pub fn repair_course_entry_chart_links_for_course(&self, course_id: i64) -> Result<usize> {

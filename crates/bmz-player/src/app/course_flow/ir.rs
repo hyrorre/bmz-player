@@ -22,18 +22,19 @@ pub(super) fn course_still_released(
     if !started.definition.release {
         return false;
     }
-    let Ok(Some(current)) = library.course_by_id(started.id) else {
-        return false;
-    };
-    current.definition.release
-        && current.source == started.source
-        && current.definition.key == started.definition.key
-        && current.definition.title == started.definition.title
-        && current.definition.kind == started.definition.kind
-        // The course hash excludes trophies, but the payload includes earned names.
-        && current.definition.trophies == started.definition.trophies
-        && crate::ir::course_payload::course_identity_from_stored(library, &current)
-            .is_some_and(|found| found.course_hash == identity.course_hash)
+    // MD5-only entries also need the chart lookup from the same snapshot.
+    let released = library.with_course_by_id(started.id, |current| {
+        current.definition.release
+            && current.source == started.source
+            && current.definition.key == started.definition.key
+            && current.definition.title == started.definition.title
+            && current.definition.kind == started.definition.kind
+            // The course hash excludes trophies, but the payload includes earned names.
+            && current.definition.trophies == started.definition.trophies
+            && crate::ir::course_payload::course_identity_from_stored(library, &current)
+                .is_some_and(|found| found.course_hash == identity.course_hash)
+    });
+    matches!(released, Ok(Some(true)))
 }
 
 impl WinitApp {
