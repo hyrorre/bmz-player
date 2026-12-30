@@ -168,12 +168,39 @@ pub(super) fn write_notice(root: &Path, notice: &Notice) {
     }
 }
 
+/// Recovery can finish before a graphical instance shows the previous warning.
+/// The updater holds the exclusive locks here. Leave unrelated notices alone.
+pub(super) fn clear_cleanup_notice(root: &Path, from: &str, to: &str) {
+    for name in [NOTICE, FALLBACK] {
+        let path = root.join(name);
+        if let Some(bytes) = notice_bytes(&path)
+            && bytes.len() <= MAX_NOTICE_BYTES
+            && let Ok(notice) = serde_json::from_slice::<Notice>(&bytes)
+            && notice.kind == NoticeKind::Cleanup
+            && notice.from == from
+            && notice.to == to
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn notice_bytes(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path).ok()?.take(MAX_NOTICE_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
 /// Take the update notice when ready to display it, while holding the instance lock.
 pub fn take_notice(root: &Path) -> Option<Notice> {
     [NOTICE, FALLBACK].into_iter().find_map(|name| {
         let path = root.join(name);
-        crate::manifest::reject_link(&path).ok()?;
-        let bytes = std::fs::read(&path).ok()?;
+        let bytes = notice_bytes(&path)?;
         if let Err(error) = std::fs::remove_file(&path)
             && error.kind() == std::io::ErrorKind::NotFound
         {

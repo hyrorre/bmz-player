@@ -620,7 +620,16 @@ fn run(
     checkpoint(0)?;
     report(ApplyProgress::at(ApplyStage::Checking, false));
     check(root, &journal.to)?;
-    checkpoint(0)
+    checkpoint(0)?;
+    // An editor or terminal can still be using an old directory while
+    // later entries are replaced or the new launcher runs --version.
+    // Recheck those trees while a rollback can still restore new saves.
+    for swap in &journal.swaps {
+        if swap.existed && installed[&swap.name].remaining.is_some() {
+            check_displaced_tree(&backup, &swap.name, installed)?;
+        }
+    }
+    Ok(())
 }
 
 // The source of an exchange is inside the private work directory. Keep its
@@ -794,6 +803,10 @@ fn finalize(
         if !problems.is_empty() {
             report_cleanup(root, work, journal, &problems);
             reported = problems.len();
+        } else {
+            // Retire a previous attempt's warning while active.json can still
+            // bring us back here. Any new error below publishes a fresh one.
+            super::locks::clear_cleanup_notice(root, &journal.from, &journal.to);
         }
         let removed = remove_if_exists(&active_path(root));
         note(&mut problems, "remove the update journal", removed);

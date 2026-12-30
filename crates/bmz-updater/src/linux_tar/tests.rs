@@ -1169,6 +1169,48 @@ fn a_new_file_in_a_different_branch_is_not_swallowed_by_the_backup() {
 }
 
 #[test]
+fn saves_through_a_displaced_directory_are_detected_until_commit() {
+    use std::os::fd::AsRawFd;
+
+    for after_version in [false, true] {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = prepared(&fixture);
+        // Like a terminal whose current directory predates the swap.
+        let skins = File::open(root.join("resources/skins")).unwrap();
+        let held = PathBuf::from(format!("/proc/self/fd/{}", skins.as_raw_fd()));
+        let checked = std::cell::Cell::new(false);
+        let mut saved = false;
+        let result = apply(
+            root,
+            &work.path,
+            |_, _| {
+                checked.set(true);
+                Ok(())
+            },
+            |_| {
+                if !saved
+                    && checked.get() == after_version
+                    && work.path.join("backup/resources").exists()
+                    && root.join("resources").exists()
+                {
+                    fs::write(held.join("extra.json"), b"new skin")?;
+                    saved = true;
+                }
+                Ok(())
+            },
+        );
+        assert!(saved);
+        assert!(format!("{:#}", result.unwrap_err()).contains("resources/skins/extra.json"));
+        assert_eq!(read(root, "resources/skins/extra.json"), b"new skin");
+        assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
+        assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+        assert!(!pending_update(root).unwrap());
+        assert_eq!(recover(root).unwrap(), None);
+    }
+}
+
+#[test]
 fn applying_never_replaces_a_top_level_file_restored_after_planning() {
     for name in ["NEWS.md", "README.md"] {
         let mut fixture = fixture();
@@ -1470,6 +1512,48 @@ fn interrupted_cleanup_removes_empty_backup_without_a_false_warning() {
     assert_eq!(take_notice(root), None);
     assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
     assert_eq!(BuildManifest::read(root).unwrap().version, "1.1.0");
+}
+
+#[test]
+fn successful_cleanup_retry_retires_only_the_warning_for_that_update() {
+    for (fallback, other_kind, other_version) in
+        [(false, NoticeKind::Failed, "1.1.0"), (true, NoticeKind::Cleanup, "1.2.0")]
+    {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = prepared(&fixture);
+        // Keep the edited font. Until the job can record it, the player or
+        // a second --recover invocation will retry this cleanup.
+        if fallback {
+            fs::create_dir(root.join("updater/notice.new")).unwrap();
+        }
+        let applied = apply(root, &work.path, ok_check, |_| {
+            if apply::pending_complete(root)? == Some(true) {
+                fs::create_dir_all(work.path.join("result.new")).unwrap();
+                fs::create_dir_all(work.path.join("journal.new")).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(applied.warning.unwrap().contains("journal stays"));
+        assert!(pending_update(root).unwrap());
+        let normal = root.join("updater/notice.json");
+        let spare = root.join("updater/notice-fallback.json");
+        let (warning, unrelated) = if fallback { (spare, normal) } else { (normal, spare) };
+        let pending: Notice = serde_json::from_slice(&fs::read(&warning).unwrap()).unwrap();
+        assert_eq!(pending.kind, NoticeKind::Cleanup);
+        let other = Notice { kind: other_kind, to: other_version.into(), ..pending };
+        fs::write(&unrelated, serde_json::to_vec(&other).unwrap()).unwrap();
+
+        fs::remove_dir(work.path.join("result.new")).unwrap();
+        fs::remove_dir(work.path.join("journal.new")).unwrap();
+        assert_eq!(recover(root).unwrap(), Some(Recovered::Completed { warning: None }));
+        assert!(!pending_update(root).unwrap());
+        assert!(!warning.exists());
+        assert_eq!(take_notice(root), Some(other));
+        assert_eq!(take_notice(root), None);
+        assert_eq!(read(&work.path, "backup/resources/fonts/font.ttf"), b"edited font");
+    }
 }
 
 #[test]
