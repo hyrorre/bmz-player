@@ -495,6 +495,7 @@ fn check_local_course_replacement(manual: bool) {
                     &mut db,
                     &paths,
                     &record,
+                    &plays,
                     ReplaySlotRule::BpUpdate,
                 )
                 .unwrap()
@@ -510,7 +511,8 @@ fn check_local_course_replacement(manual: bool) {
                     &mut db,
                     &paths,
                     &record,
-                    ReplaySlotRule::Always
+                    &plays,
+                    ReplaySlotRule::Always,
                 )
                 .unwrap()
             );
@@ -534,7 +536,7 @@ fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
     use crate::storage::{play_result, replay};
     use std::fs;
 
-    for loss in ["deleted", "relinked", "missing file", "intact"] {
+    for loss in ["deleted", "relinked", "missing file", "empty file", "changed file", "intact"] {
         let temp = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::from_root(temp.path().to_owned());
         paths.ensure_dirs().unwrap();
@@ -570,6 +572,7 @@ fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
         }
         let id = db.insert_imported_course_replay(&old, 0, "source.brd", "hash", None).unwrap();
         let mut history = vec![];
+        let mut plays = vec![];
         for stage in &mut local.replays {
             stage.replay_path = format!("replay/local-{}.bmzreplay", stage.position);
             let file = paths.root_dir.join(&stage.replay_path);
@@ -579,6 +582,12 @@ fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
             play.replay_path = stage.replay_path.clone();
             let stage_id = db.insert_score_with_mode(&play, ScoreInsertMode::CourseStage).unwrap();
             history.push(stage_id);
+            plays.push(play_result::StoredPlayResult {
+                score_history_id: stage_id,
+                replay_path: stage.replay_path.clone(),
+                replay_sha256: Some(bmz_updater::manifest::hash_file(&file).unwrap()),
+                ..Default::default()
+            });
             if stage.position == 0 {
                 match loss {
                     "deleted" => {
@@ -600,6 +609,8 @@ fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
                             .unwrap();
                     }
                     "missing file" => fs::remove_file(&file).unwrap(),
+                    "empty file" => fs::write(&file, []).unwrap(),
+                    "changed file" => fs::write(&file, b"bad stage").unwrap(),
                     _ => {}
                 }
             }
@@ -618,6 +629,7 @@ fn a_lost_stage_cannot_displace_an_imported_course_during_automatic_save() {
             &mut db,
             &paths,
             &replacement,
+            &plays,
             ReplaySlotRule::Always,
         );
         let current =
@@ -659,8 +671,14 @@ fn course_replay_changes_wait_for_the_key_press_writer_before_reading_slots() {
     let score = sample_score("course-a", 500, "Normal", 10);
     let id = db.insert_course_score(&score).unwrap();
     db.hold_key_press_writer_until_next_write();
-    db.save_local_course_replay_slot(&sample_slot("course-a", 0, id, 500), &[], |_| true, |_| {})
-        .unwrap();
+    db.save_local_course_replay_slot(
+        &sample_slot("course-a", 0, id, 500),
+        &[],
+        |_| true,
+        |_| Ok(()),
+        |_| {},
+    )
+    .unwrap();
     db.hold_key_press_writer_until_next_write();
     let imported = db.insert_imported_course_replay(&score, 1, "source", "hash", None).unwrap();
     for (slot, expected) in [(0, id), (1, imported)] {

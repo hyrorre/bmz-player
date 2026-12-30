@@ -89,6 +89,7 @@ impl ScoreDatabase {
         record: &CourseReplaySlotRecord,
         stages: &[CourseStageReplay],
         should_save: impl FnOnce(Option<&CourseReplaySlotRecord>) -> bool,
+        verify: impl FnOnce(&[CourseReplayRecord]) -> Result<()>,
         before_commit: impl FnOnce(&[CourseReplayRecord]),
     ) -> Result<bool> {
         // Use one snapshot for the rule, stage links and retirement decision.
@@ -122,6 +123,9 @@ impl ScoreDatabase {
             )?;
             course_score_db::insert_course_replay(&tx, record.course_score_id, &stage.record)?;
         }
+        // Check the files referenced by this transaction, including newly
+        // linked manual stages, before retiring the previous recording.
+        verify(&course_score_db::list_course_replays(&tx, record.course_score_id)?)?;
         // Also validates that every played stage has a matching replay.
         course_score_db::upsert_course_replay_slot(&tx, record)?;
         if let Some(old) = source.filter(|s| s.replay_only) {

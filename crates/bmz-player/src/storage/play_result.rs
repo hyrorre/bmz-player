@@ -419,13 +419,6 @@ impl ManualReplayFiles {
                 return Ok(ReplaySlotHistory::Pending(play.score_history_id));
             }
         }
-        let path = paths.root_dir.join(&play.replay_path);
-        let expected = play.replay_sha256.as_ref().context("missing replay")?;
-        ensure!(
-            path.is_file() && bmz_updater::manifest::hash_file(&path)? == *expected,
-            "missing or changed replay: {}",
-            path.display()
-        );
         Ok(ReplaySlotHistory::Existing(play.score_history_id))
     }
 
@@ -434,6 +427,17 @@ impl ManualReplayFiles {
             file.disable_cleanup(true);
         }
     }
+}
+
+fn verify_saved_replay(paths: &ProfilePaths, play: &StoredPlayResult) -> Result<()> {
+    let path = paths.root_dir.join(&play.replay_path);
+    let expected = play.replay_sha256.as_ref().context("missing replay")?;
+    ensure!(
+        path.is_file() && bmz_updater::manifest::hash_file(&path)? == *expected,
+        "missing or changed replay: {}",
+        path.display()
+    );
+    Ok(())
 }
 
 pub(crate) fn save_course_replay_to_slot(
@@ -460,7 +464,7 @@ pub(crate) fn save_course_replay_to_slot(
             });
         }
     }
-    commit_course_slot(db, paths, record, &links, ReplaySlotRule::Always)?;
+    commit_course_slot(db, paths, record, &links, &prepared, ReplaySlotRule::Always)?;
     files.commit();
     *stages = prepared;
     Ok(())
@@ -470,19 +474,13 @@ pub(crate) fn save_automatic_course_replay_slot(
     db: &mut ScoreDatabase,
     paths: &ProfilePaths,
     record: &CourseReplaySlotRecord,
+    plays: &[StoredPlayResult],
     rule: ReplaySlotRule,
 ) -> Result<bool> {
     if rule == ReplaySlotRule::Disabled {
         return Ok(false);
     }
-    for stage in db.list_course_replays(record.course_score_id)? {
-        ensure!(
-            paths.root_dir.join(&stage.replay_path).is_file(),
-            "missing replay for course stage {}",
-            stage.position.saturating_add(1)
-        );
-    }
-    commit_course_slot(db, paths, record, &[], rule)
+    commit_course_slot(db, paths, record, &[], plays, rule)
 }
 
 fn commit_course_slot(
@@ -490,6 +488,7 @@ fn commit_course_slot(
     paths: &ProfilePaths,
     record: &CourseReplaySlotRecord,
     stages: &[CourseStageReplay],
+    plays: &[StoredPlayResult],
     rule: ReplaySlotRule,
 ) -> Result<bool> {
     let candidate = CandidateMetrics {
@@ -506,6 +505,20 @@ fn commit_course_slot(
         |previous| {
             let metrics = previous.map(|p| (p.ex_score, p.bp, p.max_combo, p.clear_rank));
             slot_rule_passes(rule, metrics, &candidate)
+        },
+        |recordings| {
+            ensure!(recordings.len() == plays.len(), "course replay count changed");
+            for (index, (recording, play)) in recordings.iter().zip(plays).enumerate() {
+                ensure!(
+                    recording.position == index as i64 && recording.replay_path == play.replay_path,
+                    "replay path changed for course stage {}",
+                    index + 1
+                );
+                verify_saved_replay(paths, play).with_context(|| {
+                    format!("cannot save replay for course stage {}", index + 1)
+                })?;
+            }
+            Ok(())
         },
         |files| cleanup.record_course(paths, record, files),
     )?;
@@ -532,6 +545,7 @@ pub fn save_replay_to_slot(
     let mut files = ManualReplayFiles::default();
     let mut prepared = stored.clone();
     let history = files.prepare(score_db, profile_paths, &mut prepared)?;
+    verify_saved_replay(profile_paths, &prepared)?;
     let rel_path = prepared.replay_path.clone();
     let candidate = candidate_metrics(result);
     let record = ReplaySlotRecord {

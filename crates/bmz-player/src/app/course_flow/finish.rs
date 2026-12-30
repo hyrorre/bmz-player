@@ -365,6 +365,7 @@ impl WinitApp {
                                 course_ln_policy,
                                 course_rule_mode,
                                 course_score_id,
+                                &course_result.stage_replays,
                                 played_at,
                                 course_result.total_ex_score,
                                 course_result.bp,

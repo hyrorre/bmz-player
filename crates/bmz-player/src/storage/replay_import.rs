@@ -622,22 +622,18 @@ impl LocalSlotCleanup {
 
     /// The GUI can remove ordinary files directly. A fixed name may have
     /// been reused since preview, even without a change to the database.
-    pub(super) fn finish_deletion(
-        mut self,
-        db: &ScoreDatabase,
+    pub(super) fn record_deletion(
+        &mut self,
         paths: &ProfilePaths,
         unreferenced: &mut Vec<String>,
-    ) {
-        unreferenced.retain(|path| {
-            if !journal::legacy_slot(path) {
-                return true;
-            }
-            if let Err(error) = self.0.record(paths, path) {
-                tracing::warn!(%error, "kept legacy replay after deletion log failure");
-            }
-            false
-        });
-        self.0.finish(db, paths);
+    ) -> Result<()> {
+        // After commit the slot row no longer identifies this file. Recovery
+        // checks live references as well, so a rollback keeps the recording.
+        for path in unreferenced.iter().filter(|path| journal::legacy_slot(path)) {
+            self.0.record(paths, path)?;
+        }
+        unreferenced.retain(|path| !journal::legacy_slot(path));
+        Ok(())
     }
 
     pub(super) fn record(&mut self, paths: &ProfilePaths, old: &ReplaySlotRecord) {

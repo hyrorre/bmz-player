@@ -112,6 +112,16 @@ impl ChartScoreDeletion {
         network: &mut NetworkDatabase,
         scope: ChartScoreDeleteScope,
     ) -> Result<LocalChartScoreDeletionOutcome> {
+        let outcome = self.commit_deletion(network, scope)?;
+        std::mem::take(&mut self.cleanup).finish(&self.db, &self.paths);
+        Ok(outcome)
+    }
+
+    fn commit_deletion(
+        &mut self,
+        network: &mut NetworkDatabase,
+        scope: ChartScoreDeleteScope,
+    ) -> Result<LocalChartScoreDeletionOutcome> {
         let preview = match scope {
             ChartScoreDeleteScope::CurrentBucket(key) if key == self.key => &self.current,
             ChartScoreDeleteScope::AllBuckets { chart_sha256 }
@@ -121,20 +131,14 @@ impl ChartScoreDeletion {
             }
             _ => anyhow::bail!("score deletion scope does not match the preview"),
         };
-        let mut outcome = execute_local_chart_score_deletion_inner(
+        execute_local_chart_score_deletion_inner(
             &mut self.db,
             network,
             scope,
             Some((self.version, &preview.normal_history_ids)),
             || {},
-            || {},
-        )?;
-        std::mem::take(&mut self.cleanup).finish_deletion(
-            &self.db,
-            &self.paths,
-            &mut outcome.result.unreferenced_replay_paths,
-        );
-        Ok(outcome)
+            |unused| self.cleanup.record_deletion(&self.paths, unused),
+        )
     }
 }
 
@@ -181,7 +185,7 @@ pub fn execute_local_chart_score_deletion(
     network_db: &mut NetworkDatabase,
     scope: ChartScoreDeleteScope,
 ) -> Result<LocalChartScoreDeletionOutcome> {
-    execute_local_chart_score_deletion_inner(score_db, network_db, scope, None, || {}, || {})
+    execute_local_chart_score_deletion_inner(score_db, network_db, scope, None, || {}, |_| Ok(()))
 }
 
 fn execute_local_chart_score_deletion_inner(
@@ -190,7 +194,7 @@ fn execute_local_chart_score_deletion_inner(
     scope: ChartScoreDeleteScope,
     confirmation: Option<(i64, &[i64])>,
     after_phase1: impl FnOnce(),
-    before_phase2_commit: impl FnOnce(),
+    before_phase2_commit: impl FnOnce(&mut Vec<String>) -> Result<()>,
 ) -> Result<LocalChartScoreDeletionOutcome> {
     let version = match confirmation {
         Some((version, _)) => version,
@@ -650,14 +654,14 @@ impl ScoreDatabase {
         &mut self,
         scope: ChartScoreDeleteScope,
     ) -> Result<ChartScoreDeleteResult> {
-        self.delete_chart_scores_with_before_commit(scope, None, || {})
+        self.delete_chart_scores_with_before_commit(scope, None, |_| Ok(()))
     }
 
     fn delete_chart_scores_with_before_commit(
         &mut self,
         scope: ChartScoreDeleteScope,
         expected_version: Option<i64>,
-        before_commit: impl FnOnce(),
+        before_commit: impl FnOnce(&mut Vec<String>) -> Result<()>,
     ) -> Result<ChartScoreDeleteResult> {
         let sha_hex = hash_to_hex(&scope.chart_sha256());
         let deleted_at = std::time::SystemTime::now()
@@ -877,7 +881,7 @@ impl ScoreDatabase {
             }
         }
 
-        before_commit();
+        before_commit(&mut unreferenced_replay_paths)?;
         tx.commit()?;
         Ok(ChartScoreDeleteResult {
             deleted_best_buckets,
@@ -1020,6 +1024,69 @@ mod tests {
     }
 
     #[test]
+    fn score_deletion_recovers_fixed_names_after_commit_before_file_cleanup() {
+        use crate::select_options::ArrangeOption;
+        use crate::storage::{replay, replay_import::recover_replay_imports};
+        for interruption in ["committed", "republished", "rolled back"] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = ProfilePaths::from_root(dir.path().to_owned());
+            paths.ensure_dirs().unwrap();
+            let mut writer = open_score_db_at(&paths.score_db);
+            let mut slot = crate::storage::score_db::fixture_replay_slot(0, 120);
+            let key = slot.score_key();
+            let name = replay::replay_slot_file_name(
+                key.chart_sha256,
+                key.ln_policy,
+                key.double_option,
+                slot.rule_mode,
+                slot.slot,
+            );
+            slot.replay_path = format!("replay/{name}");
+            let file = paths.root_dir.join(&slot.replay_path);
+            let recording = replay::ReplayFile::new(
+                key.chart_sha256,
+                slot.played_at,
+                None,
+                ArrangeOption::Normal,
+                None,
+                None,
+                vec![],
+            );
+            replay::save_replay(&file, &recording).unwrap();
+            writer.upsert_replay_slot(&slot).unwrap();
+            drop(writer);
+            let mut plan = ChartScoreDeletion::preview(&paths, key).unwrap();
+            let scope = ChartScoreDeleteScope::CurrentBucket(key);
+            let rollback = interruption == "rolled back";
+            if rollback {
+                let error = plan
+                    .db
+                    .delete_chart_scores_with_before_commit(scope, Some(plan.version), |unused| {
+                        plan.cleanup.record_deletion(&paths, unused)?;
+                        anyhow::bail!("interrupted after journal write")
+                    })
+                    .unwrap_err();
+                assert!(error.to_string().contains("interrupted after journal write"));
+            } else {
+                let outcome = plan.commit_deletion(&mut open_network_db(), scope).unwrap();
+                assert_eq!(outcome.result.deleted_replay_slots, 1);
+                assert!(outcome.result.unreferenced_replay_paths.is_empty());
+            }
+            drop(plan); // Exit before the GUI can collect unreferenced files.
+            assert!(file.is_file());
+            if interruption == "republished" {
+                let replacement = paths.root_dir.join("replacement");
+                std::fs::copy(&file, &replacement).unwrap();
+                std::fs::rename(replacement, &file).unwrap();
+            }
+            let db = ScoreDatabase::open(&paths.score_db).unwrap();
+            assert_eq!(db.replay_slot(key, 0).unwrap().is_some(), rollback);
+            recover_replay_imports(&db, &paths).unwrap();
+            assert_eq!(file.exists(), interruption != "committed", "{interruption}");
+        }
+    }
+
+    #[test]
     fn confirmation_does_not_delete_plays_added_after_preview() {
         let dir = tempfile::tempdir().unwrap();
         let paths = ProfilePaths::from_root(dir.path().to_owned());
@@ -1098,7 +1165,7 @@ mod tests {
                 assert!(observer.is_local_score_delete_pending(first).unwrap());
                 writer.insert_score(&play).unwrap();
             },
-            || panic!("a stale confirmation must not reach commit"),
+            |_| panic!("a stale confirmation must not reach commit"),
         )
         .unwrap_err();
 
@@ -1985,7 +2052,7 @@ mod tests {
                     other_history_id,
                 );
             },
-            move || {
+            move |_| {
                 probe_concurrent_sync(
                     "before_phase2_commit",
                     p2_score,
@@ -1993,6 +2060,7 @@ mod tests {
                     target_history_id,
                     other_history_id,
                 );
+                Ok(())
             },
         )
         .unwrap();

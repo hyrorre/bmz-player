@@ -280,6 +280,7 @@ impl WinitApp {
         ln_policy: crate::ln_policy::LnScorePolicy,
         rule_mode: bmz_gameplay::rule::RuleMode,
         course_score_id: i64,
+        plays: &[crate::storage::play_result::StoredPlayResult],
         played_at: i64,
         ex_score: u32,
         bp: u32,
@@ -307,6 +308,7 @@ impl WinitApp {
                 &mut self.boot.score_db,
                 &self.boot.profile_paths,
                 &record,
+                plays,
                 rule,
             ) {
                 Ok(saved) => saved_slots[slot_index] = saved,
