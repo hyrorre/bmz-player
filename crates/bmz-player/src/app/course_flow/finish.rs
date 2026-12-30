@@ -361,15 +361,9 @@ impl WinitApp {
                         }
                         if replay_complete {
                             course_result.saved_replay_slots = self.update_course_replay_slots(
-                                &identity.course_hash,
-                                course_ln_policy,
-                                course_rule_mode,
+                                &insert,
                                 course_score_id,
                                 &course_result.stage_replays,
-                                played_at,
-                                course_result.total_ex_score,
-                                course_result.bp,
-                                max_combo,
                                 final_clear_type as u8,
                             );
                         }

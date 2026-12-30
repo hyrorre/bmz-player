@@ -276,15 +276,9 @@ impl WinitApp {
 
     pub(super) fn update_course_replay_slots(
         &mut self,
-        course_hash: &str,
-        ln_policy: crate::ln_policy::LnScorePolicy,
-        rule_mode: bmz_gameplay::rule::RuleMode,
+        score: &crate::storage::score_db::CourseScoreInsert,
         course_score_id: i64,
         plays: &[crate::storage::play_result::StoredPlayResult],
-        played_at: i64,
-        ex_score: u32,
-        bp: u32,
-        max_combo: u32,
         clear_rank: u8,
     ) -> [bool; 4] {
         let slot_rules = self.boot.profile_config.replay.slot_rules;
@@ -292,16 +286,16 @@ impl WinitApp {
         for (slot_index, &rule) in slot_rules.iter().enumerate() {
             let slot = slot_index as u8;
             let record = crate::storage::score_db::CourseReplaySlotRecord {
-                course_hash: course_hash.to_string(),
-                ln_policy,
-                rule_mode,
+                course_hash: score.course_hash.clone(),
+                ln_policy: score.ln_policy,
+                rule_mode: score.rule_mode,
                 slot,
                 rule: rule.as_str().to_string(),
                 course_score_id,
-                played_at,
-                ex_score,
-                bp,
-                max_combo,
+                played_at: score.played_at,
+                ex_score: score.ex_score,
+                bp: score.bp,
+                max_combo: score.max_combo,
                 clear_rank,
             };
             match crate::storage::play_result::save_automatic_course_replay_slot(
@@ -315,7 +309,7 @@ impl WinitApp {
                 Err(error) => {
                     tracing::warn!(
                         %error,
-                        course_hash,
+                        course_hash = %score.course_hash,
                         slot,
                         "failed to upsert course_replay_slot"
                     );

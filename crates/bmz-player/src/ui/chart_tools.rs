@@ -1053,8 +1053,7 @@ mod tests {
             invocation.profile_id.as_deref(),
             queued.profile,
         )
-        .err()
-        .expect("autoplay accepted a replacement chart");
+        .expect_err("autoplay accepted a replacement chart");
         assert!(error.to_string().contains("chart changed"), "{error:#}");
     }
 
