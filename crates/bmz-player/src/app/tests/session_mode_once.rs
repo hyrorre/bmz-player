@@ -268,3 +268,67 @@ fn folder_autoplay_replays_and_a_cli_launch_keep_the_session_mode_setting() {
         assert_setting(&app, SessionMode::Autoplay);
     });
 }
+
+/// A change made in the BMZ menu, which reaches the app as a profile settings change.
+fn choose_in_menu(app: &mut WinitApp, change: impl FnOnce(&mut ProfileConfig)) {
+    let before =
+        crate::app::profile_settings::ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+    change(&mut app.boot.profile_config);
+    app.apply_profile_settings_changes(&before, None);
+}
+
+fn choose_mode_in_menu(app: &mut WinitApp, mode: SessionMode) {
+    choose_in_menu(app, |profile| {
+        profile.play.session_mode = Some(mode);
+        profile.play.auto_play = mode.primary_autoplay();
+    });
+}
+
+fn play_to_result(app: &mut WinitApp, chart_id: i64) {
+    select_chart(app, chart_id);
+    app.enter_or_play_selected();
+    enter_decided_play(app);
+    app.clear_pending_play_start();
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn a_session_mode_chosen_after_an_autoplay_stays_on_the_select_screen() {
+    with_select_app(|mut app, chart_id| {
+        for (played, chosen) in [
+            (SessionMode::Autoplay, SessionMode::AutoplayBattle),
+            (SessionMode::AutoplayBattle, SessionMode::Autoplay),
+        ] {
+            app.set_session_mode(played);
+            play_to_result(&mut app, chart_id);
+            choose_mode_in_menu(&mut app, chosen);
+            assert_eq!(app.result_retry_same_arrange_options().session_mode, played);
+            app.retry_last_chart_with_mode(ResultRetryMode::SameArrange);
+            assert_eq!(app.result.last_play_session_mode, played);
+            app.clear_pending_play_start();
+            app.leave_result();
+            assert_setting(&app, chosen);
+
+            // The next play that the setting makes is marked again.
+            play_to_result(&mut app, chart_id);
+            app.leave_result();
+            assert_setting(&app, SessionMode::Normal);
+        }
+
+        // Choosing another mode and then the same one again is still the user's choice.
+        app.set_session_mode(SessionMode::Autoplay);
+        play_to_result(&mut app, chart_id);
+        choose_mode_in_menu(&mut app, SessionMode::Normal);
+        choose_mode_in_menu(&mut app, SessionMode::Autoplay);
+        app.leave_result();
+        assert_setting(&app, SessionMode::Autoplay);
+
+        // Another setting changed in the menu does not keep the mode.
+        play_to_result(&mut app, chart_id);
+        choose_in_menu(&mut app, |profile| {
+            profile.play.freq_semitones = 1;
+        });
+        app.leave_result();
+        assert_setting(&app, SessionMode::Normal);
+    });
+}

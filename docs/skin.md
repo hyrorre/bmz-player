@@ -3152,7 +3152,7 @@ BMZ対応skinで5種類を区別する場合は、BMZ拡張ref `1970`を使い�
 
 | act | 動作 |
 | ---: | --- |
-| 15 | SESSION MODEの設定をNORMALにして開始 |
+| 15 | SESSION MODEの設定をNORMALにして開始。`keysfilter="owned"`の選曲スキンでG-BATTLE / AUTOPLAY BATTLEを選択中は、そのモードのまま開始 |
 | 16 | 設定を変えず、その1回だけAUTOPLAYで開始 |
 | 315 | 設定を変えず、その1回だけPRACTICEで開始。コースはNORMALで開始 |
 

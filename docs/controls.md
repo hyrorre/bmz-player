@@ -248,6 +248,7 @@ LR2やModernChicの選曲画面にミキサーがある場合、ボタンでEQ�
   フォルダの行で押した場合は、フォルダを開くだけです。コースの行でPRACTICEボタンを押した場合は、NORMALで始まります。
 - SESSION MODEでAUTOPLAY / AUTOPLAY BATTLEを選んで始めたプレイは、選曲画面へ戻ると設定がNORMALになります。
   完走、中断、決定画面でのキャンセル、コースの終了・中断のいずれでも同じです。PRACTICEとG-BATTLEの設定は残ります。
+  そのプレイの後、選曲画面へ戻る前にBMZ メニューでSESSION MODEを変更した場合は、変更後の設定が残ります。
   コマンドラインでAUTOPLAY / AUTOPLAY BATTLEを指定した起動と、フォルダ内Autoplay、リプレイ再生では、設定を変えません。
 - リザルトやプレイ中のリトライは、直前のプレイと同じSESSION MODEで始めます。
 
