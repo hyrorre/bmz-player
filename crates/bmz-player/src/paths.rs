@@ -678,17 +678,38 @@ pub(crate) fn without_parent_components(path: &Path) -> Option<PathBuf> {
     if !path.components().any(|part| part == Component::ParentDir) {
         return None;
     }
-    let mut resolved = PathBuf::new();
-    for part in std::path::absolute(path).ok()?.components() {
-        if part == Component::ParentDir {
-            if resolved.symlink_metadata().ok()?.is_symlink() {
-                resolved = resolved.canonicalize().ok()?;
+    fn append(resolved: &mut PathBuf, path: &Path, links_left: &mut u8) -> Option<()> {
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    // The target may itself end in a link or contain "..".
+                    // Expand it relative to the spelled parent so a registered
+                    // alias above it survives, even for a target of ".".
+                    loop {
+                        let meta = resolved.symlink_metadata().ok()?;
+                        if !meta.is_symlink() {
+                            if !meta.is_dir() {
+                                return None;
+                            }
+                            break;
+                        }
+                        *links_left = links_left.checked_sub(1)?;
+                        let target = resolved.read_link().ok()?;
+                        resolved.pop();
+                        append(resolved, &target, links_left)?;
+                    }
+                    resolved.pop();
+                }
+                _ => resolved.push(part),
             }
-            resolved.pop();
-        } else {
-            resolved.push(part);
         }
+        Some(())
     }
+    let mut resolved = PathBuf::new();
+    // Bound recursive expansion of cyclic links, as the OS does during lookup.
+    let mut links_left = 40;
+    append(&mut resolved, &std::path::absolute(path).ok()?, &mut links_left)?;
     Some(resolved)
 }
 
@@ -724,6 +745,27 @@ mod tests {
         assert_eq!(normalize_library_path(r"\\?\C:\Users\player\songs"), "C:/Users/player/songs");
         assert_eq!(normalize_library_path("//?/C:/Users/player/songs"), "C:/Users/player/songs");
         assert_eq!(normalize_library_path(r"\\?\UNC\server\share\songs"), "//server/share/songs");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn parent_resolution_follows_relative_targets_without_erasing_ancestor_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("real/sub")).unwrap();
+        symlink("real", root.join("z")).unwrap();
+        symlink("sub", root.join("real/jump")).unwrap();
+        symlink("../jump", root.join("real/sub/back")).unwrap();
+        symlink("loop", root.join("real/loop")).unwrap();
+        symlink("missing", root.join("real/dangling")).unwrap();
+        assert_eq!(
+            without_parent_components(&root.join("z/sub/back/../chart.bms")),
+            Some(root.join("z/chart.bms"))
+        );
+        assert!(without_parent_components(&root.join("z/loop/../chart.bms")).is_none());
+        assert!(without_parent_components(&root.join("z/dangling/../chart.bms")).is_none());
     }
 
     #[test]

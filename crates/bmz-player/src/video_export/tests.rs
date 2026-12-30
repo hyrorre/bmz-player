@@ -1724,6 +1724,11 @@ fn replay_slot_preserves_directory_aliases_on_both_sides_of_parent_components() 
     fs::copy(&fixture.options.chart, root.join("real/chart.bms")).unwrap();
     symlink(root.join("real"), root.join("z")).unwrap();
     symlink(root.join("real/sub"), root.join("jump")).unwrap();
+    symlink("sub", root.join("real/relative")).unwrap();
+    symlink("relative", root.join("real/chain")).unwrap();
+    symlink(".", root.join("real/sub/here")).unwrap();
+    symlink("sub/../chain", root.join("real/nested")).unwrap();
+    symlink(root.join("z/sub"), root.join("real/absolute")).unwrap();
     let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
     let alias = import_chart_file(&mut db, &root.join("z/chart.bms"), None, Some(4096), 1).unwrap();
     assert_ne!(row.chart_id, alias.chart_id);
@@ -1733,6 +1738,11 @@ fn replay_slot_preserves_directory_aliases_on_both_sides_of_parent_components() 
         root.join("z/chart.bms"),
         root.join("real/../z/chart.bms"),
         root.join("z/sub/../chart.bms"),
+        root.join("z/relative/../chart.bms"),
+        root.join("z/chain/../chart.bms"),
+        root.join("z/sub/here/../chart.bms"),
+        root.join("z/nested/../chart.bms"),
+        root.join("real/absolute/../chart.bms"),
         #[cfg(target_os = "linux")]
         PathBuf::from(format!("/{}/z/chart.bms", root.display())),
     ] {
