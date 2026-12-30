@@ -653,6 +653,47 @@ fn freq_is_saved_with_scores_without_a_replay_file() {
 }
 
 #[test]
+fn manual_save_cannot_relink_an_existing_replay_after_history_changes() {
+    use crate::storage::score_db::{ChartScoreDeleteScope, ScoreKey};
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ProfilePaths::from_root(temp.path().to_owned());
+    crate::storage::migration::migrate_score_db(&paths.score_db).unwrap();
+    let mut scores = ScoreDatabase::open(&paths.score_db).unwrap();
+    let mut other = ScoreDatabase::open(&paths.score_db).unwrap();
+    let config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    let mut stored = store_play_result(
+        &mut scores,
+        &paths,
+        &config,
+        &result,
+        manual_replay_request(1_700_000_070),
+    )
+    .unwrap();
+    let key = ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn);
+    let path = paths.root_dir.join(&stored.replay_path);
+    assert!(path.is_file());
+    for replacement in ["", "replay/other.bmzreplay"] {
+        other
+            .conn()
+            .execute(
+                "UPDATE score_history SET replay_path=?1 WHERE id=?2",
+                rusqlite::params![replacement, stored.score_history_id],
+            )
+            .unwrap();
+        assert!(save_manual_slot(&mut scores, &paths, &result, &mut stored, 2).is_err());
+    }
+    // The deletion transaction has committed, but the other window
+    // has not yet unlinked the files it now owns.
+    let deleted = other.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(key)).unwrap();
+    assert!(deleted.unreferenced_replay_paths.contains(&stored.replay_path));
+    assert!(path.is_file());
+    assert!(save_manual_slot(&mut scores, &paths, &result, &mut stored, 2).is_err());
+    assert!(scores.replay_slot(key, 2).unwrap().is_none());
+    assert!(path.is_file());
+}
+
+#[test]
 fn save_existing_replay_to_slot_reuses_the_history_file() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -1506,7 +1547,13 @@ fn local_slot_cleanup_preserves_a_fixed_name_reused_after_commit() {
     };
     std::fs::write(paths.root_dir.join(&local.replay_path), b"local").unwrap();
     let mut cleanup = crate::storage::replay_import::LocalSlotCleanup::default();
-    db.save_local_replay_slot(None, &local, |_| true, |old| cleanup.record(&paths, old)).unwrap();
+    let mut play = crate::storage::score_db::fixture_score_record(120, ClearType::Normal);
+    play.chart_sha256 = local.chart_sha256;
+    play.played_at = local.played_at;
+    play.replay_path = local.replay_path.clone();
+    let history = ReplaySlotHistory::Existing(db.insert_score(&play).unwrap());
+    db.save_local_replay_slot(history, &local, |_| true, |old| cleanup.record(&paths, old))
+        .unwrap();
     std::fs::write(&file, b"later recording").unwrap();
     cleanup.finish(&db, &paths);
     assert_eq!(std::fs::read(&file).unwrap(), b"later recording");

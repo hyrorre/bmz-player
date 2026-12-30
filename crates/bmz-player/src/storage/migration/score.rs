@@ -1528,4 +1528,28 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              END;",
         ],
     },
+    Migration {
+        version: 57,
+        statements: &[
+            // An older player also replaces imports with local plays. A
+            // deletion can be interrupted between commit and file cleanup.
+            "CREATE TRIGGER IF NOT EXISTS retire_slot_after_local_save
+             AFTER UPDATE OF replay_path ON replay_slots
+             WHEN OLD.source_kind = 'Beatoraja' AND NEW.source_kind = 'Local'
+               AND OLD.replay_path <> NEW.replay_path
+               AND OLD.replay_path GLOB 'replay/slot-import-*-' || OLD.chart_sha256 || '-' || OLD.ln_policy || '-*'
+             BEGIN
+                INSERT INTO retired_slot_imports(replay_path) VALUES(OLD.replay_path)
+                ON CONFLICT DO NOTHING;
+             END;",
+            "CREATE TRIGGER IF NOT EXISTS retire_slot_after_delete
+             AFTER DELETE ON replay_slots
+             WHEN OLD.source_kind = 'Beatoraja'
+               AND OLD.replay_path GLOB 'replay/slot-import-*-' || OLD.chart_sha256 || '-' || OLD.ln_policy || '-*'
+             BEGIN
+                INSERT INTO retired_slot_imports(replay_path) VALUES(OLD.replay_path)
+                ON CONFLICT DO NOTHING;
+             END;",
+        ],
+    },
 ];

@@ -95,7 +95,7 @@ impl ChartScoreDeletion {
             let mut stmt = tx.prepare(
                 "SELECT chart_sha256, ln_policy, double_option, rule_mode, slot, rule, replay_path,
                         played_at, ex_score, bp, cb, max_combo, clear_rank, source_kind, source_path, source_fingerprint
-                 FROM replay_slots WHERE chart_sha256=?1 AND source_kind='Beatoraja'",
+                 FROM replay_slots WHERE chart_sha256=?1 AND source_kind IN ('Local', 'Beatoraja')",
             )?;
             let rows = stmt
                 .query_map([hash_to_hex(&key.chart_sha256)], super::replay_slot_record_from_row)?;

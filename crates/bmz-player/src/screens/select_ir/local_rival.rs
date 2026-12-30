@@ -3,10 +3,10 @@ use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
 
-// v51–56 add key counters, import cleanup state and LR2 layouts. Keep v50 rivals usable,
+// v51–57 add key counters, import cleanup state and LR2 layouts. Keep v50 rivals usable,
 // but require the latest schema again for any subsequent, unreviewed migration.
 const REQUIRED_RIVAL_DB_VERSION: i32 = match SCORE_DB_VERSION {
-    51..=56 => 50,
+    51..=57 => 50,
     latest => latest,
 };
 
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn rivals_remain_readable_without_optional_key_counts_and_lr2_layouts() {
-        for version in 50..=56 {
+        for version in 50..=57 {
             check_read_only_rival(version);
         }
     }

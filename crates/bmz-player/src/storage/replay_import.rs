@@ -422,9 +422,12 @@ fn imported_slot_path(row: &ReplaySlotRecord) -> bool {
 
 // A shared file may outlive its originating slot. Still require the same
 // chart and score options, and check every DB reference before removal.
+fn slot_cleanup_candidate(row: &ReplaySlotRecord) -> bool {
+    (0..4).any(|slot| imported_path_for_slot(row, slot))
+}
+
 fn imported_slot_cleanup_candidate(row: &ReplaySlotRecord) -> bool {
-    row.source_kind == ScoreSourceKind::Beatoraja
-        && (0..4).any(|slot| imported_path_for_slot(row, slot))
+    row.source_kind == ScoreSourceKind::Beatoraja && slot_cleanup_candidate(row)
 }
 
 fn imported_path_for_slot(row: &ReplaySlotRecord, slot: u8) -> bool {
@@ -601,7 +604,8 @@ pub(super) struct LocalSlotCleanup(journal::Journal);
 
 impl LocalSlotCleanup {
     pub(super) fn preview_deletion(&mut self, paths: &ProfilePaths, old: &ReplaySlotRecord) {
-        if imported_slot_cleanup_candidate(old) {
+        // Older versions also used fixed names for manual local saves.
+        if slot_cleanup_candidate(old) {
             self.0.remember_slot(paths, old);
         }
     }
@@ -2395,6 +2399,63 @@ mod tests {
     }
 
     #[test]
+    fn recovery_covers_an_older_players_local_save_and_interrupted_score_deletion() {
+        for local_save in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let paths = profile_paths(root.path());
+            paths.ensure_dirs().unwrap();
+            crate::storage::migration::migrate_score_db(&paths.score_db).unwrap();
+            let (library, _) = databases();
+            let mut scores = ScoreDatabase::open(&paths.score_db).unwrap();
+            let source = root.path().join("a_0.brd");
+            fs::write(&source, replay_bytes()).unwrap();
+            let request = ImportBeatorajaReplaysRequest::new(&source);
+            import_beatoraja_replays(&library, &mut scores, &paths, &request).unwrap();
+            let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+            let mut slot = scores.replay_slot(key, 0).unwrap().unwrap();
+            let old = paths.root_dir.join(&slot.replay_path);
+            let saved = paths.replay_dir.join("history.bmzreplay");
+            if local_save {
+                let mut shared = slot.clone();
+                shared.slot = 1;
+                scores.upsert_replay_slot(&shared).unwrap();
+                fs::copy(&old, &saved).unwrap();
+                slot.replay_path = "replay/history.bmzreplay".to_owned();
+                slot.source_kind = ScoreSourceKind::Local;
+                slot.source_fingerprint.clear();
+                slot.source_path.clear();
+                // The older player upserts directly without a cleanup journal.
+                scores.upsert_replay_slot(&slot).unwrap();
+                journal::recover(&scores, &paths).unwrap();
+                assert!(old.is_file(), "a second slot still references this recording");
+                slot.slot = 1;
+                scores.upsert_replay_slot(&slot).unwrap();
+            } else {
+                // Stop after deleting the rows but before unlinking the files.
+                scores
+                    .delete_chart_scores(
+                        crate::storage::score_db::ChartScoreDeleteScope::CurrentBucket(key),
+                    )
+                    .unwrap();
+            }
+            drop(scores);
+            assert!(old.is_file());
+            let reopened = ScoreDatabase::open(&paths.score_db).unwrap();
+            journal::recover(&reopened, &paths).unwrap();
+            assert!(!old.exists(), "local_save={local_save}");
+            assert_eq!(saved.is_file(), local_save);
+            assert_eq!(
+                reopened
+                    .conn()
+                    .query_row("SELECT count(*) FROM retired_slot_imports", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn delayed_legacy_commit_retires_even_the_first_generation_of_a_slot() {
         for preexisting in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -2717,6 +2778,58 @@ mod tests {
             if republished {
                 assert_eq!(fs::read(&fixed).unwrap(), before);
             }
+        }
+    }
+
+    #[test]
+    fn score_deletion_retires_a_legacy_local_slot_only_if_the_file_is_unchanged() {
+        use crate::storage::score_db::{ChartScoreDeleteScope, ChartScoreDeletion};
+        for (rule, republished) in [
+            (RuleMode::Beatoraja, false),
+            (RuleMode::Beatoraja, true),
+            (RuleMode::Dx, false),
+            (RuleMode::Dx, true),
+        ] {
+            let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+            let mut gui = data.boot();
+            let paths = &gui.profile_paths;
+            let (library, _) = databases();
+            let source = paths.root_dir.join("a_0.brd");
+            fs::write(&source, replay_bytes()).unwrap();
+            let request = ImportBeatorajaReplaysRequest::new(&source);
+            import_beatoraja_replays(&library, &mut gui.score_db, paths, &request).unwrap();
+            let key = ScoreKey::new([2; 32], crate::ln_policy::LnScorePolicy::ForceLn);
+            let mut old = gui.score_db.replay_slot(key, 0).unwrap().unwrap();
+            let mut replay = load_replay(&paths.root_dir.join(&old.replay_path)).unwrap();
+            // Before local slots shared the history file, the manual save
+            // copied plain TOML into a reusable name for the selected rule.
+            old.source_kind = ScoreSourceKind::Local;
+            old.source_path.clear();
+            old.source_fingerprint.clear();
+            old.rule_mode = rule;
+            replay.rule_mode = Some(rule);
+            let name =
+                replay_slot_file_name(key.chart_sha256, key.ln_policy, key.double_option, rule, 0)
+                    .replace(".bmzreplay", ".toml");
+            old.replay_path = format!("replay/{name}");
+            let fixed = paths.replay_dir.join(name);
+            fs::write(&fixed, toml::to_string(&replay).unwrap()).unwrap();
+            gui.score_db.upsert_replay_slot(&old).unwrap();
+            let mut plan = ChartScoreDeletion::preview(paths, old.score_key()).unwrap();
+            if republished {
+                let temp = paths.root_dir.join("replacement");
+                fs::copy(&fixed, &temp).unwrap();
+                fs::rename(temp, &fixed).unwrap();
+            }
+            let result = plan
+                .execute(&mut gui.network_db, ChartScoreDeleteScope::CurrentBucket(old.score_key()))
+                .unwrap()
+                .result;
+            assert!(result.unreferenced_replay_paths.is_empty());
+            drop(plan);
+            journal::recover(&gui.score_db, paths).unwrap();
+            assert!(gui.score_db.replay_slot(old.score_key(), 0).unwrap().is_none());
+            assert_eq!(fixed.exists(), republished, "rule={rule:?}");
         }
     }
 

@@ -1,21 +1,43 @@
 use super::*;
 use crate::storage::course_score_db;
 
+pub(in crate::storage) enum ReplaySlotHistory {
+    Existing(i64),
+    Pending(i64),
+}
+
 pub(in crate::storage) struct CourseStageReplay {
-    pub history_id: i64,
+    pub history: ReplaySlotHistory,
     pub played_at: i64,
     pub record: CourseReplayRecord,
 }
 
 /// A manual save can follow a stage save of the same attempt. Never replace
 /// an existing history file or change a best earned by a different play.
-fn link_history_replay(
+fn check_or_link_history_replay(
     conn: &Connection,
-    history_id: i64,
+    history: &ReplaySlotHistory,
     chart_sha256: &[u8; 32],
     played_at: i64,
     path: &str,
 ) -> Result<()> {
+    let history_id = match *history {
+        ReplaySlotHistory::Pending(id) => id,
+        ReplaySlotHistory::Existing(id) => {
+            // Deletion can commit after the file hash was checked and before
+            // unlink. Do not restore a reference to a file now due for removal.
+            let present: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM score_history
+                 WHERE id = ?1 AND chart_sha256 = ?2 AND played_at = ?3 AND replay_path = ?4)",
+                params![id, hash_to_hex(chart_sha256), played_at, path],
+                |row| row.get(0),
+            )?;
+            if !present {
+                bail!("play history unavailable or changed for replay save (id={id})");
+            }
+            return Ok(());
+        }
+    };
     let linked = conn.execute(
         "UPDATE score_history SET replay_path = ?4
          WHERE id = ?1 AND chart_sha256 = ?2 AND played_at = ?3
@@ -37,7 +59,7 @@ impl ScoreDatabase {
     /// Decide, replace and identify the displaced file under one write lock.
     pub(in crate::storage) fn save_local_replay_slot(
         &mut self,
-        history_id: Option<i64>,
+        history: ReplaySlotHistory,
         record: &ReplaySlotRecord,
         should_save: impl FnOnce(Option<&ReplaySlotRecord>) -> bool,
         before_commit: impl FnOnce(&ReplaySlotRecord),
@@ -47,15 +69,13 @@ impl ScoreDatabase {
         if !should_save(previous.as_ref()) {
             return Ok(false);
         }
-        if let Some(id) = history_id {
-            link_history_replay(
-                &tx,
-                id,
-                &record.chart_sha256,
-                record.played_at,
-                &record.replay_path,
-            )?;
-        }
+        check_or_link_history_replay(
+            &tx,
+            &history,
+            &record.chart_sha256,
+            record.played_at,
+            &record.replay_path,
+        )?;
         upsert_replay_slot_on(&tx, record)?;
         if let Some(previous) = &previous {
             before_commit(previous);
@@ -93,9 +113,9 @@ impl ScoreDatabase {
             record.slot,
         )?;
         for stage in stages {
-            link_history_replay(
+            check_or_link_history_replay(
                 &tx,
-                stage.history_id,
+                &stage.history,
                 &stage.record.chart_sha256,
                 stage.played_at,
                 &stage.record.replay_path,

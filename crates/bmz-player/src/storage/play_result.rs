@@ -19,8 +19,8 @@ use super::replay::{
 };
 use super::score_db::{
     CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, Lr2BattleLayout,
-    Lr2HistoryLayout, Lr2PmsLayout, ReplaySlotRecord, ScoreDatabase, ScoreInsertMode, ScoreRecord,
-    ScoreRecordMetadata,
+    Lr2HistoryLayout, Lr2PmsLayout, ReplaySlotHistory, ReplaySlotRecord, ScoreDatabase,
+    ScoreInsertMode, ScoreRecord, ScoreRecordMetadata,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -342,7 +342,7 @@ pub fn store_play_result(
                 source_fingerprint: String::new(),
             };
             match score_db.save_local_replay_slot(
-                None,
+                ReplaySlotHistory::Existing(score_history_id),
                 &record,
                 |prev| evaluate_slot_update(rule, prev, &candidate),
                 |old| cleanup.record(profile_paths, old),
@@ -399,7 +399,7 @@ impl ManualReplayFiles {
         db: &ScoreDatabase,
         paths: &ProfilePaths,
         play: &mut StoredPlayResult,
-    ) -> Result<()> {
+    ) -> Result<ReplaySlotHistory> {
         if let Some(file) = play.pending_replay.take() {
             // A stage may have been saved after the course snapshot was taken.
             if let Some(path) = db.replay_path_for_history(play.score_history_id)? {
@@ -408,7 +408,7 @@ impl ManualReplayFiles {
                     saved_replay_info(&paths.root_dir.join(&play.replay_path), &file)?;
                 play.replay_sha256 = Some(hash);
                 play.replay_sizes = sizes;
-                return Ok(());
+                return Ok(ReplaySlotHistory::Existing(play.score_history_id));
             } else {
                 let (path, hash, size) =
                     save_play_history_replay(paths, &file, file.chart_sha256_bytes()?)?;
@@ -416,7 +416,7 @@ impl ManualReplayFiles {
                 play.replay_path = path;
                 play.replay_sha256 = Some(hash);
                 play.replay_sizes = size;
-                return Ok(());
+                return Ok(ReplaySlotHistory::Pending(play.score_history_id));
             }
         }
         let path = paths.root_dir.join(&play.replay_path);
@@ -426,7 +426,7 @@ impl ManualReplayFiles {
             "missing or changed replay: {}",
             path.display()
         );
-        Ok(())
+        Ok(ReplaySlotHistory::Existing(play.score_history_id))
     }
 
     fn commit(mut self) {
@@ -447,10 +447,10 @@ pub(crate) fn save_course_replay_to_slot(
     let mut prepared = stages.clone();
     let mut links = Vec::new();
     for (position, stage) in prepared.iter_mut().enumerate() {
-        files.prepare(db, paths, stage)?;
+        let history = files.prepare(db, paths, stage)?;
         if let Some(file) = &stages[position].pending_replay {
             links.push(CourseStageReplay {
-                history_id: stage.score_history_id,
+                history,
                 played_at: stage.played_at,
                 record: CourseReplayRecord {
                     position: position as i64,
@@ -524,7 +524,7 @@ pub fn save_replay_to_slot(
     }
     let mut files = ManualReplayFiles::default();
     let mut prepared = stored.clone();
-    files.prepare(score_db, profile_paths, &mut prepared)?;
+    let history = files.prepare(score_db, profile_paths, &mut prepared)?;
     let rel_path = prepared.replay_path.clone();
     let candidate = candidate_metrics(result);
     let record = ReplaySlotRecord {
@@ -545,10 +545,9 @@ pub fn save_replay_to_slot(
         source_path: String::new(),
         source_fingerprint: String::new(),
     };
-    let history_id = stored.pending_replay.as_ref().map(|_| stored.score_history_id);
     let mut cleanup = super::replay_import::LocalSlotCleanup::default();
     score_db.save_local_replay_slot(
-        history_id,
+        history,
         &record,
         |_| true,
         |old| cleanup.record(profile_paths, old),

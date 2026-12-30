@@ -296,9 +296,9 @@ pub(super) fn legacy_slot(path: &str) -> bool {
         return course_name(name);
     }
     if let Some(stem) = name.strip_suffix(".toml") {
-        return slot_name(&format!("{stem}.bmzreplay"));
+        return slot_rule(&format!("{stem}.bmzreplay")).is_some();
     }
-    slot_name(name)
+    slot_rule(name).is_some()
 }
 
 // Reconstruct the exact names, never join arbitrary log entries.
@@ -314,7 +314,7 @@ fn valid_path(path: &str) -> bool {
     else {
         return false;
     };
-    valid_id(id) && slot_name(file)
+    valid_id(id) && slot_rule(file) == Some(RuleMode::Beatoraja)
 }
 
 fn course_name(file: &str) -> bool {
@@ -346,24 +346,22 @@ fn course_name(file: &str) -> bool {
             == Some(stem)
 }
 
-fn slot_name(file: &str) -> bool {
+fn slot_rule(file: &str) -> Option<RuleMode> {
     if !file.is_ascii() {
-        return false;
+        return None;
     }
-    let Some((hash, rest)) = file.split_once('-') else { return false };
-    let Some((options, slot)) =
-        rest.strip_suffix(".bmzreplay").and_then(|s| s.rsplit_once("-slot"))
-    else {
-        return false;
-    };
+    let (hash, rest) = file.split_once('-')?;
+    let (options, slot) = rest.strip_suffix(".bmzreplay")?.rsplit_once("-slot")?;
+    let (options, rule) = options
+        .rsplit_once('-')
+        .and_then(|(prefix, name)| RuleMode::from_str_opt(name).map(|rule| (prefix, rule)))
+        .unwrap_or((options, RuleMode::Beatoraja));
     let (ln, double) = options.split_once('-').unwrap_or((options, "Off"));
-    let (Ok(hash), Some(ln), Ok(slot)) =
-        (hex_to_hash::<32>(hash), LnScorePolicy::from_str_opt(ln), slot.parse::<u8>())
-    else {
-        return false;
-    };
+    let hash = hex_to_hash::<32>(hash).ok()?;
+    let ln = LnScorePolicy::from_str_opt(ln)?;
+    let slot = slot.parse::<u8>().ok()?;
     let double = DoubleOptionScoreBucket::from_str_or_off(double);
-    slot < 4 && file == replay_slot_file_name(hash, ln, double, RuleMode::Beatoraja, slot)
+    (slot < 4 && file == replay_slot_file_name(hash, ln, double, rule, slot)).then_some(rule)
 }
 
 fn valid_id(id: &str) -> bool {
