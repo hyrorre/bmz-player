@@ -470,8 +470,11 @@ impl LocalScoreDeleteLockGuard {
 }
 
 impl ScoreDatabase {
-    pub(crate) fn replay_path_is_referenced(&self, path: &str) -> Result<bool> {
-        replay_path_is_referenced(&self.conn, path)
+    pub(in crate::storage) fn unreferenced_replay_paths(
+        &self,
+        candidates: HashSet<String>,
+    ) -> Result<Vec<String>> {
+        unreferenced_replay_paths(&self.conn, candidates)
     }
 
     /// Summarize what would be removed by [`Self::delete_chart_scores`] for the confirmation UI.
@@ -838,12 +841,7 @@ impl ScoreDatabase {
         };
 
         super::refresh_player_max(&tx)?;
-        let mut unreferenced_replay_paths = Vec::new();
-        for path in replay_candidates {
-            if !replay_path_is_referenced(&tx, &path)? {
-                unreferenced_replay_paths.push(path);
-            }
-        }
+        let mut unreferenced_replay_paths = unreferenced_replay_paths(&tx, replay_candidates)?;
         unreferenced_replay_paths.sort();
 
         if !deleted_history_ids.is_empty() {
@@ -937,17 +935,29 @@ fn collect_replay_paths<P: rusqlite::Params>(
     Ok(())
 }
 
-fn replay_path_is_referenced(conn: &Connection, replay_path: &str) -> Result<bool> {
-    let referenced: i64 = conn.query_row(
-        "SELECT
-            EXISTS(SELECT 1 FROM score_history WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM score_best WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM replay_slots WHERE replay_path = ?1)
-            OR EXISTS(SELECT 1 FROM course_replays WHERE replay_path = ?1)",
-        params![replay_path],
-        |row| row.get(0),
-    )?;
-    Ok(referenced != 0)
+// Scan each referencing table at most once per batch, including on older
+// profiles without an index on replay_path. UNION bounds the result by the
+// number of candidate paths even if many rows share the same replay.
+const REFERENCED_REPLAYS: &str = "
+    WITH candidates(path) AS MATERIALIZED (SELECT value FROM json_each(?1))
+    SELECT replay_path FROM score_history WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM score_best WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM replay_slots WHERE replay_path IN candidates
+    UNION SELECT replay_path FROM course_replays WHERE replay_path IN candidates";
+
+fn unreferenced_replay_paths(
+    conn: &Connection,
+    mut candidates: HashSet<String>,
+) -> Result<Vec<String>> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare_cached(REFERENCED_REPLAYS)?;
+    let mut rows = stmt.query([serde_json::to_string(&candidates)?])?;
+    while let Some(row) = rows.next()? {
+        candidates.remove(&row.get::<_, String>(0)?);
+    }
+    Ok(candidates.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -958,6 +968,33 @@ mod tests {
     use crate::storage::migration::{NETWORK_MIGRATIONS, SCORE_MIGRATIONS, run_migrations};
     use crate::storage::network_db::NetworkDatabase;
     use bmz_gameplay::rule::RuleMode;
+
+    #[test]
+    fn replay_cleanup_checks_all_references_without_rescanning_history_for_each_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE score_history(replay_path TEXT);
+             CREATE TABLE score_best(replay_path TEXT);
+             CREATE TABLE replay_slots(replay_path TEXT);
+             CREATE TABLE course_replays(replay_path TEXT);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+                INSERT INTO score_history SELECT 'slot-0' FROM n;
+             INSERT INTO score_best VALUES('slot-1');
+             INSERT INTO replay_slots VALUES('slot-2');
+             INSERT INTO course_replays VALUES('slot-3');",
+        )
+        .unwrap();
+        let paths = (0..256).map(|i| format!("slot-{i}")).collect();
+        let unused = unreferenced_replay_paths(&conn, paths).unwrap();
+        assert_eq!(unused.len(), 252);
+        for i in 0..4 {
+            assert!(!unused.contains(&format!("slot-{i}")));
+        }
+        // SQLite retains statement counters across resets of a cached query.
+        let stmt = conn.prepare_cached(REFERENCED_REPLAYS).unwrap();
+        let steps = stmt.get_status(rusqlite::StatementStatus::FullscanStep);
+        assert!((4095..8192).contains(&steps), "{steps} full scan steps");
+    }
 
     #[test]
     fn confirmation_does_not_delete_plays_added_after_preview() {

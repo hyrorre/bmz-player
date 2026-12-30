@@ -125,23 +125,7 @@ impl ScoreDatabase {
     }
 
     pub fn replay_slot(&self, key: ScoreKey, slot: u8) -> Result<Option<ReplaySlotRecord>> {
-        self.conn
-            .query_row(
-                "SELECT chart_sha256, ln_policy, double_option, rule_mode, slot, rule, replay_path, played_at, ex_score, bp, cb, max_combo, clear_rank, source_kind, source_path, source_fingerprint
-                 FROM replay_slots
-                 WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND double_option = ?3
-                   AND rule_mode = ?4 AND slot = ?5",
-                params![
-                    hash_to_hex(&key.chart_sha256),
-                    key.ln_policy.as_str(),
-                    key.double_option.as_str(),
-                    key.rule_mode.as_str(),
-                    slot,
-                ],
-                replay_slot_record_from_row,
-            )
-            .optional()
-            .map_err(Into::into)
+        replay_slot_on(&self.conn, key, slot)
     }
 
     pub fn replay_slots_for_chart(&self, key: ScoreKey) -> Result<[Option<ReplaySlotRecord>; 4]> {
@@ -177,40 +161,96 @@ impl ScoreDatabase {
     }
 
     pub fn upsert_replay_slots(&mut self, records: &[ReplaySlotRecord]) -> Result<()> {
-        self.replace_replay_slots(records, &[])
-    }
-
-    pub(in crate::storage) fn replace_replay_slots(
-        &mut self,
-        records: &[ReplaySlotRecord],
-        obsolete_imports: &[ReplaySlotRecord],
-    ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        for old in obsolete_imports {
-            tx.execute(
-                "DELETE FROM replay_slots
-                 WHERE chart_sha256=?1 AND ln_policy=?2 AND double_option=?3 AND rule_mode=?4
-                   AND slot=?5 AND replay_path=?6 AND source_kind=?7 AND source_path=?8
-                   AND source_fingerprint=?9",
-                params![
-                    hash_to_hex(&old.chart_sha256),
-                    old.ln_policy.as_str(),
-                    old.double_option.as_str(),
-                    old.rule_mode.as_str(),
-                    old.slot,
-                    old.replay_path,
-                    ScoreSourceKind::Beatoraja.as_str(),
-                    old.source_path,
-                    old.source_fingerprint,
-                ],
-            )?;
-        }
         for record in records {
             upsert_replay_slot_on(&tx, record)?;
         }
         tx.commit()?;
         Ok(())
     }
+
+    /// Conversion can take a long time. Check ownership again under the write
+    /// lock and retire old key-mode imports only for slots we actually replace.
+    pub(in crate::storage) fn import_replay_slots<'a>(
+        &mut self,
+        slots: impl IntoIterator<Item = (&'a ReplaySlotRecord, Vec<ReplaySlotRecord>)>,
+        overwrite_protected: bool,
+    ) -> Result<SlotChanges> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut changes = SlotChanges::default();
+        for (record, obsolete) in slots {
+            if let Some(current) = replay_slot_on(&tx, record.score_key(), record.slot)? {
+                if !overwrite_protected && current.source_kind != ScoreSourceKind::Beatoraja {
+                    changes.protected.push(current);
+                    continue;
+                }
+                changes.superseded.push(current);
+            }
+            for old in obsolete {
+                if tx.execute(
+                    "DELETE FROM replay_slots
+                     WHERE chart_sha256=?1 AND ln_policy=?2 AND double_option=?3 AND rule_mode=?4
+                       AND slot=?5 AND replay_path=?6 AND source_kind=?7 AND source_path=?8
+                       AND source_fingerprint=?9",
+                    params![
+                        hash_to_hex(&old.chart_sha256),
+                        old.ln_policy.as_str(),
+                        old.double_option.as_str(),
+                        old.rule_mode.as_str(),
+                        old.slot,
+                        old.replay_path,
+                        ScoreSourceKind::Beatoraja.as_str(),
+                        old.source_path,
+                        old.source_fingerprint,
+                    ],
+                )? == 1
+                {
+                    changes.superseded.push(old);
+                }
+            }
+            upsert_replay_slot_on(&tx, record)?;
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+}
+
+#[derive(Default)]
+pub(in crate::storage) struct SlotChanges {
+    pub protected: Vec<ReplaySlotRecord>,
+    pub superseded: Vec<ReplaySlotRecord>,
+}
+
+impl ReplaySlotRecord {
+    pub(in crate::storage) fn score_key(&self) -> ScoreKey {
+        ScoreKey::with_options(
+            self.chart_sha256,
+            self.ln_policy,
+            self.double_option,
+            self.rule_mode,
+        )
+    }
+}
+
+fn replay_slot_on(conn: &Connection, key: ScoreKey, slot: u8) -> Result<Option<ReplaySlotRecord>> {
+    conn.prepare_cached(
+            "SELECT chart_sha256, ln_policy, double_option, rule_mode, slot, rule, replay_path, played_at, ex_score, bp, cb, max_combo, clear_rank, source_kind, source_path, source_fingerprint
+             FROM replay_slots
+             WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND double_option = ?3
+               AND rule_mode = ?4 AND slot = ?5",
+        )?
+        .query_row(
+            params![
+                hash_to_hex(&key.chart_sha256),
+                key.ln_policy.as_str(),
+                key.double_option.as_str(),
+                key.rule_mode.as_str(),
+                slot,
+            ],
+            replay_slot_record_from_row,
+        )
+        .optional()
+        .map_err(Into::into)
 }
 
 fn upsert_replay_slot_on(conn: &Connection, record: &ReplaySlotRecord) -> Result<()> {
