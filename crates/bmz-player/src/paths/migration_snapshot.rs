@@ -1,41 +1,100 @@
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
 use super::{
-    MigrationState, SQLITE_COMPANION_SUFFIXES, path_exists, sqlite_companion_path, sqlite_sources,
+    MigrationState, SQLITE_COMPANION_SUFFIXES, open_sqlite_source, path_exists, reject_link,
+    sqlite_companion_path, sqlite_sources, verify_sqlite_integrity,
 };
 
-// SQLite reserves the page containing PENDING_BYTE. Windows denies another
-// handle even read access to the 512 bytes used for SQLite's byte-range locks.
-const PENDING_BYTE: u64 = 0x4000_0000;
-const LOCK_BYTES: u64 = 512;
-
-pub(super) fn hash_source(file: &mut File, database: bool) -> io::Result<String> {
+/// Preserve the exact bytes used for the snapshot. No SQLite connection
+/// touches the source, including the lock page at the 1 GiB boundary.
+fn copy_and_hash(file: &mut File, mut dest: impl Write) -> io::Result<String> {
     let length = file.metadata()?.len();
-    let skip = (database && length > PENDING_BYTE).then_some(PENDING_BYTE);
-    hash_reader(file, length, skip)
+    let mut digest = Sha256::new();
+    let mut buf = vec![0; 64 * 1024];
+    let mut copied = 0;
+    loop {
+        let count = match file.read(&mut buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
+        if count == 0 {
+            break;
+        }
+        dest.write_all(&buf[..count])?;
+        digest.update(&buf[..count]);
+        copied += count as u64;
+    }
+    if copied != length {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
-fn hash_reader(
-    reader: &mut (impl Read + Seek),
-    length: u64,
-    skip: Option<u64>,
-) -> io::Result<String> {
-    let mut digest = Sha256::new();
-    if let Some(offset) = skip {
-        if io::copy(&mut reader.take(offset), &mut digest)? != offset {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        let reserved = (length - offset).min(LOCK_BYTES);
-        reader.seek(SeekFrom::Start(offset + reserved))?;
-        digest.update(&[0; LOCK_BYTES as usize][..reserved as usize]);
+/// Hold the whole file set exclusively until all persistent pages have
+/// been copied. Never checkpoint or roll back a journal on the original.
+pub(super) fn sqlite_database(
+    appdata: &Path,
+    src: &Path,
+    dst: &Path,
+    staging: &Path,
+    after_copy: impl FnOnce(),
+) -> Result<Vec<(PathBuf, String)>> {
+    // Keep partial copies outside staging/data so even a crash while
+    // resuming a move cannot publish them or roll them back into AppData.
+    let tmp = tempfile::Builder::new().prefix("snapshot-").tempdir_in(staging)?;
+    let local = |path: &Path| -> Result<PathBuf> {
+        Ok(tmp.path().join(path.file_name().context("missing SQLite file name")?))
+    };
+    let copy = local(src)?;
+    reject_link(src)?;
+    let sources = sqlite_sources(src)?;
+    let mut files =
+        sources.iter().map(|source| open_sqlite_source(source)).collect::<Result<Vec<_>>>()?;
+    let mut hashes = Vec::with_capacity(sources.len());
+    let shm = sqlite_companion_path(src, "-shm");
+    for (source, file) in sources.iter().zip(&mut files) {
+        let hash = if *source == shm {
+            // SQLite must rebuild the WAL index from the captured WAL.
+            copy_and_hash(file, io::sink())?
+        } else {
+            copy_and_hash(file, File::create_new(local(source)?)?)?
+        };
+        hashes.push((source.strip_prefix(appdata)?.to_owned(), hash));
     }
-    io::copy(reader, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
+    ensure!(
+        sqlite_sources(src)? == sources,
+        "SQLite file set changed while copying {}",
+        src.display()
+    );
+    drop(files);
+    after_copy();
+
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if dst.try_exists()? {
+        std::fs::remove_file(dst)?;
+    }
+    let dst_str = dst
+        .to_str()
+        .with_context(|| format!("non-UTF-8 migration destination path: {}", dst.display()))?;
+    let conn = Connection::open_with_flags(
+        &copy,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute("VACUUM INTO ?1", [dst_str]).with_context(|| {
+        format!("failed to snapshot SQLite database {} to {}", src.display(), dst.display())
+    })?;
+    drop(conn);
+    tmp.close()?;
+    verify_sqlite_integrity(dst)?;
+    Ok(hashes)
 }
 
 /// Keep the main database locked while checking all sidecars. The saved
@@ -47,6 +106,16 @@ pub(super) fn remove_verified(
     after_verification: impl FnOnce(),
 ) -> Result<bool> {
     let sources = if sqlite { sqlite_sources(path)? } else { vec![path.to_owned()] };
+    if sqlite {
+        for suffix in SQLITE_COMPANION_SUFFIXES {
+            let other = sqlite_companion_path(path, suffix);
+            if state.snapshot_hashes.contains_key(other.strip_prefix(&state.appdata)?)
+                && !sources.contains(&other)
+            {
+                return Ok(false);
+            }
+        }
+    }
     let mut expected = Vec::with_capacity(sources.len());
     for source in &sources {
         let Some(hash) = state.snapshot_hashes.get(source.strip_prefix(&state.appdata)?) else {
@@ -66,8 +135,8 @@ pub(super) fn remove_verified(
         let file = file.with_context(|| format!("failed to lock {}", source.display()))?;
         files.push((source, file));
     }
-    for ((source, file), &hash) in files.iter_mut().zip(&expected) {
-        if hash_source(file, sqlite && source == path)? != *hash {
+    for ((_, file), &hash) in files.iter_mut().zip(&expected) {
+        if copy_and_hash(file, io::sink())? != *hash {
             return Ok(false);
         }
     }
@@ -84,7 +153,7 @@ pub(super) fn remove_verified(
     // in tests without Windows sharing restrictions.
     #[cfg(not(windows))]
     for ((source, _), hash) in files.iter().zip(expected) {
-        if hash_source(&mut File::open(source)?, sqlite && source == path)? != *hash {
+        if copy_and_hash(&mut File::open(source)?, io::sink())? != *hash {
             return Ok(false);
         }
     }
@@ -103,51 +172,19 @@ pub(super) fn remove_verified(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
 
     #[test]
-    fn sqlite_fingerprint_skips_only_the_locked_bytes_and_covers_the_tail() {
-        // A short prefix models the first GiB without hashing it in every test.
-        const PREFIX: usize = 17;
-        // Windows rejects a read that overlaps the lock, even when the caller
-        // would have discarded those bytes before updating the digest.
-        struct Locked(Cursor<Vec<u8>>);
-        impl Read for Locked {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let pos = self.0.position() as usize;
-                if pos < PREFIX + LOCK_BYTES as usize && pos + buf.len() > PREFIX {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                self.0.read(buf)
-            }
-        }
-        impl Seek for Locked {
-            fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-                self.0.seek(position)
-            }
-        }
-        let mut data = vec![3; PREFIX + LOCK_BYTES as usize + 8];
-        let hash = |data: &[u8], skip| {
-            hash_reader(&mut Cursor::new(data), data.len() as u64, skip).unwrap()
-        };
-        let skip = Some(PREFIX as u64);
-        let mut reader = Locked(Cursor::new(data.clone()));
-        let length = data.len() as u64;
-        assert_eq!(
-            hash_reader(&mut reader, length, None).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        reader.rewind().unwrap();
-        let database = hash_reader(&mut reader, length, skip).unwrap();
-        let sidecar = hash(&data, None);
-        data[PREFIX..PREFIX + LOCK_BYTES as usize].fill(0);
-        assert_eq!(database, hash(&data, skip));
-        assert_eq!(database, hash(&data, None));
-        assert_ne!(sidecar, hash(&data, None));
-        data[PREFIX + LOCK_BYTES as usize] += 1;
-        assert_ne!(database, hash(&data, skip));
-        data[PREFIX + LOCK_BYTES as usize] -= 1;
-        data[PREFIX - 1] += 1;
-        assert_ne!(database, hash(&data, skip));
+    fn sqlite_fingerprint_and_copy_cover_every_byte_including_the_tail() {
+        let mut file = tempfile::tempfile().unwrap();
+        let bytes = vec![5; 128 * 1024 + 17];
+        file.write_all(&bytes).unwrap();
+        use std::io::Seek;
+        file.rewind().unwrap();
+        let mut copy = Vec::new();
+        let hash = copy_and_hash(&mut file, &mut copy).unwrap();
+        assert_eq!(bytes, copy);
+        assert_eq!(hash, format!("{:x}", Sha256::digest(&copy)));
+        *copy.last_mut().unwrap() += 1;
+        assert_ne!(hash, format!("{:x}", Sha256::digest(&copy)));
     }
 }
