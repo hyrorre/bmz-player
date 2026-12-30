@@ -320,6 +320,7 @@ pub(super) fn debug_boot_finished_play_session() -> FinishedPlaySession {
         course_combo: 0,
         course_max_combo,
         replay_playback: false,
+        closed: false,
         arrange: ArrangeOption::Normal,
         applied_arrange: AppliedArrange::default(),
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,

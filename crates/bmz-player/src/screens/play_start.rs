@@ -530,6 +530,10 @@ pub struct PlayStartOptions {
     /// LR2 branch seed from a battle target or previously played arrangement.
     pub lr2_seed: Option<u32>,
     pub mirror_lr2_arrangement: bool,
+    /// See [`PlaySessionOptions::mirrored_copy`].
+    pub mirrored_copy: bool,
+    /// See [`PlaySessionOptions::seed_fixed`].
+    pub seed_fixed: bool,
     /// Fresh plays take OpenLR2's S-RANDOM placement under the LR2 rule; everything else only
     /// reproduces what was recorded.
     pub lr2_placement: crate::screens::play_session::Lr2PlacementMode,
@@ -755,6 +759,8 @@ pub fn play_session_options_from_start(
         bms_random_seed: start_options.bms_random_seed,
         lr2_seed: start_options.lr2_seed,
         mirror_lr2_arrangement: start_options.mirror_lr2_arrangement,
+        mirrored_copy: start_options.mirrored_copy,
+        seed_fixed: start_options.seed_fixed,
         lr2_placement: start_options.lr2_placement,
         bms_random_choices: start_options.bms_random_choices,
         bms_switch_choices: start_options.bms_switch_choices,
@@ -1126,6 +1132,7 @@ pub fn apply_arrange_override(
     options.bms_switch_choices = Some(arrange.bms_switch_choices.clone());
     options.lr2_seed = arrange.lr2_seed;
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
     // Mixed keyboard DP can have a fixed layout with no inverse seed on
     // one side. The per-note side is applied independently on retry.
     options.arrange_pattern = if (arrange.pattern_is_partial
@@ -1147,6 +1154,16 @@ pub fn apply_arrange_override(
         options.bmz_modifier_seed = Some(settings.seed);
     }
     options.score_save_disabled |= arrange.score_persistence_disabled();
+}
+
+impl PlayStartOptions {
+    /// `--seed`: the option seeds of both sides and the BMS branch seed all come from `seed`.
+    pub(crate) fn fix_seed(&mut self, seed: u64) {
+        self.arrange_seed = Some((seed & 0xff_ffff) as i64);
+        self.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
+        self.bms_random_seed = Some(seed);
+        self.seed_fixed = true;
+    }
 }
 
 /// Apply the recorded arrangement after the course constraints have been set.
@@ -1210,6 +1227,7 @@ fn apply_replay_settings(
     // A replay places the notes as it was recorded (the version's placement), never by a
     // mirrored copy of a G-BATTLE opponent.
     options.mirror_lr2_arrangement = false;
+    options.mirrored_copy = false;
     options.lr2_placement = Lr2PlacementMode::Recorded;
     options.arrange_pattern = replay.lane_shuffle_pattern.clone();
     options.lr2_read_version = replay.lr2_read_version();
@@ -1287,6 +1305,7 @@ mod tests {
 
         let mut options = PlayStartOptions::default();
         let arrange = AppliedArrange {
+            lr2_placement: Default::default(),
             source_key_mode: None,
             arrange: ArrangeOption::Random,
             arrange_2p: ArrangeOption::Mirror,

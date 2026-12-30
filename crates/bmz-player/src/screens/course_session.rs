@@ -194,7 +194,7 @@ impl ActiveCourseSession {
             .clamp(i64::from(played_total_notes), i64::from(u32::MAX))
             as u32;
         let stage_failed = played_entries < total_entries
-            || self.entry_results.iter().any(|r| r.finished.result.clear_type == ClearType::Failed);
+            || self.entry_results.iter().any(|r| r.finished.ends_course());
         let played_bp = self
             .entry_results
             .iter()
@@ -590,6 +590,7 @@ pub(crate) mod tests {
                         course_combo,
                         course_max_combo,
                         replay_playback: false,
+                        closed: false,
                         arrange: crate::select_options::ArrangeOption::Normal,
                         applied_arrange: crate::screens::play_session::AppliedArrange::default(),
                         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
@@ -829,6 +830,7 @@ pub(crate) mod tests {
                         course_combo,
                         course_max_combo,
                         replay_playback: false,
+                        closed: false,
                         arrange: crate::select_options::ArrangeOption::Normal,
                         applied_arrange: crate::screens::play_session::AppliedArrange::default(),
                         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
@@ -957,6 +959,20 @@ pub(crate) mod tests {
         finished.current_index = 1;
         finished.entry_start_options = vec![PlayStartOptions::default()];
         assert!(finished.next_stage_start().is_none());
+    }
+
+    #[test]
+    fn a_closed_full_combo_still_ends_the_course() {
+        use bmz_core::clear::ClearType;
+
+        let mut closed =
+            make_partial_session(2, vec![(make_score(100, 0), 100, ClearType::FullCombo)]);
+        closed.current_index = 1;
+        closed.entry_start_options = vec![PlayStartOptions::default(); 2];
+        assert!(closed.next_stage_start().is_some());
+        closed.entry_results[0].finished.closed = true;
+        assert!(closed.next_stage_start().is_none());
+        assert!(closed.into_result().course_failed);
     }
 
     #[test]

@@ -80,6 +80,9 @@ impl WinitApp {
     }
 
     pub(super) fn start_course(&mut self, course_id: i64) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         self.select.autoplay_folder = None;
         self.start_course_with_arrange(course_id, Vec::new(), false);
     }
@@ -95,6 +98,9 @@ impl WinitApp {
         arrange_overrides: Vec<AppliedArrange>,
         auto_advance_intermediate_results: bool,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         if let Err(error) = self.try_start_course_with_arrange(
             course_id,
             arrange_overrides,
@@ -264,6 +270,9 @@ impl WinitApp {
         course_score_id: i64,
         auto_advance_intermediate_results: bool,
     ) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let started_at = Instant::now();
         let course_load_started_at = Instant::now();
         match self.boot.library_db.repair_course_entry_chart_links_for_course(course_id) {

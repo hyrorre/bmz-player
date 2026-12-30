@@ -569,6 +569,9 @@ impl WinitApp {
         let Some(boot) = self.deferred_boot.take() else {
             return;
         };
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         match boot {
             DeferredBoot::Chart {
                 chart_id,
@@ -697,6 +700,9 @@ impl WinitApp {
         bms_random_seed: Option<u64>,
         presentation: PlayEntryPresentation,
     ) -> bool {
+        if self.arena_refuses_ordinary_play() {
+            return false;
+        }
         self.select.autoplay_folder = None;
         let (source, play) = self.chart_modes_for_start(chart_id, None);
         self.activate_chart_profile(

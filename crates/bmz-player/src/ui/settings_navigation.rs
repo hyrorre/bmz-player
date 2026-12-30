@@ -1,6 +1,6 @@
 use super::*;
 
-const PAGE_COUNT: usize = 21;
+const PAGE_COUNT: usize = 22;
 const MENU_WINDOW_ID: &str = "settings_workspace";
 
 fn menu_collapse_id() -> egui::Id {
@@ -61,6 +61,8 @@ pub(super) enum SettingsPage {
     RandomTrainer,
     VideoExport,
     Debug,
+    /// 開発用の接続先を指定して起動したときだけ一覧に出す。
+    Arena,
 }
 
 impl SettingsPage {
@@ -86,6 +88,7 @@ impl SettingsPage {
                 | Self::RandomTrainer
                 | Self::VideoExport
                 | Self::Debug
+                | Self::Arena
         )
     }
 
@@ -97,7 +100,7 @@ impl SettingsPage {
     /// 入力をその場で保存するページ。コース作成は「保存」で保存し、
     /// 動画出力の入力は BMZ Player の終了まで保持するだけなので、自動保存の案内を出さない。
     fn saves_automatically(self) -> bool {
-        !matches!(self, Self::CourseEditor | Self::VideoExport)
+        !matches!(self, Self::CourseEditor | Self::VideoExport | Self::Arena)
     }
 
     const ALL: [Self; PAGE_COUNT] = [
@@ -121,6 +124,7 @@ impl SettingsPage {
         Self::CourseEditor,
         Self::RandomTrainer,
         Self::VideoExport,
+        Self::Arena,
         Self::Debug,
     ];
 
@@ -146,6 +150,7 @@ impl SettingsPage {
             Self::CourseEditor => "menu-course-editor",
             Self::RandomTrainer => "menu-random-trainer",
             Self::VideoExport => "chart-tools-export",
+            Self::Arena => "settings-nav-arena",
             Self::Debug => "menu-debug",
         })
     }
@@ -161,7 +166,19 @@ impl SettingsPage {
 #[derive(Clone, Default)]
 pub(super) struct SettingsNavigation {
     pub(super) page: SettingsPage,
+    /// アリーナのページを一覧に出すか。
+    pub(super) arena: bool,
     subpages: [usize; PAGE_COUNT],
+}
+
+impl SettingsNavigation {
+    pub(super) fn show_arena(ctx: &egui::Context, show: bool) {
+        let mut navigation = Self::load(ctx);
+        if navigation.arena != show {
+            navigation.arena = show;
+            navigation.store(ctx);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -478,6 +495,11 @@ pub(super) fn build_menu_window(
         ui.label(format!("{}: {profile_name}", tr!(text, "settings-nav-profile")));
         ui.separator();
         let mut navigation = SettingsNavigation::load(ctx);
+        if !navigation.arena && navigation.page == SettingsPage::Arena {
+            navigation.page = SettingsPage::General;
+        }
+        let arena = navigation.arena;
+        let listed = |page: SettingsPage| arena || page != SettingsPage::Arena;
         let body_height = (ui.available_height() - 60.0).max(40.0);
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), body_height),
@@ -506,7 +528,7 @@ pub(super) fn build_menu_window(
                                     ui.separator();
                                     ui.weak(tr!(text, "menu-tools"));
                                     for page in SettingsPage::ALL {
-                                        if page.is_tool() {
+                                        if page.is_tool() && listed(page) {
                                             let label = page.label(text);
                                             ui.selectable_value(&mut navigation.page, page, label);
                                         }
@@ -532,7 +554,9 @@ pub(super) fn build_menu_window(
                                 egui::ComboBox::from_id_salt("settings_category")
                                     .selected_text(navigation.page.label(text))
                                     .show_ui(ui, |ui| {
-                                        for page in SettingsPage::ALL {
+                                        for page in
+                                            SettingsPage::ALL.into_iter().filter(|p| listed(*p))
+                                        {
                                             ui.selectable_value(
                                                 &mut navigation.page,
                                                 page,

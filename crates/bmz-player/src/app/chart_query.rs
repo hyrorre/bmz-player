@@ -117,7 +117,7 @@ impl Worker {
     }
 }
 
-struct Snapshot {
+pub(super) struct Snapshot {
     library_path: PathBuf,
     profile_root: PathBuf,
     blocked_roots: Vec<PathEntry>,
@@ -134,7 +134,7 @@ fn selected_hash(ready: bool, row: Option<&SelectChartRow>) -> Result<[u8; 32], 
 
 impl WinitApp {
     // Capture the cursor on the window thread without opening files or a database.
-    fn chart_query_snapshot(&self, query: Query) -> Result<Snapshot, QueryError> {
+    pub(super) fn chart_query_snapshot(&self, query: Query) -> Result<Snapshot, QueryError> {
         if self.viewer_mode
             || self.viewer_waiting
             || self.deferred_boot.is_some()

@@ -119,10 +119,17 @@ impl WinitApp {
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
             15 => {
-                if !self.owned_key_filter_active() || !self.select.session_mode.is_battle() {
+                // In an arena room `enter_or_play_selected` says why nothing starts: the
+                // session mode is left as it is.
+                if !self.arena_blocks_ordinary_play()
+                    && (!self.owned_key_filter_active() || !self.select.session_mode.is_battle())
+                {
                     self.set_session_mode(SessionMode::Normal);
                 }
                 self.enter_or_play_selected();
+            }
+            16 | 315 if self.arena_blocks_ordinary_play() => {
+                self.arena_refuses_ordinary_play();
             }
             16 => {
                 self.set_session_mode(SessionMode::Autoplay);

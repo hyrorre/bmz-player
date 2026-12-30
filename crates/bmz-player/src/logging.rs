@@ -16,6 +16,7 @@ use tracing_appender::{
 };
 use tracing_subscriber::{
     EnvFilter,
+    filter::{FilterFn, filter_fn},
     layer::{Context, Layer, SubscriberExt},
     registry::LookupSpan,
     util::SubscriberInitExt,
@@ -215,6 +216,20 @@ impl LoggingRuntime {
     }
 }
 
+/// WebSocketのcrateがフレームの中身を書く`trace`を、どのlevelや`RUST_LOG`でも通さない。
+/// 対戦の中継とのフレームには`token`と`host_ticket`が入り、ログファイルに残るため。
+///
+/// `EnvFilter`にdirectiveを足すと、指定の無いtargetの`debug`が増えたり、より細かい
+/// `RUST_LOG`の指定が勝ったりするので、別のfilterとして重ねる。`log`経由の行にも効く。
+fn credential_filter() -> FilterFn {
+    filter_fn(|metadata| {
+        *metadata.level() != Level::TRACE
+            || !["tungstenite", "tokio_tungstenite"]
+                .iter()
+                .any(|name| metadata.target().starts_with(name))
+    })
+}
+
 /// stderr・GUI buffer・任意の永続file layerを同じfilterで初期化する。
 pub fn initialize_logging(
     app_paths: &AppPaths,
@@ -250,6 +265,7 @@ pub fn initialize_logging(
 
     tracing_subscriber::registry()
         .with(selection.filter)
+        .with(credential_filter())
         .with(tracing_subscriber::fmt::layer().with_writer(crate::stdio::SafeStderr))
         .with(LogBufferLayer::new(log_buffer.clone()))
         .with(file_layer)
@@ -719,6 +735,87 @@ mod tests {
         visitor.fields.push(("chart_id".to_string(), "42".to_string()));
 
         assert_eq!(visitor.finish(), "started chart_id=42");
+    }
+
+    #[test]
+    fn no_level_lets_the_websocket_crates_log_their_frames() {
+        for (rust_log, level) in [
+            (None, Some(ConfigLogLevel::Trace)),
+            (Some("trace"), None),
+            (Some("tungstenite=trace,tokio_tungstenite=trace"), None),
+            (Some("tungstenite::protocol=trace,bmz_player=trace"), None),
+        ] {
+            let buffer = LogBuffer::new(16);
+            let subscriber = tracing_subscriber::registry()
+                .with(select_filter(rust_log, level).filter)
+                .with(credential_filter())
+                .with(LogBufferLayer::new(buffer.clone()));
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::trace!(target: "tungstenite::protocol::frame", "secret");
+                tracing::trace!(target: "tungstenite", "secret");
+                tracing::trace!(target: "tokio_tungstenite::compat", "secret");
+                tracing::debug!(target: "tungstenite::protocol", "kept");
+                tracing::trace!(target: "bmz_player", "kept");
+            });
+            let messages = buffer.snapshot();
+            assert!(messages.iter().all(|entry| entry.message != "secret"), "{rust_log:?}");
+        }
+        // `debug` and the other targets are as selected.
+        let buffer = LogBuffer::new(16);
+        let subscriber = tracing_subscriber::registry()
+            .with(select_filter(None, Some(ConfigLogLevel::Trace)).filter)
+            .with(credential_filter())
+            .with(LogBufferLayer::new(buffer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "tungstenite::protocol", "debug line");
+            tracing::trace!(target: "bmz_player", "trace line");
+        });
+        assert_eq!(buffer.snapshot().len(), 2);
+    }
+
+    /// The subscriber of a process can be set once, so the real initialization runs in a
+    /// process of its own: this same test, started again.
+    #[test]
+    fn initialize_logging_keeps_websocket_frames_out() {
+        const CHILD: &str = "BMZ_TEST_LOGGING_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "logging::tests::initialize_logging_keeps_websocket_frames_out"])
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let shown = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.status.success(), "{shown}");
+            assert!(shown.contains("1 passed"), "{shown}");
+            assert!(shown.contains("frame-control-line"), "{shown}");
+            assert!(shown.contains("frame-log-control"), "{shown}");
+            assert!(!shown.contains("frame-secret-token"), "{shown}");
+            return;
+        }
+        let dir = unique_test_dir("logging-frames");
+        let [resource, data, cache, logs] =
+            ["resource", "data", "cache", "logs"].map(|name| dir.join(name));
+        let paths = AppPaths::from_dirs(resource, data, cache, logs);
+        let startup = StartupLoggingConfig {
+            configured_level: Some(ConfigLogLevel::Trace),
+            file_logging: false,
+        };
+        let runtime = initialize_logging(&paths, startup, Some("tungstenite=trace,trace")).unwrap();
+        tracing::trace!(target: "tungstenite::protocol", "frame-secret-token");
+        tracing::trace!(target: "tokio_tungstenite", "frame-secret-token");
+        tracing::trace!(target: "bmz_player", "frame-control-line");
+        // tungstenite itself writes through `log`.
+        log::trace!(target: "tungstenite::protocol", "frame-secret-token");
+        log::trace!(target: "bmz_player", "frame-log-control");
+        let entries = runtime.log_buffer.snapshot();
+        assert!(entries.iter().any(|entry| entry.message == "frame-control-line"));
+        assert!(entries.iter().any(|entry| entry.message.contains("frame-log-control")));
+        assert!(entries.iter().all(|entry| !entry.message.contains("frame-secret-token")));
     }
 
     #[test]

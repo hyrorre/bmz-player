@@ -331,6 +331,8 @@ pub struct OverlaySnapshot {
     pub text: String,
     /// 右上に常時表示する FPS 文字列。
     pub fps_text: String,
+    /// 対戦の部屋にいる間、左上に出し続ける行。通知と進捗はこの下へずらす。
+    pub arena_lines: Vec<String>,
 }
 
 /// Display settings read by beatoraja / LR2 buttons 80 and 82.

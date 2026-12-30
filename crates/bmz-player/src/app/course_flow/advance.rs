@@ -109,6 +109,9 @@ impl WinitApp {
     /// コースの (current_index が指す) 次の曲を開始する。ゲージ持ち越しや
     /// replay / 同配置 arrange の適用は元の advance_course_after_finish と同じ。
     pub(super) fn start_next_course_chart(&mut self) {
+        if self.arena_refuses_ordinary_play() {
+            return;
+        }
         let Some((course_id, entry_index, chart_id, _)) = self.next_course_stage_start() else {
             return;
         };

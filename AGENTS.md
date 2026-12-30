@@ -51,6 +51,7 @@ BMZ Player の継続開発で常に参照する作業方針です。機能の詳
 
 `bmz-player/src/app/` がapp側の連携、`screens/` が画面・プレイ状態、
 `skin_loader/` がdecode/install、`ui/` が設定UIの主な入口です。
+対戦（アリーナ）の部屋と通常プレイの排他は `app/arena_flow.rs` です。プレイを始める入口を足すときは、そこの門を通します（[arena.md](docs/arena.md#本体への組み込みbmz-player)）。
 
 ## 3. 重要な設計制約
 

@@ -356,6 +356,8 @@ pub struct GameSession {
     pub normal_hispeed_level: u8,
     pub target_green_number: u32,
     pub constant_enabled: bool,
+    /// このプレイでCONSTANTが一度でもONだったか。OFFに戻しても false にしない。
+    pub constant_used: bool,
     pub constant_fade_ms: i32,
     pub guide_se_enabled: bool,
     /// 未処理の通常ノートを判定ラインへ滞留させる表示設定。
@@ -466,6 +468,43 @@ impl RuleComparison {
 }
 
 impl GameSession {
+    /// CONSTANTの表示設定を変える。ONにしたことは、比較用のセッションも含めて残す。
+    /// 採点を終えたセッションの成績は変えない。比較側だけが判定を続けている間がこれに当たる。
+    pub fn set_constant_enabled(&mut self, enabled: bool) {
+        self.constant_enabled = enabled;
+        if enabled {
+            self.constant_used |= self.scoring_closed_at.is_none();
+            for comparison in &mut self.comparisons {
+                comparison.session.constant_used |= comparison.session.scoring_closed_at.is_none();
+            }
+        }
+    }
+
+    /// 結果の保存に使うアシスト。LR2ルールでCONSTANTを使ったプレイはLight Assist以上にする。
+    /// 全レーンのリプレイ再生は、記録時ではなく今の表示設定なので対象外。
+    pub fn result_assist(&self) -> AssistRuntime {
+        let mut assist = self.assist;
+        if self.lr2_auto_scratch_settled() {
+            assist.level = assist.level.max(AssistLevel::Assist);
+        }
+        let replay_playback = self.replay_player.is_some() && self.replay_lane_mask.is_none();
+        if self.rule_mode == RuleMode::Lr2 && self.constant_used && !replay_playback {
+            assist.level = assist.level.max(AssistLevel::LightAssist);
+        }
+        assist
+    }
+
+    /// Whether the LR2 rule's AUTO SCRATCH took something that is part of the play. A branch
+    /// changes nothing before its evaluation, so what comes before the earliest undecided one
+    /// stays. At the end of a play the DEFAULT branches left in the chart are what was played.
+    pub fn lr2_auto_scratch_settled(&self) -> bool {
+        self.rule_mode == RuleMode::Lr2
+            && self.chart.metadata.lr2_auto_scratch_from.is_some_and(|first| {
+                matches!(self.state, PlayState::Finished | PlayState::Failed)
+                    || super::conditional::next_evaluation(self).is_none_or(|at| first < at)
+            })
+    }
+
     /// Read the resolved modes from the same chart the judge is advancing.
     pub fn key_modes(&self) -> bmz_core::key_mode::PlayKeyModes {
         self.chart.metadata.key_modes

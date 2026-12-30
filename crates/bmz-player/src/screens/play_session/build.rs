@@ -901,6 +901,7 @@ fn build_rule_session(
         ),
         target_green_number,
         constant_enabled,
+        constant_used: constant_enabled,
         constant_fade_ms: mode_config.constant_fade_ms,
         guide_se_enabled: profile.play.guide_se,
         note_retention: profile.play.note_retention,
