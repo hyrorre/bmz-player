@@ -260,12 +260,33 @@ fn check_prepared(
 struct Plan {
     carry: Vec<String>,
     swaps: Vec<Swap>,
+    // Only needed while applying. Recovery uses the locations in the journal.
+    installed: BTreeMap<String, fs::Metadata>,
 }
 
 impl Plan {
     fn vacant(&self) -> impl Iterator<Item = String> {
         self.swaps.iter().filter(|swap| !swap.existed).map(|swap| swap.name.clone())
     }
+}
+
+fn check_installed_entry(
+    root: &Path,
+    name: &str,
+    installed: &BTreeMap<String, fs::Metadata>,
+) -> Result<()> {
+    let path = root.join(name);
+    let before = installed.get(name).context("entry missing from the update plan")?;
+    let now = fs::symlink_metadata(&path)
+        .with_context(|| format!("cannot inspect {} again", path.display()))?;
+    ensure!(
+        before.file_type() == now.file_type()
+            && before.dev() == now.dev()
+            && before.ino() == now.ino(),
+        "{} was replaced during the update; check the folder and retry",
+        path.display()
+    );
+    Ok(())
 }
 
 fn plan(
@@ -284,15 +305,14 @@ fn plan(
             "the new version adds {name}, which already exists in the package directory"
         );
     }
-    // Record the old package's top-level entries once, before hashing the
-    // staged files and walking user directories. A path that appears later
-    // must still go through RENAME_NOREPLACE, never an exchange.
+    // Remember which names were vacant before hashing. Recheck the identity
+    // of existing directories before walking them, not just their names.
     let mut present = BTreeMap::new();
     for name in &old_top {
         let path = root.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) => {
-                present.insert(name, meta);
+                present.insert(name.clone(), meta);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -302,15 +322,17 @@ fn plan(
     }
     verify()?;
     let mut carry = Vec::new();
-    for (&name, meta) in &present {
+    for name in &old_top {
+        let Some(meta) = present.get(name) else { continue };
         let path = root.join(name);
+        check_installed_entry(root, name, &present)?;
         if old_dirs.contains(name.as_str()) {
             ensure!(
                 meta.is_dir() && !meta.file_type().is_symlink(),
                 "{name} in the package directory is not a directory; update manually"
             );
             ensure!(super::writable(&path), "no write permission for {}", path.display());
-            unknown_entries(root, name, old, &old_dirs, &mut carry)?;
+            unknown_entries(root, name, old, &old_dirs, &mut carry, &mut present)?;
         }
     }
     for path in &carry {
@@ -350,7 +372,7 @@ fn plan(
         let name = swap.name.as_str();
         swap_order(name, new_dirs.contains(name) || old_dirs.contains(name))
     });
-    Ok(Plan { carry, swaps })
+    Ok(Plan { carry, swaps, installed: present })
 }
 
 /// Data first, then libraries before the executable that loads them, then the launcher,
@@ -374,6 +396,7 @@ fn unknown_entries(
     old: &BuildManifest,
     old_dirs: &BTreeSet<&str>,
     carry: &mut Vec<String>,
+    installed: &mut BTreeMap<String, fs::Metadata>,
 ) -> Result<()> {
     let mut children = fs::read_dir(root.join(relative))?
         .map(|child| Ok(child?.file_name()))
@@ -390,10 +413,10 @@ fn unknown_entries(
         if old.files.runtime.contains_key(&child) {
             continue;
         }
-        let is_dir = fs::symlink_metadata(root.join(&child))
-            .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
-        if old_dirs.contains(child.as_str()) && is_dir {
-            unknown_entries(root, &child, old, old_dirs, carry)?;
+        let meta = fs::symlink_metadata(root.join(&child))?;
+        if old_dirs.contains(child.as_str()) && meta.is_dir() {
+            installed.insert(child.clone(), meta);
+            unknown_entries(root, &child, old, old_dirs, carry, installed)?;
         } else {
             carry.push(child);
         }
@@ -458,10 +481,11 @@ pub fn apply_reporting(
         step += 1;
         checkpoint(step - 1)
     };
-    let result = run(root, work, &journal, check, &mut counted, report).and_then(|()| {
-        journal.complete = true;
-        atomic_json(&active_path(root), &journal)
-    });
+    let result =
+        run(root, work, &journal, &plan.installed, check, &mut counted, report).and_then(|()| {
+            journal.complete = true;
+            atomic_json(&active_path(root), &journal)
+        });
     if let Err(error) = result {
         let mut details = String::new();
         recover_with_details(root, &mut details, fs::remove_file).context(
@@ -478,6 +502,7 @@ fn run(
     root: &Path,
     work: &Path,
     journal: &Journal,
+    installed: &BTreeMap<String, fs::Metadata>,
     check: impl FnOnce(&Path, &str) -> Result<()>,
     checkpoint: &mut dyn FnMut(usize) -> Result<()>,
     report: &mut dyn FnMut(ApplyProgress),
@@ -490,6 +515,14 @@ fn run(
     for path in &journal.carry {
         report(replacing.next().unwrap());
         checkpoint(0)?;
+        // A sync may have replaced a parent since the user files were listed.
+        // Check parents in order, before looking inside the next directory.
+        for (end, _) in path.match_indices('/') {
+            check_installed_entry(root, &path[..end], installed)?;
+        }
+        if let Some(parent) = replaced_parent(&stage, Path::new(path))? {
+            bail!("the staging directory changed at {}", parent.display());
+        }
         let target = stage.join(path);
         fs::create_dir_all(target.parent().context("missing parent")?)?;
         move_to_vacant_path(&root.join(path), &target)?;
@@ -500,6 +533,9 @@ fn run(
         let staged = stage.join(&swap.name);
         report(replacing.next().unwrap());
         checkpoint(0)?;
+        if swap.existed {
+            check_installed_entry(root, &swap.name, installed)?;
+        }
         if swap.replace {
             exchange(work, &swap.name, &staged, &live, true)?;
             checkpoint(0)?;
@@ -613,6 +649,15 @@ fn finalize(
             for (done, (path, entry)) in (0..).zip(&old.files.runtime) {
                 report(ApplyProgress { stage: ApplyStage::Cleaning, done, total });
                 let saved = backup.join(path);
+                // Only remove an old package file through actual directories.
+                match replaced_parent(&backup, Path::new(path)) {
+                    Ok(None) => {}
+                    Ok(Some(_)) => continue,
+                    Err(error) => {
+                        problems.push(format!("check parent of {path}: {error:#}"));
+                        continue;
+                    }
+                }
                 if !exists(&saved) {
                     continue;
                 }
@@ -1016,7 +1061,7 @@ pub(super) fn recover_with_details(
     // Publish the rescue location before clearing the last retry marker.
     // A stop before publication retries recovery, a stop after it leaves the
     // notice for startup. The helper can replace it with its detailed error.
-    let _ = super::locks::write_notice(
+    super::locks::write_notice(
         root,
         &super::Notice {
             kind: super::NoticeKind::Failed,

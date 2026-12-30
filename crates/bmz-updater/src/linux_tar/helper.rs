@@ -245,7 +245,7 @@ pub fn apply_command(path: &Path) -> i32 {
                 }
             }
             if let Some(warning) = applied.warning {
-                let _ = locks::write_notice(root, &notice(NoticeKind::Cleanup, warning));
+                locks::write_notice(root, &notice(NoticeKind::Cleanup, warning));
             }
             reporter.send(Report::Outcome(Outcome::Updated));
             (applied.to, applied.job)
@@ -261,7 +261,7 @@ pub fn apply_command(path: &Path) -> i32 {
                 reporter.finish();
                 return 1;
             }
-            let _ = locks::write_notice(root, &notice(NoticeKind::Failed, format!("{error:#}")));
+            locks::write_notice(root, &notice(NoticeKind::Failed, format!("{error:#}")));
             reporter.send(Report::Outcome(Outcome::Failed));
             (prepared.from, None)
         }

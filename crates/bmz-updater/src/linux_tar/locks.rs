@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, path::Path};
 
 const NOTICE: &str = "updater/notice.json";
+const FALLBACK: &str = "updater/notice-fallback.json";
 
 pub(super) struct Locks {
     pub update: File,
@@ -58,6 +59,16 @@ pub enum Startup {
 /// started again by [`Startup::Restart`]; it then runs even when its version and the package
 /// still disagree.
 pub fn startup(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
+    let mut status = startup_deferred(root, version, restarted)?;
+    if let Startup::Running { lock: Some(_), notice, .. } = &mut status {
+        *notice = take_notice(root);
+    }
+    Ok(status)
+}
+
+/// Like [`startup`], but leave the notice on disk until [`take_notice`].
+/// CLI commands, viewers and child processes cannot show the update dialog.
+pub fn startup_deferred(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
     let Some(locks) = Locks::open(root)? else {
         return Ok(Startup::Running { lock: None, notice: None, warning: None });
     };
@@ -85,9 +96,8 @@ pub fn startup(root: &Path, version: &str, restarted: bool) -> Result<Startup> {
     if let Err(error) = apply::prune_stale_jobs(root) {
         warning.get_or_insert_with(|| format!("could not remove unused update files: {error:#}"));
     }
-    let notice = take_notice(root);
     locks.update.unlock()?;
-    Ok(Startup::Running { lock: Some(locks.instance), notice, warning })
+    Ok(Startup::Running { lock: Some(locks.instance), notice: None, warning })
 }
 
 /// Finishes or undoes an interrupted update when no BMZ process of the package runs and no
@@ -124,15 +134,44 @@ pub struct Notice {
     pub message: String,
 }
 
-pub(super) fn write_notice(root: &Path, notice: &Notice) -> Result<()> {
-    crate::transaction::atomic_json(&root.join(NOTICE), notice)
+pub(super) fn write_notice(root: &Path, notice: &Notice) {
+    use std::io::Write;
+
+    // Recovery is complete. If a busy file blocks publication, keep the
+    // details available without blocking startup of the restored player.
+    let primary = root.join(NOTICE);
+    let fallback = root.join(FALLBACK);
+    match crate::transaction::atomic_json(&primary, notice) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(fallback);
+        }
+        Err(error) => match crate::transaction::atomic_json(&fallback, notice) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(primary);
+            }
+            Err(other) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "Could not save the update notice ({error:#}, {other:#}): {}",
+                    notice.message
+                );
+            }
+        },
+    }
 }
 
-/// Reads and removes the notice. A notice that cannot be read is dropped.
-fn take_notice(root: &Path) -> Option<Notice> {
-    let path = root.join(NOTICE);
-    crate::manifest::reject_link(&path).ok()?;
-    let bytes = std::fs::read(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    (bytes.len() <= 64 * 1024).then(|| serde_json::from_slice(&bytes).ok()).flatten()
+/// Take the update notice when ready to display it, while holding the instance lock.
+pub fn take_notice(root: &Path) -> Option<Notice> {
+    [NOTICE, FALLBACK].into_iter().find_map(|name| {
+        let path = root.join(name);
+        crate::manifest::reject_link(&path).ok()?;
+        let bytes = std::fs::read(&path).ok()?;
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() == std::io::ErrorKind::NotFound
+        {
+            // Another instance already took this notice.
+            return None;
+        }
+        (bytes.len() <= 64 * 1024).then(|| serde_json::from_slice(&bytes).ok()).flatten()
+    })
 }

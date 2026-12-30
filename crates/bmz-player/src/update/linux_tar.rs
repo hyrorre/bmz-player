@@ -29,8 +29,6 @@ mod progress_window;
 
 /// This process's shared instance lock, held until it exits. The helper waits for it.
 static INSTANCE_LOCK: Mutex<Option<File>> = Mutex::new(None);
-/// What the last update left for this launch to show.
-static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 /// The pipe to the progress window of the update that started this process.
 static READY_PIPE: Mutex<Option<File>> = Mutex::new(None);
 
@@ -76,13 +74,12 @@ pub fn startup(may_restart: bool) -> Result<()> {
         return Ok(());
     };
     let restarted = !may_restart || std::env::var_os(package::RESTARTED_ENV).is_some();
-    match package::startup(&root, current_version(), restarted)? {
-        Startup::Running { lock: instance, notice, warning } => {
+    match package::startup_deferred(&root, current_version(), restarted)? {
+        Startup::Running { lock: instance, warning, .. } => {
             if let Some(warning) = warning {
                 crate::stdio::stderr_line(format_args!("Warning: {warning}"));
             }
             *lock(&INSTANCE_LOCK) = instance;
-            *lock(&NOTICE) = notice;
             if may_restart {
                 *lock(&READY_PIPE) = take_ready_pipe();
             }
@@ -108,7 +105,8 @@ pub fn startup(may_restart: bool) -> Result<()> {
 
 /// What the last update left for this launch to show, once.
 pub fn take_notice() -> Option<Notice> {
-    lock(&NOTICE).take()
+    lock(&INSTANCE_LOCK).as_ref()?;
+    package::take_notice(&package_root()?)
 }
 
 /// The pipe to the progress window that the helper passed on, if this process was started

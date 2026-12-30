@@ -480,6 +480,32 @@ fn the_recovery_notice_survives_a_second_stop_when_the_journal_is_removed() {
 }
 
 #[test]
+fn rollback_keeps_the_rescue_notice_when_the_usual_notice_cannot_be_written() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    fs::write(root.join("README.md"), b"edited while stopped").unwrap();
+    fs::rename(root.join("resources/skins/mine"), root.join("resources/skins/renamed")).unwrap();
+    fs::create_dir(root.join("updater/notice.new")).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    drop(work.lease);
+    assert!(!pending_update(root).unwrap());
+    let Startup::Running { notice: Some(notice), .. } = startup(root, "1.0.0", false).unwrap()
+    else {
+        panic!("recovery finished without saving the rescue location");
+    };
+    let recovered = recovery_dir(&work.path);
+    assert!(notice.message.contains(&recovered.display().to_string()));
+    assert!(notice.message.contains("resources/skins/mine"));
+    assert_eq!(read(&recovered, "README.md"), b"edited while stopped");
+    assert!(root.join("updater/notice.new").is_dir());
+    assert!(matches!(
+        startup(root, "1.0.0", false).unwrap(),
+        Startup::Running { notice: None, .. }
+    ));
+}
+
+#[test]
 fn rollback_reports_all_renamed_entries_and_keeps_large_lists_readable() {
     for count in [2, 360] {
         let fixture = fixture();
@@ -900,6 +926,64 @@ fn applying_keeps_new_and_missing_top_level_files_restored_during_verification()
         assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
         assert!(!pending_update(root).unwrap());
     }
+}
+
+#[test]
+fn applying_rechecks_the_directory_layout_after_verification() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let mut moved = false;
+    let result = apply::apply_reporting(root, &work.path, ok_check, |_| Ok(()), &mut |progress| {
+        if !moved && progress.stage == crate::progress::ApplyStage::Verifying {
+            let resources = root.join("resources");
+            fs::rename(&resources, root.join("saved-resources")).unwrap();
+            std::os::unix::fs::symlink("saved-resources", &resources).unwrap();
+            moved = true;
+        }
+    });
+    assert!(moved);
+    assert!(format!("{:#}", result.unwrap_err()).contains("resources"));
+    assert!(root.join("resources").is_symlink());
+    assert_eq!(read(root, "saved-resources/skins/mine/skin.json"), b"user skin");
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!pending_update(root).unwrap());
+    assert!(!work.path.join("backup").exists());
+}
+
+#[test]
+fn a_synced_folder_replacement_during_verification_keeps_both_copies() {
+    check_folder_replacement(crate::progress::ApplyStage::Verifying, "resources");
+}
+
+#[test]
+fn a_synced_parent_replacement_before_the_first_move_keeps_both_copies() {
+    check_folder_replacement(crate::progress::ApplyStage::Replacing, "resources/skins");
+}
+
+fn check_folder_replacement(when: crate::progress::ApplyStage, name: &str) {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = prepared(&fixture);
+    let folder = root.join(name);
+    let previous = root.join("previous");
+    let skin = Path::new("resources/skins/mine/skin.json").strip_prefix(name).unwrap();
+    let mut restored = false;
+    let result = apply::apply_reporting(root, &work.path, ok_check, |_| Ok(()), &mut |progress| {
+        if !restored && progress.stage == when {
+            fs::rename(&folder, &previous).unwrap();
+            let copy = folder.join(skin);
+            fs::create_dir_all(copy.parent().unwrap()).unwrap();
+            fs::write(copy, b"synced copy").unwrap();
+            restored = true;
+        }
+    });
+    assert!(restored);
+    assert_eq!(fs::read(previous.join(skin)).unwrap(), b"user skin");
+    assert_eq!(fs::read(folder.join(skin)).unwrap(), b"synced copy");
+    assert!(format!("{:#}", result.unwrap_err()).contains(name));
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.0.0");
+    assert!(!pending_update(root).unwrap());
 }
 
 #[test]
@@ -1406,6 +1490,31 @@ fn startup_waits_for_no_update_and_restarts_an_outdated_process() {
     // A process of another version starts the launcher again, once.
     assert!(matches!(startup(root, "0.9.0", false).unwrap(), Startup::Restart));
     assert!(matches!(startup(root, "0.9.0", true).unwrap(), Startup::Running { .. }));
+}
+
+#[test]
+fn non_graphical_startup_keeps_the_rescue_notice_for_the_player() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    fs::rename(root.join("resources/skins/mine"), root.join("resources/skins/custom")).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    drop(work.lease);
+
+    // CLI, viewer, then a process that exits before it can display the dialog.
+    for _ in 0..3 {
+        let status = startup_deferred(root, "1.0.0", false).unwrap();
+        assert!(matches!(status, Startup::Running { lock: Some(_), notice: None, .. }));
+    }
+    let gui = startup_deferred(root, "1.0.0", false).unwrap();
+    assert!(matches!(gui, Startup::Running { lock: Some(_), notice: None, .. }));
+    let notice = take_notice(root).expect("the GUI did not receive the recovery notice");
+    assert!(notice.message.contains("resources/skins/mine"));
+    assert!(notice.message.contains(&recovery_dir(&work.path).display().to_string()));
+    assert!(matches!(
+        startup(root, "1.0.0", false).unwrap(),
+        Startup::Running { notice: None, .. }
+    ));
 }
 
 #[test]
