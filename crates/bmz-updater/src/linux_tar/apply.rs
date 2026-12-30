@@ -4,7 +4,7 @@ use crate::{
     progress::{ApplyProgress, ApplyStage},
     transaction::{atomic_json, durable_rename},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -651,12 +651,18 @@ pub(super) fn check_restore_support(
 
 /// A sync tool can recreate a user's file or directory even under the updater locks.
 /// Never replace that copy, including when it appears during the recovery itself.
-fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
+fn restore_carried_entry(staged: &Path, live: &Path) -> Result<()> {
     match fs::symlink_metadata(staged) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // Not yet staged, or already restored by a previous recovery attempt.
-            fs::symlink_metadata(live)?;
+            // Not staged yet, already restored, or renamed/removed by the user
+            // while the new package was live. The remaining tree is checked
+            // for additions (including renamed entries) before cleanup.
+            if let Err(error) = fs::symlink_metadata(live)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
             return Ok(());
         }
         Err(error) => return Err(error.into()),
@@ -717,22 +723,22 @@ fn rollback_manifest(work: &Path, stage: &Path, journal: &Journal) -> Result<Bui
 
 /// A new directory can correspond to a file or symlink in the old release.
 /// Never restore through it. The entry itself can still be a symlink.
-fn plain_parents(root: &Path, relative: &Path) -> Result<bool> {
+fn replaced_parent(root: &Path, relative: &Path) -> Result<Option<PathBuf>> {
     let mut parent = root.to_owned();
     for component in relative.parent().context("missing parent")?.components() {
         parent.push(component);
         match fs::symlink_metadata(&parent) {
-            Ok(meta) if !meta.is_dir() => return Ok(false),
+            Ok(meta) if !meta.is_dir() => return Ok(Some(parent)),
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(true)
+    Ok(None)
 }
 
 fn available_destination(root: &Path, relative: &Path) -> Result<bool> {
-    Ok(plain_parents(root, relative)? && !exists(&root.join(relative)))
+    Ok(replaced_parent(root, relative)?.is_none() && !exists(&root.join(relative)))
 }
 
 fn recovery_directory(root: &Path, journal: &Journal) -> PathBuf {
@@ -742,11 +748,14 @@ fn recovery_directory(root: &Path, journal: &Journal) -> PathBuf {
 
 fn rollback_message(root: &Path, journal: &Journal, summary: &str) -> String {
     let recovered = recovery_directory(root, journal);
+    let mut message = summary.to_owned();
     if exists(&recovered) {
-        format!("{summary} (files saved in {})", recovered.display())
-    } else {
-        summary.to_owned()
+        message.push_str(&format!(" (files saved in {})", recovered.display()));
     }
+    if let Some(missing) = journal.carry.iter().find(|path| !exists(&root.join(path))) {
+        message.push_str(&format!(" (user entry renamed or removed: {missing})"));
+    }
+    message
 }
 
 /// The journal only knows the user's entries at planning time. After undoing
@@ -795,7 +804,9 @@ fn recover_changes(root: &Path, work: &Path, stage: &Path, journal: &Journal) ->
                 "recovery conflict: {}",
                 relative.display()
             );
-            restore_user_entry(&item.path(), &recovered.join(relative))?;
+            let target = recovered.join(relative);
+            move_user_entry(&item.path(), &target)?;
+            sync_user_entry_move(&item.path(), &target)?;
         }
     }
     Ok(())
@@ -842,7 +853,14 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
                 // the forward replacement hasn't happened yet, even on a retry.
                 if exists(&live) {
                     fs::create_dir_all(&displaced)?;
-                    preserve(&live, &copy)?;
+                    if fs::symlink_metadata(&live)?.is_dir() {
+                        // The user replaced a top-level file with a directory.
+                        // Move it intact before restoring the original file.
+                        move_user_entry(&live, &copy)?;
+                        sync_user_entry_move(&live, &copy)?;
+                    } else {
+                        preserve(&live, &copy)?;
+                    }
                 }
                 durable_rename(&saved, &live)?;
             }
@@ -864,13 +882,17 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
         }
     }
     for path in journal.carry.iter().rev() {
-        ensure!(
-            plain_parents(&stage, Path::new(path))? && plain_parents(root, Path::new(path))?,
-            "cannot restore {path}: a parent directory has been replaced"
-        );
+        for base in [stage.as_path(), root] {
+            if let Some(parent) = replaced_parent(base, Path::new(path))? {
+                bail!(
+                    "cannot restore {path}: restore the original parent directory at {} and retry",
+                    parent.display()
+                );
+            }
+        }
         let live = root.join(path);
         let staged = stage.join(path);
-        restore_user_entry(&staged, &live).with_context(|| {
+        restore_carried_entry(&staged, &live).with_context(|| {
             format!("cannot restore {} from {}", live.display(), staged.display())
         })?;
     }

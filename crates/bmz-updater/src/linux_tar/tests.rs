@@ -223,6 +223,48 @@ fn rollback_saves_an_extra_file_if_the_old_directory_is_read_only() {
 }
 
 #[test]
+fn rollback_preserves_a_carried_skin_renamed_during_the_interruption() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let old = root.join("resources/skins/mine");
+    fs::rename(&old, root.join("resources/skins/renamed")).unwrap();
+    assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+    assert!(!old.exists());
+    assert_eq!(read(root, "resources/skins/renamed/skin.json"), b"user skin");
+    assert!(!work.path.exists());
+    assert!(!pending_update(root).unwrap());
+    assert_eq!(recover(root).unwrap(), None);
+    let Startup::Running { notice: Some(notice), .. } = startup(root, "1.0.0", false).unwrap()
+    else {
+        panic!("expected a rollback notice");
+    };
+    assert!(notice.message.contains("renamed or removed: resources/skins/mine"));
+}
+
+#[test]
+fn rollback_rescues_a_directory_in_place_of_a_top_level_file_even_after_retry() {
+    for interrupted in [false, true] {
+        let fixture = fixture();
+        let root = &fixture.root;
+        let work = interrupt_during_check(&fixture);
+        let readme = root.join("README.md");
+        fs::remove_file(&readme).unwrap();
+        fs::create_dir(&readme).unwrap();
+        fs::write(readme.join("mine.txt"), b"my notes").unwrap();
+        if interrupted {
+            fs::create_dir(work.path.join("displaced")).unwrap();
+            fs::rename(&readme, work.path.join("displaced/README.md")).unwrap();
+        }
+        assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
+        assert_eq!(read(root, "README.md"), b"old readme");
+        assert_eq!(read(&recovery_dir(&work.path), "README.md/mine.txt"), b"my notes");
+        assert!(!pending_update(root).unwrap());
+        assert_eq!(recover(root).unwrap(), None);
+    }
+}
+
+#[test]
 fn rollback_keeps_edits_and_collisions_outside_the_disposable_stage() {
     let fixture = fixture();
     let root = &fixture.root;
@@ -281,9 +323,20 @@ fn rollback_never_moves_carried_files_through_a_replaced_parent() {
     assert!(pending_update(root).unwrap());
     assert_eq!(read(&external, "mine/skin.json"), b"other copy");
     let staged = work.path.join("stage").join(package_dir_name("1.1.0")).join("resources");
+    assert!(error.to_string().contains(&staged.join("skins").display().to_string()));
     assert_eq!(read(&staged, "saved-skins/mine/skin.json"), b"user skin");
     fs::remove_file(staged.join("skins")).unwrap();
     fs::rename(staged.join("saved-skins"), staged.join("skins")).unwrap();
+
+    let saved = root.join("resources/saved-skins");
+    fs::rename(&skins, &saved).unwrap();
+    std::os::unix::fs::symlink(&external, &skins).unwrap();
+    let error = recover(root).unwrap_err();
+    assert!(error.to_string().contains(&skins.display().to_string()), "{error:#}");
+    assert!(pending_update(root).unwrap());
+    assert_eq!(read(&external, "mine/skin.json"), b"other copy");
+    fs::remove_file(&skins).unwrap();
+    fs::rename(saved, &skins).unwrap();
     assert_eq!(recover(root).unwrap(), Some(Recovered::RolledBack));
     assert_eq!(read(root, "resources/skins/mine/skin.json"), b"user skin");
 }
