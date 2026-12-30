@@ -255,11 +255,35 @@ fn local_battle_select_controls_and_guest_profile_lifecycle() {
     )
     .unwrap();
     app.viewer_mode = false;
+    // Switching to LOCAL while a DP song is highlighted must not seed
+    // GUEST's 7K slot with the unrelated 14K gauge settings.
+    {
+        use crate::config::profile_config::{BottomShiftableGaugeConfig, GaugeAutoShiftConfig};
+        use bmz_core::key_mode::SourceKeyMode;
+        app.select.select_items = vec![chart_row_with_mode(1, "14K")];
+        app.select.selected_index = 0;
+        app.sync_selected_play_mode();
+        let expected =
+            crate::local_battle::Player2Options::from_profile(&app.boot.profile_config, true)
+                .shift(SourceKeyMode::K7);
+        app.select.gauge_auto_shift_option = GaugeAutoShiftConfig::Continue;
+        app.select.bottom_shiftable_gauge_option = BottomShiftableGaugeConfig::Normal;
+        app.set_session_mode(SessionMode::LocalBattle);
+        assert_eq!(app.local_battle.player.shift(SourceKeyMode::K7), expected);
+        app.set_session_mode(SessionMode::Normal);
+    }
     app.select.select_items = vec![chart_row_with_mode(1, "7K")];
     app.select.selected_index = 0;
+    app.sync_selected_play_mode();
     app.execute_select_skin_event(355, -1);
     assert!(app.local_battle_selected());
     assert_eq!(app.select_snapshot().skin_attempt.keys.buttons().index, 3);
+    app.select.target_option = TargetOption::RankAaa;
+    for action in [77, bmz_render::skin::LR2_BUTTON_BASE + 77] {
+        app.execute_select_skin_event(action, 1);
+        assert_eq!(app.select.target_option, TargetOption::RankAaa);
+        assert_eq!(app.select_snapshot().target, TargetOption::None.as_string());
+    }
     for enabled in [true, false] {
         app.execute_select_skin_event(356, 1);
         assert_eq!(app.local_battle.player.auto_scratch, enabled);
@@ -318,7 +342,10 @@ fn local_battle_select_controls_and_guest_profile_lifecycle() {
         -10044,
         -10045,
         -10046,
+        41,
         43,
+        51,
+        58,
         bmz_render::skin::LR2_BUTTON_BASE + 41,
         bmz_render::skin::LR2_BUTTON_BASE + 43,
         bmz_render::skin::LR2_BUTTON_BASE + 45,
@@ -330,6 +357,7 @@ fn local_battle_select_controls_and_guest_profile_lifecycle() {
         assert_ne!(app.local_battle.player, guest, "action {action}");
         let view = app.select_snapshot();
         let player = &app.local_battle.player;
+        assert_eq!(view.target, TargetOption::None.as_string());
         assert_eq!(view.arrange_2p, arrange_option_from_profile(player.random).as_str());
         assert_eq!(
             view.local_battle.as_deref(),

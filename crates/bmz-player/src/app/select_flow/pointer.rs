@@ -17,7 +17,8 @@ fn display_button_id(event_id: i32) -> i32 {
 
 fn main_panel_event_allowed(event_id: i32, local_battle: bool) -> bool {
     matches!(event_id, 40 | 41 | 42 | 43 | 54 | 55 | 56 | 57 | 58 | 59 | 77 | 79 | 80 | 82 | 308 | 355 | 356 | 360 | 361 | -10023..=-10020 | -10046..=-10030)
-        || (local_battle && bmz_render::skin::lua_act_callback_id(event_id).is_some())
+        || (local_battle
+            && (event_id == 51 || bmz_render::skin::lua_act_callback_id(event_id).is_some()))
 }
 
 #[test]
@@ -26,6 +27,9 @@ fn local_battle_main_panel_accepts_lua_controls_but_keeps_unrelated_events_block
     assert!(main_panel_event_allowed(callback, true));
     assert!(!main_panel_event_allowed(callback, false));
     assert!(main_panel_event_allowed(-10035, true));
+    assert!(main_panel_event_allowed(51, true));
+    assert!(!main_panel_event_allowed(51, false));
+    assert!(main_panel_event_allowed(-10034, true));
     assert!(!main_panel_event_allowed(13, true));
 }
 

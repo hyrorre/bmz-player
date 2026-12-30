@@ -351,14 +351,8 @@ impl WinitApp {
             .filter(|_| !self.select.ir_battle.active)
             .and_then(|path| self.select.select_folder_summaries.current_folder_summary(path));
         SelectSnapshot {
-            local_battle: (session_mode == SessionMode::LocalBattle).then(|| {
-                let mode = self.selected_play_config_key_mode().unwrap_or_default();
-                Box::new(
-                    self.local_battle
-                        .player
-                        .snapshot(mode, self.boot.profile_config.play.assist.auto_scratch),
-                )
-            }),
+            local_battle: (session_mode == SessionMode::LocalBattle)
+                .then(|| Box::new(self.selected_player2_snapshot())),
             difficulty_tables: details.memberships,
             screen_size: [0, 0],
             time: self.select_time(),
@@ -440,7 +434,11 @@ impl WinitApp {
             // 通常のRANDOMはプレイ開始時に抽選する。将来、選曲中に確定した
             // リプレイ／ライバル配置をここへ渡す。
             lane_shuffle_pattern: Vec::new(),
-            target: self.select.target_option.as_string(),
+            target: if session_mode == SessionMode::LocalBattle {
+                TargetOption::None.as_string()
+            } else {
+                self.select.target_option.as_string()
+            },
             chart_replication_mode: self
                 .boot
                 .profile_config

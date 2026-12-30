@@ -154,7 +154,8 @@ impl WinitApp {
         } else {
             return;
         };
-        let mut projected = player.play_profile(&self.boot.profile_config, mode);
+        let host = &self.boot.profile_config;
+        let mut projected = player.play_profile_for_source(host, host.active_source_mode, mode);
         // Floating HS is derived from BPM and cover. Keep the configured
         // Classic value for the next song when only the green number changed.
         let classic = (lane.hispeed_mode != HispeedMode::Floating).then_some(hispeed);
@@ -187,17 +188,18 @@ impl WinitApp {
                     .as_ref()
                     .is_some_and(|cli| cli.0.values.contains_key(key))
             };
-            let mode = self.boot.profile_config.active_play_mode;
+            let source = self.boot.profile_config.active_source_mode;
             let guest = &mut self.local_battle.player;
             if !temporary("gauge") {
                 guest.gauge = self.select.gauge_option;
             }
-            if !temporary("gas") {
-                guest.shift_mut(mode).gauge_auto_shift = self.select.gauge_auto_shift_option;
-            }
-            if !temporary("gas-bottom") {
-                guest.shift_mut(mode).bottom_shiftable_gauge =
-                    self.select.bottom_shiftable_gauge_option;
+            if let Some(shift) = guest.shift_mut(source) {
+                if !temporary("gas") {
+                    shift.gauge_auto_shift = self.select.gauge_auto_shift_option;
+                }
+                if !temporary("gas-bottom") {
+                    shift.bottom_shiftable_gauge = self.select.bottom_shiftable_gauge_option;
+                }
             }
             if !temporary("arrange") {
                 guest.random = random_config_from_arrange(self.select.arrange_option);
@@ -209,6 +211,15 @@ impl WinitApp {
         self.select.session_mode == SessionMode::LocalBattle && !self.select.ir_battle.active
     }
 
+    pub(super) fn selected_player2_snapshot(&self) -> bmz_render::snapshot::LocalBattleSnapshot {
+        let profile = &self.boot.profile_config;
+        self.local_battle.player.snapshot_for_source(
+            self.selected_source_key_mode().unwrap_or(profile.active_source_mode),
+            self.selected_play_config_key_mode().unwrap_or_default(),
+            profile.play.assist.auto_scratch,
+        )
+    }
+
     /// JSON/Lua actions and physical controls edit the same in-memory preferences.
     /// Positive LR2 buttons keep their original, shorter option lists.
     pub(super) fn change_player2_option(&mut self, event: i32, direction: i32) -> bool {
@@ -216,6 +227,7 @@ impl WinitApp {
             return false;
         }
         let mode = self.selected_play_config_key_mode();
+        let source = self.selected_source_key_mode();
         let player = &mut self.local_battle.player;
         let before = player.clone();
         match event {
@@ -232,8 +244,9 @@ impl WinitApp {
             -10030 => player.gauge = cycle_gauge_option_with_direction(player.gauge, direction),
             -10033 | 45 => player.auto_scratch = !player.auto_scratch,
             -10031 | -10043 => {
-                let Some(mode @ (InputKeyMode::K5 | InputKeyMode::K7)) = mode else { return false };
-                let shift = player.shift_mut(mode);
+                let Some(shift) = source.and_then(|source| player.shift_mut(source)) else {
+                    return false;
+                };
                 if event == -10031 {
                     shift.gauge_auto_shift = cycle_gauge_auto_shift_option_with_direction(
                         shift.gauge_auto_shift,

@@ -431,6 +431,7 @@ pub(super) fn apply_result_summary_lua_load_state(
     }
     apply_local_battle_lua_load_state(
         runtime_state,
+        SkinKind::Result,
         summary.battle_opponent.as_ref().and_then(|other| other.local.as_deref()),
         summary.arrange_2p.as_str(),
     );
@@ -801,6 +802,7 @@ pub(super) fn lua_runtime_state_for_play(
     profile_autoplay: bool,
     previous_best_ex_score: Option<u32>,
     player_name: &str,
+    registered: bmz_core::key_mode::SourceKeyMode,
     skin_attempt: bmz_render::snapshot::SkinAttemptState,
 ) -> bmz_skin::LuaLoadRuntimeState {
     let replay_playback = options.replay_player.is_some();
@@ -850,7 +852,8 @@ pub(super) fn lua_runtime_state_for_play(
     };
     apply_skin_attempt_lua_load_state(&mut runtime_state, skin_attempt);
     let player = options.local_battle.as_ref().map(|p| {
-        p.snapshot(
+        p.snapshot_for_source(
+            registered,
             skin_attempt.keys.modes().map(|modes| modes.input()).unwrap_or_default(),
             options.assist.auto_scratch,
         )
@@ -869,6 +872,7 @@ pub(super) fn lua_runtime_state_for_play(
     }
     apply_local_battle_lua_load_state(
         &mut runtime_state,
+        SkinKind::Play,
         player.as_ref(),
         options.arrange_2p.as_str(),
     );
@@ -886,6 +890,7 @@ fn apply_battle_scratch_options(
 
 pub(super) fn apply_local_battle_lua_load_state(
     state: &mut bmz_skin::LuaLoadRuntimeState,
+    kind: SkinKind,
     player: Option<&bmz_render::snapshot::LocalBattleSnapshot>,
     arrange: &str,
 ) {
@@ -905,9 +910,11 @@ pub(super) fn apply_local_battle_lua_load_state(
         (SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_1P, player.primary_auto_scratch),
         (SKIN_OPTION_BMZ_LOCAL_BATTLE_AUTO_SCRATCH_2P, player.auto_scratch),
     ]);
+    // The default Select skin reads the target score at 41, even in battle.
+    let index41 = if kind == SkinKind::Select { 0 } else { player.gauge_type };
     state
         .event_index_values
-        .extend([(41, player.gauge_type), (51, player.skin_number(20714).unwrap_or_default())]);
+        .extend([(41, index41), (51, player.skin_number(20714).unwrap_or_default())]);
     for id in (SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST)
         .chain([3310, 3311, 3312, 3313, 3316, 43, 345])
     {

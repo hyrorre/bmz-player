@@ -935,6 +935,9 @@ impl WinitApp {
     }
 
     pub(super) fn apply_target_option_cycle(&mut self, cycle: TargetCycle) {
+        if self.local_battle_selected() {
+            return;
+        }
         self.select.target_option = match cycle {
             TargetCycle::Previous => self.select.target_option.cycle_prev(),
             TargetCycle::Next => self.select.target_option.cycle(),

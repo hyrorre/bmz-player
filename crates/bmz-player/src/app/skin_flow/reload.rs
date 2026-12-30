@@ -294,11 +294,10 @@ impl WinitApp {
         chart.skin_attempt.session_mode_index =
             Some(crate::skin_extension::session_mode_index(self.select.session_mode));
         if self.local_battle_selected() {
-            let mode = self.selected_play_config_key_mode().unwrap_or_default();
             let player = &self.local_battle.player;
             chart.arrange_2p = arrange_option_from_profile(player.random).as_str().to_owned();
             chart.opponent = Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(
-                player.snapshot(mode, self.boot.profile_config.play.assist.auto_scratch),
+                self.selected_player2_snapshot(),
             ));
         }
         chart

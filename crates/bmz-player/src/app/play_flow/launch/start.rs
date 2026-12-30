@@ -365,7 +365,6 @@ impl WinitApp {
             );
         }
         let local_battle = options.local_battle.is_some();
-        let input_mode = key_modes.bindings();
         let mut pending_play_start = PendingPlayStart::from_snapshot(
             chart_id,
             options,
@@ -380,12 +379,6 @@ impl WinitApp {
                 &self.boot.profile_config,
                 &session_options,
             );
-            // Commit the zero-cover defaults only for the SP slot actually
-            // entered. Other key modes and speculative preloads stay untouched.
-            if let Some(second) = &pending_play_start.local_lane {
-                *self.local_battle.player.mode_mut(key_mode) =
-                    second.profile.play_mode_config(key_mode);
-            }
         }
         if let Some(prepared) = &prepared_chart {
             // Decide中に譜面の準備が済んだ場合も、Play入場後に済んだ場合と同じく
@@ -401,14 +394,10 @@ impl WinitApp {
         } else {
             pending_play_start.lane.apply_to_snapshot(&mut snapshot);
         }
-        let mut play_input = PlayOptionInput::new(
-            input_mode,
-            pending_play_start.visual_input.binding.clone(),
-            &self.boot.profile_config.input,
-            session_options.gamepad_slots,
+        self.play.play_option_input = Some(
+            pending_play_start
+                .play_option_input(&self.boot.profile_config.input, session_options.gamepad_slots),
         );
-        play_input.local_battle = local_battle;
-        self.play.play_option_input = Some(play_input);
         self.capture_play_table_text_for_chart(chart_id);
         self.capture_play_difficulty_tables(ChartTableHashes::from_snapshot(&snapshot));
         self.apply_course_skin_context(&mut snapshot);
@@ -568,6 +557,10 @@ impl WinitApp {
             });
             debug_assert_eq!(lane_target, pending.lane.lane_target);
             if let Some(second) = pending.local_lane.as_ref() {
+                second.commit_cover_defaults(
+                    &mut self.local_battle.player,
+                    active_play.running.session.chart.metadata.key_modes.input(),
+                );
                 let mut target = PlayLaneTarget::Lift;
                 active_play.running.gameplay.configure_prepared(|session| {
                     if let Some(player) = &mut session.opponent.local {

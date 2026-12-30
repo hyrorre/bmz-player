@@ -83,12 +83,16 @@ impl Player2Options {
         if mode == InputKeyMode::K5 { &mut self.mode5 } else { &mut self.mode7 }
     }
 
-    pub(crate) fn shift(&self, mode: InputKeyMode) -> Player2Shift {
-        if mode == InputKeyMode::K5 { self.shift5 } else { self.shift7 }
+    pub(crate) fn shift(&self, source: SourceKeyMode) -> Player2Shift {
+        if source == SourceKeyMode::K5 { self.shift5 } else { self.shift7 }
     }
 
-    pub(crate) fn shift_mut(&mut self, mode: InputKeyMode) -> &mut Player2Shift {
-        if mode == InputKeyMode::K5 { &mut self.shift5 } else { &mut self.shift7 }
+    pub(crate) fn shift_mut(&mut self, source: SourceKeyMode) -> Option<&mut Player2Shift> {
+        match source {
+            SourceKeyMode::K5 => Some(&mut self.shift5),
+            SourceKeyMode::K7 => Some(&mut self.shift7),
+            _ => None,
+        }
     }
 
     pub(crate) fn adjustments(&self, mode: InputKeyMode) -> ModeAdjustments {
@@ -97,6 +101,15 @@ impl Player2Options {
 
     pub fn snapshot(
         &self,
+        mode: InputKeyMode,
+        primary_auto_scratch: bool,
+    ) -> bmz_render::snapshot::LocalBattleSnapshot {
+        self.snapshot_for_source(SourceKeyMode::new(mode.raw()), mode, primary_auto_scratch)
+    }
+
+    pub(crate) fn snapshot_for_source(
+        &self,
+        source: SourceKeyMode,
         mode: InputKeyMode,
         primary_auto_scratch: bool,
     ) -> bmz_render::snapshot::LocalBattleSnapshot {
@@ -120,10 +133,10 @@ impl Player2Options {
             guest: self.profile_id.is_none(),
             gauge_type: gauge_type_from_config(self.gauge) as i32,
             bottom_shiftable_gauge: crate::skin_extension::bottom_shiftable_gauge_index(
-                bottom_shiftable_gauge_from_config(self.shift(mode).bottom_shiftable_gauge),
+                bottom_shiftable_gauge_from_config(self.shift(source).bottom_shiftable_gauge),
             ) as i32,
             gauge_auto_shift: crate::skin_extension::gauge_auto_shift_index(
-                gauge_auto_shift_from_config(self.gauge, self.shift(mode).gauge_auto_shift),
+                gauge_auto_shift_from_config(self.gauge, self.shift(source).gauge_auto_shift),
             ) as i32,
             hsfix: crate::skin_extension::hsfix_index(lane.hs_fix.into()) as i32,
             primary_auto_scratch,
@@ -154,6 +167,15 @@ impl Player2Options {
     }
 
     pub fn play_profile(&self, host: &ProfileConfig, key_mode: InputKeyMode) -> ProfileConfig {
+        self.play_profile_for_source(host, SourceKeyMode::new(key_mode.raw()), key_mode)
+    }
+
+    pub(crate) fn play_profile_for_source(
+        &self,
+        host: &ProfileConfig,
+        source: SourceKeyMode,
+        key_mode: InputKeyMode,
+    ) -> ProfileConfig {
         let mut profile = host.clone();
         profile.clear_cli_play();
         // LR2 may resolve a branch to a different number of keys. Only
@@ -163,8 +185,8 @@ impl Player2Options {
         profile.fill_zero_lane_cover_amounts();
         profile.play.auto_play = false;
         profile.play.gauge = self.gauge;
-        profile.play.gauge_auto_shift = self.shift(key_mode).gauge_auto_shift;
-        profile.play.bottom_shiftable_gauge = self.shift(key_mode).bottom_shiftable_gauge;
+        profile.play.gauge_auto_shift = self.shift(source).gauge_auto_shift;
+        profile.play.bottom_shiftable_gauge = self.shift(source).bottom_shiftable_gauge;
         profile.play.random = self.random;
         profile.play.assist.auto_scratch = self.auto_scratch;
         profile.lane.hispeed_transition_ms = self.hispeed_transition_ms;
@@ -339,13 +361,14 @@ impl Player2Save {
             }
         }
         for mode in [InputKeyMode::K5, InputKeyMode::K7] {
-            let old = before.shift(mode);
-            let new = after.shift(mode);
+            let registered = SourceKeyMode::new(mode.raw());
+            let old = before.shift(registered);
+            let new = after.shift(registered);
             if old == new {
                 continue;
             }
-            let latest = current.shift(mode);
-            let mut source = config.source_options_for(SourceKeyMode::new(mode.raw()));
+            let latest = current.shift(registered);
+            let mut source = config.source_options_for(registered);
             source.gauge_auto_shift = latest.gauge_auto_shift;
             let table = child(&mut document, "source_options")?
                 .entry(mode.play_map_key())

@@ -761,13 +761,119 @@ fn pending_speed_uses_playstart_and_visual_offset_only_for_display() {
 }
 
 #[test]
+fn local_battle_late_pad_resolution_keeps_both_sides_on_the_dp_bindings() {
+    use crate::config::play_input::gamepad_play_binding_for_device;
+    use crate::config::profile_config::{LaneConfig, PlayModeInputConfig};
+    use crate::input::gamepad::GamepadSlotMap;
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
+    for source in [SourceKeyMode::K5, SourceKeyMode::K7] {
+        let modes =
+            PlayKeyModes::try_new(source, KeyTransformation::LocalBattle { auto_scratch: false })
+                .unwrap();
+        let mut host = ProfileConfig::new_default("host", "Host", 1);
+        host.input.play.insert(
+            modes.bindings().play_map_key().to_owned(),
+            PlayModeInputConfig {
+                inherit: None,
+                bindings: vec![
+                    gamepad_play_binding_for_device("gamepad1", "Button1", LaneConfig::Key1),
+                    gamepad_play_binding_for_device("gamepad2", "Button1", LaneConfig::Key8),
+                ],
+                ..Default::default()
+            },
+        );
+        let options = PlayStartOptions {
+            session_mode: SessionMode::LocalBattle,
+            local_battle: Some(Box::new(crate::local_battle::Player2Options::from_profile(
+                &host, true,
+            ))),
+            ..Default::default()
+        };
+        let mut pending = PendingPlayStart::from_snapshot(
+            1,
+            options,
+            &Default::default(),
+            &host,
+            modes,
+            Default::default(),
+        );
+        let slots = GamepadSlotMap::from_device_ids([Some(DeviceId(11)), Some(DeviceId(22))]);
+        let input = pending.refresh_input_bindings(&host.input, slots);
+        assert_eq!(input.key_mode, modes.bindings());
+        let button = PhysicalControl::GamepadButton("Button1".into());
+        assert!(!input.player2(DeviceId(11), &button));
+        assert!(input.player2(DeviceId(22), &button));
+        assert_eq!(
+            pending.visual_input.binding.resolve_entry(DeviceId(22), &button).unwrap().lane,
+            Lane::Key8
+        );
+        assert!(pending.resolve_key_modes(modes, &host, slots).is_none());
+    }
+}
+
+#[test]
+fn local_battle_only_commits_cover_defaults_for_the_installed_mode() {
+    use crate::config::profile_config::{DEFAULT_LANE_COVER_AMOUNT, LaneEffectConfig};
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes, SourceKeyMode};
+    let modes = |source| {
+        PlayKeyModes::try_new(source, KeyTransformation::LocalBattle { auto_scratch: false })
+            .unwrap()
+    };
+    for prepared in [true, false] {
+        let mut host = ProfileConfig::new_default("host", "Host", 1);
+        host.activate_play_mode(InputKeyMode::K7);
+        let mut player = crate::local_battle::Player2Options::from_profile(&host, false);
+        for lane in [&mut player.mode5, &mut player.mode7] {
+            lane.lane_effect = LaneEffectConfig::HiddenSudden;
+            lane.lift_enabled = true;
+            lane.sudden = 0;
+            lane.hidden = 0;
+            lane.lift = 0;
+        }
+        let original = player.mode7.clone();
+        let options = PlayStartOptions {
+            session_mode: SessionMode::LocalBattle,
+            local_battle: Some(Box::new(player.clone())),
+            ..Default::default()
+        };
+        let session = crate::screens::play_start::play_session_options_from_start(
+            &AppConfig::default(),
+            options.clone(),
+        );
+        let mut snapshot =
+            bmz_render::snapshot::RenderSnapshot { now_bpm: 150.0, ..Default::default() };
+        let final_modes = modes(SourceKeyMode::K5);
+        let initial = if prepared { final_modes } else { modes(SourceKeyMode::K7) };
+        let mut pending = PendingPlayStart::from_snapshot(
+            1,
+            options,
+            &snapshot,
+            &host,
+            initial,
+            Default::default(),
+        );
+        pending.initialize_player2(&mut snapshot, &host, &session);
+        if pending.resolve_key_modes(final_modes, &host, Default::default()).is_some() {
+            pending.initialize_player2(&mut snapshot, &host, &session);
+        }
+        pending.local_lane.unwrap().commit_cover_defaults(&mut player, final_modes.input());
+        assert_eq!(player.mode7, original);
+        assert_eq!(
+            [player.mode5.sudden, player.mode5.hidden, player.mode5.lift],
+            [DEFAULT_LANE_COVER_AMOUNT; 3]
+        );
+    }
+}
+
+#[test]
 fn local_battle_pending_player2_uses_own_main_bpm_and_note_count_after_auto_scratch() {
     use crate::config::profile_config::{HsFixConfig, LaneEffectConfig};
     let mode = KeyMode::K7;
     let host = ratio_profile(BaseHispeedConfig::Classic, 3.0, 1.0);
     let mut second = crate::local_battle::Player2Options::from_profile(&host, true);
     second.gauge = crate::config::profile_config::GaugeTypeConfig::Normal;
-    second.shift_mut(InputKeyMode::K7).gauge_auto_shift =
+    second.shift_mut(bmz_core::key_mode::SourceKeyMode::K7).unwrap().gauge_auto_shift =
         crate::config::profile_config::GaugeAutoShiftConfig::BestClear;
     second.mode7.hs_fix = HsFixConfig::MainBpm;
     second.mode7.floating_policy = FloatingPolicyConfig::Locked;

@@ -1,4 +1,5 @@
 use super::*;
+use bmz_core::key_mode::SourceKeyMode;
 
 #[test]
 fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
@@ -33,6 +34,46 @@ fn local_battle_result_load_agrees_with_draw_and_ignores_solo_targets() {
 }
 
 #[test]
+fn local_battle_lua_load_uses_the_registered_gauge_and_keeps_select_target_separate() {
+    use crate::config::profile_config::{GaugeAutoShiftConfig, GaugeTypeConfig};
+    use bmz_core::key_mode::{KeyTransformation, PlayKeyModes};
+    let profile = ProfileConfig::new_default("host", "Host", 0);
+    let mut player = crate::local_battle::Player2Options::from_profile(&profile, true);
+    player.gauge = GaugeTypeConfig::Hard;
+    player.shift_mut(SourceKeyMode::K7).unwrap().gauge_auto_shift =
+        GaugeAutoShiftConfig::HardToGroove;
+    player.shift_mut(SourceKeyMode::K5).unwrap().gauge_auto_shift = GaugeAutoShiftConfig::Off;
+    player.mode5.hispeed = 2.25;
+    player.mode7.hispeed = 3.25;
+    let modes = PlayKeyModes::try_new(
+        SourceKeyMode::K5,
+        KeyTransformation::LocalBattle { auto_scratch: false },
+    )
+    .unwrap();
+    let second = player.snapshot_for_source(SourceKeyMode::K7, modes.input(), false);
+    let mut select = bmz_skin::LuaLoadRuntimeState::default();
+    apply_local_battle_lua_load_state(&mut select, SkinKind::Select, Some(&second), "OFF");
+    assert_eq!(select.event_index_values[&41], 0);
+    assert_eq!(select.event_index_values[&20710], 3);
+    let start = PlayStartOptions {
+        session_mode: SessionMode::LocalBattle,
+        local_battle: Some(Box::new(player)),
+        ..Default::default()
+    };
+    let play = lua_runtime_state_for_play(
+        &start,
+        false,
+        None,
+        "Host",
+        SourceKeyMode::K7,
+        bmz_render::snapshot::SkinAttemptState::resolved(modes),
+    );
+    assert_eq!(play.event_index_values[&41], 3);
+    assert_eq!(play.event_index_values[&20711], 2);
+    assert_eq!(play.number_values[&11], 225);
+}
+
+#[test]
 fn local_battle_play_and_result_load_select_the_played_scratch_options_on_each_side() {
     use bmz_render::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
     for primary in [true, false] {
@@ -60,7 +101,14 @@ fn local_battle_play_and_result_load_select_the_played_scratch_options_on_each_s
             ..Default::default()
         };
         start.assist.auto_scratch = primary;
-        let play = lua_runtime_state_for_play(&start, false, None, "Host", Default::default());
+        let play = lua_runtime_state_for_play(
+            &start,
+            false,
+            None,
+            "Host",
+            SourceKeyMode::K7,
+            Default::default(),
+        );
         assert_eq!(play.number_values[&11], 325);
         assert_eq!(play.number_values[&15], 250);
         assert_eq!(play.number_values[&317], p2.duration_ms);
@@ -270,6 +318,7 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
                 false,
                 None,
                 "Player",
+                SourceKeyMode::K7,
                 bmz_render::snapshot::SkinAttemptState::resolved(
                     bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
                 ),
@@ -339,6 +388,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -383,8 +433,14 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         has_random_sequence: Some(true),
         ..Default::default()
     };
-    let extended =
-        lua_runtime_state_for_play(&PlayStartOptions::default(), false, None, "Player", attempt);
+    let extended = lua_runtime_state_for_play(
+        &PlayStartOptions::default(),
+        false,
+        None,
+        "Player",
+        SourceKeyMode::K7,
+        attempt,
+    );
     assert_eq!(
         extended.number_values.get(&bmz_render::skin::SKIN_REF_BMZ_SOURCE_KEY_MODE),
         Some(&7)
@@ -411,6 +467,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState {
             keys: bmz_render::snapshot::SkinKeyState::Resolved(
                 bmz_render::snapshot::SkinPlayKeys {
@@ -447,6 +504,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         Some(0),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -462,6 +520,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         Some(1234),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -478,6 +537,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -494,6 +554,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         false,
         None,
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),
@@ -506,6 +567,7 @@ fn play_lua_runtime_state_exposes_play_mode_and_score_save_options() {
         true,
         Some(1234),
         "Player",
+        SourceKeyMode::K7,
         bmz_render::snapshot::SkinAttemptState::resolved(
             bmz_core::key_mode::PlayKeyModes::from_import(KeyMode::K7),
         ),

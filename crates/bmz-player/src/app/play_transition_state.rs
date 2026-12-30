@@ -135,6 +135,21 @@ pub(super) struct PendingBattleLane {
 }
 
 impl PendingBattleLane {
+    /// A placeholder can belong to a different key count. Only the installed
+    /// session decides which cover defaults belong to the 2P profile.
+    pub(super) fn commit_cover_defaults(
+        &self,
+        player: &mut crate::local_battle::Player2Options,
+        mode: InputKeyMode,
+    ) {
+        debug_assert_eq!(self.profile.active_play_mode, mode);
+        let initial = self.profile.play_mode_config(mode);
+        let stored = player.mode_mut(mode);
+        stored.sudden = initial.sudden;
+        stored.hidden = initial.hidden;
+        stored.lift = initial.lift;
+    }
+
     pub(super) fn settings_edited(&self) -> bool {
         self.actions
             .iter()
@@ -197,11 +212,37 @@ impl PendingPlayStart {
             gamepad_slots,
         );
         *self.visual_input =
-            PendingPlayVisualInput::new(binding.clone(), self.visual_input.suppress_human_input);
-        let mut input =
-            PlayOptionInput::new(modes.bindings(), binding, &profile.input, gamepad_slots);
+            PendingPlayVisualInput::new(binding, self.visual_input.suppress_human_input);
+        Some(self.play_option_input(&profile.input, gamepad_slots))
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn refresh_input_bindings(
+        &mut self,
+        profile: &ProfileInputConfig,
+        slots: crate::input::gamepad::GamepadSlotMap,
+    ) -> PlayOptionInput {
+        self.visual_input.binding = crate::config::play::lane_binding_for_chart_with_slots(
+            profile,
+            self.key_modes.bindings(),
+            slots,
+        );
+        self.play_option_input(profile, slots)
+    }
+
+    pub(super) fn play_option_input(
+        &self,
+        profile: &ProfileInputConfig,
+        slots: crate::input::gamepad::GamepadSlotMap,
+    ) -> PlayOptionInput {
+        let mut input = PlayOptionInput::new(
+            self.key_modes.bindings(),
+            self.visual_input.binding.clone(),
+            profile,
+            slots,
+        );
         input.local_battle = self.options.local_battle.is_some();
-        Some(input)
+        input
     }
 
     pub(super) fn initialize_player2(
@@ -215,7 +256,7 @@ impl PendingPlayStart {
         self.visual_input.auto_scratch = [options.assist.auto_scratch, player.auto_scratch];
         snapshot.auto_note_lanes[Lane::Scratch.index()] = options.assist.auto_scratch;
         snapshot.auto_note_lanes[Lane::Scratch2.index()] = player.auto_scratch;
-        let profile = player.play_profile(host, mode);
+        let profile = player.play_profile_for_source(host, host.active_source_mode, mode);
         let options = options.for_player2(player, mode);
         let mut visual = RenderSnapshot {
             total_notes: snapshot.total_notes,
@@ -236,7 +277,11 @@ impl PendingPlayStart {
             options.hs_fix,
             self.lane.playback_rate_percent,
         );
-        let mut player = player.snapshot(mode, self.visual_input.auto_scratch[0]);
+        let mut player = player.snapshot_for_source(
+            host.active_source_mode,
+            mode,
+            self.visual_input.auto_scratch[0],
+        );
         player.gauge_type = visual.gauge_type;
         let mut other = bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player);
         other.gauge = visual.gauge;

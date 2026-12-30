@@ -391,7 +391,11 @@ impl WinitApp {
             snapshot.lanecover_enabled = mode.lane_effect.sudden_enabled();
             snapshot.hidden_enabled = mode.lane_effect.hidden_enabled();
             snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
-            let player = player.snapshot(play_skin_key_mode, options.assist.auto_scratch);
+            let player = player.snapshot_for_source(
+                self.key_mode_for_chart(chart_id),
+                play_skin_key_mode,
+                options.assist.auto_scratch,
+            );
             snapshot.opponent =
                 Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
         }
@@ -560,6 +564,10 @@ impl WinitApp {
             profile.play.auto_play,
             best_ex_score,
             &profile.display_name,
+            prepared
+                .map(|p| p.chart.profile_key_mode())
+                .or_else(|| chart.and_then(ChartListItem::source_key_mode))
+                .unwrap_or(profile.active_source_mode),
             attempt,
         );
         let selection = play_skin_selection_for_session(&profile.skin, input, options.session_mode);

@@ -37,19 +37,8 @@ impl WinitApp {
             if let Some(start) = &mut self.play.pending_play_start
                 && start.chart_id == pending.chart_id
             {
-                let visual = &mut start.visual_input;
-                let input = &self.boot.profile_config.input;
-                visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
-                    input,
-                    start.key_modes.input(),
-                    slots,
-                );
-                self.play.play_option_input = Some(PlayOptionInput::new(
-                    start.key_modes.input(),
-                    visual.binding.clone(),
-                    input,
-                    slots,
-                ));
+                self.play.play_option_input =
+                    Some(start.refresh_input_bindings(&self.boot.profile_config.input, slots));
                 self.sync_play_control_holds_from_pressed_controls();
             }
         }

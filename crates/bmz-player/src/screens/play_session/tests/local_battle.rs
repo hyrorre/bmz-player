@@ -503,6 +503,32 @@ fn either_side_keeps_scoring_after_failing_without_losing_the_shared_bgm() {
 }
 
 #[test]
+fn local_battle_random_branch_uses_registered_gauge_and_resolved_lane_options() {
+    use crate::config::profile_config::{BottomShiftableGaugeConfig, GaugeAutoShiftConfig};
+    use bmz_core::key_mode::SourceKeyMode;
+    for (registered, resolved) in
+        [(SourceKeyMode::K7, KeyMode::K5), (SourceKeyMode::K5, KeyMode::K7)]
+    {
+        let host = ProfileConfig::new_default("host", "Host", 1);
+        let mut source = chart();
+        source.metadata.registered_key_mode = Some(registered);
+        source.metadata.key_modes = PlayKeyModes::from_import(resolved);
+        let mut options = local_options(&host);
+        let player = options.local_battle.as_mut().unwrap();
+        player.gauge = GaugeTypeConfig::Hard;
+        let shift = player.shift_mut(registered).unwrap();
+        shift.gauge_auto_shift = GaugeAutoShiftConfig::HardToGroove;
+        shift.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Easy;
+        player.mode_mut(source.metadata.key_modes.input()).visual_offset_us = 11_000;
+        let game = build_game_session(Arc::new(source), &host, options);
+        let other = game.local_player().unwrap();
+        assert_eq!(other.gauge.auto_shift_mode, GaugeAutoShiftMode::HardToGroove);
+        assert_eq!(other.gauge.bottom_shiftable_gauge, GaugeType::Easy);
+        assert_eq!(other.offsets.visual_offset_us, 11_000);
+    }
+}
+
+#[test]
 fn local_battle_applies_gauge_auto_shift_before_testing_for_a_double_failure() {
     use crate::config::profile_config::GaugeAutoShiftConfig;
 
@@ -520,7 +546,7 @@ fn local_battle_applies_gauge_auto_shift_before_testing_for_a_double_failure() {
             let player = opts.local_battle.as_mut().unwrap();
             player.gauge = GaugeTypeConfig::Hazard;
             if right_shifts {
-                player.shift_mut(source.metadata.key_modes.input()).gauge_auto_shift =
+                player.shift_mut(source.profile_key_mode()).unwrap().gauge_auto_shift =
                     GaugeAutoShiftConfig::HardToGroove;
             } else {
                 opts.gauge_auto_shift = GaugeAutoShiftMode::HardToGroove;

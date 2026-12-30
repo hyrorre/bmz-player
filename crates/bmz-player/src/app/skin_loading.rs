@@ -125,10 +125,15 @@ pub(super) fn load_initial_skin_textures(
                 let player = (mode == SessionMode::LocalBattle)
                     .then(|| crate::local_battle::LocalBattleState::new(app_paths, profile).player);
                 let local = player.as_ref().map(|p| {
-                    p.snapshot(profile.active_play_mode, profile.play.assist.auto_scratch)
+                    p.snapshot_for_source(
+                        profile.active_source_mode,
+                        profile.active_play_mode,
+                        profile.play.assist.auto_scratch,
+                    )
                 });
                 apply_local_battle_lua_load_state(
                     &mut select_load,
+                    SkinKind::Select,
                     local.as_ref(),
                     player.as_ref().map_or("", |p| arrange_option_from_profile(p.random).as_str()),
                 );
@@ -402,6 +407,7 @@ pub(super) fn frontend_skin_load(
         );
         apply_local_battle_lua_load_state(
             &mut runtime_state,
+            kind,
             chart.opponent.as_ref().and_then(|other| other.local.as_deref()),
             &chart.arrange_2p,
         );

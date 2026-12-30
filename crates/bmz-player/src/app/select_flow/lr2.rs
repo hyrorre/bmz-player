@@ -120,6 +120,9 @@ impl WinitApp {
             }
             Lr2SelectButtonAction::JudgeAutoAdjust => self.toggle_visual_offset_auto_adjust(),
             Lr2SelectButtonAction::Target => {
+                if self.local_battle_selected() {
+                    return;
+                }
                 self.select.target_option =
                     cycle_lr2_value(LR2_TARGETS, self.select.target_option, direction);
                 self.boot.profile_config.play.target =

@@ -309,7 +309,8 @@ pub(crate) fn build_game_session_reusing_chart_index(
             options.local_battle.as_deref().cloned().unwrap_or_else(|| {
                 crate::local_battle::Player2Options::from_profile(profile, true)
             });
-        let second_profile = player.play_profile(profile, mode);
+        let second_profile =
+            player.play_profile_for_source(profile, chart.profile_key_mode(), mode);
         let second_chart = options.opponent_chart.clone().unwrap_or_else(|| {
             let mut other = chart.as_ref().clone();
             other.bgm_events.clear();
