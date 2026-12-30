@@ -223,6 +223,34 @@ fn rollback_saves_an_extra_file_if_the_old_directory_is_read_only() {
 }
 
 #[test]
+fn rollback_saves_an_extra_file_when_the_old_parent_cannot_be_opened_for_sync() {
+    let fixture = fixture();
+    let root = &fixture.root;
+    let work = interrupt_during_check(&fixture);
+    let extra = "resources/skins/default/extra.txt";
+    fs::write(root.join(extra), b"added during the update").unwrap();
+    let dir = "resources/skins/default";
+    let backup = work.path.join("backup").join(dir);
+    let permissions = fs::metadata(&backup).unwrap().permissions();
+    fs::set_permissions(&backup, fs::Permissions::from_mode(0o333)).unwrap();
+    if fs::File::open(&backup).is_ok() {
+        // A privileged process may still be able to open the directory for sync.
+        fs::set_permissions(&backup, permissions).unwrap();
+        return;
+    }
+    assert!(writable(&backup));
+
+    let result = recover(root);
+    fs::set_permissions(root.join(dir), permissions).unwrap();
+    assert_eq!(result.unwrap(), Some(Recovered::RolledBack));
+    assert!(!pending_update(root).unwrap());
+    assert!(!work.path.exists());
+    assert!(!root.join(extra).exists());
+    assert_eq!(read(&recovery_dir(&work.path), extra), b"added during the update");
+    assert_eq!(recover(root).unwrap(), None);
+}
+
+#[test]
 fn rollback_preserves_saves_through_open_descriptors_even_after_the_tree_was_checked() {
     use std::io::Write;
     use std::os::fd::AsRawFd;

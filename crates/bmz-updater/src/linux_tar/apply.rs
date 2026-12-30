@@ -635,6 +635,7 @@ struct Exchange {
 }
 
 fn exchange(work: &Path, name: &str, source: &Path, live: &Path, installing: bool) -> Result<()> {
+    let parents = MoveParents::open(source, live)?;
     let marker =
         Exchange { name: name.to_owned(), installing, inode: fs::symlink_metadata(source)?.ino() };
     atomic_json(&work.join(EXCHANGE), &marker)?;
@@ -644,7 +645,7 @@ fn exchange(work: &Path, name: &str, source: &Path, live: &Path, installing: boo
             live.display(), source.display(), live.display()
         )
     })?;
-    sync_user_entry_move(source, live)
+    parents.sync()
 }
 
 fn finish_exchange(work: &Path, source: &Path, target: &Path) -> Result<()> {
@@ -904,11 +905,10 @@ fn restore_carried_entry(staged: &Path, live: &Path) -> Result<()> {
         }
         Err(error) => return Err(error.into()),
     }
-    move_user_entry(staged, live)?;
-    sync_user_entry_move(staged, live)
+    move_user_entry(staged, live)?.sync()
 }
 
-fn move_user_entry(staged: &Path, live: &Path) -> io::Result<()> {
+fn move_user_entry(staged: &Path, live: &Path) -> io::Result<MoveParents> {
     let parent = live.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut missing = Vec::new();
     for dir in parent.ancestors() {
@@ -930,7 +930,9 @@ fn move_user_entry(staged: &Path, live: &Path) -> io::Result<()> {
                 Err(error) => return Err(error),
             }
         }
-        rename_no_replace(staged, live)
+        let parents = MoveParents::open(staged, live)?;
+        rename_no_replace(staged, live)?;
+        Ok(parents)
     })();
     if result.is_err() {
         // An empty package directory left in the old release looks like a
@@ -947,16 +949,32 @@ fn move_user_entry(staged: &Path, live: &Path) -> io::Result<()> {
     result
 }
 
-fn sync_user_entry_move(staged: &Path, live: &Path) -> Result<()> {
-    File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
-    File::open(live.parent().context("missing parent")?)?.sync_all()?;
-    Ok(())
+// Write and search permissions allow rename even when the directory cannot
+// be opened for fsync. Keep both handles before moving so recovery can still
+// choose another destination on open failure. A later sync failure is fatal.
+struct MoveParents {
+    source: File,
+    target: File,
+}
+
+impl MoveParents {
+    fn open(source: &Path, target: &Path) -> io::Result<Self> {
+        let parent = |path: &Path| File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?);
+        Ok(Self { source: parent(source)?, target: parent(target)? })
+    }
+
+    fn sync(self) -> Result<()> {
+        self.source.sync_all()?;
+        self.target.sync_all()?;
+        Ok(())
+    }
 }
 
 fn move_to_vacant_path(source: &Path, target: &Path) -> Result<()> {
+    let parents = MoveParents::open(source, target)?;
     rename_no_replace(source, target)
         .with_context(|| format!("cannot move {} to {}", source.display(), target.display()))?;
-    sync_user_entry_move(source, target)
+    parents.sync()
 }
 
 fn rename_no_replace(staged: &Path, live: &Path) -> io::Result<()> {
@@ -1097,12 +1115,12 @@ fn recover_changes(root: &Path, work: &Path, recovered: &Path, journal: &Journal
                 } else if !package_dir
                     && !parent.as_os_str().is_empty()
                     && available_destination(root, &relative).unwrap_or(false)
-                    && move_user_entry(&item.path(), &root.join(&relative)).is_ok()
+                    && let Ok(parents) = move_user_entry(&item.path(), &root.join(&relative))
                 {
                     // An extra file can fall back to recovery if the old directory
                     // is read-only or a collision appears during the rename. Once
                     // moved, propagate any sync error instead of trying to move it twice.
-                    sync_user_entry_move(&item.path(), &root.join(&relative))?;
+                    parents.sync()?;
                     continue;
                 }
             }
@@ -1110,9 +1128,9 @@ fn recover_changes(root: &Path, work: &Path, recovered: &Path, journal: &Journal
             // both parents are writable. Leave it in the tree saved below.
             let target = recovered.join(&relative);
             if available_destination(recovered, &relative).unwrap_or(false)
-                && move_user_entry(&item.path(), &target).is_ok()
+                && let Ok(parents) = move_user_entry(&item.path(), &target)
             {
-                sync_user_entry_move(&item.path(), &target)?;
+                parents.sync()?;
             }
         }
     }
@@ -1135,8 +1153,8 @@ fn save_entry(staging: &Path, recovered: &Path, base: &str, extension: &str) -> 
         };
         let target = recovered.join(&name);
         match move_user_entry(staging, &target) {
-            Ok(()) => {
-                sync_user_entry_move(staging, &target)?;
+            Ok(parents) => {
+                parents.sync()?;
                 return Ok(name);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1245,10 +1263,10 @@ fn undo_install(root: &Path, work: &Path, recovered: &Path, journal: &Journal) -
         // top-level file that the new version no longer ships.
         if !exists(&staged) && exists(&live) && (exists(&saved) || (swap.install && !swap.existed))
         {
-            move_user_entry(&live, &staged).with_context(|| {
+            let parents = move_user_entry(&live, &staged).with_context(|| {
                 format!("cannot move {} to {}", live.display(), staged.display())
             })?;
-            sync_user_entry_move(&live, &staged)?;
+            parents.sync()?;
         }
         if swap.existed && exists(&saved) {
             if exists(&live) {
