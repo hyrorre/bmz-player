@@ -9,10 +9,14 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 
-use super::{ProfilePaths, SLOT_GENERATION_LENGTH, ScoreDatabase, replay_slot_file_name};
+use super::{
+    ProfilePaths, SLOT_GENERATION_LENGTH, ScoreDatabase, imported_course_replay_file_name,
+    replay_slot_file_name,
+};
 use crate::ln_policy::LnScorePolicy;
+use crate::paths::is_link_or_reparse_point;
 use crate::select_options::DoubleOptionScoreBucket;
-use crate::storage::common::hex_to_hash;
+use crate::storage::common::{hash_to_hex, hex_to_hash};
 use bmz_gameplay::rule::RuleMode;
 
 const PREFIX: &str = ".bmz-slot-import-";
@@ -102,7 +106,9 @@ impl Journal {
 
 fn legacy_hash(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(bmz_updater::manifest::hash_file(path)?)),
+        Ok(meta) if meta.is_file() && !is_link_or_reparse_point(&meta) => {
+            Ok(Some(bmz_updater::manifest::hash_file(path)?))
+        }
         Ok(_) => Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
@@ -111,19 +117,58 @@ fn legacy_hash(path: &Path) -> Result<Option<String>> {
 
 fn legacy_slot(path: &str) -> bool {
     let Some(name) = path.strip_prefix("replay/") else { return false };
+    if name.starts_with("course-") {
+        return course_name(name);
+    }
     if let Some(stem) = name.strip_suffix(".toml") {
         return slot_name(&format!("{stem}.bmzreplay"));
     }
     slot_name(name)
 }
 
-// Reconstruct the exact single-component name, never join arbitrary log entries.
+// Reconstruct the exact names, never join arbitrary log entries.
 fn valid_path(path: &str) -> bool {
+    if let Some((id, file)) =
+        path.strip_prefix("replay/course-import-").and_then(|s| s.split_once('/'))
+    {
+        // Older releases used tempfile's six-character default.
+        return (valid_id(id) || (id.len() == 6 && id.bytes().all(|c| c.is_ascii_alphanumeric())))
+            && course_name(file);
+    }
     let Some((id, file)) = path.strip_prefix("replay/slot-import-").and_then(|s| s.split_once('-'))
     else {
         return false;
     };
     valid_id(id) && slot_name(file)
+}
+
+fn course_name(file: &str) -> bool {
+    let Some(stem) = file.strip_suffix(".bmzreplay").or_else(|| file.strip_suffix(".toml")) else {
+        return false;
+    };
+    let Some((hash, rest)) = stem.strip_prefix("course-").and_then(|s| s.split_once('-')) else {
+        return false;
+    };
+    let Some((ln, rest)) = rest.split_once("-slot") else { return false };
+    let Some((slot, position)) = rest.split_once("-stage") else { return false };
+    let (Ok(hash), Some(ln), Ok(slot), Ok(position)) = (
+        hex_to_hash::<32>(hash),
+        LnScorePolicy::from_str_opt(ln),
+        slot.parse::<u8>(),
+        position.parse::<usize>(),
+    ) else {
+        return false;
+    };
+    slot < 4
+        && imported_course_replay_file_name(
+            &hash_to_hex(&hash),
+            ln,
+            RuleMode::Beatoraja,
+            slot,
+            position,
+        )
+        .strip_suffix(".bmzreplay")
+            == Some(stem)
 }
 
 fn slot_name(file: &str) -> bool {
@@ -181,6 +226,15 @@ fn recover_one(db: &ScoreDatabase, paths: &ProfilePaths, path: &Path) -> Result<
 }
 
 fn collect(db: &ScoreDatabase, paths: &ProfilePaths, file: &mut File) -> Result<()> {
+    collect_with(db, paths, file, legacy_hash)
+}
+
+pub(super) fn collect_with(
+    db: &ScoreDatabase,
+    paths: &ProfilePaths,
+    file: &mut File,
+    mut hash_file: impl FnMut(&Path) -> Result<Option<String>>,
+) -> Result<()> {
     file.rewind()?;
     let mut lines = BufReader::new(file).lines();
     ensure!(lines.next().transpose()?.as_deref() == Some(HEADER), "invalid import journal");
@@ -199,18 +253,78 @@ fn collect(db: &ScoreDatabase, paths: &ProfilePaths, file: &mut File) -> Result<
         }
     }
     let mut result = Ok(());
+    let mut verified = HashSet::new();
+    let mut generations = HashSet::new();
     for relative in db.unreferenced_replay_paths(candidates)? {
         let path = paths.root_dir.join(&relative);
-        if let Some(hash) = legacy.get(&relative)
-            && legacy_hash(&path)?.as_ref() != Some(hash)
-        {
+        if let Some(hash) = legacy.get(&relative) {
+            if hash_file(&path)?.as_ref() == Some(hash) {
+                verified.insert(relative);
+            }
             continue;
+        }
+        if relative.starts_with("replay/course-import-") {
+            let dir = path.parent().unwrap();
+            match fs::symlink_metadata(dir) {
+                Ok(meta) if meta.is_dir() && !is_link_or_reparse_point(&meta) => {
+                    generations.insert(dir.to_owned());
+                }
+                Ok(_) => continue,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
         }
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => result = Err(error.into()),
         }
+    }
+    for dir in generations {
+        if let Err(error) = fs::remove_dir(dir)
+            && !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty)
+        {
+            result = Err(error.into());
+        }
+    }
+    if !verified.is_empty() {
+        // A legacy writer can commit a new reference during the first read,
+        // even if it saved exactly the same bytes. Check again under the lock.
+        let tx = rusqlite::Transaction::new_unchecked(
+            db.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        for relative in db.unreferenced_replay_paths(verified)? {
+            retire_legacy(&paths.root_dir.join(&relative), &legacy[&relative])?;
+        }
+        tx.commit()?;
+    }
+    result
+}
+
+fn retire_legacy(path: &Path, expected: &str) -> Result<()> {
+    // A file save may publish a new name before it takes the DB lock.
+    // Verify and unlink only the file we actually moved, never the reused name.
+    let mut held = tempfile::Builder::new()
+        .prefix(".bmz-retired-")
+        .tempfile_in(path.parent().unwrap())?
+        .into_temp_path();
+    match fs::rename(path, &held) {
+        Ok(()) => held.disable_cleanup(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let result = match legacy_hash(&held) {
+        Ok(Some(hash)) if hash == expected => match fs::remove_file(&held) {
+            Ok(()) => return Ok(()),
+            Err(error) => Err(error.into()),
+        },
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = held.persist_noclobber(path) {
+        tracing::warn!(?path, recovery = ?error.path, "kept changed replay in recovery file");
+        return Err(error.error.into());
     }
     result
 }
