@@ -11,6 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::WinitApp;
 use super::chart_query::{Query, QueryError};
+use crate::gameplay_runtime::PlaySessionObservation;
 use crate::screens::play_finish::FinishSessionSnapshot;
 use crate::select_options::SessionMode;
 
@@ -125,7 +126,7 @@ impl WinitApp {
         let Some(active) = active else { return events.cancel() };
         let game = &active.running.gameplay;
         events.publish_frame(
-            game.session.state,
+            &game.session,
             self.play.play_ending.is_some(),
             || game.end_request_active(),
             game.published_snapshot(),
@@ -138,7 +139,7 @@ impl Publisher {
     fn begin_check(&mut self, session: &GameSession) -> Option<(Chart, oneshot::Sender<()>)> {
         // Clear-only plays can still save the lamp and play count. Use the same
         // effective assist level as score history before publishing any events.
-        if !session.assist.score_update_enabled()
+        if !session.result_assist().score_update_enabled()
             || session.replay_player.is_some()
             || session.autoplay.as_ref().is_some_and(|auto| auto.is_full())
         {
@@ -156,12 +157,20 @@ impl Publisher {
 
     fn publish_frame(
         &mut self,
-        state: PlayState,
+        session: &PlaySessionObservation,
         ending: bool,
         end_request_active: impl FnOnce() -> bool,
         frame: Option<&RenderSnapshot>,
         result: Option<&FinishSessionSnapshot>,
     ) {
+        // LR2 CONSTANT and a chosen AUTO SCRATCH branch can change eligibility
+        // after READY. Check before consuming permission or sampling this frame.
+        if !session.result_assist.score_update_enabled()
+            || result.is_some_and(|snapshot| !snapshot.score_update_enabled())
+        {
+            return self.cancel();
+        }
+        let state = session.state;
         let terminal = matches!(state, PlayState::Finished | PlayState::Failed);
         if ending && !terminal {
             return self.cancel();

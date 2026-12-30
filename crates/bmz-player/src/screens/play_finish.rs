@@ -372,6 +372,10 @@ impl FinishSessionSnapshot {
         &self.result
     }
 
+    pub(crate) fn score_update_enabled(&self) -> bool {
+        self.assist.score_update_enabled()
+    }
+
     pub(crate) fn manually_stopped(&self) -> bool {
         self.manually_stopped
     }
@@ -795,7 +799,7 @@ fn finish_session_snapshot_result(
                 freq_semitones: recorded_arrange.freq_semitones,
                 freq_audio_mode: recorded_arrange.freq_audio_mode,
                 arrange_pattern,
-                update_score: snapshot.assist.score_update_enabled(),
+                update_score: snapshot.score_update_enabled(),
                 mode: finish_mode.store_mode(),
             },
         )?
@@ -844,7 +848,7 @@ fn finish_session_snapshot_result(
     }
     if !ir_privacy.disabled
         && finish_mode.enqueue_score_ir()
-        && snapshot.assist.score_update_enabled()
+        && snapshot.score_update_enabled()
         && !conversion_persistence_disabled
     {
         enqueue_ir_jobs(

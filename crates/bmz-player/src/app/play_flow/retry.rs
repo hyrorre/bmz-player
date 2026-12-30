@@ -30,6 +30,9 @@ impl PlayMediaCache {
         let reusable = self.prepared_chart.as_ref().is_some_and(|chart| {
             options.retry_chart_sha256.is_none_or(|sha| sha == chart.chart.identity.file_sha256)
                 && chart.assist_options == options.assist
+                // The cached flag includes both chart restrictions and the last play's FREQ.
+                // Reimport to distinguish them when this start would allow saving.
+                && (!chart.score_save_disabled || options.score_save_disabled)
                 && chart.score_key.rule_mode == rule
                 && chart.score_key.ln_policy
                     == crate::ln_policy::course_score_ln_policy(

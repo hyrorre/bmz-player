@@ -15,6 +15,12 @@ fn prepare(events: &mut Publisher, rule: RuleMode) -> oneshot::Sender<()> {
     allow
 }
 
+fn observation(state: PlayState) -> PlaySessionObservation {
+    let mut game = fixture_finished_session();
+    game.state = state;
+    PlaySessionObservation::from_session(&game)
+}
+
 fn result(rule: RuleMode, state: PlayState, manually_stopped: bool) -> FinishSessionSnapshot {
     let mut game = fixture_finished_session();
     game.rule_mode = rule;
@@ -81,6 +87,123 @@ fn expand_judge_only_suppresses_events_when_it_disables_score_updates() {
     let ready = read(&mut rx);
     assert_eq!(ready["event"], "ready");
     assert_eq!(ready["play_id"], 1);
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn constant_at_ready_only_suppresses_lr2_events() {
+    let mut game = fixture_finished_session();
+    game.state = PlayState::Ready;
+    game.set_constant_enabled(true);
+    assert!(game.assist.score_update_enabled());
+    for rule in RuleMode::ALL {
+        let (mut events, rx) = channel();
+        game.rule_mode = rule;
+        assert_eq!(events.begin_check(&game).is_some(), rule != RuleMode::Lr2);
+        assert_eq!(events.last_id, PlayId(0));
+        assert!(rx.is_empty());
+    }
+}
+
+#[test]
+fn lr2_constant_during_play_discards_pending_events_or_aborts_once() {
+    let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
+    for published in [false, true] {
+        let (mut events, mut rx) = channel();
+        let mut game = fixture_finished_session();
+        game.rule_mode = RuleMode::Lr2;
+        game.state = PlayState::Ready;
+        let (_, allow) = events.begin_check(&game).unwrap();
+        allow.send(()).unwrap();
+        game.state = PlayState::Playing;
+        if published {
+            events.publish_frame(
+                &PlaySessionObservation::from_session(&game),
+                false,
+                || false,
+                Some(&frame),
+                None,
+            );
+            for event in ["ready", "started", "progress"] {
+                assert_eq!(read(&mut rx)["event"], event);
+            }
+        }
+        game.set_constant_enabled(true);
+        game.set_constant_enabled(false);
+        let session = PlaySessionObservation::from_session(&game);
+        assert!(!session.result_assist.score_update_enabled());
+        events.publish_frame(&session, false, || false, Some(&frame), None);
+        if published {
+            assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
+        }
+        assert!(events.attempt.is_none());
+        assert_eq!(events.last_id, PlayId(u64::from(published)));
+        assert!(rx.is_empty());
+    }
+}
+
+#[test]
+fn lr2_auto_scratch_stops_events_when_the_selected_branch_adds_a_scratch_mine() {
+    use crate::screens::play_session::{PlaySessionOptions, load_prepared_play_session_for_chart};
+    use bmz_core::time::TimeUs;
+
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.profile_config.play.rule_mode = RuleMode::Lr2;
+    boot.profile_config.play.assist.auto_scratch = true;
+    let path = data.paths.data_dir.join("scratch.bmc");
+    std::fs::write(
+        &path,
+        "#BPM 120\n#WAV01 a.wav\n#00219:01\n#CONDITIONAL 0.99\n#WHEN SCORE>=0\n\
+         #001D6:01\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL\n",
+    )
+    .unwrap();
+    let id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 100)
+            .unwrap()
+            .chart_id;
+    let mut game = load_prepared_play_session_for_chart(
+        &boot.library_db,
+        id,
+        &boot.profile_config,
+        PlaySessionOptions { assist: boot.profile_config.play.assist, ..Default::default() },
+    )
+    .unwrap()
+    .session;
+    let (mut events, mut rx) = channel();
+    let (_, allow) = events.begin_check(&game).unwrap();
+    allow.send(()).unwrap();
+    events.observe(false, Instant::now(), |_| unreachable!());
+    assert_eq!(read(&mut rx)["event"], "ready");
+
+    game.audio_clock.pause_at(TimeUs(2_100_000));
+    bmz_gameplay::session::advance_session_frame(
+        &mut game,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    assert_ne!(game.chart.metadata.conditional_revision, 0);
+    let session = PlaySessionObservation::from_session(&game);
+    assert!(!session.result_assist.score_update_enabled());
+    events.publish_frame(&session, false, || false, Some(&RenderSnapshot::default()), None);
+    assert_eq!(read(&mut rx), json!({"event":"aborted","play_id":1}));
+    assert!(events.attempt.is_none());
+    assert!(rx.is_empty());
+}
+
+#[test]
+fn clear_only_result_blocks_publication_even_if_the_last_observation_was_eligible() {
+    let (mut events, rx) = channel();
+    let mut game = fixture_finished_session();
+    game.rule_mode = RuleMode::Lr2;
+    let last = PlaySessionObservation::from_session(&game);
+    game.set_constant_enabled(true);
+    let result =
+        FinishSessionSnapshot::from_session(&game, Default::default(), &Default::default());
+    prepare(&mut events, game.rule_mode).send(()).unwrap();
+    events.publish_frame(&last, true, || false, Some(&RenderSnapshot::default()), Some(&result));
+    events.poll_finished();
+    assert!(events.attempt.is_none());
+    assert_eq!(events.last_id, PlayId(0));
     assert!(rx.is_empty());
 }
 
@@ -195,7 +318,13 @@ fn permission_on_the_manual_stop_frame_keeps_the_play_private() {
     let snapshot = result(rule, PlayState::Failed, true);
     // Permission arrived during score saving, before the window published this frame.
     prepare(&mut events, rule).send(()).unwrap();
-    events.publish_frame(PlayState::Failed, true, || true, Some(&frame), Some(&snapshot));
+    events.publish_frame(
+        &observation(PlayState::Failed),
+        true,
+        || true,
+        Some(&frame),
+        Some(&snapshot),
+    );
     events.poll_finished();
     assert!(rx.is_empty());
     assert!(events.attempt.is_none());
@@ -209,13 +338,19 @@ fn permission_while_waiting_for_manual_stop_does_not_publish_the_last_frame() {
     let frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
     prepare(&mut events, rule).send(()).unwrap();
     // Esc has requested a stop, but the window still sees the last Playing frame.
-    events.publish_frame(PlayState::Playing, false, || true, Some(&frame), None);
+    events.publish_frame(&observation(PlayState::Playing), false, || true, Some(&frame), None);
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
     assert!(matches!(events.attempt, Some(Attempt { phase: Phase::Checking(_), .. })));
 
     let snapshot = result(rule, PlayState::Failed, true);
-    events.publish_frame(PlayState::Failed, true, || true, Some(&frame), Some(&snapshot));
+    events.publish_frame(
+        &observation(PlayState::Failed),
+        true,
+        || true,
+        Some(&frame),
+        Some(&snapshot),
+    );
     events.poll_finished();
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
@@ -227,14 +362,14 @@ fn refused_stop_resumes_with_the_original_permission_and_latest_frame() {
     let (mut events, mut rx) = channel();
     let mut frame = RenderSnapshot { ex_score: 2, combo: 1, ..Default::default() };
     prepare(&mut events, RuleMode::Lr2).send(()).unwrap();
-    events.publish_frame(PlayState::Playing, false, || true, Some(&frame), None);
+    events.publish_frame(&observation(PlayState::Playing), false, || true, Some(&frame), None);
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
 
     // Scoring had already settled when the gameplay thread checked the request.
     frame.ex_score = 4;
     frame.combo = 2;
-    events.publish_frame(PlayState::Playing, false, || false, Some(&frame), None);
+    events.publish_frame(&observation(PlayState::Playing), false, || false, Some(&frame), None);
     let ready = read(&mut rx);
     assert_eq!(ready["event"], "ready");
     assert_eq!(ready["play_id"], 1);
@@ -251,10 +386,10 @@ async fn refused_stop_does_not_extend_an_expired_permission_check() {
     let (mut events, rx) = channel();
     let allow = prepare(&mut events, RuleMode::Dx);
     let deadline = tokio::time::Instant::now();
-    events.publish_frame(PlayState::Playing, false, || true, None, None);
+    events.publish_frame(&observation(PlayState::Playing), false, || true, None, None);
     assert!(!allow.is_closed());
     check_permission(allow, deadline, || std::future::ready(Ok(()))).await;
-    events.publish_frame(PlayState::Playing, false, || false, None, None);
+    events.publish_frame(&observation(PlayState::Playing), false, || false, None, None);
     assert!(events.attempt.is_none());
     assert!(rx.is_empty());
     assert_eq!(events.last_id, PlayId(0));
@@ -270,7 +405,7 @@ fn permission_on_the_terminal_frame_publishes_only_the_result_sequence() {
     {
         let snapshot = result(rule, state, false);
         prepare(&mut events, rule).send(()).unwrap();
-        events.publish_frame(state, true, || false, Some(&frame), Some(&snapshot));
+        events.publish_frame(&observation(state), true, || false, Some(&frame), Some(&snapshot));
         events.poll_finished();
         for event in ["ready", "started", "finished"] {
             let message = read(&mut rx);
