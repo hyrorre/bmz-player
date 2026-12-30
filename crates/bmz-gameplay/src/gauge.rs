@@ -404,6 +404,26 @@ impl GaugeState {
         }
     }
 
+    /// A dynamic branch can bring scored notes to an LR2 course stage that
+    /// started without any, and so with OpenLR2's all-zero table. OpenLR2 has no
+    /// such chart. The gauge keeps the count it was built with, as with any
+    /// branch, so HARD takes its unscaled damage. HP is left as it is.
+    pub(crate) fn enable_course_judgements(&mut self, scored_notes: u32) {
+        let Some(course) = self.legacy_course.filter(|_| scored_notes > 0) else {
+            return;
+        };
+        for gauge in &mut self.gauges {
+            let gauge_type = gauge.definition.gauge_type;
+            // Only the table without notes has a row of zeroes.
+            if let Some(rule) = &mut gauge.definition.legacy
+                && rule.damage == [0.0; 6]
+                && let Some(unscaled) = compile::unscaled_course_gauge_rule(gauge_type, course)
+            {
+                *rule = unscaled;
+            }
+        }
+    }
+
     pub fn set_bottom_shiftable_gauge(&mut self, gauge_type: GaugeType) {
         self.bottom_shiftable_gauge = course_bottom_shiftable_gauge(
             normalize_bottom_shiftable_gauge(gauge_type),

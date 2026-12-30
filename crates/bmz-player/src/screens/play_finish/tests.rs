@@ -3883,6 +3883,14 @@ fn finished_lr2_stage(
     );
     replay.rule_mode = Some(RuleMode::Lr2);
     replay.judge_revision = crate::storage::replay::REPLAY_JUDGE_REVISION;
+    // A replay takes its recorded branches: the first one, for a dynamic chart.
+    if chart.metadata.conditional.is_some() {
+        replay = replay.with_branch_decisions(Some(vec![bmz_core::replay::BranchDecision {
+            block: 0,
+            branch: 0,
+            time: TimeUs(1),
+        }]));
+    }
 
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.rule_mode = RuleMode::Lr2;
@@ -3904,9 +3912,12 @@ fn finished_lr2_stage(
         session.audio_clock.pause_at(TimeUs(time));
         bmz_gameplay::session::advance_session_frame(&mut session, &mut queue);
     }
-    // Auto shift played on; the song has run out.
-    assert_ne!(session.state, PlayState::Failed);
-    session.state = PlayState::Finished;
+    // Auto shift plays on; without it a dead gauge closes the play.
+    if session.state != PlayState::Failed {
+        session.state = PlayState::Finished;
+    } else {
+        assert!(!session.gauge.auto_shift);
+    }
 
     let root = make_temp_dir("lr2-course-progress");
     let finished = finish_with_all_providers(
@@ -4149,4 +4160,43 @@ fn lr2_course_stage_without_notes_keeps_the_exact_hp() {
             }
         }
     }
+}
+
+#[test]
+fn lr2_course_fails_on_poors_that_a_branch_brings_to_an_empty_last_stage() {
+    use std::io::Write;
+
+    // Sixty notes, only in the branch that an empty chart's RATE of 100 takes.
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let measures: String =
+        (1..=4).map(|measure| format!("#00{measure}11:{}\n", "01".repeat(15))).collect();
+    write!(
+        file,
+        "#BPM 120\n#WAV01 a.wav\n#CONDITIONAL 0\n#WHEN RATE==100\n{measures}#DEFAULT\n#ENDCONDITIONAL\n"
+    )
+    .unwrap();
+    let chart = bmz_chart::import::import_chart(file.path(), Some(1), false).unwrap().chart;
+    assert_eq!(chart.total_notes, 0);
+    let mut chart = chart;
+    chart.end_time = TimeUs(12_000_000);
+
+    let start = crate::screens::play_start::PlayStartOptions {
+        gauge: Some(crate::config::profile_config::GaugeTypeConfig::Normal),
+        ..Default::default()
+    };
+    let (finished, session, course) = finished_lr2_stage(
+        chart,
+        &[(Lane::Key1, InputKind::Press, 2_000_000)],
+        &[],
+        bmz_core::course::CourseClassConstraint::None,
+        start,
+        1,
+    );
+
+    assert_eq!(session.scored_total_notes, 60);
+    let judges = &session.score.judges;
+    assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 1);
+    assert_eq!(judges.fast_poor + judges.slow_poor, 59);
+    assert_eq!(finished.result.gauge_value, 0.0);
+    assert_eq!(course.into_result().final_clear_type, ClearType::Failed);
 }

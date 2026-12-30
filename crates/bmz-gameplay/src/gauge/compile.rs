@@ -86,7 +86,19 @@ pub fn legacy_course_gauge_rule(
     total: f64,
     total_notes: u32,
 ) -> Option<LegacyGaugeRule> {
-    let table = legacy_course_judge_damage(course, total, total_notes);
+    course_gauge_rule(gauge_type, legacy_course_judge_damage(course, total, total_notes))
+}
+
+/// The course gauge with HARD's damage at its unscaled base (factor 1), which
+/// depends on neither TOTAL nor the note count.
+pub(super) fn unscaled_course_gauge_rule(
+    gauge_type: GaugeType,
+    course: LegacyCourseType,
+) -> Option<LegacyGaugeRule> {
+    course_gauge_rule(gauge_type, course_damage_table(course, 1.0))
+}
+
+fn course_gauge_rule(gauge_type: GaugeType, table: [[f64; 6]; 4]) -> Option<LegacyGaugeRule> {
     let (index, mine_floor_two) = match gauge_type {
         GaugeType::Normal => (0, true),
         GaugeType::Hard => (1, false),
@@ -109,7 +121,10 @@ pub fn legacy_course_judge_damage(
     if total_notes == 0 {
         return [[0.0; 6]; 4];
     }
-    let dmg = legacy_hard_damage(total, total_notes);
+    course_damage_table(course, legacy_hard_damage(total, total_notes))
+}
+
+fn course_damage_table(course: LegacyCourseType, dmg: f64) -> [[f64; 6]; 4] {
     let death = [0.0, -100.0, -100.0, 0.0, 0.0, 0.0];
     match course {
         LegacyCourseType::Grade => [
