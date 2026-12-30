@@ -373,15 +373,9 @@ pub(in crate::app) fn select_video_export_profile(
         play_mode.unwrap_or(snapshot.active_play_mode),
     );
     apply_current_play_options_to_profile(&mut snapshot, None, None, options, profile.updated_at);
+    // Store select edits only in the selected input slot. A replay may
+    // disable conversion and need the native slot's original HS-FIX.
     snapshot.sync_active_play_mode();
-    if let Some(source_mode) = source_mode.map(|mode| PlayKeyModes::native(mode).input())
-        && source_mode != snapshot.active_play_mode
-    {
-        // Export builds play options from the source slot and reads HS from the played slot.
-        snapshot.activate_play_mode(source_mode);
-        snapshot.play.hs_fix = hs_fix_config_from_option(options.hs_fix);
-        snapshot.sync_active_play_mode();
-    }
     snapshot
 }
 
@@ -601,7 +595,7 @@ pub(in crate::app) fn play_exit_hold_elapsed(
     started_at.is_some_and(|started_at| now.duration_since(started_at) >= duration)
 }
 use super::*;
-use bmz_core::key_mode::{InputKeyMode, PlayKeyModes, SourceKeyMode};
+use bmz_core::key_mode::{InputKeyMode, SourceKeyMode};
 
 pub(in crate::app) fn active_lane_state_for_observation(
     session: &crate::gameplay_runtime::PlaySessionObservation,

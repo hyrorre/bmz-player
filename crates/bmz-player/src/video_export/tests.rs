@@ -1991,10 +1991,13 @@ fn result_replay_uses_recorded_ln_policy_and_falls_back_for_legacy_files() {
 
 #[test]
 fn exported_replays_keep_their_recorded_lanes_across_profile_conversions() {
-    use crate::config::profile_config::{KeyModeConversionConfig, SevenToNineRuleMode};
+    use crate::config::profile_config::{
+        HsFixConfig, KeyModeConversionConfig, SevenToNineRuleMode,
+    };
     use crate::storage::replay::{load_replay, save_replay};
     use KeyModeConversionConfig::{Off, SevenToEight, SevenToNine, SevenToSix, SpToDp};
     use SevenToNineRuleMode::{Keys7, Keys9};
+    use bmz_core::key_mode::InputKeyMode;
     use bmz_core::lane::Lane;
 
     let mut fixture = Fixture::new();
@@ -2006,6 +2009,10 @@ fn exported_replays_keep_their_recorded_lanes_across_profile_conversions() {
 
     let path = fixture.root.join("profiles/default/profile.toml");
     let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.activate_input_mode(InputKeyMode::K9);
+    profile.play.hs_fix = HsFixConfig::MaxBpm;
+    profile.activate_input_mode(InputKeyMode::K7);
     // Native BMZ, imported beatoraja with its rule, and older imported key logs.
     for (recorded, excludes_margin) in [(false, false), (true, true), (false, true)] {
         file.recorded_beatoraja_rule = recorded;
@@ -2027,6 +2034,13 @@ fn exported_replays_keep_their_recorded_lanes_across_profile_conversions() {
             let case = (conversion, rule, recorded, excludes_margin);
             assert_eq!(play.session.score.ex_score(), 2, "{case:?}");
             assert_eq!(play.applied_arrange.key_mode_conversion, expected, "{case:?}");
+            let (fix, index) = if expected == SevenToNine {
+                (HsFixConfig::MaxBpm, 2)
+            } else {
+                (HsFixConfig::StartBpm, 1)
+            };
+            assert_eq!(play.session.hsfix_index, index, "{case:?}");
+            assert_eq!(simulation.prepared.metadata_profile().play.hs_fix, fix, "{case:?}");
         }
     }
 }
