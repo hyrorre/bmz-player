@@ -28,7 +28,8 @@ impl PlayMediaCache {
         library_db_path: &Path,
     ) -> PlayPreloadSource {
         let reusable = self.prepared_chart.as_ref().is_some_and(|chart| {
-            chart.assist_options == options.assist
+            options.retry_chart_sha256.is_none_or(|sha| sha == chart.chart.identity.file_sha256)
+                && chart.assist_options == options.assist
                 && chart.score_key.rule_mode == rule
                 && chart.score_key.ln_policy
                     == crate::ln_policy::course_score_ln_policy(
@@ -146,13 +147,10 @@ impl WinitApp {
     pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
         options.battle_target = self.play.last_battle_target.clone();
-        if let Some(applied) =
-            self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
-        {
-            apply_same_arrange_retry(&mut options, applied);
-            keep_session_of_openlr2_placement(
+        if let Some(finished) = &self.result.finished_play {
+            apply_result_retry_same_arrange(
                 &mut options,
-                applied,
+                finished,
                 self.result.last_play_session_mode,
             );
         }
@@ -178,8 +176,17 @@ impl WinitApp {
             .play_ending
             .as_ref()
             .and_then(|ending| ending.pre_start_abort_arrange.as_ref());
-        let active = self.play.active_play.as_ref().map(|active| &active.running.applied_arrange);
-        if let Some(applied) = retry_arrange_source(active, saved) {
+        let running = self.play.active_play.as_ref().map(|active| &active.running);
+        if mode == ResultRetryMode::SameArrange {
+            options.retry_chart_sha256 = running
+                .map(|r| r.session.chart.identity.file_sha256)
+                .or_else(|| saved.map(|(_, sha)| *sha))
+                .or_else(|| self.play.pending_play_start.as_ref()?.options.retry_chart_sha256);
+        }
+        if let Some(applied) = retry_arrange_source(
+            running.map(|r| &r.applied_arrange),
+            saved.map(|(arrange, _)| arrange),
+        ) {
             apply_retry_arrange(&mut options, applied, mode);
             if mode == ResultRetryMode::SameArrange {
                 keep_session_of_openlr2_placement(

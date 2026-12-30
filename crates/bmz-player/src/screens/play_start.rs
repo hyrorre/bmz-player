@@ -538,6 +538,8 @@ pub struct PlayStartOptions {
     pub arrange_pattern: Option<Vec<u8>>,
     /// Start from the previous play's resolved arrangement.
     pub reuse_applied_arrangement: bool,
+    /// The chart that supplied the arrangement for a single-song retry.
+    pub retry_chart_sha256: Option<[u8; 32]>,
     /// See `PlaySessionOptions::lr2_read_version`.
     pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// Override the starting gauge value (used to carry the gauge between
@@ -757,6 +759,7 @@ pub fn play_session_options_from_start(
         arrange_pattern: start_options.arrange_pattern,
         require_recorded_arrangement: false,
         reuse_applied_arrangement: start_options.reuse_applied_arrangement,
+        retry_chart_sha256: start_options.retry_chart_sha256,
         lr2_read_version: start_options.lr2_read_version,
         initial_gauge_value: start_options.initial_gauge_value,
         initial_gauge_values: start_options.initial_gauge_values,

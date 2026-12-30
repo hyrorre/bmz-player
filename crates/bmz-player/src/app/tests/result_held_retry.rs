@@ -301,6 +301,8 @@ fn result_retries_restart_the_recording_and_keep_manual_play_separate() {
         // A subsequent human attempt must still use the selected profile.
         // Even a supplied cache from another scoring context must be rejected.
         enter_result(&mut app, id);
+        app.result.finished_play.as_mut().unwrap().result.chart_sha256 =
+            recorded.chart.identity.file_sha256;
         app.result.finished_play.as_mut().unwrap().applied_arrange =
             recorded.applied_arrange.clone();
         app.play.play_media_cache = Some(PlayMediaCache {

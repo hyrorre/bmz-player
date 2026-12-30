@@ -100,6 +100,9 @@ pub(in crate::app) fn preloaded_matches_start(
     options: &PlayStartOptions,
 ) -> bool {
     preloaded.chart_id == chart_id
+        && options
+            .retry_chart_sha256
+            .is_none_or(|sha| sha == preloaded.preloaded.chart.identity.file_sha256)
         && preloaded.session_options.session_mode == options.session_mode
         && preloaded.session_options.autoplay == options.autoplay
         && preloaded.session_options.key_mode_conversion == options.key_mode_conversion

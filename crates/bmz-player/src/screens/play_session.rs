@@ -254,6 +254,8 @@ pub struct PlaySessionOptions {
     pub require_recorded_arrangement: bool,
     /// Use the previously applied layout while still resolving the chart's branches.
     pub reuse_applied_arrangement: bool,
+    /// A rescan can assign the same library ID to a different chart before retry.
+    pub retry_chart_sha256: Option<[u8; 32]>,
     /// Reproduce the source reader used by the recording, including its clock and layout.
     pub lr2_read_version: bmz_chart::import::Lr2ReadVersion,
     /// When set, overrides the gauge's starting value.  Used to carry the
@@ -634,6 +636,7 @@ impl Default for PlaySessionOptions {
             arrange_pattern: None,
             require_recorded_arrangement: false,
             reuse_applied_arrangement: false,
+            retry_chart_sha256: None,
             lr2_read_version: Default::default(),
             initial_gauge_value: None,
             initial_gauge_values: None,

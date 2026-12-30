@@ -1670,6 +1670,14 @@ fn load_source_chart_import_for_play(
         "chart source changed during preload; retry to use {}",
         source.path.display()
     );
+    // Check the actual import before applying the previous arrangement or
+    // publishing anything to the skin. The library ID can survive a rescan.
+    if let Some(expected) = options.retry_chart_sha256 {
+        anyhow::ensure!(
+            import.chart.identity.file_sha256 == expected,
+            "chart changed since the previous play; select the chart again"
+        );
+    }
     let legacy_source =
         apply_legacy_source_timing(library_db, &source, &mut import, options, verified_bytes)?;
     Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources })

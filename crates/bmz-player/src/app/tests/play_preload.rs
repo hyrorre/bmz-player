@@ -56,12 +56,8 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
     assert_eq!(cached.preloaded.chart_normalization_gain, 0.75);
 }
 
-#[test]
-fn same_arrange_retry_updates_score_eligibility_when_judge_assists_change() {
-    let data = ProfileTestDir::new();
-    let (boot, path, _) = super::boot_chart::registered_charts(&data);
-    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
-    let mut cache = PlayMediaCache {
+fn retry_media_cache(chart_id: i64) -> PlayMediaCache {
+    PlayMediaCache {
         chart_id,
         prepared_chart: None,
         chart_normalization_gain: 0.75,
@@ -69,7 +65,77 @@ fn same_arrange_retry_updates_score_eligibility_when_judge_assists_change() {
         bga_animations: Default::default(),
         bga_assets: Vec::new(),
         video_bga_decoders: Default::default(),
-    };
+    }
+}
+
+#[test]
+fn same_arrange_retry_rejects_a_replaced_chart_before_publishing_it() {
+    use crate::screens::play_session::prepare_play_chart;
+
+    let data = ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let original =
+        prepare_play_chart(&boot.library_db, chart_id, &Default::default(), false).unwrap();
+    let mut finished = debug_boot_finished_play_session();
+    finished.result.chart_sha256 = original.chart.identity.file_sha256;
+    finished.applied_arrange = original.applied_arrange.clone();
+
+    std::fs::write(&path, "#TITLE Replacement\n#BPM 180\n#00012:0101\n").unwrap();
+    let replaced =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 2)
+            .unwrap();
+    assert_eq!(replaced.chart_id, chart_id);
+    assert_ne!(replaced.chart.identity.file_sha256, finished.result.chart_sha256);
+    let replacement =
+        prepare_play_chart(&boot.library_db, chart_id, &Default::default(), false).unwrap();
+
+    let mut cache = retry_media_cache(chart_id);
+    // Unchanged settings keep the old chart in memory. Reimporting for a
+    // changed assist or a missing/stale cache must never publish its replacement.
+    for (prepared, expand_judge, reuse) in [
+        (Some(original.clone()), false, true),
+        (Some(original.clone()), true, false),
+        (None, false, false),
+        (Some(replacement), false, false),
+    ] {
+        cache.prepared_chart = prepared;
+        let mut start = PlayStartOptions::default();
+        start.assist.expand_judge = expand_judge;
+        apply_result_retry_same_arrange(&mut start, &finished, SessionMode::Normal);
+        let options = play_session_options_from_start(&boot.app_config, start.clone());
+        let source = cache.retry_preload_source(
+            ResultRetryMode::SameArrange,
+            &start,
+            (options.ln_policy_setting, options.rule_mode),
+            &boot.app_paths.library_db,
+        );
+        let pending = PendingPlayPreload::spawn(
+            1,
+            chart_id,
+            options,
+            &boot.profile_config,
+            source,
+            Arc::default(),
+            None,
+        );
+        let result = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result;
+        if reuse {
+            assert!(Arc::ptr_eq(&result.unwrap().preloaded.chart, &original.chart));
+        } else {
+            assert!(result.is_err_and(|error| error.contains("chart changed since")));
+            assert!(pending.prepared_chart.get().is_none());
+            assert_eq!(pending.audio_progress.load(Ordering::Relaxed), 0);
+        }
+    }
+}
+
+#[test]
+fn same_arrange_retry_updates_score_eligibility_when_judge_assists_change() {
+    let data = ProfileTestDir::new();
+    let (boot, path, _) = super::boot_chart::registered_charts(&data);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let mut cache = retry_media_cache(chart_id);
     // Change both the toggle and the rates while the toggle stays on.
     let attempts = [
         (false, 400, true),
