@@ -1483,6 +1483,36 @@ fn comparison_rule_replaces_imported_slot_with_unknown_metrics() {
 }
 
 #[test]
+fn local_slot_cleanup_preserves_a_fixed_name_reused_after_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    paths.ensure_dirs().unwrap();
+    let mut old = imported_slot(play_result(false).chart_sha256);
+    let name = crate::storage::replay::replay_slot_file_name(
+        old.chart_sha256,
+        old.ln_policy,
+        old.double_option,
+        old.rule_mode,
+        old.slot,
+    );
+    old.replay_path = format!("replay/{name}");
+    let file = paths.root_dir.join(&old.replay_path);
+    std::fs::write(&file, b"old generation").unwrap();
+    db.upsert_replay_slot(&old).unwrap();
+    let local = ReplaySlotRecord {
+        replay_path: "replay/local.bmzreplay".to_owned(),
+        source_kind: crate::storage::score_db::ScoreSourceKind::Local,
+        ..old
+    };
+    std::fs::write(paths.root_dir.join(&local.replay_path), b"local").unwrap();
+    let mut cleanup = crate::storage::replay_import::LocalSlotCleanup::default();
+    db.save_local_replay_slot(None, &local, |_| true, |old| cleanup.record(&paths, old)).unwrap();
+    std::fs::write(&file, b"later recording").unwrap();
+    cleanup.finish(&db, &paths);
+    assert_eq!(std::fs::read(&file).unwrap(), b"later recording");
+}
+
+#[test]
 fn local_saves_retire_only_unreferenced_imported_generations() {
     use crate::storage::replay::replay_slot_file_name;
 

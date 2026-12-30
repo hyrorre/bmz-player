@@ -20,11 +20,15 @@ const SUFFIX: &str = ".pending";
 const HEADER: &str = "BMZ replay slot import 1";
 
 #[derive(Default)]
-pub(super) struct Journal(Option<tempfile::NamedTempFile>);
+pub(super) struct Journal {
+    file: Option<tempfile::NamedTempFile>,
+    // None means that no readable original was present when the row was read.
+    originals: HashMap<String, Option<String>>,
+}
 
 impl Journal {
     fn log(&mut self, paths: &ProfilePaths) -> io::Result<&mut File> {
-        if self.0.is_none() {
+        if self.file.is_none() {
             let mut file = tempfile::Builder::new()
                 .prefix(PREFIX)
                 .rand_bytes(SLOT_GENERATION_LENGTH)
@@ -35,9 +39,9 @@ impl Journal {
             // A failed database write or TempPath cleanup can return early.
             // Remove the log only after confirming that cleanup succeeded.
             file.disable_cleanup(true);
-            self.0 = Some(file);
+            self.file = Some(file);
         }
-        Ok(self.0.as_mut().unwrap().as_file_mut())
+        Ok(self.file.as_mut().unwrap().as_file_mut())
     }
 
     pub(super) fn reserve(&mut self, paths: &ProfilePaths, candidate: &Path) -> io::Result<File> {
@@ -66,23 +70,28 @@ impl Journal {
         }
     }
 
+    pub(super) fn remember_original(&mut self, paths: &ProfilePaths, path: &str) {
+        if legacy_slot(path) && !self.originals.contains_key(path) {
+            let hash = legacy_hash(&paths.root_dir.join(path)).unwrap_or_else(|error| {
+                tracing::warn!(%error, path, "kept unverifiable legacy replay");
+                None
+            });
+            self.originals.insert(path.to_owned(), hash);
+        }
+    }
+
     pub(super) fn record(&mut self, paths: &ProfilePaths, path: &str) -> Result<()> {
         if valid_path(path) {
             writeln!(self.log(paths)?, "{path}")?;
-        } else if legacy_slot(path) {
-            // A fixed name can be reused by an older player. An unverified
-            // original is never a candidate for deferred deletion.
-            match legacy_hash(&paths.root_dir.join(path)) {
-                Ok(Some(hash)) => writeln!(self.log(paths)?, "{path}\t{hash}")?,
-                Ok(None) => {}
-                Err(error) => tracing::warn!(%error, path, "kept unverifiable legacy replay"),
-            }
+        } else if let Some(Some(hash)) = self.originals.get(path).cloned() {
+            writeln!(self.log(paths)?, "{path}\t{hash}")?;
         }
         Ok(())
     }
 
     pub(super) fn finish(&mut self, db: &ScoreDatabase, paths: &ProfilePaths) {
-        if let Some(mut file) = self.0.take() {
+        self.originals.clear();
+        if let Some(mut file) = self.file.take() {
             match collect(db, paths, file.as_file_mut()) {
                 Ok(()) => file.disable_cleanup(false),
                 Err(error) => tracing::debug!(%error, "replay cleanup deferred"),

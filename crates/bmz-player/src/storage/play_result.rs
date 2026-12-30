@@ -317,7 +317,7 @@ pub fn store_play_result(
         // The finished play's file is immutable. A failed slot update leaves
         // the previous row and its replay intact.
         let candidate = candidate_metrics(result);
-        let mut retired = Vec::new();
+        let mut cleanup = super::replay_import::LocalSlotCleanup::default();
         for (slot_index, &rule) in replay_config.slot_rules.iter().enumerate() {
             if rule == ReplaySlotRule::Disabled {
                 continue;
@@ -341,21 +341,23 @@ pub fn store_play_result(
                 source_path: String::new(),
                 source_fingerprint: String::new(),
             };
-            match score_db.save_local_replay_slot(None, &record, |prev| {
-                evaluate_slot_update(rule, prev, &candidate)
-            }) {
-                Ok((true, previous)) => {
+            match score_db.save_local_replay_slot(
+                None,
+                &record,
+                |prev| evaluate_slot_update(rule, prev, &candidate),
+                |old| cleanup.record(profile_paths, old),
+            ) {
+                Ok(true) => {
                     slot_paths[slot_index] = Some(replay_path.clone());
-                    retired.extend(previous);
                 }
-                Ok((false, _)) => {}
+                Ok(false) => {}
                 Err(error) => {
                     replay_save_failed = true;
                     tracing::warn!(slot, %error, "failed to save automatic replay slot");
                 }
             }
         }
-        super::replay_import::retire_imported_slots(score_db, profile_paths, retired);
+        cleanup.finish(score_db, profile_paths);
     }
 
     Ok(StoredPlayResult {
@@ -504,9 +506,15 @@ pub fn save_replay_to_slot(
         source_fingerprint: String::new(),
     };
     let history_id = stored.pending_replay.as_ref().map(|_| stored.score_history_id);
-    let (_, previous) = score_db.save_local_replay_slot(history_id, &record, |_| true)?;
+    let mut cleanup = super::replay_import::LocalSlotCleanup::default();
+    score_db.save_local_replay_slot(
+        history_id,
+        &record,
+        |_| true,
+        |old| cleanup.record(profile_paths, old),
+    )?;
     files.commit();
-    super::replay_import::retire_imported_slots(score_db, profile_paths, previous);
+    cleanup.finish(score_db, profile_paths);
     *stored = prepared;
     stored.slot_paths[slot as usize] = Some(rel_path.clone());
     Ok(Some(rel_path))

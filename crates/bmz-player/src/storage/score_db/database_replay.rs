@@ -34,18 +34,18 @@ fn link_history_replay(
 }
 
 impl ScoreDatabase {
-    /// Decide and replace under the same write lock. Return the displaced
-    /// generation only after the new slot and any history link are durable.
+    /// Decide, replace and identify the displaced file under one write lock.
     pub(in crate::storage) fn save_local_replay_slot(
         &mut self,
         history_id: Option<i64>,
         record: &ReplaySlotRecord,
         should_save: impl FnOnce(Option<&ReplaySlotRecord>) -> bool,
-    ) -> Result<(bool, Option<ReplaySlotRecord>)> {
+        before_commit: impl FnOnce(&ReplaySlotRecord),
+    ) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let previous = replay_slot_on(&tx, record.score_key(), record.slot)?;
         if !should_save(previous.as_ref()) {
-            return Ok((false, None));
+            return Ok(false);
         }
         if let Some(id) = history_id {
             link_history_replay(
@@ -57,8 +57,11 @@ impl ScoreDatabase {
             )?;
         }
         upsert_replay_slot_on(&tx, record)?;
+        if let Some(previous) = &previous {
+            before_commit(previous);
+        }
         tx.commit()?;
-        Ok((true, previous))
+        Ok(true)
     }
 
     pub(in crate::storage) fn save_manual_course_replay_slot(
@@ -184,6 +187,7 @@ impl ScoreDatabase {
         &mut self,
         slots: impl IntoIterator<Item = &'a ReplaySlotImport>,
         overwrite_protected: bool,
+        before_commit: impl FnOnce(&[ReplaySlotRecord]) -> Result<()>,
     ) -> Result<SlotChanges> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changes = SlotChanges::default();
@@ -241,6 +245,7 @@ impl ScoreDatabase {
                 changes.superseded.push(old.clone());
             }
         }
+        before_commit(&changes.superseded)?;
         tx.commit()?;
         Ok(changes)
     }
